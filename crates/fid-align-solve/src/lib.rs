@@ -79,6 +79,7 @@ pub mod feat_dev;
 pub mod hist;
 pub mod icp;
 pub mod matrix;
+pub mod pairs;
 pub mod pre_ambig;
 pub mod pre_sample;
 pub mod report;
@@ -123,6 +124,10 @@ pub use icp::{
 pub use matrix::{
     solve_matrix, MatrixError, MatrixInput, MatrixOrder, MatrixSolution, RotationInput, TransformDirection, DET_TOL,
     MATRIX_ALGORITHM_ID, ORTHONORMAL_TOL, QUAT_UNIT_TOL,
+};
+pub use pairs::{
+    point_pairs_rigid, PairResidual, PairSolution, PairsError, COLLINEAR_RATIO_MIN, LOCKED_STEP_TOL, MAX_LOCKED_ITERS,
+    PAIRS_ALGORITHM_ID,
 };
 pub use pre_ambig::{
     filter_candidates, validate_hints, AmbigError, AmbigKind, AmbigOptions, AmbigOutcome, PrealignHints, AMBIG_SCHEMA,
