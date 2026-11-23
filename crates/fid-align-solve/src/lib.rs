@@ -75,6 +75,7 @@
 pub mod cond;
 pub mod constr;
 pub mod dof;
+pub mod feat_dev;
 pub mod hist;
 pub mod icp;
 pub mod matrix;
@@ -100,6 +101,13 @@ pub use dof::{
     accumulate, constrained_basis, DofAccount, DofError, DofWarning, FeatureType, FreeDirective, FreeDof, Motion,
     NominalFeature, PairAccount, RadiusBasis, RuleBasis, Through, Twist, TwistBasis, UnconstrainedPolicy, DOF_NAME_TOL,
     DOF_NEAR_FACTOR, DOF_RANK_TOL, MAX_DOF_PAIRS,
+};
+// `feat_dev::{FeatureType, NominalFeature}` carry full per-type dimensions and are not the
+// location-and-direction types of the same names that `dof` exports above, so they stay behind
+// their module path.
+pub use feat_dev::{
+    deviation, perp_basis, DevError, DevLabel, DevOptions, Deviation, FeaturePair, FittedFeature, TwistJacobian, Vec3,
+    WorkingPlane, MIN_DIR_NORM,
 };
 pub use hist::{
     ConvergenceHistory, HistError, HistoryRecorder, IterationRow, Outcome, StoppedBy, MAX_CRITERION_BYTES,
