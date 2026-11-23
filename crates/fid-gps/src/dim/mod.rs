@@ -12,5 +12,6 @@ pub mod angle;
 pub mod linear;
 pub mod ptdev;
 pub mod radial;
+pub mod scalar;
 pub mod section;
 pub mod size;
