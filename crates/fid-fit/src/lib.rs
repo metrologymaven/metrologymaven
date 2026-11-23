@@ -38,6 +38,7 @@ pub mod ls_rnd;
 pub mod mcc_cyl;
 pub mod mic_cirsph;
 pub mod mic_tr;
+pub mod mz_circ;
 pub mod mz_flat;
 pub mod mz_line3;
 pub mod plan2d_assign;
