@@ -37,17 +37,26 @@
 //! 2. If `L` passes the GEO.FRAME.XFORM rotation check (`‖LᵀL − I‖_F <= 1e-12` and
 //!    `|det L − 1| <= 1e-12`), the result is [`Transform::Rigid`] with rotation `L` itself,
 //!    bit for bit the composition.
-//! 3. The squared column norms `c_j = dot3(column j, column j)` and their mean
-//!    `s² = ((c0 + c1) + c2) / 3`. An `s²` that is not finite (the squares overflow, entries
-//!    above about `1e154`) or below `2^-1022` (the smallest normal `f64`, a scale below about
-//!    `1.5e-154`, including a zero matrix) is `ScaleOutOfRange`.
-//! 4. `|c_j − s²| > 1e-12 s²` for any `j` in order 0, 1, 2 is `NonUniformScale`
-//!    ([`UNIFORM_SCALE_TOL`], [unverified]: the same size as GEO.FRAME's orthonormality
-//!    tolerance).
-//! 5. `s = sqrt(s²)` (`fid-num`, correctly rounded) and `R[i][j] = L[i][j] / s`. `R` must pass
-//!    the rotation check: `NotOrthonormal` (equal column norms but not orthogonal, for
-//!    example a shear) or `Improper` (`|det R − 1| > 1e-12`: a mirror). Otherwise the result
-//!    is [`Transform::Similarity`] with `R`, `t` and `s`.
+//! 3. A zero matrix is `ScaleOutOfRange` (scale 0). Otherwise `e = floor(log2 m)`, with `m`
+//!    the largest `|L[i][j]|` (read from the bits, subnormals included), and
+//!    `M = L 2^-e`, multiplied by `2^a` then `2^b` with `a = (-e) / 2` (toward zero) and
+//!    `b = -e - a`, so neither factor overflows. Scaling by a power of two is exact, except
+//!    for an entry that falls below `2^-1022` on the way down (an entry more than about
+//!    `2^1022` times smaller than the largest one, far below rounding of the result). The
+//!    largest entry of `M` lies in `[1, 2)`, so the decisions below cannot overflow or
+//!    underflow, whatever the scale of `L`.
+//! 4. The squared column norms `c_j = dot3(column j of M, column j of M)` and their mean
+//!    `s_M² = ((c0 + c1) + c2) / 3`; `|c_j − s_M²| > 1e-12 s_M²` for any `j` in order 0, 1, 2
+//!    is `NonUniformScale` ([`UNIFORM_SCALE_TOL`], [unverified]: the same size as GEO.FRAME's
+//!    orthonormality tolerance), reported with the ratios `c_j / s_M²`.
+//! 5. `s_M = sqrt(s_M²)` (`fid-num`, correctly rounded) and `R[i][j] = M[i][j] / s_M` (the
+//!    same bits as `L[i][j] / s` whenever `M` is exact). `R` must pass the rotation check:
+//!    `NotOrthonormal` (equal column norms but not orthogonal, for example a shear) or
+//!    `Improper` (`|det R − 1| > 1e-12`: a mirror).
+//! 6. The scale `s = s_M 2^e` (applied as two powers of two like `M`). A scale that is not
+//!    finite (above `f64::MAX`) or below `2^-1022` ([`MIN_SCALE`]: a subnormal scale would
+//!    lose significant bits on its way into the frame) is `ScaleOutOfRange`. Otherwise the
+//!    result is [`Transform::Similarity`] with `R`, `t` and `s`.
 //!
 //! A uniform scale is tested before orthonormality, so a placement that is both sheared and
 //! scaled non-uniformly is reported as `NonUniformScale`.
@@ -56,20 +65,21 @@
 //!
 //! Checks before the walk, in order: limits above the defaults (`BadLimits`); no nodes
 //! (`EmptyTree`); a root index outside the node list (`UnknownNode`); a root that is a body
-//! (`EmptyTree`); then
-//! for every assembly node in node order, every occurrence target inside the node list
-//! (`UnknownNode`) and no two occurrences of one assembly with the same label
-//! (`DuplicateLabel`: they would share an instance path and every ID). This pass covers
-//! nodes the walk never reaches too, so a malformed input fails whatever its order.
+//! (`EmptyTree`); an occurrence target outside the node list (`UnknownNode`, the smallest such
+//! index); two occurrences of one assembly with the same label (`DuplicateLabel`, the
+//! smallest such label: they would share an instance path and every ID); then a cycle
+//! (`AssemblyCycle`), found by a linear three-colour depth-first search from the root and
+//! then from every node not yet visited, in node order, with the occurrence labels from the
+//! search's start node to the occurrence that closes the cycle. These checks cover nodes the
+//! walk never reaches too, so a malformed or cyclic part of the input fails even when nothing
+//! places it, and the first two report the same error whatever the order of the nodes.
 //!
 //! The walk is depth first with an explicit stack (no recursion), children in ascending
 //! occurrence-label order (the [`TopologyId`] order), so the plan does not depend on the order
 //! of the nodes or of the occurrences in the input. Every occurrence visited, of a body or a
 //! sub-assembly, counts towards [`MAX_OCCURRENCES`] (`TooManyOccurrences`), so a shared
 //! sub-assembly placed many times cannot make the walk run long. An occurrence deeper than
-//! [`MAX_ASSEMBLY_DEPTH`] is `TooDeep`; an occurrence of an assembly that is already on the
-//! current path is `AssemblyCycle` with the path up to it. A cycle longer than the depth
-//! limit is reported as `TooDeep`. Each body occurrence is classified and becomes an
+//! [`MAX_ASSEMBLY_DEPTH`] is `TooDeep`. Each body occurrence is classified and becomes an
 //! instance (instance ID from its path, per GEO.CAD.ASSY.MODEL) or a rejected entry, charged
 //! against [`MAX_PLAN_BYTES`] (`TooLarge`). A walk that meets no body occurrence at all is
 //! `EmptyTree`. Nodes the walk never reaches are counted in
@@ -88,7 +98,7 @@ use core::fmt;
 use fid_geo_frame::xform::{check_rotation, mat_mul, mat_vec};
 use fid_geo_frame::{FrameId, Matrix3, Rigid, Similarity, Transform, XformError};
 
-use crate::assy::model::{BodyId, Instance, InstanceId, InstancePath};
+use crate::assy::model::{BodyId, Instance, InstanceId, InstancePath, MAX_PATH_DEPTH};
 use crate::topo::TopologyId;
 
 /// Most occurrences on one path from the root (the nesting depth of a body) [unverified].
@@ -101,8 +111,8 @@ pub const MAX_PLAN_BYTES: usize = 1 << 28;
 /// Largest relative spread `|c_j − s²| / s²` of the squared column norms of a uniform scale
 /// [unverified].
 pub const UNIFORM_SCALE_TOL: f64 = 1e-12;
-/// Smallest accepted mean squared column norm `s²`: the smallest normal `f64`, `2^-1022`.
-pub const MIN_SCALE_SQ: f64 = f64::MIN_POSITIVE;
+/// Smallest accepted similarity scale: the smallest normal `f64`, `2^-1022`.
+pub const MIN_SCALE: f64 = f64::MIN_POSITIVE;
 
 /// Nominal bytes charged per placed instance: an [`Instance`] and a [`FrameSpec`], each pushed
 /// into a growing `Vec` (twice their size, for the spare capacity).
@@ -209,17 +219,18 @@ pub enum PlacementReason {
         /// The determinant.
         det: f64,
     },
-    /// The squared column norms differ by more than [`UNIFORM_SCALE_TOL`] relative.
+    /// The squared column norms differ by more than [`UNIFORM_SCALE_TOL`] relative to their
+    /// mean.
     NonUniformScale {
-        /// The squared column norms `c_0`, `c_1`, `c_2`.
-        scale_sq: [f64; 3],
+        /// Each squared column norm divided by their mean (scale-free).
+        ratios: [f64; 3],
     },
     /// An entry of the placement is NaN or infinite.
     NonFinite,
-    /// The mean squared column norm `s²` is not finite or below [`MIN_SCALE_SQ`].
+    /// The linear part is zero, or its uniform scale is not finite or below [`MIN_SCALE`].
     ScaleOutOfRange {
-        /// The computed `s²`.
-        scale_sq: f64,
+        /// The computed scale (0 for a zero matrix, `+∞` above `f64::MAX`).
+        scale: f64,
     },
 }
 
@@ -241,11 +252,11 @@ impl fmt::Display for PlacementReason {
         match self {
             PlacementReason::NotOrthonormal { residual } => write!(f, "NotOrthonormal (residual {residual:e})"),
             PlacementReason::Improper { det } => write!(f, "Improper (det {det})"),
-            PlacementReason::NonUniformScale { scale_sq } => {
-                write!(f, "NonUniformScale (squared column norms {}, {}, {})", scale_sq[0], scale_sq[1], scale_sq[2])
+            PlacementReason::NonUniformScale { ratios } => {
+                write!(f, "NonUniformScale (squared column norms / mean {}, {}, {})", ratios[0], ratios[1], ratios[2])
             }
             PlacementReason::NonFinite => f.write_str("NonFinite"),
-            PlacementReason::ScaleOutOfRange { scale_sq } => write!(f, "ScaleOutOfRange (s^2 {scale_sq:e})"),
+            PlacementReason::ScaleOutOfRange { scale } => write!(f, "ScaleOutOfRange (scale {scale:e})"),
         }
     }
 }
@@ -282,24 +293,59 @@ pub fn classify_placement(placement: &Placement) -> Result<Transform, PlacementR
     if check_rotation(l).is_ok() {
         return Rigid::new(*l, t).map(Transform::Rigid).map_err(reason_of);
     }
-    let [r0, r1, r2] = l;
+    let Some(e) = l.iter().flatten().filter_map(|&x| exponent(x)).max() else {
+        return Err(PlacementReason::ScaleOutOfRange { scale: 0.0 });
+    };
+    let m = l.map(|row| row.map(|x| scale_pow2(x, -e)));
+    let [r0, r1, r2] = &m;
     let c = [
         dot3(r0[0], r1[0], r2[0], r0[0], r1[0], r2[0]),
         dot3(r0[1], r1[1], r2[1], r0[1], r1[1], r2[1]),
         dot3(r0[2], r1[2], r2[2], r0[2], r1[2], r2[2]),
     ];
     let s2 = ((c[0] + c[1]) + c[2]) / 3.0;
-    if !s2.is_finite() || s2 < MIN_SCALE_SQ {
-        return Err(PlacementReason::ScaleOutOfRange { scale_sq: s2 });
-    }
     let tol = UNIFORM_SCALE_TOL * s2;
     if c.iter().any(|&cj| (cj - s2).abs() > tol) {
-        return Err(PlacementReason::NonUniformScale { scale_sq: c });
+        return Err(PlacementReason::NonUniformScale { ratios: c.map(|cj| cj / s2) });
     }
-    let s = fid_num::f::sqrt(s2).map_err(|_| PlacementReason::ScaleOutOfRange { scale_sq: s2 })?;
-    let r = l.map(|row| row.map(|x| x / s));
+    // The largest entry of M is at least 1, so s2 >= 1/3 and the root cannot fail.
+    let sm = fid_num::f::sqrt(s2).map_err(|_| PlacementReason::NonFinite)?;
+    let r = m.map(|row| row.map(|x| x / sm));
     let rigid = Rigid::new(r, t).map_err(reason_of)?;
+    let s = scale_pow2(sm, e);
+    if !s.is_finite() || s < MIN_SCALE {
+        return Err(PlacementReason::ScaleOutOfRange { scale: s });
+    }
     Similarity::new(rigid, s).map(Transform::Similarity).map_err(reason_of)
+}
+
+/// `floor(log2 |x|)` of a finite non-zero `x`, from its bits (subnormals included); `None` for
+/// zero.
+fn exponent(x: f64) -> Option<i32> {
+    let bits = x.to_bits() & 0x7fff_ffff_ffff_ffff;
+    if bits == 0 {
+        return None;
+    }
+    let biased = (bits >> 52) as i32;
+    if biased == 0 {
+        // Subnormal: value = mantissa 2^-1074, so floor(log2) = -1074 + index of the top bit.
+        Some(-1074 + (63 - bits.leading_zeros() as i32))
+    } else {
+        Some(biased - 1023)
+    }
+}
+
+/// `2^k` for `-1022 <= k <= 1023`, exact.
+fn pow2(k: i32) -> f64 {
+    f64::from_bits(((k + 1023) as u64) << 52)
+}
+
+/// `x 2^k` for `|k| <= 2044`, applied as `2^a` then `2^b` (`a = k / 2` toward zero,
+/// `b = k - a`) so neither factor leaves the normal range; exact unless the result overflows
+/// or falls below the normal range.
+fn scale_pow2(x: f64, k: i32) -> f64 {
+    let a = k / 2;
+    (x * pow2(a)) * pow2(k - a)
 }
 
 /// One occurrence in an assembly: a labelled, placed use of another node.
@@ -567,7 +613,6 @@ pub fn flatten(tree: &AssemblyTree) -> Result<FlattenPlan, FlatError> {
 /// One assembly on the walk's stack: its occurrences in label order, the next one to visit and
 /// the composed placement from the root to it (`None` for the root).
 struct Level<'a> {
-    node: usize,
     order: &'a [&'a Occurrence],
     next: usize,
     acc: Option<Placement>,
@@ -591,10 +636,64 @@ fn path_cost(labels: &[TopologyId]) -> usize {
     })
 }
 
-fn set(flags: &mut [bool], i: usize, v: bool) {
+fn set<T: Copy>(flags: &mut [T], i: usize, v: T) {
     if let Some(f) = flags.get_mut(i) {
         *f = v;
     }
+}
+
+const WHITE: u8 = 0;
+const GREY: u8 = 1;
+const BLACK: u8 = 2;
+
+/// Fails with `AssemblyCycle` if any assembly reaches itself, reachable from the root or not
+/// (REQ-GEO.CAD.ASSY.FLAT-003). An iterative three-colour depth-first search: starts from the
+/// root, then from every assembly node not yet visited in node order; occurrences in label
+/// order. Each node turns grey once and each occurrence is looked at once, so the work is
+/// linear in the input. The error carries the occurrence labels from the search's start node
+/// to the occurrence that closes the cycle (the last [`MAX_PATH_DEPTH`] of them when there
+/// are more).
+fn find_cycle(tree: &AssemblyTree, order: &[Vec<&Occurrence>]) -> Result<(), FlatError> {
+    let n = tree.nodes.len();
+    let is_assembly = |i: usize| matches!(tree.nodes.get(i), Some(AsmNode::Assembly { .. }));
+    let mut colour = vec![WHITE; n];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut labels: Vec<&TopologyId> = Vec::new();
+    for start in core::iter::once(tree.root).chain(0..n) {
+        if !is_assembly(start) || colour.get(start) != Some(&WHITE) {
+            continue;
+        }
+        set(&mut colour, start, GREY);
+        stack.push((start, 0));
+        while let Some(top) = stack.last_mut() {
+            let (node, next) = *top;
+            let Some(&occ) = order.get(node).and_then(|o| o.get(next)) else {
+                set(&mut colour, node, BLACK);
+                stack.pop();
+                labels.pop();
+                continue;
+            };
+            top.1 += 1;
+            if !is_assembly(occ.target) {
+                continue;
+            }
+            match colour.get(occ.target) {
+                Some(&WHITE) => {
+                    set(&mut colour, occ.target, GREY);
+                    labels.push(&occ.label);
+                    stack.push((occ.target, 0));
+                }
+                Some(&GREY) => {
+                    labels.push(&occ.label);
+                    let from = labels.len().saturating_sub(MAX_PATH_DEPTH);
+                    let tail: Vec<TopologyId> = labels.iter().skip(from).copied().cloned().collect();
+                    return Err(FlatError::AssemblyCycle { instance_path: current_path(&tail)? });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Flattens `tree` into a plan, in the pinned order of the module documentation
@@ -616,33 +715,44 @@ pub fn flatten_with(tree: &AssemblyTree, limits: &FlattenLimits) -> Result<Flatt
         Some(AsmNode::Assembly { .. }) => {}
     }
 
-    // Every assembly's occurrences in label order; unknown targets and repeated labels fail.
+    // Every assembly's occurrences in label order. The smallest unknown target, else the
+    // smallest repeated label, over the whole input fails, so the error does not depend on the
+    // order of the nodes.
     let mut order: Vec<Vec<&Occurrence>> = Vec::with_capacity(n);
+    let mut unknown: Option<usize> = None;
+    let mut duplicate: Option<&TopologyId> = None;
     for node in &tree.nodes {
         let mut sorted: Vec<&Occurrence> = match node {
             AsmNode::Body { .. } => Vec::new(),
             AsmNode::Assembly { children } => children.iter().collect(),
         };
-        if let Some(bad) = sorted.iter().find(|o| o.target >= n) {
-            return Err(FlatError::UnknownNode { index: bad.target });
+        for o in sorted.iter().filter(|o| o.target >= n) {
+            if unknown.map_or(true, |u| o.target < u) {
+                unknown = Some(o.target);
+            }
         }
         sorted.sort_unstable_by(|a, b| a.label.cmp(&b.label));
         for w in sorted.windows(2) {
             if let [a, b] = w {
-                if a.label == b.label {
-                    return Err(FlatError::DuplicateLabel { label: a.label.clone() });
+                if a.label == b.label && duplicate.map_or(true, |d| a.label < *d) {
+                    duplicate = Some(&a.label);
                 }
             }
         }
         order.push(sorted);
     }
+    if let Some(index) = unknown {
+        return Err(FlatError::UnknownNode { index });
+    }
+    if let Some(label) = duplicate {
+        return Err(FlatError::DuplicateLabel { label: label.clone() });
+    }
+    find_cycle(tree, &order)?;
 
-    let mut on_path = vec![false; n];
     let mut seen = vec![false; n];
-    set(&mut on_path, tree.root, true);
     set(&mut seen, tree.root, true);
     let root_order: &[&Occurrence] = order.get(tree.root).map_or(&[], Vec::as_slice);
-    let mut stack = vec![Level { node: tree.root, order: root_order, next: 0, acc: None }];
+    let mut stack = vec![Level { order: root_order, next: 0, acc: None }];
     let mut labels: Vec<TopologyId> = Vec::new();
     let mut occurrences = 0usize;
     let mut plan_bytes = 0usize;
@@ -652,7 +762,6 @@ pub fn flatten_with(tree: &AssemblyTree, limits: &FlattenLimits) -> Result<Flatt
 
     while let Some(top) = stack.last_mut() {
         let Some(&occ) = top.order.get(top.next) else {
-            set(&mut on_path, top.node, false);
             stack.pop();
             labels.pop();
             continue;
@@ -690,13 +799,11 @@ pub fn flatten_with(tree: &AssemblyTree, limits: &FlattenLimits) -> Result<Flatt
                 }
                 labels.pop();
             }
+            // `find_cycle` proved the graph acyclic, so the walk ends; the depth and occurrence
+            // limits bound it.
             Some(AsmNode::Assembly { .. }) => {
-                if on_path.get(occ.target).copied().unwrap_or(false) {
-                    return Err(FlatError::AssemblyCycle { instance_path: current_path(&labels)? });
-                }
-                set(&mut on_path, occ.target, true);
                 let child_order: &[&Occurrence] = order.get(occ.target).map_or(&[], Vec::as_slice);
-                stack.push(Level { node: occ.target, order: child_order, next: 0, acc: Some(acc) });
+                stack.push(Level { order: child_order, next: 0, acc: Some(acc) });
             }
             // Refused before the walk; kept so an unknown target can never be skipped.
             None => return Err(FlatError::UnknownNode { index: occ.target }),

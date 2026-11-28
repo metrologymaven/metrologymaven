@@ -170,7 +170,7 @@ fn ac2_mirror_and_non_uniform_scale_rejected() {
     let reasons: Vec<PlacementReason> = plan.rejected().iter().map(Rejected::reason).collect();
     assert_eq!(
         reasons,
-        [PlacementReason::Improper { det: -1.0 }, PlacementReason::NonUniformScale { scale_sq: [1.0, 1.0, 4.0] }]
+        [PlacementReason::Improper { det: -1.0 }, PlacementReason::NonUniformScale { ratios: [0.5, 0.5, 2.0] }]
     );
     assert_eq!(Rejected::CODE, "unsupported_placement");
     // The mirror inside a mirror composes to a proper rotation and is placed.
@@ -299,37 +299,74 @@ fn classify_rejections_in_pinned_order() {
     let big_mirror = mirror.map(|r| r.map(|x| 4.0 * x));
     assert_eq!(classify_placement(&affine(big_mirror, zero)), Err(PlacementReason::Improper { det: -1.0 }));
     let stretch = Placement::from_parts(&I3, zero, [1.0, 1.0, 2.0]);
-    assert_eq!(classify_placement(&stretch), Err(PlacementReason::NonUniformScale { scale_sq: [1.0, 1.0, 4.0] }));
+    assert_eq!(classify_placement(&stretch), Err(PlacementReason::NonUniformScale { ratios: [0.5, 0.5, 2.0] }));
     // Sheared and non-uniform: the scale test comes first.
     let both = [[1.0, 0.5, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    assert_eq!(
-        classify_placement(&affine(both, zero)),
-        Err(PlacementReason::NonUniformScale { scale_sq: [1.0, 1.25, 1.0] })
-    );
+    match classify_placement(&affine(both, zero)) {
+        Err(PlacementReason::NonUniformScale { ratios }) => {
+            // c = (1, 1.25, 1), mean 13/12.
+            assert!((ratios[1] - 15.0 / 13.0).abs() < 1e-15 && (ratios[0] - 12.0 / 13.0).abs() < 1e-15, "{ratios:?}");
+        }
+        other => panic!("{other:?}"),
+    }
     let mut nan = I3;
     nan[1][2] = f64::NAN;
     assert_eq!(classify_placement(&affine(nan, zero)), Err(PlacementReason::NonFinite));
     assert_eq!(classify_placement(&affine(I3, [0.0, f64::INFINITY, 0.0])), Err(PlacementReason::NonFinite));
     assert_eq!(classify_placement(&affine(I3, [f64::NEG_INFINITY, 0.0, 0.0])), Err(PlacementReason::NonFinite));
-    // Out of range: a zero matrix, a scale whose square underflows below 2^-1022, and one
-    // whose square overflows.
-    assert_eq!(
-        classify_placement(&affine([[0.0; 3]; 3], zero)),
-        Err(PlacementReason::ScaleOutOfRange { scale_sq: 0.0 })
-    );
-    match classify_placement(&affine(scaled(1e-160), zero)) {
-        Err(PlacementReason::ScaleOutOfRange { scale_sq }) => assert!(scale_sq < f64::MIN_POSITIVE),
+    // Out of range: a zero matrix, a scale below 2^-1022 and a scale above f64::MAX.
+    assert_eq!(classify_placement(&affine([[0.0; 3]; 3], zero)), Err(PlacementReason::ScaleOutOfRange { scale: 0.0 }));
+    match classify_placement(&affine(scaled(1e-310), zero)) {
+        Err(PlacementReason::ScaleOutOfRange { scale }) => assert!(scale > 0.0 && scale < f64::MIN_POSITIVE),
         other => panic!("{other:?}"),
     }
-    match classify_placement(&affine(scaled(1e200), zero)) {
-        Err(PlacementReason::ScaleOutOfRange { scale_sq }) => assert_eq!(scale_sq, f64::INFINITY),
-        other => panic!("{other:?}"),
-    }
-    // Just above the floor: a scale of 2^-511 (s² = 2^-1022) is a similarity.
-    let tiny = f64::from_bits(512 << 52); // 2^-511
-    let sim = classify_placement(&affine(scaled(tiny), zero)).unwrap();
-    assert_eq!(sim.scale(), tiny);
+    // A proper rotation with entries of magnitude 2/3 and 1/3 times 1.35 f64::MAX: every entry
+    // is finite, the scale is not.
+    let (a, b) = (f64::MAX * 0.9, f64::MAX * 0.45);
+    let huge = [[-a, -a, b], [-a, b, -a], [b, -a, -a]];
+    assert_eq!(classify_placement(&affine(huge, zero)), Err(PlacementReason::ScaleOutOfRange { scale: f64::INFINITY }));
+    // The smallest normal scale is accepted: 2^-1022 exactly.
+    let floor = f64::MIN_POSITIVE;
+    let sim = classify_placement(&affine(scaled(floor), zero)).unwrap();
+    assert_eq!(sim.scale(), floor);
     assert_eq!(sim.rotation(), I3);
+}
+
+/// The decisions are made on `L 2^-e`, so extreme scales get the reasons of the spec, and a
+/// valid similarity of any representable scale is placed.
+#[test]
+fn classify_extreme_scales() {
+    let zero = [0.0; 3];
+    let diag = |x: f64, z: f64| [[x, 0.0, 0.0], [0.0, x, 0.0], [0.0, 0.0, z]];
+    for (x, z) in [(1e200, 2e200), (1e-160, 2e-160), (1e-310, 2e-310)] {
+        match classify_placement(&affine(diag(x, z), zero)) {
+            Err(PlacementReason::NonUniformScale { ratios }) => {
+                for (r, want) in ratios.iter().zip([0.5, 0.5, 2.0]) {
+                    assert!((r - want).abs() <= 4.0 * f64::EPSILON, "{x}: {ratios:?}");
+                }
+            }
+            other => panic!("{x}: {other:?}"),
+        }
+    }
+    for k in [1e200, 1e-160, f64::MAX] {
+        match classify_placement(&affine(scaled(-k), zero)) {
+            Err(PlacementReason::Improper { det }) => assert!((det + 1.0).abs() < 1e-15, "{k}: {det}"),
+            other => panic!("{k}: {other:?}"),
+        }
+    }
+    for k in [1e200, 1e-160, f64::MAX] {
+        let t = [1.0, 2.0, 3.0];
+        let sim = classify_placement(&affine(RZ90.map(|r| r.map(|x| k * x)), t)).unwrap();
+        assert!(!sim.is_rigid());
+        // The mean of the squared column norms and its root round, so within a few ulps.
+        assert!((sim.scale() / k - 1.0).abs() <= 4.0 * f64::EPSILON, "{k}: {}", sim.scale());
+        for (r, w) in sim.rotation().iter().flatten().zip(RZ90.iter().flatten()) {
+            assert!((r - w).abs() <= 4.0 * f64::EPSILON, "{k}: {:?}", sim.rotation());
+        }
+        assert_eq!(sim.translation(), t);
+        let s2 = classify_placement(&affine(scaled(k), t)).unwrap();
+        assert!((s2.scale() / k - 1.0).abs() <= 4.0 * f64::EPSILON, "{k}: {}", s2.scale());
+    }
 }
 
 #[test]
@@ -376,12 +413,12 @@ fn reason_codes_and_display() {
         (PlacementReason::NotOrthonormal { residual: 0.5 }, "NotOrthonormal", "NotOrthonormal (residual 5e-1)"),
         (PlacementReason::Improper { det: -1.0 }, "Improper", "Improper (det -1)"),
         (
-            PlacementReason::NonUniformScale { scale_sq: [1.0, 1.0, 4.0] },
+            PlacementReason::NonUniformScale { ratios: [0.5, 0.5, 2.0] },
             "NonUniformScale",
-            "NonUniformScale (squared column norms 1, 1, 4)",
+            "NonUniformScale (squared column norms / mean 0.5, 0.5, 2)",
         ),
         (PlacementReason::NonFinite, "NonFinite", "NonFinite"),
-        (PlacementReason::ScaleOutOfRange { scale_sq: 0.0 }, "ScaleOutOfRange", "ScaleOutOfRange (s^2 0e0)"),
+        (PlacementReason::ScaleOutOfRange { scale: 0.0 }, "ScaleOutOfRange", "ScaleOutOfRange (scale 0e0)"),
     ] {
         assert_eq!(r.code(), code);
         assert_eq!(r.to_string(), text);
@@ -467,13 +504,81 @@ fn depth_limit() {
     let lim = FlattenLimits { max_depth: 2, ..FlattenLimits::default() };
     assert_eq!(flatten_with(&chain(1), &lim).unwrap().instances().len(), 1);
     assert_eq!(flatten_with(&chain(2), &lim).unwrap_err(), FlatError::TooDeep { depth: 3 });
-    // A cycle longer than the depth limit is reported as TooDeep.
+    // A cycle is found before the walk, whatever the depth limit.
     let long = AssemblyTree {
         nodes: vec![asm(vec![child("a", 1)]), asm(vec![child("b", 2)]), asm(vec![child("c", 1)])],
         root: 0,
     };
-    assert_eq!(flatten_with(&long, &lim).unwrap_err(), FlatError::TooDeep { depth: 3 });
-    assert!(matches!(flatten(&long).unwrap_err(), FlatError::AssemblyCycle { .. }));
+    for e in [flatten_with(&long, &lim).unwrap_err(), flatten(&long).unwrap_err()] {
+        assert_eq!(cycle_labels(&e), ["a", "b", "c"]);
+    }
+}
+
+fn cycle_labels(e: &FlatError) -> Vec<String> {
+    match e {
+        FlatError::AssemblyCycle { instance_path } => labels_of(instance_path),
+        other => panic!("expected AssemblyCycle, got {other:?}"),
+    }
+}
+
+/// REQ-003: a cycle fails even where nothing places it.
+#[test]
+fn unreachable_cycles() {
+    // The root places a body; node 2 places itself and nothing places node 2.
+    let self_loop = AssemblyTree {
+        nodes: vec![asm(vec![child("a", 1)]), body(), asm(vec![child("s", 2), child("t", 1)])],
+        root: 0,
+    };
+    assert_eq!(cycle_labels(&flatten(&self_loop).unwrap_err()), ["s"]);
+    // Nodes 2 and 3 place each other; nothing places either.
+    let two = AssemblyTree {
+        nodes: vec![asm(vec![child("a", 1)]), body(), asm(vec![child("p", 3)]), asm(vec![child("q", 2)])],
+        root: 0,
+    };
+    assert_eq!(cycle_labels(&flatten(&two).unwrap_err()), ["p", "q"]);
+    // An acyclic unreachable part is only counted.
+    let fine = AssemblyTree {
+        nodes: vec![asm(vec![child("a", 1)]), body(), asm(vec![child("p", 3)]), asm(vec![child("q", 1)])],
+        root: 0,
+    };
+    assert_eq!(flatten(&fine).unwrap().unreachable_nodes(), 2);
+    // An unreachable cycle of 300 assemblies: the error keeps the last 256 labels.
+    let mut nodes = vec![asm(vec![child("a", 1)]), body()];
+    for i in 0..300 {
+        let next = 2 + (i + 1) % 300;
+        nodes.push(asm(vec![child(&format!("c{i:03}"), next)]));
+    }
+    let labels = cycle_labels(&flatten(&AssemblyTree { nodes, root: 0 }).unwrap_err());
+    assert_eq!(labels.len(), 256);
+    assert_eq!(labels.first().map(String::as_str), Some("c044"));
+    assert_eq!(labels.last().map(String::as_str), Some("c299"));
+}
+
+/// Several bad nodes: the smallest unknown index and the smallest repeated label are reported,
+/// whatever the order of the nodes.
+#[test]
+fn pre_walk_errors_do_not_depend_on_order() {
+    let bad_a = asm(vec![child("x", 9)]);
+    let bad_b = asm(vec![child("y", 7)]);
+    let nodes = vec![asm(vec![child("r", 1)]), body(), bad_a.clone(), bad_b.clone()];
+    let swapped = vec![asm(vec![child("r", 1)]), body(), bad_b, bad_a];
+    for n in [nodes, swapped] {
+        assert_eq!(flatten(&AssemblyTree { nodes: n, root: 0 }).unwrap_err(), FlatError::UnknownNode { index: 7 });
+    }
+    let dup_m = asm(vec![child("m", 1), child("m", 1)]);
+    let dup_k = asm(vec![child("k", 1), child("k", 1)]);
+    let nodes = vec![asm(vec![child("r", 1)]), body(), dup_m.clone(), dup_k.clone()];
+    let swapped = vec![asm(vec![child("r", 1)]), body(), dup_k, dup_m];
+    for n in [nodes, swapped] {
+        assert_eq!(
+            flatten(&AssemblyTree { nodes: n, root: 0 }).unwrap_err(),
+            FlatError::DuplicateLabel { label: label("k") }
+        );
+    }
+    // An unknown target is reported before a repeated label, in either order.
+    let nodes =
+        vec![asm(vec![child("r", 1)]), body(), asm(vec![child("k", 1), child("k", 1)]), asm(vec![child("z", 5)])];
+    assert_eq!(flatten(&AssemblyTree { nodes, root: 0 }).unwrap_err(), FlatError::UnknownNode { index: 5 });
 }
 
 #[test]

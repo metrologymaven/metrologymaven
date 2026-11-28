@@ -14,7 +14,7 @@ pub mod model;
 pub use flat::{
     classify_placement, flatten, flatten_with, AsmNode, AssemblyTree, EmptyReason, FlatError, FlattenLimits,
     FlattenPlan, FrameParent, FrameSpec, Occurrence, Placement, PlacementError, PlacementReason, Rejected,
-    COMPONENT_COST, INSTANCE_COST, MAX_ASSEMBLY_DEPTH, MAX_OCCURRENCES, MAX_PLAN_BYTES, MIN_SCALE_SQ, REJECTED_COST,
+    COMPONENT_COST, INSTANCE_COST, MAX_ASSEMBLY_DEPTH, MAX_OCCURRENCES, MAX_PLAN_BYTES, MIN_SCALE, REJECTED_COST,
     UNIFORM_SCALE_TOL,
 };
 pub use model::{
