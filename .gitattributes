@@ -240,3 +240,6 @@ fixtures/io/cad/iges/sect/** -text
 crates/fid-stats/src/spc_constants_normal_v1.json -text
 # QUAL.VAP.TPL golden renders (Markdown and stored-ZIP .odt): compared byte for byte.
 fixtures/qual/vap/tpl/golden/** -text
+# ALN.DATUM.SYS.FIXT corpus: point files and canonical JSON digested byte for byte (truths.txt,
+# corpus.json, make_datum_fixtures.py --check); never convert line endings.
+fixtures/aln/datum/sys/fixt/** -text
