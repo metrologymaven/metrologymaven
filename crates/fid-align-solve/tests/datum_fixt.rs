@@ -182,7 +182,7 @@ fn block_abc_noisy_is_block_abc_plus_normal_noise() {
             let d = sigma * standard_normal(nseed, (4 << 32) | (16 + fi as u64), i as u64).unwrap();
             let mut p = s.p;
             for (pk, nk) in p.iter_mut().zip(s.n) {
-                *pk = *pk + d * nk;
+                *pk += d * nk;
             }
             assert_eq!(*pb, noisy.transform.apply(p));
             moved += usize::from(pa != pb);

@@ -359,8 +359,8 @@ impl Transform {
         let mut out = [0.0; 3];
         for (k, o) in out.iter_mut().enumerate() {
             let mut acc = self.r[3 * k] * p[0];
-            acc = acc + self.r[3 * k + 1] * p[1];
-            acc = acc + self.r[3 * k + 2] * p[2];
+            acc += self.r[3 * k + 1] * p[1];
+            acc += self.r[3 * k + 2] * p[2];
             *o = acc + self.t[k];
         }
         out
@@ -373,8 +373,8 @@ impl Transform {
         let mut out = [0.0; 3];
         for (k, o) in out.iter_mut().enumerate() {
             let mut acc = self.r[k] * v[0];
-            acc = acc + self.r[3 + k] * v[1];
-            acc = acc + self.r[6 + k] * v[2];
+            acc += self.r[3 + k] * v[1];
+            acc += self.r[6 + k] * v[2];
             *o = acc;
         }
         out
@@ -612,7 +612,7 @@ pub fn measured_points(seed: u64, case: &CaseDef, index: u64, feat: &Feature) ->
         if let Some((sigma, nseed)) = case.noise {
             let d = sigma * standard_normal(nseed, stream_id(case.stream_case, NOISE_SLOT + index), i as u64)?;
             for (pk, nk) in p.iter_mut().zip(s.n) {
-                *pk = *pk + d * nk;
+                *pk += d * nk;
             }
         }
         let m = tf.apply(p);
@@ -1299,8 +1299,8 @@ fn check_transform(file: &str, v: &Jv, checks: &mut usize) -> Result<Transform, 
     for i in 0..3 {
         for j in 0..3 {
             let mut acc = r[i] * r[j];
-            acc = acc + r[3 + i] * r[3 + j];
-            acc = acc + r[6 + i] * r[6 + j];
+            acc += r[3 + i] * r[3 + j];
+            acc += r[6 + i] * r[6 + j];
             let e = acc - if i == j { 1.0 } else { 0.0 };
             worst = num("frame.orth", f::total_max(worst, e.abs()))?;
             *checks += 1;
