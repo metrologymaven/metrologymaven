@@ -503,12 +503,11 @@ fn nearest_param(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<f64> {
     if !l.is_finite() {
         return None;
     }
-    Some(if l <= 0.0 {
-        0.0
-    } else if l >= 1.0 {
-        1.0
-    } else {
-        l
+    // Into [0, 1], in total order (no f64 min/max).
+    Some(match (l.total_cmp(&0.0), l.total_cmp(&1.0)) {
+        (Ordering::Greater, Ordering::Less) => l,
+        (Ordering::Greater, _) => 1.0,
+        _ => 0.0,
     })
 }
 

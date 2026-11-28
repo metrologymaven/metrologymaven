@@ -307,7 +307,7 @@ fn source_string(src: SilhouetteSource) -> String {
 
 #[test]
 fn reference_cases() {
-    let st = vec![origin_station()];
+    let st = [origin_station()];
     for c in cases() {
         let (mesh, cloud);
         let (view, params) = if c.kind == "mesh" {
@@ -519,9 +519,9 @@ fn arc_path_mesh_and_cloud() {
         if s.s_arc() <= len {
             valid += 1;
             let um = uv(s, hm.point().unwrap())[0];
-            assert!(um <= e + 1e-15 && um >= e - sag - 1e-15, "mesh u {um:e} at {}", s.s_arc());
+            assert!((e - sag - 1e-15..=e + 1e-15).contains(&um), "mesh u {um:e} at {}", s.s_arc());
             let uc = uv(s, hc.point().unwrap())[0];
-            assert!(uc <= e + 1e-15 && uc >= e - w * w / (r + e) - 1e-15, "cloud u {uc:e} at {}", s.s_arc());
+            assert!((e - w * w / (r + e) - 1e-15..=e + 1e-15).contains(&uc), "cloud u {uc:e} at {}", s.s_arc());
             close(hm.silhouette().unwrap().u(), um, 1e-15, "reported u");
         } else {
             assert!(s.s_arc() > len + 0.2e-3);
@@ -645,7 +645,7 @@ fn one_triangle() -> Mesh {
 
 #[test]
 fn parameters_are_refused_when_they_cannot_apply() {
-    let st = vec![origin_station()];
+    let st = [origin_station()];
     let mesh = one_triangle();
     let cloud = PointCloud::from_points(frame(), &[[0.0; 3], [1.0, 0.0, 0.0]]).unwrap();
     // w on a mesh (cut exactly) and any other parameter are refused.
@@ -697,7 +697,7 @@ fn parameters_are_refused_when_they_cannot_apply() {
 /// same way as an ID that was never registered.
 #[test]
 fn look_alike_ids_are_unknown() {
-    let st = vec![origin_station()];
+    let st = [origin_station()];
     let mesh = one_triangle();
     for bad in [
         "\u{feff}projected_silhouette",
@@ -717,7 +717,7 @@ fn look_alike_ids_are_unknown() {
 
 #[test]
 fn degenerate_and_empty_actuals_are_refused() {
-    let st = vec![origin_station()];
+    let st = [origin_station()];
     let v = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     for tris in [vec![], vec![[0, 0, 1], [1, 2, 2], [2, 0, 2]]] {
         let m = Mesh::from_points(frame(), &v, &tris).unwrap();
@@ -747,7 +747,7 @@ fn degenerate_and_empty_actuals_are_refused() {
 
 #[test]
 fn out_of_range_data_is_refused_by_the_index() {
-    let st = vec![origin_station()];
+    let st = [origin_station()];
     let v = [[0.0, 0.0, 0.0], [1e200, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let m = Mesh::from_points(frame(), &v, &[[0, 1, 2]]).unwrap();
     let err = extract_edge(&ActualView::Mesh(&m), &st, PROJECTED_SILHOUETTE, &mesh_params(1.0)).unwrap_err();
