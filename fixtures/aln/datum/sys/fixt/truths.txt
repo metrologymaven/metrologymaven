@@ -1,0 +1,23 @@
+# ALN.DATUM.SYS.FIXT reference truths, written by make_datum_fixtures.py (do not edit)
+corpus format=DatumAlignFixture version=1 generator=aln.datum.sys.fixt@1.0.0 seed=1 cases=4
+case block_abc streams=1 geometry=1 free=- noise=none sigma=0000000000000000 seed=0
+transform block_abc q=3feffe6ef650d09b,bf92075f4b509123,3f7e7621fee5739a,3f70f49ecedd362b r=3feffed026fafb8e,bf817d160dbf40e4,3f8e283832a9ab6a,3f806a7e92ebcbd2,3feffaa3fa25fe31,3fa20e8f4ff11223,bf8ec11047fd3e04,bfa1fe6b630234eb,3feffa03dfed75ff t=bf772c37976b6788,bf76b3cd48fc5763,3f30bd171d7f4393
+datum block_abc A plane count=256 points=sha256:40ef2052969018c475cbfa2fcadabbf37a65a99a6be8fee313c255543e4c05c5
+datum block_abc B plane count=256 points=sha256:8e7dc9998add3364d039d2f04c8cfa62fd7945c8994874b0721c1e491db2abb1
+datum block_abc C plane count=256 points=sha256:cb093834d621a612122858db7ef11017fc7713dc61bd08ebb4f927ac7d23e0e0
+core block_abc sha256:c2b118dbfbf778b138bd383b16a1dda26f57b6ef2172db2cfeec8001985c079e
+case plate_bore streams=2 geometry=2 free=rz noise=none sigma=0000000000000000 seed=0
+transform plate_bore q=3feffed7f4f56d91,bf6e6171633e9fd1,bf83e23bd5ae08ec,bf8b09aa05d37fd5 r=3feffb9998f5f4f6,3f9b1b90876cc9bd,bf93c7d87da966fc,bf9af5cf3ec847c3,3feffceb460ab9ed,3f7f6d268f93fa9c,3f93fb2f46a70d46,bf7d538a17408818,3feffe3af375eec5 t=3f68c8f2b39afe03,3f69af06e10a195c,3f576a7667feb421
+datum plate_bore A plane count=292 points=sha256:b420d9c3298440e6b5d393271089576f28a2ec2252700e4f5ef5367b6ef5c91a
+datum plate_bore B cylinder count=256 points=sha256:8f224aa3965b5449a3476eab4b4769b255fd61c184281b85c12318db5a2daedf
+core plate_bore sha256:21fd1bf4bf7976bd22294466d08ebee3cdb6cde5455be24c252f26a68d26457b
+case shaft_face streams=3 geometry=3 free=rz noise=none sigma=0000000000000000 seed=0
+transform shaft_face q=3fefffb6eb8e2627,3f803f05cbdd0862,bf650a003abb06ac,bf3afa7939950143 r=3fefffe39fc3b960,3f49a46da946afe6,bf7510a95dc8a10d,bf4c500990a12c16,3feffef759cd3dbb,bf903e52cb467510,3f7502f6ff2a2af5,3f903f6e9826c808,3feffedc657bcf72 t=bf6859a4d3c8e8f1,bf7371a07f4c1f55,3f70123a95936bed
+datum shaft_face A cylinder count=256 points=sha256:1fd71d94099559e03a48bfd0cfb567037400fe22ddbea6dbac08149686f2a932
+datum shaft_face B plane count=316 points=sha256:369cef0a5890142240435aea5db21fa28405237fb41b123a2e97dfef80d625e9
+core shaft_face sha256:5882b9172d9b082287dad79fe757e325a9db907e87dfbdc68ec45bffb26cfe51
+case block_abc_noisy streams=4 geometry=1 free=- noise=gaussian_normal sigma=3ec0c6f7a0b5ed8d seed=17
+transform block_abc_noisy q=3feffe6ef650d09b,bf92075f4b509123,3f7e7621fee5739a,3f70f49ecedd362b r=3feffed026fafb8e,bf817d160dbf40e4,3f8e283832a9ab6a,3f806a7e92ebcbd2,3feffaa3fa25fe31,3fa20e8f4ff11223,bf8ec11047fd3e04,bfa1fe6b630234eb,3feffa03dfed75ff t=bf772c37976b6788,bf76b3cd48fc5763,3f30bd171d7f4393
+datum block_abc_noisy A plane count=256 points=-
+datum block_abc_noisy B plane count=256 points=-
+datum block_abc_noisy C plane count=256 points=-
