@@ -465,7 +465,8 @@ fn ac4_unknown_method_is_refused() {
     let p = params(0.003);
     for bad in [
         "tangency_break",
-        "projected_silhouette",
+        // SCAN.EDGE.EST.SILH registered projected_silhouette; D-028 option B is not a method.
+        "curvature_threshold",
         "",
         "\u{feff}mesh_free_boundary",
         "mesh_free_boundary\n",
@@ -552,7 +553,8 @@ fn ac5_thread_invariance() {
 #[test]
 fn registry_is_sorted_and_free_boundary_is_d0() {
     let ids: Vec<&str> = method_ids().collect();
-    assert_eq!(ids, [MESH_FREE_BOUNDARY]);
+    // SCAN.EDGE.EST.SILH registered projected_silhouette after it (sorted).
+    assert_eq!(ids, [MESH_FREE_BOUNDARY, fid_scan_edge::PROJECTED_SILHOUETTE]);
     for w in ids.windows(2) {
         assert!(w[0] < w[1]);
     }

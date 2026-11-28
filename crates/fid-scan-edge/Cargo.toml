@@ -1,6 +1,6 @@
 [package]
 name = "fid-scan-edge"
-description = "Metrology Maven scan edge analysis: synthetic rounded, chamfered and burred edge fixtures with analytic tangency and silhouette truths (SCAN.EDGE.EST.EFIX, test support behind the `testkit` feature); nominal edge chains and station frames on exact CAD (SCAN.EDGE.NOMEDGE); the edge extraction interface and the mesh free-boundary method (SCAN.EDGE.MESHBND)"
+description = "Metrology Maven scan edge analysis: synthetic rounded, chamfered and burred edge fixtures with analytic tangency and silhouette truths (SCAN.EDGE.EST.EFIX, test support behind the `testkit` feature); nominal edge chains and station frames on exact CAD (SCAN.EDGE.NOMEDGE); the edge extraction interface and the mesh free-boundary method (SCAN.EDGE.MESHBND); the projected-silhouette edge method (SCAN.EDGE.EST.SILH)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,8 @@ repository.workspace = true
 # fid-geo-cad (SCAN.EDGE.NOMEDGE: the B-rep faces, coedges and edges a nominal edge names)
 # and fid-geo-nurbs (SCAN.EDGE.NOMEDGE: exact curve and surface evaluation and inversion),
 # fid-geo-index (SCAN.EDGE.MESHBND: the GEO.INDEX.BVH sphere query over free boundary edges)
-# and fid-types (SCAN.EDGE.MESHBND: the shared determinism class of an edge method).
+# and fid-types (SCAN.EDGE.MESHBND: the shared determinism class of an edge method);
+# SCAN.EDGE.EST.SILH uses the same crates (the BVH sphere query and the GEO.INDEX.KDTREE box query).
 [dependencies]
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-index = { path = "../fid-geo-index" }

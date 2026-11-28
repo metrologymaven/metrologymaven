@@ -17,14 +17,20 @@
 //!   and the method `mesh_free_boundary`: the crossing of each station's normal plane with the
 //!   nearest free boundary edge of a mesh within a search distance, else `NO_MATCH`.
 //!
-//! The edge-estimation methods (`SCAN.EDGE.EST.TANG`, `SCAN.EDGE.EST.SILH`) and their default
+//! * `SCAN.EDGE.EST.SILH`: [`est::silh`], the edge method `projected_silhouette` (D-028
+//!   option C): the outermost point of the actual mesh's exact cut, or of the cloud samples in a
+//!   slab, in each station's normal plane within the search distance.
+//!
+//! The tangency-break method (`SCAN.EDGE.EST.TANG`) and the default method per data kind
 //! (`SCAN.EDGE.EST.DEFS`) are not built yet.
 
+pub mod est;
 pub mod extract;
 pub mod nominal;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
+pub use est::silh::{ProjectedSilhouette, SilhouettePoint, PROJECTED_SILHOUETTE};
 pub use extract::{
     extract_edge, ActualView, EdgeHit, EdgeMethod, ExtractError, HitStatus, MethodParams, MESH_FREE_BOUNDARY,
 };

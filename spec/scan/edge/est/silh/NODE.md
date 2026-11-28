@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-scan-edge]
 satisfies: [REQ-SCAN.EDGE.EST-001, REQ-SCAN.EDGE.EST-002, REQ-SCAN.EDGE.EST-003, REQ-SCAN.EDGE.EST-004]
 covers: [GOM.SRF.06, PW.CMP.04]
 depends_on: [SCAN.EDGE.MESHBND, SCAN.EDGE.NOMEDGE, SCAN.EDGE.EST.EFIX, GEO.INDEX.KDTREE, GEO.INDEX.BVH]
@@ -70,7 +71,13 @@ EFIX `est_*_wrapped` set (CC0).
 
 ## Open questions
 
-- None.
+- **Built (2026-11-28, `fid-scan-edge` module `est::silh`).** Choices made where the text left room, for review:
+  - **Default slab half-width.** The Design gives `slab_half_width_m` a default of "spacing/2", but a `GEO.TYPES` point cloud carries no sample spacing, so the build refuses a cloud without `w` (`scan.edge.bad_parameter`, fault `missing`) instead of guessing one. Proposal: define the spacing the default derives from (a cloud attribute, or a stated nearest-neighbour statistic), then make `w` optional again.
+  - **"Within distance s".** REQ-001 selects "the triangles within distance s of p" and returns the cut point with the largest u. The build keeps only the part of each triangle's cut that lies within s (decided exactly), clipping a cut segment where it leaves the search sphere, so that every hit lies within the search distance as REQ-SCAN.EDGE.EST-001 asks. A hit whose point is such a clip point is flagged `search_limited`, because the silhouette may then lie beyond s. Proposal: say this in REQ-001.
+  - **Tie order inside a triangle.** "Then lowest u-order endpoint" is read as the first cut point in a fixed per-triangle order: corner 0, edge 0-1, corner 1, edge 1-2, corner 2, edge 2-0. For a triangle that lies in the plane, its edges are taken in order 0-1, 1-2, 2-0. Tie counts are reported. Proposal: state the order in REQ-001.
+  - **w on meshes.** REQ-004 says every hit records w, but meshes are cut exactly (Scope). The build refuses `w` on a mesh (`scan.edge.unsupported_param`) and records the slab width as absent (`None`) on mesh hits. Proposal: REQ-004 "and w for cloud actuals".
+  - **REQ-005 / AC-3 tolerance.** It holds at the EFIX fixtures' own four stations on all four wrapped noisy clouds (largest 2.24 sigma). But a silhouette is the maximum over the slab's samples, so its outward bias grows with the number of samples: on a denser 22-station set, 1 of 88 hits lies 3.24 sigma out (`est_chamfer05_wrapped`, two sample rows in the slab). Proposal: state the noisy-cloud tolerance as a quantile of the maximum of the slab's sample count, or keep 3 sigma only at the fixture stations [unverified].
+  - **Work budget.** At most 65 536 candidates per station (`MAX_SILHOUETTE_CANDIDATES_PER_STATION`), a provisional engineering bound [unverified], per station so it does not depend on how the caller splits the input. This is above the free-boundary method's 4096 because a station sees a 2D set of triangles or samples. Clip points are found by at most 80 bisection steps.
 
 ## Children
 
