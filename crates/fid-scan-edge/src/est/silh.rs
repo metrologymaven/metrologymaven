@@ -81,7 +81,8 @@
 //! bound [unverified]: a station with more is refused (`scan.edge.work_budget`) before any is
 //! tested, so the work is linear in the number of stations and whether a station is refused never
 //! depends on how the caller splits the stations into calls. Per candidate the work is constant
-//! (at most two clips of [`CLIP_STEPS`] steps each). No recursion, no unbounded loop.
+//! (at most six clips of [`CLIP_STEPS`] steps each: two per cut segment, three segments for a
+//! triangle lying in the plane). No recursion, no unbounded loop.
 //!
 //! # Determinism (REQ-004, D0, KNP-1)
 //!
@@ -207,6 +208,11 @@ impl SilhouettePoint {
     }
     /// Whether the chosen point is where a mesh cut leaves the search sphere, so the
     /// silhouette may lie beyond the search distance.
+    ///
+    /// A sufficient signal, not a necessary one: `false` does not prove that the silhouette lies
+    /// within the search distance, because a cut can leave the sphere at a lower `u` while a
+    /// vertex inside wins, and the cut may come back beyond the sphere with a larger `u`. Cloud
+    /// hits never set it (a cloud has no cut to clip).
     pub fn search_limited(&self) -> bool {
         matches!(self.source, SilhouetteSource::Triangle { kind: CutKind::SearchBoundary, .. })
     }
