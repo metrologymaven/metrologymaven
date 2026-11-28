@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-geo-cad]
+built_pr: 699
 satisfies: [REQ-GEO.CAD.ASSY-001, REQ-GEO.CAD.ASSY-003]
 covers: []
 depends_on: [GEO.CAD.ASSY.MODEL, GEO.FRAME.XFORM, GEO.FRAME.TREE]
