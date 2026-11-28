@@ -849,27 +849,56 @@ fn pinned_constants() {
     assert_eq!(VectorProvisional::RankThreshold.code(), "rank_threshold");
 }
 
-#[test]
-fn the_inner_solvers_refusal_passes_through() {
-    // The panel shrunk to about 2 mm and moved 100 km from the frame origin: the rank check
-    // (centroid pivot) passes, but the inner solve's rotations pivot at the frame origin and its
-    // column-scaled Jacobian exceeds the condition limit, which is reported, not worked around.
+/// The AC-1 panel shrunk by `scale` and moved `offset` metres along +x from the frame origin,
+/// with its hits transformed the same way (so an exact rigid solution still exists).
+fn far_panel(scale: f64, offset: f64) -> (Vec<VectorPoint>, Vec<V3>) {
     let c = case("exact6");
     let pts: Vec<VectorPoint> = c
         .points
         .iter()
         .map(|p| VectorPoint {
-            nominal: [p.nominal[0] * 1e-3 + 1e8, p.nominal[1] * 1e-3, p.nominal[2] * 1e-3],
+            nominal: [p.nominal[0] * scale + offset, p.nominal[1] * scale, p.nominal[2] * scale],
             ..p.clone()
         })
         .collect();
-    let hits: Vec<V3> = pts.iter().map(|p| [p.nominal[0] + 1e-6, p.nominal[1], p.nominal[2] + 2e-6]).collect();
+    let hits: Vec<V3> = c.hits.iter().map(|h| [h[0] * scale + offset, h[1] * scale, h[2] * scale]).collect();
+    (pts, hits)
+}
+
+fn far_run(scale: f64, offset: f64) -> Result<VectorOutput, VectorError> {
+    let (pts, hits) = far_panel(scale, offset);
     let provider = HitProvider::new(&pts, &hits).unwrap();
-    let err =
-        solve_vector_points(&pts, &provider, &VectorParams::new(1e-2, 10).unwrap(), &Rigid::IDENTITY).unwrap_err();
-    assert_eq!(err.code(), "solver_ill_conditioned", "{err}");
-    assert_eq!(err.iteration(), Some(1));
-    assert!(matches!(err, VectorError::Solver { iteration: 1, .. }));
+    solve_vector_points(&pts, &provider, &VectorParams::new(1e-2, 10).unwrap(), &Rigid::IDENTITY)
+}
+
+#[test]
+fn a_small_panel_100_km_from_the_origin_still_converges() {
+    // About 2 mm at 1e5 m: the inner solve's column-scaled condition is about 1.4e9.
+    let out = far_run(1e-3, 1e5).unwrap();
+    assert_eq!(out.status(), VectorStatus::Converged);
+    let cond = out.iterations()[1].inner.unwrap().cond;
+    assert!((1e9..2e9).contains(&cond), "{cond:e}");
+    for (r, p) in out.points().iter().zip(&case("exact6").points) {
+        if p.locked {
+            assert!(r.deviation_m.unwrap().abs() <= LOCKED_TOL, "{}", p.name);
+        }
+    }
+}
+
+#[test]
+fn the_inner_solvers_refusals_pass_through() {
+    // The rank check (centroid pivot) passes in every case below, but the inner solve's
+    // rotations pivot at the frame origin. The panel is about 2 mm; distances are along +x.
+    for (offset, code) in [
+        (3e7, "solver_iteration_limit"), // 30,000 km: the step never meets the step tolerance
+        (1e8, "solver_ill_conditioned"), // 100,000 km: condition above 1e12
+        (1e9, "solver_rank_deficient"),  // 1,000,000 km: numerical rank 4
+    ] {
+        let err = far_run(1e-3, offset).unwrap_err();
+        assert_eq!(err.code(), code, "{offset:e}: {err}");
+        assert_eq!(err.iteration(), Some(1));
+        assert!(matches!(err, VectorError::Solver { iteration: 1, .. }), "{offset:e}");
+    }
 }
 
 // ------------------------------------------------------------------ non-finite values in the run

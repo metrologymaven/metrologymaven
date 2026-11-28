@@ -56,8 +56,13 @@
 //!
 //! The inner solve's rotations pivot at the parent-frame origin (the parameterisation above),
 //! while the rank check pivots at the centroid. A part very far from the frame origin compared
-//! with its extent (in the tests, 2 mm at 100 km) is therefore refused by the inner solver's
-//! condition limit (`solver_ill_conditioned`), never worked around.
+//! with its extent can therefore pass the rank check and still be refused by the inner solver,
+//! never worked around. In the tests, a panel of about 2 mm converges at `1e5` m (100 km;
+//! column-scaled condition about `1.4e9`), ends as `solver_iteration_limit` at `3e7` m
+//! (30,000 km), as `solver_ill_conditioned` at `1e8` m (100,000 km) and as
+//! `solver_rank_deficient` at `1e9` m; distances in between are not tested. Because the rank
+//! check is scaled, such a case is reported under the solver's code, not as
+//! `rps_dof_mismatch`, which the unscaled rule of REQ-003 would give.
 //!
 //! # Threshold resolution
 //!
@@ -102,7 +107,9 @@
 //! (`provider_error`, with the point and iteration), an exclusion reason `not_locked`
 //! (`bad_exclusion_reason`: it would read as an unlocked point), a NaN or infinity in a
 //! counterpart, moved point, deviation or objective (`nan_in_iteration`), the inner solver's
-//! refusals (`solver_*`; a non-finite value in it is `nan_in_iteration`), and every upstream
+//! refusals (`solver_iteration_limit`, `solver_rank_deficient`, `solver_ill_conditioned`; a
+//! non-finite value inside it, including an overflowing moved point in its residuals, is
+//! `nan_in_iteration`; any other `fid-num` refusal inside it is `numeric`), and every upstream
 //! refusal under its own code.
 //!
 //! # Determinism (REQ-008)
@@ -110,8 +117,11 @@
 //! D0 ([`VECTOR_DETERMINISM`]): single-threaded, fixed schedule, index order, fixed-order
 //! reductions, one IEEE operation at a time (no FMA, no `f64::min`/`max`, no hash
 //! containers). Work is bounded: at most [`MAX_VECTOR_ITERATIONS`] solves of at most
-//! [`INNER_NLLS`]`.max_iter` steps over at most [`MAX_VECTOR_POINTS`] points. Nothing panics;
-//! buffers are reserved fallibly.
+//! [`INNER_NLLS`]`.max_iter` steps over at most [`MAX_VECTOR_POINTS`] points. Nothing panics.
+//! The per-point and per-iteration buffers are reserved fallibly (`try_reserve_exact`), and the
+//! inner driver reserves its own the same way; the remaining allocations are small and not
+//! fallible: the exclusion reasons copied into the result, the copy of the history attached to
+//! the diagnostics, the boxed solver error and the error and display strings.
 //!
 //! # Performance
 //!
@@ -159,7 +169,9 @@ pub const MAX_POINT_NAME_BYTES: usize = 128;
 /// A singular value below this times the largest does not count towards the rank (REQ-003),
 /// `[unverified]`.
 pub const RPS_RANK_REL: f64 = 1e-9;
-/// The largest accepted `| |d| - 1 |` of a nominal vector.
+/// The largest accepted `| |d| - 1 |` of a nominal vector, `[unverified]`: not calibrated
+/// against real vector-point data (a vector is used as given, not renormalised, so a deviation
+/// is off by at most this relative amount).
 pub const UNIT_VECTOR_TOL: f64 = 1e-12;
 /// The absolute part of the threshold resolution floor, metres.
 pub const THRESHOLD_FLOOR_M: f64 = 1e-15;
@@ -167,9 +179,10 @@ pub const THRESHOLD_FLOOR_M: f64 = 1e-15;
 /// largest coordinate magnitude of the nominal positions and moved counterparts.
 pub const THRESHOLD_REL: f64 = 1.0 / 17_592_186_044_416.0;
 /// The inner solve's configuration, pinned: undamped Gauss-Newton (REQ-002), at most 100 steps,
-/// stopping on a zero residual, a gradient below `1e-10 |r|` (a least-squares optimum) or a
+/// stopping on a zero residual, a gradient below `1e-10 |r|` (a least-squares optimum), a
 /// scaled step below `1e-6 (|d p| + 1e-6)` (an exactly determined system at its rounding
-/// floor); rank and condition limits as the driver's defaults. The step tolerance is
+/// floor), or a predicted and an actual cost reduction both at most `1e-14` times the cost
+/// (`tol_cost`, the driver's cost test); rank and condition limits as the driver's defaults. The step tolerance is
 /// `[unverified]`: its absolute part (`1e-12`, in the units of the column-scaled step) is above
 /// the roughly `2^-53`-relative rounding of the residuals for coordinates up to a few hundred
 /// metres; a system whose conditioning amplifies that rounding past it ends as
@@ -279,7 +292,7 @@ impl<'a> HitProvider<'a> {
         }
         let mut order = reserve(map.len())?;
         order.extend(0..map.len());
-        order.sort_by_key(|&i| (map.get(i).copied(), i));
+        order.sort_unstable_by_key(|&i| (map.get(i).copied(), i));
         for w in order.windows(2) {
             if let [a, b] = *w {
                 if map.get(a) == map.get(b) {
@@ -705,7 +718,9 @@ impl VectorOutput {
         VECTOR_ALGORITHM_ID
     }
 
-    /// The convergence history (one row per solve).
+    /// The convergence history (one row per solve). Its `final_pose()` is the returned pose:
+    /// for a run stopped by the limit that is the last, non-converged pose, and `stopped_by()`
+    /// is then `limit(max_iterations)`, so read it together with [`VectorOutput::status`].
     pub fn history(&self) -> &ConvergenceHistory {
         &self.history
     }
@@ -804,7 +819,7 @@ fn check_points(points: &[VectorPoint]) -> Result<(), VectorError> {
     }
     let mut order = reserve(points.len())?;
     order.extend(0..points.len());
-    order.sort_by(|&a, &b| {
+    order.sort_unstable_by(|&a, &b| {
         let na = points.get(a).map(|p| p.name.as_bytes());
         let nb = points.get(b).map(|p| p.name.as_bytes());
         na.cmp(&nb).then(a.cmp(&b))
@@ -1071,8 +1086,16 @@ struct Inner<'a> {
     q: Vec<V3>,
     n: Vec<V3>,
     d: Vec<V3>,
-    /// The parameterisation's refusal, kept so that it is reported under its own code.
-    fault: Cell<Option<ConstrError>>,
+    /// Why `eval` refused, kept so that it is reported under its own code.
+    fault: Cell<Option<InnerFault>>,
+}
+
+/// A refusal inside the inner residual evaluation.
+enum InnerFault {
+    /// The parameterisation refused (`lock_parameterisation_singular`, ...).
+    Constraint(ConstrError),
+    /// A moved point overflowed at a trial pose.
+    MovedPoint,
 }
 
 impl<'a> Inner<'a> {
@@ -1091,8 +1114,13 @@ impl<'a> Inner<'a> {
     }
 
     fn fail(&self, error: ConstrError) -> NumError {
-        self.fault.set(Some(error));
+        self.fault.set(Some(InnerFault::Constraint(error)));
         NumError::Domain { op: OP, detail: "pose_parameterisation" }
+    }
+
+    fn overflow(&self) -> NumError {
+        self.fault.set(Some(InnerFault::MovedPoint));
+        NumError::Infinite { op: OP, index: None }
     }
 }
 
@@ -1118,7 +1146,7 @@ impl NllsProblem for Inner<'_> {
         let rows = r.iter_mut().zip(j.chunks_exact_mut(6));
         let pts = self.q.iter().zip(self.n.iter().zip(&self.d));
         for ((ri, ji), (q, (n, d))) in rows.zip(pts) {
-            let y = tr.apply_point(q).map_err(|_| NumError::Infinite { op: OP, index: None })?;
+            let y = tr.apply_point(q).map_err(|_| self.overflow())?;
             *ri = dot3(&sub(&y, n), d);
             let [g0, g1, g2] = lin.jacobian_rows(q).map_err(|e| self.fail(e))?;
             for (slot, (a, (b, c))) in ji.iter_mut().zip(g0.iter().zip(g1.iter().zip(&g2))) {
@@ -1140,7 +1168,10 @@ fn inner_solve(
         Ok(res) => res,
         Err(error) => {
             return Err(match prob.fault.take() {
-                Some(error) => VectorError::Constraint { iteration, error },
+                Some(InnerFault::Constraint(error)) => VectorError::Constraint { iteration, error },
+                Some(InnerFault::MovedPoint) => {
+                    VectorError::NanInIteration { iteration, point: None, op: "inner_moved" }
+                }
                 None => VectorError::Solver { iteration, error: Box::new(error) },
             })
         }
@@ -1271,12 +1302,13 @@ pub fn solve_vector_points(
     let report = build_report(points, &results)?;
     let mut excluded = reserve(cur.excluded.len())?;
     excluded.extend(cur.excluded.iter().map(|&i| i as u64));
-    let mut provisional = vec![
+    let mut provisional = reserve(5)?;
+    provisional.extend_from_slice(&[
         VectorProvisional::RankThreshold,
         VectorProvisional::InnerStopRule,
         VectorProvisional::ThresholdResolution,
         VectorProvisional::DefaultCondThreshold,
-    ];
+    ]);
     if params.basis() == ThresholdBasis::DefaultUnverified {
         provisional.push(VectorProvisional::DefaultChangeThreshold);
     }
