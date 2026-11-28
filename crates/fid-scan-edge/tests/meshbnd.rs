@@ -24,7 +24,8 @@ use fid_geo_index::BvhError;
 use fid_geo_types::{FrameRef, Mesh, PointCloud};
 use fid_scan_edge::extract::{
     extract_edge, free_boundary_edges, method_determinism, method_ids, plane_side, ActualView, Crossing, EdgeHit,
-    ExtractError, HitStatus, MethodParams, NoMatchReason, ParamFault, MAX_PARAMS, MESH_FREE_BOUNDARY, WORK_PER_ITEM,
+    ExtractError, HitStatus, MethodParams, NoMatchReason, ParamFault, MAX_CANDIDATES_PER_STATION, MAX_PARAMS,
+    MESH_FREE_BOUNDARY,
 };
 use fid_scan_edge::nominal::{stations, MaterialSide, NominalEdge, Station};
 use fid_types::Determinism;
@@ -51,6 +52,8 @@ fn file(rel: &str) -> &'static str {
             include_str!("../../../fixtures/scan/edge/meshbnd/cylinder_mesh.txt")
         }
         "fixtures/scan/mesh_closed_cube.txt" => include_str!("../../../fixtures/scan/mesh_closed_cube.txt"),
+        "fixtures/scan/mesh_fin.txt" => include_str!("../../../fixtures/scan/mesh_fin.txt"),
+        "fixtures/scan/mesh_fin.quality.txt" => include_str!("../../../fixtures/scan/mesh_fin.quality.txt"),
         other => panic!("unknown fixture {other}"),
     }
 }
@@ -489,15 +492,29 @@ fn ac4_unknown_method_is_refused() {
 }
 
 /// AC-5: the same inputs split over 1 and 16 threads give identical hits (bit for bit).
+/// `st` in exactly 16 consecutive parts, the remainder spread over the first ones.
+fn split16(st: &[Station]) -> Vec<&[Station]> {
+    assert!(st.len() >= 16);
+    let (base, extra) = (st.len() / 16, st.len() % 16);
+    let mut parts = Vec::new();
+    let mut rest = st;
+    for k in 0..16 {
+        let (head, tail) = rest.split_at(base + usize::from(k < extra));
+        parts.push(head);
+        rest = tail;
+    }
+    assert!(rest.is_empty());
+    parts
+}
+
 #[test]
 fn ac5_thread_invariance() {
     let mesh = load_mesh("fixtures/scan/edge/meshbnd/cylinder_mesh.txt");
     let body = load_body("fixtures/scan/edge_cylinder_trim/body.txt");
     let st = edge_stations(&body, "side", &["bot"], 0.0017);
     let one = run(&mesh, &st, 0.003);
-    let chunk = st.len().div_ceil(16);
-    let parts: Vec<&[Station]> = st.chunks(chunk).collect();
-    assert!(parts.len() > 1);
+    let parts = split16(&st);
+    assert_eq!(parts.len(), 16);
     #[cfg(not(target_os = "wasi"))]
     let many: Vec<Vec<EdgeHit>> = std::thread::scope(|sc| {
         let mesh = &mesh;
@@ -508,10 +525,13 @@ fn ac5_thread_invariance() {
     #[cfg(target_os = "wasi")]
     let many: Vec<Vec<EdgeHit>> = parts.iter().map(|part| run(&mesh, part, 0.003)).collect();
     let mut joined = Vec::new();
-    for (k, part) in many.into_iter().enumerate() {
-        for h in part {
-            joined.push((h.station() + k * chunk, h));
+    let mut offset = 0;
+    for (part, hits) in parts.iter().zip(many) {
+        assert_eq!(hits.len(), part.len());
+        for h in hits {
+            joined.push((h.station() + offset, h));
         }
+        offset += part.len();
     }
     assert_eq!(joined.len(), one.len());
     for ((i, h), o) in joined.iter().zip(&one) {
@@ -653,36 +673,117 @@ fn out_of_range_mesh_is_refused_by_the_index() {
     assert!(err.to_string().contains("building the spatial index"));
 }
 
-/// A search distance that makes every boundary edge a candidate of every station is refused
-/// once the candidate tests exceed `WORK_PER_ITEM * (stations + edges)`, so the work stays linear.
+/// A station with more than `MAX_CANDIDATES_PER_STATION` candidates within the search
+/// distance is refused before any is tested, so a huge search distance cannot make the call
+/// quadratic; and the refusal is per station, so the same stations give the same refusal or
+/// the same hits however they are split into calls.
 #[test]
-fn work_budget_bounds_quadratic_searches() {
-    // A strip of 500 quads along y: 1002 boundary edges, all within 1 m of every station.
+fn work_budget_is_per_station_and_split_invariant() {
+    // A strip along y between x = 0.09 and x = 0.0995: 70 coarse rows (1 mm) up to y = 0.02,
+    // then 3000 fine rows (0.01 mm) up to y = 0.05: 6142 boundary edges, dense near +y.
+    let mut ys: Vec<f64> = (0..=70).map(|k| -0.05 + 0.001 * f64::from(k)).collect();
+    ys.extend((1..=3000).map(|k| 0.02 + 1e-5 * f64::from(k)));
     let mut v = Vec::new();
-    for k in 0..=500 {
-        let y = -0.05 + 0.0002 * f64::from(k);
+    for &y in &ys {
         v.push([0.09, y, 0.0]);
         v.push([0.0995, y, 0.0]);
     }
+    let rows = ys.len() as u64;
     let mut t = Vec::new();
-    for k in 0..500u64 {
+    for k in 0..rows - 1 {
         let (a, b, c, d) = (2 * k, 2 * k + 1, 2 * k + 3, 2 * k + 2);
         t.push([a, b, c]);
         t.push([a, c, d]);
     }
     let strip = Mesh::from_points(frame(), &v, &t).unwrap();
-    assert_eq!(free_boundary_edges(&strip).unwrap().len(), 1002);
-    let st = edge_stations(&load_body("fixtures/scan/edge_plate/body.txt"), "top", &["e2"], 0.1 / 599.0);
-    assert_eq!(st.len(), 600);
-    let err = extract_edge(&ActualView::Mesh(&strip), &st, MESH_FREE_BOUNDARY, &params(1.0)).unwrap_err();
-    let ExtractError::WorkBudget { station, used, limit } = err else { panic!("{err:?}") };
-    assert_eq!(limit, WORK_PER_ITEM * (600 + 1002));
-    assert!(used > limit && used <= limit + 1002);
-    assert_eq!(used, 1002 * (station as u64 + 1));
+    assert_eq!(free_boundary_edges(&strip).unwrap().len(), 6142);
+    let st = edge_stations(&load_body("fixtures/scan/edge_plate/body.txt"), "top", &["e2"], 0.002);
+    assert_eq!(st.len(), 51);
+    let view = ActualView::Mesh(&strip);
+    let wide = params(0.03);
+    let one_call = |part: &[Station]| extract_edge(&view, part, MESH_FREE_BOUNDARY, &wide);
+
+    // One call: refused at the first dense station, with that station's candidate count.
+    let err = one_call(&st).unwrap_err();
     assert_eq!(err.code(), "scan.edge.work_budget");
-    // The same mesh with a 3 mm search distance stays well inside the budget.
-    let ok = run(&strip, &st, 0.003);
+    let ExtractError::WorkBudget { station: k, candidates, limit } = err else { panic!("{err:?}") };
+    assert_eq!(limit, MAX_CANDIDATES_PER_STATION);
+    assert!(candidates > limit);
+    assert!(k > 10 && k < 50, "refused at station {k}");
+    assert!(st[k].point()[1] > 0.0);
+
+    // Station by station: the same verdict for every station on its own.
+    let mut alone = Vec::new();
+    for (j, s) in st.iter().enumerate() {
+        let r = one_call(core::slice::from_ref(s));
+        match &r {
+            Ok(h) => assert!(j != k && h[0].candidates() <= limit),
+            Err(ExtractError::WorkBudget { station: 0, candidates: c, .. }) if j == k => assert_eq!(*c, candidates),
+            Err(_) => {}
+        }
+        alone.push(r);
+    }
+    assert!(alone[..k].iter().all(Result::is_ok), "every station before {k} is within the budget");
+    assert!(alone[k].is_err());
+
+    // Split into 16 calls: the parts before the refused station give the hits of the one-call
+    // prefix, the part holding it gives the same refusal at the same station.
+    let prefix = one_call(&st[..k]).unwrap();
+    let mut offset = 0;
+    for part in split16(&st) {
+        let r = one_call(part);
+        if offset + part.len() <= k {
+            let got: Vec<_> = r.unwrap().into_iter().map(|h| renumber(h, 0)).collect();
+            let want: Vec<_> =
+                prefix[offset..offset + part.len()].iter().cloned().map(|h| renumber(h, offset)).collect();
+            assert_eq!(got, want);
+        } else if offset <= k {
+            assert_eq!(r.unwrap_err(), ExtractError::WorkBudget { station: k - offset, candidates, limit });
+        }
+        offset += part.len();
+    }
+
+    // With a 3 mm search distance every station is within the budget and VALID, in one call or
+    // split.
+    let narrow = params(0.003);
+    let ok = extract_edge(&view, &st, MESH_FREE_BOUNDARY, &narrow).unwrap();
     assert!(ok.iter().all(|h| h.status() == HitStatus::Valid));
+    let mut offset = 0;
+    for part in split16(&st) {
+        let hits = extract_edge(&view, part, MESH_FREE_BOUNDARY, &narrow).unwrap();
+        for (h, o) in hits.iter().zip(&ok[offset..]) {
+            assert_eq!(h.station() + offset, o.station());
+            assert_eq!(h.outcome(), o.outcome());
+            assert_eq!(h.candidates(), o.candidates());
+        }
+        offset += part.len();
+    }
+}
+
+/// The hit of the one-call prefix as the split call starting at `offset` numbers it.
+fn renumber(h: EdgeHit, offset: usize) -> (usize, HitStatus, Option<[f64; 3]>, u64) {
+    (h.station() - offset, h.status(), h.point(), h.candidates())
+}
+
+/// A mesh whose only defect is an edge shared by three triangles (the SCAN.POLY.QUAL fin) is
+/// refused, not reported as having no free boundary.
+#[test]
+fn nonmanifold_mesh_is_refused() {
+    let fin = load_mesh("fixtures/scan/mesh_fin.txt");
+    let expect: u64 = file("fixtures/scan/mesh_fin.quality.txt")
+        .lines()
+        .find_map(|l| l.strip_prefix("nonmanifold_edges "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(expect >= 1);
+    assert_eq!(fin.facts().nonmanifold_edges, expect);
+    let err = extract_edge(&ActualView::Mesh(&fin), &plate_xp(), MESH_FREE_BOUNDARY, &params(0.003)).unwrap_err();
+    assert_eq!(err, ExtractError::NonmanifoldActual { edges: expect });
+    assert_eq!(err.code(), "scan.edge.nonmanifold_actual");
+    assert!(err.to_string().contains(&format!("{expect} edges shared by three or more triangles")));
+    // free_boundary_edges itself still lists the fin's free edges (it is the QUAL definition).
+    assert!(!free_boundary_edges(&fin).unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------- hand-labelled geometry
@@ -868,7 +969,8 @@ fn codes_and_strings() {
         (ExtractError::UnsupportedActual { method: "m", actual: "cloud" }, "scan.edge.unsupported_actual"),
         (ExtractError::EmptyActual, "scan.edge.empty_actual"),
         (ExtractError::NoStations, "scan.edge.no_stations"),
-        (ExtractError::WorkBudget { station: 1, used: 3, limit: 2 }, "scan.edge.work_budget"),
+        (ExtractError::WorkBudget { station: 1, candidates: 3, limit: 2 }, "scan.edge.work_budget"),
+        (ExtractError::NonmanifoldActual { edges: 1 }, "scan.edge.nonmanifold_actual"),
         (ExtractError::Index { station: Some(2), err: BvhError::NegativeRadius }, "scan.edge.index"),
         (ExtractError::NonFinite { station: 0 }, "scan.edge.non_finite"),
         (ExtractError::AllocationFailed { bytes: 8 }, "scan.edge.allocation_failed"),

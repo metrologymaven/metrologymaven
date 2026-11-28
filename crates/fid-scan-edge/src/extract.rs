@@ -34,8 +34,9 @@
 //!   ([`EdgePoint::tied`], [`EdgePoint::tied_distinct`]); two edges meeting at a vertex on the
 //!   plane always tie at that vertex.
 //! * **`NO_MATCH`**: [`NoMatchReason::NoFreeBoundary`] when the mesh has no free boundary edge
-//!   at all (a watertight mesh), else [`NoMatchReason::NoCrossingWithinSearch`] with the number
-//!   of crossings found beyond `s`.
+//!   at all (non-manifold meshes are refused before, so every edge of a usable triangle is then
+//!   shared by exactly two triangles; orientation is not checked), else
+//!   [`NoMatchReason::NoCrossingWithinSearch`] with the number of crossings found beyond `s`.
 //!
 //! The hit points are in the actual mesh's frame ([`ActualView::frame`]); the caller brings the
 //! stations and the actual data into one frame (alignment is `SCAN.EDGE.EDEV`'s input).
@@ -47,19 +48,24 @@
 //! so a BOM or control character never matches); no stations (`scan.edge.no_stations`); for
 //! `mesh_free_boundary` a point cloud (`scan.edge.unsupported_actual`: a cloud has no boundary),
 //! any parameter besides the search distance (`scan.edge.unsupported_param`), a mesh without a
-//! single triangle of three distinct vertices (`scan.edge.empty_actual`) and coordinates beyond
-//! `GEO.INDEX`'s `2^500` m (`scan.edge.index`). [`MethodParams`] refuses a search distance that
+//! single triangle of three distinct vertices (`scan.edge.empty_actual`), a mesh with an edge
+//! shared by three or more triangles (`scan.edge.nonmanifold_actual`, with the count: its free
+//! boundary is not a well-defined edge, and treating its other edges as closed would hide the
+//! defect) and coordinates beyond `GEO.INDEX`'s `2^500` m (`scan.edge.index`). [`MethodParams`] refuses a search distance that
 //! is not finite and in `(0, 2^500]` (`scan.edge.bad_search`) and malformed, reserved,
 //! non-finite, duplicate or too many named parameters (`scan.edge.bad_param`).
 //!
 //! # Bounds
 //!
-//! Preparation is `O(T log T)` in the triangle count (one sort of the half-edges, one BVH
-//! build), with every working allocation fallible (`scan.edge.allocation_failed`). The
-//! candidates tested over the whole call are limited to [`WORK_PER_ITEM`] times
-//! (stations + free boundary edges) (`scan.edge.work_budget`), so a search distance that makes
-//! every edge a candidate of every station cannot make the call quadratic: the work stays
-//! linear in the input. No recursion, no unbounded loop.
+//! Preparation, once per call, takes `O(T log T)` time and `O(T)` memory in the triangle count
+//! (one sort of the half-edges, one BVH build over at most `GEO.INDEX`'s `MAX_TRIANGLES` free
+//! edges, else `scan.edge.index`), with every working allocation fallible
+//! (`scan.edge.allocation_failed`). Each station then tests at most
+//! [`MAX_CANDIDATES_PER_STATION`] candidates, a provisional engineering bound [unverified]:
+//! a station with more candidates within `s` is refused (`scan.edge.work_budget`) before any is
+//! tested, so a search distance that makes every edge a candidate of every station cannot make
+//! the call quadratic, and whether a station is refused never depends on how the caller splits
+//! the stations into calls. No recursion, no unbounded loop.
 //!
 //! # Determinism (REQ-004, D0, KNP-1)
 //!
@@ -81,8 +87,11 @@ use crate::nominal::Station;
 /// The method ID of the mesh free-boundary method.
 pub const MESH_FREE_BOUNDARY: &str = "mesh_free_boundary";
 
-/// Candidate tests allowed per input item (station or free boundary edge) over one call.
-pub const WORK_PER_ITEM: u64 = 256;
+/// Most candidates one station may test; a station with more is refused
+/// (`scan.edge.work_budget`). A provisional engineering bound [unverified]: about 2000 boundary
+/// edges per side within the search distance, far above a 3 mm search over 0.1 mm boundary
+/// edges, and per station, so the refusal does not depend on how the stations are split.
+pub const MAX_CANDIDATES_PER_STATION: u64 = 4096;
 
 /// Most named parameters besides the search distance.
 pub const MAX_PARAMS: usize = 32;
@@ -335,7 +344,8 @@ impl EdgePoint {
 /// Why a station has no actual edge point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoMatchReason {
-    /// The mesh has no free boundary edge (it is watertight).
+    /// The mesh has no free boundary edge: every edge of its usable triangles is shared by
+    /// exactly two triangles (non-manifold meshes are refused; orientation is not checked).
     NoFreeBoundary,
     /// No free boundary edge crosses the station plane within the search distance;
     /// `crossings_beyond` candidate edges cross it further away.
@@ -437,10 +447,13 @@ pub enum ExtractError {
     UnsupportedActual { method: &'static str, actual: &'static str },
     /// The mesh has no triangle with three distinct vertices.
     EmptyActual,
+    /// The mesh has `edges` edges shared by three or more triangles.
+    NonmanifoldActual { edges: u64 },
     /// No stations were given.
     NoStations,
-    /// More than the allowed candidate tests (`limit`) by station `station`.
-    WorkBudget { station: usize, used: u64, limit: u64 },
+    /// Station `station` has `candidates` candidates, more than `limit`
+    /// ([`MAX_CANDIDATES_PER_STATION`]).
+    WorkBudget { station: usize, candidates: u64, limit: u64 },
     /// The spatial index refused (at `station`, or while building when `None`).
     Index { station: Option<usize>, err: BvhError },
     /// An intermediate value was not finite at `station`.
@@ -461,6 +474,7 @@ impl ExtractError {
             ExtractError::UnsupportedParam { .. } => "scan.edge.unsupported_param",
             ExtractError::UnsupportedActual { .. } => "scan.edge.unsupported_actual",
             ExtractError::EmptyActual => "scan.edge.empty_actual",
+            ExtractError::NonmanifoldActual { .. } => "scan.edge.nonmanifold_actual",
             ExtractError::NoStations => "scan.edge.no_stations",
             ExtractError::WorkBudget { .. } => "scan.edge.work_budget",
             ExtractError::Index { .. } => "scan.edge.index",
@@ -484,8 +498,11 @@ impl fmt::Display for ExtractError {
             ExtractError::UnsupportedActual { method, actual } => write!(f, "method {method} does not read a {actual}"),
             ExtractError::EmptyActual => write!(f, "the mesh has no triangle with three distinct vertices"),
             ExtractError::NoStations => write!(f, "no stations given"),
-            ExtractError::WorkBudget { station, used, limit } => {
-                write!(f, "{used} candidate tests by station {station} exceed the limit {limit}")
+            ExtractError::NonmanifoldActual { edges } => {
+                write!(f, "the mesh has {edges} edges shared by three or more triangles")
+            }
+            ExtractError::WorkBudget { station, candidates, limit } => {
+                write!(f, "station {station} has {candidates} candidates, more than the limit {limit}")
             }
             ExtractError::Index { station: Some(s), err } => write!(f, "spatial index at station {s}: {err}"),
             ExtractError::Index { station: None, err } => write!(f, "building the spatial index: {err}"),
@@ -507,9 +524,9 @@ pub trait EdgeMethod: Sized {
     const DETERMINISM: Determinism;
     /// Reads the actual data and the parameters once, refusing what the method cannot apply.
     fn prepare(actual: &ActualView<'_>, params: &MethodParams) -> Result<Self, ExtractError>;
-    /// Input items besides the stations that the work budget scales with.
-    fn work_items(&self) -> u64;
-    /// The outcome at `station` (index `index`) and the number of candidates tested.
+    /// The outcome at `station` (index `index`) and the number of candidates tested, at most
+    /// [`MAX_CANDIDATES_PER_STATION`] (a station with more is refused with
+    /// [`ExtractError::WorkBudget`]).
     fn hit(&self, station: &Station, index: usize) -> Result<(HitOutcome, u64), ExtractError>;
 }
 
@@ -571,16 +588,14 @@ fn run_method<M: EdgeMethod>(
     params: &MethodParams,
 ) -> Result<Vec<EdgeHit>, ExtractError> {
     let method = M::prepare(actual, params)?;
-    let limit = count_of(stations.len()).saturating_add(method.work_items()).saturating_mul(WORK_PER_ITEM);
     let mut hits = Vec::new();
     hits.try_reserve_exact(stations.len())
         .map_err(|_| ExtractError::AllocationFailed { bytes: bytes_of::<EdgeHit>(stations.len()) })?;
-    let mut used: u64 = 0;
     for (index, station) in stations.iter().enumerate() {
         let (outcome, candidates) = method.hit(station, index)?;
-        used = used.saturating_add(candidates);
-        if used > limit {
-            return Err(ExtractError::WorkBudget { station: index, used, limit });
+        // A method bounds its own work before testing; this only fails closed if one did not.
+        if candidates > MAX_CANDIDATES_PER_STATION {
+            return Err(ExtractError::WorkBudget { station: index, candidates, limit: MAX_CANDIDATES_PER_STATION });
         }
         hits.push(EdgeHit { station: index, outcome, candidates, method_id: M::ID, params: params.clone() });
     }
@@ -658,6 +673,10 @@ impl EdgeMethod for MeshFreeBoundary {
             return Err(ExtractError::UnsupportedParam { method: Self::ID, name: name.clone() });
         }
         let edges = free_boundary_edges(mesh)?;
+        let nonmanifold = mesh.facts().nonmanifold_edges;
+        if nonmanifold > 0 {
+            return Err(ExtractError::NonmanifoldActual { edges: nonmanifold });
+        }
         let mut segments = Vec::new();
         segments
             .try_reserve_exact(edges.len())
@@ -687,10 +706,6 @@ impl EdgeMethod for MeshFreeBoundary {
         Ok(MeshFreeBoundary { segments, bvh, search: params.search() })
     }
 
-    fn work_items(&self) -> u64 {
-        count_of(self.segments.len())
-    }
-
     fn hit(&self, station: &Station, index: usize) -> Result<(HitOutcome, u64), ExtractError> {
         let Some(bvh) = &self.bvh else {
             return Ok((HitOutcome::NoMatch(NoMatchReason::NoFreeBoundary), 0));
@@ -700,6 +715,14 @@ impl EdgeMethod for MeshFreeBoundary {
         let s = self.search;
         let nf = || ExtractError::NonFinite { station: index };
         let candidates = bvh.sphere(p, s).map_err(|err| ExtractError::Index { station: Some(index), err })?;
+        let tested = count_of(candidates.len());
+        if tested > MAX_CANDIDATES_PER_STATION {
+            return Err(ExtractError::WorkBudget {
+                station: index,
+                candidates: tested,
+                limit: MAX_CANDIDATES_PER_STATION,
+            });
+        }
         let mut best: Option<EdgePoint> = None;
         let mut beyond: u64 = 0;
         for &e in &candidates {
@@ -731,7 +754,6 @@ impl EdgeMethod for MeshFreeBoundary {
                 },
             }
         }
-        let tested = count_of(candidates.len());
         let outcome = match best {
             Some(b) => HitOutcome::Valid(b),
             None => HitOutcome::NoMatch(NoMatchReason::NoCrossingWithinSearch { crossings_beyond: beyond }),
