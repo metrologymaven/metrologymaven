@@ -15,7 +15,10 @@ Two parts, neither of which runs the Rust code (stdlib only, no third-party data
 1. An oracle that knows nothing of the evaluation order: the exact inverse S^-1 = adj(S) /
    det(S) in rational arithmetic (`fractions`; every binary64 value is a dyadic rational),
    printed to 50 significant digits with `decimal`; the exact whitening factor checked through
-   squared rational comparisons (no square root is taken); the exact residual ||W S - I||_max
+   squared rational comparisons (no square root is taken), and again through identities that
+   need none of the model's numerators: on the predicted bits, L^-T L^-1 matches S^-1 from an
+   exact Gauss-Jordan elimination within (2B + B^2) sqrt(W_ii W_jj), and L^-1 S L^-T matches I
+   within (2nB + nB^2) cond(S), B = WHITEN_REL_ERR; the exact residual ||W S - I||_max
    (REQ-001); and eigenvalues from the 400-bit fixed-point Jacobi oracle of
    fixtures/num/la/make_eig_fixtures.py (absolute error below 1e-40 ||S||_2), used for the
    reference condition number and to check the eigenvalue error the tie-break margin covers.
@@ -391,6 +394,63 @@ def exact_inverse(n, data):
     return inv, lead, white
 
 
+def gj_inverse(n, data):
+    """S^-1 by Gauss-Jordan elimination in exact rationals (independent of exact_minors)."""
+    a = [[Fraction(data[i * n + j]) for j in range(n)] + [Fraction(int(i == j)) for j in range(n)] for i in range(n)]
+    for col in range(n):
+        piv = next(r for r in range(col, n) if a[r][col] != 0)
+        a[col], a[piv] = a[piv], a[col]
+        p = a[col][col]
+        a[col] = [x / p for x in a[col]]
+        for r in range(n):
+            if r != col and a[r][col] != 0:
+                f = a[r][col]
+                a[r] = [x - f * y for x, y in zip(a[r], a[col])]
+    return [[a[i][n + j] for j in range(n)] for i in range(n)]
+
+
+def check_whitening_independent(n, data, white, cond_ref, tag):
+    """The whitening factor checked through identities only, on its predicted bits.
+
+    Needs none of the model's numerators: with every entry of L^-1 within B = WHITEN_REL_ERR
+    relative of the exact factor,
+      |(L^-T L^-1)_ij - (S^-1)_ij| <= (2B + B^2) sqrt(W_ii W_jj)   (Cauchy-Schwarz; S^-1 from
+                                                                    Gauss-Jordan elimination)
+      |(L^-1 S L^-T)_ij - delta_ij| <= (2nB + nB^2) cond(S)
+    and L^-1 must be lower-triangular.
+    """
+    b = Fraction(WHITEN_REL_ERR)
+    lm = [[Fraction(white[k * n + j]) for j in range(n)] for k in range(n)]
+    for k in range(n):
+        for j in range(k + 1, n):
+            assert lm[k][j] == 0, (tag, "whitening not lower-triangular")
+    inv = gj_inverse(n, data)
+    c1 = (2 * b + b * b) ** 2
+    for i in range(n):
+        for j in range(n):
+            acc = Fraction(0)
+            for k in range(n):
+                acc = acc + lm[k][i] * lm[k][j]
+            diff = acc - inv[i][j]
+            assert diff * diff <= c1 * inv[i][i] * inv[j][j], (tag, "L^-T L^-1 != W", i, j)
+    sm = [[Fraction(data[i * n + j]) for j in range(n)] for i in range(n)]
+    ls = [[Fraction(0)] * n for _ in range(n)]
+    for i in range(n):
+        for j in range(n):
+            acc = Fraction(0)
+            for k in range(n):
+                acc = acc + lm[i][k] * sm[k][j]
+            ls[i][j] = acc
+    with decimal.localcontext(eigm.CTX):
+        lim = (2 * n * b + n * b * b) * Fraction(cond_ref)
+    for i in range(n):
+        for j in range(n):
+            acc = Fraction(0)
+            for k in range(n):
+                acc = acc + ls[i][k] * lm[j][k]
+            assert abs(acc - (1 if i == j else 0)) <= lim, (tag, "L^-1 S L^-T != I", i, j)
+
+
 def dec50(fr):
     with decimal.localcontext() as ctx:
         ctx.prec = 50
@@ -577,6 +637,10 @@ def run_case(name, n, data, policy):
     }
     if out["form"] == "lower_triangular" and "output_underflow" not in out["flags"]:
         check_bounds(n, data, out, name)
+        ref = oracle_eigs(n, data, out["eig"])
+        with decimal.localcontext(eigm.CTX):
+            cond_ref = ref[-1] / ref[0]
+        check_whitening_independent(n, data, out["whitening"], cond_ref, name)
     return {"ok": ok}, out
 
 
@@ -780,11 +844,28 @@ def random_search(count):
         with decimal.localcontext(eigm.CTX):
             cond_ref = ref[-1] / ref[0]
         check_residual(n, data, out, cond_ref, f"search-{t}")
+        check_whitening_independent(n, data, out["whitening"], cond_ref, f"search-{t}")
     return full, float(worst_w) / U, float(worst_l) / U, float(worst_e)
 
 
 def self_test():
     check_constants()
+    # The independent whitening check rejects a factor that is wrong by more than its bound.
+    data = [4e-10, 1e-10, -2e-11, 1e-10, 9e-10, 3e-11, -2e-11, 3e-11, 2.5e-10]
+    out = model(3, data, ("strict",))
+    ref = oracle_eigs(3, data, out["eig"])
+    with decimal.localcontext(eigm.CTX):
+        cond_ref = ref[-1] / ref[0]
+    check_whitening_independent(3, data, out["whitening"], cond_ref, "self")
+    assert gj_inverse(3, data) == exact_inverse(3, data)[0]
+    for k, scale in ((3, 1.0 + 1e-9), (4, -1.0), (8, 1.0 + 1e-12)):
+        bad = list(out["whitening"])
+        bad[k] = bad[k] * scale
+        try:
+            check_whitening_independent(3, data, bad, cond_ref, "self-bad")
+        except AssertionError:
+            continue
+        raise AssertionError(("a wrong whitening factor passed", k))
     for x in (1.0, 2.0, 3.0, 1.5, 0.1, 1e-300, 5e-324, 1.7976931348623157e308, 3.999999999999999):
         r = crsqrt(x)
         fr = Fraction(r)

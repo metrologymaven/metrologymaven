@@ -909,9 +909,11 @@ struct Decided<'a> {
     cond_near_limit: bool,
 }
 
-/// [`weights`] with an explicit eigendecomposition sweep limit instead of
-/// `fid_num::la::EIG_MAX_SWEEPS` (for tests of the `numeric` no-convergence path; a limit of 0
-/// always fails). With the default limit it is identical to [`weights`].
+/// Test hook, not part of the supported API: [`weights`] with an explicit eigendecomposition
+/// sweep limit instead of `fid_num::la::EIG_MAX_SWEEPS`, so the integration tests can reach the
+/// `numeric` no-convergence path (a limit of 0 always fails). With the default limit it is
+/// identical to [`weights`]. Callers use [`weights`].
+#[doc(hidden)]
 pub fn weights_with_sweep_limit(
     n: usize,
     data: &[f64],
