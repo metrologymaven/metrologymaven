@@ -15,9 +15,9 @@ use std::collections::BTreeMap;
 use fid_geo_cad::{
     Body, BodyBuilder, CurveDef, CurveParams, EntityKind, Frame, Label, Sense, SurfaceDef, SurfaceParams, TopologyId,
 };
-use fid_geo_nurbs::{NurbsSurface, NurbsSurfaceParts};
+use fid_geo_nurbs::{NurbsCurve, NurbsCurveParts, NurbsSurface, NurbsSurfaceParts};
 use fid_scan_edge::nominal::{
-    stations, EdgeError, FootFault, MaterialSide, NominalEdge, NominalStations, Station, MAX_STATIONS,
+    stations, EdgeError, FootFault, MaterialSide, NominalEdge, NominalStations, Station, CHAIN_MAX_PANELS, MAX_STATIONS,
 };
 
 const CASES: &str = include_str!("../../../fixtures/scan/edge/nomedge/cases.txt");
@@ -39,6 +39,7 @@ fn body_text(rel: &str) -> &'static str {
         "fixtures/scan/edge/nomedge/hole.txt" => include_str!("../../../fixtures/scan/edge/nomedge/hole.txt"),
         "fixtures/scan/edge/nomedge/band.txt" => include_str!("../../../fixtures/scan/edge/nomedge/band.txt"),
         "fixtures/scan/edge/nomedge/notch.txt" => include_str!("../../../fixtures/scan/edge/nomedge/notch.txt"),
+        "fixtures/scan/edge/nomedge/zigzag.txt" => include_str!("../../../fixtures/scan/edge/nomedge/zigzag.txt"),
         other => panic!("unknown body file {other}"),
     }
 }
@@ -101,6 +102,24 @@ fn load(rel: &str) -> Loaded {
                     _ => CurveParams::Ellipse { frame, semi_axis_1: num(t[15]), semi_axis_2: num(t[16]) },
                 };
                 let curve = CurveDef::analytic(params).unwrap();
+                curves.insert(t[1].to_string(), (curve.clone(), range));
+                let i = b.add_edge(Some(curve), sv, ev, range, Some(t[1]));
+                ix.insert(("e", t[1].to_string()), i);
+            }
+            "nurbs" => {
+                let (sv, ev) = (get(&ix, "v", t[2]), get(&ix, "v", t[3]));
+                let range = [num(t[4]), num(t[5])];
+                let knots = t[7].split(',').map(num).collect();
+                let ctrl = t[8].split(';').map(csv3).collect();
+                let c = NurbsCurve::new(NurbsCurveParts {
+                    degree: t[6].parse().unwrap(),
+                    knots,
+                    ctrl,
+                    weights: None,
+                    periodic: false,
+                })
+                .unwrap();
+                let curve = CurveDef::nurbs(c).unwrap();
                 curves.insert(t[1].to_string(), (curve.clone(), range));
                 let i = b.add_edge(Some(curve), sv, ev, range, Some(t[1]));
                 ix.insert(("e", t[1].to_string()), i);
@@ -263,7 +282,7 @@ fn assert_orthonormal(name: &str, st: &Station) {
 #[test]
 fn oracle_cases_match() {
     let all = cases();
-    assert_eq!(all.len(), 12, "case count");
+    assert_eq!(all.len(), 15, "case count");
     for c in &all {
         let (_, got) = run(c);
         assert_eq!(got.stations().len(), c.count, "{}: station count", c.name);
@@ -587,6 +606,124 @@ fn nurbs_face() {
     }
 }
 
+/// The quadrature starts at every knot, so C0 B-spline edges (a degree-1 polyline, a degree-2
+/// curve with a double interior knot) converge; their lengths are checked hand-labelled here and
+/// their stations against the oracle in `oracle_cases_match`.
+#[test]
+fn c0_bspline_edges() {
+    let (_, poly) = run(&case("zig_poly"));
+    let hand = 0.001f64.sqrt() + 0.0008f64.sqrt() + 0.001f64.sqrt();
+    assert!((poly.length() - hand).abs() <= 1e-15, "{} vs {hand}", poly.length());
+    let (_, quad) = run(&case("zig_quad"));
+    assert_eq!(quad.stations().len(), 18);
+    let (_, both) = run(&case("zig_loop"));
+    assert!(both.closed());
+    assert!((both.length() - (poly.length() + quad.length())).abs() <= 1e-15);
+    let ids: Vec<_> = both.chain().iter().map(|c| c.edge().cloned()).collect();
+    assert_eq!(ids, vec![Some(id("poly")), Some(id("quad"))], "closed chain starts at the lowest ID");
+}
+
+/// REQ-002 bounds: a curve with more knot spans than the chain's panel budget allows is refused
+/// with a typed reason before any quadrature.
+#[test]
+fn panel_budget_refusal() {
+    let p = plate();
+    let spans = CHAIN_MAX_PANELS / 2 + 1;
+    let ctrl: Vec<[f64; 3]> = (0..=spans)
+        .map(|i| {
+            let x = -0.09 + 0.18 * (i as f64 / spans as f64);
+            [x, if i % 2 == 0 { -0.001 } else { 0.001 }, 0.0]
+        })
+        .collect();
+    let mut knots = vec![0.0];
+    knots.extend((0..=spans).map(|i| i as f64));
+    knots.push(spans as f64);
+    let c = NurbsCurve::new(NurbsCurveParts { degree: 1, knots, ctrl, weights: None, periodic: false }).unwrap();
+    let e = NominalEdge::Constructed {
+        curve: Box::new(CurveDef::nurbs(c).unwrap()),
+        range: [0.0, spans as f64],
+        face: id("top"),
+        material: MaterialSide::Left,
+    };
+    let err = stations(&e, 0.01, &p.body).unwrap_err();
+    assert_eq!(err, EdgeError::PanelBudget { edge: None });
+    assert_eq!(err.code(), "scan.edge.panel_budget");
+}
+
+/// REQ-004 on a curved rational NURBS face: a cylinder quadrant (r = 40 mm, rational quadratic
+/// in u, linear in v, weights 1, 1/sqrt 2, 1). The normal from GEO.NURBS inversion equals the
+/// exact cylinder normal within 1e-12 on the bottom edge and on a constructed circle inside the
+/// face.
+#[test]
+fn rational_nurbs_cylinder_face() {
+    let (r, h) = (0.04, 0.02);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let surf = NurbsSurface::new(NurbsSurfaceParts {
+        degree_u: 2,
+        degree_v: 1,
+        knots_u: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        knots_v: vec![0.0, 0.0, 1.0, 1.0],
+        n_u: 3,
+        n_v: 2,
+        ctrl: vec![[r, 0.0, 0.0], [r, 0.0, h], [r, r, 0.0], [r, r, h], [0.0, r, 0.0], [0.0, r, h]],
+        weights: Some(vec![1.0, 1.0, w, w, 1.0, 1.0]),
+        periodic_u: false,
+        periodic_v: false,
+    })
+    .unwrap();
+    let z = [0.0, 0.0, 1.0];
+    let x = [1.0, 0.0, 0.0];
+    let arc = |zc: f64| {
+        CurveDef::analytic(CurveParams::Circle {
+            frame: Frame { origin: [0.0, 0.0, zc], axis: z, ref_dir: x },
+            radius: r,
+        })
+        .unwrap()
+    };
+    let quarter = core::f64::consts::FRAC_PI_2;
+    let mut b = BodyBuilder::new([11; 16]);
+    let v0 = b.add_vertex([r, 0.0, 0.0], None);
+    let v1 = b.add_vertex([0.0, r, 0.0], None);
+    let v2 = b.add_vertex([0.0, r, h], None);
+    let v3 = b.add_vertex([r, 0.0, h], None);
+    let bot = b.add_edge(Some(arc(0.0)), v0, v1, [0.0, quarter], Some("bot"));
+    let right = b.add_edge(Some(line([0.0, r, 0.0], z, x)), v1, v2, [0.0, h], Some("right"));
+    let top = b.add_edge(Some(arc(h)), v3, v2, [0.0, quarter], Some("top"));
+    let left = b.add_edge(Some(line([r, 0.0, h], [0.0, 0.0, -1.0], x)), v3, v0, [0.0, h], Some("left"));
+    let cs = vec![
+        b.add_coedge(bot, Sense::Same, None, None),
+        b.add_coedge(right, Sense::Same, None, None),
+        b.add_coedge(top, Sense::Reversed, None, None),
+        b.add_coedge(left, Sense::Same, None, None),
+    ];
+    let l = b.add_loop(cs, true, None);
+    let f = b.add_face(SurfaceDef::nurbs(surf).unwrap(), Sense::Same, vec![l], Some("side"));
+    b.add_shell(vec![f], false);
+    let body = b.build().unwrap();
+    let inner = NominalEdge::Constructed {
+        curve: Box::new(arc(0.005)),
+        range: [0.0, quarter],
+        face: id("side"),
+        material: MaterialSide::Left,
+    };
+    for (edge, count) in [(cad("side", &["bot"]), 13), (inner, 13)] {
+        let got = stations(&edge, 0.005, &body).unwrap();
+        assert_eq!(got.stations().len(), count);
+        for (i, st) in got.stations().iter().enumerate() {
+            let p = st.point();
+            let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            let exact = [p[0] / rho, p[1] / rho, 0.0];
+            assert!(dist(st.n(), exact) <= FRAME_TOL, "station {i}: n {:?} vs {exact:?}", st.n());
+            assert!(st.face_distance() <= 1e-15, "station {i}: {}", st.face_distance());
+            assert!(dist(st.b(), [0.0, 0.0, -1.0]) <= FRAME_TOL, "station {i}: b {:?}", st.b());
+            assert_orthonormal("rational nurbs", st);
+            let theta = st.s_arc() / r;
+            let want = [r * theta.cos(), r * theta.sin(), p[2]];
+            assert!(dist(p, want) <= 1e-15, "station {i}: {p:?} vs {want:?}");
+        }
+    }
+}
+
 #[test]
 fn error_display_names_the_code() {
     let p = plate();
@@ -628,4 +765,4 @@ fn d0_bit_pin() {
     assert_eq!(format!("{:016x}", station_bits_digest()), STATION_BITS_PIN);
 }
 
-const STATION_BITS_PIN: &str = "ca30d0d6e4e3baf9";
+const STATION_BITS_PIN: &str = "1cc84c5260ae56c1";

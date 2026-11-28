@@ -2,7 +2,7 @@
 """Independent reference for SCAN.EDGE.NOMEDGE (nominal edge chains and station frames).
 CC0-1.0 project data.
 
-Stdlib only. Writes five small B-rep descriptions and the expected stations:
+Stdlib only. Writes six small B-rep descriptions and the expected stations:
 
   fixtures/scan/edge_plate/body.txt          200 x 100 mm plate face in z = 0, normal +z (AC-1, AC-4)
   fixtures/scan/edge_cylinder_trim/body.txt  a cylinder face (r = 40 mm) bounded below by a circle
@@ -12,6 +12,9 @@ Stdlib only. Writes five small B-rep descriptions and the expected stations:
   fixtures/scan/edge/nomedge/band.txt        a full cylinder band with a seam edge
   fixtures/scan/edge/nomedge/notch.txt       the plate with its +x side split around a 1 mm edge
                                              (AC-3), plus a separate auxiliary face
+  fixtures/scan/edge/nomedge/zigzag.txt      a plane face bounded by two C0 B-spline edges: a
+                                             degree-1 polyline and a degree-2 curve with a double
+                                             interior knot (quadrature across C0 knots)
   fixtures/scan/edge/nomedge/cases.txt       the cases and their expected stations
 
 The Rust test `crates/fid-scan-edge/tests/nomedge.rs` reads these files; nothing here comes from
@@ -30,8 +33,11 @@ the crate. The expected stations follow the spec rules (NODE.md Requirements and
   tol = 1e-12 m + 1e-12 L; a station within tol of a junction belongs to the later piece, at its
   start; one past the end of an open chain sits at the end.
 * Arc length: exact for lines (|X| dt) and circles (r dt); for the ellipse by Romberg integration
-  of sqrt(a^2 sin^2 t + b^2 cos^2 t) and Newton's method on the arc-length equation (not the
-  crate's Gauss-Legendre quadrature and bisection).
+  of sqrt(a^2 sin^2 t + b^2 cos^2 t) and Newton's method on the arc-length equation; for
+  B-splines (de Boor's algorithm and the derivative curve, here) by Romberg integration and
+  Newton's method within each knot span, so no step crosses a C0 knot (not the crate's
+  Gauss-Legendre quadrature and bisection). No expected station lies within 1e-6 m of a C0 knot,
+  where the tangent is one-sided.
 
 Everything is evaluated in 60-digit decimal arithmetic on the exact binary values of the inputs
 (pi by Machin's formula, sine and cosine by their Taylor series, placements normalised exactly)
@@ -47,6 +53,8 @@ File formats (LF, one record per line, fields separated by single spaces):
     line <label> <start> <end> <t0> <t1> <origin xyz> <axis xyz> <ref xyz>
     circle <label> <start> <end> <t0> <t1> <origin xyz> <axis xyz> <ref xyz> <r>
     ellipse <label> <start> <end> <t0> <t1> <origin xyz> <axis xyz> <ref xyz> <a> <b>
+    nurbs <label> <start> <end> <t0> <t1> <degree> <k>,<k>,... <x>,<y>,<z>;<x>,<y>,<z>;...
+          (non-rational B-spline, clamped, not periodic)
     coedge <label> <edge> same|reversed
     loop <label> outer|inner <coedge> ...
     plane <label> same|reversed <origin xyz> <axis xyz> <ref xyz> <loop> ...
@@ -261,6 +269,101 @@ def romberg(f, a, b, eps=D("1e-40"), kmax=16):
     raise RuntimeError("romberg did not converge")
 
 
+def de_boor(p, knots, ctrl, t, k):
+    """Point of the degree-p B-spline at t, on the polynomial piece of span k."""
+    d = [list(ctrl[j + k - p]) for j in range(p + 1)]
+    for r in range(1, p + 1):
+        for j in range(p, r - 1, -1):
+            lo = knots[j + k - p]
+            den = knots[j + 1 + k - r] - lo
+            a = (t - lo) / den
+            d[j] = add(scale(d[j - 1], ONE - a), scale(d[j], a))
+    return d[p]
+
+
+class BSpline:
+    """Clamped non-rational B-spline evaluated span by span in decimal arithmetic."""
+
+    kind = "nurbs"
+
+    def __init__(self, degree, knots, ctrl):
+        self.p = degree
+        self.U = [D(k) for k in knots]
+        self.P = [vd(c) for c in ctrl]
+        n = len(self.P) - 1
+        assert len(self.U) == n + self.p + 2
+        # Derivative curve: degree p - 1, knots U[1:-1].
+        self.Q = []
+        for i in range(n):
+            den = self.U[i + self.p + 1] - self.U[i + 1]
+            self.Q.append(scale(sub(self.P[i + 1], self.P[i]), D(self.p) / den))
+        self.dU = self.U[1:-1]
+        self.span_len = None
+
+    def spans(self, t0, t1):
+        """(a, b, k) for every non-empty knot span inside [t0, t1]."""
+        out = []
+        for k in range(self.p, len(self.P)):
+            a, b = self.U[k], self.U[k + 1]
+            if b > a and b > t0 and a < t1:
+                out.append((max(a, t0), min(b, t1), k))
+        return out
+
+    def span_of(self, t):
+        for a, b, k in self.spans(self.U[0], self.U[-1]):
+            if a <= t < b:
+                return k
+        return len(self.P) - 1
+
+    def point(self, t, k=None):
+        t = D(t)
+        return de_boor(self.p, self.U, self.P, t, self.span_of(t) if k is None else k)
+
+    def d1(self, t, k=None):
+        t = D(t)
+        k = self.span_of(t) if k is None else k
+        # Span k of the curve is span k - 1 of the derivative curve.
+        return de_boor(self.p - 1, self.dU, self.Q, t, k - 1)
+
+    def length(self, t0, t1):
+        t0, t1 = D(t0), D(t1)
+        self.span_len = []
+        total = ZERO
+        for a, b, k in self.spans(t0, t1):
+            ln = romberg(lambda x, k=k: norm(self.d1(x, k)), a, b)
+            self.span_len.append((a, b, k, ln))
+            total += ln
+        return total
+
+    def kinks(self, t0, t1):
+        """Arc length from t0 of every interior knot of full multiplicity p (C0)."""
+        out = []
+        acc = ZERO
+        for a, b, k, ln in self.span_len[:-1]:
+            acc += ln
+            if self.U.count(b) >= self.p:
+                out.append(acc)
+        return out
+
+    def param_at(self, t0, sigma):
+        acc = ZERO
+        for a, b, k, ln in self.span_len:
+            if sigma <= acc + ln:
+                f = lambda x, k=k: norm(self.d1(x, k))  # noqa: E731
+                target = sigma - acc
+                t, s_t = a, ZERO
+                for _ in range(60):
+                    step = (target - s_t) / f(t)
+                    if abs(step) < D("1e-38"):
+                        return t
+                    t_new = t + step
+                    s_t = s_t + romberg(f, t, t_new)
+                    t = t_new
+                raise RuntimeError("newton did not converge")
+            acc += ln
+        return self.span_len[-1][1]
+
+
 class Surface:
     def __init__(self, kind, origin, axis, ref, sizes):
         self.kind = kind
@@ -298,6 +401,14 @@ class Body:
         fields = [kind, label, start, end, fl(t0), fl(t1)] + [fl(v) for v in list(origin) + list(axis) + list(ref)]
         fields += [fl(s) for s in sizes]
         self.lines.append(" ".join(fields))
+
+    def nurbs_edge(self, label, start, end, degree, knots, ctrl):
+        c = BSpline(degree, knots, ctrl)
+        t0, t1 = knots[0], knots[-1]
+        self.edges[label] = (start, end, t0, t1, c)
+        ks = ",".join(fl(k) for k in knots)
+        cs = ";".join(",".join(fl(v) for v in p) for p in ctrl)
+        self.lines.append("nurbs %s %s %s %s %s %d %s %s" % (label, start, end, fl(t0), fl(t1), degree, ks, cs))
 
     def coedge(self, label, edge, sense):
         self.coedges[label] = (edge, sense)
@@ -411,6 +522,22 @@ def cylinder_patch(name, rel, reversed_face):
     return b
 
 
+def make_zigzag():
+    b = Body("zigzag", "fixtures/scan/edge/nomedge/zigzag.txt")
+    b.vertex("z0", (0.0, 0.0, 0.0))
+    b.vertex("z3", (0.06, 0.06, 0.0))
+    poly = [(0.0, 0.0, 0.0), (0.03, 0.01, 0.0), (0.05, 0.03, 0.0), (0.06, 0.06, 0.0)]
+    b.nurbs_edge("poly", "z0", "z3", 1, [0.0, 0.0, 1.0, 2.0, 3.0, 3.0], poly)
+    quad = [(0.06, 0.06, 0.0), (0.05, 0.08, 0.0), (0.03, 0.05, 0.0), (0.0, 0.03, 0.0), (0.0, 0.0, 0.0)]
+    b.nurbs_edge("quad", "z3", "z0", 2, [0.0, 0.0, 0.0, 0.7, 0.7, 2.0, 2.0, 2.0], quad)
+    b.coedge("cpoly", "poly", "same")
+    b.coedge("cquad", "quad", "same")
+    b.loop("l1", True, ["cpoly", "cquad"])
+    b.face("top", "plane", "same", (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), [], ["l1"])
+    b.shell(False, ["top"])
+    return b
+
+
 def make_band():
     b = Body("band", "fixtures/scan/edge/nomedge/band.txt")
     b.vertex("s0", (0.04, 0.0, 0.0))
@@ -495,6 +622,8 @@ def station_frame(piece, surf, fsense, sigma_local):
         t = piece.t1
     elif piece.curve.kind == "ellipse":
         t, piece.hint = piece.curve.param_at(piece.t0, sig, piece.hint)
+    elif piece.curve.kind == "nurbs":
+        t = piece.curve.param_at(piece.t0, sig)
     else:
         t = piece.curve.param_at(piece.t0, sig)
     p = piece.curve.point(t)
@@ -518,6 +647,11 @@ def run(surf, fsense, order, closed, spacing):
     for p in order:
         starts.append(acc)
         acc += p.length
+    kinks = []
+    for p, a in zip(order, starts):
+        if p.curve.kind == "nurbs":
+            for q in p.curve.kinks(p.t0, p.t1):
+                kinks.append(a + (p.length - q if p.reversed else q))
     out = []
     i = 0
     while True:
@@ -527,6 +661,7 @@ def run(surf, fsense, order, closed, spacing):
         k = max(j for j in range(len(starts)) if starts[j] <= s)
         if k + 1 < len(starts) and starts[k + 1] - s <= tol:
             k += 1
+        assert all(abs(s - q) > D("1e-6") for q in kinks), "station on a C0 knot"
         local = s - starts[k]
         local = min(max(local, ZERO), order[k].length)
         p, tan, n, b = station_frame(order[k], surf, fsense, local)
@@ -578,8 +713,9 @@ def build():
     hole = cylinder_patch("hole", "fixtures/scan/edge/nomedge/hole.txt", True)
     band = make_band()
     notch = make_notch()
+    zig = make_zigzag()
     files = {}
-    for b in (plate, trim, hole, band, notch):
+    for b in (plate, trim, hole, band, notch, zig):
         files[b.rel] = b.text()
     lines = [
         "# SCAN.EDGE.NOMEDGE expected stations; written by make_nomedge_fixtures.py (do not edit)",
@@ -596,6 +732,9 @@ def build():
     lines += case_lines("hole_trim", hole, "side", 0.005, edges=["ell"])
     lines += case_lines("band_bottom", band, "side", 0.01, edges=["cb"])
     lines += case_lines("band_top", band, "side", 0.013, edges=["ct"])
+    lines += case_lines("zig_poly", zig, "top", 0.007, edges=["poly"])
+    lines += case_lines("zig_quad", zig, "top", 0.006, edges=["quad"])
+    lines += case_lines("zig_loop", zig, "top", 0.005, edges=["quad", "poly"])
     lines += gap_lines("notch_gap", notch, "top", ["ea", "eb"], 0.01)
     files["fixtures/scan/edge/nomedge/cases.txt"] = "\n".join(lines) + "\n"
     return files

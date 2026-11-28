@@ -44,15 +44,21 @@
 //! # Arc length and stations (REQ-002)
 //!
 //! Each piece's arc length is the integral of `|C'(t)|` by adaptive five-point Gauss-Legendre
-//! quadrature (fixed nodes; eight equal starting panels; a panel is split in two until the two
-//! halves agree with the whole within `(QUAD_ABS_M + QUAD_REL * L) * width / range` plus 64
-//! rounding units of the halves; at most [`QUAD_MAX_DEPTH`] halvings and
-//! [`QUAD_MAX_PANELS`] panels per piece, otherwise [`EdgeError::ArcLengthNotConverged`]). The
-//! pieces are summed in chain order. Station `i` is at `s_i = i * d` from the chain start. On an
+//! quadrature (fixed nodes). The starting panels of a piece are eight equal panels merged with
+//! every distinct knot of a NURBS curve strictly inside the range, so no panel straddles a knot
+//! where the curve may be only C0 (`|C'|` jumps there, and a panel across the jump would never
+//! converge). A panel is split in two until the two halves agree with the whole within
+//! `(QUAD_ABS_M + QUAD_REL * L) * width / range` plus 64 rounding units of the halves; at most
+//! [`QUAD_MAX_DEPTH`] halvings, otherwise [`EdgeError::ArcLengthNotConverged`]. The whole chain
+//! holds at most [`CHAIN_MAX_PANELS`] accepted panels (24 bytes each), counted before any
+//! evaluation for the starting panels (each gives at least two) and as panels are accepted;
+//! beyond it [`EdgeError::PanelBudget`]. The pieces are summed in chain order. Station `i` is at `s_i = i * d` from the chain start. On an
 //! open chain stations run while `s_i <= L + tol`, the last one at or before the end (a station
 //! within `tol` past the end is placed at the end); on a closed chain while `s_i < L - tol`, so
 //! no station repeats the start. `tol` is `LENGTH_TOL_ABS_M + LENGTH_TOL_REL * L`
-//! (1e-12 m + 1e-12 L), well above the quadrature error. A station within `tol` of a junction
+//! (1e-12 m + 1e-12 L): a numerical placement tolerance, well above the quadrature and rounding
+//! error, chosen for this implementation and not a physical or standards claim [unverified: no
+//! user evidence on how corners should be sampled]. A station within `tol` of a junction
 //! between two pieces belongs to the later piece, at its start (so the frame at a corner is the
 //! frame of the piece that leaves it). Within a piece the parameter is found by
 //! [`BISECT_ITERS`] = 60 bisection steps on the panel's arc-length function.
@@ -63,7 +69,9 @@
 //! The face normal comes from the exact surface at the closest surface parameter of the point:
 //! closed-form inversion for analytic surfaces, GEO.NURBS global inversion for NURBS surfaces.
 //! The foot must be unique and certified ([`EdgeError::Foot`]), at most [`ON_FACE_TOL_M`] from
-//! the point ([`EdgeError::OffFace`]) and regular ([`EdgeError::DegenerateNormal`]). The raw
+//! the point ([`EdgeError::OffFace`]) and regular ([`EdgeError::DegenerateNormal`]). The
+//! distance is to the face's untrimmed surface: a constructed curve that lies on the surface but
+//! outside the face's trim region is not refused (no point-in-face test yet). The raw
 //! tangent's cosine with `n` must be at most [`TANGENT_TOL`] ([`EdgeError::NotTangent`]); it is
 //! reported per station. The tangent is then made exactly perpendicular to `n` (one
 //! Gram-Schmidt step) and normalised, and `b = t x n` is normalised, so the frame is orthonormal
@@ -115,13 +123,15 @@ pub const QUAD_ABS_M: f64 = 1e-16;
 /// Most halvings below a starting panel.
 pub const QUAD_MAX_DEPTH: usize = 40;
 
-/// Most accepted panels per piece.
-pub const QUAD_MAX_PANELS: usize = 1 << 16;
+/// Most accepted quadrature panels over the whole chain (bounds memory at 24 MiB and the
+/// evaluation count with it).
+pub const CHAIN_MAX_PANELS: usize = 1 << 20;
 
-/// Absolute part of the station-placement length tolerance, metres.
+/// Absolute part of the station-placement length tolerance, metres: a numerical placement
+/// tolerance (junction snapping, end of chain), not a physical claim [unverified].
 pub const LENGTH_TOL_ABS_M: f64 = 1e-12;
 
-/// Relative part of the station-placement length tolerance.
+/// Relative part of the station-placement length tolerance (numerical, [unverified]).
 pub const LENGTH_TOL_REL: f64 = 1e-12;
 
 /// Starting panels per piece.
@@ -320,6 +330,9 @@ pub enum EdgeError {
     ChainBranch { at: [f64; 3], edges: Vec<Option<TopologyId>> },
     /// The arc-length quadrature did not converge near parameter `t`.
     ArcLengthNotConverged { edge: Option<TopologyId>, t: f64 },
+    /// The arc-length quadrature of the chain needs more than [`CHAIN_MAX_PANELS`] panels
+    /// (`edge` is the piece where the budget ran out).
+    PanelBudget { edge: Option<TopologyId> },
     /// The curve or surface evaluator refused.
     Eval { edge: Option<TopologyId>, err: EvalError },
     /// The curve has no tangent at the station's parameter.
@@ -352,6 +365,7 @@ impl EdgeError {
             EdgeError::ChainGap { .. } => "scan.edge.chain_gap",
             EdgeError::ChainBranch { .. } => "scan.edge.chain_branch",
             EdgeError::ArcLengthNotConverged { .. } => "scan.edge.arc_length_not_converged",
+            EdgeError::PanelBudget { .. } => "scan.edge.panel_budget",
             EdgeError::Eval { .. } => "scan.edge.eval",
             EdgeError::DegenerateTangent { .. } => "scan.edge.degenerate_tangent",
             EdgeError::Foot { .. } => "scan.edge.foot",
@@ -402,6 +416,9 @@ impl fmt::Display for EdgeError {
             ),
             EdgeError::ChainBranch { at, edges } => {
                 write!(f, "{} pieces continue from ({:e}, {:e}, {:e})", edges.len(), at[0], at[1], at[2])
+            }
+            EdgeError::PanelBudget { edge } => {
+                write!(f, "arc length of {} needs more than {CHAIN_MAX_PANELS} panels in the chain", opt_id(edge))
             }
             EdgeError::ArcLengthNotConverged { edge, t } => {
                 write!(f, "arc length of {} did not converge near t = {t:e}", opt_id(edge))
@@ -560,16 +577,36 @@ impl<'a> Piece<'a> {
     }
 
     /// The accepted panels over `[t0, t1]` in ascending `t`, and the piece's arc length.
-    fn panels(&self) -> Result<(Vec<Panel>, f64), EdgeError> {
+    /// The starting panel bounds: eight equal panels and every distinct NURBS knot strictly
+    /// inside `(t0, t1)`, ascending, without repeats.
+    fn seeds(&self, range: f64) -> Vec<f64> {
+        let (t0, t1) = (self.t0, self.t1);
+        let mut starts = Vec::with_capacity(START_PANELS + 1);
+        for k in 0..=START_PANELS {
+            let x = if k == START_PANELS { t1 } else { t0 + range * (k as f64 / START_PANELS as f64) };
+            starts.push(x);
+        }
+        if let Some(n) = self.curve.as_nurbs() {
+            starts.extend(n.knots().as_slice().iter().copied().filter(|&k| t0 < k && k < t1));
+            // Validated knots are finite; total order keeps the sort deterministic anyway.
+            starts.sort_by(f64::total_cmp);
+            starts.dedup();
+        }
+        starts
+    }
+
+    /// The accepted panels over `[t0, t1]` in ascending `t`, and the piece's arc length, using
+    /// at most `budget` panels.
+    fn panels(&self, budget: usize) -> Result<(Vec<Panel>, f64), EdgeError> {
         let (t0, t1) = (self.t0, self.t1);
         let range = t1 - t0;
         if !range.is_finite() {
             return Err(EdgeError::NonFinite);
         }
-        let mut starts = Vec::with_capacity(START_PANELS + 1);
-        for k in 0..=START_PANELS {
-            let x = if k == START_PANELS { t1 } else { t0 + range * (k as f64 / START_PANELS as f64) };
-            starts.push(x);
+        let starts = self.seeds(range);
+        // Each starting panel ends as at least two accepted panels.
+        if starts.len().saturating_sub(1).saturating_mul(2) > budget {
+            return Err(EdgeError::PanelBudget { edge: self.edge.clone() });
         }
         let mut stack: Vec<(f64, f64, f64, usize)> = Vec::new();
         let mut total = 0.0;
@@ -592,8 +629,8 @@ impl<'a> Piece<'a> {
             let frac = (b - a) / range;
             let tol = base * frac + 64.0 * f64::EPSILON * (gl.abs() + gr.abs());
             if diff <= tol {
-                if out.len() + 2 > QUAD_MAX_PANELS {
-                    return Err(EdgeError::ArcLengthNotConverged { edge: self.edge.clone(), t: a });
+                if out.len() + 2 > budget {
+                    return Err(EdgeError::PanelBudget { edge: self.edge.clone() });
                 }
                 out.push(Panel { a, b: m, cum });
                 cum += gl;
@@ -964,8 +1001,10 @@ pub fn stations(edge: &NominalEdge, spacing: f64, resolver: &dyn CadResolver) ->
     let mut chain_out = Vec::with_capacity(pieces.len());
     let mut starts = Vec::with_capacity(pieces.len());
     let mut total = 0.0;
+    let mut budget = CHAIN_MAX_PANELS;
     for p in &pieces {
-        let (panels, len) = p.panels()?;
+        let (panels, len) = p.panels(budget)?;
+        budget = budget.saturating_sub(panels.len());
         if len <= CHAIN_GAP_TOL_M {
             return Err(EdgeError::ZeroLength { edge: p.edge.clone(), length: len });
         }
