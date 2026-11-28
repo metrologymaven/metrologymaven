@@ -1,6 +1,6 @@
 [package]
 name = "fid-align"
-description = "Metrology Maven alignment element: type, solver contract, content digest, dependency registration and read commands (ALN.MODEL.ELEM, ALN.QA.REPORT, ALN.QA.COND)"
+description = "Metrology Maven alignment element: type, solver contract, content digest, dependency registration and read commands (ALN.MODEL.ELEM, ALN.QA.REPORT, ALN.QA.COND, ALN.BFIT.LOCAL)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,6 +20,12 @@ fid-dep = { path = "../fid-dep" }
 # Rigid and similarity transforms and authored quantities with one-rounding SI conversion
 # (GEO.FRAME.XFORM, GEO.FRAME.UNITS). Layer kernel.
 fid-geo-frame = { path = "../fid-geo-frame" }
+# Selection model, set algebra, semantic query evaluation and index-set digests (GEO.SEL),
+# for best-fit scope resolution (ALN.BFIT.LOCAL). Layer kernel.
+fid-geo-sel = { path = "../fid-geo-sel" }
+# Geometric elements and their content digest (GEO.TYPES), the sides of a best-fit scope.
+# Layer kernel.
+fid-geo-types = { path = "../fid-geo-types" }
 # Pure GD&T Dialect Mapping Table schema and interpretation resolver (GDT.RES.SCHEMA,
 # GDT.RES.RESOLVE), called by ALN.DATUM.SYS.GATE. Layer model, below engine (D-035).
 fid-gps = { path = "../fid-gps" }
