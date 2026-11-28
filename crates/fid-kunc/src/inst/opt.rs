@@ -52,9 +52,11 @@
 //!    ([`super::ModelRange::near_limit`]). The same test on an accepted point sets
 //!    `incidence_near_limit`. Two decisions are exact and never near the limit: `x <= 0`
 //!    (the sign of the exact dot product) and `k = 0` with `x > 0` (`theta = 0` exactly,
-//!    never above `inc_max >= 0`). `theta` itself is within `0.9u + 2u theta` of the exact angle
-//!    (`u = 2^-53`, first order; `atan2` within 1 ulp, REQ-KRN.NUM.FN-006 \[unverified\]), so
-//!    the tolerance is more than twice that.
+//!    never above `inc_max >= 0`). `theta` itself is within `1.75u + 2u theta` of the exact
+//!    angle (`u = 2^-53`, each rounding at most `u` relative, first order: `x` carries `u`,
+//!    `y` carries `2.5u`, which move `theta` by at most half their sum; `atan2` within 1 ulp,
+//!    at most `2u theta`, REQ-KRN.NUM.FN-006 \[unverified\]), so the tolerance
+//!    `2u + 4u theta` covers it.
 //! 8. `cos(theta)`: `c = 1` exactly when `k = 0` and `x > 0` (`b` exactly antiparallel to `n`,
 //!    `theta = 0`); otherwise `c = x / (n_b * n_n)`, set to 1 if rounding put it above 1. A
 //!    `c` that underflows to zero is `numeric`. `sigma_b` and `sigma_l` are the correctly
@@ -86,33 +88,58 @@
 //!
 //! # Accuracy and flags
 //!
-//! To first order in `u = 2^-53`, and with `log` and `exp` within 1 ulp
-//! (REQ-KRN.NUM.FN-006 \[unverified\]), the relative errors are at most `1.25u` for `r`,
-//! `1.75u` for `sigma_l`, `3u` for the numerator of `sigma_b` (while `beam_c1 >= 0`, so its
-//! sensitivity to `r` is at most 2), `3u` for `c` (0 at `theta = 0`), and for `F`
-//! `inc_power (3 + 3 |ln c|) u + 2u` (`3u` for `inc_power = 1`, `6.5u` for `2`, 0 for 0).
-//! Up to [`THETA_VALIDATED`] `= 1.5` rad (`c >= 0.0707`, `|ln c| <= 2.65`) that is at most
-//! `23.9u` for `F` and `27.4u` for `sigma_b`. With `E` the error matrix,
-//! `||E||_F <= sqrt(3) s2 (2 * 1.75u + 0.5u) + 2 max(sigma_b, sigma_l) (sigma_b 27.4u +
-//! sigma_l 1.75u) + 5u |delta| + u ||Sigma||_F`, and `||Sigma||_F = sqrt(2 s2² + sigma_b^4)`;
-//! the largest ratio over `s2 / sigma_b²` is below `62.2u`, under [`REL_FROBENIUS_BOUND`]
-//! `= 64 * 2^-53` (about 7.1e-15), while no intermediate underflows. [`OptFlags`] says when
-//! that is not claimed:
+//! The unit roundoff is `u = 2^-53`: each correctly rounded operation (and each exact sum of
+//! rule 9 rounded once) has a relative error of at most `u`, and `log`, `exp` and `atan2`
+//! are within 1 ulp, at most `2u` relative (REQ-KRN.NUM.FN-006 \[unverified\]). To first
+//! order:
+//! - `r`: `2.5u` (`u` from the rounded differences, `0.5u` from the rounded sum of squares
+//!   after the square root, `u` from the square root);
+//! - `sigma_l`: `3.5u`; the numerator of `sigma_b`: `6u` (`u` for its rounding and twice the
+//!   range error, its sensitivity to `r` being at most 2 while `beam_c1 >= 0`);
+//! - `c`: `6u` (`u` for `x`, `1.5u` for each norm, `u` each for the product and the quotient;
+//!   0 at `theta = 0`);
+//! - `F`: `inc_power (6 + 3 |ln c|) u + 2u` (from `c`, the `ln` and the product with
+//!   `inc_power`, and the `exp`); `6u` for `inc_power = 1`, `13u` for `2`, 0 for 0;
+//! - `sigma_b`: `6u + F's + u`.
+//!
+//! Up to [`THETA_VALIDATED`] `= 1.0` rad (`c >= 0.540`, `|ln c| <= 0.616`) that is at most
+//! `17.7u` for `F` and `24.7u` for `sigma_b`. With `E` the error matrix, `B = sigma_b²`,
+//! `s2 = sigma_l²` (relative error `8u`), `|delta|` carrying `2 B 24.7u + 2 s2 3.5u` from the
+//! sigmas plus `3u |delta|` from its own roundings, `b_hat_i b_hat_l` `6u` relative
+//! (`2.5u` per component of `b_hat`, `u` for the product, so `||Delta W||_F <= 6u`), the
+//! product `t` `u` and the diagonal sum `u`:
+//! `||E||_F <= sqrt(3) s2 8u + 2 B 24.7u + 2 s2 3.5u + 10u |delta| + u ||Sigma||_F`, with
+//! `||Sigma||_F = sqrt(2 s2² + B²)`. The largest ratio over `s2 / B` is below `61u`, under
+//! [`REL_FROBENIUS_BOUND`] `= 64 * 2^-53` (about 7.1e-15, below AC-1's 1e-14), while no
+//! intermediate underflows. At 1.5 rad the same budget gives about `86u`, which is why the
+//! validated domain ends at 1.0 rad. [`OptFlags`] says when the bound is not claimed:
 //! - `incidence_near_limit`: the accepted `theta` is within the tolerance of rule 7 of
 //!   `inc_max`, so the exact incidence may exceed the limit;
 //! - `incidence_outside_validated`: `theta > THETA_VALIDATED`;
 //! - `beam_slope_negative`: `beam_c1 < 0`; the polynomial may then be ill-conditioned in `r`
 //!   near its minimum, and the bound is not stated;
+//! - `singular`: `sigma_b = 0` or `sigma_l = 0`, so the exact covariance is singular;
+//! - `anisotropy_extreme`: `min(sigma_b, sigma_l) < 10^-6 max(sigma_b, sigma_l)`, decided
+//!   exactly (`10^6 min < max` as an exact sum, rule 9); with one sigma zero and the other
+//!   not, it is set together with `singular`;
 //! - `scale_below_validated`: `0 < sigma_b < `[`SIGMA_MIN`]` = 2^-480`, the same for
 //!   `sigma_l`, or `0 < r < 2^-1022` (squares and products may underflow);
 //! - `zero_covariance`: every entry is zero (no relative error is defined; the result is
 //!   then exactly zero).
 //!
 //! [`OptFlags::is_validated`] is `false` under any of them. The covariance is still returned,
-//! labelled; it is never silently claimed to meet the bound. Like the arm model's, the
-//! rounded `Sigma` can be slightly indefinite when one eigenvalue is far below the other
-//! (`sigma_b << sigma_l` or the reverse), by an amount of order `u ||Sigma||_F`; that is
-//! for `UNC.INST.PORT.EVAL`'s check.
+//! labelled; it is never silently claimed to meet the bound or to be definite.
+//!
+//! Definiteness: the exact `Sigma` has the eigenvalues `s2`, `s2` and `B`, so it is positive
+//! semi-definite for every accepted input. The rounded one can be slightly indefinite when an
+//! eigenvalue is zero or far below the others: the fixture edge `lat-zero` (`sigma_l = 0`)
+//! has a determinant of about `-6.6e-54`, and `beam-zero` (`sigma_b = 0`) has
+//! `b_hat^T Sigma b_hat` of about `-4.7e-17 tr Sigma`. Those are flagged `singular` (and
+//! `anisotropy_extreme` when the other sigma is not zero). Without either flag the smallest
+//! exact eigenvalue `min(B, s2) >= 10^-12 max(B, s2)` exceeds the error bound
+//! `61u sqrt(3) max(B, s2) < 1.2e-14 max(B, s2)` inside the validated domain, so by Weyl's
+//! inequality the rounded `Sigma` is positive definite there (to first order). The final
+//! positive semi-definite check of the covariance stays `UNC.INST.PORT.EVAL`'s.
 //!
 //! The beam direction `b` is used as given (normalised); it is not checked against
 //! `p - o`, since scanners with an offset beam origin report both.
@@ -139,8 +166,12 @@ pub const INC_POWER_MAX: f64 = 2.0;
 /// (REQ-UNC.INST.PORT.OPT-003).
 pub const INC_MAX_LIMIT: f64 = core::f64::consts::FRAC_PI_2;
 
-/// Largest incidence (rad) of the validated domain: 1.5.
-pub const THETA_VALIDATED: f64 = 1.5;
+/// Largest incidence (rad) of the validated domain: 1.0 (module section on accuracy).
+pub const THETA_VALIDATED: f64 = 1.0;
+
+/// The double nearest `10^-6`, for display only: `anisotropy_extreme` is decided exactly
+/// against the decimal (`10^6 min(sigma_b, sigma_l) < max(sigma_b, sigma_l)`).
+pub const ANISOTROPY_MIN: f64 = 1e-6;
 
 /// Smallest non-zero `sigma_b` and `sigma_l` inside the validated domain: `2^-480`.
 pub const SIGMA_MIN: f64 = 3.203_332_952_292_961_5e-145;
@@ -205,16 +236,21 @@ pub struct OptFlags {
     incidence_near_limit: bool,
     incidence_outside_validated: bool,
     beam_slope_negative: bool,
+    singular: bool,
+    anisotropy_extreme: bool,
     zero_covariance: bool,
     scale_below_validated: bool,
 }
 
 impl OptFlags {
-    /// `true` when no flag is set: the stated bound holds (to first order).
+    /// `true` when no flag is set: the stated bound holds and the rounded covariance is
+    /// positive definite (to first order).
     pub fn is_validated(&self) -> bool {
         !(self.incidence_near_limit
             || self.incidence_outside_validated
             || self.beam_slope_negative
+            || self.singular
+            || self.anisotropy_extreme
             || self.zero_covariance
             || self.scale_below_validated)
     }
@@ -235,6 +271,18 @@ impl OptFlags {
         self.beam_slope_negative
     }
 
+    /// `sigma_b = 0` or `sigma_l = 0`: the exact covariance is singular, and the rounded one
+    /// may be slightly indefinite.
+    pub fn singular(&self) -> bool {
+        self.singular
+    }
+
+    /// `min(sigma_b, sigma_l) < 10^-6 max(sigma_b, sigma_l)` (decided exactly): the rounded
+    /// covariance may be slightly indefinite along its smallest eigenvector.
+    pub fn anisotropy_extreme(&self) -> bool {
+        self.anisotropy_extreme
+    }
+
     /// Every entry of the covariance is zero.
     pub fn zero_covariance(&self) -> bool {
         self.zero_covariance
@@ -247,13 +295,15 @@ impl OptFlags {
     }
 
     /// The codes of the flags that apply, in the order `incidence_near_limit`,
-    /// `incidence_outside_validated`, `beam_slope_negative`, `zero_covariance`,
-    /// `scale_below_validated`.
+    /// `incidence_outside_validated`, `beam_slope_negative`, `singular`, `anisotropy_extreme`,
+    /// `zero_covariance`, `scale_below_validated`.
     pub fn codes(&self) -> Vec<&'static str> {
         [
             (self.incidence_near_limit, "incidence_near_limit"),
             (self.incidence_outside_validated, "incidence_outside_validated"),
             (self.beam_slope_negative, "beam_slope_negative"),
+            (self.singular, "singular"),
+            (self.anisotropy_extreme, "anisotropy_extreme"),
             (self.zero_covariance, "zero_covariance"),
             (self.scale_below_validated, "scale_below_validated"),
         ]
@@ -761,10 +811,16 @@ pub fn opt_cov(
         }
     }
     let tiny = |s: f64| s != 0.0 && s < SIGMA_MIN;
+    let (lo, hi) = if sigma_beam < sigma_lat { (sigma_beam, sigma_lat) } else { (sigma_lat, sigma_beam) };
+    let mut ratio = Exact::new();
+    ratio.add(&[hi])?;
+    ratio.add(&[-1e6, lo])?;
     let flags = OptFlags {
         incidence_near_limit: near,
         incidence_outside_validated: theta > THETA_VALIDATED,
         beam_slope_negative: q.beam_c1 < 0.0,
+        singular: sigma_beam == 0.0 || sigma_lat == 0.0,
+        anisotropy_extreme: ratio.sign() == Ordering::Greater,
         zero_covariance: largest == 0.0,
         scale_below_validated: tiny(sigma_beam) || tiny(sigma_lat) || (r != 0.0 && r < f64::MIN_POSITIVE),
     };

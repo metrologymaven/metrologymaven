@@ -40,17 +40,19 @@ Labels, each decided exactly (every double is an exact rational):
     and neither exact case of rule 7), so a refusal or acceptance on the wrong side of the
     exact limit is never silent;
   - flags: incidence_near_limit as above on an accepted point; incidence_outside_validated
-    theta > 1.5; beam_slope_negative beam_c1 < 0; zero_covariance every entry 0;
+    theta > 1.0; beam_slope_negative beam_c1 < 0; singular sigma_b == 0 or sigma_l == 0;
+    anisotropy_extreme 10^6 min(sigma_b, sigma_l) < max(sigma_b, sigma_l) (Fraction, against
+    the decimal 10^-6, not the double nearest it); zero_covariance every entry 0;
     scale_below_validated 0 < sigma_b < 2^-480, 0 < sigma_l < 2^-480 or 0 < r < 2^-1022.
 
 The script asserts, for every accepted case without a flag, that the predicted covariance
 is within 64 * 2^-53 relative Frobenius norm of the reference (the bound stated in the
-module doc, below the 1e-14 of AC-1), that sigma_b is within 28 * 2^-53 and cos(theta)
-within 3 * 2^-53 relative, and that theta is within 2^-53 (1 + 2 theta) of the exact angle
-(half the incidence tolerance), so a fixture that breaks a stated bound cannot be written.
-For the AC-2 cases (theta = 0 exactly) it asserts cos = 1, factor = 1 and sigma_b equal to
-the correctly rounded polynomial at the computed r, and within 1 ulp of the exact
-polynomial at the exact r.
+module doc, below the 1e-14 of AC-1), that sigma_b is within 25 * 2^-53 and cos(theta)
+within 6 * 2^-53 relative, and that theta is within 2^-53 (1.75 + 2 theta) of the exact
+angle (the first-order budgets of the module doc, unit roundoff 2^-53 per rounding), so a
+fixture that breaks a stated bound cannot be written. For the AC-2 cases (theta = 0
+exactly) it asserts cos = 1, factor = 1 and sigma_b equal to the correctly rounded
+polynomial at the computed r, and within 1 ulp of the exact polynomial at the exact r.
 
 Doubles are written as 16 lowercase hex digits of their IEEE-754 bits (no prefix).
 
@@ -86,13 +88,13 @@ N_SEEDED = 150
 U = 2.0 ** -53
 TOL_ABS = 2.0 ** -52
 TOL_REL = 2.0 ** -51
-THETA_VALIDATED = 1.5
+THETA_VALIDATED = 1.0
 SIGMA_MIN = 2.0 ** -480
 NORM_MIN = 2.0 ** -1022
 FRAC_PI_2 = math.pi / 2.0  # the double nearest pi/2 (exact constant, not a libm value)
 REL_BOUND = Decimal(64) * Decimal(2) ** -53
-SIGMA_B_BOUND = Decimal(28) * Decimal(2) ** -53
-COS_BOUND = Decimal(3) * Decimal(2) ** -53
+SIGMA_B_BOUND = Decimal(25) * Decimal(2) ** -53
+COS_BOUND = Decimal(6) * Decimal(2) ** -53
 MASK64 = (1 << 64) - 1
 NAMES = ("beam_c0", "beam_c1", "beam_c2", "inc_power", "inc_max", "lat_c0", "lat_c1")
 
@@ -294,6 +296,11 @@ def model(q, p, o, b, n):
         fl.append("incidence_outside_validated")
     if q["beam_c1"] < 0.0:
         fl.append("beam_slope_negative")
+    if sb == 0.0 or sl == 0.0:
+        fl.append("singular")
+    lo, hi = (sb, sl) if sb < sl else (sl, sb)
+    if 10 ** 6 * Fraction(lo) < Fraction(hi):
+        fl.append("anisotropy_extreme")
     if big == 0.0:
         fl.append("zero_covariance")
     if below_validated(sb) or below_validated(sl) or (r != 0.0 and r < NORM_MIN):
@@ -427,7 +434,7 @@ def accepted(name, q, p, o, b, n, expect_flags=None):
         with localcontext() as ctx:
             ctx.prec = 60
             dth = abs(Decimal(th) - th_ref)
-            assert dth <= Decimal(U) * (1 + 2 * Decimal(th)), (name, dth)
+            assert dth <= Decimal(U) * (Decimal("1.75") + 2 * Decimal(th)), (name, dth)
     c = {
         "name": name,
         "params": {k: hx(v) for k, v in q.items()},
@@ -497,7 +504,8 @@ def seeded():
         bhat = unit([p[i] - o[i] for i in range(3)])
         scale = 1.0 if k % 3 == 0 else g.uniform(0.25, 4.0)
         b = [c * scale for c in bhat]
-        theta = g.uniform(0.0, 0.97) * inc_max
+        # Inside the validated domain (theta <= 1.0), whatever inc_max is.
+        theta = g.uniform(0.0, 0.97) * (inc_max if inc_max < THETA_VALIDATED else THETA_VALIDATED)
         while True:
             t = [g.uniform(-1.0, 1.0) for _ in range(3)]
             cr = cross_f(bhat, t)
@@ -572,11 +580,20 @@ def edges():
     out.append(a("power-negative-zero", base(inc_power=-0.0), P0, O0, B0, N0, []))
     out.append(a("power-near-two", base(inc_power=next_down(2.0)), P0, O0, B0, N0, []))
     out.append(a("c2-zero", base(beam_c2=0.0), P0, O0, B0, N0, []))
-    out.append(a("lat-zero", base(lat_c0=0.0, lat_c1=0.0), P0, O0, B0, N0, []))
-    out.append(a("beam-zero", base(beam_c0=0.0, beam_c1=0.0, beam_c2=0.0), P0, O0, B0, N0, []))
+    # Flagged singular: the rounded covariance can be slightly indefinite (module doc).
+    out.append(a("lat-zero", base(lat_c0=0.0, lat_c1=0.0), P0, O0, B0, N0, ["singular", "anisotropy_extreme"]))
+    out.append(a("beam-zero", base(beam_c0=0.0, beam_c1=0.0, beam_c2=0.0), P0, O0, B0, N0, ["singular", "anisotropy_extreme"]))
     out.append(a("sigma-equal", base(beam_c0=2e-4, beam_c1=3e-5, beam_c2=0.0, inc_power=0.0), P0, O0, B0, N0, []))
-    out.append(a("beam-dominant", base(lat_c0=1e-9, lat_c1=0.0), P0, O0, B0, N0, []))
+    out.append(a("beam-dominant", base(lat_c0=1e-9, lat_c1=0.0), P0, O0, B0, N0, ["anisotropy_extreme"]))
+    # sigma_b / sigma_l is about 3.9e-6 here (not flagged) and 3.9e-7 below (flagged).
     out.append(a("lat-dominant", base(beam_c0=1e-9, beam_c1=0.0, beam_c2=0.0), P0, O0, B0, N0, []))
+    out.append(a("lat-dominant-extreme", base(beam_c0=1e-10, beam_c1=0.0, beam_c2=0.0), P0, O0, B0, N0, ["anisotropy_extreme"]))
+    # The exact anisotropy threshold: sigma_b = 2^-10 (inc_power 0), sigma_l = 2^-10 times the
+    # double nearest 1e-6, which lies below 10^-6 (flagged), or the next double (not flagged).
+    an = dict(beam_c0=2.0 ** -10, beam_c1=0.0, beam_c2=0.0, inc_power=0.0, lat_c1=0.0)
+    assert Fraction(1e-6) < Fraction(1, 10 ** 6) < Fraction(next_up(1e-6))
+    out.append(a("anisotropy-double-1e-6", base(lat_c0=1e-6 * 2.0 ** -10, **an), P0, O0, B0, N0, ["anisotropy_extreme"]))
+    out.append(a("anisotropy-above-1e-6", base(lat_c0=next_up(1e-6) * 2.0 ** -10, **an), P0, O0, B0, N0, []))
     out.append(a("b-scaled-up", base(), P0, O0, [c * 2.0 ** 900 for c in B0], N0, []))
     out.append(a("b-scaled-down", base(), P0, O0, [c * 2.0 ** -1000 for c in B0], N0, []))
     out.append(a("n-huge", base(), P0, O0, B0, [c * 1e300 for c in N0], []))
@@ -585,7 +602,8 @@ def edges():
     out.append(a("b-not-along-ray", base(), P0, O0, [0.0, 0.0, 1.0], [0.2, 0.1, -0.9], []))
     out.append(a("huge-coordinates", base(beam_c1=0.0, beam_c2=0.0, lat_c1=0.0), [1e300, -1e300, 2e300], [-1e300, 1e300, 0.0], [1.0, -1.0, 1.0], [-1.0, 0.5, -0.8], []))
     out.append(a("near-normal", base(), P0, O0, B0, [-c + 1e-9 for c in B0], []))
-    out.append(a("theta-1.45", base(inc_max=1.5), P0, O0, [0.0, 0.0, 1.0], [FN.m_sin(1.45), 0.0, -FN.m_cos(1.45)], []))
+    out.append(a("theta-0.98", base(inc_max=1.5), P0, O0, [0.0, 0.0, 1.0], [FN.m_sin(0.98), 0.0, -FN.m_cos(0.98)], []))
+    out.append(a("theta-1.45", base(inc_max=1.5), P0, O0, [0.0, 0.0, 1.0], [FN.m_sin(1.45), 0.0, -FN.m_cos(1.45)], ["incidence_outside_validated"]))
     # Ties of the exact rounding (rule 9) at r = 1 exactly, with inc_power 0 so sigma_b is the
     # rounded polynomial: 2^-10 + 2^-63 is halfway and rounds to even (down), 2^-10 + 3 * 2^-63
     # rounds up.
@@ -607,13 +625,13 @@ def edges():
     out.append(a("c1-negative", base(beam_c0=1e-3, beam_c1=-1e-4, beam_c2=1e-5), P0, O0, B0, N0, ["beam_slope_negative"]))
     # Double root at r = 4 (exact): the numerator is exactly 0.
     dr = params(2.0 ** -10, -(2.0 ** -11), 2.0 ** -14, 1.0, 1.3, 2e-4, 3e-5)
-    c = a("c1-double-root", dr, [4.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-0.8, 0.6, 0.0], ["beam_slope_negative"])
+    c = a("c1-double-root", dr, [4.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [-0.8, 0.6, 0.0], ["beam_slope_negative", "singular", "anisotropy_extreme"])
     assert c["sigma_beam"] == hx(0.0)
     out.append(c)
-    out.append(a("zero-sigmas", params(0.0, 0.0, 0.0, 1.0, 1.3, 0.0, 0.0), P0, O0, B0, N0, ["zero_covariance"]))
-    out.append(a("negative-zero-sigmas", params(-0.0, -0.0, -0.0, 1.0, 1.3, -0.0, -0.0), P0, O0, B0, N0, ["zero_covariance"]))
-    out.append(a("tiny-beam", base(beam_c0=1e-160, beam_c1=0.0, beam_c2=0.0), P0, O0, B0, N0, ["scale_below_validated"]))
-    out.append(a("tiny-lat", base(lat_c0=1e-160, lat_c1=0.0), P0, O0, B0, N0, ["scale_below_validated"]))
+    out.append(a("zero-sigmas", params(0.0, 0.0, 0.0, 1.0, 1.3, 0.0, 0.0), P0, O0, B0, N0, ["singular", "zero_covariance"]))
+    out.append(a("negative-zero-sigmas", params(-0.0, -0.0, -0.0, 1.0, 1.3, -0.0, -0.0), P0, O0, B0, N0, ["singular", "zero_covariance"]))
+    out.append(a("tiny-beam", base(beam_c0=1e-160, beam_c1=0.0, beam_c2=0.0), P0, O0, B0, N0, ["anisotropy_extreme", "scale_below_validated"]))
+    out.append(a("tiny-lat", base(lat_c0=1e-160, lat_c1=0.0), P0, O0, B0, N0, ["anisotropy_extreme", "scale_below_validated"]))
     out.append(a("sigma-min", base(beam_c0=SIGMA_MIN, beam_c1=0.0, beam_c2=0.0, lat_c0=SIGMA_MIN, lat_c1=0.0, inc_power=0.0), P0, O0, B0, N0, []))
     out.append(a("range-subnormal", base(), [5e-324, 0.0, 0.0], [0.0, 0.0, 0.0], B0, N0, ["scale_below_validated"]))
     out.append(a("theta-1.52", base(inc_max=1.55), P0, O0, [0.0, 0.0, 1.0], [FN.m_sin(1.52), 0.0, -FN.m_cos(1.52)], ["incidence_outside_validated"]))

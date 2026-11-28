@@ -10,8 +10,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_kunc::inst::opt::{
-    opt_cov, OptCov, OptParams, ALGORITHM_ID, EXACT_ACC_BITS, INCIDENCE_TOL_ABS, INCIDENCE_TOL_REL, INC_MAX_LIMIT,
-    INC_POWER_MAX, REL_FROBENIUS_BOUND, SIGMA_MIN, THETA_VALIDATED,
+    opt_cov, OptCov, OptParams, ALGORITHM_ID, ANISOTROPY_MIN, EXACT_ACC_BITS, INCIDENCE_TOL_ABS, INCIDENCE_TOL_REL,
+    INC_MAX_LIMIT, INC_POWER_MAX, REL_FROBENIUS_BOUND, SIGMA_MIN, THETA_VALIDATED,
 };
 use fid_kunc::inst::{Cov3, InstError, ModelRange, RangeAxis, ValueReason};
 use fid_num::NumError;
@@ -179,10 +179,12 @@ fn rel_frobenius(cov: &Cov3, reference: &[J]) -> f64 {
     (num / den).sqrt()
 }
 
-const FLAG_CODES: [&str; 5] = [
+const FLAG_CODES: [&str; 7] = [
     "incidence_near_limit",
     "incidence_outside_validated",
     "beam_slope_negative",
+    "singular",
+    "anisotropy_extreme",
     "zero_covariance",
     "scale_below_validated",
 ];
@@ -266,20 +268,32 @@ fn ac1_seeded_cases() {
 fn edges_and_flags() {
     let doc = fixture();
     let edges = doc.get("edges").a();
-    assert_eq!(edges.len(), 36);
+    assert_eq!(edges.len(), 40);
     let mut checked = 0;
     for case in edges {
         if check_case(case) {
             checked += 1;
         }
     }
-    // 11 edges carry at least one flag.
-    assert_eq!(checked, 25);
+    // 17 edges carry at least one flag.
+    assert_eq!(checked, 23);
     assert_eq!(flag_count(edges, "beam_slope_negative"), 2);
+    assert_eq!(flag_count(edges, "singular"), 5);
+    assert_eq!(flag_count(edges, "anisotropy_extreme"), 8);
     assert_eq!(flag_count(edges, "zero_covariance"), 3);
     assert_eq!(flag_count(edges, "scale_below_validated"), 4);
-    assert_eq!(flag_count(edges, "incidence_outside_validated"), 3);
+    assert_eq!(flag_count(edges, "incidence_outside_validated"), 4);
     assert_eq!(flag_count(edges, "incidence_near_limit"), 1);
+    // Review of #693: a zero sigma is flagged singular, never validated.
+    for name in ["lat-zero", "beam-zero"] {
+        let out = run(by_name(edges, name));
+        assert_eq!(out.flags().codes(), ["singular", "anisotropy_extreme"], "{name}");
+        assert!(out.flags().singular() && !out.flags().is_validated(), "{name}");
+    }
+    // The exact anisotropy threshold: the double nearest 1e-6 lies below 10^-6.
+    assert!(run(by_name(edges, "anisotropy-double-1e-6")).flags().anisotropy_extreme());
+    assert!(run(by_name(edges, "anisotropy-above-1e-6")).flags().is_validated());
+    assert!(run(by_name(edges, "lat-dominant")).flags().is_validated());
     // The double root at r = 4: the numerator is exactly zero, so sigma_b is +0.
     assert_eq!(run(by_name(edges, "c1-double-root")).sigma_beam().to_bits(), 0);
     // Scaling b by a power of two changes no bit.
@@ -371,9 +385,9 @@ fn ac3_out_of_model_range() {
     assert_eq!((m.axis(), m.axis().code(), m.bound()), (RangeAxis::Incidence, "incidence", 1.2));
     assert!((m.value() - 1.25).abs() <= 1e-15, "{}", m.value());
     assert!(!m.near_limit());
-    // The same point is accepted under inc_max = 1.25 + 1e-9 and flagged nowhere.
+    // The same point is accepted under inc_max = 1.25 + 1e-9, outside the validated domain.
     let ok = opt_cov(&OptParams { inc_max: 1.25 + 1e-9, ..base() }, P, O, Z, n).unwrap();
-    assert!(ok.flags().is_validated());
+    assert_eq!(ok.flags().codes(), ["incidence_outside_validated"]);
 }
 
 /// Module rule 7 against the oracle: 70 points on and around theta = inc_max for five limits
@@ -596,33 +610,61 @@ fn flags_and_bounds() {
     // The validated incidence ends at THETA_VALIDATED.
     let tilted = |theta: f64| [fid_num::f::sin(theta).unwrap(), 0.0, -fid_num::f::cos(theta).unwrap()];
     let wide = OptParams { inc_max: 1.56, ..base() };
-    let inside = opt_cov(&wide, P, O, Z, tilted(1.49)).unwrap();
+    let inside = opt_cov(&wide, P, O, Z, tilted(0.99)).unwrap();
     assert!(inside.flags().is_validated() && inside.incidence() <= THETA_VALIDATED);
-    let outside = opt_cov(&wide, P, O, Z, tilted(1.51)).unwrap();
+    let outside = opt_cov(&wide, P, O, Z, tilted(1.01)).unwrap();
     assert!(outside.flags().incidence_outside_validated() && !outside.flags().is_validated());
     // The near-limit tolerance: inside it on both sides, flagged; outside it, not.
     let m = OptParams { inc_max: 1.0, ..base() };
-    let theta = opt_cov(&OptParams { inc_max: 1.1, ..m }, P, O, Z, tilted(1.0)).unwrap().incidence();
+    let theta = opt_cov(&OptParams { inc_max: 1.1, ..m }, P, O, Z, tilted(0.9)).unwrap().incidence();
     let tol = INCIDENCE_TOL_ABS + INCIDENCE_TOL_REL * theta;
-    let just_above = opt_cov(&OptParams { inc_max: theta, ..m }, P, O, Z, tilted(1.0)).unwrap();
+    let just_above = opt_cov(&OptParams { inc_max: theta, ..m }, P, O, Z, tilted(0.9)).unwrap();
     assert!(just_above.flags().incidence_near_limit() && !just_above.flags().is_validated());
     assert_eq!(just_above.flags().codes(), ["incidence_near_limit"]);
-    let refused = opt_cov(&OptParams { inc_max: theta - tol / 2.0, ..m }, P, O, Z, tilted(1.0)).unwrap_err();
+    let refused = opt_cov(&OptParams { inc_max: theta - tol / 2.0, ..m }, P, O, Z, tilted(0.9)).unwrap_err();
     assert!(out_of_range(refused).near_limit());
-    let far = opt_cov(&OptParams { inc_max: theta - 4.0 * tol, ..m }, P, O, Z, tilted(1.0)).unwrap_err();
+    let far = opt_cov(&OptParams { inc_max: theta - 4.0 * tol, ..m }, P, O, Z, tilted(0.9)).unwrap_err();
     assert!(!out_of_range(far).near_limit());
-    assert!(opt_cov(&OptParams { inc_max: theta + 4.0 * tol, ..m }, P, O, Z, tilted(1.0))
+    assert!(opt_cov(&OptParams { inc_max: theta + 4.0 * tol, ..m }, P, O, Z, tilted(0.9))
         .unwrap()
         .flags()
         .is_validated());
     // A negative but admissible beam_c1.
     let neg = opt_cov(&OptParams { beam_c0: 1e-3, beam_c1: -1e-4, beam_c2: 1e-5, ..base() }, P, O, B, N).unwrap();
     assert_eq!(neg.flags().codes(), ["beam_slope_negative"]);
-    // All sigmas zero.
+    // All sigmas zero: singular, not anisotropic (0 < 0 is false).
     let zero = OptParams { beam_c0: 0.0, beam_c1: 0.0, beam_c2: 0.0, lat_c0: 0.0, lat_c1: 0.0, ..base() };
     let z = opt_cov(&zero, P, O, B, N).unwrap();
-    assert_eq!(z.flags().codes(), ["zero_covariance"]);
+    assert_eq!(z.flags().codes(), ["singular", "zero_covariance"]);
     assert!(z.cov().to_bits().iter().all(|b| *b == 0));
+}
+
+/// Review of #693: `singular` (a zero sigma) and `anisotropy_extreme`
+/// (`10^6 min(sigma_b, sigma_l) < max(sigma_b, sigma_l)`, exactly), hand-labelled. With
+/// `inc_power = 0` and range-free coefficients, `sigma_b = beam_c0` and `sigma_l = lat_c0`.
+#[test]
+fn singular_and_anisotropy_flags() {
+    let q = OptParams { beam_c1: 0.0, beam_c2: 0.0, lat_c1: 0.0, inc_power: 0.0, ..base() };
+    let at = |sb: f64, sl: f64| *opt_cov(&OptParams { beam_c0: sb, lat_c0: sl, ..q }, P, O, B, N).unwrap().flags();
+    assert!(at(1.0, 1.0).is_validated());
+    // Either sigma zero: singular and anisotropic.
+    for (sb, sl) in [(0.0, 1e-4), (1e-4, 0.0)] {
+        let f = at(sb, sl);
+        assert_eq!(f.codes(), ["singular", "anisotropy_extreme"], "{sb} {sl}");
+        assert!(f.singular() && f.anisotropy_extreme() && !f.is_validated());
+    }
+    // A ratio of exactly 10^-6 is not below it: 10^6 * 2^-30 is an exact double.
+    let big = 1e6 * 2.0_f64.powi(-30);
+    assert!(!at(big, 2.0_f64.powi(-30)).anisotropy_extreme());
+    assert!(!at(2.0_f64.powi(-30), big).anisotropy_extreme());
+    // ... one ulp less in the smaller sigma is.
+    let below = f64::from_bits(2.0_f64.powi(-30).to_bits() - 1);
+    assert!(at(big, below).anisotropy_extreme());
+    assert!(at(below, big).anisotropy_extreme());
+    // The double nearest 1e-6 is below 10^-6, the next one above.
+    assert!(at(1.0, ANISOTROPY_MIN).anisotropy_extreme());
+    assert!(at(1.0, f64::from_bits(ANISOTROPY_MIN.to_bits() + 1)).is_validated());
+    assert!(at(f64::from_bits(ANISOTROPY_MIN.to_bits() + 1), 1.0).is_validated());
 }
 
 /// The incidence uses the exactly formed dot and cross products: a tiny angle is kept to
@@ -648,7 +690,8 @@ fn accessors_and_codes() {
     assert_eq!(REL_FROBENIUS_BOUND, 64.0 * 2.0_f64.powi(-53));
     const _: () = assert!(REL_FROBENIUS_BOUND < 1e-14);
     assert_eq!((INCIDENCE_TOL_ABS, INCIDENCE_TOL_REL), (2.0_f64.powi(-52), 2.0_f64.powi(-51)));
-    assert_eq!((INC_POWER_MAX, INC_MAX_LIMIT, THETA_VALIDATED), (2.0, core::f64::consts::FRAC_PI_2, 1.5));
+    assert_eq!((INC_POWER_MAX, INC_MAX_LIMIT, THETA_VALIDATED), (2.0, core::f64::consts::FRAC_PI_2, 1.0));
+    assert_eq!(ANISOTROPY_MIN, 1e-6);
     assert_eq!(ValueReason::NegativeInRange.code(), "negative_in_range");
     let out = opt_cov(&base(), P, O, B, N).unwrap();
     let c = out.cov();
