@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-align]
 satisfies: [REQ-ALN.BFIT-001]
 covers: [GOM.ALN.03]
 depends_on: [GEO.SEL]
@@ -79,6 +80,15 @@ Turns the `scope` parameter of best-fit into the concrete measured index set and
 ## Open questions
 
 - None blocking.
+- Build notes (`fid-align` module `scope`), for the owner to confirm or move into the requirements:
+  - **Element IDs** are read as stored selection elements (named regions) that the document view resolves. A selection must target the side's element; an index-set selection made on another version of the element is refused as stale (`selector_invalid`, reason `stale_selection`), while a query selection is evaluated on the current element. CAD face IDs are an index set over the faces domain, so there is one canonical spelling per set.
+  - **Empty reference union:** reference selectors whose union is empty are refused with `empty_local_scope` for the reference side (an empty patch list leaves nothing to correspond to). REQ-003 names only the measured set; proposal: extend it to the reference set.
+  - **Global with too few points:** REQ-004 is applied to `global` as well (the resolved set is the whole element), and a global scope over zero points gives `insufficient_points` with count 0, since `empty_local_scope` names a local selection.
+  - **Duplicates:** a selector listed twice on one side (in any spelling with the same canonical form) is refused (`selector_invalid`, reason `duplicate`) instead of being merged silently.
+  - **Further codes:** `too_many_selectors`, `measured_unsupported` and `allocation_failed`; `selector_invalid` carries a stable sub-reason and the upstream `fid-geo-sel` code. Proposal: list them in the Errors line.
+  - **Bounds [unverified]:** at most 1,024 selectors per side, at most 65,536 ranges per inline index set, and at most 1,024 query AST nodes per side across inline and stored queries (one `GEO.SEL` query's limit, so splitting a query cannot raise the work). The 6-point minimum stays [unverified].
+  - **Fixture:** in `plate-regions` the mesh's stable face IDs F3 and F7 are triangle indexes 3 and 7 (the patches the correspondence search takes for a mesh).
+  - The performance budget (1 M indices in under 50 ms) is not measured.
 
 ## Children
 

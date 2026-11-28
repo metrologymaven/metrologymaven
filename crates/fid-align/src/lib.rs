@@ -18,6 +18,9 @@
 //!   stored with an alignment's residual report.
 //! - [`hier`]: alignment parent chain, mirror frames in `GEO.FRAME.TREE`, `compose_to_root`,
 //!   `check_parent`, `align.set_parent@1` (W2) and transform invalidation (`ALN.MODEL.HIER.CHAIN`).
+//! - [`scope`]: best-fit scope resolution, [`resolve_scope`] (R1, spec node `ALN.BFIT.LOCAL`):
+//!   global or local selectors to the measured index set and reference patch set the ICP loop
+//!   runs with, and their digests.
 //!
 //! Nothing here panics; every input is bounded and every refusal is a typed [`AlignError`].
 //! No floating-point arithmetic happens in this crate: values are copied bit for bit.
@@ -32,6 +35,7 @@ pub mod matrix;
 pub mod model;
 pub mod residuals;
 pub mod rps321;
+pub mod scope;
 pub mod solver;
 
 pub use command::{
@@ -72,6 +76,10 @@ pub use rps321::{
     invoke_321_cli, invoke_321_mcp, replay_321, run_321, run_321_command_def, Rps321Elements, Run321Commit,
     Run321Error, Run321Event, Run321Mode, Run321Params, CLI_RUN_321, MAX_321_EVENT_BYTES, MAX_RPS_ELEMENTS,
     MCP_RUN_321, RUN_321,
+};
+pub use scope::{
+    resolve_scope, BestfitScope, ResolvedScope, ScopeError, ScopeSide, ScopeView, Selector, Side, MAX_INLINE_RANGES,
+    MAX_QUERY_NODES, MAX_SELECTORS, MIN_POINTS, SCOPE_SCHEMA,
 };
 pub use solver::{AlignmentSolver, SolveStatus, SolverError, SolverOutput, SolverRegistry, MAX_SOLVERS};
 

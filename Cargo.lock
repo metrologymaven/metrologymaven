@@ -1130,6 +1130,8 @@ dependencies = [
  "fid-canon",
  "fid-dep",
  "fid-geo-frame",
+ "fid-geo-sel",
+ "fid-geo-types",
  "fid-gps",
  "fid-kci",
  "fid-project",
