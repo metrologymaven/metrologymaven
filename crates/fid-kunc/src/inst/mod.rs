@@ -9,6 +9,9 @@
 //! its parameter extraction, range check and positive semi-definite check
 //! (`UNC.INST.PORT.EVAL`, crate `fid-unc-inst`).
 //!
+//! `UNC.INST.WEIGHT` turns a covariance into the weight matrix and whitening factor that
+//! networks and transforms consume ([`weight::weights`]).
+//!
 //! The parameters are what an instrument model declares (claimed data). A covariance from
 //! these functions is derived from that declaration; it is never a measured uncertainty, and
 //! the caller records which model it came from (D-045).
@@ -20,6 +23,7 @@ use fid_num::NumError;
 pub mod arm;
 pub mod opt;
 pub mod sph;
+pub mod weight;
 
 /// A 3x3 covariance in m², exactly symmetric, every entry finite, `-0.0` written as `+0.0`.
 ///

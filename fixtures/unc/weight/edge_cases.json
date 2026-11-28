@@ -1,0 +1,732 @@
+{
+ "algorithm": "unc.inst.weights@1.0.0",
+ "cases": [
+  {
+   "data": [],
+   "expect": {
+    "err": {
+     "code": "dimension_mismatch",
+     "len": "0",
+     "n": "0"
+    }
+   },
+   "n": "0",
+   "name": "n0",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "dimension_unsupported",
+     "n": "4"
+    }
+   },
+   "n": "4",
+   "name": "n4",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "3ff0000000000000",
+    "3ff0000000000000",
+    "3ff0000000000000",
+    "3ff0000000000000",
+    "3ff0000000000000",
+    "3ff0000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "dimension_mismatch",
+     "len": "8",
+     "n": "3"
+    }
+   },
+   "n": "3",
+   "name": "short",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_policy",
+     "reason": "not_finite"
+    }
+   },
+   "n": "1",
+   "name": "policy-nan",
+   "policy": "pseudo:7ff8000000000000"
+  },
+  {
+   "data": [
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_policy",
+     "reason": "not_finite"
+    }
+   },
+   "n": "1",
+   "name": "policy-inf",
+   "policy": "pseudo:7ff0000000000000"
+  },
+  {
+   "data": [
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_policy",
+     "reason": "below_minimum"
+    }
+   },
+   "n": "1",
+   "name": "policy-small",
+   "policy": "pseudo:3d3c25c268497682"
+  },
+  {
+   "data": [
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_policy",
+     "reason": "below_minimum"
+    }
+   },
+   "n": "1",
+   "name": "policy-negative",
+   "policy": "pseudo:bfe0000000000000"
+  },
+  {
+   "data": [
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_policy",
+     "reason": "not_below_one"
+    }
+   },
+   "n": "1",
+   "name": "policy-one",
+   "policy": "pseudo:3ff0000000000000"
+  },
+  {
+   "data": [
+    "3d919799812dea11"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "3ff0000000000000",
+     "flags": [],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "1",
+     "w": [
+      "424d1a94a2000000"
+     ],
+     "whitening": [
+      "411e848000000000"
+     ],
+     "whitening_rows": "1"
+    }
+   },
+   "n": "1",
+   "name": "policy-min",
+   "policy": "pseudo:3d719799812dea11"
+  },
+  {
+   "data": [
+    "000012688b70e62b"
+   ],
+   "expect": {
+    "err": {
+     "code": "unsupported_scale"
+    }
+   },
+   "n": "1",
+   "name": "subnormal-scale",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "ill_conditioned",
+     "cond": "7ff0000000000000",
+     "det_sign": "equal",
+     "near_limit": "false",
+     "positive_definite": "false"
+    }
+   },
+   "n": "3",
+   "name": "zero/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "7ff0000000000000",
+     "flags": [
+      "pseudo_inverse",
+      "rank_deficient"
+     ],
+     "form": "eigenbasis",
+     "positive_definite": "false",
+     "rank": "0",
+     "w": [
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000"
+     ],
+     "whitening": [],
+     "whitening_rows": "0"
+    }
+   },
+   "n": "3",
+   "name": "zero/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3d919799812dea11"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "3ff0000000000000",
+     "flags": [],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "1",
+     "w": [
+      "424d1a94a2000000"
+     ],
+     "whitening": [
+      "411e848000000000"
+     ],
+     "whitening_rows": "1"
+    }
+   },
+   "n": "1",
+   "name": "one-by-one",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3dfb7cdfd9d7bdbb",
+    "3ddb7cdfd9d7bdbb",
+    "3ddb7cdfd9d7bdbb",
+    "3e0eec7bd512b572"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "400350aa864d5844",
+     "flags": [],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "2",
+     "w": [
+      "41e3289c5b6db6db",
+      "c1b107a76db6db6e",
+      "c1b107a76db6db6e",
+      "41d107a76db6db6e"
+     ],
+     "whitening": [
+      "40e869ffffffffff",
+      "0000000000000000",
+      "c0c081c572307f29",
+      "40e081c572307f29"
+     ],
+     "whitening_rows": "2"
+    }
+   },
+   "n": "2",
+   "name": "two-by-two",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ddb7cdfd9d7bdbb",
+    "8000000000000000",
+    "8000000000000000",
+    "3deb7cdfd9d7bdbb"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "4000000000000000",
+     "flags": [],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "2",
+     "w": [
+      "4202a05f20000000",
+      "0000000000000000",
+      "0000000000000000",
+      "41f2a05f20000000"
+     ],
+     "whitening": [
+      "40f869ffffffffff",
+      "0000000000000000",
+      "0000000000000000",
+      "40f1436ad992f24f"
+     ],
+     "whitening_rows": "2"
+    }
+   },
+   "n": "2",
+   "name": "negative-zero",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "000012688b70e62b",
+    "0000000000000000",
+    "000012688b70e62b",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "3ff0000000000000",
+     "flags": [
+      "output_underflow"
+     ],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "3",
+     "w": [
+      "3ff0000000000000",
+      "800012688b70e62b",
+      "0000000000000000",
+      "800012688b70e62b",
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "3ff0000000000000"
+     ],
+     "whitening": [
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "800012688b70e62b",
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "3ff0000000000000"
+     ],
+     "whitening_rows": "3"
+    }
+   },
+   "n": "3",
+   "name": "subnormal-offdiag",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "0170000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000100000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "numeric",
+     "index": "3",
+     "kind": "infinite"
+    }
+   },
+   "n": "2",
+   "name": "overflow",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "7fe0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "7fd0000000000000"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "4000000000000000",
+     "flags": [
+      "output_underflow"
+     ],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "2",
+     "w": [
+      "0008000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0010000000000000"
+     ],
+     "whitening": [
+      "1ff6a09e667f3bcc",
+      "0000000000000000",
+      "0000000000000000",
+      "1ffffffffffffffe"
+     ],
+     "whitening_rows": "2"
+    }
+   },
+   "n": "2",
+   "name": "underflow",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3d719799812dea11"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "426d1a94a2000000",
+     "flags": [
+      "cond_near_limit"
+     ],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "2",
+     "w": [
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "426d1a94a2000000"
+     ],
+     "whitening": [
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "412e848000000000"
+     ],
+     "whitening_rows": "2"
+    }
+   },
+   "n": "2",
+   "name": "cond-tie-ok",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3d7193189546303c"
+   ],
+   "expect": {
+    "err": {
+     "code": "ill_conditioned",
+     "cond": "426d2209e4052008",
+     "det_sign": "greater",
+     "near_limit": "true",
+     "positive_definite": "true"
+    }
+   },
+   "n": "2",
+   "name": "cond-tie-ill",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3d06849b86a12b9b"
+   ],
+   "expect": {
+    "err": {
+     "code": "ill_conditioned",
+     "cond": "42d6bcc41e900000",
+     "det_sign": "greater",
+     "near_limit": "false",
+     "positive_definite": "true"
+    }
+   },
+   "n": "3",
+   "name": "ill/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3d06849b86a12b9b"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "42d6bcc41e900000",
+     "flags": [
+      "pseudo_inverse",
+      "rank_deficient"
+     ],
+     "form": "eigenbasis",
+     "positive_definite": "true",
+     "rank": "2",
+     "w": [
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000"
+     ],
+     "whitening": [
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "3ff0000000000000",
+      "0000000000000000"
+     ],
+     "whitening_rows": "2"
+    }
+   },
+   "n": "3",
+   "name": "ill/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "bd619799812dea11"
+   ],
+   "expect": {
+    "err": {
+     "code": "ill_conditioned",
+     "cond": "7ff0000000000000",
+     "det_sign": "less",
+     "near_limit": "false",
+     "positive_definite": "false"
+    }
+   },
+   "n": "3",
+   "name": "tiny-negative/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "bd619799812dea11"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "7ff0000000000000",
+     "flags": [
+      "pseudo_inverse",
+      "rank_deficient"
+     ],
+     "form": "eigenbasis",
+     "positive_definite": "false",
+     "rank": "2",
+     "w": [
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000"
+     ],
+     "whitening": [
+      "3ff0000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "0000000000000000",
+      "3ff0000000000000",
+      "0000000000000000"
+     ],
+     "whitening_rows": "2"
+    }
+   },
+   "n": "3",
+   "name": "tiny-negative/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3dfb7cdfd9d7bdbb",
+    "3ddb7cdfd9d7bdbb",
+    "bdb5fd7fe1796495",
+    "3ddb7cdfd9d7bdbb",
+    "3e0eec7bd512b572",
+    "3dc07e1fe91b0b70",
+    "bdb5fd7fe1796495",
+    "3dc07e1fe91b0b70",
+    "3df12e0be826d695"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "400e21b1a5365c08",
+     "flags": [],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "3",
+     "w": [
+      "41e34457c2ecae2c",
+      "c1b19b8eeb06ad1c",
+      "41ace3367996f400",
+      "c1b19b8eeb06ad1c",
+      "41d1204e02997e60",
+      "c1a34224510f4d56",
+      "41ace3367996f400",
+      "c1a34224510f4d56",
+      "41ee1758bea7e8d7"
+     ],
+     "whitening": [
+      "40e869ffffffffff",
+      "0000000000000000",
+      "0000000000000000",
+      "c0c081c572307f29",
+      "40e081c572307f29",
+      "0000000000000000",
+      "40adca2904e82850",
+      "c0a3dc1b589ac58c",
+      "40ef07eaba71d4aa"
+     ],
+     "whitening_rows": "3"
+    }
+   },
+   "n": "3",
+   "name": "spd/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3dfb7cdfd9d7bdbb",
+    "3ddb7cdfd9d7bdbb",
+    "bdb5fd7fe1796495",
+    "3ddb7cdfd9d7bdbb",
+    "3e0eec7bd512b572",
+    "3dc07e1fe91b0b70",
+    "bdb5fd7fe1796495",
+    "3dc07e1fe91b0b70",
+    "3df12e0be826d695"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "400e21b1a5365c08",
+     "flags": [],
+     "form": "lower_triangular",
+     "positive_definite": "true",
+     "rank": "3",
+     "w": [
+      "41e34457c2ecae2c",
+      "c1b19b8eeb06ad1c",
+      "41ace3367996f400",
+      "c1b19b8eeb06ad1c",
+      "41d1204e02997e60",
+      "c1a34224510f4d56",
+      "41ace3367996f400",
+      "c1a34224510f4d56",
+      "41ee1758bea7e8d7"
+     ],
+     "whitening": [
+      "40e869ffffffffff",
+      "0000000000000000",
+      "0000000000000000",
+      "c0c081c572307f29",
+      "40e081c572307f29",
+      "0000000000000000",
+      "40adca2904e82850",
+      "c0a3dc1b589ac58c",
+      "40ef07eaba71d4aa"
+     ],
+     "whitening_rows": "3"
+    }
+   },
+   "n": "3",
+   "name": "spd/strict",
+   "policy": "strict"
+  }
+ ]
+}

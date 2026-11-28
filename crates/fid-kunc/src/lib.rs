@@ -29,7 +29,9 @@
 //! see [`inst::sph`]), `UNC.INST.PORT.ARM` (the covariance of an articulated-arm probing
 //! point without joint data, `unc.inst.arm_cov@1.0.0`, see [`inst::arm`]) and
 //! `UNC.INST.PORT.OPT` (the covariance of an optical scanner point from range and incidence,
-//! `unc.inst.opt_cov@1.0.0`, see [`inst::opt`]).
+//! `unc.inst.opt_cov@1.0.0`, see [`inst::opt`]) and `UNC.INST.WEIGHT` (the weight matrix and
+//! whitening factor of an observation covariance, `unc.inst.weights@1.0.0`, see
+//! [`inst::weight`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.
