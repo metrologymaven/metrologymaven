@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-kunc]
+built_pr: 690
 satisfies: [REQ-UNC.INST.PORT-001]
 covers: [SA.UNC.01]
 depends_on: [KRN.NUM, UNC.MODEL.DIST]
@@ -65,6 +67,22 @@ Kernel function for articulated-arm probing points when joint angles are not ava
 
 - Arm pose-dependent models need joint-angle data from HAL; whether drivers expose them is unconfirmed. A later sibling or version adds them.
 - Whether a distance-proportional term is a sound default for arms needs an instrument-metrology review [unverified].
+- **Proposed spec change (open, not built):** without a probe direction, refuse an `axial_factor` other than 1 instead of returning `sigma_lat^2 I`. The Scope's isotropic fallback drops the declared axial term. The build follows the spec as written and flags the result `axial_not_applied` (not validated). The review of #690 asked for this to be recorded here, since a build PR may not change requirements (AGENTS.md §23).
+- **AC-2 reading (open):** "the result is sigma^2 I to <= 1 ulp per entry" is built and tested as follows. Every off-diagonal entry is exactly +0. Each diagonal entry is the correctly rounded square (0.5 ulp) of the `sigma_lat` the function returns. For dyadic inputs, where `sigma_lat` is exact, the entry is also within 1 ulp of the exact `sigma_lat^2`. With a general `||p||`, `sigma_lat` itself carries a few ulp of rounding, so 1 ulp against the exactly evaluated `sigma_lat^2` cannot hold for every input. Please confirm that sigma in AC-2 means the returned `sigma_lat`, or reword AC-2.
+- **Build notes (fid-kunc `inst::arm`, algorithm `unc.inst.arm_cov@1.0.0`, card `crates/fid-kunc/cards/unc.inst.arm_cov@1.0.0.toml`).** Choices made where the Design is silent, for review:
+  - **Result type.** `arm_cov(&ArmParams, p: [f64; 3], u: Option<[f64; 3]>)` returns `ArmCov`. It wraps the shared `Cov3` with the `sigma_lat` used, the declared `sigma_ax` and axial factor, the unit direction used, and flags. `ArmParams::axial_factor` is an `Option`, so an absent factor (1) stays distinguishable from a declared one. Plain arrays stand in for the Build prompt's `Vec3`, because no shared `Vec3` type exists in the kernel crates.
+  - **Normalisation (REQ-002).** `u` is always normalised, not only when `||u||` differs from 1 by more than 10^-9. Using a near-unit `u` as given would put a relative error of up to 2e-9 into `sigma_ax^2`, above AC-1's 1e-14. A `u` outside the window is flagged `direction_off_unit`.
+  - **Exact thresholds.** Every threshold is decided exactly against the decimal itself, not against the double nearest it: `||u|| < 10^-12`, the 10^-9 window, and the axial bounds 10^-7 and 10^7 below. The exact integer accumulator is multiplied by the power of ten and compared with the integer bound. So the double nearest 1e-12, which lies just below 10^-12, is refused, and the double nearest 1e-7 counts as below 10^-7.
+  - **No direction (as the spec says).** Without a direction the result is `sigma_lat^2 I` whatever the axial factor. A declared factor other than 1 is flagged `axial_not_applied`, and such a result is not validated. The refusal idea is the proposed spec change above.
+  - **Extra error codes.** Beyond the Design's two:
+    - `invalid_observation{p_x|p_y|p_z, not_finite}` for a non-finite point;
+    - `invalid_direction{u_x|u_y|u_z, not_finite}` for a non-finite direction;
+    - `numeric` for an overflow (point norm, `sigma_lat`, `sigma_ax` or an entry).
+  - **Evaluation.** `sigma_ax^2 - sigma_lat^2` is evaluated as `((f - 1) sigma_lat)((f + 1) sigma_lat)`. This is algebraically equal but has no cancellation near f = 1. Norms use an exact power-of-two scaling and the correctly rounded square root, so they neither overflow nor underflow on the way.
+  - **Accuracy bound.** The stated relative Frobenius bound (37 * 2^-53, first order) holds unless the result is flagged `scale_below_validated` (0 < sigma_lat < 2^-480, or a subnormal point norm) or `zero_covariance`.
+  - **Definiteness.** The exact covariance is positive semi-definite. The rounded one can be slightly indefinite along the probe when the axial factor is small. The fixture case `f-zero` has `u_hat^T Sigma u_hat = -8.2e-27` with `sigma_lat^2 = 2.78e-10`, an eigenvalue of order -2^-53 `sigma_lat^2`. With a direction, `axial_near_zero` flags f < 10^-7 (and `axial_zero` also marks f = 0). `axial_large` flags f > 10^7, where the rounding of the axial term could exceed the lateral eigenvalues. Inside 10^-7 <= f <= 10^7, with no scale flag, Weyl's inequality and the bound above make the rounded covariance positive definite to first order. None of these results is validated.
+  - **Oracle.** The 50-digit reference of AC-1 is computed with the Python standard library `decimal` module rather than mpmath, so the oracle has no third-party dependency (as for SPH). The bit patterns are compared with a Python model of the documented order on every CI target.
+  - **Performance.** The budget (<= 100 ns per point) is not measured here and stays [unverified]. The exact threshold tests cost a few hundred integer operations per directed point.
 
 ## Children
 
