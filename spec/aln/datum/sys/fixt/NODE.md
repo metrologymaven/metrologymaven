@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-align-solve]
+built_pr: 692
 satisfies: [REQ-ALN.DATUM.SYS-005]
 covers: []
 depends_on: [GEO.TYPES.POINTS, KRN.NUM]
