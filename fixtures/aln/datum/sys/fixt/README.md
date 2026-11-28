@@ -94,39 +94,103 @@ perpendicular end face leave the rotation about the axis. The noise seed 17 is t
 
 ## How the data are generated
 
-All arithmetic is IEEE-754 binary64 with the operation order written here (no FMA); the only
-functions are the correctly rounded square root and, for the noise only, `ln` and `cos` from
-`fid-num` (its pinned pure-Rust port). Random numbers are KRN.NUM.RNG draws (Philox4x32-10, key
-= seed, a double in [0, 1) per draw).
+Everything below is enough to reimplement the generator; `make_datum_fixtures.py` was written
+from it. All arithmetic is IEEE-754 binary64 in the order written (each sum left to right, no
+FMA, every product rounded before it is added); the only functions are the correctly rounded
+square root and, for the noise only, `ln` and `cos` (in the generator, `fid-num`'s pinned
+pure-Rust port).
 
-**Streams.** Stream `(case << 32) | slot`: slot 0 is the transform, slot `1 + f` the jitter of
-feature `f`, slot `16 + f` the noise of feature `f`. The transform and jitter use the corpus seed
-and the case's geometry number (`block_abc` 1, `plate_bore` 2, `shaft_face` 3,
-`block_abc_noisy` 1, so it shares `block_abc`'s points); the noise uses the noise seed and the
-case's own number (4).
+### Random numbers (KRN.NUM.RNG, Philox4x32-10)
 
-**Transform.** Six draws `u0..u5` of slot 0: `x, y, z = 0.046 (u_i - 0.5)`, `w = sqrt(1 - ((x x
-+ y y) + z z))`, `t_i = 0.0114 (u_{3+i} - 0.5)`. So `|(x, y, z)| < 0.04` (rotation below
-2 asin(0.04) = 4.6 degrees) and `|t| < 9.9 mm`.
+A draw is addressed by `(seed, stream, index)`, all unsigned 64-bit; there is no hidden state.
 
-**Planes.** An `na` x `nb` grid over `[a0, a1] x [b0, b1]` with cell sizes `da = (a1 - a0) / na`,
-`db`; rows `j` outer, columns `i` inner. A cell whose centre `(a0 + (i + 0.5) da, b0 + (j + 0.5)
-db)` fails the mask is skipped (`plate_bore` A drops centres within 15 mm of the bore axis,
-`shaft_face` B keeps centres within 9 mm of the axis). Each kept cell draws `ju, jv` and its point
-is `o + a eu + b ev` with `a = a0 + ((i + 0.5) + 0.8 (ju - 0.5)) da` and `b` alike (jitter within
-+-0.4 cell). `eu`, `ev` and the normal are signed frame axes.
+- **Key** (two 32-bit words): `(seed lo, seed hi)`, that is `(seed & 0xFFFFFFFF, seed >> 32)`.
+- **Counter** (four 32-bit words): `(index lo, index hi, stream lo, stream hi)`.
+- **Block function**, 10 rounds on counter `(c0, c1, c2, c3)` and key `(k0, k1)`; before every
+  round but the first, `k0 += 0x9E3779B9` and `k1 += 0xBB67AE85` (mod 2^32). A round computes the
+  64-bit products `p0 = 0xD2511F53 * c0` and `p1 = 0xCD9E8D57 * c2`, splits them into high and low
+  32-bit halves, and sets `(c0, c1, c2, c3) = (hi(p1) ^ c1 ^ k0, lo(p1), hi(p0) ^ c3 ^ k1, lo(p0))`.
+  The output is the final `(w0, w1, w2, w3)`.
+- **u64** of a draw: `w1 << 32 | w0` (`w2`, `w3` are not used).
+- **Double** in [0, 1): `(u64 >> 11) * 2^-53`, exact.
 
-**Cylinders.** An `nh` x `nk` grid (8 x 32), height rows outer. Each cell draws `js, jh`;
-`s = ((k + 0.5) + 0.8 (js - 0.5)) (8 / nk)` is a position on the perimeter of the square
-`[-1, 1]^2` (side `floor(s / 2)`, offset `f = s - (2 side + 1)`, points `(1, f)`, `(-f, 1)`,
-`(-1, -f)`, `(f, -1)`), projected radially onto the unit circle (`u = q / sqrt(q0 q0 + q1 q1)`).
-The point is `((c + (r u0) e1) + (r u1) e2) + h axis` with `h = h0 + ((j + 0.5) + 0.8 (jh - 0.5))
-dh`. No trigonometric function is used, so the noise-free points are reproducible bit for bit.
+A *cursor* on `(seed, stream)` starts at index 0 and moves up by one per draw.
 
-**Noise.** For point `i` of feature `f`, Box-Muller from draws `2i` and `2i + 1`: `u1 = 1 - U`,
-`u2 = U`, `d = sigma sqrt(0 - 2 ln u1) cos(2 pi u2)`, added along the outward normal before the
+### Streams
+
+Stream `(case << 32) | slot`: slot 0 is the transform, slot `1 + f` the jitter of feature `f`
+(0-based, precedence order), slot `16 + f` the noise of feature `f`. The transform and the
+jitter use the corpus seed and the case's geometry number; the noise uses the case's noise seed
+and the case's own number.
+
+| Case | Own number | Geometry number | Noise |
+|---|---|---|---|
+| `block_abc` | 1 | 1 | none |
+| `plate_bore` | 2 | 2 | none |
+| `shaft_face` | 3 | 3 | none |
+| `block_abc_noisy` | 4 | 1 (`block_abc`'s points and transform) | sigma = the double nearest 2e-6 m, seed 17 |
+
+### Transform
+
+Six draws `u0..u5` of a cursor on slot 0: `x = 0.046 (u0 - 0.5)`, `y = 0.046 (u1 - 0.5)`,
+`z = 0.046 (u2 - 0.5)`, `t_i = 0.0114 (u_{3+i} - 0.5)`, `w = sqrt(1 - ((x x + y y) + z z))`, and
+
+```
+R = [ 1 - 2 (y y + z z),   2 (x y - w z),       2 (x z + w y)     ]
+    [ 2 (x y + w z),       1 - 2 (x x + z z),   2 (y z - w x)     ]
+    [ 2 (x z - w y),       2 (y z + w x),       1 - 2 (x x + y y) ]
+```
+
+(each parenthesised sum or difference of two products rounded once, then doubled, then
+subtracted from 1 where shown). A point moves as `m_k = ((R_k0 p0 + R_k1 p1) + R_k2 p2) + t_k`.
+So `|(x, y, z)| < 0.04` (rotation below 2 asin(0.04) = 4.6 degrees) and `|t| < 9.9 mm`.
+
+### Datum features (nominal part frame, metres)
+
+| Case | Datum | Type | Geometry | Grid |
+|---|---|---|---|---|
+| `block_abc` | A | plane | `o = (0, 0, 0)`, normal `-z`, `eu = +x` over `[0.01, 0.09]`, `ev = +y` over `[0.01, 0.07]` | 16 x 16 |
+| `block_abc` | B | plane | `o = (0, 0, 0)`, normal `-y`, `eu = +x` over `[0.01, 0.09]`, `ev = +z` over `[0.005, 0.045]` | 16 x 16 |
+| `block_abc` | C | plane | `o = (0, 0, 0)`, normal `-x`, `eu = +y` over `[0.01, 0.07]`, `ev = +z` over `[0.005, 0.045]` | 16 x 16 |
+| `plate_bore` | A | plane | `o = (0, 0, 0)`, normal `-z`, `eu = +x` and `ev = +y` over `[0.005, 0.095]`; drop cells with `(ac - 0.05)^2 + (bc - 0.05)^2 < 0.015^2` | 18 x 18 |
+| `plate_bore` | B | cylinder, internal | `c = (0.05, 0.05, 0)`, axis `+z`, `e1 = +x`, `e2 = +y`, `r = 0.01`, `h` over `[0.001, 0.009]` | 8 x 32 |
+| `shaft_face` | A | cylinder, external | `c = (0, 0, 0)`, axis `+z`, `e1 = +x`, `e2 = +y`, `r = 0.01`, `h` over `[0.005, 0.045]` | 8 x 32 |
+| `shaft_face` | B | plane | `o = (0, 0, 0.05)`, normal `+z`, `eu = +x` and `ev = +y` over `[-0.009, 0.009]`; keep only cells with `ac^2 + bc^2 < 0.009^2` | 20 x 20 |
+
+A plane grid is `na` x `nb` (columns along `eu` x rows along `ev`), a cylinder grid `nh` x `nk`
+(height rows x cells around). Each mask is evaluated as `(ac - ca) (ac - ca) + (bc - cb) (bc - cb)`
+compared with `rho rho`.
+
+### Planes
+
+`da = (a1 - a0) / na`, `db = (b1 - b0) / nb`. For `j` in `0..nb` (outer) and `i` in `0..na`
+(inner): the cell centre is `ac = a0 + (i + 0.5) da`, `bc = b0 + (j + 0.5) db`; a cell the mask
+drops makes no draws. A kept cell draws `ju` then `jv` from the jitter cursor and gives
+`a = a0 + ((i + 0.5) + 0.8 (ju - 0.5)) da`, `b = b0 + ((j + 0.5) + 0.8 (jv - 0.5)) db` (within
++-0.4 cell) and the point `p_k = (o_k + a eu_k) + b ev_k` with the plane's normal as its outward
+normal.
+
+### Cylinders
+
+`dh = (h1 - h0) / nh`, `ds = 8 / nk`. For `j` in `0..nh` (outer) and `k` in `0..nk` (inner): draw
+`js` then `jh`; `s = ((k + 0.5) + 0.8 (js - 0.5)) ds` lies in (0, 8) and is a position on the
+perimeter of the square `[-1, 1]^2`: side `0` if `s < 2`, `1` if `s < 4`, `2` if `s < 6`, else
+`3`; `f = s - (2 side + 1)`; `q = (1, f)`, `(-f, 1)`, `(-1, -f)`, `(f, -1)` for sides 0 to 3.
+With `m = sqrt(q0 q0 + q1 q1)`, `u0 = q0 / m`, `u1 = q1 / m` and
+`h = h0 + ((j + 0.5) + 0.8 (jh - 0.5)) dh`, the point is
+`p_k = ((c_k + (r u0) e1_k) + (r u1) e2_k) + h axis_k` and the outward normal
+`n_k = sign (u0 e1_k + u1 e2_k)`, `sign` +1 for external and -1 for internal. No trigonometric
+function is used, so the noise-free points are reproducible bit for bit.
+
+### Noise
+
+For the `i`-th point (0-based, sampling order) of feature `f`: from a cursor on the noise stream
+at index `2i`, `u1 = 1 - U` and `u2 = U` (the next draw), `d = sigma (sqrt(0 - 2 ln u1)
+cos(2 pi u2))` (Box-Muller, `2 pi` the double nearest tau), then `p_k = p_k + d n_k` before the
 transform.
 
-**Accuracy (AC-2).** Noise-free points lie on the transformed nominal surfaces within about
-1e-17 m (rounding only); `make_datum_fixtures.py` proves the 1e-12 m bound for every point in exact rational
+### Accuracy (AC-2)
+
+Noise-free points lie on the transformed nominal surfaces within about 1e-17 m (rounding
+only); `make_datum_fixtures.py` proves the 1e-12 m bound for every point in exact rational
 arithmetic (distance of `R^-1 (m - t)` to the nominal surface).

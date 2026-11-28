@@ -16,7 +16,7 @@
 //! The data are synthetic (D-045): every point file says `simulated` in its header and every
 //! measured entry carries `"source":"simulated"`; the case files carry `"data":"synthetic"`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use core::f64::consts::{PI, TAU};
@@ -935,10 +935,13 @@ pub fn generate_cases(seed: u64, table: &[CaseDef]) -> Result<Corpus, FixtError>
         return Err(FixtError::InvalidSeed { seed });
     }
     let mut cases: Vec<GeneratedCase> = Vec::new();
+    let mut names: BTreeSet<&str> = BTreeSet::new();
     for case in table {
-        if case.name.is_empty() || cases.iter().any(|c| c.name == case.name) {
+        if case.name.is_empty() || !names.insert(case.name) {
             return Err(bad_feature(case.name, "case names must be non-empty and unique"));
         }
+        check_case_name(case.name, case.name)
+            .map_err(|_| bad_feature(case.name, "case names must match the format's case-name rule"))?;
         if let Some((sigma, nseed)) = case.noise {
             if !(sigma.is_finite() && sigma > 0.0 && (1..=MAX_SEED).contains(&nseed)) {
                 return Err(bad_feature(case.name, "noise needs a finite sigma > 0 and a seed in 1..=2^53-1"));
@@ -1042,25 +1045,54 @@ pub fn write_files(dir: &str, files: &[(String, Vec<u8>)]) -> Result<usize, Fixt
 
 // ------------------------------------------------------------------------------- reading
 
-/// A file name the format allows: `[a-z0-9_]+` stem, then `.json` or `.<LABEL>.pts`. Anything
-/// else (separators, `..`, absolute names) is refused before any read.
-fn safe_name(name: &str) -> bool {
-    let ok_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.';
-    !name.is_empty()
-        && name.len() <= 128
-        && name.chars().all(|c| ok_char(c) || c.is_ascii_uppercase())
-        && !name.contains("..")
-        && !name.starts_with('.')
+/// Windows reserved device names: a file whose stem is one of these (in any case, with any
+/// extension) opens the device instead of a file on Windows, so the format refuses them.
+const DEVICE_STEMS: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9", "lpt1", "lpt2",
+    "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+fn is_device_stem(stem: &str) -> bool {
+    DEVICE_STEMS.iter().any(|d| d.eq_ignore_ascii_case(stem))
 }
 
-/// Reads `corpus.json` from `dir` and every file it references (each name checked first).
-pub fn load_dir(dir: &str) -> Result<Vec<(String, Vec<u8>)>, FixtError> {
-    let read = |name: &str| -> Result<Vec<u8>, FixtError> {
-        if !safe_name(name) {
-            return Err(invalid(name, "file name outside the format's pattern"));
+/// A file name the format allows: `corpus.json`, `<case>.json`, or `<case>.<LABEL>.pts` with
+/// `<case>` a valid case name (`[a-z0-9_]{1,64}`, not a Windows device stem) and `<LABEL>` one
+/// uppercase letter. Anything else (separators, `..`, absolute names, device names) is refused
+/// before any read.
+fn check_file_name(name: &str) -> Result<(), FixtError> {
+    if name == "corpus.json" {
+        return Ok(());
+    }
+    let refuse = || invalid(name, "file name outside the format's pattern");
+    let stem = if let Some(stem) = name.strip_suffix(".json") {
+        stem
+    } else if let Some(rest) = name.strip_suffix(".pts") {
+        match rest.rsplit_once('.') {
+            Some((stem, label)) if label.len() == 1 && label.bytes().all(|c| c.is_ascii_uppercase()) => stem,
+            _ => return Err(refuse()),
         }
+    } else {
+        return Err(refuse());
+    };
+    check_case_name(name, stem).map_err(|_| refuse())
+}
+
+/// Reads `corpus.json` from `dir` and every file it references; each name is checked against
+/// the format's file-name rule before it is read.
+pub fn load_dir(dir: &str) -> Result<Vec<(String, Vec<u8>)>, FixtError> {
+    load_with(|name| {
         let target = format!("{dir}/{name}");
         std::fs::read(&target).map_err(|e| FixtError::ReadFailed { file: target, reason: e.to_string() })
+    })
+}
+
+/// [`load_dir`] over any reader: `fetch` is called only with names that passed the file-name
+/// rule.
+pub fn load_with(fetch: impl Fn(&str) -> Result<Vec<u8>, FixtError>) -> Result<Vec<(String, Vec<u8>)>, FixtError> {
+    let read = |name: &str| -> Result<Vec<u8>, FixtError> {
+        check_file_name(name)?;
+        fetch(name)
     };
     let index_bytes = read("corpus.json")?;
     let index = parse_json_file("corpus.json", &index_bytes)?;
@@ -1212,15 +1244,37 @@ impl FixtureCase {
     }
 }
 
-/// What [`validate`] checked.
+/// What [`validate`] checked. Built only by [`validate`]; read through the accessors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationReport {
-    pub corpus_digest: String,
-    pub cases: Vec<FixtureCase>,
-    pub files: usize,
-    pub points: usize,
+    corpus_digest: String,
+    cases: Vec<FixtureCase>,
+    files: usize,
+    points: usize,
+    checks: usize,
+}
+
+impl ValidationReport {
+    /// The verified corpus digest.
+    pub fn corpus_digest(&self) -> &str {
+        &self.corpus_digest
+    }
+    /// The validated cases, in corpus order.
+    pub fn cases(&self) -> &[FixtureCase] {
+        &self.cases
+    }
+    /// Files validated (the index, every case file and every point file).
+    pub fn files(&self) -> usize {
+        self.files
+    }
+    /// Points read across every point file.
+    pub fn points(&self) -> usize {
+        self.points
+    }
     /// Individual checks made (keys, values, digests, bounds, points).
-    pub checks: usize,
+    pub fn checks(&self) -> usize {
+        self.checks
+    }
 }
 
 fn parse_points(file: &str, raw: &[u8], case: &str, label: &str, count: u64) -> Result<Vec<[f64; 3]>, FixtError> {
@@ -1245,6 +1299,9 @@ fn parse_points(file: &str, raw: &[u8], case: &str, label: &str, count: u64) -> 
     }
     let mut pts = Vec::new();
     for line in lines {
+        if pts.len() as u64 == count {
+            return Err(invalid(file, format!("more than {count} records, header and case say {count}")));
+        }
         let mut it = line.split(' ');
         let (Some(x), Some(y), Some(z), None) = (it.next(), it.next(), it.next(), it.next()) else {
             return Err(invalid(file, format!("record {} must be three hex numbers", pts.len())));
@@ -1282,6 +1339,9 @@ fn check_digest_text(file: &str, s: &str) -> Result<(), FixtError> {
 fn check_case_name(file: &str, s: &str) -> Result<(), FixtError> {
     if s.is_empty() || s.len() > 64 || !s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
         return Err(invalid(file, format!("case name {s:?} must match [a-z0-9_]{{1,64}}")));
+    }
+    if is_device_stem(s) {
+        return Err(invalid(file, format!("case name {s:?} is a Windows device name")));
     }
     Ok(())
 }
@@ -1524,9 +1584,7 @@ fn check_case(
 pub fn validate(files: &[(String, Vec<u8>)]) -> Result<ValidationReport, FixtError> {
     let mut by_name: BTreeMap<&str, &[u8]> = BTreeMap::new();
     for (n, b) in files {
-        if !safe_name(n) {
-            return Err(invalid(n, "file name outside the format's pattern"));
-        }
+        check_file_name(n)?;
         if by_name.insert(n.as_str(), b.as_slice()).is_some() {
             return Err(invalid(n, "file given twice"));
         }
@@ -1554,13 +1612,14 @@ pub fn validate(files: &[(String, Vec<u8>)]) -> Result<ValidationReport, FixtErr
     checks += 5;
     let mut cases = Vec::new();
     let mut cores: Vec<(String, Jv)> = Vec::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut used = 1;
     let mut points = 0;
     for e in entries {
         keys_exactly("corpus.json", e, "cases entry", &["case", "core_digest", "file"])?;
         let name = str_field("corpus.json", e, "case")?;
         let file = str_field("corpus.json", e, "file")?;
-        if cores.iter().any(|(n, _)| n == name) {
+        if !seen.insert(name) {
             return Err(invalid("corpus.json", format!("case {name:?} listed twice")));
         }
         let raw = by_name.get(file).ok_or_else(|| invalid(file, "missing"))?;

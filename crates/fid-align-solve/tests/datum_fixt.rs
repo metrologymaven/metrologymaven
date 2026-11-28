@@ -113,7 +113,7 @@ fn ac1_seed_1_twice_is_byte_identical_and_matches_the_committed_corpus() {
     let index = parse_json_file("corpus.json", &committed[0].1).unwrap();
     assert_eq!(index.get("corpus_digest"), Some(&Jv::Str(a.corpus_digest.clone())));
     let report = validate(&committed).unwrap();
-    assert_eq!(report.corpus_digest, a.corpus_digest);
+    assert_eq!(report.corpus_digest(), a.corpus_digest);
 }
 
 #[test]
@@ -210,11 +210,11 @@ fn noise_free_distances(report_cases: &[datum_fixtures::FixtureCase]) -> (usize,
 #[test]
 fn ac2_noise_free_points_lie_on_the_transformed_surfaces() {
     let report = validate(&load_dir(&dir()).unwrap()).unwrap();
-    let (checked, worst) = noise_free_distances(&report.cases);
+    let (checked, worst) = noise_free_distances(report.cases());
     assert_eq!(checked, 768 + 548 + 572);
     assert!(worst <= 1e-12, "largest distance {worst:e} m");
     // Not vacuous: the noisy case is off the surfaces by about sigma.
-    let noisy = &report.cases[3];
+    let noisy = &report.cases()[3];
     let (sigma, _) = noisy.noise().unwrap();
     let (n, m) = max_surface_distance(&noisy.datums()[0], noisy.transform(), &noisy.points()[0]).unwrap();
     assert_eq!(n, 256);
@@ -224,12 +224,12 @@ fn ac2_noise_free_points_lie_on_the_transformed_surfaces() {
 #[test]
 fn ac2_checker_detects_an_off_surface_point() {
     let report = validate(&load_dir(&dir()).unwrap()).unwrap();
-    let block = &report.cases[0];
+    let block = &report.cases()[0];
     let mut pts = block.points()[0].clone();
     pts[17][2] += 1e-9;
     let (_, m) = max_surface_distance(&block.datums()[0], block.transform(), &pts).unwrap();
     assert!(m > 0.9e-9, "{m:e}");
-    let plate = &report.cases[1];
+    let plate = &report.cases()[1];
     let NominalDatum::Cylinder { point, radius, side, .. } = &plate.datums()[1] else { panic!("bore") };
     assert_eq!((*radius, *side), (0.01, Side::Internal));
     let mut pts = plate.points()[1].clone();
@@ -246,17 +246,17 @@ fn ac2_checker_detects_an_off_surface_point() {
 #[test]
 fn ac3_committed_files_validate_against_v1() {
     let report = validate(&load_dir(&dir()).unwrap()).unwrap();
-    assert_eq!(report.files, 1 + 4 + 10);
-    assert_eq!(report.points, 768 + 548 + 572 + 768);
-    assert!(report.checks > report.files, "{} checks", report.checks);
-    let names: Vec<&str> = report.cases.iter().map(|c| c.name()).collect();
+    assert_eq!(report.files(), 1 + 4 + 10);
+    assert_eq!(report.points(), 768 + 548 + 572 + 768);
+    assert!(report.checks() > report.files(), "{} checks", report.checks());
+    let names: Vec<&str> = report.cases().iter().map(|c| c.name()).collect();
     assert_eq!(names, CASE_NAMES);
     let labels: Vec<Vec<&str>> =
-        report.cases.iter().map(|c| c.datums().iter().map(NominalDatum::label).collect()).collect();
+        report.cases().iter().map(|c| c.datums().iter().map(NominalDatum::label).collect()).collect();
     assert_eq!(labels, [vec!["A", "B", "C"], vec!["A", "B"], vec!["A", "B"], vec!["A", "B", "C"]]);
-    let free: Vec<&[String]> = report.cases.iter().map(|c| c.expected_free_dof()).collect();
+    let free: Vec<&[String]> = report.cases().iter().map(|c| c.expected_free_dof()).collect();
     assert_eq!(free, [&[][..], &["rz".to_string()][..], &["rz".to_string()][..], &[][..]]);
-    for c in &report.cases {
+    for c in report.cases() {
         assert_eq!(c.seed(), CORPUS_SEED);
         for pts in c.points() {
             assert!(pts.len() >= MIN_POINTS);
@@ -269,8 +269,8 @@ fn ac3_committed_files_validate_against_v1() {
         assert!(2.0 * fid_num::f::asin(fid_num::f::sqrt(vn).unwrap()).unwrap() <= MAX_ROTATION_RAD);
         assert!((tf.t[0] * tf.t[0] + tf.t[1] * tf.t[1]) + tf.t[2] * tf.t[2] <= MAX_TRANSLATION_M * MAX_TRANSLATION_M);
     }
-    assert_eq!(report.cases[3].noise(), Some((2e-6, 17)));
-    let NominalDatum::Cylinder { side, .. } = &report.cases[2].datums()[0] else { panic!("shaft") };
+    assert_eq!(report.cases()[3].noise(), Some((2e-6, 17)));
+    let NominalDatum::Cylinder { side, .. } = &report.cases()[2].datums()[0] else { panic!("shaft") };
     assert_eq!(*side, Side::External);
     let committed = load_dir(&dir()).unwrap();
     let text = String::from_utf8(committed[1].1.clone()).unwrap();
@@ -285,8 +285,8 @@ fn ac3_other_seeds_generate_valid_corpora() {
         let g = generate(seed).unwrap();
         assert_ne!(g.corpus_digest, one.corpus_digest);
         let report = validate(&g.files).unwrap();
-        assert_eq!(report.cases.len(), 4);
-        let (checked, worst) = noise_free_distances(&report.cases);
+        assert_eq!(report.cases().len(), 4);
+        let (checked, worst) = noise_free_distances(report.cases());
         assert_eq!(checked, 768 + 548 + 572);
         assert!(worst <= 1e-12, "seed {seed}: {worst:e}");
     }
@@ -546,6 +546,9 @@ fn bad_case_tables_are_invalid_feature() {
         (vec![nan_sigma], "noise needs"),
         (vec![zero_noise_seed], "noise needs"),
         (vec![big_noise_seed], "noise needs"),
+        (vec![named("con")], "case-name rule"),
+        (vec![named("Lpt9")], "case-name rule"),
+        (vec![named("block.abc")], "case-name rule"),
     ] {
         let e = generate_cases(CORPUS_SEED, &table).unwrap_err();
         assert_eq!(e.code(), "invalid_feature");
@@ -553,7 +556,13 @@ fn bad_case_tables_are_invalid_feature() {
     }
     let one: [CaseDef; 1] = [base[2].clone()];
     let g = generate_cases(CORPUS_SEED, &one).unwrap();
-    assert_eq!(validate(&g.files).unwrap().cases.len(), 1);
+    assert_eq!(validate(&g.files).unwrap().cases().len(), 1);
+}
+
+fn named(name: &'static str) -> CaseDef {
+    let mut c = cases()[0].clone();
+    c.name = name;
+    c
 }
 
 fn with_plane(f: fn(&mut Feature)) -> Feature {
@@ -691,6 +700,8 @@ fn case_file_violations_are_refused() {
             "missing key \"units\"",
         ),
         ("block_abc", m(|d| set(d, "case", s("Bad-Name"))), "invalid_fixture", "must match"),
+        ("block_abc", m(|d| set(d, "case", s("aux"))), "invalid_fixture", "is a Windows device name"),
+        ("block_abc", m(|d| set(d, "case", s("com7"))), "invalid_fixture", "is a Windows device name"),
         ("block_abc", m(|d| set(d, "case", s("plate_bore"))), "invalid_fixture", "must live in"),
         ("block_abc", m(|d| set(d, "generator", s(""))), "invalid_fixture", "generator must not be empty"),
         ("block_abc", m(|d| set(d, "data", s("measured"))), "invalid_fixture", "data must be"),
@@ -908,7 +919,7 @@ fn point_file_violations_are_refused() {
             format!("{t}{extra}\n")
         }),
         "invalid_fixture",
-        "257 records",
+        "more than 256 records",
     );
 }
 
@@ -1008,7 +1019,7 @@ fn corpus_level_violations_are_refused() {
     expect(&files, "invalid_fixture", "differs from the recomputation");
     // File-set problems.
     let mut extra = base.clone();
-    extra.push(("stray.pts".to_string(), b"x\n".to_vec()));
+    extra.push(("stray.Z.pts".to_string(), b"x\n".to_vec()));
     expect(&extra, "invalid_fixture", "16 files given, 15 referenced");
     let mut twice = base.clone();
     twice.push(base[1].clone());
@@ -1016,6 +1027,35 @@ fn corpus_level_violations_are_refused() {
     let mut traversal = base.clone();
     traversal.push(("../outside.pts".to_string(), b"x\n".to_vec()));
     expect(&traversal, "invalid_fixture", "outside the format's pattern");
+    // Windows device stems (any case, any extension) and other names outside the rule.
+    for bad in [
+        "con.json",
+        "NUL.json",
+        "Aux.A.pts",
+        "prn.B.pts",
+        "com1.json",
+        "COM9.C.pts",
+        "lpt1.json",
+        "LpT9.A.pts",
+        "block_abc.a.pts",
+        "block_abc.AB.pts",
+        "block_abc.pts",
+        "Block_abc.json",
+        "block_abc.json.bak",
+        "sub/block_abc.json",
+        "sub\\block_abc.json",
+        ".json",
+    ] {
+        let mut files = base.clone();
+        files.push((bad.to_string(), b"x\n".to_vec()));
+        expect(&files, "invalid_fixture", "outside the format's pattern");
+    }
+    // Device-like names that are not device stems stay valid names.
+    for ok in ["com10.json", "console.A.pts", "lpt0.json", "nul_case.json"] {
+        let mut files = base.clone();
+        files.push((ok.to_string(), b"x\n".to_vec()));
+        expect(&files, "invalid_fixture", "16 files given, 15 referenced");
+    }
     let missing_pts: Vec<_> = base.iter().filter(|(n, _)| n != "shaft_face.B.pts").cloned().collect();
     expect(&missing_pts, "invalid_fixture", "point file shaft_face.B.pts is missing");
     expect(&base[1..], "invalid_fixture", "corpus.json: missing");
@@ -1023,6 +1063,51 @@ fn corpus_level_violations_are_refused() {
     bom[1].1.splice(0..0, [0xEF, 0xBB, 0xBF]);
     expect(&bom, "invalid_fixture", "byte order mark");
     validate(&base).unwrap();
+}
+
+#[test]
+fn loader_checks_every_name_before_reading_it() {
+    use std::cell::RefCell;
+    let base = generate(CORPUS_SEED).unwrap().files;
+    // The in-memory loader returns exactly the generated corpus.
+    let served = |files: Vec<(String, Vec<u8>)>| {
+        let asked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let r = datum_fixtures::load_with(|name| {
+            asked.borrow_mut().push(name.to_string());
+            files
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, b)| b.clone())
+                .ok_or_else(|| FixtError::ReadFailed { file: name.to_string(), reason: "not served".to_string() })
+        });
+        (r, asked.into_inner())
+    };
+    let (r, asked) = served(base.clone());
+    assert_eq!(r.unwrap(), base);
+    assert_eq!(asked.len(), base.len());
+    // An index naming a device or traversal file is refused before that name is read.
+    for bad in ["con.json", "../block_abc.json", "LPT1.json"] {
+        let mut files = base.clone();
+        let mut idx = parse_json_file("corpus.json", &files[0].1).unwrap();
+        if let Some(Jv::Arr(entries)) = idx.get_mut("cases") {
+            set(&mut entries[0], "file", s(bad));
+        }
+        files[0].1 = json_file(&idx);
+        let (r, asked) = served(files);
+        let e = r.unwrap_err();
+        assert_eq!(e.code(), "invalid_fixture", "{bad}");
+        assert!(e.to_string().contains("outside the format's pattern"), "{bad}: {e}");
+        assert_eq!(asked, ["corpus.json"], "{bad} was read");
+    }
+    // A case file naming a bad point file: refused before the point file is read.
+    let mut files = base.clone();
+    let ce = files.iter_mut().find(|(n, _)| n == "plate_bore.json").unwrap();
+    let mut doc = parse_json_file("plate_bore.json", &ce.1).unwrap();
+    set(measured0(&mut doc), "file", s("nul.A.pts"));
+    ce.1 = json_file(&doc);
+    let (r, asked) = served(files);
+    assert!(r.unwrap_err().to_string().contains("invalid_fixture: nul.A.pts: file name outside"));
+    assert!(!asked.iter().any(|n| n == "nul.A.pts"));
 }
 
 #[test]
