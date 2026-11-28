@@ -38,6 +38,7 @@ python fixtures/aln/model/hier/make_fixtures.py --check
 python fixtures/aln/qa/cond-cases/make_cond_cases.py --check
 python fixtures/aln/qa/hist-manifest/make_expected.py --check
 python fixtures/aln/qa/make_report_fixtures.py --check
+python fixtures/aln/rps/vector/make_vector_fixtures.py --check
 python fixtures/auto/cli/out/make_cases.py --check
 python fixtures/auto/run/bind/make_cases.py --check
 python fixtures/auto/surf/gen/make_fixtures.py --check

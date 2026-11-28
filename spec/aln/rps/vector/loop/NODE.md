@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-align-solve]
 satisfies: [REQ-ALN.RPS.VECTOR-001, REQ-ALN.RPS.VECTOR-003, REQ-ALN.RPS.VECTOR-004, REQ-ALN.RPS.VECTOR-005, REQ-ALN.RPS.VECTOR-006]
 covers: []
 depends_on: [KRN.SOLV.NLLS, KRN.NUM, GEO.FRAME.XFORM, ALN.QA.REPORT, ALN.QA.HIST, ALN.QA.COND]
@@ -80,6 +81,13 @@ The pure R1 entry `solve_vector_points` shared by the sheet-metal vector-point a
 ## Open questions
 
 - ALN.RPS.LOCK solves locks along shared frame axes only, so it cannot take per-point nominal vectors; this leaf calls the kernel NLLS driver directly instead of ALN.RPS.LOCK. The rank check mirrors LOCK's threshold.
+- **Build (`fid-align-solve`, module `rps_vector`).** Choices the spec leaves open, recorded here for review:
+  - The pose is the `ALN.BFIT.CONSTR` parameterisation with no locks, the parent frame as lock frame and the caller's start pose; the inner solve is `fid_solv::nlls` Gauss-Newton with a pinned configuration (`INNER_NLLS`, step tolerance 1e-6 [unverified]). Its rotations pivot at the parent-frame origin, so a part extremely far from the origin compared with its size (2 mm at 100 km in the tests) is refused as `solver_ill_conditioned`. Proposal: pivot at the locked nominals' centroid (a lock frame there) if real cases need it.
+  - REQ-003's "singular values below 1e-9 of the largest" is applied to the twist Jacobian with the rotation pivot at the effective locks' centroid and the rotation columns divided by their RMS distance from it, so the rank does not depend on units or on where the part sits. The check runs on every state, the final one included, so a returned pose always rests on six independent locks.
+  - REQ-005's change is taken over locked points with a counterpart in two consecutive states; a state whose set of excluded locked points differs from the previous one is never counted as converged. Proposal: state this in REQ-005.
+  - The threshold is checked against a resolution floor (max(1e-15 m, 2^-44 times the largest coordinate magnitude) [unverified]) and refused below it.
+  - `SourceRef` is `Hit(index) | Surface(id)`; the hit provider maps hits through it and refuses non-hit sources, out-of-range and shared hits. An exclusion reason `not_locked` is refused (it would read as an unlocked point).
+  - REQ-006 (1e-9 m) is met by the leaf's own fixture `fixtures/aln/rps/vector/panel_hits.json` (exact rational placement; the noisy least-squares case against an independent decimal Gauss-Newton); AC-4 is an output-bit pin checked on every CI target. The performance budget is not measured [unverified].
 
 ## Children
 
