@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-scan-edge]
 satisfies: [REQ-SCAN.EDGE-003, REQ-SCAN.EDGE-004, REQ-SCAN.EDGE-006]
 covers: [GOM.SRF.06, PW.CMP.04]
 depends_on: [SCAN.EDGE.NOMEDGE, SCAN.POLY.QUAL, GEO.INDEX]
@@ -73,7 +74,14 @@ Defines how SCAN.EDGE asks "where is the actual edge at this station" (`extract_
 
 ## Open questions
 
-- None; methods for wrapped data are tracked in `SCAN.EDGE.EST` and D-028.
+- Methods for wrapped data are tracked in `SCAN.EDGE.EST` and D-028.
+- Build notes (fid-scan-edge `extract`, for review; the requirements above are unchanged):
+  - API shape: `EdgeMethod` has `prepare(actual, params)` (build the free-edge BVH once per call), `work_items()` and `hit(&self, station, index)`; the registry is a sorted static slice of `(id, determinism, runner)`. The error type is `ExtractError` because `EdgeError` is already NOMEDGE's. Proposal: update the Design sketch to this shape.
+  - Added refusals beyond the two named codes: `scan.edge.no_stations`, `scan.edge.empty_actual` (no triangle with three distinct vertices), `scan.edge.unsupported_actual` (a cloud), `scan.edge.unsupported_param` (any parameter but `s`), `scan.edge.bad_param`, `scan.edge.work_budget` (candidate tests over 256 x (stations + free edges), so a huge `s` cannot make the call quadratic; the factor is a provisional engineering bound [unverified]), `scan.edge.index`, `scan.edge.non_finite`, `scan.edge.allocation_failed`, `scan.edge.inconsistent`.
+  - Plane side decided exactly (integer accumulator), so an edge end on the station plane is an `at_vertex` crossing and a segment in the plane gives its nearest point (`in_plane`). Equal-distance ties keep the lowest edge index and are reported with a count of tied and distinct-point crossings. Edge index = position in ascending (lo, hi) vertex order. Proposal: add these definitions to REQ-002.
+  - Hits are in the actual mesh's frame; the stations carry no frame, so `SCAN.EDGE.EDEV` must bring the mesh into the nominal frame (alignment) before calling. Proposal: let EDEV state it.
+  - Fixtures: `edge_plate_trimmed` and `edge_plate_notch` are meshes only (no STEP); the nominal is `fixtures/scan/edge_plate/body.txt`. The notch is 5 mm deep (x > 0.0945), so its bottom is beyond s = 3 mm. AC-2 uses 3.5 mm spacing so no station lies on a notch wall.
+  - AC-5 runs 16 OS threads; on wasm32-wasip1 (no threads) the same 16-way split runs in sequence.
 
 ## Children
 
