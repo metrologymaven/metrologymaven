@@ -3,10 +3,11 @@
 //! Each portable or optical instrument kind has a pure kernel function that turns one
 //! observation and the model's typed parameters into a 3x3 covariance in m² in the
 //! instrument frame. Implemented: `UNC.INST.PORT.SPH` (spherical observations of trackers
-//! and total stations, [`sph::sph_cov`]) and `UNC.INST.PORT.ARM` (articulated-arm probing
-//! points without joint data, [`arm::arm_cov`]). Not built here: `UNC.INST.PORT.OPT`, and
-//! the entry point with its parameter extraction, range check and positive semi-definite
-//! check (`UNC.INST.PORT.EVAL`, crate `fid-unc-inst`).
+//! and total stations, [`sph::sph_cov`]), `UNC.INST.PORT.ARM` (articulated-arm probing
+//! points without joint data, [`arm::arm_cov`]) and `UNC.INST.PORT.OPT` (optical scanner
+//! points from range and incidence, [`opt::opt_cov`]). Not built here: the entry point with
+//! its parameter extraction, range check and positive semi-definite check
+//! (`UNC.INST.PORT.EVAL`, crate `fid-unc-inst`).
 //!
 //! The parameters are what an instrument model declares (claimed data). A covariance from
 //! these functions is derived from that declaration; it is never a measured uncertainty, and
@@ -17,6 +18,7 @@ use core::fmt;
 use fid_num::NumError;
 
 pub mod arm;
+pub mod opt;
 pub mod sph;
 
 /// A 3x3 covariance in m², exactly symmetric, every entry finite, `-0.0` written as `+0.0`.
@@ -71,6 +73,9 @@ pub enum ValueReason {
     NotPositiveSemidefinite,
     /// `below_minimum_norm`: a direction shorter than the function's minimum norm.
     BelowMinimumNorm,
+    /// `negative_in_range`: with the other parameters, the value makes a modelled standard
+    /// uncertainty negative somewhere in the model's range (REQ-UNC.INST.PORT.OPT-003).
+    NegativeInRange,
 }
 
 impl ValueReason {
@@ -82,22 +87,92 @@ impl ValueReason {
             ValueReason::OutOfRange => "out_of_range",
             ValueReason::NotPositiveSemidefinite => "not_positive_semidefinite",
             ValueReason::BelowMinimumNorm => "below_minimum_norm",
+            ValueReason::NegativeInRange => "negative_in_range",
         }
     }
 }
+
+/// The model axis whose declared range an observation left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeAxis {
+    /// `incidence`: the angle between the reversed beam and the surface normal
+    /// (REQ-UNC.INST.PORT.OPT-002).
+    Incidence,
+}
+
+impl RangeAxis {
+    /// Stable code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            RangeAxis::Incidence => "incidence",
+        }
+    }
+}
+
+/// Details of `out_of_model_range`: the axis, the model's bound on it, the value the function
+/// computed and whether the decision lies within that value's rounding resolution of the
+/// bound (so the exact value may lie on the other side; the refusal is then reported as a
+/// tie-break, never hidden). Two values are equal when every field is bit-identical.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelRange {
+    axis: RangeAxis,
+    bound: f64,
+    value: f64,
+    near_limit: bool,
+}
+
+impl ModelRange {
+    pub(crate) fn new(axis: RangeAxis, bound: f64, value: f64, near_limit: bool) -> ModelRange {
+        ModelRange { axis, bound: bound + 0.0, value: value + 0.0, near_limit }
+    }
+
+    /// The axis.
+    pub fn axis(&self) -> RangeAxis {
+        self.axis
+    }
+
+    /// The model's bound on the axis (for `incidence`, `inc_max` in rad).
+    pub fn bound(&self) -> f64 {
+        self.bound
+    }
+
+    /// The computed value that exceeded the bound (for `incidence`, the angle in rad).
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// The value lies within its rounding resolution of the bound.
+    pub fn near_limit(&self) -> bool {
+        self.near_limit
+    }
+}
+
+impl PartialEq for ModelRange {
+    fn eq(&self, other: &Self) -> bool {
+        self.axis == other.axis
+            && self.bound.to_bits() == other.bound.to_bits()
+            && self.value.to_bits() == other.value.to_bits()
+            && self.near_limit == other.near_limit
+    }
+}
+
+impl Eq for ModelRange {}
 
 /// Errors of the instrument kernel functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstError {
     /// `invalid_parameter`: the model parameter `name` is refused for `reason`
-    /// (REQ-UNC.INST.PORT.SPH-003, REQ-UNC.INST.PORT.ARM-003). `name` is `correlation` for a
+    /// (REQ-UNC.INST.PORT.SPH-003, REQ-UNC.INST.PORT.ARM-003, REQ-UNC.INST.PORT.OPT-003). `name` is `correlation` for a
     /// joint refusal of the three correlations.
     InvalidParameter { name: &'static str, reason: ValueReason },
     /// `invalid_observation`: the observation value `name` is refused for `reason`.
     InvalidObservation { name: &'static str, reason: ValueReason },
     /// `invalid_direction`: the direction (or its component) `name` is refused for `reason`
-    /// (REQ-UNC.INST.PORT.ARM-002).
+    /// (REQ-UNC.INST.PORT.ARM-002, and a zero beam or normal for UNC.INST.PORT.OPT).
     InvalidDirection { name: &'static str, reason: ValueReason },
+    /// `out_of_model_range`: the observation lies outside the model's declared range, so no
+    /// covariance is returned (REQ-UNC.INST.PORT.OPT-002).
+    OutOfModelRange(ModelRange),
     /// `numeric`: a `fid-num` error, for example an overflow to infinity.
     Numeric(NumError),
 }
@@ -109,6 +184,7 @@ impl InstError {
             InstError::InvalidParameter { .. } => "invalid_parameter",
             InstError::InvalidObservation { .. } => "invalid_observation",
             InstError::InvalidDirection { .. } => "invalid_direction",
+            InstError::OutOfModelRange(_) => "out_of_model_range",
             InstError::Numeric(_) => "numeric",
         }
     }
@@ -131,6 +207,13 @@ impl fmt::Display for InstError {
             }
             InstError::InvalidDirection { name, reason } => {
                 write!(f, "invalid_direction{{{name}: {}}}", reason.code())
+            }
+            InstError::OutOfModelRange(m) => {
+                write!(f, "out_of_model_range{{{}, {}}} (value {}", m.axis.code(), m.bound, m.value)?;
+                if m.near_limit {
+                    write!(f, ", near_limit")?;
+                }
+                write!(f, ")")
             }
             InstError::Numeric(e) => write!(f, "numeric{{{e:?}}}"),
         }

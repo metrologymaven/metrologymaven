@@ -26,8 +26,10 @@
 //! group, see [`prop::mvar::vmcm`]), `UNC.PROP.RANK` (contributor ranking,
 //! `unc.prop.rank@1.0.0`, see [`prop::rank`]), `UNC.INST.PORT.SPH` (the Cartesian
 //! covariance of a spherical tracker or total-station observation, `unc.inst.sph_cov@1.0.0`,
-//! see [`inst::sph`]) and `UNC.INST.PORT.ARM` (the covariance of an articulated-arm probing
-//! point without joint data, `unc.inst.arm_cov@1.0.0`, see [`inst::arm`]).
+//! see [`inst::sph`]), `UNC.INST.PORT.ARM` (the covariance of an articulated-arm probing
+//! point without joint data, `unc.inst.arm_cov@1.0.0`, see [`inst::arm`]) and
+//! `UNC.INST.PORT.OPT` (the covariance of an optical scanner point from range and incidence,
+//! `unc.inst.opt_cov@1.0.0`, see [`inst::opt`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.
