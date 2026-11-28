@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-geo-cad]
 satisfies: [REQ-GEO.CAD.ASSY-001, REQ-GEO.CAD.ASSY-003]
 covers: []
 depends_on: [GEO.CAD.ASSY.MODEL, GEO.FRAME.XFORM, GEO.FRAME.TREE]
@@ -76,6 +77,14 @@ Turns an assembly tree, as an importer delivers it, into a flat list of placed i
 ## Open questions
 
 - Mirrored instances are rejected because GEO.FRAME accepts only proper transforms; supporting them would need an improper transform kind in GEO.FRAME.XFORM and orientation flipping in every consumer (inherited from the parent's open question).
+
+- **Choices made at build** (crate `fid-geo-cad`, module `assy::flat`; proposals for this node's owner, the requirements above are unchanged):
+  - **Frames.** One frame per instance, parented to the frame the assembly root is committed into (`FrameParent::AssemblyRoot`), with the composed placement of the whole path; no intermediate sub-assembly frames are planned. A planned frame's ID is the 16 bytes of its instance ID (GEO.CAD.ASSY.MODEL), so the plan needs no second ID scheme. Should sub-assembly frames be planned too, so that moving a sub-assembly moves its instances through GEO.FRAME?
+  - **A fifth rejection reason.** REQ-002 names `NotOrthonormal`, `Improper`, `NonUniformScale` and `NonFinite`. A placement whose mean squared column norm is not finite (entries above about 1e154) or below 2^-1022 (including a zero matrix) has no usable scale and is rejected as `ScaleOutOfRange`. Proposal: add it to REQ-002.
+  - **Classification order.** Non-finite entries first; then `L` itself is tried as a rotation (GEO.FRAME.XFORM check), giving a rigid transform bit for bit equal to the composition; otherwise the squared column norms must agree within 1e-12 relative of their mean [unverified] (`NonUniformScale`), and `L / s` must pass the rotation check (`NotOrthonormal`, then `Improper`), giving a similarity. A sheared and non-uniformly scaled placement is therefore reported as `NonUniformScale`. Classification is of the composed placement, as REQ-002 says: a mirror inside a mirror composes to a proper rotation and is placed, and a mirrored or non-finite sub-assembly placement rejects each body below it.
+  - **Counting and limits.** "Occurrences" in REQ-003 is read as every occurrence the walk visits, of sub-assemblies as well as bodies, so a shared sub-assembly placed many times cannot make the walk run long. A cycle longer than the depth limit is reported as `TooDeep`. The plan also has a nominal byte budget (256 MiB [unverified], `TooLarge`), since 10^5 instance paths of 64 components with 256-byte labels would otherwise reach gigabytes. `flatten_with` may lower the limits, never raise them (`BadLimits`).
+  - **Further errors.** `UnknownNode` (a root or occurrence target that is not a node), `DuplicateLabel` (two occurrences of one assembly with the same label would share an instance path and every ID), and `EmptyTree` with a reason (`no_nodes`, `root_is_body`, `no_body_occurrence`). Both input checks cover nodes the walk never reaches. Unreached nodes are counted in the plan (`unreachable_nodes`).
+  - **Placement input.** A placement is built from a row-major 4 x 4 matrix (bottom row exactly `0 0 0 1`, else `NotAffine`), from rotation, translation and per-axis scale with `L = R diag(s)` (scale in the target's own axes first), or from a GEO.FRAME transform. Which of `R diag(s)` and `diag(s) R` matches the STEP cartesian transformation operator is for `IO.CAD.STEP` to confirm [unverified].
 
 ## Children
 
