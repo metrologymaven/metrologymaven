@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use fid_align::scope::{
     resolve_scope, BestfitScope, ResolvedScope, ScopeError, ScopeSide, ScopeView, SelectionQuery, Selector, Side,
-    MAX_INLINE_RANGES, MAX_QUERY_NODES, MAX_SELECTORS, MIN_POINTS,
+    MAX_INLINE_RANGES, MAX_INLINE_RANGES_TOTAL, MAX_QUERY_NODES, MAX_SELECTORS, MIN_POINTS,
 };
 use fid_geo_sel::query::parse_entity_id;
 use fid_geo_sel::{Domain, EntityId, IndexSet, Selection, SelectionBody};
@@ -277,7 +277,7 @@ fn oracle_cases() {
         }
         ran += 1;
     }
-    assert_eq!(ran, 11, "every oracle case ran");
+    assert_eq!(ran, 13, "every oracle case ran");
 }
 
 // ------------------------------------------------------------------ acceptance criteria
@@ -522,26 +522,46 @@ fn unknown_wrong_target_domain_and_range_refusals() {
     assert_eq!(got, (Side::Reference, 0, "out_of_range", Some("index_out_of_range")));
 }
 
+/// Asserts that `a` and `b` have the same sets and digests.
+fn same_result(a: &ResolvedScope, b: &ResolvedScope) {
+    assert_eq!(a.measured(), b.measured());
+    assert_eq!(a.measured_indices(), b.measured_indices());
+    assert_eq!(a.reference(), b.reference());
+    assert_eq!(a.reference_patches(), b.reference_patches());
+    assert_eq!(a.selector_digest(), b.selector_digest());
+    assert_eq!(a.measured_digest(), b.measured_digest());
+    assert_eq!(a.reference_digest(), b.reference_digest());
+}
+
 #[test]
-fn duplicate_selectors_are_refused_in_every_spelling() {
+fn repeated_selectors_merge_into_one_in_every_spelling() {
     let p = plate();
     let view = p.view();
     let (r1, r2) = (p.selector("element:R1"), p.selector("element:R2"));
-    let s = local(vec![r1.clone(), r2.clone(), r1.clone(), r2.clone()], vec![]);
-    let err = resolve_scope(&view, &s).unwrap_err();
-    assert!(err.to_string().contains("repeats selector 0"), "{err}");
-    assert_eq!(invalid(err), (Side::Measured, 2, "duplicate", None));
+    let (f3, f7) = (p.selector("triangles:3"), p.selector("triangles:7"));
+    let once = resolve_scope(&view, &local(vec![r1.clone(), r2.clone()], vec![f3.clone(), f7.clone()])).unwrap();
+    assert_eq!((once.merged_duplicates(Side::Measured), once.merged_duplicates(Side::Reference)), (0, 0));
+    let s = local(vec![r1.clone(), r2.clone(), r1.clone(), r2.clone(), r1.clone()], vec![f3.clone(), f7, f3]);
+    let twice = resolve_scope(&view, &s).unwrap();
+    same_result(&twice, &once);
+    assert_eq!((twice.merged_duplicates(Side::Measured), twice.merged_duplicates(Side::Reference)), (3, 1));
     // One index set in two orders.
+    let a = resolve_scope(&view, &local(vec![p.selector("points:1,2,3,4,5,6")], vec![])).unwrap();
     let s = local(vec![p.selector("points:1,2,3,4,5,6"), p.selector("points:6,5,4,3,2,1")], vec![]);
-    assert_eq!(invalid(resolve_scope(&view, &s).unwrap_err()), (Side::Measured, 1, "duplicate", None));
+    let b = resolve_scope(&view, &s).unwrap();
+    same_result(&b, &a);
+    assert_eq!(b.merged_duplicates(Side::Measured), 1);
     // One query with its keys in another order: the canonical forms are equal.
-    let a = query_bytes(r#"{"domain":"points","v":1,"where":{"ids":{"ids":[1,2,3,4,5,6]}}}"#);
-    let b = query_bytes(r#"{"where":{"ids":{"ids":[1,2,3,4,5,6]}},"v":1,"domain":"points"}"#);
-    let s = local(vec![r1.clone(), a, b], vec![]);
-    assert_eq!(invalid(resolve_scope(&view, &s).unwrap_err()), (Side::Measured, 2, "duplicate", None));
-    // Reference side.
-    let s = local(vec![r1], vec![p.selector("triangles:3"), p.selector("triangles:7"), p.selector("triangles:3")]);
-    assert_eq!(invalid(resolve_scope(&view, &s).unwrap_err()), (Side::Reference, 2, "duplicate", None));
+    let qa = query_bytes(r#"{"domain":"points","v":1,"where":{"ids":{"ids":[1,2,3,4,5,6]}}}"#);
+    let qb = query_bytes(r#"{"where":{"ids":{"ids":[1,2,3,4,5,6]}},"v":1,"domain":"points"}"#);
+    let a = resolve_scope(&view, &local(vec![r1.clone(), qa.clone()], vec![])).unwrap();
+    let b = resolve_scope(&view, &local(vec![qb, r1.clone(), qa], vec![])).unwrap();
+    same_result(&b, &a);
+    assert_eq!(b.merged_duplicates(Side::Measured), 1);
+    // A refusal names the first caller position of a repeated selector.
+    let bad = Selector::Element(uuid(0x99));
+    let s = local(vec![r1, bad.clone(), r2, bad], vec![]);
+    assert_eq!(invalid(resolve_scope(&view, &s).unwrap_err()), (Side::Measured, 1, "unknown_element", None));
 }
 
 #[test]
@@ -609,6 +629,9 @@ fn query_work_is_bounded_per_side_however_it_is_split() {
     let err = resolve_scope(&view, &s).unwrap_err();
     assert!(err.to_string().contains(&MAX_QUERY_NODES.to_string()), "{err}");
     assert_eq!(invalid(err), (Side::Measured, 1, "query_budget", None));
+    // A repeated query is evaluated, and charged, once.
+    let r = resolve_scope(&view, &local(vec![a.clone(), a.clone()], vec![])).unwrap();
+    assert_eq!((r.measured_len(), r.merged_duplicates(Side::Measured)), (600, 1));
     // One of them alone is within the budget.
     assert_eq!(resolve_scope(&view, &local(vec![a.clone()], vec![])).unwrap().measured_len(), 600);
     // A stored query shares the inline queries' budget.
@@ -647,6 +670,22 @@ fn selector_count_and_inline_size_are_bounded() {
     let big = IndexSet::from_ranges(Domain::Points, &ranges, u64::MAX).unwrap();
     let s = local(vec![p.selector("element:R1"), Selector::Indices(big)], vec![]);
     assert_eq!(invalid(resolve_scope(&view, &s).unwrap_err()), (Side::Measured, 1, "inline_too_large", None));
+    // Inline sets each within the per-set cap, but past the per-side total: `full` full sets
+    // reach the total exactly, one more crosses it.
+    let per = MAX_INLINE_RANGES as u64;
+    let full = MAX_INLINE_RANGES_TOTAL / MAX_INLINE_RANGES;
+    let sets: Vec<Selector> = (0..=full as u64)
+        .map(|j| {
+            let ranges: Vec<(u64, u64)> = (0..per).map(|k| (2 * (k + j * per), 2 * (k + j * per) + 1)).collect();
+            Selector::Indices(IndexSet::from_ranges(Domain::Points, &ranges, u64::MAX).unwrap())
+        })
+        .collect();
+    let err = resolve_scope(&view, &local(sets.clone(), vec![])).unwrap_err();
+    assert!(err.to_string().contains(&MAX_INLINE_RANGES_TOTAL.to_string()), "{err}");
+    assert_eq!(invalid(err), (Side::Measured, full, "inline_too_large", None));
+    // Within the total, the sets get as far as resolution (and are out of the cloud's range).
+    let got = invalid(resolve_scope(&view, &local(sets[..full].to_vec(), vec![])).unwrap_err());
+    assert_eq!((got.1, got.2), (0, "out_of_range"));
 }
 
 #[test]
@@ -661,7 +700,16 @@ fn measured_side_must_have_points_and_global_needs_six() {
     let err = resolve_scope(&view, &BestfitScope::Global).unwrap_err();
     assert_eq!(err.code(), "measured_unsupported");
     assert!(err.to_string().contains("cad_body_ref"));
-    for n in [0usize, 1, 5] {
+    // No point at all is the empty set (REQ-003), before the size check.
+    let none = GeometryElement::PointCloud(PointCloud::from_points(p.frame, &[]).unwrap());
+    let view = View {
+        measured: ScopeSide { id: p.cloud_id, element: &none, topology_count: None },
+        reference: None,
+        selections: vec![],
+    };
+    let err = resolve_scope(&view, &BestfitScope::Global).unwrap_err();
+    assert_eq!(err, ScopeError::EmptyLocalScope { side: Side::Measured });
+    for n in [1usize, 5] {
         let pts: Vec<[f64; 3]> = (0..n).map(|k| [k as f64 * 0.01, 0.002 * (k * k) as f64, 0.0]).collect();
         let small = GeometryElement::PointCloud(PointCloud::from_points(p.frame, &pts).unwrap());
         let view = View {

@@ -79,7 +79,7 @@ pub use rps321::{
 };
 pub use scope::{
     resolve_scope, BestfitScope, ResolvedScope, ScopeError, ScopeSide, ScopeView, Selector, Side, MAX_INLINE_RANGES,
-    MAX_QUERY_NODES, MAX_SELECTORS, MIN_POINTS, SCOPE_SCHEMA,
+    MAX_INLINE_RANGES_TOTAL, MAX_QUERY_NODES, MAX_SELECTORS, MIN_POINTS, SCOPE_SCHEMA,
 };
 pub use solver::{AlignmentSolver, SolveStatus, SolverError, SolverOutput, SolverRegistry, MAX_SOLVERS};
 

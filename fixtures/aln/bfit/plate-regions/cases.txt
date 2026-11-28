@@ -74,6 +74,26 @@ selector_digest sha256:82266b0151e7e633eb285ea46576d618b479ba8118d9908d702b0d58f
 patches 0,1,2
 reference_digest sha256:deff74a117898e9a362e1682cb8e9f326e97fbed9f9483992711aec5407cc20f
 
+case dup_r1_f3
+scope local
+measured element:R1 element:R2 element:R1
+reference triangles:3 triangles:7 triangles:3
+count 2900
+measured_digest sha256:b4f5944905d21220795d44fcd466d2f055295b6ccdf9c61d67e3e5ce5606b5af
+selector_digest sha256:2db4892b2c8229c2461ae1a1bd73a4f1601dd80e190dc4f11eb6512cbea89f2c
+patches 3,7
+reference_digest sha256:b642966a42f035827f079108219f07545e1d0e14d47984b5b031b96209fe5d2b
+
+case dup_spellings
+scope local
+measured query:mid points:9914,9915,9926,9927,9956,6,12,32 query:mid points:32,12,6,9956,9927,9926,9915,9914
+reference 
+count 408
+measured_digest sha256:443390b9ece0564ff3ba08e9c1a5a5fd74bc253dae33331d56061f67e7a06c24
+selector_digest sha256:fc88ac8367c55477e2d58895acae44375df387a8d214264644caadf1723a2f85
+patches none
+reference_digest none
+
 case r3_only
 scope local
 measured element:R3

@@ -22,7 +22,7 @@ canonical forms pinned in crates/fid-align/src/scope.rs, never by running the Ru
   GEO.TYPES.DIGEST layout-1 digest of the element, both re-implemented below;
 - the selector digest is SHA-256 of the canonical selector list, here json.dumps with
   sorted keys and no spaces (all scalars are ASCII strings, so this is the RFC 8785 form),
-  each side's selectors sorted by their canonical bytes;
+  each side's distinct selectors sorted by their canonical bytes (a repeat is listed once);
 - a query selector is named by the SHA-256 of its canonical GEO.SEL.QUERY.GRAMMAR form
   (sorted keys, each authored length with its "si" binary64 bits in hex, computed with
   Decimal and one rounding);
@@ -232,8 +232,9 @@ def selector_obj(token):
 
 
 def selector_digest(measured, reference):
-    m = sorted((canonical(selector_obj(t)) for t in measured))
-    r = sorted((canonical(selector_obj(t)) for t in reference))
+    # A repeated selector (same canonical form) is listed once: a repeat leaves a union unchanged.
+    m = sorted(set(canonical(selector_obj(t)) for t in measured))
+    r = sorted(set(canonical(selector_obj(t)) for t in reference))
     text = '{"measured":[' + ",".join(m) + '],"reference":[' + ",".join(r) + '],"schema":"' + SCHEMA + '","scope":"local"}'
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
@@ -295,6 +296,9 @@ def cases(points, regs, cloud_digest, mesh_digest, n_tris):
     extra = ",".join(str(v) for v in regs["R3"][495:] + regs["R1"][:3])
     local("mixed_a", ["element:R3", "query:mid", "points:" + extra], ["triangles:0,1,2"])
     local("mixed_b", ["points:" + extra, "query:mid", "element:R3"], ["triangles:2,1,0"])
+    # Repeats, including a re-ordered index set, merge into one selector (REQ-002).
+    local("dup_r1_f3", ["element:R1", "element:R2", "element:R1"], ["triangles:3", "triangles:7", "triangles:3"])
+    local("dup_spellings", ["query:mid", "points:" + extra, "query:mid", "points:" + ",".join(reversed(extra.split(",")))], [])
     local("r3_only", ["element:R3"], [])
     local("query_mid", ["query:mid"], [])
 
