@@ -10,8 +10,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_kunc::inst::arm::{
-    arm_cov, ArmCov, ArmParams, ALGORITHM_ID, MIN_DIRECTION_NORM, NORM_ACC_BITS, REL_FROBENIUS_BOUND, SIGMA_MIN,
-    UNIT_TOLERANCE,
+    arm_cov, ArmCov, ArmParams, ALGORITHM_ID, AXIAL_LARGE, AXIAL_NEAR_ZERO, MIN_DIRECTION_NORM, NORM_ACC_BITS,
+    REL_FROBENIUS_BOUND, SIGMA_MIN, UNIT_TOLERANCE,
 };
 use fid_kunc::inst::{Cov3, InstError, ValueReason};
 use fid_num::NumError;
@@ -183,8 +183,11 @@ fn check_case(case: &J) -> bool {
     }
     let flags: Vec<&str> = case.get("flags").a().iter().map(J::s).collect();
     assert_eq!(out.flags().codes(), flags, "{name}: flags");
+    // Accuracy flags: the bound is not claimed. Validation flags: is_validated is false.
     let limited = flags.iter().any(|f| *f == "zero_covariance" || *f == "scale_below_validated");
-    assert_eq!(out.flags().is_validated(), !limited, "{name}");
+    let unvalidated =
+        limited || flags.iter().any(|f| *f == "axial_not_applied" || *f == "axial_near_zero" || *f == "axial_large");
+    assert_eq!(out.flags().is_validated(), !unvalidated, "{name}");
     // Exact symmetry and +0 (never -0) everywhere.
     let rows = out.cov().rows();
     for (i, row) in rows.iter().enumerate() {
@@ -228,7 +231,7 @@ fn ac1_seeded_cases() {
 fn edges_and_flags() {
     let doc = fixture();
     let edges = doc.get("edges").a();
-    assert_eq!(edges.len(), 27);
+    assert_eq!(edges.len(), 35);
     let mut checked = 0;
     for case in edges {
         if check_case(case) {
@@ -237,7 +240,12 @@ fn edges_and_flags() {
     }
     // all-zero-sigma, all-zero-sigma-iso, p-origin-no-d1, tiny-sigma and p-subnormal-norm
     // carry an accuracy flag.
-    assert_eq!(checked, 22);
+    assert_eq!(checked, 30);
+    // The axial flags appear on the cases built for them.
+    let flagged = |code: &str| edges.iter().filter(|c| c.get("flags").a().iter().any(|f| f.s() == code)).count();
+    assert_eq!(flagged("axial_not_applied"), 2);
+    assert_eq!(flagged("axial_near_zero"), 4);
+    assert_eq!(flagged("axial_large"), 1);
 }
 
 // ------------------------------------------------------------------ AC-2
@@ -347,10 +355,10 @@ fn ac4_error_paths() {
 /// Module rules 1 to 3 (hand-labelled): first failure in the documented order.
 #[test]
 fn refusals_in_order() {
-    use ValueReason::{BelowMinimumNorm, Missing, Negative, NotFinite};
+    use ValueReason::{BelowMinimumNorm, Negative, NotFinite};
     let nan = f64::NAN;
     let inf = f64::INFINITY;
-    let cases: [RefusalCase; 16] = [
+    let cases: [RefusalCase; 15] = [
         (ArmParams { sigma_p: nan, ..base() }, P, Some(U), bad_param("sigma_p", NotFinite)),
         (ArmParams { sigma_p: -5e-324, ..base() }, P, Some(U), bad_param("sigma_p", Negative)),
         (ArmParams { sigma_d1: inf, ..base() }, P, Some(U), bad_param("sigma_d1", NotFinite)),
@@ -366,9 +374,8 @@ fn refusals_in_order() {
         (base(), P, Some([inf, 0.0, 0.0]), bad_dir("u_x", NotFinite)),
         (base(), P, Some([0.0, 0.0, f64::from_bits(MIN_DIRECTION_NORM.to_bits() - 1)]), bad_dir("u", BelowMinimumNorm)),
         (base(), P, Some([5e-324, -5e-324, 0.0]), bad_dir("u", BelowMinimumNorm)),
-        // A declared axial factor other than 1 cannot be applied without a direction.
-        (base(), P, None, bad_dir("u", Missing)),
-        (ArmParams { axial_factor: Some(0.0), ..base() }, P, None, bad_dir("u", Missing)),
+        // The threshold is the decimal 10^-12, which the double nearest 1e-12 lies below.
+        (base(), P, Some([0.0, -MIN_DIRECTION_NORM, 0.0]), bad_dir("u", BelowMinimumNorm)),
     ];
     for (params, p, u, want) in cases {
         assert_eq!(arm_cov(&params, p, u).unwrap_err(), want, "{params:?} {p:?} {u:?}");
@@ -380,12 +387,68 @@ fn refusals_in_order() {
     let out = arm_cov(&ArmParams::isotropic(1e-5, 0.0), P, None).unwrap();
     assert_eq!(out.axial_factor(), 1.0);
     assert_eq!(out.sigma_ax().to_bits(), out.sigma_lat().to_bits());
-    // ||u|| = 1e-12 exactly is accepted (the test is strict).
-    assert!(arm_cov(&base(), P, Some([0.0, -MIN_DIRECTION_NORM, 0.0])).is_ok());
+    // The next double above it is above 10^-12 and accepted.
+    assert!(arm_cov(&base(), P, Some([0.0, -next_up(MIN_DIRECTION_NORM), 0.0])).is_ok());
 }
 
-/// Module rule 3 against the oracle: 160 directions on and around ||u|| = 1e-12, 1 - 1e-9
-/// and 1 + 1e-9, each labelled by the exact rational comparison in `make_arm_cases.py`.
+fn next_up(x: f64) -> f64 {
+    assert!(x > 0.0 && x.is_finite());
+    f64::from_bits(x.to_bits() + 1)
+}
+
+/// Spec Scope and AC-2 (review of #690): without a direction the result is sigma_lat² I even
+/// when the declared axial factor is not 1; that is flagged `axial_not_applied`, never
+/// refused and never silently validated.
+#[test]
+fn axial_factor_without_direction() {
+    for f in [2.0, 0.0, 0.5, 1e9] {
+        let out = arm_cov(&ArmParams { axial_factor: Some(f), ..base() }, P, None).unwrap();
+        let sl = out.sigma_lat();
+        let rows = out.cov().rows();
+        for (i, row) in rows.iter().enumerate() {
+            for (l, v) in row.iter().enumerate() {
+                let want = if i == l { sl * sl } else { 0.0 };
+                assert_eq!(v.to_bits(), want.to_bits(), "f = {f}: ({i}, {l})");
+            }
+        }
+        assert_eq!(out.flags().codes(), ["axial_not_applied"], "f = {f}");
+        assert!(out.flags().axial_not_applied() && !out.flags().is_validated());
+        assert_eq!(out.axial_factor(), f);
+        assert_eq!(out.sigma_ax().to_bits(), (f * sl).to_bits());
+        assert_eq!(out.direction(), None);
+    }
+    for params in [ArmParams { axial_factor: Some(1.0), ..base() }, ArmParams::isotropic(1.5e-5, 2.5e-6)] {
+        let out = arm_cov(&params, P, None).unwrap();
+        assert!(!out.flags().axial_not_applied() && out.flags().is_validated());
+    }
+}
+
+/// Review of #690: with a direction, `axial_near_zero` (f < 10^-7) and `axial_large`
+/// (f > 10^7), decided exactly against the decimals.
+#[test]
+fn axial_factor_bounds() {
+    let flags =
+        |f: f64| *arm_cov(&ArmParams { axial_factor: Some(f), ..base() }, P, Some([0.0, 0.6, 0.8])).unwrap().flags();
+    let near = flags(1e-8);
+    assert!(near.axial_near_zero() && !near.axial_zero() && !near.is_validated());
+    assert_eq!(near.codes(), ["axial_near_zero"]);
+    let ok = flags(1e-6);
+    assert!(!ok.axial_near_zero() && ok.is_validated());
+    // The double nearest 1e-7 lies below 10^-7 and is flagged; the next double is not.
+    assert!(flags(AXIAL_NEAR_ZERO).axial_near_zero());
+    assert!(!flags(next_up(AXIAL_NEAR_ZERO)).axial_near_zero());
+    let zero = flags(0.0);
+    assert_eq!(zero.codes(), ["axial_zero", "axial_near_zero"]);
+    assert!(!flags(AXIAL_LARGE).axial_large() && flags(AXIAL_LARGE).is_validated());
+    let large = flags(next_up(AXIAL_LARGE));
+    assert!(large.axial_large() && !large.is_validated());
+    assert_eq!(large.codes(), ["axial_large"]);
+    assert!(flags(1e30).axial_large());
+}
+
+/// Module rule 3 against the oracle: 160 directions on and around ||u|| = 10^-12,
+/// 1 - 10^-9 and 1 + 10^-9, each labelled by the exact rational comparison in
+/// `make_arm_cases.py`.
 #[test]
 fn direction_thresholds_exact() {
     let doc = fixture();
@@ -456,7 +519,7 @@ fn flags_and_bounds() {
     }
     // The axial factor 0: singular along the probe, flagged.
     let z = arm_cov(&ArmParams { axial_factor: Some(0.0), ..base() }, P, Some([0.0, 0.0, 1.0])).unwrap();
-    assert_eq!(z.flags().codes(), ["axial_zero"]);
+    assert_eq!(z.flags().codes(), ["axial_zero", "axial_near_zero"]);
     assert_eq!(z.cov().get(2, 2).map(f64::to_bits), Some(0));
     assert_eq!(z.sigma_ax().to_bits(), 0);
     // Scale-invariant direction: u and 2^600 u give the same bits.
@@ -474,10 +537,8 @@ fn accessors_and_codes() {
     assert_eq!(SIGMA_MIN, 2.0_f64.powi(-480));
     assert_eq!(REL_FROBENIUS_BOUND, 37.0 * 2.0_f64.powi(-53));
     const _: () = assert!(REL_FROBENIUS_BOUND < 1e-14);
-    assert_eq!((MIN_DIRECTION_NORM, UNIT_TOLERANCE), (1e-12, 1e-9));
-    for (e, code) in [(ValueReason::BelowMinimumNorm, "below_minimum_norm"), (ValueReason::Missing, "missing")] {
-        assert_eq!(e.code(), code);
-    }
+    assert_eq!((MIN_DIRECTION_NORM, UNIT_TOLERANCE, AXIAL_NEAR_ZERO, AXIAL_LARGE), (1e-12, 1e-9, 1e-7, 1e7));
+    assert_eq!(ValueReason::BelowMinimumNorm.code(), "below_minimum_norm");
     assert_eq!(bad_dir("u_x", ValueReason::NotFinite).to_string(), "invalid_direction{u_x: not_finite}");
     let out = arm_cov(&base(), P, Some(U)).unwrap();
     let c = out.cov();

@@ -71,8 +71,6 @@ pub enum ValueReason {
     NotPositiveSemidefinite,
     /// `below_minimum_norm`: a direction shorter than the function's minimum norm.
     BelowMinimumNorm,
-    /// `missing`: a value the declared model needs was not given.
-    Missing,
 }
 
 impl ValueReason {
@@ -84,7 +82,6 @@ impl ValueReason {
             ValueReason::OutOfRange => "out_of_range",
             ValueReason::NotPositiveSemidefinite => "not_positive_semidefinite",
             ValueReason::BelowMinimumNorm => "below_minimum_norm",
-            ValueReason::Missing => "missing",
         }
     }
 }

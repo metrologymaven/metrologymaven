@@ -26,10 +26,14 @@ Two independent parts:
    printed bit. Powers of two come from math.ldexp (exact) and exponents from math.frexp.
 
 Every label is decided exactly with fractions.Fraction (every double is an exact
-rational), never with a tolerance:
-  - below_minimum_norm: u.u < t^2 with t the double nearest 1e-12 (REQ-002);
-  - direction_off_unit: u.u < (1 - d)^2 or u.u > (1 + d)^2 with d the double nearest 1e-9;
+rational), never with a tolerance, against the decimal thresholds themselves (not the
+doubles nearest them):
+  - below_minimum_norm: u.u < 10^-24, i.e. ||u|| < 10^-12 (REQ-002);
+  - direction_off_unit: u.u < (1 - 10^-9)^2 or u.u > (1 + 10^-9)^2;
+  - axial_not_applied: no direction and axial_factor != 1 (the result is sigma_lat^2 I);
   - axial_zero: a direction is given and axial_factor == 0;
+  - axial_near_zero: a direction is given and axial_factor < 10^-7;
+  - axial_large: a direction is given and axial_factor > 10^7;
   - zero_covariance: every entry is 0; scale_below_validated: 0 < sigma_lat < 2^-480, or
     0 < ||p|| (as computed) < 2^-1022.
 
@@ -62,8 +66,10 @@ OUT = HERE / "arm_cases.json"
 ALGORITHM = "unc.inst.arm_cov@1.0.0"
 SEED = 0x41524D
 N_SEEDED = 100
-MIN_DIRECTION_NORM = 1e-12
-UNIT_TOLERANCE = 1e-9
+MIN_NORM_SQ = Fraction(1, 10 ** 24)  # (10^-12)^2
+UNIT_TOL = Fraction(1, 10 ** 9)
+AXIAL_NEAR_ZERO = Fraction(1, 10 ** 7)
+AXIAL_LARGE = Fraction(10 ** 7)
 SIGMA_MIN = 2.0 ** -480
 NORM_MIN = 2.0 ** -1022
 REL_BOUND = Decimal(37) * Decimal(2) ** -53
@@ -224,14 +230,12 @@ def sumsq(u):
 
 
 def below_min(u):
-    t = Fraction(MIN_DIRECTION_NORM)
-    return sumsq(u) < t * t
+    return sumsq(u) < MIN_NORM_SQ
 
 
 def off_unit(u):
-    d = Fraction(UNIT_TOLERANCE)
     s = sumsq(u)
-    return s < (1 - d) ** 2 or s > (1 + d) ** 2
+    return s < (1 - UNIT_TOL) ** 2 or s > (1 + UNIT_TOL) ** 2
 
 
 def flags(f_opt, u, out):
@@ -239,8 +243,14 @@ def flags(f_opt, u, out):
     res = []
     if u is not None and off_unit(u):
         res.append("direction_off_unit")
+    if u is None and f != 1.0:
+        res.append("axial_not_applied")
     if u is not None and f == 0.0:
         res.append("axial_zero")
+    if u is not None and Fraction(f) < AXIAL_NEAR_ZERO:
+        res.append("axial_near_zero")
+    if u is not None and Fraction(f) > AXIAL_LARGE:
+        res.append("axial_large")
     big = max(abs(v) for row in out["cov"] for v in row)
     sl = out["sigma_lat"]
     npt = out["point_norm"]
@@ -296,7 +306,6 @@ ACCURACY_FLAGS = ("zero_covariance", "scale_below_validated")
 
 def case(name, sp, sd, f_opt, p, u):
     assert u is None or not below_min(u), name
-    assert u is not None or f_opt is None or f_opt == 1.0, name
     out = model(sp, sd, f_opt, p, u)
     ref, _ = reference(sp, sd, f_opt, p, u)
     fl = flags(f_opt, u, out)
@@ -369,9 +378,9 @@ def edges():
         case("u-off-unit-345", sp, sd, 2.0, [0.4, 0.1, 0.7], [0.0, 3.0, 4.0]),
         case("u-negative-axis", sp, sd, 3.0, [0.4, 0.1, 0.7], [-1.0, -0.0, 0.0]),
         case("u-huge", sp, sd, 0.7, [0.4, 0.1, 0.7], [1e300, -2e300, 5e299]),
-        case("u-at-min-norm", sp, sd, 1.3, [0.4, 0.1, 0.7], [0.0, MIN_DIRECTION_NORM, 0.0]),
+        case("u-just-above-min-norm", sp, sd, 1.3, [0.4, 0.1, 0.7], [0.0, next_up(1e-12), 0.0]),
         case("u-mixed-scale", sp, sd, 1.3, [0.4, 0.1, 0.7], [1.0, 1e-200, 5e-324]),
-        case("u-subnormal-pair", sp, sd, 1.3, [0.4, 0.1, 0.7], [1e-12, 1e-310, -5e-324]),
+        case("u-subnormal-pair", sp, sd, 1.3, [0.4, 0.1, 0.7], [2e-12, 1e-310, -5e-324]),
         case("f-absent-with-u", sp, sd, None, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
         case("f-one-with-u", sp, sd, 1.0, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
         case("f-one-without-u", sp, sd, 1.0, [0.4, 0.1, 0.7], None),
@@ -380,6 +389,15 @@ def edges():
         case("f-near-one", sp, sd, 1.0 + tiny, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
         case("f-below-one", sp, sd, 1.0 - tiny / 2.0, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
         case("f-large", sp, sd, 1e3, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
+        case("f-1e-6", sp, sd, 1e-6, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
+        case("f-above-1e-7", sp, sd, next_up(1e-7), [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
+        case("f-1e7", sp, sd, 1e7, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
+        # Flagged axial cases (not validated; accuracy still checked).
+        case("f-1e-8", sp, sd, 1e-8, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
+        case("f-double-1e-7", sp, sd, 1e-7, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
+        case("f-above-1e7", sp, sd, next_up(1e7), [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
+        case("f-not-applied", sp, sd, 2.5, [0.4, 0.1, 0.7], None),
+        case("f-zero-not-applied", sp, sd, 0.0, [0.4, 0.1, 0.7], None),
         case("sigma-d1-zero", sp, 0.0, 2.0, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
         case("sigma-p-zero", 0.0, sd, 2.0, [0.4, 0.1, 0.7], [0.2, -0.3, 0.9]),
         # Flagged: accuracy not claimed (bits and flags only).
@@ -456,16 +474,18 @@ def axial():
 def direction_cases():
     """Directions on and around the two exact thresholds, labelled with Fraction.
 
-    A component is placed on the root of u.u = target^2 (target t = 1e-12, 1 - d or 1 + d),
+    A component is placed on the root of u.u = target^2 (target 10^-12, 1 - 10^-9 or 1 + 10^-9),
     rounded, and moved by up to 3 doubles either way, so the exact side varies case by case.
     """
     g = SplitMix64(SEED ^ 0xD1)
-    t = MIN_DIRECTION_NORM
-    d = UNIT_TOLERANCE
+    t = 1e-12  # the double nearest 1e-12, just below 10^-12
+    d = 1e-9  # the double nearest 1e-9, just above 10^-9
     vecs = [
         [t, 0.0, 0.0],
+        [next_up(t), 0.0, 0.0],
         [next_down(t), 0.0, 0.0],
         [0.0, 0.0, -t],
+        [0.0, 0.0, -next_up(t)],
         [0.0, 0.0, 0.0],
         [-0.0, 0.0, -0.0],
         [5e-324, 5e-324, 5e-324],
@@ -475,7 +495,7 @@ def direction_cases():
         [1.0 - d, 0.0, 0.0],
         [next_down(1.0 - d), 0.0, 0.0],
     ]
-    targets = [Fraction(t), 1 - Fraction(d), 1 + Fraction(d)]
+    targets = [Fraction(1, 10 ** 12), 1 - UNIT_TOL, 1 + UNIT_TOL]
     while len(vecs) < 160:
         target = targets[len(vecs) % 3]
         scale = float(target)
