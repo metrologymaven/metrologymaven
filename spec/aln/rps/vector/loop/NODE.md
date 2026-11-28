@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-align-solve]
+built_pr: 698
 satisfies: [REQ-ALN.RPS.VECTOR-001, REQ-ALN.RPS.VECTOR-003, REQ-ALN.RPS.VECTOR-004, REQ-ALN.RPS.VECTOR-005, REQ-ALN.RPS.VECTOR-006]
 covers: []
 depends_on: [KRN.SOLV.NLLS, KRN.NUM, GEO.FRAME.XFORM, ALN.QA.REPORT, ALN.QA.HIST, ALN.QA.COND]
