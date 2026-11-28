@@ -2393,10 +2393,12 @@ name = "fid-scan-edge"
 version = "0.0.1"
 dependencies = [
  "fid-geo-cad",
+ "fid-geo-index",
  "fid-geo-nurbs",
  "fid-geo-types",
  "fid-num",
  "fid-scan-edge",
+ "fid-types",
 ]
 
 [[package]]

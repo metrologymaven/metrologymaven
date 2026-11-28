@@ -41,7 +41,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # fid-geo-types, fid-kci (canonical JSON, SHA-256), fid-num and fid-types.
 "fid-scan-cloud" = "kernel"
 # Scan edge analysis (SCAN.EDGE.EST.EFIX first: the synthetic edge fixture generator behind the
-# `testkit` feature): KNP-1, only fid-geo-types and fid-num.
+# `testkit` feature; SCAN.EDGE.NOMEDGE; SCAN.EDGE.MESHBND): KNP-1, only fid-geo-cad, fid-geo-index,
+# fid-geo-nurbs, fid-geo-types, fid-num and fid-types.
 "fid-scan-edge" = "kernel"
 # B-rep model (GEO.CAD.TOPO.MODEL, ADJ, PCURVE) and assembly instances (GEO.CAD.ASSY.MODEL): L0
 # library code, KNP-1; only fid-geo-frame, fid-geo-nurbs, fid-num, fid-kci, fid-types.
