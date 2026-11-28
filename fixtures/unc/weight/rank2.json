@@ -1,0 +1,78 @@
+{
+ "algorithm": "unc.inst.weights@1.0.0",
+ "cases": [
+  {
+   "data": [
+    "3d70000000000000",
+    "3d60000000000000",
+    "3d50000000000000",
+    "3d60000000000000",
+    "3d74000000000000",
+    "bd58000000000000",
+    "3d50000000000000",
+    "bd58000000000000",
+    "3d54000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "ill_conditioned",
+     "cond": "7ff0000000000000",
+     "det_sign": "equal",
+     "near_limit": "false",
+     "positive_definite": "false"
+    }
+   },
+   "n": "3",
+   "name": "rank2/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3d70000000000000",
+    "3d60000000000000",
+    "3d50000000000000",
+    "3d60000000000000",
+    "3d74000000000000",
+    "bd58000000000000",
+    "3d50000000000000",
+    "bd58000000000000",
+    "3d54000000000000"
+   ],
+   "expect": {
+    "ok": {
+     "cond": "7ff0000000000000",
+     "flags": [
+      "pseudo_inverse",
+      "rank_deficient"
+     ],
+     "form": "eigenbasis",
+     "positive_definite": "false",
+     "rank": "2",
+     "w": [
+      "426838e38e38e38e",
+      "c228e38e38e38e28",
+      "4259c71c71c71c72",
+      "c228e38e38e38e28",
+      "4262e38e38e38e3a",
+      "c25471c71c71c71d",
+      "4259c71c71c71c72",
+      "c25471c71c71c71d",
+      "42571c71c71c71c9"
+     ],
+     "whitening": [
+      "4127f17cd9ff20d5",
+      "c11c198faca55618",
+      "4122ff225828e5f2",
+      "411c69ce41912fa4",
+      "41242ce2a40e889a",
+      "c0f7dfee0d17c321"
+     ],
+     "whitening_rows": "2"
+    }
+   },
+   "n": "3",
+   "name": "rank2/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  }
+ ]
+}

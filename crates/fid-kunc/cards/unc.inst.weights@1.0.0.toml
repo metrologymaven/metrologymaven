@@ -1,0 +1,22 @@
+# Spec card (UNC.INST.WEIGHT). Cite designators and clause numbers only; never paste standards text.
+id = "unc.inst.weights@1.0.0"
+title = "Observation covariance to weight matrix and whitening factor"
+method = "For a symmetric n x n covariance S in m^2 (n = 1, 2 or 3) returns W = S^-1 and the whitening factor L^-1 with S = L L^T. Exact symmetry is required. Eigenvalues come from the fid-num cyclic Jacobi eigendecomposition; positive definiteness is decided exactly (Sylvester's criterion on the leading minors, evaluated in fixed-width integer arithmetic on the significands and exponents, no rounding). A positive-definite S whose smallest eigenvalue is at least 1e-12 times the largest gets W = adj(S) / det(S) and the rows adj(S_k)[k] / sqrt(D_k D_(k-1)) of L^-1 from the exact cofactors and leading minors D_k, each rounded once to 53 bits with an unbounded exponent: every entry of W is within 3.3307e-16 relative of the exact inverse and every entry of L^-1 within 6.6614e-16, unless the output_underflow flag is set. Otherwise the strict policy refuses with ill_conditioned and the pseudo policy returns the eigen pseudo-inverse over the eigenvalues above rank_tol times the largest, flagged pseudo_inverse (and rank_deficient below full rank), with no accuracy bound claimed. Fixed evaluation order, no FMA, -0 written as +0."
+applicability = "Per-observation covariances of points, plane and line observations (n <= 3) for network adjustment (LVM) and transform uncertainty (UNC.XFM). The covariance is the caller's, for example derived from a declared instrument model; the weights are derived from it, never measured. The 1e-12 limits are the spec's choice [unverified]; decisions within 16 n u ||S|| of a limit are reported as near_limit (the eigenvalue error of KRN.NUM.LA.EIG, 10 n u ||S||, is measured, not proven)."
+references = [
+  "JCGM 100:2008, clause 5.2 (combined standard uncertainty of correlated input quantities) [unverified: clause numbering]",
+  "JCGM 102:2011 (matrix form of the propagation and covariance matrices) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "3"
+failure_modes = [
+  "n = 0 or a data length that is not n * n returns dimension_mismatch; n > 3 returns dimension_unsupported.",
+  "A pseudo rank_tol that is not finite, below 1e-12 or not below 1 returns invalid_policy with the reason.",
+  "A NaN or infinite entry returns invalid_covariance{not_finite} with the row-major index; S[i][j] != S[j][i] returns invalid_covariance{not_symmetric} with the first pair.",
+  "A largest entry magnitude that is non-zero and subnormal returns unsupported_scale.",
+  "A covariance that is not exactly positive definite and has an eigenvalue below -1e-12 ||S|| returns invalid_covariance{negative_eigenvalue} with the eigenvalue, the limit and near_limit.",
+  "A singular, indefinite or ill-conditioned (cond > 1e12) covariance returns ill_conditioned under the strict policy, with the exact positive-definiteness, the exact sign of det S, the condition estimate and near_limit.",
+  "No eigendecomposition convergence within the sweep limit, or an output overflowing binary64, returns numeric with the fid-num error.",
+  "A batch that is empty returns empty_batch; a batch result that cannot be reserved returns allocation_failed.",
+]
+validation = "Reproduces the 50 seeded SPD 3x3 cases of fixtures/unc/weight/spd_cases.json (seed 0x57454947, condition 1 to 1e8) within 1e-12 relative entrywise of the 50-digit exact inverse and with ||W S - I||_max <= 1e-12 cond, the invalid_covariance cases of indefinite.json, the rank-2 case of rank2.json under both policies, and the edge cases of edge_cases.json, with the bit patterns predicted by the independent Python model on x86-64, ARM64 and wasm32. The accuracy bounds are checked against exact rational references by a seeded random search."

@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-kunc]
+built_pr: 696
 satisfies: [REQ-UNC.INST-006]
 covers: []
 depends_on: [KRN]
@@ -74,7 +76,14 @@ Converts per-observation covariance matrices into the weight forms that adjustme
 
 ## Open questions
 
-- None.
+- Build notes (`fid-kunc` `inst::weight`, card `crates/fid-kunc/cards/unc.inst.weights@1.0.0.toml`, tests `crates/fid-kunc/tests/inst_weight.rs`, fixtures from `fixtures/unc/weight/make_cases.py`). Choices the Design left open, stated in the module documentation:
+  - **Dimensions:** `n` = 1, 2 or 3 (point, plane and line observations); `n > 3` is refused with `dimension_unsupported`. Proposal: extend `CovN` beyond 3 only when a consumer (LVM, UNC.XFM) needs it; the exact evaluation below is written for `n <= 3`.
+  - **Full-rank algorithm:** the Design's eigen inverse `V diag(1/lambda) V^T` cannot meet AC-1 as written: its error is about `cond * u` (about 1e-8 at cond 1e8), not 1e-12 relative. The eigendecomposition from `fid-num` still gives the rank and the condition estimate, but a full-rank `W` is `adj(S) / det(S)` and `L^-1` comes from the leading minors, all evaluated exactly in integer arithmetic and rounded once each. Every `W` entry is within `W_REL_ERR` (about 3u) of the exact inverse and every whitening entry within `WHITEN_REL_ERR` (about 6u). A seeded random search against exact rational references (`--search 20000`: 19 708 full-rank cases) gives worst cases of 2.63u and 3.70u. Positive definiteness is decided exactly (Sylvester), so an indefinite covariance never takes this path. Proposal: update the Design's algorithm line to match.
+  - **Norms and thresholds:** REQ-002's `||S||` is read as the 2-norm estimate `max |lambda|` from the computed eigenvalues. `cond > 1e12` is tested in the product form `lambda_min < 1e-12 lambda_max`. Decisions within `16 n u ||S||` of a limit are reported as `near_limit` (the error of a refusal) or as `cond_near_limit` (a flag on a result, which makes it not validated). That margin covers the `KRN.NUM.LA.EIG` REQ-006 eigenvalue error `10 n u ||S||`, which is measured, not proven [unverified]; the oracle's random search found at most 0.12 of it.
+  - **Pseudo policy:** `rank_tol` must be finite with `1e-12 <= rank_tol < 1` (`invalid_policy`). A smaller tolerance would keep eigenvalues that REQ-003 calls ill-conditioned. A well-conditioned positive-definite covariance gets the exact inverse under either policy, so `rank_deficient` appears only when fewer than `n` eigenpairs are kept. A pseudo-inverse is always flagged `pseudo_inverse` and is not validated: no accuracy bound is stated, and its rounded form may be slightly indefinite. Its whitening factor is the `rank x n` eigenbasis form, not lower-triangular.
+  - **Errors added** beyond the Design: `dimension_unsupported`, `invalid_policy`, `unsupported_scale` (largest entry subnormal, which `sym_eig` refuses), `empty_batch` and `allocation_failed`. An output that would overflow binary64 is `numeric`, and one rounded into the subnormal range sets `output_underflow`.
+  - **References:** the "50-digit reference from an mpmath script" is computed with stdlib `fractions` (exact) and `decimal` (50 digits) instead, so that no third-party package is needed. The fixtures add `rank2.json` (AC-3) and `edge_cases.json` (every other path) to the two named files.
+- Performance budget [unverified] not met. Measured 1.9 s for 10^6 3x3 calls (release build, single-threaded, one x86-64 laptop), of which about 1.5 s is `fid_num::la::sym_eig`. Proposal: compute the condition estimate without the full Jacobi decomposition (for example by an exact inertia test at the threshold) and keep `sym_eig` for the pseudo-inverse path only.
 
 ## Children
 
