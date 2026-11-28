@@ -405,9 +405,11 @@ fn ac3_rank2_strict_and_pseudo() {
     let wsw = mat_mul(3, &mat_mul(3, &wv, &data), &wv);
     let smax = abs_max(&data);
     let wmax = abs_max(&wv);
-    for k in 0..9 {
-        assert!((sws[k] - data[k]).abs() <= 1e-9 * smax, "S W S = S at {k}");
-        assert!((wsw[k] - wv[k]).abs() <= 1e-9 * wmax, "W S W = W at {k}");
+    for (k, (a, b)) in sws.iter().zip(&data).enumerate() {
+        assert!((a - b).abs() <= 1e-9 * smax, "S W S = S at {k}");
+    }
+    for (k, (a, b)) in wsw.iter().zip(&wv).enumerate() {
+        assert!((a - b).abs() <= 1e-9 * wmax, "W S W = W at {k}");
     }
 }
 
