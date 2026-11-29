@@ -6,10 +6,13 @@
 //! geometry draws via `fid_num::rng::Cursor` (`KRN.NUM.RNG`), and canonical
 //! [`hp::GeneratorRecord`] + [`hp::ReferenceValue`] formatting.
 //!
-//! Module [`ls`] builds the least-squares null-space families (spec node `UNC.RDL.GEN.LSNULL`).
+//! Module [`ls`] builds the least-squares null-space families (spec node `UNC.RDL.GEN.LSNULL`);
+//! module [`geom`] adds the partial-coverage and extreme-aspect-ratio families on top of it
+//! (spec node `UNC.RDL.GEN.GEOM`).
 //!
 //! Intentionally depends on **no** kernel fit or solver crate (REQ-UNC.RDL.GEN.HPREC-004).
 
+pub mod geom;
 pub mod hp;
 pub mod ls;
 pub mod xcheck;

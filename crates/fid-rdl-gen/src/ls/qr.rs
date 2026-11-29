@@ -128,6 +128,28 @@ impl Qr {
         y
     }
 
+    /// `|R^-1|_F^2`, the squared Frobenius norm of the pseudo-inverse of `A` (added for
+    /// `UNC.RDL.GEN.GEOM`): column `c` of `R^-1` by back substitution of `R x = e_c`.
+    pub(crate) fn inverse_frobenius_sq(&self) -> Result<Hp, HpError> {
+        let r_at = |i: usize, j: usize| self.r.get(j).and_then(|col| col.get(i)).copied().ok_or(HpError::Singular);
+        let mut total = Hp::ZERO;
+        for c in 0..self.k {
+            let mut x = vec![Hp::ZERO; c + 1];
+            for i in (0..=c).rev() {
+                let mut s = if i == c { Hp::ONE } else { Hp::ZERO };
+                for (j, xj) in x.iter().enumerate().skip(i + 1) {
+                    s = s - r_at(i, j)? * *xj;
+                }
+                let xi = (s / r_at(i, i)?)?;
+                total = (total + xi * xi).checked_finite()?;
+                if let Some(slot) = x.get_mut(i) {
+                    *slot = xi;
+                }
+            }
+        }
+        Ok(total)
+    }
+
     /// The least-squares solution `x = argmin |A x - b|`.
     pub(crate) fn solve(&self, b: &[Hp]) -> Result<Vec<Hp>, HpError> {
         let mut y = b.to_vec();
