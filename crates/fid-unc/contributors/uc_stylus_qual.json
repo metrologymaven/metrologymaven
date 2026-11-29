@@ -5,7 +5,7 @@
     "stylus",
     "tactile"
   ],
-  "digest": "sha256:ba89d86fea2361e798c1462b1650d7734cb5726682b4c51d40915e0e7f8d3ff4",
+  "digest": "sha256:0d649f27460d94908aa7058018ac174f62d516e29204cb18b6d5563d278b0a47",
   "id": "uc:stylus-qual@1.0.0",
   "params": [
     {
@@ -39,11 +39,11 @@
     {
       "max": "0000000000000000",
       "min": "0000000000000000",
-      "name": "tip_radius_z",
+      "name": "tip_radius",
       "source_kinds": [
         "qualification"
       ],
-      "unit": "si:1"
+      "unit": "si:m"
     },
     {
       "max": "3f1a36e2eb1c432d",
@@ -86,12 +86,12 @@
     "edges": [
       {
         "from": {
-          "node": "tip_radius_z",
+          "node": "tip_radius",
           "port": "value"
         },
         "to": {
           "node": "radius_op",
-          "port": "z"
+          "port": "r"
         }
       },
       {
@@ -111,12 +111,12 @@
           "kind": "normal",
           "params": {
             "mu": "0000000000000000",
-            "sigma": "3ff0000000000000"
+            "sigma": "3e7ad7f29abcaf48"
           }
         },
-        "id": "tip_radius_z",
-        "quantity_kind": "standard_score",
-        "unit": "si:1"
+        "id": "tip_radius",
+        "quantity_kind": "length",
+        "unit": "si:m"
       }
     ],
     "name": "stylus-qual",
@@ -136,9 +136,9 @@
         "ports_in": [
           {
             "arity": "1",
-            "name": "z",
-            "quantity_kind": "standard_score",
-            "unit": "si:1"
+            "name": "r",
+            "quantity_kind": "length",
+            "unit": "si:m"
           }
         ],
         "ports_out": [

@@ -1,8 +1,9 @@
 //! Spec node UNC.MODEL.CONTRIB.STYLUS on the contributor side: the shipped data file
 //! `uc:stylus-qual@1.0.0`, AC-2 (the expanded sub-graph's sensitivity for an internal
 //! diameter is -2) and AC-3 (`U_ref` from a `declared` source is `source_kind_not_accepted`),
-//! plus REQ-003's source kinds for every parameter. AC-1 and the operator rules are tested in
-//! `fid-kunc` (`tests/contrib_stylus.rs`).
+//! REQ-003's source kinds for every parameter, the declared ranges at their exact bounds,
+//! and `expand`'s refusals that keep the tip radius input `N(0, u_r)`. AC-1 and the operator
+//! rules are tested in `fid-kunc` (`tests/contrib_stylus.rs`).
 //!
 //! Expected digests come from the independent Python reference
 //! `fixtures/unc/model/contrib/make_stylus_cases.py`, never from this crate.
@@ -11,17 +12,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use fid_kci::kci::json::Json;
 use fid_kci::kci::sha256_digest;
 use fid_kci::manifest::{AlgorithmEntry, KernelManifest, ManifestCore};
 use fid_kci::{AlgorithmId, CardRegistry};
-use fid_kunc::contrib::stylus::{
-    stylus_radius, InputReason, Orientation, StylusError, StylusParams, StylusQual, StylusTangent, ALGORITHM_ID,
-};
-use fid_kunc::dist::UnitCode;
-use fid_kunc::model::{InputSourceKind, ModelError, SourceRef};
+use fid_kunc::contrib::stylus::{stylus_radius, Orientation, StylusQual, StylusTangent, ALGORITHM_ID};
+use fid_kunc::dist::{Distribution, Params as DistParams, Quantity, UnitCode};
+use fid_kunc::model::{InputSourceKind, ModelError, ModelParts, SourceRef, UncertaintyModel};
 use fid_kunc::prop::lpu::tan::{input_sources, ScalarView, TangentTable};
-use fid_unc::contrib::stylus::{expand_stylus_qual, stylus_qual, stylus_qual_params, STYLUS_QUAL_ID, TIP_RADIUS_Z};
-use fid_unc::contrib::{expand, ContribError, ContributorLibrary, ParamInput};
+use fid_unc::contrib::stylus::{expand_stylus_qual, stylus_qual, stylus_qual_params, STYLUS_QUAL_ID, TIP_RADIUS};
+use fid_unc::contrib::{expand, ContribError, ContributorLibrary, ContributorModel, ContributorParts, ParamInput};
 
 const CONTRIB_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/contributors");
 const CASES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/unc/model/contrib/stylus_cases.json");
@@ -30,24 +30,31 @@ const TOY_MANIFEST: &str =
 const CARD: &str = include_str!("../../fid-kunc/cards/unc.contrib.stylus_radius@1.0.0.toml");
 
 const AC1: StylusQual = StylusQual { u_ref_expanded: 0.4e-6, coverage_factor: 2.0, u_fit: 0.1e-6, form_range: 0.6e-6 };
+const FIXED: &str = "distribution override refused for a fixed-value parameter";
+const NOT_N0UR: &str = "stylus tip radius input must be N(0, u_r) in metres";
+const UNREPRESENTABLE: &str = "stylus tip radius uncertainty is not representable";
 
 fn toy_manifest() -> KernelManifest {
     KernelManifest::parse_canonical(&fs::read(TOY_MANIFEST).unwrap()).unwrap()
 }
 
-/// The test-only toy manifest plus the stylus operator, whose entry carries the digest of
-/// its real spec card. Not a release manifest.
+/// The test-only toy manifest plus the stylus operator (and, for the version check, a
+/// `1.0.1` entry), whose entries carry the digest of the real spec card. Not a release
+/// manifest.
 fn manifest() -> KernelManifest {
     let toy = toy_manifest();
     let card = fid_kci::parse_card(CARD).unwrap();
     let id = AlgorithmId::parse(ALGORITHM_ID).unwrap();
     let registry = CardRegistry::new(vec![card]).unwrap();
+    let card_digest = *registry.digest(&id).unwrap();
     let mut algorithms = toy.core().algorithms.clone();
-    algorithms.push(AlgorithmEntry {
-        id: id.clone(),
-        card_digest: *registry.digest(&id).unwrap(),
-        impl_digest: sha256_digest(b"test-only stylus implementation"),
-    });
+    for v in [ALGORITHM_ID, "unc.contrib.stylus_radius@1.0.1"] {
+        algorithms.push(AlgorithmEntry {
+            id: AlgorithmId::parse(v).unwrap(),
+            card_digest,
+            impl_digest: sha256_digest(b"test-only stylus implementation"),
+        });
+    }
     algorithms.sort_by(|a, b| a.id.cmp(&b.id));
     KernelManifest::new(ManifestCore { algorithms, ..toy.core().clone() }, toy.artifacts().to_vec()).unwrap()
 }
@@ -56,7 +63,7 @@ fn src(kind: InputSourceKind, label: &[u8], author: &str) -> SourceRef {
     SourceRef { kind, digest: sha256_digest(label), author: author.to_owned() }
 }
 
-/// Valid sources for every parameter; `tip_radius_z` carries the qualification record the
+/// Valid sources for every parameter; `tip_radius` carries the qualification record the
 /// Python reference uses.
 fn sources() -> BTreeMap<String, SourceRef> {
     let mut s = BTreeMap::new();
@@ -67,7 +74,7 @@ fn sources() -> BTreeMap<String, SourceRef> {
     );
     s.insert("orientation".to_owned(), src(InputSourceKind::Declared, b"fixture characteristic", "Planner"));
     s.insert(
-        TIP_RADIUS_Z.to_owned(),
+        TIP_RADIUS.to_owned(),
         src(InputSourceKind::Qualification, b"fixture qualification record", "Probe Lab Fixture"),
     );
     s.insert("u_fit".to_owned(), src(InputSourceKind::Qualification, b"fixture qualification record", "Probe Lab"));
@@ -82,6 +89,60 @@ fn ac2_expected_digest() -> String {
     line.split('"').nth(3).unwrap().to_owned()
 }
 
+fn next_up(x: f64) -> f64 {
+    if x == 0.0 {
+        f64::from_bits(1)
+    } else if x > 0.0 {
+        f64::from_bits(x.to_bits() + 1)
+    } else {
+        f64::from_bits(x.to_bits() - 1)
+    }
+}
+
+fn next_down(x: f64) -> f64 {
+    -next_up(-x)
+}
+
+fn normal_m(mu: f64, sigma: f64) -> Distribution {
+    Distribution::normal(Quantity::new(mu, UnitCode::Metre), Quantity::new(sigma, UnitCode::Metre)).unwrap()
+}
+
+fn dr(value: f64) -> ScalarView {
+    ScalarView { value, unit: UnitCode::Metre }
+}
+
+fn table() -> TangentTable {
+    let mut t = TangentTable::new();
+    t.register(Box::new(StylusTangent::new().unwrap())).unwrap();
+    t
+}
+
+/// A copy of the shipped contributor with `edit` applied to its parts and its template parts.
+fn variant(edit: impl FnOnce(&mut ContributorParts, &mut ModelParts)) -> ContributorModel {
+    let c = stylus_qual().unwrap();
+    let mut tparts = c.template().parts().clone();
+    let mut parts = ContributorParts {
+        name: "stylus-variant".to_owned(),
+        semver: "1.0.0".to_owned(),
+        params: c.params().to_vec(),
+        template: c.template().clone(),
+        applicability: c.applicability().to_vec(),
+        references: c.references().to_vec(),
+    };
+    edit(&mut parts, &mut tparts);
+    parts.template = UncertaintyModel::new(tparts).unwrap();
+    ContributorModel::new(parts).unwrap()
+}
+
+/// The error of a generic `expand` of `c` with the plain parameters, `overrides` applied.
+fn expand_plain(c: &ContributorModel, qual: &StylusQual, overrides: &[(&str, ParamInput)]) -> ContribError {
+    let mut params = stylus_qual_params(qual, Orientation::ExternalRadius);
+    for (k, v) in overrides {
+        params.insert((*k).to_owned(), v.clone());
+    }
+    expand(c, "p", &params, &sources(), &manifest()).unwrap_err()
+}
+
 // ------------------------------------------------------------------ the shipped file
 
 /// A parameter declaration: name, unit, valid range and accepted source kinds.
@@ -93,18 +154,18 @@ fn shipped_contributor_declares_req_003_sources() {
     assert_eq!(c.id(), STYLUS_QUAL_ID);
     assert_eq!(c.semver(), "1.0.0");
     // The declared digest was verified by the parser; the canonical form re-parses to it.
-    let again = fid_unc::contrib::ContributorModel::parse(c.canonical_json()).unwrap();
+    let again = ContributorModel::parse(c.canonical_json()).unwrap();
     assert_eq!(again, c);
     assert_eq!(
         c.param_names(),
-        ["coverage_factor", "form_range", "orientation", "tip_radius_z", "u_fit", "u_ref_expanded"]
+        ["coverage_factor", "form_range", "orientation", "tip_radius", "u_fit", "u_ref_expanded"]
     );
     use InputSourceKind::{Certificate, Dcc, Declared, Qualification};
     let want: [ParamRow<'_>; 6] = [
         ("coverage_factor", UnitCode::One, 1.0, 10.0, &[Certificate, Dcc]),
         ("form_range", UnitCode::Metre, 0.0, 1e-4, &[Qualification]),
         ("orientation", UnitCode::One, -2.0, 2.0, &[Declared]),
-        ("tip_radius_z", UnitCode::One, 0.0, 0.0, &[Qualification]),
+        ("tip_radius", UnitCode::Metre, 0.0, 0.0, &[Qualification]),
         ("u_fit", UnitCode::Metre, 0.0, 1e-4, &[Qualification]),
         ("u_ref_expanded", UnitCode::Metre, 1e-9, 1e-4, &[Certificate, Dcc]),
     ];
@@ -117,67 +178,55 @@ fn shipped_contributor_declares_req_003_sources() {
     let ops = c.template().operators();
     assert_eq!(ops.len(), 1);
     assert_eq!(format!("{}@{}", ops[0].algorithm_id, ops[0].algorithm_version), ALGORITHM_ID);
-    // The library loader reads the shipped directory: exactly this contributor.
+    // The library loader reads the shipped directory and finds this contributor.
     let lib = ContributorLibrary::load_dir(std::path::Path::new(CONTRIB_DIR)).unwrap();
-    assert_eq!(lib.len(), 1);
     assert_eq!(lib.get(STYLUS_QUAL_ID), Some(&c));
 }
 
 // ------------------------------------------------------------------ AC-2
 
 /// AC-2: for an internal diameter characteristic the expanded sub-graph's sensitivity is
-/// -2: the operator node carries the orientation -2, and its LPU derivative with respect to
-/// the standardised deviation is exactly -2 times u_r, i.e. -2 with respect to the tip
-/// radius deviation `u_r z`. The expanded sub-graph's digest equals the independent
-/// reference.
+/// exactly -2: the LPU derivative of the size deviation with respect to the tip radius
+/// input. The tip radius input is `N(0, u_r)` in metres, and the expanded sub-graph's digest
+/// equals the independent reference.
 #[test]
 fn ac2_internal_diameter_sensitivity_is_minus_two() {
-    let manifest = manifest();
-    let sub = expand_stylus_qual("probe1", &AC1, Orientation::InternalDiameter, &sources(), &manifest).unwrap();
+    let sub = expand_stylus_qual("probe1", &AC1, Orientation::InternalDiameter, &sources(), &manifest()).unwrap();
     assert_eq!(sub.contributor_id(), STYLUS_QUAL_ID);
     assert_eq!(sub.digest().as_str(), ac2_expected_digest());
 
     let model = sub.model();
     let [op] = model.operators() else { panic!("one operator") };
     assert_eq!(op.id, "probe1.radius_op");
-    let p = StylusParams::from_json(&op.params).unwrap();
-    assert_eq!(p, StylusParams { qual: AC1, orientation: Orientation::InternalDiameter });
-    assert_eq!(p.orientation.sensitivity(), -2.0);
-
-    // The input is the qualification-sourced standardised deviation.
     let [input] = model.inputs() else { panic!("one input") };
-    assert_eq!(input.id, "probe1.tip_radius_z");
+    assert_eq!(input.id, "probe1.tip_radius");
+    assert_eq!(input.unit, UnitCode::Metre);
     assert_eq!(input.source.as_ref().unwrap().kind, InputSourceKind::Qualification);
+    let u_r = stylus_radius(&AC1).unwrap();
+    assert!(matches!(input.distribution.params(),
+        DistParams::Normal { mu, sigma } if mu == 0.0 && sigma.to_bits() == u_r.to_bits()));
     let from = input_sources(model, op);
     assert_eq!(from.len(), 1);
-    assert_eq!(from[0].node, "probe1.tip_radius_z");
+    assert_eq!(from[0].node, "probe1.tip_radius");
 
-    let mut table = TangentTable::new();
-    table.register(Box::new(StylusTangent::new().unwrap())).unwrap();
-    let u_r = stylus_radius(&AC1).unwrap();
-    let out = table.operator_jacobian(op, &[ScalarView { value: 0.3, unit: UnitCode::One }]).unwrap();
-    let d = out.jac.get(0, 0).unwrap();
-    assert_eq!(d.to_bits(), (-2.0 * u_r).to_bits());
-    assert_eq!(d / u_r, -2.0);
+    let out = table().operator_jacobian(op, &[dr(0.3e-6)]).unwrap();
+    assert_eq!(out.jac.get(0, 0).unwrap().to_bits(), (-2.0_f64).to_bits());
 }
 
-/// REQ-002: each orientation gives its sensitivity in the expanded sub-graph.
+/// REQ-002: each orientation gives exactly its sensitivity in the expanded sub-graph.
 #[test]
 fn every_orientation_expands_to_its_sensitivity() {
     let manifest = manifest();
-    let mut table = TangentTable::new();
-    table.register(Box::new(StylusTangent::new().unwrap())).unwrap();
-    let u_r = stylus_radius(&AC1).unwrap();
+    let t = table();
     for (o, s) in [
-        (Orientation::ExternalDiameter, 2.0),
+        (Orientation::ExternalDiameter, 2.0_f64),
         (Orientation::InternalDiameter, -2.0),
         (Orientation::ExternalRadius, 1.0),
         (Orientation::InternalRadius, -1.0),
     ] {
         let sub = expand_stylus_qual("p", &AC1, o, &sources(), &manifest).unwrap();
-        let op = &sub.model().operators()[0];
-        let out = table.operator_jacobian(op, &[ScalarView { value: -1.0, unit: UnitCode::One }]).unwrap();
-        assert_eq!(out.jac.get(0, 0).unwrap() / u_r, s, "{o:?}");
+        let out = t.operator_jacobian(&sub.model().operators()[0], &[dr(-1e-6)]).unwrap();
+        assert_eq!(out.jac.get(0, 0).unwrap().to_bits(), s.to_bits(), "{o:?}");
     }
 }
 
@@ -214,7 +263,7 @@ fn req_003_source_kinds() {
         ("u_fit", Declared),
         ("form_range", Dcc),
         ("form_range", TypeADataset),
-        ("tip_radius_z", Certificate),
+        ("tip_radius", Certificate),
         ("orientation", Qualification),
     ];
     for (param, kind) in refused {
@@ -237,7 +286,11 @@ fn req_003_source_kinds() {
     assert!(matches!(err, ContribError::SourceKindNotAccepted { ref param, got: None, .. } if param == "form_range"));
 }
 
-// ------------------------------------------------------------------ ranges and the contract's limits
+// ------------------------------------------------------------------ ranges
+
+fn is_out_of_range(err: &ContribError, name: &str) -> bool {
+    matches!(err, ContribError::OutOfRange { param, .. } if param == name)
+}
 
 #[test]
 fn out_of_range_parameters_are_refused() {
@@ -253,38 +306,161 @@ fn out_of_range_parameters_are_refused() {
     ];
     for (q, param) in cases {
         let err = expand_stylus_qual("p", &q, Orientation::ExternalRadius, &sources(), &manifest).unwrap_err();
-        assert!(matches!(err, ContribError::OutOfRange { param: ref p, .. } if p == param), "{param}: {err:?}");
-    }
-    // Through the generic entry: a non-zero standardised mean and an orientation beyond 2.
-    let c = stylus_qual().unwrap();
-    for (name, value) in [(TIP_RADIUS_Z, 0.5), ("orientation", 3.0), ("orientation", -2.5)] {
-        let mut params = stylus_qual_params(&AC1, Orientation::ExternalRadius);
-        params.insert(name.to_owned(), ParamInput::value(value));
-        let err = expand(&c, "p", &params, &sources(), &manifest).unwrap_err();
-        assert!(matches!(err, ContribError::OutOfRange { ref param, .. } if param == name), "{name}: {err:?}");
+        assert!(is_out_of_range(&err, param), "{param}: {err:?}");
     }
 }
 
-/// Pinned gap: `contributor/v1` has no enumerated parameters, so a direct `expand` with an
-/// orientation inside [-2, 2] that is not one of the four sensitivities succeeds; the
-/// operator then refuses its parameters, so the sub-graph cannot be differentiated or
-/// evaluated. `expand_stylus_qual` cannot produce such a sub-graph.
+fn with_value(name: &str, v: f64) -> StylusQual {
+    let mut q = AC1;
+    match name {
+        "u_ref_expanded" => q.u_ref_expanded = v,
+        "coverage_factor" => q.coverage_factor = v,
+        "u_fit" => q.u_fit = v,
+        "form_range" => q.form_range = v,
+        _ => panic!("{name}"),
+    }
+    q
+}
+
+/// Every declared bound is accepted exactly, and the next double outside it is refused.
 #[test]
-fn non_orientation_in_range_is_refused_by_the_operator() {
+fn range_bounds_are_exact() {
     let manifest = manifest();
+    let mut checks = 0;
+    let bounds = [
+        ("u_ref_expanded", 1e-9, 1e-4),
+        ("coverage_factor", 1.0, 10.0),
+        ("u_fit", 0.0, 1e-4),
+        ("form_range", 0.0, 1e-4),
+    ];
+    for (name, min, max) in bounds {
+        for v in [min, max] {
+            let q = with_value(name, v);
+            let got = expand_stylus_qual("p", &q, Orientation::ExternalRadius, &sources(), &manifest);
+            assert!(got.is_ok(), "{name} {v:e}: {got:?}");
+            checks += 1;
+        }
+        for v in [next_down(min), next_up(max)] {
+            let q = with_value(name, v);
+            let err = expand_stylus_qual("p", &q, Orientation::ExternalRadius, &sources(), &manifest).unwrap_err();
+            assert!(is_out_of_range(&err, name), "{name} {v:e}: {err:?}");
+            checks += 1;
+        }
+    }
+    // Orientation: -2 and +2 are the internal and external diameter; just outside is refused.
+    for o in [Orientation::InternalDiameter, Orientation::ExternalDiameter] {
+        assert!(expand_stylus_qual("p", &AC1, o, &sources(), &manifest).is_ok());
+        checks += 1;
+    }
+    // The tip radius' only value, 0, is the one the typed expansion writes (every success
+    // above); the doubles next to it and to the orientation bounds are refused.
     let c = stylus_qual().unwrap();
-    let mut params = stylus_qual_params(&AC1, Orientation::ExternalRadius);
-    params.insert("orientation".to_owned(), ParamInput::value(0.5));
-    let sub = expand(&c, "p", &params, &sources(), &manifest).unwrap();
-    let op = &sub.model().operators()[0];
-    assert_eq!(
-        StylusParams::from_json(&op.params),
-        Err(StylusError::InvalidInput { name: "orientation", reason: InputReason::NotAnOrientation })
+    let outside = [
+        ("orientation", next_down(-2.0)),
+        ("orientation", next_up(2.0)),
+        (TIP_RADIUS, next_down(0.0)),
+        (TIP_RADIUS, next_up(0.0)),
+    ];
+    for (name, v) in outside {
+        let err = expand_plain(&c, &AC1, &[(name, ParamInput::value(v))]);
+        assert!(is_out_of_range(&err, name), "{name} {v:e}: {err:?}");
+        checks += 1;
+    }
+    assert_eq!(checks, 22);
+}
+
+// ------------------------------------------------------------------ refusals that keep N(0, u_r)
+
+/// No caller may override the distribution of a fixed-value parameter, not even with the
+/// right one.
+#[test]
+fn fixed_value_distribution_override_is_refused() {
+    let c = stylus_qual().unwrap();
+    let u_r = stylus_radius(&AC1).unwrap();
+    for dist in [normal_m(5.0, 100.0), normal_m(0.0, u_r)] {
+        let err = expand_plain(&c, &AC1, &[(TIP_RADIUS, ParamInput::with_distribution(0.0, dist))]);
+        assert_eq!(err, ContribError::BadParams { reason: FIXED }, "{dist:?}");
+        assert_eq!(err.code(), "bad_params");
+    }
+}
+
+/// An orientation inside [-2, 2] that is not one of the four sensitivities is refused by
+/// `expand` as `out_of_range{orientation}`.
+#[test]
+fn non_orientation_in_range_is_out_of_range() {
+    let c = stylus_qual().unwrap();
+    for v in [0.5, 0.0, -1.5, 1.999] {
+        let err = expand_plain(&c, &AC1, &[("orientation", ParamInput::value(v))]);
+        assert_eq!(err, ContribError::OutOfRange { param: "orientation".to_owned(), value: v, min: -2.0, max: 2.0 });
+    }
+}
+
+/// A direct `expand` with valid values recentres the template's placeholder spread, which is
+/// not u_r, so it is refused: only the typed expansion builds the sub-graph.
+#[test]
+fn placeholder_spread_is_refused() {
+    let c = stylus_qual().unwrap();
+    assert_eq!(expand_plain(&c, &AC1, &[]), ContribError::BadParams { reason: NOT_N0UR });
+}
+
+/// The node check maps kernel refusals to the parameter that supplied the value, and refuses
+/// a template that writes a value itself, another operator version or other ports.
+#[test]
+fn node_check_refusals() {
+    // A widened range lets a zero U_ref reach the kernel: out_of_range for that parameter.
+    let wide = variant(|p, _| {
+        for spec in &mut p.params {
+            if spec.name == "u_ref_expanded" {
+                spec.min = 0.0;
+            }
+        }
+    });
+    let q0 = StylusQual { u_ref_expanded: 0.0, ..AC1 };
+    let err = expand_plain(&wide, &q0, &[]);
+    assert_eq!(err, ContribError::OutOfRange { param: "u_ref_expanded".to_owned(), value: 0.0, min: 0.0, max: 1e-4 });
+    // A range down to 2^-1074 lets u_r underflow: bad_params.
+    let tiny = variant(|p, _| {
+        for spec in &mut p.params {
+            if spec.name == "u_ref_expanded" {
+                spec.min = 5e-324;
+            }
+        }
+    });
+    let qt = StylusQual { u_ref_expanded: 5e-324, coverage_factor: 1.0, u_fit: 0.0, form_range: 0.0 };
+    assert_eq!(expand_plain(&tiny, &qt, &[]), ContribError::BadParams { reason: UNREPRESENTABLE });
+    // The template writes the orientation itself: schema_invalid.
+    let literal = variant(|_, t| {
+        let Json::Obj(members) = &mut t.operators[0].params else { panic!("object") };
+        for (k, v) in members.iter_mut() {
+            if k == "orientation" {
+                *v = Json::Str("3fe0000000000000".to_owned());
+            }
+        }
+    });
+    let err = expand_plain(&literal, &AC1, &[]);
+    assert!(
+        matches!(&err, ContribError::SchemaInvalid { field, detail }
+            if field == "template.operators.params" && detail == "invalid_input{orientation: not_an_orientation}"),
+        "{err:?}"
     );
-    let mut table = TangentTable::new();
-    table.register(Box::new(StylusTangent::new().unwrap())).unwrap();
-    let err = table.operator_jacobian(op, &[ScalarView { value: 0.0, unit: UnitCode::One }]).unwrap_err();
-    assert_eq!(err.code(), "tangent_provider_error");
+    // Another operator version (in the test manifest): schema_invalid.
+    let v101 = variant(|_, t| t.operators[0].algorithm_version = "1.0.1".to_owned());
+    let err = expand_plain(&v101, &AC1, &[]);
+    assert!(matches!(&err, ContribError::SchemaInvalid { field, .. } if field == "template.operators"), "{err:?}");
+    // Another input port name: schema_invalid.
+    let ports = variant(|_, t| {
+        t.operators[0].ports_in[0].name = "q".to_owned();
+        for e in &mut t.edges {
+            if e.to.port == "r" {
+                e.to.port = "q".to_owned();
+            }
+        }
+    });
+    let err = expand_plain(&ports, &AC1, &[]);
+    assert!(
+        matches!(&err, ContribError::SchemaInvalid { field, .. } if field == "template.operators.ports"),
+        "{err:?}"
+    );
 }
 
 /// Without the operator in the kernel manifest the expansion is `contributor_invalid` with

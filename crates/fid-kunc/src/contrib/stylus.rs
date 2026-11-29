@@ -31,8 +31,10 @@
 //! 4. `u_r = fid_num::red::norm2([a, u_fit, c])`, in that order: the elements are scaled by
 //!    a power of two, their squares summed by the fixed compensated rule and the square root
 //!    scaled back, so no intermediate overflows unless the result does (`numeric`).
-//! 5. `u_r == 0` can only happen when `a` underflowed to zero and `u_fit = F = 0`; it is
-//!    `invalid_input{u_ref_expanded, underflow}`, never a zero uncertainty.
+//! 5. `u_r == 0` can only happen when every element of the norm is zero: `a` and `c`
+//!    underflowed to zero (or `F = 0`) and `u_fit = 0`, for example `U_ref = F = 5e-324`
+//!    with `k = 1`, where both `2^-1075` quotients round to zero. It is
+//!    `invalid_input{u_r, underflow}`, never a zero uncertainty.
 //!
 //! # Accuracy
 //!
@@ -42,8 +44,8 @@
 //! subnormal. Hence `|computed - u_r| <= REL_BOUND * u_r + ABS_FLOOR`, with
 //! [`REL_BOUND`] `= 4.0001 u` and [`ABS_FLOOR`] `= 2^-1072`. The fixture
 //! `fixtures/unc/model/contrib/stylus_cases.json` checks this bound and the exact bit
-//! patterns of an independent Python model of the pinned order on 242 cases (AC-1, 216
-//! seeded and 25 boundary cases; 213 values and 29 refusals), subnormal and near-overflow
+//! patterns of an independent Python model of the pinned order on 244 cases (AC-1, 216
+//! seeded and 27 boundary cases; 226 values and 18 refusals), subnormal and near-overflow
 //! inputs included; AC-1's value is within 1 ulp of the decimal `sqrt(0.05) * 1e-6`.
 //!
 //! # Orientation and sensitivity (REQ-UNC.MODEL.CONTRIB.STYLUS-002)
@@ -58,14 +60,22 @@
 //!
 //! # The operator in a sub-graph
 //!
-//! In the contributor `uc:stylus-qual@1.0.0` the operator node has one input port `z`
-//! (`si:1`): the standardised tip radius deviation, an input node `N(0, 1)`. Its one output
-//! port `size` (`si:m`) is `size = (s * u_r) * z`, two roundings in that order, with `u_r`
-//! and `s` from the operator parameters (see [`StylusParams`]). The tip radius deviation is
-//! `dr = u_r z`, so `size = s dr`: the sub-graph's sensitivity to `dr` is `s`, and the
-//! standard uncertainty of `size` is `|s| u_r`. [`size_deviation`] evaluates the node and
-//! [`StylusTangent`] gives LPU its derivative `s * u_r` (`UNC.PROP.LPU.TAN`); the operator is
-//! linear in `z`, so the derivative is exact.
+//! In the contributor `uc:stylus-qual@1.0.0` the operator node has one input port
+//! [`INPUT_PORT`] `r` (`si:m`): the tip radius deviation `dr`, an input node whose
+//! distribution is `N(0, u_r)` in metres (set by `fid-unc`'s typed expansion and checked by
+//! `expand` against [`stylus_radius`] of the node's parameters). Its one output port
+//! [`OUTPUT_PORT`] `size` (`si:m`) is `size = s * dr`, exact (a multiplication by `+-1` or
+//! `+-2`) unless it overflows. The node's parameters ([`StylusParams`]) carry the
+//! qualification values and the orientation, so the node records where `u_r` came from and
+//! refuses parameters the operator cannot apply. [`size_deviation`] evaluates the node and
+//! [`StylusTangent`] gives LPU its derivative `s` (`UNC.PROP.LPU.TAN`), exactly `-2` for an
+//! internal diameter.
+//!
+//! `dr` is modelled as normal with standard deviation `u_r`, so a Monte Carlo evaluation
+//! samples a normal tip radius deviation although one of its three terms (the form residual)
+//! is taken as rectangular: the rectangular term is folded into `u_r` and not sampled as a
+//! rectangle. LPU is unaffected (it uses `u_r` only); for MCM this is an approximation
+//! `[unverified]`.
 //!
 //! Determinism: D0. KNP-1: no FMA, no `f64::min`/`max`, the square root and the reduction
 //! only through `fid-num`, a NaN is always an error, no hash containers, no panics. The
@@ -90,6 +100,12 @@ pub const REL_BOUND: f64 = 4.0001 * (f64::EPSILON / 2.0);
 
 /// Absolute part of the accuracy bound of [`stylus_radius`] (subnormal roundings): `2^-1072`.
 pub const ABS_FLOOR: f64 = f64::MIN_POSITIVE / 1_125_899_906_842_624.0;
+
+/// The operator's input port: the tip radius deviation `dr` (`si:m`).
+pub const INPUT_PORT: &str = "r";
+
+/// The operator's output port: the size deviation (`si:m`).
+pub const OUTPUT_PORT: &str = "size";
 
 /// The operator parameter keys, in canonical (sorted) order.
 pub const PARAM_KEYS: [&str; 5] = ["coverage_factor", "form_range", "orientation", "u_fit", "u_ref_expanded"];
@@ -193,7 +209,7 @@ pub enum InputReason {
     NotCanonicalF64,
     /// `input_count`: the node does not have exactly one input component.
     InputCount,
-    /// `unit`: the input component is not in `si:1`.
+    /// `unit`: the input component is not in `si:m`.
     Unit,
 }
 
@@ -290,7 +306,7 @@ pub fn stylus_radius(q: &StylusQual) -> Result<f64, StylusError> {
     let c = form / s12;
     let u_r = fid_num::red::norm2(&[a, u_fit, c]).map_err(StylusError::Numeric)?;
     if u_r == 0.0 {
-        return Err(invalid("u_ref_expanded", InputReason::Underflow));
+        return Err(invalid("u_r", InputReason::Underflow));
     }
     Ok(u_r)
 }
@@ -386,24 +402,25 @@ impl StylusParams {
     }
 }
 
-/// The slope `s * u_r` of the sub-graph node: the derivative of `size` with respect to `z`.
-/// `numeric` when `2 u_r` overflows.
+/// The slope of the sub-graph node, `d size / d dr = s`, after the parameters pass
+/// [`stylus_radius`] (so a node whose qualification values the operator cannot apply is
+/// refused, never differentiated).
 pub fn size_slope(p: &StylusParams) -> Result<f64, StylusError> {
-    let u_r = stylus_radius(&p.qual)?;
-    fid_num::check_finite(OP, u_r * p.orientation.sensitivity()).map_err(StylusError::Numeric)
+    stylus_radius(&p.qual)?;
+    Ok(p.orientation.sensitivity())
 }
 
-/// The sub-graph node's output `size = (s * u_r) * z` in metres for the standardised tip
-/// radius deviation `z` (`-0.0` written as `+0.0`). A non-finite `z` is
-/// `invalid_input{z, not_finite}`, checked first; an overflow is `numeric`.
-pub fn size_deviation(p: &StylusParams, z: f64) -> Result<f64, StylusError> {
-    let z = finite("z", z)?;
-    let t = size_slope(p)?;
-    fid_num::check_finite(OP, t * z).map(|v| v + 0.0).map_err(StylusError::Numeric)
+/// The sub-graph node's output `size = s * dr` in metres for the tip radius deviation `dr`
+/// (`-0.0` written as `+0.0`). A non-finite `dr` is `invalid_input{r, not_finite}`, checked
+/// first; then the parameters through [`stylus_radius`]; an overflow is `numeric`.
+pub fn size_deviation(p: &StylusParams, dr: f64) -> Result<f64, StylusError> {
+    let dr = finite("r", dr)?;
+    let s = size_slope(p)?;
+    fid_num::check_finite(OP, s * dr).map(|v| v + 0.0).map_err(StylusError::Numeric)
 }
 
 /// The tangent provider of the operator for LPU (`UNC.PROP.LPU.TAN`): a 1x1 Jacobian
-/// `[[s * u_r]]` with respect to `z`, no kink hints.
+/// `[[s]]` with respect to `dr`, no kink hints.
 #[derive(Debug, Clone)]
 pub struct StylusTangent {
     id: AlgorithmId,
@@ -427,19 +444,19 @@ impl OperatorTangent for StylusTangent {
 
     fn jacobian(&self, params: &[u8], inputs: &[ScalarView]) -> Result<TangentOut, ProviderError> {
         let p = StylusParams::from_canonical(params).map_err(provider_error)?;
-        let [z] = inputs else {
-            return Err(provider_error(invalid("z", InputReason::InputCount)));
+        let [dr] = inputs else {
+            return Err(provider_error(invalid("r", InputReason::InputCount)));
         };
-        if z.unit != UnitCode::One {
-            return Err(provider_error(invalid("z", InputReason::Unit)));
+        if dr.unit != UnitCode::Metre {
+            return Err(provider_error(invalid("r", InputReason::Unit)));
         }
-        finite("z", z.value).map_err(provider_error)?;
+        finite("r", dr.value).map_err(provider_error)?;
         let t = size_slope(&p).map_err(provider_error)?;
         let jac = Mat::new(1, 1, vec![t]).map_err(|e| provider_error(StylusError::Numeric(e)))?;
         Ok(TangentOut { jac, kinks: Vec::new() })
     }
 
-    /// The AC-1 qualification in each orientation, at `z = 0.75`. All four points or none:
+    /// The AC-1 qualification in each orientation, at `dr = 0.75 um`. All four points or none:
     /// if any parameter set could not be written the list is empty and the harness refuses
     /// the provider (`no_sample_points`), so a failure is never silent.
     fn sample_points(&self) -> Vec<SamplePoint> {
@@ -448,7 +465,7 @@ impl OperatorTangent for StylusTangent {
             .into_iter()
             .map(|orientation| {
                 let params = StylusParams { qual, orientation }.canonical_bytes()?;
-                Ok(SamplePoint { params, inputs: vec![ScalarView { value: 0.75, unit: UnitCode::One }] })
+                Ok(SamplePoint { params, inputs: vec![ScalarView { value: 0.75e-6, unit: UnitCode::Metre }] })
             })
             .collect();
         points.unwrap_or_default()

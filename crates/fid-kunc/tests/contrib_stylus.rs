@@ -204,8 +204,8 @@ fn fixture_cases_match_bits_errors_and_bound() {
             c.get("form_range").f(),
         );
         let p = StylusParams { qual: q, orientation: orientation(c.get("orientation").s()) };
-        let z = c.get("z").f();
-        let got = size_deviation(&p, z);
+        let dr = c.get("dr").f();
+        let got = size_deviation(&p, dr);
         if let Some(e) = c.opt("error") {
             let Err(err) = got else { panic!("case {i}: expected a refusal") };
             assert_eq!(err.code(), e.get("code").s(), "case {i}");
@@ -229,7 +229,7 @@ fn fixture_cases_match_bits_errors_and_bound() {
     }
     assert_eq!(values + refusals, fx.get("count").s().parse::<usize>().unwrap());
     assert_eq!(values, fx.get("count_ok").s().parse::<usize>().unwrap());
-    assert_eq!((values, refusals), (213, 29));
+    assert_eq!((values, refusals), (226, 18));
 }
 
 #[test]
@@ -271,7 +271,9 @@ fn input_refusals_in_pinned_order() {
 #[test]
 fn underflow_is_refused() {
     // 2^-1074 / 2 is a tie between 0 and 2^-1074 and rounds to even, zero.
-    assert_eq!(stylus_radius(&qual(5e-324, 1.0, 0.0, 0.0)), Err(bad("u_ref_expanded", InputReason::Underflow)));
+    assert_eq!(stylus_radius(&qual(5e-324, 1.0, 0.0, 0.0)), Err(bad("u_r", InputReason::Underflow)));
+    // F / sqrt(12) underflows the same way: 5e-324 / 3.46 rounds to zero.
+    assert_eq!(stylus_radius(&qual(5e-324, 1.0, 0.0, 5e-324)), Err(bad("u_r", InputReason::Underflow)));
     // With any u_fit or F the result is not zero.
     assert_eq!(stylus_radius(&qual(5e-324, 1.0, 5e-324, 0.0)), Ok(5e-324));
 }
@@ -287,26 +289,34 @@ fn overflow_is_numeric() {
     let e = stylus_radius(&qual(f64::MAX, 0.5, f64::MAX, 0.0)).unwrap_err();
     assert_eq!(e.code(), "numeric");
     assert!(matches!(e, StylusError::Numeric(NumError::Infinite { op: "red.norm2", .. })), "{e:?}");
-    // The slope and the output overflow separately.
-    let max_radius = StylusParams { qual: qual(f64::MAX, 0.5, 0.0, 0.0), orientation: Orientation::ExternalDiameter };
+    // The slope refuses parameters the operator cannot apply; the output overflows on its own.
+    let max_radius =
+        StylusParams { qual: qual(f64::MAX, 0.5, f64::MAX, 0.0), orientation: Orientation::ExternalRadius };
     assert_eq!(size_slope(&max_radius).unwrap_err().code(), "numeric");
-    let big = StylusParams { qual: qual(1e300, 1.0, 0.0, 0.0), orientation: Orientation::ExternalRadius };
-    assert_eq!(size_slope(&big), Ok(1e300 * 0.5));
-    assert_eq!(size_deviation(&big, 1e10).unwrap_err().code(), "numeric");
+    let p = StylusParams { qual: AC1, orientation: Orientation::ExternalDiameter };
+    assert_eq!(size_deviation(&p, f64::MAX).unwrap_err().code(), "numeric");
+    let p = StylusParams { qual: AC1, orientation: Orientation::InternalRadius };
+    assert_eq!(size_deviation(&p, f64::MAX), Ok(-f64::MAX));
 }
 
-/// The output is `(s * u_r) * z`, `z` is checked first, and `-0.0` is written as `+0.0`.
+/// The slope is exactly `s`; the output is `s * dr`, `dr` is checked first, then the
+/// parameters, and `-0.0` is written as `+0.0`.
 #[test]
 fn size_deviation_rules() {
+    for o in Orientation::ALL {
+        let p = StylusParams { qual: AC1, orientation: o };
+        assert_eq!(size_slope(&p).unwrap().to_bits(), o.sensitivity().to_bits());
+    }
     let p = StylusParams { qual: AC1, orientation: Orientation::InternalDiameter };
-    let u_r = stylus_radius(&AC1).unwrap();
-    assert_eq!(size_slope(&p), Ok(-2.0 * u_r));
-    assert_eq!(size_deviation(&p, 0.5), Ok(-u_r));
+    assert_eq!(size_slope(&p), Ok(-2.0));
+    assert_eq!(size_deviation(&p, 0.5e-6), Ok(-1e-6));
+    assert_eq!(size_deviation(&p, 5e-324), Ok(-1e-323));
     assert_eq!(size_deviation(&p, -0.0).unwrap().to_bits(), 0);
     assert_eq!(size_deviation(&p, 0.0).unwrap().to_bits(), 0);
     let invalid = StylusParams { qual: qual(f64::NAN, 2.0, 0.0, 0.0), orientation: Orientation::InternalDiameter };
-    assert_eq!(size_deviation(&invalid, f64::NAN), Err(bad("z", InputReason::NotFinite)));
-    assert_eq!(size_deviation(&invalid, f64::INFINITY), Err(bad("z", InputReason::NotFinite)));
+    assert_eq!(size_slope(&invalid), Err(bad("u_ref_expanded", InputReason::NotFinite)));
+    assert_eq!(size_deviation(&invalid, f64::NAN), Err(bad("r", InputReason::NotFinite)));
+    assert_eq!(size_deviation(&invalid, f64::INFINITY), Err(bad("r", InputReason::NotFinite)));
     assert_eq!(size_deviation(&invalid, 1.0), Err(bad("u_ref_expanded", InputReason::NotFinite)));
 }
 
@@ -370,7 +380,7 @@ fn params_refusals() {
         assert_eq!(StylusParams::from_json(&params_json(&m)), Err(bad("params", InputReason::MissingKey)));
     }
     // An unknown key, including a near miss.
-    for key in ["k", "u_ref", "Orientation", "tip_radius_z"] {
+    for key in ["k", "u_ref", "Orientation", "tip_radius"] {
         let mut m = ac1_members();
         m.push((key, hex(1.0)));
         assert_eq!(StylusParams::from_json(&params_json(&m)), Err(bad("params", InputReason::UnknownKey)), "{key}");
@@ -455,11 +465,11 @@ fn error_codes_and_display() {
 
 // ------------------------------------------------------------------ tangent provider
 
-fn z(value: f64) -> ScalarView {
-    ScalarView { value, unit: UnitCode::One }
+fn dr(value: f64) -> ScalarView {
+    ScalarView { value, unit: UnitCode::Metre }
 }
 
-/// The provider's Jacobian is `[[s * u_r]]` and passes the central-difference harness of
+/// The provider's Jacobian is `[[s]]` exactly and passes the central-difference harness of
 /// UNC.PROP.LPU.TAN at its four sample points.
 #[test]
 fn tangent_provider() {
@@ -467,8 +477,8 @@ fn tangent_provider() {
     assert_eq!(provider.alg_id().to_string(), ALGORITHM_ID);
     let eval = |params: &[u8], x: &[f64]| -> Result<Vec<f64>, String> {
         let p = StylusParams::from_canonical(params).map_err(|e| e.to_string())?;
-        let [zv] = x else { return Err("arity".into()) };
-        size_deviation(&p, *zv).map(|v| vec![v]).map_err(|e| e.to_string())
+        let [v] = x else { return Err("arity".into()) };
+        size_deviation(&p, *v).map(|v| vec![v]).map_err(|e| e.to_string())
     };
     let report = check_provider(&provider, &eval).unwrap();
     assert_eq!((report.points, report.entries), (4, 4));
@@ -476,11 +486,10 @@ fn tangent_provider() {
     let mut table = TangentTable::new();
     table.register(Box::new(StylusTangent::new().unwrap())).unwrap();
     let id = fid_kci::AlgorithmId::parse(ALGORITHM_ID).unwrap();
-    let u_r = stylus_radius(&AC1).unwrap();
     for o in Orientation::ALL {
         let params = StylusParams { qual: AC1, orientation: o }.canonical_bytes().unwrap();
-        let out = table.jacobian(&id, &params, &[z(-1.25)], 1).unwrap();
-        assert_eq!(out.jac.get(0, 0).unwrap().to_bits(), (o.sensitivity() * u_r).to_bits());
+        let out = table.jacobian(&id, &params, &[dr(-1.25e-6)], 1).unwrap();
+        assert_eq!(out.jac.get(0, 0).unwrap().to_bits(), o.sensitivity().to_bits());
         assert!(out.kinks.is_empty());
     }
 }
@@ -489,24 +498,25 @@ fn tangent_provider() {
 fn tangent_provider_refusals() {
     let provider = StylusTangent::new().unwrap();
     let params = StylusParams { qual: AC1, orientation: Orientation::InternalDiameter }.canonical_bytes().unwrap();
-    let e = provider.jacobian(b"[]", &[z(0.0)]).unwrap_err();
+    let e = provider.jacobian(b"[]", &[dr(0.0)]).unwrap_err();
     assert_eq!((e.code, e.detail.as_str()), ("invalid_input", "invalid_input{params: not_object}"));
     let e = provider.jacobian(&params, &[]).unwrap_err();
-    assert_eq!(e.detail, "invalid_input{z: input_count}");
-    let e = provider.jacobian(&params, &[z(0.0), z(0.0)]).unwrap_err();
-    assert_eq!(e.detail, "invalid_input{z: input_count}");
-    let e = provider.jacobian(&params, &[ScalarView { value: 0.0, unit: UnitCode::Metre }]).unwrap_err();
-    assert_eq!(e.detail, "invalid_input{z: unit}");
-    let e = provider.jacobian(&params, &[z(f64::NAN)]).unwrap_err();
-    assert_eq!(e.detail, "invalid_input{z: not_finite}");
-    let overflow = StylusParams { qual: qual(f64::MAX, 0.5, 0.0, 0.0), orientation: Orientation::InternalDiameter };
-    let e = provider.jacobian(&overflow.canonical_bytes().unwrap(), &[z(0.0)]).unwrap_err();
+    assert_eq!(e.detail, "invalid_input{r: input_count}");
+    let e = provider.jacobian(&params, &[dr(0.0), dr(0.0)]).unwrap_err();
+    assert_eq!(e.detail, "invalid_input{r: input_count}");
+    let e = provider.jacobian(&params, &[ScalarView { value: 0.0, unit: UnitCode::One }]).unwrap_err();
+    assert_eq!(e.detail, "invalid_input{r: unit}");
+    let e = provider.jacobian(&params, &[dr(f64::NAN)]).unwrap_err();
+    assert_eq!(e.detail, "invalid_input{r: not_finite}");
+    let overflow =
+        StylusParams { qual: qual(f64::MAX, 0.5, f64::MAX, 0.0), orientation: Orientation::InternalDiameter };
+    let e = provider.jacobian(&overflow.canonical_bytes().unwrap(), &[dr(0.0)]).unwrap_err();
     assert_eq!(e.code, "numeric");
     // Through the table, a provider failure is passed through typed.
     let mut table = TangentTable::new();
     table.register(Box::new(StylusTangent::new().unwrap())).unwrap();
     let id = fid_kci::AlgorithmId::parse(ALGORITHM_ID).unwrap();
-    let err = table.jacobian(&id, b"{}", &[z(0.0)], 1).unwrap_err();
+    let err = table.jacobian(&id, b"{}", &[dr(0.0)], 1).unwrap_err();
     assert_eq!(err.code(), "tangent_provider_error");
     assert!(
         matches!(err, TanError::Provider { ref error, .. } if error.detail == "invalid_input{params: missing_key}")

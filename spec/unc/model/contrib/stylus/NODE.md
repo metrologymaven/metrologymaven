@@ -9,8 +9,6 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
-built_in: [fid-kunc, fid-unc]
-built_pr: 703
 satisfies: [REQ-UNC.MODEL.CONTRIB-005]
 covers: []
 depends_on: [UNC.MODEL.CONTRIB.CONTRACT, KRN.NUM]
@@ -64,10 +62,10 @@ The contributor `uc:stylus-qual@1.0.0`: the uncertainty of the effective stylus 
 ## Open questions
 
 - Treating the form residual as rectangular over its range and combining in quadrature is a conservative project choice that should be reviewed by a probing expert [unverified].
-- Build note (sub-graph shape): `contributor/v1` substitutes parameter values into input-node means and `$param:` operator slots only; it cannot set an input's spread from other parameters. The shipped `uc:stylus-qual@1.0.0` therefore has one input `tip_radius_z`, the standardised tip radius deviation z ~ N(0, 1) (`si:1`, source `qualification`, value fixed at 0), and the operator node returns size = (s * u_r) * z with U_ref, k, u_fit, F and the orientation in its parameters. AC-2's "sensitivity −2" is read as d(size)/d(δr) with δr = u_r z; the LPU tangent is d(size)/dz = −2 u_r exactly. Proposal: a CONTRACT follow-up for derived input spreads, if a direct δr input is preferred.
-- Build note (orientation): `contributor/v1` parameters are numbers with a range, not enumerations, so `orientation` is spelled as its sensitivity (+2, −2, +1, −1) with range [−2, 2]. The typed `expand_stylus_qual` can only write the four values; a direct `expand` with another in-range value (0.5) produces a sub-graph whose operator refuses its parameters (`invalid_input{orientation, not_an_orientation}`) when evaluated or differentiated (pinned in a test). Proposal: enumerated parameters in CONTRACT.
-- Build note (sources): `expand` checks the source kinds of all six parameters (REQ-003, AC-3) but attaches sources only to input nodes, so the certificate of U_ref and k is checked, not carried into the sub-graph; only the qualification record of `tip_radius_z` is. Proposal: a CONTRACT follow-up recording operator-parameter sources.
-- Build note (ranges, project choices [unverified]): U_ref 1e-9 to 1e-4 m (a zero U_ref would claim a perfect sphere; the kernel refuses it as `not_positive`), k 1 to 10, u_fit and F 0 to 1e-4 m. The kernel also refuses a u_r that underflows to zero (`invalid_input{u_ref_expanded, underflow}`) and reports overflow as `numeric`.
+- Build status (partial, PR #703): code in `fid-kunc` (`contrib::stylus`) and `fid-unc` (`contrib::stylus`, data file `contributors/uc_stylus_qual.json`). AC-1, AC-2 and AC-3 are met and tested, but `built_in` is not set: REQ-UNC.MODEL.CONTRIB.CONTRACT-002 (attach the supplied source references) is not met for this contributor. `expand` checks the source kinds of all six parameters (REQ-003, AC-3) but attaches sources only to input nodes, so only the qualification record of `tip_radius` reaches the sub-graph; the sources of U_ref, k, u_fit, F and the orientation, which are substituted into operator parameters, are checked and then dropped. Follow-up (owned by UNC.MODEL.CONTRIB.CONTRACT): carry operator-parameter sources into the expanded sub-graph; this leaf can then be marked built.
+- Build note (sub-graph shape): the input `tip_radius` is the tip radius deviation δr in metres, N(0, u_r), and the operator returns size = s * δr, so the LPU sensitivity is exactly s (−2 for an internal diameter, AC-2). `contributor/v1` cannot derive an input's spread from other parameters, so only `fid-unc`'s typed `expand_stylus_qual` sets N(0, u_r); `expand` refuses a distribution override for any fixed-value parameter (min = max) from any caller, and refuses a stylus node whose input is not exactly N(0, u_r) for its parameters (the template's placeholder spread included). Monte Carlo therefore samples δr as normal although the form term of u_r is rectangular [unverified].
+- Build note (orientation): `contributor/v1` parameters are ranged numbers, not enumerations, so `orientation` is spelled as its sensitivity (+2, −2, +1, −1) with range [−2, 2]; `expand` validates stylus nodes with the operator's parameter reader and refuses any other in-range value as `out_of_range{orientation}`. Proposal: enumerated parameters in CONTRACT.
+- Build note (ranges, project choices [unverified]): U_ref 1e-9 to 1e-4 m (a zero U_ref would claim a perfect sphere; the kernel refuses it as `not_positive`), k 1 to 10, u_fit and F 0 to 1e-4 m. The kernel also refuses a u_r that underflows to zero (`invalid_input{u_r, underflow}`) and reports overflow as `numeric`.
 
 ## Children
 

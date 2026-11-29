@@ -8,7 +8,7 @@ never runs or reads the Rust code.
 Writes two files:
 
 - fixtures/unc/model/contrib/stylus_cases.json: for each case the four qualification values,
-  the orientation, z, and either the error the pinned rules give or
+  the orientation, the tip radius deviation dr, and either the error the pinned rules give or
   * `u_r` / `size`: the bit patterns of a Python model of the pinned operation order
     (IEEE-754 binary64 arithmetic, correctly rounded square root from integer arithmetic,
     so no libm value is involved);
@@ -204,18 +204,15 @@ def model_u_r(uref: float, k: float, ufit: float, form: float) -> float:
     c = form / sqrt_rn(12.0)
     u_r = norm2([a, ufit, c])
     if u_r == 0.0:
-        raise Refused("invalid_input", "u_ref_expanded", "underflow")
+        raise Refused("invalid_input", "u_r", "underflow")
     return u_r
 
 
-def model_size(uref: float, k: float, ufit: float, form: float, orientation: str, z: float) -> tuple[float, float]:
-    if math.isnan(z) or math.isinf(z):
-        raise Refused("invalid_input", "z", "not_finite")
+def model_size(uref: float, k: float, ufit: float, form: float, orientation: str, dr: float) -> tuple[float, float]:
+    if math.isnan(dr) or math.isinf(dr):
+        raise Refused("invalid_input", "r", "not_finite")
     u_r = model_u_r(uref, k, ufit, form)
-    t = u_r * SENS[orientation]
-    if math.isinf(t):
-        raise Refused("numeric")
-    out = t * z
+    out = SENS[orientation] * dr
     if math.isinf(out):
         raise Refused("numeric")
     return u_r, out + 0.0
@@ -267,8 +264,8 @@ def realistic(rng: SplitMix) -> tuple:
     ufit = 0.0 if rng.below(10) == 0 else rng.pow2_range(-30, -18)
     form = 0.0 if rng.below(10) == 0 else rng.pow2_range(-27, -17)
     orientation = ORIENTATIONS[rng.below(4)]
-    z = math.ldexp(rng.mant(), rng.below(3)) * (1.0 if rng.below(2) == 0 else -1.0)
-    return uref, k, ufit, form, orientation, z
+    dr = math.ldexp(rng.mant(), -24 + rng.below(5)) * (1.0 if rng.below(2) == 0 else -1.0)
+    return uref, k, ufit, form, orientation, dr
 
 
 def extreme(rng: SplitMix) -> tuple:
@@ -279,8 +276,8 @@ def extreme(rng: SplitMix) -> tuple:
     pick = rng.below(4)
     form = 0.0 if pick == 0 else rng.any_double()
     orientation = ORIENTATIONS[rng.below(4)]
-    z = rng.any_double() * (1.0 if rng.below(2) == 0 else -1.0)
-    return uref, k, ufit, form, orientation, z
+    dr = rng.any_double() * (1.0 if rng.below(2) == 0 else -1.0)
+    return uref, k, ufit, form, orientation, dr
 
 
 # Hand-picked boundary cases: overflow just inside and outside, subnormal results, the
@@ -310,7 +307,9 @@ EDGE = [
     (1e-6, 2.0, 1e-7, 2e-7, "internal_diameter", 1e308),
     (1e-6, 2.0, 1e-7, 2e-7, "internal_diameter", 5e-324),
     (1e-6, 2.0, 1e-7, 2e-7, "external_radius", -0.0),
-    (1e300, 1.0, 0.0, 0.0, "external_radius", 1e10),
+    (5e-324, 1.0, 0.0, 5e-324, "external_radius", 1.0),
+    (1e-6, 2.0, 1e-7, 2e-7, "external_diameter", MAX),
+    (1e-6, 2.0, 1e-7, 2e-7, "internal_radius", MAX),
 ]
 
 N_REALISTIC = 160
@@ -318,17 +317,17 @@ N_EXTREME = 56
 
 
 def case_record(args: tuple) -> dict:
-    uref, k, ufit, form, orientation, z = args
+    uref, k, ufit, form, orientation, dr = args
     rec = {
         "coverage_factor": struct.pack(">d", k).hex(),
         "form_range": struct.pack(">d", form).hex(),
         "orientation": orientation,
         "u_fit": struct.pack(">d", ufit).hex(),
         "u_ref_expanded": struct.pack(">d", uref).hex(),
-        "z": struct.pack(">d", z).hex(),
+        "dr": struct.pack(">d", dr).hex(),
     }
     try:
-        u_r, size = model_size(uref, k, ufit, form, orientation, z)
+        u_r, size = model_size(uref, k, ufit, form, orientation, dr)
     except Refused as r:
         err = {"code": r.code}
         if r.name is not None:
@@ -356,11 +355,11 @@ PARAMS = [
     {"name": "coverage_factor", "unit": "si:1", "min": 1.0, "max": 10.0, "source_kinds": ["certificate", "dcc"]},
     {"name": "form_range", "unit": "si:m", "min": 0.0, "max": 1e-4, "source_kinds": ["qualification"]},
     {"name": "orientation", "unit": "si:1", "min": -2.0, "max": 2.0, "source_kinds": ["declared"]},
-    {"name": "tip_radius_z", "unit": "si:1", "min": 0.0, "max": 0.0, "source_kinds": ["qualification"]},
+    {"name": "tip_radius", "unit": "si:m", "min": 0.0, "max": 0.0, "source_kinds": ["qualification"]},
     {"name": "u_fit", "unit": "si:m", "min": 0.0, "max": 1e-4, "source_kinds": ["qualification"]},
     {"name": "u_ref_expanded", "unit": "si:m", "min": 1e-9, "max": 1e-4, "source_kinds": ["certificate", "dcc"]},
 ]
-PORT_Z = {"arity": "1", "name": "z", "quantity_kind": "standard_score", "unit": "si:1"}
+PORT_R = {"arity": "1", "name": "r", "quantity_kind": "length", "unit": "si:m"}
 PORT_SIZE = {"name": "size", "quantity_kind": "length", "unit": "si:m"}
 
 
@@ -371,25 +370,31 @@ def operator(op_id: str, params: dict) -> dict:
         "id": op_id,
         "params": params,
         "params_digest": sha256_bytes(canon(params)),
-        "ports_in": [PORT_Z],
+        "ports_in": [PORT_R],
         "ports_out": [PORT_SIZE],
     }
 
 
-def model(prefix: str, op_params: dict, source: dict | None) -> dict:
+# The template's tip radius spread: a placeholder. `expand` refuses any sub-graph whose
+# tip radius input is not N(0, u_r) for the node's parameters, so only the typed expansion
+# (which sets sigma = u_r) produces a sub-graph.
+TEMPLATE_SIGMA = 1e-7
+
+
+def model(prefix: str, op_params: dict, source: dict | None, sigma: float) -> dict:
     """The sub-graph in canonical order; `prefix` is "" for the template."""
     inp = {
-        "distribution": {"kind": "normal", "params": {"mu": f64_hex(0.0), "sigma": f64_hex(1.0)}},
-        "id": prefix + "tip_radius_z",
-        "quantity_kind": "standard_score",
-        "unit": "si:1",
+        "distribution": {"kind": "normal", "params": {"mu": f64_hex(0.0), "sigma": f64_hex(sigma)}},
+        "id": prefix + "tip_radius",
+        "quantity_kind": "length",
+        "unit": "si:m",
     }
     if source is not None:
         inp["source"] = source
     # Edges sorted by (target node, target port, source node, source port).
     edges = [
         {"from": {"node": prefix + "radius_op", "port": "size"}, "to": {"node": prefix + "size_deviation", "port": "value"}},
-        {"from": {"node": prefix + "tip_radius_z", "port": "value"}, "to": {"node": prefix + "radius_op", "port": "z"}},
+        {"from": {"node": prefix + "tip_radius", "port": "value"}, "to": {"node": prefix + "radius_op", "port": "r"}},
     ]
     edges.sort(key=lambda e: (e["to"]["node"], e["to"]["port"], e["from"]["node"], e["from"]["port"]))
     return {
@@ -428,15 +433,16 @@ def contributor() -> dict:
         "references": refs,
         "schema": "contributor/v1",
         "semver": "1.0.0",
-        "template": model("", {k: "$param:" + k for k in PARAM_ORDER}, None),
+        "template": model("", {k: "$param:" + k for k in PARAM_ORDER}, None, TEMPLATE_SIGMA),
     }
     full = dict(body)
     full["digest"] = sha256_bytes(canon(body))
     return full
 
 
-# The AC-2 expansion: instance `probe1`, internal diameter, AC-1 qualification values. The
-# source of `tip_radius_z` is the one the Rust test supplies.
+# The AC-2 expansion: instance `probe1`, internal diameter, AC-1 qualification values, the
+# tip radius input N(0, u_r) with u_r from the bit model above. The source of `tip_radius`
+# is the one the Rust test supplies.
 AC2_INSTANCE = "probe1"
 AC2_SOURCE = {"author": "Probe Lab Fixture", "digest": sha256_bytes(b"fixture qualification record"), "kind": "qualification"}
 
@@ -445,7 +451,8 @@ def ac2_expanded_digest() -> str:
     uref, k, ufit, form = AC1
     vals = {"coverage_factor": k, "form_range": form, "orientation": -2.0, "u_fit": ufit, "u_ref_expanded": uref}
     op_params = {key: f64_hex(vals[key]) for key in PARAM_ORDER}
-    return sha256_bytes(canon(model(AC2_INSTANCE + ".", op_params, AC2_SOURCE)))
+    sigma = model_u_r(uref, k, ufit, form)
+    return sha256_bytes(canon(model(AC2_INSTANCE + ".", op_params, AC2_SOURCE, sigma)))
 
 
 # ---------------------------------------------------------------------------- assembly
