@@ -549,11 +549,33 @@ def build(seed):
     }
 
 
+def parse_seed(text):
+    """Canonical decimal u64 only, as the Rust parse_seed: ASCII digits, no sign, no leading
+    zero, no whitespace, at most 2^64 - 1; anything else exits with invalid_seed."""
+    ok = text != "" and all("0" <= ch <= "9" for ch in text) and (len(text) == 1 or text[0] != "0")
+    if not ok or int(text) > MASK64:
+        raise SystemExit("invalid_seed: %r" % text)
+    return int(text)
+
+
+for _bad in ("", "+7", "-1", " 7", "7\n", "07", "00", "0x7", "\u0667", "18446744073709551616"):
+    try:
+        parse_seed(_bad)
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("seed %r accepted" % _bad)
+assert parse_seed("0") == 0 and parse_seed("7") == 7 and parse_seed("18446744073709551615") == MASK64
+
+
 def main(argv):
     check = "--check" in argv
     seed = 7
     if "--seed" in argv:
-        seed = int(argv[argv.index("--seed") + 1])
+        at = argv.index("--seed") + 1
+        if at >= len(argv):
+            raise SystemExit("invalid_seed: missing")
+        seed = parse_seed(argv[at])
     out = json.dumps(build(seed), indent=2, sort_keys=True) + "\n"
     target = HERE / ("manifest.json" if seed == 7 else "manifest-seed-%d.json" % seed)
     if check:

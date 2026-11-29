@@ -19,8 +19,8 @@ use bench::corpus::{
 use bench::harness::{
     accuracy_gate, family_stats, measure, rotation_error, run, run_cases, run_timing, sum_within, timing_gate,
     translation_error, AccuracyGate, BenchRun, BenchSolver, BestfitSolver, CaseOutcome, CaseResult, Cloud, GateFailure,
-    Hardware, PoseError, SolverFailure, StubSolver, TimingGate, MAX_DEFECT, ROTATION_TOL_RAD, TIMING_LIMIT,
-    TRANSLATION_TOL_M,
+    Hardware, PoseError, SolverFailure, StubSolver, TimingGate, TimingResult, MAX_DEFECT, ROTATION_TOL_RAD,
+    TIMING_LIMIT, TRANSLATION_TOL_M,
 };
 use bench::results::{read_results, results_json, write_results, Provenance, ReadError, RESULTS_FORMAT};
 use fid_align_solve::{Metric, StopCriteria};
@@ -290,7 +290,7 @@ fn ac4_timing_case_sizes_digest_and_wall_time() {
         algorithm: "bench.stub.exact@1.0.0".to_string(),
         clean: Vec::new(),
         gate: accuracy_gate(&[]),
-        noisy: Vec::new(),
+        noisy: family_stats(&[]),
         timing: Some(result.clone()),
     };
     let prov = Provenance {
@@ -302,12 +302,18 @@ fn ac4_timing_case_sizes_digest_and_wall_time() {
     let text = String::from_utf8(to_canonical(&results_json(&prov, &[r.clone()])).unwrap()).unwrap();
     assert!(text.contains("\"points\":\"1000000\"") && text.contains("\"triangles\":\"1000000\""));
     assert!(text.contains(&format!("\"wall_time_ns\":\"{}\"", result.wall.as_nanos())), "the wall time is recorded");
-    assert!(text.contains("\"gate\":\"not_run:hardware_not_reference\"") && text.contains("\"provisional\":\"false\""));
+    // Not evaluated: provisional is not applicable, and the wall time is not a claim (D-045).
+    assert!(text.contains("\"gate\":\"not_run:hardware_not_reference\""));
+    assert!(text.contains("\"provisional\":\"not_applicable\""));
+    assert!(text.contains("\"wall_time_basis\":\"environment_dependent_not_a_claim\""));
+    assert!(text.contains("\"timed_scope\":\"stub_return\""));
+    read_results(text.as_bytes()).unwrap();
     // A claimed reference machine evaluates the gate, labelled provisional.
     r.timing =
         Some(run_timing(&mut StubSolver { bias_m: 0.0 }, &case, &Hardware::ClaimedReference { id: "ref-1".into() }));
     let text = String::from_utf8(to_canonical(&results_json(&prov, &[r])).unwrap()).unwrap();
     assert!(text.contains("\"hardware_claim\":\"ref-1\"") && text.contains("\"provisional\":\"true\""));
+    read_results(text.as_bytes()).unwrap();
 }
 
 #[test]
@@ -471,6 +477,10 @@ impl BenchSolver for Picky {
         "bench.stub.picky@1.0.0"
     }
 
+    fn timed_scope(&self) -> &str {
+        "stub_return"
+    }
+
     fn solve(&mut self, case: &BenchCase, cloud: Cloud) -> Result<Pose, SolverFailure> {
         if case.family() == Family::Cylinder && cloud == Cloud::Noisy {
             return Err(SolverFailure { code: "not_converged".to_string() });
@@ -629,6 +639,20 @@ fn the_writer_refuses_what_the_reader_would_refuse() {
     read_results(&bytes).unwrap();
 }
 
+#[test]
+fn a_hand_built_gate_cannot_override_the_clean_results() {
+    // A forged pass next to a failing noise-free case: the writer recomputes the gate.
+    let mut forged = tiny_run();
+    forged.clean = vec![result("p0", Family::Prismatic, solved(2e-9, 0.0, 0.0, 0.0))];
+    forged.gate = AccuracyGate { cases: 1, checks: 2, failures: Vec::new() };
+    assert!(forged.gate.passed());
+    let text = String::from_utf8(to_canonical(&results_json(&tiny_prov(), &[forged])).unwrap()).unwrap();
+    assert!(text.contains("\"verdict\":\"fail\"") && !text.contains("\"verdict\":\"pass\""), "{text}");
+    assert!(text.contains("\"failures\":[{\"id\":\"p0\",\"reasons\":[\"translation\"]}]"));
+    // The verdict is labelled with the unverified rules it rests on.
+    assert!(text.contains("\"provisional_rules\":[\"REQ-ALN.BFIT.BENCH-003\",\"max_orthonormality_defect\"]"));
+}
+
 // ------------------------------------------------------------------ the reader
 
 fn good_bytes() -> Vec<u8> {
@@ -639,6 +663,20 @@ fn replace(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
     let t = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(t.contains(from), "{from}");
     t.replacen(from, to, 1).into_bytes()
+}
+
+/// A one-run document with a timing block whose gate was not evaluated.
+fn timed_bytes() -> Vec<u8> {
+    let mut r = tiny_run();
+    r.timing = Some(TimingResult {
+        points: 1,
+        triangles: 1,
+        wall: Duration::from_nanos(5),
+        scope: "stub_return".to_string(),
+        outcome: solved(0.0, 0.0, 0.0, 0.0),
+        gate: TimingGate::NotRun { reason: "hardware_not_reference" },
+    });
+    to_canonical(&results_json(&tiny_prov(), &[r])).unwrap()
 }
 
 #[test]
@@ -712,6 +750,53 @@ fn reader_accepts_what_the_writer_emits_and_refuses_everything_else() {
     assert_eq!(read_results(b"[]"), Err(ReadError::Malformed { field: "format" }));
     assert_eq!(read_results(br#"{"a":"b"}"#), Err(ReadError::Missing { field: "format" }));
 
+    // Per-run fields: each one missing or inconsistent is refused, naming the run and field.
+    let timed = timed_bytes();
+    read_results(&timed).unwrap();
+    let missing = |from: &str, field: &'static str| {
+        assert_eq!(read_results(&replace(&timed, from, "")), Err(ReadError::RunMissing { run: 0, field }), "{from}");
+    };
+    let malformed = |from: &str, to: &str, field: &'static str| {
+        assert_eq!(read_results(&replace(&timed, from, to)), Err(ReadError::RunMalformed { run: 0, field }), "{from}");
+    };
+    missing("\"algorithm\":\"bench.stub.exact@1.0.0\",", "algorithm");
+    malformed("\"algorithm\":\"bench.stub.exact@1.0.0\",", "\"algorithm\":\"bench.stub.other@1.0.0\",", "algorithm");
+    let renamed = replace(&timed, "\"gate\":{\"cases\"", "\"gatx\":{\"cases\"");
+    assert_eq!(read_results(&renamed), Err(ReadError::RunMissing { run: 0, field: "gate" }));
+    missing(",\"verdict\":\"pass\"", "gate.verdict");
+    malformed("\"verdict\":\"pass\"", "\"verdict\":\"fail\"", "gate.verdict");
+    malformed("\"verdict\":\"pass\"", "\"verdict\":\"maybe\"", "gate.verdict");
+    missing(",\"translation_tol_m\":\"1e-9\"", "gate.translation_tol_m");
+    malformed("\"translation_tol_m\":\"1e-9\"", "\"translation_tol_m\":\"1e-8\"", "gate.translation_tol_m");
+    missing("\"rotation_tol_rad\":\"1e-9\",", "gate.rotation_tol_rad");
+    let defect = format!("\"max_orthonormality_defect\":\"{:e}\",", MAX_DEFECT);
+    missing(&defect, "gate.max_orthonormality_defect");
+    malformed(&defect, "\"max_orthonormality_defect\":\"1e-6\",", "gate.max_orthonormality_defect");
+    let rules = "\"provisional_rules\":[\"REQ-ALN.BFIT.BENCH-003\",\"max_orthonormality_defect\"],";
+    missing(rules, "gate.provisional_rules");
+    malformed(rules, "\"provisional_rules\":[],", "gate.provisional_rules");
+    missing("\"cases\":\"1\",", "gate.cases");
+    malformed("\"noisy\":[{", "\"noisy\":[\"x\",{", "noisy");
+    malformed("\"solved\":\"0\"", "\"solvee\":\"0\"", "noisy.keys");
+    let fam = "\"family\":\"prismatic\",\"rotation_max_rad\"";
+    malformed(fam, "\"family\":\"prismatic\",\"pass\":\"true\",\"rotation_max_rad\"", "noisy.keys");
+    malformed(fam, "\"family\":\"freeform\",\"rotation_max_rad\"", "noisy.family");
+    missing("\"hardware_claim\":\"none\",", "timing.hardware_claim");
+    missing("\"provisional\":\"not_applicable\",", "timing.provisional");
+    malformed("\"provisional\":\"not_applicable\"", "\"provisional\":\"false\"", "timing.provisional");
+    malformed("\"provisional\":\"not_applicable\"", "\"provisional\":\"true\"", "timing.provisional");
+    malformed("\"gate\":\"not_run:hardware_not_reference\"", "\"gate\":\"pass\"", "timing.provisional");
+    malformed("\"gate\":\"not_run:hardware_not_reference\"", "\"gate\":\"skipped\"", "timing.gate");
+    missing(",\"wall_time_basis\":\"environment_dependent_not_a_claim\"", "timing.wall_time_basis");
+    malformed(
+        "\"wall_time_basis\":\"environment_dependent_not_a_claim\"",
+        "\"wall_time_basis\":\"measured\"",
+        "timing.wall_time_basis",
+    );
+    missing("\"timed_scope\":\"stub_return\",", "timing.timed_scope");
+    missing(",\"wall_time_ns\":\"5\"", "timing.wall_time_ns");
+    malformed("\"status\":\"run\"", "\"status\":\"maybe\"", "timing.status");
+
     let big = vec![b' '; bench::results::MAX_RESULTS_BYTES + 1];
     assert_eq!(read_results(&big), Err(ReadError::TooLarge { bytes: bench::results::MAX_RESULTS_BYTES + 1 }));
     let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
@@ -742,6 +827,7 @@ fn real_bestfit_on_one_case_per_family_end_to_end() {
     let corpus = generate(DEFAULT_SEED).unwrap();
     let subset: Vec<BenchCase> = [0usize, 4, 8].iter().map(|&k| corpus.cases()[k].clone()).collect();
     let mut solver = bestfit_solver();
+    assert_eq!(solver.timed_scope(), "bvh+bestfit", "the timed call includes building the BVH");
     let r = run_cases(&mut solver, &subset, None);
     assert_eq!(r.algorithm, Metric::PointToPlane.algorithm_id());
     assert!(r.gate.passed(), "{:?}", r.gate.failures);

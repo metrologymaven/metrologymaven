@@ -55,6 +55,9 @@ pub struct SolverFailure {
 pub trait BenchSolver {
     /// The method's algorithm ID (`name@semver`), written to the results file.
     fn algorithm_id(&self) -> &str;
+    /// What the timed call includes, written next to the wall time (for example
+    /// `bvh+bestfit` when the reference index is built inside `solve`).
+    fn timed_scope(&self) -> &str;
     /// The pose mapping the case's `cloud` onto its reference.
     fn solve(&mut self, case: &BenchCase, cloud: Cloud) -> Result<Pose, SolverFailure>;
 }
@@ -164,11 +167,14 @@ pub struct TimingResult {
     pub triangles: u64,
     /// Measured wall time of the solver call.
     pub wall: Duration,
+    /// What the timed call includes ([`BenchSolver::timed_scope`]).
+    pub scope: String,
     pub outcome: CaseOutcome,
     pub gate: TimingGate,
 }
 
-/// One solver's run over the corpus.
+/// One solver's run over the corpus. The results writer recomputes the gate from `clean`
+/// ([`accuracy_gate`]), so `gate` here is informational and cannot override it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BenchRun {
     pub algorithm: String,
@@ -443,6 +449,7 @@ pub fn run_timing(solver: &mut dyn BenchSolver, case: &BenchCase, hardware: &Har
         points: case.measured().len() as u64,
         triangles: case.triangles().len() as u64,
         wall,
+        scope: solver.timed_scope().to_string(),
         outcome,
         gate: timing_gate(wall, hardware),
     }
@@ -499,6 +506,10 @@ impl BenchSolver for StubSolver {
         }
     }
 
+    fn timed_scope(&self) -> &str {
+        "stub_return"
+    }
+
     fn solve(&mut self, case: &BenchCase, _cloud: Cloud) -> Result<Pose, SolverFailure> {
         let mut p = *case.true_pose();
         p.t[0] += self.bias_m;
@@ -525,6 +536,11 @@ fn failure(code: &str) -> SolverFailure {
 impl BenchSolver for BestfitSolver {
     fn algorithm_id(&self) -> &str {
         self.metric.algorithm_id()
+    }
+
+    /// The timed call builds the reference BVH and sign target, then runs `bestfit`.
+    fn timed_scope(&self) -> &str {
+        "bvh+bestfit"
     }
 
     fn solve(&mut self, case: &BenchCase, cloud: Cloud) -> Result<Pose, SolverFailure> {

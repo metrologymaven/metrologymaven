@@ -5,7 +5,17 @@
 //! value has one spelling. Every field is required, including the tolerances the gate was
 //! judged against, so a reader never has to assume one. The reader refuses a byte-order
 //! mark, control characters, non-canonical bytes, other format versions and missing or
-//! malformed required fields, and everything the writer emits reads back.
+//! malformed required fields (top level and in every run: the algorithm, which must equal the
+//! run's entry in `algorithms`, the gate with its verdict, tolerances and provisional rules,
+//! the noisy statistics' exact key set, and the timing block), and everything the writer emits
+//! reads back.
+//!
+//! The gate block is recomputed from the run's noise-free results when the document is
+//! built ([`accuracy_gate`]), so a hand-built [`BenchRun`] can never publish a verdict that
+//! does not follow from its `clean` results. The verdict is judged against `[unverified]`
+//! limits, so the block names them under `provisional_rules` (D-045). A wall time is recorded
+//! with `wall_time_basis: environment_dependent_not_a_claim`; when the timing gate was not
+//! evaluated, `provisional` is `not_applicable`.
 
 use std::fs;
 use std::path::Path;
@@ -16,14 +26,29 @@ use fid_types::Digest;
 
 use super::corpus::BenchError;
 use super::harness::{
-    AccuracyGate, BenchRun, CaseOutcome, FamilyStats, TimingGate, TimingResult, MAX_DEFECT, ROTATION_TOL_RAD,
-    TIMING_LIMIT, TRANSLATION_TOL_M,
+    accuracy_gate, AccuracyGate, BenchRun, CaseOutcome, FamilyStats, TimingGate, TimingResult, MAX_DEFECT,
+    ROTATION_TOL_RAD, TIMING_LIMIT, TRANSLATION_TOL_M,
 };
 
 /// The results format and version.
 pub const RESULTS_FORMAT: &str = "fid.aln.bfit.bench.results/1";
 /// Largest results file the reader accepts, bytes.
 pub const MAX_RESULTS_BYTES: usize = 16 * 1024 * 1024;
+/// The rules the accuracy verdict rests on that are not verified (D-045).
+pub const PROVISIONAL_RULES: [&str; 2] = ["REQ-ALN.BFIT.BENCH-003", "max_orthonormality_defect"];
+/// The basis of every recorded wall time: measured on whatever machine ran it, not a claim.
+pub const WALL_TIME_BASIS: &str = "environment_dependent_not_a_claim";
+/// The keys of one family's noisy statistics, sorted.
+pub const NOISY_KEYS: [&str; 8] = [
+    "cases",
+    "family",
+    "rotation_max_rad",
+    "rotation_mean_rad",
+    "solved",
+    "solver_failures",
+    "translation_max_m",
+    "translation_mean_m",
+];
 
 /// The provenance a results file is generated with (REQ-006).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +101,7 @@ fn gate_json(g: &AccuracyGate) -> Json {
         ("translation_tol_m", num(TRANSLATION_TOL_M)),
         ("rotation_tol_rad", num(ROTATION_TOL_RAD)),
         ("max_orthonormality_defect", num(MAX_DEFECT)),
+        ("provisional_rules", Json::Arr(PROVISIONAL_RULES.iter().copied().map(s).collect())),
         (
             "failures",
             Json::Arr(
@@ -124,12 +150,15 @@ fn timing_json(t: Option<&TimingResult>) -> Json {
         ("limit_ns", s(&TIMING_LIMIT.as_nanos().to_string())),
         ("gate", s(&gate)),
         ("hardware_claim", s(&hardware)),
-        ("provisional", s(if t.gate.is_provisional() { "true" } else { "false" })),
+        ("provisional", s(if t.gate.is_provisional() { "true" } else { "not_applicable" })),
+        ("wall_time_basis", s(WALL_TIME_BASIS)),
+        ("timed_scope", s(&t.scope)),
         ("solve", obj(outcome(&t.outcome))),
     ])
 }
 
-/// The results document of `runs` under `prov`.
+/// The results document of `runs` under `prov`. Each run's gate block is recomputed from its
+/// `clean` results; the run's own `gate` field is not trusted.
 pub fn results_json(prov: &Provenance, runs: &[BenchRun]) -> Json {
     obj(vec![
         ("format", s(RESULTS_FORMAT)),
@@ -158,7 +187,7 @@ pub fn results_json(prov: &Provenance, runs: &[BenchRun]) -> Json {
                                         .collect(),
                                 ),
                             ),
-                            ("gate", gate_json(&r.gate)),
+                            ("gate", gate_json(&accuracy_gate(&r.clean))),
                             ("noisy", Json::Arr(r.noisy.iter().map(stats_json).collect())),
                             ("timing", timing_json(r.timing.as_ref())),
                         ])
@@ -186,15 +215,38 @@ pub fn write_results(target: &Path, prov: &Provenance, runs: &[BenchRun]) -> Res
 /// Why a results file was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadError {
-    TooLarge { bytes: usize },
+    TooLarge {
+        bytes: usize,
+    },
     ByteOrderMark,
-    ControlCharacter { offset: usize },
-    Syntax { offset: usize, what: &'static str },
+    ControlCharacter {
+        offset: usize,
+    },
+    Syntax {
+        offset: usize,
+        what: &'static str,
+    },
     TooDeep,
     NotCanonical,
-    UnsupportedFormat { found: String },
-    Missing { field: &'static str },
-    Malformed { field: &'static str },
+    UnsupportedFormat {
+        found: String,
+    },
+    Missing {
+        field: &'static str,
+    },
+    Malformed {
+        field: &'static str,
+    },
+    /// A required field of run `run` (0-based) is missing.
+    RunMissing {
+        run: usize,
+        field: &'static str,
+    },
+    /// A field of run `run` is malformed or inconsistent with the rest of the document.
+    RunMalformed {
+        run: usize,
+        field: &'static str,
+    },
 }
 
 /// The fields REQ-006 requires, as read back.
@@ -397,5 +449,131 @@ pub fn read_results(bytes: &[u8]) -> Result<ResultsSummary, ReadError> {
     if runs.len() != algorithms.len() {
         return Err(ReadError::Malformed { field: "runs" });
     }
+    for (i, (run, alg)) in runs.iter().zip(algs).enumerate() {
+        check_run(i, run, alg)?;
+    }
     Ok(ResultsSummary { corpus_digest, algorithms, kernel_version, seed, document: doc })
+}
+
+// ------------------------------------------------------------------ per-run checks
+
+/// `key` of object `o` inside run `run`; `at` names it in errors.
+fn run_field<'a>(run: usize, o: &'a Json, key: &str, at: &'static str) -> Result<&'a Json, ReadError> {
+    match o {
+        Json::Obj(m) => {
+            m.iter().find(|(k, _)| k == key).map(|(_, v)| v).ok_or(ReadError::RunMissing { run, field: at })
+        }
+        _ => Err(ReadError::RunMalformed { run, field: at }),
+    }
+}
+
+fn run_text<'a>(run: usize, o: &'a Json, key: &str, at: &'static str) -> Result<&'a str, ReadError> {
+    match run_field(run, o, key, at)? {
+        Json::Str(v) => Ok(v),
+        _ => Err(ReadError::RunMalformed { run, field: at }),
+    }
+}
+
+fn run_arr<'a>(run: usize, o: &'a Json, key: &str, at: &'static str) -> Result<&'a [Json], ReadError> {
+    match run_field(run, o, key, at)? {
+        Json::Arr(v) => Ok(v),
+        _ => Err(ReadError::RunMalformed { run, field: at }),
+    }
+}
+
+fn run_count(run: usize, o: &Json, key: &str, at: &'static str) -> Result<u64, ReadError> {
+    super::corpus::parse_seed(run_text(run, o, key, at)?).map_err(|_| ReadError::RunMalformed { run, field: at })
+}
+
+/// `value` must be exactly `want` (fixed design values of format version 1).
+fn run_fixed(run: usize, o: &Json, key: &str, at: &'static str, want: &str) -> Result<(), ReadError> {
+    if run_text(run, o, key, at)? == want {
+        Ok(())
+    } else {
+        Err(ReadError::RunMalformed { run, field: at })
+    }
+}
+
+fn spelled(x: f64) -> String {
+    format!("{:e}", x + 0.0)
+}
+
+fn check_run(run: usize, r: &Json, alg: &Json) -> Result<(), ReadError> {
+    let bad = |field| ReadError::RunMalformed { run, field };
+    // The run's algorithm is the top-level entry at the same index.
+    let algorithm = run_text(run, r, "algorithm", "algorithm")?;
+    if !matches!(alg, Json::Str(a) if a == algorithm) {
+        return Err(bad("algorithm"));
+    }
+    run_arr(run, r, "clean", "clean")?;
+
+    // The gate: verdict, the tolerances it was judged against, the provisional rules, and a
+    // verdict consistent with its own failures and case count.
+    let gate = run_field(run, r, "gate", "gate")?;
+    let verdict = run_text(run, gate, "verdict", "gate.verdict")?;
+    run_fixed(run, gate, "translation_tol_m", "gate.translation_tol_m", &spelled(TRANSLATION_TOL_M))?;
+    run_fixed(run, gate, "rotation_tol_rad", "gate.rotation_tol_rad", &spelled(ROTATION_TOL_RAD))?;
+    run_fixed(run, gate, "max_orthonormality_defect", "gate.max_orthonormality_defect", &spelled(MAX_DEFECT))?;
+    let rules = run_arr(run, gate, "provisional_rules", "gate.provisional_rules")?;
+    let want_rules: Vec<Json> = PROVISIONAL_RULES.iter().copied().map(s).collect();
+    if rules != want_rules.as_slice() {
+        return Err(bad("gate.provisional_rules"));
+    }
+    let cases = run_count(run, gate, "cases", "gate.cases")?;
+    run_count(run, gate, "checks", "gate.checks")?;
+    let failures = run_arr(run, gate, "failures", "gate.failures")?;
+    let passed = cases > 0 && failures.is_empty();
+    match verdict {
+        "pass" if passed => {}
+        "fail" if !passed => {}
+        _ => return Err(bad("gate.verdict")),
+    }
+
+    // Noisy statistics: one object per family, in family order, with exactly these keys.
+    let noisy = run_arr(run, r, "noisy", "noisy")?;
+    let families = ["prismatic", "freeform", "cylinder"];
+    if noisy.len() != families.len() {
+        return Err(bad("noisy"));
+    }
+    for (f, want) in noisy.iter().zip(families) {
+        let Json::Obj(m) = f else { return Err(bad("noisy")) };
+        let mut keys: Vec<&str> = m.iter().map(|(k, _)| k.as_str()).collect();
+        keys.sort_unstable();
+        if keys != NOISY_KEYS {
+            return Err(bad("noisy.keys"));
+        }
+        run_fixed(run, f, "family", "noisy.family", want)?;
+    }
+
+    // Timing: not run (with its reason) or run with every field, and `provisional` agreeing
+    // with whether the gate was evaluated.
+    let timing = run_field(run, r, "timing", "timing")?;
+    match run_text(run, timing, "status", "timing.status")? {
+        "not_run" => {
+            run_text(run, timing, "reason", "timing.reason")?;
+        }
+        "run" => {
+            run_count(run, timing, "points", "timing.points")?;
+            run_count(run, timing, "triangles", "timing.triangles")?;
+            run_count(run, timing, "wall_time_ns", "timing.wall_time_ns")?;
+            run_count(run, timing, "limit_ns", "timing.limit_ns")?;
+            run_text(run, timing, "hardware_claim", "timing.hardware_claim")?;
+            run_text(run, timing, "timed_scope", "timing.timed_scope")?;
+            run_field(run, timing, "solve", "timing.solve")?;
+            run_fixed(run, timing, "wall_time_basis", "timing.wall_time_basis", WALL_TIME_BASIS)?;
+            let gate = run_text(run, timing, "gate", "timing.gate")?;
+            let provisional = run_text(run, timing, "provisional", "timing.provisional")?;
+            let evaluated = match gate {
+                "pass" | "fail" => true,
+                g if g.starts_with("not_run:") => false,
+                _ => return Err(bad("timing.gate")),
+            };
+            match (evaluated, provisional) {
+                (true, "true") | (false, "not_applicable") => {}
+                _ => return Err(bad("timing.provisional")),
+            }
+        }
+        _ => return Err(bad("timing.status")),
+    }
+    Ok(())
 }
