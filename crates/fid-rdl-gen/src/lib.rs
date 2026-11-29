@@ -8,13 +8,15 @@
 //!
 //! Module [`ls`] builds the least-squares null-space families (spec node `UNC.RDL.GEN.LSNULL`);
 //! module [`geom`] adds the partial-coverage and extreme-aspect-ratio families on top of it
-//! (spec node `UNC.RDL.GEN.GEOM`).
+//! (spec node `UNC.RDL.GEN.GEOM`); module [`stress`] adds the noise-level and outlier stress
+//! families (spec node `UNC.RDL.GEN.STRESS`).
 //!
 //! Intentionally depends on **no** kernel fit or solver crate (REQ-UNC.RDL.GEN.HPREC-004).
 
 pub mod geom;
 pub mod hp;
 pub mod ls;
+pub mod stress;
 pub mod xcheck;
 
 pub use hp::{
