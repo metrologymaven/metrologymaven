@@ -18,21 +18,31 @@
 //!   nearest, which never excludes a sample within `s`), from a `GEO.INDEX.KDTREE` box query, in
 //!   ascending index. The sample's normal is its measured normal.
 //! * **Mesh**: the candidates are the triangles whose bounding box is within `s` of `p`, from a
-//!   `GEO.INDEX.BVH` sphere query (conservative), in ascending triangle index. The sample is the
-//!   triangle's centroid `((a + b) + c) / 3` (rounded, per coordinate) with its face normal: the
-//!   cross product `(b - a) x (c - a)` (rounded, one operation at a time), scaled by `2^600`
-//!   when its largest component is below `2^-500` (exact) and divided by its length. A triangle
-//!   whose cross product rounds to the zero vector has no face normal.
+//!   `GEO.INDEX.BVH` sphere query (conservative), in ascending triangle index. Each is cut by the
+//!   station plane exactly as `projected_silhouette` cuts it ([`crate::est::silh`]: corner sides
+//!   decided exactly, crossings `a + l (b - a)` from the rounded signed distances). The sample is
+//!   the midpoint of the cut segment, `x + 0.5 (y - x)` (rounded); for a triangle lying in the
+//!   plane, its centroid `((a + b) + c) / 3`. A triangle that does not meet the plane, or only
+//!   touches it at a corner (that corner is an end of its neighbours' cut segments), gives no
+//!   sample. The sample's normal is the triangle's face normal: the cross product
+//!   `(b - a) x (c - a)` (rounded, one operation at a time), scaled by `2^600` when its largest
+//!   component is below `2^-500` (exact) and divided by its length. A triangle whose cross
+//!   product rounds to the zero vector has no face normal.
 //! * A candidate is a **slab sample** when it lies within `s` of `p` (`|x - p|^2 <= s^2`) and
-//!   in the slab `|t · (x - p)| <= w`, both decided **exactly** and both bounds included. A slab
-//!   sample without a normal is skipped and counted ([`TangencyPoint::no_normal`]); the others
-//!   are the **usable** samples.
+//!   in the slab `|t · (x - p)| <= w`, both decided **exactly** and both bounds included (a mesh
+//!   sample lies on the plane up to the rounding of its cut, so for a mesh the slab only bounds
+//!   that rounding). A slab sample without a normal is skipped and counted
+//!   ([`TangencyPoint::no_normal`]); the others are the **usable** samples.
 //! * The usable samples are ordered by `u = b · (x - p)` ascending, compared **exactly**
-//!   (`b · (x - y)` as an exact sum of products), ties by lowest index.
-//! * The angle of a sample is `acos(m · n / (|m| |n|))`, the quotient limited to `[-1, 1]` in
-//!   total order, with `acos` and `hypot` from `fid_num::f`. The normal is divided by its length
-//!   so that the angle is that of the unit normal (`GEO.TYPES` keeps a cloud normal within
-//!   `1e-9` of unit length and never normalises it).
+//!   (`b · (x - y)` as an exact sum of products). Samples of exactly equal `u` are ordered by
+//!   their coordinates `x`, `y`, `z`, then their normal's components (numeric order, `-0 = +0`),
+//!   and only samples equal in all of these by lowest index; such samples are the same point
+//!   with the same normal, so the hit does not depend on the order of the input (only the
+//!   reported sample index can).
+//! * The angle of a sample is `atan2(|m x n|, m · n)` (`atan2` and `hypot` from `fid_num::f`,
+//!   the cross product one operation at a time), well conditioned at every angle and independent
+//!   of the normal's length (`GEO.TYPES` keeps a cloud normal within `1e-9` of unit length and
+//!   never normalises it).
 //!
 //! # The break (REQ-002, REQ-003)
 //!
@@ -55,8 +65,9 @@
 //!
 //! Each carries the usable and skipped counts. A `VALID` hit reports both samples, their
 //! angles, `lambda`, and how many other usable samples have exactly the same `u` as each of the
-//! two (the index tie-break decided between them: [`TangencyPoint::tied_before`],
-//! [`TangencyPoint::tied_start`]).
+//! two (the tie order above decided between them: [`TangencyPoint::tied_before`],
+//! [`TangencyPoint::tied_start`]). Tied samples count as consecutive samples, so in a dense slab
+//! one profile column of `k` tied samples can make a run by itself.
 //!
 //! # Parameters and refusals (fail closed)
 //!
@@ -71,14 +82,15 @@
 //!   that placed the stations passes [`default_slab_half_width`] of them;
 //! * `w`, `theta` or `k` out of range, `k` not an integer (`scan.edge.bad_parameter`,
 //!   [`MethodParamFault::OutOfRange`]);
-//! * a cloud without samples, a mesh without a triangle of three distinct vertices
-//!   (`scan.edge.empty_actual`);
-//! * a mesh with an edge shared by three or more triangles (`scan.edge.nonmanifold_actual`) or
-//!   with adjacent triangles of opposite orientation (`scan.edge.misoriented_actual`: a flipped
-//!   face normal would read as a 180-degree break);
-//! * data the index refuses, for example coordinates beyond `2^500` m (`scan.edge.index`);
-//! * a cloud without a normal channel, or a mesh none of whose triangles has a face normal
-//!   (`scan.edge.normals_required`, REQ-004).
+//! * for a cloud, in this order: no samples (`scan.edge.empty_actual`); no normal channel
+//!   (`scan.edge.normals_required`, REQ-004); coordinates the index refuses, for example beyond
+//!   `2^500` m (`scan.edge.index`);
+//! * for a mesh, in this order: no triangle of three distinct vertices
+//!   (`scan.edge.empty_actual`); an edge shared by three or more triangles
+//!   (`scan.edge.nonmanifold_actual`); adjacent triangles of opposite orientation
+//!   (`scan.edge.misoriented_actual`: a flipped face normal would read as a 180-degree break);
+//!   coordinates the index refuses (`scan.edge.index`); no triangle with a face normal
+//!   (`scan.edge.normals_required`).
 //!
 //! A `GEO.TYPES` cloud either has no normal channel or a normal for every sample, each finite
 //! and of unit length within `1e-9` (REQ-GEO.TYPES.POINTS-004), so the skip of REQ-004 never
@@ -86,18 +98,19 @@
 //!
 //! # Bounds
 //!
-//! Preparation copies the cloud's coordinates and normals (or the triangles' corners, centroids
-//! and face normals) and builds one index, `O(N log N)` time and `O(N)` memory, every working
+//! Preparation copies the cloud's coordinates and normals (or the triangles' corners and face
+//! normals) and builds one index, `O(N log N)` time and `O(N)` memory, every working
 //! allocation fallible. Each station then tests at most
 //! [`MAX_TANGENCY_CANDIDATES_PER_STATION`] candidates, a provisional engineering bound
 //! [unverified]: a station with more is refused (`scan.edge.work_budget`) before any is tested,
-//! so per station the work is `O(C log C)` for `C` candidates (one sort) and the memory `O(C)`,
+//! so per station the work is `O(C log C)` for `C` candidates (one sort; a cut is constant
+//! work per triangle) and the memory `O(C)`,
 //! and whether a station is refused never depends on how the caller splits the stations into
 //! calls. No recursion, no unbounded loop.
 //!
 //! # Determinism (REQ-005, D0, KNP-1)
 //!
-//! IEEE 754 binary64 `+ - * /` one operation at a time (no FMA), `acos` and `hypot` from
+//! IEEE 754 binary64 `+ - * /` one operation at a time (no FMA), `atan2` and `hypot` from
 //! `fid_num::f`, exact integer sums for every inclusion and order decision, comparisons in
 //! total order, no hash containers, no threads: the hits are a pure function of the inputs,
 //! bit-identical on every platform and however the caller splits the stations across threads.
@@ -107,10 +120,10 @@ use core::f64::consts::{FRAC_PI_6, PI};
 
 use fid_geo_index::{PointTree, PrimitiveBvh, COORD_LIMIT};
 use fid_geo_types::{Aabb, Mesh, PointBuffer, PointCloud};
-use fid_num::f::{acos, total_clamp, total_cmp};
+use fid_num::f::{atan2, total_cmp};
 use fid_types::Determinism;
 
-use crate::est::silh::{copy_column, in_slab, inside, SLAB_HALF_WIDTH_M};
+use crate::est::silh::{copy_column, cut_triangle, in_slab, inside, Cut, SLAB_HALF_WIDTH_M};
 use crate::extract::{
     bytes_of, count_of, distance, dot, lerp, plane_side, sub, ActualView, EdgeMethod, ExtractError, HitOutcome,
     MethodParamFault, MethodParams, NoMatchReason,
@@ -161,7 +174,8 @@ pub fn default_slab_half_width(stations: &NominalStations) -> f64 {
 pub enum TangencySource {
     /// Cloud sample `sample`, with its measured normal.
     Sample { sample: u64 },
-    /// The centroid of mesh triangle `triangle`, with its face normal.
+    /// The midpoint of mesh triangle `triangle`'s cut with the station plane (its centroid if it
+    /// lies in the plane), with its face normal.
     Triangle { triangle: u64 },
 }
 
@@ -178,7 +192,8 @@ impl TangencySample {
     pub fn source(&self) -> TangencySource {
         self.source
     }
-    /// The sample point (a cloud sample, or a triangle centroid), in the actual data's frame.
+    /// The sample point (a cloud sample, or the midpoint of a triangle's cut), in the actual
+    /// data's frame.
     pub fn point(&self) -> [f64; 3] {
         self.point
     }
@@ -254,7 +269,7 @@ impl TangencyPoint {
 
 enum Data {
     Cloud { points: PointBuffer, normals: Vec<[f64; 3]>, tree: PointTree },
-    Mesh { centroids: Vec<[f64; 3]>, normals: Vec<Option<[f64; 3]>>, bvh: PrimitiveBvh },
+    Mesh { corners: Vec<[[f64; 3]; 3]>, normals: Vec<Option<[f64; 3]>>, bvh: PrimitiveBvh },
 }
 
 /// The tangency-break method (`tangency_break`, D0): see the module documentation.
@@ -313,7 +328,7 @@ impl EdgeMethod for TangencyBreak {
     fn hit(&self, station: &Station, index: usize) -> Result<(HitOutcome, u64), ExtractError> {
         let (samples, no_normal, tested) = match &self.data {
             Data::Cloud { points, normals, tree } => cloud_samples(points, normals, tree, self, station, index)?,
-            Data::Mesh { centroids, normals, bvh } => mesh_samples(centroids, normals, bvh, self, station, index)?,
+            Data::Mesh { corners, normals, bvh } => mesh_samples(corners, normals, bvh, self, station, index)?,
         };
         let outcome = decide(samples, no_normal, self, station, index)?;
         Ok((outcome, tested))
@@ -379,26 +394,20 @@ fn prepare_mesh(mesh: &Mesh) -> Result<Data, ExtractError> {
         corners.push(c);
         payload.push(count_of(ti));
     }
-    // The index refuses coordinates beyond 2^500 first, so the centroids and cross products
-    // below are finite.
+    // The index refuses coordinates beyond 2^500 first, so the cross products below are finite.
     let bvh = PrimitiveBvh::build_triangles(mesh.frame(), &corners, &payload, 1)
         .map_err(|err| ExtractError::Index { station: None, err })?;
-    let mut centroids: Vec<[f64; 3]> = Vec::new();
-    centroids
-        .try_reserve_exact(len)
-        .map_err(|_| ExtractError::AllocationFailed { bytes: bytes_of::<[f64; 3]>(len) })?;
     let mut normals: Vec<Option<[f64; 3]>> = Vec::new();
     normals
         .try_reserve_exact(len)
         .map_err(|_| ExtractError::AllocationFailed { bytes: bytes_of::<Option<[f64; 3]>>(len) })?;
     for tri in &corners {
-        centroids.push(centroid(tri).ok_or(ExtractError::Inconsistent)?);
         normals.push(face_normal(tri)?);
     }
     if normals.iter().all(Option::is_none) {
         return Err(ExtractError::NormalsRequired { method: TANGENCY_BREAK });
     }
-    Ok(Data::Mesh { centroids, normals, bvh })
+    Ok(Data::Mesh { corners, normals, bvh })
 }
 
 /// `((a + b) + c) / 3` per coordinate; `None` if not finite.
@@ -418,14 +427,7 @@ fn centroid(tri: &[[f64; 3]; 3]) -> Option<[f64; 3]> {
 /// for coordinates the index accepted).
 fn face_normal(tri: &[[f64; 3]; 3]) -> Result<Option<[f64; 3]>, ExtractError> {
     let [a, b, c] = *tri;
-    let [e0, e1, e2] = sub(b, a);
-    let [f0, f1, f2] = sub(c, a);
-    let cross = |p: f64, q: f64, r: f64, s: f64| {
-        let left = p * q;
-        let right = r * s;
-        left - right
-    };
-    let mut cr = [cross(e1, f2, e2, f1), cross(e2, f0, e0, f2), cross(e0, f1, e1, f0)];
+    let mut cr = cross(sub(b, a), sub(c, a));
     if !cr.iter().all(|x| x.is_finite()) {
         return Err(ExtractError::Inconsistent);
     }
@@ -443,6 +445,18 @@ fn face_normal(tri: &[[f64; 3]; 3]) -> Result<Option<[f64; 3]>, ExtractError> {
     }
     let [x, y, z] = cr;
     Ok(Some([x / len, y / len, z / len]))
+}
+
+/// `a x b`, each component `p q - r s` one operation at a time.
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    let [a0, a1, a2] = a;
+    let [b0, b1, b2] = b;
+    let diff = |p: f64, q: f64, r: f64, s: f64| {
+        let left = p * q;
+        let right = r * s;
+        left - right
+    };
+    [diff(a1, b2, a2, b1), diff(a2, b0, a0, b2), diff(a0, b1, a1, b0)]
 }
 
 // ---------------------------------------------------------------- per station
@@ -513,7 +527,7 @@ fn cloud_samples(
 }
 
 fn mesh_samples(
-    centroids: &[[f64; 3]],
+    corners: &[[[f64; 3]; 3]],
     normals: &[Option<[f64; 3]>],
     bvh: &PrimitiveBvh,
     m: &TangencyBreak,
@@ -526,9 +540,15 @@ fn mesh_samples(
     budget(index, tested)?;
     let mut out = reserve(candidates.len())?;
     let mut no_normal: u64 = 0;
+    let (p, t) = (station.point(), station.t());
     for &ti in &candidates {
         let k = usize::try_from(ti).map_err(|_| ExtractError::Inconsistent)?;
-        let x = *centroids.get(k).ok_or(ExtractError::Inconsistent)?;
+        let tri = corners.get(k).ok_or(ExtractError::Inconsistent)?;
+        let x = match cut_triangle(t, p, tri, index)? {
+            Cut::Empty | Cut::Point(_) => continue,
+            Cut::Segment((a, _), (b, _)) => lerp(a, b, 0.5),
+            Cut::Coplanar(_) => centroid(tri).ok_or(ExtractError::NonFinite { station: index })?,
+        };
         if !in_station(x, m, station, index)? {
             continue;
         }
@@ -544,12 +564,27 @@ fn mesh_samples(
 
 /// The angle of `m` to `n`, radians (module documentation); `None` on a non-finite input.
 fn angle(m: [f64; 3], n: [f64; 3]) -> Option<f64> {
-    let den = distance(m, [0.0; 3])? * distance(n, [0.0; 3])?;
-    if den <= 0.0 || !den.is_finite() {
+    let sine = distance(cross(m, n), [0.0; 3])?;
+    let cosine = dot(m, n);
+    if !cosine.is_finite() {
         return None;
     }
-    let q = dot(m, n) / den;
-    acos(total_clamp(q, -1.0, 1.0).ok()?).ok()
+    atan2(sine, cosine).ok()
+}
+
+/// The canonical order of the usable samples (module documentation): exact `u`, then the
+/// coordinates, then the normal (numeric order, `-0 = +0`; every value is finite here), then
+/// the index.
+fn canonical(b: [f64; 3], x: &Sample, y: &Sample) -> Ordering {
+    let by_u = plane_side(b, x.x, y.x).unwrap_or(Ordering::Equal);
+    let mut by_position = Ordering::Equal;
+    for (a, c) in x.x.iter().chain(x.m.iter()).zip(y.x.iter().chain(y.m.iter())) {
+        by_position = a.partial_cmp(c).unwrap_or(Ordering::Equal);
+        if by_position != Ordering::Equal {
+            break;
+        }
+    }
+    by_u.then(by_position).then_with(|| x.index.cmp(&y.index))
 }
 
 /// Other samples in `sorted` with exactly the same `u` as sample `i` (they are adjacent).
@@ -588,13 +623,12 @@ fn decide(
     let (p, t, n, b) = (station.point(), station.t(), station.n(), station.b());
     // Every coordinate is finite here (validated by GEO.TYPES and the inclusion tests above),
     // so the exact comparison always has an answer; the fallback is never taken.
-    let finite = b.iter().all(|c| c.is_finite()) && samples.iter().all(|s| s.x.iter().all(|c| c.is_finite()));
+    let finite =
+        b.iter().all(|c| c.is_finite()) && samples.iter().all(|s| s.x.iter().chain(s.m.iter()).all(|c| c.is_finite()));
     if !finite {
         return Err(nf());
     }
-    samples.sort_unstable_by(|x, y| {
-        plane_side(b, x.x, y.x).unwrap_or(Ordering::Equal).then_with(|| x.index.cmp(&y.index))
-    });
+    samples.sort_unstable_by(|x, y| canonical(b, x, y));
     let mut angles: Vec<f64> = Vec::new();
     angles
         .try_reserve_exact(samples.len())

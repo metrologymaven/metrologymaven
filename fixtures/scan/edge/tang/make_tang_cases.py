@@ -15,23 +15,28 @@ arithmetic (Fraction) on the binary values of the inputs, with angles in 60-digi
   x^2 + y^2 + z^2 <= s^2 and |y| <= w (exact). Its normal is its measured normal m.
 * Mesh: the candidates are the triangles whose axis-aligned box lies within s of p (the BVH
   sphere query is conservative; each case asserts that no squared box distance lies within a
-  relative 1e-6 of s^2, so the count is exactly these). The sample is the centroid
-  (a + b + c) / 3 with the face normal (b - a) x (c - a); a triangle whose cross product is the
-  zero vector has none and is counted as skipped when its centroid is a slab sample.
-* The usable samples are ordered by exact x, ties by lowest index. The angle of a sample is
+  relative 1e-6 of s^2, so the count is exactly these). Each is cut by the plane y = 0 (corner
+  sides by the exact sign of y; cut points in the order corner 0 if on the plane, the exact
+  crossing of edge 0-1 if its corners lie strictly on opposite sides, corner 1, edge 1-2,
+  corner 2, edge 2-0). The sample is the midpoint of the two cut points; the centroid
+  (a + b + c) / 3 when all corners lie in the plane; none when there are fewer than two cut
+  points. Its normal is the face normal (b - a) x (c - a); a triangle whose cross product is
+  the zero vector has none and is counted as skipped when its sample is a slab sample.
+* The usable samples are ordered by exact x, then x, y, z, then the normal's components, then
+  the lowest index. The angle of a sample is
   acos(m_z / |m|) (m . n with n = +z), here acos(c) = 2 atan(sqrt((1 - c) / (1 + c))) with atan
   by argument halving and its Taylor series and Decimal.sqrt (correctly rounded): no platform
-  libm. A sample exceeds when its angle is greater than theta (the exact binary value of the
+  libm (the crate evaluates the same angle as atan2(|m x n|, m . n)). A sample exceeds when its angle is greater than theta (the exact binary value of the
   parameter; the default is the double nearest pi/6, pi by Machin's formula).
 * The run start i is the first sample starting k consecutive exceeding samples; with fewer than
   k + 1 usable samples the hit is NO_MATCH too_few_samples, with no run no_tangency_break, with
   i = 0 break_at_first_sample. Otherwise lambda = (theta - a(i-1)) / (a(i) - a(i-1)) and the
   point is x(i-1) + lambda (x(i) - x(i-1)) with y set to 0 (the projection onto the plane).
 
-Robustness. The crate rounds the angles (fid-num acos), and for meshes the centroids and face
+Robustness. The crate rounds the angles (fid-num atan2), and for meshes the cut points and face
 normals. Each case is checked here so that its expected result does not depend on that: every
-usable angle lies more than 1e-9 rad from theta, every mesh centroid more than 1e-12 m from the
-ball and slab boundaries, and distinct mesh centroids differ in x by more than 1e-12 m. The
+usable angle lies more than 1e-9 rad from theta, every mesh sample more than 1e-12 m from the
+ball and slab boundaries, and distinct mesh samples differ in x by more than 1e-12 m. The
 script fails otherwise. The test compares points, lambda and angles within 1e-12.
 
 File format (LF, single spaces, lines starting with # are comments; every input float is the
@@ -186,7 +191,8 @@ def decide(samples, candidates, theta, k, no_normal):
     if usable < needed:
         return "status=NO_MATCH candidates=%d reason=too_few_samples usable=%d needed=%d no_normal=%d" % (
             candidates, usable, needed, no_normal)
-    order = sorted(samples, key=lambda s: (s[0][0], s[3]))
+    # Exact u (= x), then the coordinates, then the normal, then the index.
+    order = sorted(samples, key=lambda s: (s[0][0], s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[3]))
     th = dec_of(theta)
     angles = []
     for s in order:
@@ -251,6 +257,35 @@ def cloud_case(verts, s, w, theta, k):
     return decide(samples, candidates, theta, k, 0)
 
 
+def cut_sample(tri):
+    """The sample of a triangle cut by the plane y = 0: the midpoint of its cut segment, its
+    centroid if it lies in the plane, None if it misses or only touches the plane."""
+    side = [sgn(v[1]) for v in tri]
+    if side == [0, 0, 0]:
+        return [(tri[0][j] + tri[1][j] + tri[2][j]) / 3 for j in range(3)]
+    pts = []
+    for k in range(3):
+        a = tri[k]
+        b = tri[(k + 1) % 3]
+        if side[k] == 0:
+            pts.append(a)
+        if side[k] * side[(k + 1) % 3] < 0:
+            l = abs(a[1]) / (abs(a[1]) + abs(b[1]))
+            pts.append([a[j] + l * (b[j] - a[j]) for j in range(3)])
+    if len(pts) < 2:
+        return None
+    assert len(pts) == 2
+    return [(pts[0][j] + pts[1][j]) / 2 for j in range(3)]
+
+
+def sgn(q):
+    if q > 0:
+        return 1
+    if q < 0:
+        return -1
+    return 0
+
+
 def mesh_case(verts, tris, s, w, theta, k):
     vx = [[F(c) for c in v] for v in verts]
     candidates = 0
@@ -264,13 +299,15 @@ def mesh_case(verts, tris, s, w, theta, k):
         if d2 > s * s:
             continue
         candidates = candidates + 1
-        cen = [(tri[0][j] + tri[1][j] + tri[2][j]) / 3 for j in range(3)]
+        cen = cut_sample(tri)
+        if cen is None:
+            continue
         r2 = F(0)
         for q in cen:
             r2 = r2 + q * q
         margin = F(1, 10**12)
-        assert abs(dec_of(r2).sqrt() - dec_of(s)) > dec_of(margin), "centroid near the ball"
-        assert abs(abs(cen[1]) - w) > margin, "centroid near the slab boundary"
+        assert abs(dec_of(r2).sqrt() - dec_of(s)) > dec_of(margin), "sample near the ball"
+        assert abs(abs(cen[1]) - w) > margin, "sample near the slab boundary"
         if not inside(cen, s) or abs(cen[1]) > w:
             continue
         nrm = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))
@@ -278,7 +315,7 @@ def mesh_case(verts, tris, s, w, theta, k):
             no_normal = no_normal + 1
             continue
         for other in xs:
-            assert other == cen[0] or abs(other - cen[0]) > margin, "centroids too close in x"
+            assert other == cen[0] or abs(other - cen[0]) > margin, "samples too close in x"
         xs.append(cen[0])
         samples.append((cen, nrm, "triangle:%d" % ti, ti))
     return decide(samples, candidates, theta, k, no_normal)
@@ -363,6 +400,17 @@ def cases():
     out.append(("mesh_strip_theta45_k1", "mesh", F(1), F(1, 16), FRAC_PI_4_BITS, 1, verts, tris))
     # The same strip with a search that keeps only the inner cells.
     out.append(("mesh_strip_small_search", "mesh", F(3, 16), F(1, 16), None, None, verts, tris))
+    # The strip plus a triangle lying in the station plane (its sample is its centroid, normal
+    # along y: 90 degrees) among the inner cells, and a triangle touching the plane at one corner
+    # (no cut segment, no sample).
+    extra = list(verts)
+    base = len(extra)
+    for q in [(F(-27, 64), 0, F(1, 8)), (F(-25, 64), 0, F(1, 8)), (F(-26, 64), 0, F(5, 32)),
+              (F(-11, 32), 0, F(1, 5)), (F(-21, 64), F(1, 32), F(1, 5)), (F(-23, 64), F(1, 32), F(3, 16))]:
+        extra.append(tuple(float(F(c)) for c in q))
+    more = tris + [(base, base + 1, base + 2), (base + 3, base + 4, base + 5)]
+    out.append(("mesh_coplanar_and_touching", "mesh", F(1), F(1, 16), None, None, extra, more))
+    out.append(("mesh_coplanar_k1", "mesh", F(1), F(1, 16), None, 1, extra, more))
     return out
 
 

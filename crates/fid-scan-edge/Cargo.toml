@@ -16,7 +16,7 @@ repository.workspace = true
 # fid-geo-index (SCAN.EDGE.MESHBND: the GEO.INDEX.BVH sphere query over free boundary edges)
 # and fid-types (SCAN.EDGE.MESHBND: the shared determinism class of an edge method);
 # SCAN.EDGE.EST.SILH and SCAN.EDGE.EST.TANG use the same crates (the BVH sphere query and the
-# GEO.INDEX.KDTREE box query; TANG also the `acos` of fid-num).
+# GEO.INDEX.KDTREE box query; TANG also the `atan2` of fid-num).
 [dependencies]
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-index = { path = "../fid-geo-index" }

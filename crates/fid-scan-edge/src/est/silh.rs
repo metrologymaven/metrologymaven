@@ -364,7 +364,7 @@ pub(crate) fn in_slab(t: [f64; 3], x: [f64; 3], p: [f64; 3], w: f64) -> Option<b
 // ---------------------------------------------------------------- the choice
 
 /// A candidate point with its source.
-type CutPt = ([f64; 3], CutKind);
+pub(crate) type CutPt = ([f64; 3], CutKind);
 
 struct Best {
     x: [f64; 3],
@@ -435,7 +435,7 @@ fn finish(
 // ---------------------------------------------------------------- mesh
 
 /// The cut of one triangle with the station plane.
-enum Cut {
+pub(crate) enum Cut {
     Empty,
     Point(CutPt),
     Segment(CutPt, CutPt),
@@ -460,7 +460,7 @@ fn corner(k: usize) -> u8 {
     u8::try_from(k).unwrap_or(u8::MAX)
 }
 
-fn cut_triangle(t: [f64; 3], p: [f64; 3], tri: &[[f64; 3]; 3], index: usize) -> Result<Cut, ExtractError> {
+pub(crate) fn cut_triangle(t: [f64; 3], p: [f64; 3], tri: &[[f64; 3]; 3], index: usize) -> Result<Cut, ExtractError> {
     let nf = || ExtractError::NonFinite { station: index };
     let [a, b, c] = *tri;
     let sides =
