@@ -57,6 +57,12 @@
 //!   current pose, is intersected with the measured mesh (GEO.DIST directional projection,
 //!   nearest either side within the search length); none is `no_intersection`; a point-cloud
 //!   source is refused; byte-identical for any thread count.
+//! - `ALN.PRE.AMBIG`: [`filter_candidates`] in [`pre_ambig`], prealignment hints and ambiguity
+//!   reporting: hint validation ([`validate_hints`]), removal of the candidates that violate
+//!   the up-direction or allowed-axes hints (each with its reason), merging of candidates that
+//!   differ only by a declared symmetry, deterministic ranking with every tie reported, and the
+//!   `unique` / `ambiguous` / `chosen_by_user` outcome ([`AmbigOutcome`]), so a pose is never
+//!   chosen silently.
 
 pub mod cond;
 pub mod constr;
@@ -64,6 +70,7 @@ pub mod dof;
 pub mod hist;
 pub mod icp;
 pub mod matrix;
+pub mod pre_ambig;
 pub mod report;
 pub mod rps321;
 pub mod rps_surface;
@@ -99,6 +106,9 @@ pub use icp::{
 pub use matrix::{
     solve_matrix, MatrixError, MatrixInput, MatrixOrder, MatrixSolution, RotationInput, TransformDirection, DET_TOL,
     MATRIX_ALGORITHM_ID, ORTHONORMAL_TOL, QUAT_UNIT_TOL,
+};
+pub use pre_ambig::{
+    filter_candidates, validate_hints, AmbigError, AmbigKind, AmbigOptions, AmbigOutcome, PrealignHints, AMBIG_SCHEMA,
 };
 pub use report::{
     Disposition, Entry, EntryKind, EntryRef, EntryView, Length, LengthVec, RejectReason, ReportBuilder, ReportError,
