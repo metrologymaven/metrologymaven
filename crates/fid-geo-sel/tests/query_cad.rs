@@ -488,7 +488,7 @@ fn fixture_is_a_valid_body_matching_the_oracle_tables() {
 fn every_oracle_case_on_both_representations() {
     let expected = load("expected.json");
     let cases = expected.get("cases").arr();
-    assert_eq!(cases.len(), 29);
+    assert_eq!(cases.len(), 30);
     let mut checked = 0usize;
     for rep in REPS {
         let body = bracket(rep);
@@ -512,7 +512,7 @@ fn every_oracle_case_on_both_representations() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 58);
+    assert_eq!(checked, 60);
 }
 
 // ---------------------------------------------------------------- acceptance criteria
@@ -608,10 +608,20 @@ fn ac4_missing_face_and_mesh_target() {
         let q = format!(r#"{{"v":1,"domain":"triangles","where":{w}}}"#);
         assert_eq!(run(&ev, &mesh, &q), Err(EvalError::DomainMismatch { predicate: pred, domain: Domain::Triangles }));
     }
-    // A faces query on a mesh never reaches the CAD evaluator: GEO.SEL.QUERY.EVAL refuses the
-    // domain for the element kind first (element_mismatch).
-    let q = format!(r#"{{"v":1,"domain":"faces","where":{{"in_group":{{"group":"{g1}"}}}}}}"#);
-    assert_eq!(run(&ev, &mesh, &q).unwrap_err().code(), "element_mismatch");
+    // AC-4's own case, a faces query on a mesh: GEO.SEL.QUERY.EVAL reports domain_mismatch
+    // naming the first CAD predicate in canonical order (REQ-004), on faces and on edges.
+    for (domain, d) in [("faces", Domain::Faces), ("edges", Domain::Edges)] {
+        let q = format!(r#"{{"v":1,"domain":"{domain}","where":{{"in_group":{{"group":"{g1}"}}}}}}"#);
+        assert_eq!(run(&ev, &mesh, &q), Err(EvalError::DomainMismatch { predicate: "in_group", domain: d }));
+    }
+    let q = format!(
+        r#"{{"v":1,"domain":"faces","where":{{"or":[{{"not":{{"in_layer":{{"layer":"{g1}"}}}}}},{{"in_body":{{"body":"{BODY}"}}}}]}}}}"#
+    );
+    // Canonical order sorts the `or` operands by their canonical bytes: in_body before not.
+    assert_eq!(run(&ev, &mesh, &q), Err(EvalError::DomainMismatch { predicate: "in_body", domain: Domain::Faces }));
+    // Without a CAD predicate the element still lacks the domain: element_mismatch.
+    let q = r#"{"v":1,"domain":"faces","where":{"all":{}}}"#;
+    assert_eq!(run(&ev, &mesh, q).unwrap_err().code(), "element_mismatch");
 }
 
 #[test]
@@ -626,6 +636,7 @@ fn ac5_membership_order_does_not_change_results() {
         "and_layer_face_ids",
         "err_in_group_member_face_missing",
         "err_in_group_member_not_a_face",
+        "err_in_group_three_bad_members",
     ];
     for rep in REPS {
         let body = bracket(rep);
@@ -635,6 +646,12 @@ fn ac5_membership_order_does_not_change_results() {
         // The shuffle really reorders the four members of G1.
         let g1 = uuid("0190b2c4-0000-7000-8000-000000000a01");
         assert_ne!(Shuffled(&groups).group(g1).unwrap(), groups.group(g1).unwrap());
+        // ... and the six members of G_bad2, three of them bad (two absent faces and an edge).
+        let bad2 = uuid("0190b2c4-0000-7000-8000-000000000a06");
+        assert_ne!(Shuffled(&groups).group(bad2).unwrap(), groups.group(bad2).unwrap());
+        let mut rev = groups.group(bad2).unwrap();
+        rev.reverse();
+        assert_ne!(Shuffled(&groups).group(bad2).unwrap(), rev);
         let shuffled = Shuffled(&groups);
         let reversed = Reversed(&groups);
         let plain = CadEvaluatorImpl::new(&adj, &pc, &groups).unwrap();
@@ -646,6 +663,19 @@ fn ac5_membership_order_does_not_change_results() {
             let a = run(&plain, &element, q);
             assert_eq!(run(&ev_s, &element, q), a, "{rep:?} {name}");
             assert_eq!(run(&ev_r, &element, q), a, "{rep:?} {name}");
+        }
+        // Every order names the same bad member: the smallest in member order, "AAA" in both
+        // representations (its derived stand-in ...fffe sorts first among the derived IDs).
+        let q = query_of(case(&expected, "err_in_group_three_bad_members"), rep);
+        let named = match rep {
+            Rep::Labelled => "\"AAA\"",
+            Rep::Derived => "0190b2c4-0000-7000-8000-00000000fffe",
+        };
+        let want = Err(unresolved(&format!(
+            "group 0190b2c4-0000-7000-8000-000000000a06 member face {named} does not exist on body {BODY}"
+        )));
+        for ev in [&plain, &ev_s, &ev_r] {
+            assert_eq!(run(ev, &element, q), want, "{rep:?}");
         }
     }
 }

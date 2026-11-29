@@ -13,8 +13,10 @@
 //! Every predicate needs a [`GeometryElement::CadBody`] target whose body ID is the ID of the
 //! body the evaluator holds. `face_ids`, `in_group`, `in_layer` and `tangent_grow` take the
 //! `faces` domain only; `in_body` takes `faces` or `edges`. Any other element kind or domain
-//! fails with `domain_mismatch`. A CAD target that is another body than the one held fails
-//! with `unresolved_reference` naming both bodies.
+//! fails with `domain_mismatch`. A `faces` or `edges` query on an element without that domain
+//! never reaches this evaluator: [`evaluate`](crate::query::eval::evaluate) itself then fails with
+//! `domain_mismatch` naming the query's first CAD predicate. A CAD target that is another body
+//! than the one held fails with `unresolved_reference` naming both bodies.
 //!
 //! # Topology IDs (REQ-001, REQ-003)
 //!

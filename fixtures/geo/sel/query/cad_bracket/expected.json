@@ -266,6 +266,12 @@
   },
   {
    "error": "unresolved_reference",
+   "name": "err_in_group_three_bad_members",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a06\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a06\"}}}"
+  },
+  {
+   "error": "unresolved_reference",
    "name": "err_in_group_member_not_a_face",
    "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a05\"}}}",
    "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a05\"}}}"

@@ -54,7 +54,10 @@ G_EDGE = "0190b2c4-0000-7000-8000-000000000a05"
 G_MISSING = "0190b2c4-0000-7000-8000-000000000a0f"
 L1 = "0190b2c4-0000-7000-8000-000000000b01"
 L_MISSING = "0190b2c4-0000-7000-8000-000000000b0f"
+G_BAD2 = "0190b2c4-0000-7000-8000-000000000a06"
 ABSENT_FACE_UUID = "0190b2c4-0000-7000-8000-00000000ffff"
+# Derived-representation IDs for the labels that name no face (distinct per label).
+ABSENT = {"NOPE": ABSENT_FACE_UUID, "AAA": "0190b2c4-0000-7000-8000-00000000fffe"}
 
 # GEO.CAD.TOPO.MODEL namespace: UUIDv5 of this URL in the RFC 9562 URL namespace.
 NAMESPACE_URL = "https://github.com/metrologymaven/metrologymaven/spec/geo/cad/topo/model#topology-id-v1"
@@ -366,7 +369,7 @@ def build_outputs():
     def member(body_uuid, label):
         if label is None:
             return {"body": body_uuid, "face": None, "face_derived": None}
-        return {"body": body_uuid, "face": label, "face_derived": derived.get(label, ABSENT_FACE_UUID)}
+        return {"body": body_uuid, "face": label, "face_derived": derived.get(label, ABSENT.get(label, ABSENT_FACE_UUID))}
 
     groups = [
         {"id": G1, "name": "G1", "members": [member(BODY_UUID, "F5"), member(OTHER_BODY_UUID, "X1"),
@@ -374,6 +377,12 @@ def build_outputs():
         {"id": G2, "name": "G2", "members": [member(BODY_UUID, "F3"), member(BODY_UUID, None)]},
         {"id": G_EMPTY, "name": "G_empty", "members": [member(OTHER_BODY_UUID, None), member(OTHER_BODY_UUID, "F1")]},
         {"id": G_BAD, "name": "G_bad", "members": [member(BODY_UUID, "F1"), member(BODY_UUID, "NOPE")]},
+        # Three bad members (two absent faces and an edge) among good ones: the error must name
+        # the same one whatever order the provider returns them in (AC-5, REQ-005).
+        {"id": G_BAD2, "name": "G_bad2",
+         "members": [member(BODY_UUID, "NOPE"), member(BODY_UUID, "F2"),
+                     {"body": BODY_UUID, "face": "E5", "face_derived": edge_l5}, member(BODY_UUID, "AAA"),
+                     member(BODY_UUID, None), member(OTHER_BODY_UUID, "F3")]},
         {"id": G_EDGE, "name": "G_edge",
          "members": [{"body": BODY_UUID, "face": "E5", "face_derived": edge_l5}]},
     ]
@@ -464,6 +473,8 @@ def build_outputs():
     case("err_in_layer_missing", "faces", w, w, error="unresolved_reference")
     w = '{"in_group":{"group":"%s"}}' % G_BAD
     case("err_in_group_member_face_missing", "faces", w, w, error="unresolved_reference")
+    w = '{"in_group":{"group":"%s"}}' % G_BAD2
+    case("err_in_group_three_bad_members", "faces", w, w, error="unresolved_reference")
     w = '{"in_group":{"group":"%s"}}' % G_EDGE
     case("err_in_group_member_not_a_face", "faces", w, w, error="unresolved_reference")
     a, b = fids(["F1"])
