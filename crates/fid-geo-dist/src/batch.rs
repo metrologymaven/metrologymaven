@@ -485,10 +485,29 @@ impl SignTarget<'_> {
         v: V3,
         opts: &ProjectionOptions<'_, '_>,
     ) -> Result<Projection, ProjectError> {
-        self.along(p, v, opts, true)
+        self.along(p, v, opts, true).map(|(r, _)| r)
     }
 
-    fn along(&self, p: V3, v: V3, opts: &ProjectionOptions<'_, '_>, brute: bool) -> Result<Projection, ProjectError> {
+    /// [`ProjectionTarget::project_along`] (through the hierarchy, the same result bit for
+    /// bit) together with the number of exact ties the pinned rule 4 broke: how many other
+    /// allowed triangles the line meets at exactly the winning `|t|` (they lose to the lowest
+    /// triangle index). `0` when there is no tie and for `NoHit`.
+    pub fn project_along_ties(
+        &self,
+        p: V3,
+        v: V3,
+        opts: &ProjectionOptions<'_, '_>,
+    ) -> Result<(Projection, u64), ProjectError> {
+        self.along(p, v, opts, false)
+    }
+
+    fn along(
+        &self,
+        p: V3,
+        v: V3,
+        opts: &ProjectionOptions<'_, '_>,
+        brute: bool,
+    ) -> Result<(Projection, u64), ProjectError> {
         check_query(&p)?;
         check_direction(&v)?;
         check_max(opts.max_distance)?;
@@ -504,6 +523,7 @@ impl SignTarget<'_> {
         let wlen = fid_num::f::sqrt((w[0] * w[0] + w[1] * w[1]) + w[2] * w[2])
             .map_err(|_| ProjectError::Sign(SignError::Inconsistent))?;
         let mut best: Option<(f64, f64, u64)> = None;
+        let mut ties = 0u64;
         let mut consider = |t: u64| -> Result<(), ProjectError> {
             if opts.subset.is_some_and(|s| !s.contains(t)) {
                 return Ok(());
@@ -515,6 +535,11 @@ impl SignTarget<'_> {
                     None => true,
                     Some((b, _, bt)) => at < b || (at == b && t < bt),
                 };
+                match best {
+                    Some((b, _, bt)) if at == b && t != bt => ties = ties.saturating_add(1),
+                    Some((b, _, _)) if at < b => ties = 0,
+                    _ => {}
+                }
                 if better {
                     best = Some((at, param, t));
                 }
@@ -531,21 +556,22 @@ impl SignTarget<'_> {
             }
         }
         let Some((at, param, tri)) = best else {
-            return Ok(Projection::NoHit);
+            return Ok((Projection::NoHit, 0));
         };
         let distance = at * wlen;
         if opts.max_distance.is_some_and(|d| distance > d) {
-            return Ok(Projection::NoHit);
+            return Ok((Projection::NoHit, 0));
         }
         let foot = [p[0] + param * w[0], p[1] + param * w[1], p[2] + param * w[2]];
-        Ok(Projection::Hit(ProjectionHit {
+        let hit = ProjectionHit {
             foot,
             distance,
             signed_distance: param * wlen,
             sign: HitSign::Along,
             entity_id: tri,
             params: None,
-        }))
+        };
+        Ok((Projection::Hit(hit), ties))
     }
 }
 
@@ -582,7 +608,7 @@ impl ProjectionTarget for SignTarget<'_> {
     }
 
     fn project_along(&self, p: V3, v: V3, opts: &ProjectionOptions<'_, '_>) -> Result<Projection, ProjectError> {
-        self.along(p, v, opts, false)
+        self.along(p, v, opts, false).map(|(r, _)| r)
     }
 }
 

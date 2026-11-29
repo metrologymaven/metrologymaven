@@ -1,6 +1,6 @@
 [package]
 name = "fid-align-solve"
-description = "Metrology Maven alignment kernel: the ResidualReport every alignment solver writes, its builder, fixed-order statistics and digest (ALN.QA.REPORT); degree-of-freedom locks, pose parameterisation, reduced Jacobian and weights for best-fit (ALN.BFIT.CONSTR); conditioning and weak-DoF diagnostics (ALN.QA.COND); best-fit stopping criteria and non-convergence handling (ALN.BFIT.STOP); point-to-point and point-to-plane ICP residual rows and Jacobians (ALN.BFIT.ICP.METRIC); ICP correspondence search on meshes and CAD faces (ALN.BFIT.ICP.CORR); the surface best-fit loop and its R1 entry point (ALN.BFIT.ICP.LOOP); degree-of-freedom accounting and the unconstrained-DoF policy (ALN.DATUM.DOF); the vector-point iterative locked-direction solve (ALN.RPS.VECTOR.LOOP)"
+description = "Metrology Maven alignment kernel: the ResidualReport every alignment solver writes, its builder, fixed-order statistics and digest (ALN.QA.REPORT); degree-of-freedom locks, pose parameterisation, reduced Jacobian and weights for best-fit (ALN.BFIT.CONSTR); conditioning and weak-DoF diagnostics (ALN.QA.COND); best-fit stopping criteria and non-convergence handling (ALN.BFIT.STOP); point-to-point and point-to-plane ICP residual rows and Jacobians (ALN.BFIT.ICP.METRIC); ICP correspondence search on meshes and CAD faces (ALN.BFIT.ICP.CORR); the surface best-fit loop and its R1 entry point (ALN.BFIT.ICP.LOOP); degree-of-freedom accounting and the unconstrained-DoF policy (ALN.DATUM.DOF); the vector-point iterative locked-direction solve (ALN.RPS.VECTOR.LOOP); the measured-surface deviation provider for vector points (ALN.RPS.VECTOR.SURF)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,6 +22,8 @@ repository.workspace = true
 # third-party dependencies (fid-fit's closure adds fid-solv and the vendored, audited fid-clarabel).
 # ALN.RPS.VECTOR.LOOP calls the kernel-layer fid-solv directly (the KRN.SOLV.NLLS Gauss-Newton
 # driver its build prompt names); it was already in the closure through fid-fit.
+# ALN.RPS.VECTOR.SURF adds no dependency: fid-geo-dist's directional projection, fid-geo-frame's
+# pinned transpose product and fid-geo-types' frame and point-set types are already here.
 [dependencies]
 fid-filter = { path = "../fid-filter" }
 fid-fit = { path = "../fid-fit" }
