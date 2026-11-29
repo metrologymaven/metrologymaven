@@ -30,7 +30,7 @@
 //! The crate links no kernel fit or solver code (REQ-UNC.RDL.GEN.HPREC-004).
 
 mod geom;
-mod qr;
+pub(crate) mod qr;
 mod second;
 
 pub use second::{positive_definite_margin, PdRefusal, PIVOT_FLOOR_EXP};
@@ -397,7 +397,91 @@ pub fn generate_case(family: Family, params: &FamilyParams, seed: u64, index: u3
             reason: format!("case index must be below {MAX_CASES}"),
         });
     }
-    build_case(family, params, seed, index)
+    match build_case(family, params, seed, index, &Variant::lsnull(family, seed))? {
+        Built::Case(case, _) => Ok(*case),
+        // Not reachable: the LSNULL variant never runs the ill-posedness check.
+        Built::IllPosed(_) => Err(LsError::DegenerateFamilyParams {
+            case: Some(index),
+            field: "n_points",
+            reason: "the case is ill-posed".to_string(),
+        }),
+    }
+}
+
+// ------------------------------------------------------------------ variants (UNC.RDL.GEN.GEOM)
+
+/// Sampling domain of the nominal points. `Full` is LSNULL's; the others restrict it for the
+/// partial-coverage and extreme-aspect families of `UNC.RDL.GEN.GEOM` (module [`crate::geom`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Sampling {
+    /// LSNULL's sampling.
+    Full,
+    /// Circle or cylinder: angles evenly spaced over an arc of `coverage` radians centred on
+    /// `e1`, endpoints included (the cylinder's axial positions are scattered by a coprime step).
+    Arc { coverage: Hp },
+    /// Sphere: equal-area rings over a cap of apex angle `coverage` radians about a drawn axis.
+    Cap { coverage: Hp },
+    /// Cylinder: length over diameter `ld`; the larger of half-length and radius is the drawn radius.
+    Aspect { ld: Hp },
+    /// Cone: this half-angle in radians replaces the drawn one.
+    HalfAngle { alpha: Hp },
+}
+
+/// How a case is named, seeded and sampled. LSNULL's is [`Variant::lsnull`].
+#[derive(Debug, Clone)]
+pub(crate) struct Variant {
+    /// Family name written into the generator record and version (`ls.circle.partial`).
+    pub(crate) name: &'static str,
+    /// RNG stream of the case.
+    pub(crate) stream: u64,
+    /// Case segment of the record ID (`seed1`, `seed2-cov5`).
+    pub(crate) case_tag: String,
+    pub(crate) sampling: Sampling,
+    /// Appended to the provenance method (case metadata; empty for LSNULL).
+    pub(crate) meta: String,
+    /// Provenance source text.
+    pub(crate) source: &'static str,
+    /// Run the refinement-condition check and return [`Built::IllPosed`] instead of a case
+    /// whose refinement is ill-conditioned (REQ-UNC.RDL.GEN.GEOM-002).
+    pub(crate) skip_ill_posed: bool,
+}
+
+impl Variant {
+    pub(crate) fn lsnull(family: Family, seed: u64) -> Variant {
+        Variant {
+            name: family.name(),
+            stream: family.ordinal(),
+            case_tag: format!("seed{seed}"),
+            sampling: Sampling::Full,
+            meta: String::new(),
+            source: "Metrology Maven fid-rdl-gen synthetic null-space generator (UNC.RDL.GEN.LSNULL)",
+            skip_ill_posed: false,
+        }
+    }
+}
+
+/// A built case with the Frobenius condition number of its scaled refinement Jacobian (only
+/// computed when the variant skips ill-posed cases), or the reason it is ill-posed.
+#[derive(Debug, Clone)]
+pub(crate) enum Built {
+    Case(Box<GeneratedCase>, Option<Hp>),
+    IllPosed(crate::geom::IllPosedReason),
+}
+
+/// The smallest `p >= max(1, floor(0.382 n))` coprime to `n` (`n >= 2`): the axial scatter step
+/// of the partial cylinder. Terminates by `p = n - 1` at the latest.
+pub(crate) fn scatter_step(n: u64) -> u64 {
+    fn gcd(mut a: u64, mut b: u64) -> u64 {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    }
+    let mut p = (n * 382 / 1000).max(1);
+    while p < n && gcd(p, n) != 1 {
+        p += 1;
+    }
+    p
 }
 
 // ------------------------------------------------------------------ construction
@@ -443,7 +527,7 @@ fn centred(j: u64, n: u64) -> Result<Hp, HpError> {
     Ok((Hp::from_u64(2 * j + 1) / Hp::from_u64(n))? - Hp::ONE)
 }
 
-fn nominal(family: Family, params: &FamilyParams, cur: &mut Cursor) -> Result<Nominal, HpError> {
+fn nominal(family: Family, params: &FamilyParams, cur: &mut Cursor, sampling: Sampling) -> Result<Nominal, HpError> {
     let ext = Hp::from_f64(params.extent)?;
     let n = u64::from(params.n_points);
     let two_pi = Hp::pi().scale_pow2(1);
@@ -465,14 +549,45 @@ fn nominal(family: Family, params: &FamilyParams, cur: &mut Cursor) -> Result<No
     let (mut sin_a, mut cos_a) = (Hp::ZERO, Hp::ONE);
     if family == Family::Cylinder {
         half_len = ext * draw_half_to_one(cur);
+        if let Sampling::Aspect { ld } = sampling {
+            // L / D = half_len / r; the larger of the two is the drawn radius.
+            let s = sol.r;
+            if ld >= Hp::ONE {
+                half_len = s;
+                sol.r = (s / ld)?;
+            } else {
+                half_len = s * ld;
+            }
+        }
     }
     if family == Family::Cone {
         let deg = Hp::from_u64(5) + Hp::from_u64(40) * crate::hp::hp_uniform(cur);
-        sol.alpha = (Hp::pi() * deg / Hp::from_u64(180))?;
+        sol.alpha = match sampling {
+            Sampling::HalfAngle { alpha } => alpha,
+            _ => (Hp::pi() * deg / Hp::from_u64(180))?,
+        };
         (sin_a, cos_a) = sol.alpha.try_sin_cos()?;
         tan_a = (sin_a / cos_a)?;
         half_len = (Hp::from_u64(7) * sol.r / (Hp::from_u64(16) * tan_a))?;
     }
+    // Sphere cap: axis drawn after the LSNULL draws, frame, and 1 - cos(coverage / 2).
+    let cap = match sampling {
+        Sampling::Cap { coverage } => {
+            let axis = draw_unit(cur)?;
+            let (f1, f2) = perp_frame(axis)?;
+            let (_, cos_half) = coverage.scale_pow2(-1).try_sin_cos()?;
+            Some((axis, f1, f2, Hp::ONE - cos_half))
+        }
+        _ => None,
+    };
+    // Arc: half the coverage; the angle of point j is half_arc (2j / (n - 1) - 1).
+    let half_arc = match sampling {
+        Sampling::Arc { coverage } => Some(coverage.scale_pow2(-1)),
+        _ => None,
+    };
+    let arc_angle =
+        |j: u64, h: Hp| -> Result<Hp, HpError> { Ok(h * ((Hp::from_u64(2 * j) / Hp::from_u64(n - 1))? - Hp::ONE)) };
+    let step = scatter_step(n);
     let quarter_r = sol.r.scale_pow2(-2);
     let mut points = Vec::new();
     let mut basis = Vec::new();
@@ -494,23 +609,38 @@ fn nominal(family: Family, params: &FamilyParams, cur: &mut Cursor) -> Result<No
                 reach.push(None);
             }
             Family::Circle => {
-                let rhat = ring(sol.e1, sol.e2, (two_pi * jh / Hp::from_u64(n))?)?;
+                let angle = match half_arc {
+                    Some(h) => arc_angle(j, h)?,
+                    None => (two_pi * jh / Hp::from_u64(n))?,
+                };
+                let rhat = ring(sol.e1, sol.e2, angle)?;
                 points.push(axpy(sol.c, sol.r, rhat));
                 basis.push(vec![rhat, sol.d]);
                 reach.push(Some(quarter_r));
             }
             Family::Sphere => {
-                let zz = -centred(j, n)?;
-                let s = (Hp::ONE - zz * zz).sqrt()?;
                 let (sn, cs) = spiral.try_sin_cos()?;
-                let nhat = [s * cs, s * sn, zz];
+                let nhat = match cap {
+                    Some((axis, f1, f2, w)) => {
+                        let zz = Hp::ONE - (w * Hp::from_u64(2 * j + 1) / Hp::from_u64(2 * n))?;
+                        let s = (Hp::ONE - zz * zz).sqrt()?;
+                        axpy(axpy(scale(f1, s * cs), s * sn, f2), zz, axis)
+                    }
+                    None => {
+                        let zz = -centred(j, n)?;
+                        let s = (Hp::ONE - zz * zz).sqrt()?;
+                        [s * cs, s * sn, zz]
+                    }
+                };
                 points.push(axpy(sol.c, sol.r, nhat));
                 basis.push(vec![nhat]);
                 reach.push(Some(quarter_r));
             }
             Family::Cylinder => {
-                let t = half_len * centred(j, n)?;
-                let rhat = ring(sol.e1, sol.e2, spiral)?;
+                let (t, rhat) = match half_arc {
+                    Some(h) => (half_len * centred((j * step) % n, n)?, ring(sol.e1, sol.e2, arc_angle(j, h)?)?),
+                    None => (half_len * centred(j, n)?, ring(sol.e1, sol.e2, spiral)?),
+                };
                 points.push(axpy(axpy(sol.c, t, sol.d), sol.r, rhat));
                 basis.push(vec![rhat]);
                 reach.push(Some(quarter_r));
@@ -590,7 +720,13 @@ fn param_scales(family: Family, ext: Hp) -> Vec<Hp> {
         .collect()
 }
 
-fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> Result<GeneratedCase, LsError> {
+pub(crate) fn build_case(
+    family: Family,
+    params: &FamilyParams,
+    seed: u64,
+    index: u32,
+    variant: &Variant,
+) -> Result<Built, LsError> {
     let he = hp_err(index);
     let degenerate =
         |field: &'static str, reason: String| LsError::DegenerateFamilyParams { case: Some(index), field, reason };
@@ -601,19 +737,23 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
     let k = n_params(family);
     let zeros = vec![Hp::ZERO; k];
 
-    let mut cur = Cursor::new(Address { seed, stream: family.ordinal() }, u64::from(index) << 32);
-    let nom = nominal(family, params, &mut cur).map_err(&he)?;
+    let mut cur = Cursor::new(Address { seed, stream: variant.stream }, u64::from(index) << 32);
+    let nom = nominal(family, params, &mut cur, variant.sampling).map_err(&he)?;
     let sol = nom.sol;
 
     // Jacobian at the chosen solution and its column space.
     let (_, jac0) = eval_all(&sol, &nom.points, &zeros).map_err(&he)?;
     let jred = reduced_jacobian(family, jac0, &nom.basis);
-    let qr = Qr::factor(&jred).map_err(|e| match e {
-        HpError::Singular => {
-            degenerate("n_points", "the Jacobian at the chosen solution is rank deficient".to_string())
+    let qr = match Qr::factor(&jred) {
+        Ok(f) => f,
+        Err(HpError::Singular) if variant.skip_ill_posed => {
+            return Ok(Built::IllPosed(crate::geom::IllPosedReason::ConstructionRankDeficient))
         }
-        other => he(other),
-    })?;
+        Err(HpError::Singular) => {
+            return Err(degenerate("n_points", "the Jacobian at the chosen solution is rank deficient".to_string()))
+        }
+        Err(other) => return Err(he(other)),
+    };
 
     // Random residuals over the normal directions, projected onto the complement.
     let mut z = Vec::with_capacity(jred.len());
@@ -682,17 +822,37 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
         rounded.push(xr);
         decimals.push(ds);
     }
-    let (q1, cert) = hp_refine(|q: &[Hp]| eval_all(&sol, &rounded, q), &zeros).map_err(|e| match e {
-        HpError::NotConverged { iterations, grad_norm } => LsError::NotConverged { case: index, iterations, grad_norm },
-        other => he(other),
-    })?;
     let scales = param_scales(family, ext);
+    // UNC.RDL.GEN.GEOM REQ-002: condition of the refinement, before refining.
+    let mut condition = None;
+    if variant.skip_ill_posed {
+        let (_, jr) = eval_all(&sol, &rounded, &zeros).map_err(&he)?;
+        match crate::geom::refinement_condition(&jr, &scales).map_err(&he)? {
+            Ok(c) => condition = Some(c),
+            Err(reason) => return Ok(Built::IllPosed(reason)),
+        }
+    }
+    // A skipping variant also treats a rank refusal inside the refinement or a polish step as an
+    // ill-conditioned refinement (REQ-UNC.RDL.GEN.GEOM-002); LSNULL keeps failing with it.
+    let rank_skip = || Built::IllPosed(crate::geom::IllPosedReason::RefinementRankDeficient);
+    let (q1, cert) = match hp_refine(|q: &[Hp]| eval_all(&sol, &rounded, q), &zeros) {
+        Ok(v) => v,
+        Err(HpError::Singular) if variant.skip_ill_posed => return Ok(rank_skip()),
+        Err(HpError::NotConverged { iterations, grad_norm }) => {
+            return Err(LsError::NotConverged { case: index, iterations, grad_norm })
+        }
+        Err(other) => return Err(he(other)),
+    };
     let mut q = q1;
     let mut polish = 0u32;
     while polish < MAX_POLISH_STEPS {
         let (res, jac) = eval_all(&sol, &rounded, &q).map_err(&he)?;
         let neg: Vec<Hp> = res.iter().map(|v| -*v).collect();
-        let dp = Qr::factor(&jac).and_then(|f| f.solve(&neg)).map_err(&he)?;
+        let dp = match Qr::factor(&jac).and_then(|f| f.solve(&neg)) {
+            Ok(dp) => dp,
+            Err(HpError::Singular) if variant.skip_ill_posed => return Ok(rank_skip()),
+            Err(other) => return Err(he(other)),
+        };
         polish += 1;
         let mut small = true;
         for ((qi, di), s) in q.iter_mut().zip(dp.iter()).zip(scales.iter()) {
@@ -725,7 +885,7 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
     let nh = Hp::from_u64(n as u64);
     let centroid = [(sum[0] / nh).map_err(&he)?, (sum[1] / nh).map_err(&he)?, (sum[2] / nh).map_err(&he)?];
     let rms_ref = (sum_sq(&res) / nh).map_err(&he)?.sqrt().map_err(&he)?;
-    let (outs, shift_angle) = outputs(family, &f_ref, &f_con, centroid, rms_ref, rms).map_err(&he)?;
+    let outs = outputs(family, &f_ref, &f_con, centroid, rms_ref, rms).map_err(&he)?;
 
     // Points blob and record.
     let points_value = CValue::Obj(BTreeMap::from([
@@ -743,7 +903,7 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
         .map_err(|_| rec_err(RdlError::Internal { reason: "canonical encoding of the points blob" }))?;
     let points_digest = Digest::from_bytes(fid_canon::digest_bytes(&points_blob).0);
     let generator = GeneratorRecord {
-        family: family.name().to_string(),
+        family: variant.name.to_string(),
         method: METHOD.to_string(),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
         seed,
@@ -751,9 +911,9 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
         digits: REFERENCE_DIGITS as u32,
     };
     generator.validate().map_err(&he)?;
-    let value = record_value(family, params, index, &generator, &points_digest, &outs, &shift_angle).map_err(&he)?;
+    let value = record_value(family, params, index, &generator, &points_digest, &outs, variant).map_err(&he)?;
     let record = RdlDataset::from_value(&value).map_err(rec_err)?;
-    Ok(GeneratedCase {
+    let case = GeneratedCase {
         family,
         index,
         record,
@@ -765,7 +925,8 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
         polish_steps: polish,
         final_grad_norm: g1,
         hessian_margin,
-    })
+    };
+    Ok(Built::Case(Box::new(case), condition))
 }
 
 // ------------------------------------------------------------------ outputs and record
@@ -891,8 +1052,8 @@ fn record_value(
     index: u32,
     generator: &GeneratorRecord,
     points_digest: &Digest,
-    outs: &[Out],
-    shift_angle: &ShiftAngle,
+    (outs, shift_angle): &(Vec<Out>, ShiftAngle),
+    variant: &Variant,
 ) -> Result<CValue, HpError> {
     let s = |x: &str| CValue::Str(x.to_string());
     let seed = generator.seed;
@@ -912,11 +1073,8 @@ fn record_value(
     let method = format!(
         "{} v{FAMILY_VERSION}: synthetic case; residuals orthogonal to the Jacobian column space at the chosen \
          solution, coordinates rounded with round16, reference recomputed with hp_refine at {PRECISION_BITS} bits; \
-         n_points={} rms_m={} extent_m={} case={index}",
-        family.name(),
-        params.n_points,
-        params.rms,
-        params.extent,
+         n_points={} rms_m={} extent_m={} case={index}{}",
+        variant.name, params.n_points, params.rms, params.extent, variant.meta,
     );
     let mut rec = BTreeMap::new();
     rec.insert("aim".to_string(), s(family.aim()));
@@ -930,15 +1088,12 @@ fn record_value(
                 "version".to_string(),
                 s(&format!(
                     "{}+{}.v{FAMILY_VERSION}.p{}.d{}",
-                    generator.tool_version,
-                    family.name(),
-                    generator.precision_bits,
-                    generator.digits
+                    generator.tool_version, variant.name, generator.precision_bits, generator.digits
                 )),
             ),
         ])),
     );
-    rec.insert("id".to_string(), s(&format!("rdl:G/{}/seed{seed}/{:04}", family.aim(), index + 1)));
+    rec.insert("id".to_string(), s(&format!("rdl:G/{}/{}/{:04}", family.aim(), variant.case_tag, index + 1)));
     rec.insert(
         "inputs".to_string(),
         CValue::Arr(vec![CValue::Obj(BTreeMap::from([
@@ -950,13 +1105,7 @@ fn record_value(
     rec.insert("licence".to_string(), s(LICENCE));
     rec.insert(
         "provenance".to_string(),
-        CValue::Obj(BTreeMap::from([
-            ("method".to_string(), s(&method)),
-            (
-                "source".to_string(),
-                s("Metrology Maven fid-rdl-gen synthetic null-space generator (UNC.RDL.GEN.LSNULL)"),
-            ),
-        ])),
+        CValue::Obj(BTreeMap::from([("method".to_string(), s(&method)), ("source".to_string(), s(variant.source))])),
     );
     rec.insert(
         "reference".to_string(),
