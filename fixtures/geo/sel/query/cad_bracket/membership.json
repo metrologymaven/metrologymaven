@@ -1,0 +1,115 @@
+{
+ "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+ "groups": [
+  {
+   "id": "0190b2c4-0000-7000-8000-000000000a01",
+   "members": [
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F5",
+     "face_derived": "6ba70e9e-f69d-5382-a71d-6a13802c4179"
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6072",
+     "face": "X1",
+     "face_derived": "0190b2c4-0000-7000-8000-00000000ffff"
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F2",
+     "face_derived": "d5fcda13-3176-5517-84de-af3da24de05c"
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F5",
+     "face_derived": "6ba70e9e-f69d-5382-a71d-6a13802c4179"
+    }
+   ],
+   "name": "G1"
+  },
+  {
+   "id": "0190b2c4-0000-7000-8000-000000000a02",
+   "members": [
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F3",
+     "face_derived": "36c0bd08-8bfa-50bc-95de-b2083c7e421d"
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": null,
+     "face_derived": null
+    }
+   ],
+   "name": "G2"
+  },
+  {
+   "id": "0190b2c4-0000-7000-8000-000000000a03",
+   "members": [
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6072",
+     "face": null,
+     "face_derived": null
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6072",
+     "face": "F1",
+     "face_derived": "98234db2-dc20-5aee-a7da-44447d49e3d6"
+    }
+   ],
+   "name": "G_empty"
+  },
+  {
+   "id": "0190b2c4-0000-7000-8000-000000000a04",
+   "members": [
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F1",
+     "face_derived": "98234db2-dc20-5aee-a7da-44447d49e3d6"
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "NOPE",
+     "face_derived": "0190b2c4-0000-7000-8000-00000000ffff"
+    }
+   ],
+   "name": "G_bad"
+  },
+  {
+   "id": "0190b2c4-0000-7000-8000-000000000a05",
+   "members": [
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "E5",
+     "face_derived": "b1bfc412-5bcd-5458-9460-20a2031f97a1"
+    }
+   ],
+   "name": "G_edge"
+  }
+ ],
+ "layers": [
+  {
+   "id": "0190b2c4-0000-7000-8000-000000000b01",
+   "members": [
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F6",
+     "face_derived": "c87e1428-c499-55c5-86b1-0738b6a68ec1"
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F1",
+     "face_derived": "98234db2-dc20-5aee-a7da-44447d49e3d6"
+    },
+    {
+     "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+     "face": "F4",
+     "face_derived": "ea56b3b5-9c66-5cd1-b009-8efd9feb527d"
+    }
+   ],
+   "name": "L1"
+  }
+ ],
+ "license": "CC-BY-4.0",
+ "schema": "geo-sel-query-cad-bracket-membership/v1"
+}

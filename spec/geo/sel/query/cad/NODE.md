@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-geo-sel]
 satisfies: [REQ-GEO.SEL.QUERY-003, REQ-GEO.SEL.QUERY-005, REQ-GEO.SEL.QUERY-006]
 covers: [GOM.CAD.01]
 depends_on: [GEO.SEL.QUERY.EVAL, GEO.CAD.TOPO.MODEL, GEO.CAD.TOPO.ADJ, GEO.CAD.TOPO.PCURVE, GEO.NURBS.EVAL]
@@ -78,6 +79,16 @@ Implements `CadEvaluator` so semantic selections can pick CAD faces individually
 ## Open questions
 
 - Face-level CAD predicates on the triangle domain of a tessellation (through its `face_of_triangle` table) are not in v1; GEO.SEL.RESOLVE covers face picks on tessellations.
+- Build choices (proposed for the Design; the build follows them and pins them in `crates/fid-geo-sel/src/query/cad.rs` and `tests/query_cad.rs`):
+  - The 5 samples are the midpoints of five equal parameter intervals, `t0 + ((t1 - t0) * (2k + 1)) / 10`, so no sample sits on an end vertex, where a third face meets and an apex or pole can leave a normal undefined.
+  - The angle is `atan2(|a x b|, a . b)` from `fid-num`, not `acos` of the clamped dot product: `acos` turns a dot product one rounding below 1 into about 1.5e-8 rad, so exactly tangent faces could fail a small angle.
+  - An edge passes when its angle is at most the query angle plus an absolute floor of 2^-44 rad, so a 0° query still crosses exactly tangent edges (fixture case `tangent_0deg_from_F3`).
+  - `CadEvaluatorImpl` also takes the body's `Pcurves` (from `derive_pcurves`), which the Design's struct leaves out, and refuses pcurves whose count does not match the body.
+  - A query topology ID is read both as an imported label and, when it is a canonical UUID, as a derived ID; if both readings name entities it is refused as ambiguous (`unresolved_reference`). GEO.SEL.QUERY.GRAMMAR could pin this.
+  - A CAD target whose body ID is not the evaluator's body fails with `unresolved_reference` naming both.
+  - An edge whose angle is needed but cannot be evaluated (no trim curve, evaluation failure, degenerate normal, overflowing range) fails the evaluation with `invalid_predicate` naming the edge. A dedicated code (for example `undecidable_geometry`) in GEO.SEL.QUERY.EVAL's error set would be clearer.
+- AC-4 and REQ-004 on a faces-domain query: a `faces` query on a mesh never reaches the CAD evaluator, because GEO.SEL.QUERY.EVAL refuses a domain the element lacks with `element_mismatch` first (pinned in `ac4_missing_face_and_mesh_target`). On the domains a mesh has (`points`, `triangles`) every CAD predicate gives `domain_mismatch`. Either EVAL should map that case to `domain_mismatch` (its own REQ-003 reads that way), or AC-4 should say which domain it means.
+- `CadMembership` can only answer members or `Unresolved`; a provider that fails for another reason (storage) has no way to say so. GEO.SEL.QUERY.CMD may need an error variant.
 
 ## Children
 
