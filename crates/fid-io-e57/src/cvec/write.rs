@@ -78,16 +78,16 @@ impl<'w, W: Write + Seek> CvecWriter<'w, W> {
             }
             groups * 64
         };
-        let planned = if per_packet == 0 {
-            SECTION_HEADER_LEN
-        } else {
-            let full = records / per_packet;
-            let rem = records % per_packet;
-            let last = if rem > 0 { packet_len(&plans, rem) } else { 0 };
-            full.checked_mul(packet_len(&plans, per_packet))
-                .and_then(|b| b.checked_add(last))
-                .and_then(|b| b.checked_add(SECTION_HEADER_LEN))
-                .ok_or_else(|| invalid(None, None, "section_too_large"))?
+        // per_packet == 0 (no packets) gives None here.
+        let planned = match (records.checked_div(per_packet), records.checked_rem(per_packet)) {
+            (Some(full), Some(rem)) => {
+                let last = if rem > 0 { packet_len(&plans, rem) } else { 0 };
+                full.checked_mul(packet_len(&plans, per_packet))
+                    .and_then(|b| b.checked_add(last))
+                    .and_then(|b| b.checked_add(SECTION_HEADER_LEN))
+                    .ok_or_else(|| invalid(None, None, "section_too_large"))?
+            }
+            _ => SECTION_HEADER_LEN,
         };
         let start = out.logical_position();
         let offset = out.physical_position().ok_or_else(|| invalid(None, None, "section_too_large"))?;
