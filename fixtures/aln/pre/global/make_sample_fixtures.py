@@ -28,8 +28,11 @@ so every printed value is the same on every platform. Sums are explicit loops.
    textbook cyclic Jacobi on the 3 x 3 covariance about the mean, not the fid-num rotation
    order or scaling) and its own k-nearest search (a voxel-grid search with an explicit
    completeness test), for every fifth sample. The Rust test compares within 1e-9 per bin,
-   the REQ-005 tolerance. Every normal-gap ratio used is checked to be at least twice the
-   threshold, and every 16th/17th neighbour distance to differ, so no decision is close.
+   the REQ-005 tolerance. The descriptor is discontinuous at three decision points (a
+   16th/17th neighbour tie, the normal-gap threshold, a near-zero total weight), so the
+   fixture is certified away from them: every normal-gap ratio used is checked to be at
+   least twice the threshold, every 16th/17th distance pair to differ, and the smallest
+   relative 16th/17th gap and the smallest total weight are recorded.
 4. AC-3 geometry digests: rule 4 (area sampling with seed 9) and rule 5 for the box and
    cylinder meshes and the sphere cloud, hashed as documented in the test.
 5. AC-4: the first 50 points with the default voxel (1 % of their own bounding-box
@@ -474,6 +477,7 @@ def descriptor(grid, i, voxel, memo, stats):
         total += w
         used += 1
     assert total > 0.0
+    stats["total_weight_min"] = min(stats.get("total_weight_min", float("inf")), total)
     return [h / total for h in hist], used
 
 
@@ -574,6 +578,7 @@ def main():
             "descriptors": desc,
             "gap_ratio_min": stats["gap_ratio_min"],
             "knn_rel_gap_min": stats["knn_gap_min"],
+            "total_weight_min": stats["total_weight_min"],
         },
         "ac3": {
             "box": mesh_case(bv, bt, 0.002, 9),

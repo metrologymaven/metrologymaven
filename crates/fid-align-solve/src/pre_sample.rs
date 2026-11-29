@@ -71,7 +71,16 @@
 //! 7. **Normals** (REQ-004, work space, `fid-geo-index` k-d tree over the base points). The
 //!    [`NORMAL_NEIGHBOURS`] nearest base points of a point (itself included; pinned squared
 //!    distance and `(d2, index)` order of GEO.INDEX.KDTREE); a 17th at the same `d2` as the
-//!    16th is a tie broken by index and counted ([`SampleCounts::knn_ties`]). In ascending
+//!    16th is a tie broken by index and counted ([`SampleCounts::knn_ties`]); a 17th at a
+//!    relative gap `(d17 - d16) / d17 <= 1e-12` is a near tie, counted
+//!    ([`SampleCounts::knn_near_ties`]). Fewer than 3 neighbours is `TooFewNeighbours`; all
+//!    16 at pinned `d2 = 0` is `Coincident` (as in GEO.INDEX.KDTREE, distinct points whose
+//!    squared differences underflow count as coincident). *Crowding:* work coordinates
+//!    scaled by `2^539` and floored give zero-distance cells; any two points of one cell
+//!    differ by less than `2^-539` per axis, so every square underflows and their `d2` is 0.
+//!    A point of a cell with 17 or more points is therefore `Coincident` with a 16th tie,
+//!    and is decided so without a query ([`SampleCounts::normals_crowded`]): the result is
+//!    the query's, but the query would visit every point at distance zero. In ascending
 //!    index order: offsets `q - p`, scaled exactly by the power of two that brings their
 //!    largest magnitude into `[1, 2)`; mean `m` (left-to-right sum, one division); the six
 //!    sums `C_ab = sum (d_a - m_a)(d_b - m_b)`; `fid_num::la::sym_eig`. With eigenvalues
@@ -103,8 +112,14 @@
 //!    centres `0, 0.1, .., 1`: `t = 10 f`, `j = floor(t)`, bin `j` gets `w (1 - (t - j))` and
 //!    bin `j + 1` gets `w (t - j)` (`j = 10`: bin 10 gets `w`). The descriptor is the bins
 //!    divided by `sum w`, so each block sums to 1. The weights vanish at `L = 0` and `L = R`
-//!    and the features ignore the sign of either normal, so the descriptor is a continuous
-//!    function of rigid-motion-invariant quantities (REQ-005, AC-2). A sample with an
+//!    and the features ignore the sign of either normal, so the radius boundary and normal
+//!    signs cause no jump. The descriptor is not continuous everywhere: it jumps where the
+//!    16-nearest set changes (a 16th/17th tie), where a normal-gap ratio crosses
+//!    [`NORMAL_GAP_MIN`], and it is ill-conditioned when `sum w` is near zero. The 1e-9
+//!    agreement of REQ-005 and AC-2 holds away from these decision points; the AC-2 fixture
+//!    is certified away from them by the reference script (16th/17th relative gaps, gap
+//!    ratios and total weights are bounded below there, and the test asserts no near tie). A
+//!    sample with an
 //!    undefined normal has no descriptor ([`DescriptorStatus::NoNormal`]); one with no
 //!    positive weight has none either ([`DescriptorStatus::NoWeightedNeighbours`]). More than
 //!    [`MAX_DESCRIPTOR_PAIRS`] radius hits in all is `work_budget`. Normals of neighbours are
@@ -118,11 +133,22 @@
 //!
 //! # Bounds
 //!
-//! Every buffer sized from input is reserved fallibly (`allocation_failed`). Work is at most
-//! `n log n` for the voxel sort, one 17-nearest query and one 3 x 3 eigenproblem per base
-//! point, and at most [`MAX_DESCRIPTOR_PAIRS`] radius hits; none of it depends on how a
-//! caller splits the input. Performance against REQ-008 (3 s for 10^6 points and a
-//! 10^6-triangle reference) has not been measured `[unverified]`.
+//! Every buffer sized from input is reserved fallibly (`allocation_failed`). Work is two
+//! `n log n` sorts (voxels, zero-distance cells), at most one 3 x 3 eigenproblem and one
+//! 17-nearest query per base point, and at most [`MAX_DESCRIPTOR_PAIRS`] radius hits; none of
+//! it depends on how a caller splits the input. A 17-nearest query visits at least every
+//! point at a distance not above its 17th. At distance zero that set grows with a cluster
+//! for every query inside it: crowded cells (rule 7) are decided without a query, and an
+//! uncrowded point has at most 16 points in each of the at most 343 cells within `2^-537.5`
+//! per axis, a constant. Beyond that the query cost is GEO.INDEX.KDTREE's: a tie set at a
+//! positive 17th distance (a cluster of copies seen from outside it, a lattice) is visited
+//! in full and is not budgeted here; a cluster lies within the 17 nearest of few points, but
+//! no bound is proven here
+//! `[unverified]`. The descriptor costs one radius query per sample with about
+//! `density * 25 pi v^2` hits on a surface (`density` in base points per square metre), so a
+//! dense cloud at a coarse voxel can reach `work_budget` on legitimate input. Performance
+//! against REQ-008 (3 s for 10^6 points and a 10^6-triangle reference) has not been measured
+//! `[unverified]`.
 
 use core::cmp::Ordering;
 use core::fmt;
@@ -166,6 +192,12 @@ pub const DESCRIPTOR_ID: &str = "fid.aln.pre.desc.abscos-3x11-soft/1";
 const U: f64 = 1.0 / 9_007_199_254_740_992.0;
 const ETA: f64 = f64::from_bits(1);
 const QUERY_CAP: f64 = 16.0;
+/// `2^52`: doubles of this magnitude or more are integers.
+const TWO_POW_52: f64 = (1u64 << 52) as f64;
+/// Work coordinates are scaled by `2^ZERO_CELL_EXP` for the zero-distance cells (rule 7).
+const ZERO_CELL_EXP: i32 = 539;
+/// A 16th/17th neighbour pair closer than this relative gap is a near tie (counted).
+pub const NEAR_TIE_REL: f64 = 1e-12;
 
 // ------------------------------------------------------------------------------ inputs
 
@@ -477,7 +509,8 @@ pub enum NormalIssue {
         /// Neighbours found.
         found: u64,
     },
-    /// Every neighbour coincides with the point.
+    /// All 16 nearest are at pinned squared distance zero (copies, or points whose squared
+    /// differences underflow).
     Coincident,
     /// `l1 - l0 <= NORMAL_GAP_MIN * l2` (collinear, isotropic or ambiguous neighbourhood).
     NoUniqueDirection {
@@ -630,6 +663,14 @@ pub struct SampleCounts {
     pub normals_computed: u64,
     /// Of those, 16th-neighbour ties broken by index.
     pub knn_ties: u64,
+    /// Of those, 16th/17th pairs at different distances with a relative gap of at most
+    /// [`NEAR_TIE_REL`]: decisions that a rounding-level motion could flip.
+    pub knn_near_ties: u64,
+    /// Normal estimates that ran a k-nearest query.
+    pub knn_queries: u64,
+    /// Normal estimates decided `Coincident` from a crowded zero-distance cell without a
+    /// query (rule 7); `normals_computed = knn_queries + normals_crowded`.
+    pub normals_crowded: u64,
     /// Samples without a normal.
     pub normals_undefined: u64,
     /// Samples with an oriented normal.
@@ -1068,6 +1109,54 @@ fn voxelize(pts: &PointBuffer, v_w: f64, voxel: f64) -> Result<Voxelized, Sample
     Ok(Voxelized { chosen, ties, origin })
 }
 
+// ------------------------------------------------------------------------------ crowding
+
+/// `floor(y)` of a finite `y`, as a double (exact: values of magnitude `2^52` and more are
+/// integers already).
+fn floor_exact(y: f64) -> f64 {
+    if y.abs() >= TWO_POW_52 {
+        return y;
+    }
+    // |y| < 2^52: the conversion truncates toward zero and is exact.
+    let t = y as i64;
+    let t = if (t as f64) > y { t - 1 } else { t };
+    t as f64
+}
+
+/// Marks every point of a zero-distance cell (rule 7) that holds at least
+/// `NORMAL_NEIGHBOURS + 1` points.
+fn crowded_points(pts: &PointBuffer) -> Result<Vec<bool>, SampleError> {
+    let n = pts.len();
+    let s = pow2(ZERO_CELL_EXP);
+    let mut cells: Vec<([f64; 3], u64)> = Vec::new();
+    reserve(&mut cells, n)?;
+    for (i, ((&x, &y), &z)) in pts.x.iter().zip(&pts.y).zip(&pts.z).enumerate() {
+        cells.push(([floor_exact(x * s), floor_exact(y * s), floor_exact(z * s)], i as u64));
+    }
+    let cmp3 =
+        |a: &[f64; 3], b: &[f64; 3]| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2]));
+    cells.sort_unstable_by(|a, b| cmp3(&a.0, &b.0).then(a.1.cmp(&b.1)));
+    let mut out: Vec<bool> = Vec::new();
+    reserve(&mut out, n)?;
+    out.resize(usize::try_from(n).map_err(|_| SampleError::AllocationFailed)?, false);
+    let mut start = 0;
+    while start < cells.len() {
+        let mut end = start + 1;
+        while cells.get(end).zip(cells.get(start)).is_some_and(|(e, s0)| cmp3(&e.0, &s0.0) == Ordering::Equal) {
+            end += 1;
+        }
+        if end - start > NORMAL_NEIGHBOURS {
+            for c in cells.get(start..end).unwrap_or(&[]) {
+                if let Some(slot) = usize::try_from(c.1).ok().and_then(|j| out.get_mut(j)) {
+                    *slot = true;
+                }
+            }
+        }
+        start = end;
+    }
+    Ok(out)
+}
+
 // ------------------------------------------------------------------------------ normals
 
 #[derive(Debug, Clone, Copy)]
@@ -1080,8 +1169,13 @@ struct Normals<'t> {
     tree: &'t PointTree,
     pts: &'t PointBuffer,
     cache: Vec<Option<NormalCalc>>,
+    /// Points in a zero-distance cell of at least 17 points (rule 7).
+    crowded: Vec<bool>,
     computed: u64,
+    queries: u64,
+    crowded_used: u64,
     knn_ties: u64,
+    knn_near_ties: u64,
 }
 
 impl Normals<'_> {
@@ -1099,21 +1193,36 @@ impl Normals<'_> {
 
     fn compute(&mut self, i: u64) -> Result<NormalCalc, SampleError> {
         self.computed += 1;
+        let slot = usize::try_from(i).map_err(|_| SampleError::Internal { code: "index" })?;
+        if self.crowded.get(slot).copied().unwrap_or(false) {
+            // At least 17 points at pinned distance zero: the query would return 17 zeros, a
+            // tie at the 16th, and a coincident neighbourhood. Decided without visiting them.
+            self.crowded_used += 1;
+            self.knn_ties += 1;
+            return Ok(NormalCalc::Undefined(NormalIssue::Coincident));
+        }
+        self.queries += 1;
         let p = point_of(self.pts, i)?;
         let mut nb = self.tree.knn(self.pts, p, NORMAL_NEIGHBOURS + 1).map_err(from_index)?;
         if nb.len() > NORMAL_NEIGHBOURS {
             if let (Some(a), Some(b)) = (nb.get(NORMAL_NEIGHBOURS - 1), nb.get(NORMAL_NEIGHBOURS)) {
                 if a.dist2.total_cmp(&b.dist2) == Ordering::Equal {
                     self.knn_ties += 1;
+                } else if b.dist2 - a.dist2 <= NEAR_TIE_REL * b.dist2 {
+                    self.knn_near_ties += 1;
                 }
             }
             nb.truncate(NORMAL_NEIGHBOURS);
         }
-        nb.sort_unstable_by_key(|h| h.index);
         let found = nb.len() as u64;
         if nb.len() < 3 {
             return Ok(NormalCalc::Undefined(NormalIssue::TooFewNeighbours { found }));
         }
+        // Sorted by (d2, index): the last is the farthest.
+        if nb.last().is_some_and(|h| h.dist2 == 0.0) {
+            return Ok(NormalCalc::Undefined(NormalIssue::Coincident));
+        }
+        nb.sort_unstable_by_key(|h| h.index);
         let mut off: Vec<[f64; 3]> = Vec::new();
         reserve(&mut off, found)?;
         let mut m = 0.0_f64;
@@ -1124,9 +1233,6 @@ impl Normals<'_> {
                 m = a;
             }
             off.push(d);
-        }
-        if m == 0.0 {
-            return Ok(NormalCalc::Undefined(NormalIssue::Coincident));
         }
         let s = pow2(scale_for(m));
         let mut mean = [0.0_f64; 3];
@@ -1277,7 +1383,18 @@ pub fn sample(data: &SampleSource<'_>, params: &SampleParams, seed: u64) -> Resu
     let mut cache: Vec<Option<NormalCalc>> = Vec::new();
     reserve(&mut cache, n)?;
     cache.resize(n_slots, None);
-    let mut normals = Normals { tree: &tree, pts: &base.pts, cache, computed: 0, knn_ties: 0 };
+    let crowded = crowded_points(&base.pts)?;
+    let mut normals = Normals {
+        tree: &tree,
+        pts: &base.pts,
+        cache,
+        crowded,
+        computed: 0,
+        queries: 0,
+        crowded_used: 0,
+        knn_ties: 0,
+        knn_near_ties: 0,
+    };
 
     let r_w = DESCRIPTOR_RADIUS_VOXELS * v_w;
     let r_q = if r_w <= QUERY_CAP { r_w } else { QUERY_CAP };
@@ -1385,6 +1502,9 @@ pub fn sample(data: &SampleSource<'_>, params: &SampleParams, seed: u64) -> Resu
     }
     counts.normals_computed = normals.computed;
     counts.knn_ties = normals.knn_ties;
+    counts.knn_near_ties = normals.knn_near_ties;
+    counts.knn_queries = normals.queries;
+    counts.normals_crowded = normals.crowded_used;
     Ok(SampledCloud {
         role: params.role,
         seed,

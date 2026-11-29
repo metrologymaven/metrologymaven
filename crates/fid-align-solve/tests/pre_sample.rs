@@ -446,6 +446,13 @@ fn ac2_descriptors_match_the_independent_reference() {
     assert_eq!(c.unoriented, c.samples);
     assert_eq!(c.descriptors, c.samples);
     assert_eq!(c.knn_ties, 0);
+    // The fixture is certified away from the descriptor's decision points (module docs, rule
+    // 9): no 16th/17th near tie here, and the reference script's bounds hold.
+    assert_eq!((c.knn_near_ties, c.normals_crowded), (0, 0));
+    assert_eq!(c.knn_queries, c.normals_computed);
+    assert!(ac2.at("knn_rel_gap_min").f() > 1e6 * fid_align_solve::pre_sample::NEAR_TIE_REL);
+    assert!(ac2.at("gap_ratio_min").f() > 2.0 * fid_align_solve::pre_sample::NORMAL_GAP_MIN);
+    assert!(ac2.at("total_weight_min").f() > 1.0);
 }
 
 // ------------------------------------------------------------------ AC-3
@@ -453,10 +460,10 @@ fn ac2_descriptors_match_the_independent_reference() {
 /// Full-output digests recorded from this code (regression pins, see the file docs).
 /// The box is closed and consistently wound, so as a mesh and as CAD it gives the same bytes.
 const FULL_PINS: [(&str, &str); 4] = [
-    ("box", "sha256:9a240a33e077e7b5459393b698a552979a9f7f4bfad17ad0f53269ce3c04eb2b"),
-    ("cylinder", "sha256:78744fcd0ca95ed25d5bb99b6a8280783254de99022e02caa6ea231422cb5b6a"),
-    ("box_cad", "sha256:9a240a33e077e7b5459393b698a552979a9f7f4bfad17ad0f53269ce3c04eb2b"),
-    ("sphere_cloud", "sha256:216bfcaaf088ccadd24e5fc645e60f771beac95714a37bb83013fc892c250845"),
+    ("box", "sha256:2b1935016d24b7034d9e2053291521bab4713f9105faed0c8337e883e7993276"),
+    ("cylinder", "sha256:89437165bc3be6e0f9db74f3b0050e647ec713014f9754a90eeb6c8ee0dd006c"),
+    ("box_cad", "sha256:2b1935016d24b7034d9e2053291521bab4713f9105faed0c8337e883e7993276"),
+    ("sphere_cloud", "sha256:16b5e40c8be081ba16af45145473ca4347cb7368832925bc98846d3237976195"),
 ];
 
 fn pin(name: &str) -> &'static str {
@@ -1033,4 +1040,71 @@ fn source_bounding_boxes() {
     let ps = set(&[[1.0, -2.0, 3.0], [-1.0, 5.0, 0.5]]);
     let b = SampleSource::Cloud(PointView::of_set(&ps)).aabb().unwrap();
     assert_eq!((b.min(), b.max()), ([-1.0, -2.0, 0.5], [1.0, 5.0, 3.0]));
+}
+
+// ------------------------------------------------------------------ bounded work on clusters
+
+#[test]
+fn duplicate_clusters_are_decided_without_queries() {
+    // A 10 x 10 plane grid (spacing 0.1) with 20000 exact copies of one point among it and
+    // 1000 distinct points within 2^-590 of the grid corner (pairwise d2 = 0: their squared
+    // differences underflow). Without the crowding rule every one of them would run a
+    // 17-nearest query visiting the whole cluster, n * m work.
+    let mut pts = grid(10, 10, 0.1);
+    let copies = 20_000;
+    for _ in 0..copies {
+        pts.push([0.45, 0.45, 0.0]);
+    }
+    let tiny = f64::from_bits((1023 - 600) << 52);
+    for j in 1..=1000 {
+        pts.push([j as f64 * tiny, 0.0, 0.0]);
+    }
+    let out = run_set(&set(&pts), Role::Reference, 0.1).unwrap();
+    let c = out.counts();
+    // Every copy and near copy is a descriptor neighbour of some grid sample, so each has its
+    // normal decided once; so has the grid corner, which shares their cell.
+    assert_eq!(c.normals_crowded, copies + 1000 + 1);
+    assert_eq!(c.normals_computed, c.knn_queries + c.normals_crowded);
+    // Queries ran only for the other 99 grid points (at most).
+    assert!(c.knn_queries <= 99, "{}", c.knn_queries);
+    assert!(c.knn_ties >= c.normals_crowded);
+    let corner = out.samples().iter().find(|s| s.source_index() == 0).unwrap();
+    assert_eq!(corner.normal_status(), NormalStatus::Undefined { issue: NormalIssue::Coincident });
+    // Grid samples skip the copies as normal-less neighbours.
+    assert!(out.samples().iter().any(|s| s.neighbours().without_normal >= copies));
+}
+
+#[test]
+fn crowding_starts_at_seventeen_and_changes_no_result() {
+    // 16 copies: queried (the 17th neighbour is a grid point, no tie); 17 copies: decided
+    // from the cell, with the tie the query would have found. Both are Coincident.
+    for (copies, crowded) in [(16_u64, 0_u64), (17, 17)] {
+        let mut pts = vec![[0.45, 0.45, 0.0]; copies as usize];
+        pts.extend(grid(10, 10, 0.1));
+        let out = run_set(&set(&pts), Role::Reference, 0.1).unwrap();
+        let s = out.samples().iter().find(|s| s.source_index() == 0).unwrap();
+        assert_eq!(s.normal_status(), NormalStatus::Undefined { issue: NormalIssue::Coincident }, "{copies}");
+        let c = out.counts();
+        assert_eq!(c.normals_crowded, crowded, "{copies}");
+        assert_eq!(c.normals_computed, c.knn_queries + c.normals_crowded, "{copies}");
+        // Each crowded point counts the 16th tie its query would have found.
+        assert!(c.knn_ties >= crowded, "{copies}");
+    }
+}
+
+#[test]
+fn near_ties_at_the_sixteenth_neighbour_are_counted() {
+    // 15 points at x = 0..14, then x = 16 and 16 + 2^-46: 17 points, so a query's 16th and
+    // 17th neighbours are its two farthest. From x = j that is the pair (16 - j, 16 - j +
+    // 2^-46, relative gap about 2^-45 / (16 - j), below 1e-12) while 16 - j >= j, so for
+    // j = 0..8; from j >= 9 the point x = 0 is the farthest. The pair's own queries end at
+    // x = 1 and x = 0, distinct.
+    let mut pts: Vec<[f64; 3]> = (0..15).map(|i| [i as f64, 0.0, 0.0]).collect();
+    pts.push([16.0, 0.0, 0.0]);
+    pts.push([16.0 + f64::from_bits((1023 - 46) << 52), 0.0, 0.0]);
+    let out = run_set(&set(&pts), Role::Reference, 0.5).unwrap();
+    let c = out.counts();
+    // 16 samples (the last two share a voxel); collinear, so no descriptor asks for more.
+    assert_eq!((c.samples, c.normals_computed, c.knn_queries), (16, 16, 16));
+    assert_eq!((c.knn_near_ties, c.knn_ties), (9, 0));
 }
