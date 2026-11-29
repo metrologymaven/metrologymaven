@@ -63,6 +63,11 @@
 //!   differ only by a declared symmetry, deterministic ranking with every tie reported, and the
 //!   `unique` / `ambiguous` / `chosen_by_user` outcome ([`AmbigOutcome`]), so a pose is never
 //!   chosen silently.
+//! - `ALN.PRE.GLOBAL.SAMPLE`: [`sample`](pre_sample::sample) in [`pre_sample`], prealignment
+//!   down-sampling (one point per occupied voxel, seeded area sampling of meshes and CAD
+//!   tessellations), principal-component normals oriented only when the sign is certified, and
+//!   a 33-bin rigid-motion-invariant descriptor per sample (provisional, D-045), with
+//!   `insufficient_data` below 100 measured samples.
 
 pub mod cond;
 pub mod constr;
@@ -71,6 +76,7 @@ pub mod hist;
 pub mod icp;
 pub mod matrix;
 pub mod pre_ambig;
+pub mod pre_sample;
 pub mod report;
 pub mod rps321;
 pub mod rps_surface;
