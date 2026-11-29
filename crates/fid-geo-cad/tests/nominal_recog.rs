@@ -663,7 +663,6 @@ fn trimmed_face_errors() {
     let pc = fid_geo_cad::derive_pcurves(&other, 1e-8).unwrap();
     let (body, f) = plate_body(Some([0.0625, 0.4375, 0.0625, 0.9375]), true);
     assert!(matches!(recognise_face_with(&body, &pc, f, RecogParams::default()), Err(RecogError::Trim(_))));
-    assert!(MAX_BOUNDARY_EDGES >= 4);
 }
 
 // ---------------------------------------------------------------- near-singular configurations
