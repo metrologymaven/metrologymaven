@@ -40,6 +40,13 @@
 //! shared mesh vertex per body vertex and interior sample, the samples in every coedge's face
 //! chart, and the per-edge surface gap.
 //!
+//! Partly implemented leaf: `GEO.CAD.TESS.FACE` (see [`tess::face`]): [`mesh_face`], one
+//! trimmed face meshed in its parameter chart by a constrained Delaunay triangulation of the
+//! shared edge samples and curvature-spaced interior seeds with exact predicates, every
+//! boundary segment kept, holes left empty, centroids checked Inside and triangles oriented by
+//! the face sense; a face that cannot be meshed is a typed `FaceFailed` (faces GEO.CAD.TOPO.TRIM
+//! cannot decide, such as a seamed torus, among them).
+//!
 //! Implemented leaf: `GEO.CAD.NOMINAL.DIRECT` (see [`nominal`]): [`map_face`], [`map_edge`]
 //! and [`map_vertex`], typed [`NominalElement`]s whose placement and sizes are copied
 //! bit-identically from analytic faces, edges and vertices, with the material side from the
@@ -64,8 +71,9 @@ pub use nominal::{
     NominalParams, UnsupportedKind,
 };
 pub use tess::{
-    sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess, EdgeTessError,
-    EdgeTessParams, SampleError, UvError,
+    mesh_face, sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess,
+    EdgeTessError, EdgeTessParams, FaceChecks, FaceFailReason, FaceFailed, FaceMesh, FaceMeshParams, FaceNote,
+    SampleError, SeedReport, UvError, VertexRef,
 };
 pub use topo::{
     body_digest, classify_uv, decode, derive_coedge, derive_pcurves, encode, pcurve_disagreement, AdjError, Adjacency,

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use fid_geo_cad::{Body, BodyBuilder, Curve2, CurveDef, CurveParams, Frame, Sense, SurfaceDef, SurfaceParams};
-use fid_geo_nurbs::{NurbsCurve, NurbsCurveParts};
+use fid_geo_nurbs::{NurbsCurve, NurbsCurveParts, NurbsSurface, NurbsSurfaceParts};
 
 pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/geo/cad/topo/");
 
@@ -261,6 +261,23 @@ pub fn pcurve(g: &J) -> Option<Curve2> {
 }
 
 pub fn surface(g: &J) -> SurfaceDef {
+    if g.get("type").str() == "nurbs" {
+        let w = g.get("weights");
+        let s = NurbsSurface::new(NurbsSurfaceParts {
+            degree_u: g.get("degree_u").u(),
+            degree_v: g.get("degree_v").u(),
+            knots_u: g.get("knots_u").fs(),
+            knots_v: g.get("knots_v").fs(),
+            n_u: g.get("n_u").u(),
+            n_v: g.get("n_v").u(),
+            ctrl: g.get("ctrl").arr().iter().map(J::v3).collect(),
+            weights: if w.is_null() { None } else { Some(w.fs()) },
+            periodic_u: g.get("periodic_u").bool(),
+            periodic_v: g.get("periodic_v").bool(),
+        })
+        .unwrap();
+        return SurfaceDef::nurbs(s).unwrap();
+    }
     let fr = frame(g);
     let p = match g.get("type").str() {
         "plane" => SurfaceParams::Plane { frame: fr },
