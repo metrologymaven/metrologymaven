@@ -51,7 +51,7 @@ use std::fmt;
 use crate::hp::{Hp, HpError};
 use crate::ls::qr::Qr;
 use crate::ls::{build_case, check_batch, scatter_step, Built, Family, FamilyParams, GeneratedCase, LsError};
-use crate::ls::{Sampling, Variant, MAX_CASES, MAX_TOTAL_POINTS};
+use crate::ls::{Residuals, Sampling, Variant, MAX_CASES, MAX_TOTAL_POINTS};
 
 /// Condition limit of REQ-002 (decimal; compared as `kappa_F^2 > CONDITION_LIMIT^2 (1 - 2^CONDITION_MARGIN_EXP)`).
 pub const CONDITION_LIMIT: &str = "1e40";
@@ -504,6 +504,7 @@ fn point_with_sampling(
         meta: format!(" {}={value}", grid.parameter),
         source: SOURCE,
         skip_ill_posed: true,
+        residuals: Residuals::Fixed,
     };
     match build_case(base, params, seed, case_index, &variant)? {
         Built::Case(case, Some(condition)) => {
@@ -615,6 +616,7 @@ mod tests {
             meta: String::new(),
             source: SOURCE,
             skip_ill_posed: skip,
+            residuals: Residuals::Fixed,
         }
     }
 

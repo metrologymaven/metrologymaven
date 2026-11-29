@@ -296,6 +296,7 @@ python fixtures/rdl/format/make_fixtures.py --check
 python fixtures/rdl/gen/geom/make_fixtures.py --check
 python fixtures/rdl/gen/hprec/make_fixtures.py --check
 python fixtures/rdl/gen/lsnull/make_fixtures.py --check
+python fixtures/rdl/gen/stress/make_fixtures.py --check
 python fixtures/rdl/gen/xcheck/make_fixtures.py --check
 python fixtures/rdl/rep/make_cases.py --check
 python fixtures/rdl/tracim/arch/make_fixtures.py --check

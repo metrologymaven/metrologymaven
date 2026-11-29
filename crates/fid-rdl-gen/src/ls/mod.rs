@@ -234,6 +234,9 @@ pub enum LsError {
     Hp { case: u32, error: HpError },
     /// The record failed `rdl-dataset/v1` validation or encoding.
     Record { case: u32, error: RdlError },
+    /// `UNC.RDL.GEN.STRESS`: after `iterations` re-projections an outlier point (`point`) still
+    /// kept only `kept` of its target magnitude (below 90 %).
+    OutlierProjectionFailed { case: u32, iterations: u32, point: u32, kept: Hp },
 }
 
 impl LsError {
@@ -246,6 +249,7 @@ impl LsError {
             LsError::HessianNotPositiveDefinite { .. } => "hessian_not_positive_definite",
             LsError::Hp { error, .. } => error.code(),
             LsError::Record { .. } => "record_invalid",
+            LsError::OutlierProjectionFailed { .. } => "outlier_projection_failed",
         }
     }
 }
@@ -280,6 +284,12 @@ impl fmt::Display for LsError {
             LsError::Record { case, error } => {
                 write!(f, "record_invalid: case {case}: {} ({})", error.code(), error.field())
             }
+            LsError::OutlierProjectionFailed { case, iterations, point, kept } => write!(
+                f,
+                "outlier_projection_failed: case {case}: outlier point {point} keeps {} of its target magnitude \
+                 after {iterations} re-projections",
+                kept.to_decimal_sig(3).unwrap_or_else(|_| "not finite".to_string())
+            ),
         }
     }
 }
@@ -302,9 +312,16 @@ pub struct GeneratedCase {
     polish_steps: u32,
     final_grad_norm: Hp,
     hessian_margin: Hp,
+    /// The stress construction (`UNC.RDL.GEN.STRESS`); `None` for every other variant.
+    stress: Option<crate::stress::StressConstruction>,
 }
 
 impl GeneratedCase {
+    /// The stress construction of a `UNC.RDL.GEN.STRESS` case.
+    pub(crate) fn stress(&self) -> Option<&crate::stress::StressConstruction> {
+        self.stress.as_ref()
+    }
+
     pub fn family(&self) -> Family {
         self.family
     }
@@ -444,6 +461,17 @@ pub(crate) struct Variant {
     /// Run the refinement-condition check and return [`Built::IllPosed`] instead of a case
     /// whose refinement is ill-conditioned (REQ-UNC.RDL.GEN.GEOM-002).
     pub(crate) skip_ill_posed: bool,
+    /// How the projected residual vector is scaled (added for `UNC.RDL.GEN.STRESS`).
+    pub(crate) residuals: Residuals,
+}
+
+/// Residual design of a case: LSNULL's (scaled to the caller's RMS) or a stress design
+/// (`UNC.RDL.GEN.STRESS`, module [`crate::stress`]: RMS relative to the drawn radius, plus
+/// outlier points re-projected into the complement).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Residuals {
+    Fixed,
+    Stress(crate::stress::StressDesign),
 }
 
 impl Variant {
@@ -456,8 +484,19 @@ impl Variant {
             meta: String::new(),
             source: "Metrology Maven fid-rdl-gen synthetic null-space generator (UNC.RDL.GEN.LSNULL)",
             skip_ill_posed: false,
+            residuals: Residuals::Fixed,
         }
     }
+}
+
+/// The provenance method text of a record: family and construction summary, then the
+/// parameters (`rms_text` is `rms_m=<rms>` for LSNULL and GEOM) and the case metadata `meta`.
+pub(crate) fn method_text(name: &str, n_points: u32, rms_text: &str, extent: f64, index: u32, meta: &str) -> String {
+    format!(
+        "{name} v{FAMILY_VERSION}: synthetic case; residuals orthogonal to the Jacobian column space at the chosen \
+         solution, coordinates rounded with round16, reference recomputed with hp_refine at {PRECISION_BITS} bits; \
+         n_points={n_points} {rms_text} extent_m={extent} case={index}{meta}",
+    )
 }
 
 /// A built case with the Frobenius condition number of its scaled refinement Jacobian (only
@@ -767,13 +806,26 @@ pub(crate) fn build_case(
     if ss <= sum_sq(&z).scale_pow2(PROJECTION_FLOOR_EXP) {
         return Err(degenerate("n_points", "the projected residual vector vanished".to_string()));
     }
-    let factor =
-        (rms * (Hp::from_u64(n as u64) / ss).map_err(&he)?.sqrt().map_err(&he)?).checked_finite().map_err(&he)?;
-    let mut r: Vec<Vec<Hp>> = Vec::with_capacity(n);
-    let mut it = zp.iter();
-    for dirs in &nom.basis {
-        r.push(dirs.iter().map(|_| it.next().copied().unwrap_or(Hp::OVERFLOW) * factor).collect());
-    }
+    // `rms_chosen` is the RMS of the constructed residuals (the requested one for LSNULL).
+    let (r, rms_chosen, stress) = match variant.residuals {
+        Residuals::Fixed => {
+            let factor = (rms * (Hp::from_u64(n as u64) / ss).map_err(&he)?.sqrt().map_err(&he)?)
+                .checked_finite()
+                .map_err(&he)?;
+            let mut r: Vec<Vec<Hp>> = Vec::with_capacity(n);
+            let mut it = zp.iter();
+            for dirs in &nom.basis {
+                r.push(dirs.iter().map(|_| it.next().copied().unwrap_or(Hp::OVERFLOW) * factor).collect());
+            }
+            (r, rms, None)
+        }
+        Residuals::Stress(design) => {
+            let lens: Vec<usize> = nom.basis.iter().map(Vec::len).collect();
+            let built = crate::stress::construct(&qr, &zp, &lens, sol.r, design, &mut cur)
+                .map_err(|fail| fail.into_ls_error(index))?;
+            (built.residuals, built.construction.rms(), Some(built.construction))
+        }
+    };
 
     // Reach: every residual stays within a quarter of the local radius.
     for (j, (rj, lim)) in r.iter().zip(nom.reach.iter()).enumerate() {
@@ -885,7 +937,7 @@ pub(crate) fn build_case(
     let nh = Hp::from_u64(n as u64);
     let centroid = [(sum[0] / nh).map_err(&he)?, (sum[1] / nh).map_err(&he)?, (sum[2] / nh).map_err(&he)?];
     let rms_ref = (sum_sq(&res) / nh).map_err(&he)?.sqrt().map_err(&he)?;
-    let outs = outputs(family, &f_ref, &f_con, centroid, rms_ref, rms).map_err(&he)?;
+    let outs = outputs(family, &f_ref, &f_con, centroid, rms_ref, rms_chosen).map_err(&he)?;
 
     // Points blob and record.
     let points_value = CValue::Obj(BTreeMap::from([
@@ -911,7 +963,23 @@ pub(crate) fn build_case(
         digits: REFERENCE_DIGITS as u32,
     };
     generator.validate().map_err(&he)?;
-    let value = record_value(family, params, index, &generator, &points_digest, &outs, variant).map_err(&he)?;
+    let method = match &stress {
+        None => method_text(
+            variant.name,
+            params.n_points,
+            &format!("rms_m={}", params.rms),
+            params.extent,
+            index,
+            &variant.meta,
+        ),
+        Some(s) => {
+            let meta = format!("{}{}", variant.meta, s.metadata_suffix().map_err(&he)?);
+            let rms_text =
+                format!("rms_base_m={}", s.rms_base().to_decimal_sig(crate::stress::METADATA_DIGITS).map_err(&he)?);
+            method_text(variant.name, params.n_points, &rms_text, params.extent, index, &meta)
+        }
+    };
+    let value = record_value(family, &method, index, &generator, &points_digest, &outs, variant).map_err(&he)?;
     let record = RdlDataset::from_value(&value).map_err(rec_err)?;
     let case = GeneratedCase {
         family,
@@ -925,6 +993,7 @@ pub(crate) fn build_case(
         polish_steps: polish,
         final_grad_norm: g1,
         hessian_margin,
+        stress,
     };
     Ok(Built::Case(Box::new(case), condition))
 }
@@ -1048,7 +1117,7 @@ fn output_value(name: &str, kind: Kind, value: Hp, tu: Hp) -> Result<CValue, HpE
 
 fn record_value(
     family: Family,
-    params: &FamilyParams,
+    method: &str,
     index: u32,
     generator: &GeneratorRecord,
     points_digest: &Digest,
@@ -1070,12 +1139,6 @@ fn record_value(
     if let Some((name, reference, chosen)) = shift_angle {
         outputs.push(output_value(name, Kind::Angle, angle_between(*reference, *chosen)?, floor)?);
     }
-    let method = format!(
-        "{} v{FAMILY_VERSION}: synthetic case; residuals orthogonal to the Jacobian column space at the chosen \
-         solution, coordinates rounded with round16, reference recomputed with hp_refine at {PRECISION_BITS} bits; \
-         n_points={} rms_m={} extent_m={} case={index}{}",
-        variant.name, params.n_points, params.rms, params.extent, variant.meta,
-    );
     let mut rec = BTreeMap::new();
     rec.insert("aim".to_string(), s(family.aim()));
     rec.insert("cross_check".to_string(), CValue::Arr(Vec::new()));
@@ -1105,7 +1168,7 @@ fn record_value(
     rec.insert("licence".to_string(), s(LICENCE));
     rec.insert(
         "provenance".to_string(),
-        CValue::Obj(BTreeMap::from([("method".to_string(), s(&method)), ("source".to_string(), s(variant.source))])),
+        CValue::Obj(BTreeMap::from([("method".to_string(), s(method)), ("source".to_string(), s(variant.source))])),
     );
     rec.insert(
         "reference".to_string(),
