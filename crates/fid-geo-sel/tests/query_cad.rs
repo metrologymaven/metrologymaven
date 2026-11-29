@@ -603,10 +603,7 @@ fn ac4_missing_face_and_mesh_target() {
         ("face_ids", format!(r#"{{"face_ids":{{"body":"{BODY}","ids":["F1"]}}}}"#)),
         ("in_layer", r#"{"in_layer":{"layer":"0190b2c4-0000-7000-8000-000000000b01"}}"#.to_string()),
         ("in_body", format!(r#"{{"in_body":{{"body":"{BODY}"}}}}"#)),
-        (
-            "tangent_grow",
-            format!(r#"{{"tangent_grow":{{"seed":{{"all":{{}}}},"angle":{{"text":"1","unit":"deg"}}}}}}"#),
-        ),
+        ("tangent_grow", r#"{"tangent_grow":{"seed":{"all":{}},"angle":{"text":"1","unit":"deg"}}}"#.to_string()),
     ] {
         let q = format!(r#"{{"v":1,"domain":"triangles","where":{w}}}"#);
         assert_eq!(run(&ev, &mesh, &q), Err(EvalError::DomainMismatch { predicate: pred, domain: Domain::Triangles }));
