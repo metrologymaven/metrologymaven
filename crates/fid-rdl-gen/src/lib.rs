@@ -19,8 +19,8 @@ pub use hp::{
     MAX_REFINE_ITERATIONS, MIN_REFERENCE_DIGITS, PRECISION_BITS,
 };
 pub use ls::{
-    generate, generate_case, Family, FamilyParams, GeneratedCase, LsError, FAMILY_VERSION, MAX_CASES, MAX_POINTS,
-    REFERENCE_DIGITS,
+    check_batch, generate, generate_case, positive_definite_margin, Family, FamilyParams, GeneratedCase, LsError,
+    PdRefusal, FAMILY_VERSION, MAX_CASES, MAX_POINTS, REFERENCE_DIGITS,
 };
 pub use xcheck::{
     finalize, finalize_from_json, finalize_rdl_datasets, CrossCheck, CrossCheckStatus, OracleResultFile, RecordOutput,

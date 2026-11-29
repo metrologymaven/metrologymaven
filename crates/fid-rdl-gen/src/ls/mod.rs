@@ -14,8 +14,9 @@
 //!    of the chosen solution is below `1e-50` (REQ-001);
 //! 5. round every coordinate with [`round16`], recompute the reference with [`hp_refine`]
 //!    from the chosen solution, then take at most [`MAX_POLISH_STEPS`] further Gauss-Newton
-//!    steps (stopping once a step is below `2^-240` of its parameter's scale) and re-check the
-//!    gradient (REQ-002);
+//!    steps (stopping once a step is below `2^-240` of its parameter's scale), re-check the
+//!    gradient, and certify a strict minimum: the Hessian `J^T J + sum r_i Hess(r_i)` must pass
+//!    a Cholesky check (REQ-002, see [`positive_definite_margin`]);
 //! 6. write the record: aim `fit.<primitive>.ls` with the kernel primitive names (`line3`,
 //!    `plane`, `circle3`, `sphere`, `cylinder`, `cone`), the generator record, references
 //!    with [`REFERENCE_DIGITS`] significant digits, their shifts from the chosen solution, and
@@ -30,6 +31,9 @@
 
 mod geom;
 mod qr;
+mod second;
+
+pub use second::{positive_definite_margin, PdRefusal, PIVOT_FLOOR_EXP};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -61,6 +65,11 @@ pub const PRECISION_DIGITS: u32 = 50;
 pub const TEST_UNCERTAINTY_FLOOR: &str = "1e-30";
 /// Largest number of Gauss-Newton polish steps after `hp_refine`.
 pub const MAX_POLISH_STEPS: u32 = 8;
+/// Largest total number of points (`n_cases * n_points`) per [`generate`] call.
+pub const MAX_TOTAL_POINTS: u64 = 1_000_000;
+/// Smallest accepted `rms / extent` (as a decimal; below it the residuals are under the
+/// rounding resolution of the coordinates).
+pub const MIN_RMS_RATIO: &str = "1e-10";
 /// Format tag of the points blob that each record's `inputs` digest names.
 pub const POINTS_FORMAT: &str = "rdl-points/v1";
 /// Licence of every generated record.
@@ -196,6 +205,14 @@ impl FamilyParams {
         if !self.rms.is_finite() || self.rms <= 0.0 || self.rms > self.extent {
             return Err(bad("rms", "rms must be finite, positive and at most extent".to_string()));
         }
+        // Exact comparison rms < 1e-10 * extent in Hp (no binary rounding of the threshold).
+        let below = match (Hp::from_f64(self.rms), Hp::parse_decimal(MIN_RMS_RATIO), Hp::from_f64(self.extent)) {
+            (Ok(r), Ok(t), Ok(e)) => r < t * e,
+            _ => return Err(bad("rms", "rms or extent is not representable".to_string())),
+        };
+        if below {
+            return Err(bad("rms", format!("rms must be at least {MIN_RMS_RATIO} times extent")));
+        }
         Ok(())
     }
 }
@@ -211,6 +228,8 @@ pub enum LsError {
     NotConverged { case: u32, iterations: u32, grad_norm: Hp },
     /// The displaced points do not certify the chosen solution (REQ-001 check failed).
     ConstructionNotOptimal { case: u32, reason: String },
+    /// The Hessian at the reference failed the Cholesky check: not a strict local minimum.
+    HessianNotPositiveDefinite { case: u32, refusal: PdRefusal },
     /// High-precision arithmetic refused an operation.
     Hp { case: u32, error: HpError },
     /// The record failed `rdl-dataset/v1` validation or encoding.
@@ -224,6 +243,7 @@ impl LsError {
             LsError::DegenerateFamilyParams { .. } => "degenerate_family_params",
             LsError::NotConverged { .. } => "hp_not_converged",
             LsError::ConstructionNotOptimal { .. } => "construction_not_optimal",
+            LsError::HessianNotPositiveDefinite { .. } => "hessian_not_positive_definite",
             LsError::Hp { error, .. } => error.code(),
             LsError::Record { .. } => "record_invalid",
         }
@@ -245,6 +265,17 @@ impl fmt::Display for LsError {
             LsError::ConstructionNotOptimal { case, reason } => {
                 write!(f, "construction_not_optimal: case {case}: {reason}")
             }
+            LsError::HessianNotPositiveDefinite { case, refusal } => match refusal {
+                PdRefusal::NotSquare => write!(f, "hessian_not_positive_definite: case {case}: Hessian is not square"),
+                PdRefusal::NonFinite => {
+                    write!(f, "hessian_not_positive_definite: case {case}: Hessian has a non-finite entry")
+                }
+                PdRefusal::Pivot { index, ratio } => write!(
+                    f,
+                    "hessian_not_positive_definite: case {case}: Cholesky pivot {index} is {} of the largest diagonal entry",
+                    ratio.to_decimal_sig(3).unwrap_or_else(|_| "not finite".to_string())
+                ),
+            },
             LsError::Hp { case, error } => write!(f, "case {case}: {error}"),
             LsError::Record { case, error } => {
                 write!(f, "record_invalid: case {case}: {} ({})", error.code(), error.field())
@@ -270,6 +301,7 @@ pub struct GeneratedCase {
     refine: HpCert,
     polish_steps: u32,
     final_grad_norm: Hp,
+    hessian_margin: Hp,
 }
 
 impl GeneratedCase {
@@ -321,24 +353,38 @@ impl GeneratedCase {
     pub fn final_grad_norm(&self) -> Hp {
         self.final_grad_norm
     }
+
+    /// Second-order certificate: the smallest Cholesky pivot of the scaled Hessian at the
+    /// reference over its largest diagonal entry (passed: above `2^PIVOT_FLOOR_EXP`).
+    pub fn hessian_margin(&self) -> Hp {
+        self.hessian_margin
+    }
 }
 
 /// Generates cases `0..n_cases` of `family` for `seed` (`1 <= n_cases <= MAX_CASES`). Fails
 /// closed on the first case that cannot be built; no partial list is returned.
 pub fn generate(family: Family, params: &FamilyParams, seed: u64, n_cases: u32) -> Result<Vec<GeneratedCase>, LsError> {
-    params.validate(family)?;
-    if n_cases == 0 || n_cases > MAX_CASES {
-        return Err(LsError::DegenerateFamilyParams {
-            case: None,
-            field: "n_cases",
-            reason: format!("n_cases must be in 1..={MAX_CASES}, got {n_cases}"),
-        });
-    }
+    check_batch(family, params, n_cases)?;
     let mut out = Vec::new();
     for index in 0..n_cases {
         out.push(generate_case(family, params, seed, index)?);
     }
     Ok(out)
+}
+
+/// The checks [`generate`] makes before building anything: valid parameters,
+/// `1 <= n_cases <= MAX_CASES`, and at most [`MAX_TOTAL_POINTS`] points in total.
+pub fn check_batch(family: Family, params: &FamilyParams, n_cases: u32) -> Result<(), LsError> {
+    params.validate(family)?;
+    let bad = |reason: String| LsError::DegenerateFamilyParams { case: None, field: "n_cases", reason };
+    if n_cases == 0 || n_cases > MAX_CASES {
+        return Err(bad(format!("n_cases must be in 1..={MAX_CASES}, got {n_cases}")));
+    }
+    let total = u64::from(n_cases) * u64::from(params.n_points);
+    if total > MAX_TOTAL_POINTS {
+        return Err(bad(format!("n_cases * n_points must be at most {MAX_TOTAL_POINTS}, got {total}")));
+    }
+    Ok(())
 }
 
 /// Generates case `index` (`< MAX_CASES`) of `family` for `seed`.
@@ -664,6 +710,10 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
     if g1 >= tol50 {
         return Err(LsError::NotConverged { case: index, iterations: cert.iterations + polish, grad_norm: g1 });
     }
+    // Second-order certificate: a strict local minimum, not a saddle Gauss-Newton contracted onto.
+    let hess = second::scaled_hessian(&sol, &rounded, &q, &scales).map_err(&he)?;
+    let hessian_margin = positive_definite_margin(&hess)
+        .map_err(|refusal| LsError::HessianNotPositiveDefinite { case: index, refusal })?;
 
     // Reference outputs.
     let f_ref = feature_at(&sol, &q).map_err(&he)?;
@@ -714,6 +764,7 @@ fn build_case(family: Family, params: &FamilyParams, seed: u64, index: u32) -> R
         refine: cert,
         polish_steps: polish,
         final_grad_norm: g1,
+        hessian_margin,
     })
 }
 

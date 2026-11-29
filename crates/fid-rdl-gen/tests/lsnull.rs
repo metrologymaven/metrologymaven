@@ -8,11 +8,13 @@ use std::sync::OnceLock;
 use fid_canon::CValue;
 use fid_rdl::{CrossOutcome, RdlDataset, Tier, Visibility};
 use fid_rdl_gen::ls::{
-    LICENCE, MAX_EXTENT_M, MAX_POLISH_STEPS, MIN_EXTENT_M, PRECISION_DIGITS, TEST_UNCERTAINTY_FLOOR,
+    LICENCE, MAX_EXTENT_M, MAX_POLISH_STEPS, MAX_TOTAL_POINTS, MIN_EXTENT_M, PIVOT_FLOOR_EXP, PRECISION_DIGITS,
+    TEST_UNCERTAINTY_FLOOR,
 };
 use fid_rdl_gen::{
-    finalize_rdl_datasets, generate, generate_case, CrossCheckStatus, Family, FamilyParams, GeneratedCase, Hp, LsError,
-    OracleResultFile, FAMILY_VERSION, MAX_CASES, MAX_POINTS, REFERENCE_DIGITS,
+    check_batch, finalize_rdl_datasets, generate, generate_case, positive_definite_margin, CrossCheckStatus, Family,
+    FamilyParams, GeneratedCase, Hp, LsError, OracleResultFile, PdRefusal, FAMILY_VERSION, MAX_CASES, MAX_POINTS,
+    REFERENCE_DIGITS,
 };
 use fid_types::Digest;
 
@@ -134,6 +136,9 @@ fn ac1_seed1_records_are_byte_identical_and_valid() {
         assert!(c.construction_grad_norm() < tol);
         assert!(c.refine_cert().grad_norm < tol);
         assert!(c.final_grad_norm() < tol);
+        // Second-order certificate: the scaled Hessian passed the Cholesky check.
+        assert!(c.hessian_margin() > Hp::ONE.scale_pow2(PIVOT_FLOOR_EXP), "{}", rec.id());
+        assert!(c.hessian_margin() <= Hp::ONE);
         assert!((1..=MAX_POLISH_STEPS).contains(&c.polish_steps()));
     }
     assert_eq!(ids.len(), 60);
@@ -437,6 +442,19 @@ fn family_names_aims_and_error_codes() {
     );
     let e = LsError::ConstructionNotOptimal { case: 1, reason: "x".into() };
     assert_eq!((e.code(), e.to_string().as_str()), ("construction_not_optimal", "construction_not_optimal: case 1: x"));
+    let e = LsError::HessianNotPositiveDefinite {
+        case: 6,
+        refusal: PdRefusal::Pivot { index: 2, ratio: Hp::parse_decimal("-0.25").unwrap() },
+    };
+    assert_eq!(e.code(), "hessian_not_positive_definite");
+    assert_eq!(
+        e.to_string(),
+        "hessian_not_positive_definite: case 6: Cholesky pivot 2 is -2.50e-01 of the largest diagonal entry"
+    );
+    let e = LsError::HessianNotPositiveDefinite { case: 6, refusal: PdRefusal::NotSquare };
+    assert_eq!(e.to_string(), "hessian_not_positive_definite: case 6: Hessian is not square");
+    let e = LsError::HessianNotPositiveDefinite { case: 6, refusal: PdRefusal::NonFinite };
+    assert_eq!(e.to_string(), "hessian_not_positive_definite: case 6: Hessian has a non-finite entry");
     let e = LsError::Hp { case: 4, error: fid_rdl_gen::HpError::Singular };
     assert_eq!((e.code(), e.to_string().as_str()), ("hp_singular", "case 4: hp_singular: rank-deficient Jacobian"));
     let e = LsError::Record { case: 5, error: fid_rdl::RdlError::MissingLicence };
@@ -444,4 +462,68 @@ fn family_names_aims_and_error_codes() {
         (e.code(), e.to_string().as_str()),
         ("record_invalid", "record_invalid: case 5: missing_licence (licence)")
     );
+}
+
+fn m(rows: &[&[&str]]) -> Vec<Vec<Hp>> {
+    rows.iter().map(|r| r.iter().map(|v| hp(v)).collect()).collect()
+}
+
+/// The Cholesky check behind the second-order certificate: positive definite matrices pass
+/// with their smallest pivot ratio; indefinite, singular, near-floor, malformed and non-finite
+/// ones are refused with the failing pivot.
+#[test]
+fn second_order_certificate_passes_and_refuses() {
+    assert_eq!(positive_definite_margin(&m(&[&["4", "2"], &["2", "3"]])), Ok(hp("0.5")));
+    assert_eq!(positive_definite_margin(&m(&[&["1"]])), Ok(Hp::ONE));
+    assert_eq!(
+        positive_definite_margin(&m(&[&["1", "0"], &["0", "-1"]])),
+        Err(PdRefusal::Pivot { index: 1, ratio: -Hp::ONE })
+    );
+    assert_eq!(
+        positive_definite_margin(&m(&[&["1", "1"], &["1", "1"]])),
+        Err(PdRefusal::Pivot { index: 1, ratio: Hp::ZERO })
+    );
+    // A saddle with a positive diagonal: the second pivot is 1 - 4 = -3.
+    assert_eq!(
+        positive_definite_margin(&m(&[&["1", "2"], &["2", "1"]])),
+        Err(PdRefusal::Pivot { index: 1, ratio: hp("-3") })
+    );
+    let floor = Hp::ONE.scale_pow2(PIVOT_FLOOR_EXP);
+    let at_floor = vec![vec![Hp::ONE, Hp::ZERO], vec![Hp::ZERO, floor]];
+    assert_eq!(positive_definite_margin(&at_floor), Err(PdRefusal::Pivot { index: 1, ratio: floor }));
+    let above = vec![vec![Hp::ONE, Hp::ZERO], vec![Hp::ZERO, floor.scale_pow2(1)]];
+    assert_eq!(positive_definite_margin(&above), Ok(floor.scale_pow2(1)));
+    assert_eq!(positive_definite_margin(&m(&[&["0"]])), Err(PdRefusal::Pivot { index: 0, ratio: Hp::ZERO }));
+    assert_eq!(positive_definite_margin(&m(&[&["-1"]])), Err(PdRefusal::Pivot { index: 0, ratio: Hp::ZERO }));
+    assert_eq!(positive_definite_margin(&[]), Err(PdRefusal::NotSquare));
+    assert_eq!(positive_definite_margin(&m(&[&["1", "2"]])), Err(PdRefusal::NotSquare));
+    assert_eq!(positive_definite_margin(&[vec![Hp::OVERFLOW]]), Err(PdRefusal::NonFinite));
+}
+
+/// rms below 1e-10 times extent is refused (exact comparison); 1e-10 itself is accepted.
+#[test]
+fn rms_below_1e_10_of_extent_is_refused() {
+    let at = FamilyParams { n_points: 20, rms: 1e-10, extent: 1.0 };
+    // The binary64 nearest 1e-10 is just above 1e-10, so it is accepted and builds.
+    generate_case(Family::Sphere, &at, 1, 0).unwrap();
+    let below = FamilyParams { rms: f64::from_bits(1e-10f64.to_bits() - 1), ..at };
+    assert_eq!(
+        degenerate(generate_case(Family::Sphere, &below, 1, 0)),
+        (None, "rms", "rms must be at least 1e-10 times extent".to_string())
+    );
+    let tiny = FamilyParams { rms: 1e-12, ..Family::Line.default_params() };
+    assert_eq!(degenerate(generate(Family::Line, &tiny, 1, 1)).1, "rms");
+}
+
+/// At most 1 000 000 points per generate call; the refusal comes before anything is built.
+#[test]
+fn total_points_per_call_are_capped() {
+    assert_eq!(MAX_TOTAL_POINTS, 1_000_000);
+    let p = FamilyParams { n_points: MAX_POINTS, ..Family::Plane.default_params() };
+    check_batch(Family::Plane, &p, 1000).unwrap();
+    let want = (None, "n_cases", "n_cases * n_points must be at most 1000000, got 1001000".to_string());
+    assert_eq!(degenerate(check_batch(Family::Plane, &p, 1001)), want);
+    assert_eq!(degenerate(generate(Family::Plane, &p, 1, 1001)), want);
+    let q = FamilyParams { n_points: 100, ..p };
+    check_batch(Family::Plane, &q, MAX_CASES).unwrap();
 }
