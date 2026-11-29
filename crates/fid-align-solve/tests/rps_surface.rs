@@ -13,6 +13,9 @@
 //! - The tie, the search-length boundary and the refusals are hand-labelled from the leaf's
 //!   rules on a unit square of two triangles.
 //! - AC-4: the same run on 1, 3 and 8 threads, compared bit for bit.
+//!
+//! The build is partial: AC-1 is met only with a caller-tightened change threshold; at the
+//! loop's default threshold the gap is pinned (`ac1_gap_at_default_threshold_is_pinned`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_align_solve::{
@@ -35,7 +38,8 @@ type M3 = [[f64; 3]; 3];
 const LOCKED_TOL: f64 = 1e-9;
 /// Pose entries and deviations against the exact construction.
 const EXACT_TOL: f64 = 1e-12;
-/// The change threshold of the fixture runs (the default 1e-6 m stops before AC-1's 1e-9 m).
+/// The caller-tightened change threshold of the fixture runs. The default 1e-6 m stops before
+/// AC-1's 1e-9 m on this panel (pinned in `ac1_gap_at_default_threshold_is_pinned`).
 const THRESHOLD: f64 = 1e-13;
 
 // ------------------------------------------------------------------ a small JSON reader
@@ -400,8 +404,12 @@ fn fingerprint(out: &VectorOutput) -> String {
 
 // ------------------------------------------------------------------ AC-1
 
+/// AC-1 with a caller-tightened change threshold (1e-13 m): this shows the provider and loop
+/// reach AC-1's 1e-9 m when the caller tightens the threshold. It does not meet AC-1 as
+/// written (that names no threshold, so the defaults apply: see
+/// `ac1_gap_at_default_threshold_is_pinned`).
 #[test]
-fn ac1_panel_converges_to_the_known_transform() {
+fn ac1_panel_converges_with_a_tightened_threshold() {
     let p = panel();
     assert_eq!(p.points.len(), 10);
     assert_eq!(p.points.iter().filter(|q| q.locked).count(), 8);
@@ -738,4 +746,37 @@ fn provider_errors_are_attributed_to_their_point() {
     let last = provider.last_evaluation().unwrap();
     assert!(last.results()[..3].iter().all(|r| r.is_ok()));
     assert_eq!(last.refused(), 1);
+}
+
+/// AC-1 gap at the loop's default parameters (the build is partial): AC-1 names no change
+/// threshold, so it applies with `VectorParams::DEFAULT` (1e-6 m, REQ-ALN.RPS.VECTOR-003).
+/// On this panel the run stops `converged` after three solves (last change about 4.3e-8 m)
+/// while the counterparts are still sliding along the skin facets, and point s4's locked
+/// deviation is about -2.14e-9 m: above AC-1's 1e-9 m. This test pins that gap; the conflict
+/// between the 1e-6 m default and REQ-ALN.RPS.VECTOR-005's 1e-9 m is recorded in the Open
+/// questions of ALN.RPS.VECTOR.
+#[test]
+fn ac1_gap_at_default_threshold_is_pinned() {
+    let p = panel();
+    let target = SignTarget::new(MeshTarget::new(&p.mesh, &p.bvh).unwrap()).unwrap();
+    let provider =
+        SurfaceProvider::new(MeasuredSource::Mesh(&target), frame(), &p.points, &SurfaceParams::DEFAULT).unwrap();
+    assert_eq!(provider.provisional(), vec![SurfaceProvisional::DefaultSearchLength]);
+    let out = solve_vector_points(&p.points, &provider, &VectorParams::DEFAULT, &Rigid::IDENTITY).unwrap();
+    assert_eq!(out.status(), VectorStatus::Converged);
+    assert_eq!(out.last_iteration(), 3);
+    let last = out.iterations().last().unwrap().max_change_m.unwrap();
+    assert!((1e-8..VectorParams::DEFAULT.threshold_m()).contains(&last), "last change {last:e}");
+    let mut worst = (0usize, 0.0f64);
+    for (i, (r, q)) in out.points().iter().zip(&p.points).enumerate() {
+        if q.locked {
+            let d = r.deviation_m.unwrap().abs();
+            if d > worst.1 {
+                worst = (i, d);
+            }
+        }
+    }
+    assert_eq!(p.points[worst.0].name, "s4");
+    assert!(worst.1 > LOCKED_TOL, "AC-1 is not met at the defaults: {:e} m", worst.1);
+    assert!(worst.1 < 1e-8, "the gap is small: {:e} m", worst.1);
 }

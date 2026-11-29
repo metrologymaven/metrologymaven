@@ -9,8 +9,6 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
-built_in: [fid-align-solve]
-built_pr: 701
 satisfies: [REQ-ALN.RPS.VECTOR-001, REQ-ALN.RPS.VECTOR-002]
 covers: []
 depends_on: [ALN.RPS.VECTOR.LOOP, GEO.DIST, GEO.TYPES.MESH, GEO.FRAME.XFORM]
@@ -68,12 +66,13 @@ The `DeviationProvider` for scan data: under the current pose, each vector point
 ## Open questions
 
 - REQ-ALN.RPS.VECTOR-002 says "first intersection"; this leaf reads it as nearest along the line (either sign), which is what GEO.DIST.BATCH offers. Phase P1b follows GEO.DIST.BATCH and scan-to-CAD (P1b).
+- **Build status (partial, `built_in` not set):** the provider is built in `fid-align-solve` (`rps_surface`, PR 701). AC-2, AC-3 and AC-4 are met. AC-1 is open: AC-1 names no change threshold, so it applies with the loop's defaults (1e-6 m), and at the defaults the fixture run stops `converged` after three solves with point s4's locked deviation at about -2.14e-9 m, above 1e-9 m (pinned by `ac1_gap_at_default_threshold_is_pinned`). With a caller-tightened threshold of 1e-13 m the same run meets 1e-9 m (`ac1_panel_converges_with_a_tightened_threshold`). The conflict between REQ-ALN.RPS.VECTOR-003's default and REQ-ALN.RPS.VECTOR-005 is recorded in ALN.RPS.VECTOR's Open questions; AC-1 closes when the spec names the threshold or tightens the default.
 - Build notes (fid-align-solve `rps_surface`, deviations from the Design stated here):
   - The constructor is `SurfaceProvider::new(source: MeasuredSource, data_frame: FrameRef, points, params: &SurfaceParams)`. `MeasuredSource` is `Mesh(&SignTarget)` or `Cloud(&PointSet)`, so REQ-003 can be refused at construction. `data_frame` is what `frame_mismatch` is checked against. `SurfaceParams` holds the search length (default 5 mm, recorded as `default_unverified` and listed by `provisional()`, D-045) and the thread count of REQ-005.
   - GEO.DIST.BATCH's `project_batch` takes one direction for all points, but every vector point has its own. The provider therefore calls the mesh target's per-line directional projection, the same pinned rule 4, from its own deterministic block queue, once per distinct pose. It adds an additive `SignTarget::project_along_ties` to fid-geo-dist, so the number of exact ties broken by the lowest-index rule (REQ-004) is reported per hit (`SurfaceHit::ties`, `last_evaluation()`).
   - "Within the search length" is inclusive: a nearest intersection exactly at the search length is a hit.
   - Added refusals (none displaces a listed one): `empty_mesh`, `no_points`, `input_limit`, `invalid_surface_source` (`not_a_surface`, `mixed_surfaces`: one provider serves one surface ID), `nan_input`, `zero_vector`, `search_length_below_resolution` (below the larger of 1e-15 m and 2^-44 times the largest nominal or vertex coordinate magnitude, the loop's floors; 2^-44 is [unverified]) and `invalid_threads`. Run-time refusals go to the loop as provider errors attributed to their point: `line_not_finite`, GEO.DIST's own codes (for example `query_out_of_range`), `point_out_of_range`.
-  - Proposal for AC-1: state the change threshold. The fixture run uses 1e-13 m. With the default 1e-6 m, the loop can stop with locked deviations above 1e-9 m, because counterparts on a tessellated curved skin slide along the facets and settle geometrically, not in one step.
+  - Proposal for AC-1: state the change threshold (or tighten the default for surface sources). With the default 1e-6 m the loop stops with locked deviations above 1e-9 m, because counterparts on a tessellated curved skin slide along the facets and settle geometrically, not in one step.
   - AC-1 tessellation budget: the fixture (`fixtures/aln/rps/vector/panel_mesh.json`, `make_panel_mesh.py`) puts the locked skin points on mesh vertices, so the tessellation error is zero at those points. An unlocked point inside a skin facet shows the chord offset (1/2048 m) as its deviation.
   - Untested, unreachable paths: `empty_mesh` (the hierarchy, and so a `SignTarget`, cannot be built for a mesh with no triangles); `numeric` (vertices and nominal positions are finite by then); `worker_failed` (no worker can panic or poison the queue lock); `allocation_failed`; `internal` (the `no_intersection` reason is always valid); `point_out_of_range` inside a batch (slots match the points).
   - The performance budget is not measured [unverified].
