@@ -23,8 +23,12 @@
 //! inputs and `$param:<name>` operator parameters, prefixes every node ID with
 //! `<instance_id>.`, and validates the resulting [`UncertaintyModel`] through
 //! `fid_kunc::model::validate` (`contributor_invalid { findings }`).
+//!
+//! Shipped contributors: [`stylus`] (`uc:stylus-qual@1.0.0`, spec node
+//! `UNC.MODEL.CONTRIB.STYLUS`).
 
 pub mod command;
+pub mod stylus;
 
 pub use command::{
     cli_params, declarations, invoke_cli, invoke_mcp, list_contributor, mcp_params, show_contributor, ContribCall,
