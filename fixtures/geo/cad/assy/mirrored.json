@@ -1,0 +1,190 @@
+{
+ "description": "GEO.CAD.ASSY.FLAT AC-2: a mirror placement (m1) and scale (1, 1, 2) (m2) are rejected; m3 is placed, and m4/m5 (a mirror inside a mirror, a proper rotation) is placed; node 3 is unreachable",
+ "license": "CC-BY-4.0",
+ "root": 0,
+ "nodes": [
+  {
+   "assembly": [
+    {
+     "label": "m1",
+     "target": 1,
+     "placement": {
+      "parts": {
+       "rotation": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "translation": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "scale": [
+        1.0,
+        1.0,
+        -1.0
+       ]
+      }
+     }
+    },
+    {
+     "label": "m2",
+     "target": 1,
+     "placement": {
+      "parts": {
+       "rotation": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "translation": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "scale": [
+        1.0,
+        1.0,
+        2.0
+       ]
+      }
+     }
+    },
+    {
+     "label": "m3",
+     "target": 1,
+     "placement": {
+      "matrix4": [
+       [
+        0.0,
+        -1.0,
+        0.0,
+        1.0
+       ],
+       [
+        1.0,
+        0.0,
+        0.0,
+        2.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0,
+        3.0
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     }
+    },
+    {
+     "label": "m4",
+     "target": 2,
+     "placement": {
+      "matrix4": [
+       [
+        -1.0,
+        0.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0,
+        0.5
+       ],
+       [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "body": "a1000000000000000000000000000001"
+  },
+  {
+   "assembly": [
+    {
+     "label": "m5",
+     "target": 1,
+     "placement": {
+      "parts": {
+       "rotation": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "translation": [
+        0.25,
+        0.0,
+        0.0
+       ],
+       "scale": [
+        1.0,
+        -1.0,
+        1.0
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "body": "a1000000000000000000000000000003"
+  }
+ ]
+}

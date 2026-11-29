@@ -24,6 +24,12 @@
 //! definition entity's ID); the sorted two-way [`InstanceIndex`]; and [`InstanceView`], the
 //! definition geometry plus the instance frame, never a transformed copy.
 //!
+//! Implemented leaf: `GEO.CAD.ASSY.FLAT` (see [`assy::flat`]): [`flatten`], an assembly tree
+//! turned into a [`FlattenPlan`] with one placed instance and one frame per path from the root
+//! to a body occurrence, the placements composed along the path in a pinned order, and every
+//! composed placement that is not rigid or a uniform similarity rejected with its reason
+//! ([`classify_placement`]).
+//!
 //! Implemented leaf: `GEO.CAD.TOPO.VALID` (see [`topo::valid`]): [`validate`], every defect
 //! of a built body (open or self-intersecting loops, dangling and non-manifold edges,
 //! inconsistent orientation, edge curves off their surfaces, pcurve disagreement, PCURVE
@@ -48,8 +54,10 @@ pub mod tess;
 pub mod topo;
 
 pub use assy::{
-    AssyModelError, BodyId, Instance, InstanceEntityId, InstanceId, InstanceIndex, InstanceIx, InstancePath,
-    InstanceView, ASSY_NAMESPACE, MAX_INSTANCE_ENTITIES, MAX_PATH_DEPTH,
+    classify_placement, flatten, flatten_with, AsmNode, AssemblyTree, AssyModelError, BodyId, EmptyReason, FlatError,
+    FlattenLimits, FlattenPlan, FrameParent, FrameSpec, Instance, InstanceEntityId, InstanceId, InstanceIndex,
+    InstanceIx, InstancePath, InstanceView, Occurrence, Placement, PlacementError, PlacementReason, Rejected,
+    ASSY_NAMESPACE, MAX_INSTANCE_ENTITIES, MAX_PATH_DEPTH,
 };
 pub use nominal::{
     map_edge, map_face, map_vertex, DirectError, DirectResult, Extent, Material, Method, NominalElement, NominalKind,
