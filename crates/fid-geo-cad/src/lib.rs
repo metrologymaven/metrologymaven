@@ -53,6 +53,13 @@
 //! face sense and extents from the boundary in closed form; NURBS gives `NotAnalytic` and an
 //! ellipse `UnsupportedKind`, never an approximation.
 //!
+//! Implemented leaf: `GEO.CAD.NOMINAL.RECOG` (see [`nominal::recog`]): [`recognise_face`] and
+//! [`recognise_edge`], NURBS faces and edges recognised as planes, spheres, cylinders, cones,
+//! tori, lines or circles when every sample of a fixed grid (and 33 per boundary edge) lies
+//! within the tolerance of a candidate built from the centre sample's curvature, tried in a fixed
+//! order; otherwise a typed `NotRecognised` with the best deviation, never an approximate
+//! primitive. Analytic geometry returns DIRECT's result unchanged.
+//!
 //! The commands (`GEO.CAD.TOPO.CMD`) are another leaf.
 
 pub mod assy;
@@ -67,8 +74,9 @@ pub use assy::{
     ASSY_NAMESPACE, MAX_INSTANCE_ENTITIES, MAX_PATH_DEPTH,
 };
 pub use nominal::{
-    map_edge, map_face, map_vertex, DirectError, DirectResult, Extent, Material, Method, NominalElement, NominalKind,
-    NominalParams, UnsupportedKind,
+    map_edge, map_face, map_vertex, recognise_edge, recognise_face, CandidateTrial, DirectError, DirectResult, Extent,
+    Material, Method, NominalElement, NominalKind, NominalParams, RecogError, RecogParams, RecogReport, Recogniser,
+    Recognition, SampleRef, Skip, TieNote, Trial, TubeChoice, UnsupportedKind,
 };
 pub use tess::{
     mesh_face, sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess,
