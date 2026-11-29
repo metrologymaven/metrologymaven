@@ -1,0 +1,88 @@
+{
+ "description": "GEO.CAD.TESS.FACE expectations, hand-labelled from the spec rules (see make_face_fixtures.py). Do not edit.",
+ "license": "CC-BY-4.0",
+ "chordal_m": 1e-05,
+ "angular_rad": 0.2,
+ "vertex_on_surface_m": 1e-09,
+ "analytic_set": {
+  "cube": {
+   "meshed": [
+    "f-xhi",
+    "f-xlo",
+    "f-yhi",
+    "f-ylo",
+    "f-zhi",
+    "f-zlo"
+   ],
+   "failed": {}
+  },
+  "cube_reversed": {
+   "meshed": [
+    "f-xhi",
+    "f-xlo",
+    "f-yhi",
+    "f-ylo",
+    "f-zhi",
+    "f-zlo"
+   ],
+   "failed": {}
+  },
+  "washer": {
+   "meshed": [
+    "f-bottom",
+    "f-inner-cyl",
+    "f-outer-cyl",
+    "f-top"
+   ],
+   "failed": {}
+  },
+  "washer_reversed": {
+   "meshed": [
+    "f-bottom",
+    "f-inner-cyl",
+    "f-outer-cyl",
+    "f-top"
+   ],
+   "failed": {}
+  },
+  "sphere": {
+   "meshed": [
+    "f-sphere"
+   ],
+   "failed": {}
+  },
+  "torus": {
+   "meshed": [],
+   "failed": {
+    "f-torus": {
+     "reason": "Trim",
+     "undecidable": "DoublyPeriodicSeam"
+    }
+   }
+  },
+  "plate_offset": {
+   "meshed": [],
+   "failed": {
+    "f-plate": {
+     "reason": "Trim",
+     "undecidable": "PcurveFailed"
+    }
+   }
+  }
+ },
+ "ac2": {
+  "body": "washer",
+  "faces": [
+   "f-bottom",
+   "f-top"
+  ],
+  "hole_radius_m": 0.008,
+  "outer_radius_m": 0.02
+ },
+ "ac3": {
+  "min_angle_deg": 5.0
+ },
+ "ac4": {
+  "reason": "SelfIntersectingBoundary"
+ }
+}

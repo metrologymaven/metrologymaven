@@ -343,7 +343,7 @@ impl<'a> Surf<'a> {
 
     /// Analytic surfaces take any unwrapped value; a NURBS surface's periodic coordinates are
     /// reduced into its domain first.
-    fn param(&self, uv: [f64; DIM]) -> [f64; DIM] {
+    pub(crate) fn param(&self, uv: [f64; DIM]) -> [f64; DIM] {
         match self {
             Surf::A(_) => uv,
             Surf::N(n) => {

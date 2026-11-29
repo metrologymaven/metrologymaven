@@ -1,0 +1,701 @@
+//! GEO.CAD.TESS.FACE acceptance tests. Fixtures: `fixtures/geo/cad/tess/analytic_set/` (from
+//! `make_tess_fixtures.py`), `stretched_patch.json`, `bowtie_loop.json` and the hand-labelled
+//! `face_expected.json` (from `make_face_fixtures.py`). Every geometric check here is written
+//! independently of the crate: closed-form distances and normals from the fixture scripts'
+//! surface parameters, polygon areas by the shoelace formula, angles from dot and cross
+//! products.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::J;
+use fid_geo_cad::{
+    classify_uv, derive_pcurves, mesh_face, tessellate_edges, Body, BodyBuilder, CurveDef, CurveParams, EdgeTess,
+    EdgeTessParams, EntityIx, FaceFailReason, FaceIx, FaceMesh, FaceMeshParams, FaceNote, Frame, Label, Pcurves, Sense,
+    SurfaceDef, SurfaceParams, TopologyId, TrimClass, TrimError, TrimIndex, Undecidable, UvError, VertexRef,
+    DEFAULT_TOL_M,
+};
+
+const SET: &str = "../tess/analytic_set/";
+const TESS: &str = "../tess/";
+
+fn expected() -> J {
+    common::load(&format!("{TESS}face_expected.json"))
+}
+
+struct Run {
+    script: J,
+    body: Body,
+    pc: Pcurves,
+    et: EdgeTess,
+}
+
+fn run_script(script: J) -> Run {
+    let body = common::builder(&script).build().unwrap();
+    let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+    let e = expected();
+    let p = EdgeTessParams::new(e.get("chordal_m").f(), e.get("angular_rad").f()).unwrap();
+    let et = tessellate_edges(&body, &pc, &p).unwrap();
+    Run { script, body, pc, et }
+}
+
+fn analytic(name: &str) -> Run {
+    run_script(common::load(&format!("{SET}{name}.json")))
+}
+
+fn tess_fixture(name: &str) -> Run {
+    run_script(common::load(&format!("{TESS}{name}.json")))
+}
+
+fn params() -> FaceMeshParams {
+    FaceMeshParams::new(expected().get("chordal_m").f()).unwrap()
+}
+
+fn face_ix(b: &Body, label: &str) -> FaceIx {
+    match b.lookup(&TopologyId::Imported(Label::new(label).unwrap())) {
+        Some(EntityIx::Face(f)) => f,
+        other => panic!("{label}: {other:?}"),
+    }
+}
+
+fn mesh(r: &Run, label: &str, p: &FaceMeshParams) -> Result<FaceMesh, fid_geo_cad::FaceFailed> {
+    mesh_face(&r.body, &r.pc, &r.et, face_ix(&r.body, label), p)
+}
+
+/// The fixture script's face entry with this label.
+fn face_script<'a>(r: &'a Run, label: &str) -> &'a J {
+    r.script.get("faces").arr().iter().find(|f| f.label() == Some(label)).unwrap()
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn norm(a: [f64; 3]) -> f64 {
+    dot(a, a).sqrt()
+}
+
+fn unit(a: [f64; 3]) -> [f64; 3] {
+    let n = norm(a);
+    [a[0] / n, a[1] / n, a[2] / n]
+}
+
+/// Closed-form distance from `p` to the fixture's analytic surface, and its outward unit
+/// normal at the foot (by the face sense).
+fn analytic_check(surface: &J, sense: &str, p: [f64; 3]) -> (f64, [f64; 3]) {
+    let o = surface.get("origin").v3();
+    let z = unit(surface.get("axis").v3());
+    let s = if sense == "same" { 1.0 } else { -1.0 };
+    let d = sub(p, o);
+    match surface.get("type").str() {
+        "plane" => (dot(d, z).abs(), [s * z[0], s * z[1], s * z[2]]),
+        "cylinder" => {
+            let h = dot(d, z);
+            let radial = sub(d, [h * z[0], h * z[1], h * z[2]]);
+            let rr = norm(radial);
+            let n = unit(radial);
+            ((rr - surface.get("radius").f()).abs(), [s * n[0], s * n[1], s * n[2]])
+        }
+        "sphere" => {
+            let n = unit(d);
+            ((norm(d) - surface.get("radius").f()).abs(), [s * n[0], s * n[1], s * n[2]])
+        }
+        t => panic!("no closed form for {t}"),
+    }
+}
+
+fn xyz(r: &Run, m: &FaceMesh, v: u64) -> [f64; 3] {
+    match m.verts()[v as usize] {
+        VertexRef::Boundary { index, .. } => r.et.points[index as usize],
+        VertexRef::Interior { xyz, .. } => xyz,
+    }
+}
+
+/// The TESS.EDGE segments of one face as shared-index pairs, with how many coedges of the
+/// face carry each (a seam edge's segments appear once per chart side).
+fn face_segments(r: &Run, f: FaceIx) -> BTreeMap<(u64, u64), usize> {
+    let mut out = BTreeMap::new();
+    for &lx in r.body.face(f).unwrap().loops() {
+        for &cx in r.body.r#loop(lx).unwrap().coedges() {
+            let ix = &r.et.coedges[cx.index()].vertex_ix;
+            for w in ix.windows(2) {
+                let k = if w[0] < w[1] { (w[0], w[1]) } else { (w[1], w[0]) };
+                *out.entry(k).or_insert(0) += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Triangle edges between two boundary vertices, as shared-index pairs, counted.
+fn boundary_edges(m: &FaceMesh) -> BTreeMap<(u64, u64), usize> {
+    let mut out = BTreeMap::new();
+    for t in m.tris() {
+        for k in 0..3 {
+            let (a, b) = (m.verts()[t[k] as usize], m.verts()[t[(k + 1) % 3] as usize]);
+            if let (VertexRef::Boundary { index: ia, .. }, VertexRef::Boundary { index: ib, .. }) = (a, b) {
+                let key = if ia < ib { (ia, ib) } else { (ib, ia) };
+                *out.entry(key).or_insert(0) += 1;
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- AC-1
+
+/// AC-1: every face the spec rules let be meshed is meshed at t = 1e-5 m: interior vertices
+/// within 1e-9 m of the closed-form surface, every TESS.EDGE segment an edge of exactly one
+/// triangle (per chart side), every centroid Inside, every normal outward. The torus fails
+/// closed (GEO.CAD.TOPO.TRIM cannot decide a seamed doubly periodic face): the AC-1 gap the
+/// leaf records under Open questions.
+#[test]
+fn ac1_analytic_set() {
+    let e = expected();
+    let on_surface = e.get("vertex_on_surface_m").f();
+    for (name, want) in e.get("analytic_set").obj() {
+        let r = analytic(name);
+        for lab in want.get("meshed").arr() {
+            let lab = lab.str();
+            let f = face_ix(&r.body, lab);
+            let m = mesh(&r, lab, &params()).unwrap_or_else(|err| panic!("{name} {lab}: {err}"));
+            assert_eq!(m.face(), r.body.face(f).unwrap().id(), "REQ-004");
+            let fs = face_script(&r, lab);
+            let (surface, sense) = (fs.get("surface"), fs.get("sense").str());
+            // REQ-001: interior vertices on the exact surface.
+            let mut interior = 0;
+            for v in m.verts() {
+                if let VertexRef::Interior { xyz, .. } = v {
+                    let (d, _) = analytic_check(surface, sense, *xyz);
+                    assert!(d <= on_surface, "{name} {lab}: interior vertex {d:e} m off the surface");
+                    interior += 1;
+                }
+            }
+            assert_eq!(interior, m.checks().interior_vertices, "{name} {lab}");
+            // REQ-002: every segment exactly once per chart side.
+            let want_segs = face_segments(&r, f);
+            let got = boundary_edges(&m);
+            for (k, n) in &want_segs {
+                assert_eq!(got.get(k), Some(n), "{name} {lab}: segment {k:?}");
+            }
+            let n_segs: usize = want_segs.values().sum();
+            assert_eq!(m.checks().boundary_segments, n_segs, "{name} {lab}");
+            // REQ-003: centroids Inside and normals outward (checked from outside).
+            let idx = TrimIndex::build(&r.body, &r.pc, f).unwrap();
+            for t in m.tris() {
+                let uv: Vec<[f64; 2]> = t.iter().map(|&v| m.verts()[v as usize].uv()).collect();
+                let c = [(uv[0][0] + uv[1][0] + uv[2][0]) / 3.0, (uv[0][1] + uv[1][1] + uv[2][1]) / 3.0];
+                assert_eq!(classify_uv(&idx, c[0], c[1], DEFAULT_TOL_M).unwrap(), TrimClass::Inside, "{name} {lab}");
+                let p = [xyz(&r, &m, t[0]), xyz(&r, &m, t[1]), xyz(&r, &m, t[2])];
+                let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+                let g = [
+                    (p[0][0] + p[1][0] + p[2][0]) / 3.0,
+                    (p[0][1] + p[1][1] + p[2][1]) / 3.0,
+                    (p[0][2] + p[1][2] + p[2][2]) / 3.0,
+                ];
+                let (_, outward) = analytic_check(surface, sense, g);
+                assert!(dot(n, outward) > 0.0, "{name} {lab}: triangle {t:?} faces inward");
+            }
+            assert_eq!(m.checks().centroids_inside, m.tris().len());
+            assert_eq!(m.checks().orientations, m.tris().len());
+        }
+        for (lab, why) in want.get("failed").obj() {
+            let err = mesh(&r, lab, &params()).unwrap_err();
+            assert_eq!(err.reason.code(), why.get("reason").str(), "{name} {lab}");
+            match err.reason {
+                FaceFailReason::Trim(TrimError::Undecidable(u)) => {
+                    assert_eq!(u.code(), why.get("undecidable").str(), "{name} {lab}")
+                }
+                other => panic!("{name} {lab}: {other:?}"),
+            }
+            assert_eq!(err.id.as_ref(), Some(r.body.face(face_ix(&r.body, lab)).unwrap().id()));
+        }
+    }
+}
+
+/// The sphere: seeds where it is curved, poles handled (two chart points of one vertex).
+#[test]
+fn sphere_notes_and_seeds() {
+    let r = analytic("sphere");
+    let m = mesh(&r, "f-sphere", &params()).unwrap();
+    let s = m.seeds();
+    // kappa = 1 / r for r = 15 mm (the grid's regular samples).
+    assert!((s.kappa - 1.0 / 0.015).abs() <= 1e-9 * s.kappa, "{}", s.kappa);
+    assert!(s.used > 1000 && s.used <= s.planned - s.dropped_near_boundary, "{s:?}");
+    assert!(m.notes().iter().any(|n| matches!(n, FaceNote::PoleTrianglesDropped { count } if *count >= 2)));
+    // A metric power of two within sqrt(2) of |S_u| = |S_v| = r at the equator.
+    for f in m.metric() {
+        assert!(f / 0.015 < 2f64.sqrt() && 0.015 / f <= 2f64.sqrt(), "{f}");
+    }
+}
+
+// ---------------------------------------------------------------- AC-2
+
+/// AC-2: the washer's planar annuli have no triangle in the hole, and their triangles cover
+/// exactly the outer polygon minus the hole polygon (shoelace areas of the edge samples).
+#[test]
+fn ac2_holes_are_empty() {
+    let e = expected();
+    let ac2 = e.get("ac2");
+    let r = analytic(ac2.get("body").str());
+    let r_in = ac2.get("hole_radius_m").f();
+    for lab in ac2.get("faces").arr() {
+        let lab = lab.str();
+        let f = face_ix(&r.body, lab);
+        let m = mesh(&r, lab, &params()).unwrap();
+        // The loops' sample polygons in the xy plane.
+        let mut polys: Vec<Vec<[f64; 2]>> = Vec::new();
+        for &lx in r.body.face(f).unwrap().loops() {
+            let mut poly = Vec::new();
+            for &cx in r.body.r#loop(lx).unwrap().coedges() {
+                for &ix in &r.et.coedges[cx.index()].vertex_ix {
+                    let p = r.et.points[ix as usize];
+                    if poly.last() != Some(&[p[0], p[1]]) {
+                        poly.push([p[0], p[1]]);
+                    }
+                }
+            }
+            if poly.first() == poly.last() {
+                poly.pop();
+            }
+            polys.push(poly);
+        }
+        let shoelace = |p: &[[f64; 2]]| -> f64 {
+            let mut a = 0.0;
+            for k in 0..p.len() {
+                let (q, w) = (p[k], p[(k + 1) % p.len()]);
+                a += q[0] * w[1] - w[0] * q[1];
+            }
+            (a / 2.0).abs()
+        };
+        let radius = |p: &[[f64; 2]]| {
+            let mut r = 0.0;
+            for q in p {
+                let d = (q[0] * q[0] + q[1] * q[1]).sqrt();
+                if d > r {
+                    r = d;
+                }
+            }
+            r
+        };
+        let (outer, hole): (Vec<_>, Vec<_>) = polys.iter().partition(|p| radius(p) > 1.5 * r_in);
+        assert_eq!((outer.len(), hole.len()), (1, 1), "{lab}");
+        let hole = hole[0];
+        let want = shoelace(outer[0]) - shoelace(hole);
+        let mut got = 0.0;
+        for t in m.tris() {
+            let p = [xyz(&r, &m, t[0]), xyz(&r, &m, t[1]), xyz(&r, &m, t[2])];
+            got += norm(cross(sub(p[1], p[0]), sub(p[2], p[0]))) / 2.0;
+            // No centroid inside the hole polygon (convex, either orientation).
+            let g = [(p[0][0] + p[1][0] + p[2][0]) / 3.0, (p[0][1] + p[1][1] + p[2][1]) / 3.0];
+            let mut signs = (0, 0);
+            for k in 0..hole.len() {
+                let (a, b) = (hole[k], hole[(k + 1) % hole.len()]);
+                let o = (b[0] - a[0]) * (g[1] - a[1]) - (b[1] - a[1]) * (g[0] - a[0]);
+                if o > 0.0 {
+                    signs.0 += 1;
+                } else {
+                    signs.1 += 1;
+                }
+            }
+            assert!(signs.0 > 0 && signs.1 > 0, "{lab}: triangle {t:?} lies in the hole");
+        }
+        assert!((got - want).abs() <= 1e-12 * want, "{lab}: area {got:e} vs {want:e}");
+    }
+}
+
+// ---------------------------------------------------------------- AC-3
+
+/// AC-3: the 1:1000 stretched NURBS patch gives no 3-D angle below 5 degrees; the metric
+/// chart's powers of two undo the aspect.
+#[test]
+fn ac3_stretched_patch_has_no_slivers() {
+    let e = expected();
+    let min_deg = e.get("ac3").get("min_angle_deg").f();
+    let r = tess_fixture("stretched_patch");
+    let m = mesh(&r, "f-patch", &params()).unwrap();
+    assert!(m.tris().len() > 50, "{}", m.tris().len());
+    assert!(m.seeds().used > 10, "{:?}", m.seeds());
+    let [su, sv] = m.metric();
+    assert!(sv / su > 500.0 && sv / su < 2000.0, "{su} {sv}");
+    let mut worst = f64::INFINITY;
+    for t in m.tris() {
+        let p = [xyz(&r, &m, t[0]), xyz(&r, &m, t[1]), xyz(&r, &m, t[2])];
+        for k in 0..3 {
+            let (a, b) = (sub(p[(k + 1) % 3], p[k]), sub(p[(k + 2) % 3], p[k]));
+            let ang = norm(cross(a, b)).atan2(dot(a, b)).to_degrees();
+            if ang < worst {
+                worst = ang;
+            }
+        }
+    }
+    assert!(worst >= min_deg, "smallest angle {worst} degrees");
+    // Interior vertices are S(u, v) of the patch (REQ-001), evaluated independently of the
+    // mesher through the fixture's own control net by de Boor's recurrence on the clamped
+    // Bezier patch (degree 3, one span): Bernstein weights in u / 1000 and v.
+    let s = face_script(&r, "f-patch").get("surface");
+    let ctrl: Vec<[f64; 3]> = s.get("ctrl").arr().iter().map(J::v3).collect();
+    let bern = |t: f64| [(1.0 - t).powi(3), 3.0 * t * (1.0 - t).powi(2), 3.0 * t * t * (1.0 - t), t.powi(3)];
+    for v in m.verts() {
+        if let VertexRef::Interior { uv, xyz } = v {
+            let (bu, bv) = (bern(uv[0] / 1000.0), bern(uv[1]));
+            let mut q = [0.0; 3];
+            for i in 0..4 {
+                for j in 0..4 {
+                    let w = bu[i] * bv[j];
+                    for (qc, pc) in q.iter_mut().zip(&ctrl[i * 4 + j]) {
+                        *qc += w * pc;
+                    }
+                }
+            }
+            assert!(norm(sub(q, *xyz)) <= 1e-9, "{uv:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- AC-4
+
+/// AC-4: a bow-tie loop fails with SelfIntersectingBoundary and no triangles.
+#[test]
+fn ac4_bowtie_fails() {
+    let e = expected();
+    let r = tess_fixture("bowtie_loop");
+    let err = mesh(&r, "f-bowtie", &params()).unwrap_err();
+    assert_eq!(err.reason.code(), e.get("ac4").get("reason").str());
+    assert_eq!(err.reason, FaceFailReason::SelfIntersectingBoundary);
+    assert_eq!(err.face, face_ix(&r.body, "f-bowtie"));
+}
+
+// ---------------------------------------------------------------- AC-5 (in-process part)
+
+fn mesh_text(m: &FaceMesh) -> String {
+    let mut s = format!("{}\n", m.face());
+    for v in m.verts() {
+        match v {
+            VertexRef::Boundary { index, uv } => {
+                s += &format!("B {index} {:016x} {:016x}\n", uv[0].to_bits(), uv[1].to_bits())
+            }
+            VertexRef::Interior { uv, xyz } => {
+                s += &format!("I {:016x} {:016x}", uv[0].to_bits(), uv[1].to_bits());
+                for c in xyz {
+                    s += &format!(" {:016x}", c.to_bits());
+                }
+                s += "\n";
+            }
+        }
+    }
+    for t in m.tris() {
+        s += &format!("T {} {} {}\n", t[0], t[1], t[2]);
+    }
+    s
+}
+
+/// AC-5, the part a single process can show: meshing is a pure function of its inputs
+/// (two runs, and a second body built from the same script, give byte-identical canonical
+/// texts), and the triangle list is canonical (each triangle starts at its smallest vertex,
+/// the list sorted). That the bytes agree across x86-64, ARM64 and wasm32 is not shown by a
+/// committed expected value (none can be produced without running this code); the CI matrix
+/// prints the digest below on every runner.
+#[test]
+fn ac5_deterministic_and_canonical() {
+    for (name, lab) in [("sphere", "f-sphere"), ("washer", "f-top"), ("washer", "f-outer-cyl"), ("cube", "f-zlo")] {
+        let a = analytic(name);
+        let b = analytic(name);
+        let ma = mesh(&a, lab, &params()).unwrap();
+        let mb = mesh(&b, lab, &params()).unwrap();
+        let mc = mesh(&a, lab, &params()).unwrap();
+        let (ta, tb, tc) = (mesh_text(&ma), mesh_text(&mb), mesh_text(&mc));
+        assert_eq!(ta, tb, "{name} {lab}");
+        assert_eq!(ta, tc, "{name} {lab}");
+        for t in ma.tris() {
+            assert!(t[0] < t[1] && t[0] < t[2], "{t:?}");
+        }
+        assert!(ma.tris().windows(2).all(|w| w[0] < w[1]), "{name} {lab}: sorted, no duplicates");
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in ta.bytes() {
+            h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        println!("AC-5 {name} {lab}: {} triangles, FNV-1a 64 {h:016x}", ma.tris().len());
+    }
+}
+
+// ---------------------------------------------------------------- error paths and notes
+
+#[test]
+fn bad_params_are_refused() {
+    for t in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(FaceMeshParams::new(t), Err(FaceFailReason::BadParams { what: "chordal_m" }));
+    }
+    let r = analytic("cube");
+    let mut p = params();
+    p.trim_tol_m = 0.0;
+    let err = mesh(&r, "f-zlo", &p).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::BadParams { what: "trim_tol_m" });
+    let mut p = params();
+    p.max_seeds = fid_geo_cad::tess::MAX_SEEDS_LIMIT + 1;
+    assert_eq!(mesh(&r, "f-zlo", &p).unwrap_err().reason, FaceFailReason::BadParams { what: "max_seeds" });
+    let mut p = params();
+    p.max_work = 0;
+    assert_eq!(mesh(&r, "f-zlo", &p).unwrap_err().reason, FaceFailReason::BadParams { what: "max_work" });
+    p.max_work = fid_geo_cad::tess::MAX_WORK_LIMIT + 1;
+    assert_eq!(mesh(&r, "f-zlo", &p).unwrap_err().reason, FaceFailReason::BadParams { what: "max_work" });
+}
+
+#[test]
+fn unknown_face_and_mismatch() {
+    let cube = analytic("cube");
+    let sphere = analytic("sphere");
+    let f5 = face_ix(&cube.body, "f-xhi");
+    let f5 = if f5.index() == 0 { face_ix(&cube.body, "f-zlo") } else { f5 };
+    let err = mesh_face(&sphere.body, &sphere.pc, &sphere.et, f5, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::UnknownFace);
+    assert_eq!(err.id, None);
+    let f = face_ix(&sphere.body, "f-sphere");
+    let err = mesh_face(&sphere.body, &sphere.pc, &cube.et, f, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::Mismatch);
+    // A coedge list that names another coedge.
+    let mut et = sphere.et.clone();
+    et.coedges.swap(0, 1);
+    let err = mesh_face(&sphere.body, &sphere.pc, &et, f, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::Mismatch);
+}
+
+#[test]
+fn a_coedge_without_uv_fails() {
+    let r = analytic("cube");
+    let f = face_ix(&r.body, "f-zlo");
+    let lx = r.body.face(f).unwrap().loops()[0];
+    let cx = r.body.r#loop(lx).unwrap().coedges()[1];
+    let mut et = r.et.clone();
+    et.coedges[cx.index()].uv = Err(UvError::OutsideTrim { t: 0.5 });
+    let err = mesh_face(&r.body, &r.pc, &et, f, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::Uv { coedge: cx, error: UvError::OutsideTrim { t: 0.5 } });
+}
+
+#[test]
+fn a_face_without_loops_fails() {
+    let mut b = BodyBuilder::new([7; 16]);
+    let plane = SurfaceDef::analytic(SurfaceParams::Plane {
+        frame: Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] },
+    })
+    .unwrap();
+    let f = b.add_face(plane, Sense::Same, vec![], Some("f-open"));
+    b.add_shell(vec![f], false);
+    let body = b.build().unwrap();
+    let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+    let et = tessellate_edges(&body, &pc, &EdgeTessParams::new(1e-5, 0.2).unwrap()).unwrap();
+    let err = mesh_face(&body, &pc, &et, face_ix(&body, "f-open"), &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::NoLoops);
+}
+
+/// A loop of two straight edges between the same two vertices has two distinct points.
+#[test]
+fn a_two_point_loop_is_degenerate() {
+    let mut b = BodyBuilder::new([9; 16]);
+    let v0 = b.add_vertex([0.0, 0.0, 0.0], Some("v0"));
+    let v1 = b.add_vertex([0.01, 0.0, 0.0], Some("v1"));
+    let line = |o: [f64; 3], d: [f64; 3]| {
+        CurveDef::analytic(CurveParams::Line { frame: Frame { origin: o, axis: [0.0, 0.0, 1.0], ref_dir: d } }).unwrap()
+    };
+    let e0 = b.add_edge(Some(line([0.0; 3], [1.0, 0.0, 0.0])), v0, v1, [0.0, 0.01], Some("e0"));
+    let e1 = b.add_edge(Some(line([0.01, 0.0, 0.0], [-1.0, 0.0, 0.0])), v1, v0, [0.0, 0.01], Some("e1"));
+    let c0 = b.add_coedge(e0, Sense::Same, None, Some("c0"));
+    let c1 = b.add_coedge(e1, Sense::Same, None, Some("c1"));
+    let l = b.add_loop(vec![c0, c1], true, Some("l0"));
+    let plane = SurfaceDef::analytic(SurfaceParams::Plane {
+        frame: Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] },
+    })
+    .unwrap();
+    let f = b.add_face(plane, Sense::Same, vec![l], Some("f-lens"));
+    b.add_shell(vec![f], false);
+    let body = b.build().unwrap();
+    let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+    let et = tessellate_edges(&body, &pc, &EdgeTessParams::new(1e-5, 0.2).unwrap()).unwrap();
+    let err = mesh_face(&body, &pc, &et, face_ix(&body, "f-lens"), &params()).unwrap_err();
+    match err.reason {
+        FaceFailReason::DegenerateLoop { r#loop } => assert_eq!(r#loop, body.face(err.face).unwrap().loops()[0]),
+        FaceFailReason::Trim(_) => {} // GEO.CAD.TOPO.TRIM may already refuse the lens.
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A cylinder band bounded by two circles and no seam edge winds a period.
+#[test]
+fn a_winding_loop_fails() {
+    let script = common::load("cylinder_band.json");
+    let r = run_script(script);
+    let err = mesh(&r, "f-band", &params()).unwrap_err();
+    assert!(matches!(err.reason, FaceFailReason::WindingLoop { .. }), "{:?}", err.reason);
+}
+
+#[test]
+fn work_bound_fails_closed() {
+    let r = analytic("sphere");
+    let mut p = params();
+    p.max_work = 1000;
+    assert_eq!(mesh(&r, "f-sphere", &p).unwrap_err().reason, FaceFailReason::Budget { what: "max_work" });
+}
+
+#[test]
+fn seed_bound_widens_the_spacing() {
+    let r = analytic("sphere");
+    let mut p = params();
+    p.max_seeds = 200;
+    let m = mesh(&r, "f-sphere", &p).unwrap();
+    assert!(m.seeds().planned <= 200, "{:?}", m.seeds());
+    let widened = m.notes().iter().find_map(|n| match n {
+        FaceNote::SeedSpacingWidened { wanted_m, used_m } => Some((*wanted_m, *used_m)),
+        _ => None,
+    });
+    let (wanted, used) = widened.unwrap();
+    assert!(used > wanted, "{wanted} {used}");
+    assert_eq!(m.seeds().spacing_m, Some(used));
+}
+
+/// A band of 1 m makes every centroid OnBoundary: REQ-003 fails closed.
+#[test]
+fn a_centroid_in_the_band_fails() {
+    let r = analytic("cube");
+    let mut p = params();
+    p.trim_tol_m = 1.0;
+    let err = mesh(&r, "f-zlo", &p).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::CentroidNotInside { class: TrimClass::OnBoundary });
+}
+
+/// Without interior seeds the sphere's pole triangles take seam samples; dropping them (they
+/// have zero area) leaves a seam segment without a triangle, which REQ-002's check refuses.
+#[test]
+fn a_lost_boundary_segment_fails() {
+    let r = analytic("sphere");
+    let mut p = params();
+    p.max_seeds = 0;
+    let err = mesh(&r, "f-sphere", &p).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::BoundaryNotConforming);
+}
+
+/// A repeated sample inside one coedge is merged and reported, never a zero-length triangle
+/// edge.
+#[test]
+fn zero_length_segments_are_reported() {
+    let r = analytic("washer");
+    let f = face_ix(&r.body, "f-top");
+    let lx = r.body.face(f).unwrap().loops()[0];
+    let cx = r.body.r#loop(lx).unwrap().coedges()[0];
+    let mut et = r.et.clone();
+    let c = &mut et.coedges[cx.index()];
+    let ix = c.vertex_ix[1];
+    c.vertex_ix.insert(1, ix);
+    let mut uv = c.uv.clone().unwrap();
+    uv.insert(1, uv[1]);
+    c.uv = Ok(uv);
+    let m = mesh_face(&r.body, &r.pc, &et, f, &params()).unwrap();
+    assert!(m.notes().contains(&FaceNote::ZeroLengthSegments { count: 1 }), "{:?}", m.notes());
+}
+
+/// A pinch (one chart point twice in a loop) is a self-touching boundary.
+#[test]
+fn a_repeated_point_fails() {
+    let r = analytic("cube");
+    let f = face_ix(&r.body, "f-zlo");
+    let lx = r.body.face(f).unwrap().loops()[0];
+    let cs = r.body.r#loop(lx).unwrap().coedges().to_vec();
+    let mut et = r.et.clone();
+    // Make the second coedge's end the first coedge's start (same index and uv).
+    let first = et.coedges[cs[0].index()].clone();
+    let c = &mut et.coedges[cs[1].index()];
+    let last = c.vertex_ix.len() - 1;
+    let mut uv = c.uv.clone().unwrap();
+    uv.insert(last, first.uv.clone().unwrap()[0]);
+    c.vertex_ix.insert(last, first.vertex_ix[0]);
+    c.uv = Ok(uv);
+    let err = mesh_face(&r.body, &r.pc, &et, f, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::SelfIntersectingBoundary);
+}
+
+#[test]
+fn reason_codes_and_display() {
+    let reasons = [
+        (FaceFailReason::BadParams { what: "x" }, "BadParams"),
+        (FaceFailReason::UnknownFace, "UnknownFace"),
+        (FaceFailReason::Mismatch, "Mismatch"),
+        (FaceFailReason::NoLoops, "NoLoops"),
+        (FaceFailReason::Trim(TrimError::Undecidable(Undecidable::FarEnd)), "Trim"),
+        (FaceFailReason::SelfIntersectingBoundary, "SelfIntersectingBoundary"),
+        (FaceFailReason::SurfaceEval, "SurfaceEval"),
+        (FaceFailReason::MetricDegenerate, "MetricDegenerate"),
+        (FaceFailReason::Budget { what: "max_work" }, "Budget"),
+        (FaceFailReason::BoundaryNotConforming, "BoundaryNotConforming"),
+        (FaceFailReason::CentroidNotInside { class: TrimClass::Outside }, "CentroidNotInside"),
+        (FaceFailReason::OrientationMismatch, "OrientationMismatch"),
+        (FaceFailReason::Triangulation, "Triangulation"),
+    ];
+    for (r, code) in reasons {
+        assert_eq!(r.code(), code);
+        assert!(!r.to_string().is_empty());
+    }
+    let r = analytic("torus");
+    let err = mesh(&r, "f-torus", &params()).unwrap_err();
+    assert!(err.to_string().contains("f-torus"), "{err}");
+}
+
+/// The GEO.CAD.TOPO fixtures beyond the analytic set: a seam-crossing window on a cylinder
+/// and a plate whose hole is one closed circle edge are meshed (the circle's two ends differ
+/// by rounding and are joined, not dropped); bands without a seam edge wind; a face whose
+/// material GEO.CAD.TOPO.TRIM puts outside its non-winding loop on a periodic chart (the
+/// meridian hemisphere, the cone sector) is refused by the REQ-003 check, never meshed on
+/// the wrong side.
+#[test]
+fn topo_fixtures() {
+    let topo = |n: &str| run_script(common::load(&format!("{n}.json")));
+    let r = topo("cylinder_window");
+    let m = mesh(&r, "f-window", &params()).unwrap();
+    assert!(m.tris().len() > 100 && m.seeds().used > 50, "{} {:?}", m.tris().len(), m.seeds());
+    let r = topo("plate_with_hole");
+    let m = mesh(&r, "f-plate", &params()).unwrap();
+    assert!(m.notes().is_empty(), "{:?}", m.notes());
+    let f = face_ix(&r.body, "f-plate");
+    assert_eq!(m.checks().boundary_segments, face_segments(&r, f).values().sum::<usize>());
+    for lab in ["f-cap-bottom", "f-cap-top"] {
+        let r = topo("capped_band");
+        assert!(mesh(&r, lab, &params()).is_ok(), "{lab}");
+    }
+    let r = topo("capped_band");
+    assert!(matches!(mesh(&r, "f-band", &params()).unwrap_err().reason, FaceFailReason::WindingLoop { .. }));
+    for (n, lab) in [("sphere_meridian", "f-hemisphere"), ("cone_apex_sector", "f-cone")] {
+        let r = topo(n);
+        let err = mesh(&r, lab, &params()).unwrap_err();
+        assert_eq!(err.reason, FaceFailReason::CentroidNotInside { class: TrimClass::Outside }, "{n}");
+    }
+}
+
+/// With the cone sector's face reversed, its material is the quarter sector inside the loop.
+/// Its generators are straight edges with no interior samples, so the triangulation fans from
+/// the apex (a singular chart point: every u maps to it) to seeds on one parameter line u =
+/// const, which are collinear with the apex in 3-D: zero-area triangles that the REQ-003
+/// orientation check refuses. The face fails closed with OrientationMismatch (the apex
+/// limitation recorded under Open questions) and is never returned with degenerate triangles.
+#[test]
+fn cone_apex_fans_fail_closed() {
+    let mut script = common::load("cone_apex_sector.json");
+    if let J::Obj(top) = &mut script {
+        if let Some(J::Arr(faces)) = top.get_mut("faces") {
+            if let Some(J::Obj(f)) = faces.first_mut() {
+                f.insert("sense".into(), J::Str("reversed".into()));
+            }
+        }
+    }
+    let r = run_script(script);
+    let err = mesh(&r, "f-cone", &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::OrientationMismatch);
+}

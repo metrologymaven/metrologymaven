@@ -135,6 +135,68 @@ fn filter(a: [f64; 2], b: [f64; 2], q: [f64; 2]) -> Option<Ordering> {
     }
 }
 
+/// Shewchuk's `iccerrboundA = (10 + 96 eps) eps`.
+pub const INCIRCLE_BOUND: f64 = (10.0 + 96.0 * EPS) * EPS;
+
+/// Exact sign of the in-circle determinant of plain binary64 points (added for
+/// GEO.CAD.TESS.FACE): with `a`, `b`, `c` counterclockwise, `Greater` when `d` lies strictly
+/// inside their circumcircle, `Equal` when the four points are cocircular, `Less` outside
+/// (the sign flips for a clockwise `a`, `b`, `c`). The determinant is
+/// `| adx ady adx^2+ady^2 ; bdx bdy bdx^2+bdy^2 ; cdx cdy cdx^2+cdy^2 |` with `adx = ax - dx`
+/// and so on. Filter: the binary64 value is accepted when its magnitude exceeds
+/// [`INCIRCLE_BOUND`] times the permanent (Shewchuk's `incircle` stage A) and the permanent is
+/// finite and at least `2^-960`; otherwise the determinant is evaluated exactly with the
+/// sign-magnitude integers below. `None` for a non-finite input.
+pub fn incircle_f64(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option<Ordering> {
+    let all = [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]];
+    if !all.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    if let Some(o) = incircle_filter(a, b, c, d) {
+        return Some(o);
+    }
+    let plain = all.map(Shifted::plain);
+    let e0 = least_exponent(&plain);
+    let [ax, ay, bx, by, cx, cy, dx, dy] = plain.map(|s| big(s, e0));
+    let (adx, ady) = (ax.sub(&dx), ay.sub(&dy));
+    let (bdx, bdy) = (bx.sub(&dx), by.sub(&dy));
+    let (cdx, cdy) = (cx.sub(&dx), cy.sub(&dy));
+    let alift = adx.mul(&adx).add(&ady.mul(&ady));
+    let blift = bdx.mul(&bdx).add(&bdy.mul(&bdy));
+    let clift = cdx.mul(&cdx).add(&cdy.mul(&cdy));
+    let t1 = adx.mul(&bdy.mul(&clift).sub(&cdy.mul(&blift)));
+    let t2 = ady.mul(&bdx.mul(&clift).sub(&cdx.mul(&blift)));
+    let t3 = alift.mul(&bdx.mul(&cdy).sub(&cdx.mul(&bdy)));
+    Some(t1.sub(&t2).add(&t3).sign())
+}
+
+/// Stage A of the in-circle test; `None` when it cannot decide.
+fn incircle_filter(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option<Ordering> {
+    let (adx, ady) = (a[0] - d[0], a[1] - d[1]);
+    let (bdx, bdy) = (b[0] - d[0], b[1] - d[1]);
+    let (cdx, cdy) = (c[0] - d[0], c[1] - d[1]);
+    let (bdxcdy, cdxbdy) = (bdx * cdy, cdx * bdy);
+    let (cdxady, adxcdy) = (cdx * ady, adx * cdy);
+    let (adxbdy, bdxady) = (adx * bdy, bdx * ady);
+    let alift = adx * adx + ady * ady;
+    let blift = bdx * bdx + bdy * bdy;
+    let clift = cdx * cdx + cdy * cdy;
+    let det = (alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy)) + clift * (adxbdy - bdxady);
+    let permanent = ((bdxcdy.abs() + cdxbdy.abs()) * alift + (cdxady.abs() + adxcdy.abs()) * blift)
+        + (adxbdy.abs() + bdxady.abs()) * clift;
+    if !(permanent.is_finite() && permanent >= FILTER_MIN && det.is_finite()) {
+        return None;
+    }
+    let bound = INCIRCLE_BOUND * permanent;
+    if det > bound {
+        Some(Ordering::Greater)
+    } else if 0.0 - det > bound {
+        Some(Ordering::Less)
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------- binary64 decomposition
 
 /// `(negative, m, e)` with `x = (-1)^negative m 2^e`, `m < 2^53`; `x` finite.
@@ -377,6 +439,28 @@ mod tests {
         assert_eq!(orient_f64([0.0, 0.0], [s, 0.0], [0.0, s]), Some(Ordering::Greater));
         assert_eq!(orient_f64([0.0, 0.0], [s, s], [2.0 * s, 2.0 * s]), Some(Ordering::Equal));
         assert_eq!(orient_f64([0.0, f64::NAN], [s, s], [s, s]), None);
+    }
+
+    #[test]
+    fn incircle_signs() {
+        assert_eq!(INCIRCLE_BOUND, (10.0 + 96.0 * 2f64.powi(-53)) * 2f64.powi(-53));
+        let (a, b, c) = ([1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]);
+        assert_eq!(incircle_f64(a, b, c, [0.0, 0.0]), Some(Ordering::Greater));
+        assert_eq!(incircle_f64(a, b, c, [0.0, -1.0]), Some(Ordering::Equal));
+        assert_eq!(incircle_f64(a, b, c, [0.0, -2.0]), Some(Ordering::Less));
+        // Clockwise a, b, c flips the sign.
+        assert_eq!(incircle_f64(c, b, a, [0.0, 0.0]), Some(Ordering::Less));
+        // One ulp outside and inside the unit circle at (0, -1): the filter cannot decide,
+        // the exact stage can.
+        let below = -1.0 - 2f64.powi(-52);
+        let above = -1.0 + 2f64.powi(-53);
+        assert_eq!(incircle_f64(a, b, c, [0.0, below]), Some(Ordering::Less));
+        assert_eq!(incircle_f64(a, b, c, [0.0, above]), Some(Ordering::Greater));
+        // Coordinates whose fourth powers underflow binary64.
+        let s = 1e-90;
+        assert_eq!(incircle_f64([s, 0.0], [0.0, s], [-s, 0.0], [0.0, -s]), Some(Ordering::Equal));
+        assert_eq!(incircle_f64([s, 0.0], [0.0, s], [-s, 0.0], [0.0, 0.0]), Some(Ordering::Greater));
+        assert_eq!(incircle_f64([s, 0.0], [0.0, s], [-s, 0.0], [0.0, f64::INFINITY]), None);
     }
 
     #[test]
