@@ -44,6 +44,12 @@
 //!   alignment share: the invariance subspace of each nominal feature ([`constrained_basis`]),
 //!   the per-pair nominal and effective counts in priority order, the precedence projectors,
 //!   the named free subspace and the unconstrained-DoF policy ([`accumulate`], [`DofAccount`]).
+//! - `ALN.RPS.VECTOR.LOOP`: [`solve_vector_points`] in [`rps_vector`], the vector-point
+//!   iterative locked-direction solve: a [`DeviationProvider`] (the discrete-hit
+//!   [`HitProvider`]) re-evaluates each point's counterpart under the current pose, the kernel
+//!   Gauss-Newton driver (`fid-solv`, QR steps) minimises the locked deviations along the
+//!   nominal vectors, the rank check refuses fewer than six independent locks
+//!   (`rps_dof_mismatch`), and the loop stops when the locked deviations stop changing.
 
 pub mod cond;
 pub mod constr;
@@ -53,6 +59,7 @@ pub mod icp;
 pub mod matrix;
 pub mod report;
 pub mod rps321;
+pub mod rps_vector;
 pub mod stop;
 
 pub use cond::{
@@ -94,6 +101,13 @@ pub use rps321::{
     solve_321_elements, solve_321_three_points, DirectionSource, Locus, Rps321Error, Rps321Solution, Rps321Tolerances,
     RpsElement, SignedAxis, DEFAULT_COLLINEAR_TOL_M, DEFAULT_PARALLEL_TOL_RAD, DEFAULT_TERTIARY_TOL_M,
     RPS321_ALGORITHM_ID,
+};
+pub use rps_vector::{
+    solve_vector_points, Counterpart, DeviationProvider, HitProvider, InnerSolve, PointResult, PointStatus,
+    ProviderError, SourceRef, VectorError, VectorIteration, VectorMode, VectorOutput, VectorParams, VectorPoint,
+    VectorProvisional, VectorStatus, DEFAULT_VECTOR_MAX_ITERATIONS, DEFAULT_VECTOR_THRESHOLD_M, INNER_NLLS,
+    MAX_POINT_NAME_BYTES, MAX_VECTOR_ITERATIONS, MAX_VECTOR_POINTS, RPS_RANK_REL, THRESHOLD_FLOOR_M, THRESHOLD_REL,
+    UNIT_VECTOR_TOL, VECTOR_ALGORITHM_ID, VECTOR_DETERMINISM, VECTOR_SIDE_EFFECT,
 };
 pub use stop::{
     Converged, CriterionDecl, FitStatus, StopCriteria, StopError, StopMonitor, StopOutcome, Stopped, Verdict,
