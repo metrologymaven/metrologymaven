@@ -13,10 +13,9 @@ use std::collections::BTreeMap;
 
 use common::J;
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, mesh_face, tessellate_edges, Body, BodyBuilder, CurveDef, CurveParams, EdgeTess,
-    EdgeTessParams, EntityIx, FaceFailReason, FaceIx, FaceMesh, FaceMeshParams, FaceNote, Frame, Label, Pcurves, Sense,
-    SurfaceDef, SurfaceParams, TopologyId, TrimClass, TrimError, TrimIndex, Undecidable, UvError, VertexRef,
-    DEFAULT_TOL_M,
+    classify_uv, derive_pcurves, mesh_face, tessellate_edges, Body, BodyBuilder, EdgeTess, EdgeTessParams, EntityIx,
+    FaceFailReason, FaceIx, FaceMesh, FaceMeshParams, FaceNote, Frame, Label, Pcurves, Sense, SurfaceDef,
+    SurfaceParams, TopologyId, TrimClass, TrimError, TrimIndex, Undecidable, UvError, VertexRef, DEFAULT_TOL_M,
 };
 
 const SET: &str = "../tess/analytic_set/";
@@ -166,6 +165,14 @@ fn ac1_analytic_set() {
     let on_surface = e.get("vertex_on_surface_m").f();
     for (name, want) in e.get("analytic_set").obj() {
         let r = analytic(name);
+        // Coverage: the labelled outcomes name every face of the body, once.
+        let mut labelled: Vec<String> = want.get("meshed").arr().iter().map(|j| j.str().to_string()).collect();
+        labelled.extend(want.get("failed").obj().keys().cloned());
+        labelled.sort();
+        let mut faces: Vec<String> =
+            r.script.get("faces").arr().iter().map(|f| f.label().unwrap().to_string()).collect();
+        faces.sort();
+        assert_eq!(labelled, faces, "{name}: meshed and failed faces must cover the body");
         for lab in want.get("meshed").arr() {
             let lab = lab.str();
             let f = face_ix(&r.body, lab);
@@ -401,14 +408,18 @@ fn mesh_text(m: &FaceMesh) -> String {
     s
 }
 
-/// AC-5, the part a single process can show: meshing is a pure function of its inputs
-/// (two runs, and a second body built from the same script, give byte-identical canonical
-/// texts), and the triangle list is canonical (each triangle starts at its smallest vertex,
-/// the list sorted). That the bytes agree across x86-64, ARM64 and wasm32 is not shown by a
-/// committed expected value (none can be produced without running this code); the CI matrix
-/// prints the digest below on every runner.
+/// AC-5: meshing is a pure function of its inputs (two runs, and a second body built from the
+/// same script, give byte-identical canonical texts), the triangle list is canonical (each
+/// triangle starts at its smallest vertex, the list sorted), and the FNV-1a 64 digest of the
+/// canonical text equals the committed value in `face_expected.json` on every CI target
+/// (Linux x86-64, macOS ARM64, Windows x86-64, wasm32). The committed digests are a
+/// regression pin recorded from this code's output, not an independent oracle: they show the
+/// bytes agree across targets, not that they are right (AC-1 to AC-4 check that). A mismatch
+/// prints the actual digest.
 #[test]
 fn ac5_deterministic_and_canonical() {
+    let e = expected();
+    let pins = e.get("ac5").get("fnv1a64");
     for (name, lab) in [("sphere", "f-sphere"), ("washer", "f-top"), ("washer", "f-outer-cyl"), ("cube", "f-zlo")] {
         let a = analytic(name);
         let b = analytic(name);
@@ -426,7 +437,9 @@ fn ac5_deterministic_and_canonical() {
         for byte in ta.bytes() {
             h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
-        println!("AC-5 {name} {lab}: {} triangles, FNV-1a 64 {h:016x}", ma.tris().len());
+        let got = format!("{h:016x}");
+        let want = pins.get(&format!("{name} {lab}")).str();
+        assert_eq!(got, want, "AC-5 {name} {lab}: {} triangles, actual FNV-1a 64 {got}", ma.tris().len());
     }
 }
 
@@ -499,35 +512,72 @@ fn a_face_without_loops_fails() {
     assert_eq!(err.reason, FaceFailReason::NoLoops);
 }
 
-/// A loop of two straight edges between the same two vertices has two distinct points.
+/// A loop whose samples visit only two distinct chart points (A -> B -> A, then two
+/// zero-length coedges at A) is degenerate. Built by editing the cube face's edge samples, so
+/// TRIM (which reads the unedited pcurves) still decides the face and DegenerateLoop itself is
+/// reached.
 #[test]
 fn a_two_point_loop_is_degenerate() {
-    let mut b = BodyBuilder::new([9; 16]);
-    let v0 = b.add_vertex([0.0, 0.0, 0.0], Some("v0"));
-    let v1 = b.add_vertex([0.01, 0.0, 0.0], Some("v1"));
-    let line = |o: [f64; 3], d: [f64; 3]| {
-        CurveDef::analytic(CurveParams::Line { frame: Frame { origin: o, axis: [0.0, 0.0, 1.0], ref_dir: d } }).unwrap()
-    };
-    let e0 = b.add_edge(Some(line([0.0; 3], [1.0, 0.0, 0.0])), v0, v1, [0.0, 0.01], Some("e0"));
-    let e1 = b.add_edge(Some(line([0.01, 0.0, 0.0], [-1.0, 0.0, 0.0])), v1, v0, [0.0, 0.01], Some("e1"));
-    let c0 = b.add_coedge(e0, Sense::Same, None, Some("c0"));
-    let c1 = b.add_coedge(e1, Sense::Same, None, Some("c1"));
-    let l = b.add_loop(vec![c0, c1], true, Some("l0"));
-    let plane = SurfaceDef::analytic(SurfaceParams::Plane {
-        frame: Frame { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], ref_dir: [1.0, 0.0, 0.0] },
-    })
-    .unwrap();
-    let f = b.add_face(plane, Sense::Same, vec![l], Some("f-lens"));
-    b.add_shell(vec![f], false);
-    let body = b.build().unwrap();
-    let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
-    let et = tessellate_edges(&body, &pc, &EdgeTessParams::new(1e-5, 0.2).unwrap()).unwrap();
-    let err = mesh_face(&body, &pc, &et, face_ix(&body, "f-lens"), &params()).unwrap_err();
-    match err.reason {
-        FaceFailReason::DegenerateLoop { r#loop } => assert_eq!(r#loop, body.face(err.face).unwrap().loops()[0]),
-        FaceFailReason::Trim(_) => {} // GEO.CAD.TOPO.TRIM may already refuse the lens.
-        other => panic!("{other:?}"),
+    let r = analytic("cube");
+    let f = face_ix(&r.body, "f-zlo");
+    let lx = r.body.face(f).unwrap().loops()[0];
+    let cs = r.body.r#loop(lx).unwrap().coedges().to_vec();
+    assert_eq!(cs.len(), 4);
+    let mut et = r.et.clone();
+    let c0 = et.coedges[cs[0].index()].clone();
+    let (ia, ib) = (c0.vertex_ix[0], c0.vertex_ix[1]);
+    let uv0 = c0.uv.clone().unwrap();
+    let (ua, ub) = (uv0[0], uv0[1]);
+    for (k, (ix, uv)) in [((ib, ia), (ub, ua)), ((ia, ia), (ua, ua)), ((ia, ia), (ua, ua))].into_iter().enumerate() {
+        let c = &mut et.coedges[cs[k + 1].index()];
+        c.vertex_ix = vec![ix.0, ix.1];
+        c.uv = Ok(vec![uv.0, uv.1]);
     }
+    let err = mesh_face(&r.body, &r.pc, &et, f, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::DegenerateLoop { r#loop: lx });
+}
+
+/// A comb boundary (a seam coedge of the washer's outer cylinder replaced by a zigzag across
+/// the whole chart width) registers each long tooth in every bucket cell it spans; the bucket
+/// list hits its memory bound and fails with Budget instead of growing.
+#[test]
+fn a_comb_boundary_hits_the_bucket_bound() {
+    let r = analytic("washer");
+    let f = face_ix(&r.body, "f-outer-cyl");
+    let lx = r.body.face(f).unwrap().loops()[0];
+    let mut et = r.et.clone();
+    // The seam coedge whose samples run up the chart side with the larger u.
+    let cx = *r
+        .body
+        .r#loop(lx)
+        .unwrap()
+        .coedges()
+        .iter()
+        .find(|c| {
+            let uv = et.coedges[c.index()].uv.clone().unwrap();
+            uv.len() == 2 && uv[0][0] == uv[1][0] && uv[0][0] > 1.0 && uv[1][1] > uv[0][1]
+        })
+        .unwrap();
+    let c = et.coedges[cx.index()].clone();
+    let uv = c.uv.clone().unwrap();
+    let (u_hi, v0, v1) = (uv[0][0], uv[0][1], uv[1][1]);
+    let teeth = 400;
+    let mut ix = vec![c.vertex_ix[0]];
+    let mut pts = vec![uv[0]];
+    for k in 1..teeth {
+        let v = v0 + (v1 - v0) * k as f64 / teeth as f64;
+        let u = if k % 2 == 1 { 0.1 } else { u_hi };
+        ix.push(et.points.len() as u64);
+        et.points.push([0.0, 0.0, v]);
+        pts.push([u, v]);
+    }
+    ix.push(c.vertex_ix[1]);
+    pts.push(uv[1]);
+    let slot = &mut et.coedges[cx.index()];
+    slot.vertex_ix = ix;
+    slot.uv = Ok(pts);
+    let err = mesh_face(&r.body, &r.pc, &et, f, &params()).unwrap_err();
+    assert_eq!(err.reason, FaceFailReason::Budget { what: "buckets" });
 }
 
 /// A cylinder band bounded by two circles and no seam edge winds a period.

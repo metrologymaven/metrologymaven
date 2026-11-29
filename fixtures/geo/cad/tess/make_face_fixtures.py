@@ -33,6 +33,9 @@ The expectations are labelled from the spec, not computed by a mesher:
 - AC-2: the washer's planar faces have a hole of radius 8 mm about the z axis.
 - AC-3: no triangle of the stretched patch has a 3-D angle below 5 degrees.
 - AC-4: the bow tie gives `SelfIntersectingBoundary`.
+- AC-5: the digests are a regression pin taken from the Rust output (the one value here not
+  derived independently, labelled as such in the JSON): the test asserts the same bytes on
+  Linux x86-64, macOS ARM64, Windows x86-64 and wasm32.
 """
 
 import json
@@ -171,6 +174,16 @@ def bowtie():
 
 # ================================================================ expectations
 
+# AC-5 regression pins (see the module docstring): recorded from the Rust output, never
+# computed here, and asserted on every CI target.
+AC5_PINS = {
+    "sphere f-sphere": "b1b88e886ecad3da",
+    "washer f-top": "7f50bdcf64a3476b",
+    "washer f-outer-cyl": "35657f6c93a8eb95",
+    "cube f-zlo": "74cb49616306d582",
+}
+
+
 def expected():
     return {
         "description": "GEO.CAD.TESS.FACE expectations, hand-labelled from the spec rules (see "
@@ -191,6 +204,12 @@ def expected():
         "ac2": {"body": "washer", "faces": ["f-bottom", "f-top"], "hole_radius_m": 0.008, "outer_radius_m": 0.02},
         "ac3": {"min_angle_deg": 5.0},
         "ac4": {"reason": "SelfIntersectingBoundary"},
+        "ac5": {
+            "note": "REGRESSION PIN, not an oracle: FNV-1a 64 of the canonical mesh text of "
+                    "tests/tess_face.rs, recorded from the Rust output; the test asserts it on "
+                    "every CI target, so agreement shows the bytes are identical across targets",
+            "fnv1a64": AC5_PINS,
+        },
     }
 
 

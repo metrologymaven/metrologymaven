@@ -36,7 +36,8 @@
 //!    distinct points is [`FaceFailReason::DegenerateLoop`].
 //! 4. **Metric chart.** `S_u` and `S_v` at the centre of the boundary's uv box give
 //!    `su = 2^round(log2 |S_u|)` and `sv = 2^round(log2 |S_v|)` (mantissa compared with
-//!    `sqrt 2`); the predicate coordinates are `(u su, v sv)`, exact because the factors are
+//!    `sqrt 2`). Only these two lengths at that one point are used: the shear `S_u . S_v`
+//!    and how the metric varies across the face are ignored; the predicate coordinates are `(u su, v sv)`, exact because the factors are
 //!    powers of two, so every orientation decision is the uv chart's. A zero, non-finite or
 //!    unrepresentable factor, or a coordinate that does not survive the scaling exactly, is
 //!    [`FaceFailReason::MetricDegenerate`].
@@ -44,12 +45,19 @@
 //!    [`CURVATURE_GRID`]^2 grid of the uv box (degenerate points skipped and counted; that the
 //!    grid maximum bounds the face is \[unverified\] for NURBS). The spacing is
 //!    `h = sqrt(8 t / kappa)`, the chord of an arc of radius `1 / kappa` whose sagitta is `t`;
-//!    `kappa = 0` (a plane) gives no seeds. The metric box `W x H` gets `nx = ceil(W / h)`,
+//!    `kappa = 0` (a plane) gives no seeds. `t` (`chordal_m`) only sets this seed spacing: the
+//!    mesh is not claimed to meet a chordal bound, which GEO.CAD.TESS.REFINE owns. The metric box `W x H` gets `nx = ceil(W / h)`,
 //!    `ny = ceil(H / h)` cells and the seeds `x0 + (W i) / nx`, `y0 + (H j) / ny` for
 //!    `0 < i < nx`, `0 < j < ny`, row-major (`j` outer). More than `max_seeds` seeds widens
 //!    `h` by 5/4 until they fit ([`FaceNote::SeedSpacingWidened`]). A seed closer than
 //!    [`SEED_CLEARANCE`] `* min(W / nx, H / ny)` to a boundary segment is dropped, so no
-//!    vertex is ever inserted on a boundary segment (REQ-002).
+//!    vertex is ever inserted on a boundary segment (REQ-002). The test uses buckets of the
+//!    seed cells: every segment is registered in each cell its box (grown by the clearance)
+//!    overlaps, at most [`REG_PER_CELL`] `* nx * ny` registrations in all
+//!    ([`FaceFailReason::Budget`] `{ what: "buckets" }` before the next one is stored). Since
+//!    `(nx - 1)(ny - 1) <= max_seeds` with `nx, ny >= 2`, `nx * ny <= 4 max_seeds`, so the
+//!    bucket list holds at most `4 REG_PER_CELL max_seeds` entries of 16 bytes (32 MiB at the
+//!    default 2^16 seeds).
 //! 6. **Triangulation.** Four box corners (outside every loop), then the boundary points in
 //!    list order, then the seeds in row-major order are inserted one at a time (walk from the
 //!    last triangle, split, Lawson flips while the opposite vertex is strictly inside the
@@ -126,6 +134,8 @@ const PERIOD_LINE_REL: f64 = 1.0 / 1_099_511_627_776.0;
 /// Consecutive points of one vertex index closer than this (relative, per uv coordinate) are
 /// one point: `2^-32`.
 pub const JOIN_REL: f64 = 1.0 / 4_294_967_296.0;
+/// Bucket registrations allowed per seed cell (the memory bound of the seed clearance test).
+pub const REG_PER_CELL: usize = 8;
 /// Seed spacing growth when the seeds exceed `max_seeds`.
 const WIDEN: f64 = 1.25;
 /// Cells of the seed grid per direction above which the grid is refused (2^24).
@@ -138,7 +148,9 @@ const NONE: u32 = u32::MAX;
 /// Tolerances and limits of [`mesh_face`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FaceMeshParams {
-    /// Chordal tolerance `t` the seed spacing follows, metres; finite and positive.
+    /// Chordal tolerance `t`, metres; finite and positive. It only sets the seed spacing
+    /// `sqrt(8 t / kappa)`; the mesh is not claimed to be within `t` of the surface
+    /// (GEO.CAD.TESS.REFINE owns that).
     pub chordal_m: f64,
     /// Boundary band of the REQ-003 centroid classification, metres; finite and positive.
     pub trim_tol_m: f64,
@@ -332,7 +344,9 @@ pub struct FaceChecks {
 pub struct SeedReport {
     /// Curvature bound used, 1/m (0 for a plane).
     pub kappa: f64,
-    /// Seed spacing in metric chart units (about metres); `None` when there are no seeds.
+    /// Seed spacing in metric chart units (metres only as far as the power-of-two metric at
+    /// the chart centre is the surface's, shear ignored); `None` when there are no seeds. Set
+    /// from `chordal_m`, not a chordal bound.
     pub spacing_m: Option<f64>,
     /// Grid seeds planned.
     pub planned: usize,
@@ -1407,6 +1421,7 @@ fn run(
                     c as usize
                 }
             };
+            let reg_cap = REG_PER_CELL.saturating_mul(nx).saturating_mul(ny);
             let mut reg: Vec<(usize, u32)> = Vec::new();
             for (k, &(a, b, _)) in segs.iter().enumerate() {
                 let (Some(pa), Some(pb)) = (bx.get(a), bx.get(b)) else { return Err(Fail::Triangulation) };
@@ -1418,6 +1433,9 @@ fn run(
                 for jj in j0..=j1 {
                     for ii in i0..=i1 {
                         spend(&mut work, 1, params.max_work)?;
+                        if reg.len() >= reg_cap {
+                            return Err(Fail::Budget { what: "buckets" });
+                        }
                         reg.push((jj * nx + ii, sk));
                     }
                 }

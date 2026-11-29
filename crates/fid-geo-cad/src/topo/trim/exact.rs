@@ -137,6 +137,9 @@ fn filter(a: [f64; 2], b: [f64; 2], q: [f64; 2]) -> Option<Ordering> {
 
 /// Shewchuk's `iccerrboundA = (10 + 96 eps) eps`.
 pub const INCIRCLE_BOUND: f64 = (10.0 + 96.0 * EPS) * EPS;
+/// `2^-511`: a nonzero coordinate difference below this sends the in-circle test to the exact
+/// stage, so no product of two differences can be subnormal.
+const DIFF_MIN: f64 = f64::from_bits(512 << 52);
 
 /// Exact sign of the in-circle determinant of plain binary64 points (added for
 /// GEO.CAD.TESS.FACE): with `a`, `b`, `c` counterclockwise, `Greater` when `d` lies strictly
@@ -144,9 +147,11 @@ pub const INCIRCLE_BOUND: f64 = (10.0 + 96.0 * EPS) * EPS;
 /// (the sign flips for a clockwise `a`, `b`, `c`). The determinant is
 /// `| adx ady adx^2+ady^2 ; bdx bdy bdx^2+bdy^2 ; cdx cdy cdx^2+cdy^2 |` with `adx = ax - dx`
 /// and so on. Filter: the binary64 value is accepted when its magnitude exceeds
-/// [`INCIRCLE_BOUND`] times the permanent (Shewchuk's `incircle` stage A) and the permanent is
-/// finite and at least `2^-960`; otherwise the determinant is evaluated exactly with the
-/// sign-magnitude integers below. `None` for a non-finite input.
+/// [`INCIRCLE_BOUND`] times the permanent (Shewchuk's `incircle` stage A), the permanent is
+/// finite and at least `2^-960`, every nonzero coordinate difference is at least `2^-511` and
+/// no pairwise product or lift is subnormal (an underflowed product's absolute error could be
+/// amplified by a lift past the relative bound); otherwise the determinant is evaluated
+/// exactly with the sign-magnitude integers below. `None` for a non-finite input.
 pub fn incircle_f64(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option<Ordering> {
     let all = [a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]];
     if !all.iter().all(|x| x.is_finite()) {
@@ -175,12 +180,22 @@ fn incircle_filter(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> Option
     let (adx, ady) = (a[0] - d[0], a[1] - d[1]);
     let (bdx, bdy) = (b[0] - d[0], b[1] - d[1]);
     let (cdx, cdy) = (c[0] - d[0], c[1] - d[1]);
+    // A product that underflowed carries an absolute error the relative bound does not cover,
+    // and a lift can amplify it past the bound: no difference below 2^-511 (so no product of
+    // two differences is subnormal), and no subnormal product or lift, reaches the filter.
+    if [adx, ady, bdx, bdy, cdx, cdy].iter().any(|&x| x != 0.0 && x.abs() < DIFF_MIN) {
+        return None;
+    }
     let (bdxcdy, cdxbdy) = (bdx * cdy, cdx * bdy);
     let (cdxady, adxcdy) = (cdx * ady, adx * cdy);
     let (adxbdy, bdxady) = (adx * bdy, bdx * ady);
     let alift = adx * adx + ady * ady;
     let blift = bdx * bdx + bdy * bdy;
     let clift = cdx * cdx + cdy * cdy;
+    let inner = [bdxcdy, cdxbdy, cdxady, adxcdy, adxbdy, bdxady, alift, blift, clift];
+    if inner.iter().any(|&x| x != 0.0 && x.abs() < f64::MIN_POSITIVE) {
+        return None;
+    }
     let det = (alift * (bdxcdy - cdxbdy) + blift * (cdxady - adxcdy)) + clift * (adxbdy - bdxady);
     let permanent = ((bdxcdy.abs() + cdxbdy.abs()) * alift + (cdxady.abs() + adxcdy.abs()) * blift)
         + (adxbdy.abs() + bdxady.abs()) * clift;
@@ -461,6 +476,27 @@ mod tests {
         assert_eq!(incircle_f64([s, 0.0], [0.0, s], [-s, 0.0], [0.0, -s]), Some(Ordering::Equal));
         assert_eq!(incircle_f64([s, 0.0], [0.0, s], [-s, 0.0], [0.0, 0.0]), Some(Ordering::Greater));
         assert_eq!(incircle_f64([s, 0.0], [0.0, s], [-s, 0.0], [0.0, f64::INFINITY]), None);
+    }
+
+    /// Review of PR 702: a subnormal product amplified by a lift fooled stage A. With
+    /// `d = 0`, `ady = cdy = bdx = 0` the determinant factors as
+    /// `bdy * adx * cdx * (cdx - adx)` (expand the three terms of the docs), so its exact sign
+    /// is the product of the signs of those four binary64 values: `+ + + -`, Less.
+    #[test]
+    fn incircle_subnormal_products_go_exact() {
+        assert_eq!(DIFF_MIN, 2f64.powi(-511));
+        let (ax, bx_y, cx) = (2f64.powi(40) + 0.625, f64::from_bits(1), 2f64.powi(40) + 0.375);
+        let a = [ax, 0.0];
+        let b = [0.0, bx_y];
+        let c = [cx, 0.0];
+        let d = [0.0, 0.0];
+        // Exact rational sign from the factorisation: each factor's sign is a comparison.
+        let factors = [bx_y > 0.0, ax > 0.0, cx > 0.0, cx - ax > 0.0];
+        let negatives = factors.iter().filter(|&&pos| !pos).count();
+        let want = if negatives % 2 == 1 { Ordering::Less } else { Ordering::Greater };
+        assert_eq!(want, Ordering::Less);
+        assert_eq!(incircle_filter(a, b, c, d), None);
+        assert_eq!(incircle_f64(a, b, c, d), Some(want));
     }
 
     #[test]

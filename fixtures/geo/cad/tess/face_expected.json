@@ -84,5 +84,14 @@
  },
  "ac4": {
   "reason": "SelfIntersectingBoundary"
+ },
+ "ac5": {
+  "note": "REGRESSION PIN, not an oracle: FNV-1a 64 of the canonical mesh text of tests/tess_face.rs, recorded from the Rust output; the test asserts it on every CI target, so agreement shows the bytes are identical across targets",
+  "fnv1a64": {
+   "sphere f-sphere": "b1b88e886ecad3da",
+   "washer f-top": "7f50bdcf64a3476b",
+   "washer f-outer-cyl": "35657f6c93a8eb95",
+   "cube f-zlo": "74cb49616306d582"
+  }
  }
 }
