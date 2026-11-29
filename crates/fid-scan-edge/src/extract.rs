@@ -6,7 +6,8 @@
 //! holding either an actual edge point (status [`HitStatus::Valid`]) or no point (status
 //! [`HitStatus::NoMatch`], with its [`NoMatchReason`]), together with the method ID and the
 //! [`MethodParams`] it ran with (REQ-001). Further methods (`SCAN.EDGE.EST`) implement
-//! [`EdgeMethod`] and join the registry.
+//! [`EdgeMethod`] and join the registry: `projected_silhouette` ([`crate::est::silh`],
+//! `SCAN.EDGE.EST.SILH`) reports its points as [`HitOutcome::Silhouette`].
 //!
 //! # Method `mesh_free_boundary` (REQ-002, REQ-003)
 //!
@@ -77,11 +78,12 @@
 use core::cmp::Ordering;
 use core::fmt;
 
-use fid_geo_index::{BvhError, PrimitiveBvh, COORD_LIMIT};
+use fid_geo_index::{BvhError, PointIndexError, PrimitiveBvh, COORD_LIMIT};
 use fid_geo_types::{FrameRef, Mesh, PointCloud};
 use fid_num::f::{hypot, total_cmp};
 use fid_types::Determinism;
 
+use crate::est::silh::{ProjectedSilhouette, SilhouettePoint};
 use crate::nominal::Station;
 
 /// The method ID of the mesh free-boundary method.
@@ -353,14 +355,29 @@ pub enum NoMatchReason {
         /// Crossings of candidate edges further than the search distance.
         crossings_beyond: u64,
     },
+    /// `projected_silhouette` on a mesh: no candidate triangle meets the station plane within
+    /// the search distance; `cut_beyond` candidate triangles meet it only further away.
+    NoCutWithinSearch {
+        /// Candidate triangles whose cut with the station plane lies wholly beyond the search.
+        cut_beyond: u64,
+    },
+    /// `projected_silhouette` on a cloud: no sample within the search distance lies in the
+    /// slab; `in_search` samples lie within the search distance but outside the slab.
+    NoSampleInSlab {
+        /// Samples within the search distance (all outside the slab).
+        in_search: u64,
+    },
 }
 
 impl NoMatchReason {
-    /// Stable code: `"no_free_boundary"` or `"no_crossing_within_search"`.
+    /// Stable code: `"no_free_boundary"`, `"no_crossing_within_search"`,
+    /// `"no_cut_within_search"` or `"no_sample_in_slab"`.
     pub fn code(&self) -> &'static str {
         match self {
             NoMatchReason::NoFreeBoundary => "no_free_boundary",
             NoMatchReason::NoCrossingWithinSearch { .. } => "no_crossing_within_search",
+            NoMatchReason::NoCutWithinSearch { .. } => "no_cut_within_search",
+            NoMatchReason::NoSampleInSlab { .. } => "no_sample_in_slab",
         }
     }
 }
@@ -368,8 +385,11 @@ impl NoMatchReason {
 /// The result of one method at one station.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HitOutcome {
-    /// An actual edge point.
+    /// An actual edge point on a free boundary edge (`mesh_free_boundary`).
     Valid(EdgePoint),
+    /// An actual edge point of the projected silhouette (`projected_silhouette`, status
+    /// `VALID`).
+    Silhouette(SilhouettePoint),
     /// No point, and why.
     NoMatch(NoMatchReason),
 }
@@ -381,6 +401,7 @@ pub struct EdgeHit {
     outcome: HitOutcome,
     candidates: u64,
     method_id: &'static str,
+    method_version: Option<&'static str>,
     params: MethodParams,
 }
 
@@ -392,25 +413,30 @@ impl EdgeHit {
     /// `VALID` or `NO_MATCH`.
     pub fn status(&self) -> HitStatus {
         match self.outcome {
-            HitOutcome::Valid(_) => HitStatus::Valid,
+            HitOutcome::Valid(_) | HitOutcome::Silhouette(_) => HitStatus::Valid,
             HitOutcome::NoMatch(_) => HitStatus::NoMatch,
         }
     }
     /// The actual edge point; `None` for `NO_MATCH`.
     pub fn point(&self) -> Option<[f64; 3]> {
-        self.edge_point().map(EdgePoint::point)
+        match &self.outcome {
+            HitOutcome::Valid(p) => Some(p.point()),
+            HitOutcome::Silhouette(p) => Some(p.point()),
+            HitOutcome::NoMatch(_) => None,
+        }
     }
-    /// The point with how it was found; `None` for `NO_MATCH`.
+    /// The free-boundary point with how it was found; `None` for `NO_MATCH` and for other
+    /// methods' points ([`EdgeHit::silhouette`]).
     pub fn edge_point(&self) -> Option<&EdgePoint> {
         match &self.outcome {
             HitOutcome::Valid(p) => Some(p),
-            HitOutcome::NoMatch(_) => None,
+            HitOutcome::Silhouette(_) | HitOutcome::NoMatch(_) => None,
         }
     }
     /// Why there is no point; `None` for `VALID`.
     pub fn no_match(&self) -> Option<NoMatchReason> {
         match &self.outcome {
-            HitOutcome::Valid(_) => None,
+            HitOutcome::Valid(_) | HitOutcome::Silhouette(_) => None,
             HitOutcome::NoMatch(r) => Some(*r),
         }
     }
@@ -426,9 +452,46 @@ impl EdgeHit {
     pub fn method_id(&self) -> &'static str {
         self.method_id
     }
+    /// The method version, for methods whose spec states one ([`EdgeMethod::VERSION`]).
+    pub fn method_version(&self) -> Option<&'static str> {
+        self.method_version
+    }
+    /// The projected-silhouette point; `None` for other methods and for `NO_MATCH`.
+    pub fn silhouette(&self) -> Option<&SilhouettePoint> {
+        match &self.outcome {
+            HitOutcome::Silhouette(p) => Some(p),
+            _ => None,
+        }
+    }
     /// The parameters the method ran with.
     pub fn params(&self) -> &MethodParams {
         &self.params
+    }
+}
+
+/// Why a method refused one of its own parameters ([`ExtractError::MethodParam`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodParamFault {
+    /// The method needs the parameter for this kind of actual data and it was not given.
+    Missing,
+    /// The value is outside the method's range for it.
+    OutOfRange,
+}
+
+impl MethodParamFault {
+    /// Stable lower-case name: `"missing"` or `"out_of_range"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MethodParamFault::Missing => "missing",
+            MethodParamFault::OutOfRange => "out_of_range",
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            MethodParamFault::Missing => "is required and missing",
+            MethodParamFault::OutOfRange => "is out of range",
+        }
     }
 }
 
@@ -443,6 +506,8 @@ pub enum ExtractError {
     BadParam { name: String, fault: ParamFault },
     /// The method cannot apply this named parameter.
     UnsupportedParam { method: &'static str, name: String },
+    /// A parameter the method needs is missing or outside its range.
+    MethodParam { method: &'static str, name: &'static str, fault: MethodParamFault },
     /// The method does not work on this kind of actual data.
     UnsupportedActual { method: &'static str, actual: &'static str },
     /// The mesh has no triangle with three distinct vertices.
@@ -456,6 +521,8 @@ pub enum ExtractError {
     WorkBudget { station: usize, candidates: u64, limit: u64 },
     /// The spatial index refused (at `station`, or while building when `None`).
     Index { station: Option<usize>, err: BvhError },
+    /// The point index refused (at `station`, or while building when `None`).
+    PointIndex { station: Option<usize>, err: PointIndexError },
     /// An intermediate value was not finite at `station`.
     NonFinite { station: usize },
     /// A working allocation failed.
@@ -472,12 +539,13 @@ impl ExtractError {
             ExtractError::BadSearch { .. } => "scan.edge.bad_search",
             ExtractError::BadParam { .. } => "scan.edge.bad_param",
             ExtractError::UnsupportedParam { .. } => "scan.edge.unsupported_param",
+            ExtractError::MethodParam { .. } => "scan.edge.bad_parameter",
             ExtractError::UnsupportedActual { .. } => "scan.edge.unsupported_actual",
             ExtractError::EmptyActual => "scan.edge.empty_actual",
             ExtractError::NonmanifoldActual { .. } => "scan.edge.nonmanifold_actual",
             ExtractError::NoStations => "scan.edge.no_stations",
             ExtractError::WorkBudget { .. } => "scan.edge.work_budget",
-            ExtractError::Index { .. } => "scan.edge.index",
+            ExtractError::Index { .. } | ExtractError::PointIndex { .. } => "scan.edge.index",
             ExtractError::NonFinite { .. } => "scan.edge.non_finite",
             ExtractError::AllocationFailed { .. } => "scan.edge.allocation_failed",
             ExtractError::Inconsistent => "scan.edge.inconsistent",
@@ -495,6 +563,9 @@ impl fmt::Display for ExtractError {
             ExtractError::UnsupportedParam { method, name } => {
                 write!(f, "method {method} cannot apply parameter \"{name}\"")
             }
+            ExtractError::MethodParam { method, name, fault } => {
+                write!(f, "method {method}: parameter \"{name}\" {}", fault.describe())
+            }
             ExtractError::UnsupportedActual { method, actual } => write!(f, "method {method} does not read a {actual}"),
             ExtractError::EmptyActual => write!(f, "the mesh has no triangle with three distinct vertices"),
             ExtractError::NoStations => write!(f, "no stations given"),
@@ -506,6 +577,8 @@ impl fmt::Display for ExtractError {
             }
             ExtractError::Index { station: Some(s), err } => write!(f, "spatial index at station {s}: {err}"),
             ExtractError::Index { station: None, err } => write!(f, "building the spatial index: {err}"),
+            ExtractError::PointIndex { station: Some(s), err } => write!(f, "point index at station {s}: {err}"),
+            ExtractError::PointIndex { station: None, err } => write!(f, "building the point index: {err}"),
             ExtractError::NonFinite { station } => write!(f, "non-finite intermediate at station {station}"),
             ExtractError::AllocationFailed { bytes } => write!(f, "allocation of {bytes} bytes failed"),
             ExtractError::Inconsistent => write!(f, "internal invariant violated"),
@@ -522,10 +595,15 @@ pub trait EdgeMethod: Sized {
     const ID: &'static str;
     /// The determinism class of the method (CONSTITUTION §4).
     const DETERMINISM: Determinism;
+    /// The method version recorded with every hit, for methods whose spec states one.
+    const VERSION: Option<&'static str> = None;
+    /// Most candidates one station may test ([`MAX_CANDIDATES_PER_STATION`] unless the method
+    /// states its own per-station bound).
+    const MAX_CANDIDATES: u64 = MAX_CANDIDATES_PER_STATION;
     /// Reads the actual data and the parameters once, refusing what the method cannot apply.
     fn prepare(actual: &ActualView<'_>, params: &MethodParams) -> Result<Self, ExtractError>;
     /// The outcome at `station` (index `index`) and the number of candidates tested, at most
-    /// [`MAX_CANDIDATES_PER_STATION`] (a station with more is refused with
+    /// [`EdgeMethod::MAX_CANDIDATES`] (a station with more is refused with
     /// [`ExtractError::WorkBudget`]).
     fn hit(&self, station: &Station, index: usize) -> Result<(HitOutcome, u64), ExtractError>;
 }
@@ -539,11 +617,14 @@ struct Entry {
 }
 
 /// The method registry, ascending by ID (byte order).
-static METHODS: [Entry; 1] = [Entry {
-    id: MeshFreeBoundary::ID,
-    determinism: MeshFreeBoundary::DETERMINISM,
-    run: run_method::<MeshFreeBoundary>,
-}];
+static METHODS: [Entry; 2] = [
+    Entry { id: MeshFreeBoundary::ID, determinism: MeshFreeBoundary::DETERMINISM, run: run_method::<MeshFreeBoundary> },
+    Entry {
+        id: ProjectedSilhouette::ID,
+        determinism: ProjectedSilhouette::DETERMINISM,
+        run: run_method::<ProjectedSilhouette>,
+    },
+];
 
 fn lookup(id: &str) -> Option<&'static Entry> {
     METHODS.binary_search_by(|e| e.id.cmp(id)).ok().and_then(|i| METHODS.get(i))
@@ -574,11 +655,11 @@ pub fn extract_edge(
     (entry.run)(actual, stations, params)
 }
 
-fn count_of(n: usize) -> u64 {
+pub(crate) fn count_of(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-fn bytes_of<T>(n: usize) -> u64 {
+pub(crate) fn bytes_of<T>(n: usize) -> u64 {
     count_of(n).saturating_mul(count_of(core::mem::size_of::<T>()))
 }
 
@@ -594,10 +675,17 @@ fn run_method<M: EdgeMethod>(
     for (index, station) in stations.iter().enumerate() {
         let (outcome, candidates) = method.hit(station, index)?;
         // A method bounds its own work before testing; this only fails closed if one did not.
-        if candidates > MAX_CANDIDATES_PER_STATION {
-            return Err(ExtractError::WorkBudget { station: index, candidates, limit: MAX_CANDIDATES_PER_STATION });
+        if candidates > M::MAX_CANDIDATES {
+            return Err(ExtractError::WorkBudget { station: index, candidates, limit: M::MAX_CANDIDATES });
         }
-        hits.push(EdgeHit { station: index, outcome, candidates, method_id: M::ID, params: params.clone() });
+        hits.push(EdgeHit {
+            station: index,
+            outcome,
+            candidates,
+            method_id: M::ID,
+            method_version: M::VERSION,
+            params: params.clone(),
+        });
     }
     Ok(hits)
 }
@@ -764,11 +852,11 @@ impl EdgeMethod for MeshFreeBoundary {
 
 // ---------------------------------------------------------------- geometry
 
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     let x = a[0] * b[0];
     let y = a[1] * b[1];
     let z = a[2] * b[2];
@@ -777,7 +865,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// `a + l (b - a)`, one operation at a time.
-fn lerp(a: [f64; 3], b: [f64; 3], l: f64) -> [f64; 3] {
+pub(crate) fn lerp(a: [f64; 3], b: [f64; 3], l: f64) -> [f64; 3] {
     let mut out = a;
     for ((o, &ak), &bk) in out.iter_mut().zip(a.iter()).zip(b.iter()) {
         let step = l * (bk - ak);
@@ -786,7 +874,7 @@ fn lerp(a: [f64; 3], b: [f64; 3], l: f64) -> [f64; 3] {
     out
 }
 
-fn distance(x: [f64; 3], p: [f64; 3]) -> Option<f64> {
+pub(crate) fn distance(x: [f64; 3], p: [f64; 3]) -> Option<f64> {
     let d = sub(x, p);
     let h = hypot(d[0], d[1]).ok()?;
     let r = hypot(h, d[2]).ok()?;
@@ -844,6 +932,21 @@ pub fn plane_side(t: [f64; 3], x: [f64; 3], p: [f64; 3]) -> Option<Ordering> {
     for ((&tk, &xk), &pk) in t.iter().zip(x.iter()).zip(p.iter()) {
         acc.add_product(tk, xk, false);
         acc.add_product(tk, pk, true);
+    }
+    Some(acc.sign())
+}
+
+/// The exact sign of `sum_i (+/-) a_i b_i` over `terms = [(a_i, b_i, negate_i)]` (`negate_i`:
+/// the product is subtracted), in the same accumulator as [`plane_side`], so it is right for
+/// every finite input, subnormal and underflowing products included (the accumulator has more
+/// than 150 bits of headroom above the largest product). `None` if an input is not finite.
+pub(crate) fn exact_sign(terms: &[(f64, f64, bool)]) -> Option<Ordering> {
+    if !terms.iter().all(|(a, b, _)| a.is_finite() && b.is_finite()) {
+        return None;
+    }
+    let mut acc = Wide::default();
+    for &(a, b, negate) in terms {
+        acc.add_product(a, b, negate);
     }
     Some(acc.sign())
 }
