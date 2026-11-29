@@ -21,8 +21,12 @@
 //!   option C): the outermost point of the actual mesh's exact cut, or of the cloud samples in a
 //!   slab, in each station's normal plane within the search distance.
 //!
-//! The tangency-break method (`SCAN.EDGE.EST.TANG`) and the default method per data kind
-//! (`SCAN.EDGE.EST.DEFS`) are not built yet.
+//! * `SCAN.EDGE.EST.TANG`: [`est::tang`], the edge method `tangency_break` (D-028 option A):
+//!   where the measured normals of the samples in each station's slab, ordered outward, first
+//!   depart from the nominal normal by more than a threshold angle for a stated number of
+//!   consecutive samples, interpolated to the threshold and projected onto the station plane.
+//!
+//! The default method per data kind (`SCAN.EDGE.EST.DEFS`) is not built yet.
 
 pub mod est;
 pub mod extract;
@@ -31,6 +35,7 @@ pub mod nominal;
 pub mod testkit;
 
 pub use est::silh::{ProjectedSilhouette, SilhouettePoint, PROJECTED_SILHOUETTE};
+pub use est::tang::{TangencyBreak, TangencyPoint, TANGENCY_BREAK};
 pub use extract::{
     extract_edge, ActualView, EdgeHit, EdgeMethod, ExtractError, HitStatus, MethodParams, MESH_FREE_BOUNDARY,
 };

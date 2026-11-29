@@ -7,7 +7,8 @@
 //! [`HitStatus::NoMatch`], with its [`NoMatchReason`]), together with the method ID and the
 //! [`MethodParams`] it ran with (REQ-001). Further methods (`SCAN.EDGE.EST`) implement
 //! [`EdgeMethod`] and join the registry: `projected_silhouette` ([`crate::est::silh`],
-//! `SCAN.EDGE.EST.SILH`) reports its points as [`HitOutcome::Silhouette`].
+//! `SCAN.EDGE.EST.SILH`) reports its points as [`HitOutcome::Silhouette`], `tangency_break`
+//! ([`crate::est::tang`], `SCAN.EDGE.EST.TANG`) as [`HitOutcome::Tangency`].
 //!
 //! # Method `mesh_free_boundary` (REQ-002, REQ-003)
 //!
@@ -84,6 +85,7 @@ use fid_num::f::{hypot, total_cmp};
 use fid_types::Determinism;
 
 use crate::est::silh::{ProjectedSilhouette, SilhouettePoint};
+use crate::est::tang::{TangencyBreak, TangencyPoint};
 use crate::nominal::Station;
 
 /// The method ID of the mesh free-boundary method.
@@ -367,17 +369,47 @@ pub enum NoMatchReason {
         /// Samples within the search distance (all outside the slab).
         in_search: u64,
     },
+    /// `tangency_break`: fewer than `needed` (`k + 1`) usable samples (within the search
+    /// distance and the slab, with a normal); `no_normal` slab samples had no normal.
+    TooFewSamples {
+        /// Usable samples.
+        usable: u64,
+        /// `k + 1`.
+        needed: u64,
+        /// Slab samples skipped for want of a normal.
+        no_normal: u64,
+    },
+    /// `tangency_break`: no run of `k` consecutive usable samples whose angle to `n` exceeds
+    /// the threshold.
+    NoTangencyBreak {
+        /// Usable samples.
+        usable: u64,
+        /// Slab samples skipped for want of a normal.
+        no_normal: u64,
+    },
+    /// `tangency_break`: the first run starts at the first usable sample, so there is no
+    /// sample before it to interpolate from (the break lies before the data).
+    BreakAtFirstSample {
+        /// Usable samples.
+        usable: u64,
+        /// Slab samples skipped for want of a normal.
+        no_normal: u64,
+    },
 }
 
 impl NoMatchReason {
     /// Stable code: `"no_free_boundary"`, `"no_crossing_within_search"`,
-    /// `"no_cut_within_search"` or `"no_sample_in_slab"`.
+    /// `"no_cut_within_search"`, `"no_sample_in_slab"`, `"too_few_samples"`,
+    /// `"no_tangency_break"` or `"break_at_first_sample"`.
     pub fn code(&self) -> &'static str {
         match self {
             NoMatchReason::NoFreeBoundary => "no_free_boundary",
             NoMatchReason::NoCrossingWithinSearch { .. } => "no_crossing_within_search",
             NoMatchReason::NoCutWithinSearch { .. } => "no_cut_within_search",
             NoMatchReason::NoSampleInSlab { .. } => "no_sample_in_slab",
+            NoMatchReason::TooFewSamples { .. } => "too_few_samples",
+            NoMatchReason::NoTangencyBreak { .. } => "no_tangency_break",
+            NoMatchReason::BreakAtFirstSample { .. } => "break_at_first_sample",
         }
     }
 }
@@ -390,6 +422,8 @@ pub enum HitOutcome {
     /// An actual edge point of the projected silhouette (`projected_silhouette`, status
     /// `VALID`).
     Silhouette(SilhouettePoint),
+    /// An actual edge point of the tangency break (`tangency_break`, status `VALID`).
+    Tangency(TangencyPoint),
     /// No point, and why.
     NoMatch(NoMatchReason),
 }
@@ -413,7 +447,7 @@ impl EdgeHit {
     /// `VALID` or `NO_MATCH`.
     pub fn status(&self) -> HitStatus {
         match self.outcome {
-            HitOutcome::Valid(_) | HitOutcome::Silhouette(_) => HitStatus::Valid,
+            HitOutcome::Valid(_) | HitOutcome::Silhouette(_) | HitOutcome::Tangency(_) => HitStatus::Valid,
             HitOutcome::NoMatch(_) => HitStatus::NoMatch,
         }
     }
@@ -422,6 +456,7 @@ impl EdgeHit {
         match &self.outcome {
             HitOutcome::Valid(p) => Some(p.point()),
             HitOutcome::Silhouette(p) => Some(p.point()),
+            HitOutcome::Tangency(p) => Some(p.point()),
             HitOutcome::NoMatch(_) => None,
         }
     }
@@ -430,13 +465,13 @@ impl EdgeHit {
     pub fn edge_point(&self) -> Option<&EdgePoint> {
         match &self.outcome {
             HitOutcome::Valid(p) => Some(p),
-            HitOutcome::Silhouette(_) | HitOutcome::NoMatch(_) => None,
+            HitOutcome::Silhouette(_) | HitOutcome::Tangency(_) | HitOutcome::NoMatch(_) => None,
         }
     }
     /// Why there is no point; `None` for `VALID`.
     pub fn no_match(&self) -> Option<NoMatchReason> {
         match &self.outcome {
-            HitOutcome::Valid(_) | HitOutcome::Silhouette(_) => None,
+            HitOutcome::Valid(_) | HitOutcome::Silhouette(_) | HitOutcome::Tangency(_) => None,
             HitOutcome::NoMatch(r) => Some(*r),
         }
     }
@@ -463,7 +498,15 @@ impl EdgeHit {
             _ => None,
         }
     }
-    /// The parameters the method ran with.
+    /// The tangency-break point; `None` for other methods and for `NO_MATCH`.
+    pub fn tangency(&self) -> Option<&TangencyPoint> {
+        match &self.outcome {
+            HitOutcome::Tangency(p) => Some(p),
+            _ => None,
+        }
+    }
+    /// The parameters the method ran with, including the defaults it applied
+    /// ([`EdgeMethod::recorded_params`]).
     pub fn params(&self) -> &MethodParams {
         &self.params
     }
@@ -514,6 +557,12 @@ pub enum ExtractError {
     EmptyActual,
     /// The mesh has `edges` edges shared by three or more triangles.
     NonmanifoldActual { edges: u64 },
+    /// The mesh has `pairs` adjacent triangle pairs of opposite orientation (a method that
+    /// reads face normals cannot use it).
+    MisorientedActual { pairs: u64 },
+    /// The method needs surface normals: a cloud without a normal channel, or a mesh none of
+    /// whose triangles has a face normal.
+    NormalsRequired { method: &'static str },
     /// No stations were given.
     NoStations,
     /// Station `station` has `candidates` candidates, more than `limit`
@@ -543,6 +592,8 @@ impl ExtractError {
             ExtractError::UnsupportedActual { .. } => "scan.edge.unsupported_actual",
             ExtractError::EmptyActual => "scan.edge.empty_actual",
             ExtractError::NonmanifoldActual { .. } => "scan.edge.nonmanifold_actual",
+            ExtractError::MisorientedActual { .. } => "scan.edge.misoriented_actual",
+            ExtractError::NormalsRequired { .. } => "scan.edge.normals_required",
             ExtractError::NoStations => "scan.edge.no_stations",
             ExtractError::WorkBudget { .. } => "scan.edge.work_budget",
             ExtractError::Index { .. } | ExtractError::PointIndex { .. } => "scan.edge.index",
@@ -572,6 +623,10 @@ impl fmt::Display for ExtractError {
             ExtractError::NonmanifoldActual { edges } => {
                 write!(f, "the mesh has {edges} edges shared by three or more triangles")
             }
+            ExtractError::MisorientedActual { pairs } => {
+                write!(f, "the mesh has {pairs} adjacent triangle pairs of opposite orientation")
+            }
+            ExtractError::NormalsRequired { method } => write!(f, "method {method} needs surface normals"),
             ExtractError::WorkBudget { station, candidates, limit } => {
                 write!(f, "station {station} has {candidates} candidates, more than the limit {limit}")
             }
@@ -602,6 +657,11 @@ pub trait EdgeMethod: Sized {
     const MAX_CANDIDATES: u64 = MAX_CANDIDATES_PER_STATION;
     /// Reads the actual data and the parameters once, refusing what the method cannot apply.
     fn prepare(actual: &ActualView<'_>, params: &MethodParams) -> Result<Self, ExtractError>;
+    /// The parameters recorded with every hit: `given` (the default), plus any defaults the
+    /// method applied for parameters that were not given.
+    fn recorded_params(&self, given: &MethodParams) -> Result<MethodParams, ExtractError> {
+        Ok(given.clone())
+    }
     /// The outcome at `station` (index `index`) and the number of candidates tested, at most
     /// [`EdgeMethod::MAX_CANDIDATES`] (a station with more is refused with
     /// [`ExtractError::WorkBudget`]).
@@ -617,13 +677,14 @@ struct Entry {
 }
 
 /// The method registry, ascending by ID (byte order).
-static METHODS: [Entry; 2] = [
+static METHODS: [Entry; 3] = [
     Entry { id: MeshFreeBoundary::ID, determinism: MeshFreeBoundary::DETERMINISM, run: run_method::<MeshFreeBoundary> },
     Entry {
         id: ProjectedSilhouette::ID,
         determinism: ProjectedSilhouette::DETERMINISM,
         run: run_method::<ProjectedSilhouette>,
     },
+    Entry { id: TangencyBreak::ID, determinism: TangencyBreak::DETERMINISM, run: run_method::<TangencyBreak> },
 ];
 
 fn lookup(id: &str) -> Option<&'static Entry> {
@@ -669,6 +730,7 @@ fn run_method<M: EdgeMethod>(
     params: &MethodParams,
 ) -> Result<Vec<EdgeHit>, ExtractError> {
     let method = M::prepare(actual, params)?;
+    let recorded = method.recorded_params(params)?;
     let mut hits = Vec::new();
     hits.try_reserve_exact(stations.len())
         .map_err(|_| ExtractError::AllocationFailed { bytes: bytes_of::<EdgeHit>(stations.len()) })?;
@@ -684,7 +746,7 @@ fn run_method<M: EdgeMethod>(
             candidates,
             method_id: M::ID,
             method_version: M::VERSION,
-            params: params.clone(),
+            params: recorded.clone(),
         });
     }
     Ok(hits)
