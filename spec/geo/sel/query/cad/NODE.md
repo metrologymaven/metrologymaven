@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-geo-sel]
+built_pr: 705
 satisfies: [REQ-GEO.SEL.QUERY-003, REQ-GEO.SEL.QUERY-005, REQ-GEO.SEL.QUERY-006]
 covers: [GOM.CAD.01]
 depends_on: [GEO.SEL.QUERY.EVAL, GEO.CAD.TOPO.MODEL, GEO.CAD.TOPO.ADJ, GEO.CAD.TOPO.PCURVE, GEO.NURBS.EVAL]
