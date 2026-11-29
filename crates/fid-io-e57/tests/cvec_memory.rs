@@ -130,7 +130,7 @@ const SPLIT_PER_PACKET: u64 = 65_526;
 const SPLIT_RECORDS: u64 = SPLIT_PACKETS * SPLIT_PER_PACKET;
 
 fn split_value(field: u64, r: u64) -> u8 {
-    value(r.wrapping_add(field.wrapping_mul(0x5DEE_CE66_D)))
+    value(r.wrapping_add(field.wrapping_mul(0x0005_DEEC_E66D)))
 }
 
 impl Split {
