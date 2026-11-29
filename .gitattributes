@@ -19,6 +19,9 @@ fixtures/io/e57/phys/** -text
 # IO.CLOUD.E57.XML fixtures: hand-written XML sections (one with a BOM) and the writer's golden
 # bytes, compared byte for byte by make_fixtures.py --check and the tests.
 fixtures/io/cloud/e57/xml/** -text
+# IO.CLOUD.E57.CVEC fixtures: binary E57 files and expected outcomes compared byte for byte by
+# make_fixtures.py --check and the tests.
+fixtures/io/cloud/e57/cvec/** -text
 # IO.CLOUD.LAS.HDR fixtures: binary LAS files, a stored ZIP and expected output compared by --check.
 fixtures/io/cloud/las/hdr/** -text
 # DMIS lexer fixtures (IO.DMIS.PARSE.LEX): CRLF, tabs and non-UTF-8 bytes are part of the test.

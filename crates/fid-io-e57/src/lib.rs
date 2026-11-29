@@ -11,6 +11,10 @@
 //! typed element tree with one [`xml::ScanDesc`] per `data3D` scan, and its deterministic
 //! writer.
 //!
+//! The [`cvec`] module holds IO.CLOUD.E57.CVEC: the binary compressed-vector sections that
+//! hold the point records, with the bit-pack codec ([`cvec::CvecReader`] decodes record
+//! batches with bounded buffers, [`cvec::CvecWriter`] encodes them).
+//!
 //! The format follows ASTM E2807, cited by designator only. The header field list and the
 //! byte order of the stored checksum are implemented from the leaf's description and are
 //! \[unverified\] against the standard and a real corpus file (the leaf's AC-4).
@@ -21,6 +25,7 @@
 
 mod cache;
 mod crc;
+pub mod cvec;
 mod error;
 mod header;
 mod reader;

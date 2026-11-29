@@ -1,0 +1,41 @@
+# Expected outcome of opening the first scan's points with CvecReader::open_scan (default
+# options) and draining every batch, per fixture. Written by make_fixtures.py; do not edit.
+bad_budget.e57 limit_exceeded required=67240164
+bad_bytestream_count.e57 malformed packet=0 field=- record=- reason=bytestream_count
+bad_bytestream_long.e57 malformed packet=1 field=0 record=- reason=bytestream_long
+bad_bytestream_long_int.e57 malformed packet=0 field=1 record=- reason=bytestream_long
+bad_bytestream_short.e57 malformed packet=1 field=0 record=- reason=bytestream_short
+bad_codecs.e57 malformed packet=- field=- record=- reason=codec_unsupported
+bad_data_offset.e57 malformed packet=- field=- record=- reason=data_offset
+bad_empty_reserved.e57 malformed packet=0 field=- record=- reason=packet_flags
+bad_index_flags.e57 malformed packet=1 field=- record=- reason=packet_flags
+bad_index_length.e57 malformed packet=1 field=- record=- reason=index_packet_length
+bad_index_offset.e57 malformed packet=- field=- record=- reason=index_offset
+bad_index_reserved.e57 malformed packet=1 field=- record=- reason=index_reserved
+bad_index_short.e57 malformed packet=1 field=- record=- reason=index_packet_length
+bad_packet_flags.e57 malformed packet=1 field=- record=- reason=packet_flags
+bad_packet_padding.e57 malformed packet=0 field=- record=- reason=packet_padding
+bad_packet_padding_nonzero.e57 malformed packet=0 field=- record=- reason=packet_padding
+bad_packet_past_end.e57 malformed packet=1 field=- record=- reason=packet_past_section_end
+bad_packet_short.e57 malformed packet=0 field=- record=- reason=packet_short
+bad_packet_tail.e57 malformed packet=2 field=- record=- reason=packet_past_section_end
+bad_packet_type.e57 malformed packet=1 field=- record=- reason=packet_type
+bad_packet_unaligned.e57 malformed packet=1 field=- record=- reason=packet_length_unaligned
+bad_padding_not_zero.e57 malformed packet=1 field=0 record=- reason=padding_not_zero
+bad_scaled_not_finite.e57 malformed packet=0 field=0 record=2 reason=scaled_value_not_finite
+bad_section_header_past_file.e57 malformed packet=- field=- record=- reason=section_header_past_file
+bad_section_id.e57 malformed packet=- field=- record=- reason=section_id
+bad_section_length_past.e57 malformed packet=- field=- record=- reason=section_length
+bad_section_length_small.e57 malformed packet=- field=- record=- reason=section_length
+bad_section_offset_checksum.e57 malformed packet=- field=- record=- reason=section_offset
+bad_section_offset_header.e57 malformed packet=- field=- record=- reason=section_offset
+bad_section_reserved.e57 malformed packet=- field=- record=- reason=section_reserved
+bad_string_field.e57 malformed packet=- field=1 record=- reason=string_field_unsupported
+bad_table_short.e57 malformed packet=0 field=- record=- reason=packet_short
+ok_budget_113_fields.e57 ok records=0
+ok_empty.e57 ok records=0
+ok_mixed.e57 ok records=150
+ok_zero_width.e57 ok records=1000
+scaled.e57 ok records=200
+short_packet.bin malformed packet=3 field=- record=- reason=bytestream_past_packet
+value_out_of_range.e57 malformed packet=0 field=1 record=9 reason=value_out_of_range
