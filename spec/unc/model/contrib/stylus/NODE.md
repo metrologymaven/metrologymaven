@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-kunc, fid-unc]
+built_pr: 703
 satisfies: [REQ-UNC.MODEL.CONTRIB-005]
 covers: []
 depends_on: [UNC.MODEL.CONTRIB.CONTRACT, KRN.NUM]
