@@ -737,3 +737,32 @@ fn req2_kilometre_ellipse_fails_closed() {
     let r = fit_synth(&synth(1000.0, 400.0, 1.0, [0.0, 0.0], 2.0 * pi, 64), &EllipseOptions::default());
     assert_eq!(r, Err(FitError::Num(nerr("foot_point_not_converged"))));
 }
+
+/// REQ-KRN.OUT-004 / REQ-KRN.OUT.POL-006 (the `fid-filter` API-surface review of `fit_ellipse`):
+/// the fit excludes, reweights and reorders nothing. Every input point gets exactly one residual,
+/// in input order: residual `i` is the signed foot-point distance of input point `i` to the
+/// reported plane ellipse (recomputed here from the input, the frame and the report).
+#[test]
+fn residuals_one_per_point_in_input_order() {
+    for (c, f) in fits() {
+        let pts = c.get("points").unwrap();
+        let (p0, e1, e2) = projection_frame(&params(c)).unwrap();
+        let e = f.ellipse();
+        let (ct, st) = (e.angle().cos(), e.angle().sin());
+        let res = &f.result().residuals;
+        assert_eq!(res.len(), pts.len() / 3, "{}", c.name);
+        for (i, p) in pts.chunks_exact(3).enumerate() {
+            let w = sub([p[0], p[1], p[2]], p0);
+            let (du, dv) = (dot(w, e1) - e.centre()[0], dot(w, e2) - e.centre()[1]);
+            let (x, y) = (ct * du + st * dv, ct * dv - st * du);
+            let ft = foot_point(e.a(), e.b(), x, y, 1e-9 * e.a()).unwrap();
+            assert!(
+                (ft.distance - res[i]).abs() <= 1e-12 * e.a(),
+                "{} point {i}: {} vs {}",
+                c.name,
+                ft.distance,
+                res[i]
+            );
+        }
+    }
+}
