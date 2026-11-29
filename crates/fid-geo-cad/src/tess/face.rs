@@ -450,8 +450,11 @@ fn pow2_near(x: f64) -> Option<f64> {
     Some(f64::from_bits(((e + 1023) as u64) << 52))
 }
 
+/// `S`, `S_u`, `S_v` at one parameter.
+type Derivs1 = ([f64; 3], [f64; 3], [f64; 3]);
+
 /// `S`, `S_u`, `S_v` at `uv` (periodic NURBS coordinates reduced like GEO.CAD.TOPO.PCURVE).
-fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<([f64; 3], [f64; 3], [f64; 3]), Fail> {
+fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<Derivs1, Fail> {
     let [u, v] = s.param(uv);
     let d = match s {
         Surf::A(a) => a.eval(u, v, 1),
