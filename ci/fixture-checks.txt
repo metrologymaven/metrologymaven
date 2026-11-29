@@ -168,6 +168,7 @@ python fixtures/geo/ooc/make_cache_fixtures.py --check
 python fixtures/geo/ooc/make_layout_fixtures.py --check
 python fixtures/geo/ooc/make_query_fixtures.py --check
 python fixtures/geo/ooc/make_stream_fixtures.py --check
+python fixtures/geo/sel/query/cad_bracket/make_cad_bracket.py --check
 python fixtures/geo/sel/query/make_fixtures.py --check
 python fixtures/geo/types/make_mesh_fixtures.py --check
 python fixtures/geo/types/reg/make_reg_fixtures.py --check
