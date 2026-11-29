@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-align-solve]
 satisfies: [REQ-ALN.PRE-003]
 covers: []
 depends_on: [KRN.NUM, GEO.FRAME]
@@ -79,6 +80,13 @@ Hand-built JSON candidate lists under `fixtures/aln/pre/`: `candidates-box.json`
 ## Open questions
 
 - Default tolerances (2 %, 1 mm, 1 degree) need tuning on `ALN.PRE.CORPUS`.
+- Build note (module `fid_align_solve::pre_ambig`): the evaluation order is pinned in the module docs and modelled bit for bit by `fixtures/aln/pre/make_ambig_fixtures.py` (with the fid-num libm model of `fixtures/num/make_fn_fixtures.py`), which also writes the two fixtures, 13 cases with hand-labelled outcomes checked in exact arithmetic, and the expected canonical JSON of each (AC-6).
+- Build note (choices the Design leaves open): a pose maps measured to reference coordinates; the up deviation is the angle between `d` and `R d`; "rotation about a non-allowed axis" is the part of the rotation vector along the non-allowed reference axes; the reference bounding-box centre is an option (`AmbigOptions::reference_centre`, no default); `candidate_index` is a 0-based rank of the list after merging; one pose-tolerance pair (1 mm, 1 degree) serves REQ-002 (within) and REQ-004 (differ). Merging is greedy in rank order: each candidate goes into the first better-ranked kept candidate and first symmetry operation within the tolerances.
+- Deviation from the Design (stated in the module docs): the rotation angle of the pose distance is `atan2(|axial part| / 2, (trace - 1) / 2)` rather than `acos` of the clamped trace. It is the same angle for a rotation, but `acos` loses half its digits near 0 (an orthonormality defect of 1e-12 can read as up to about 1.4e-6 rad).
+- Proposal (mirror symmetry): a reflection composed with a proper pose is improper, so a mirror plane alone can never make two proper candidates equivalent. The hint is accepted and applied as written; only its identity element is compared, so it merges only candidates within the pose tolerances of each other, and the outcome reports one operation. Either drop mirror symmetry from Scope or allow a symmetry group (for example a dihedral group from two mirror planes) so it can merge something.
+- Added refusals beyond the listed errors, each after the REQ-listed checks it could otherwise displace: `invalid_candidate` (inlier fraction outside [0, 1], after every `nan_input` check), `invalid_options` (a tolerance outside its range), `too_many_candidates` (more than 64 survivors when a symmetry is declared; the merge is quadratic) and a symmetry order above 360 (`invalid_hints{symmetry.order, order_too_large}`) [unverified: both caps are project choices]. `numeric`, `frame` and `internal` exist for `fid-num`, `fid-geo-frame` and JSON-writer failures that validated inputs cannot reach; they are not exercised by a test.
+- Rounding floors: every angle tolerance is at least 2^-44 rad, the translation tolerance at least 2^-44 of the comparison scale, the score tolerance at least 2^-51 of the best score (and 2^-1072 absolute), so a zero tolerance means "equal up to rounding". Translations are scaled by an exact power of two so coordinates up to `f64::MAX` never overflow.
+- The performance budget (64 candidates, 8-element group, 1 ms) is not measured [unverified].
 
 ## Children
 

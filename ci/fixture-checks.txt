@@ -35,6 +35,7 @@ python fixtures/aln/datum/make_dof_cases.py --check
 python fixtures/aln/datum/sys/fixt/make_datum_fixtures.py --check
 python fixtures/aln/datum/sys/make_gate_fixtures.py --check
 python fixtures/aln/model/hier/make_fixtures.py --check
+python fixtures/aln/pre/make_ambig_fixtures.py --check
 python fixtures/aln/qa/cond-cases/make_cond_cases.py --check
 python fixtures/aln/qa/hist-manifest/make_expected.py --check
 python fixtures/aln/qa/make_report_fixtures.py --check

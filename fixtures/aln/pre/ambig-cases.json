@@ -1,0 +1,385 @@
+{
+  "cases": [
+    {
+      "expect": {
+        "file": "expected/ac1_box_up_z.json",
+        "merged": "0",
+        "outcome": "ambiguous",
+        "ranked": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "removed": "4",
+        "selected": [
+          "0",
+          "1"
+        ],
+        "sha256": "sha256:15a7c98db889ae8146f3425cd564d9720378a2659a98f839c43737343376c81a"
+      },
+      "fixture": "candidates-box.json",
+      "hints": {
+        "up": {
+          "direction": [
+            "0000000000000000",
+            "0000000000000000",
+            "3ff0000000000000"
+          ],
+          "tolerance": "3fc657184ae74487"
+        }
+      },
+      "name": "ac1_box_up_z",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/box_no_hints.json",
+        "merged": "0",
+        "outcome": "ambiguous",
+        "ranked": [
+          "0",
+          "1",
+          "4",
+          "5",
+          "2",
+          "3",
+          "6",
+          "7"
+        ],
+        "removed": "0",
+        "selected": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "sha256": "sha256:45228aee1b56f306dc80bc5f1891b2ed04cba28e4d87f4ac7a3767acf2867e97"
+      },
+      "fixture": "candidates-box.json",
+      "hints": {},
+      "name": "box_no_hints",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/box_up_z_tight.json",
+        "merged": "0",
+        "outcome": "unique",
+        "ranked": [
+          "1",
+          "3"
+        ],
+        "removed": "6",
+        "selected": [
+          "0"
+        ],
+        "sha256": "sha256:da95c4132fe626127e1d7d6c319d8946c782e588b9c685e41b8e5d314ac0b274"
+      },
+      "fixture": "candidates-box.json",
+      "hints": {
+        "up": {
+          "direction": [
+            "0000000000000000",
+            "0000000000000000",
+            "3ff0000000000000"
+          ],
+          "tolerance": "3f4c987103b761f5"
+        }
+      },
+      "name": "box_up_z_tight",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/box_axes_z.json",
+        "merged": "0",
+        "outcome": "unique",
+        "ranked": [
+          "1",
+          "3"
+        ],
+        "removed": "6",
+        "selected": [
+          "0"
+        ],
+        "sha256": "sha256:c545efee2d13be10e7c802c45ce9a28b53c73d3492d64e4878099cb36699f197"
+      },
+      "fixture": "candidates-box.json",
+      "hints": {
+        "axes": "z"
+      },
+      "name": "box_axes_z",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/box_up_z_rot2.json",
+        "merged": "2",
+        "outcome": "unique",
+        "ranked": [
+          "0",
+          "2"
+        ],
+        "removed": "4",
+        "selected": [
+          "0"
+        ],
+        "sha256": "sha256:fe05f216e0423148ae58375a190ad23f532dce6dd2b2a0c6556e40886502cdf6"
+      },
+      "fixture": "candidates-box.json",
+      "hints": {
+        "symmetry": {
+          "axis": [
+            "0000000000000000",
+            "0000000000000000",
+            "3ff0000000000000"
+          ],
+          "kind": "rotational",
+          "order": "2",
+          "point": [
+            "3fb999999999999a",
+            "3fa999999999999a",
+            "3f9999999999999a"
+          ]
+        },
+        "up": {
+          "direction": [
+            "0000000000000000",
+            "0000000000000000",
+            "3ff0000000000000"
+          ],
+          "tolerance": "3fc657184ae74487"
+        }
+      },
+      "name": "box_up_z_rot2",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/ac2_cyl4_rot4.json",
+        "merged": "3",
+        "outcome": "unique",
+        "ranked": [
+          "0"
+        ],
+        "removed": "0",
+        "selected": [
+          "0"
+        ],
+        "sha256": "sha256:8af71948fb15f86999f882ffe40ee7e5a9be87018b18054a274b76db82844191"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {
+        "symmetry": {
+          "axis": [
+            "0000000000000000",
+            "0000000000000000",
+            "3ff0000000000000"
+          ],
+          "kind": "rotational",
+          "order": "4",
+          "point": [
+            "3fa47ae147ae147b",
+            "3fa47ae147ae147b",
+            "3f889374bc6a7efa"
+          ]
+        }
+      },
+      "name": "ac2_cyl4_rot4",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/ac3_cyl4_no_hints.json",
+        "merged": "0",
+        "outcome": "ambiguous",
+        "ranked": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "removed": "0",
+        "selected": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "sha256": "sha256:f07880c300852f64ace8c6e1cb9081f9454ee826a88b2da6b9a376ef51c8c759"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {},
+      "name": "ac3_cyl4_no_hints",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/ac4_cyl4_choose_2.json",
+        "merged": "0",
+        "outcome": "chosen_by_user",
+        "ranked": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "removed": "0",
+        "selected": [
+          "2"
+        ],
+        "sha256": "sha256:e9da146031ecc3cf303cfcb7b25826e3db49d2a3859339c9012381c813d4ea33"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {},
+      "name": "ac4_cyl4_choose_2",
+      "options": {
+        "candidate_index": "2"
+      }
+    },
+    {
+      "expect": {
+        "error": "candidate_out_of_range",
+        "message": "candidate_out_of_range{index: 9, count: 4}"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {},
+      "name": "ac4_cyl4_choose_9",
+      "options": {
+        "candidate_index": "9"
+      }
+    },
+    {
+      "expect": {
+        "error": "invalid_hints",
+        "message": "invalid_hints{up.direction: zero_length}"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {
+        "up": {
+          "direction": [
+            "0000000000000000",
+            "0000000000000000",
+            "0000000000000000"
+          ],
+          "tolerance": "3fc657184ae74487"
+        }
+      },
+      "name": "ac5_cyl4_zero_up",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/cyl4_mirror.json",
+        "merged": "0",
+        "outcome": "ambiguous",
+        "ranked": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "removed": "0",
+        "selected": [
+          "0",
+          "1",
+          "2",
+          "3"
+        ],
+        "sha256": "sha256:4b76c38c15828e0a92e6f8765b1a1d5b3566d1eebbaad0ec1f7ae8e4c3a1feed"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {
+        "symmetry": {
+          "kind": "mirror",
+          "normal": [
+            "3ff0000000000000",
+            "0000000000000000",
+            "0000000000000000"
+          ],
+          "point": [
+            "3fa47ae147ae147b",
+            "3fa47ae147ae147b",
+            "3f889374bc6a7efa"
+          ]
+        }
+      },
+      "name": "cyl4_mirror",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/cyl4_up_z_rot4.json",
+        "merged": "3",
+        "outcome": "unique",
+        "ranked": [
+          "0"
+        ],
+        "removed": "0",
+        "selected": [
+          "0"
+        ],
+        "sha256": "sha256:9aea00d402c84908dff80eed3b2b956c1378be6eb52bc246e4248e22f32eb54b"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {
+        "symmetry": {
+          "axis": [
+            "0000000000000000",
+            "0000000000000000",
+            "3ff0000000000000"
+          ],
+          "kind": "rotational",
+          "order": "4",
+          "point": [
+            "3fa47ae147ae147b",
+            "3fa47ae147ae147b",
+            "3f889374bc6a7efa"
+          ]
+        },
+        "up": {
+          "direction": [
+            "0000000000000000",
+            "0000000000000000",
+            "3ff0000000000000"
+          ],
+          "tolerance": "3f91df46a2529d39"
+        }
+      },
+      "name": "cyl4_up_z_rot4",
+      "options": {}
+    },
+    {
+      "expect": {
+        "file": "expected/cyl4_tilted_up.json",
+        "merged": "0",
+        "outcome": "unique",
+        "ranked": [
+          "0"
+        ],
+        "removed": "3",
+        "selected": [
+          "0"
+        ],
+        "sha256": "sha256:e8d03c8f55a540855cf7db9f3059d3371e90cea069e3f479fddfab1fb4df1a01"
+      },
+      "fixture": "candidates-cyl4.json",
+      "hints": {
+        "up": {
+          "direction": [
+            "3ff0000000000000",
+            "0000000000000000",
+            "0000000000000000"
+          ],
+          "tolerance": "3fc657184ae74487"
+        }
+      },
+      "name": "cyl4_tilted_up",
+      "options": {}
+    }
+  ],
+  "generator": "fixtures/aln/pre/make_ambig_fixtures.py",
+  "licence": "CC-BY-4.0",
+  "schema": "fid.test.prealign-ambig-cases/1"
+}
