@@ -1752,6 +1752,7 @@ dependencies = [
 name = "fid-io-e57"
 version = "0.0.1"
 dependencies = [
+ "cap",
  "fid-io-reg",
  "fid-xml",
 ]

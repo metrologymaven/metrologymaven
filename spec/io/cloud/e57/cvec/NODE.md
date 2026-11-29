@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-io-e57]
 satisfies: [REQ-IO.CLOUD.E57-002, REQ-IO.CLOUD.E57-005]
 covers: []
 depends_on: [IO.CLOUD.E57.PHYS, IO.CLOUD.E57.XML]
@@ -78,6 +79,14 @@ Seeded encode/decode tests and hand-built hostile section files under `fixtures/
 ## Open questions
 
 - Packet layout details to confirm against ASTM E2807 [unverified].
+- Built in `fid-io-e57` (module `cvec`). The section header, packet layout and bit-pack rules are implemented from public descriptions and are [unverified] against the standard and a corpus file: 32-byte section header (id 1, 7 zero bytes, logical length, data and index packet physical offsets); packets with type, flags, length minus one (a multiple of 4, at most 65,536); data packets with one u16 buffer length per prototype field and fewer than 4 zero padding bytes; index packets of 16 + 16 x entries bytes; integer streams least significant bit first, zero-padded to their packing word (8, 16, 32 or 64 bits); floats as their bits with no padding.
+- Fail-closed choices made at build time, each a static `malformed` reason (full list and check order in the module documentation): non-zero packet flags or reserved bytes; the first data packet must start right after the section header (`data_offset`); a non-zero index packet offset must be the start of an index packet; padding must be zero; `String` prototype fields and non-bit-pack codecs are refused; a scaled value that overflows binary64 is refused (`scaled_value_not_finite`) rather than returned as an infinity. Real files may need some relaxed once a corpus file is available [unverified].
+- Design deviations: `CvecReader::open` reads through a `LogicalSource` (an opened `LogicalReader`, or `SliceSource` over bytes in memory); errors are `malformed{offset, packet?, field?, record?, reason}`, `limit_exceeded{alloc}`, `invalid_input` (writer and column misuse) and the physical layer's errors; `FieldColumn::Scaled` holds a `ScaledColumn` with both the raw integers and the decoded values (private fields, values always derived); `CvecWriter::new` takes the record count up front, so the section header (which holds the section length) is written first and the section is streamed through the `LogicalWriter`, and `finish()` returns the `SectionRef`. The writer puts a multiple of 64 records in every full packet, writes no index packets, and writes no data packets when every field has zero width.
+- REQ-002 "one rounding" is met exactly: `scaled_value` forms `offset + scale x raw` in 256-bit integer arithmetic and rounds once (the value a fused multiply-add gives, without one), checked against 400 cases computed with Python fractions, 41 of which differ from the two-rounding result.
+- REQ-006 / AC-5: the budget is a bound on the decoder's own buffers (one 64 KiB packet buffer and one 65,536-record batch column per field, plus the length table), checked before any byte is read; it accepts 1 byte to 64 MiB. AC-5 is measured with a counting allocator on a synthetic 10^8-record section with one 8-bit integer field: the test asserts the heap peak while decoding is below 64 MiB and below twice the accounted 589,826 bytes; wider prototypes are bounded by `required_buffer_bytes`, and a prototype needing more than the budget (for example 114 double fields) is refused.
+- AC-6: the cargo-fuzz target `crates/fid-io-e57/fuzz` (`cvec_section`) is not run by PR CI (the `io-fuzz` workflow runs the `fid-io-corp` targets); CI runs the in-tree deterministic mutation test (3,000 mutated sections and record counts, each decoded to the end or to a typed error), as for `IO.CLOUD.E57.XML`.
+- A prototype whose fields all have zero width (integers with `minimum == maximum`) needs no bytes, so the number of batches is set by the XML `recordCount` alone; each `next_batch` call is bounded, but a caller that drains such a section should apply its own element limit (`IO.CLOUD.E57.READ`).
+- The decode performance budget (30 M records/s for 3 x f64) is not measured here [unverified].
 
 ## Children
 
