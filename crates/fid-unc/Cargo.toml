@@ -1,6 +1,6 @@
 [package]
 name = "fid-unc"
-description = "Metrology Maven uncertainty commands: Uncertainty Model store (UNC.MODEL.GRAPH.STORE), contributor contracts (UNC.MODEL.CONTRIB.CONTRACT), and ISO 15530-3 substitution inputs, procedure profiles and condition checks (UNC.MODEL.SUBST.INPUT)"
+description = "Metrology Maven uncertainty commands: Uncertainty Model store (UNC.MODEL.GRAPH.STORE), contributor contracts (UNC.MODEL.CONTRIB.CONTRACT), the stylus qualification contributor (UNC.MODEL.CONTRIB.STYLUS), and ISO 15530-3 substitution inputs, procedure profiles and condition checks (UNC.MODEL.SUBST.INPUT)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

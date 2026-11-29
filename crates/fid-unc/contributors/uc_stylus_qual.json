@@ -1,0 +1,163 @@
+{
+  "applicability": [
+    "cmm",
+    "size",
+    "stylus",
+    "tactile"
+  ],
+  "digest": "sha256:0d649f27460d94908aa7058018ac174f62d516e29204cb18b6d5563d278b0a47",
+  "id": "uc:stylus-qual@1.0.0",
+  "params": [
+    {
+      "max": "4024000000000000",
+      "min": "3ff0000000000000",
+      "name": "coverage_factor",
+      "source_kinds": [
+        "certificate",
+        "dcc"
+      ],
+      "unit": "si:1"
+    },
+    {
+      "max": "3f1a36e2eb1c432d",
+      "min": "0000000000000000",
+      "name": "form_range",
+      "source_kinds": [
+        "qualification"
+      ],
+      "unit": "si:m"
+    },
+    {
+      "max": "4000000000000000",
+      "min": "c000000000000000",
+      "name": "orientation",
+      "source_kinds": [
+        "declared"
+      ],
+      "unit": "si:1"
+    },
+    {
+      "max": "0000000000000000",
+      "min": "0000000000000000",
+      "name": "tip_radius",
+      "source_kinds": [
+        "qualification"
+      ],
+      "unit": "si:m"
+    },
+    {
+      "max": "3f1a36e2eb1c432d",
+      "min": "0000000000000000",
+      "name": "u_fit",
+      "source_kinds": [
+        "qualification"
+      ],
+      "unit": "si:m"
+    },
+    {
+      "max": "3f1a36e2eb1c432d",
+      "min": "3e112e0be826d695",
+      "name": "u_ref_expanded",
+      "source_kinds": [
+        "certificate",
+        "dcc"
+      ],
+      "unit": "si:m"
+    }
+  ],
+  "references": [
+    {
+      "clause": "Clause 4.3.3 [unverified]",
+      "designator": "JCGM 100:2008"
+    },
+    {
+      "clause": "Clause 4.3.7 [unverified]",
+      "designator": "JCGM 100:2008"
+    },
+    {
+      "clause": "Clause 5.1.2 [unverified]",
+      "designator": "JCGM 100:2008"
+    }
+  ],
+  "schema": "contributor/v1",
+  "semver": "1.0.0",
+  "template": {
+    "correlations": [],
+    "edges": [
+      {
+        "from": {
+          "node": "tip_radius",
+          "port": "value"
+        },
+        "to": {
+          "node": "radius_op",
+          "port": "r"
+        }
+      },
+      {
+        "from": {
+          "node": "radius_op",
+          "port": "size"
+        },
+        "to": {
+          "node": "size_deviation",
+          "port": "value"
+        }
+      }
+    ],
+    "inputs": [
+      {
+        "distribution": {
+          "kind": "normal",
+          "params": {
+            "mu": "0000000000000000",
+            "sigma": "3e7ad7f29abcaf48"
+          }
+        },
+        "id": "tip_radius",
+        "quantity_kind": "length",
+        "unit": "si:m"
+      }
+    ],
+    "name": "stylus-qual",
+    "operators": [
+      {
+        "algorithm_id": "unc.contrib.stylus_radius",
+        "algorithm_version": "1.0.0",
+        "id": "radius_op",
+        "params": {
+          "coverage_factor": "$param:coverage_factor",
+          "form_range": "$param:form_range",
+          "orientation": "$param:orientation",
+          "u_fit": "$param:u_fit",
+          "u_ref_expanded": "$param:u_ref_expanded"
+        },
+        "params_digest": "sha256:6b308bb211885026e5beb88d780fd09dc28ddb6062c0d5b971507c6c86c776c9",
+        "ports_in": [
+          {
+            "arity": "1",
+            "name": "r",
+            "quantity_kind": "length",
+            "unit": "si:m"
+          }
+        ],
+        "ports_out": [
+          {
+            "name": "size",
+            "quantity_kind": "length",
+            "unit": "si:m"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "id": "size_deviation",
+        "quantity_kind": "length",
+        "unit": "si:m"
+      }
+    ],
+    "schema": "uncertainty-model/v1",
+    "semver": "1.0.0"
+  }
+}

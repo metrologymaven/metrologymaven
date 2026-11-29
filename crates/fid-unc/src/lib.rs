@@ -2,7 +2,9 @@
 //!
 //! - [`contrib`]: the `contributor/v1` contract, sub-graph expansion (`expand`),
 //!   library loader, and read commands `unc.list_contributor@1` and
-//!   `unc.show_contributor@1` (spec node `UNC.MODEL.CONTRIB.CONTRACT`).
+//!   `unc.show_contributor@1` (spec node `UNC.MODEL.CONTRIB.CONTRACT`), and the shipped
+//!   stylus qualification contributor `uc:stylus-qual@1.0.0` ([`contrib::stylus`],
+//!   `UNC.MODEL.CONTRIB.STYLUS`).
 //! - [`model_store`]: the project store of Uncertainty Model versions and the commands
 //!   `unc.create_model@1`, `unc.validate_model@1` and `unc.show_model@1` (spec node
 //!   `UNC.MODEL.GRAPH.STORE`), with version immutability, release-manifest provenance and

@@ -1,0 +1,19 @@
+# Spec card (UNC.MODEL.CONTRIB.STYLUS). Cite designators and clause numbers only; never paste standards text.
+id = "unc.contrib.stylus_radius@1.0.0"
+title = "Stylus tip radius uncertainty from a probe qualification"
+method = "u_r = sqrt((U_ref / (2 k))^2 + u_fit^2 + (F / (2 sqrt 3))^2) in metres, from the reference sphere diameter expanded uncertainty U_ref with coverage factor k (certificate), the fitted sphere radius standard uncertainty u_fit and the form residual range F (qualification record, taken as rectangular over its range). a = (U_ref * 0.5) / k when U_ref >= 2^-1021, else (U_ref / k) * 0.5; c = F / sqrt(12) with the correctly rounded fid-num square root; u_r = fid-num red.norm2 of (a, u_fit, c). In a sub-graph the operator takes one input port r, the tip radius deviation dr in metres (an input node N(0, u_r) whose spread the expansion checks against u_r of the node's parameters), and returns size = s * dr in metres, where s is the orientation sensitivity carried in the parameters with the qualification values: +2 external diameter, -2 internal diameter, +1 external radius, -1 internal radius. Its derivative with respect to dr is s, exactly. No FMA."
+applicability = "Tactile probe tip radius corrections after a qualification on a calibrated reference sphere, for size characteristics whose sensitivity to the tip radius is +2, -2, +1 or -1. The inputs are claimed certificate and qualification values, so the uncertainty is derived, not measured. Combining the three terms in quadrature with a rectangular form term is a project choice pending review by a probing expert [unverified]. Monte Carlo samples dr as normal with standard deviation u_r, so the rectangular form term is not sampled as a rectangle [unverified]."
+references = [
+  "JCGM 100:2008, clause 4.3.3 (standard uncertainty from an expanded uncertainty and its coverage factor) [unverified: clause numbering]",
+  "JCGM 100:2008, clause 4.3.7 (standard deviation of a rectangular distribution) [unverified: clause numbering]",
+  "JCGM 100:2008, clause 5.1.2 (combined standard uncertainty of uncorrelated contributions) [unverified: clause numbering]",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A NaN or infinite qualification value returns invalid_input{name, not_finite}; U_ref or k not above zero returns invalid_input{name, not_positive}; u_fit or F below zero returns invalid_input{name, negative}.",
+  "An orientation parameter other than exactly 2, -2, 1 or -1 returns invalid_input{orientation, not_an_orientation}; a parameter set that is not an object of exactly the five keys, each 16 lowercase hex digits of a finite double other than -0, returns invalid_input{params or key, reason}.",
+  "u_r that rounds to zero (U_ref / (2 k) and F / sqrt(12) underflowed or F = 0, and u_fit = 0) returns invalid_input{u_r, underflow}, never a zero uncertainty.",
+  "A result above f64::MAX (U_ref / (2 k), u_r or s * dr) returns numeric with the fid-num error; a NaN or infinite dr returns invalid_input{r, not_finite}.",
+]
+validation = "AC-1 (U_ref = 0.4 um, k = 2, u_fit = 0.1 um, F = 0.6 um) is within 1 ulp of sqrt(0.05) * 1e-6 m. The cases of fixtures/unc/model/contrib/stylus_cases.json reproduce the bit patterns of an independent stdlib Python model of the pinned order and lie within 4.0001 * 2^-53 * u_r + 2^-1072 of the exact value computed with rational arithmetic, subnormal and near-overflow inputs included."
