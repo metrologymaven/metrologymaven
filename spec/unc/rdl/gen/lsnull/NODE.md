@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-rdl-gen]
+built_pr: 704
 satisfies: [REQ-UNC.RDL.GEN-002, REQ-UNC.RDL.GEN-004]
 covers: []
 depends_on: [UNC.RDL.GEN.HPREC, UNC.RDL.FORMAT]
