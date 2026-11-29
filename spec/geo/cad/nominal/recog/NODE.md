@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-geo-cad]
+built_pr: 712
 satisfies: [REQ-GEO.CAD.NOMINAL-002, REQ-GEO.CAD.NOMINAL-003, REQ-GEO.CAD.NOMINAL-006]
 covers: []
 depends_on: [GEO.CAD.NOMINAL.DIRECT, GEO.CAD.TOPO.TRIM, GEO.NURBS.EVAL, GEO.NURBS.ANALYTIC]
