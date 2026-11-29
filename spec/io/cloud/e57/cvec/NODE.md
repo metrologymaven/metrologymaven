@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-io-e57]
+built_pr: 708
 satisfies: [REQ-IO.CLOUD.E57-002, REQ-IO.CLOUD.E57-005]
 covers: []
 depends_on: [IO.CLOUD.E57.PHYS, IO.CLOUD.E57.XML]
