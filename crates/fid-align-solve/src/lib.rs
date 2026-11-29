@@ -1,5 +1,6 @@
 //! Alignment kernel of Metrology Maven. Pure Rust, `f64` metres, single-threaded (except the
-//! thread-count-independent correspondence search, `ALN.BFIT.ICP.CORR`), no I/O, no `unsafe`;
+//! thread-count-independent correspondence search, `ALN.BFIT.ICP.CORR`, and surface provider,
+//! `ALN.RPS.VECTOR.SURF`), no I/O, no `unsafe`;
 //! floating-point primitives only through `fid-num` (KNP-1, CONSTITUTION §4).
 //!
 //! Modules land one spec leaf at a time; see `spec/aln/`. Implemented leaves:
@@ -34,7 +35,8 @@
 //!   foot, outward unit normal (face normal, GEO.DIST.SIGN pseudo-normal at edges and
 //!   vertices, CAD surface normal), entity and distance, or the reason there is none, filling
 //!   [`Correspondences`]; byte-identical for any thread count. This is the one module that
-//!   uses threads (scoped, through a block queue); everything else is single-threaded.
+//!   uses threads (scoped, through a block queue), with [`rps_surface`]; everything else is
+//!   single-threaded.
 //! - `ALN.BFIT.ICP.LOOP`: [`bestfit()`] in [`icp::bestfit`](mod@icp::bestfit), the surface best-fit loop and
 //!   its R1 entry point: correspondences, the `KRN.OUT.POL` outlier policy (`fid-filter`) on
 //!   the correspondence distances, the rows, the reduced step by fixed-block Householder QR,
@@ -50,6 +52,11 @@
 //!   Gauss-Newton driver (`fid-solv`, QR steps) minimises the locked deviations along the
 //!   nominal vectors, the rank check refuses fewer than six independent locks
 //!   (`rps_dof_mismatch`), and the loop stops when the locked deviations stop changing.
+//! - `ALN.RPS.VECTOR.SURF`: [`SurfaceProvider`] in [`rps_surface`], the measured-surface
+//!   [`DeviationProvider`]: each point's nominal line, carried into the data frame by the
+//!   current pose, is intersected with the measured mesh (GEO.DIST directional projection,
+//!   nearest either side within the search length); none is `no_intersection`; a point-cloud
+//!   source is refused; byte-identical for any thread count.
 
 pub mod cond;
 pub mod constr;
@@ -59,6 +66,7 @@ pub mod icp;
 pub mod matrix;
 pub mod report;
 pub mod rps321;
+pub mod rps_surface;
 pub mod rps_vector;
 pub mod stop;
 
@@ -101,6 +109,11 @@ pub use rps321::{
     solve_321_elements, solve_321_three_points, DirectionSource, Locus, Rps321Error, Rps321Solution, Rps321Tolerances,
     RpsElement, SignedAxis, DEFAULT_COLLINEAR_TOL_M, DEFAULT_PARALLEL_TOL_RAD, DEFAULT_TERTIARY_TOL_M,
     RPS321_ALGORITHM_ID,
+};
+pub use rps_surface::{
+    MeasuredSource, SurfError, SurfaceEvaluation, SurfaceHit, SurfaceOutcome, SurfaceParams, SurfaceProvider,
+    SurfaceProvisional, DEFAULT_SEARCH_LENGTH_M, NO_INTERSECTION, SURFACE_BLOCK, SURFACE_DETERMINISM,
+    SURFACE_SIDE_EFFECT,
 };
 pub use rps_vector::{
     solve_vector_points, Counterpart, DeviationProvider, HitProvider, InnerSolve, PointResult, PointStatus,
