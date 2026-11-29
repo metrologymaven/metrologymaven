@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Independent stdlib-Python oracle for UNC.RDL.GEN.STRESS (AC-1, AC-2).
 
-Rebuilds, without any code or values from `fid-rdl-gen`, the 66 seed-3 cases of the six
-noise-level and outlier families (2 cases per grid point; 6 noise grid points and 5 outlier
-grid points per primitive; base-family default parameters) and writes `oracle_seed3.json`: for
+Rebuilds, without any code or values from `fid-rdl-gen`, the 51 seed-3 cases of the six
+noise-level and outlier families (noise: 6 grid points, 2 cases each, base-family default point
+counts; outliers: 5 grid points, 1 case each, 800 points) and writes `oracle_seed3.json`: for
 every case the record ID, the family, the grid point, the rounded coordinates (16 significant
 digits, ties to even), the SHA-256 of the `rdl-points/v1` points blob, the reference outputs to
 60 significant digits, the case metadata the record must carry, and what the oracle measured on
 its own displaced (unrounded) points at the chosen solution: the RMS of the orthogonal
 distances over the radius (all points and inliers only) and, for every outlier, its distance
-over the target magnitude `100 rms_base`.
+over the realised inlier RMS and its leverage.
 
 The arithmetic and the null-space construction are those of the independent LSNULL oracle
 (`fixtures/rdl/gen/lsnull/make_fixtures.py`, loaded as a module): Python `decimal` at 130
@@ -18,13 +18,16 @@ normal-equations projection and a re-centred Gauss-Newton. This script only adds
 residual design, written from the leaf's Design as recorded in `crates/fid-rdl-gen/src/stress.rs`:
 - stream 96 + 8 * family ordinal + grid index, case k at index k << 32, LSNULL's draws and
   sampling (full feature);
-- base RMS = rel_rms * r (r the drawn radius); the projected random vector is scaled to that
-  RMS over the points;
-- outlier families draw k distinct points after the residual draws (partial Fisher-Yates with
-  rejection-sampled `below`, the first k, sorted), set each outlier's residual to the target
-  magnitude 100 rms_base keeping its direction ((target, 0) if it is zero), and project the
-  vector onto the complement again, until every outlier keeps at least 90 % of the target after
-  a projection (at most 20 times).
+- pre-projection RMS = rel_rms * r (r the drawn radius); the projected random vector is scaled
+  to that RMS over the points;
+- outlier families compute each point's leverage (here J_i (J^T J)^-1 J_i^T summed over the
+  point's components, from the finite-difference Jacobian; the generator uses its QR), keep the
+  points at most 17/16 of the mean leverage (all points if fewer than k), draw k of them after
+  the residual draws (partial Fisher-Yates with rejection-sampled `below`, first k, sorted),
+  and iterate: target = 1000/9 times the current inlier RMS, each outlier's residual set to the
+  target keeping its direction ((target, 0) if zero), the vector projected onto the complement;
+  stop when every outlier keeps >= 90 % of the target and is >= 100 times the new inlier RMS
+  (at most 20 times).
 
 Usage: python fixtures/rdl/gen/stress/make_fixtures.py [--check]
 Licence: CC-BY-4.0.
@@ -46,26 +49,27 @@ L = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(L)
 
 SEED = 3
-CASES_PER_POINT = 2
 OUT_DIGITS = 60
 META_DIGITS = 7
 ZERO = L.ZERO
 ONE = L.ONE
-OUTLIER_FACTOR = 100
+FACTOR = 100
+KEEP = 90
 MAX_ITER = 20
+OUTLIER_POINTS = 800
 U64 = 2**64
 
 NOISE = [("1e-7", 0), ("1e-6", 0), ("1e-5", 0), ("1e-4", 0), ("1e-3", 0), ("1e-2", 0)]
 OUTLIER = [("1e-5", 1), ("1e-5", 2), ("1e-5", 3), ("1e-5", 4), ("1e-5", 5)]
 
-# name, base family, ordinal, grid
+# name, base family, ordinal, grid, cases per grid point
 FAMILIES = [
-    ("ls.circle.noise", "ls.circle", 0, NOISE),
-    ("ls.sphere.noise", "ls.sphere", 1, NOISE),
-    ("ls.cylinder.noise", "ls.cylinder", 2, NOISE),
-    ("ls.circle.outlier", "ls.circle", 3, OUTLIER),
-    ("ls.sphere.outlier", "ls.sphere", 4, OUTLIER),
-    ("ls.cylinder.outlier", "ls.cylinder", 5, OUTLIER),
+    ("ls.circle.noise", "ls.circle", 0, NOISE, 2),
+    ("ls.sphere.noise", "ls.sphere", 1, NOISE, 2),
+    ("ls.cylinder.noise", "ls.cylinder", 2, NOISE, 2),
+    ("ls.circle.outlier", "ls.circle", 3, OUTLIER, 1),
+    ("ls.sphere.outlier", "ls.sphere", 4, OUTLIER, 1),
+    ("ls.cylinder.outlier", "ls.cylinder", 5, OUTLIER, 1),
 ]
 
 
@@ -78,10 +82,10 @@ def below(st, n):
             return x % n
 
 
-def draw_outliers(st, n, k):
-    idx = list(range(n))
+def draw_outliers(st, pool, k):
+    idx = list(pool)
     for i in range(k):
-        j = i + below(st, n - i)
+        j = i + below(st, len(idx) - i)
         idx[i], idx[j] = idx[j], idx[i]
     return sorted(idx[:k])
 
@@ -106,6 +110,25 @@ def project(jac, v):
     return out
 
 
+def leverages(jac):
+    """Diagonal of J (J^T J)^-1 J^T."""
+    k = len(jac[0])
+    jtj, _ = L.normal_eq(jac, [ZERO] * len(jac))
+    inv_cols = []
+    for c in range(k):
+        e = [ZERO] * k
+        e[c] = ONE
+        inv_cols.append(L.solve(jtj, e))
+    out = []
+    for row in jac:
+        h = ZERO
+        for a in range(k):
+            for b in range(k):
+                h += row[a] * inv_cols[b][a] * row[b]
+        out.append(h)
+    return out
+
+
 def sq(ws):
     s = ZERO
     for w in ws:
@@ -115,7 +138,13 @@ def sq(ws):
 
 def build_case(gname, base, ordinal, g, rel, k, index):
     st = L.Stream(SEED, 96 + 8 * ordinal + g, index << 32)
-    chosen, frame0, nom, basis = L.chosen_and_nominal(base, st)
+    saved = L.N_POINTS[base]
+    if k > 0:
+        L.N_POINTS[base] = OUTLIER_POINTS
+    try:
+        chosen, frame0, nom, basis = L.chosen_and_nominal(base, st)
+    finally:
+        L.N_POINTS[base] = saved
     n = len(nom)
     npar = L.N_PAR[base]
 
@@ -132,20 +161,47 @@ def build_case(gname, base, ordinal, g, rel, k, index):
             z.append(st.sym())
     zp = project(jac, z)
     radius = chosen["r"]
-    rms_base = Decimal(rel) * radius
-    factor = rms_base * (Decimal(n) / sq(zp)).sqrt()
+    pre_rms = Decimal(rel) * radius
+    factor = pre_rms * (Decimal(n) / sq(zp)).sqrt()
     v = [x * factor for x in zp]
     starts = []
     at = 0
     for dirs in basis:
         starts.append(at)
         at += len(dirs)
-    outliers = draw_outliers(st, n, k)
-    target = OUTLIER_FACTOR * rms_base
+
+    def pt(vec, j):
+        return vec[starts[j]:starts[j] + len(basis[j])]
+
+    outliers = []
+    point_lev = []
     iterations = 0
-    if outliers:
+    if k > 0:
+        h = leverages(jac)
+        for j in range(n):
+            s = ZERO
+            for x in pt(h, j):
+                s += x
+            point_lev.append(s)
+        total = ZERO
+        for x in point_lev:
+            total += x
+        pool = [j for j in range(n) if 16 * n * point_lev[j] <= 17 * total]
+        if len(pool) < k:
+            pool = list(range(n))
+        outliers = draw_outliers(st, pool, k)
+        n_in = n - k
+
+        def inlier_sq(vec):
+            s = ZERO
+            for j in range(n):
+                if j not in outliers:
+                    s += sq(pt(vec, j))
+            return s
+
         done = False
         for it in range(1, MAX_ITER + 1):
+            target = (inlier_sq(v) / n_in).sqrt() * FACTOR * 100 / KEEP
             for j in outliers:
                 lo, hi = starts[j], starts[j] + len(basis[j])
                 w = v[lo:hi]
@@ -157,10 +213,11 @@ def build_case(gname, base, ordinal, g, rel, k, index):
                     w = [x * f for x in w]
                 v[lo:hi] = w
             v = project(jac, v)
+            in_sq = inlier_sq(v)
             ok = True
             for j in outliers:
-                lo, hi = starts[j], starts[j] + len(basis[j])
-                if 100 * 100 * sq(v[lo:hi]) < 90 * 90 * target * target:
+                d2 = sq(pt(v, j))
+                if 100 * 100 * d2 < KEEP * KEEP * target * target or n_in * d2 < FACTOR * FACTOR * in_sq:
                     ok = False
             if ok:
                 iterations = it
@@ -187,19 +244,22 @@ def build_case(gname, base, ordinal, g, rel, k, index):
         all_sq += d2
         if j not in outliers:
             in_sq += d2
-    rms_rel = (all_sq / n).sqrt() / radius
-    inlier_rel = (in_sq / (n - len(outliers))).sqrt() / radius
+    inlier_rms = (in_sq / (n - len(outliers))).sqrt()
     measured_outliers = []
     meta_parts = []
     for j in outliers:
         measured_outliers.append(
-            {"index": j, "kept": L.fmt_sig(dist_sq[j].sqrt() / target, 20)}
+            {
+                "index": j,
+                "inlier_ratio": L.fmt_sig(dist_sq[j].sqrt() / inlier_rms, 20),
+                "leverage": L.fmt_sig(point_lev[j], 20),
+            }
         )
         cs = L.components(base, chosen, displaced[j], frame0)
         meta_parts.append(f"{j}:" + "/".join(L.fmt_sig(c, META_DIGITS) for c in cs))
-    metadata = f"rel_rms={rel}"
+    metadata = f"rel_rms={rel} inlier_rel_rms={L.fmt_sig(inlier_rms / radius, META_DIGITS)}"
     if meta_parts:
-        metadata += " outliers=" + ",".join(meta_parts)
+        metadata += " constructed_outliers=" + ",".join(meta_parts)
 
     decs = [[L.round16(x) for x in p] for p in displaced]
     pts = [[Decimal(s) for s in p] for p in decs]
@@ -246,30 +306,30 @@ def build_case(gname, base, ordinal, g, rel, k, index):
         "id": f"rdl:G/{L.AIMS[base]}/seed{SEED}-{tag(rel, k)}/{index + 1:04d}",
         "index": index,
         "measured": {
-            "inlier_rms_rel": L.fmt_sig(inlier_rel, 20),
+            "inlier_rms_rel": L.fmt_sig(inlier_rms / radius, 20),
             "outliers": measured_outliers,
-            "rms_rel": L.fmt_sig(rms_rel, 20),
+            "rms_rel": L.fmt_sig((all_sq / n).sqrt() / radius, 20),
         },
         "metadata": metadata,
+        "n_points": n,
         "outliers": k,
         "outputs": {name: L.fmt_sig(val, OUT_DIGITS) for name, val in outs},
         "points": decs,
         "points_digest": "sha256:" + hashlib.sha256(blob.encode("ascii")).hexdigest(),
+        "pre_projection_rms_m": L.fmt_sig(pre_rms, META_DIGITS),
         "projection_iterations": iterations,
         "rel_rms": rel,
-        "rms_base_m": L.fmt_sig(rms_base, META_DIGITS),
     }
 
 
 def build():
     cases = []
-    for gname, base, ordinal, grid in FAMILIES:
+    for gname, base, ordinal, grid, per_point in FAMILIES:
         for g, (rel, k) in enumerate(grid):
-            for index in range(CASES_PER_POINT):
+            for index in range(per_point):
                 cases.append(build_case(gname, base, ordinal, g, rel, k, index))
     doc = {
         "cases": cases,
-        "cases_per_point": CASES_PER_POINT,
         "method": "stdlib decimal at 130 digits; finite-difference Gauss-Newton; see make_fixtures.py",
         "oracle_id": "fiducial-oracles.stress-decimal",
         "oracle_version": "1",

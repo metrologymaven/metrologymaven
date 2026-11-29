@@ -128,6 +128,25 @@ impl Qr {
         y
     }
 
+    /// Leverage of every row (added for `UNC.RDL.GEN.STRESS`): the diagonal of the projector
+    /// onto the column space, `h_i = sum_c Q[i][c]^2` over the first `k` columns of `Q`. The
+    /// leverages sum to `k`.
+    pub(crate) fn leverages(&self) -> Vec<Hp> {
+        let m = self.refl.first().map_or(0, |(v, _)| v.len());
+        let mut h = vec![Hp::ZERO; m];
+        for c in 0..self.k {
+            let mut y = vec![Hp::ZERO; m];
+            if let Some(e) = y.get_mut(c) {
+                *e = Hp::ONE;
+            }
+            self.apply_q(&mut y);
+            for (hi, yi) in h.iter_mut().zip(y.iter()) {
+                *hi = *hi + *yi * *yi;
+            }
+        }
+        h
+    }
+
     /// `|R^-1|_F^2`, the squared Frobenius norm of the pseudo-inverse of `A` (added for
     /// `UNC.RDL.GEN.GEOM`): column `c` of `R^-1` by back substitution of `R x = e_c`.
     pub(crate) fn inverse_frobenius_sq(&self) -> Result<Hp, HpError> {

@@ -10,8 +10,8 @@ use fid_rdl::{CrossOutcome, RdlDataset, Tier, Visibility};
 use fid_rdl_gen::ls::{MAX_TOTAL_POINTS, PIVOT_FLOOR_EXP, PRECISION_DIGITS, TEST_UNCERTAINTY_FLOOR};
 use fid_rdl_gen::stress::{
     check_family, generate, generate_point, StressCase, StressFamily, StressParams, StressReport, StressSpec,
-    KEEP_PERCENT, MAX_PROJECTION_ITERATIONS, METADATA_DIGITS, OUTLIER_FACTOR, OUTLIER_REL_RMS, POINTS_PER_OUTLIER,
-    SOURCE, STREAMS_PER_FAMILY, STREAM_BASE,
+    KEEP_PERCENT, MAX_PROJECTION_ITERATIONS, METADATA_DIGITS, OUTLIER_FACTOR, OUTLIER_MIN_POINTS, OUTLIER_REL_RMS,
+    POOL_DEN, POOL_NUM, SOURCE, STREAMS_PER_FAMILY, STREAM_BASE,
 };
 use fid_rdl_gen::{
     finalize_rdl_datasets, generate_case, CrossCheckStatus, Family, Hp, LsError, OracleResultFile, FAMILY_VERSION,
@@ -21,11 +21,22 @@ use fid_types::Digest;
 
 const ORACLE: &[u8] = include_bytes!("../../../fixtures/rdl/gen/stress/oracle_seed3.json");
 
-/// The seed-3 reports of the six families (2 cases per grid point, default parameters),
-/// generated once per test binary.
+/// Cases per grid point in the seed-3 set: 2 for noise families, 1 for the 800-point outlier
+/// families.
+fn per_point(f: StressFamily) -> u32 {
+    if f.is_outlier() {
+        1
+    } else {
+        2
+    }
+}
+
+/// The seed-3 reports of the six families (default parameters), generated once per test binary.
 fn seed3() -> &'static Vec<StressReport> {
     static REPORTS: OnceLock<Vec<StressReport>> = OnceLock::new();
-    REPORTS.get_or_init(|| StressFamily::ALL.iter().map(|f| generate(*f, &f.default_params(), 3, 2).unwrap()).collect())
+    REPORTS.get_or_init(|| {
+        StressFamily::ALL.iter().map(|f| generate(*f, &f.default_params(), 3, per_point(*f)).unwrap()).collect()
+    })
 }
 
 fn all_cases() -> impl Iterator<Item = &'static StressCase> {
@@ -104,13 +115,12 @@ fn assert_lsnull_optimal(c: &StressCase) {
 /// records its outlier indices (record ID case segment for the count, provenance method for the
 /// indices and residuals), matching the independent oracle's draw; every record passes
 /// `rdl-dataset/v1` validation (re-parsed from its canonical bytes).
-#[test]
 fn ac1_circle_outlier_cases_are_optimal_with_outlier_indices_recorded() {
     let report = &seed3()[3];
     assert_eq!(report.family(), StressFamily::CircleOutlier);
-    assert_eq!((report.seed(), report.cases_per_point(), report.grid_points_checked()), (3, 2, 5));
+    assert_eq!((report.seed(), report.cases_per_point(), report.grid_points_checked()), (3, 1, 5));
     let counts: Vec<u32> = report.cases().iter().map(|c| c.spec().outliers).collect();
-    assert_eq!(counts, [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+    assert_eq!(counts, [1, 2, 3, 4, 5]);
     let oracle = oracle_cases();
     for c in report.cases() {
         assert_lsnull_optimal(c);
@@ -131,7 +141,7 @@ fn ac1_circle_outlier_cases_are_optimal_with_outlier_indices_recorded() {
         assert_eq!(indices, want, "{}: outlier indices differ from the oracle's draw", rec.id());
         let method = method_of(c);
         let listed: Vec<u32> = method
-            .split(" outliers=")
+            .split(" constructed_outliers=")
             .nth(1)
             .unwrap()
             .split(',')
@@ -145,7 +155,6 @@ fn ac1_circle_outlier_cases_are_optimal_with_outlier_indices_recorded() {
 /// are in the orthogonal complement of the Jacobian's column space and the reference is the
 /// constructed solution before rounding; the generator records name the STRESS family, the
 /// references have 55 digits, and IDs are unique across all families.
-#[test]
 fn req001_every_family_builds_its_grid_in_the_complement() {
     let mut ids = BTreeSet::new();
     let floor = hp(TEST_UNCERTAINTY_FLOOR);
@@ -153,11 +162,12 @@ fn req001_every_family_builds_its_grid_in_the_complement() {
         assert_eq!(report.family(), fam);
         let grid = fam.grid();
         assert_eq!(report.grid_points_checked(), grid.len());
-        assert_eq!(report.cases().len(), 2 * grid.len());
+        let per = per_point(fam) as usize;
+        assert_eq!(report.cases().len(), per * grid.len());
         for (i, c) in report.cases().iter().enumerate() {
             assert_lsnull_optimal(c);
-            assert_eq!((c.family(), c.grid_index(), c.spec()), (fam, i / 2, grid[i / 2]));
-            assert_eq!(c.case().index() as usize, i % 2);
+            assert_eq!((c.family(), c.grid_index(), c.spec()), (fam, i / per, grid[i / per]));
+            assert_eq!(c.case().index() as usize, i % per);
             assert_eq!(c.case().family(), fam.base());
             let rec = c.case().record();
             RdlDataset::from_json(&rec.canonical_bytes().unwrap()).unwrap();
@@ -170,8 +180,11 @@ fn req001_every_family_builds_its_grid_in_the_complement() {
             assert!(rec.cross_check().is_empty(), "generated records are pending cross-check");
             let method = method_of(c);
             assert!(method.starts_with(&format!("{} v{FAMILY_VERSION}: synthetic case;", fam.name())), "{method}");
-            assert!(method.contains(&format!(" n_points={} rms_base_m=", fam.default_params().n_points)), "{method}");
-            assert!(!method.contains("rms_m="), "{method}: a STRESS record names no caller RMS");
+            assert!(
+                method.contains(&format!(" n_points={} pre_projection_rms_m=", fam.default_params().n_points)),
+                "{method}"
+            );
+            assert!(!method.contains(" rms_m="), "{method}: a STRESS record names no caller RMS");
             assert_eq!(rec.provenance().source, SOURCE);
             let g = rec.generator().unwrap();
             assert_eq!((g.id.as_str(), g.seed.as_str()), ("fid-rdl-gen", "3"));
@@ -190,19 +203,20 @@ fn req001_every_family_builds_its_grid_in_the_complement() {
             assert!(rel_dev(rms_ref, c.construction().rms()) < hp("1e-7"), "{}", rec.id());
         }
     }
-    assert_eq!(ids.len(), 66);
+    assert_eq!(ids.len(), 51);
 }
 
-/// REQ-002: outlier cases record every outlier's index and residual components in the case
-/// metadata, here compared with the independent oracle's metadata text (components measured on
-/// its own displaced points, 7 digits); noise cases record their relative noise level. The
-/// exact constructed values sit on the case: each outlier keeps at least 90 % of the target
-/// `100 rms_base` (the oracle measures the same fraction on its points), the outliers are the
-/// requested number of distinct sorted points, and the iteration count matches the oracle's.
-#[test]
+/// REQ-002 and the Scope's factor: outlier cases record every outlier's index and residual
+/// components in the case metadata, and every case its pre-projection RMS and realised inlier
+/// RMS, here compared with the independent oracle's metadata text (measured on its own
+/// displaced points, 7 digits). Every outlier is at least 100 times the realised inlier RMS
+/// (generator and oracle agree) and keeps at least 90 % of the last target; the outliers are
+/// the requested number of distinct sorted points from the low-leverage pool, and the iteration
+/// count matches the oracle's.
 fn req002_metadata_records_noise_level_outlier_indices_and_residuals() {
     let oracle = oracle_cases();
     let ninety = (Hp::from_u64(KEEP_PERCENT) / Hp::from_u64(100)).unwrap();
+    let factor = Hp::from_u64(OUTLIER_FACTOR);
     let mut outliers_checked = 0;
     for c in all_cases() {
         let rec = c.case().record();
@@ -212,53 +226,68 @@ fn req002_metadata_records_noise_level_outlier_indices_and_residuals() {
         assert_eq!(num(&o["outliers"]) as u32, c.spec().outliers);
         let meta = st(&o["metadata"]);
         assert!(method_of(c).ends_with(&format!(" case={} {meta}", c.case().index())), "{}", method_of(c));
-        let rms_base = st(&o["rms_base_m"]);
-        assert_eq!(k.rms_base().to_decimal_sig(METADATA_DIGITS).unwrap(), rms_base);
-        assert!(method_of(c).contains(&format!(" rms_base_m={rms_base} ")), "{}", method_of(c));
+        let pre = st(&o["pre_projection_rms_m"]);
+        assert_eq!(k.pre_projection_rms().to_decimal_sig(METADATA_DIGITS).unwrap(), pre);
+        assert!(method_of(c).contains(&format!(" pre_projection_rms_m={pre} ")), "{}", method_of(c));
+        let inl = format!(" inlier_rel_rms={}", k.inlier_rel_rms().to_decimal_sig(METADATA_DIGITS).unwrap());
+        assert!(method_of(c).contains(&inl), "{}", method_of(c));
+        let theirs = hp(st(&obj(&o["measured"])["inlier_rms_rel"]));
+        assert!(rel_dev(k.inlier_rel_rms(), theirs) < hp("1e-18"), "{}", rec.id());
         assert_eq!(k.rel_rms(), hp(c.spec().rel_rms));
         assert_eq!(k.projection_iterations(), num(&o["projection_iterations"]) as u32, "{}", rec.id());
         assert!(k.projection_iterations() <= MAX_PROJECTION_ITERATIONS);
         let measured = arr(&obj(&o["measured"])["outliers"]);
         assert_eq!(measured.len(), k.outliers().len());
         if c.spec().outliers == 0 {
-            assert_eq!(k.target(), None);
-            assert_eq!(k.projection_iterations(), 0);
+            assert_eq!((k.target(), k.pool_size(), k.projection_iterations()), (None, 0, 0));
             assert!(!method_of(c).contains("outliers="));
             continue;
         }
         let target = k.target().unwrap();
-        assert_eq!(target, k.rms_base() * Hp::from_u64(OUTLIER_FACTOR));
         let n = c.case().points().len() as u32;
+        assert_eq!(n, OUTLIER_MIN_POINTS);
+        assert!(k.pool_size() >= c.spec().outliers && k.pool_size() <= n);
         assert!(k.outliers().windows(2).all(|w| w[0].index() < w[1].index()));
+        // Mean point leverage: the parameter count over the point count.
+        let params = match c.family().base() {
+            Family::Circle => 6,
+            Family::Sphere => 4,
+            _ => 5,
+        };
+        let mean = (Hp::from_u64(params) / Hp::from_u64(u64::from(n))).unwrap();
         for (out, m) in k.outliers().iter().zip(measured) {
             assert!(out.index() < n);
             assert_eq!(out.components().len(), if c.family().base() == Family::Circle { 2 } else { 1 });
+            // The Scope's factor, against the realised inlier RMS.
+            assert!(
+                out.inlier_ratio() >= factor,
+                "{}: outlier {} is {} times",
+                rec.id(),
+                out.index(),
+                out.inlier_ratio().to_f64()
+            );
+            assert!(out.distance() >= k.inlier_rms() * factor, "{}", rec.id());
+            assert!(rel_dev(out.inlier_ratio(), (out.distance() / k.inlier_rms()).unwrap()) < hp("1e-70"));
+            let theirs = hp(st(&obj(m)["inlier_ratio"]));
+            assert!(theirs >= factor, "{}: oracle measured {}", rec.id(), st(&obj(m)["inlier_ratio"]));
+            assert!(rel_dev(out.inlier_ratio(), theirs) < hp("1e-18"), "{}", rec.id());
             assert!(out.kept() >= ninety, "{}: outlier {} keeps {}", rec.id(), out.index(), out.kept().to_f64());
             assert!(rel_dev(out.kept(), (out.distance() / target).unwrap()) < hp("1e-70"));
-            let theirs = hp(st(&obj(m)["kept"]));
-            assert!(rel_dev(out.kept(), theirs) < hp("1e-18"), "{}: oracle measured {}", rec.id(), st(&obj(m)["kept"]));
-            // The re-projection moves part of every outlier into the inliers (the complement
-            // condition J^T r = 0 must be met by them), so an outlier is 100 times the base RMS
-            // but only 2.9 to 13.3 times the realised inlier RMS on these cases (pinned below 2).
-            assert!(out.distance() > k.inlier_rms() * Hp::from_u64(2), "{}", rec.id());
+            // From the low-leverage pool, at most 17/16 of the mean leverage (both computations).
+            let lev = hp(st(&obj(m)["leverage"]));
+            assert!(rel_dev(out.leverage(), lev) < hp("1e-18"), "{}", rec.id());
+            assert!(out.leverage() * Hp::from_u64(POOL_DEN) <= mean * Hp::from_u64(POOL_NUM) * hp("1.000001"));
             outliers_checked += 1;
         }
-        // Realised inlier RMS: 7.7 to 33 times the base RMS on these cases (oracle-measured on its
-        // points, and the generator's own value agrees).
-        let theirs = (hp(st(&obj(&o["measured"])["inlier_rms_rel"])) / k.rel_rms()).unwrap();
-        assert!(theirs > Hp::from_u64(7) && theirs < Hp::from_u64(34), "{}", rec.id());
-        let mine = (k.inlier_rms() / k.rms_base()).unwrap();
-        assert!(rel_dev(mine, theirs) < hp("1e-18"), "{}", rec.id());
     }
-    // 1 + 2 + 3 + 4 + 5 outliers, 2 cases per grid point, 3 primitives.
-    assert_eq!(outliers_checked, 15 * 2 * 3);
+    // 1 + 2 + 3 + 4 + 5 outliers, 1 case per grid point, 3 primitives.
+    assert_eq!(outliers_checked, 15 * 3);
 }
 
 /// The noise level is the one each case has: the oracle's RMS of the orthogonal distances of its
 /// displaced points over the drawn radius equals the grid's `rel_rms` to the 20 printed digits
 /// (below 1e-19 relative), and the generator's constructed RMS is `rel_rms * r` exactly up to
 /// rounding in `Hp`.
-#[test]
 fn noise_cases_realise_their_relative_noise_level() {
     let oracle = oracle_cases();
     let mut n = 0;
@@ -273,7 +302,8 @@ fn noise_cases_realise_their_relative_noise_level() {
             st(&obj(&o["measured"])["rms_rel"])
         );
         let k = c.construction();
-        assert!(rel_dev(k.rms(), k.rms_base()) < hp("1e-70"));
+        assert!(rel_dev(k.rms(), k.pre_projection_rms()) < hp("1e-70"));
+        assert!(rel_dev(k.inlier_rel_rms(), want) < hp("1e-70"));
         assert_eq!(k.inlier_rms(), k.rms());
         n += 1;
     }
@@ -283,15 +313,14 @@ fn noise_cases_realise_their_relative_noise_level() {
 /// AC-2: every case agrees with the independent stdlib-decimal oracle
 /// (`fixtures/rdl/gen/stress/oracle_seed3.json`): identical rounded coordinates and points-blob
 /// digest, the same output names, and every output within 1e-40 relative.
-#[test]
 fn ac2_references_agree_with_independent_oracle_to_1e_40() {
     let d = obj(oracle());
     assert_eq!(st(&d["schema"]), "stress-oracle/v1");
     assert_eq!(st(&d["seed"]), "3");
     let cases = arr(&d["cases"]);
-    assert_eq!(cases.len(), 66);
+    assert_eq!(cases.len(), 51);
     let generated: BTreeMap<&str, &StressCase> = all_cases().map(|c| (c.case().record().id(), c)).collect();
-    assert_eq!(generated.len(), 66);
+    assert_eq!(generated.len(), 51);
     let rel = hp("1e-40");
     let mut compared = 0usize;
     let mut worst = Hp::ZERO;
@@ -302,6 +331,7 @@ fn ac2_references_agree_with_independent_oracle_to_1e_40() {
         let g = generated.get(id).unwrap_or_else(|| panic!("no generated case {id}"));
         assert_eq!(st(&o["family"]), g.family().name());
         assert_eq!(num(&o["grid_index"]) as usize, g.grid_index());
+        assert_eq!(num(&o["n_points"]) as usize, g.case().points().len());
         let pts: Vec<Vec<&str>> = arr(&o["points"]).iter().map(|p| arr(p).iter().map(st).collect()).collect();
         let mine: Vec<Vec<&str>> = g.case().points().iter().map(|p| p.iter().map(String::as_str).collect()).collect();
         assert_eq!(pts, mine, "{id}: rounded coordinates differ from the oracle's");
@@ -322,15 +352,14 @@ fn ac2_references_agree_with_independent_oracle_to_1e_40() {
             compared += 1;
         }
     }
-    // 17, 10 and 17 outputs per circle, sphere and cylinder case; 12 noise and 10 outlier cases each.
-    assert_eq!(compared, (12 + 10) * (17 + 10 + 17));
+    // 17, 10 and 17 outputs per circle, sphere and cylinder case; 12 noise and 5 outlier cases each.
+    assert_eq!(compared, (12 + 5) * (17 + 10 + 17));
     // Observed worst: 4.29e-47, the dir_z_shift of rdl:G/fit.cylinder.ls/seed3-rel1em2/0001 (a
     // shift output at the highest noise level). Far inside the AC's 1e-40.
     assert!(worst < hp("1e-46"), "worst relative deviation {} at {worst_at}", worst.to_decimal_sig(3).unwrap());
 }
 
 /// AC-2 through `UNC.RDL.GEN.XCHECK`: the oracle's values cross-check every record as agreeing.
-#[test]
 fn ac2_oracle_cross_check_records_agree() {
     let d = obj(oracle());
     let by_id: BTreeMap<&str, &BTreeMap<String, CValue>> =
@@ -347,7 +376,7 @@ fn ac2_oracle_cross_check_records_agree() {
         entries,
     };
     let results = finalize_rdl_datasets(&mut datasets, &oracle, true).unwrap();
-    assert_eq!(results.len(), 66);
+    assert_eq!(results.len(), 51);
     assert!(results.iter().all(|r| r.status == CrossCheckStatus::Agreed));
     for ds in &datasets {
         assert_eq!(ds.cross_check().len(), 1);
@@ -357,10 +386,9 @@ fn ac2_oracle_cross_check_records_agree() {
 }
 
 /// AC-3: seed 3 twice gives byte-identical records and points blobs for every family.
-#[test]
 fn ac3_seed3_twice_is_byte_identical() {
     for (fam, first) in StressFamily::ALL.iter().zip(seed3()) {
-        let again = generate(*fam, &fam.default_params(), 3, 2).unwrap();
+        let again = generate(*fam, &fam.default_params(), 3, per_point(*fam)).unwrap();
         assert_eq!(again.cases().len(), first.cases().len());
         for (a, b) in first.cases().iter().zip(again.cases()) {
             assert_eq!(a.case().record().canonical_bytes().unwrap(), b.case().record().canonical_bytes().unwrap());
@@ -373,19 +401,22 @@ fn ac3_seed3_twice_is_byte_identical() {
 /// A case depends only on (family, parameters, seed, grid point, case index): built alone, or in
 /// a call with fewer cases per point, it equals the batch's; another seed or grid point changes
 /// it, and no STRESS case reuses an LSNULL or GEOM stream.
-#[test]
 fn cases_do_not_depend_on_how_the_batch_is_split() {
     for (fam, report) in StressFamily::ALL.iter().zip(seed3()) {
-        let batch = &report.cases()[7];
-        let alone = generate_point(*fam, &fam.default_params(), 3, 3, 1).unwrap();
+        let per = per_point(*fam) as usize;
+        let last = per as u32 - 1;
+        let batch = &report.cases()[3 * per + per - 1];
+        let alone = generate_point(*fam, &fam.default_params(), 3, 3, last).unwrap();
         assert_eq!(alone.case().record().canonical_bytes().unwrap(), batch.case().record().canonical_bytes().unwrap());
-        let one = generate(*fam, &fam.default_params(), 3, 1).unwrap();
-        assert_eq!(one.cases().len(), fam.grid().len());
-        assert_eq!(one.cases()[3].case().points_blob(), report.cases()[6].case().points_blob());
-        let other = generate_point(*fam, &fam.default_params(), 4, 3, 1).unwrap();
+        if per > 1 {
+            let one = generate(*fam, &fam.default_params(), 3, 1).unwrap();
+            assert_eq!(one.cases().len(), fam.grid().len());
+            assert_eq!(one.cases()[3].case().points_blob(), report.cases()[6].case().points_blob());
+        }
+        let other = generate_point(*fam, &fam.default_params(), 4, 3, last).unwrap();
         assert_ne!(other.case().points_blob(), alone.case().points_blob());
         assert!(other.case().record().id().contains("/seed4-"));
-        assert_ne!(report.cases()[0].case().points_blob(), report.cases()[2].case().points_blob());
+        assert_ne!(report.cases()[0].case().points_blob(), report.cases()[per].case().points_blob());
         let lsnull = generate_case(fam.base(), &fam.base().default_params(), 3, 0).unwrap();
         assert_ne!(lsnull.points_blob(), report.cases()[0].case().points_blob());
         for g in 0..fam.grid().len() {
@@ -394,6 +425,20 @@ fn cases_do_not_depend_on_how_the_batch_is_split() {
             assert!((96..=143).contains(&s), "{fam}: stream {s} overlaps LSNULL (0..=5) or GEOM (16..=95)");
         }
     }
+}
+
+/// Every check on the seed-3 set, in one test: nextest runs each test in its own process, so
+/// this generates the 800-point outlier cases once instead of once per check.
+#[test]
+fn seed3_acceptance() {
+    ac1_circle_outlier_cases_are_optimal_with_outlier_indices_recorded();
+    req001_every_family_builds_its_grid_in_the_complement();
+    req002_metadata_records_noise_level_outlier_indices_and_residuals();
+    noise_cases_realise_their_relative_noise_level();
+    ac2_references_agree_with_independent_oracle_to_1e_40();
+    ac2_oracle_cross_check_records_agree();
+    ac3_seed3_twice_is_byte_identical();
+    cases_do_not_depend_on_how_the_batch_is_split();
 }
 
 /// Extreme magnitudes: the smallest and largest extents with the smallest and largest noise
@@ -425,15 +470,20 @@ fn degenerate<T>(r: Result<T, LsError>) -> (Option<u32>, &'static str, String) {
 /// at the exact range boundaries.
 #[test]
 fn degenerate_params_are_refused_with_reasons() {
-    // Point counts: the base family's minimum for noise, 2 * 5 = 10 for outlier families.
+    // Point counts: the base family's minimum for noise, 800 for outlier families.
     assert_eq!(StressFamily::SphereNoise.min_points(), 5);
-    assert_eq!(StressFamily::SphereOutlier.min_points(), POINTS_PER_OUTLIER * 5);
+    assert_eq!(StressFamily::SphereOutlier.min_points(), OUTLIER_MIN_POINTS);
+    assert_eq!(OUTLIER_MIN_POINTS, 800);
     let p = StressFamily::SphereOutlier.default_params();
     let (case, field, reason) =
-        degenerate(generate(StressFamily::SphereOutlier, &StressParams { n_points: 9, ..p }, 3, 1));
+        degenerate(generate(StressFamily::SphereOutlier, &StressParams { n_points: 799, ..p }, 3, 1));
     assert_eq!((case, field), (None, "n_points"));
-    assert_eq!(reason, "ls.sphere.outlier needs at least 10 points, got 9");
-    assert!(check_family(StressFamily::SphereOutlier, &StressParams { n_points: 10, ..p }, 1).is_ok());
+    assert_eq!(reason, "ls.sphere.outlier needs at least 800 points, got 799");
+    assert!(check_family(StressFamily::SphereOutlier, &StressParams { n_points: 800, ..p }, 1).is_ok());
+    assert_eq!(
+        degenerate(check_family(StressFamily::SphereOutlier, &StressParams { n_points: 1001, ..p }, 1)).1,
+        "n_points"
+    );
     let few = StressParams { n_points: 4, ..StressFamily::SphereNoise.default_params() };
     let (_, field, reason) = degenerate(generate_point(StressFamily::SphereNoise, &few, 3, 0, 0));
     assert_eq!(field, "n_points");
@@ -474,7 +524,8 @@ fn degenerate_params_are_refused_with_reasons() {
     let (case, field, reason) = degenerate(generate_point(fam, &p, 3, 6, 0));
     assert_eq!((case, field), (None, "grid_index"));
     assert_eq!(reason, "ls.cylinder.noise has 6 grid points, got index 6");
-    let (_, field, reason) = degenerate(generate_point(StressFamily::CircleOutlier, &p, 3, 5, 0));
+    let po = StressFamily::CircleOutlier.default_params();
+    let (_, field, reason) = degenerate(generate_point(StressFamily::CircleOutlier, &po, 3, 5, 0));
     assert_eq!(field, "grid_index");
     assert_eq!(reason, "ls.circle.outlier has 5 grid points, got index 5");
     assert!(generate_point(fam, &p, 3, 5, MAX_CASES - 1).is_ok());
@@ -508,7 +559,8 @@ fn family_names_grids_and_tags() {
         assert_eq!(StressFamily::parse(f.name()), Some(f));
         assert_eq!(f.to_string(), f.name());
         let d = f.default_params();
-        assert_eq!((d.n_points, d.extent), (f.base().default_params().n_points, 0.1));
+        let n = if f.is_outlier() { OUTLIER_MIN_POINTS } else { f.base().default_params().n_points };
+        assert_eq!((d.n_points, d.extent), (n, 0.1));
     }
     assert_eq!(StressFamily::parse("ls.circle"), None);
     let noise: Vec<(&str, u32)> = StressFamily::CircleNoise.grid().iter().map(|s| (s.rel_rms, s.outliers)).collect();
@@ -524,8 +576,17 @@ fn family_names_grids_and_tags() {
     assert_eq!(StressSpec { rel_rms: "1e-5", outliers: 3 }.tag(), "out3");
     assert_eq!((OUTLIER_FACTOR, KEEP_PERCENT, MAX_PROJECTION_ITERATIONS), (100, 90, 20));
     assert!(!StressFamily::SphereNoise.is_outlier() && StressFamily::SphereOutlier.is_outlier());
+    assert_eq!((POOL_NUM, POOL_DEN), (17, 16));
+    let failed = |ratio| LsError::OutlierProjectionFailed { case: 2, iterations: 20, point: 4, kept: hp("0.5"), ratio };
     assert_eq!(
-        LsError::OutlierProjectionFailed { case: 2, iterations: 20, point: 4, kept: hp("0.5") }.to_string(),
-        "outlier_projection_failed: case 2: outlier point 4 keeps 5.00e-01 of its target magnitude after 20 re-projections"
+        failed(Some(hp("42"))).to_string(),
+        "outlier_projection_failed: case 2: outlier point 4 keeps 5.00e-01 of its target magnitude and is 4.20e+01 \
+         times the inlier RMS after 20 re-projections"
     );
+    assert_eq!(
+        failed(None).to_string(),
+        "outlier_projection_failed: case 2: outlier point 4 keeps 5.00e-01 of its target magnitude and the inlier \
+         residuals vanished after 20 re-projections"
+    );
+    assert_eq!(failed(None).code(), "outlier_projection_failed");
 }

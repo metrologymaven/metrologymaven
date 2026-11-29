@@ -235,8 +235,9 @@ pub enum LsError {
     /// The record failed `rdl-dataset/v1` validation or encoding.
     Record { case: u32, error: RdlError },
     /// `UNC.RDL.GEN.STRESS`: after `iterations` re-projections an outlier point (`point`) still
-    /// kept only `kept` of its target magnitude (below 90 %).
-    OutlierProjectionFailed { case: u32, iterations: u32, point: u32, kept: Hp },
+    /// kept only `kept` of its target magnitude or was only `ratio` times the realised inlier
+    /// RMS (`None` when the inlier residuals vanished).
+    OutlierProjectionFailed { case: u32, iterations: u32, point: u32, kept: Hp, ratio: Option<Hp> },
 }
 
 impl LsError {
@@ -284,12 +285,19 @@ impl fmt::Display for LsError {
             LsError::Record { case, error } => {
                 write!(f, "record_invalid: case {case}: {} ({})", error.code(), error.field())
             }
-            LsError::OutlierProjectionFailed { case, iterations, point, kept } => write!(
-                f,
-                "outlier_projection_failed: case {case}: outlier point {point} keeps {} of its target magnitude \
-                 after {iterations} re-projections",
-                kept.to_decimal_sig(3).unwrap_or_else(|_| "not finite".to_string())
-            ),
+            LsError::OutlierProjectionFailed { case, iterations, point, kept, ratio } => {
+                let sig = |x: &Hp| x.to_decimal_sig(3).unwrap_or_else(|_| "not finite".to_string());
+                let ratio = match ratio {
+                    Some(r) => format!("is {} times the inlier RMS", sig(r)),
+                    None => "the inlier residuals vanished".to_string(),
+                };
+                write!(
+                    f,
+                    "outlier_projection_failed: case {case}: outlier point {point} keeps {} of its target magnitude \
+                     and {ratio} after {iterations} re-projections",
+                    sig(kept)
+                )
+            }
         }
     }
 }
@@ -974,8 +982,10 @@ pub(crate) fn build_case(
         ),
         Some(s) => {
             let meta = format!("{}{}", variant.meta, s.metadata_suffix().map_err(&he)?);
-            let rms_text =
-                format!("rms_base_m={}", s.rms_base().to_decimal_sig(crate::stress::METADATA_DIGITS).map_err(&he)?);
+            let rms_text = format!(
+                "pre_projection_rms_m={}",
+                s.pre_projection_rms().to_decimal_sig(crate::stress::METADATA_DIGITS).map_err(&he)?
+            );
             method_text(variant.name, params.n_points, &rms_text, params.extent, index, &meta)
         }
     };

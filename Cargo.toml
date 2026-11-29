@@ -27,3 +27,8 @@ unnecessary_map_or = "allow"
 # Same for the move from 1.87 to 1.89 (RUSTSEC-2026-0459): `slice::as_chunks` (1.88) makes
 # clippy suggest it over `chunks_exact` with a constant size. Allowed for the same reason.
 chunks_exact_to_as_chunks = "allow"
+
+# fid-rdl-gen's 256-bit software arithmetic is about 15 times slower unoptimised; its STRESS tests
+# build 800-point cases (UNC.RDL.GEN.STRESS). Overflow checks and debug assertions stay on.
+[profile.dev.package.fid-rdl-gen]
+opt-level = 2
