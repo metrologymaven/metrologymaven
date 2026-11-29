@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-align-solve]
 satisfies: [REQ-ALN.PRE.GLOBAL-004, REQ-ALN.PRE.GLOBAL-005, REQ-ALN.PRE.GLOBAL-006]
 covers: []
 depends_on: [GEO.INDEX.KDTREE, GEO.TYPES.POINTS, GEO.TYPES.MESH, GEO.CAD.TESS, KRN.NUM]
@@ -70,6 +71,11 @@ Reduces measured and reference data to a few thousand representative points with
 ## Open questions
 
 - Descriptor length, neighbourhood size and voxel default are starting values to be tuned against `ALN.PRE.CORPUS` [unverified].
+- **Build status (`built_in` set):** `sample` is built in `fid-align-solve` (`pre_sample`); AC-1 to AC-4 are met (`tests/pre_sample.rs`). AC-1 and AC-4 are checked against `fixtures/aln/pre/global/make_sample_fixtures.py` (rule 5 in floats, verified in exact rational arithmetic). AC-2 compares descriptors of corresponding samples (same input index) of `sphere_cloud.json` and `sphere_cloud_moved.json` (exact rotation and translation, rounded once), of a rotation-only copy, and at the default voxel; the worst bin difference is asserted at or below 1e-9, and 112 descriptors are also compared with the oracle's own normals and k-nearest search. AC-3 asserts geometry digests of the seed-9 area sampling computed by the oracle's own Philox, and full-output regression pins recorded from this code (normals and descriptors have no independent bit-exact model), on 1 and 8 concurrent runs; `sample` itself is single-threaded (KNP-1), so the thread count cannot reach it. REQ-008 (3 s on reference hardware) has not been measured [unverified].
+- Interpretation, provisional (D-045), proposed for review: (1) REQ-002 "voxel's centroid" is read as the centre of the voxel cell, with the distance taken in voxel units of the pinned key computation (`(t - floor t) - 0.5`). (2) REQ-005 "neighbours within 5 voxel sizes" are the base points (input points, or area draws), not the down-sampled samples: neighbours among samples change with the axis-aligned voxel grid under a rotation, so AC-2 could not hold. (3) The descriptor is three 11-bin soft-binned blocks of `|n_p . n_q|`, `|n_p . e|`, `|n_q . e|` weighted by `4 s^2 (1 - s^2)`, `s = |q - p| / R`; the features ignore normal signs (most samples are unoriented) and the weight vanishes at 0 and R, which makes the descriptor continuous under motion. It is not FPFH.
+- Proposed REQ changes (not made in the build PR): REQ-004 says each sample shall get a unit normal, but a collinear, coincident or too small neighbourhood has none; the build marks it `Undefined` with the reason and gives that sample no descriptor (fail closed). REQ-004 could say so. REQ-003 sets no draw count: the build draws `4 * area / v^2` [unverified], capped at 2^24 draws (`area_sample_budget`). REQ-006 covers measured data only: a reference with no point is refused (`empty_source`, `no_area`) and one with fewer than 100 samples is returned flagged `below_minimum`.
+- Design deviations: the voxel map is a sorted vector, not a `BTreeMap` (same ascending key order); the output is a vector of samples with per-sample normal and descriptor status rather than parallel arrays and a `BitVec`; `TessView` wraps the tessellation `Mesh` (GEO.CAD.TESS.BODY is not built yet) and its triangles always orient; added errors `empty_source`, `no_area`, `too_many_points`, `area_sample_budget`, `work_budget`, `allocation_failed`, `internal`.
+- Untested paths: `too_many_points` (2^32 points), `work_budget` (2^31 radius hits) and acceptance at exactly 2^24 area draws are too large for CI; `allocation_failed`, `internal` and `NormalIssue::Eigen` cannot be reached (the k-d tree takes the bounded work coordinates, and the prescaled 3 x 3 covariance always converges).
 
 ## Children
 

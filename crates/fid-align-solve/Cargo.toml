@@ -1,6 +1,6 @@
 [package]
 name = "fid-align-solve"
-description = "Metrology Maven alignment kernel: the ResidualReport every alignment solver writes, its builder, fixed-order statistics and digest (ALN.QA.REPORT); degree-of-freedom locks, pose parameterisation, reduced Jacobian and weights for best-fit (ALN.BFIT.CONSTR); conditioning and weak-DoF diagnostics (ALN.QA.COND); best-fit stopping criteria and non-convergence handling (ALN.BFIT.STOP); point-to-point and point-to-plane ICP residual rows and Jacobians (ALN.BFIT.ICP.METRIC); ICP correspondence search on meshes and CAD faces (ALN.BFIT.ICP.CORR); the surface best-fit loop and its R1 entry point (ALN.BFIT.ICP.LOOP); degree-of-freedom accounting and the unconstrained-DoF policy (ALN.DATUM.DOF); the vector-point iterative locked-direction solve (ALN.RPS.VECTOR.LOOP); the measured-surface deviation provider for vector points (ALN.RPS.VECTOR.SURF); prealignment hints and ambiguity reporting (ALN.PRE.AMBIG)"
+description = "Metrology Maven alignment kernel: the ResidualReport every alignment solver writes, its builder, fixed-order statistics and digest (ALN.QA.REPORT); degree-of-freedom locks, pose parameterisation, reduced Jacobian and weights for best-fit (ALN.BFIT.CONSTR); conditioning and weak-DoF diagnostics (ALN.QA.COND); best-fit stopping criteria and non-convergence handling (ALN.BFIT.STOP); point-to-point and point-to-plane ICP residual rows and Jacobians (ALN.BFIT.ICP.METRIC); ICP correspondence search on meshes and CAD faces (ALN.BFIT.ICP.CORR); the surface best-fit loop and its R1 entry point (ALN.BFIT.ICP.LOOP); degree-of-freedom accounting and the unconstrained-DoF policy (ALN.DATUM.DOF); the vector-point iterative locked-direction solve (ALN.RPS.VECTOR.LOOP); the measured-surface deviation provider for vector points (ALN.RPS.VECTOR.SURF); prealignment hints and ambiguity reporting (ALN.PRE.AMBIG); prealignment down-sampling, normals and local shape descriptors (ALN.PRE.GLOBAL.SAMPLE)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,11 +26,16 @@ repository.workspace = true
 # pinned transpose product and fid-geo-types' frame and point-set types are already here.
 # ALN.PRE.AMBIG adds no dependency: fid-geo-frame's pinned products, Shepperd quaternion and
 # Rodrigues matrix, fid-num's sqrt, atan2 and total order, and fid-kci's canonical JSON writer.
+# ALN.PRE.GLOBAL.SAMPLE moves the kernel-layer fid-geo-index (the GEO.INDEX.KDTREE k-nearest and
+# radius queries its build prompt names; zero third-party dependencies, already in the test
+# closure) from dev-dependencies to dependencies, and uses fid-num's Jacobi eigensolver and
+# Philox stream.
 [dependencies]
 fid-filter = { path = "../fid-filter" }
 fid-fit = { path = "../fid-fit" }
 fid-geo-dist = { path = "../fid-geo-dist" }
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-num = { path = "../fid-num" }
 fid-kci = { path = "../fid-kci" }
@@ -40,9 +45,9 @@ fid-types = { path = "../fid-types" }
 [dev-dependencies]
 # Test-support only (never in the kernel graph): the workspace root for fixture paths.
 fid-testkit = { path = "../fid-testkit" }
-# ALN.BFIT.ICP.CORR tests: the B-rep builder for the CAD cube and the mesh hierarchy.
+# ALN.BFIT.ICP.CORR tests: the B-rep builder for the CAD cube (the mesh hierarchy, fid-geo-index,
+# is a normal dependency since ALN.PRE.GLOBAL.SAMPLE).
 fid-geo-cad = { path = "../fid-geo-cad" }
-fid-geo-index = { path = "../fid-geo-index" }
 
 [lints]
 workspace = true

@@ -52,7 +52,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-scan-sect" = "kernel"
 # Alignment kernel (ALN.QA.REPORT first): residual report, fixed-order statistics, digest;
 # ALN.BFIT.CONSTR locks and weights (adds fid-geo-frame, kernel); ALN.BFIT.ICP.LOOP adds
-# fid-filter and fid-fit (kernel: the KRN.OUT.POL outlier policies and their point view).
+# fid-filter and fid-fit (kernel: the KRN.OUT.POL outlier policies and their point view);
+# ALN.PRE.GLOBAL.SAMPLE adds fid-geo-index (kernel: the GEO.INDEX.KDTREE queries).
 "fid-align-solve" = "kernel"
 "fid-canon" = "model"
 # ChartSeries contract (RPT.STATS.TREND.CONTRACT): types, schema and validation only, no I/O; over
