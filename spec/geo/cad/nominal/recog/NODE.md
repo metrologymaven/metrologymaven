@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-geo-cad]
 satisfies: [REQ-GEO.CAD.NOMINAL-002, REQ-GEO.CAD.NOMINAL-003, REQ-GEO.CAD.NOMINAL-006]
 covers: []
 depends_on: [GEO.CAD.NOMINAL.DIRECT, GEO.CAD.TOPO.TRIM, GEO.NURBS.EVAL, GEO.NURBS.ANALYTIC]
@@ -79,6 +80,16 @@ Many CAD exporters write planes, cylinders and spheres as NURBS. This leaf recog
 ## Open questions
 
 - The default tolerance and grid size need evidence from IO.CORP STEP corpora (inherited from the parent) [unverified].
+- Build notes (`fid-geo-cad` `nominal::recog`), stated here because they go beyond or differ from the Design; proposals only, the requirements are unchanged:
+  - Candidate construction. The cylinder follows the Design. The cone axis direction comes from the normals (every cone normal makes the same angle with the axis: `(n_a - n) x (n_b - n)`) through the axis point `p + n / k` of the centre sample, not from two rulings; the torus spine is the circumcircle of three tube centres `q + n_q / k` (normals only, one tube curvature from the centre sample), not from two curvature-line circles. Cylinder, cone and torus are each built twice, placed by `k1` and by `k2` (variants 0 and 1), and the better variant counts (ties: variant 0), so no rule has to guess which principal curvature is the circular one (on a fat torus the parallel curvature can exceed the tube curvature). Proposal: adopt this wording in the Design.
+  - Every candidate is built and verified, also after the first one passes, and every outcome (deviation, or the typed reason it was not built or verified) is reported with the sample counts and the tolerance, so the fixed-order tie-break of REQ-004 is visible.
+  - Rounding floors [unverified]: a tolerance below `2^-40 (p_u + p_v + 2) (w_max / w_min) max|P|` (the TRIM evaluation guard) is refused (`ToleranceBelowResolution`); a candidate whose own resolution `2^-48 (|O| + 2 size + max|q|)` exceeds the tolerance is not verified (`BelowResolution`), because a huge sphere or cylinder placed by rounding-noise curvature on a plane could otherwise pass on rounding alone. Construction is gated at a relative spread of `2^-30` (`Degenerate`; it never decides acceptance). Results within the floor of the tolerance are flagged `near_tolerance`.
+  - The recognised element's extent is not computed (`Extent::NotDefined`, documented in `types.rs`); a face without loops is bounded by its NURBS domain, not unbounded. Proposal: compute extents from the boundary samples in GEO.CAD.NOMINAL.MERGE or here, with the method stated.
+  - Edges are sampled at 33 parameters over the edge range (the grid size does not apply to edges); a NURBS ellipse edge is `NotRecognised`.
+  - REQ-006 is checked before the DIRECT dispatch, so bad parameters give `BadParameter` for analytic geometry too (REQ-003 then applies to valid parameters).
+  - `NotRecognised` names its entity `entity` (a face or an edge) rather than `face`.
+  - AC-6 is met by a committed SHA-256 pin of the AC-1 results, recorded on x86-64 and asserted on every CI platform.
+  - The performance budget (2 ms per face at n = 17) has not been measured.
 
 ## Children
 

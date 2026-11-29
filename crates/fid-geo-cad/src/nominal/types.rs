@@ -1,9 +1,10 @@
 //! Nominal element types (spec node `GEO.CAD.NOMINAL.DIRECT`, Scope).
 //!
-//! A [`NominalElement`] is built only inside this crate (by [`super::direct`] today, by the
-//! NURBS recognition leaf later), so an element that says [`Method::Direct`] always carries
-//! parameters copied from an analytic CAD definition and `max_deviation_m == 0`; it is never a
-//! fit (REQ-GEO.CAD.NOMINAL-001).
+//! A [`NominalElement`] is built only inside this crate (by [`super::direct`] and by the NURBS
+//! recognition of [`super::recog`], `GEO.CAD.NOMINAL.RECOG`), so an element that says
+//! [`Method::Direct`] always carries parameters copied from an analytic CAD definition and
+//! `max_deviation_m == 0`; it is never a fit (REQ-GEO.CAD.NOMINAL-001). An element that says
+//! [`Method::Recognised`] carries the deviation measured on its stated sample set.
 
 use crate::topo::{Frame, TopologyId};
 
@@ -129,7 +130,8 @@ pub enum Extent {
     Planar { u: [f64; 2], v: [f64; 2] },
     /// A plane, cylinder or cone face without a boundary loop: the whole, unbounded surface.
     Unbounded,
-    /// No extent is defined for this kind (sphere and torus faces, points): the element's
+    /// No extent is defined for this kind (sphere and torus faces, points), or it is not
+    /// computed (every element recognised from NURBS by `GEO.CAD.NOMINAL.RECOG`): the element's
     /// sources bound it. Never an approximation of a bounded region.
     NotDefined,
 }
@@ -153,7 +155,8 @@ pub enum Material {
 pub enum Method {
     /// Copied from an analytic CAD definition (this leaf): deviation zero by construction.
     Direct,
-    /// Recognised from NURBS within a tolerance (`GEO.CAD.NOMINAL.RECOG`, not built here).
+    /// Recognised from NURBS within a tolerance (`GEO.CAD.NOMINAL.RECOG`): the deviation is
+    /// measured, not zero.
     Recognised,
 }
 
@@ -177,6 +180,18 @@ impl NominalElement {
         source: TopologyId,
     ) -> NominalElement {
         NominalElement { params, extent, material, sources: vec![source], method: Method::Direct, max_deviation_m: 0.0 }
+    }
+
+    /// An element recognised from NURBS (`GEO.CAD.NOMINAL.RECOG`): `method = Recognised` with the
+    /// measured maximum sample deviation.
+    pub(crate) fn recognised(
+        params: NominalParams,
+        extent: Extent,
+        material: Option<Material>,
+        source: TopologyId,
+        max_deviation_m: f64,
+    ) -> NominalElement {
+        NominalElement { params, extent, material, sources: vec![source], method: Method::Recognised, max_deviation_m }
     }
 
     /// The element kind.
@@ -209,8 +224,10 @@ impl NominalElement {
     }
 
     /// Largest distance between the element's parameters and its source geometry; `0` for
-    /// `Direct` (the parameters are copied). It says nothing about the extent, which is
-    /// computed and rounded (see [`Extent`]).
+    /// `Direct` (the parameters are copied). For `Recognised`, the largest computed distance from
+    /// the recognition's sample points to the primitive: measured on those samples, not a bound
+    /// over the whole face or edge. It says nothing about the extent, which is computed and
+    /// rounded (see [`Extent`]).
     pub fn max_deviation_m(&self) -> f64 {
         self.max_deviation_m
     }
