@@ -119,8 +119,9 @@ where
     Err(HpError::NotConverged { iterations: MAX_REFINE_ITERATIONS, grad_norm: Hp::ONE })
 }
 
-/// Computes `||J^T r||_2 / max(1, ||J||_F * ||r||_2)`.
-fn relative_grad_norm(j: &[Vec<Hp>], r: &[Hp]) -> Result<Hp, HpError> {
+/// Computes `||J^T r||_2 / max(1, ||J||_F * ||r||_2)` (also the `UNC.RDL.GEN.LSNULL`
+/// construction check, so both use one definition).
+pub(crate) fn relative_grad_norm(j: &[Vec<Hp>], r: &[Hp]) -> Result<Hp, HpError> {
     let k = j.first().map_or(0, Vec::len);
     let mut grad_sq = Hp::ZERO;
     for col in 0..k {
