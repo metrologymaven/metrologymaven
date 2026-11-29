@@ -6,8 +6,10 @@ partial-coverage and extreme-aspect families (2 cases per grid point, 5 grid poi
 base-family default parameters) and writes `oracle_seed2.json`: for every case the record ID,
 the family, the grid value, the rounded coordinates (16 significant digits, ties to even), the
 SHA-256 of the `rdl-points/v1` points blob, the reference outputs to 60 significant digits, and
-the realised sampling geometry (coverage, aspect or half-angle measured on the oracle's own
-nominal points, so the grid value is shown to be the one the points have).
+the realised sampling geometry measured on the oracle's own nominal points (arc and cap
+angles between points, the aspect from the axial span and the mean radial distance, the cone
+half-angle from the least-squares slope of radial distance against axial coordinate), so the
+grid value is shown to be the one the points have.
 
 The arithmetic and the null-space construction are those of the independent LSNULL oracle
 (`fixtures/rdl/gen/lsnull/make_fixtures.py`, loaded as a module): Python `decimal` at 130
@@ -188,16 +190,44 @@ def realised(gname, chosen, pts, cap):
         return angle(radial(pts[0]), radial(pts[-1])) * 180 / L.PI
     if gname == "ls.cylinder.aspect":
         lo = hi = L.v_dot(L.v_sub(pts[0], c), d)
+        rsum = ZERO
         for p in pts:
             u = L.v_dot(L.v_sub(p, c), d)
             if u < lo:
                 lo = u
             if u > hi:
                 hi = u
+            rsum += L.v_norm(axis_offset(p, c, d))
         n = len(pts)
+        radius = rsum / n  # mean radial distance of the points from the axis
         # The centred axial positions span 2 half (1 - 1/n).
-        return (hi - lo) / (1 - ONE / n) / (2 * chosen["r"])
-    return chosen["a"] * 180 / L.PI
+        return (hi - lo) / (1 - ONE / n) / (2 * radius)
+    # Cone: the half-angle is atan of the least-squares slope of the radial distance rho against
+    # the axial coordinate t over the points (rho = r + t tan(alpha) on the nominal cone).
+    ts, rhos = [], []
+    for p in pts:
+        ts.append(L.v_dot(L.v_sub(p, c), d))
+        rhos.append(L.v_norm(axis_offset(p, c, d)))
+    n = len(pts)
+    t_sum = ZERO
+    rho_sum = ZERO
+    for t, rho in zip(ts, rhos):
+        t_sum += t
+        rho_sum += rho
+    t_mean = t_sum / n
+    rho_mean = rho_sum / n
+    sxy = ZERO
+    sxx = ZERO
+    for t, rho in zip(ts, rhos):
+        sxy += (t - t_mean) * (rho - rho_mean)
+        sxx += (t - t_mean) * (t - t_mean)
+    return L.atan(sxy / sxx) * 180 / L.PI
+
+
+def axis_offset(p, c, d):
+    """Component of p - c perpendicular to the unit axis d."""
+    v = L.v_sub(p, c)
+    return L.v_sub(v, L.v_scale(d, L.v_dot(v, d)))
 
 
 def build_case(gname, base, ordinal, key, prefix, g, value, index):

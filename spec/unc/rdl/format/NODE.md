@@ -97,7 +97,7 @@ Defines the `RdlDataset` record shared by every tier (X external, G generated, O
 
 ## Open questions
 
-- None.
+- **Proposed (from `UNC.RDL.GEN.GEOM`, #707): optional case metadata.** Generated families need to record per-case parameters (coverage angle, aspect ratio, half-angle) and `rdl-dataset/v1` has no field for them, so GEOM writes them in the ID case segment and the provenance method text. Proposal: an optional `case_metadata` object of `[a-z][a-z0-9_]*` keys to decimal strings, bounded like the other fields, in a later schema version.
 
 ## Children
 

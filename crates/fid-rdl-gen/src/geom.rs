@@ -36,12 +36,15 @@
 //! Ill-posed grid points (REQ-002): before `hp_refine` the condition of the refinement is
 //! measured as the Frobenius condition number `kappa_F = |J S|_F |(J S)^+|_F` of the Jacobian
 //! `J` of the rounded points at the chosen solution, column-scaled by the parameter scales `S`
-//! (metres for positions and radii, 1 for tilts and angles). `kappa_F >= kappa_2`. A grid point
-//! is skipped and listed as `skipped_ill_posed` when, for any of its cases, the computed
-//! `kappa_F^2` exceeds `1e80 (1 - 2^-64)` (see [`exceeds_condition_limit`]), or the Jacobian
-//! is rank deficient at the QR floor (diagonal ratio at most `2^-200`, so `kappa_2 > 1e60`)
-//! either at the construction or at the rounded points. Every other refusal fails the whole
-//! generation, exactly as in LSNULL.
+//! (metres for positions and radii, 1 for tilts and angles). With `k <= 6` parameters,
+//! `kappa_2 <= kappa_F <= k kappa_2` (`kappa_F^2` is the sum of `sigma_i^2` times the sum of
+//! `sigma_i^-2`), so the rule over-skips: a point whose 2-norm condition is as low as `1e40 / k`
+//! (`1.7e39` for `k = 6`) can be skipped. A grid point is skipped and listed as
+//! `skipped_ill_posed` when, for any of its cases, the computed `kappa_F^2` exceeds
+//! `1e80 (1 - 2^-64)` (see [`exceeds_condition_limit`]), when a Jacobian is rank deficient at
+//! the QR floor at the construction or at the rounded points (`ls` QR: diagonal ratio at most
+//! `2^-200`, so `kappa_2 > 1e60`), or when a QR inside `hp_refine` (floor `1e-65`) or a polish
+//! step refuses rank. Every other refusal fails the whole generation, exactly as in LSNULL.
 
 use std::fmt;
 
@@ -192,7 +195,8 @@ pub enum IllPosedReason {
     Condition { condition: Hp },
     /// The Jacobian at the construction is rank deficient at the QR floor.
     ConstructionRankDeficient,
-    /// The scaled refinement Jacobian is rank deficient at the QR floor.
+    /// The scaled refinement Jacobian is rank deficient at the QR floor, or a QR inside the
+    /// refinement or a polish step refused rank.
     RefinementRankDeficient,
 }
 
@@ -283,8 +287,8 @@ impl GeomCase {
         &self.case
     }
 
-    /// Frobenius condition number of the scaled refinement Jacobian (an upper bound on its
-    /// 2-norm condition number; below `1e40`).
+    /// Frobenius condition number of the scaled refinement Jacobian: between its 2-norm
+    /// condition number and `k` times it (`k <= 6` parameters); below `1e40`.
     pub fn condition(&self) -> Hp {
         self.condition
     }
@@ -475,6 +479,23 @@ pub fn generate_point(
         });
     }
     let sampling = family.sampling(value).map_err(|error| LsError::Hp { case: case_index, error })?;
+    point_with_sampling(family, params, seed, grid_index, value, sampling, case_index)
+}
+
+/// Builds one case of `family` at grid point `grid_index` (value `value`) with `sampling`, the
+/// grid value's sampling for [`generate_point`]. Kept separate so the unit tests can drive the
+/// REQ-002 skip end to end with a sampling outside the declared grid.
+fn point_with_sampling(
+    family: GeomFamily,
+    params: &FamilyParams,
+    seed: u64,
+    grid_index: usize,
+    value: &'static str,
+    sampling: Sampling,
+    case_index: u32,
+) -> Result<PointOutcome, LsError> {
+    let base = family.base();
+    let grid = family.grid();
     let variant = Variant {
         name: family.name(),
         stream: family.stream(grid_index),
@@ -583,6 +604,88 @@ mod tests {
             Ok(PointOutcome::Case(real.clone()))
         });
         assert!(matches!(failed, Err(LsError::ConstructionNotOptimal { case: 0, .. })));
+        Ok(())
+    }
+    fn variant(family: GeomFamily, sampling: Sampling, skip: bool) -> Variant {
+        Variant {
+            name: family.name(),
+            stream: family.stream(0),
+            case_tag: "seed2-test".to_string(),
+            sampling,
+            meta: String::new(),
+            source: SOURCE,
+            skip_ill_posed: skip,
+        }
+    }
+
+    /// REQ-002 end to end, condition branch: a cone at half-angle pi/2 - 1e-45 (outside the
+    /// declared grid) has a radius column of size cos(alpha) = 1e-45, so the measured
+    /// refinement condition is about 7.33e45 > 1e40; `build_case` returns `IllPosed(Condition)`,
+    /// the point becomes `Skipped`, and the report lists it and drops its grid point.
+    #[test]
+    fn skip_path_end_to_end_condition() -> Result<(), LsError> {
+        let fam = GeomFamily::ConeAngle;
+        let params = fam.default_params();
+        let he = |error| LsError::Hp { case: 0, error };
+        let alpha = Hp::pi().scale_pow2(-1) - Hp::parse_decimal("1e-45").map_err(he)?;
+        let sampling = Sampling::HalfAngle { alpha };
+        let built = build_case(fam.base(), &params, 2, 0, &variant(fam, sampling, true))?;
+        let Built::IllPosed(IllPosedReason::Condition { condition }) = built else {
+            return Err(LsError::ConstructionNotOptimal { case: 0, reason: "expected a condition skip".to_string() });
+        };
+        assert!(condition > Hp::parse_decimal("7e45").map_err(he)?);
+        assert!(condition < Hp::parse_decimal("8e45").map_err(he)?);
+        let outcome = point_with_sampling(fam, &params, 2, 1, HALF_ANGLE_GRID[1], sampling, 0)?;
+        let PointOutcome::Skipped(skipped) = outcome else {
+            return Err(LsError::ConstructionNotOptimal { case: 0, reason: "expected a skipped point".to_string() });
+        };
+        assert_eq!((skipped.grid_index(), skipped.grid_value(), skipped.case_index()), (1, "5", 0));
+        // Grid point 1 draws from its own stream, so its condition differs a little from case 0's.
+        let IllPosedReason::Condition { condition: c1 } = skipped.reason() else {
+            return Err(LsError::ConstructionNotOptimal { case: 0, reason: "expected a condition skip".to_string() });
+        };
+        assert!(c1 > Hp::parse_decimal("1e45").map_err(he)?);
+        assert!(c1 < Hp::parse_decimal("1e47").map_err(he)?);
+        assert!(skipped
+            .to_string()
+            .starts_with("skipped_ill_posed: ls.cone.angle half_angle_deg=5 case 0: refinement condition "));
+        // Through the grid loop: grid point 1 is driven with the ill-posed sampling.
+        let report = collect(fam, 2, 2, |g, k| {
+            if g == 1 {
+                return point_with_sampling(fam, &params, 2, g, HALF_ANGLE_GRID[g], sampling, k);
+            }
+            generate_point(fam, &params, 2, g, k)
+        })?;
+        assert_eq!(report.grid_points_checked(), 5);
+        assert_eq!(report.skipped_ill_posed(), [skipped]);
+        assert_eq!(report.cases().len(), 8);
+        assert!(report.cases().iter().all(|c| c.grid_index() != 1));
+        Ok(())
+    }
+
+    /// REQ-002 end to end, rank branches: a zero-coverage arc (all nominal points equal) is
+    /// rank deficient at the construction; a 1e-15 rad arc measures a refinement condition of
+    /// about 7e31 (rounding to 16 digits and the 1 um residuals cap it below 1e40), after which
+    /// the refinement's QR refuses rank. Both are skipped; without the skip (LSNULL) both fail.
+    #[test]
+    fn skip_path_end_to_end_rank_deficient() -> Result<(), LsError> {
+        let fam = GeomFamily::CirclePartial;
+        let params = fam.default_params();
+        let he = |error| LsError::Hp { case: 0, error };
+        let zero = Sampling::Arc { coverage: Hp::ZERO };
+        let tiny = Sampling::Arc { coverage: Hp::parse_decimal("1e-15").map_err(he)? };
+        let built = build_case(fam.base(), &params, 2, 0, &variant(fam, zero, true))?;
+        assert!(matches!(built, Built::IllPosed(IllPosedReason::ConstructionRankDeficient)));
+        let built = build_case(fam.base(), &params, 2, 0, &variant(fam, tiny, true))?;
+        assert!(matches!(built, Built::IllPosed(IllPosedReason::RefinementRankDeficient)));
+        let outcome = point_with_sampling(fam, &params, 2, 0, COVERAGE_GRID[0], tiny, 0)?;
+        assert!(
+            matches!(outcome, PointOutcome::Skipped(ref s) if s.reason() == IllPosedReason::RefinementRankDeficient)
+        );
+        let lsnull = build_case(fam.base(), &params, 2, 0, &variant(fam, zero, false));
+        assert!(matches!(lsnull, Err(LsError::DegenerateFamilyParams { case: Some(0), field: "n_points", .. })));
+        let lsnull = build_case(fam.base(), &params, 2, 0, &variant(fam, tiny, false));
+        assert!(matches!(lsnull, Err(LsError::Hp { case: 0, error: HpError::Singular })));
         Ok(())
     }
 }

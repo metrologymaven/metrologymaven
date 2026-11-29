@@ -228,9 +228,12 @@ fn ac2_references_agree_with_independent_oracle_to_1e_40() {
     assert!(worst < hp("1e-46"), "worst relative deviation {} at {worst_at}", worst.to_decimal_sig(3).unwrap());
 }
 
-/// The oracle measured each grid value on its own nominal points: arcs span exactly the
-/// coverage, the aspect is exactly L/D, the cone has the grid half-angle (1e-40 relative); the
-/// cap's points span between 98 % of the apex angle and the apex angle.
+/// The oracle measured each grid value on its own nominal points (`realised`, printed to 20
+/// digits): the angle between the end points of an arc, the axial span over twice the mean
+/// radial distance for the aspect, and atan of the least-squares slope of radial distance
+/// against axial coordinate for the cone. Each equals its grid value to the 20 printed digits
+/// (checked as below 1e-19 relative); the cap's points span between 98 % of the apex angle and
+/// the apex angle (outermost ring at the centred area position).
 #[test]
 fn oracle_confirms_the_sampling_realises_each_grid_value() {
     let doc = fid_canon::parse_with_limits(ORACLE, 1 << 22, 16).unwrap();

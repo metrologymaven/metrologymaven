@@ -832,16 +832,27 @@ pub(crate) fn build_case(
             Err(reason) => return Ok(Built::IllPosed(reason)),
         }
     }
-    let (q1, cert) = hp_refine(|q: &[Hp]| eval_all(&sol, &rounded, q), &zeros).map_err(|e| match e {
-        HpError::NotConverged { iterations, grad_norm } => LsError::NotConverged { case: index, iterations, grad_norm },
-        other => he(other),
-    })?;
+    // A skipping variant also treats a rank refusal inside the refinement or a polish step as an
+    // ill-conditioned refinement (REQ-UNC.RDL.GEN.GEOM-002); LSNULL keeps failing with it.
+    let rank_skip = || Built::IllPosed(crate::geom::IllPosedReason::RefinementRankDeficient);
+    let (q1, cert) = match hp_refine(|q: &[Hp]| eval_all(&sol, &rounded, q), &zeros) {
+        Ok(v) => v,
+        Err(HpError::Singular) if variant.skip_ill_posed => return Ok(rank_skip()),
+        Err(HpError::NotConverged { iterations, grad_norm }) => {
+            return Err(LsError::NotConverged { case: index, iterations, grad_norm })
+        }
+        Err(other) => return Err(he(other)),
+    };
     let mut q = q1;
     let mut polish = 0u32;
     while polish < MAX_POLISH_STEPS {
         let (res, jac) = eval_all(&sol, &rounded, &q).map_err(&he)?;
         let neg: Vec<Hp> = res.iter().map(|v| -*v).collect();
-        let dp = Qr::factor(&jac).and_then(|f| f.solve(&neg)).map_err(&he)?;
+        let dp = match Qr::factor(&jac).and_then(|f| f.solve(&neg)) {
+            Ok(dp) => dp,
+            Err(HpError::Singular) if variant.skip_ill_posed => return Ok(rank_skip()),
+            Err(other) => return Err(he(other)),
+        };
         polish += 1;
         let mut small = true;
         for ((qi, di), s) in q.iter_mut().zip(dp.iter()).zip(scales.iter()) {
