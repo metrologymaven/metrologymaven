@@ -103,6 +103,7 @@ python fixtures/fetch/make_fixtures.py --check
 python fixtures/fit/make_assign_fixtures.py --check
 python fixtures/fit/make_axis_cone_fixtures.py --check
 python fixtures/fit/make_axis_cyl_fixtures.py --check
+python fixtures/fit/make_ell_fixtures.py --check
 python fixtures/fit/make_init_fixtures.py --check
 python fixtures/fit/make_lin_fixtures.py --check
 python fixtures/fit/make_mcc_cyl_fixtures.py --check
