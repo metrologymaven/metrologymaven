@@ -17,6 +17,7 @@ pub mod types;
 pub use direct::{map_edge, map_face, map_vertex, DirectError};
 pub use recog::{
     recognise_edge, recognise_face, CandidateTrial, RecogError, RecogParams, RecogReport, Recogniser, Recognition,
-    SampleRef, Skip, TieNote, Trial, DEFAULT_GRID, EDGE_SAMPLES, MAX_GRID, MIN_GRID, RECOG_TOL_M, SAMPLE_BAND_M,
+    SampleRef, Skip, TieNote, Trial, TubeChoice, DEFAULT_GRID, EDGE_SAMPLES, MAX_GRID, MIN_GRID, RECOG_TOL_M,
+    SAMPLE_BAND_M,
 };
 pub use types::{DirectResult, Extent, Material, Method, NominalElement, NominalKind, NominalParams, UnsupportedKind};

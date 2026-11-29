@@ -76,7 +76,7 @@ pub use assy::{
 pub use nominal::{
     map_edge, map_face, map_vertex, recognise_edge, recognise_face, CandidateTrial, DirectError, DirectResult, Extent,
     Material, Method, NominalElement, NominalKind, NominalParams, RecogError, RecogParams, RecogReport, Recogniser,
-    Recognition, SampleRef, Skip, TieNote, Trial, UnsupportedKind,
+    Recognition, SampleRef, Skip, TieNote, Trial, TubeChoice, UnsupportedKind,
 };
 pub use tess::{
     mesh_face, sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess,

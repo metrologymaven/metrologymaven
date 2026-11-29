@@ -160,7 +160,64 @@
     0.6,
     0.8,
     0.0
-   ]
+   ],
+   "tube": "larger"
+  },
+  "f.torus_inner": {
+   "axis": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "body": "torus_inner",
+   "kind": "torus",
+   "major_radius": 0.03,
+   "material": "outside",
+   "minor_radius": 0.02,
+   "origin": [
+    0.015625,
+    -0.0625,
+    0.03125
+   ],
+   "out_normal": [
+    0.1131370849898476,
+    -0.08485281374238571,
+    -0.9899494936611666
+   ],
+   "ref_dir": [
+    -0.64,
+    0.48,
+    0.6
+   ],
+   "tube": "smaller"
+  },
+  "f.torus_top": {
+   "axis": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "body": "torus_top",
+   "kind": "torus",
+   "major_radius": 0.04,
+   "material": "outside",
+   "minor_radius": 0.01,
+   "origin": [
+    0.0625,
+    0.03125,
+    -0.015625
+   ],
+   "out_normal": [
+    0.48,
+    -0.36000000000000015,
+    0.7999999999999999
+   ],
+   "ref_dir": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "tube": "larger"
   }
  },
  "license": "CC-BY-4.0",

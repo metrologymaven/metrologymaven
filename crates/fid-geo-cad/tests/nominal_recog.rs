@@ -10,7 +10,7 @@ use common::J;
 use fid_geo_cad::{
     map_edge, map_face, recognise_edge, recognise_face, Body, EdgeIx, EntityIx, EntityKind, FaceIx, Label, Material,
     Method, NominalElement, NominalKind, NominalParams, RecogError, RecogParams, Recogniser, Recognition, SampleRef,
-    Sense, Skip, TieNote, TopologyId, Trial, TrimError,
+    Sense, Skip, TieNote, TopologyId, Trial, TrimError, TubeChoice,
 };
 
 const TOL: f64 = 1e-12;
@@ -170,8 +170,19 @@ fn kind_of(s: &str) -> NominalKind {
     }
 }
 
-const FACE_ORDER: [NominalKind; 5] =
-    [NominalKind::Plane, NominalKind::Sphere, NominalKind::Cylinder, NominalKind::Cone, NominalKind::Torus];
+/// The fixed candidate order: the torus twice, tube direction of larger then of smaller |k|.
+const FACE_ORDER: [(NominalKind, Option<TubeChoice>); 6] = [
+    (NominalKind::Plane, None),
+    (NominalKind::Sphere, None),
+    (NominalKind::Cylinder, None),
+    (NominalKind::Cone, None),
+    (NominalKind::Torus, Some(TubeChoice::Larger)),
+    (NominalKind::Torus, Some(TubeChoice::Smaller)),
+];
+
+fn slots(r: &fid_geo_cad::RecogReport) -> Vec<(NominalKind, Option<TubeChoice>)> {
+    r.candidates.iter().map(|c| (c.kind, c.tube)).collect()
+}
 
 // ---------------------------------------------------------------- AC-1
 
@@ -206,9 +217,13 @@ fn ac1_every_nurbs_primitive_face_is_recognised_exactly() {
         assert_eq!(report.grid_samples, 17 * 17, "{label}: the whole square is the face");
         assert_eq!(report.edge_samples, 4 * 33);
         assert_eq!(report.centre, Some(SampleRef::Grid { i: 8, j: 8 }));
-        let kinds: Vec<NominalKind> = report.candidates.iter().map(|c| c.kind).collect();
-        assert_eq!(kinds, FACE_ORDER);
-        let pos = FACE_ORDER.iter().position(|k| *k == e.kind()).unwrap();
+        assert_eq!(slots(&report), FACE_ORDER);
+        // The torus's tube choice comes from the generator's exact curvature comparison.
+        let tube = g.opt("tube").map(|t| match t.str() {
+            "larger" => TubeChoice::Larger,
+            _ => TubeChoice::Smaller,
+        });
+        let pos = FACE_ORDER.iter().position(|s| *s == (e.kind(), tube)).unwrap();
         for (ix, c) in report.candidates.iter().enumerate() {
             match (ix.cmp(&pos), c.trial) {
                 (core::cmp::Ordering::Less, Trial::Verified { within_tol, .. }) => assert!(!within_tol),
@@ -276,8 +291,7 @@ fn ac2_freeform_bump_is_not_recognised() {
             assert!(best_kind.is_some());
             let d = best_deviation_m.unwrap();
             assert!(d > 1e-4, "best deviation {d:e}");
-            let kinds: Vec<NominalKind> = report.candidates.iter().map(|c| c.kind).collect();
-            assert_eq!(kinds, FACE_ORDER);
+            assert_eq!(slots(&report), FACE_ORDER);
             for c in &report.candidates {
                 assert!(!matches!(c.trial, Trial::Verified { within_tol: true, .. } | Trial::NotTried), "{c:?}");
             }
@@ -429,6 +443,78 @@ fn ac5_bad_parameters() {
         rec.recognise_face(big_face, RecogParams::default()),
         Err(RecogError::UnknownEntity { kind: EntityKind::Face, index: big_face.index() })
     );
+}
+
+/// REQ-006: a bad tolerance is `BadParameter { name: "tol_m" }` on every entry point.
+#[test]
+fn bad_tolerance_is_a_bad_parameter() {
+    let b = body("cylinder");
+    let f = face_ix(&b, "f.cylinder");
+    let ei = edge_ix(&b, "e.cylinder.0");
+    let rec = Recogniser::new(&b).unwrap();
+    for t in [0.0, -1.0, f64::INFINITY, -f64::MIN_POSITIVE] {
+        let want = Err(RecogError::BadParameter { name: "tol_m", value: t });
+        assert_eq!(recognise_face(&b, f, params(t, 17)), want, "{t}");
+        assert_eq!(rec.recognise_face(f, params(t, 17)), want, "{t}");
+        assert_eq!(recognise_edge(&b, ei, t), want, "{t}");
+    }
+    for r in [recognise_face(&b, f, params(f64::NAN, 17)), recognise_edge(&b, ei, f64::NAN)] {
+        match r {
+            Err(RecogError::BadParameter { name: "tol_m", value }) => assert!(value.is_nan()),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// REQ-006 order: `tol_m` is checked before `grid`, so both bad reports the tolerance.
+#[test]
+fn bad_tolerance_and_bad_grid_report_the_tolerance_first() {
+    let b = body("plane");
+    let f = face_ix(&b, "f.plane");
+    let rec = Recogniser::new(&b).unwrap();
+    for (t, g) in [(0.0, 2u32), (-1e-7, 130), (f64::INFINITY, 0)] {
+        let want = Err(RecogError::BadParameter { name: "tol_m", value: t });
+        assert_eq!(recognise_face(&b, f, params(t, g)), want);
+        assert_eq!(rec.recognise_face(f, params(t, g)), want);
+    }
+    match recognise_face(&b, f, params(f64::NAN, 1)) {
+        Err(RecogError::BadParameter { name: "tol_m", value }) => assert!(value.is_nan()),
+        other => panic!("{other:?}"),
+    }
+    // Each alone gives its own name.
+    assert_eq!(recognise_face(&b, f, params(1e-7, 2)), Err(RecogError::BadParameter { name: "grid", value: 2.0 }));
+}
+
+/// The torus on its inner side (R < 2 r, centre at tube angle 180 degrees: the circumferential
+/// curvature is the larger) and at the top of the tube (circumferential curvature zero) is
+/// recognised, with the tube choice the generator's exact comparison gives.
+#[test]
+fn torus_inner_side_and_top_are_recognised() {
+    let ex = expected();
+    for name in ["torus_inner", "torus_top"] {
+        let label = format!("f.{name}");
+        let g = ex.get("faces").get(&label);
+        let b = body(name);
+        let (e, report) = recognised(recognise_face(&b, face_ix(&b, &label), RecogParams::default()).unwrap());
+        assert_eq!(e.kind(), NominalKind::Torus, "{name}");
+        assert!(e.max_deviation_m() < 1e-12, "{name}: {:e}", e.max_deviation_m());
+        check_params(&e, g);
+        let accepted =
+            report.candidates.iter().find(|c| matches!(c.trial, Trial::Verified { within_tol: true, .. })).unwrap();
+        let want = if g.get("tube").str() == "larger" { TubeChoice::Larger } else { TubeChoice::Smaller };
+        assert_eq!(accepted.tube, Some(want), "{name}");
+        assert!(matches!(accepted.second, Some(SampleRef::Grid { .. })));
+    }
+    // On the inner side the larger-|k| choice takes the wrong direction and does not pass.
+    let b = body("torus_inner");
+    let (_, report) = recognised(recognise_face(&b, face_ix(&b, "f.torus_inner"), RecogParams::default()).unwrap());
+    assert_eq!(report.candidates[4].tube, Some(TubeChoice::Larger));
+    assert!(
+        !matches!(report.candidates[4].trial, Trial::Verified { within_tol: true, .. }),
+        "{:?}",
+        report.candidates[4]
+    );
+    assert!(matches!(report.candidates[5].trial, Trial::Verified { within_tol: true, .. }));
 }
 
 // ---------------------------------------------------------------- REQ-004 order
@@ -714,7 +800,7 @@ fn ac6_outputs_are_pinned_bit_for_bit() {
     assert_eq!(digest, AC6_DIGEST, "outputs: {out}");
 }
 
-const AC6_DIGEST: &str = "93b2b22c1b4d0ea3ee1a4d5f955f79e10006e2c6cd9f234aed20e0df992b7a68";
+const AC6_DIGEST: &str = "7e802a3f1c81ad8ad7c8e92fd85d7c88b3c912d9eb6091a3a813c4308ff13a0b";
 
 /// REQ-005: the sample set does not depend on the tolerance.
 #[test]
@@ -730,9 +816,10 @@ fn req5_sample_set_is_fixed_for_a_face_and_grid() {
 /// Constructions that fail on these fixtures are reported with their reason, never dropped:
 /// GEO.NURBS.ANALYTIC's refusal, a zero curvature, and the ties broken on the way. These are
 /// the observed (deterministic, D0) outcomes on the committed fixtures at a tolerance below the
-/// guard, where every candidate is tried.
+/// guard, where every candidate is tried (regression pins of the reasons, not an oracle).
 #[test]
 fn skipped_constructions_and_ties_are_reported() {
+    use fid_geo_nurbs::AnalyticError;
     let run = |name: &str| {
         let b = body(name);
         match recognise_face(&b, face_ix(&b, &format!("f.{name}")), params(1e-20, 17)).unwrap() {
@@ -740,47 +827,43 @@ fn skipped_constructions_and_ties_are_reported() {
             other => panic!("{name}: {other:?}"),
         }
     };
+    let not_within = |t: Trial| matches!(t, Trial::Verified { within_tol: false, .. });
+    let exact =
+        |t: Trial| matches!(t, Trial::Verified { max_deviation_m, within_tol: false, .. } if max_deviation_m < 1e-12);
     // Cylinder: the cone's rulings are parallel up to rounding, its apex lands far away and the
-    // placement is refused; the torus needs the ruling's curvature, exactly zero here.
+    // placement is refused; the torus with the tube along the larger |k| is built and fails; with
+    // the tube along the smaller (the ruling, exactly zero curvature) it cannot be built.
     let (best, r) = run("cylinder");
     assert_eq!(best, Some(NominalKind::Cylinder));
-    assert!(
-        matches!(r.candidates[3].trial, Trial::Skipped(Skip::Shape(fid_geo_nurbs::AnalyticError::BadPlacement { .. }))),
-        "{:?}",
-        r.candidates[3]
-    );
-    assert_eq!(r.candidates[4].trial, Trial::Skipped(Skip::ZeroCurvature));
-    // Plane: |k1| == |k2| (both rounding noise) is a reported tie; the cone and torus built from
-    // that noise are refused by GEO.NURBS.ANALYTIC (half-angle, radius).
+    assert!(matches!(r.candidates[3].trial, Trial::Skipped(Skip::Shape(AnalyticError::BadPlacement { .. }))));
+    assert!(not_within(r.candidates[4].trial), "{:?}", r.candidates[4]);
+    assert!(r.candidates[4].second.is_some());
+    assert_eq!(r.candidates[5].trial, Trial::Skipped(Skip::ZeroCurvature));
+    // Plane: |k1| == |k2| (both rounding noise) is a reported tie; the cone and the first torus
+    // built from that noise are refused by GEO.NURBS.ANALYTIC (half-angle, radius).
     let (best, r) = run("plane");
     assert_eq!(best, Some(NominalKind::Plane));
     assert!(r.ties.contains(&TieNote::PrincipalMagnitude));
-    assert!(
-        matches!(r.candidates[3].trial, Trial::Skipped(Skip::Shape(fid_geo_nurbs::AnalyticError::BadAngle { .. }))),
-        "{:?}",
-        r.candidates[3]
-    );
-    assert!(
-        matches!(r.candidates[4].trial, Trial::Skipped(Skip::Shape(fid_geo_nurbs::AnalyticError::BadRadius { .. }))),
-        "{:?}",
-        r.candidates[4]
-    );
+    assert!(matches!(r.candidates[3].trial, Trial::Skipped(Skip::Shape(AnalyticError::BadAngle { .. }))));
+    assert!(matches!(r.candidates[4].trial, Trial::Skipped(Skip::Shape(AnalyticError::BadRadius { .. }))));
+    assert!(not_within(r.candidates[5].trial), "{:?}", r.candidates[5]);
     // Cone: twelve samples give the same largest angle for the second ruling (the first is
-    // used, the tie reported); the exact cone passes below 1e-12 but not below the guard.
+    // used, the tie reported); the exact cone is below 1e-12 but not within a tolerance below
+    // the guard; neither torus can be built (a zero tube curvature at the second sample).
     let (best, r) = run("cone");
     assert_eq!(best, Some(NominalKind::Cone));
     assert!(r.ties.contains(&TieNote::SecondSample { kind: NominalKind::Cone, count: 12 }));
     assert!(matches!(r.candidates[3].second, Some(SampleRef::Grid { .. })));
-    assert!(
-        matches!(r.candidates[3].trial, Trial::Verified { max_deviation_m, within_tol: false, .. } if max_deviation_m < 1e-12)
-    );
-    // Torus: built from a second sample, below 1e-12, not within a tolerance below the guard.
+    assert!(exact(r.candidates[3].trial));
+    assert_eq!(r.candidates[4].trial, Trial::Skipped(Skip::ZeroCurvature));
+    assert_eq!(r.candidates[5].trial, Trial::Skipped(Skip::ZeroCurvature));
+    // Torus (outer side): the larger-|k| tube is exact; the smaller-|k| choice divides by the
+    // curvature of a second sample nearest to it, zero, and is skipped.
     let (best, r) = run("torus");
     assert_eq!(best, Some(NominalKind::Torus));
     assert!(matches!(r.candidates[4].second, Some(SampleRef::Grid { .. })));
-    assert!(
-        matches!(r.candidates[4].trial, Trial::Verified { max_deviation_m, within_tol: false, .. } if max_deviation_m < 1e-12)
-    );
+    assert!(exact(r.candidates[4].trial));
+    assert_eq!(r.candidates[5].trial, Trial::Skipped(Skip::ZeroCurvature));
     // Equal largest deviations at several samples are reported as ties.
     assert!(r.ties.iter().any(|t| matches!(t, TieNote::WorstSample { .. })));
 }

@@ -2,7 +2,9 @@
 """GEO.CAD.NOMINAL.RECOG fixtures and expected values (independent stdlib Python, CC-BY-4.0).
 
 Writes into fixtures/geo/cad/nominal/:
-  nurbs_primitives.json  one body per primitive, each a single trimmed NURBS face bounded by its four
+  nurbs_primitives.json  one body per primitive (plus two more torus patches: the inner side of a
+                         fat torus, where the circumferential curvature is the larger, and the top
+                         of the tube, where it is zero), each a single trimmed NURBS face bounded by its four
                          boundary iso-curves (NURBS edges, imported line pcurves on the parameter
                          square): a bilinear plane, a half cylinder, a half cone, a sphere patch and a
                          torus patch, all exact rational NURBS constructions (after Piegl and Tiller,
@@ -351,7 +353,49 @@ def torus():
             ctrl.append(f3(world(o, FRAME_A, rho * cx, rho * cy, z)))
             w.append(QUARTER_W[i] * tube_w[j])
     s = surface(ctrl, w, K_QUAD, K_QUAD, 2, 2, 3, 3)
-    return s, dict(kind="torus", major_radius=float(big), minor_radius=float(small), **frame_json(o, FRAME_A))
+    return s, dict(kind="torus", major_radius=float(big), minor_radius=float(small), tube="larger",
+                   **frame_json(o, FRAME_A))
+
+
+def torus_patch(o, frame, big, small, tube, tube_cos):
+    """Quarter-turn torus patch (azimuth 0 to 90 degrees) over the tube arc `tube` (three
+    (rho, z) control points, weights 1, sqrt(1/2), 1); `tube_cos` is the cosine of the tube angle
+    at the arc's middle, i.e. at the face's centre sample, exactly."""
+    tube_w = [1.0, S, 1.0]
+    ctrl, w = [], []
+    for i, (cx, cy) in enumerate(QUARTER):
+        for j, (rho, z) in enumerate(tube):
+            ctrl.append(f3(world(o, frame, rho * cx, rho * cy, z)))
+            w.append(QUARTER_W[i] * tube_w[j])
+    s = surface(ctrl, w, K_QUAD, K_QUAD, 2, 2, 3, 3)
+    # Which principal curvature is the tube's at the centre: |k_tube| = 1/r against
+    # |k_circ| = |cos(phi)| / (R + r cos(phi)) (exact rationals; GEO.NURBS.EVAL signs aside).
+    k_tube = 1 / small
+    k_circ = abs(tube_cos) / (big + small * tube_cos)
+    tube_is = "larger" if k_tube > k_circ else "smaller"
+    assert k_tube != k_circ
+    return s, dict(kind="torus", major_radius=float(big), minor_radius=float(small), tube=tube_is,
+                   **frame_json(o, frame))
+
+
+def torus_inner():
+    """Inner side (tube angle 135 to 225 degrees, centre at 180) of a fat torus, R = 3/100 <
+    2 r = 4/100, so the circumferential curvature 1/(R - r) is larger than the tube's 1/r."""
+    o = (Q(1, 64), Q(-1, 16), Q(1, 32))
+    big, small = Q(3, 100), Q(1, 50)
+    s_q, sq2 = Q(S), Q(SQRT2)
+    tube = [(big - small * s_q, small * s_q), (big - small * sq2, Q(0)), (big - small * s_q, -small * s_q)]
+    return torus_patch(o, FRAME_B, big, small, tube, Q(-1))
+
+
+def torus_top():
+    """Top of the tube (tube angle 45 to 135 degrees, centre at 90), where the circumferential
+    curvature is zero."""
+    o = (Q(1, 16), Q(1, 32), Q(-1, 64))
+    big, small = Q(1, 25), Q(1, 100)
+    s_q, sq2 = Q(S), Q(SQRT2)
+    tube = [(big + small * s_q, small * s_q), (big, small * sq2), (big - small * s_q, small * s_q)]
+    return torus_patch(o, FRAME_A, big, small, tube, Q(0))
 
 
 def freeform():
@@ -458,8 +502,10 @@ def check_edge(curve, kind, g):
 def build():
     check_frames()
     bodies, expected = {}, {"faces": {}, "edges": {}}
-    ids = {"plane": "72", "cylinder": "73", "cone": "74", "sphere": "75", "torus": "76", "cylinder_perturbed": "77"}
-    makers = {"plane": plane, "cylinder": cylinder, "cone": cone, "sphere": sphere, "torus": torus}
+    ids = {"plane": "72", "cylinder": "73", "cone": "74", "sphere": "75", "torus": "76", "cylinder_perturbed": "77",
+           "torus_inner": "78", "torus_top": "79"}
+    makers = {"plane": plane, "cylinder": cylinder, "cone": cone, "sphere": sphere, "torus": torus,
+              "torus_inner": torus_inner, "torus_top": torus_top}
     tight = Decimal("1e-15")
     for name, make in makers.items():
         surf, g = make()

@@ -9,7 +9,8 @@
 //!
 //! [`RecogParams`]: the tolerance `tol_m` (default [`RECOG_TOL_M`] = 1e-7 m [unverified]) must be
 //! finite and positive and the grid size `grid` (default [`DEFAULT_GRID`] = 17 [unverified]) in
-//! `3..=129`, else [`RecogError::BadParameter`]. They are checked before anything else, so an
+//! `3..=129`, else [`RecogError::BadParameter`]. They are checked before anything else, in the
+//! order `tol_m` then `grid` (so both bad gives `BadParameter { name: "tol_m", .. }`), and an
 //! analytic face with a bad parameter is refused too.
 //!
 //! # Samples (REQ-005: a fixed set for a given face and grid size)
@@ -31,29 +32,41 @@
 //!
 //! At the centre sample `p` with unit normal `n = Su x Sv / |Su x Sv|` and principal curvatures
 //! (GEO.NURBS.EVAL, signed against `n`): the centre of normal curvature `k` is `p + n / k`.
-//! The *ruling* is the principal direction of smaller `|k|`, the other the *circumferential*
-//! direction (on a torus the tube direction has the larger `|k|`); `|k1| == |k2|` takes `k1` as the
-//! smaller and is reported ([`TieNote::PrincipalMagnitude`]).
+//! For the cylinder and cone the *ruling* is the principal direction of smaller `|k|` and the
+//! other the *circumferential* direction; `|k1| == |k2|` takes `k1` as the smaller and is
+//! reported ([`TieNote::PrincipalMagnitude`]). On a torus neither magnitude identifies the tube
+//! direction (on the inner side, where `R < 2 r |cos v|`, the circumferential curvature is the
+//! larger, and at the top of the tube it is zero), so the torus is tried twice, in the fixed
+//! order [`TubeChoice::Larger`] then [`TubeChoice::Smaller`] (the tube direction taken as the one
+//! of larger, then of smaller `|k|`), each a reported candidate.
 //!
 //! - **plane:** origin `p`, axis `n`, reference direction `Su` made orthogonal to `n`.
-//! - **sphere:** centre `p + n / H` (`H` the mean curvature), radius `1 / |H|`.
+//! - **sphere:** centre `p + n / H` (`H` the mean curvature), radius `1 / |H|`; the placement
+//!   axis is `Su` made orthogonal to `n`, so `p` lies on the candidate's equator (never at a
+//!   pole, where the parameterisation is degenerate).
 //! - **cylinder:** axis along the ruling through `p + n / k` (`k` the larger), radius `1 / |k|`.
 //! - **cone:** a second kept grid sample, the one whose circumferential direction makes the
 //!   largest angle with the centre's (largest `|c0 x c1|`, ties reported); the axis is
 //!   `c0 x c1` normalised, the apex the midpoint of the closest points of the two rulings, the
 //!   axis turned to point from the apex to `p`, the half-angle `atan2(|r x a|, |r . a|)` of the
 //!   centre's ruling `r`; placement origin at the apex, radius 0.
-//! - **torus:** the second sample as for the cone (with the torus's circumferential direction);
-//!   the tube centre `m = p + n / k_tube`, minor radius `1 / |k_tube|`, the axis through
-//!   `p + n / k_circ` along `c0 x c1`, the centre the foot of `m` on the axis, major radius
-//!   `|m - centre|`.
+//! - **torus (each tube choice):** at the centre the tube curvature `k_t` and the other
+//!   (circumferential) direction `c0`; minor radius `1 / |k_t|`. The tube curvature is the same
+//!   everywhere on a torus, so at every other kept sample the tube is the principal curvature
+//!   nearer to `k_t` (a sample with both equally near is not used) and `c` the other direction;
+//!   the second sample is the one with the largest `|c0 x c1|` (ties reported). The axis is
+//!   `c0 x c1` normalised; the tube centres `m0 = p0 + n0 / k_t`, `m1 = p1 + n1 / k_t1` lie on
+//!   the spine circle, whose radial lines there run along `a x c0` and `a x c1`: the torus centre
+//!   is the midpoint of their closest points, and the major radius the distance from `m0` to the
+//!   axis. No circumferential curvature is divided by, so the top of the tube is no special
+//!   case.
 //! - **edges (`recognise_edge`):** line, then circle, from the middle sample (`k = 16`): the line
 //!   through it along the unit tangent; the circle with centre `p + N / kappa` (`N` the unit
 //!   principal normal, `kappa = |C' x C''| / |C'|^3`), axis `T x N`, radius `1 / kappa`.
 //!
 //! A candidate that cannot be built (degenerate or umbilic centre, a zero curvature, no second
-//! sample, parallel rulings, or a shape GEO.NURBS.ANALYTIC refuses) is recorded as
-//! [`Trial::Skipped`] with its [`Skip`] reason, never silently dropped.
+//! sample, parallel rulings or radial lines, or a shape GEO.NURBS.ANALYTIC refuses) is recorded
+//! as [`Trial::Skipped`] with its [`Skip`] reason, never silently dropped.
 //!
 //! # Verification (REQ-001, REQ-002)
 //!
@@ -68,11 +81,15 @@
 //! candidate's `|origin|` plus its sizes). A true deviation within the guard below `tol_m` is
 //! therefore reported as not recognised: no approximate primitive is ever returned.
 //!
-//! The deviation is the computed maximum **at the samples**; between samples the surface may
-//! deviate more. The accepted element has `method = Recognised`, the deviation, its sources and
+//! `Recognised` is a claim about the sample set only: the deviation is the computed maximum
+//! **at the samples**, and nothing bounds the surface between samples, where it may deviate
+//! more. The accepted element has `method = Recognised`, the deviation, its sources and
 //! `Extent::NotDefined` (this leaf computes no extent). Its material side follows the face
 //! sense as in DIRECT, with the NURBS normal at the centre compared with the candidate's outward
-//! normal at the centre's foot; an exactly perpendicular pair is [`Skip::MaterialUndecided`].
+//! normal at the centre's foot. The first candidate within the tolerance ends the search
+//! (REQ-004): if its material side cannot be decided (the normals exactly perpendicular, or the
+//! candidate's normal undefined) the result is [`Recognition::NotRecognised`] with
+//! [`Skip::MaterialUndecided`] for it and every later candidate `NotTried`, never a later kind.
 //! When nothing passes, [`Recognition::NotRecognised`] names the candidate with the smallest
 //! verified deviation (earliest on equality, reported) and returns no element.
 //!
@@ -80,8 +97,9 @@
 //!
 //! At most `129^2` grid samples are stored; edge samples are streamed (evaluated again for each
 //! candidate), so memory does not grow with the number of edges; the work is
-//! `O(5 (n^2 + 33 E))` evaluations and inversions plus one TRIM classification per grid
-//! sample. Binary64 `+ - * /` one operation at a time (no FMA), `sqrt`, `hypot`, `atan2` from
+//! `O(6 (n^2 + 33 E))` evaluations and inversions (six candidates), plus one TRIM
+//! classification per grid sample and one curvature per grid sample for each second-sample
+//! search (cone, two tori). Binary64 `+ - * /` one operation at a time (no FMA), `sqrt`, `hypot`, `atan2` from
 //! `fid_num`, total-order comparisons, vectors only, every loop bounded. Nothing panics.
 
 use core::fmt;
@@ -153,7 +171,7 @@ pub enum Skip {
     /// No other kept grid sample has a circumferential direction at a non-zero angle to the
     /// centre's (cone, torus).
     NoSecondSample,
-    /// The two rulings of the cone are parallel.
+    /// The two rulings of the cone (or the two radial lines of the torus) are parallel.
     ParallelRulings,
     /// A vector the construction normalises is zero.
     ZeroVector,
@@ -179,8 +197,18 @@ pub enum Trial {
         within_tol: bool,
     },
     Skipped(Skip),
-    /// An earlier candidate was accepted.
+    /// An earlier candidate was within the tolerance (accepted, or ending the search with
+    /// [`Skip::MaterialUndecided`]).
     NotTried,
+}
+
+/// Which principal direction a torus candidate takes as the tube direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TubeChoice {
+    /// The principal direction of larger `|k|` (the outer side of a torus).
+    Larger,
+    /// The principal direction of smaller `|k|` (the inner side where `R < 2 r |cos v|`).
+    Smaller,
 }
 
 /// One candidate kind and its outcome, in the fixed order.
@@ -190,6 +218,8 @@ pub struct CandidateTrial {
     pub trial: Trial,
     /// The second sample a cone or torus was built from.
     pub second: Option<SampleRef>,
+    /// For a torus, which principal direction was taken as the tube.
+    pub tube: Option<TubeChoice>,
 }
 
 /// A tie that was broken by a fixed rule.
@@ -757,7 +787,9 @@ fn sphere(c: &Centre) -> Result<Built, Skip> {
     let h = c.curv.mean;
     let o = centre_of(c.p, n, h)?;
     let r = radius_of(h)?;
-    let (fr, pl) = frame(o, n, c.su)?;
+    // Axis perpendicular to n, so p lies on the candidate's equator, not at a pole.
+    let axis = orthogonal(n, c.su)?;
+    let (fr, pl) = frame(o, axis, n)?;
     let s = Sphere::new(pl, r).map_err(Skip::Shape)?;
     Ok(Built {
         surface: AnalyticSurface::Sphere(s),
@@ -875,21 +907,79 @@ fn cone(c: &Centre, pr: &Principal, grid: &[GridSample], centre: usize) -> Resul
     Ok((built, g.at, count))
 }
 
-fn torus(c: &Centre, pr: &Principal, grid: &[GridSample], centre: usize) -> Result<(Built, SampleRef, usize), Skip> {
-    // On a torus the tube direction has the larger |k|; the circumferential one the smaller.
-    let c0 = pr.d_small;
-    let Some(Second { ix, dir: c1, count, .. }) = second_sample(grid, centre, c0, |q| q.d_small)? else {
+/// The second sample of a torus: the tube taken as the principal curvature nearer to `k_tube`.
+struct TorusSecond {
+    ix: usize,
+    /// Its circumferential direction.
+    circ: V3,
+    /// Its tube curvature.
+    k_tube: f64,
+    count: usize,
+}
+
+fn torus_second(grid: &[GridSample], centre: usize, c0: V3, k_tube: f64) -> Result<Option<TorusSecond>, Skip> {
+    let mut best: Option<(f64, TorusSecond)> = None;
+    for (ix, g) in grid.iter().enumerate() {
+        if ix == centre {
+            continue;
+        }
+        let Some(curv) = curvature_of(&g.d) else { continue };
+        let (Some(d1), Some(d2)) = (curv.d1, curv.d2) else { continue };
+        let (e1, e2) = ((curv.k1 - k_tube).abs(), (curv.k2 - k_tube).abs());
+        let (k, circ) = if e1 < e2 {
+            (curv.k1, d2)
+        } else if e2 < e1 {
+            (curv.k2, d1)
+        } else {
+            continue;
+        };
+        let s = norm(cross(c0, circ))?;
+        if s == 0.0 {
+            continue;
+        }
+        match &mut best {
+            None => best = Some((s, TorusSecond { ix, circ, k_tube: k, count: 1 })),
+            Some((bs, b)) => {
+                if s > *bs {
+                    *bs = s;
+                    *b = TorusSecond { ix, circ, k_tube: k, count: 1 };
+                } else if s == *bs {
+                    b.count += 1;
+                }
+            }
+        }
+    }
+    Ok(best.map(|(_, b)| b))
+}
+
+fn torus(
+    c: &Centre,
+    pr: &Principal,
+    grid: &[GridSample],
+    centre: usize,
+    tube: TubeChoice,
+) -> Result<(Built, SampleRef, usize), Skip> {
+    let (k_t, c0) = match tube {
+        TubeChoice::Larger => (pr.k_big, pr.d_small),
+        TubeChoice::Smaller => (pr.k_small, pr.d_big),
+    };
+    if k_t == 0.0 {
+        return Err(Skip::ZeroCurvature);
+    }
+    let Some(TorusSecond { ix, circ: c1, k_tube: k_t1, count }) = torus_second(grid, centre, c0, k_t)? else {
         return Err(Skip::NoSecondSample);
     };
     let g = grid.get(ix).ok_or(Skip::NoSecondSample)?;
-    let n = c.curv.normal;
+    let n1 = curvature_of(&g.d).ok_or(Skip::NoSecondSample)?.normal;
     let axis = unit(cross(c0, c1))?;
-    let m = centre_of(c.p, n, pr.k_big)?;
-    let minor = radius_of(pr.k_big)?;
-    let on_axis = centre_of(c.p, n, pr.k_small)?;
-    let o = add_scaled(on_axis, dot(sub(m, on_axis), axis), axis);
-    let major = norm(sub(m, o))?;
-    let (fr, pl) = frame(o, axis, sub(m, o))?;
+    let minor = radius_of(k_t)?;
+    let m0 = centre_of(c.p, c.curv.normal, k_t)?;
+    let m1 = centre_of(g.d.p, n1, k_t1)?;
+    let o = closest_midpoint(m0, unit(cross(axis, c0))?, m1, unit(cross(axis, c1))?)?;
+    let radial = sub(m0, o);
+    let radial = add_scaled(radial, 0.0 - dot(radial, axis), axis);
+    let major = norm(radial)?;
+    let (fr, pl) = frame(o, axis, radial)?;
     let s = Torus::new(pl, major, minor).map_err(Skip::Shape)?;
     let built = Built {
         surface: AnalyticSurface::Torus(s),
@@ -1010,10 +1100,72 @@ fn best_of(trials: &[CandidateTrial], ties: &mut Vec<TieNote>) -> (Option<Nomina
     }
 }
 
+// ---------------------------------------------------------------- the candidate loop
+
+/// One candidate position in the fixed order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    kind: NominalKind,
+    tube: Option<TubeChoice>,
+}
+
+/// What one candidate attempt gave the loop.
+enum Attempt {
+    /// Skipped, or verified but not within the tolerance.
+    Tried(Trial),
+    /// Verified within the tolerance: the element, or `None` when its material side is
+    /// undecided. Either way the search ends here (REQ-004: the first that passes).
+    Passed { trial: Trial, element: Option<NominalElement> },
+}
+
+/// Runs the candidates in `slots` order until one is within the tolerance; every later one is
+/// `NotTried`. A passing candidate whose material side is undecided ends the search too, as
+/// `Skipped(MaterialUndecided)` with no element.
+fn run_slots(
+    slots: &[Slot],
+    mut attempt: impl FnMut(Slot) -> Result<(Attempt, Option<SampleRef>), RecogError>,
+) -> Result<(Vec<CandidateTrial>, Option<NominalElement>), RecogError> {
+    let mut out = Vec::with_capacity(slots.len());
+    let mut accepted = None;
+    let mut done = false;
+    for &slot in slots {
+        if done {
+            out.push(CandidateTrial { kind: slot.kind, trial: Trial::NotTried, second: None, tube: slot.tube });
+            continue;
+        }
+        let (a, second) = attempt(slot)?;
+        let trial = match a {
+            Attempt::Tried(t) => t,
+            Attempt::Passed { trial, element: Some(e) } => {
+                accepted = Some(e);
+                done = true;
+                trial
+            }
+            Attempt::Passed { trial, element: None } => {
+                done = true;
+                match trial {
+                    Trial::Verified { max_deviation_m, .. } => {
+                        Trial::Skipped(Skip::MaterialUndecided { max_deviation_m })
+                    }
+                    t => t,
+                }
+            }
+        };
+        out.push(CandidateTrial { kind: slot.kind, trial, second, tube: slot.tube });
+    }
+    Ok((out, accepted))
+}
+
 // ---------------------------------------------------------------- faces
 
-const FACE_ORDER: [NominalKind; 5] =
-    [NominalKind::Plane, NominalKind::Sphere, NominalKind::Cylinder, NominalKind::Cone, NominalKind::Torus];
+const FACE_ORDER: [Slot; 6] = [
+    Slot { kind: NominalKind::Plane, tube: None },
+    Slot { kind: NominalKind::Sphere, tube: None },
+    Slot { kind: NominalKind::Cylinder, tube: None },
+    Slot { kind: NominalKind::Cone, tube: None },
+    Slot { kind: NominalKind::Torus, tube: Some(TubeChoice::Larger) },
+    Slot { kind: NominalKind::Torus, tube: Some(TubeChoice::Smaller) },
+];
 
 fn nurbs_face(
     body: &Body,
@@ -1058,20 +1210,10 @@ fn nurbs_face(
             report.ties.push(TieNote::PrincipalMagnitude);
         }
     }
-    let mut accepted: Option<NominalElement> = None;
-    for kind in FACE_ORDER {
-        if accepted.is_some() {
-            report.candidates.push(CandidateTrial { kind, trial: Trial::NotTried, second: None });
-            continue;
-        }
-        let Some((cix, c)) = &centre else {
-            report.candidates.push(CandidateTrial {
-                kind,
-                trial: Trial::Skipped(Skip::CentreDegenerate),
-                second: None,
-            });
-            continue;
-        };
+    let ties = &mut report.ties;
+    let (candidates, accepted) = run_slots(&FACE_ORDER, |slot| {
+        let kind = slot.kind;
+        let Some((cix, c)) = &centre else { return Ok((Attempt::Tried(Trial::Skipped(Skip::CentreDegenerate)), None)) };
         let built: Result<(Built, Option<SampleRef>), Skip> = match (kind, &principal_dirs) {
             (NominalKind::Plane, _) => plane(c).map(|b| (b, None)),
             (NominalKind::Sphere, _) => sphere(c).map(|b| (b, None)),
@@ -1079,41 +1221,40 @@ fn nurbs_face(
             (NominalKind::Cylinder, Some(Ok(pr))) => cylinder(c, pr).map(|b| (b, None)),
             (NominalKind::Cone, Some(Ok(pr))) => cone(c, pr, &samples.grid, *cix).map(|(b, at, cnt)| {
                 if cnt > 1 {
-                    report.ties.push(TieNote::SecondSample { kind, count: cnt });
+                    ties.push(TieNote::SecondSample { kind, count: cnt });
                 }
                 (b, Some(at))
             }),
-            (NominalKind::Torus, Some(Ok(pr))) => torus(c, pr, &samples.grid, *cix).map(|(b, at, cnt)| {
-                if cnt > 1 {
-                    report.ties.push(TieNote::SecondSample { kind, count: cnt });
-                }
-                (b, Some(at))
-            }),
+            (NominalKind::Torus, Some(Ok(pr))) => match slot.tube {
+                Some(tube) => torus(c, pr, &samples.grid, *cix, tube).map(|(b, at, cnt)| {
+                    if cnt > 1 {
+                        ties.push(TieNote::SecondSample { kind, count: cnt });
+                    }
+                    (b, Some(at))
+                }),
+                None => Err(Skip::CentreDegenerate),
+            },
             _ => Err(Skip::CentreDegenerate),
         };
         let (b, second) = match built {
             Ok(x) => x,
-            Err(skip) => {
-                report.candidates.push(CandidateTrial { kind, trial: Trial::Skipped(skip), second: None });
-                continue;
-            }
+            Err(skip) => return Ok((Attempt::Tried(Trial::Skipped(skip)), None)),
         };
-        let trial = match verify_surface(&samples, &b, params.tol_m, kind, &mut report.ties)? {
+        let trial = match verify_surface(&samples, &b, params.tol_m, kind, ties)? {
             Err(skip) => Trial::Skipped(skip),
             Ok(t) => t,
         };
-        let trial = match trial {
-            Trial::Verified { max_deviation_m, within_tol: true, .. } => match material(&b, c, f.sense()) {
-                Some(m) => {
-                    accepted = Some(NominalElement::recognised(b.params, Some(m), f.id().clone(), max_deviation_m));
-                    trial
-                }
-                None => Trial::Skipped(Skip::MaterialUndecided { max_deviation_m }),
-            },
-            t => t,
+        let attempt = match trial {
+            Trial::Verified { max_deviation_m, within_tol: true, .. } => {
+                let element = material(&b, c, f.sense())
+                    .map(|m| NominalElement::recognised(b.params, Some(m), f.id().clone(), max_deviation_m));
+                Attempt::Passed { trial, element }
+            }
+            t => Attempt::Tried(t),
         };
-        report.candidates.push(CandidateTrial { kind, trial, second });
-    }
+        Ok((attempt, second))
+    })?;
+    report.candidates = candidates;
     Ok(match accepted {
         Some(element) => Recognition::Recognised { element, report },
         None => {
@@ -1208,12 +1349,10 @@ fn nurbs_edge(
         candidates: Vec::with_capacity(2),
         ties: Vec::new(),
     };
-    let mut accepted: Option<NominalElement> = None;
-    for kind in [NominalKind::Line, NominalKind::Circle] {
-        if accepted.is_some() {
-            report.candidates.push(CandidateTrial { kind, trial: Trial::NotTried, second: None });
-            continue;
-        }
+    let ties = &mut report.ties;
+    let slots = [Slot { kind: NominalKind::Line, tube: None }, Slot { kind: NominalKind::Circle, tube: None }];
+    let (candidates, accepted) = run_slots(&slots, |slot| {
+        let kind = slot.kind;
         let built = match (mid.as_ref(), kind) {
             (Some(CurveDerivs { p, d1: Some(d1), .. }), NominalKind::Line) => line_candidate(*p, *d1),
             (Some(CurveDerivs { p, d1: Some(d1), d2: Some(d2), .. }), _) => circle_candidate(*p, *d1, *d2),
@@ -1221,37 +1360,30 @@ fn nurbs_edge(
         };
         let b = match built {
             Ok(b) => b,
-            Err(skip) => {
-                report.candidates.push(CandidateTrial { kind, trial: Trial::Skipped(skip), second: None });
-                continue;
-            }
+            Err(skip) => return Ok((Attempt::Tried(Trial::Skipped(skip)), None)),
         };
         let mut worst: Option<Worst> = None;
-        let mut skip: Option<Skip> = None;
         for &(at, q) in &pts {
             match b.curve.invert(q) {
                 Ok(foot) => track(&mut worst, foot.distance, at),
-                Err(error) => {
-                    skip = Some(Skip::Inversion { sample: at, error });
-                    break;
-                }
+                Err(error) => return Ok((Attempt::Tried(Trial::Skipped(Skip::Inversion { sample: at, error })), None)),
             }
         }
-        let trial = match skip {
-            Some(s) => Trial::Skipped(s),
-            None => {
-                let guard = eval_guard + INVERT_GUARD * (scale + b.magnitude);
-                match finish(worst, guard, tol_m, kind, &mut report.ties)? {
-                    Ok(t) => t,
-                    Err(s) => Trial::Skipped(s),
-                }
-            }
+        let guard = eval_guard + INVERT_GUARD * (scale + b.magnitude);
+        let trial = match finish(worst, guard, tol_m, kind, ties)? {
+            Ok(t) => t,
+            Err(s) => Trial::Skipped(s),
         };
-        if let Trial::Verified { max_deviation_m, within_tol: true, .. } = trial {
-            accepted = Some(NominalElement::recognised(b.params, None, id.clone(), max_deviation_m));
-        }
-        report.candidates.push(CandidateTrial { kind, trial, second: None });
-    }
+        let attempt = match trial {
+            Trial::Verified { max_deviation_m, within_tol: true, .. } => Attempt::Passed {
+                trial,
+                element: Some(NominalElement::recognised(b.params, None, id.clone(), max_deviation_m)),
+            },
+            t => Attempt::Tried(t),
+        };
+        Ok((attempt, None))
+    })?;
+    report.candidates = candidates;
     Ok(match accepted {
         Some(element) => Recognition::Recognised { element, report },
         None => {
@@ -1259,4 +1391,78 @@ fn nurbs_edge(
             Recognition::NotRecognised { entity: id.clone(), best_kind, best_deviation_m, report }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::topo::Label;
+
+    fn verified(within_tol: bool) -> Trial {
+        Trial::Verified { max_deviation_m: 0.25, worst: SampleRef::Grid { i: 0, j: 0 }, guard_m: 0.0, within_tol }
+    }
+
+    /// REQ-004: a candidate within the tolerance whose material side is undecided ends the
+    /// search with no element; no later kind is tried.
+    #[test]
+    fn material_undecided_stops_the_search() {
+        let mut calls = 0usize;
+        let r = run_slots(&FACE_ORDER, |slot| {
+            calls += 1;
+            Ok(match slot.kind {
+                NominalKind::Plane | NominalKind::Sphere => (Attempt::Tried(verified(false)), None),
+                _ => (Attempt::Passed { trial: verified(true), element: None }, None),
+            })
+        });
+        let (trials, accepted) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                assert_eq!(e.code(), "", "{e}");
+                return;
+            }
+        };
+        assert_eq!(calls, 3);
+        assert!(accepted.is_none());
+        assert_eq!(trials.len(), FACE_ORDER.len());
+        assert_eq!(trials[2].kind, NominalKind::Cylinder);
+        assert_eq!(trials[2].trial, Trial::Skipped(Skip::MaterialUndecided { max_deviation_m: 0.25 }));
+        for t in &trials[3..] {
+            assert_eq!(t.trial, Trial::NotTried);
+        }
+        assert_eq!(trials[4].tube, Some(TubeChoice::Larger));
+        assert_eq!(trials[5].tube, Some(TubeChoice::Smaller));
+        let mut ties = Vec::new();
+        assert_eq!(best_of(&trials, &mut ties), (Some(NominalKind::Plane), Some(0.25)));
+        assert_eq!(ties, [TieNote::BestDeviation { count: 3 }]);
+    }
+
+    /// The first candidate with an element is accepted and ends the search.
+    #[test]
+    fn first_passing_candidate_is_accepted() {
+        let label = Label::new("f.test");
+        assert!(label.is_some());
+        let Some(label) = label else { return };
+        let e = NominalElement::recognised(
+            NominalParams::Point { point: [0.0; 3] },
+            None,
+            TopologyId::Imported(label),
+            0.25,
+        );
+        let mut calls = 0usize;
+        let r = run_slots(&FACE_ORDER, |_| {
+            calls += 1;
+            Ok((Attempt::Passed { trial: verified(true), element: Some(e.clone()) }, None))
+        });
+        let (trials, accepted) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                assert_eq!(e.code(), "", "{e}");
+                return;
+            }
+        };
+        assert_eq!(calls, 1);
+        assert_eq!(accepted, Some(e));
+        assert_eq!(trials[0].trial, verified(true));
+        assert!(trials[1..].iter().all(|t| t.trial == Trial::NotTried));
+    }
 }
