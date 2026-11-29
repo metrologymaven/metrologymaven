@@ -28,7 +28,9 @@ Nothing here runs the Rust code. Three independent parts:
    implementation that rounds within its documented bound can decide differently. Every up
    deviation, pose rotation and pose translation the model computes is also checked against
    the exact value (`d_atan` of make_fn_fixtures.py on exact rationals) within the accuracy
-   the module docs state (25 u, 80 u, 100 u * scale); the worst ratio is printed.
+   the module docs state (25 u, 80 u, 100 u * scale), and every allowed-axes swing against
+   the swing of a 60-digit decimal Shepperd quaternion of the exact matrix (labelled side of
+   the tolerance by 10 %, value within 64 u); the worst ratio is printed.
 3. Predicted bytes (AC-6). A model of the evaluation order pinned in the module docs of
    crates/fid-align-solve/src/pre_ambig.rs in CPython floats (IEEE-754 binary64, round to
    nearest even, no FMA), with the fid-geo-frame expressions it uses (dot3 products,
@@ -384,17 +386,15 @@ def up_deviation(r, d):
 
 
 def off_axis(r, axes):
+    """Swing angle away from the rotations about the allowed axes (module rule 4)."""
     w, x, y, z = quaternion(r)
-    v2 = (x * x + y * y) + z * z
-    if v2 == 0.0:
-        return 0.0
-    nv = math.sqrt(v2)
-    theta = 2.0 * FN.m_atan2(nv, w)
-    na2 = 0.0
+    aw2, na2 = w * w, 0.0
     for allowed, comp in zip(axes, (x, y, z)):
-        if not allowed:
+        if allowed:
+            aw2 += comp * comp
+        else:
             na2 += comp * comp
-    return theta * (math.sqrt(na2) / nv)
+    return 2.0 * FN.m_atan2(math.sqrt(na2), math.sqrt(aw2))
 
 
 class Refused(Exception):
@@ -415,13 +415,14 @@ def model(cands, centre, hints, opts):
         up = (prescale(d)[0], hints["up"]["tolerance"] + 0.0)
     axes = hints.get("axes")
     sym = hints.get("symmetry")
-    ops, kind, order, point = [], "none", 1, [0.0, 0.0, 0.0]
+    ops, kind, order, point, axis = [], "none", 1, [0.0, 0.0, 0.0], None
     if sym is not None and sym["kind"] == "rotational":
         n = sym["order"]
-        a = prescale(sym["axis"])[0]
-        ops = [IDENTITY] + [rodrigues(a, (TAU * float(k)) / float(n)) for k in range(1, n)]
+        axis = prescale(sym["axis"])[0]
+        ops = [IDENTITY] + [rodrigues(axis, (TAU * float(k)) / float(n)) for k in range(1, n)]
         kind, order, point = "rotational", n, sym["point"]
     elif sym is not None:
+        axis = prescale(sym["normal"])[0]
         ops, kind, order, point = [IDENTITY], "mirror", 2, sym["point"]
     o = dict(DEFAULTS)
     o.update(opts)
@@ -566,18 +567,42 @@ def model(cands, centre, hints, opts):
         i, r, t, s, f, _ = keyed[p]
         ranked.append({"index": str(i), "inlier_fraction": hexf(f), "score": hexf(s),
                        "pose": {"r": [hexf(v) for row in r for v in row], "t": [hexf(v) for v in t]}})
+    sym_doc = {"kind": kind, "operations": str(len(ops)), "order": str(order)}
+    if kind != "none":
+        sym_doc["axis" if kind == "rotational" else "normal"] = [hexf(v) for v in axis]
+        sym_doc["point"] = [hexf(v) for v in point]
+    hints_doc = {
+        "up": ({"kind": "up", "direction": [hexf(v) for v in up[0]], "tolerance": hexf(up_tol)} if up
+               else {"kind": "none"}),
+        "allowed_axes": ({"kind": "axes", "allowed": "".join(a for a, on in zip("xyz", axes) if on)}
+                         if axes is not None else {"kind": "none"}),
+        "symmetry": sym_doc,
+        "roi": {"kind": "none"},
+    }
+    tol_doc = {
+        "reference_centre": [hexf(v) for v in centre],
+        "score_rel_tol": hexf(tmax(o["score_rel_tol"], SCORE_REL_FLOOR)),
+        "score_abs_floor": hexf(SCORE_ABS_FLOOR),
+        "pose_translation_tol": hexf(o["pose_translation_tol"]),
+        "translation_floor_rel": hexf(TRANSLATION_FLOOR_REL),
+        "translation_floor_abs": hexf(TRANSLATION_FLOOR_ABS),
+        "translation_scale_exponent": str(sigma),
+        "pose_rotation_tol": hexf(r_tol),
+        "axis_tol": hexf(axis_tol),
+    }
     doc = {
-        "candidates": ranked,
         "checks": {k: str(v) for k, v in checks.items()},
         "contenders": [str(r) for r in contenders],
+        "hints": hints_doc,
         "merged": merged,
         "merged_by_symmetry": str(len(merged)),
         "outcome": outcome,
+        "ranked": ranked,
         "removed": removed,
         "removed_by_hints": str(len(removed)),
+        "returned": [str(r) for r in selected],
         "schema": SCHEMA,
-        "selected": [str(r) for r in selected],
-        "symmetry": {"kind": kind, "operations": str(len(ops)), "order": str(order)},
+        "tolerances": tol_doc,
         "ties": ties,
     }
     return doc, trace
@@ -634,7 +659,7 @@ def exact_pair(x, y, s, centre, point):
 
 
 U = Fraction(1, 2**53)
-WORST = {"up": Fraction(0), "rotation": Fraction(0), "translation": Fraction(0)}
+WORST = {"up": Fraction(0), "axes": Fraction(0), "rotation": Fraction(0), "translation": Fraction(0)}
 
 
 def dec(fr):
@@ -696,6 +721,41 @@ def exact_pair_angle(x, y, s):
     return d_atan2(sn, cs)
 
 
+def exact_swing(r, axes):
+    """2 atan2(sqrt(na2), sqrt(aw2)) on the decimal Shepperd quaternion of the exact matrix."""
+    with localcontext() as c:
+        c.prec = PREC
+        m = [[Decimal(v) for v in row] for row in r]
+        tr = m[0][0] + m[1][1] + m[2][2]
+        branch, best = 0, tr
+        for b, d in [(1, m[0][0]), (2, m[1][1]), (3, m[2][2])]:
+            if d > best:
+                best, branch = d, b
+        if branch == 0:
+            w = (1 + tr).sqrt() / 2
+            f = 1 / (4 * w)
+            q = (w, (m[2][1] - m[1][2]) * f, (m[0][2] - m[2][0]) * f, (m[1][0] - m[0][1]) * f)
+        elif branch == 1:
+            x = (1 + m[0][0] - m[1][1] - m[2][2]).sqrt() / 2
+            f = 1 / (4 * x)
+            q = ((m[2][1] - m[1][2]) * f, x, (m[0][1] + m[1][0]) * f, (m[0][2] + m[2][0]) * f)
+        elif branch == 2:
+            y = (1 - m[0][0] + m[1][1] - m[2][2]).sqrt() / 2
+            f = 1 / (4 * y)
+            q = ((m[0][2] - m[2][0]) * f, (m[0][1] + m[1][0]) * f, y, (m[1][2] + m[2][1]) * f)
+        else:
+            z = (1 - m[0][0] - m[1][1] + m[2][2]).sqrt() / 2
+            f = 1 / (4 * z)
+            q = ((m[1][0] - m[0][1]) * f, (m[0][2] + m[2][0]) * f, (m[1][2] + m[2][1]) * f, z)
+        aw2, na2 = q[0] * q[0], Decimal(0)
+        for allowed, comp in zip(axes, q[1:]):
+            if allowed:
+                aw2 += comp * comp
+            else:
+                na2 += comp * comp
+        return 2 * d_atan2(na2.sqrt(), aw2.sqrt())
+
+
 def inf_norm(v):
     m = Fraction(0)
     for x in v:
@@ -720,8 +780,15 @@ def exact_checks(cands, centre, hints, opts, trace):
             # Module docs: the up deviation is within about 25 u of the exact angle.
             check_bound("up", dev, exact_up_angle(cands[i][0], hints["up"]["direction"]), 25 * U)
     for i, off, tol in trace["axes"]:
-        # Exact zero for the pure Z rotations; others at least 1e-3 rad against 1e-6.
-        assert off == 0.0 or off > 1000 * tol, (i, off, tol)
+        # The swing angle of the exact matrix (decimal Shepperd quaternion, d_atan), on the
+        # labelled side of the tolerance by 10 %, and the computed value within 64 u of it.
+        exact = exact_swing(cands[i][0], hints["axes"])
+        removed = off > tol
+        with localcontext() as ctx:
+            ctx.prec = PREC
+            dtol = Decimal(tol)
+            assert (exact >= dtol * Decimal("1.1")) if removed else (exact <= dtol * Decimal("0.9")), (i, off, tol)
+        check_bound("axes", off, exact, 64 * U)
     for i, gap, tol in trace["scores"]:
         assert margin_ok(Fraction(gap), Fraction(tol), gap <= tol), ("score", i, gap, tol)
     sym = hints.get("symmetry")
@@ -859,8 +926,8 @@ def main():
         assert "error" not in label, (name, "expected an error")
         got = {
             "outcome": out["outcome"],
-            "ranked": [int(c["index"]) for c in out["candidates"]],
-            "selected": [int(s) for s in out["selected"]],
+            "ranked": [int(c["index"]) for c in out["ranked"]],
+            "selected": [int(s) for s in out["returned"]],
             "removed": [int(r["index"]) for r in out["removed"]],
             "merged": [(int(m["index"]), int(m["into"]), int(m["operation"])) for m in out["merged"]],
         }
@@ -870,8 +937,8 @@ def main():
         outputs["expected/%s.json" % name] = body
         row["expect"] = {
             "outcome": out["outcome"],
-            "ranked": [c["index"] for c in out["candidates"]],
-            "selected": out["selected"],
+            "ranked": [c["index"] for c in out["ranked"]],
+            "selected": out["returned"],
             "removed": out["removed_by_hints"],
             "merged": out["merged_by_symmetry"],
             "sha256": "sha256:" + hashlib.sha256(body).hexdigest(),

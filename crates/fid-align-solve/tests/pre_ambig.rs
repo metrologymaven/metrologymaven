@@ -385,7 +385,7 @@ fn ac6_byte_identical_over_100_calls() {
             assert_eq!(filter_candidates(&cands, &hints, opts).unwrap().canonical_json().unwrap(), first);
         }
         assert_eq!(sha256_hex(&first), c.at("expect").at("sha256").s());
-        assert!(first.starts_with(b"{\"candidates\":"));
+        assert!(first.starts_with(b"{\"checks\":"));
         assert!(String::from_utf8(first).unwrap().contains(&format!("\"schema\":\"{AMBIG_SCHEMA}\"")));
     }
 }
@@ -663,6 +663,65 @@ fn allowed_axes_boundaries() {
     assert_eq!(out.checks().hint, 3, "two up checks, one axes check");
 }
 
+fn rz_rx(quarter: usize, eps: f64) -> Matrix3 {
+    let (c, s) = (fid_num::f::cos(eps).unwrap(), fid_num::f::sin(eps).unwrap());
+    let rx = [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]];
+    let rz = [I3, RZ90, [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]][quarter];
+    fid_geo_frame::xform::mat_mul(&rz, &rx)
+}
+
+/// REQ-001 allowed axes near a half turn: the measure is the swing away from the allowed
+/// rotations, so the turn about the allowed axis does not change it. A tilt of 0.7e-6 rad
+/// about X stays at the default 1e-6 rad tolerance for a turn of 0, pi/2 or pi about Z (the
+/// review's counterexample is the pi case); 1.3e-6 rad is removed with value 1.3e-6.
+#[test]
+fn allowed_axes_ignore_the_allowed_twist() {
+    let z_only = PrealignHints {
+        allowed_rotation_axes: Some(AxisSet { x: false, y: false, z: true }),
+        ..PrealignHints::default()
+    };
+    for quarter in [0, 1, 2] {
+        let kept = [cand(rz_rx(quarter, 0.7e-6), O, 0.9)];
+        let out = filter_candidates(&kept, &z_only, opts()).unwrap();
+        assert_eq!(out.removed_by_hints(), 0, "turn {quarter}");
+        let tilted = [cand(rz_rx(quarter, 1.3e-6), O, 0.9), cand(I3, O, 0.1)];
+        let out = filter_candidates(&tilted, &z_only, opts()).unwrap();
+        let r = out.removed()[0];
+        assert_eq!(
+            (r.index, r.reason, r.tolerance),
+            (0, RemovalReason::RotationAxis, DEFAULT_AXIS_TOL),
+            "turn {quarter}"
+        );
+        assert!((r.value - 1.3e-6).abs() <= 1e-18, "turn {quarter}: {}", r.value);
+    }
+    // Every allowed set on the half turn tilted by e: the value is the swing away from the
+    // rotations the set allows.
+    let e = 1e-3;
+    let m = [cand(rz_rx(2, e), O, 0.9), cand(I3, O, 0.1)];
+    let cases: [((bool, bool, bool), f64); 8] = [
+        ((false, false, false), PI),
+        ((true, false, false), PI),
+        ((false, true, false), PI - e),
+        ((false, false, true), e),
+        ((true, true, false), PI - e),
+        ((true, false, true), e),
+        ((false, true, true), 0.0),
+        ((true, true, true), 0.0),
+    ];
+    for ((x, y, z), want) in cases {
+        let h = PrealignHints { allowed_rotation_axes: Some(AxisSet { x, y, z }), ..PrealignHints::default() };
+        let mut o = opts();
+        o.axis_tol = 0.0;
+        let out = filter_candidates(&m, &h, o).unwrap();
+        match out.removed().first() {
+            Some(r) if r.index == 0 => {
+                assert!((r.value - want).abs() <= 1e-15, "{x} {y} {z}: {} vs {want}", r.value);
+            }
+            _ => assert!(want <= ANGLE_FLOOR, "{x} {y} {z}: kept but want {want}"),
+        }
+    }
+}
+
 /// REQ-004 score tolerance, exact boundaries: best 1.0, rel 0.25.
 #[test]
 fn score_tolerance_boundaries() {
@@ -867,4 +926,66 @@ fn error_codes_and_messages() {
         [SymmetryKind::None, SymmetryKind::Rotational(6), SymmetryKind::Mirror].map(|k| (k.code(), k.group_order())),
         [("none", 1), ("rotational", 6), ("mirror", 2)]
     );
+}
+
+/// The canonical JSON records what each decision was judged against: every hint kind (an
+/// absent hint is `none`, a hint that removed nothing is still written) and the effective
+/// tolerances after the floors.
+#[test]
+fn json_records_hints_and_tolerances() {
+    let c = [cand(I3, O, 0.9)];
+    let json = |h: &PrealignHints, o: AmbigOptions| {
+        String::from_utf8(filter_candidates(&c, h, o).unwrap().canonical_json().unwrap()).unwrap()
+    };
+    let none = json(&PrealignHints::default(), opts());
+    for member in [
+        "\"hints\":{\"allowed_axes\":{\"kind\":\"none\"},\"roi\":{\"kind\":\"none\"},\
+         \"symmetry\":{\"kind\":\"none\",\"operations\":\"0\",\"order\":\"1\"},\"up\":{\"kind\":\"none\"}}",
+        "\"returned\":[\"0\"]",
+        "\"ranked\":[{\"index\":\"0\"",
+    ] {
+        assert!(none.contains(member), "{member} in {none}");
+    }
+    let h = PrealignHints {
+        up: Some(UpHint { direction: [0.0, 0.0, 4.0], tolerance: 0.0 }),
+        allowed_rotation_axes: Some(AxisSet { x: true, y: true, z: true }),
+        symmetry: Some(Symmetry::Mirror { normal: [0.0, 2.0, 0.0], point: [1.0, 0.0, 0.0] }),
+        roi: Some(vec![7, 3, 5]),
+    };
+    let mut o = opts();
+    o.score_rel_tol = 0.0;
+    o.pose_rotation_tol = 0.0;
+    o.axis_tol = 0.0;
+    let some = json(&h, o);
+    let floor = format!("{:016x}", ANGLE_FLOOR.to_bits());
+    let one = "3ff0000000000000";
+    let zero = "0000000000000000";
+    for member in [
+        "\"allowed_axes\":{\"allowed\":\"xyz\",\"kind\":\"axes\"}".to_owned(),
+        "\"roi\":{\"count\":\"3\",\"kind\":\"roi\"}".to_owned(),
+        format!(
+            "\"symmetry\":{{\"kind\":\"mirror\",\"normal\":[\"{zero}\",\"{one}\",\"{zero}\"],\"operations\":\"1\",\
+             \"order\":\"2\",\"point\":[\"{one}\",\"{zero}\",\"{zero}\"]}}"
+        ),
+        format!("\"up\":{{\"direction\":[\"{zero}\",\"{zero}\",\"{one}\"],\"kind\":\"up\",\"tolerance\":\"{floor}\"}}"),
+        format!("\"axis_tol\":\"{floor}\""),
+        format!("\"pose_rotation_tol\":\"{floor}\""),
+        format!("\"score_rel_tol\":\"{:016x}\"", SCORE_REL_FLOOR.to_bits()),
+        "\"translation_scale_exponent\":\"0\"".to_owned(),
+    ] {
+        assert!(some.contains(&member), "{member} in {some}");
+    }
+    let out = filter_candidates(&c, &h, o).unwrap();
+    let t = out.tolerances();
+    assert_eq!((t.up_tol, t.axis_tol, t.pose_rotation_tol), (Some(ANGLE_FLOOR), ANGLE_FLOOR, ANGLE_FLOOR));
+    assert_eq!((t.score_rel_tol, t.score_abs_floor), (SCORE_REL_FLOOR, SCORE_ABS_FLOOR));
+    assert_eq!((t.translation_floor_rel, t.translation_floor_abs), (TRANSLATION_FLOOR_REL, TRANSLATION_FLOOR_ABS));
+    assert_eq!(out.hints().symmetry_axis(), [0.0, 1.0, 0.0]);
+    assert_eq!(out.hints().symmetry_point(), [1.0, 0.0, 0.0]);
+    assert_eq!(out.hints().roi(), Some(&[3, 5, 7][..]));
+    // Translations near f64::MAX record the exact scaling exponent.
+    let far = [cand(I3, [f64::MAX, 0.0, 0.0], 0.9)];
+    let t = filter_candidates(&far, &PrealignHints::default(), opts()).unwrap().tolerances();
+    assert_eq!(t.translation_scale_exponent, 2046 - 1523);
+    assert_eq!(filter_candidates(&c, &PrealignHints::default(), opts()).unwrap().tolerances().up_tol, None);
 }

@@ -15,7 +15,9 @@
 //!   `x_ref = R x_meas + t`, metres and radians.
 //! - The up hint `d` and the allowed rotation axes are directions in the reference frame. The
 //!   up deviation of a candidate is the angle between `d` and `R d` (the angle is the same in
-//!   both frames because `R` preserves angles).
+//!   both frames because `R` preserves angles). Interpretation: provisional `[unverified]`
+//!   (D-045): the leaf says "up-direction deviation" without defining it; this reading and the
+//!   allowed-axes measure of rule 4 await review against `ALN.PRE.CORPUS`.
 //! - A symmetry is declared in the reference frame: `n`-fold rotational about the line
 //!   through `point` along `axis`, or a mirror plane through `point` with normal `normal`.
 //!   Operation `k` of an `n`-fold symmetry is `S_k`, the rotation by `2 pi k / n` about that
@@ -55,13 +57,15 @@
 //!      `c0 = d1 r2 - d2 r1`, `c1 = d2 r0 - d0 r2`, `c2 = d0 r1 - d1 r0`,
 //!      `s = sqrt((c0 c0 + c1 c1) + c2 c2)`, `co = (d0 r0 + d1 r1) + d2 r2`, value
 //!      `atan2(s, co)` in `[0, pi]`.
-//!    - Axes: the rotation vector `w = theta n` of `R` must have at most `axis_tol` along the
-//!      non-allowed axes. With the canonical quaternion `(qw, x, y, z)` of `R`
-//!      (`fid_geo_frame::Quaternion::from_matrix`, Shepperd), `v2 = (x x + y y) + z z`; when
-//!      `v2 = 0` the value is `0`; else `nv = sqrt(v2)`, `theta = 2 atan2(nv, qw)` and the
-//!      value is `theta * (sqrt(na2) / nv)` with `na2` the sum, in the order x, y, z starting
-//!      from `0`, of the squares of the non-allowed components (with all three axes allowed
-//!      the value is `0`). No hint means no check of that kind.
+//!    - Axes (interpretation: provisional `[unverified]`, D-045): the value is the swing
+//!      angle of `R` away from the rotations about the allowed axes,
+//!      `2 atan2(sqrt(na2), sqrt(aw2))`, with the canonical quaternion `(qw, x, y, z)` of `R`
+//!      (`fid_geo_frame::Quaternion::from_matrix`, Shepperd), `aw2 = qw qw` plus the squares
+//!      of the allowed components and `na2 = 0` plus the squares of the non-allowed
+//!      components, each added in the order x, y, z. It does not depend on how far the
+//!      candidate turns about the allowed axes (a half turn about Z tilted by `e` about X has
+//!      value `e` for the allowed set {Z}). With no axis allowed it is the full rotation
+//!      angle; with all three allowed it is `0`. No hint means no check of that kind.
 //! 5. No survivor: `no_candidate_matches_hints{candidates, removed}` (also for an empty
 //!    input, with `candidates = 0`).
 //! 6. Rank (REQ-003): scores are read with `-0.0` as `+0.0`; survivors sorted by score
@@ -130,7 +134,8 @@
 //! per component, `atan2` at most 1 ulp of a value `<= pi`); the pose-comparison rotation
 //! within about `80 u` of the exact angle of `R_j (S_k R_i)^T` with the exact symmetry
 //! operation; the translation within about `100 u * scale` of the exact distance. The
-//! fixture oracle `fixtures/aln/pre/make_ambig_fixtures.py` checks these three bounds on
+//! fixture oracle `fixtures/aln/pre/make_ambig_fixtures.py` checks these three bounds, and
+//! the allowed-axes swing within `64 u` of the swing of the exact matrix's quaternion, on
 //! every value its cases compute (identity, half- and quarter-turn operations).
 //! [`ANGLE_FLOOR`] `= 2^-44 = 512 u` and [`TRANSLATION_FLOOR_REL`] `= 2^-44` lie well above
 //! them, so a tolerance of `0` means "equal up to rounding": two poses that agree up to this
@@ -169,7 +174,7 @@ pub const DEFAULT_POSE_ROTATION_TOL: f64 = core::f64::consts::PI / 180.0;
 /// Default tolerance of the rotation about non-allowed axes, radians (REQ-001, 1e-6 rad)
 /// `[unverified]`.
 pub const DEFAULT_AXIS_TOL: f64 = 1e-6;
-/// Most survivors the symmetry merge compares (it is quadratic in this count).
+/// Most survivors the symmetry merge compares (it is quadratic in this count) `[unverified]`.
 pub const MAX_SYMMETRY_CANDIDATES: usize = 64;
 /// Largest accepted rotational symmetry order `[unverified]`.
 pub const MAX_SYMMETRY_ORDER: u32 = 360;
@@ -437,6 +442,7 @@ pub struct ValidHints {
     up: Option<([f64; 3], f64)>,
     axes: Option<AxisSet>,
     kind: SymmetryKind,
+    axis: [f64; 3],
     point: [f64; 3],
     ops: Vec<Matrix3>,
     roi: Option<Vec<u64>>,
@@ -457,6 +463,17 @@ impl ValidHints {
     /// The declared symmetry kind.
     pub fn symmetry(&self) -> SymmetryKind {
         self.kind
+    }
+
+    /// The symmetry axis (rotational) or plane normal (mirror), prescaled like the up
+    /// direction; zero without a symmetry.
+    pub fn symmetry_axis(&self) -> [f64; 3] {
+        self.axis
+    }
+
+    /// The point on the symmetry axis or plane; zero without a symmetry.
+    pub fn symmetry_point(&self) -> [f64; 3] {
+        self.point
     }
 
     /// The symmetry operations the merge compares (`S_0` first): `n` rotations, the identity
@@ -588,8 +605,8 @@ pub fn validate_hints(hints: &PrealignHints) -> Result<ValidHints, AmbigError> {
             Some((d, h.tolerance + 0.0))
         }
     };
-    let (kind, point, ops) = match &hints.symmetry {
-        None => (SymmetryKind::None, [0.0; 3], Vec::new()),
+    let (kind, axis, point, ops) = match &hints.symmetry {
+        None => (SymmetryKind::None, [0.0; 3], [0.0; 3], Vec::new()),
         Some(Symmetry::Rotational { order, axis, point }) => {
             if *order < 2 {
                 return Err(bad_hint("symmetry.order", InputReason::OrderBelowTwo));
@@ -608,14 +625,14 @@ pub fn validate_hints(hints: &PrealignHints) -> Result<ValidHints, AmbigError> {
                 let angle = (core::f64::consts::TAU * f64::from(k)) / n;
                 ops.push(AxisAngle { axis: a, angle }.to_matrix()?);
             }
-            (SymmetryKind::Rotational(*order), *point, ops)
+            (SymmetryKind::Rotational(*order), a, *point, ops)
         }
         Some(Symmetry::Mirror { normal, point }) => {
-            direction(normal, "symmetry.normal")?;
+            let n = direction(normal, "symmetry.normal")?;
             if !finite3(point) {
                 return Err(bad_hint("symmetry.point", InputReason::NotFinite));
             }
-            (SymmetryKind::Mirror, *point, vec![IDENTITY])
+            (SymmetryKind::Mirror, n, *point, vec![IDENTITY])
         }
     };
     let roi = match &hints.roi {
@@ -632,7 +649,7 @@ pub fn validate_hints(hints: &PrealignHints) -> Result<ValidHints, AmbigError> {
             Some(sorted)
         }
     };
-    Ok(ValidHints { up, axes: hints.allowed_rotation_axes, kind, point, ops, roi })
+    Ok(ValidHints { up, axes: hints.allowed_rotation_axes, kind, axis, point, ops, roi })
 }
 
 // ----------------------------------------------------------------------------- outcome
@@ -756,6 +773,33 @@ pub struct Checks {
     pub score: u64,
 }
 
+/// The tolerances a call was judged against, after the rounding floors (module rule 4 and
+/// section "Pose comparison").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tolerances {
+    /// Reference bounding-box centre, metres.
+    pub reference_centre: [f64; 3],
+    /// Effective relative score tolerance, `total_max(score_rel_tol, SCORE_REL_FLOOR)`.
+    pub score_rel_tol: f64,
+    /// Absolute score floor ([`SCORE_ABS_FLOOR`]).
+    pub score_abs_floor: f64,
+    /// Translation tolerance as given, metres; per pair the effective value is
+    /// `total_max(total_max(tol, translation_floor_rel * scale), translation_floor_abs)`.
+    pub pose_translation_tol: f64,
+    /// Relative translation floor ([`TRANSLATION_FLOOR_REL`]).
+    pub translation_floor_rel: f64,
+    /// Absolute translation floor ([`TRANSLATION_FLOOR_ABS`]), in the scaled unit.
+    pub translation_floor_abs: f64,
+    /// The exponent `sigma` of the exact translation scaling (`2^-sigma`, 0 for none).
+    pub translation_scale_exponent: i32,
+    /// Effective rotation tolerance, `total_max(pose_rotation_tol, ANGLE_FLOOR)`.
+    pub pose_rotation_tol: f64,
+    /// Effective allowed-axes tolerance, `total_max(axis_tol, ANGLE_FLOOR)`.
+    pub axis_tol: f64,
+    /// Effective up tolerance, `total_max(up.tolerance, ANGLE_FLOOR)`, when an up hint is given.
+    pub up_tol: Option<f64>,
+}
+
 /// The result of [`filter_candidates`]. Only that function builds one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AmbigOutcome {
@@ -769,6 +813,8 @@ pub struct AmbigOutcome {
     symmetry: SymmetryKind,
     operations: u32,
     checks: Checks,
+    hints: ValidHints,
+    tolerances: Tolerances,
 }
 
 impl AmbigOutcome {
@@ -833,13 +879,30 @@ impl AmbigOutcome {
         self.operations
     }
 
+    /// The validated hints the call applied.
+    pub fn hints(&self) -> &ValidHints {
+        &self.hints
+    }
+
+    /// The effective tolerances the call was judged against.
+    pub fn tolerances(&self) -> Tolerances {
+        self.tolerances
+    }
+
     /// How many checks were made.
     pub fn checks(&self) -> Checks {
         self.checks
     }
 
     /// The outcome as canonical JSON (RFC 8785, kernel convention: every scalar a string,
-    /// floats as 16 lowercase hex digits of their bits).
+    /// floats as 16 lowercase hex digits of their bits, `-0.0` written as `+0.0`). Schema
+    /// `fid.prealign-ambig/1`; every member is always written: `outcome`, `ranked` (every
+    /// candidate after hints and merging, in rank order), `returned` (the ranks the outcome
+    /// returns; for `ambiguous` the best and every contender, not a resolved choice),
+    /// `contenders`, `removed`, `removed_by_hints`, `merged`, `merged_by_symmetry`, `ties`,
+    /// `checks`, `hints` (each of `up`, `allowed_axes`, `symmetry`, `roi` with `kind`
+    /// `none` when the hint was absent; directions as prescaled and used, the up tolerance
+    /// effective) and `tolerances` (see [`Tolerances`]).
     pub fn canonical_json(&self) -> Result<Vec<u8>, AmbigError> {
         let s = |x: &str| Json::Str(x.to_owned());
         let n = |x: usize| Json::Str(x.to_string());
@@ -893,7 +956,6 @@ impl AmbigOutcome {
             .map(|t| obj(vec![("by", s(t.by.code())), ("first", n(t.first)), ("second", n(t.second))]))
             .collect();
         let doc = obj(vec![
-            ("candidates", Json::Arr(ranked)),
             (
                 "checks",
                 obj(vec![
@@ -903,25 +965,90 @@ impl AmbigOutcome {
                 ]),
             ),
             ("contenders", Json::Arr(self.contenders.iter().map(|r| n(*r)).collect())),
+            ("hints", self.hints_json()),
             ("merged", Json::Arr(merged)),
             ("merged_by_symmetry", n(self.merged.len())),
             ("outcome", s(self.kind.code())),
+            ("ranked", Json::Arr(ranked)),
             ("removed", Json::Arr(removed)),
             ("removed_by_hints", n(self.removed.len())),
+            ("returned", Json::Arr(self.selected.iter().map(|r| n(*r)).collect())),
             ("schema", s(AMBIG_SCHEMA)),
-            ("selected", Json::Arr(self.selected.iter().map(|r| n(*r)).collect())),
-            (
-                "symmetry",
-                obj(vec![
-                    ("kind", s(self.symmetry.code())),
-                    ("operations", Json::Str(self.operations.to_string())),
-                    ("order", Json::Str(self.symmetry.group_order().to_string())),
-                ]),
-            ),
+            ("tolerances", self.tolerances_json()),
             ("ties", Json::Arr(ties)),
         ]);
         to_canonical(&doc).map_err(|_| AmbigError::Internal { reason: "outcome JSON has a repeated key" })
     }
+
+    /// The `hints` member: every hint kind is present, `none` when the hint was absent.
+    fn hints_json(&self) -> Json {
+        let v = &self.hints;
+        let none = || jobj(vec![("kind", jstr("none"))]);
+        let up = match (v.up, self.tolerances.up_tol) {
+            (Some((d, _)), Some(tol)) => {
+                jobj(vec![("direction", jvec(&d)), ("kind", jstr("up")), ("tolerance", Json::Str(hex(tol)))])
+            }
+            _ => none(),
+        };
+        let axes = match v.axes {
+            None => none(),
+            Some(a) => {
+                let allowed: String =
+                    [(a.x, 'x'), (a.y, 'y'), (a.z, 'z')].iter().filter(|(on, _)| *on).map(|(_, c)| *c).collect();
+                jobj(vec![("allowed", Json::Str(allowed)), ("kind", jstr("axes"))])
+            }
+        };
+        let mut sym = vec![
+            ("kind", jstr(v.kind.code())),
+            ("operations", Json::Str(self.operations.to_string())),
+            ("order", Json::Str(v.kind.group_order().to_string())),
+        ];
+        match v.kind {
+            SymmetryKind::None => {}
+            SymmetryKind::Rotational(_) => {
+                sym.push(("axis", jvec(&v.axis)));
+                sym.push(("point", jvec(&v.point)));
+            }
+            SymmetryKind::Mirror => {
+                sym.push(("normal", jvec(&v.axis)));
+                sym.push(("point", jvec(&v.point)));
+            }
+        }
+        let roi = match &v.roi {
+            None => none(),
+            Some(r) => jobj(vec![("count", Json::Str(r.len().to_string())), ("kind", jstr("roi"))]),
+        };
+        jobj(vec![("allowed_axes", axes), ("roi", roi), ("symmetry", jobj(sym)), ("up", up)])
+    }
+
+    /// The `tolerances` member (see [`Tolerances`]).
+    fn tolerances_json(&self) -> Json {
+        let t = &self.tolerances;
+        let h = |x: f64| Json::Str(hex(x));
+        jobj(vec![
+            ("axis_tol", h(t.axis_tol)),
+            ("pose_rotation_tol", h(t.pose_rotation_tol)),
+            ("pose_translation_tol", h(t.pose_translation_tol)),
+            ("reference_centre", jvec(&t.reference_centre)),
+            ("score_abs_floor", h(t.score_abs_floor)),
+            ("score_rel_tol", h(t.score_rel_tol)),
+            ("translation_floor_abs", h(t.translation_floor_abs)),
+            ("translation_floor_rel", h(t.translation_floor_rel)),
+            ("translation_scale_exponent", Json::Str(t.translation_scale_exponent.to_string())),
+        ])
+    }
+}
+
+fn jstr(x: &str) -> Json {
+    Json::Str(x.to_owned())
+}
+
+fn jobj(m: Vec<(&str, Json)>) -> Json {
+    Json::Obj(m.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn jvec(v: &[f64; 3]) -> Json {
+    Json::Arr(v.iter().map(|x| Json::Str(hex(*x))).collect())
 }
 
 /// 16 lowercase hex digits of the bits of `x` with `-0.0` as `+0.0`.
@@ -995,22 +1122,19 @@ fn up_deviation(r: &Matrix3, d: &[f64; 3]) -> Result<f64, AmbigError> {
     Ok(fid_num::f::atan2(s, co)?)
 }
 
-/// The rotation of `r` about non-allowed axes (module rule 4).
+/// The swing of `r` away from rotations about the allowed axes (module rule 4).
 fn off_axis_rotation(r: &Matrix3, axes: &AxisSet) -> Result<f64, AmbigError> {
     let q = Quaternion::from_matrix(r)?;
-    let v2 = (q.x * q.x + q.y * q.y) + q.z * q.z;
-    if v2 == 0.0 {
-        return Ok(0.0);
-    }
-    let nv = fid_num::f::sqrt(v2)?;
-    let theta = 2.0 * fid_num::f::atan2(nv, q.w)?;
+    let mut aw2 = q.w * q.w;
     let mut na2 = 0.0;
     for (allowed, c) in [(axes.x, q.x), (axes.y, q.y), (axes.z, q.z)] {
-        if !allowed {
+        if allowed {
+            aw2 += c * c;
+        } else {
             na2 += c * c;
         }
     }
-    Ok(theta * (fid_num::f::sqrt(na2)? / nv))
+    Ok(2.0 * fid_num::f::atan2(fid_num::f::sqrt(na2)?, fid_num::f::sqrt(aw2)?)?)
 }
 
 /// A survivor prepared for pose comparisons, translations in the scaled unit.
@@ -1262,5 +1386,18 @@ pub fn filter_candidates(
         symmetry: hints.kind,
         operations,
         checks,
+        tolerances: Tolerances {
+            reference_centre: opts.reference_centre.map(|x| x + 0.0),
+            score_rel_tol: fid_num::f::total_max(opts.score_rel_tol, SCORE_REL_FLOOR)?,
+            score_abs_floor: SCORE_ABS_FLOOR,
+            pose_translation_tol: opts.pose_translation_tol + 0.0,
+            translation_floor_rel: TRANSLATION_FLOOR_REL,
+            translation_floor_abs: TRANSLATION_FLOOR_ABS,
+            translation_scale_exponent: geo.sigma,
+            pose_rotation_tol: geo.r_tol,
+            axis_tol,
+            up_tol: hints.up.map(|_| up_tol),
+        },
+        hints,
     })
 }

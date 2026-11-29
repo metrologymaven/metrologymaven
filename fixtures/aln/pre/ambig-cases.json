@@ -16,7 +16,7 @@
           "0",
           "1"
         ],
-        "sha256": "sha256:15a7c98db889ae8146f3425cd564d9720378a2659a98f839c43737343376c81a"
+        "sha256": "sha256:c129fb84a4fa09fd4f79918b1f4d54d6c3aa33a16857cf30633a00f7aea45081"
       },
       "fixture": "candidates-box.json",
       "hints": {
@@ -54,7 +54,7 @@
           "2",
           "3"
         ],
-        "sha256": "sha256:45228aee1b56f306dc80bc5f1891b2ed04cba28e4d87f4ac7a3767acf2867e97"
+        "sha256": "sha256:ef7cb43251a5d79546c0eec98c3359d30c1e444da0cd9ffec3a1e7d99bca72d5"
       },
       "fixture": "candidates-box.json",
       "hints": {},
@@ -74,7 +74,7 @@
         "selected": [
           "0"
         ],
-        "sha256": "sha256:da95c4132fe626127e1d7d6c319d8946c782e588b9c685e41b8e5d314ac0b274"
+        "sha256": "sha256:baa94fb2585582a329e2f11e4fc52929174a0b15f5558123edb9712a5d20b0de"
       },
       "fixture": "candidates-box.json",
       "hints": {
@@ -103,7 +103,7 @@
         "selected": [
           "0"
         ],
-        "sha256": "sha256:c545efee2d13be10e7c802c45ce9a28b53c73d3492d64e4878099cb36699f197"
+        "sha256": "sha256:4c214949c89b9945680e3922f20a813138e7ec51516b58575e0fe00d8d83f8c1"
       },
       "fixture": "candidates-box.json",
       "hints": {
@@ -125,7 +125,7 @@
         "selected": [
           "0"
         ],
-        "sha256": "sha256:fe05f216e0423148ae58375a190ad23f532dce6dd2b2a0c6556e40886502cdf6"
+        "sha256": "sha256:9beb6092c51afaec875f1944201fe77c380977fa3e4f543671454016e504ce62"
       },
       "fixture": "candidates-box.json",
       "hints": {
@@ -167,7 +167,7 @@
         "selected": [
           "0"
         ],
-        "sha256": "sha256:8af71948fb15f86999f882ffe40ee7e5a9be87018b18054a274b76db82844191"
+        "sha256": "sha256:c78f28713d097d7ed55fee2dd06c5f10623469002144d02cb5964aa088e591c8"
       },
       "fixture": "candidates-cyl4.json",
       "hints": {
@@ -207,7 +207,7 @@
           "2",
           "3"
         ],
-        "sha256": "sha256:f07880c300852f64ace8c6e1cb9081f9454ee826a88b2da6b9a376ef51c8c759"
+        "sha256": "sha256:6083c5084a6cbe0443275ffd78958c8c0a11d6711dadd207149445f5425d6e44"
       },
       "fixture": "candidates-cyl4.json",
       "hints": {},
@@ -229,7 +229,7 @@
         "selected": [
           "2"
         ],
-        "sha256": "sha256:e9da146031ecc3cf303cfcb7b25826e3db49d2a3859339c9012381c813d4ea33"
+        "sha256": "sha256:2abc0ee0ffca8e437002aea5fb8711904ce0482a924bd3ab8548f6d83e93b06d"
       },
       "fixture": "candidates-cyl4.json",
       "hints": {},
@@ -287,7 +287,7 @@
           "2",
           "3"
         ],
-        "sha256": "sha256:4b76c38c15828e0a92e6f8765b1a1d5b3566d1eebbaad0ec1f7ae8e4c3a1feed"
+        "sha256": "sha256:f97877e3a9f6e1825fe0af131d3708b0a0d6483f652d46e5a7d3feba39e6f105"
       },
       "fixture": "candidates-cyl4.json",
       "hints": {
@@ -320,7 +320,7 @@
         "selected": [
           "0"
         ],
-        "sha256": "sha256:9aea00d402c84908dff80eed3b2b956c1378be6eb52bc246e4248e22f32eb54b"
+        "sha256": "sha256:f68d8affbbf76deb93c2cb600147456a9c6e5126ac4fa4ef03951d988d696a83"
       },
       "fixture": "candidates-cyl4.json",
       "hints": {
@@ -362,7 +362,7 @@
         "selected": [
           "0"
         ],
-        "sha256": "sha256:e8d03c8f55a540855cf7db9f3059d3371e90cea069e3f479fddfab1fb4df1a01"
+        "sha256": "sha256:1b736e559fdd25627dc7f32ec67e7e358aabec7b1f7a881e45424ecd1c70494b"
       },
       "fixture": "candidates-cyl4.json",
       "hints": {
