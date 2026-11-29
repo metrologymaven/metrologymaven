@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-align-solve]
+built_pr: 706
 satisfies: [REQ-ALN.PRE-003]
 covers: []
 depends_on: [KRN.NUM, GEO.FRAME]
