@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-scan-edge]
+built_pr: 700
 satisfies: [REQ-SCAN.EDGE.EST-001, REQ-SCAN.EDGE.EST-002, REQ-SCAN.EDGE.EST-003, REQ-SCAN.EDGE.EST-004]
 covers: [GOM.SRF.06, PW.CMP.04]
 depends_on: [SCAN.EDGE.MESHBND, SCAN.EDGE.NOMEDGE, SCAN.EDGE.EST.EFIX, GEO.INDEX.KDTREE, GEO.INDEX.BVH, KRN.NUM]
