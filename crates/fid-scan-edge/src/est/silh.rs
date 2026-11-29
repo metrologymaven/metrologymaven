@@ -297,7 +297,7 @@ fn prepare_mesh(mesh: &Mesh) -> Result<Data, ExtractError> {
     Ok(Data::Mesh { corners, bvh })
 }
 
-fn copy_column(col: &[f64]) -> Result<Vec<f64>, ExtractError> {
+pub(crate) fn copy_column(col: &[f64]) -> Result<Vec<f64>, ExtractError> {
     let mut out = Vec::new();
     out.try_reserve_exact(col.len())
         .map_err(|_| ExtractError::AllocationFailed { bytes: bytes_of::<f64>(col.len()) })?;
@@ -318,7 +318,7 @@ fn prepare_cloud(cloud: &PointCloud, w: f64) -> Result<Data, ExtractError> {
 // ---------------------------------------------------------------- exact predicates
 
 /// Whether `|x - p| <= s`, decided exactly; `None` on a non-finite input.
-fn inside(x: [f64; 3], p: [f64; 3], s: f64) -> Option<bool> {
+pub(crate) fn inside(x: [f64; 3], p: [f64; 3], s: f64) -> Option<bool> {
     let [x0, x1, x2] = x;
     let [p0, p1, p2] = p;
     let terms = [
@@ -340,7 +340,7 @@ fn inside(x: [f64; 3], p: [f64; 3], s: f64) -> Option<bool> {
 }
 
 /// Whether `|t · (x - p)| <= w`, decided exactly; `None` on a non-finite input.
-fn in_slab(t: [f64; 3], x: [f64; 3], p: [f64; 3], w: f64) -> Option<bool> {
+pub(crate) fn in_slab(t: [f64; 3], x: [f64; 3], p: [f64; 3], w: f64) -> Option<bool> {
     let [t0, t1, t2] = t;
     let [x0, x1, x2] = x;
     let [p0, p1, p2] = p;
@@ -364,7 +364,7 @@ fn in_slab(t: [f64; 3], x: [f64; 3], p: [f64; 3], w: f64) -> Option<bool> {
 // ---------------------------------------------------------------- the choice
 
 /// A candidate point with its source.
-type CutPt = ([f64; 3], CutKind);
+pub(crate) type CutPt = ([f64; 3], CutKind);
 
 struct Best {
     x: [f64; 3],
@@ -435,7 +435,7 @@ fn finish(
 // ---------------------------------------------------------------- mesh
 
 /// The cut of one triangle with the station plane.
-enum Cut {
+pub(crate) enum Cut {
     Empty,
     Point(CutPt),
     Segment(CutPt, CutPt),
@@ -460,7 +460,7 @@ fn corner(k: usize) -> u8 {
     u8::try_from(k).unwrap_or(u8::MAX)
 }
 
-fn cut_triangle(t: [f64; 3], p: [f64; 3], tri: &[[f64; 3]; 3], index: usize) -> Result<Cut, ExtractError> {
+pub(crate) fn cut_triangle(t: [f64; 3], p: [f64; 3], tri: &[[f64; 3]; 3], index: usize) -> Result<Cut, ExtractError> {
     let nf = || ExtractError::NonFinite { station: index };
     let [a, b, c] = *tri;
     let sides =

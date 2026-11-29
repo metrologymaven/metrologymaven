@@ -2,8 +2,9 @@
 //! [`crate::extract::EdgeMethod`]s behind the `extract_edge` interface, per D-028 option D.
 //!
 //! * [`silh`]: `projected_silhouette` (`SCAN.EDGE.EST.SILH`, D-028 option C).
+//! * [`tang`]: `tangency_break` (`SCAN.EDGE.EST.TANG`, D-028 option A).
 //!
-//! The tangency-break method (`SCAN.EDGE.EST.TANG`) and the default per data kind
-//! (`SCAN.EDGE.EST.DEFS`) are not built yet.
+//! The default method per data kind (`SCAN.EDGE.EST.DEFS`) is not built yet.
 
 pub mod silh;
+pub mod tang;

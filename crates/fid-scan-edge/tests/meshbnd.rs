@@ -456,7 +456,7 @@ fn ac3_closed_mesh_is_all_no_match() {
     }
 }
 
-/// AC-4: `tangency_break` is not registered before SCAN.EDGE.EST.TANG, so it is refused with
+/// AC-4: an unregistered method (`curvature_threshold`, D-028 option B) is refused with
 /// `scan.edge.unknown_method`; so are near misses (BOM, control characters, case, spaces).
 #[test]
 fn ac4_unknown_method_is_refused() {
@@ -464,7 +464,8 @@ fn ac4_unknown_method_is_refused() {
     let st = plate_xp();
     let p = params(0.003);
     for bad in [
-        "tangency_break",
+        // SCAN.EDGE.EST.TANG registered tangency_break: a look-alike of it is still unknown.
+        "\u{feff}tangency_break",
         // SCAN.EDGE.EST.SILH registered projected_silhouette; D-028 option B is not a method.
         "curvature_threshold",
         "",
@@ -481,7 +482,7 @@ fn ac4_unknown_method_is_refused() {
         assert!(err.to_string().starts_with("scan.edge.unknown_method: "));
     }
     // The unknown method is refused before anything else is looked at.
-    let err = extract_edge(&ActualView::Mesh(&mesh), &[], "tangency_break", &p).unwrap_err();
+    let err = extract_edge(&ActualView::Mesh(&mesh), &[], "curvature_threshold", &p).unwrap_err();
     assert_eq!(err.code(), "scan.edge.unknown_method");
     // A long ID is echoed truncated.
     let long = "x".repeat(500);
@@ -553,13 +554,14 @@ fn ac5_thread_invariance() {
 #[test]
 fn registry_is_sorted_and_free_boundary_is_d0() {
     let ids: Vec<&str> = method_ids().collect();
-    // SCAN.EDGE.EST.SILH registered projected_silhouette after it (sorted).
-    assert_eq!(ids, [MESH_FREE_BOUNDARY, fid_scan_edge::PROJECTED_SILHOUETTE]);
+    // SCAN.EDGE.EST.SILH and SCAN.EDGE.EST.TANG registered projected_silhouette and
+    // tangency_break after it (sorted).
+    assert_eq!(ids, [MESH_FREE_BOUNDARY, fid_scan_edge::PROJECTED_SILHOUETTE, fid_scan_edge::TANGENCY_BREAK]);
     for w in ids.windows(2) {
         assert!(w[0] < w[1]);
     }
     assert_eq!(method_determinism(MESH_FREE_BOUNDARY), Some(Determinism::D0));
-    assert_eq!(method_determinism("tangency_break"), None);
+    assert_eq!(method_determinism("curvature_threshold"), None);
 }
 
 // ---------------------------------------------------------------- parameters

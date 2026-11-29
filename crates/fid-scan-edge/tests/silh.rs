@@ -610,7 +610,8 @@ fn ac4_no_data_and_thread_invariance() {
 #[test]
 fn req4_hits_record_id_version_and_w() {
     let ids: Vec<&str> = method_ids().collect();
-    assert_eq!(ids, [MESH_FREE_BOUNDARY, PROJECTED_SILHOUETTE]);
+    // SCAN.EDGE.EST.TANG registered tangency_break after it (sorted).
+    assert_eq!(ids, [MESH_FREE_BOUNDARY, PROJECTED_SILHOUETTE, fid_scan_edge::TANGENCY_BREAK]);
     assert!(ids.windows(2).all(|w| w[0] < w[1]));
     assert_eq!(method_determinism(PROJECTED_SILHOUETTE), Some(Determinism::D0));
     assert_eq!(PROJECTED_SILHOUETTE, "projected_silhouette");
