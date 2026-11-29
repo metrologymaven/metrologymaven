@@ -13,9 +13,11 @@ pub enum FieldPrecision {
     F32,
     /// Integers (exact).
     Integer,
-    /// Scaled integers: the value is `offset + scale × raw`, so the source step is `scale`.
+    /// Scaled integers: the value is `offset + scale × raw`, so the source step is the
+    /// magnitude of `scale`.
     Scaled {
-        /// The field's scale.
+        /// The magnitude of the field's scale (`|scale|`; the signed scale is
+        /// [`FieldPlan::scale_offset`]).
         scale: f64,
     },
 }
@@ -105,13 +107,14 @@ impl FieldPlan {
         &self.name
     }
 
-    /// The source precision reported for the field.
+    /// The source precision reported for the field (for a scaled integer, the magnitude of
+    /// its scale).
     pub fn precision(&self) -> FieldPrecision {
         match self.codec {
             Codec::F64 => FieldPrecision::F64,
             Codec::F32 => FieldPrecision::F32,
             Codec::Int { .. } => FieldPrecision::Integer,
-            Codec::Scaled { scale, .. } => FieldPrecision::Scaled { scale },
+            Codec::Scaled { scale, .. } => FieldPrecision::Scaled { scale: scale.abs() },
         }
     }
 

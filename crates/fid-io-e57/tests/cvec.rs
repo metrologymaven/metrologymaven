@@ -475,6 +475,20 @@ fn scaled_value_matches_the_exact_reference() {
 }
 
 #[test]
+fn negative_scale_reports_its_magnitude_as_precision() {
+    let proto = [scaled("s", 0, 3, -0.25, 1.0)];
+    let bytes = section_bytes(&[data_packet(&[&[0b1110_0100]])], 0);
+    let mut src = SliceSource::new(&bytes);
+    let mut c =
+        CvecReader::open(&mut src, SectionRef { offset: 48, records: 4 }, &proto, CvecOptions::default()).unwrap();
+    assert_eq!(c.fields()[0].precision(), FieldPrecision::Scaled { scale: 0.25 });
+    assert_eq!(c.fields()[0].scale_offset(), Some((-0.25, 1.0)), "the signed scale stays available");
+    let b = drain(&mut c).unwrap();
+    let FieldColumn::Scaled(col) = &b[0].fields[0] else { panic!("scaled column") };
+    assert_eq!(col.values(), [1.0, 0.75, 0.5, 0.25]);
+}
+
+#[test]
 fn scaled_column_refusals() {
     let e = ScaledColumn::new(vec![1], 0.0, 0.0).unwrap_err();
     assert_eq!(e, CvecError::InvalidInput { field: None, record: None, reason: "field_scale" });
@@ -682,8 +696,8 @@ fn a_truncated_logical_stream_is_a_physical_error() {
     assert_eq!((src.logical_of(7), src.physical_of(9), src.logical_len()), (Some(7), Some(9), cut.len() as u64));
 }
 
-/// A source whose bytes change after the reader's checks: once `armed`, packet 1's type byte
-/// reads as an empty packet. Models a file modified between the check pass and decoding.
+/// A source whose bytes change after the reader's checks: once `armed`, the type byte at
+/// `packet1` reads as an empty packet. Models a file modified between the check pass and decoding.
 struct Changing {
     bytes: Vec<u8>,
     armed: Rc<Cell<bool>>,
@@ -712,20 +726,30 @@ impl LogicalSource for Changing {
 
 #[test]
 fn a_section_changed_after_the_checks_is_still_refused() {
+    // Three data packets of one record each; after the checks, packet 2 reads as empty, so
+    // record 2 finds no bytes. The error names the record and the packet of the stream's last
+    // buffer (packet 1).
     let p0 = data_packet(&[&[1, 0, 0, 0, 0, 0, 0, 0]]);
     let p1 = data_packet(&[&[2, 0, 0, 0, 0, 0, 0, 0]]);
-    let packet1 = 48 + 32 + p0.len();
-    let bytes = section_bytes(&[p0, p1], 0);
+    let p2 = data_packet(&[&[3, 0, 0, 0, 0, 0, 0, 0]]);
+    let packet1 = 48 + 32 + p0.len() + p1.len();
+    let bytes = section_bytes(&[p0, p1, p2], 0);
     let armed = Rc::new(Cell::new(false));
     let mut src = Changing { bytes, armed: Rc::clone(&armed), packet1 };
     let proto = [int("i", None, None)];
     let mut c =
-        CvecReader::open(&mut src, SectionRef { offset: 48, records: 2 }, &proto, CvecOptions::default()).unwrap();
+        CvecReader::open(&mut src, SectionRef { offset: 48, records: 3 }, &proto, CvecOptions::default()).unwrap();
     armed.set(true);
     let e = c.next_batch().unwrap_err();
     assert_eq!(
         e,
-        CvecError::Malformed { offset: 48, packet: None, field: Some(0), record: None, reason: "bytestream_short" }
+        CvecError::Malformed {
+            offset: 48,
+            packet: Some(1),
+            field: Some(0),
+            record: Some(2),
+            reason: "bytestream_short"
+        }
     );
 }
 
@@ -808,18 +832,34 @@ fn writer_refusals() {
     let text = FieldDesc { name: Key::new("t"), kind: FieldKind::String };
     assert_eq!(writer_err(&[text], 0, &[]), inv(Some(0), None, "string_field_unsupported"));
     assert_eq!(writer_err(&[], 0, &[]), inv(None, None, "prototype_empty"));
-    // 128 f64 fields: 8,192 bits per record, 64 records need 65,536 bytes of buffers.
-    let wide: Vec<FieldDesc> = (0..128).map(|i| float(&format!("f{i}"), None)).collect();
-    assert_eq!(writer_err(&wide, 0, &[]), inv(None, None, "prototype_too_wide"));
-    let fits: Vec<FieldDesc> = (0..127).map(|i| float(&format!("f{i}"), None)).collect();
-    let mut w = LogicalWriter::new(Cursor::new(Vec::new()), 1024).unwrap();
-    assert!(CvecWriter::new(&mut w, &fits, 0).is_ok());
-    // 32,766 zero-width fields: the length table alone passes 64 KiB.
-    let many: Vec<FieldDesc> = (0..32_766).map(|i| int(&format!("c{i}"), Some(0), Some(0))).collect();
-    let mut w = LogicalWriter::new(Cursor::new(Vec::new()), 1024).unwrap();
-    assert!(CvecWriter::new(&mut w, &many, 0).is_ok(), "zero-width fields need no packet");
-    let many: Vec<FieldDesc> = (0..32_766).map(|i| int(&format!("c{i}"), Some(0), Some(1))).collect();
-    assert_eq!(writer_err(&many, 0, &[]), inv(None, None, "prototype_too_wide"));
+    // The writer refuses what the reader could not decode within its largest budget: every
+    // field costs 589,826 bytes (65,536 + 65,536 x 8 + 2), so 113 fields fit 64 MiB
+    // (66,650,338 bytes) and 114 (67,240,164 bytes) do not, zero-width fields included.
+    let per_field = 65_536 + 65_536 * 8 + 2;
+    for (proto, fits) in [
+        ((0..113).map(|i| float(&format!("f{i}"), None)).collect::<Vec<_>>(), true),
+        ((0..114).map(|i| float(&format!("f{i}"), None)).collect(), false),
+        ((0..127).map(|i| float(&format!("f{i}"), None)).collect(), false),
+        ((0..113).map(|i| int(&format!("c{i}"), Some(0), Some(0))).collect(), true),
+        ((0..114).map(|i| int(&format!("c{i}"), Some(0), Some(0))).collect(), false),
+        ((0..32_766).map(|i| int(&format!("c{i}"), Some(0), Some(0))).collect(), false),
+    ] {
+        let required = per_field * proto.len() as u64;
+        let mut w = LogicalWriter::new(Cursor::new(Vec::new()), 1024).unwrap();
+        let got = CvecWriter::new(&mut w, &proto, 0).map(|_| ());
+        if fits {
+            assert_eq!(got, Ok(()), "{} fields", proto.len());
+        } else {
+            let want = CvecError::LimitExceeded { limit: LimitKind::Alloc, value: DEFAULT_BUFFER_BUDGET, required };
+            assert_eq!(got, Err(want), "{} fields", proto.len());
+        }
+    }
+    // What the writer accepts at the boundary, the reader decodes.
+    let wide: Vec<FieldDesc> = (0..113).map(|i| float(&format!("f{i}"), None)).collect();
+    let batch = RecordBatch { fields: (0..113).map(|i| FieldColumn::F64(vec![f64::from(i); 70])).collect() };
+    let (file, sref) = write_file(&wide, std::slice::from_ref(&batch), 1024);
+    let (got, _, _) = read_file(file, sref, &wide);
+    assert_bit_identical(&concat(&got), &batch);
     assert_eq!(writer_err(&[float("x", None)], u64::MAX, &[]), inv(None, None, "section_too_large"));
     // A refused batch changes nothing: the next good batch is still accepted.
     let mut w = LogicalWriter::new(Cursor::new(Vec::new()), 1024).unwrap();

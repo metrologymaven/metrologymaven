@@ -3,9 +3,11 @@
 use super::error::CvecError;
 use super::packet::{COMPRESSED_VECTOR_SECTION_ID, DATA_HEADER_LEN, DATA_PACKET, MAX_PACKET_LEN, SECTION_HEADER_LEN};
 use super::plan::{plan, word_bits, Codec, FieldColumn, FieldPlan, RecordBatch};
+use super::read::{required_buffer_bytes, DEFAULT_BUFFER_BUDGET};
 use crate::header::PageLayout;
 use crate::writer::LogicalWriter;
 use crate::xml::{FieldDesc, SectionRef};
+use fid_io_reg::LimitKind;
 use std::io::{Seek, Write};
 
 fn invalid(field: Option<usize>, record: Option<u64>, reason: &'static str) -> CvecError {
@@ -59,11 +61,18 @@ pub struct CvecWriter<'w, W: Write + Seek> {
 impl<'w, W: Write + Seek> CvecWriter<'w, W> {
     /// Starts a section of `records` records of `prototype` at `out`'s current position and
     /// writes its header. Fails `invalid_input` with the prototype reasons of
-    /// [`super::CvecReader::open`], `prototype_too_wide` (64 records do not fit in one
-    /// packet), or `section_too_large` (the section length overflows `u64`), and with the
-    /// physical layer's errors.
+    /// [`super::CvecReader::open`]; `limit_exceeded{alloc}` if the reader could not decode the
+    /// prototype within its largest budget ([`required_buffer_bytes`] above
+    /// [`DEFAULT_BUFFER_BUDGET`]), so the writer never writes a section the reader refuses;
+    /// `invalid_input` with `prototype_too_wide` (64 records do not fit in one packet; not
+    /// reachable for a prototype within the budget, checked anyway) or `section_too_large`
+    /// (the section length overflows `u64`); and the physical layer's errors.
     pub fn new(out: &'w mut LogicalWriter<W>, prototype: &[FieldDesc], records: u64) -> Result<Self, CvecError> {
         let plans = plan(prototype).map_err(|(field, reason)| invalid(field, None, reason))?;
+        let required = required_buffer_bytes(&plans);
+        if required > DEFAULT_BUFFER_BUDGET {
+            return Err(CvecError::LimitExceeded { limit: LimitKind::Alloc, value: DEFAULT_BUFFER_BUDGET, required });
+        }
         let n = plans.len() as u64;
         let bits_per_record: u64 = plans.iter().map(|f| u64::from(f.codec().width())).sum();
         let per_packet = if bits_per_record == 0 {

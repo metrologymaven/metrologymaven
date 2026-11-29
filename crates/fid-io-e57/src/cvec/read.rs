@@ -71,8 +71,16 @@ struct Ctx<'s, S> {
 }
 
 impl<S: LogicalSource> Ctx<'_, S> {
-    fn short(&self, field: usize) -> CvecError {
-        self.sec.malformed(None, Some(field), "bytestream_short")
+    /// `bytestream_short` for `record` of stream `field`, naming the packet of the stream's
+    /// last buffer (`None` if it never had one).
+    fn short(&self, s: &Stream, field: usize, record: u64) -> CvecError {
+        CvecError::Malformed {
+            offset: self.sec.offset,
+            packet: s.packet,
+            field: Some(field),
+            record: Some(record),
+            reason: "bytestream_short",
+        }
     }
 
     /// Loads stream `field`'s next non-empty buffer. `Ok(false)` at the end of the section.
@@ -105,15 +113,16 @@ impl<S: LogicalSource> Ctx<'_, S> {
         Ok(false)
     }
 
-    /// The next `w` bits (0 to 64) of stream `field`, least significant first.
-    fn take(&mut self, s: &mut Stream, field: usize, w: u32) -> Result<u64, CvecError> {
+    /// The next `w` bits (0 to 64) of stream `field`, least significant first; they belong to
+    /// `record` (for the error if the stream runs out).
+    fn take(&mut self, s: &mut Stream, field: usize, w: u32, record: u64) -> Result<u64, CvecError> {
         let mut v = 0u64;
         let mut got = 0u32;
         while got < w {
             let have = (s.buf.len() as u64) * 8 - s.bit;
             if have == 0 {
                 if !self.refill(s, field)? {
-                    return Err(self.short(field));
+                    return Err(self.short(s, field, record));
                 }
                 continue;
             }
@@ -399,22 +408,22 @@ fn decode_column<S: LogicalSource>(
     Ok(match *codec {
         Codec::F64 => {
             let mut v = Vec::with_capacity(count);
-            for _ in 0..count {
-                v.push(f64::from_bits(ctx.take(s, field, 64)?));
+            for k in 0..count {
+                v.push(f64::from_bits(ctx.take(s, field, 64, first + k as u64)?));
             }
             FieldColumn::F64(v)
         }
         Codec::F32 => {
             let mut v = Vec::with_capacity(count);
-            for _ in 0..count {
-                v.push(f32::from_bits(ctx.take(s, field, 32)? as u32));
+            for k in 0..count {
+                v.push(f32::from_bits(ctx.take(s, field, 32, first + k as u64)? as u32));
             }
             FieldColumn::F32(v)
         }
         Codec::Int { minimum, maximum, width } => {
             let mut v = Vec::with_capacity(count);
             for k in 0..count {
-                let value = i128::from(minimum) + i128::from(ctx.take(s, field, width)?);
+                let value = i128::from(minimum) + i128::from(ctx.take(s, field, width, first + k as u64)?);
                 if value > i128::from(maximum) {
                     return Err(bad(s, k, "value_out_of_range"));
                 }
@@ -425,7 +434,7 @@ fn decode_column<S: LogicalSource>(
         Codec::Scaled { minimum, maximum, width, scale, offset } => {
             let mut c = ScaledColumn::with_capacity(count, scale, offset);
             for k in 0..count {
-                let raw = i128::from(minimum) + i128::from(ctx.take(s, field, width)?);
+                let raw = i128::from(minimum) + i128::from(ctx.take(s, field, width, first + k as u64)?);
                 if raw > i128::from(maximum) {
                     return Err(bad(s, k, "value_out_of_range"));
                 }
