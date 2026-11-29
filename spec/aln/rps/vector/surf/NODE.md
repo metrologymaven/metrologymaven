@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-align-solve]
+built_pr: 701
 satisfies: [REQ-ALN.RPS.VECTOR-001, REQ-ALN.RPS.VECTOR-002]
 covers: []
 depends_on: [ALN.RPS.VECTOR.LOOP, GEO.DIST, GEO.TYPES.MESH, GEO.FRAME.XFORM]
