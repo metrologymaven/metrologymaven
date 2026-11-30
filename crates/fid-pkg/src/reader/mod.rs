@@ -57,6 +57,7 @@ mod command;
 mod error;
 mod inflate;
 mod names;
+mod sha256x4;
 
 pub use command::{
     declarations, inspect, inspect_package, invoke_cli, invoke_mcp, CliOutput, FileOpener, HandleTable, InspectParams,
@@ -68,10 +69,10 @@ pub use error::{ReadError, LIMIT_REASONS, MALFORMED_REASONS};
 use crate::casefold::casefold;
 use crate::container::crc32_update;
 use crate::error::PkgError;
-use crate::manifest::{hash_bytes, Manifest, Member, MANIFEST_PATH, STATEMENT_PATH};
+use crate::manifest::{first_ascii_folder_conflict, hash_bytes, Manifest, Member, MANIFEST_PATH, STATEMENT_PATH};
 use crate::path::PkgPath;
 use fid_types::Digest;
-use inflate::Inflater;
+use inflate::{InflateScratch, Inflater};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
@@ -251,6 +252,13 @@ fn malformed(reason: &'static str, detail: impl Into<String>) -> ReadError {
 
 // ------------------------------------------------------------------ the reader
 
+/// Maximum per-entry uncompressed size buffered for 4-wide multi-buffer SHA-256 verification.
+const BATCH_ENTRY_MAX: u64 = 16 * 1024;
+/// Maximum total buffered bytes across one multi-buffer verification batch.
+const BATCH_ARENA_MAX: usize = 64 * 1024;
+/// Maximum entries queued in one multi-buffer verification batch.
+const BATCH_COUNT_MAX: usize = 64;
+
 /// An opened, structurally verified package. See the module documentation.
 pub struct PackageReader<R> {
     src: R,
@@ -263,6 +271,8 @@ pub struct PackageReader<R> {
     manifest_sha256: Digest,
     /// SHA-256 of `statement.json` as read at open, if present.
     statement_sha256: Option<Digest>,
+    /// Reusable bounded inflate buffers (never exceeds 64 KiB inbuf + KEEP+FLUSH+512 out).
+    scratch: InflateScratch,
 }
 
 impl<R> std::fmt::Debug for PackageReader<R> {
@@ -308,15 +318,60 @@ impl<R: Read + Seek> PackageReader<R> {
         check_names(&mut entries)?;
         check_layout(&mut src, &dir, &mut entries)?;
 
+        let mut scratch = InflateScratch::default();
         let max_values = limits
             .max_manifest_values
             .min(MANIFEST_HEADER_VALUES.saturating_add(MANIFEST_VALUES_PER_MEMBER.saturating_mul(dir.count)));
-        let (manifest, manifest_bytes) = load_manifest(&mut src, &entries, &limits, max_values)?;
+        let (manifest, manifest_bytes) = load_manifest(&mut src, &entries, &limits, max_values, &mut scratch)?;
         cross_check(&entries, &manifest)?;
+
+        let stmt_idx = entries.binary_search_by(|e| e.name.as_str().cmp(STATEMENT_PATH)).ok();
+        if let Some(si) = stmt_idx {
+            if let Some(se) = entries.get(si) {
+                if se.usize <= BATCH_ENTRY_MAX && manifest_bytes.len() <= BATCH_ARENA_MAX {
+                    let mut stmt_buf = Vec::with_capacity(se.usize as usize);
+                    let (decoded_len, decoded_crc) =
+                        decode_entry_no_hash(&mut src, se, limits.max_ratio, &mut scratch, &mut |chunk| {
+                            stmt_buf.extend_from_slice(chunk);
+                            Ok(())
+                        })?;
+                    if decoded_len != se.usize {
+                        return Err(malformed(
+                            "length",
+                            format!("{}: {} bytes, {} declared", se.name, decoded_len, se.usize),
+                        ));
+                    }
+                    if decoded_crc != se.crc {
+                        return Err(malformed("crc", se.name.clone()));
+                    }
+                    let mut digests = [Digest::from_bytes([0; 32]); 2];
+                    sha256x4::hash_batch(&[&manifest_bytes, &stmt_buf], &mut digests);
+                    return Ok(PackageReader {
+                        src,
+                        limits,
+                        entries,
+                        manifest,
+                        manifest_bytes,
+                        manifest_sha256: digests[0],
+                        statement_sha256: Some(digests[1]),
+                        scratch,
+                    });
+                }
+            }
+        }
+
         let manifest_sha256 = hash_bytes(&manifest_bytes);
-        let mut reader =
-            PackageReader { src, limits, entries, manifest, manifest_bytes, manifest_sha256, statement_sha256: None };
-        if let Some(i) = reader.find(STATEMENT_PATH) {
+        let mut reader = PackageReader {
+            src,
+            limits,
+            entries,
+            manifest,
+            manifest_bytes,
+            manifest_sha256,
+            statement_sha256: None,
+            scratch,
+        };
+        if let Some(i) = stmt_idx {
             reader.statement_sha256 = Some(reader.decode_checked(i, &mut |_| Ok(()))?);
         }
         Ok(reader)
@@ -376,8 +431,8 @@ impl<R: Read + Seek> PackageReader<R> {
         i: usize,
         out: &mut dyn FnMut(&[u8]) -> Result<(), ReadError>,
     ) -> Result<Digest, ReadError> {
-        let e = self.entries.get(i).ok_or_else(|| malformed("missing_member", "entry index"))?.clone();
-        let decoded = decode_entry(&mut self.src, &e, self.limits.max_ratio, out)?;
+        let e = self.entries.get(i).ok_or_else(|| malformed("missing_member", "entry index"))?;
+        let decoded = decode_entry(&mut self.src, e, self.limits.max_ratio, &mut self.scratch, out)?;
         match self.listed(&e.name) {
             Some(m) => {
                 if decoded.length != m.length {
@@ -405,7 +460,7 @@ impl<R: Read + Seek> PackageReader<R> {
             return Err(malformed("source_changed", format!("{} differs from the bytes read at open", e.name)));
         }
         if decoded.crc != e.crc {
-            return Err(malformed("crc", e.name));
+            return Err(malformed("crc", e.name.clone()));
         }
         Ok(decoded.sha256)
     }
@@ -516,19 +571,165 @@ impl<R: Read + Seek> PackageReader<R> {
     /// Verifies every manifest member (manifest order), then `statement.json`, then every
     /// signature entry, and returns the first error.
     pub fn verify_all(&mut self) -> Result<(), ReadError> {
-        for r in self.member_results() {
-            r?;
+        struct Pending {
+            entry_idx: usize,
+            listed_idx: Option<usize>,
+            start: usize,
+            end: usize,
+            crc: u32,
         }
-        let rest: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|e| e.name == STATEMENT_PATH || is_signature(&e.name))
-            .map(|e| e.name.clone())
-            .collect();
-        for name in rest {
-            self.verify_member(&name)?;
+
+        // Build exact verification order by index (zero path String clones).
+        let mut tasks: Vec<(usize, Option<usize>)> = Vec::with_capacity(self.entries.len());
+        for (mi, m) in self.manifest.members.iter().enumerate() {
+            let ei = self.find(m.path.as_str()).ok_or_else(|| malformed("missing_member", m.path.as_str()))?;
+            tasks.push((ei, Some(mi)));
         }
-        Ok(())
+        for (ei, e) in self.entries.iter().enumerate() {
+            if e.name == STATEMENT_PATH || is_signature(&e.name) {
+                tasks.push((ei, None));
+            }
+        }
+
+        let mut arena: Vec<u8> = Vec::new();
+        let mut pending: Vec<Pending> = Vec::new();
+        let mut digests: Vec<Digest> = Vec::new();
+
+        let flush_pending = |pending: &mut Vec<Pending>,
+                             arena: &mut Vec<u8>,
+                             digests: &mut Vec<Digest>,
+                             entries: &[Entry],
+                             manifest: &Manifest,
+                             manifest_sha256: Digest,
+                             statement_sha256: Option<Digest>|
+         -> Result<(), ReadError> {
+            if pending.is_empty() {
+                return Ok(());
+            }
+            digests.resize(pending.len(), Digest::from_bytes([0; 32]));
+            {
+                let slices: Vec<&[u8]> =
+                    pending.iter().map(|p| arena.get(p.start..p.end).unwrap_or_default()).collect();
+                sha256x4::hash_batch(&slices, digests);
+            }
+
+            for (p, &sha) in pending.iter().zip(digests.iter()) {
+                let e = entries.get(p.entry_idx).ok_or_else(|| malformed("missing_member", "entry index"))?;
+                if let Some(mi) = p.listed_idx {
+                    if let Some(m) = manifest.members.get(mi) {
+                        if sha != m.sha256 {
+                            return Err(ReadError::mismatch(&e.name, "sha256"));
+                        }
+                    }
+                }
+                let pinned = match e.name.as_str() {
+                    MANIFEST_PATH => Some(manifest_sha256),
+                    STATEMENT_PATH => statement_sha256,
+                    _ => None,
+                };
+                if pinned.is_some_and(|d| d != sha) {
+                    return Err(malformed("source_changed", format!("{} differs from the bytes read at open", e.name)));
+                }
+                if p.crc != e.crc {
+                    return Err(malformed("crc", e.name.clone()));
+                }
+            }
+            pending.clear();
+            arena.clear();
+            Ok(())
+        };
+
+        for (entry_idx, listed_idx) in tasks {
+            let declared_size = self.entries.get(entry_idx).map_or(0, |e| e.usize);
+            if declared_size > BATCH_ENTRY_MAX {
+                flush_pending(
+                    &mut pending,
+                    &mut arena,
+                    &mut digests,
+                    &self.entries,
+                    &self.manifest,
+                    self.manifest_sha256,
+                    self.statement_sha256,
+                )?;
+                self.check_entry(entry_idx, &mut |_| Ok(()))?;
+                continue;
+            }
+            let need = declared_size as usize;
+            if (arena.len().saturating_add(need) > BATCH_ARENA_MAX || pending.len() >= BATCH_COUNT_MAX)
+                && !pending.is_empty()
+            {
+                flush_pending(
+                    &mut pending,
+                    &mut arena,
+                    &mut digests,
+                    &self.entries,
+                    &self.manifest,
+                    self.manifest_sha256,
+                    self.statement_sha256,
+                )?;
+            }
+
+            let start = arena.len();
+            let decoded = {
+                let e = self.entries.get(entry_idx).ok_or_else(|| malformed("missing_member", "entry index"))?;
+                decode_entry_no_hash(&mut self.src, e, self.limits.max_ratio, &mut self.scratch, &mut |chunk| {
+                    arena.extend_from_slice(chunk);
+                    Ok(())
+                })
+            };
+            let (length, crc) = match decoded {
+                Ok(v) => v,
+                Err(err) => {
+                    // Check earlier pending entries first so first-error ordering matches sequential verify_all.
+                    arena.truncate(start);
+                    flush_pending(
+                        &mut pending,
+                        &mut arena,
+                        &mut digests,
+                        &self.entries,
+                        &self.manifest,
+                        self.manifest_sha256,
+                        self.statement_sha256,
+                    )?;
+                    return Err(err);
+                }
+            };
+            let len_err: Option<ReadError> = {
+                let e = self.entries.get(entry_idx).ok_or_else(|| malformed("missing_member", "entry index"))?;
+                match listed_idx.and_then(|mi| self.manifest.members.get(mi)) {
+                    Some(m) if length != m.length => Some(ReadError::mismatch(&e.name, "length")),
+                    None if length != e.usize => {
+                        Some(malformed("length", format!("{}: {} bytes, {} declared", e.name, length, e.usize)))
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(err) = len_err {
+                arena.truncate(start);
+                flush_pending(
+                    &mut pending,
+                    &mut arena,
+                    &mut digests,
+                    &self.entries,
+                    &self.manifest,
+                    self.manifest_sha256,
+                    self.statement_sha256,
+                )?;
+                return Err(err);
+            }
+            let end = arena.len();
+            pending.push(Pending { entry_idx, listed_idx, start, end, crc });
+        }
+
+        flush_pending(
+            &mut pending,
+            &mut arena,
+            &mut digests,
+            &self.entries,
+            &self.manifest,
+            self.manifest_sha256,
+            self.statement_sha256,
+        )
     }
 }
 
@@ -759,11 +960,31 @@ fn read_central<R: Read + Seek>(
     entries: &mut Vec<Entry>,
 ) -> Result<(), ReadError> {
     src.seek(SeekFrom::Start(dir.offset)).map_err(|e| io(&e))?;
-    let mut rd = BufReader::with_capacity(CHUNK, src.by_ref().take(dir.size));
+    if dir.size <= 4096 {
+        let len = dir.size as usize;
+        let mut stack = [0u8; 4096];
+        let slice = stack.get_mut(..len).unwrap_or_default();
+        cd_read(&mut src.by_ref().take(dir.size), slice)?;
+        return parse_central_stream(&mut std::io::Cursor::new(&*slice), dir, limits, manifest_cap, budget, entries);
+    }
+    let cd_buf = usize::try_from(dir.size).unwrap_or(CHUNK).clamp(1, CHUNK);
+    let mut rd = BufReader::with_capacity(cd_buf, src.by_ref().take(dir.size));
+    parse_central_stream(&mut rd, dir, limits, manifest_cap, budget, entries)
+}
+
+fn parse_central_stream<R: Read>(
+    rd: &mut R,
+    dir: &Directory,
+    limits: &Limits,
+    manifest_cap: u64,
+    budget: &mut Budget,
+    entries: &mut Vec<Entry>,
+) -> Result<(), ReadError> {
     let mut pos: u64 = 0;
+    let mut extra_buf: Vec<u8> = Vec::new();
     for _ in 0..dir.count {
         let mut h = [0u8; 46];
-        cd_read(&mut rd, &mut h)?;
+        cd_read(rd, &mut h)?;
         if le32(&h, 0) != SIG_CENTRAL {
             return Err(malformed("cd_signature", "bad central header signature"));
         }
@@ -790,11 +1011,16 @@ fn read_central<R: Read + Seek>(
             return Err(malformed("multi_disk", "an entry on another disk"));
         }
         let mut name_bytes = vec![0u8; usize::from(name_len)];
-        cd_read(&mut rd, &mut name_bytes)?;
-        let mut extra = vec![0u8; usize::from(extra_len)];
-        cd_read(&mut rd, &mut extra)?;
+        cd_read(rd, &mut name_bytes)?;
+        let extra_slice: &[u8] = if extra_len == 0 {
+            &[]
+        } else {
+            extra_buf.resize(usize::from(extra_len), 0);
+            cd_read(rd, &mut extra_buf)?;
+            &extra_buf
+        };
         pos += 46 + u64::from(name_len) + u64::from(extra_len);
-        let [usize, csize, offset, disk] = zip64_values(&extra, usize32, csize32, off32, disk16)?;
+        let [usize, csize, offset, disk] = zip64_values(extra_slice, usize32, csize32, off32, disk16)?;
         if disk != 0 {
             return Err(malformed("multi_disk", "an entry on another disk"));
         }
@@ -842,6 +1068,13 @@ fn check_names(entries: &mut [Entry]) -> Result<(), ReadError> {
             }
         }
     }
+    let all_ascii_lower = entries.iter().all(|e| !e.name.bytes().any(|b| b >= 0x80 || b.is_ascii_uppercase()));
+    if all_ascii_lower {
+        if let Some(a) = first_ascii_folder_conflict(entries, |e| e.name.as_bytes()) {
+            return Err(malformed("path_conflict", format!("{:?} is also a folder", a.name)));
+        }
+        return Ok(());
+    }
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for e in entries.iter() {
         if let Some(other) = folded.insert(casefold(&e.name), &e.name) {
@@ -850,9 +1083,17 @@ fn check_names(entries: &mut [Entry]) -> Result<(), ReadError> {
     }
     // One range query per key: the first key at or after `<key>/` shows whether any key is
     // below it.
+    let mut below = String::new();
     for (key, name) in &folded {
-        let below = format!("{key}/");
-        if folded.range(below.clone()..).next().is_some_and(|(k, _)| k.starts_with(&below)) {
+        below.clear();
+        below.reserve(key.len() + 1);
+        below.push_str(key);
+        below.push('/');
+        if folded
+            .range::<str, _>((std::ops::Bound::Included(below.as_str()), std::ops::Bound::Unbounded))
+            .next()
+            .is_some_and(|(k, _)| k.starts_with(below.as_str()))
+        {
             return Err(malformed("path_conflict", format!("{name:?} is also a folder")));
         }
     }
@@ -918,8 +1159,16 @@ fn check_local<R: Read + Seek>(src: &mut R, e: &Entry) -> Result<u64, ReadError>
     if name_len != e.name.len() {
         return Err(mismatch("name length"));
     }
-    let mut rest = vec![0u8; name_len + extra_len];
-    read_full(src, &mut rest)?;
+    let rest_len = name_len + extra_len;
+    let mut stack_buf = [0u8; 256];
+    let mut heap_buf = Vec::new();
+    let rest: &mut [u8] = if let Some(s) = stack_buf.get_mut(..rest_len) {
+        s
+    } else {
+        heap_buf.resize(rest_len, 0);
+        &mut heap_buf
+    };
+    read_full(src, rest)?;
     if rest.get(..name_len) != Some(e.name.as_bytes()) {
         return Err(mismatch("name"));
     }
@@ -943,16 +1192,17 @@ fn check_local<R: Read + Seek>(src: &mut R, e: &Entry) -> Result<u64, ReadError>
 
 // ------------------------------------------------------------------ members
 
-/// Decodes one entry, feeding every chunk to `out` after the size and ratio caps passed.
-fn decode_entry<R: Read + Seek>(
+/// Decodes one entry with size, ratio and CRC checks (without computing SHA-256), feeding
+/// every chunk to `out` after the size and ratio caps pass. Returns `(length, crc32)`.
+fn decode_entry_no_hash<R: Read + Seek>(
     src: &mut R,
     e: &Entry,
     max_ratio: u64,
+    scratch: &mut InflateScratch,
     out: &mut dyn FnMut(&[u8]) -> Result<(), ReadError>,
-) -> Result<Decoded, ReadError> {
+) -> Result<(u64, u32), ReadError> {
     src.seek(SeekFrom::Start(e.data_start)).map_err(|err| io(&err))?;
     let mut input = src.by_ref().take(e.csize);
-    let mut hasher = Sha256::new();
     let mut crc = 0u32;
     let mut total: u64 = 0;
     let deflate = e.method == METHOD_DEFLATE;
@@ -966,14 +1216,14 @@ fn decode_entry<R: Read + Seek>(
             if deflate && total > max_ratio.saturating_mul(consumed.max(1)) {
                 return Err(ReadError::limit("ratio", format!("{}: above {max_ratio}:1", e.name)));
             }
-            hasher.update(chunk);
             crc = crc32_update(crc, chunk);
             out(chunk)
         };
         if deflate {
-            Inflater::new(&mut input).run(&mut sink)?;
+            Inflater::run_with_scratch(&mut input, e.csize, e.usize, scratch, &mut sink)?;
         } else {
-            let mut buf = vec![0u8; CHUNK];
+            let buf_len = usize::try_from(e.csize).unwrap_or(CHUNK).clamp(1, CHUNK);
+            let mut buf = vec![0u8; buf_len];
             let mut read: u64 = 0;
             while read < e.csize {
                 let n = match input.read(&mut buf) {
@@ -987,7 +1237,23 @@ fn decode_entry<R: Read + Seek>(
             }
         }
     }
-    Ok(Decoded { length: total, sha256: Digest::from_bytes(hasher.finalize().into()), crc })
+    Ok((total, crc))
+}
+
+/// Decodes one entry, feeding every chunk to `out` after the size and ratio caps passed.
+fn decode_entry<R: Read + Seek>(
+    src: &mut R,
+    e: &Entry,
+    max_ratio: u64,
+    scratch: &mut InflateScratch,
+    out: &mut dyn FnMut(&[u8]) -> Result<(), ReadError>,
+) -> Result<Decoded, ReadError> {
+    let mut hasher = Sha256::new();
+    let (length, crc) = decode_entry_no_hash(src, e, max_ratio, scratch, &mut |chunk| {
+        hasher.update(chunk);
+        out(chunk)
+    })?;
+    Ok(Decoded { length, sha256: Digest::from_bytes(hasher.finalize().into()), crc })
 }
 
 fn load_manifest<R: Read + Seek>(
@@ -995,6 +1261,7 @@ fn load_manifest<R: Read + Seek>(
     entries: &[Entry],
     limits: &Limits,
     max_values: u64,
+    scratch: &mut InflateScratch,
 ) -> Result<(Manifest, Vec<u8>), ReadError> {
     let i = entries
         .binary_search_by(|e| e.name.as_str().cmp(MANIFEST_PATH))
@@ -1007,17 +1274,20 @@ fn load_manifest<R: Read + Seek>(
         ));
     }
     let mut buf: Vec<u8> = Vec::with_capacity(usize::try_from(e.usize).unwrap_or(0));
-    let decoded = decode_entry(src, e, limits.max_ratio, &mut |chunk| {
+    let (length, crc) = decode_entry_no_hash(src, e, limits.max_ratio, scratch, &mut |chunk| {
         buf.extend_from_slice(chunk);
         Ok(())
     })?;
-    if decoded.length != e.usize {
-        return Err(malformed("length", format!("manifest.json: {} bytes, {} declared", decoded.length, e.usize)));
+    if length != e.usize {
+        return Err(malformed("length", format!("manifest.json: {} bytes, {} declared", length, e.usize)));
     }
-    if decoded.crc != e.crc {
+    if crc != e.crc {
         return Err(malformed("crc", MANIFEST_PATH));
     }
     let max_elements = usize::try_from(max_values).unwrap_or(usize::MAX);
+    if let Some(manifest) = Manifest::try_parse_canonical(&buf, max_elements) {
+        return Ok((manifest, buf));
+    }
     let root = fid_canon::parse_with_budget(&buf, fid_canon::MAX_INPUT_BYTES, MANIFEST_MAX_DEPTH, max_elements)
         .map_err(|err| match err {
             fid_canon::CanonError::InputLimit => ReadError::limit(
@@ -1109,5 +1379,137 @@ mod tests {
         assert_eq!(s.read(&mut buf).unwrap(), 2);
         assert_eq!(s.read(&mut buf).unwrap(), 0);
         assert_eq!((s.path(), s.len(), s.is_empty()), ("results/a", 6, false));
+    }
+
+    #[test]
+    fn verify_all_batched_preserves_manifest_order_first_error() {
+        use crate::{build_package, EvidenceTier, MemberInput, PackageInput};
+        // Two stored members (raw bytes visible in container) plus one deflate member.
+        let built = build_package(&PackageInput {
+            created_by: "batch-order-test".into(),
+            evidence_tier: EvidenceTier::Results,
+            profile_digest: Digest::from_bytes([0x11; 32]),
+            kernel_manifest_digest: Digest::from_bytes([0x22; 32]),
+            result_count: 1,
+            members: vec![
+                MemberInput {
+                    path: PkgPath::parse("points/a.png").unwrap(),
+                    media_type: "image/png".into(),
+                    body: b"AAAA_FIRST_MEMBER_BODY".to_vec(),
+                },
+                MemberInput {
+                    path: PkgPath::parse("points/b.png").unwrap(),
+                    media_type: "image/png".into(),
+                    body: b"BBBB_SECOND_MEMBER_BODY".to_vec(),
+                },
+                MemberInput {
+                    path: PkgPath::parse("results/c.json").unwrap(),
+                    media_type: "application/json".into(),
+                    body: br#"{"ok":true,"items":[1,2,3,4,5]}"#.to_vec(),
+                },
+            ],
+        })
+        .unwrap();
+
+        // Corrupt member 0 (points/a.png -> sha256 mismatch) AND member 2 (results/c.json -> deflate error):
+        // verify_all MUST report points/a.png's sha256 mismatch first, matching sequential manifest order.
+        let mut tampered = built.container.clone();
+        let p0 = tampered.windows(22).position(|w| w == b"AAAA_FIRST_MEMBER_BODY").unwrap();
+        tampered[p0] ^= 0x01;
+        let name2 = b"results/c.json";
+        let lfh2 = tampered
+            .windows(30 + name2.len())
+            .position(|w| w.starts_with(&SIG_LOCAL.to_le_bytes()) && &w[30..] == name2)
+            .unwrap();
+        tampered[lfh2 + 30 + name2.len()] ^= 0x07; // corrupt BTYPE of results/c.json
+
+        let mut r = PackageReader::open(std::io::Cursor::new(&tampered)).unwrap();
+        let err = r.verify_all().unwrap_err();
+        assert_eq!(err, ReadError::DigestMismatch { path: "points/a.png".into(), reason: "sha256" });
+    }
+
+    #[test]
+    fn open_rejects_conout_device_name() {
+        use crate::{build_package, EvidenceTier, MemberInput, PackageInput};
+        let built = build_package(&PackageInput {
+            created_by: "conout-test".into(),
+            evidence_tier: EvidenceTier::Results,
+            profile_digest: Digest::from_bytes([0x11; 32]),
+            kernel_manifest_digest: Digest::from_bytes([0x22; 32]),
+            result_count: 1,
+            members: vec![MemberInput {
+                path: PkgPath::parse("results/CONOUT$.json").unwrap(),
+                media_type: "application/json".into(),
+                body: b"[]".to_vec(),
+            }],
+        })
+        .unwrap();
+        let err = PackageReader::open(std::io::Cursor::new(&built.container)).unwrap_err();
+        assert_eq!(err.reason(), "windows_name");
+    }
+
+    #[test]
+    fn check_names_ascii_folder_conflict_edge_cases() {
+        let mk = |paths: &[&str]| -> Vec<Entry> {
+            paths
+                .iter()
+                .map(|&name| Entry {
+                    name: name.into(),
+                    method: METHOD_STORED,
+                    flags: FLAG_UTF8,
+                    needed: 20,
+                    time: 0,
+                    date: 0,
+                    crc: 0,
+                    csize: 0,
+                    usize: 0,
+                    offset: 0,
+                    data_start: 0,
+                })
+                .collect()
+        };
+
+        // Intervening '-' and '.' sort before '/' -> must detect conflict on "results/a".
+        let mut with_conflict = mk(&["results/a", "results/a-b", "results/a.json", "results/a/x", "results/a0"]);
+        let err = check_names(&mut with_conflict).unwrap_err();
+        assert_eq!(err.reason(), "path_conflict");
+        assert!(err.to_string().contains("\"results/a\" is also a folder"), "{err}");
+
+        // Without "results/a/x", intervening '-' and '.' must pass.
+        let mut ok_entries = mk(&["results/a", "results/a-b", "results/a.json", "results/a0"]);
+        assert!(check_names(&mut ok_entries).is_ok());
+
+        // Multi-conflict ordering must report "results/a" first (matching BTreeMap order).
+        let mut multi = mk(&["results/a", "results/a-b", "results/a-b/c", "results/a/x"]);
+        let err = check_names(&mut multi).unwrap_err();
+        assert_eq!(err.reason(), "path_conflict");
+        assert!(err.to_string().contains("\"results/a\" is also a folder"), "{err}");
+
+        // Nested prefix chains ('a' > '/' and '-' < '/') complete cleanly with no conflict.
+        for ch in ['a', '-'] {
+            let mut entries: Vec<Entry> = (1..=1000)
+                .map(|len| {
+                    let mut name = String::with_capacity(8 + len);
+                    name.push_str("results/");
+                    for _ in 0..len {
+                        name.push(ch);
+                    }
+                    Entry {
+                        name,
+                        method: METHOD_STORED,
+                        flags: FLAG_UTF8,
+                        needed: 20,
+                        time: 0,
+                        date: 0,
+                        crc: 0,
+                        csize: 0,
+                        usize: 0,
+                        offset: 0,
+                        data_start: 0,
+                    }
+                })
+                .collect();
+            assert!(check_names(&mut entries).is_ok(), "chain {ch:?}");
+        }
     }
 }

@@ -158,6 +158,52 @@ pub fn check_media_type(s: &str) -> Result<(), PkgError> {
     }
 }
 
+/// Returns `true` iff `bp < ap ++ [b'/']` in lexicographical byte order, without allocation.
+#[inline]
+fn lt_slash_prefix(bp: &[u8], ap: &[u8]) -> bool {
+    match bp.get(..ap.len()) {
+        Some(head) => match head.cmp(ap) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => bp.get(ap.len()).is_none_or(|&c| c < b'/'),
+        },
+        None => bp < ap,
+    }
+}
+
+/// Finds the first element in a strictly ascending lowercase-ASCII slice whose path is also a
+/// folder (`"<path>/"`) of a later element, in `O(N)` typical / `O(N log N)` worst-case time
+/// and zero heap allocations.
+pub(crate) fn first_ascii_folder_conflict<T>(items: &[T], path_bytes: impl Fn(&T) -> &[u8]) -> Option<&T> {
+    for (i, a) in items.iter().enumerate() {
+        let ap = path_bytes(a);
+        let tail = items.get(i + 1..).unwrap_or_default();
+        let Some(first) = tail.first() else {
+            continue;
+        };
+        let fp = path_bytes(first);
+        if !fp.starts_with(ap) {
+            continue;
+        }
+        match fp.get(ap.len()) {
+            Some(&b'/') => return Some(a),
+            Some(&c) if c > b'/' => continue,
+            _ => {}
+        }
+        // `fp` starts with `ap` and its next byte is `< b'/'` (e.g. `'-'`, `'.'`); binary-search
+        // the remainder of `tail` for the first entry `>= ap ++ "/"` without allocating.
+        let rest = tail.get(1..).unwrap_or_default();
+        let pos = rest.partition_point(|b| lt_slash_prefix(path_bytes(b), ap));
+        if let Some(cand) = rest.get(pos) {
+            let cp = path_bytes(cand);
+            if cp.starts_with(ap) && cp.get(ap.len()) == Some(&b'/') {
+                return Some(a);
+            }
+        }
+    }
+    None
+}
+
 /// Order and uniqueness of manifest members: strictly increasing by path bytes
 /// ([`PkgError::DuplicatePath`] for a repeat, [`PkgError::SchemaInvalid`] for disorder), and
 /// no two member paths collide on a case-insensitive file system: paths that differ only by
@@ -167,6 +213,7 @@ pub fn check_media_type(s: &str) -> Result<(), PkgError> {
 /// table, applied to the whole path, so final and medial sigma, long s and `s`, and sharp s
 /// and `ss` collide.
 pub fn check_members(members: &[Member]) -> Result<(), PkgError> {
+    let mut all_ascii_lower = true;
     for pair in members.windows(2) {
         if let [a, b] = pair {
             if a.path == b.path {
@@ -177,6 +224,20 @@ pub fn check_members(members: &[Member]) -> Result<(), PkgError> {
             }
         }
     }
+    for m in members {
+        if m.path.as_str().bytes().any(|b| b >= 0x80 || b.is_ascii_uppercase()) {
+            all_ascii_lower = false;
+            break;
+        }
+    }
+    if all_ascii_lower {
+        // Sorted lowercase ASCII paths are already in exact casefold order; check folder prefix
+        // collisions without allocating a BTreeMap or folded strings.
+        if let Some(a) = first_ascii_folder_conflict(members, |m| m.path.as_str().as_bytes()) {
+            return Err(PkgError::duplicate(a.path.as_str()));
+        }
+        return Ok(());
+    }
     let mut folded: BTreeMap<String, &str> = BTreeMap::new();
     for m in members {
         let p = m.path.as_str();
@@ -186,9 +247,17 @@ pub fn check_members(members: &[Member]) -> Result<(), PkgError> {
     }
     // One range query per key: the first key after `<key>/` shows whether `key` is a folder
     // of another path.
+    let mut below = String::new();
     for (f, p) in &folded {
-        let below = format!("{f}/");
-        if folded.range(below.clone()..).next().is_some_and(|(k, _)| k.starts_with(&below)) {
+        below.clear();
+        below.reserve(f.len() + 1);
+        below.push_str(f);
+        below.push('/');
+        if folded
+            .range::<str, _>((std::ops::Bound::Included(below.as_str()), std::ops::Bound::Unbounded))
+            .next()
+            .is_some_and(|(k, _)| k.starts_with(below.as_str()))
+        {
             return Err(PkgError::duplicate(p));
         }
     }
@@ -276,11 +345,11 @@ impl Manifest {
         }
         let format_version = SemVer::parse(get_str(o, "format_version")?)?;
         check_compatible(&format_version)?;
-        let mut members = Vec::new();
         let list = match o.get("members") {
             Some(CValue::Arr(a)) => a,
             _ => return Err(PkgError::schema("members: missing or not an array")),
         };
+        let mut members = Vec::with_capacity(list.len());
         for item in list {
             let m = as_obj(item, "member")?;
             members.push(Member {
@@ -301,6 +370,109 @@ impl Manifest {
         };
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// Zero-tree fast-path parser for canonical `manifest.json` written in exact RFC 8785 key
+    /// order with no whitespace, no extra keys and no JSON backslash escapes. Returns `None`
+    /// on any deviation (including errors, budget overruns, future minor-version fields, or
+    /// escapes) so the caller falls back to `fid_canon::parse_with_budget` + [`Manifest::from_value`].
+    pub(crate) fn try_parse_canonical(bytes: &[u8], max_elements: usize) -> Option<Manifest> {
+        if bytes.len() > fid_canon::MAX_INPUT_BYTES {
+            return None;
+        }
+        let text = std::str::from_utf8(bytes).ok()?;
+        let b = text.as_bytes();
+        let mut pos = 0usize;
+
+        let eat = |pos: &mut usize, lit: &[u8]| -> Option<()> {
+            if b.get(*pos..)?.starts_with(lit) {
+                *pos += lit.len();
+                Some(())
+            } else {
+                None
+            }
+        };
+        let eat_plain_str = |pos: &mut usize| -> Option<&str> {
+            if b.get(*pos) != Some(&b'"') {
+                return None;
+            }
+            *pos += 1;
+            let start = *pos;
+            while let Some(&c) = b.get(*pos) {
+                if c == b'"' {
+                    let s = text.get(start..*pos)?;
+                    *pos += 1;
+                    return Some(s);
+                }
+                if c == b'\\' || c < 0x20 {
+                    return None;
+                }
+                *pos += 1;
+            }
+            None
+        };
+
+        // Root object (1) + 7 root keys (7) + 6 scalar values + 1 members array = 15 elements.
+        let mut elements = 15usize;
+        if elements > max_elements {
+            return None;
+        }
+        eat(&mut pos, b"{\"created_by\":")?;
+        let created_by = eat_plain_str(&mut pos)?;
+        eat(&mut pos, b",\"evidence_tier\":")?;
+        let evidence_tier = EvidenceTier::parse(eat_plain_str(&mut pos)?).ok()?;
+        eat(&mut pos, b",\"format\":")?;
+        let format = eat_plain_str(&mut pos)?;
+        if format != FORMAT_NAME {
+            return None;
+        }
+        eat(&mut pos, b",\"format_version\":")?;
+        let format_version = SemVer::parse(eat_plain_str(&mut pos)?).ok()?;
+        check_compatible(&format_version).ok()?;
+        eat(&mut pos, b",\"kernel_manifest_digest\":")?;
+        let kernel_manifest_digest = parse_digest(eat_plain_str(&mut pos)?, "kernel_manifest_digest").ok()?;
+        eat(&mut pos, b",\"members\":[")?;
+        let mut members = Vec::new();
+        if b.get(pos) != Some(&b']') {
+            loop {
+                elements = elements.checked_add(9)?;
+                if elements > max_elements {
+                    return None;
+                }
+                eat(&mut pos, b"{\"length\":")?;
+                let length = parse_length(eat_plain_str(&mut pos)?).ok()?;
+                eat(&mut pos, b",\"media_type\":")?;
+                let media_type = eat_plain_str(&mut pos)?;
+                eat(&mut pos, b",\"path\":")?;
+                let path = PkgPath::parse(eat_plain_str(&mut pos)?).ok()?;
+                eat(&mut pos, b",\"sha256\":")?;
+                let sha256 = parse_hex_digest(eat_plain_str(&mut pos)?).ok()?;
+                eat(&mut pos, b"}")?;
+                members.push(Member { path, media_type: media_type.to_string(), length, sha256 });
+                match b.get(pos) {
+                    Some(&b',') => pos += 1,
+                    Some(&b']') => break,
+                    _ => return None,
+                }
+            }
+        }
+        eat(&mut pos, b"],\"profile_digest\":")?;
+        let profile_digest = parse_digest(eat_plain_str(&mut pos)?, "profile_digest").ok()?;
+        eat(&mut pos, b"}")?;
+        if pos != b.len() {
+            return None;
+        }
+        let manifest = Manifest {
+            format: format.to_string(),
+            format_version,
+            created_by: created_by.to_string(),
+            evidence_tier,
+            profile_digest,
+            kernel_manifest_digest,
+            members,
+        };
+        manifest.validate().ok()?;
+        Some(manifest)
     }
 }
 
@@ -327,9 +499,27 @@ fn parse_length(v: &str) -> Result<u64, PkgError> {
     v.parse::<u64>().map_err(|_| PkgError::schema(format!("length: out of range: {v:?}")))
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
 fn parse_hex_digest(hex: &str) -> Result<Digest, PkgError> {
-    Digest::parse(&format!("sha256:{hex}"))
-        .map_err(|_| PkgError::schema(format!("sha256: not 64 lowercase hex: {hex:?}")))
+    let raw = hex.as_bytes();
+    if raw.len() != 64 {
+        return Err(PkgError::schema(format!("sha256: not 64 lowercase hex: {hex:?}")));
+    }
+    let mut bytes = [0u8; 32];
+    for (slot, pair) in bytes.iter_mut().zip(raw.chunks_exact(2)) {
+        let (Some(hi), Some(lo)) = (hex_nibble(pair[0]), hex_nibble(pair[1])) else {
+            return Err(PkgError::schema(format!("sha256: not 64 lowercase hex: {hex:?}")));
+        };
+        *slot = (hi << 4) | lo;
+    }
+    Ok(Digest::from_bytes(bytes))
 }
 
 fn parse_digest(v: &str, key: &str) -> Result<Digest, PkgError> {
@@ -483,6 +673,95 @@ mod tests {
         assert_eq!(parse_length("18446744073709551615"), Ok(u64::MAX));
         for bad in ["", "01", "-1", "1.0", "18446744073709551616", " 1"] {
             assert!(parse_length(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn try_parse_canonical_matches_full_parser_and_falls_back_safely() {
+        let m = Manifest {
+            format: FORMAT_NAME.into(),
+            format_version: SemVer::new(1, 0, 0),
+            created_by: "test-writer".into(),
+            evidence_tier: EvidenceTier::Points,
+            profile_digest: hash_bytes(b"profile"),
+            kernel_manifest_digest: hash_bytes(b"kernel"),
+            members: vec![
+                Member {
+                    path: PkgPath::parse("points/a.bin").unwrap(),
+                    media_type: "application/octet-stream".into(),
+                    length: 3,
+                    sha256: hash_bytes(b"abc"),
+                },
+                Member {
+                    path: PkgPath::parse("results/records.json").unwrap(),
+                    media_type: "application/json".into(),
+                    length: 2,
+                    sha256: hash_bytes(b"[]"),
+                },
+            ],
+        };
+        let bytes = m.to_canonical_bytes().unwrap();
+        // Fast path matches full Manifest::parse identically.
+        assert_eq!(Manifest::try_parse_canonical(&bytes, 100), Some(m.clone()));
+        assert_eq!(Manifest::parse(&bytes).unwrap(), m);
+        // Budget exceeded -> None (triggers full parser's manifest_budget error).
+        assert_eq!(Manifest::try_parse_canonical(&bytes, 32), None); // 15 + 2*9 = 33 > 32
+        assert_eq!(Manifest::try_parse_canonical(&bytes, 33), Some(m));
+        // Escaped created_by -> None (falls back to full parser).
+        let escaped = String::from_utf8(bytes.clone()).unwrap().replace("test-writer", r#"test\"writer"#);
+        assert_eq!(Manifest::try_parse_canonical(escaped.as_bytes(), 100), None);
+        assert!(Manifest::parse(escaped.as_bytes()).is_ok());
+        // Extra field or unsupported major -> None (falls back to full parser).
+        let v2 = String::from_utf8(bytes.clone()).unwrap().replace("1.0.0", "2.0.0");
+        assert_eq!(Manifest::try_parse_canonical(v2.as_bytes(), 100), None);
+        let extra = format!("{{\"extra\":1,{}}}", &String::from_utf8(bytes).unwrap()[1..]);
+        assert_eq!(Manifest::try_parse_canonical(extra.as_bytes(), 100), None);
+    }
+
+    #[test]
+    fn lt_slash_prefix_boundaries() {
+        let ap = b"a";
+        for less in [&b""[..], b"a", b"a-", b"a."] {
+            assert!(lt_slash_prefix(less, ap), "expected {less:?} < a/");
+        }
+        for ge in [&b"a/"[..], b"a/x", b"a0", b"b"] {
+            assert!(!lt_slash_prefix(ge, ap), "expected {ge:?} >= a/");
+        }
+        assert!(lt_slash_prefix(b"0", b"ab"));
+        assert!(lt_slash_prefix(b"a", b"ab"));
+        assert!(!lt_slash_prefix(b"z", b"ab"));
+    }
+
+    #[test]
+    fn ascii_folder_conflict_intervening_bytes_and_ordering() {
+        // Intervening '-' (0x2D) and '.' (0x2E) sort before '/' (0x2F).
+        let err = check_members(&members(&["results/a", "results/a-b", "results/a.json", "results/a/x", "results/a0"]))
+            .unwrap_err();
+        assert_eq!(err, PkgError::duplicate("results/a"));
+
+        // Without "results/a/x", intervening '-' and '.' are valid.
+        assert!(check_members(&members(&["results/a", "results/a-b", "results/a.json", "results/a0"])).is_ok());
+
+        // Multi-conflict ordering reports the earliest path in UTF-8 / BTreeMap order.
+        let err = check_members(&members(&["results/a", "results/a-b", "results/a-b/c", "results/a/x"])).unwrap_err();
+        assert_eq!(err, PkgError::duplicate("results/a"));
+    }
+
+    #[test]
+    fn ascii_folder_conflict_nested_prefix_chains() {
+        // Both 'a'-chain (> '/') and '-'-chain (< '/') must complete cleanly with zero conflict.
+        for ch in ['a', '-'] {
+            let mut paths = Vec::with_capacity(1000);
+            for len in 1..=1000 {
+                let mut s = String::with_capacity(8 + len);
+                s.push_str("results/");
+                for _ in 0..len {
+                    s.push(ch);
+                }
+                paths.push(s);
+            }
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            assert!(check_members(&members(&refs)).is_ok(), "chain {ch:?}");
         }
     }
 }

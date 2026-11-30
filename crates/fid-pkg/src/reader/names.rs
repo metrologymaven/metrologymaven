@@ -37,24 +37,39 @@ fn invisible(c: char) -> bool {
 
 /// Checks one entry name; the error is the reason tag.
 pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
-    for c in name.chars() {
-        if c.is_control() {
-            return Err("control_char");
+    if name.is_ascii() {
+        let mut has_colon = false;
+        for &b in name.as_bytes() {
+            if b < 0x20 || b == 0x7f {
+                return Err("control_char");
+            }
+            if b == b':' {
+                has_colon = true;
+            }
         }
-        if c.is_ascii() {
-            continue;
+        if has_colon {
+            return Err("windows_name");
         }
-        if SLASH_LIKE.contains(&c) || invisible(c) {
-            return Err("lookalike");
+    } else {
+        for c in name.chars() {
+            if c.is_control() {
+                return Err("control_char");
+            }
+            if c.is_ascii() {
+                continue;
+            }
+            if SLASH_LIKE.contains(&c) || invisible(c) {
+                return Err("lookalike");
+            }
+            let mut hit = false;
+            decompose_compatible(c, |d| hit |= matches!(d, '/' | '\\' | '.' | ':'));
+            if hit {
+                return Err("lookalike");
+            }
         }
-        let mut hit = false;
-        decompose_compatible(c, |d| hit |= matches!(d, '/' | '\\' | '.' | ':'));
-        if hit {
-            return Err("lookalike");
+        if name.contains(':') {
+            return Err("windows_name");
         }
-    }
-    if name.contains(':') {
-        return Err("windows_name");
     }
     for seg in name.split('/') {
         if seg.ends_with('.') || seg.ends_with(' ') || is_device(seg) {
@@ -67,14 +82,26 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
 /// Whether a segment's stem is a Windows device name.
 fn is_device(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or_default().trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    match upper.as_str() {
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
-        _ => {
-            let rest = upper.strip_prefix("COM").or_else(|| upper.strip_prefix("LPT"));
-            matches!(rest, Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}"))
-        }
+    if stem.len() < 3 || stem.len() > 7 {
+        return false;
     }
+    if stem.eq_ignore_ascii_case("CON")
+        || stem.eq_ignore_ascii_case("PRN")
+        || stem.eq_ignore_ascii_case("AUX")
+        || stem.eq_ignore_ascii_case("NUL")
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
+    {
+        return true;
+    }
+    let Some(prefix) = stem.get(..3) else {
+        return false;
+    };
+    if prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT") {
+        let rest = stem.get(3..).unwrap_or_default();
+        return matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "\u{b9}" | "\u{b2}" | "\u{b3}");
+    }
+    false
 }
 
 #[cfg(test)]
@@ -95,6 +122,8 @@ mod tests {
             "results/a.b.c",
             "results/.hidden",
             "results/ a",
+            "results/conoutx.json",
+            "results/conout$x",
         ] {
             assert_eq!(check_name(ok), Ok(()), "{ok:?}");
         }
@@ -132,6 +161,15 @@ mod tests {
             ("results/com\u{b9}.json", "windows_name"),
             ("results/Com1 .txt", "windows_name"),
             ("results/conin$", "windows_name"),
+            ("results/conout$", "windows_name"),
+            ("results/CONOUT$.json", "windows_name"),
+            ("results/ConOut$ .txt", "windows_name"),
+            ("conout$/x.json", "windows_name"),
+            ("results/com\u{b2}.json", "windows_name"),
+            ("results/com\u{b3}", "windows_name"),
+            ("results/lpt\u{b9}.json", "windows_name"),
+            ("results/lpt\u{b2}.json", "windows_name"),
+            ("results/lpt\u{b3}", "windows_name"),
             ("nul/x.json", "windows_name"),
         ] {
             assert_eq!(check_name(name), Err(why), "{name:?}");

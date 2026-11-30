@@ -8,9 +8,10 @@
 //! every entry and the end record ([`Zip64::Always`]).
 //!
 //! The method comes from the media type alone ([`method_for_media_type`]): stored (0) for
-//! already-compressed types, deflate (8) otherwise. Deflate output is made of RFC 1951
-//! stored blocks (no Huffman coding), so it is the same bytes on every platform and every
-//! deflate reader inflates it.
+//! already-compressed types, deflate (8) otherwise. Deflate output uses a deterministic
+//! pure-Rust RFC 1951 `BTYPE=01` Fixed-Huffman + greedy LZ77 encoder (falling back to
+//! `BTYPE=00` stored blocks whenever compressed output would not shrink the entry), so it
+//! produces the exact same bytes on every platform and every RFC 1951 reader inflates it.
 
 use crate::error::PkgError;
 use crate::manifest::{
@@ -57,7 +58,7 @@ const STORED_BLOCK_MAX: usize = 0xFFFF;
 pub enum Method {
     /// Method 0.
     Stored,
-    /// Method 8, written as stored deflate blocks.
+    /// Method 8, deterministic RFC 1951 Fixed-Huffman + LZ77 (with stored-block fallback).
     Deflate,
 }
 
@@ -226,7 +227,7 @@ fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
         let name_len = u16::try_from(name.len()).map_err(|_| PkgError::bad_path(e.name, "too_long"))?;
         let comp: Cow<'_, [u8]> = match e.method {
             Method::Stored => Cow::Borrowed(e.data),
-            Method::Deflate => Cow::Owned(stored_deflate(e.data)),
+            Method::Deflate => Cow::Owned(deflate_fixed(e.data)),
         };
         let crc = crc32(e.data);
         let size = e.data.len() as u64;
@@ -326,6 +327,272 @@ fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
     Ok(out)
 }
 
+// ------------------------------------------------------------------ deterministic deflate
+
+const LZ_WINDOW: usize = 32_768;
+const LZ_WINDOW_MASK: usize = LZ_WINDOW - 1;
+const LZ_HASH_SIZE: usize = 4_096;
+const LZ_CHAIN_LIMIT: usize = 16;
+const LZ_MIN_MATCH: usize = 3;
+const LZ_MAX_MATCH: usize = 258;
+const LZ_NONE: u32 = u32::MAX;
+const LZ_HASH_MULT: u32 = 0x1E35_A7BD;
+
+const LBASE: [u16; 29] =
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEXT: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DBASE: [u16; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+    8193, 12289, 16385, 24577,
+];
+const DEXT: [u8; 30] =
+    [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+const fn reverse_bits(mut v: u32, bits: u32) -> u32 {
+    let mut rev = 0u32;
+    let mut i = 0;
+    while i < bits {
+        rev = (rev << 1) | (v & 1);
+        v >>= 1;
+        i += 1;
+    }
+    rev
+}
+
+/// Compile-time RFC 1951 Fixed-Huffman literal/length codes (0..=285), bit-reversed for
+/// LSB-first packing. Each entry holds `(rev_code << 4) | bit_len`.
+const FIXED_LIT_CODES: [u16; 286] = build_fixed_lit_codes();
+
+const fn build_fixed_lit_codes() -> [u16; 286] {
+    let mut table = [0u16; 286];
+    let mut sym = 0u32;
+    while sym < 286 {
+        let (code, len): (u32, u32) = if sym <= 143 {
+            (0x30 + sym, 8)
+        } else if sym <= 255 {
+            (0x190 + (sym - 144), 9)
+        } else if sym <= 279 {
+            (sym - 256, 7)
+        } else {
+            (0xC0 + (sym - 280), 8)
+        };
+        table[sym as usize] = ((reverse_bits(code, len) as u16) << 4) | (len as u16);
+        sym += 1;
+    }
+    table
+}
+
+/// Compile-time 5-bit bit-reversed Fixed-Huffman distance codes (0..30).
+const FIXED_DIST_CODES: [u8; 30] = build_fixed_dist_codes();
+
+const fn build_fixed_dist_codes() -> [u8; 30] {
+    let mut table = [0u8; 30];
+    let mut dc = 0u32;
+    while dc < 30 {
+        table[dc as usize] = reverse_bits(dc, 5) as u8;
+        dc += 1;
+    }
+    table
+}
+
+/// Compile-time map from match length `3..=258` to RFC 1951 length code index `0..=28`.
+const LEN_CODES: [u8; 259] = build_len_codes();
+
+const fn build_len_codes() -> [u8; 259] {
+    let mut table = [0u8; 259];
+    let mut len = 3usize;
+    while len <= 258 {
+        if len == 258 {
+            table[len] = 28;
+        } else {
+            let mut i = 0usize;
+            while i + 1 < 28 && (LBASE[i + 1] as usize) <= len {
+                i += 1;
+            }
+            table[len] = i as u8;
+        }
+        len += 1;
+    }
+    table
+}
+
+/// Maps a match distance `1..=32768` to RFC 1951 distance code index `0..=29`.
+#[inline]
+fn dist_code(d: usize) -> usize {
+    if d <= 4 {
+        d.saturating_sub(1)
+    } else {
+        let x = (d - 1) as u32;
+        let msb = 31 - x.leading_zeros();
+        ((msb << 1) + ((x >> (msb - 1)) & 1)) as usize
+    }
+}
+
+/// 12-bit deterministic multiplicative hash of 3 bytes (`0..4096`).
+#[inline]
+fn hash3(b0: u8, b1: u8, b2: u8) -> usize {
+    let v = u32::from(b0) | (u32::from(b1) << 8) | (u32::from(b2) << 16);
+    ((v.wrapping_mul(LZ_HASH_MULT)) >> 20) as usize
+}
+
+/// Exact byte length of `stored_deflate` output for an input of `len` bytes.
+fn stored_deflate_len(len: usize) -> usize {
+    if len == 0 {
+        5
+    } else {
+        len + 5 * len.div_ceil(STORED_BLOCK_MAX)
+    }
+}
+
+struct BitWriter {
+    out: Vec<u8>,
+    acc: u64,
+    bits: u32,
+}
+
+impl BitWriter {
+    fn with_capacity(cap: usize) -> Self {
+        Self { out: Vec::with_capacity(cap), acc: 0, bits: 0 }
+    }
+
+    #[inline]
+    fn put(&mut self, val: u32, count: u32) {
+        self.acc |= u64::from(val) << self.bits;
+        self.bits += count;
+        while self.bits >= 8 {
+            self.out.push((self.acc & 0xff) as u8);
+            self.acc >>= 8;
+            self.bits -= 8;
+        }
+    }
+
+    #[inline]
+    fn put_fixed_lit(&mut self, sym: usize) {
+        let entry = FIXED_LIT_CODES[sym];
+        self.put(u32::from(entry >> 4), u32::from(entry & 0xF));
+    }
+
+    #[inline]
+    fn put_fixed_dist(&mut self, dc: usize) {
+        self.put(u32::from(FIXED_DIST_CODES[dc]), 5);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.bits > 0 {
+            self.out.push((self.acc & 0xff) as u8);
+        }
+        self.out
+    }
+}
+
+/// Deterministic pure-Rust RFC 1951 `BTYPE=01` Fixed-Huffman + greedy LZ77 compressor
+/// (32 KiB sliding window, 4096-entry hash table, max chain 16, match length 3..=258).
+/// Falls back to [`stored_deflate`] (`BTYPE=00`) whenever the compressed output is not
+/// strictly smaller than stored blocks.
+fn deflate_fixed(data: &[u8]) -> Vec<u8> {
+    if data.is_empty() {
+        // BFINAL=1, BTYPE=01, EOB (7 zero bits): 2 bytes (< 5 bytes stored).
+        return vec![0x03, 0x00];
+    }
+    if data.len() >= u32::MAX as usize {
+        return stored_deflate(data);
+    }
+    let stored_len = stored_deflate_len(data.len());
+    let mut w = BitWriter::with_capacity(data.len().min(stored_len));
+    w.put(1, 1); // BFINAL = 1
+    w.put(1, 2); // BTYPE = 01 (fixed Huffman)
+
+    let mut head = [LZ_NONE; LZ_HASH_SIZE];
+    let mut prev_stack = [LZ_NONE; 4096];
+    let mut prev_heap = Vec::new();
+    let prev: &mut [u32] = if data.len() <= prev_stack.len() {
+        &mut prev_stack[..data.len()]
+    } else {
+        prev_heap.resize(data.len().min(LZ_WINDOW), LZ_NONE);
+        &mut prev_heap
+    };
+
+    let n = data.len();
+    let mut i = 0usize;
+    while i < n {
+        let mut best_len = 0usize;
+        let mut best_dist = 0usize;
+        let mut cur_hash = 0usize;
+        if i + LZ_MIN_MATCH <= n {
+            let b0 = data[i];
+            let b1 = data[i + 1];
+            let b2 = data[i + 2];
+            cur_hash = hash3(b0, b1, b2);
+            let mut cand = head[cur_hash];
+            let mut steps = 0usize;
+            let max_len = LZ_MAX_MATCH.min(n - i);
+            while cand != LZ_NONE && steps < LZ_CHAIN_LIMIT {
+                let j = cand as usize;
+                let dist = i - j;
+                if dist > LZ_WINDOW {
+                    break;
+                }
+                if data[j] == b0 && data[j + 1] == b1 && data[j + 2] == b2 {
+                    let mut len = LZ_MIN_MATCH;
+                    while len < max_len && data[j + len] == data[i + len] {
+                        len += 1;
+                    }
+                    if len > best_len {
+                        best_len = len;
+                        best_dist = dist;
+                        if best_len == max_len {
+                            break;
+                        }
+                    }
+                }
+                cand = prev[j & LZ_WINDOW_MASK];
+                steps += 1;
+            }
+        }
+
+        if best_len >= LZ_MIN_MATCH {
+            let lc = usize::from(LEN_CODES[best_len]);
+            w.put_fixed_lit(257 + lc);
+            let lex = u32::from(LEXT[lc]);
+            if lex > 0 {
+                w.put((best_len - usize::from(LBASE[lc])) as u32, lex);
+            }
+            let dc = dist_code(best_dist);
+            w.put_fixed_dist(dc);
+            let dex = u32::from(DEXT[dc]);
+            if dex > 0 {
+                w.put((best_dist - usize::from(DBASE[dc])) as u32, dex);
+            }
+            let insert_end = (i + best_len).min(n.saturating_sub(LZ_MIN_MATCH - 1));
+            for p in i..insert_end {
+                let ph = hash3(data[p], data[p + 1], data[p + 2]);
+                prev[p & LZ_WINDOW_MASK] = head[ph];
+                head[ph] = p as u32;
+            }
+            i += best_len;
+        } else {
+            w.put_fixed_lit(usize::from(data[i]));
+            if i + LZ_MIN_MATCH <= n {
+                prev[i & LZ_WINDOW_MASK] = head[cur_hash];
+                head[cur_hash] = i as u32;
+            }
+            i += 1;
+        }
+
+        if w.out.len() >= stored_len {
+            return stored_deflate(data);
+        }
+    }
+
+    w.put_fixed_lit(256);
+    let out = w.finish();
+    if out.len() < stored_len {
+        out
+    } else {
+        stored_deflate(data)
+    }
+}
+
 /// A deflate stream of stored blocks (RFC 1951 BTYPE 00), at most 65535 bytes each; empty
 /// input is one empty final block.
 fn stored_deflate(data: &[u8]) -> Vec<u8> {
@@ -345,12 +612,12 @@ fn stored_deflate(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Slicing-by-8 tables: `CRC_TABLES[0]` is the classic byte table; `CRC_TABLES[k][i]` is the
+/// Slicing-by-16 tables: `CRC_TABLES[0]` is the classic byte table; `CRC_TABLES[k][i]` is the
 /// CRC state after byte `i` followed by `k` zero bytes.
-const CRC_TABLES: [[u32; 256]; 8] = crc_tables();
+const CRC_TABLES: [[u32; 256]; 16] = crc_tables();
 
-const fn crc_tables() -> [[u32; 256]; 8] {
-    let mut t = [[0u32; 256]; 8];
+const fn crc_tables() -> [[u32; 256]; 16] {
+    let mut t = [[0u32; 256]; 16];
     let mut i = 0;
     while i < 256 {
         let mut c = i as u32;
@@ -363,7 +630,7 @@ const fn crc_tables() -> [[u32; 256]; 8] {
         i += 1;
     }
     let mut n = 1;
-    while n < 8 {
+    while n < 16 {
         let mut i = 0;
         while i < 256 {
             let prev = t[n - 1][i];
@@ -384,8 +651,28 @@ pub fn crc32(data: &[u8]) -> u32 {
 pub(crate) fn crc32_update(crc: u32, data: &[u8]) -> u32 {
     let t = &CRC_TABLES;
     let mut c = !crc;
-    let mut chunks = data.chunks_exact(8);
+    let mut chunks = data.chunks_exact(16);
     for b in &mut chunks {
+        let lo = c ^ u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        c = t[15][(lo & 0xff) as usize]
+            ^ t[14][((lo >> 8) & 0xff) as usize]
+            ^ t[13][((lo >> 16) & 0xff) as usize]
+            ^ t[12][(lo >> 24) as usize]
+            ^ t[11][usize::from(b[4])]
+            ^ t[10][usize::from(b[5])]
+            ^ t[9][usize::from(b[6])]
+            ^ t[8][usize::from(b[7])]
+            ^ t[7][usize::from(b[8])]
+            ^ t[6][usize::from(b[9])]
+            ^ t[5][usize::from(b[10])]
+            ^ t[4][usize::from(b[11])]
+            ^ t[3][usize::from(b[12])]
+            ^ t[2][usize::from(b[13])]
+            ^ t[1][usize::from(b[14])]
+            ^ t[0][usize::from(b[15])];
+    }
+    let mut rem8 = chunks.remainder().chunks_exact(8);
+    for b in &mut rem8 {
         let lo = c ^ u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         c = t[7][(lo & 0xff) as usize]
             ^ t[6][((lo >> 8) & 0xff) as usize]
@@ -396,7 +683,7 @@ pub(crate) fn crc32_update(crc: u32, data: &[u8]) -> u32 {
             ^ t[1][usize::from(b[6])]
             ^ t[0][usize::from(b[7])];
     }
-    for &b in chunks.remainder() {
+    for &b in rem8.remainder() {
         c = t[0][((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8);
     }
     !c
@@ -411,7 +698,7 @@ mod tests {
     fn crc32_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
-        // Slicing-by-8 agrees with the bytewise definition at every length and split.
+        // Slicing-by-16 agrees with the bytewise definition at every length and split.
         let data: Vec<u8> = (0..100u32).map(|i| (i * 37 + 11) as u8).collect();
         let bytewise = |d: &[u8]| {
             let mut c = !0u32;
@@ -449,5 +736,91 @@ mod tests {
         let mut sorted = STORED_MEDIA_TYPES;
         sorted.sort_unstable();
         assert_eq!(sorted, STORED_MEDIA_TYPES);
+    }
+
+    #[test]
+    fn length_and_distance_code_tables_cover_full_rfc1951_range() {
+        for (len, &code) in LEN_CODES.iter().enumerate().skip(3) {
+            let lc = usize::from(code);
+            let base = usize::from(LBASE[lc]);
+            let span = 1usize << LEXT[lc];
+            assert!(len >= base && len < base + span, "len={len} lc={lc}");
+            if len == 258 {
+                assert_eq!(lc, 28);
+            }
+        }
+        for d in 1..=32_768usize {
+            let dc = dist_code(d);
+            let base = usize::from(DBASE[dc]);
+            let span = 1usize << DEXT[dc];
+            assert!(d >= base && d < base + span, "d={d} dc={dc}");
+        }
+        for n in [0usize, 1, 2, 100, STORED_BLOCK_MAX, STORED_BLOCK_MAX + 1, 2 * STORED_BLOCK_MAX] {
+            let buf = vec![0u8; n];
+            assert_eq!(stored_deflate_len(n), stored_deflate(&buf).len(), "n={n}");
+        }
+    }
+
+    #[test]
+    fn deflate_fixed_roundtrips_and_falls_back_when_incompressible() {
+        let roundtrip = |payload: &[u8]| -> Vec<u8> {
+            let comp = deflate_fixed(payload);
+            assert_eq!(comp, deflate_fixed(payload), "D0 determinism");
+            assert!(comp.len() <= stored_deflate_len(payload.len()), "never expands past stored");
+            let input = PackageInput {
+                created_by: "deflate-test".into(),
+                evidence_tier: EvidenceTier::Results,
+                profile_digest: Digest::from_bytes([0x11; 32]),
+                kernel_manifest_digest: Digest::from_bytes([0x22; 32]),
+                result_count: 1,
+                members: vec![MemberInput {
+                    path: PkgPath::parse("results/data.bin").unwrap(),
+                    media_type: "application/octet-stream".into(),
+                    body: payload.to_vec(),
+                }],
+            };
+            let built = build_package(&input).unwrap();
+            let mut r = crate::reader::PackageReader::open(std::io::Cursor::new(&built.container)).unwrap();
+            let got = r.read_member("results/data.bin", u64::MAX).unwrap().unwrap();
+            assert_eq!(got, payload);
+            comp
+        };
+
+        // Empty input -> 2-byte fixed empty block (< 5-byte stored).
+        assert_eq!(roundtrip(b""), [0x03, 0x00]);
+        // Tiny inputs.
+        roundtrip(b"a");
+        roundtrip(b"ab");
+        roundtrip(b"abc");
+        roundtrip(b"aaa");
+        // Long repetitive RLE (distance 1, max length 258).
+        let zeros = vec![0x5Au8; 10_000];
+        let c_zeros = roundtrip(&zeros);
+        assert!(c_zeros.len() < 200, "repetitive input should compress strongly: {}", c_zeros.len());
+        // Window boundary: match at exact distance 32768 and past boundary 32769.
+        let mut boundary = Vec::with_capacity(70_000);
+        let mut x = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..32_768 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            boundary.push(x as u8);
+        }
+        // Repeat first 64 bytes at exact offset 32768 (distance == 32768).
+        let prefix = boundary[..64].to_vec();
+        boundary.extend_from_slice(&prefix);
+        // Repeat bytes from > 32768 ago plus recent match.
+        boundary.extend_from_slice(&prefix);
+        roundtrip(&boundary);
+        // High-entropy bytes (>= 144 bias -> 9-bit fixed literals) fall back to stored_deflate.
+        let mut rand_high = Vec::with_capacity(2048);
+        for _ in 0..2048 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            rand_high.push(144 + ((x as u8) % 112));
+        }
+        let c_rand = roundtrip(&rand_high);
+        assert_eq!(c_rand, stored_deflate(&rand_high), "incompressible high-byte data must fall back to stored");
     }
 }

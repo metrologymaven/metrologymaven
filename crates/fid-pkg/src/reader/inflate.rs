@@ -84,10 +84,99 @@ impl Huffman {
     }
 }
 
+/// Largest input buffer size.
+const MAX_INBUF: usize = 64 * 1024;
+/// Largest pre-allocated output buffer capacity (`KEEP + FLUSH + 512`).
+const MAX_OUTBUF: usize = KEEP + FLUSH + 512;
+
+/// Reverses the low `bits` bits of `v`.
+const fn reverse_bits(mut v: u32, bits: u32) -> u32 {
+    let mut rev = 0u32;
+    let mut i = 0;
+    while i < bits {
+        rev = (rev << 1) | (v & 1);
+        v >>= 1;
+        i += 1;
+    }
+    rev
+}
+
+/// Compile-time 9-bit LSB-first lookup table for RFC 1951 Fixed-Huffman literal/length codes
+/// (section 3.2.6).
+///
+/// Bit layout:
+/// - `0..4`: code bit length (`7..=9`)
+/// - `4..8`: extra bits (`0..=5` for length symbols, `0` otherwise)
+/// - `8..10`: kind (`0` = literal, `1` = EOB, `2` = valid length 257..=285, `3` = invalid 286..=287)
+/// - `16..32`: literal byte (`0..=255`) or length base (`LBASE[sym - 257]`) or raw sym for invalid.
+const FIXED_LIT_TABLE: [u32; 512] = build_fixed_lit_table();
+
+const fn build_fixed_lit_table() -> [u32; 512] {
+    let mut table = [0u32; 512];
+    let mut sym = 0u32;
+    while sym < FIX_LCODES as u32 {
+        let (code, len): (u32, u32) = if sym <= 143 {
+            (0x30 + sym, 8)
+        } else if sym <= 255 {
+            (0x190 + (sym - 144), 9)
+        } else if sym <= 279 {
+            (sym - 256, 7)
+        } else {
+            (0xC0 + (sym - 280), 8)
+        };
+        let entry = if sym < 256 {
+            (sym << 16) | len
+        } else if sym == 256 {
+            (256 << 16) | (1 << 8) | len
+        } else if sym <= 285 {
+            let s = (sym - 257) as usize;
+            ((LBASE[s] as u32) << 16) | (2 << 8) | ((LEXT[s] as u32) << 4) | len
+        } else {
+            (sym << 16) | (3 << 8) | len
+        };
+        let rev = reverse_bits(code, len) as usize;
+        let step = 1usize << len;
+        let mut idx = rev;
+        while idx < 512 {
+            table[idx] = entry;
+            idx += step;
+        }
+        sym += 1;
+    }
+    table
+}
+
+/// Compile-time 5-bit LSB-first lookup table for RFC 1951 Fixed-Huffman distance codes (0..32).
+/// Bit layout: `0..4` = extra bits (`0..=13`), bit `4` = valid (`1` for 0..=29, `0` for 30..=31),
+/// `16..32` = `DBASE[ds]`.
+const FIXED_DIST_TABLE: [u32; 32] = build_fixed_dist_table();
+
+const fn build_fixed_dist_table() -> [u32; 32] {
+    let mut table = [0u32; 32];
+    let mut sym = 0u32;
+    while sym < 32 {
+        let rev = reverse_bits(sym, 5) as usize;
+        table[rev] =
+            if sym < 30 { ((DBASE[sym as usize] as u32) << 16) | (1 << 4) | (DEXT[sym as usize] as u32) } else { 0 };
+        sym += 1;
+    }
+    table
+}
+
+/// Reusable bounded decode buffers shared across entries of a [`super::PackageReader`].
+/// Never exceeds [`MAX_INBUF`] (64 KiB) for input or [`MAX_OUTBUF`] (`KEEP + FLUSH + 512`)
+/// for initial output reservation.
+#[derive(Default)]
+pub(crate) struct InflateScratch {
+    inbuf: Vec<u8>,
+    out: Vec<u8>,
+}
+
 /// Decodes one raw deflate stream from `input` into `sink`.
 pub(crate) struct Inflater<R: Read> {
     input: R,
     inbuf: Vec<u8>,
+    inbuf_limit: usize,
     inpos: usize,
     inlen: usize,
     consumed: u64,
@@ -101,32 +190,86 @@ pub(crate) struct Inflater<R: Read> {
 }
 
 impl<R: Read> Inflater<R> {
-    pub(crate) fn new(input: R) -> Inflater<R> {
+    /// Creates an inflater with buffers sized from declared `(csize_hint, usize_hint)`,
+    /// strictly capped at [`MAX_INBUF`] (64 KiB) and [`MAX_OUTBUF`] (`KEEP + FLUSH + 512`) so
+    /// untrusted header sizes can never trigger unbounded allocation.
+    #[cfg(test)]
+    pub(crate) fn new(input: R, csize_hint: u64, usize_hint: u64) -> Inflater<R> {
+        let in_cap = usize::try_from(csize_hint).unwrap_or(MAX_INBUF).clamp(1, MAX_INBUF);
+        let out_cap = usize::try_from(usize_hint).unwrap_or(MAX_OUTBUF).min(MAX_OUTBUF);
         Inflater {
             input,
-            inbuf: vec![0; 64 * 1024],
+            inbuf: vec![0; in_cap],
+            inbuf_limit: in_cap,
             inpos: 0,
             inlen: 0,
             consumed: 0,
             bitbuf: 0,
             bitcnt: 0,
-            out: Vec::with_capacity(KEEP + FLUSH + 512),
+            out: Vec::with_capacity(out_cap),
             flushed: 0,
             total: 0,
         }
     }
 
+    /// Runs an inflater reusing `scratch`'s heap allocations across entries while strictly
+    /// enforcing the same [`MAX_INBUF`] / [`MAX_OUTBUF`] caps as [`Inflater::new`].
+    pub(crate) fn run_with_scratch(
+        input: R,
+        csize_hint: u64,
+        usize_hint: u64,
+        scratch: &mut InflateScratch,
+        sink: &mut Sink<'_>,
+    ) -> Result<u64, ReadError> {
+        let in_cap = usize::try_from(csize_hint).unwrap_or(MAX_INBUF).clamp(1, MAX_INBUF);
+        let out_cap = usize::try_from(usize_hint).unwrap_or(MAX_OUTBUF).min(MAX_OUTBUF);
+        let mut inbuf = std::mem::take(&mut scratch.inbuf);
+        if inbuf.capacity() < in_cap {
+            let target = in_cap.max(inbuf.capacity().saturating_mul(2)).min(MAX_INBUF);
+            inbuf.reserve_exact(target.saturating_sub(inbuf.len()));
+        }
+        if inbuf.len() < in_cap {
+            inbuf.resize(in_cap, 0);
+        }
+        let mut out = std::mem::take(&mut scratch.out);
+        out.clear();
+        if out.capacity() < out_cap {
+            let target = out_cap.max(out.capacity().saturating_mul(2)).min(MAX_OUTBUF);
+            out.reserve_exact(target);
+        }
+        let mut inf = Inflater {
+            input,
+            inbuf,
+            inbuf_limit: in_cap,
+            inpos: 0,
+            inlen: 0,
+            consumed: 0,
+            bitbuf: 0,
+            bitcnt: 0,
+            out,
+            flushed: 0,
+            total: 0,
+        };
+        let res = inf.run_inner(sink);
+        inf.out.clear();
+        scratch.inbuf = inf.inbuf;
+        scratch.out = inf.out;
+        res
+    }
+
     /// Decodes the whole stream, then checks that `input` holds nothing after it
     /// (`trailing_data`). Returns the number of bytes produced.
+    #[cfg(test)]
     pub(crate) fn run(mut self, sink: &mut Sink<'_>) -> Result<u64, ReadError> {
+        self.run_inner(sink)
+    }
+
+    fn run_inner(&mut self, sink: &mut Sink<'_>) -> Result<u64, ReadError> {
         loop {
             let last = self.bits(1)? == 1;
             match self.bits(2)? {
                 0 => self.stored(sink)?,
-                1 => {
-                    let (lit, dist) = fixed_tables()?;
-                    self.codes(&lit, &dist, sink)?;
-                }
+                1 => self.codes_fixed(sink)?,
                 2 => {
                     let (lit, dist) = self.dynamic_tables()?;
                     self.codes(&lit, &dist, sink)?;
@@ -138,20 +281,28 @@ impl<R: Read> Inflater<R> {
             }
         }
         self.flush(sink)?;
-        if self.inpos < self.inlen || self.refill()? {
+        if self.bitcnt >= 8 || self.inpos < self.inlen || self.refill()? {
             return Err(ReadError::malformed("trailing_data", "bytes after the final deflate block"));
         }
         Ok(self.total)
     }
 
+    /// Exact number of compressed bytes consumed from the stream (excluding wholly unread
+    /// lookahead bytes sitting in `bitbuf`).
+    #[inline]
+    fn bytes_consumed(&self) -> u64 {
+        self.consumed - u64::from(self.bitcnt / 8)
+    }
+
     /// Fills the input buffer; `false` at the end of the input.
     fn refill(&mut self) -> Result<bool, ReadError> {
+        let cap = self.inbuf_limit.min(self.inbuf.len());
         loop {
-            match self.input.read(&mut self.inbuf) {
+            match self.input.read(&mut self.inbuf[..cap]) {
                 Ok(0) => return Ok(false),
                 Ok(n) => {
                     self.inpos = 0;
-                    self.inlen = n.min(self.inbuf.len());
+                    self.inlen = n.min(cap);
                     return Ok(true);
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -160,20 +311,53 @@ impl<R: Read> Inflater<R> {
         }
     }
 
-    fn byte(&mut self) -> Result<u8, ReadError> {
+    /// Reads the next raw compressed byte from `inbuf`, or `Ok(None)` at EOF.
+    #[inline]
+    fn next_in_byte(&mut self) -> Result<Option<u8>, ReadError> {
         if self.inpos >= self.inlen && !self.refill()? {
-            return Err(ReadError::malformed("member_truncated", "the deflate stream ends early"));
+            return Ok(None);
         }
         let b = self.inbuf.get(self.inpos).copied().ok_or_else(|| bad("input buffer"))?;
         self.inpos += 1;
         self.consumed += 1;
-        Ok(b)
+        Ok(Some(b))
     }
 
-    fn bits(&mut self, need: u32) -> Result<u32, ReadError> {
-        while self.bitcnt < need {
-            self.bitbuf |= u64::from(self.byte()?) << self.bitcnt;
+    /// Loads bytes into `bitbuf` until at least `want` bits are available or EOF is reached.
+    /// `want` must be at most 56.
+    #[inline]
+    fn fill_bits(&mut self, want: u32) -> Result<(), ReadError> {
+        while self.bitcnt < want {
+            let Some(b) = self.next_in_byte()? else {
+                break;
+            };
+            self.bitbuf |= u64::from(b) << self.bitcnt;
             self.bitcnt += 8;
+        }
+        Ok(())
+    }
+
+    /// Reads one byte when `bitcnt` is already a multiple of 8 (used by stored blocks).
+    fn read_aligned_byte(&mut self) -> Result<u8, ReadError> {
+        if self.bitcnt >= 8 {
+            let b = (self.bitbuf & 0xff) as u8;
+            self.bitbuf >>= 8;
+            self.bitcnt -= 8;
+            return Ok(b);
+        }
+        self.next_in_byte()?.ok_or_else(|| ReadError::malformed("member_truncated", "the deflate stream ends early"))
+    }
+
+    #[inline]
+    fn bits(&mut self, need: u32) -> Result<u32, ReadError> {
+        if need == 0 {
+            return Ok(0);
+        }
+        if self.bitcnt < need {
+            self.fill_bits(need)?;
+            if self.bitcnt < need {
+                return Err(ReadError::malformed("member_truncated", "the deflate stream ends early"));
+            }
         }
         let v = (self.bitbuf & ((1u64 << need) - 1)) as u32;
         self.bitbuf >>= need;
@@ -182,6 +366,7 @@ impl<R: Read> Inflater<R> {
     }
 
     /// Flushes once at least [`FLUSH`] bytes wait.
+    #[inline]
     fn maybe_flush(&mut self, sink: &mut Sink<'_>) -> Result<(), ReadError> {
         if self.out.len() - self.flushed >= FLUSH {
             self.flush(sink)?;
@@ -193,7 +378,7 @@ impl<R: Read> Inflater<R> {
     /// buffer holds [`KEEP`] bytes.
     fn flush(&mut self, sink: &mut Sink<'_>) -> Result<(), ReadError> {
         if self.flushed < self.out.len() {
-            sink(self.out.get(self.flushed..).unwrap_or_default(), self.consumed)?;
+            sink(self.out.get(self.flushed..).unwrap_or_default(), self.bytes_consumed())?;
             self.flushed = self.out.len();
         }
         if self.out.len() >= KEEP {
@@ -205,20 +390,29 @@ impl<R: Read> Inflater<R> {
     }
 
     fn stored(&mut self, sink: &mut Sink<'_>) -> Result<(), ReadError> {
-        // Drop the rest of the current byte; the bit buffer never holds a whole unread byte.
-        self.bitbuf = 0;
-        self.bitcnt = 0;
-        let len = u16::from_le_bytes([self.byte()?, self.byte()?]);
-        let nlen = u16::from_le_bytes([self.byte()?, self.byte()?]);
+        // Discard only the partial byte so any wholly unread lookahead bytes stay intact.
+        let drop = self.bitcnt & 7;
+        self.bitbuf >>= drop;
+        self.bitcnt -= drop;
+        let len = u16::from_le_bytes([self.read_aligned_byte()?, self.read_aligned_byte()?]);
+        let nlen = u16::from_le_bytes([self.read_aligned_byte()?, self.read_aligned_byte()?]);
         if len != !nlen {
             return Err(bad("stored block length does not match its complement"));
         }
         let mut left = usize::from(len);
+        while left > 0 && self.bitcnt >= 8 {
+            let b = self.read_aligned_byte()?;
+            self.out.push(b);
+            self.total += 1;
+            left -= 1;
+            self.maybe_flush(sink)?;
+        }
         while left > 0 {
             if self.inpos >= self.inlen && !self.refill()? {
                 return Err(ReadError::malformed("member_truncated", "the deflate stream ends early"));
             }
-            let n = left.min(self.inlen - self.inpos);
+            let room = FLUSH.saturating_sub(self.out.len().saturating_sub(self.flushed)).max(1);
+            let n = left.min(self.inlen - self.inpos).min(room);
             let chunk = self.inbuf.get(self.inpos..self.inpos + n).ok_or_else(|| bad("input buffer"))?;
             self.out.extend_from_slice(chunk);
             self.inpos += n;
@@ -228,6 +422,211 @@ impl<R: Read> Inflater<R> {
             self.maybe_flush(sink)?;
         }
         Ok(())
+    }
+
+    /// Zero-allocation fast decoder for RFC 1951 `BTYPE=01` Fixed-Huffman blocks using the
+    /// compile-time packed 9-bit literal/length and 5-bit distance tables, 32-bit bulk bit
+    /// buffer refills, and zero-memset output writing.
+    fn codes_fixed(&mut self, sink: &mut Sink<'_>) -> Result<(), ReadError> {
+        loop {
+            if self.inpos >= self.inlen && !self.refill()? {
+                // True EOF: decode remaining bits one symbol at a time.
+            } else {
+                let inlen = self.inlen.min(self.inbuf.len());
+                let mut inpos = self.inpos;
+                let start_inpos = inpos;
+                let mut bitbuf = self.bitbuf;
+                let mut bitcnt = self.bitcnt;
+                let out_base = self.out.len();
+                let base_total = self.total;
+                let flush_at = self.flushed + FLUSH;
+
+                let inbuf: &[u8] = &self.inbuf[..inlen];
+                let out: &mut Vec<u8> = &mut self.out;
+
+                let mut fast_eob = false;
+                let mut fast_err: Option<ReadError> = None;
+
+                while out.len() < flush_at {
+                    if bitcnt < 24 {
+                        if let Some(chunk) = inbuf.get(inpos..inpos + 4) {
+                            let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                            bitbuf |= u64::from(w) << bitcnt;
+                            inpos += 4;
+                            bitcnt += 32;
+                        } else if bitcnt < 9 {
+                            while bitcnt < 32 && inpos < inlen {
+                                bitbuf |= u64::from(inbuf[inpos]) << bitcnt;
+                                inpos += 1;
+                                bitcnt += 8;
+                            }
+                            if bitcnt < 9 {
+                                break;
+                            }
+                        }
+                    }
+
+                    let e0 = FIXED_LIT_TABLE[(bitbuf & 0x1FF) as usize];
+                    let l0 = e0 & 0xF;
+                    if (e0 & 0x300) == 0 {
+                        bitbuf >>= l0;
+                        bitcnt -= l0;
+                        out.push((e0 >> 16) as u8);
+                        continue;
+                    }
+                    let kind = (e0 >> 8) & 3;
+                    if kind == 1 {
+                        bitbuf >>= l0;
+                        bitcnt -= l0;
+                        fast_eob = true;
+                        break;
+                    }
+                    if kind == 3 {
+                        fast_err = Some(bad("invalid length symbol"));
+                        break;
+                    }
+
+                    // Valid match (kind == 2): need at most `l0 + 23 <= 32` bits.
+                    if bitcnt < l0 + 23 {
+                        if let Some(chunk) = inbuf.get(inpos..inpos + 4) {
+                            let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                            bitbuf |= u64::from(w) << bitcnt;
+                            inpos += 4;
+                            bitcnt += 32;
+                        } else {
+                            while bitcnt < 32 && inpos < inlen {
+                                bitbuf |= u64::from(inbuf[inpos]) << bitcnt;
+                                inpos += 1;
+                                bitcnt += 8;
+                            }
+                        }
+                    }
+                    let ext = (e0 >> 4) & 0xF;
+                    if bitcnt < l0 + ext + 5 {
+                        break;
+                    }
+                    let mut tb = bitbuf >> l0;
+                    let mut tc = bitcnt - l0;
+                    let len = (e0 >> 16) as usize + (tb & ((1u64 << ext) - 1)) as usize;
+                    tb >>= ext;
+                    tc -= ext;
+                    let dentry = FIXED_DIST_TABLE[(tb & 0x1F) as usize];
+                    if (dentry & 0x10) == 0 {
+                        fast_err = Some(bad("invalid distance symbol"));
+                        break;
+                    }
+                    tb >>= 5;
+                    tc -= 5;
+                    let dext = dentry & 0xF;
+                    if tc < dext {
+                        break;
+                    }
+                    let d = (dentry >> 16) as usize + (tb & ((1u64 << dext) - 1)) as usize;
+                    bitbuf = tb >> dext;
+                    bitcnt = tc - dext;
+
+                    let produced = (out.len() - out_base) as u64;
+                    if (d as u64) > base_total + produced {
+                        fast_err = Some(bad("distance before the start of the output"));
+                        break;
+                    }
+                    let Some(start) = out.len().checked_sub(d) else {
+                        fast_err = Some(bad("window"));
+                        break;
+                    };
+                    if d >= len {
+                        if len <= 8 {
+                            let mut tmp = [0u8; 8];
+                            tmp[..len].copy_from_slice(&out[start..start + len]);
+                            out.extend_from_slice(&tmp[..len]);
+                        } else {
+                            out.extend_from_within(start..start + len);
+                        }
+                    } else if d == 1 {
+                        let b = out[start];
+                        out.resize(out.len() + len, b);
+                    } else {
+                        let mut left = len;
+                        while left > 0 {
+                            let n = left.min(out.len() - start);
+                            out.extend_from_within(start..start + n);
+                            left -= n;
+                        }
+                    }
+                }
+
+                self.inpos = inpos;
+                self.consumed += (inpos - start_inpos) as u64;
+                self.bitbuf = bitbuf;
+                self.bitcnt = bitcnt;
+                self.total += (self.out.len() - out_base) as u64;
+
+                if let Some(err) = fast_err {
+                    return Err(err);
+                }
+                if fast_eob {
+                    return Ok(());
+                }
+                if self.out.len() >= flush_at {
+                    self.flush(sink)?;
+                    continue;
+                }
+                if self.inpos < self.inlen || self.refill()? {
+                    continue;
+                }
+            }
+
+            // Exact EOF tail step (handles last <= 3 input bytes with exact truncation checks).
+            if self.bitcnt < 9 {
+                self.fill_bits(32)?;
+            }
+            let entry = FIXED_LIT_TABLE[(self.bitbuf & 0x1FF) as usize];
+            let clen = entry & 0xF;
+            if self.bitcnt < clen {
+                return Err(ReadError::malformed("member_truncated", "the deflate stream ends early"));
+            }
+            self.bitbuf >>= clen;
+            self.bitcnt -= clen;
+            match (entry >> 8) & 3 {
+                0 => {
+                    self.out.push((entry >> 16) as u8);
+                    self.total += 1;
+                    self.maybe_flush(sink)?;
+                }
+                1 => return Ok(()),
+                2 => {
+                    let ext = (entry >> 4) & 0xF;
+                    let len = (entry >> 16) + self.bits(ext)?;
+                    let dentry = FIXED_DIST_TABLE[self.bits(5)? as usize];
+                    if (dentry & 0x10) == 0 {
+                        return Err(bad("invalid distance symbol"));
+                    }
+                    let dext = dentry & 0xF;
+                    let d = u64::from(dentry >> 16) + u64::from(self.bits(dext)?);
+                    self.copy_match(d, len, sink)?;
+                }
+                _ => return Err(bad("invalid length symbol")),
+            }
+        }
+    }
+
+    #[inline]
+    fn copy_match(&mut self, d: u64, len: u32, sink: &mut Sink<'_>) -> Result<(), ReadError> {
+        if d > self.total {
+            return Err(bad("distance before the start of the output"));
+        }
+        // d <= 32768 <= the kept output whenever d <= total.
+        let start = self.out.len().checked_sub(d as usize).ok_or_else(|| bad("window"))?;
+        // The copy is periodic with period d, so copying from `start` in growing slices
+        // equals copying byte by byte.
+        let mut left = len as usize;
+        while left > 0 {
+            let n = left.min(self.out.len() - start);
+            self.out.extend_from_within(start..start + n);
+            left -= n;
+        }
+        self.total += u64::from(len);
+        self.maybe_flush(sink)
     }
 
     fn decode(&mut self, h: &Huffman) -> Result<u16, ReadError> {
@@ -271,21 +670,7 @@ impl<R: Read> Inflater<R> {
                 _ => return Err(bad("invalid distance symbol")),
             };
             let d = u64::from(dbase) + u64::from(self.bits(u32::from(dext))?);
-            if d > self.total {
-                return Err(bad("distance before the start of the output"));
-            }
-            // d <= 32768 <= the kept output whenever d <= total.
-            let start = self.out.len().checked_sub(d as usize).ok_or_else(|| bad("window"))?;
-            // The copy is periodic with period d, so copying from `start` in growing slices
-            // equals copying byte by byte.
-            let mut left = len as usize;
-            while left > 0 {
-                let n = left.min(self.out.len() - start);
-                self.out.extend_from_within(start..start + n);
-                left -= n;
-            }
-            self.total += u64::from(len);
-            self.maybe_flush(sink)?;
+            self.copy_match(d, len, sink)?;
         }
     }
 
@@ -346,38 +731,77 @@ impl<R: Read> Inflater<R> {
     }
 }
 
-fn fixed_tables() -> Result<(Huffman, Huffman), ReadError> {
-    let mut lengths = [0u8; FIX_LCODES];
-    for (i, l) in lengths.iter_mut().enumerate() {
-        *l = match i {
-            0..=143 => 8,
-            144..=255 => 9,
-            256..=279 => 7,
-            _ => 8,
-        };
-    }
-    let (lit, _) = Huffman::new(&lengths)?;
-    let (dist, _) = Huffman::new(&[5u8; MAX_DCODES])?;
-    Ok((lit, dist))
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
     fn inflate(data: &[u8]) -> Result<Vec<u8>, ReadError> {
+        inflate_with_hints(data, data.len() as u64, 0)
+    }
+
+    fn inflate_with_hints(data: &[u8], csize: u64, usize_hint: u64) -> Result<Vec<u8>, ReadError> {
         let mut out = Vec::new();
         let mut sink = |chunk: &[u8], _: u64| -> Result<(), ReadError> {
             out.extend_from_slice(chunk);
             Ok(())
         };
-        Inflater::new(data).run(&mut sink)?;
+        Inflater::new(data, csize, usize_hint).run(&mut sink)?;
         Ok(out)
     }
 
     fn reason(data: &[u8]) -> &'static str {
         inflate(data).unwrap_err().reason()
+    }
+
+    /// Minimal MSB-first Huffman bit writer for inflate edge-case tests.
+    struct Bits {
+        out: Vec<u8>,
+        acc: u64,
+        n: u32,
+    }
+
+    impl Bits {
+        fn new() -> Self {
+            Self { out: Vec::new(), acc: 0, n: 0 }
+        }
+
+        fn put(&mut self, val: u32, count: u32) {
+            self.acc |= u64::from(val) << self.n;
+            self.n += count;
+            while self.n >= 8 {
+                self.out.push((self.acc & 0xff) as u8);
+                self.acc >>= 8;
+                self.n -= 8;
+            }
+        }
+
+        fn put_fixed_lit(&mut self, sym: u32) {
+            let (code, len) = match sym {
+                0..=143 => (0x30 + sym, 8),
+                144..=255 => (0x190 + (sym - 144), 9),
+                256..=279 => (sym - 256, 7),
+                280..=287 => (0xC0 + (sym - 280), 8),
+                _ => panic!("bad fixed sym {sym}"),
+            };
+            self.put(reverse_bits(code, len), len);
+        }
+
+        fn put_fixed_dist(&mut self, ds: u32) {
+            self.put(reverse_bits(ds, 5), 5);
+        }
+
+        fn align(&mut self) {
+            if self.n > 0 {
+                let pad = 8 - self.n;
+                self.put(0, pad);
+            }
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            self.align();
+            self.out
+        }
     }
 
     #[test]
@@ -386,6 +810,131 @@ mod tests {
         assert_eq!(inflate(&[1, 2, 0, 0xfd, 0xff, b'a', b'b']).unwrap(), b"ab");
         // Fixed-Huffman empty block: BFINAL=1, BTYPE=01, end-of-block (7 zero bits).
         assert_eq!(inflate(&[0x03, 0x00]).unwrap(), b"");
+    }
+
+    #[test]
+    fn fixed_table_matches_canonical_huffman() {
+        let mut lengths = [0u8; FIX_LCODES];
+        for (i, l) in lengths.iter_mut().enumerate() {
+            *l = match i {
+                0..=143 => 8,
+                144..=255 => 9,
+                256..=279 => 7,
+                _ => 8,
+            };
+        }
+        let (h, left) = Huffman::new(&lengths).unwrap();
+        assert_eq!(left, 0);
+        // Verify every 9-bit pattern decodes to the exact same symbol/length/base/ext via table vs Huffman.
+        for pattern in 0..512u32 {
+            let entry = FIXED_LIT_TABLE[pattern as usize];
+            let t_len = entry & 0xF;
+            let t_ext = (entry >> 4) & 0xF;
+            let t_kind = (entry >> 8) & 3;
+            let t_val = entry >> 16;
+            let bytes = [pattern as u8, (pattern >> 8) as u8];
+            let mut inf = Inflater::new(&bytes[..], 2, 0);
+            let h_sym = inf.decode(&h).unwrap();
+            let h_bits = (inf.consumed * 8) as u32 - inf.bitcnt;
+            assert_eq!(t_len, h_bits, "len mismatch pattern {pattern:#05x}");
+            match t_kind {
+                0 => assert_eq!((t_val as u16, t_ext), (h_sym, 0), "lit pattern {pattern:#05x}"),
+                1 => assert_eq!((h_sym, t_ext), (256, 0), "eob pattern {pattern:#05x}"),
+                2 => {
+                    let s = usize::from(h_sym - 257);
+                    assert_eq!(
+                        (t_val, t_ext),
+                        (u32::from(LBASE[s]), u32::from(LEXT[s])),
+                        "match pattern {pattern:#05x}"
+                    );
+                }
+                3 => assert_eq!(t_val as u16, h_sym, "invalid pattern {pattern:#05x}"),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_bit_alignment_eob_trailing_and_stored_transition() {
+        // Test every end-of-block bit alignment (0..8 literals of length 9 shift the bit offset
+        // through all 8 residues mod 8): valid end, trailing byte, and fixed -> stored transition.
+        for count in 0..8usize {
+            let payload: Vec<u8> = vec![0xA0; count]; // 9-bit literals
+            let mut b = Bits::new();
+            b.put(1, 1);
+            b.put(1, 2);
+            for &byte in &payload {
+                b.put_fixed_lit(u32::from(byte));
+            }
+            b.put_fixed_lit(256);
+            let valid = b.finish();
+            assert_eq!(inflate(&valid).unwrap(), payload, "valid count={count}");
+
+            // Appending a single trailing byte must always trigger trailing_data.
+            let mut trailing = valid.clone();
+            trailing.push(0x00);
+            assert_eq!(reason(&trailing), "trailing_data", "trailing count={count}");
+
+            // Non-final fixed block followed immediately by a stored block at every bit alignment.
+            let mut mixed = Bits::new();
+            mixed.put(0, 1); // BFINAL=0
+            mixed.put(1, 2); // BTYPE=01
+            for &byte in &payload {
+                mixed.put_fixed_lit(u32::from(byte));
+            }
+            mixed.put_fixed_lit(256);
+            mixed.put(1, 1); // BFINAL=1
+            mixed.put(0, 2); // BTYPE=00 (stored)
+            mixed.align();
+            let mut stream = mixed.finish();
+            let tail = b"hello-stored";
+            let len = tail.len() as u16;
+            stream.extend_from_slice(&len.to_le_bytes());
+            stream.extend_from_slice(&(!len).to_le_bytes());
+            stream.extend_from_slice(tail);
+            let mut want = payload.clone();
+            want.extend_from_slice(tail);
+            assert_eq!(inflate(&stream).unwrap(), want, "fixed->stored count={count}");
+        }
+    }
+
+    #[test]
+    fn fixed_rejects_invalid_length_and_distance_symbols_and_truncation() {
+        // Invalid length symbols 286 and 287.
+        for bad_sym in [286u32, 287] {
+            let mut b = Bits::new();
+            b.put(1, 1);
+            b.put(1, 2);
+            b.put_fixed_lit(bad_sym);
+            b.put_fixed_lit(256);
+            assert_eq!(reason(&b.finish()), "deflate", "bad length sym {bad_sym}");
+        }
+        // Invalid distance symbols 30 and 31.
+        for bad_dist in [30u32, 31] {
+            let mut b = Bits::new();
+            b.put(1, 1);
+            b.put(1, 2);
+            b.put_fixed_lit(u32::from(b'a'));
+            b.put_fixed_lit(257); // length 3
+            b.put_fixed_dist(bad_dist);
+            b.put_fixed_lit(256);
+            assert_eq!(reason(&b.finish()), "deflate", "bad dist sym {bad_dist}");
+        }
+        // Truncated inside EOB (only 5 bits left after 3-bit block header).
+        assert_eq!(reason(&[0x03]), "member_truncated");
+    }
+
+    #[test]
+    fn hints_are_clamped_safely() {
+        // Extreme hints must never panic or over-allocate, and 0 hints must still work.
+        let inf_zero = Inflater::new(&[][..], 0, 0);
+        assert_eq!(inf_zero.inbuf.len(), 1);
+        assert_eq!(inf_zero.out.capacity(), 0);
+        let inf_max = Inflater::new(&[][..], u64::MAX, u64::MAX);
+        assert_eq!(inf_max.inbuf.len(), MAX_INBUF);
+        assert!(inf_max.out.capacity() <= MAX_OUTBUF + 64);
+        assert_eq!(inflate_with_hints(&[1, 2, 0, 0xfd, 0xff, b'a', b'b'], 0, 0).unwrap(), b"ab");
+        assert_eq!(inflate_with_hints(&[1, 2, 0, 0xfd, 0xff, b'a', b'b'], u64::MAX, u64::MAX).unwrap(), b"ab");
     }
 
     #[test]
@@ -409,7 +958,7 @@ mod tests {
         data.extend_from_slice(&[0xff, 0xff, 0, 0]);
         data.extend(std::iter::repeat_n(7u8, 0xffff));
         data.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
-        let e = Inflater::new(&data[..]).run(&mut sink).unwrap_err();
+        let e = Inflater::new(&data[..], data.len() as u64, 0xffff).run(&mut sink).unwrap_err();
         assert_eq!(e.reason(), "member_length");
         assert_eq!(calls, 1);
     }
@@ -421,5 +970,62 @@ mod tests {
         assert_eq!(left, 0);
         let (_, left) = Huffman::new(&[1, 0]).unwrap();
         assert!(left > 0, "an incomplete code leaves codes unused");
+    }
+
+    #[test]
+    fn scratch_capacity_respects_max_bounds() {
+        // Reusing InflateScratch across (MAX_INBUF-1, MAX_OUTBUF-1) -> (MAX_INBUF, MAX_OUTBUF)
+        // must never trigger Vec::reserve 2x doubling past MAX_INBUF or MAX_OUTBUF.
+        let mut scratch = InflateScratch::default();
+        let mut drain = |_: &[u8], _: u64| -> Result<(), ReadError> { Ok(()) };
+
+        let empty_fixed = [0x03u8, 0x00];
+        let n1 = Inflater::run_with_scratch(
+            &empty_fixed[..],
+            (MAX_INBUF - 1) as u64,
+            (MAX_OUTBUF - 1) as u64,
+            &mut scratch,
+            &mut drain,
+        )
+        .unwrap();
+        assert_eq!(n1, 0);
+        assert!(scratch.inbuf.capacity() <= MAX_INBUF, "inbuf cap {}", scratch.inbuf.capacity());
+        assert!(scratch.out.capacity() <= MAX_OUTBUF, "out cap {}", scratch.out.capacity());
+
+        let n2 =
+            Inflater::run_with_scratch(&empty_fixed[..], MAX_INBUF as u64, MAX_OUTBUF as u64, &mut scratch, &mut drain)
+                .unwrap();
+        assert_eq!(n2, 0);
+        assert!(scratch.inbuf.capacity() <= MAX_INBUF, "inbuf cap {}", scratch.inbuf.capacity());
+        assert!(scratch.out.capacity() <= MAX_OUTBUF, "out cap {}", scratch.out.capacity());
+
+        // Multi-block stored deflate stream > 327,675 B must also stay strictly <= MAX_OUTBUF.
+        let payload = vec![0x5Au8; 360_000];
+        let mut stored = Vec::with_capacity(payload.len() + 64);
+        for (idx, chunk) in payload.chunks(0xffff).enumerate() {
+            let final_flag = u8::from((idx + 1) * 0xffff >= payload.len());
+            let len = chunk.len() as u16;
+            stored.push(final_flag);
+            stored.extend_from_slice(&len.to_le_bytes());
+            stored.extend_from_slice(&(!len).to_le_bytes());
+            stored.extend_from_slice(chunk);
+        }
+        let mut got = Vec::with_capacity(payload.len());
+        let mut collect = |chunk: &[u8], _: u64| -> Result<(), ReadError> {
+            got.extend_from_slice(chunk);
+            Ok(())
+        };
+        let n3 = Inflater::run_with_scratch(
+            &stored[..],
+            stored.len() as u64,
+            payload.len() as u64,
+            &mut scratch,
+            &mut collect,
+        )
+        .unwrap();
+        assert_eq!(n3, payload.len() as u64);
+        assert_eq!(got, payload);
+        assert!(scratch.inbuf.capacity() <= MAX_INBUF, "inbuf cap {}", scratch.inbuf.capacity());
+        assert!(scratch.out.capacity() <= MAX_OUTBUF, "out cap {}", scratch.out.capacity());
     }
 }
