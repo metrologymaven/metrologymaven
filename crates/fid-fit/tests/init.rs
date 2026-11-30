@@ -348,7 +348,14 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// mirrored starts, so torus candidate residuals and some selections change) and the fixture
 /// gained 25 cases (half cylinders near 1.066 radii and fat quarter tori) and the cone
 /// `half_angle` and torus `minor` lines.
-const OUTPUT_PIN: &str = "sha256:771700ca0139c6d36f32dd8499cfa7da2f07038912110fffc2098bfa322b44ce";
+///
+/// Re-recorded for `perf/fit-cylinder-2k` (previous value
+/// `sha256:771700ca0139c6d36f32dd8499cfa7da2f07038912110fffc2098bfa322b44ce`): cylinder
+/// initialization now evaluates the exact 4x4 Kasa Gram matrix in O(1) from precomputed
+/// degree-0..4 spatial moments (`Moments35`) with Cholesky + condition-certified fallback to
+/// `tsqr::<4>`, and computes well-conditioned principal axes via `sym_eig(M2)` with Weyl
+/// certification; all independent 60-digit Decimal oracle tolerances remain unchanged and pass.
+const OUTPUT_PIN: &str = "sha256:adc10ed16e4b51c9c1e0cdcf529472c267e4b6ff6070f49882c0f10df2faa3f0";
 
 #[test]
 fn ac2_output_bits_pinned() {

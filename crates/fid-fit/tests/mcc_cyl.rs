@@ -411,7 +411,14 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 
 /// AC-5 (digests): output-bit pin of every case: feature, residuals, contacts, flags,
 /// certificate digest, certified per-start values, and every error code.
-const OUTPUT_PIN: &str = "sha256:f02df53983bf1fa2f8ac37623b3aadda08194282ded486742082873c685b0aad";
+///
+/// Re-recorded for `perf/fit-cylinder-2k` (previous value
+/// `sha256:f02df53983bf1fa2f8ac37623b3aadda08194282ded486742082873c685b0aad`): `mcc_cyl` seeds
+/// its multi-start search via `init::cylinder_start`, whose O(1) `Moments35` Kasa scorer and
+/// Weyl-certified `sym_eig(M2)` axis initializer shift start frames by a few ULPs; all 13
+/// planted-envelope, two-axis, fixed-direction, and global-optimality tests remain unchanged
+/// and pass.
+const OUTPUT_PIN: &str = "sha256:2ec8a93887da5fcfc703696628a9073bcf23ece34b901f17695532ccce6aaa47";
 
 #[test]
 fn ac5_output_bits_pinned() {
