@@ -42,17 +42,21 @@ fn check(s: &str) -> Result<(), &'static str> {
     if b.len() > MAX_PATH_BYTES {
         return Err("too_long");
     }
+    let mut saw_backslash = false;
     let mut non_ascii = false;
     for &c in b {
         if c == 0 {
             return Err("nul");
         }
         if c == b'\\' {
-            return Err("backslash");
+            saw_backslash = true;
         }
         if c >= 0x80 {
             non_ascii = true;
         }
+    }
+    if saw_backslash {
+        return Err("backslash");
     }
     if b[0] == b'/' {
         return Err("absolute");
@@ -108,6 +112,7 @@ mod tests {
         assert_eq!(reason(""), "empty");
         assert_eq!(reason(&"a".repeat(4097)), "too_long");
         assert_eq!(reason("a\0b"), "nul");
+        assert_eq!(reason("a\\b\0c"), "nul");
         assert_eq!(reason("a\\b"), "backslash");
         assert_eq!(reason("/a"), "absolute");
         assert_eq!(reason("C:x"), "drive_prefix");

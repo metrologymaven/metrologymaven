@@ -698,7 +698,7 @@ mod tests {
     fn crc32_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
-        // Slicing-by-8 agrees with the bytewise definition at every length and split.
+        // Slicing-by-16 agrees with the bytewise definition at every length and split.
         let data: Vec<u8> = (0..100u32).map(|i| (i * 37 + 11) as u8).collect();
         let bytewise = |d: &[u8]| {
             let mut c = !0u32;

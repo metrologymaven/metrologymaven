@@ -82,7 +82,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
 /// Whether a segment's stem is a Windows device name.
 fn is_device(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or_default().trim_end_matches(' ');
-    if stem.len() < 3 || stem.len() > 6 {
+    if stem.len() < 3 || stem.len() > 7 {
         return false;
     }
     if stem.eq_ignore_ascii_case("CON")
@@ -122,6 +122,8 @@ mod tests {
             "results/a.b.c",
             "results/.hidden",
             "results/ a",
+            "results/conoutx.json",
+            "results/conout$x",
         ] {
             assert_eq!(check_name(ok), Ok(()), "{ok:?}");
         }
@@ -159,6 +161,15 @@ mod tests {
             ("results/com\u{b9}.json", "windows_name"),
             ("results/Com1 .txt", "windows_name"),
             ("results/conin$", "windows_name"),
+            ("results/conout$", "windows_name"),
+            ("results/CONOUT$.json", "windows_name"),
+            ("results/ConOut$ .txt", "windows_name"),
+            ("conout$/x.json", "windows_name"),
+            ("results/com\u{b2}.json", "windows_name"),
+            ("results/com\u{b3}", "windows_name"),
+            ("results/lpt\u{b9}.json", "windows_name"),
+            ("results/lpt\u{b2}.json", "windows_name"),
+            ("results/lpt\u{b3}", "windows_name"),
             ("nul/x.json", "windows_name"),
         ] {
             assert_eq!(check_name(name), Err(why), "{name:?}");

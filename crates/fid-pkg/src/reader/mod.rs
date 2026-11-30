@@ -69,7 +69,7 @@ pub use error::{ReadError, LIMIT_REASONS, MALFORMED_REASONS};
 use crate::casefold::casefold;
 use crate::container::crc32_update;
 use crate::error::PkgError;
-use crate::manifest::{hash_bytes, Manifest, Member, MANIFEST_PATH, STATEMENT_PATH};
+use crate::manifest::{first_ascii_folder_conflict, hash_bytes, Manifest, Member, MANIFEST_PATH, STATEMENT_PATH};
 use crate::path::PkgPath;
 use fid_types::Digest;
 use inflate::{InflateScratch, Inflater};
@@ -256,6 +256,8 @@ fn malformed(reason: &'static str, detail: impl Into<String>) -> ReadError {
 const BATCH_ENTRY_MAX: u64 = 16 * 1024;
 /// Maximum total buffered bytes across one multi-buffer verification batch.
 const BATCH_ARENA_MAX: usize = 64 * 1024;
+/// Maximum entries queued in one multi-buffer verification batch.
+const BATCH_COUNT_MAX: usize = 64;
 
 /// An opened, structurally verified package. See the module documentation.
 pub struct PackageReader<R> {
@@ -326,7 +328,7 @@ impl<R: Read + Seek> PackageReader<R> {
         let stmt_idx = entries.binary_search_by(|e| e.name.as_str().cmp(STATEMENT_PATH)).ok();
         if let Some(si) = stmt_idx {
             if let Some(se) = entries.get(si) {
-                if se.usize <= BATCH_ENTRY_MAX {
+                if se.usize <= BATCH_ENTRY_MAX && manifest_bytes.len() <= BATCH_ARENA_MAX {
                     let mut stmt_buf = Vec::with_capacity(se.usize as usize);
                     let (decoded_len, decoded_crc) =
                         decode_entry_no_hash(&mut src, se, limits.max_ratio, &mut scratch, &mut |chunk| {
@@ -653,7 +655,9 @@ impl<R: Read + Seek> PackageReader<R> {
                 continue;
             }
             let need = declared_size as usize;
-            if arena.len().saturating_add(need) > BATCH_ARENA_MAX && !pending.is_empty() {
+            if (arena.len().saturating_add(need) > BATCH_ARENA_MAX || pending.len() >= BATCH_COUNT_MAX)
+                && !pending.is_empty()
+            {
                 flush_pending(
                     &mut pending,
                     &mut arena,
@@ -1066,17 +1070,8 @@ fn check_names(entries: &mut [Entry]) -> Result<(), ReadError> {
     }
     let all_ascii_lower = entries.iter().all(|e| !e.name.bytes().any(|b| b >= 0x80 || b.is_ascii_uppercase()));
     if all_ascii_lower {
-        for (i, a) in entries.iter().enumerate() {
-            let ap = a.name.as_bytes();
-            for b in entries.get(i + 1..).unwrap_or_default() {
-                let bp = b.name.as_bytes();
-                if !bp.starts_with(ap) {
-                    break;
-                }
-                if bp.get(ap.len()) == Some(&b'/') {
-                    return Err(malformed("path_conflict", format!("{:?} is also a folder", a.name)));
-                }
-            }
+        if let Some(a) = first_ascii_folder_conflict(entries, |e| e.name.as_bytes()) {
+            return Err(malformed("path_conflict", format!("{:?} is also a folder", a.name)));
         }
         return Ok(());
     }
@@ -1431,5 +1426,90 @@ mod tests {
         let mut r = PackageReader::open(std::io::Cursor::new(&tampered)).unwrap();
         let err = r.verify_all().unwrap_err();
         assert_eq!(err, ReadError::DigestMismatch { path: "points/a.png".into(), reason: "sha256" });
+    }
+
+    #[test]
+    fn open_rejects_conout_device_name() {
+        use crate::{build_package, EvidenceTier, MemberInput, PackageInput};
+        let built = build_package(&PackageInput {
+            created_by: "conout-test".into(),
+            evidence_tier: EvidenceTier::Results,
+            profile_digest: Digest::from_bytes([0x11; 32]),
+            kernel_manifest_digest: Digest::from_bytes([0x22; 32]),
+            result_count: 1,
+            members: vec![MemberInput {
+                path: PkgPath::parse("results/CONOUT$.json").unwrap(),
+                media_type: "application/json".into(),
+                body: b"[]".to_vec(),
+            }],
+        })
+        .unwrap();
+        let err = PackageReader::open(std::io::Cursor::new(&built.container)).unwrap_err();
+        assert_eq!(err.reason(), "windows_name");
+    }
+
+    #[test]
+    fn check_names_ascii_folder_conflict_edge_cases() {
+        let mk = |paths: &[&str]| -> Vec<Entry> {
+            paths
+                .iter()
+                .map(|&name| Entry {
+                    name: name.into(),
+                    method: METHOD_STORED,
+                    flags: FLAG_UTF8,
+                    needed: 20,
+                    time: 0,
+                    date: 0,
+                    crc: 0,
+                    csize: 0,
+                    usize: 0,
+                    offset: 0,
+                    data_start: 0,
+                })
+                .collect()
+        };
+
+        // Intervening '-' and '.' sort before '/' -> must detect conflict on "results/a".
+        let mut with_conflict = mk(&["results/a", "results/a-b", "results/a.json", "results/a/x", "results/a0"]);
+        let err = check_names(&mut with_conflict).unwrap_err();
+        assert_eq!(err.reason(), "path_conflict");
+        assert!(err.to_string().contains("\"results/a\" is also a folder"), "{err}");
+
+        // Without "results/a/x", intervening '-' and '.' must pass.
+        let mut ok_entries = mk(&["results/a", "results/a-b", "results/a.json", "results/a0"]);
+        assert!(check_names(&mut ok_entries).is_ok());
+
+        // Multi-conflict ordering must report "results/a" first (matching BTreeMap order).
+        let mut multi = mk(&["results/a", "results/a-b", "results/a-b/c", "results/a/x"]);
+        let err = check_names(&mut multi).unwrap_err();
+        assert_eq!(err.reason(), "path_conflict");
+        assert!(err.to_string().contains("\"results/a\" is also a folder"), "{err}");
+
+        // Nested prefix chains ('a' > '/' and '-' < '/') complete cleanly with no conflict.
+        for ch in ['a', '-'] {
+            let mut entries: Vec<Entry> = (1..=1000)
+                .map(|len| {
+                    let mut name = String::with_capacity(8 + len);
+                    name.push_str("results/");
+                    for _ in 0..len {
+                        name.push(ch);
+                    }
+                    Entry {
+                        name,
+                        method: METHOD_STORED,
+                        flags: FLAG_UTF8,
+                        needed: 20,
+                        time: 0,
+                        date: 0,
+                        crc: 0,
+                        csize: 0,
+                        usize: 0,
+                        offset: 0,
+                        data_start: 0,
+                    }
+                })
+                .collect();
+            assert!(check_names(&mut entries).is_ok(), "chain {ch:?}");
+        }
     }
 }

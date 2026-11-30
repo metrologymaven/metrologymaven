@@ -158,6 +158,52 @@ pub fn check_media_type(s: &str) -> Result<(), PkgError> {
     }
 }
 
+/// Returns `true` iff `bp < ap ++ [b'/']` in lexicographical byte order, without allocation.
+#[inline]
+fn lt_slash_prefix(bp: &[u8], ap: &[u8]) -> bool {
+    match bp.get(..ap.len()) {
+        Some(head) => match head.cmp(ap) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => bp.get(ap.len()).is_none_or(|&c| c < b'/'),
+        },
+        None => bp < ap,
+    }
+}
+
+/// Finds the first element in a strictly ascending lowercase-ASCII slice whose path is also a
+/// folder (`"<path>/"`) of a later element, in `O(N)` typical / `O(N log N)` worst-case time
+/// and zero heap allocations.
+pub(crate) fn first_ascii_folder_conflict<T>(items: &[T], path_bytes: impl Fn(&T) -> &[u8]) -> Option<&T> {
+    for (i, a) in items.iter().enumerate() {
+        let ap = path_bytes(a);
+        let tail = items.get(i + 1..).unwrap_or_default();
+        let Some(first) = tail.first() else {
+            continue;
+        };
+        let fp = path_bytes(first);
+        if !fp.starts_with(ap) {
+            continue;
+        }
+        match fp.get(ap.len()) {
+            Some(&b'/') => return Some(a),
+            Some(&c) if c > b'/' => continue,
+            _ => {}
+        }
+        // `fp` starts with `ap` and its next byte is `< b'/'` (e.g. `'-'`, `'.'`); binary-search
+        // the remainder of `tail` for the first entry `>= ap ++ "/"` without allocating.
+        let rest = tail.get(1..).unwrap_or_default();
+        let pos = rest.partition_point(|b| lt_slash_prefix(path_bytes(b), ap));
+        if let Some(cand) = rest.get(pos) {
+            let cp = path_bytes(cand);
+            if cp.starts_with(ap) && cp.get(ap.len()) == Some(&b'/') {
+                return Some(a);
+            }
+        }
+    }
+    None
+}
+
 /// Order and uniqueness of manifest members: strictly increasing by path bytes
 /// ([`PkgError::DuplicatePath`] for a repeat, [`PkgError::SchemaInvalid`] for disorder), and
 /// no two member paths collide on a case-insensitive file system: paths that differ only by
@@ -187,17 +233,8 @@ pub fn check_members(members: &[Member]) -> Result<(), PkgError> {
     if all_ascii_lower {
         // Sorted lowercase ASCII paths are already in exact casefold order; check folder prefix
         // collisions without allocating a BTreeMap or folded strings.
-        for (i, a) in members.iter().enumerate() {
-            let ap = a.path.as_str().as_bytes();
-            for b in members.get(i + 1..).unwrap_or_default() {
-                let bp = b.path.as_str().as_bytes();
-                if !bp.starts_with(ap) {
-                    break;
-                }
-                if bp.get(ap.len()) == Some(&b'/') {
-                    return Err(PkgError::duplicate(a.path.as_str()));
-                }
-            }
+        if let Some(a) = first_ascii_folder_conflict(members, |m| m.path.as_str().as_bytes()) {
+            return Err(PkgError::duplicate(a.path.as_str()));
         }
         return Ok(());
     }
@@ -340,6 +377,9 @@ impl Manifest {
     /// on any deviation (including errors, budget overruns, future minor-version fields, or
     /// escapes) so the caller falls back to `fid_canon::parse_with_budget` + [`Manifest::from_value`].
     pub(crate) fn try_parse_canonical(bytes: &[u8], max_elements: usize) -> Option<Manifest> {
+        if bytes.len() > fid_canon::MAX_INPUT_BYTES {
+            return None;
+        }
         let text = std::str::from_utf8(bytes).ok()?;
         let b = text.as_bytes();
         let mut pos = 0usize;
@@ -676,5 +716,52 @@ mod tests {
         assert_eq!(Manifest::try_parse_canonical(v2.as_bytes(), 100), None);
         let extra = format!("{{\"extra\":1,{}}}", &String::from_utf8(bytes).unwrap()[1..]);
         assert_eq!(Manifest::try_parse_canonical(extra.as_bytes(), 100), None);
+    }
+
+    #[test]
+    fn lt_slash_prefix_boundaries() {
+        let ap = b"a";
+        for less in [&b""[..], b"a", b"a-", b"a."] {
+            assert!(lt_slash_prefix(less, ap), "expected {less:?} < a/");
+        }
+        for ge in [&b"a/"[..], b"a/x", b"a0", b"b"] {
+            assert!(!lt_slash_prefix(ge, ap), "expected {ge:?} >= a/");
+        }
+        assert!(lt_slash_prefix(b"0", b"ab"));
+        assert!(lt_slash_prefix(b"a", b"ab"));
+        assert!(!lt_slash_prefix(b"z", b"ab"));
+    }
+
+    #[test]
+    fn ascii_folder_conflict_intervening_bytes_and_ordering() {
+        // Intervening '-' (0x2D) and '.' (0x2E) sort before '/' (0x2F).
+        let err = check_members(&members(&["results/a", "results/a-b", "results/a.json", "results/a/x", "results/a0"]))
+            .unwrap_err();
+        assert_eq!(err, PkgError::duplicate("results/a"));
+
+        // Without "results/a/x", intervening '-' and '.' are valid.
+        assert!(check_members(&members(&["results/a", "results/a-b", "results/a.json", "results/a0"])).is_ok());
+
+        // Multi-conflict ordering reports the earliest path in UTF-8 / BTreeMap order.
+        let err = check_members(&members(&["results/a", "results/a-b", "results/a-b/c", "results/a/x"])).unwrap_err();
+        assert_eq!(err, PkgError::duplicate("results/a"));
+    }
+
+    #[test]
+    fn ascii_folder_conflict_nested_prefix_chains() {
+        // Both 'a'-chain (> '/') and '-'-chain (< '/') must complete cleanly with zero conflict.
+        for ch in ['a', '-'] {
+            let mut paths = Vec::with_capacity(1000);
+            for len in 1..=1000 {
+                let mut s = String::with_capacity(8 + len);
+                s.push_str("results/");
+                for _ in 0..len {
+                    s.push(ch);
+                }
+                paths.push(s);
+            }
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            assert!(check_members(&members(&refs)).is_ok(), "chain {ch:?}");
+        }
     }
 }

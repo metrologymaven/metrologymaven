@@ -224,13 +224,18 @@ impl<R: Read> Inflater<R> {
         let in_cap = usize::try_from(csize_hint).unwrap_or(MAX_INBUF).clamp(1, MAX_INBUF);
         let out_cap = usize::try_from(usize_hint).unwrap_or(MAX_OUTBUF).min(MAX_OUTBUF);
         let mut inbuf = std::mem::take(&mut scratch.inbuf);
+        if inbuf.capacity() < in_cap {
+            let target = in_cap.max(inbuf.capacity().saturating_mul(2)).min(MAX_INBUF);
+            inbuf.reserve_exact(target.saturating_sub(inbuf.len()));
+        }
         if inbuf.len() < in_cap {
             inbuf.resize(in_cap, 0);
         }
         let mut out = std::mem::take(&mut scratch.out);
         out.clear();
         if out.capacity() < out_cap {
-            out.reserve(out_cap - out.len());
+            let target = out_cap.max(out.capacity().saturating_mul(2)).min(MAX_OUTBUF);
+            out.reserve_exact(target);
         }
         let mut inf = Inflater {
             input,
@@ -406,7 +411,8 @@ impl<R: Read> Inflater<R> {
             if self.inpos >= self.inlen && !self.refill()? {
                 return Err(ReadError::malformed("member_truncated", "the deflate stream ends early"));
             }
-            let n = left.min(self.inlen - self.inpos);
+            let room = FLUSH.saturating_sub(self.out.len().saturating_sub(self.flushed)).max(1);
+            let n = left.min(self.inlen - self.inpos).min(room);
             let chunk = self.inbuf.get(self.inpos..self.inpos + n).ok_or_else(|| bad("input buffer"))?;
             self.out.extend_from_slice(chunk);
             self.inpos += n;
@@ -964,5 +970,62 @@ mod tests {
         assert_eq!(left, 0);
         let (_, left) = Huffman::new(&[1, 0]).unwrap();
         assert!(left > 0, "an incomplete code leaves codes unused");
+    }
+
+    #[test]
+    fn scratch_capacity_respects_max_bounds() {
+        // Reusing InflateScratch across (MAX_INBUF-1, MAX_OUTBUF-1) -> (MAX_INBUF, MAX_OUTBUF)
+        // must never trigger Vec::reserve 2x doubling past MAX_INBUF or MAX_OUTBUF.
+        let mut scratch = InflateScratch::default();
+        let mut drain = |_: &[u8], _: u64| -> Result<(), ReadError> { Ok(()) };
+
+        let empty_fixed = [0x03u8, 0x00];
+        let n1 = Inflater::run_with_scratch(
+            &empty_fixed[..],
+            (MAX_INBUF - 1) as u64,
+            (MAX_OUTBUF - 1) as u64,
+            &mut scratch,
+            &mut drain,
+        )
+        .unwrap();
+        assert_eq!(n1, 0);
+        assert!(scratch.inbuf.capacity() <= MAX_INBUF, "inbuf cap {}", scratch.inbuf.capacity());
+        assert!(scratch.out.capacity() <= MAX_OUTBUF, "out cap {}", scratch.out.capacity());
+
+        let n2 =
+            Inflater::run_with_scratch(&empty_fixed[..], MAX_INBUF as u64, MAX_OUTBUF as u64, &mut scratch, &mut drain)
+                .unwrap();
+        assert_eq!(n2, 0);
+        assert!(scratch.inbuf.capacity() <= MAX_INBUF, "inbuf cap {}", scratch.inbuf.capacity());
+        assert!(scratch.out.capacity() <= MAX_OUTBUF, "out cap {}", scratch.out.capacity());
+
+        // Multi-block stored deflate stream > 327,675 B must also stay strictly <= MAX_OUTBUF.
+        let payload = vec![0x5Au8; 360_000];
+        let mut stored = Vec::with_capacity(payload.len() + 64);
+        for (idx, chunk) in payload.chunks(0xffff).enumerate() {
+            let final_flag = u8::from((idx + 1) * 0xffff >= payload.len());
+            let len = chunk.len() as u16;
+            stored.push(final_flag);
+            stored.extend_from_slice(&len.to_le_bytes());
+            stored.extend_from_slice(&(!len).to_le_bytes());
+            stored.extend_from_slice(chunk);
+        }
+        let mut got = Vec::with_capacity(payload.len());
+        let mut collect = |chunk: &[u8], _: u64| -> Result<(), ReadError> {
+            got.extend_from_slice(chunk);
+            Ok(())
+        };
+        let n3 = Inflater::run_with_scratch(
+            &stored[..],
+            stored.len() as u64,
+            payload.len() as u64,
+            &mut scratch,
+            &mut collect,
+        )
+        .unwrap();
+        assert_eq!(n3, payload.len() as u64);
+        assert_eq!(got, payload);
+        assert!(scratch.inbuf.capacity() <= MAX_INBUF, "inbuf cap {}", scratch.inbuf.capacity());
+        assert!(scratch.out.capacity() <= MAX_OUTBUF, "out cap {}", scratch.out.capacity());
     }
 }
