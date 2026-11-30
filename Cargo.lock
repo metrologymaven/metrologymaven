@@ -1992,6 +1992,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-northstar"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-fit",
+ "fid-slice",
+ "toml",
+]
+
+[[package]]
 name = "fid-num"
 version = "0.0.1"
 dependencies = [

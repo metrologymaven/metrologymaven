@@ -1,0 +1,275 @@
+# Metrology Maven North Star Targets (D-056, PLAT.HW.SUITE.NSTAR)
+#
+# Every metric defines:
+# - floor: hard CI non-regression bound (never loosen; tightened monotonically by `ratchet`)
+# - moonshot: ambitious ("slightly delusional") target driving autonomous agent optimization
+# - direction: "lower" (lower is better) or "higher" (higher is better)
+# - ci_gated: true for deterministic / hard-floor CI gates; false for hardware-sensitive stretch targets
+# - anti_gaming: mandatory invariant preventing accuracy-for-speed or blank-frame shortcuts
+
+schema = 1
+
+# --- P1: Speed, Scale & Deterministic Counters ---
+
+[[target]]
+id = "p1.slice.end_to_end_us"
+pillar = "P1"
+title = "Vertical Slice 0 end-to-end inspect + DRF + GD&T + CSV + ZIP + verify (median)"
+unit = "us"
+direction = "lower"
+floor = 100000.0
+moonshot = 1000.0
+ci_gated = false
+anti_gaming = "D0 bit-exact package_digest & journal_head verified on every repetition"
+
+[[target]]
+id = "p1.fit.plane_100k_mpts_s"
+pillar = "P1"
+title = "PlaneLs closed-form orthogonal fit throughput on 100k 3D points"
+unit = "Mpts/s"
+direction = "higher"
+floor = 1.0
+moonshot = 80.0
+ci_gated = false
+anti_gaming = "Analytical normal error <= 1e-11 rad verified after fit"
+
+[[target]]
+id = "p1.fit.cylinder_2k_kpts_s"
+pillar = "P1"
+title = "CylinderLs multi-start orthogonal fit throughput on 2k 3D bore points"
+unit = "kpts/s"
+direction = "higher"
+floor = 1.0
+moonshot = 2000.0
+ci_gated = false
+anti_gaming = "Analytical radius & axis error <= 1e-9 m/rad verified after fit"
+
+[[target]]
+id = "p1.pkg.verify_us"
+pillar = "P1"
+title = "Result Package fail-closed ZIP + manifest + SHA-256 verification (median)"
+unit = "us"
+direction = "lower"
+floor = 50000.0
+moonshot = 50.0
+ci_gated = false
+anti_gaming = "Verified member count == 6 and tampered-byte package fails closed"
+
+[[target]]
+id = "p1.slice.package_bytes"
+pillar = "P1"
+title = "Deterministic Result Package ZIP payload size (6 members + manifest + statement)"
+unit = "bytes"
+direction = "lower"
+floor = 65536.0
+moonshot = 6000.0
+ci_gated = true
+anti_gaming = "All 6 reserved members + manifest.json + statement.json verified by PackageReader"
+
+# --- P2: Pixel-Verified Visual Readability & Layout Hygiene ---
+
+[[target]]
+id = "p2.tokens.wcag_violations"
+pillar = "P2"
+title = "WCAG 2.2 contrast violations across all design/tokens themes (light, dark, hc, floor)"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "All 4 themes and all declared pairs.json entries resolved and measured"
+
+[[target]]
+id = "p2.tokens.min_apca_lc_text"
+pillar = "P2"
+title = "Minimum APCA (|Lc|) perceptual contrast across all text token pairs in all 4 themes"
+unit = "Lc"
+direction = "higher"
+floor = 45.0
+moonshot = 75.0
+ci_gated = true
+anti_gaming = "Computed directly via APCA W3 0.0.98G-4g over resolved sRGB tokens"
+
+[[target]]
+id = "p2.tokens.min_cvd_delta_e"
+pillar = "P2"
+title = "Minimum conforming-vs-nonconforming CIELAB DeltaE across 4 themes x 4 CVD modes"
+unit = "dE"
+direction = "higher"
+floor = 18.0
+moonshot = 35.0
+ci_gated = true
+anti_gaming = "Checked across Normal, Protanopia, Deuteranopia, Tritanopia (Machado 2009) plus distinct non-color cues"
+
+[[target]]
+id = "p2.frame.pixel_contrast_failures"
+pillar = "P2"
+title = "Headless rendered RGBA frame pixel-sampled contrast failures (4 themes x 4 scales)"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Alpha-composited pixel coverage >= 5% and SHA-256 frame hash non-degenerate"
+
+[[target]]
+id = "p2.layout.hygiene_violations"
+pillar = "P2"
+title = "2D layout text clipping, sibling overlap, target-size, and tabular-decimal jitter defects"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Every interactive control, text run and decimal column inspected"
+
+[[target]]
+id = "p2.callout3d.overlap_count"
+pillar = "P2"
+title = "Overlapping 3D label boxes on deterministic 500-callout dense scene"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Exact pairwise AABB intersection over all 500 placed callout boxes"
+
+[[target]]
+id = "p2.callout3d.crossing_pct"
+pillar = "P2"
+title = "Percentage of 3D callouts with crossing or overlapping leaders on 500-callout dense scene"
+unit = "%"
+direction = "lower"
+floor = 5.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Percentage of callouts with >= 1 intersecting/overlapping leader segment (bounded 0..100%)"
+
+# --- P3: Prose, Error & Report Readability ---
+
+[[target]]
+id = "p3.report.csv_roundtrip_mismatches"
+pillar = "P3"
+title = "AS9102 Form 3 CSV vs canonical journal numeric & metadata round-trip mismatches"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "All 4 characteristics parsed across all 14 CSV columns plus numeric f64 agreement against SliceOutput"
+
+[[target]]
+id = "p3.errors.audit_failures"
+pillar = "P3"
+title = "User-facing error rubric failures (Debug leaks, missing context/remediation, reserved words)"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Audited against live design/reserved-words.json and whole-word structural rubric"
+
+[[target]]
+id = "p3.prose.flesch_kincaid_grade"
+pillar = "P3"
+title = "Mean Flesch-Kincaid reading grade across core project documentation & principles"
+unit = "grade"
+direction = "lower"
+floor = 16.0
+moonshot = 10.0
+ci_gated = true
+anti_gaming = "Measured across real README.md and design/principles.md (>= 500 words)"
+
+# --- P4: Headless Ergonomics & AccessKit Completeness ---
+
+[[target]]
+id = "p4.a11y.completeness_pct"
+pillar = "P4"
+title = "AccessKit role/name/state, keyboard reachability & Tree/Table container completeness"
+unit = "%"
+direction = "higher"
+floor = 100.0
+moonshot = 100.0
+ci_gated = true
+anti_gaming = "Verifies Tree, Table, RowHeader, ColumnHeader containment, non-empty state, and focusability"
+
+[[target]]
+id = "p4.workflow.max_klm_actions"
+pillar = "P4"
+title = "Maximum scripted user actions to complete a core FAI workflow (JOB.ACC.01..05)"
+unit = "actions"
+direction = "lower"
+floor = 15.0
+moonshot = 8.0
+ci_gated = true
+anti_gaming = "Every workflow has non-empty steps, reaches verified package release state, and has zero dead-ends"
+
+# --- P5: Metrology Truth & Cross-Platform Determinism ---
+
+[[target]]
+id = "p5.oracle.plane_exact_err_pm"
+pillar = "P5"
+title = "Exact tilted 3D plane analytical ground-truth max point-to-plane error"
+unit = "pm"
+direction = "lower"
+floor = 10.0
+moonshot = 0.01
+ci_gated = true
+anti_gaming = "Non-axis-aligned tilted plane: finite unit normal, tilt <= 1e-11 rad, and max residual across all 4096 points"
+
+[[target]]
+id = "p5.oracle.cylinder_exact_err_pm"
+pillar = "P5"
+title = "Exact tilted 3D cylinder analytical ground-truth max radial & axis error"
+unit = "pm"
+direction = "lower"
+floor = 10.0
+moonshot = 0.01
+ci_gated = true
+anti_gaming = "Non-axis-aligned tilted cylinder: finite unit axis, axis tilt/offset <= 1e-10, radius error, and max residual across all 2048 points"
+
+[[target]]
+id = "p5.determinism.d0_mismatch_count"
+pillar = "P5"
+title = "Bit-exact D0 SHA-256 package/journal mismatches across repeated runs"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Compares full package bytes, SHA-256 digest and journal head across 5 runs"
+
+# --- P6: Anti-Bloat & Workspace Hygiene ---
+
+[[target]]
+id = "p6.hygiene.workspace_lint_gaps"
+pillar = "P6"
+title = "Workspace crates missing [lints] workspace = true (outside D-048 fid-ctrl-acl)"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Scans every crates/*/Cargo.toml in the live workspace"
+
+[[target]]
+id = "p6.hygiene.deny_advisory_ignores"
+pillar = "P6"
+title = "Active cargo-deny advisory ignore exceptions in deny.toml (D-044 retirement tracker)"
+unit = "count"
+direction = "lower"
+floor = 4.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Parsed directly from root deny.toml [advisories].ignore"
+
+[[target]]
+id = "p6.memory.peak_rss_mib"
+pillar = "P6"
+title = "Peak resident set size (VmHWM) during full North Star benchmark run"
+unit = "MiB"
+direction = "lower"
+floor = 256.0
+moonshot = 10.0
+ci_gated = false
+anti_gaming = "Read directly from OS /proc/self/status VmHWM after 100k-point workloads"

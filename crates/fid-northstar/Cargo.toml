@@ -1,0 +1,24 @@
+[package]
+name = "fid-northstar"
+description = "Metrology Maven holistic zero-human North Star benchmark, perceptual visual readability oracle, prose/report auditor, metrology truth verifier, and Floor-vs-Moonshot ratchet harness (PLAT.HW.SUITE.NSTAR, D-056)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "fid-northstar"
+path = "src/main.rs"
+
+# Tool layer: links only non-tool workspace crates (LAYER-TOOL) and reads design/ tokens
+# and repository documents as artifacts. Zero new third-party dependencies.
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-fit = { path = "../fid-fit" }
+fid-slice = { path = "../fid-slice" }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+[lints]
+workspace = true

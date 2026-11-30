@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-northstar]
 satisfies: [REQ-PLAT.HW.SUITE-001, REQ-PLAT.HW.SUITE-004, REQ-PLAT.HW.SUITE-005]
 covers: []
 depends_on: [KRN.NUM.FMT, TRUST.PKG.READER, UX.SYSTEM.PKG]
