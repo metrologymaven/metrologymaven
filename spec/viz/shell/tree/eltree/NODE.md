@@ -11,13 +11,13 @@ owners: []
 claimed_by:
 satisfies: [REQ-VIZ.SHELL.TREE-001, REQ-VIZ.SHELL.TREE-002, REQ-VIZ.SHELL.TREE-005]
 covers: []
-depends_on: [VIZ.SHELL.SPKTREE, VIZ.SHELL.DOCK.HOST, VIZ.SHELL.A11Y.AXTREE, VIZ.OVERLAY.STATUS, VIZ.VIEW.VISIB.CMD, CORE.PRJ.TREE]
+depends_on: [VIZ.SHELL.SPKGPUI, VIZ.SHELL.DOCK.HOST, VIZ.SHELL.A11Y.AXTREE, VIZ.OVERLAY.STATUS, VIZ.VIEW.VISIB.CMD, CORE.PRJ.TREE]
 side_effect: R0
 determinism: D1
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 
 # VIZ.SHELL.TREE.ELTREE: Virtualised element tree with status chips and read-only provenance
@@ -52,7 +52,7 @@ The model/element tree panel: parts, features, characteristics, datums, alignmen
 
 - **Registry command(s):** none of its own; issues domain commands and `view.set_visibility@1`.
 - **Data structures:** `TreeRowModel { entity_id, kind, name: Untrusted<String>, status, children_count, read_only: Option<ReadOnlyBadge> }`; `trait ReadOnlyInfo { fn read_only(&self, e: EntityId) -> Option<ReadOnlyBadge>; }`.
-- **Algorithm:** flatten visible expanded nodes into a row index; render only rows in view; update rows from scene change batches; widget approach per SPKTREE findings.
+- **Algorithm:** flatten visible expanded nodes into a row index; render only rows in view; update rows from scene change batches; widget implementation behind `PanelUi` per `VIZ.SHELL.SPKGPUI` (D-055).
 - **Errors:** command errors shown inline in the problems panel.
 - **Determinism:** D1.
 - **Performance budget:** REQ-002.
@@ -68,7 +68,7 @@ The model/element tree panel: parts, features, characteristics, datums, alignmen
 
 ## Open questions
 
-- Widget approach follows SPKTREE findings; if that spike fails, the panel moves with D-005.
+- Gated on `VIZ.SHELL.SPKGPUI` (D-055); rendered behind `PanelUi` so the panel remains toolkit-neutral.
 
 ## Children
 

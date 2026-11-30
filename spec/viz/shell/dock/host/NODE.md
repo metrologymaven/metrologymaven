@@ -11,13 +11,14 @@ owners: []
 claimed_by:
 satisfies: [REQ-VIZ.SHELL.DOCK-001, REQ-VIZ.SHELL.DOCK-006]
 covers: []
-depends_on: [VIZ.SHELL.SPKTREE, VIZ.SHELL.SPKTABLE, VIZ.SHELL.SPKRPT, VIZ.RENDER.FRAME.GRAPH, CORE.BUS, CORE.REG.MAN]
+depends_on: [VIZ.SHELL.SPKGPUI, VIZ.RENDER.FRAME.GRAPH, CORE.BUS, CORE.REG.MAN]
+uses_artifacts: [PLAT.HW.SUITE.NSTAR]
 side_effect: R0
 determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-22
+updated: 2026-11-30
 ---
 
 # VIZ.SHELL.DOCK.HOST: Window frame, docking, panel host and viewport host
@@ -28,7 +29,7 @@ The application frame every focused app shares: windows, a docking area (split, 
 
 ## Scope
 
-**In:** `fid-shell` crate skeleton on egui + winit + wgpu (D-005, provisional); dock tree; `PanelHost` trait (register, show, focus, close) with stable `PanelId` strings; viewport host for `VIZ.RENDER.FRAME.GRAPH` textures; the `ShellBus` handle (the only engine handle the shell holds); `panels.json` catalogue export; menu-bar and dialog hosting surfaces used by palette and apps.
+**In:** `fid-shell` crate skeleton on **GPUI** (`Apache-2.0`, D-055) strictly isolated behind `PanelUi` and `ExternalViewportSurface`; dock tree; `PanelHost` trait (register, show, focus, close) with stable `PanelId` strings; viewport host for `VIZ.RENDER.FRAME.GRAPH` textures; the `ShellBus` handle (the only engine handle the shell holds); `panels.json` catalogue export; menu-bar and dialog hosting surfaces used by palette and apps.
 **Out:** status bar (`VIZ.SHELL.DOCK.STATBAR`); workflow rail (`VIZ.SHELL.DOCK.RAIL`); layouts and their commands (`VIZ.SHELL.DOCK.LAYOUT`); panel contents (`VIZ.SHELL.TREE`, `VIZ.SHELL.PALETTE`, `VIZ.INBOX`); accessibility tree and widget IDs (`VIZ.SHELL.A11Y.AXTREE`).
 
 ## Requirements
@@ -36,7 +37,7 @@ The application frame every focused app shares: windows, a docking area (split, 
 - **REQ-VIZ.SHELL.DOCK.HOST-001** The shell crate shall hold no engine handle other than `ShellBus`, which submits registry commands and reads R0 query results, enforced by a CI check that `fid-shell` does not depend on any engine crate's mutation API.
 - **REQ-VIZ.SHELL.DOCK.HOST-002** Panels shall register through `PanelHost` with a stable `PanelId` matching `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, a title message ID and a render callback over a toolkit-neutral `PanelUi` facade, and registration of a duplicate ID shall fail with `DuplicatePanel`.
 - **REQ-VIZ.SHELL.DOCK.HOST-003** The dock shall support split, tab, float (including OS-native secondary windows on multi-monitor setups sharing one `wgpu::Device` and VRAM cache) and close for every panel, and closing the last viewport shall be refused.
-- **REQ-VIZ.SHELL.DOCK.HOST-004** The viewport host shall display the renderer texture at the panel's physical pixel size, cache the resolved 3D texture when camera, scene digest and streaming residency are unchanged (decoupling UI repaints from 3D redraws under `ControlFlow::Wait`), and forward pointer and key input to the camera controller and pick resolver.
+- **REQ-VIZ.SHELL.DOCK.HOST-004** The viewport host shall display the renderer texture at the panel's physical pixel size, cache the resolved 3D texture when camera, scene digest and streaming residency are unchanged (decoupling event-driven UI repaints from 3D redraws), and forward pointer and key input to the camera controller and pick resolver.
 - **REQ-VIZ.SHELL.DOCK.HOST-005** At build time the shell shall export `panels.json` (format `fid.panels`, version 1) listing every registered panel ID, owning crate and title message ID, sorted by ID.
 - **REQ-VIZ.SHELL.DOCK.HOST-006** The shell frame shall support a one-key zero-chrome focus mode (`Tab`/`F11` keeping floating HUD chips visible), a contextual in-viewport selection action strip (`1`–`5` shortcuts bound exclusively to registry commands), and a toggleable read-only visual dependency-graph lens showing live stale propagation (`research/viz-ux-sota/UX-INTERACTION-SPEC.md`).
 
@@ -52,8 +53,8 @@ The application frame every focused app shares: windows, a docking area (split, 
 ## Design
 
 - **Registry command(s):** none; dock state persistence is part of layouts (`VIZ.SHELL.DOCK.LAYOUT`).
-- **Data structures:** `PanelId(String)`; `trait PanelHost { fn register(&mut self, p: PanelDecl) -> Result<(), DockError>; fn show(&mut self, id: &PanelId); fn focus(&mut self, id: &PanelId); fn close(&mut self, id: &PanelId); }`; `PanelDecl { id, title: MessageId, default_area, render: Box<dyn FnMut(&mut PanelUi)> }`; `PanelUi` facade (isolates panel crates from the underlying toolkit chosen by D-005/D-050); `ShellBus { submit(cmd) -> Envelope, query(cmd) -> Envelope }` with the GUI channel's principal assigned by CORE.BUS; `ViewportCacheState { scene_digest, camera_hash, streaming_epoch }`; `ContextActionStrip` (registry-filtered top-5 actions); `DepGraphLens` (read-only DAG overlay).
-- **Algorithm:** dock tree as a binary split/tab tree supporting OS-native secondary `winit` windows backed by one shared `wgpu::Device` (`wgpu::Surface` per window); viewport host renders 3D only when `ViewportCacheState` is dirty and composites UI chrome over the cached texture under `ControlFlow::Wait`; contextual action strip and dependency-graph lens query `CORE` manifest/graph read-only (`research/viz-ux-sota/UX-INTERACTION-SPEC.md`).
+- **Data structures:** `PanelId(String)`; `trait PanelHost { fn register(&mut self, p: PanelDecl) -> Result<(), DockError>; fn show(&mut self, id: &PanelId); fn focus(&mut self, id: &PanelId); fn close(&mut self, id: &PanelId); }`; `PanelDecl { id, title: MessageId, default_area, render: Box<dyn FnMut(&mut PanelUi)> }`; `PanelUi` facade (isolates panel crates from GPUI internals per D-055); `trait ExternalViewportSurface` (isolates 3D `fid-render` and 2D vector canvases from GPUI compositor details); `ShellBus { submit(cmd) -> Envelope, query(cmd) -> Envelope }` with the GUI channel's principal assigned by CORE.BUS; `ViewportCacheState { scene_digest, camera_hash, streaming_epoch }`; `ContextActionStrip` (registry-filtered top-5 actions); `DepGraphLens` (read-only DAG overlay).
+- **Algorithm:** GPUI dock tree as a binary split/tab tree supporting OS-native secondary windows backed by one shared GPU context (`ExternalViewportSurface`); viewport host renders 3D only when `ViewportCacheState` is dirty and composites GPUI chrome over the cached texture; contextual action strip and dependency-graph lens query `CORE` manifest/graph read-only (`research/viz-ux-sota/UX-INTERACTION-SPEC.md`).
 - **Errors:** `DuplicatePanel`, `UnknownPanel`, `LastViewport`.
 - **Determinism:** N (UI).
 - **Performance budget:** frame overhead of the dock with 12 panels under 2 ms on the H1 profile [unverified].
@@ -65,11 +66,11 @@ The application frame every focused app shares: windows, a docking area (split, 
 
 ## Build prompt
 
-> Create crate `fid-shell` (per D-005/D-050 spike outcome behind `PanelUi`) with module `dock::host`: windows and a dock tree (split, tab, float including OS-native multi-monitor tear-off windows sharing one `wgpu::Device` and VRAM cache, close; last viewport cannot close); `PanelHost` with stable `PanelId`s (dotted lowercase), title message IDs and a toolkit-neutral `PanelUi` facade so panel crates never depend on toolkit widget types; a viewport host showing the renderer texture at physical size with dirty-driven texture caching (`ControlFlow::Wait`, zero idle 3D redraws during UI-only interaction) and forwarding input; one-key zero-chrome focus mode (`Tab`/`F11` with translucent HUD chips), a contextual selection action strip (`1`–`5` bound exclusively to `ShellBus` registry commands), and a toggleable read-only visual dependency-graph lens (`research/viz-ux-sota/UX-INTERACTION-SPEC.md`); `ShellBus` as the only engine handle (submit registry commands, read R0 results), with a CI check that no engine mutation API is linked; and a build-time `panels.json` export (`fid.panels` v1, schema `schemas/panels-1.json`). Tests AC-1..AC-6 with `fixtures/projects/min.fid`. Rules: CONSTITUTION §8; C3 (no side doors); D-005/D-050 remain provisional until all four spikes report.
+> Create crate `fid-shell` on GPUI (`Apache-2.0`, per D-055 behind `PanelUi` and `ExternalViewportSurface`) with module `dock::host`: windows and a dock tree (split, tab, float including OS-native multi-monitor tear-off windows sharing one GPU context and VRAM cache, close; last viewport cannot close); `PanelHost` with stable `PanelId`s (dotted lowercase), title message IDs and a toolkit-neutral `PanelUi` facade so panel crates never depend on GPUI widget types; a viewport host (`ExternalViewportSurface`) showing the renderer texture at physical size with dirty-driven texture caching (zero idle 3D redraws during UI-only interaction) and forwarding input; one-key zero-chrome focus mode (`Tab`/`F11` with translucent HUD chips), a contextual selection action strip (`1`–`5` bound exclusively to `ShellBus` registry commands), and a toggleable read-only visual dependency-graph lens (`research/viz-ux-sota/UX-INTERACTION-SPEC.md`); `ShellBus` as the only engine handle (submit registry commands, read R0 results), with a CI check that no engine mutation API is linked; and a build-time `panels.json` export (`fid.panels` v1, schema `schemas/panels-1.json`). Tests AC-1..AC-6 with `fixtures/projects/min.fid`; headless perceptual artifacts are audited out-of-process by the `fid-northstar` CLI (D-056, never linked under `LAYER-TOOL`). Rules: CONSTITUTION §8; C3 (no side doors); gated on `VIZ.SHELL.SPKGPUI` (D-055).
 
 ## Open questions
 
-- Depends on the D-005/D-050 spikes (`SPKTREE`, `SPKTABLE`, `SPKRPT`, `SPKVELLO`) passing; the `PanelUi` facade keeps panel crates unchanged across Option A, Option B, or Option C (hybrid).
+- Gated on `VIZ.SHELL.SPKGPUI` (D-055); `PanelUi` and `ExternalViewportSurface` keep all panel crates and `fid-render` decoupled from upstream GPUI crate transitions.
 
 ## Children
 
