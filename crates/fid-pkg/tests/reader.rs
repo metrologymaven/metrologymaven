@@ -294,8 +294,10 @@ fn signed_files_are_served_as_read_at_open() {
     assert_eq!((e.code(), e.reason()), ("pkg.malformed", "source_changed"));
     assert_eq!(r.verify_member("statement.json").unwrap_err().reason(), "source_changed");
     // ... and manifests that differ in one byte (created_by "writer A" vs "writer B").
+    // Their manifest.json entries sit at offset 0 with identical compressed length, while
+    // statement.json carries different random SHA-256 hex whose LZ77 length may differ.
     let (a, b) = (pkg(2, "writer A"), pkg(2, "writer B"));
-    assert_eq!(a.container.len(), b.container.len());
+    assert_eq!(a.container[18..22], b.container[18..22]);
     let switch = std::rc::Rc::new(std::cell::Cell::new(false));
     let src = TwoFaced { a: a.container.clone(), b: b.container.clone(), switch: switch.clone(), pos: 0 };
     let mut r = PackageReader::open(src).unwrap();

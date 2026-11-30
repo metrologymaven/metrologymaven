@@ -42,19 +42,25 @@ fn check(s: &str) -> Result<(), &'static str> {
     if b.len() > MAX_PATH_BYTES {
         return Err("too_long");
     }
-    if b.contains(&0) {
-        return Err("nul");
+    let mut non_ascii = false;
+    for &c in b {
+        if c == 0 {
+            return Err("nul");
+        }
+        if c == b'\\' {
+            return Err("backslash");
+        }
+        if c >= 0x80 {
+            non_ascii = true;
+        }
     }
-    if b.contains(&b'\\') {
-        return Err("backslash");
-    }
-    if b.first() == Some(&b'/') {
+    if b[0] == b'/' {
         return Err("absolute");
     }
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
         return Err("drive_prefix");
     }
-    if !is_nfc(s) {
+    if non_ascii && !is_nfc(s) {
         return Err("not_nfc");
     }
     for seg in s.split('/') {
