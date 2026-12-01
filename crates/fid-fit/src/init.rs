@@ -276,9 +276,13 @@ pub(crate) fn unit_dir_fast(v: V3) -> Result<V3, FitError> {
     unit_direction(v)
 }
 
-/// Fast orthonormal frame `(e1, e2)` for unit direction `d` using `unit_dir_fast`.
+/// Fast orthonormal frame `(e1, e2)` for a finite unit direction `d` using `unit_dir_fast`.
+/// Fails closed to [`basis`] if any component of `d` is non-finite.
 #[inline]
 pub(crate) fn basis_fast(d: V3) -> Result<(V3, V3), FitError> {
+    if !(d[0].is_finite() && d[1].is_finite() && d[2].is_finite()) {
+        return basis(d);
+    }
     let a0 = d[0].abs();
     let a1 = d[1].abs();
     let a2 = d[2].abs();
@@ -290,7 +294,7 @@ pub(crate) fn basis_fast(d: V3) -> Result<(V3, V3), FitError> {
         [d[1], -d[0], 0.0]
     };
     let e1 = unit_dir_fast(c)?;
-    let e2 = cross(d, e1);
+    let e2 = unit_dir_fast(cross(d, e1))?;
     Ok((e1, e2))
 }
 
@@ -1042,6 +1046,11 @@ fn circle_from_moments(
     };
     let (e1, e2) = basis_fast(d)?;
     let (nm, b, g33) = m.kasa_gram(e1, e2, d);
+    // Guard against quartic cancellation in g33 = sum (u^2 + v^2)^2 relative to the uncancelled
+    // quartic scale m.s2 = sum |q|^4 (protects g33, g03, and g13 on slender L/R >= ~30 cylinders).
+    if !(g33.is_finite() && m.s2.is_finite() && g33 > 1e-6 * m.s2) {
+        return circle(c, d);
+    }
     // 3x3 upper-triangular Cholesky R^T R = N.
     let (n00, n01, n02, n11, n12, n22) = (nm[0], nm[1], nm[2], nm[3], nm[4], nm[5]);
     if !(n00.is_finite() && n00 > 0.0) {
@@ -1093,7 +1102,7 @@ fn circle_from_moments(
 
     let y_sq = (y0 * y0 + y1 * y1) + y2 * y2;
     let res2 = g33 - y_sq;
-    let residual = if res2.is_finite() && g33.is_finite() && res2 > 1e-12 * g33 {
+    let residual = if res2.is_finite() && res2 > 1e-10 * m.s2 {
         f::sqrt(res2)?
     } else {
         kasa_residual_soa(soa, e1, e2, dd, ee, ff)?
@@ -1645,5 +1654,125 @@ mod tests {
         assert_eq!(s1.selected, s2.selected);
         assert_eq!(s1.frame.axis, s2.frame.axis);
         assert_eq!(s1.spec.primary, s2.spec.primary);
+    }
+
+    #[test]
+    fn moments_kasa_falls_back_cleanly_on_slender_cylinders() {
+        // Defensive checks on `basis_fast`: non-finite d fails closed; e2 is unit-length.
+        assert!(basis_fast([1.0, 0.0, f64::NAN]).is_err());
+        let tilted_raw = [0.3_f64, -0.4, 0.8660254037844386];
+        let tilted_n = fid_num::f::sqrt(
+            tilted_raw[0] * tilted_raw[0] + tilted_raw[1] * tilted_raw[1] + tilted_raw[2] * tilted_raw[2],
+        )
+        .unwrap();
+        let tilted = [tilted_raw[0] / tilted_n, tilted_raw[1] / tilted_n, tilted_raw[2] / tilted_n];
+        let (te1, te2) = basis_fast(tilted).unwrap();
+        let e2_norm2 = te2[0] * te2[0] + te2[1] * te2[1] + te2[2] * te2[2];
+        assert!((e2_norm2 - 1.0).abs() < 1e-15, "e2 norm2={e2_norm2}");
+        let e12_dot = te1[0] * te2[0] + te1[1] * te2[1] + te1[2] * te2[2];
+        assert!(e12_dot.abs() < 1e-15, "e1.e2={e12_dot}");
+
+        let next_unit = |state: &mut u64| -> f64 {
+            *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let u = ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            2.0 * u - 1.0
+        };
+
+        let diag_n = fid_num::f::sqrt(3.0).unwrap();
+        let diag = [1.0 / diag_n, 1.0 / diag_n, 1.0 / diag_n];
+        let axes = [tilted, diag, [0.0, 0.0, 1.0]];
+        let radius = 0.001_f64;
+
+        // Slender cylinders L/R in [100 .. 20000], clean and 1e-3 * r noisy.
+        for &d in &axes {
+            let (e1, e2) = basis_fast(d).unwrap();
+            for &aspect in &[100.0_f64, 300.0, 1000.0, 5000.0, 20000.0] {
+                let length = aspect * radius;
+                for &noise_rel in &[0.0_f64, 1e-3] {
+                    let mut rng = 0x51E0_0001_u64 ^ aspect.to_bits() ^ noise_rel.to_bits();
+                    let mut xyz = Vec::with_capacity(200 * 3);
+                    for iz in 0..20 {
+                        let t = -0.5 * length + (iz as f64) * (length / 19.0);
+                        for k in 0..10 {
+                            let th = (k as f64) * (core::f64::consts::TAU / 10.0);
+                            let ct = fid_num::f::cos(th).unwrap();
+                            let st = fid_num::f::sin(th).unwrap();
+                            let r = radius * (1.0 + noise_rel * next_unit(&mut rng));
+                            for c in 0..3 {
+                                xyz.push(t * d[c] + r * (ct * e1[c] + st * e2[c]));
+                            }
+                        }
+                    }
+                    let view = PointsView::new(&xyz, None).unwrap();
+                    let prep = prepare_cylinder_cloud(&view, &Thresholds::default()).unwrap();
+                    let start = cylinder_start_prepared(&view, &prep, 0).unwrap();
+                    let c0 = &start.candidates[0];
+                    let exact0 = circle(&prep.c, c0.direction).unwrap().unwrap();
+                    let got0 = c0.residual.unwrap();
+                    let err0 = (got0 - exact0.residual).abs();
+                    assert!(
+                        err0 <= 1e-10 * exact0.residual + 1e-15,
+                        "aspect={aspect} noise={noise_rel}: got={got0:e} exact={:e}",
+                        exact0.residual
+                    );
+
+                    // Verify top-1 candidate ranking matches exact TSQR on the noisy L/R=1000..5000 cases.
+                    if noise_rel > 0.0 && (aspect == 1000.0 || aspect == 5000.0) {
+                        let mut best_got = (usize::MAX, f64::INFINITY);
+                        let mut best_exact = (usize::MAX, f64::INFINITY);
+                        for (idx, cand) in start.candidates.iter().enumerate() {
+                            let exact = circle(&prep.c, cand.direction).unwrap();
+                            assert_eq!(cand.residual.is_some(), exact.is_some());
+                            if let (Some(gr), Some(ek)) = (cand.residual, exact) {
+                                let err = (gr - ek.residual).abs();
+                                assert!(
+                                    err <= 1e-10 * ek.residual + 1e-15,
+                                    "cand[{idx}] aspect={aspect}: got={gr:e} exact={:e}",
+                                    ek.residual
+                                );
+                                if gr < best_got.1 {
+                                    best_got = (idx, gr);
+                                }
+                                if ek.residual < best_exact.1 {
+                                    best_exact = (idx, ek.residual);
+                                }
+                            }
+                        }
+                        assert_eq!(best_got.0, best_exact.0, "ranking flip at aspect={aspect}");
+                    }
+                }
+            }
+        }
+
+        // Asymmetric needle (R/L = 1e-4, skewed axial distribution z = L * (f^2 - 1/3)).
+        let (ne1, ne2) = basis_fast(tilted).unwrap();
+        let needle_l = 1.0_f64;
+        let needle_r = 1e-4_f64;
+        let mut needle_xyz = Vec::with_capacity(400 * 3);
+        for i in 0..400 {
+            let f_u = (i as f64) / 399.0;
+            let t = needle_l * (f_u * f_u - 1.0 / 3.0);
+            let th = ((i % 20) as f64) * (core::f64::consts::TAU / 20.0);
+            let ct = fid_num::f::cos(th).unwrap();
+            let st = fid_num::f::sin(th).unwrap();
+            for c in 0..3 {
+                needle_xyz.push(t * tilted[c] + needle_r * (ct * ne1[c] + st * ne2[c]));
+            }
+        }
+        let nview = PointsView::new(&needle_xyz, None).unwrap();
+        let nprep = prepare_cylinder_cloud(&nview, &Thresholds::default()).unwrap();
+        let nstart = cylinder_start_prepared(&nview, &nprep, 42).unwrap();
+        let nc0 = &nstart.candidates[0];
+        let nexact0 = circle(&nprep.c, nc0.direction).unwrap().unwrap();
+        let ngot0 = nc0.residual.unwrap();
+        assert!(
+            (ngot0 - nexact0.residual).abs() <= 1e-10 * nexact0.residual + 1e-15,
+            "asymmetric needle R/L=1e-4: got={ngot0:e} exact={:e}",
+            nexact0.residual
+        );
     }
 }

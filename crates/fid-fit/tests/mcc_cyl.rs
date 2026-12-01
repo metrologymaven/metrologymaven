@@ -418,7 +418,7 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// Weyl-certified `sym_eig(M2)` axis initializer shift start frames by a few ULPs; all 13
 /// planted-envelope, two-axis, fixed-direction, and global-optimality tests remain unchanged
 /// and pass.
-const OUTPUT_PIN: &str = "sha256:2ec8a93887da5fcfc703696628a9073bcf23ece34b901f17695532ccce6aaa47";
+const OUTPUT_PIN: &str = "sha256:3fc61df5f48cf5b9a792562cbaf8da6cf7172d891ee5009237df28147c7923a0";
 
 #[test]
 fn ac5_output_bits_pinned() {
