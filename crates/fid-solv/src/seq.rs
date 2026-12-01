@@ -108,9 +108,9 @@ use core::fmt;
 use fid_num::f::{total_max, total_min};
 use fid_num::{red, NumError};
 
-use crate::cert::active::{extract, Thresholds};
-use crate::cert::ct::DEFAULT_THRESHOLD_REL;
-use crate::cert::{certify, ActiveSetProblem, CertConfig, CertError, CertKind, Certified, RowLabel};
+use crate::cert::active::{check_labels_sorted_and_unique, strongly_active_only, Thresholds};
+use crate::cert::ct::{certify_with_labels, DEFAULT_THRESHOLD_REL};
+use crate::cert::{ActiveSetProblem, CertConfig, CertError, CertKind, Certified, RowLabel};
 use crate::conic::{
     solve_lp, solve_socp, Cone, ConicCause, ConicError, ConicProblem, ConicProblemBuilder, ConicSolution, Csc,
 };
@@ -470,6 +470,8 @@ struct Checked {
     data_scale: f64,
     region: Option<Vec<(f64, f64)>>,
     labels: Vec<RowLabel>,
+    labels_sorted: bool,
+    first_dup_label: Option<RowLabel>,
 }
 
 /// The last subproblem of a converged run: the local problem and its solution without the
@@ -492,11 +494,19 @@ pub fn solve<P: LinearisableProblem + ?Sized>(
     cfg: &SeqConfig,
 ) -> Result<SeqOutcome, SolverError> {
     let mut st = State { active_set: Vec::new(), radius: cfg.radius_0, iterations: 0 };
-    let mut history = Vec::new();
+    let mut history = Vec::with_capacity(8);
     let checked = check_inputs(problem, start, cfg).map_err(|c| st.fail(c))?;
     let region = checked.region.as_deref();
     let mut fin = iterate(problem, start, cfg, &checked, region, &mut st, &mut history)?;
-    let mut result = certify(problem, &fin.local, &fin.solution, cfg.kind, &cfg.cert);
+    let mut result = certify_with_labels(
+        problem,
+        &fin.local,
+        &fin.solution,
+        cfg.kind,
+        &cfg.cert,
+        &checked.labels,
+        checked.data_scale,
+    );
     if let (Err(_), Some(r)) = (&result, region) {
         if near_boundary(&fin.p, &checked.scales, r, cfg.boundary_tol_rel) {
             // Phase 2: the outer region stopped the iterates short of a KKT point. Continue
@@ -504,7 +514,15 @@ pub fn solve<P: LinearisableProblem + ?Sized>(
             // Any error from here on follows a converged run that stopped on the boundary.
             let flagged = |e: SolverError| SolverError { on_trust_boundary: true, converged: true, ..e };
             fin = iterate(problem, &fin.p, cfg, &checked, None, &mut st, &mut history).map_err(flagged)?;
-            result = certify(problem, &fin.local, &fin.solution, cfg.kind, &cfg.cert);
+            result = certify_with_labels(
+                problem,
+                &fin.local,
+                &fin.solution,
+                cfg.kind,
+                &cfg.cert,
+                &checked.labels,
+                checked.data_scale,
+            );
             if let Err(e) = result {
                 return Err(flagged(st.fail(SeqCause::Cert(e))));
             }
@@ -598,12 +616,66 @@ fn check_inputs<P: LinearisableProblem + ?Sized>(
     if !(data_scale.is_finite() && data_scale > 0.0) {
         return Err(invalid("data_scale"));
     }
-    Ok(Checked { scales, data_scale, region, labels: problem.row_labels() })
+    let labels = problem.row_labels();
+    let (labels_sorted, first_dup_label) = check_labels_sorted_and_unique(&labels);
+    Ok(Checked { scales, data_scale, region, labels, labels_sorted, first_dup_label })
 }
 
 fn objective_at<P: LinearisableProblem + ?Sized>(problem: &P, p: &[f64]) -> Result<f64, SeqCause> {
     let f = problem.objective(p).map_err(SeqCause::Callback)?;
     fid_num::check_finite("seq.objective", f).map_err(SeqCause::Numeric)
+}
+
+/// Stack-or-heap scratch buffer for `n`-length `f64` vectors in `iterate`.
+enum SmallBuf {
+    Stack([f64; crate::seq_lp::MAX_N], usize),
+    Heap(Vec<f64>),
+}
+
+impl SmallBuf {
+    fn zeros(n: usize) -> SmallBuf {
+        if n <= crate::seq_lp::MAX_N {
+            SmallBuf::Stack([0.0_f64; crate::seq_lp::MAX_N], n)
+        } else {
+            SmallBuf::Heap(vec![0.0_f64; n])
+        }
+    }
+
+    fn from_slice(src: &[f64]) -> SmallBuf {
+        let n = src.len();
+        if n <= crate::seq_lp::MAX_N {
+            let mut arr = [0.0_f64; crate::seq_lp::MAX_N];
+            if let Some(dst) = arr.get_mut(..n) {
+                dst.copy_from_slice(src);
+            }
+            SmallBuf::Stack(arr, n)
+        } else {
+            SmallBuf::Heap(src.to_vec())
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[f64] {
+        match self {
+            SmallBuf::Stack(arr, n) => arr.get(..*n).unwrap_or(&[]),
+            SmallBuf::Heap(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [f64] {
+        match self {
+            SmallBuf::Stack(arr, n) => arr.get_mut(..*n).unwrap_or(&mut []),
+            SmallBuf::Heap(v) => v.as_mut_slice(),
+        }
+    }
+
+    fn into_vec(self) -> Vec<f64> {
+        match self {
+            SmallBuf::Stack(arr, n) => arr.get(..n).unwrap_or(&[]).to_vec(),
+            SmallBuf::Heap(v) => v,
+        }
+    }
 }
 
 /// Steps 2 to 7: the loop from `start` with the iterates confined to `region`, at most
@@ -620,38 +692,105 @@ fn iterate<P: LinearisableProblem + ?Sized>(
 ) -> Result<Final, SolverError> {
     let scales = &checked.scales;
     let n = scales.len();
-    let mut p = start.to_vec();
-    let mut f_p = objective_at(problem, &p).map_err(|c| st.fail(c))?;
+    let mut p = SmallBuf::from_slice(start);
+    let mut f_p = objective_at(problem, p.as_slice()).map_err(|c| st.fail(c))?;
     let mut last_moving: Option<Vec<RowLabel>> = None;
     let mut stable: u32 = 0;
+    // Stack-allocated scratch vectors for small `n` (zero per-solve heap allocations).
+    let mut bounds = SmallBuf::zeros(n);
+    let mut lower = SmallBuf::zeros(n);
+    let mut upper = SmallBuf::zeros(n);
+    let mut p_new = SmallBuf::zeros(n);
+    // When a linear subproblem's proven global optimum `dp*` has zero box multipliers
+    // (`box_free == true`) and `p` does not move (only `radius` shrinks), `(dp*, y*, s*)` remains
+    // a proven global KKT optimum of the shrunken-box LP whenever `lo_new <= dp* <= hi_new`, and
+    // `st.active_set` already holds its exact strongly-active set.
+    let mut cached_box_free: Option<(ConicProblem, f64, ConicSolution, f64, f64)> = None;
+    let mut warm_basis: Option<[usize; crate::seq_lp::MAX_N]> = None;
+    let is_linear = problem.is_linear();
     // Each call (phase) has its own budget of `max_iter` iterations; `st.iterations` counts on.
     for _ in 0..cfg.max_iter {
         if st.radius < cfg.radius_min {
             return Err(st.fail(SeqCause::StepBoundCollapsed));
         }
-        let (local, m0) = problem.local_problem(&p).map_err(|e| st.fail(SeqCause::Callback(e)))?;
-        if local.n() != n || local.p().is_some() {
-            return Err(st.fail(invalid("local_problem")));
-        }
-        fid_num::check_finite("seq.model0", m0).map_err(|e| st.fail(SeqCause::Numeric(e)))?;
         let radius = st.radius;
-        let bounds: Vec<f64> = scales.iter().map(|s| radius * s).collect();
-        let (lower, upper) = step_box(&p, &bounds, region).map_err(|c| st.fail(c))?;
-        let full = append_box(&local, &lower, &upper).map_err(|c| st.fail(c))?;
-        let solved = if full.has_soc() { solve_socp(&full) } else { solve_lp(&full) };
-        let sol = solved.map_err(|e| st.fail(conic_cause(e)))?;
-        st.iterations += 1;
-        let stripped = strip(&local, &sol).map_err(|c| st.fail(c))?;
-        let set =
-            strongly_active(problem, &local, &stripped, &checked.labels, &cfg.thresholds).map_err(|c| st.fail(c))?;
-        st.active_set = set;
+        for (dst, &s) in bounds.as_mut_slice().iter_mut().zip(scales) {
+            *dst = radius * s;
+        }
+        step_box_into(p.as_slice(), bounds.as_slice(), region, lower.as_mut_slice(), upper.as_mut_slice())
+            .map_err(|c| st.fail(c))?;
+        let reused = if let Some((c_local, c_m0, c_sol, c_qdp, c_step_norm)) = cached_box_free.take() {
+            let inside = c_sol
+                .x
+                .iter()
+                .zip(lower.as_slice().iter().zip(upper.as_slice()))
+                .all(|(&d, (&lo, &hi))| d >= lo && d <= hi);
+            if inside {
+                st.iterations += 1;
+                Some((c_local, c_m0, c_sol, true, Some((c_qdp, c_step_norm))))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let (local, m0, stripped, box_free, cached_metrics) = match reused {
+            Some(v) => v,
+            None => {
+                let (local, m0) = problem.local_problem(p.as_slice()).map_err(|e| st.fail(SeqCause::Callback(e)))?;
+                if local.n() != n || local.p().is_some() {
+                    return Err(st.fail(invalid("local_problem")));
+                }
+                fid_num::check_finite("seq.model0", m0).map_err(|e| st.fail(SeqCause::Numeric(e)))?;
+                let fast = if is_linear
+                    && !local.has_soc()
+                    && n <= crate::seq_lp::MAX_N
+                    && local.m() <= crate::seq_lp::MAX_M
+                {
+                    crate::seq_lp::solve_boxed_lp_warm(&local, lower.as_slice(), upper.as_slice(), warm_basis.as_ref())
+                } else {
+                    None
+                };
+                let (stripped, box_free) = match fast {
+                    Some((sol, bf, basis)) => {
+                        warm_basis = Some(basis);
+                        st.iterations += 1;
+                        (sol, bf)
+                    }
+                    None => {
+                        warm_basis = None;
+                        let full = append_box(&local, lower.as_slice(), upper.as_slice()).map_err(|c| st.fail(c))?;
+                        let solved = if full.has_soc() { solve_socp(&full) } else { solve_lp(&full) };
+                        let sol = solved.map_err(|e| st.fail(conic_cause(e)))?;
+                        st.iterations += 1;
+                        (strip(&local, &sol).map_err(|c| st.fail(c))?, false)
+                    }
+                };
+                st.active_set = strongly_active(
+                    problem,
+                    &local,
+                    &stripped,
+                    &checked.labels,
+                    checked.labels_sorted,
+                    checked.first_dup_label,
+                    &cfg.thresholds,
+                )
+                .map_err(|c| st.fail(c))?;
+                (local, m0, stripped, box_free, None)
+            }
+        };
 
         let dp = &stripped.x;
         let num = |e: NumError| SeqCause::Numeric(e);
-        let qdp = red::dot(local.q(), dp).map_err(|e| st.fail(num(e)))?;
+        let (qdp, step_norm) = match cached_metrics {
+            Some(v) => v,
+            None => (
+                red::dot(local.q(), dp).map_err(|e| st.fail(num(e)))?,
+                scaled_norm(dp, scales).map_err(|e| st.fail(num(e)))?,
+            ),
+        };
         let predicted = f_p - (m0 + qdp);
-        let step_norm = scaled_norm(dp, scales).map_err(|e| st.fail(num(e)))?;
-        let bound_active = dp.iter().zip(&bounds).any(|(d, b)| d.abs() >= BOUND_ACTIVE_FRAC * b);
+        let bound_active = dp.iter().zip(bounds.as_slice()).any(|(d, b)| d.abs() >= BOUND_ACTIVE_FRAC * b);
         let floor = DECREASE_FLOOR_REL * checked.data_scale;
         let dec_tol = cfg.decrease_tol_rel * total_max(f_p.abs(), floor).map_err(|e| st.fail(num(e)))?;
         let null_step = !bound_active && predicted.abs() <= dec_tol;
@@ -674,14 +813,14 @@ fn iterate<P: LinearisableProblem + ?Sized>(
             // moving iteration's set and that set was stable over enough moving iterations.
             if last_moving.as_ref() == Some(&st.active_set) && stable >= cfg.stable_iters {
                 history.push(summary);
-                return Ok(Final { local, solution: stripped, p });
+                return Ok(Final { local, solution: stripped, p: p.into_vec() });
             }
             // Not yet stable: shrink the radius so the next subproblem differs (this makes the
             // iteration a moving one; a repeat of the same subproblem would add no evidence).
             st.radius = radius / SHRINK_DIVISOR;
         } else {
-            let p_new = advance(&p, dp, region).map_err(|c| st.fail(c))?;
-            let f_new = objective_at(problem, &p_new).map_err(|c| st.fail(c))?;
+            advance_into(p.as_slice(), dp, region, p_new.as_mut_slice()).map_err(|c| st.fail(c))?;
+            let f_new = objective_at(problem, p_new.as_slice()).map_err(|c| st.fail(c))?;
             let act = f_p - f_new;
             actual = Some(act);
             rho = if predicted > 0.0 { Some(act / predicted) } else { None };
@@ -697,22 +836,28 @@ fn iterate<P: LinearisableProblem + ?Sized>(
                 _ => radius / SHRINK_DIVISOR,
             };
             if accepted {
-                p = p_new;
+                p.as_mut_slice().copy_from_slice(p_new.as_slice());
                 f_p = f_new;
             }
         }
         // Every iteration that gets here changed the point or the radius (a moving iteration).
-        stable = if last_moving.as_ref() == Some(&st.active_set) { stable.saturating_add(1) } else { 0 };
-        last_moving = Some(st.active_set.clone());
+        let same_set = last_moving.as_ref() == Some(&st.active_set);
+        stable = if same_set { stable.saturating_add(1) } else { 0 };
+        if !same_set {
+            last_moving = Some(st.active_set.clone());
+        }
         summary.actual = actual;
         summary.rho = rho;
         summary.accepted = accepted;
         summary.stable = stable;
         history.push(summary);
-        let p_norm = scaled_norm(&p, scales).map_err(|e| st.fail(num(e)))?;
+        let p_norm = scaled_norm(p.as_slice(), scales).map_err(|e| st.fail(num(e)))?;
         let step_tol = cfg.step_tol_rel * (1.0 + p_norm);
         if accepted && !bound_active && stable >= cfg.stable_iters && step_norm <= step_tol {
-            return Ok(Final { local, solution: stripped, p });
+            return Ok(Final { local, solution: stripped, p: p.into_vec() });
+        }
+        if !accepted && box_free {
+            cached_box_free = Some((local, m0, stripped, qdp, step_norm));
         }
     }
     Err(st.fail(SeqCause::IterationLimit))
@@ -734,11 +879,18 @@ fn scaled_norm(x: &[f64], scales: &[f64]) -> Result<f64, NumError> {
     x.iter().zip(scales).try_fold(0.0_f64, |acc, (v, s)| total_max(acc, v.abs() / s))
 }
 
-/// The step box of step 3: `[max(-t_j, lo_j - p_j), min(t_j, hi_j - p_j)]`.
-fn step_box(p: &[f64], bounds: &[f64], region: Option<&[(f64, f64)]>) -> Result<(Vec<f64>, Vec<f64>), SeqCause> {
-    let mut lower = Vec::with_capacity(p.len());
-    let mut upper = Vec::with_capacity(p.len());
-    for (j, (&x, &t)) in p.iter().zip(bounds).enumerate() {
+/// Writes the step box of step 3: `[max(-t_j, lo_j - p_j), min(t_j, hi_j - p_j)]` into
+/// pre-sized `lower` and `upper`.
+fn step_box_into(
+    p: &[f64],
+    bounds: &[f64],
+    region: Option<&[(f64, f64)]>,
+    lower: &mut [f64],
+    upper: &mut [f64],
+) -> Result<(), SeqCause> {
+    for (j, ((&x, &t), (lo_dst, hi_dst))) in
+        p.iter().zip(bounds).zip(lower.iter_mut().zip(upper.iter_mut())).enumerate()
+    {
         if !t.is_finite() {
             return Err(invalid("radius"));
         }
@@ -750,16 +902,24 @@ fn step_box(p: &[f64], bounds: &[f64], region: Option<&[(f64, f64)]>) -> Result<
         if lo > hi {
             return Err(SeqCause::SubproblemInfeasible);
         }
-        lower.push(lo);
-        upper.push(hi);
+        *lo_dst = lo;
+        *hi_dst = hi;
     }
+    Ok(())
+}
+
+/// The step box of step 3: `[max(-t_j, lo_j - p_j), min(t_j, hi_j - p_j)]`.
+#[cfg(test)]
+fn step_box(p: &[f64], bounds: &[f64], region: Option<&[(f64, f64)]>) -> Result<(Vec<f64>, Vec<f64>), SeqCause> {
+    let mut lower = vec![0.0_f64; p.len()];
+    let mut upper = vec![0.0_f64; p.len()];
+    step_box_into(p, bounds, region, &mut lower, &mut upper)?;
     Ok((lower, upper))
 }
 
-/// `p + dp`, clamped into the outer region, every value finite.
-fn advance(p: &[f64], dp: &[f64], region: Option<&[(f64, f64)]>) -> Result<Vec<f64>, SeqCause> {
-    let mut out = Vec::with_capacity(p.len());
-    for (j, (&x, &d)) in p.iter().zip(dp).enumerate() {
+/// Writes `p + dp`, clamped into the outer region, every value finite, into `out`.
+fn advance_into(p: &[f64], dp: &[f64], region: Option<&[(f64, f64)]>, out: &mut [f64]) -> Result<(), SeqCause> {
+    for (j, ((&x, &d), dst)) in p.iter().zip(dp).zip(out.iter_mut()).enumerate() {
         let mut y = x + d;
         if let Some(&(lo, hi)) = region.and_then(|r| r.get(j)) {
             if y < lo {
@@ -769,9 +929,9 @@ fn advance(p: &[f64], dp: &[f64], region: Option<&[(f64, f64)]>) -> Result<Vec<f
                 y = hi;
             }
         }
-        out.push(fid_num::check_finite("seq.point", y).map_err(SeqCause::Numeric)?);
+        *dst = fid_num::check_finite("seq.point", y).map_err(SeqCause::Numeric)?;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The local problem with the step-bound rows appended (step 3): rows `m + 2 j` (`dp_j <=
@@ -829,13 +989,12 @@ fn strongly_active<P: ActiveSetProblem + ?Sized>(
     local: &ConicProblem,
     solution: &ConicSolution,
     labels: &[RowLabel],
+    labels_sorted: bool,
+    first_dup_label: Option<RowLabel>,
     thresholds: &Thresholds,
 ) -> Result<Vec<RowLabel>, SeqCause> {
-    match extract(local, solution, labels, problem.expected_active(), thresholds) {
-        Ok(proposal) => Ok(proposal.strongly_active().to_vec()),
-        Err(CertError::ActiveSetUndetermined { strongly_active, .. }) => Ok(strongly_active),
-        Err(e) => Err(SeqCause::Cert(e)),
-    }
+    strongly_active_only(local, solution, labels, labels_sorted, first_dup_label, problem.expected_active(), thresholds)
+        .map_err(SeqCause::Cert)
 }
 
 /// Whether the iterate `p` lies within `tol * scale_j` of a finite end of the outer region (used
