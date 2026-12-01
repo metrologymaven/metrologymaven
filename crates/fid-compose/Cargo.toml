@@ -46,6 +46,8 @@ rustix = { version = "1", features = ["fs", "process"] }
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 
 [dev-dependencies]
+# Roots::from_value (the approved roots of the integration tests, tests/common/mod.rs).
+fid-bus = { path = "../fid-bus", features = ["test-support"] }
 # AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
 fid-ctrl = { path = "../fid-ctrl" }
 
