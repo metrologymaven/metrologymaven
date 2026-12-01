@@ -645,4 +645,21 @@ mod tests {
         let e = ctx.evidence(&uncertified, Orientation::Free, "strict_local", 1).unwrap_err();
         assert_eq!(e.code(), "not_certified");
     }
+
+    /// Regression for `about_z` losing-edge `ResidualStats::of` overflow parity: a non-winning
+    /// hull edge whose depth sum overflows `red::mean` must fail closed with `numeric`, matching
+    /// per-candidate `fit_tan_plane`.
+    #[test]
+    fn about_z_losing_edge_overflow_fails_closed_with_numeric() {
+        let pts_a = [-0.05, -0.05, 0.0, 0.05, -0.05, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, -3e-7, 0.01, -0.01, -2e-7];
+        let pts_b = [0.0, 0.0, 0.0, 0.01, 1.0, 0.0, 1.2e308, 0.0, 0.0];
+        let planes = [
+            MeasuredPlane { label: "A", xyz: &pts_a, nominal_outward: [0.0, 0.0, 1.0] },
+            MeasuredPlane { label: "B", xyz: &pts_b, nominal_outward: [0.0, -1.0, 0.0] },
+        ];
+        let alg = AlgId::parse("fit.plane.tan_minimax@1.0.0").unwrap();
+        let row = DmtKey::parse("dmt:asme/position/none@1").unwrap();
+        let err = build_measured_planar_drf(&planes, &alg, &row).unwrap_err();
+        assert_eq!(err, SimError::Fit { label: "B".to_owned(), code: "numeric" });
+    }
 }

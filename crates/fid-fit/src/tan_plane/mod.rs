@@ -318,10 +318,11 @@ fn contract_alloc<T>(n: usize) -> Result<Vec<T>, FitError> {
     Ok(v)
 }
 
-fn check_params(params: &FitParams, tp: &TanPlaneParams, pts: &PointsView<'_>) -> Result<TanVariant, FitError> {
-    let variant = TanVariant::require(tp.variant)?;
-    check_defined(Primitive::Plane, variant)?;
-    params.validate(pts)?;
+fn direction_ok(d: &V3) -> bool {
+    d.iter().all(|x| x.is_finite()) && red::norm2(d).is_ok_and(|n| n >= f64::MIN_POSITIVE)
+}
+
+fn check_params_after_validate(params: &FitParams, tp: &TanPlaneParams, pts: &PointsView<'_>) -> Result<(), FitError> {
     if params.method != Method::Tangential {
         return Err(FitError::InvalidParams { field: "method" });
     }
@@ -341,6 +342,14 @@ fn check_params(params: &FitParams, tp: &TanPlaneParams, pts: &PointsView<'_>) -
         return Err(FitError::InvalidParams { field: "starts" });
     }
     tp.material_side.validate(pts)?;
+    Ok(())
+}
+
+fn check_params(params: &FitParams, tp: &TanPlaneParams, pts: &PointsView<'_>) -> Result<TanVariant, FitError> {
+    let variant = TanVariant::require(tp.variant)?;
+    check_defined(Primitive::Plane, variant)?;
+    params.validate(pts)?;
+    check_params_after_validate(params, tp, pts)?;
     Ok(variant)
 }
 
@@ -378,14 +387,38 @@ pub fn fit_tan_plane_fixed_best(
     tp: &TanPlaneParams,
     candidates: &[V3],
 ) -> Result<(TanPlaneResult, u32), FitError> {
-    let variant = check_params(params, tp, pts)?;
-    if candidates.is_empty() {
+    let variant = TanVariant::require(tp.variant)?;
+    check_defined(Primitive::Plane, variant)?;
+    let Some(&first) = candidates.first() else {
+        params.validate(pts)?;
+        if params.fixed_axis_direction().is_some() {
+            return Err(FitError::InvalidParams { field: "constraints" });
+        }
+        check_params_after_validate(params, tp, pts)?;
         return Err(FitError::InvalidParams { field: "candidates" });
+    };
+    if params.constraints.is_empty() && direction_ok(&first) {
+        // Fast path: empty `params.constraints` and valid `first` match `params.validate(pts)`
+        // with `Constraint::FixedAxisDirection(first)` appended, at zero allocation cost.
+        params.validate(pts)?;
+    } else {
+        // Cold/error path: enforce exact `FitParams::validate` precedence for
+        // `thresholds -> params.constraints ++ [FixedAxisDirection(first)] -> weights -> nlls`.
+        let mut constraints = contract_alloc::<Constraint>(params.constraints.len().saturating_add(1))?;
+        constraints.extend_from_slice(&params.constraints);
+        constraints.push(Constraint::FixedAxisDirection(first));
+        let mut probe = FitParams::new(params.method);
+        probe.thresholds = params.thresholds;
+        probe.constraints = constraints;
+        probe.validate(pts)?;
+        params.validate(pts)?;
     }
+    check_params_after_validate(params, tp, pts)?;
     if pts.is_empty() {
         return Err(FitError::TooFewPoints { n: 0, need: 1 });
     }
 
+    let rock_tol = tp.rock_tol + 0.0;
     let mut centred: Option<Centred> = None;
     let mut t_buf = contract_alloc::<f64>(pts.len())?;
     let mut depths_buf = contract_alloc::<f64>(pts.len())?;
@@ -393,8 +426,8 @@ pub fn fit_tan_plane_fixed_best(
     let mut best_depths = Vec::new();
     let mut best: Option<(V3, f64, f64, f64)> = None;
 
-    for &d in candidates {
-        if !(d.iter().all(|x| x.is_finite()) && red::norm2(&d).is_ok_and(|n| n >= f64::MIN_POSITIVE)) {
+    for (idx, &d) in candidates.iter().enumerate() {
+        if idx > 0 && !direction_ok(&d) {
             return Err(FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
         }
         let n = unit_direction(d)?;
@@ -420,13 +453,23 @@ pub fn fit_tan_plane_fixed_best(
         }
         let objective = fixed_objective(variant, &depths_buf)?;
         let (max_violation, _) = violation(&depths_buf)?;
-        let bound = objective + tp.rock_tol * objective;
+        // Match `build_fixed_normal_result` check order on every candidate:
+        // (1) `map.inverse`, (2) `tan_rock.bound`, (3) `ResidualStats::of` (overflow-possible
+        // only when `objective > 1e150`, since `n <= MAX_POINTS = 2^24` and every variant
+        // bounds `max_depth <= objective` for `ExternalMinimax`/`ConstrainedL1` or
+        // `max_depth <= sqrt(objective)` for `ConstrainedL2`).
+        let _ = map.inverse([tmax * n[0], tmax * n[1], tmax * n[2]])?;
+        let best_obj = objective + 0.0;
+        let bound = best_obj + rock_tol * best_obj;
         if !bound.is_finite() {
-            return Err(FitError::Num(NumError::Infinite { op: "fit.tan_rock.bound", index: None }));
+            return Err(FitError::Num(NumError::Infinite { op: "tan_rock.bound", index: None }));
+        }
+        if objective > 1.0e150 {
+            let _ = ResidualStats::of(&depths_buf)?;
         }
         let better = match best {
             None => true,
-            Some((_, _, best_obj, _)) => objective < best_obj,
+            Some((_, _, prev_obj, _)) => objective < prev_obj,
         };
         if better {
             best = Some((n, tmax, objective, max_violation));
@@ -938,5 +981,185 @@ mod tests {
             fit_tan_plane_fixed_best(&pts, &fp, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err(),
             FitError::InvalidParams { field: "constraints.fixed_axis_direction" }
         );
+    }
+
+    fn repeated_fit_tan_plane(
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        tp: &TanPlaneParams,
+        candidates: &[V3],
+    ) -> Result<(TanPlaneResult, u32), FitError> {
+        let mut best: Option<TanPlaneResult> = None;
+        for &c in candidates {
+            let mut fp = params.clone();
+            fp.constraints.push(Constraint::FixedAxisDirection(c));
+            let r = fit_tan_plane(pts, &fp, tp, None)?;
+            if best.as_ref().is_none_or(|b| r.objective < b.objective) {
+                best = Some(r);
+            }
+        }
+        Ok((best.unwrap(), candidates.len() as u32))
+    }
+
+    #[test]
+    fn fit_tan_plane_fixed_best_losing_candidate_overflow_matches_fit_tan_plane() {
+        let xyz = [6.0e307, 0.0, 0.0, -6.0e307, 0.0, 0.0, -6.0e307, 1.0, 0.0];
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let cands = [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let fp = FitParams::new(Method::Tangential);
+        let side = MaterialSide::outward([0.5, 0.866_025_403_784_438_6, 0.0]).unwrap();
+
+        let tp_minimax = TanPlaneParams::new(Some(TanVariant::ExternalMinimax), side, 1e-12, 1e-9);
+        let want_minimax = repeated_fit_tan_plane(&pts, &fp, &tp_minimax, &cands).unwrap_err();
+        let got_minimax = fit_tan_plane_fixed_best(&pts, &fp, &tp_minimax, &cands).unwrap_err();
+        assert_eq!(want_minimax, FitError::Num(NumError::Infinite { op: "red.mean", index: None }));
+        assert_eq!(got_minimax, want_minimax);
+
+        let tp_l1 = TanPlaneParams::new(Some(TanVariant::ConstrainedL1), side, 1e-12, 1e-9);
+        let want_l1 = repeated_fit_tan_plane(&pts, &fp, &tp_l1, &cands).unwrap_err();
+        let got_l1 = fit_tan_plane_fixed_best(&pts, &fp, &tp_l1, &cands).unwrap_err();
+        assert_eq!(want_l1, FitError::Num(NumError::Infinite { op: "red.sum", index: None }));
+        assert_eq!(got_l1, want_l1);
+
+        let tp_l2 = TanPlaneParams::new(Some(TanVariant::ConstrainedL2), side, 1e-12, 1e-9);
+        let want_l2 = repeated_fit_tan_plane(&pts, &fp, &tp_l2, &cands).unwrap_err();
+        let got_l2 = fit_tan_plane_fixed_best(&pts, &fp, &tp_l2, &cands).unwrap_err();
+        assert_eq!(want_l2, FitError::Num(NumError::Infinite { op: "red.sum_sq", index: Some(1) }));
+        assert_eq!(got_l2, want_l2);
+
+        // ConstrainedL2 losing candidate with finite `sum_sq` (~1.62e308) but overflowing `tan_rock.bound`.
+        let xyz_l2 = [4.5e153, 0.0, 0.0, -4.5e153, 0.0, 0.0, -4.5e153, 1.0, 0.0];
+        let pts_l2 = PointsView::new(&xyz_l2, None).unwrap();
+        let tp_l2_bound = TanPlaneParams::new(Some(TanVariant::ConstrainedL2), side, 1e-12, 1.0);
+        let want_l2_bound = repeated_fit_tan_plane(&pts_l2, &fp, &tp_l2_bound, &cands).unwrap_err();
+        let got_l2_bound = fit_tan_plane_fixed_best(&pts_l2, &fp, &tp_l2_bound, &cands).unwrap_err();
+        assert_eq!(want_l2_bound, FitError::Num(NumError::Infinite { op: "tan_rock.bound", index: None }));
+        assert_eq!(got_l2_bound, want_l2_bound);
+    }
+
+    #[test]
+    fn fit_tan_plane_fixed_best_bound_overflow_uses_tan_rock_op() {
+        let xyz = [0.0, 0.0, -6.0e307, 0.0, 0.0, 6.0e307];
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let fp = FitParams::new(Method::Tangential);
+        let tp = TanPlaneParams::new(
+            Some(TanVariant::ExternalMinimax),
+            MaterialSide::outward([0.0, 0.0, 1.0]).unwrap(),
+            1e-12,
+            1.0,
+        );
+        let cands = [[0.0, 0.0, 1.0]];
+        let want = repeated_fit_tan_plane(&pts, &fp, &tp, &cands).unwrap_err();
+        let got = fit_tan_plane_fixed_best(&pts, &fp, &tp, &cands).unwrap_err();
+        assert_eq!(want, FitError::Num(NumError::Infinite { op: "tan_rock.bound", index: None }));
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn fit_tan_plane_fixed_best_validation_precedence_matches_fit_tan_plane() {
+        let empty = PointsView::new(&[], None).unwrap();
+        let valid_xyz = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let valid_pts = PointsView::new(&valid_xyz, None).unwrap();
+        let fp = FitParams::new(Method::Tangential);
+        let tp = TanPlaneParams::new(
+            Some(TanVariant::ExternalMinimax),
+            MaterialSide::outward([0.0, 0.0, 1.0]).unwrap(),
+            1e-12,
+            1e-9,
+        );
+
+        // Empty pts with invalid candidate 0 fails in `params.validate` before `TooFewPoints`.
+        for bad in [[0.0, 0.0, 0.0], [f64::NAN, 0.0, 1.0]] {
+            let cands = [bad];
+            let want = repeated_fit_tan_plane(&empty, &fp, &tp, &cands).unwrap_err();
+            let got = fit_tan_plane_fixed_best(&empty, &fp, &tp, &cands).unwrap_err();
+            assert_eq!(want, FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
+            assert_eq!(got, want);
+        }
+
+        // Empty pts with valid candidate 0 and invalid candidate 1 fails with `TooFewPoints` on candidate 0.
+        let valid_then_bad = [[0.0, 0.0, 1.0], [0.0, 0.0, 0.0]];
+        let want_empty = repeated_fit_tan_plane(&empty, &fp, &tp, &valid_then_bad).unwrap_err();
+        let got_empty = fit_tan_plane_fixed_best(&empty, &fp, &tp, &valid_then_bad).unwrap_err();
+        assert_eq!(want_empty, FitError::TooFewPoints { n: 0, need: 1 });
+        assert_eq!(got_empty, want_empty);
+
+        // Missing point normals (`material_side`), bad `side_tol`, and wrong `method` are all checked
+        // AFTER `constraints.fixed_axis_direction` on candidate 0.
+        let tp_normals =
+            TanPlaneParams::new(Some(TanVariant::ExternalMinimax), MaterialSide::PointNormals, 1e-12, 1e-9);
+        let want_nm = repeated_fit_tan_plane(&valid_pts, &fp, &tp_normals, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        let got_nm = fit_tan_plane_fixed_best(&valid_pts, &fp, &tp_normals, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        assert_eq!(want_nm, FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
+        assert_eq!(got_nm, want_nm);
+
+        let tp_bad_side = TanPlaneParams::new(
+            Some(TanVariant::ExternalMinimax),
+            MaterialSide::outward([0.0, 0.0, 1.0]).unwrap(),
+            -1.0,
+            1e-9,
+        );
+        let want_st = repeated_fit_tan_plane(&valid_pts, &fp, &tp_bad_side, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        let got_st = fit_tan_plane_fixed_best(&valid_pts, &fp, &tp_bad_side, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        assert_eq!(want_st, FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
+        assert_eq!(got_st, want_st);
+
+        let fp_ls = FitParams::new(Method::LeastSquares);
+        let want_m = repeated_fit_tan_plane(&valid_pts, &fp_ls, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        let got_m = fit_tan_plane_fixed_best(&valid_pts, &fp_ls, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        assert_eq!(want_m, FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
+        assert_eq!(got_m, want_m);
+
+        // Invalid thresholds still precede `constraints.fixed_axis_direction`.
+        let mut fp_thresh = FitParams::new(Method::Tangential);
+        fp_thresh.thresholds.rank_tol = -1.0;
+        let want_th = repeated_fit_tan_plane(&valid_pts, &fp_thresh, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        let got_th = fit_tan_plane_fixed_best(&valid_pts, &fp_thresh, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        assert_eq!(want_th, FitError::InvalidParams { field: "thresholds.rank_tol" });
+        assert_eq!(got_th, want_th);
+    }
+
+    #[test]
+    fn fit_tan_plane_fixed_best_rejects_preexisting_constraints() {
+        let valid_xyz = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let pts = PointsView::new(&valid_xyz, None).unwrap();
+        let tp = TanPlaneParams::new(
+            Some(TanVariant::ExternalMinimax),
+            MaterialSide::outward([0.0, 0.0, 1.0]).unwrap(),
+            1e-12,
+            1e-9,
+        );
+
+        let mut fp_fixed = FitParams::new(Method::Tangential);
+        fp_fixed.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
+        for cands in [&[[0.1, 0.0, 1.0]][..], &[[0.0, 0.0, 0.0]][..]] {
+            let want = repeated_fit_tan_plane(&pts, &fp_fixed, &tp, cands).unwrap_err();
+            let got = fit_tan_plane_fixed_best(&pts, &fp_fixed, &tp, cands).unwrap_err();
+            assert_eq!(want, FitError::InvalidParams { field: "constraints" });
+            assert_eq!(got, want);
+        }
+        assert_eq!(
+            fit_tan_plane_fixed_best(&pts, &fp_fixed, &tp, &[]).unwrap_err(),
+            FitError::InvalidParams { field: "constraints" }
+        );
+
+        let mut fp_bad_fixed = FitParams::new(Method::Tangential);
+        fp_bad_fixed.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 0.0]));
+        let want_bf = repeated_fit_tan_plane(&pts, &fp_bad_fixed, &tp, &[[0.0, 0.0, 1.0]]).unwrap_err();
+        let got_bf = fit_tan_plane_fixed_best(&pts, &fp_bad_fixed, &tp, &[[0.0, 0.0, 1.0]]).unwrap_err();
+        assert_eq!(want_bf, FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
+        assert_eq!(got_bf, want_bf);
+
+        let mut fp_radius = FitParams::new(Method::Tangential);
+        fp_radius.constraints.push(Constraint::FixedRadius(1.0));
+        let want_r_bad = repeated_fit_tan_plane(&pts, &fp_radius, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        let got_r_bad = fit_tan_plane_fixed_best(&pts, &fp_radius, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err();
+        assert_eq!(want_r_bad, FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
+        assert_eq!(got_r_bad, want_r_bad);
+
+        let want_r_ok = repeated_fit_tan_plane(&pts, &fp_radius, &tp, &[[0.0, 0.0, 1.0]]).unwrap_err();
+        let got_r_ok = fit_tan_plane_fixed_best(&pts, &fp_radius, &tp, &[[0.0, 0.0, 1.0]]).unwrap_err();
+        assert_eq!(want_r_ok, FitError::InvalidParams { field: "constraints" });
+        assert_eq!(got_r_ok, want_r_ok);
     }
 }

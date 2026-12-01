@@ -236,7 +236,7 @@ fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
                 + if force { 20 } else { 0 }
                 + match e.method {
                     Method::Stored => e.data.len(),
-                    Method::Deflate => (e.data.len() * 3) / 4 + 32,
+                    Method::Deflate => (e.data.len() / 4).saturating_mul(3).saturating_add(32),
                 }
         })
         .sum();
