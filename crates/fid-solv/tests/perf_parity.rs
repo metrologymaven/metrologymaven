@@ -1,0 +1,333 @@
+//! End-to-end KNP-1 regression & bit-exactness suite for M5b (`fid-solv` small-LP dual simplex,
+//! Revised Bareiss basis reduction, stack `SmallQr` + `cond_const`, outward-rounded `Interval`,
+//! and streaming SHA-256 certificate digesting).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use fid_num::f::{sqrt, total_max};
+use fid_num::la::Mat;
+use fid_solv::cert::active::Thresholds;
+use fid_solv::cert::ct::Certificate;
+use fid_solv::cert::recomp::{ActiveSetProblem, Interval};
+use fid_solv::cert::{certify, CertError, CertKind, RowLabel};
+use fid_solv::conic::{solve_lp, Cone, ConicProblem, ConicProblemBuilder, Csc};
+use fid_solv::seq::{solve as seq_solve, LinearisableProblem, SeqConfig};
+
+/// 4-parameter linearisable minimax plane problem with a heavily tied OverCap active pool (> 256
+/// 4-subsets) and rotated 53-bit coordinates, exercising `seq_lp` (including `warm_basis` and
+/// `cached_box_free`), `basis::reduce` (6-limb inline Revised Bareiss), `SmallQr::cond`
+/// (`cond_const::<4>`), `krawczyk_const_point_jac`, `Interval`, and streaming SHA-256.
+struct TiedMinimaxPlane {
+    u: Vec<f64>,
+    v: Vec<f64>,
+    w: Vec<f64>,
+    k2: f64,
+    data_scale: f64,
+    a_csc: Csc,
+    labels: Vec<RowLabel>,
+}
+
+impl TiedMinimaxPlane {
+    fn new() -> Self {
+        let mut s = 0x7137_4491_b5c0_fbcf_u64;
+        let mut jitter = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            ((s >> 11) as f64 / (1_u64 << 53) as f64 - 0.5) * 1e-12
+        };
+        let mut u = Vec::new();
+        let mut v = Vec::new();
+        let mut w = Vec::new();
+        // 16 points on a 4x4 grid rotated by a non-dyadic angle so u, v have full 53-bit mantissas,
+        // with 12 points coplanar on the top/bottom bounding planes to force OverCap (> 256 sets).
+        let cos_t = 0.9238795325112867_f64;
+        let sin_t = 0.3826834323650898_f64;
+        for ix in 0..4_u32 {
+            for iy in 0..4_u32 {
+                let x = -0.75 + 0.5 * f64::from(ix);
+                let y = -0.75 + 0.5 * f64::from(iy);
+                let ui = cos_t * x - sin_t * y;
+                let vi = sin_t * x + cos_t * y;
+                let base_w = 0.02 * ui - 0.015 * vi;
+                let dev = if (ix + iy) % 2 == 0 { 0.5 } else { -0.5 };
+                let wi = base_w + dev + if ix == 1 && iy == 1 { -0.25 } else { jitter() };
+                u.push(ui);
+                v.push(vi);
+                w.push(wi);
+            }
+        }
+        let n = u.len();
+        let k = 1.0 / 8192.0;
+        let mut data_scale = 0.0_f64;
+        for i in 0..n {
+            data_scale = total_max(data_scale, u[i].abs()).unwrap();
+            data_scale = total_max(data_scale, v[i].abs()).unwrap();
+            data_scale = total_max(data_scale, w[i].abs()).unwrap();
+        }
+        let mut labels = Vec::with_capacity(2 * n);
+        for i in 0..n as u32 {
+            labels.push(RowLabel { point: i, side: 0 });
+            labels.push(RowLabel { point: i, side: 1 });
+        }
+        let m = 2 * n;
+        let mut colptr = vec![0];
+        let mut rowval = Vec::new();
+        let mut nzval = Vec::new();
+        for col in 0..4 {
+            for (r, l) in labels.iter().enumerate() {
+                let i = l.point as usize;
+                let val = match (l.side, col) {
+                    (0, 0) => -u[i],
+                    (0, 1) => -v[i],
+                    (0, 2) => -1.0,
+                    (0, _) => 0.0,
+                    (_, 0) => u[i],
+                    (_, 1) => v[i],
+                    (_, 3) => 1.0,
+                    _ => 0.0,
+                };
+                if val != 0.0 {
+                    rowval.push(r);
+                    nzval.push(val);
+                }
+            }
+            colptr.push(rowval.len());
+        }
+        Self { u, v, w, k2: k * k, data_scale, a_csc: Csc::new(m, 4, colptr, rowval, nzval), labels }
+    }
+
+    fn g(&self, l: RowLabel, p: &[f64]) -> f64 {
+        let i = l.point as usize;
+        if l.side == 0 {
+            ((self.w[i] - p[2]) - p[0] * self.u[i]) - p[1] * self.v[i]
+        } else {
+            ((p[3] + p[0] * self.u[i]) + p[1] * self.v[i]) - self.w[i]
+        }
+    }
+
+    fn grad_row(&self, l: RowLabel) -> [f64; 4] {
+        let i = l.point as usize;
+        if l.side == 0 {
+            [-self.u[i], -self.v[i], -1.0, 0.0]
+        } else {
+            [self.u[i], self.v[i], 0.0, 1.0]
+        }
+    }
+
+    fn lift(&self, a: f64, b: f64) -> Vec<f64> {
+        let mut hi = f64::NEG_INFINITY;
+        let mut lo = f64::INFINITY;
+        for i in 0..self.u.len() {
+            let t = (self.w[i] - a * self.u[i]) - b * self.v[i];
+            if t > hi {
+                hi = t;
+            }
+            if t < lo {
+                lo = t;
+            }
+        }
+        vec![a, b, hi, lo]
+    }
+}
+
+impl ActiveSetProblem for TiedMinimaxPlane {
+    fn n_params(&self) -> usize {
+        4
+    }
+    fn expected_active(&self) -> usize {
+        4
+    }
+    fn row_labels(&self) -> Vec<RowLabel> {
+        self.labels.clone()
+    }
+    fn is_linear(&self) -> bool {
+        true
+    }
+    fn start_from_set(&self, _: &[RowLabel]) -> Result<Vec<f64>, CertError> {
+        Err(CertError::Callback { reason: "linear" })
+    }
+    fn residuals_and_jacobian(&self, set: &[RowLabel], p: &[f64]) -> Result<(Vec<f64>, Mat), CertError> {
+        let r = set.iter().map(|&l| self.g(l, p)).collect();
+        let rows: Vec<[f64; 4]> = set.iter().map(|&l| self.grad_row(l)).collect();
+        Ok((r, Mat::from_rows(&rows)?))
+    }
+    fn value(&self, p: &[f64]) -> Result<f64, CertError> {
+        let s = sqrt(1.0 + self.k2 * (p[0] * p[0] + p[1] * p[1]))?;
+        Ok((p[2] - p[3]) / s)
+    }
+    fn constraint_values(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
+        Ok(self.labels.iter().map(|&l| self.g(l, p)).collect())
+    }
+    fn objective_gradient(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
+        let r2 = p[0] * p[0] + p[1] * p[1];
+        let s2 = 1.0 + self.k2 * r2;
+        let s = sqrt(s2)?;
+        let factor = -(p[2] - p[3]) * self.k2 / (s * s2);
+        Ok(vec![factor * p[0], factor * p[1], 1.0 / s, -1.0 / s])
+    }
+    fn constraint_gradients(&self, set: &[RowLabel], _: &[f64]) -> Result<Mat, CertError> {
+        let rows: Vec<[f64; 4]> = set.iter().map(|&l| self.grad_row(l)).collect();
+        Ok(Mat::from_rows(&rows)?)
+    }
+    fn value_enclosure(&self, b: &[Interval]) -> Result<Option<Interval>, CertError> {
+        let r2 = b[0].sqr()?.add(b[1].sqr()?)?;
+        let s = Interval::point(1.0)?.add(Interval::point(self.k2)?.mul(r2)?)?.sqrt()?;
+        Ok(Some(b[2].sub(b[3])?.div(s)?))
+    }
+    fn data_scale(&self) -> Result<f64, CertError> {
+        Ok(self.data_scale)
+    }
+    fn constraint_enclosure(&self, b: &[Interval]) -> Result<Option<Vec<Interval>>, CertError> {
+        let mut out = Vec::with_capacity(self.labels.len());
+        for &l in &self.labels {
+            let i = l.point as usize;
+            let iv = if l.side == 0 {
+                Interval::point(self.w[i])?
+                    .sub(b[2])?
+                    .sub(b[0].mul(Interval::point(self.u[i])?)?)?
+                    .sub(b[1].mul(Interval::point(self.v[i])?)?)?
+            } else {
+                b[3].add(b[0].mul(Interval::point(self.u[i])?)?)?
+                    .add(b[1].mul(Interval::point(self.v[i])?)?)?
+                    .sub(Interval::point(self.w[i])?)?
+            };
+            out.push(iv);
+        }
+        Ok(Some(out))
+    }
+    fn objective_gradient_enclosure(&self, b: &[Interval]) -> Result<Option<Vec<Interval>>, CertError> {
+        let k2 = Interval::point(self.k2)?;
+        let r2 = b[0].sqr()?.add(b[1].sqr()?)?;
+        let s2 = Interval::point(1.0)?.add(k2.mul(r2)?)?;
+        let s = s2.sqrt()?;
+        let factor = b[2].sub(b[3])?.mul(k2)?.div(s.mul(s2)?)?.neg();
+        let inv_s = Interval::point(1.0)?.div(s)?;
+        Ok(Some(vec![factor.mul(b[0])?, factor.mul(b[1])?, inv_s, inv_s.neg()]))
+    }
+    fn constraint_gradient_enclosure(
+        &self,
+        set: &[RowLabel],
+        _: &[Interval],
+    ) -> Result<Option<Vec<Interval>>, CertError> {
+        let mut out = Vec::with_capacity(set.len() * 4);
+        for &l in set {
+            for v in self.grad_row(l) {
+                out.push(Interval::point(v)?);
+            }
+        }
+        Ok(Some(out))
+    }
+}
+
+impl LinearisableProblem for TiedMinimaxPlane {
+    fn scales(&self) -> Vec<f64> {
+        vec![1.0; 4]
+    }
+    fn objective(&self, p: &[f64]) -> Result<f64, CertError> {
+        let mut viol = 0.0_f64;
+        for &l in &self.labels {
+            viol = total_max(viol, self.g(l, p))?;
+        }
+        Ok(self.value(p)? + 4.0 * viol)
+    }
+    fn local_problem(&self, p: &[f64]) -> Result<(ConicProblem, f64), CertError> {
+        let q = self.objective_gradient(p)?;
+        let m0 = self.value(p)?;
+        let b: Vec<f64> = self.labels.iter().map(|&l| -self.g(l, p)).collect();
+        let prob = ConicProblemBuilder::new(q, self.a_csc.clone(), b, vec![Cone::Nonneg(self.labels.len())])
+            .build()
+            .map_err(|_| CertError::Callback { reason: "conic" })?;
+        Ok((prob, m0))
+    }
+}
+
+#[test]
+fn seq_solve_and_overcap_certification_match_clarabel_bit_for_bit() {
+    let prob = TiedMinimaxPlane::new();
+    let mut cfg = SeqConfig::new(CertKind::Tangential);
+    cfg.cert.thresholds = Thresholds { slack_rel: 1e-6, mult_rel: 1e-6 };
+
+    // Two distinct starting points (interior and tilted box-active) must certify bit-identically.
+    let s0 = prob.lift(0.0, 0.0);
+    let s1 = prob.lift(0.85, -0.45);
+    let out0 = seq_solve(&prob, &s0, &cfg).expect("start 0 must certify");
+    let out1 = seq_solve(&prob, &s1, &cfg).expect("start 1 must certify");
+
+    assert_eq!(out0.certified.value().to_bits(), out1.certified.value().to_bits());
+    assert_eq!(out0.certified.params(), out1.certified.params());
+    assert_eq!(out0.certified.certificate().digest(), out1.certified.certificate().digest());
+
+    // Independently solve the final local LP via Clarabel and certify: must match bit-for-bit.
+    let (local_opt, _) = prob.local_problem(out0.certified.params()).unwrap();
+    let clarabel_sol = solve_lp(&local_opt).expect("Clarabel reference LP must solve");
+    let clarabel_cert = certify(&prob, &local_opt, &clarabel_sol, CertKind::Tangential, &cfg.cert)
+        .expect("Clarabel certification must succeed");
+
+    assert_eq!(out0.certified.value().to_bits(), clarabel_cert.value().to_bits());
+    assert_eq!(out0.certified.params(), clarabel_cert.params());
+    assert_eq!(out0.certified.certificate().digest(), clarabel_cert.certificate().digest());
+    assert_eq!(
+        out0.certified.certificate().to_canonical_json().unwrap(),
+        clarabel_cert.certificate().to_canonical_json().unwrap()
+    );
+
+    // Canonical JSON round-trip and local_optimum_only flag idempotence + exact digest.
+    let mut cert = out0.certified.into_certificate();
+    let json = cert.to_canonical_json().unwrap();
+    let parsed = Certificate::parse(&json).unwrap();
+    assert_eq!(parsed, cert);
+
+    cert.set_local_optimum_only().unwrap();
+    let d_once = *cert.digest();
+    cert.set_local_optimum_only().unwrap();
+    assert_eq!(*cert.digest(), d_once);
+    assert!(cert.flags().local_optimum_only);
+    let json_flagged = cert.to_canonical_json().unwrap();
+    assert_eq!(Certificate::parse(&json_flagged).unwrap(), cert);
+}
+
+#[test]
+fn public_interval_outward_rounding_soundness_and_fail_closed_edges() {
+    let pt = |x: f64| Interval::point(x).unwrap();
+
+    // Non-finite inputs fail closed.
+    assert!(Interval::point(f64::NAN).is_err());
+    assert!(Interval::point(f64::INFINITY).is_err());
+    assert!(Interval::point(f64::NEG_INFINITY).is_err());
+    assert!(Interval::new(1.0, 0.0).is_err());
+    assert!(Interval::new(f64::NEG_INFINITY, 0.0).is_err());
+    assert!(Interval::new(0.0, f64::INFINITY).is_err());
+
+    // Signed zero and subnormal outward enclosures strictly bracket exact real results.
+    for &z in &[0.0_f64, -0.0] {
+        let sum = pt(z).add(pt(z)).unwrap();
+        assert!(sum.lo() < 0.0 && sum.hi() > 0.0);
+        let prod = pt(z).mul(Interval::new(-3.0, 5.0).unwrap()).unwrap();
+        assert!(prod.lo() < 0.0 && prod.hi() > 0.0);
+    }
+    let tiny = pt(f64::from_bits(1));
+    let tiny_sq = tiny.mul(tiny).unwrap();
+    assert!(tiny_sq.lo() <= 0.0 && tiny_sq.hi() >= f64::from_bits(1));
+    assert!(tiny.sqr().unwrap().lo() == 0.0);
+
+    // Overflow fails closed on add, sub, mul, div, sqr.
+    let big = pt(f64::MAX);
+    assert!(big.add(big).is_err());
+    assert!(big.sub(big.neg()).is_err());
+    assert!(big.mul(pt(2.0)).is_err());
+    assert!(big.div(pt(0.5)).is_err());
+    assert!(big.sqr().is_err());
+    assert!(pt(1.0).div(Interval::new(-1e-300, 1e-300).unwrap()).is_err());
+    assert!(pt(1.0).div(pt(0.0)).is_err());
+    assert!(pt(1.0).div(pt(-0.0)).is_err());
+    assert!(Interval::new(-f64::from_bits(1), 1.0).unwrap().sqrt().is_err());
+
+    // Tight real enclosure on non-dyadic arithmetic.
+    let third = pt(1.0).div(pt(3.0)).unwrap();
+    assert!(third.lo() < 1.0 / 3.0 && 1.0 / 3.0 < third.hi());
+    let back = third.mul(pt(3.0)).unwrap();
+    assert!(back.contains(1.0));
+    let root2 = pt(2.0).sqrt().unwrap();
+    assert!(root2.sqr().unwrap().contains(2.0));
+}

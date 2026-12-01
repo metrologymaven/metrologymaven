@@ -14,29 +14,28 @@
 //! fails with [`CertError::BoundNotProven`] (`Overflow`), so a bound is either proven and finite
 //! or absent.
 
-use fid_num::f::{self, total_max, total_min};
+use fid_num::f;
 
 use crate::cert::{BoundFailure, CertError};
 
 /// The next float above finite `x` (`+0.0` and `-0.0` both step to the smallest subnormal).
-/// For `f64::MAX` the result is `+inf`, which every caller rejects.
+/// For `f64::MAX` the result is `+inf`, which every caller rejects. Branchless IEEE-754 bit
+/// step, bit-identical on every finite `f64`.
+#[inline]
 pub(crate) fn next_up(x: f64) -> f64 {
-    if x == 0.0 {
-        return f64::from_bits(1);
-    }
     let b = x.to_bits();
-    if x > 0.0 {
-        f64::from_bits(b + 1)
-    } else {
-        f64::from_bits(b - 1)
-    }
+    let is_zero = (b & 0x7fff_ffff_ffff_ffff) == 0;
+    let stepped = if (b >> 63) == 0 { b.wrapping_add(1) } else { b.wrapping_sub(1) };
+    f64::from_bits(if is_zero { 1 } else { stepped })
 }
 
 /// The next float below finite `x`.
+#[inline]
 pub(crate) fn next_down(x: f64) -> f64 {
     -next_up(-x)
 }
 
+#[inline]
 fn overflow() -> CertError {
     CertError::BoundNotProven { reason: BoundFailure::Overflow }
 }
@@ -56,12 +55,18 @@ pub struct Interval {
 impl Interval {
     /// The degenerate interval `[x, x]`. `InvalidInput { field: "interval" }` unless `x` is
     /// finite.
+    #[inline]
     pub fn point(x: f64) -> Result<Interval, CertError> {
-        Interval::new(x, x)
+        if x.is_finite() {
+            Ok(Interval { lo: x, hi: x })
+        } else {
+            Err(CertError::InvalidInput { field: "interval" })
+        }
     }
 
     /// The interval `[lo, hi]`. `InvalidInput { field: "interval" }` unless both are finite and
     /// `lo <= hi`.
+    #[inline]
     pub fn new(lo: f64, hi: f64) -> Result<Interval, CertError> {
         if lo.is_finite() && hi.is_finite() && lo <= hi {
             Ok(Interval { lo, hi })
@@ -71,6 +76,7 @@ impl Interval {
     }
 
     /// From bounds that are already outward rounded; non-finite is `Overflow`.
+    #[inline]
     fn checked(lo: f64, hi: f64) -> Result<Interval, CertError> {
         if lo.is_finite() && hi.is_finite() && lo <= hi {
             Ok(Interval { lo, hi })
@@ -80,21 +86,25 @@ impl Interval {
     }
 
     /// The lower end point.
+    #[inline]
     pub fn lo(self) -> f64 {
         self.lo
     }
 
     /// The upper end point.
+    #[inline]
     pub fn hi(self) -> f64 {
         self.hi
     }
 
     /// Whether the real number `x` lies in the interval.
+    #[inline]
     pub fn contains(self, x: f64) -> bool {
-        (self.lo..=self.hi).contains(&x)
+        self.lo <= x && x <= self.hi
     }
 
     /// An upper bound of `|x|` over the interval (exact: `max(|lo|, |hi|)`).
+    #[inline]
     pub fn mag(self) -> f64 {
         let (a, b) = (self.lo.abs(), self.hi.abs());
         if a > b {
@@ -105,51 +115,95 @@ impl Interval {
     }
 
     /// `-x` (exact).
+    #[inline]
     #[allow(clippy::should_implement_trait)]
     pub fn neg(self) -> Interval {
         Interval { lo: -self.hi, hi: -self.lo }
     }
 
     /// `x + y`, rounded outward.
+    #[inline]
     #[allow(clippy::should_implement_trait)]
     pub fn add(self, o: Interval) -> Result<Interval, CertError> {
         Interval::checked(next_down(self.lo + o.lo), next_up(self.hi + o.hi))
     }
 
     /// `x - y`, rounded outward.
+    #[inline]
     #[allow(clippy::should_implement_trait)]
     pub fn sub(self, o: Interval) -> Result<Interval, CertError> {
         Interval::checked(next_down(self.lo - o.hi), next_up(self.hi - o.lo))
     }
 
     /// `x * y`, rounded outward: the least and greatest of the four end-point products.
+    #[inline]
     #[allow(clippy::should_implement_trait)]
     pub fn mul(self, o: Interval) -> Result<Interval, CertError> {
-        let ps = [self.lo * o.lo, self.lo * o.hi, self.hi * o.lo, self.hi * o.hi];
-        let (mut lo, mut hi) = (ps[0], ps[0]);
-        for &p in &ps[1..] {
-            lo = total_min(lo, p).map_err(|_| overflow())?;
-            hi = total_max(hi, p).map_err(|_| overflow())?;
+        if o.lo.to_bits() == o.hi.to_bits() {
+            let y = o.lo;
+            if self.lo.to_bits() == self.hi.to_bits() {
+                let p = self.lo * y;
+                if !p.is_finite() {
+                    return Err(overflow());
+                }
+                return Interval::checked(next_down(p), next_up(p));
+            }
+            let (p0, p1) = (self.lo * y, self.hi * y);
+            if !(p0.is_finite() && p1.is_finite()) {
+                return Err(overflow());
+            }
+            let (lo, hi) = if p0 <= p1 { (p0, p1) } else { (p1, p0) };
+            return Interval::checked(next_down(lo), next_up(hi));
         }
+        if self.lo.to_bits() == self.hi.to_bits() {
+            let x = self.lo;
+            let (p0, p1) = (x * o.lo, x * o.hi);
+            if !(p0.is_finite() && p1.is_finite()) {
+                return Err(overflow());
+            }
+            let (lo, hi) = if p0 <= p1 { (p0, p1) } else { (p1, p0) };
+            return Interval::checked(next_down(lo), next_up(hi));
+        }
+        let (p0, p1, p2, p3) = (self.lo * o.lo, self.lo * o.hi, self.hi * o.lo, self.hi * o.hi);
+        if !(p0.is_finite() && p1.is_finite() && p2.is_finite() && p3.is_finite()) {
+            return Err(overflow());
+        }
+        let (lo01, hi01) = if p0 <= p1 { (p0, p1) } else { (p1, p0) };
+        let (lo23, hi23) = if p2 <= p3 { (p2, p3) } else { (p3, p2) };
+        let lo = if lo01 <= lo23 { lo01 } else { lo23 };
+        let hi = if hi01 >= hi23 { hi01 } else { hi23 };
         Interval::checked(next_down(lo), next_up(hi))
     }
 
     /// `x / y`, rounded outward. `Overflow` unless `0` lies strictly outside `y`.
+    #[inline]
     #[allow(clippy::should_implement_trait)]
     pub fn div(self, o: Interval) -> Result<Interval, CertError> {
         if o.contains(0.0) {
             return Err(overflow());
         }
-        let qs = [self.lo / o.lo, self.lo / o.hi, self.hi / o.lo, self.hi / o.hi];
-        let (mut lo, mut hi) = (qs[0], qs[0]);
-        for &q in &qs[1..] {
-            lo = total_min(lo, q).map_err(|_| overflow())?;
-            hi = total_max(hi, q).map_err(|_| overflow())?;
+        if self.lo.to_bits() == self.hi.to_bits() {
+            let x = self.lo;
+            let (q0, q1) = (x / o.lo, x / o.hi);
+            if !(q0.is_finite() && q1.is_finite()) {
+                return Err(overflow());
+            }
+            let (lo, hi) = if q0 <= q1 { (q0, q1) } else { (q1, q0) };
+            return Interval::checked(next_down(lo), next_up(hi));
         }
+        let (q0, q1, q2, q3) = (self.lo / o.lo, self.lo / o.hi, self.hi / o.lo, self.hi / o.hi);
+        if !(q0.is_finite() && q1.is_finite() && q2.is_finite() && q3.is_finite()) {
+            return Err(overflow());
+        }
+        let (lo01, hi01) = if q0 <= q1 { (q0, q1) } else { (q1, q0) };
+        let (lo23, hi23) = if q2 <= q3 { (q2, q3) } else { (q3, q2) };
+        let lo = if lo01 <= lo23 { lo01 } else { lo23 };
+        let hi = if hi01 >= hi23 { hi01 } else { hi23 };
         Interval::checked(next_down(lo), next_up(hi))
     }
 
     /// `x^2`, rounded outward (tighter than `x * x` when the interval contains 0).
+    #[inline]
     pub fn sqr(self) -> Result<Interval, CertError> {
         let (a, b) = (self.lo.abs(), self.hi.abs());
         let (small, big) = if a < b { (a, b) } else { (b, a) };
@@ -161,6 +215,7 @@ impl Interval {
 
     /// `sqrt(x)`, rounded outward (`fid_num::f::sqrt` is correctly rounded). `Overflow` if the
     /// interval reaches below 0.
+    #[inline]
     pub fn sqrt(self) -> Result<Interval, CertError> {
         if self.lo < 0.0 {
             return Err(overflow());
@@ -172,6 +227,7 @@ impl Interval {
     }
 
     /// An upper bound of the real `|x - c|` over the interval, for a finite float `c`.
+    #[inline]
     pub(crate) fn dist_from(self, c: f64) -> Result<f64, CertError> {
         let d = self.sub(Interval { lo: c, hi: c })?;
         Ok(d.mag())
@@ -179,6 +235,7 @@ impl Interval {
 }
 
 /// An upper bound of the real `a + b` for nonnegative finite `a`, `b`.
+#[inline]
 pub(crate) fn add_up(a: f64, b: f64) -> Result<f64, CertError> {
     let s = next_up(a + b);
     if s.is_finite() {
@@ -189,6 +246,7 @@ pub(crate) fn add_up(a: f64, b: f64) -> Result<f64, CertError> {
 }
 
 /// An upper bound of the real `a * b` for nonnegative finite `a`, `b`.
+#[inline]
 pub(crate) fn mul_up(a: f64, b: f64) -> Result<f64, CertError> {
     let p = next_up(a * b);
     if p.is_finite() {
@@ -199,7 +257,7 @@ pub(crate) fn mul_up(a: f64, b: f64) -> Result<f64, CertError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -235,5 +293,124 @@ mod tests {
         assert!(Interval::new(-1.0, 1.0).unwrap().sqrt().is_err());
         assert_eq!(p(-3.0).neg(), p(3.0));
         assert_eq!(Interval::new(-4.0, 3.0).unwrap().mag(), 4.0);
+    }
+
+    #[test]
+    fn branchless_next_up_down_matches_reference_for_all_special_values() {
+        let ref_next_up = |x: f64| -> f64 {
+            if x == 0.0 {
+                return f64::from_bits(1);
+            }
+            let b = x.to_bits();
+            if x > 0.0 {
+                f64::from_bits(b + 1)
+            } else {
+                f64::from_bits(b - 1)
+            }
+        };
+        let ref_next_down = |x: f64| -> f64 { -ref_next_up(-x) };
+
+        let samples = [
+            0.0_f64,
+            -0.0,
+            f64::from_bits(1),
+            -f64::from_bits(1),
+            f64::from_bits(2),
+            -f64::from_bits(2),
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::from_bits(f64::MIN_POSITIVE.to_bits() - 1),
+            -f64::from_bits(f64::MIN_POSITIVE.to_bits() - 1),
+            1e-300,
+            -1e-300,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            1.0 + f64::EPSILON,
+            -(1.0 + f64::EPSILON),
+            1e200,
+            -1e200,
+            f64::MAX,
+            -f64::MAX,
+        ];
+        for &x in &samples {
+            let up = next_up(x);
+            let dn = next_down(x);
+            assert_eq!(up.to_bits(), ref_next_up(x).to_bits(), "next_up({x:?})");
+            assert_eq!(dn.to_bits(), ref_next_down(x).to_bits(), "next_down({x:?})");
+            assert!(dn < x && x < up, "strict enclosure for {x:?}");
+        }
+        // Non-finite inputs never produce a valid checked interval.
+        assert!(!next_up(f64::MAX).is_finite());
+        assert!(!next_down(-f64::MAX).is_finite());
+        assert!(!next_up(f64::INFINITY).is_finite());
+        assert!(!next_down(f64::NEG_INFINITY).is_finite());
+        assert!(Interval::point(f64::INFINITY).is_err());
+        assert!(Interval::point(f64::NEG_INFINITY).is_err());
+        assert!(Interval::new(f64::NAN, 1.0).is_err());
+        assert!(Interval::new(0.0, f64::INFINITY).is_err());
+    }
+
+    #[test]
+    fn interval_mul_and_div_match_four_endpoint_reference_bit_for_bit() {
+        let ref_mul = |a: Interval, b: Interval| -> Result<Interval, CertError> {
+            let ps = [a.lo() * b.lo(), a.lo() * b.hi(), a.hi() * b.lo(), a.hi() * b.hi()];
+            let (mut lo, mut hi) = (ps[0], ps[0]);
+            for &p in &ps[1..] {
+                lo = fid_num::f::total_min(lo, p).map_err(|_| overflow())?;
+                hi = fid_num::f::total_max(hi, p).map_err(|_| overflow())?;
+            }
+            Interval::checked(next_down(lo), next_up(hi))
+        };
+        let ref_div = |a: Interval, b: Interval| -> Result<Interval, CertError> {
+            if b.contains(0.0) {
+                return Err(overflow());
+            }
+            let qs = [a.lo() / b.lo(), a.lo() / b.hi(), a.hi() / b.lo(), a.hi() / b.hi()];
+            let (mut lo, mut hi) = (qs[0], qs[0]);
+            for &q in &qs[1..] {
+                lo = fid_num::f::total_min(lo, q).map_err(|_| overflow())?;
+                hi = fid_num::f::total_max(hi, q).map_err(|_| overflow())?;
+            }
+            Interval::checked(next_down(lo), next_up(hi))
+        };
+
+        let ivs = [
+            Interval::point(0.0).unwrap(),
+            Interval::point(-0.0).unwrap(),
+            Interval::point(1.0).unwrap(),
+            Interval::point(-2.5).unwrap(),
+            Interval::point(f64::from_bits(1)).unwrap(),
+            Interval::point(f64::MIN_POSITIVE).unwrap(),
+            Interval::point(f64::MAX).unwrap(),
+            Interval::new(-0.0, 0.0).unwrap(),
+            Interval::new(-3.0, -1.0).unwrap(),
+            Interval::new(-2.0, 4.0).unwrap(),
+            Interval::new(0.25, 1.5).unwrap(),
+            Interval::new(1e-200, 1e-100).unwrap(),
+            Interval::new(1e200, f64::MAX).unwrap(),
+            Interval::new(-f64::MAX, -1e200).unwrap(),
+        ];
+        for &a in &ivs {
+            for &b in &ivs {
+                match (a.mul(b), ref_mul(a, b)) {
+                    (Ok(g), Ok(w)) => {
+                        assert_eq!(g.lo().to_bits(), w.lo().to_bits(), "mul lo {a:?} * {b:?}");
+                        assert_eq!(g.hi().to_bits(), w.hi().to_bits(), "mul hi {a:?} * {b:?}");
+                    }
+                    (Err(ge), Err(we)) => assert_eq!(ge, we, "mul err {a:?} * {b:?}"),
+                    (g, w) => panic!("mul mismatch {a:?} * {b:?}: {g:?} vs {w:?}"),
+                }
+                match (a.div(b), ref_div(a, b)) {
+                    (Ok(g), Ok(w)) => {
+                        assert_eq!(g.lo().to_bits(), w.lo().to_bits(), "div lo {a:?} / {b:?}");
+                        assert_eq!(g.hi().to_bits(), w.hi().to_bits(), "div hi {a:?} / {b:?}");
+                    }
+                    (Err(ge), Err(we)) => assert_eq!(ge, we, "div err {a:?} / {b:?}"),
+                    (g, w) => panic!("div mismatch {a:?} / {b:?}: {g:?} vs {w:?}"),
+                }
+            }
+        }
     }
 }
