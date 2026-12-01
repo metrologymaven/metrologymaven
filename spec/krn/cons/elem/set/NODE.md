@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid construct make-set]
 mcp: [construct_make_set]
 journal: [construct.make_set@1]
-updated: 2026-11-17
+updated: 2026-12-01
 ---
 
 # KRN.CONS.ELEM.SET: Constructed sets
@@ -65,6 +65,13 @@ An ordered, typed group of elements that acts as one input to other construction
 ## Open questions
 
 - `KRN.CONS.DECL`'s `ConstructedElement` has Feature and Value variants only; a set needs a `Set` variant (or sets are declarations without geometry). Raised for the DECL owner.
+- **Build attempt stopped (2026-12-01).** No code was written. Facts checked at commit `ca206e66`:
+  - **AC-4 needs exact-mode replay of a committed run, which is not built.** `CORE.RPL.EXEC.LOOP` and `CORE.RPL.EXEC.REPORT` have no `built_in`, and `fid-construct` is layer `kernel` in `layers.toml`, below the journal, bus and replay crates. The built siblings `KRN.CONS.ELEM.PRIM` and `KRN.CONS.ELEM.SHAPE` show their criterion of the same form by comparing the event payload bytes of two in-process runs (`crates/fid-construct/tests/elem_prim.rs`, test `ac4_ac5_harness_replay_command_rows_and_spec_cards`).
+  - **AC-1's command run, AC-3's "journals nothing" and REQ-004 need a registered and handled `construct.make_set@1`.** `SOURCES` in `crates/fid-registry-build/src/lib.rs` does not list `fid-construct`, and no crate turns a construction command row into a registry declaration (`CORE.REG.MAN` records the same gap for the fit rows).
+  - **A set cannot be the output of a `Construction` today** (the open question above). The private `enum Out` in `crates/fid-construct/src/contract/geom.rs` has the variants `Feature` and `Value` only, so REQ-002, REQ-004 and AC-2 can be met through the contract only by changing `KRN.CONS.DECL`'s files and pinned forms.
+  - **The limit of 65 535 members (REQ-003, performance budget) contradicts three built limits of 4096 inputs:** `MAX_INPUTS` in `crates/fid-construct/src/contract/decl.rs`, in `crates/fid-dep/src/edge/mod.rs` and in `crates/fid-kernel-wasm/src/call.rs`.
+  - **Smaller gaps.** `ConstructError` (`crates/fid-construct/src/contract/error.rs`) has no `DuplicateMember` variant. Reported by the attempt and not re-checked [unverified]: roles are static names and must be unique per declaration, so N members need N role names; `circle` is not a contract kind (the slugs are `circle2` and `circle3`); the parameters hold two thresholds and named numbers only, so the policy has no place in the parameter digest unless it is encoded as a count; `fixtures/cons/set-v1` does not exist yet.
+  - **Options (not decisions).** For the command, journal and replay criteria: either a decision on how kernel command rows become commands, with these criteria tested in the node that owns the handlers, or an amendment of this leaf to the kernel-level reading the built siblings used. For the set element: either a set variant in `KRN.CONS.DECL` (which `KRN.CONS.ELEM.FITC` also needs), or wording as in `KRN.CONS.DERIV.SYS`, where the module keeps its own result type until the contract has one. For the limit: lower it to 4096 here, or raise the three constants by decision.
 
 ## Children
 
