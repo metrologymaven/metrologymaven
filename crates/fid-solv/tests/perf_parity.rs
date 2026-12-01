@@ -565,3 +565,78 @@ fn seq_solve_wave1_multiscale_infeasible_and_box_escape_regressions() {
     let err_3b = seq_solve(&prob_3b, &[0.0], &cfg).expect_err("A5f-3b outer-region infeasible LP must fail");
     assert_eq!(err_3b.cause, SeqCause::SubproblemInfeasible, "A5f-3b: expected SubproblemInfeasible, got {err_3b}");
 }
+
+#[test]
+fn seq_solve_wave2_asymmetric_outer_region_infeasible_regressions() {
+    use fid_solv::seq::SeqCause;
+
+    // Asymmetric outer_region = [(0.0, +inf)] with x_0 <= -v must reject infeasible subproblems
+    // on iteration 0 under both default SeqConfig and radius_min = 1e-3 (never escaping lower=0.0
+    // due to large upper = radius * scale).
+    let iter0_cases = [(1e6_f64, 1e-7_f64), (1e8_f64, 1e-5_f64), (1e10_f64, 1e-6_f64), (1.0_f64, 1e-7_f64)];
+    let default_cfg = SeqConfig::new(CertKind::Tangential);
+    let mut rmin_cfg = SeqConfig::new(CertKind::Tangential);
+    rmin_cfg.radius_min = 1e-3;
+
+    for &(sc, v) in &iter0_cases {
+        let prob = GenericLinearLp::new(
+            vec![-1.0],
+            vec![vec![1.0]],
+            vec![-v],
+            vec![sc],
+            1.0,
+            Some(vec![(0.0, f64::INFINITY)]),
+        );
+        for (label, cfg) in [("default", &default_cfg), ("radius_min=1e-3", &rmin_cfg)] {
+            let err = seq_solve(&prob, &[0.0], cfg).expect_err("asymmetric outer_region infeasible LP must fail");
+            assert_eq!(
+                err.cause,
+                SeqCause::SubproblemInfeasible,
+                "sc={sc:e}, v={v:e} ({label}): expected SubproblemInfeasible, got {err}"
+            );
+            assert_eq!(err.iterations, 0, "sc={sc:e}, v={v:e} ({label}): expected 0 iterations, got {err}");
+        }
+    }
+
+    // Unit-scale sub-Clarabel-tolerance violation (sc = 1.0, v = 1e-13): seq_lp itself rejects
+    // (covered in seq_lp::tests) and delegates to Clarabel; seq::solve must never certify Ok.
+    let unit_tiny = GenericLinearLp::new(
+        vec![-1.0],
+        vec![vec![1.0]],
+        vec![-1e-13],
+        vec![1.0],
+        1.0,
+        Some(vec![(0.0, f64::INFINITY)]),
+    );
+    for (label, cfg) in [("default", &default_cfg), ("radius_min=1e-3", &rmin_cfg)] {
+        let err = seq_solve(&unit_tiny, &[0.0], cfg).expect_err("unit-scale infeasible LP must fail closed");
+        assert!(
+            matches!(
+                err.cause,
+                SeqCause::SubproblemInfeasible | SeqCause::OutsideOuterRegion | SeqCause::StepBoundCollapsed
+            ),
+            "unit-scale 1e-13 ({label}): unexpected cause {err}"
+        );
+    }
+
+    // Shifted non-zero boundary outer_region = [(1.0, +inf)] starting at p = [1.0] with
+    // x_0 <= 1.0 - 1e-5 and scale = 1e8.
+    let shifted = GenericLinearLp::new(
+        vec![-1.0],
+        vec![vec![1.0]],
+        vec![1.0 - 1e-5],
+        vec![1e8],
+        1.0,
+        Some(vec![(1.0, f64::INFINITY)]),
+    );
+    for (label, cfg) in [("default", &default_cfg), ("radius_min=1e-3", &rmin_cfg)] {
+        let err =
+            seq_solve(&shifted, &[1.0], cfg).expect_err("shifted asymmetric outer_region infeasible LP must fail");
+        assert_eq!(
+            err.cause,
+            SeqCause::SubproblemInfeasible,
+            "shifted ({label}): expected SubproblemInfeasible, got {err}"
+        );
+        assert_eq!(err.iterations, 0, "shifted ({label}): expected 0 iterations, got {err}");
+    }
+}

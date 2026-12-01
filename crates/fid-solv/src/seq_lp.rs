@@ -558,11 +558,11 @@ fn verify_basis_solution(
                     let mut any_pos_col = false;
                     for j in 0..n {
                         let a_kj = a_b[k * n + j].abs();
-                        if a_kj > 0.0 && col_scale[j] > 0.0 {
+                        if a_kj > 0.0 {
                             any_pos_col = true;
                             let pert = neg_y * a_kj;
                             let limit = NEG_Y_TOL * col_scale[j];
-                            if !pert.is_finite() || !limit.is_finite() || pert > limit {
+                            if col_scale[j] == 0.0 || !pert.is_finite() || !limit.is_finite() || pert > limit {
                                 return None;
                             }
                         }
@@ -575,7 +575,9 @@ fn verify_basis_solution(
         }
     }
 
-    // Strict local box primal feasibility check before allocating `s`.
+    // Strict per-bound box primal feasibility check before allocating `s`.
+    // Upper row `x_j <= upper[j]` uses `max(|upper[j]|, |x[j]|)` and lower row `-x_j <= -lower[j]`
+    // uses `max(|lower[j]|, |x[j]|)` so a large opposite bound cannot inflate tolerance.
     let mut res_primal = 0.0_f64;
     for j in 0..n {
         let su = upper[j] - x_final[j];
@@ -583,21 +585,20 @@ fn verify_basis_solution(
         if !su.is_finite() || !sl.is_finite() {
             return None;
         }
-        let box_scale = larger_f64(larger_f64(lower[j].abs(), upper[j].abs()), x_final[j].abs());
-        let box_limit = VERIFY_TOL * box_scale;
-        if !box_limit.is_finite() {
-            return None;
-        }
         if su < 0.0 {
+            let upper_scale = larger_f64(upper[j].abs(), x_final[j].abs());
+            let upper_limit = VERIFY_TOL * upper_scale;
             let v = -su;
-            if v > box_limit {
+            if !upper_limit.is_finite() || v > upper_limit {
                 return None;
             }
             res_primal = larger_f64(res_primal, v);
         }
         if sl < 0.0 {
+            let lower_scale = larger_f64(lower[j].abs(), x_final[j].abs());
+            let lower_limit = VERIFY_TOL * lower_scale;
             let v = -sl;
-            if v > box_limit {
+            if !lower_limit.is_finite() || v > lower_limit {
                 return None;
             }
             res_primal = larger_f64(res_primal, v);
@@ -609,15 +610,31 @@ fn verify_basis_solution(
     let mut s = Vec::with_capacity(m);
     let mat_rows = mat.as_slice().get(..m * n)?;
     for (row, &br) in mat_rows.chunks_exact(n).zip(b.iter()) {
-        let sr = br - row_dot(row, &x_final, n);
+        let dot = row_dot(row, &x_final, n);
+        let sr = br - dot;
         if !sr.is_finite() {
             return None;
         }
         if sr < 0.0 {
-            let row_scale = larger_f64(br.abs(), row_abs_dot(row, &x_final, n));
+            let abs_dot = row_abs_dot(row, &x_final, n);
+            let row_scale = larger_f64(br.abs(), abs_dot);
             let row_limit = VERIFY_TOL * row_scale;
             let v = -sr;
             if !row_limit.is_finite() || v > row_limit {
+                return None;
+            }
+            // Catastrophic cancellation guard: if `sr < 0` is strictly above IEEE-754 dot-product
+            // roundoff (`16 * eps * |a_r|^T |x|`) and only passed because `|a_r|^T |x|` dwarfs
+            // `max(|b_r|, |a_r^T x|)` by > 1e8, fail closed to Clarabel whenever `v > 1e-12 * net_scale`.
+            let net_scale = larger_f64(br.abs(), dot.abs());
+            let cancel_thresh = 1e8 * net_scale;
+            let net_limit = 1e-12 * net_scale;
+            let roundoff_floor = 16.0 * f64::EPSILON * abs_dot;
+            if !cancel_thresh.is_finite()
+                || !net_limit.is_finite()
+                || !roundoff_floor.is_finite()
+                || (abs_dot > cancel_thresh && v > net_limit && v > roundoff_floor)
+            {
                 return None;
             }
             res_primal = larger_f64(res_primal, v);
@@ -655,9 +672,11 @@ fn verify_basis_solution(
         } else {
             let off = r - m;
             let j = off / 2;
-            let sr = if off % 2 == 0 { upper[j] - x_final[j] } else { x_final[j] - lower[j] };
-            let box_scale = larger_f64(larger_f64(lower[j].abs(), upper[j].abs()), x_final[j].abs());
-            (sr, box_scale)
+            if off % 2 == 0 {
+                (upper[j] - x_final[j], larger_f64(upper[j].abs(), x_final[j].abs()))
+            } else {
+                (x_final[j] - lower[j], larger_f64(lower[j].abs(), x_final[j].abs()))
+            }
         };
         let comp = (y_clean[k] * sr).abs();
         let comp_limit = VERIFY_TOL * y_clean[k] * local_row_scale;
@@ -708,17 +727,73 @@ fn verify_basis_solution(
         gr
     };
 
+    // Fail closed if any clamped negative multiplier `y_raw[k] < 0.0` could yield a
+    // non-negligible objective improvement across the trust-region box.
+    if q_inf > 0.0 {
+        let obj_limit = VERIFY_TOL * obj_scale;
+        if !obj_limit.is_finite() {
+            return None;
+        }
+        for k in 0..n {
+            if y_raw[k] < 0.0 {
+                let neg_y = -y_raw[k];
+                let r = basis[k];
+                if r >= m {
+                    let j = (r - m) / 2;
+                    let span = upper[j] - lower[j];
+                    if !span.is_finite() {
+                        return None;
+                    }
+                    if span > 0.0 {
+                        if obj_scale == 0.0 {
+                            return None;
+                        }
+                        let imp = neg_y * span;
+                        if !imp.is_finite() || imp > obj_limit {
+                            return None;
+                        }
+                    }
+                } else {
+                    let mut imp_sum = 0.0_f64;
+                    for j in 0..n {
+                        let a_kj = a_b[k * n + j].abs();
+                        if a_kj > 0.0 {
+                            let bound_mag = larger_f64(lower[j].abs(), upper[j].abs());
+                            if bound_mag > 0.0 {
+                                if obj_scale == 0.0 {
+                                    return None;
+                                }
+                                let term = neg_y * (a_kj * bound_mag);
+                                if !term.is_finite() {
+                                    return None;
+                                }
+                                imp_sum += term;
+                            }
+                        }
+                    }
+                    if !imp_sum.is_finite() || imp_sum > obj_limit {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
     // Strip box multipliers, returning problem rows `0..m` only. Never mark `box_free = true`
-    // when any basic box row had a positive or clamped-negative multiplier.
+    // when any basic row had a clamped-negative multiplier (`y_raw[k] < 0.0`) or any basic box
+    // row had a nonzero multiplier.
     let mut y = vec![0.0_f64; m];
     let mut box_free = true;
     for k in 0..n {
+        if y_raw[k] < 0.0 {
+            box_free = false;
+        }
         let r = basis[k];
         if r < m {
             if let Some(slot) = y.get_mut(r) {
                 *slot = y_clean[k];
             }
-        } else if y_clean[k] > 0.0 || y_raw[k] < 0.0 {
+        } else if y_clean[k] > 0.0 {
             box_free = false;
         }
     }
@@ -890,11 +965,6 @@ pub(crate) fn solve_boxed_lp_warm(
         }
         if !bland || enter.is_none() {
             for j in 0..n {
-                let box_scale = larger_f64(larger_f64(lower[j].abs(), upper[j].abs()), x[j].abs());
-                let box_tol = 1e-12 * box_scale;
-                if !box_tol.is_finite() {
-                    return None;
-                }
                 let ru = m + 2 * j;
                 if !basis_contains(&basis, n, basis_mask, ru) {
                     let su = upper[j] - x[j];
@@ -902,8 +972,13 @@ pub(crate) fn solve_boxed_lp_warm(
                         return None;
                     }
                     if su < 0.0 {
+                        let upper_scale = larger_f64(upper[j].abs(), x[j].abs());
+                        let upper_tol = 1e-12 * upper_scale;
+                        if !upper_tol.is_finite() {
+                            return None;
+                        }
                         let neg_s = -su;
-                        if neg_s > box_tol {
+                        if neg_s > upper_tol {
                             if bland {
                                 enter = Some(ru);
                                 break;
@@ -922,8 +997,13 @@ pub(crate) fn solve_boxed_lp_warm(
                         return None;
                     }
                     if sl < 0.0 {
+                        let lower_scale = larger_f64(lower[j].abs(), x[j].abs());
+                        let lower_tol = 1e-12 * lower_scale;
+                        if !lower_tol.is_finite() {
+                            return None;
+                        }
                         let neg_s = -sl;
-                        if neg_s > box_tol {
+                        if neg_s > lower_tol {
                             if bland {
                                 enter = Some(rl);
                                 break;
@@ -1007,11 +1087,10 @@ pub(crate) fn solve_boxed_lp_warm(
                     best_ratio = ratio;
                 }
                 Some(cur) => {
-                    let tie_eps = 1e-14 * best_ratio;
-                    if ratio < best_ratio - tie_eps {
+                    if ratio < best_ratio {
                         leave = Some(k);
                         best_ratio = ratio;
-                    } else if ratio <= best_ratio + tie_eps {
+                    } else if ratio == best_ratio {
                         let prefer = if bland {
                             basis[k] < basis[cur]
                         } else {
@@ -1019,9 +1098,6 @@ pub(crate) fn solve_boxed_lp_warm(
                         };
                         if prefer {
                             leave = Some(k);
-                            if ratio < best_ratio {
-                                best_ratio = ratio;
-                            }
                         }
                     }
                 }
@@ -1065,19 +1141,26 @@ pub(crate) fn solve_boxed_lp_warm(
                 return None;
             }
             let mut h_max = 0.0_f64;
+            let mut h_finite = true;
             for i in 0..n {
                 let h_il = h[i * n + l] * inv_al;
                 h[i * n + l] = h_il;
+                if !h_il.is_finite() {
+                    h_finite = false;
+                }
                 h_max = larger_f64(h_max, h_il.abs());
                 for k in 0..n {
                     if k != l {
                         let v = h[i * n + k] - h_il * alpha[k];
                         h[i * n + k] = v;
+                        if !v.is_finite() {
+                            h_finite = false;
+                        }
                         h_max = larger_f64(h_max, v.abs());
                     }
                 }
             }
-            if !h_max.is_finite() || h_max > 1e12 {
+            if !h_finite || !h_max.is_finite() || h_max > 1e12 {
                 assemble_basis_matrix(&mat, b, lower, upper, m, n, &basis, &mut a_b, &mut b_basis)?;
                 h = invert_matrix(&a_b, n)?;
                 since_refactor = 0;
@@ -1582,5 +1665,189 @@ mod tests {
             solve_boxed_lp(&prob_infeas, &[-1e-6, 0.0], &[1e-6, 1e12]).is_none(),
             "large unrelated x1=1e12 must not blind x0 infeasibility at 1e-7"
         );
+    }
+
+    #[test]
+    fn asymmetric_box_per_bound_scales_prevent_escapes_and_wrong_objectives() {
+        // Wave-2 Repro B2a: feasible 2D LP on [0, hi]^2 where x1 = 0 is active (true obj = -10*rhs0).
+        for &(hi, rhs0, rhs1) in &[(1e6_f64, 1e-8_f64, 2e-7_f64), (1e8, 1e-6, 2e-5), (1e15, 1e1, 2e2)] {
+            let prob = ConicProblemBuilder::new(
+                vec![-10.0, -1.0],
+                dense_to_csc(&[vec![1.0, 1.0], vec![2.0, 0.0]], 2),
+                vec![rhs0, rhs1],
+                vec![Cone::Nonneg(2)],
+            )
+            .build()
+            .unwrap();
+            let (sol, bf) =
+                solve_boxed_lp(&prob, &[0.0, 0.0], &[hi, hi]).expect("B2a asymmetric-box feasible LP must solve");
+            assert!(!bf, "B2a hi={hi:e}: lower_1 is active so box_free must be false");
+            assert!(sol.x[1] >= 0.0, "B2a hi={hi:e}: x1={} escaped lower=0.0", sol.x[1]);
+            assert!((sol.x[0] - rhs0).abs() <= 1e-12 * rhs0, "B2a hi={hi:e}: x0={}", sol.x[0]);
+            assert!(sol.x[1].abs() <= 1e-12 * rhs0, "B2a hi={hi:e}: x1={}", sol.x[1]);
+            let exp_obj = -10.0 * rhs0;
+            assert!(
+                (sol.objective - exp_obj).abs() <= 1e-11 * exp_obj.abs(),
+                "B2a hi={hi:e}: expected obj={exp_obj:e}, got {:e}",
+                sol.objective
+            );
+        }
+
+        // Wave-2 Repro B2d: mirror upper-bound escape on [-1e8, 0.0]^2.
+        let prob_b2d = ConicProblemBuilder::new(
+            vec![10.0, 1.0],
+            dense_to_csc(&[vec![-1.0, -1.0], vec![-2.0, 0.0]], 2),
+            vec![1e-6, 2e-5],
+            vec![Cone::Nonneg(2)],
+        )
+        .build()
+        .unwrap();
+        let (sol_d, bf_d) =
+            solve_boxed_lp(&prob_b2d, &[-1e8, -1e8], &[0.0, 0.0]).expect("B2d asymmetric-upper feasible LP must solve");
+        assert!(!bf_d, "B2d: upper_1 is active so box_free must be false");
+        assert!(sol_d.x[1] <= 0.0, "B2d: x1={} escaped upper=0.0", sol_d.x[1]);
+        assert!((sol_d.x[0] + 1e-6).abs() <= 1e-17, "B2d: x0={}", sol_d.x[0]);
+        assert!((sol_d.objective + 1e-5).abs() <= 1e-16, "B2d: obj={}", sol_d.objective);
+
+        // Wave-2 Repro B2b + unit-scale [0.0, 1.0] x <= -1e-13: strictly infeasible asymmetric box.
+        for &(hi, v) in &[(1e6_f64, 1e-7_f64), (1e8, 1e-5), (1e10, 1e-6), (1.0, 1e-13)] {
+            let prob =
+                ConicProblemBuilder::new(vec![-1.0], dense_to_csc(&[vec![1.0]], 1), vec![-v], vec![Cone::Nonneg(1)])
+                    .build()
+                    .unwrap();
+            assert!(
+                solve_boxed_lp(&prob, &[0.0], &[hi]).is_none(),
+                "B2b hi={hi:e}, v={v:e}: strictly infeasible asymmetric box must return None"
+            );
+        }
+
+        // Wave-2 Repro B2c: warm-basis feasible negative-box escape min +x s.t. -x <= 10 on [0, 1e15].
+        let prob_b2c =
+            ConicProblemBuilder::new(vec![1.0], dense_to_csc(&[vec![-1.0]], 1), vec![10.0], vec![Cone::Nonneg(1)])
+                .build()
+                .unwrap();
+        let stale_row0 = [0, 0, 0, 0, 0, 0, 0, 0];
+        let (sol_c, bf_c, basis_c) = solve_boxed_lp_warm(&prob_b2c, &[0.0], &[1e15], Some(&stale_row0))
+            .expect("B2c must reject stale warm basis and solve to x=0");
+        assert!(!bf_c, "B2c: lower_0 is active");
+        assert_eq!(basis_c[0], 2, "B2c: optimal basis must be lower_0 (row 2)");
+        assert!(sol_c.x[0] >= 0.0 && sol_c.x[0].abs() <= 1e-12, "B2c: x={}", sol_c.x[0]);
+
+        // Reviewer-2 2D asymmetric box: min x0 + 10*x1 s.t. -x0 - x1 <= -1e-5 on [-1e8, 0] x [0, 1].
+        let prob_2d = ConicProblemBuilder::new(
+            vec![1.0, 10.0],
+            dense_to_csc(&[vec![-1.0, -1.0]], 2),
+            vec![-1e-5],
+            vec![Cone::Nonneg(1)],
+        )
+        .build()
+        .unwrap();
+        let (sol_2d, bf_2d) =
+            solve_boxed_lp(&prob_2d, &[-1e8, 0.0], &[0.0, 1.0]).expect("2D asymmetric box LP must solve");
+        assert!(!bf_2d, "2D asymmetric box: upper_0 is active");
+        assert!(sol_2d.x[0] <= 0.0 && sol_2d.x[0].abs() <= 1e-16, "2D: x0={}", sol_2d.x[0]);
+        assert!((sol_2d.x[1] - 1e-5).abs() <= 1e-16, "2D: x1={}", sol_2d.x[1]);
+        assert!((sol_2d.objective - 1e-4).abs() <= 1e-15, "2D: obj={}", sol_2d.objective);
+    }
+
+    #[test]
+    fn zero_col_scale_negative_multipliers_are_rejected() {
+        // Wave-2 Repro B1a (unit-scale 3x3) and B1c (multi-scale qbig): q[0] == 0.0, stale
+        // warm_basis = [0, 1, 2] yields y_raw = [y_neg, y_neg, qbig] with col_scale[0] == 0.0.
+        let cases = [
+            (1e-12_f64, 1.0_f64, 0.5_f64, 1e15_f64),
+            (1e-6, 1e6, 0.5, 1e8),
+            (1e-6, 1e7, 5.0, 1e8),
+            (1e-5, 1e8, 5.0, 1e7),
+        ];
+        let stale = [0, 1, 2, 0, 0, 0, 0, 0];
+        for &(eps, qbig, neg_y, box_t) in &cases {
+            let rows = vec![vec![1.0, eps, 0.0], vec![-1.0, 0.0, eps], vec![0.0, -1.0, 1.0]];
+            let q = vec![0.0, qbig + neg_y * eps, -(qbig - neg_y * eps)];
+            let prob = ConicProblemBuilder::new(q, dense_to_csc(&rows, 3), vec![0.0, 0.0, 1.0], vec![Cone::Nonneg(3)])
+                .build()
+                .unwrap();
+            let lo = [-box_t; 3];
+            let hi = [box_t; 3];
+
+            // Direct verify_basis_solution on the stale negative-multiplier basis must return None.
+            let (mat, _, _) = RowMat::from_csc(&prob).unwrap();
+            let q_inf = larger_f64(prob.q()[1].abs(), prob.q()[2].abs());
+            assert!(
+                verify_basis_solution(&mat, prob.q(), prob.b(), &lo, &hi, 3, 3, q_inf, &stale, 0).is_none(),
+                "B1 (eps={eps:e}, qbig={qbig:e}): verify_basis_solution must reject y_raw=-{neg_y}"
+            );
+
+            // Warm-start solve must either reject stale basis and find strictly better box optimum,
+            // or fail closed (None) to Clarabel — never accepting suboptimal obj = -qbig / bf = true.
+            if let Some((sol, bf, _)) = solve_boxed_lp_warm(&prob, &lo, &hi, Some(&stale)) {
+                assert!(!bf, "B1 (eps={eps:e}, qbig={qbig:e}): true optimum is box-active");
+                assert!(
+                    sol.objective < -qbig - 10.0,
+                    "B1 (eps={eps:e}, qbig={qbig:e}): returned suboptimal obj={:e}",
+                    sol.objective
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dual_ratio_exact_tiebreak_and_neg_y_objective_guard_prevent_b3() {
+        // Wave-2 Repro B3: cond(A) = 2 near-parallel dual ratios with large box [-t, t]^2.
+        for &(qsc, dq, t) in &[(1e6_f64, 1e-9_f64, 1e8_f64), (1e14, 1e-1, 1e15)] {
+            let prob = ConicProblemBuilder::new(
+                vec![-(0.5 * qsc - dq), qsc + dq],
+                dense_to_csc(&[vec![1.0, 1.0], vec![0.5, -1.0]], 2),
+                vec![0.0, 0.0],
+                vec![Cone::Nonneg(2)],
+            )
+            .build()
+            .unwrap();
+            let lo = [-t, -t];
+            let hi = [t, t];
+
+            // Direct verify_basis_solution on suboptimal [row 0, row 1] (x = [0, 0]) must reject!
+            let (mat, _, _) = RowMat::from_csc(&prob).unwrap();
+            let q_inf = larger_f64(prob.q()[0].abs(), prob.q()[1].abs());
+            let subopt = [0, 1, 0, 0, 0, 0, 0, 0];
+            assert!(
+                verify_basis_solution(&mat, prob.q(), prob.b(), &lo, &hi, 2, 2, q_inf, &subopt, 0).is_none(),
+                "B3 qsc={qsc:e}: verify_basis_solution must reject suboptimal [0, 0] with negative y_raw"
+            );
+
+            // Both cold-start and warm-start from [0, 1] must never return suboptimal [0, 0] / bf = true.
+            for wb in [None, Some(&subopt)] {
+                if let Some((sol, bf, _)) = solve_boxed_lp_warm(&prob, &lo, &hi, wb) {
+                    assert!(!bf, "B3 qsc={qsc:e}: true box optimum must have box_free = false");
+                    assert!(
+                        sol.objective < -0.1,
+                        "B3 qsc={qsc:e}: returned suboptimal obj={:e} at x={:?}",
+                        sol.objective,
+                        sol.x
+                    );
+                    assert!((sol.x[0] + t).abs() <= 1e-10 * t, "B3 qsc={qsc:e}: x0={:e}", sol.x[0]);
+                    assert!((sol.x[1] + 0.5 * t).abs() <= 1e-10 * t, "B3 qsc={qsc:e}: x1={:e}", sol.x[1]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn catastrophic_row_cancellation_fails_closed() {
+        // Wave-2 Repro B4: strictly infeasible x0 - x1 <= -1, -x0 + x1 <= -1 on [-L, L]^2.
+        for &l in &[1e12_f64, 1e13, 1e14] {
+            let prob = ConicProblemBuilder::new(
+                vec![-1.0, -1.0],
+                dense_to_csc(&[vec![1.0, -1.0], vec![-1.0, 1.0]], 2),
+                vec![-1.0, -1.0],
+                vec![Cone::Nonneg(2)],
+            )
+            .build()
+            .unwrap();
+            assert!(
+                solve_boxed_lp(&prob, &[-l, -l], &[l, l]).is_none(),
+                "B4 L={l:e}: catastrophic row cancellation on infeasible LP must fail closed"
+            );
+        }
     }
 }
