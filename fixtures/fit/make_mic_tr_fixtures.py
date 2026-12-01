@@ -223,9 +223,16 @@ def norm2(xs):
     return r * math.ldexp(1.0, e)
 
 
+UNIT_DIRECTION_TOL = 2.0 ** -50  # contract UNIT_DIRECTION_TOL (decision D-057)
+
+
 def unit(d):
+    """contract `unit`: a direction whose norm2 is within UNIT_DIRECTION_TOL of 1 is unit
+    length already and is returned unchanged, so the result is a fixed point (D-057)."""
     n = norm2(d)
     assert n >= 2.0 ** -1022
+    if abs(n - 1.0) <= UNIT_DIRECTION_TOL:
+        return list(d)
     return [x / n for x in d]
 
 

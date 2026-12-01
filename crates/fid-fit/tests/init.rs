@@ -348,7 +348,13 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// mirrored starts, so torus candidate residuals and some selections change) and the fixture
 /// gained 25 cases (half cylinders near 1.066 radii and fat quarter tori) and the cone
 /// `half_angle` and torus `minor` lines.
-const OUTPUT_PIN: &str = "sha256:771700ca0139c6d36f32dd8499cfa7da2f07038912110fffc2098bfa322b44ce";
+///
+/// Re-recorded for decision D-057 (previous value
+/// `sha256:771700ca0139c6d36f32dd8499cfa7da2f07038912110fffc2098bfa322b44ce`): a direction whose
+/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
+/// directions lose the last-place change of a second normalisation and the iterations that start
+/// from them follow slightly different paths.
+const OUTPUT_PIN: &str = "sha256:a7e8ebfe5db72eb2f195d654b885f289c6ff1ed6cc02b47e6b9602b6140defd0";
 
 #[test]
 fn ac2_output_bits_pinned() {

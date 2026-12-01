@@ -547,7 +547,13 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// statistics, diagnostics, starts, per-start outcomes, flags and every error), the cones 1 km
 /// from the origin included, recorded from a local x86-64 run and checked by CI on x86-64
 /// Linux and Windows, ARM64 macOS and wasm32 under wasmtime.
-const OUTPUT_PIN: &str = "sha256:4149e8eff01d461365260e64f80fe863fef6e9119cf434bba4733674e3ed90a2";
+///
+/// Re-recorded for decision D-057 (previous value
+/// `sha256:4149e8eff01d461365260e64f80fe863fef6e9119cf434bba4733674e3ed90a2`): a direction whose
+/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
+/// directions lose the last-place change of a second normalisation and the iterations that start
+/// from them follow slightly different paths.
+const OUTPUT_PIN: &str = "sha256:c8f4e6f8f916e4aaebc7200bb6b17d7fd1c7502c52f5d09c22347ed7c5656e18";
 
 #[test]
 fn ac4_output_bits_pinned() {

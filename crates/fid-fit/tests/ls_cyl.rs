@@ -461,7 +461,13 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// went from 0.1 to 0.3 (the pinned flag), a failing later re-anchoring round now keeps the
 /// converged earlier round instead of failing the start, and the fixture gained the
 /// fixed-direction `bound_rms` lines.
-const OUTPUT_PIN: &str = "sha256:b66aa0f23702e86130852175435674054e55760b66da1fedfcec1485da6fffc2";
+///
+/// Re-recorded for decision D-057 (previous value
+/// `sha256:b66aa0f23702e86130852175435674054e55760b66da1fedfcec1485da6fffc2`): a direction whose
+/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
+/// directions lose the last-place change of a second normalisation and the iterations that start
+/// from them follow slightly different paths.
+const OUTPUT_PIN: &str = "sha256:dd6bbe68b7b4f58cdd40e23fb9bc0b5fb979b3a931554253f528d5f5e0ece438";
 
 #[test]
 fn ac3_output_bits_pinned() {

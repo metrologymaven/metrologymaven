@@ -11,7 +11,8 @@
 //! - [`check_points`] / [`check`]: point count, numerical rank (collinear, coplanar) and
 //!   angular coverage, under thresholds passed in [`Thresholds`] (REQ-004);
 //! - [`ResidualStats`] and [`FitDiagnostics`] (REQ-005, REQ-006);
-//! - [`FittedFeature`] with unit, sign-normalised directions (REQ-007);
+//! - [`FittedFeature`] with unit, sign-normalised directions (REQ-007), whose canonical form
+//!   is a fixed point (decision D-057);
 //! - [`encode`]: the canonical byte form, and [`algorithm_id`] (REQ-008);
 //! - [`command_row`]: the data row that declares a `fit.<method>_<primitive>@1` command for
 //!   the registry (REQ-009).
@@ -49,7 +50,7 @@ pub use params::{
 pub use points::{PointsView, MAX_POINTS, UNIT_NORMAL_TOL};
 pub use primitive::{
     algorithm_id, foot_of_perpendicular, normalize_direction, normalize_direction2, unit_direction, FittedFeature,
-    Method, Primitive, Requirement, V2, V3,
+    Method, Primitive, Requirement, UNIT_DIRECTION_TOL, V2, V3,
 };
 pub use rows::{
     command_name, command_row, feature_fields, CommandRow, Field, RowError, ValueType, QUANTITIES, ROW_FORMAT,

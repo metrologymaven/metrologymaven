@@ -158,7 +158,8 @@ pub fn algorithm_id(primitive: Primitive, method: Method, version: (u32, u32, u3
 }
 
 /// A fitted feature in SI metres and radians. Directions are unit vectors; see
-/// [`FittedFeature::canonical`] for the normalisation rules (REQ-KRN.LSQ.TRAIT-007). Points on
+/// [`FittedFeature::canonical`] for the normalisation rules (REQ-KRN.LSQ.TRAIT-007), under
+/// which the canonical form is a fixed point (decision D-057). Points on
 /// axes (`Line2`, `Line3`, `Cylinder`) are the foot of the perpendicular from the centroid of
 /// the fitted data ([`foot_of_perpendicular`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -278,6 +279,15 @@ impl FittedFeature {
     /// torus normals and the planar shapes' normals and long-axis directions go through
     /// [`normalize_direction`] (unit length, sign-normalised); the cone and paraboloid axes,
     /// whose sign is part of the geometry, through [`unit_direction`] (unit length only).
+    ///
+    /// The canonical form is a fixed point (decision D-057): `f.canonical()?.canonical()?` equals
+    /// `f.canonical()?` bit for bit, because a direction whose `red::norm2` is within
+    /// [`UNIT_DIRECTION_TOL`] of 1 is returned unchanged and every other step (a copy, or
+    /// `-0.0` to `+0.0`) changes nothing the second time. A feature that is passed on unchanged
+    /// therefore keeps its canonical bytes and its digest. Two inputs that describe the same
+    /// direction with different lengths (`d` and `3 d`) can still differ in the last place
+    /// after normalisation, as with any rounded division.
+    ///
     /// Every value must be finite ([`FitError::Num`] otherwise). Out-of-range values are
     /// [`FitError::InvalidParams`] naming the field (`feature.<name>`): a radius `r`, torus
     /// `major_r` or `minor_r`, ellipse `b`, rectangle `width` or paraboloid `focal` that is not
@@ -413,13 +423,35 @@ fn copy_points(src: &[V3]) -> Result<Vec<V3>, FitError> {
     Ok(out)
 }
 
-/// Divides by `red::norm2`; [`FitError::InvalidDirection`] when the norm is below `2^-1022`
-/// (zero included), [`FitError::Num`] for a non-finite component or an overflowing norm.
+/// Largest `|red::norm2(d) - 1|` at which a direction is unit length already and is returned
+/// unchanged instead of being divided by its length (decision D-057): `2^-50`, four units in
+/// the last place of 1.0.
+pub const UNIT_DIRECTION_TOL: f64 = 4.0 * f64::EPSILON;
+
+/// Unit length (pinned rule, decision D-057). With `len = red::norm2(d)`:
+///
+/// 1. a non-finite component or an overflowing norm is [`FitError::Num`];
+/// 2. `len < 2^-1022` (zero included) is [`FitError::InvalidDirection`];
+/// 3. if `|len - 1| <= `[`UNIT_DIRECTION_TOL`], `d` is unit length already and is returned
+///    unchanged;
+/// 4. otherwise every component is divided by `len` (one division per component).
+///
+/// Rule 3 makes the result a fixed point: `unit(unit(d)) == unit(d)` bit for bit. Division
+/// alone is not one: the computed length of `d / len` is not exactly 1 for about a third of
+/// all directions (mostly it is the float just below 1), a second division then moves every
+/// component by one unit in the last place, and some vectors alternate between two values
+/// for ever. Rule 4 always lands inside rule 3: `red::norm2` is within `2 * 2^-53` (relative)
+/// of the true length and a division within `2^-53`, so the computed length of `d / len` is
+/// within `5 * 2^-53` of 1, and the tolerance is `8 * 2^-53` (the full argument is in D-057).
 fn unit<const K: usize>(d: [f64; K]) -> Result<[f64; K], FitError> {
     check_finite_slice("fit.direction", &d)?;
     let len = red::norm2(&d)?;
     if len < f64::MIN_POSITIVE {
         return Err(FitError::InvalidDirection);
+    }
+    // `len - 1` is exact here (Sterbenz) whenever the test can pass.
+    if (len - 1.0).abs() <= UNIT_DIRECTION_TOL {
+        return Ok(d);
     }
     let mut u = d;
     for x in u.iter_mut() {
@@ -446,20 +478,27 @@ fn sign_normalize<const K: usize>(mut u: [f64; K]) -> [f64; K] {
 }
 
 /// Unit length, sign-normalised 3D direction (REQ-KRN.LSQ.TRAIT-007): `d / red::norm2(d)`
-/// (one division per component), then the first component that is not `±0.0` is made
-/// positive by negating all components, then `-0.0` components become `+0.0`. So `(0, 0, -1)`
-/// and `(0, 0, 1)` both give `(+0.0, +0.0, 1.0)` bit for bit.
+/// (one division per component; `d` itself when `|red::norm2(d) - 1| <= `[`UNIT_DIRECTION_TOL`]),
+/// then the first component that is not `±0.0` is made positive by negating all components,
+/// then `-0.0` components become `+0.0`. So `(0, 0, -1)` and `(0, 0, 1)` both give
+/// `(+0.0, +0.0, 1.0)` bit for bit.
+///
+/// The result is a fixed point (decision D-057): `normalize_direction` of it, and
+/// [`unit_direction`] of it, return it bit for bit, and its `red::norm2` is within
+/// [`UNIT_DIRECTION_TOL`] of 1.
 pub fn normalize_direction(d: V3) -> Result<V3, FitError> {
     Ok(sign_normalize(unit(d)?))
 }
 
-/// The 2D form of [`normalize_direction`].
+/// The 2D form of [`normalize_direction`], with the same fixed-point property.
 pub fn normalize_direction2(d: V2) -> Result<V2, FitError> {
     Ok(sign_normalize(unit(d)?))
 }
 
-/// Unit length only (for axes whose sign is part of the geometry): `d / red::norm2(d)`, then
-/// `-0.0` components become `+0.0`.
+/// Unit length only (for axes whose sign is part of the geometry): `d / red::norm2(d)` (`d`
+/// itself when `|red::norm2(d) - 1| <= `[`UNIT_DIRECTION_TOL`]), then `-0.0` components become
+/// `+0.0`. The result is a fixed point (decision D-057): `unit_direction` of it returns it bit
+/// for bit.
 pub fn unit_direction(d: V3) -> Result<V3, FitError> {
     let mut u = unit(d)?;
     for x in u.iter_mut() {

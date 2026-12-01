@@ -612,7 +612,13 @@ fn ac4_card_and_command_row() {
 /// AC-3, digest part: the canonical encoding of every result (and every error) is pinned,
 /// recorded from a local x86-64 run and checked by CI on x86-64 Linux and Windows, ARM64 macOS
 /// and wasm32 under wasmtime.
-const OUTPUT_PIN: &str = "sha256:87a43a0910e9197c63aeed1066308ff9e2291e9dbabc29e086a9649ea7994b05";
+///
+/// Re-recorded for decision D-057 (previous value
+/// `sha256:87a43a0910e9197c63aeed1066308ff9e2291e9dbabc29e086a9649ea7994b05`): a direction whose
+/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
+/// directions lose the last-place change of a second normalisation and the iterations that start
+/// from them follow slightly different paths.
+const OUTPUT_PIN: &str = "sha256:122503b30f5c46c8f14435867f1e94f5425e916da5d24bc6ed5419e31e073c4b";
 
 #[test]
 fn ac3_output_digest_pinned() {

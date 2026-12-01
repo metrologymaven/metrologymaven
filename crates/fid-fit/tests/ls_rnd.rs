@@ -364,7 +364,13 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// Re-recorded in #575 (previous value
 /// `sha256:5721864dd9314081515f6459c4a0e20dbc7bd7977bec103c2fe06250b564a62e`): the circle3
 /// start normal from `ls_lin::PlaneLs` now comes from `fid_num::la::sym_eig`.
-const OUTPUT_PIN: &str = "sha256:3f541c1db79bb02a08fd6bb208624d53882f86d6eb287b6af4b86e2229f2ff6e";
+///
+/// Re-recorded for decision D-057 (previous value
+/// `sha256:3f541c1db79bb02a08fd6bb208624d53882f86d6eb287b6af4b86e2229f2ff6e`): a direction whose
+/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
+/// directions lose the last-place change of a second normalisation and the iterations that start
+/// from them follow slightly different paths.
+const OUTPUT_PIN: &str = "sha256:4213700bb90257ccb7cfe4fd94438c6dae4ec1783343d46b903271e9272efa23";
 
 #[test]
 fn ac4_output_bits_pinned() {

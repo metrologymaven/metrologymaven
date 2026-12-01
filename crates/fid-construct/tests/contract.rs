@@ -781,3 +781,74 @@ fn feature_encoding_matches_fid_fit_encode() {
     seen.dedup();
     assert_eq!(seen.len(), Primitive::ALL.len());
 }
+
+// ------------------------------------------------------------------ D-057: pass-through
+
+/// Test-only construction that returns its input feature unchanged (what an offset by zero,
+/// a projection onto itself or a copy does).
+struct PassThrough {
+    declared: Declared,
+    input: ElementRef,
+}
+
+impl PassThrough {
+    fn new() -> PassThrough {
+        let input = ElementRef::new(eid(1), Role::new("input").unwrap());
+        let alg = ConstructAlgorithmId::parse("construct.test.pass_through@0.1.0").unwrap();
+        PassThrough { declared: Declared::new(alg, &[input]).unwrap(), input }
+    }
+}
+
+impl Construction for PassThrough {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, _: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        ConstructedElement::feature(inputs.feature(&self.input, InputKind::AnyFeature)?)
+    }
+}
+
+/// Decision D-057: the canonical form is a fixed point, so an element that a construction
+/// passes on unchanged keeps its canonical bytes and its digest, over any number of
+/// generations. Before D-057 about a third of these directions moved by one unit in the
+/// last place per generation, and the vector in `ALTERNATING` never settled.
+#[test]
+fn an_element_passed_through_unchanged_keeps_its_digest() {
+    use fid_num::rng::{Address, Cursor};
+    use FittedFeature as F;
+    // Plain division by the length moved this vector back and forth between two values.
+    const ALTERNATING: [u64; 3] = [0x3fe7_6419_f7b5_faa2, 0x3fd1_3f28_689c_45cf, 0x3fe4_0ff6_249c_ff8d];
+    let mut c = Cursor::new(Address { seed: 0xD057_0000_2026_1201, stream: 7 }, 0);
+    let mut v3 = |scale: f64| -> V3 {
+        loop {
+            let v = [0.0; 3].map(|_| (2.0 * c.uniform_f64() - 1.0) * scale);
+            if v.iter().any(|x| x.abs() > 1e-3 * scale) {
+                return v;
+            }
+        }
+    };
+    let params = params();
+    let construction = PassThrough::new();
+    for i in 0..500 {
+        let (p, n) = (v3(0.25), v3(3.0));
+        let d = if i == 0 { ALTERNATING.map(f64::from_bits) } else { v3(1e-3) };
+        let feats = [
+            F::Line3 { p, d },
+            F::Plane { p, n },
+            F::Cylinder { p, d, r: 0.0125 },
+            F::Cone { apex: p, d, half_angle: 0.5 },
+            F::Slot { c: p, n, d, length: 3.0, width: 1.0 },
+        ];
+        for f in feats {
+            let first = ConstructedElement::feature(&f).unwrap();
+            let mut current = first.clone();
+            for generation in 1..=3 {
+                let e = run(&construction, &[current.to_geom()], &params).unwrap();
+                assert_eq!(e.output().canonical_bytes(), first.canonical_bytes(), "case {i} generation {generation}");
+                assert_eq!(e.output().digest(), first.digest(), "case {i} generation {generation}");
+                current = e.output().clone();
+            }
+        }
+    }
+}

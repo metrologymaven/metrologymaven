@@ -382,9 +382,16 @@ def centre(pts):
     return c, s, [q[3 * i:3 * i + 3] for i in range(n)]
 
 
+UNIT_DIRECTION_TOL = 2.0 ** -50  # contract UNIT_DIRECTION_TOL (decision D-057)
+
+
 def unit(d):
+    """contract `unit`: a direction whose red::norm2 is within UNIT_DIRECTION_TOL of 1 is unit
+    length already and is returned unchanged, so the result is a fixed point (D-057)."""
     ln = red_norm2(d)
     assert ln >= MIN_NORMAL
+    if abs(ln - 1.0) <= UNIT_DIRECTION_TOL:
+        return list(d)
     return [x / ln for x in d]
 
 

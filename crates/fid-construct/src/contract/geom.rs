@@ -148,6 +148,10 @@ enum Out {
 /// The result of a construction: a feature, or a value with quantity kind and unit (a
 /// relationship). The field is private: a feature is in `FittedFeature::canonical` form, a
 /// value a checked [`Scalar`].
+///
+/// The canonical form is a fixed point (decision D-057), so an element whose feature is passed
+/// on unchanged (`ConstructedElement::feature(e.as_feature()?)`) has the same canonical bytes
+/// and the same digest as `e`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstructedElement {
     out: Out,
@@ -156,6 +160,12 @@ pub struct ConstructedElement {
 impl ConstructedElement {
     /// A feature result, canonicalised (`FittedFeature::canonical`).
     /// [`ConstructError::InvalidFeature`] (no index) when the feature is not valid.
+    ///
+    /// Canonicalising is idempotent (decision D-057): a feature that is canonical already,
+    /// such as the feature of a fit result or of another constructed element, is stored bit
+    /// for bit, so a construction that passes a direction through returns the direction it
+    /// was given and the output digest equals the digest of the input element. A direction
+    /// that is not canonical yet (any length, either sign) is normalised once.
     pub fn feature(f: &FittedFeature) -> Result<ConstructedElement, ConstructError> {
         let f = f.canonical().map_err(|e| ConstructError::InvalidFeature { index: None, code: e.code() })?;
         Ok(ConstructedElement { out: Out::Feature(f) })

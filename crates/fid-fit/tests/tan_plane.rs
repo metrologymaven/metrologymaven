@@ -566,7 +566,13 @@ fn canonical_bytes() {
 /// diverged would get its own `#[cfg(target_arch)]` value here. Re-recorded in #575 (previous
 /// value `sha256:9131e34ab01ab7a76503a891459f21df4da7118a347f384dceb02d0c4403c8e6`): the
 /// least-squares start normal from `ls_lin::PlaneLs` now comes from `fid_num::la::sym_eig`.
-const OUTPUT_PIN: &str = "sha256:f79fa4893b35c08bdf96539f9293f9a634164daaa45ca7e09a94e86968d5a353";
+///
+/// Re-recorded for decision D-057 (previous value
+/// `sha256:f79fa4893b35c08bdf96539f9293f9a634164daaa45ca7e09a94e86968d5a353`): a direction whose
+/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
+/// directions lose the last-place change of a second normalisation and the iterations that start
+/// from them follow slightly different paths.
+const OUTPUT_PIN: &str = "sha256:e1c60ef1f43f61850cae21dfb3eb267597945e254c6b17d445d432328b9274fa";
 
 #[test]
 fn ac5_output_bits_pinned() {

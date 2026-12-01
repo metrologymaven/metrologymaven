@@ -47,7 +47,8 @@
 //!      the region a prism along the axis (the axis point may slide along the axis; only its
 //!      distance from the least-squares axis is held). The plane basis: `j` is the first index
 //!      of the smallest `|d_j|` (total order); `t = e_j - d_j d` (each component one product
-//!      and one difference); `e1 = t / red::norm2(t)` with `-0.0` made `+0.0`;
+//!      and one difference); `e1 = unit_direction(t)` (`t / red::norm2(t)`, or `t` itself
+//!      when its length is within `UNIT_DIRECTION_TOL` of 1, with `-0.0` made `+0.0`);
 //!      `e2 = d x e1` (each component two products and one difference, not renormalised);
 //!      `a_k = cos(k pi/16) e1 + sin(k pi/16) e2` (each component two products and one sum,
 //!      not renormalised).
