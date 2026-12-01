@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-construct]
 satisfies: [REQ-KRN.CONS.OPS-001, REQ-KRN.CONS.OPS-002, REQ-KRN.CONS.OPS-003, REQ-KRN.CONS.OPS-004]
 covers: [GOM.CON.14]
 depends_on: [KRN.CONS.DECL, KRN.LSQ.TRAIT, KRN.NUM.LA, KRN.NUM.FN]
@@ -65,6 +66,16 @@ The linear intersections: line-line (2D and 3D, with the skew-line rule), line-p
 ## Open questions
 
 - Incumbent skew-line rules differ [unverified]; a third rule (closest point on the first line) can be added as a minor version if users ask.
+- Build notes for `fid_construct::ops_intlin` (2026-12-01), for review. The bullets below record every build-time choice and deviation from the Design.
+- Rule parameter: `rule` is a named count of `ConstructParams` (0 `common_perpendicular_midpoint`, 1 `strict`). When it is absent the default applies, because AC-2 speaks of "the default rule"; any other value or quantity kind is `InvalidParams`. Under `strict`, a skew distance at or below the distance threshold returns the same midpoint.
+- Order of refusals: exact tests first (`Undefined`: `parallel`, or `coincident` for the same line or plane given twice), then the angle (`IllConditioned`), then the skew rule (`Undefined(skew)`). Exactly parallel inputs are therefore `Undefined` whatever the threshold, as `KRN.CONS.DECL` pins, although REQ-003 read alone would make them `IllConditioned`; nearly parallel skew lines report the angle, not the skew.
+- Three planes: after the three pairwise angles (checked in the order 12, 13, 23; the first one below the threshold is the reported value), the variant also checks the smallest angle between the line of two planes and the third plane. REQ-003 names only the pairwise angles, but three planes with nearly coplanar normals have no stable common point although no two of them are nearly parallel.
+- 2D lines: two `Line2` inputs are lines in the plane z = 0 of their frame and give the point `(x, y, +0.0)`, because the feature model has no 2D point. Mixing a 2D and a 3D line is `WrongInputKind`.
+- Diagnostics: `ConstructedElement` has no diagnostics slot, so each variant offers `evaluate_with_diagnostics`, which returns `IntersectDiagnostics { angle_rad, skew_distance_m }` beside the element (as `KRN.CONS.ELEM.SHAPE` did). The trait method returns the element only.
+- Algorithm details the Design leaves open: line-line solves the 2 x 2 normal equations in closed form with the determinant written as `|u1 x u2|^2`, because `1 - (u1 . u2)^2` loses accuracy at small angles. The plane-plane point is the minimum-norm solution (the point of the line nearest the origin), computed from the first plane's point. Plane3 solves for the offset from the first plane's point with `fid_num::la::lstsq` under a relative tolerance of zero, so no hidden threshold decides rank; `lstsq` refuses offsets of subnormal size (`Num`). Norms come from `fid_num::red::norm2` (`KRN.NUM.RED`, which `depends_on` does not list).
+- AC-1 metric: `|result - reference| <= 1e-12 * max(1 m, |reference point|)`, absolute for unit directions. The references are exact rational arithmetic on the binary64 inputs. The seeded condition angles are at least about 1.1 degrees; the generator reports a worst error of 0.5 % of the tolerance.
+- AC-4: the digests of the harness outcomes come from an independent IEEE-754 model in the fixture generator, and the test asserts them on every target CI runs (x86-64, ARM64, wasm32). Measured angles are outside these pins because the model has no arctangent, except near-parallel values below 2^-27 rad.
+- Performance, release build on one x86-64 machine [unverified elsewhere]: about 0.2 to 0.3 microseconds per evaluation for line-line, line-plane and plane-plane, but about 5.5 microseconds for plane3, which is above the budget. `fid_num::la::lstsq` runs its condition estimator on every call; meeting 1 microsecond needs a diagnostics-free small solve in `KRN.NUM.LA` or a closed form here, and either is a Design change.
 
 ## Children
 

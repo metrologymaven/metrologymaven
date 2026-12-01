@@ -1,0 +1,44 @@
+# KRN.CONS.OPS.INTLIN fixture intlin-v1, pins.tsv (synthetic, CC-BY-4.0).
+# Written by fixtures/cons/make_intlin_fixtures.py from its own IEEE-754 model; do not edit.
+# key<TAB>value. <file>.outputs: SHA-256 of every case's canonical output bytes, each followed
+# by a line feed, in file order. <file>.replace.<k>: the same after replacing input k of each case
+# by input k of the next case (cyclically). <file>.skew: SHA-256 of the 16 hex digits of every
+# case's skew distance, each followed by a line feed. decl.<variant>: the canonical declaration
+# bytes for element IDs 00000000-0000-7000-8000-00000000000{1,2,3} under these thresholds.
+seed	20261201
+angular_threshold	3e45798ee2308c3a
+distance_threshold	3eb0c6f7a0b5ed8d
+skew_gap	3f33a92a30553261
+params_digest	sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be
+decl.line_line	{"algorithm":"construct.intersect.line_line@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"first"},{"id":"00000000-0000-7000-8000-000000000002","role":"second"}],"params_digest":"sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be"}
+decl.line_plane	{"algorithm":"construct.intersect.line_plane@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"line"},{"id":"00000000-0000-7000-8000-000000000002","role":"plane"}],"params_digest":"sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be"}
+decl.plane_plane	{"algorithm":"construct.intersect.plane_plane@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"first"},{"id":"00000000-0000-7000-8000-000000000002","role":"second"}],"params_digest":"sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be"}
+decl.plane3	{"algorithm":"construct.intersect.plane3@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"first"},{"id":"00000000-0000-7000-8000-000000000002","role":"second"},{"id":"00000000-0000-7000-8000-000000000003","role":"third"}],"params_digest":"sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be"}
+line_line_3d.cases	1000
+line_line_3d.outputs	sha256:405a37d2f0d37c6f7f9ce05bc0ca08140e0f7143e99b0482ec48bf2ddbc1a0bb
+line_line_3d.replace.0	sha256:606d2d35559ce51eb94ae3ff9dea6c3952ee5f4fe600497dbf22e3b53624340e
+line_line_3d.replace.1	sha256:cb79c3cf5b653dc9623864eb06e3036477a4d22ca79aa31e1a967f732c23aca9
+line_line_3d.skew	sha256:840143746ecd1694af3578c841b1e1f22fc27e361af7f6b59d0622400cc28446
+line_line_2d.cases	1000
+line_line_2d.outputs	sha256:e34082fef8f0158f33813e6d6573f3356ebdd46fc8e6da5abdd12070ad34a1b4
+line_line_2d.replace.0	sha256:9d5a4cc7bc7bc65224b15809cdc4df43eaef569b942fef30f7a4f6f4c2d405cd
+line_line_2d.replace.1	sha256:c92176913ed10b86f402d84f2f58c574e99dfcb2edb0ee2f0aaa534f1694d9bb
+line_plane.cases	1000
+line_plane.outputs	sha256:862f35841c3310af8a136781b717cb526c0e42188a88ef5dc5b7cace9193479b
+line_plane.replace.0	sha256:5c0c78426e62958e8537c1c6843cfebb52567b39ce9708f780e517de1d4c9af4
+line_plane.replace.1	sha256:ec10ade92106727f5fe726f8b59bce0dd31371cc9000b0ce17a2b7b899c47fb9
+plane_plane.cases	1000
+plane_plane.outputs	sha256:dbe864bdea28b1873a90695c63f811df4ee515293cfcbb683cf9bad7ea1a02ea
+plane_plane.replace.0	sha256:85c8cedfd2996ad71b4136d827576e06d65ba3578146fddd43c82e789a0ca29d
+plane_plane.replace.1	sha256:b46450582c723c5d1a526c5106a63f3b79cbab33c7fc5b92ac1e8b68ba7337b3
+plane3.cases	1000
+plane3.outputs	sha256:7b2acdfa71f6cf6eb2c22480314507d9682c5277d043e9b75cd838feedab9d23
+plane3.replace.0	sha256:21fe5a3f87c06f3aae50d2b3e0764e4a1bc2643d9ba03b1c5d2e481234fe6266
+plane3.replace.1	sha256:19eb4aabf08e12dd2806bcdeee0f975d7531673c6a49045ff7fdb409e19d65e3
+plane3.replace.2	sha256:b7bf89b4d4e2c09a4f1bc07a4ad537072757c90129cac11f6405534f96099ba5
+skew.cases	100
+skew.outputs	sha256:670135cfe769bf87f8dfc8d0ad8df91708a434584de6b5a6606596573ab499e2
+skew.replace.0	sha256:86cfe548927e66971fc5e32985a813e48553288ca6963b4c90ccd3814fb409d9
+skew.replace.1	sha256:6ee2348a44385f1354f6b72a8ededdcbaccc32245f0e304ace0fa7080a643946
+skew.skew	sha256:7569b3da11395dad2db659e3d1389943dced4a82e67b6a4472cc6cdf7545f1f5
+near_parallel.cases	240
