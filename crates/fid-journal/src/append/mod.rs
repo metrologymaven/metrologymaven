@@ -78,6 +78,10 @@
 //!   most one request), [`MAX_BLOBS`] referenced blobs per entry, [`MAX_HEADER_BYTES`] of
 //!   header and [`CHUNK_SIZE`] of payload (`input_limit` beyond). No panics: lock poisoning
 //!   is recovered, every arithmetic step is checked.
+//! - **Idempotency records (`CORE.BUS.ROUTE` REQ-008).** [`Journal::append_keyed`] stages the
+//!   entry's idempotency record (a blob with role [`ROLE_REF`] and two `idempotency` rows)
+//!   into the same transaction as the entry, which is itself the same with or without a key;
+//!   see module `idem`.
 //! - **Borrowed store (REQ-008).** [`Journal::on_store`] appends on a [`Store`] the caller
 //!   lends (for example the copy [`Store::copy_to`] hands its `finish`), through the same
 //!   engine ([`Core`]) as [`Journal`]: same checks, rows, commit and poison rules, after
@@ -99,7 +103,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod borrowed;
+mod idem;
 pub use borrowed::JournalRef;
+pub use idem::{
+    record_row_key, row_key, IdempotencyKey, IdempotencyRecord, KeyedEntry, IDEMPOTENCY_FORMAT,
+    IDEMPOTENCY_KEY_PATTERN, MAX_IDEMPOTENCY_KEY_BYTES, MAX_RECORD_BYTES,
+};
 
 /// The hash of an appended entry.
 pub type EntryHash = Digest;
@@ -460,6 +469,8 @@ pub struct Durability {
 struct Pending {
     ticket: u64,
     req: AppendRequest,
+    /// The idempotency record written with the entry ([`Journal::append_keyed`]).
+    keyed: Option<idem::Keyed>,
 }
 
 type Outcome = Result<EntryHash, JournalError>;
@@ -631,6 +642,11 @@ impl Journal {
 
     /// Appends one entry (see the module documentation for the pinned rules).
     pub fn append(&self, req: AppendRequest) -> Result<EntryHash, JournalError> {
+        self.append_with(req, None)
+    }
+
+    /// [`Journal::append`], with the idempotency record of [`Journal::append_keyed`] if any.
+    fn append_with(&self, req: AppendRequest, keyed: Option<idem::Keyed>) -> Result<EntryHash, JournalError> {
         self.core().precheck(&req)?;
         self.core().at(CrashPoint::Prechecked)?;
         let mut q = guard(&self.queue);
@@ -639,7 +655,7 @@ impl Journal {
         }
         let ticket = q.next;
         q.next = q.next.wrapping_add(1);
-        q.waiting.push_back(Pending { ticket, req });
+        q.waiting.push_back(Pending { ticket, req, keyed });
         loop {
             if let Some(outcome) = q.done.remove(&ticket) {
                 drop(q);
@@ -770,15 +786,20 @@ impl Core<'_> {
         self.at(CrashPoint::TailRead)?;
         let mut outcomes = Vec::with_capacity(rest.len());
         let mut staged_bytes: usize = 0;
+        // The `idempotency` keys staged in this transaction: the table cannot be asked for them.
+        let mut staged_keys: BTreeSet<&str> = BTreeSet::new();
         for p in rest {
             if staged_bytes >= MAX_BATCH_BYTES {
                 break;
             }
-            match self.one(&mut txn, tail.as_ref(), &p.req)? {
+            match self.one(&mut txn, tail.as_ref(), &p.req, p.keyed.as_ref(), &staged_keys)? {
                 Ok((next, bytes)) => {
                     outcomes.push((p.ticket, Ok(next.hash)));
                     tail = Some(next);
                     staged_bytes = staged_bytes.saturating_add(bytes);
+                    if let Some(k) = &p.keyed {
+                        staged_keys.insert(k.row_key.as_str());
+                    }
                 }
                 Err(e) => outcomes.push((p.ticket, Err(e))),
             }
@@ -807,12 +828,16 @@ impl Core<'_> {
 
     /// One request: checks, builds and stages it into `txn`. Outer `Err`: abort the
     /// transaction. Inner `Err`: this request is refused and staged nothing. On success the
-    /// new tail and the bytes staged for it (payload and header).
+    /// new tail and the bytes staged for it (payload, header and idempotency record). `keyed`
+    /// is the request's idempotency record, staged with the entry; `staged_keys` holds the
+    /// `idempotency` keys of the requests already staged into `txn`.
     fn one(
         &self,
         txn: &mut Txn<'_>,
         tail: Option<&Tail>,
         req: &AppendRequest,
+        keyed: Option<&idem::Keyed>,
+        staged_keys: &BTreeSet<&str>,
     ) -> Result<Result<(Tail, usize), JournalError>, JournalError> {
         let (seq, prev) = match tail {
             None => (FIRST_SEQ, GENESIS_PREV),
@@ -908,6 +933,21 @@ impl Core<'_> {
         if let Err(e) = self.at(CrashPoint::PayloadPut) {
             return Ok(Err(e));
         }
+        // A key the branch already holds refuses this request before anything of it is staged:
+        // the insert would otherwise fail the whole batch at its COMMIT.
+        if let Some(k) = keyed {
+            let recorded = staged_keys.contains(k.row_key.as_str())
+                || match self.key_recorded(&k.row_key) {
+                    Ok(found) => found,
+                    Err(e) => return Ok(Err(e)),
+                };
+            if recorded {
+                return Ok(Err(JournalError::Schema(format!(
+                    "idempotency key {:?} is already recorded on its branch",
+                    k.row_key
+                ))));
+            }
+        }
         let hash = entry.header.hash;
         let stage = || -> Result<Staged, JournalError> {
             self.at(CrashPoint::SavepointOpened)?;
@@ -933,7 +973,7 @@ impl Core<'_> {
             Ok(s) => s,
             Err(e) => return Ok(Err(e)),
         };
-        let bytes = payload.len().saturating_add(header.len());
+        let bytes = payload.len().saturating_add(header.len()).saturating_add(keyed.map_or(0, |k| k.bytes.len()));
         // Into the transaction: from here on the rows belong to the batch, and a fault aborts it.
         let put = txn.put_blob(payload).map_err(|e| failed("stage payload", e))?;
         if put.digest() != payload_digest {
@@ -949,6 +989,28 @@ impl Core<'_> {
                     ("digest", Value::Text(digest)),
                 ],
             );
+        }
+        // The idempotency record (CORE.BUS.ROUTE REQ-008): its blob, its reference from the
+        // entry and the two `idempotency` rows, in the entry's own transaction.
+        if let Some(k) = keyed {
+            let put = txn.put_blob(k.bytes.clone()).map_err(|e| failed("stage idempotency record", e))?;
+            if from_store(&put.digest()) != k.digest {
+                return Err(JournalError::AppendFailed("idempotency record address changed while staging".into()));
+            }
+            txn.insert(
+                "entry_blobs",
+                &[
+                    ("entry_hash", Value::Text(staged.hash.clone())),
+                    ("role", Value::from(ROLE_REF)),
+                    ("digest", Value::Text(k.digest.to_string())),
+                ],
+            );
+            for row in [&k.row_key, &k.record_row_key] {
+                txn.insert(
+                    "idempotency",
+                    &[("key", Value::Text(row.clone())), ("entry_hash", Value::Text(staged.hash.clone()))],
+                );
+            }
         }
         self.at(CrashPoint::SavepointReleased)?;
         Ok(Ok((Tail { seq, hash, utc: req.draft.time.utc.clone() }, bytes)))

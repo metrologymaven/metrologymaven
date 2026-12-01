@@ -647,11 +647,12 @@ pub fn plan_create(
 }
 
 /// The agent branch `agent/<client>/<n>` at `from`, for the bus routing module
-/// (`CORE.BUS.ROUTE`); the name is built here, never taken from a caller. Crate-private until
-/// ROUTE lands and fixes how the bus reaches it; its event folds only with an
-/// [`EventSource::BusRoute`] origin.
-#[allow(dead_code)]
-pub(crate) fn plan_agent_branch(
+/// (`CORE.BUS.ROUTE` REQ-001, the only caller); the name is built here, never taken from a
+/// caller. `client` must match [`CLIENT_PATTERN`] and the name must be new, else
+/// `validation/bad_branch_name`; `from` must be a head the table knows or `is_head` accepts,
+/// else `not_found/unknown_entity`. The event folds only with an [`EventSource::BusRoute`]
+/// origin, which only the bus's route stage records, so a handler calling this gains nothing.
+pub fn plan_agent_branch(
     b: &Branches,
     client: &str,
     n: u64,

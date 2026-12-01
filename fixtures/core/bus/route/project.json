@@ -1,0 +1,339 @@
+{
+ "agent": {
+  "branches": [
+   "agent/claude-code/1",
+   "agent/claude-code/2"
+  ],
+  "call": {
+   "command": "test.write@1",
+   "params": {
+    "count": 4,
+    "target": "agent"
+   }
+  },
+  "client": "claude-code",
+  "name": "Claude Code",
+  "sessions": [
+   "0190a6f2-7c1e-7d7a-9b0e-000000000001",
+   "0190a6f2-7c1e-7d7a-9b0e-000000000002"
+  ]
+ },
+ "args": [
+  {
+   "approval_of": null,
+   "canonical": "{\"approval_of\":null,\"command\":\"test.write@1\",\"params\":{\"count\":7,\"target\":\"k\"}}",
+   "command": "test.write@1",
+   "digest": "sha256:ef0018f66570c57d64f545c6775c972d61c3e033260ff2dfc86a4373cd81c8a6",
+   "params": {
+    "count": 7,
+    "target": "k"
+   }
+  },
+  {
+   "approval_of": null,
+   "canonical": "{\"approval_of\":null,\"command\":\"test.write@1\",\"params\":{\"count\":8,\"target\":\"k\"}}",
+   "command": "test.write@1",
+   "digest": "sha256:463e6028344330386a181ea57b7dc9053ec5ee4b4d4ed8d115c94b0e0a6488ed",
+   "params": {
+    "count": 8,
+    "target": "k"
+   }
+  },
+  {
+   "approval_of": null,
+   "canonical": "{\"approval_of\":null,\"command\":\"test.request@1\",\"params\":{\"count\":7,\"target\":\"k\"}}",
+   "command": "test.request@1",
+   "digest": "sha256:fc714762fce48d18636ba547445a14ac320e4bd1771d0503760f14ebd3894567",
+   "params": {
+    "count": 7,
+    "target": "k"
+   }
+  },
+  {
+   "approval_of": "01900000-0000-7000-8000-000000000001",
+   "canonical": "{\"approval_of\":\"01900000-0000-7000-8000-000000000001\",\"command\":\"test.request@1\",\"params\":{\"count\":7,\"target\":\"k\"}}",
+   "command": "test.request@1",
+   "digest": "sha256:b92663a1e66963bd95479d874557bf209e6dbb97169796d64176e82f4dcb885b",
+   "params": {
+    "count": 7,
+    "target": "k"
+   }
+  }
+ ],
+ "clients": [
+  {
+   "client": "claude-code",
+   "name": "Claude Code"
+  },
+  {
+   "client": "claude-code",
+   "name": "claude-code"
+  },
+  {
+   "client": "claude-code",
+   "name": "Claude  Code"
+  },
+  {
+   "client": "claude-code",
+   "name": "  Claude_Code!  "
+  },
+  {
+   "client": "claude-code-v2",
+   "name": "CLAUDE.CODE/v2"
+  },
+  {
+   "client": "agent",
+   "name": "agent"
+  },
+  {
+   "client": "a",
+   "name": "a"
+  },
+  {
+   "client": "a1",
+   "name": "A1"
+  },
+  {
+   "client": "9lives",
+   "name": "9lives"
+  },
+  {
+   "client": "x",
+   "name": "-x-"
+  },
+  {
+   "client": "x-y",
+   "name": "x--y"
+  },
+  {
+   "client": "caf-bot",
+   "name": "caf\u00e9 bot"
+  },
+  {
+   "client": null,
+   "name": "\u52a9\u624b"
+  },
+  {
+   "client": null,
+   "name": ""
+  },
+  {
+   "client": null,
+   "name": "   "
+  },
+  {
+   "client": null,
+   "name": "---"
+  },
+  {
+   "client": null,
+   "name": "!!!"
+  },
+  {
+   "client": "abcdefghijklmnopqrstuvwxyz012345",
+   "name": "abcdefghijklmnopqrstuvwxyz0123456789"
+  },
+  {
+   "client": "abcdefghijklmnopqrstuvwxyz01234",
+   "name": "abcdefghijklmnopqrstuvwxyz01234 6789"
+  },
+  {
+   "client": "abcdefghijklmnopqrstuvwxyz0123-x",
+   "name": "abcdefghijklmnopqrstuvwxyz0123-----x"
+  },
+  {
+   "client": "mixed-case-42",
+   "name": "MiXeD CaSe 42"
+  },
+  {
+   "client": "tab-separated",
+   "name": "tab\tseparated"
+  },
+  {
+   "client": "new-line",
+   "name": "new\nline"
+  },
+  {
+   "client": "under-score-dot",
+   "name": "under_score.dot"
+  }
+ ],
+ "format": "fid-route-fixture/1",
+ "keyed": {
+  "call": {
+   "command": "test.write@1",
+   "params": {
+    "count": 7,
+    "target": "k"
+   }
+  },
+  "key": "k1",
+  "other": {
+   "command": "test.write@1",
+   "params": {
+    "count": 8,
+    "target": "k"
+   }
+  }
+ },
+ "main": [
+  {
+   "command": "test.write@1",
+   "params": {
+    "count": 1,
+    "target": "a"
+   }
+  },
+  {
+   "command": "test.write@1",
+   "params": {
+    "count": 2,
+    "target": "b"
+   }
+  },
+  {
+   "command": "test.write@1",
+   "params": {
+    "count": 3,
+    "target": "c"
+   }
+  }
+ ],
+ "numbering": [
+  {
+   "client": "claude-code",
+   "existing": [],
+   "next": "1"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "main"
+   ],
+   "next": "1"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "agent/claude-code/1",
+    "main"
+   ],
+   "next": "2"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "agent/claude-code/1",
+    "agent/claude-code/2",
+    "main"
+   ],
+   "next": "3"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "agent/claude-code/2",
+    "agent/claude-code/7",
+    "main"
+   ],
+   "next": "8"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "agent/claude-code/10",
+    "agent/claude-code/9"
+   ],
+   "next": "11"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "agent/claude/5",
+    "agent/claude-code-x/8",
+    "agent/other/3"
+   ],
+   "next": "1"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "agent/claude-code/01",
+    "agent/claude-code/x",
+    "agent/claude-code/1/2"
+   ],
+   "next": "1"
+  },
+  {
+   "client": "claude-code",
+   "existing": [
+    "agent/claude-code/0"
+   ],
+   "next": "1"
+  },
+  {
+   "client": "a",
+   "existing": [
+    "agent/a/18446744073709551614"
+   ],
+   "next": "18446744073709551615"
+  },
+  {
+   "client": "a",
+   "existing": [
+    "agent/a/18446744073709551615"
+   ],
+   "next": null
+  },
+  {
+   "client": "a",
+   "existing": [
+    "agent/a/99999999999999999999999"
+   ],
+   "next": "1"
+  }
+ ],
+ "record": {
+  "args_digest": "sha256:ef0018f66570c57d64f545c6775c972d61c3e033260ff2dfc86a4373cd81c8a6",
+  "branch": "main",
+  "canonical": "{\"args_digest\":\"sha256:ef0018f66570c57d64f545c6775c972d61c3e033260ff2dfc86a4373cd81c8a6\",\"branch\":\"main\",\"format\":\"fid-idempotency/1\",\"key\":\"k1\",\"reply\":{\"events\":[{\"body\":{\"count\":7,\"target\":\"k\"},\"type\":\"TestWritten\"}],\"kind\":\"done\",\"result\":null}}",
+  "digest": "sha256:e3868a6c200f23a7239a2124160c1fe3858d90383192f57f322cc9e0a53d3380",
+  "format": "fid-idempotency/1",
+  "key": "k1",
+  "record_row_key": "main k1 sha256:e3868a6c200f23a7239a2124160c1fe3858d90383192f57f322cc9e0a53d3380",
+  "reply": {
+   "events": [
+    {
+     "body": {
+      "count": 7,
+      "target": "k"
+     },
+     "type": "TestWritten"
+    }
+   ],
+   "kind": "done",
+   "result": null
+  },
+  "row_key": "main k1"
+ },
+ "replies": {
+  "done": {
+   "events": [
+    {
+     "body": {
+      "count": 7,
+      "target": "k"
+     },
+     "type": "TestWritten"
+    }
+   ],
+   "kind": "done",
+   "result": null
+  },
+  "pending": {
+   "kind": "pending",
+   "request_id": "01900000-0000-7000-8000-000000000001"
+  }
+ },
+ "working_branch": "main"
+}

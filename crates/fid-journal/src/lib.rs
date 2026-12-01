@@ -6,12 +6,16 @@
 //! `fid-store` (on an owned project with `Journal::open`, or on a lent `fid_store::Store` with
 //! `Journal::on_store`, which returns a `JournalRef`), and the head cache and checkpoint table of module `checkpoint`
 //! (`CORE.JRN.CHAIN.CKPT`); without it the crate is the storage-free entry model plus the
-//! checkpoint record and its verifier.
+//! checkpoint record and its verifier. Module `append` also writes and reads the idempotency
+//! record of a keyed entry in the entry's own transaction (`Journal::append_keyed`,
+//! `Journal::idempotent`; `CORE.BUS.ROUTE` REQ-006 to REQ-008), since the bus reaches the
+//! project database only through this crate.
 //!
 //! Module `branch` (`CORE.JRN.BR.NAME`) is the branch table: name rules, the branch events and
 //! their projection, and the planners of `journal.create_branch@1`, `journal.list_branches@1`,
-//! `journal.protect_branch@1` and `journal.set_branch_coediting@1`; with feature `store` it
-//! also declares those commands. The bus handlers are in `fid-journal-cmd`.
+//! `journal.protect_branch@1` and `journal.set_branch_coediting@1`, and of the agent branches
+//! the bus's route stage creates (`plan_agent_branch`, `CORE.BUS.ROUTE` REQ-001); with feature
+//! `store` it also declares those commands. The bus handlers are in `fid-journal-cmd`.
 //!
 //! Module `verify` (`CORE.JRN.CHAIN.VERIFY`) verifies the hash chain, blobs and checkpoints of
 //! stored rows and lists entry headers; with feature `store` it reads them from the project
@@ -61,9 +65,10 @@ pub use verify::{command_defs, list_store, verify_store};
 pub use append::FaultHook;
 #[cfg(feature = "store")]
 pub use append::{
-    utc_instant, utc_order, Append, AppendRequest, Clock, CrashPoint, Durability, EntryHash, Journal, JournalError,
-    JournalRef, SystemClock, Tail, MAX_AHEAD_SECS, MAX_BATCH, MAX_BATCH_BYTES, MAX_BLOBS, MAX_HEADER_BYTES, MAX_QUEUE,
-    ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
+    record_row_key, row_key, utc_instant, utc_order, Append, AppendRequest, Clock, CrashPoint, Durability, EntryHash,
+    IdempotencyKey, IdempotencyRecord, Journal, JournalError, JournalRef, KeyedEntry, SystemClock, Tail,
+    IDEMPOTENCY_FORMAT, IDEMPOTENCY_KEY_PATTERN, MAX_AHEAD_SECS, MAX_BATCH, MAX_BATCH_BYTES, MAX_BLOBS,
+    MAX_HEADER_BYTES, MAX_IDEMPOTENCY_KEY_BYTES, MAX_QUEUE, MAX_RECORD_BYTES, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
 };
 
 pub use entry::{

@@ -1,6 +1,6 @@
 [package]
 name = "fid-bus"
-description = "Metrology Maven command bus: closed error code set, principal model, handler contract, class policy, file handles, MCP projection with pending requests, authored literal normalisation, the egress primitive, command resolution, parameter validation and preconditions, and the pipeline with its all-or-nothing commit, and branch routing with per-branch writer locks (spec nodes CORE.BUS.PIPE.ERR, CORE.BUS.PRIN, CORE.BUS.PIPE.HANDLER, CORE.BUS.POL.CLASS, CORE.BUS.POL.FS, CORE.BUS.POL.PROJ, CORE.BUS.UNIT, CORE.BUS.POL.EGRESS, CORE.BUS.PIPE.VALID, CORE.BUS.PIPE.STAGE, CORE.BUS.ROUTE), and the in-process bus port (CORE.BUS.PORT)"
+description = "Metrology Maven command bus: closed error code set, principal model, handler contract, class policy, file handles, MCP projection with pending requests, authored literal normalisation, the egress primitive, command resolution, parameter validation and preconditions, and the pipeline with its all-or-nothing commit, and branch routing (agent branches, co-editing opt-ins, per-branch writer locks, idempotency keys) (spec nodes CORE.BUS.PIPE.ERR, CORE.BUS.PRIN, CORE.BUS.PIPE.HANDLER, CORE.BUS.POL.CLASS, CORE.BUS.POL.FS, CORE.BUS.POL.PROJ, CORE.BUS.UNIT, CORE.BUS.POL.EGRESS, CORE.BUS.PIPE.VALID, CORE.BUS.PIPE.STAGE, CORE.BUS.ROUTE), and the in-process bus port (CORE.BUS.PORT)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -71,7 +71,9 @@ fid-bus = { path = ".", features = ["test-support", "permit-test-hooks"] }
 # CORE.JRN.CHAIN.VERIFY: `tests/journal_verify_schema.rs` validates real verify and list results
 # and parameters against the published schemas with this crate's validator. The journal's
 # command definitions come with its `store` feature (already built for this crate via fid-store).
-fid-journal = { path = "../fid-journal", features = ["store"] }
+# CORE.BUS.ROUTE AC-7: `tests/route.rs` injects a fault at the journal's COMMIT through its
+# `test-hooks` fault hook; a dev-dependency only, never enabled in a shipped build.
+fid-journal = { path = "../fid-journal", features = ["store", "test-hooks"] }
 
 [lints]
 workspace = true

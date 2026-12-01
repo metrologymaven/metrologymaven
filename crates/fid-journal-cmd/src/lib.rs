@@ -31,8 +31,9 @@
 //!   `journal.supersede_record@1` (spec node `CORE.JRN.UNDO.SUPER`, W3), reading the folded
 //!   journal from a [`SupersedeSource`]; [`supersede_bus_error`] maps its refusals (catalogue v3).
 //!
-//! Agent branches (`agent/<client>/<n>`) are not created here: the routing module
-//! (`CORE.BUS.ROUTE`) adds them through the journal's crate-private route planner.
+//! Agent branches (`agent/<client>/<n>`) are not created here: the bus's route stage
+//! (`CORE.BUS.ROUTE`) adds them through the journal's route planner
+//! (`fid_journal::branch::plan_agent_branch`).
 
 use fid_bus::error::{
     BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason,

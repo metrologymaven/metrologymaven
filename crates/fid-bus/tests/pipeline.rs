@@ -423,8 +423,9 @@ impl StagedFold for PanickingStage {
 
 // ------------------------------------------------------------------ routers
 
-/// The harness router: commits as [`SessionRouter`] (agent commits refused); requests to the
-/// open branch, except an agent's, which go to `agent/<id>` (the request's source branch).
+/// The harness router: commits as a [`SessionRouter`] without a branch table (agent commits
+/// refused; agent routing is tested in `tests/route.rs`); requests to the open branch, except
+/// an agent's, which go to `agent/<id>` (the request's source branch).
 struct Harnessed {
     open: SessionRouter,
 }
@@ -876,7 +877,10 @@ fn ac8_dry_run_returns_the_events_and_commits_nothing() {
 }
 
 /// REQ-008: a dry-run filing runs the route guards, so it reports the same refusal a real
-/// filing would: a wrong `expected_head`, a stale view, an idempotency key.
+/// filing would: a wrong `expected_head`, a stale view, and an idempotency key on a journal
+/// that keeps no idempotency records (this harness's `TestJournal` does not implement
+/// `RecordJournal::idempotent`, so the trait's default refuses the key; keyed calls on a
+/// real journal are tested in `tests/route.rs`).
 #[test]
 fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     let h = harness("dryfile");
@@ -1220,8 +1224,10 @@ fn reason_parameter_is_recorded_as_the_entry_reason() {
 
 // ------------------------------------------------------------------ fail-closed gaps
 
-/// Until CORE.BUS.ROUTE part 2: an agent's commit is refused at route, and an idempotency key is
-/// refused rather than ignored.
+/// Fail closed at the route stage: an agent's commit is refused by a router that has no
+/// branch table, and an idempotency key is refused, not ignored, by a journal that keeps no
+/// idempotency records (this harness's `TestJournal`, through the default of
+/// `RecordJournal::idempotent`).
 #[test]
 fn route_gaps_fail_closed() {
     let h = harness("gaps");

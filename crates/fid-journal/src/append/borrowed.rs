@@ -170,7 +170,7 @@ impl<'s> JournalRef<'s> {
         let _gate = guard(&self.gate);
         core.check_poison()?;
         self.claim.verify_lock().map_err(claim_error)?;
-        let outcome = core.transaction(&[Pending { ticket: 0, req }]);
+        let outcome = core.transaction(&[Pending { ticket: 0, req, keyed: None }]);
         if self.is_poisoned() {
             self.claim.poison();
         }

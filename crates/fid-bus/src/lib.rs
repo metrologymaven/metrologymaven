@@ -28,6 +28,7 @@ pub use handler::{
 pub use pipeline::{
     append_outcome, journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, CommandResult,
     CommitHook, CommitRecord, Invocation, RecordJournal, Router, Stage, StageProbe, StagedFold, SystemCall, Watch,
+    MAX_ROUTE_ATTEMPTS,
 };
 pub use policy::class::{
     authorise_cancel, authorise_class, class_rule, policy_matrix_json, policy_matrix_value, ClassRule,
@@ -52,7 +53,10 @@ pub use principal::{
     DEFAULT_IGNORABLE_RANGES, FORMAT_RANGES, MAX_ID_BYTES, MAX_SELF_ASSERTED_CHARS, MAX_UPGRADED_SESSIONS,
     PRIVATE_USE_RANGES, UNASSIGNED_RANGES, UPGRADE_DEADLINE,
 };
-pub use route::{check_expected_head, BranchLocks, BranchTicket, HeadConflict, RouteTarget, SessionRouter};
+pub use route::{
+    args_digest, check_expected_head, client_of, next_agent_number, AgentBranch, AgentSession, BranchLocks,
+    BranchTable, BranchTicket, HeadConflict, Reply, RouteTarget, SessionRouter, MAX_CLIENT_BYTES,
+};
 pub use unit::{
     algorithm_id, normalise, normalise_value, AuthoredLiteral, DecimalString, Normalised, UnitSymbol, ALGORITHM,
     MAX_EXPONENT, MAX_LITERAL_BYTES, MAX_SIG_DIGITS, MIN_EXPONENT,
