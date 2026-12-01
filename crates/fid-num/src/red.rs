@@ -45,7 +45,6 @@
 //!   empty slice return `+0.0`.
 
 use crate::err::{check_finite_slice, NumError};
-use crate::f;
 
 /// Block length of the fixed partition (REQ-KRN.NUM.RED-001). A future parallel caller must
 /// use exactly these blocks and the tree described in the module documentation.
@@ -58,9 +57,111 @@ struct Pair {
     c: f64,
 }
 
+/// One branchless Neumaier compensation step (bit-identical to the documented rule).
+#[inline]
+fn neumaier_step(s: &mut f64, c: &mut f64, x: f64) {
+    let t = *s + x;
+    let cond = s.abs() >= x.abs();
+    let hi = if cond { *s } else { x };
+    let lo = if cond { x } else { *s };
+    *c += (hi - t) + lo;
+    *s = t;
+}
+
+/// Cold slow path when a lockstep multi-block reduction encounters a non-finite product:
+/// scans the blocks in exact ascending index order to report the lowest failing index.
+#[cold]
+fn first_non_finite_index<F: Fn(usize) -> f64>(
+    op: &'static str,
+    term: &F,
+    lo: usize,
+    hi: usize,
+) -> Result<Pair, NumError> {
+    for i in lo..hi {
+        if !term(i).is_finite() {
+            return Err(NumError::Infinite { op, index: Some(i) });
+        }
+    }
+    Err(NumError::Infinite { op, index: None })
+}
+
+/// Neumaier sum of one block whose terms are already guaranteed finite.
+#[inline]
+fn block_sum_finite<F: Fn(usize) -> f64>(term: &F, lo: usize, hi: usize) -> Pair {
+    let mut s = -0.0_f64;
+    let mut c = -0.0_f64;
+    for i in lo..hi {
+        neumaier_step(&mut s, &mut c, term(i));
+    }
+    Pair { s, c }
+}
+
+/// Neumaier sum of two full consecutive blocks in lockstep, bit-identical to `combine(b0, b1)`.
+#[inline]
+fn block_sum_2_finite<F: Fn(usize) -> f64>(term: &F, lo: usize) -> Pair {
+    let mut s0 = -0.0_f64;
+    let mut c0 = -0.0_f64;
+    let mut s1 = -0.0_f64;
+    let mut c1 = -0.0_f64;
+    let lo1 = lo + BLOCK;
+    for k in 0..BLOCK {
+        neumaier_step(&mut s0, &mut c0, term(lo + k));
+        neumaier_step(&mut s1, &mut c1, term(lo1 + k));
+    }
+    combine(Pair { s: s0, c: c0 }, Pair { s: s1, c: c1 })
+}
+
+/// Neumaier sum of three full consecutive blocks in lockstep, bit-identical to
+/// `combine(b0, combine(b1, b2))` (`left = 3 / 2 = 1`).
+#[inline]
+fn block_sum_3_finite<F: Fn(usize) -> f64>(term: &F, lo: usize) -> Pair {
+    let mut s0 = -0.0_f64;
+    let mut c0 = -0.0_f64;
+    let mut s1 = -0.0_f64;
+    let mut c1 = -0.0_f64;
+    let mut s2 = -0.0_f64;
+    let mut c2 = -0.0_f64;
+    let lo1 = lo + BLOCK;
+    let lo2 = lo + 2 * BLOCK;
+    for k in 0..BLOCK {
+        neumaier_step(&mut s0, &mut c0, term(lo + k));
+        neumaier_step(&mut s1, &mut c1, term(lo1 + k));
+        neumaier_step(&mut s2, &mut c2, term(lo2 + k));
+    }
+    combine(Pair { s: s0, c: c0 }, combine(Pair { s: s1, c: c1 }, Pair { s: s2, c: c2 }))
+}
+
+/// Neumaier sum of four full consecutive blocks in lockstep, bit-identical to
+/// `combine(combine(b0, b1), combine(b2, b3))`.
+#[inline]
+fn block_sum_4_finite<F: Fn(usize) -> f64>(term: &F, lo: usize) -> Pair {
+    let mut s0 = -0.0_f64;
+    let mut c0 = -0.0_f64;
+    let mut s1 = -0.0_f64;
+    let mut c1 = -0.0_f64;
+    let mut s2 = -0.0_f64;
+    let mut c2 = -0.0_f64;
+    let mut s3 = -0.0_f64;
+    let mut c3 = -0.0_f64;
+    let lo1 = lo + BLOCK;
+    let lo2 = lo + 2 * BLOCK;
+    let lo3 = lo + 3 * BLOCK;
+    for k in 0..BLOCK {
+        neumaier_step(&mut s0, &mut c0, term(lo + k));
+        neumaier_step(&mut s1, &mut c1, term(lo1 + k));
+        neumaier_step(&mut s2, &mut c2, term(lo2 + k));
+        neumaier_step(&mut s3, &mut c3, term(lo3 + k));
+    }
+    combine(
+        combine(Pair { s: s0, c: c0 }, Pair { s: s1, c: c1 }),
+        combine(Pair { s: s2, c: c2 }, Pair { s: s3, c: c3 }),
+    )
+}
+
 /// Neumaier sum of one block, in index order. Terms are computed once each; a term that is
 /// not finite (an overflowing product) stops the reduction with its index.
-fn block_sum<F: Fn(usize) -> f64>(op: &'static str, term: &F, lo: usize, hi: usize) -> Result<Pair, NumError> {
+#[inline]
+fn block_sum_checked<F: Fn(usize) -> f64>(op: &'static str, term: &F, lo: usize, hi: usize) -> Result<Pair, NumError> {
     let mut s = -0.0_f64;
     let mut c = -0.0_f64;
     for i in lo..hi {
@@ -68,50 +169,154 @@ fn block_sum<F: Fn(usize) -> f64>(op: &'static str, term: &F, lo: usize, hi: usi
         if !x.is_finite() {
             return Err(NumError::Infinite { op, index: Some(i) });
         }
-        let t = s + x;
-        if s.abs() >= x.abs() {
-            c += (s - t) + x;
-        } else {
-            c += (x - t) + s;
-        }
-        s = t;
+        neumaier_step(&mut s, &mut c, x);
     }
     Ok(Pair { s, c })
 }
 
+/// Checked lockstep sum of two full consecutive blocks, preserving lowest-index error reporting.
+#[inline]
+fn block_sum_2_checked<F: Fn(usize) -> f64>(op: &'static str, term: &F, lo: usize) -> Result<Pair, NumError> {
+    let mut s0 = -0.0_f64;
+    let mut c0 = -0.0_f64;
+    let mut s1 = -0.0_f64;
+    let mut c1 = -0.0_f64;
+    let lo1 = lo + BLOCK;
+    for k in 0..BLOCK {
+        let x0 = term(lo + k);
+        let x1 = term(lo1 + k);
+        if !(x0.is_finite() && x1.is_finite()) {
+            return first_non_finite_index(op, term, lo, lo + 2 * BLOCK);
+        }
+        neumaier_step(&mut s0, &mut c0, x0);
+        neumaier_step(&mut s1, &mut c1, x1);
+    }
+    Ok(combine(Pair { s: s0, c: c0 }, Pair { s: s1, c: c1 }))
+}
+
+/// Checked lockstep sum of three full consecutive blocks, preserving lowest-index error reporting.
+#[inline]
+fn block_sum_3_checked<F: Fn(usize) -> f64>(op: &'static str, term: &F, lo: usize) -> Result<Pair, NumError> {
+    let mut s0 = -0.0_f64;
+    let mut c0 = -0.0_f64;
+    let mut s1 = -0.0_f64;
+    let mut c1 = -0.0_f64;
+    let mut s2 = -0.0_f64;
+    let mut c2 = -0.0_f64;
+    let lo1 = lo + BLOCK;
+    let lo2 = lo + 2 * BLOCK;
+    for k in 0..BLOCK {
+        let x0 = term(lo + k);
+        let x1 = term(lo1 + k);
+        let x2 = term(lo2 + k);
+        if !(x0.is_finite() && x1.is_finite() && x2.is_finite()) {
+            return first_non_finite_index(op, term, lo, lo + 3 * BLOCK);
+        }
+        neumaier_step(&mut s0, &mut c0, x0);
+        neumaier_step(&mut s1, &mut c1, x1);
+        neumaier_step(&mut s2, &mut c2, x2);
+    }
+    Ok(combine(Pair { s: s0, c: c0 }, combine(Pair { s: s1, c: c1 }, Pair { s: s2, c: c2 })))
+}
+
+/// Checked lockstep sum of four full consecutive blocks, preserving lowest-index error reporting.
+#[inline]
+fn block_sum_4_checked<F: Fn(usize) -> f64>(op: &'static str, term: &F, lo: usize) -> Result<Pair, NumError> {
+    let mut s0 = -0.0_f64;
+    let mut c0 = -0.0_f64;
+    let mut s1 = -0.0_f64;
+    let mut c1 = -0.0_f64;
+    let mut s2 = -0.0_f64;
+    let mut c2 = -0.0_f64;
+    let mut s3 = -0.0_f64;
+    let mut c3 = -0.0_f64;
+    let lo1 = lo + BLOCK;
+    let lo2 = lo + 2 * BLOCK;
+    let lo3 = lo + 3 * BLOCK;
+    for k in 0..BLOCK {
+        let x0 = term(lo + k);
+        let x1 = term(lo1 + k);
+        let x2 = term(lo2 + k);
+        let x3 = term(lo3 + k);
+        if !(x0.is_finite() && x1.is_finite() && x2.is_finite() && x3.is_finite()) {
+            return first_non_finite_index(op, term, lo, lo + 4 * BLOCK);
+        }
+        neumaier_step(&mut s0, &mut c0, x0);
+        neumaier_step(&mut s1, &mut c1, x1);
+        neumaier_step(&mut s2, &mut c2, x2);
+        neumaier_step(&mut s3, &mut c3, x3);
+    }
+    Ok(combine(
+        combine(Pair { s: s0, c: c0 }, Pair { s: s1, c: c1 }),
+        combine(Pair { s: s2, c: c2 }, Pair { s: s3, c: c3 }),
+    ))
+}
+
 /// Combines two block pairs: error-free-style sum of the main parts, compensations added.
+#[inline]
 fn combine(a: Pair, b: Pair) -> Pair {
     let s = a.s + b.s;
-    let e = if a.s.abs() >= b.s.abs() { (a.s - s) + b.s } else { (b.s - s) + a.s };
+    let cond = a.s.abs() >= b.s.abs();
+    let hi = if cond { a.s } else { b.s };
+    let lo = if cond { b.s } else { a.s };
+    let e = (hi - s) + lo;
     Pair { s, c: (a.c + b.c) + e }
+}
+
+/// Reduces blocks `[first, first + count)` of a sequence of guaranteed-finite terms by exact
+/// recursive halves, unrolling full 2-, 3-, and 4-block leaves in lockstep.
+fn tree_finite<F: Fn(usize) -> f64>(term: &F, n: usize, first: usize, count: usize) -> Pair {
+    let lo = first * BLOCK;
+    if count == 1 {
+        let hi = if n - lo < BLOCK { n } else { lo + BLOCK };
+        return block_sum_finite(term, lo, hi);
+    }
+    if count == 4 && n - lo >= 4 * BLOCK {
+        return block_sum_4_finite(term, lo);
+    }
+    if count == 3 && n - lo >= 3 * BLOCK {
+        return block_sum_3_finite(term, lo);
+    }
+    if count == 2 && n - lo >= 2 * BLOCK {
+        return block_sum_2_finite(term, lo);
+    }
+    let left = count / 2;
+    let a = tree_finite(term, n, first, left);
+    let b = tree_finite(term, n, first + left, count - left);
+    combine(a, b)
 }
 
 /// Reduces blocks `[first, first + count)` of a sequence of length `n` by recursive halves.
 /// Blocks are visited left to right, so the first failing term is the lowest index.
-fn tree<F: Fn(usize) -> f64>(
+fn tree_checked<F: Fn(usize) -> f64>(
     op: &'static str,
     term: &F,
     n: usize,
     first: usize,
     count: usize,
 ) -> Result<Pair, NumError> {
+    let lo = first * BLOCK;
     if count == 1 {
-        let lo = first * BLOCK;
         let hi = if n - lo < BLOCK { n } else { lo + BLOCK };
-        return block_sum(op, term, lo, hi);
+        return block_sum_checked(op, term, lo, hi);
+    }
+    if count == 4 && n - lo >= 4 * BLOCK {
+        return block_sum_4_checked(op, term, lo);
+    }
+    if count == 3 && n - lo >= 3 * BLOCK {
+        return block_sum_3_checked(op, term, lo);
+    }
+    if count == 2 && n - lo >= 2 * BLOCK {
+        return block_sum_2_checked(op, term, lo);
     }
     let left = count / 2;
-    let a = tree(op, term, n, first, left)?;
-    let b = tree(op, term, n, first + left, count - left)?;
+    let a = tree_checked(op, term, n, first, left)?;
+    let b = tree_checked(op, term, n, first + left, count - left)?;
     Ok(combine(a, b))
 }
 
-/// The summation rule over `term(0), ..., term(n - 1)`.
-fn fixed_sum<F: Fn(usize) -> f64>(op: &'static str, n: usize, term: F) -> Result<f64, NumError> {
-    if n == 0 {
-        return Ok(0.0);
-    }
-    let p = tree(op, &term, n, 0, n.div_ceil(BLOCK))?;
+#[inline]
+fn finish_pair(op: &'static str, p: Pair) -> Result<f64, NumError> {
     // Infinities and NaNs are sticky through `+` and `-`, so an overflow anywhere in the
     // accumulation shows up in the final pair or in the final addition.
     if !p.s.is_finite() || !p.c.is_finite() {
@@ -125,11 +330,214 @@ fn fixed_sum<F: Fn(usize) -> f64>(op: &'static str, n: usize, term: F) -> Result
     }
 }
 
+/// The summation rule over guaranteed-finite `term(0), ..., term(n - 1)`.
+#[inline]
+fn fixed_sum_finite<F: Fn(usize) -> f64>(op: &'static str, n: usize, term: F) -> Result<f64, NumError> {
+    if n == 0 {
+        return Ok(0.0);
+    }
+    let p = tree_finite(&term, n, 0, n.div_ceil(BLOCK));
+    finish_pair(op, p)
+}
+
+/// The summation rule over `term(0), ..., term(n - 1)`, checking each term for overflow.
+#[inline]
+fn fixed_sum_checked<F: Fn(usize) -> f64>(op: &'static str, n: usize, term: F) -> Result<f64, NumError> {
+    if n == 0 {
+        return Ok(0.0);
+    }
+    let p = tree_checked(op, &term, n, 0, n.div_ceil(BLOCK))?;
+    finish_pair(op, p)
+}
+
+/// Slice-specialized single-block Neumaier sum (zero per-element bounds checks).
+#[inline]
+fn block_sum_slice(xs: &[f64]) -> Pair {
+    let mut s = -0.0_f64;
+    let mut c = -0.0_f64;
+    for &x in xs {
+        neumaier_step(&mut s, &mut c, x);
+    }
+    Pair { s, c }
+}
+
+/// Slice-specialized 2-block lockstep Neumaier sum (bit-identical to `combine(b0, b1)`).
+#[inline]
+fn block_sum_2_slice(xs: &[f64], lo: usize) -> Pair {
+    let b0 = &xs[lo..lo + BLOCK];
+    let b1 = &xs[lo + BLOCK..lo + 2 * BLOCK];
+    let mut s = [-0.0_f64; 2];
+    let mut c = [-0.0_f64; 2];
+    for k in 0..BLOCK {
+        neumaier_step(&mut s[0], &mut c[0], b0[k]);
+        neumaier_step(&mut s[1], &mut c[1], b1[k]);
+    }
+    combine(Pair { s: s[0], c: c[0] }, Pair { s: s[1], c: c[1] })
+}
+
+/// Slice-specialized 3-block lockstep Neumaier sum (bit-identical to `combine(b0, combine(b1, b2))`).
+#[inline]
+fn block_sum_3_slice(xs: &[f64], lo: usize) -> Pair {
+    let b0 = &xs[lo..lo + BLOCK];
+    let b1 = &xs[lo + BLOCK..lo + 2 * BLOCK];
+    let b2 = &xs[lo + 2 * BLOCK..lo + 3 * BLOCK];
+    let mut s = [-0.0_f64; 3];
+    let mut c = [-0.0_f64; 3];
+    for k in 0..BLOCK {
+        neumaier_step(&mut s[0], &mut c[0], b0[k]);
+        neumaier_step(&mut s[1], &mut c[1], b1[k]);
+        neumaier_step(&mut s[2], &mut c[2], b2[k]);
+    }
+    combine(Pair { s: s[0], c: c[0] }, combine(Pair { s: s[1], c: c[1] }, Pair { s: s[2], c: c[2] }))
+}
+
+/// Slice-specialized 4-block lockstep Neumaier sum (bit-identical to `combine(combine(b0, b1), combine(b2, b3))`).
+#[inline]
+fn block_sum_4_slice(xs: &[f64], lo: usize) -> Pair {
+    let b0 = &xs[lo..lo + BLOCK];
+    let b1 = &xs[lo + BLOCK..lo + 2 * BLOCK];
+    let b2 = &xs[lo + 2 * BLOCK..lo + 3 * BLOCK];
+    let b3 = &xs[lo + 3 * BLOCK..lo + 4 * BLOCK];
+    let mut s0 = [-0.0_f64; 2];
+    let mut c0 = [-0.0_f64; 2];
+    let mut s1 = [-0.0_f64; 2];
+    let mut c1 = [-0.0_f64; 2];
+    for k in 0..BLOCK {
+        neumaier_step(&mut s0[0], &mut c0[0], b0[k]);
+        neumaier_step(&mut s0[1], &mut c0[1], b1[k]);
+        neumaier_step(&mut s1[0], &mut c1[0], b2[k]);
+        neumaier_step(&mut s1[1], &mut c1[1], b3[k]);
+    }
+    combine(
+        combine(Pair { s: s0[0], c: c0[0] }, Pair { s: s0[1], c: c0[1] }),
+        combine(Pair { s: s1[0], c: c1[0] }, Pair { s: s1[1], c: c1[1] }),
+    )
+}
+
+/// Binary-tree reduction over a finite slice `xs` with zero inner-loop bounds checks.
+fn tree_slice(xs: &[f64], first: usize, count: usize) -> Pair {
+    let n = xs.len();
+    let lo = first * BLOCK;
+    if count == 1 {
+        let hi = if n - lo < BLOCK { n } else { lo + BLOCK };
+        return block_sum_slice(&xs[lo..hi]);
+    }
+    if count == 4 && n - lo >= 4 * BLOCK {
+        return block_sum_4_slice(xs, lo);
+    }
+    if count == 3 && n - lo >= 3 * BLOCK {
+        return block_sum_3_slice(xs, lo);
+    }
+    if count == 2 && n - lo >= 2 * BLOCK {
+        return block_sum_2_slice(xs, lo);
+    }
+    let left = count / 2;
+    let a = tree_slice(xs, first, left);
+    let b = tree_slice(xs, first + left, count - left);
+    combine(a, b)
+}
+
+/// Slice-specialized scaled sum of squares `(x * d1)^2` for `norm2` when `d2 == 1.0`.
+#[inline]
+fn block_sum_sq_scale1(xs: &[f64], d1: f64) -> Pair {
+    let mut s = -0.0_f64;
+    let mut c = -0.0_f64;
+    for &x in xs {
+        let y = x * d1;
+        neumaier_step(&mut s, &mut c, y * y);
+    }
+    Pair { s, c }
+}
+
+#[inline]
+fn block_sum_2_sq_scale1(xs: &[f64], lo: usize, d1: f64) -> Pair {
+    let b0 = &xs[lo..lo + BLOCK];
+    let b1 = &xs[lo + BLOCK..lo + 2 * BLOCK];
+    let mut s = [-0.0_f64; 2];
+    let mut c = [-0.0_f64; 2];
+    for k in 0..BLOCK {
+        let y0 = b0[k] * d1;
+        let y1 = b1[k] * d1;
+        neumaier_step(&mut s[0], &mut c[0], y0 * y0);
+        neumaier_step(&mut s[1], &mut c[1], y1 * y1);
+    }
+    combine(Pair { s: s[0], c: c[0] }, Pair { s: s[1], c: c[1] })
+}
+
+#[inline]
+fn block_sum_3_sq_scale1(xs: &[f64], lo: usize, d1: f64) -> Pair {
+    let b0 = &xs[lo..lo + BLOCK];
+    let b1 = &xs[lo + BLOCK..lo + 2 * BLOCK];
+    let b2 = &xs[lo + 2 * BLOCK..lo + 3 * BLOCK];
+    let mut s = [-0.0_f64; 3];
+    let mut c = [-0.0_f64; 3];
+    for k in 0..BLOCK {
+        let y0 = b0[k] * d1;
+        let y1 = b1[k] * d1;
+        let y2 = b2[k] * d1;
+        neumaier_step(&mut s[0], &mut c[0], y0 * y0);
+        neumaier_step(&mut s[1], &mut c[1], y1 * y1);
+        neumaier_step(&mut s[2], &mut c[2], y2 * y2);
+    }
+    combine(Pair { s: s[0], c: c[0] }, combine(Pair { s: s[1], c: c[1] }, Pair { s: s[2], c: c[2] }))
+}
+
+#[inline]
+fn block_sum_4_sq_scale1(xs: &[f64], lo: usize, d1: f64) -> Pair {
+    let b0 = &xs[lo..lo + BLOCK];
+    let b1 = &xs[lo + BLOCK..lo + 2 * BLOCK];
+    let b2 = &xs[lo + 2 * BLOCK..lo + 3 * BLOCK];
+    let b3 = &xs[lo + 3 * BLOCK..lo + 4 * BLOCK];
+    let mut s0 = [-0.0_f64; 2];
+    let mut c0 = [-0.0_f64; 2];
+    let mut s1 = [-0.0_f64; 2];
+    let mut c1 = [-0.0_f64; 2];
+    for k in 0..BLOCK {
+        let y0 = b0[k] * d1;
+        let y1 = b1[k] * d1;
+        let y2 = b2[k] * d1;
+        let y3 = b3[k] * d1;
+        neumaier_step(&mut s0[0], &mut c0[0], y0 * y0);
+        neumaier_step(&mut s0[1], &mut c0[1], y1 * y1);
+        neumaier_step(&mut s1[0], &mut c1[0], y2 * y2);
+        neumaier_step(&mut s1[1], &mut c1[1], y3 * y3);
+    }
+    combine(
+        combine(Pair { s: s0[0], c: c0[0] }, Pair { s: s0[1], c: c0[1] }),
+        combine(Pair { s: s1[0], c: c1[0] }, Pair { s: s1[1], c: c1[1] }),
+    )
+}
+
+fn tree_sq_scale1(xs: &[f64], d1: f64, first: usize, count: usize) -> Pair {
+    let n = xs.len();
+    let lo = first * BLOCK;
+    if count == 1 {
+        let hi = if n - lo < BLOCK { n } else { lo + BLOCK };
+        return block_sum_sq_scale1(&xs[lo..hi], d1);
+    }
+    if count == 4 && n - lo >= 4 * BLOCK {
+        return block_sum_4_sq_scale1(xs, lo, d1);
+    }
+    if count == 3 && n - lo >= 3 * BLOCK {
+        return block_sum_3_sq_scale1(xs, lo, d1);
+    }
+    if count == 2 && n - lo >= 2 * BLOCK {
+        return block_sum_2_sq_scale1(xs, lo, d1);
+    }
+    let left = count / 2;
+    let a = tree_sq_scale1(xs, d1, first, left);
+    let b = tree_sq_scale1(xs, d1, first + left, count - left);
+    combine(a, b)
+}
+
 /// Sum of `xs` by the fixed block-and-tree rule.
 pub fn sum(xs: &[f64]) -> Result<f64, NumError> {
     const OP: &str = "red.sum";
     check_finite_slice(OP, xs)?;
-    fixed_sum(OP, xs.len(), |i| xs[i])
+    if xs.is_empty() {
+        return Ok(0.0);
+    }
+    finish_pair(OP, tree_slice(xs, 0, xs.len().div_ceil(BLOCK)))
 }
 
 /// Dot product: the sum (by the fixed rule) of the plain products `a[i] * b[i]` (no FMA),
@@ -141,22 +549,24 @@ pub fn dot(a: &[f64], b: &[f64]) -> Result<f64, NumError> {
     }
     check_finite_slice("red.dot.a", a)?;
     check_finite_slice("red.dot.b", b)?;
-    fixed_sum(OP, a.len(), |i| a[i] * b[i])
+    fixed_sum_checked(OP, a.len(), |i| a[i] * b[i])
 }
 
 /// Sum of squares: the sum (by the fixed rule) of the plain products `x[i] * x[i]`.
 pub fn sum_sq(xs: &[f64]) -> Result<f64, NumError> {
     const OP: &str = "red.sum_sq";
     check_finite_slice(OP, xs)?;
-    fixed_sum(OP, xs.len(), |i| xs[i] * xs[i])
+    fixed_sum_checked(OP, xs.len(), |i| xs[i] * xs[i])
 }
 
 /// `2^k` for `k` in `[-1022, 1023]` (always a normal number, so exact).
+#[inline]
 fn pow2(k: i32) -> f64 {
     f64::from_bits(((k + 1023) as u64) << 52)
 }
 
 /// Exponent `e` with `2^e <= m < 2^(e + 1)`, for finite `m > 0` (subnormals included).
+#[inline]
 pub(crate) fn exponent(m: f64) -> i32 {
     let b = m.to_bits();
     let biased = ((b >> 52) & 0x7FF) as i32;
@@ -170,6 +580,7 @@ pub(crate) fn exponent(m: f64) -> i32 {
 
 /// The factors `(d1, d2)` with `d1 * d2 = 2^-e`, each a normal power of two, used as
 /// `(x * d1) * d2` to scale by `2^-e` (shared with `la::cond_triangular`).
+#[inline]
 pub(crate) fn pow2_scale_factors(e: i32) -> (f64, f64) {
     if e > 1022 {
         (pow2(-1022), pow2(1022 - e))
@@ -187,10 +598,21 @@ pub(crate) fn pow2_scale_factors(e: i32) -> (f64, f64) {
 /// if the result is subnormal). Returns `+0.0` if the slice is empty or all zeros.
 pub fn norm2(xs: &[f64]) -> Result<f64, NumError> {
     const OP: &str = "red.norm2";
-    check_finite_slice(OP, xs)?;
+    // Fused finite scan and max(|x|): for finite values, `m` starts at `+0.0` and `x.abs()`
+    // is non-negative with sign bit 0, so `ax > m` is bit-identical to `f::total_max`.
     let mut m = 0.0_f64;
-    for &x in xs {
-        m = f::total_max(m, x.abs())?;
+    for (i, &x) in xs.iter().enumerate() {
+        if !x.is_finite() {
+            return if x.is_nan() {
+                Err(NumError::NotANumber { op: OP, index: Some(i) })
+            } else {
+                Err(NumError::Infinite { op: OP, index: Some(i) })
+            };
+        }
+        let ax = x.abs();
+        if ax > m {
+            m = ax;
+        }
     }
     if m == 0.0 {
         return Ok(0.0);
@@ -199,13 +621,17 @@ pub fn norm2(xs: &[f64]) -> Result<f64, NumError> {
     // Multiply by 2^-e in at most two normal power-of-two factors. Scaling up is exact; a
     // scaled-down element can round only if it lands below 2^-1022, and its square then
     // underflows to zero whatever the rounding, so no value of record changes.
+    // Every scaled magnitude is < 2, so `y * y < 4` is always finite.
     let (d1, d2) = pow2_scale_factors(e);
-    let q = |i: usize| {
-        let y = xs[i] * d1 * d2;
-        y * y
+    let s = if d2 == 1.0 {
+        finish_pair(OP, tree_sq_scale1(xs, d1, 0, xs.len().div_ceil(BLOCK)))?
+    } else {
+        fixed_sum_finite(OP, xs.len(), |i| {
+            let y = xs[i] * d1 * d2;
+            y * y
+        })?
     };
-    let s = fixed_sum(OP, xs.len(), q)?;
-    let r = f::sqrt(s)?;
+    let r = crate::f::sqrt(s)?;
     // Scale back by 2^e: for e < -1022, first 2^(e+1022) (stays normal, exact), then 2^-1022.
     let r = if e >= -1022 { r * pow2(e) } else { r * pow2(e + 1022) * pow2(-1022) };
     if r.is_finite() {
@@ -223,7 +649,7 @@ pub fn mean(xs: &[f64]) -> Result<f64, NumError> {
         return Err(NumError::EmptyInput { op: OP });
     }
     check_finite_slice(OP, xs)?;
-    let s = fixed_sum(OP, xs.len(), |i| xs[i])?;
+    let s = finish_pair(OP, tree_slice(xs, 0, xs.len().div_ceil(BLOCK)))?;
     // Slice lengths of f64 never exceed 2^53, so the conversion is exact.
     Ok(s / xs.len() as f64)
 }
