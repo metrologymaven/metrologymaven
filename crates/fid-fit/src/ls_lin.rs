@@ -358,6 +358,25 @@ const BLOCK: usize = red::BLOCK;
 /// without subnormal intermediates when `|exp| <= 200`.
 const R_TINY_THRESH: f64 = f64::from_bits(((1023 - 300) as u64) << 52);
 
+/// Minimum non-zero scaled coordinate magnitude (`2^-128`, ~23 orders of magnitude below
+/// `f64::EPSILON`) for certifying that every `tsqr::<3>` Householder reflector (`H_0`, `H_1`)
+/// across all `MAX_DIM = 4096` blocks is strictly normal and orthogonal to `O(eps_mach)`:
+/// - With `2^-128 <= |q_ij| < 2^13` (`tr < 4 * MAX_POINTS = 2^26`), any non-zero `xnorm_0 >= 2^-128`,
+///   `|u0| < 2^15`, and non-zero `|v_0[i]| >= 2^-143` (LSB `>= 2^-195`), so `H_0` is orthogonal to
+///   `O(eps_mach)` in every block.
+/// - By `H_0` orthogonality over at most `4099` blocks (`MAX_POINTS = 2^24`), whenever
+///   `R_{b-1}[1,1] == 0`, any non-zero `R_{b-1}[0,1]` satisfies `|R_{b-1}[0,1]| >= 2^-129` (LSB
+///   `>= 2^-181`). Every non-zero product `v_0[i] * w[1][i]` has magnitude `>= 2^-271` and LSB
+///   `>= 2^-323`; by binary64 power-of-two lattice closure `|red::dot(v_0, col_1)|` is either `0`
+///   or `>= 2^-323`, `|s| >= 2^-323`, and every non-zero entry of `w[1][1..m]` after `H_0` is
+///   `>= 2^-466` (`|s * v_0[i]| >= 2^-466` for zero entries; `>= 2^-181` for non-zero entries).
+///   Hence the first non-zero `xnorm_1 >= 2^-466 >> f64::MIN_POSITIVE` (even `xnorm_1^2 >= 2^-932
+///   >> f64::MIN_POSITIVE`), and since `v_0[1] == 0` leaves `R_{b-1}[1,1]` untouched, `|R_b[1,1]|`
+///   stays monotonically `>= 2^-466` across all subsequent blocks (`k = 2` calls no `reflect`).
+/// - Exact `+0.0` and `-0.0` do not trigger this threshold, keeping flat axis-aligned planes on
+///   the fast path.
+const Q_TINY_THRESH: f64 = f64::from_bits(((1023 - 128) as u64) << 52);
+
 #[derive(Clone, Copy)]
 struct Pair {
     s: f64,
@@ -723,6 +742,74 @@ fn max_abs_tr(a: &[[f64; 4]; BLOCK]) -> f64 {
     max4([m0[0], m0[1], m1[0], m1[1]])
 }
 
+/// Branchless check for `0.0 < |q| < Q_TINY_THRESH` (exact `±0.0`, `±Inf`, and `NaN` are `false`).
+#[inline]
+fn is_tiny_q(q: f64) -> bool {
+    let a = q.abs();
+    (a > 0.0) & (a < Q_TINY_THRESH)
+}
+
+#[cold]
+#[inline(never)]
+fn has_tiny_q_tile(a: &[[f64; 4]; BLOCK]) -> bool {
+    for ak in a {
+        if is_tiny_q(ak[0]) || is_tiny_q(ak[1]) || is_tiny_q(ak[2]) || is_tiny_q(ak[3]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Vectorized max-abs fused with branchless `min` filter for `0.0 < |q| < Q_TINY_THRESH` over an
+/// L1-resident `[[f64; 4]; BLOCK]` transposed tile. Lane-aligned `[m0, m1]` / `[lo0, lo1]`
+/// reductions keep `[a0, a1]` and `[a2, a3]` in-place (zero shuffles, paired `maxpd`/`minpd`),
+/// and the cold exact-zero disambiguation scan runs only when `min < Q_TINY_THRESH && max > 0`.
+#[inline]
+fn max_abs_and_tiny_tr(a: &[[f64; 4]; BLOCK]) -> (f64, bool) {
+    let mut m0 = [0.0_f64; 2];
+    let mut m1 = [0.0_f64; 2];
+    let mut lo0 = [Q_TINY_THRESH; 2];
+    let mut lo1 = [Q_TINY_THRESH; 2];
+    for ak in a {
+        let a0 = ak[0].abs();
+        let a1 = ak[1].abs();
+        let a2 = ak[2].abs();
+        let a3 = ak[3].abs();
+        if a0 > m0[0] {
+            m0[0] = a0;
+        }
+        if a1 > m0[1] {
+            m0[1] = a1;
+        }
+        if a2 > m1[0] {
+            m1[0] = a2;
+        }
+        if a3 > m1[1] {
+            m1[1] = a3;
+        }
+        if a0 < lo0[0] {
+            lo0[0] = a0;
+        }
+        if a1 < lo0[1] {
+            lo0[1] = a1;
+        }
+        if a2 < lo1[0] {
+            lo1[0] = a2;
+        }
+        if a3 < lo1[1] {
+            lo1[1] = a3;
+        }
+    }
+    let mr0 = if m0[0] > m1[0] { m0[0] } else { m1[0] };
+    let mr1 = if m0[1] > m1[1] { m0[1] } else { m1[1] };
+    let mx = if mr0 > mr1 { mr0 } else { mr1 };
+    let lr0 = if lo0[0] < lo1[0] { lo0[0] } else { lo1[0] };
+    let lr1 = if lo0[1] < lo1[1] { lo0[1] } else { lo1[1] };
+    let mn = if lr0 < lr1 { lr0 } else { lr1 };
+    let tiny = if mn < Q_TINY_THRESH && mx > 0.0 { has_tiny_q_tile(a) } else { false };
+    (mx, tiny)
+}
+
 #[inline]
 fn sq4_tr_fast(a: &[[f64; 4]; BLOCK], m2: f64) -> [Pair; 4] {
     let a0 = a[0];
@@ -917,15 +1004,17 @@ fn flush_res_g0_4(tile: &mut Tile4, res: &mut Vec<f64>, s: f64) -> ([Pair; 4], f
     (pairs4(s0, c0, s1, c1), if mna < mnb { mna } else { mnb }, if mxa > mxb { mxa } else { mxb }, any_tiny_r)
 }
 
-/// Pass 2 single-block 6-way scatter on `q = (x - c) * inv_s`: `[sxx, syy, szz, sxy, sxz, syz]`.
+/// Pass 2 single-block 6-way scatter on `q = (x - c) * inv_s`: `[sxx, syy, szz, sxy, sxz, syz]`,
+/// plus `any_tiny_q` (true iff any scaled coordinate satisfies `0.0 < |q| < Q_TINY_THRESH`).
 #[inline]
-fn block_scatter_1(xyz: &[f64], c: V3, inv_s: f64) -> [Pair; 6] {
+fn block_scatter_1(xyz: &[f64], c: V3, inv_s: f64) -> ([Pair; 6], bool) {
     let cx = c[0];
     let cy = c[1];
     let cz = c[2];
     let qx0 = (xyz[0] - cx) * inv_s;
     let qy0 = (xyz[1] - cy) * inv_s;
     let qz0 = (xyz[2] - cz) * inv_s;
+    let mut any_tiny = is_tiny_q(qx0) | is_tiny_q(qy0) | is_tiny_q(qz0);
     let mut s0 = [qx0 * qx0, qy0 * qy0];
     let mut c0 = [0.0_f64; 2];
     let mut s1 = [qz0 * qz0, qx0 * qy0];
@@ -936,6 +1025,7 @@ fn block_scatter_1(xyz: &[f64], c: V3, inv_s: f64) -> [Pair; 6] {
         let qx = (p[0] - cx) * inv_s;
         let qy = (p[1] - cy) * inv_s;
         let qz = (p[2] - cz) * inv_s;
+        any_tiny |= is_tiny_q(qx) | is_tiny_q(qy) | is_tiny_q(qz);
         knuth_step(&mut s0[0], &mut c0[0], qx * qx);
         knuth_step(&mut s0[1], &mut c0[1], qy * qy);
         knuth_step(&mut s1[0], &mut c1[0], qz * qz);
@@ -943,26 +1033,29 @@ fn block_scatter_1(xyz: &[f64], c: V3, inv_s: f64) -> [Pair; 6] {
         knuth_step(&mut s2[0], &mut c2[0], qx * qz);
         knuth_step(&mut s2[1], &mut c2[1], qy * qz);
     }
-    [
-        Pair { s: s0[0], c: c0[0] },
-        Pair { s: s0[1], c: c0[1] },
-        Pair { s: s1[0], c: c1[0] },
-        Pair { s: s1[1], c: c1[1] },
-        Pair { s: s2[0], c: c2[0] },
-        Pair { s: s2[1], c: c2[1] },
-    ]
+    (
+        [
+            Pair { s: s0[0], c: c0[0] },
+            Pair { s: s0[1], c: c0[1] },
+            Pair { s: s1[0], c: c1[0] },
+            Pair { s: s1[1], c: c1[1] },
+            Pair { s: s2[0], c: c2[0] },
+            Pair { s: s2[1], c: c2[1] },
+        ],
+        any_tiny,
+    )
 }
 
 /// Pass 2 four-block L1-transposed 6-way scatter (`24 KiB` in `tile.{qx,qy,qz}`): uses FastTwoSum
 /// on non-negative diagonals (`sxx, syy, szz`) once `s >= max(|q|)^2` and Knuth TwoSum on
-/// off-diagonals (`sxy, sxz, syz`), returning `[entry][block]` individual pairs for `TreeReducer`
-/// plus the tile's `max |q|` across all 3 coordinates (reused from `mxv, myv, mzv`).
+/// off-diagonals (`sxy, sxz, syz`), returning `[entry][block]` individual pairs for `TreeReducer`,
+/// the tile's `max |q|` across all 3 coordinates, and whether any `0.0 < |q| < Q_TINY_THRESH`.
 #[inline(never)]
-fn block_scatter_4(xyz: &[f64], lo_pt: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> ([[Pair; 4]; 6], f64) {
+fn block_scatter_4(xyz: &[f64], lo_pt: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> ([[Pair; 4]; 6], f64, bool) {
     deint_scale_4(xyz, lo_pt, c, inv_s, tile);
-    let mxv = max_abs_tr(&tile.qx);
-    let myv = max_abs_tr(&tile.qy);
-    let mzv = max_abs_tr(&tile.qz);
+    let (mxv, tx) = max_abs_and_tiny_tr(&tile.qx);
+    let (myv, ty) = max_abs_and_tiny_tr(&tile.qy);
+    let (mzv, tz) = max_abs_and_tiny_tr(&tile.qz);
     let mxy = if mxv > myv { mxv } else { myv };
     let tile_max = if mxy > mzv { mxy } else { mzv };
     let pairs = [
@@ -973,22 +1066,24 @@ fn block_scatter_4(xyz: &[f64], lo_pt: usize, c: V3, inv_s: f64, tile: &mut Tile
         dot4_tr(&tile.qx, &tile.qz),
         dot4_tr(&tile.qy, &tile.qz),
     ];
-    (pairs, tile_max)
+    (pairs, tile_max, tx | ty | tz)
 }
 
-fn reduce_scatter(xyz: &[f64], n: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> ([Pair; 6], f64) {
+fn reduce_scatter(xyz: &[f64], n: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> ([Pair; 6], f64, bool) {
     let blocks = n.div_ceil(BLOCK);
     let mut red = TreeReducer::<6>::new(blocks);
     // Max `|q_ij|` across the first `MAX_DIM = 4096` points (`tsqr` block 0). When `n > MAX_DIM`,
     // `MAX_DIM = 4 * (4 * BLOCK)` is covered exactly by the first 4 tiles (`lo = 0, 1024, 2048,
     // 3072`) with 4 scalar comparisons total across the entire fit.
     let mut first_block_max = 0.0_f64;
+    let mut any_tiny_q = false;
     let mut lo = 0usize;
     while lo + 4 * BLOCK <= n {
-        let (ps, tile_max) = block_scatter_4(xyz, lo, c, inv_s, tile);
+        let (ps, tile_max, tile_tiny) = block_scatter_4(xyz, lo, c, inv_s, tile);
         if lo < MAX_DIM && tile_max > first_block_max {
             first_block_max = tile_max;
         }
+        any_tiny_q |= tile_tiny;
         for b in 0..4 {
             red.push([ps[0][b], ps[1][b], ps[2][b], ps[3][b], ps[4][b], ps[5][b]]);
         }
@@ -996,10 +1091,12 @@ fn reduce_scatter(xyz: &[f64], n: usize, c: V3, inv_s: f64, tile: &mut Tile4) ->
     }
     while lo < n {
         let hi = if n - lo < BLOCK { n } else { lo + BLOCK };
-        red.push(block_scatter_1(&xyz[3 * lo..3 * hi], c, inv_s));
+        let (p, blk_tiny) = block_scatter_1(&xyz[3 * lo..3 * hi], c, inv_s);
+        any_tiny_q |= blk_tiny;
+        red.push(p);
         lo = hi;
     }
-    (red.finish(), first_block_max)
+    (red.finish(), first_block_max, any_tiny_q)
 }
 
 /// Pass 2 (fixed-normal variant): trace-only `sxx, syy, szz` to certify `exp` without off-diagonals.
@@ -1363,14 +1460,23 @@ impl Fit for PlaneLs {
                 (normalize_direction(f_dir)?, 0.0)
             }
             None => {
-                let (sc, first_block_max) = reduce_scatter(xyz, len, centroid, inv_s, &mut tile);
-                // Certify that `tsqr::<3>` (`MAX_DIM = 4096` row blocks) cannot reject any block
-                // with `LaError::Subnormal`. For `len <= MAX_DIM`, `rms_scaled >= 1` already
-                // guarantees `max |q| >= 1/sqrt(3) >> f64::MIN_POSITIVE`. For `len > MAX_DIM`,
-                // `first_block_max >= 4 * f64::MIN_POSITIVE` certifies block 0 passes `check_scale`
-                // and yields upper-triangular `R_0` with `max |R_0| >= (4 / sqrt(6)) * MIN_POSITIVE
-                // > 1.6 * MIN_POSITIVE`; monotonic `||R_k||_F` then certifies all later blocks.
-                if len > MAX_DIM && (first_block_max < 4.0 * f64::MIN_POSITIVE || !first_block_max.is_finite()) {
+                let (sc, first_block_max, any_tiny_q) = reduce_scatter(xyz, len, centroid, inv_s, &mut tile);
+                // Certify both `tsqr::<3>` scale validity (no `LaError::Subnormal`) and Householder
+                // reflector orthogonality (`||R^T R - S||_2 << delta = 1e-10 * l2` for the Weyl
+                // rank check below):
+                // - `!any_tiny_q` ensures every non-zero `|q_ij| >= Q_TINY_THRESH = 2^-128`, so
+                //   every `tsqr` reflector (`H_0`, `H_1`) across all `MAX_DIM = 4096` blocks is
+                //   strictly normal (`xnorm_0 >= 2^-128`, `xnorm_1 >= 2^-466 >> f64::MIN_POSITIVE`)
+                //   and orthogonal to `O(eps_mach)`, certifying BOTH `||R_k||_F` preservation across
+                //   every fold AND `||R^T R - S||_2 << delta`.
+                // - For `len <= MAX_DIM`, `rms_scaled >= 1` guarantees `max |q| >= 1/sqrt(3) >>
+                //   f64::MIN_POSITIVE`. For `len > MAX_DIM`, `first_block_max >= 4 * MIN_POSITIVE`
+                //   (finite) additionally guards all-zero block 0 followed by normal block 1+,
+                //   certifying `max |R_0| >= (4 / sqrt(6)) * MIN_POSITIVE > 1.6 * MIN_POSITIVE` and
+                //   (with `!any_tiny_q` orthogonality) non-shrinking `||R_k||_F` on all later blocks.
+                if any_tiny_q
+                    || (len > MAX_DIM && (first_block_max < 4.0 * f64::MIN_POSITIVE || !first_block_max.is_finite()))
+                {
                     return plane_ls_reference(pts, params, fixed);
                 }
                 let (Some(sxx), Some(syy), Some(szz), Some(sxy), Some(sxz), Some(syz)) = (
@@ -1771,5 +1877,173 @@ mod tests {
             pts9213.extend_from_slice(&[5.0, 5.0, z0, -5.0, -5.0, 0.0, -5.0, 5.0, 0.0, 5.0, -5.0, 0.0]);
         }
         check_plane_case_expect_err("tsqr_subnormal_zero_block0_n9213_s2", &pts9213, &free, &subnormal_err);
+    }
+
+    #[test]
+    fn plane_ls_fast_matches_reference_on_nonorth_qr_3a_minimal_n4() {
+        let mp = f64::MIN_POSITIVE;
+        let mp_p1 = f64::from_bits(mp.to_bits() + 1);
+        let mp_p2 = f64::from_bits(mp.to_bits() + 2);
+
+        let mut p_rt05 = FitParams::new(Method::LeastSquares);
+        p_rt05.thresholds.rank_tol = 0.5;
+        let mut p_rt1e4 = FitParams::new(Method::LeastSquares);
+        p_rt1e4.thresholds.rank_tol = 1e-4;
+
+        // Reproducer 3A: minimal n = 4, exp = 0 (s = 1.0), zero subnormal input coordinates.
+        // Centring produces q_x = [0, +2^-1074, -2^-1074, 0], making H_0 non-orthogonal (3.25x
+        // energy inflation on col 1) so `tsqr` reports `Collinear` while scatter eigenvalues pass.
+        let pts_3a_05 = [mp_p1, 1.2, 1.2, mp_p2, -1.2, 0.0, mp, 1.2, -1.2, mp_p1, -1.2, 0.0];
+        let pts_3a_1e4 = [mp_p1, 1.5, 0.00025, mp_p2, -1.5, 0.0, mp, 1.5, -0.00025, mp_p1, -1.5, 0.0];
+        for (label, pts, params) in [
+            ("nonorth_qr_3a_n4_exp0_rt05", &pts_3a_05[..], &p_rt05),
+            ("nonorth_qr_3a_n4_exp0_rt1e4", &pts_3a_1e4[..], &p_rt1e4),
+        ] {
+            let view = PointsView::new(pts, None);
+            assert!(view.is_ok(), "{label}: PointsView::new failed: {view:?}");
+            check_plane_case(label, pts, params);
+            if let Ok(v) = view {
+                let got = PlaneLs.fit(&v, params, None);
+                assert!(matches!(got, Err(FitError::Collinear { n: 4, rank: 1, .. })), "{label}: got={got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plane_ls_fast_matches_reference_on_nonorth_qr_3b_all3_o1_n7() {
+        let mp = f64::MIN_POSITIVE;
+        let s52 = pow2(52);
+        let root_6_8 = f::sqrt(6.0 / 8.0);
+        assert!(root_6_8.is_ok(), "sqrt(6/8) must succeed");
+        let r68 = root_6_8.unwrap_or(0.0);
+        let b = 1.358_f64;
+
+        let mut p_rt05 = FitParams::new(Method::LeastSquares);
+        p_rt05.thresholds.rank_tol = 0.5;
+        let mut p_rt1e4 = FitParams::new(Method::LeastSquares);
+        p_rt1e4.thresholds.rank_tol = 1e-4;
+
+        // Reproducer 3B: n = 7, exp = 52, all 3 columns O(1) (`sxx, syy, szz` all O(1)); exact
+        // dyadic H_0 leaves a subnormal residual in col 1 so H_1 becomes non-orthogonal.
+        for (label, ratio, params) in [
+            ("nonorth_qr_3b_all3_o1_n7_rt05", 0.65_f64, &p_rt05),
+            ("nonorth_qr_3b_all3_o1_n7_rt1e4", 1.25e-4_f64, &p_rt1e4),
+        ] {
+            let a = ratio * r68 * b;
+            let (xa, zb) = (a * s52, b * s52);
+            let pts_3b =
+                [0.0, 0.0, 0.0, xa, xa, zb, -xa, -xa, zb, xa, xa, -zb, -xa, -xa, -zb, 0.0, mp, -zb, 0.0, -mp, zb];
+            let view = PointsView::new(&pts_3b, None);
+            assert!(view.is_ok(), "{label}: PointsView::new failed: {view:?}");
+            check_plane_case(label, &pts_3b, params);
+            if let Ok(v) = view {
+                let got = PlaneLs.fit(&v, params, None);
+                assert!(matches!(got, Err(FitError::Collinear { n: 7, rank: 1, .. })), "{label}: got={got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plane_ls_fast_matches_reference_on_nonorth_qr_3c_full3d_n8192() {
+        let mp = f64::MIN_POSITIVE;
+        let s52 = pow2(52);
+        let mut p_rt05 = FitParams::new(Method::LeastSquares);
+        p_rt05.thresholds.rank_tol = 0.5;
+
+        // Reproducer 3C: n = 8192, exp = 52, full-3D l0 = O(1) cloud where Block 0 has normal
+        // `first_block_max = 75.0 >> 4 * MIN_POSITIVE` plus subnormal q_x = ±2^-1074 at indices
+        // 1..3 (zero at index 0 so `probe_scale_exp` selects `exp = 52`), and Block 1 has full-3D
+        // orthogonal scatter:
+        // - 4A (`x_bg = 0.65`): unguarded fast path returned `Ok(Plane)` vs reference `Collinear`.
+        // - 4B (`x_bg = 1.32`): unguarded fast path returned `Err(IllConditioned)` vs `Collinear`.
+        for (label, x_bg) in [
+            ("nonorth_qr_3c_4a_full3d_n8192_ok_vs_collinear", 0.65_f64),
+            ("nonorth_qr_3c_4b_full3d_n8192_illcond_vs_collinear", 1.32_f64),
+        ] {
+            let mut pts_3c = vec![0.0_f64; 3 * 8192];
+            let y0 = 75.0 * s52;
+            pts_3c[3] = mp;
+            pts_3c[4] = -y0;
+            pts_3c[6] = -mp;
+            pts_3c[7] = y0;
+            let (xs, ys, zs) = (x_bg * s52, 0.7 * s52, 1.35 * s52);
+            let mut idx = 4096usize;
+            for _ in 0..512 {
+                for &sx in &[xs, -xs] {
+                    for &sy in &[ys, -ys] {
+                        for &sz in &[zs, -zs] {
+                            let off = 3 * idx;
+                            pts_3c[off] = sx;
+                            pts_3c[off + 1] = sy;
+                            pts_3c[off + 2] = sz;
+                            idx += 1;
+                        }
+                    }
+                }
+            }
+            let view = PointsView::new(&pts_3c, None);
+            assert!(view.is_ok(), "{label}: PointsView::new failed: {view:?}");
+            check_plane_case(label, &pts_3c, &p_rt05);
+            if let Ok(v) = view {
+                let got = PlaneLs.fit(&v, &p_rt05, None);
+                assert!(matches!(got, Err(FitError::Collinear { n: 8192, rank: 1, .. })), "{label}: got={got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn plane_ls_any_tiny_q_preserves_exact_zero_fast_path_and_catches_tail() {
+        let just_below = f64::from_bits(Q_TINY_THRESH.to_bits() - 1);
+        assert!(!is_tiny_q(0.0));
+        assert!(!is_tiny_q(-0.0));
+        assert!(!is_tiny_q(Q_TINY_THRESH));
+        assert!(!is_tiny_q(-Q_TINY_THRESH));
+        assert!(!is_tiny_q(f64::INFINITY));
+        assert!(!is_tiny_q(f64::NEG_INFINITY));
+        assert!(!is_tiny_q(f64::NAN));
+        assert!(is_tiny_q(f64::from_bits(1)));
+        assert!(is_tiny_q(-f64::from_bits(1)));
+        assert!(is_tiny_q(f64::MIN_POSITIVE));
+        assert!(is_tiny_q(-f64::MIN_POSITIVE));
+        assert!(is_tiny_q(just_below));
+        assert!(is_tiny_q(-just_below));
+
+        // Exact-zero flat plane (`z = ±0.0`) must keep `any_tiny_q == false` across both
+        // `block_scatter_1` (`n = 16`) and `block_scatter_4` + `block_scatter_1` (`n = 1050`),
+        // staying on the fast path with bit-exact parity.
+        let params = FitParams::new(Method::LeastSquares);
+        let mut tile = Tile4::new();
+        for &n in &[16usize, 1050] {
+            let mut z0 = Vec::with_capacity(3 * n);
+            for i in 0..n {
+                let t = i as f64;
+                z0.push(t * 0.001 - 0.5);
+                z0.push(((i * 37) % 101) as f64 * 0.01 - 0.5);
+                z0.push(if i % 2 == 0 { -0.0 } else { 0.0 });
+            }
+            let c_pairs = reduce_centroid(&z0, n);
+            let cx = finish_pair_opt(c_pairs[0]).unwrap_or(0.0) / (n as f64);
+            let cy = finish_pair_opt(c_pairs[1]).unwrap_or(0.0) / (n as f64);
+            let cz = finish_pair_opt(c_pairs[2]).unwrap_or(0.0) / (n as f64);
+            let centroid = [cx, cy, cz];
+            let scale_e = probe_scale_exp(&z0, n, centroid);
+            assert!(scale_e.is_some(), "flat_z0_n={n}: expected fast-path scale exponent");
+            let inv_s = pow2(-scale_e.unwrap_or(0));
+            let (_, _, any_tiny_q) = reduce_scatter(&z0, n, centroid, inv_s, &mut tile);
+            assert!(!any_tiny_q, "flat_z0_n={n}: exact z = ±0.0 must not trigger any_tiny_q");
+            check_plane_case(&format!("flat_z0_fast_path_n={n}"), &z0, &params);
+        }
+
+        // Tail-block tiny coordinate at index 1024 (after a normal 1024-point 4-block tile) must
+        // be caught by `block_scatter_1`.
+        let mut tail_pts = Vec::with_capacity(3 * 1025);
+        for i in 0..1024 {
+            let sx = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let sy = if (i / 2) % 2 == 0 { 1.0 } else { -1.0 };
+            tail_pts.extend_from_slice(&[sx, sy, 0.0]);
+        }
+        tail_pts.extend_from_slice(&[0.0, 0.0, just_below]);
+        let (_, _, tail_tiny) = reduce_scatter(&tail_pts, 1025, [0.0, 0.0, 0.0], 1.0, &mut tile);
+        assert!(tail_tiny, "tail point in block_scatter_1 must trigger any_tiny_q");
     }
 }
