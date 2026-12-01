@@ -69,6 +69,10 @@ code_enum!(
         /// The result would be of a kind the construction does not produce (for example a
         /// conic section other than a circle or ellipse).
         NotSupported => "not_supported",
+        /// The element projects to a single point, so its projection has no direction (a line
+        /// perpendicular to the target plane; `KRN.CONS.OPS.PROJ` decides it against the
+        /// angular threshold, as that leaf requires).
+        ProjectsToPoint => "projects_to_point",
     }
 );
 

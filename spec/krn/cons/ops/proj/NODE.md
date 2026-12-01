@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-construct]
 satisfies: [REQ-KRN.CONS.OPS-001, REQ-KRN.CONS.OPS-002, REQ-KRN.CONS.OPS-004]
 covers: [GOM.CON.15]
 depends_on: [KRN.CONS.DECL, KRN.LSQ.TRAIT, KRN.NUM.FN]
@@ -64,7 +65,27 @@ Orthogonal projections of a point, line or circle onto a plane, and of a point o
 
 ## Open questions
 
-- None.
+Build notes, 2026-12-01 (`fid-construct`, module `ops_proj`), for review.
+
+Deviations from the text above:
+
+- **REQ-001, `point_line`.** The reported distance is the distance from the point to the line and is never negative: a line in space has no sides, so there is nothing to sign.
+- **REQ-003, edge-on.** The test goes through the contract's `Condition::check`, which is strict: the angle left before edge-on must be below the threshold, and one equal to it passes ("within" excludes the boundary here, while the perpendicular line and the parallel circle include it). With a zero threshold the contract cannot build an `IllConditioned`, so an exactly edge-on circle is `Undefined{reason: zero_length}` (no ellipse with `b = 0` exists); with a positive threshold it is `IllConditioned` with value 0.
+- **Design, errors.** Besides `projects_to_point`, `Undefined` carries `zero_length` for the edge-on case above. Under a zero threshold a tilt so small that the projected direction or the major axis cannot be normalised (length below 2^-1022) is refused the same way (`projects_to_point` for the line, `zero_length` for the circle).
+- **`projects_to_point` and the contract.** The reason was added to `UndefinedReason` of `KRN.CONS.DECL` (an additive change to its wire strings; the pinned list in `tests/contract.rs` grew by one). REQ-002 decides it against the threshold, whereas the contract's documentation reserves `Undefined` for exact tests; the leaf's wording was followed, as `KRN.CONS.OPS.MID` does for `parallel`. With a zero threshold only the exact case is refused.
+- **AC-1.** "1e-12 relative" is taken relative to the case scale (the largest input coordinate or radius, at least 1 m) for positions and distances, absolutely for unit directions, and relative to their own value for radii and semi-axes.
+- **AC-4.** At build time the tests ran on x86-64 Linux and on wasm32-wasip1; ARM64 was not run. Every output bit of the 4 000 fixture cases, and digests of the outputs after each input replacement, are pinned, so CI asserts the same bits on each platform it runs. The pins come from a binary64 repetition of the module's pinned arithmetic in the generator, not from running the crate.
+- **Size.** The module has about 265 lines of code, above the ~200 of size S (four variants at about 45 lines of contract code each).
+- **Performance budget.** No benchmark; an ad-hoc release run gave about 0.07 to 0.33 microseconds per projection [unverified].
+
+Choices where the text left room:
+
+- **Diagnostics.** The contract's `evaluate` returns only the element, so each variant also has `evaluate_with_diagnostics`, which returns `ProjectionDiagnostics { signed_distance_m }` with it (the pattern of `elem_shape`). The distance is measured from the input's locating point (the point, the line's point, the circle's centre) to the target plane and is positive on the side of the plane's sign-normalised normal (REQ-KRN.LSQ.TRAIT-007). It therefore does not depend on the sign of the supplied normal, and it changes sign where that rule is discontinuous.
+- **Thresholds.** Angles are `atan2(|a x b|, |a . b|)` in [0, pi/2]. "Within the angular threshold" is inclusive (`<=`) for the perpendicular line and for the parallel circle. The parallel test comes first, so above pi/4, where the parallel and edge-on bands overlap, the result is a circle. The point variants read no threshold.
+- **Results.** Line: through the foot of the input line's point, direction `n x (u x n)` normalised (`n` the plane normal, `u` the line direction). Circle, when parallel within the threshold: centre at the foot of the centre, the plane's normal, the input radius; the foreshortening of at most `r threshold^2 / 2` is ignored. Ellipse: major axis along `m x n` (`m` the circle normal; the direction common to both planes), `a = r`, `b = r |m . n|`.
+- **Inputs.** Kinds are strict (`point`, `line3`, `circle3`, `plane`): a feature centre is not taken for a point, which is the kind normalisation of `KRN.CONS.OPS.TABLE`. Roles are the halves of the variant name, in input order (`point`/`plane`, `point`/`line`, `line`/`plane`, `circle`/`plane`).
+- **Fixture.** The references are exact rational closed forms with 80-digit square roots (`fixtures/cons/make_proj_fixtures.py`); the worst difference over the 4 000 cases is 2.2e-15, which the generator prints. Coordinates span 1 mm to 1 km. The cases stay 0.02 rad away from the degenerate angles (those are in `degenerate.tsv`, where a computed direction is compared with a tolerance scaled by its conditioning), and a case whose computed direction has a first component below 1e-3 is redrawn, because the sign rule is discontinuous there.
+- **Not in this leaf.** Spec cards and command rows for `construct.project_element@1` (`KRN.CONS.OPS.TABLE`).
 
 ## Children
 

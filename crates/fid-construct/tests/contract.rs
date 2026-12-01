@@ -397,7 +397,16 @@ fn condition_check_semantics_are_pinned() {
     let codes: Vec<&str> = UndefinedReason::ALL.iter().map(|r| r.as_str()).collect();
     assert_eq!(
         codes,
-        ["parallel", "coincident", "collinear", "zero_length", "no_intersection", "skew", "not_supported"]
+        [
+            "parallel",
+            "coincident",
+            "collinear",
+            "zero_length",
+            "no_intersection",
+            "skew",
+            "not_supported",
+            "projects_to_point"
+        ]
     );
 }
 

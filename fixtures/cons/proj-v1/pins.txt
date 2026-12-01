@@ -1,0 +1,27 @@
+# KRN.CONS.OPS.PROJ fixture proj-v1 (synthetic, CC-BY-4.0).
+# Written by fixtures/cons/make_proj_fixtures.py from its own generator; do not edit.
+# AC-4 pins, one key=value per line. Inputs: element IDs
+# 00000000-0000-7000-8000-000000000001 (first input) and 00000000-0000-7000-8000-000000000002 (second),
+# thresholds 1e-06 rad and 1e-06 m, no named values.
+# <variant>.decl: the canonical dependency declaration.
+# <variant>.outputs: sha256 of the canonical element bytes of cases 0..N-1, each followed
+#   by one newline. .replace_source: the same with the first input of case i replaced by
+#   that of case (i + 1) mod N; .replace_target: with the second input replaced likewise.
+cases=1000
+params_bytes={"angular_threshold":"3eb0c6f7a0b5ed8d","distance_threshold":"3eb0c6f7a0b5ed8d","format":"construct.params@1","values":[]}
+point_plane.decl={"algorithm":"construct.project.point_plane@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"point"},{"id":"00000000-0000-7000-8000-000000000002","role":"plane"}],"params_digest":"sha256:6f5971e3010c52aa5d0ad983f166f5acc15950077a8eb808461b4d95c8d6b354"}
+point_plane.outputs=sha256:dedb2ac79cf98c5a7ffc696e7f7aaaedcab6ad9032e9143e37c93d7a996f52f8
+point_plane.replace_source=sha256:e29eed64ba846aae01922d6273d92ae5fe60560f32aa2a77b26df1b72e5e94d5
+point_plane.replace_target=sha256:af67c011bc61959d324a5b69a04b499cdaa8c1e5fca64fb9e5b19208a22872c4
+point_line.decl={"algorithm":"construct.project.point_line@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"point"},{"id":"00000000-0000-7000-8000-000000000002","role":"line"}],"params_digest":"sha256:6f5971e3010c52aa5d0ad983f166f5acc15950077a8eb808461b4d95c8d6b354"}
+point_line.outputs=sha256:83cc7aebe4fcd09c26f7fb3f28d5f88ff83d7102f094f0dc286f45daa8c4664c
+point_line.replace_source=sha256:b91c72d0f4ba0808b59324654f94e6019f5360b0dd60d50d540888354381c2a2
+point_line.replace_target=sha256:6abcdb9900b0550c750df2b6ea8711fa5cbe3938cd8ed87d2dbb8f019b21aa65
+line_plane.decl={"algorithm":"construct.project.line_plane@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"line"},{"id":"00000000-0000-7000-8000-000000000002","role":"plane"}],"params_digest":"sha256:6f5971e3010c52aa5d0ad983f166f5acc15950077a8eb808461b4d95c8d6b354"}
+line_plane.outputs=sha256:b43694c92383d104e6018bfe7992d6df858d059e98a05e0f7a45a478659ddeb5
+line_plane.replace_source=sha256:b2e07777c323520297ca51469b362d98846873f6ebf0c0d1d3e5509b745fd509
+line_plane.replace_target=sha256:e5dc8639a50f09070adc855bc885c28524960107484bb01314b8c46182ffbc5c
+circle_plane.decl={"algorithm":"construct.project.circle_plane@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"circle"},{"id":"00000000-0000-7000-8000-000000000002","role":"plane"}],"params_digest":"sha256:6f5971e3010c52aa5d0ad983f166f5acc15950077a8eb808461b4d95c8d6b354"}
+circle_plane.outputs=sha256:37bb2044de437e0931fb10aca439b6f1acf6e896754a6ce7bcdf742d75cd16f4
+circle_plane.replace_source=sha256:5e5314f0be827381efb3ce94851e83296721fb99aa055d62076da9ee35b0f857
+circle_plane.replace_target=sha256:360c90b1ccb39ca40837555a470e41eefb3c7edbfe6d507d9a9a06e4a95c1e6d
