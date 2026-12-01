@@ -405,7 +405,8 @@ fn condition_check_semantics_are_pinned() {
             "no_intersection",
             "skew",
             "not_supported",
-            "projects_to_point"
+            "projects_to_point",
+            "non_positive_radius"
         ]
     );
 }

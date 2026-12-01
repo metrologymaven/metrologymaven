@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-construct]
 satisfies: [REQ-KRN.CONS.OPS-001, REQ-KRN.CONS.OPS-002, REQ-KRN.CONS.OPS-004]
 covers: [GOM.CON.16]
 depends_on: [KRN.CONS.DECL, KRN.LSQ.TRAIT, KRN.NUM.FN]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-01
 ---
 
 # KRN.CONS.OPS.OFFS: Offsets of points, lines, planes and circles
@@ -64,7 +65,13 @@ Moves an element by a signed distance along a defined direction: a plane along i
 
 ## Open questions
 
-- None.
+- Build notes (2026-12-01, `fid_construct::ops_offs`), for review:
+  - **Offset sense.** A positive distance moves along the kernel's canonical direction (`fid_fit::contract::normalize_direction`: unit length, first non-zero component positive), so the sign of a supplied normal or direction never changes the result, and its length only through the rounding of the normalisation. The Design's "renormalised with `fid_num::f::sqrt`" is met through that one rule (its norm is `fid_num::red::norm2`), not through a second local square root. A caller who means "into the material" chooses the sign of the distance; a side selector would belong to `KRN.CONS.OPS.TABLE`.
+  - **REQ-001, "unchanged".** Orientation and sizes of the result are bit-identical to `FittedFeature::canonical` of the input, because the contract canonicalises every result once. That normalisation is not idempotent (a second pass changes the bits of 219 of the fixture's 1 000 plane normals), so the direction of an already canonical element can change in its last bit. This is a `KRN.LSQ.TRAIT` property and is not changed here.
+  - **REQ-003, deviation.** `contract::run` refuses a zero or sub-`2^-1022` direction when it binds the inputs, as `InvalidFeature{index, code: invalid_direction}`, before any variant runs; an undefined element has no geometry to supply; a direction element that is neither a 3D line nor a plane is `WrongInputKind`. The variants do map a direction norm below that floor to `IllConditioned` (`Measure::Ratio` stands for the spec's `direction_norm`; the threshold `2^-1022` is a limit of the feature model, so it is not a `ConstructParams` field), but only a unit test can reach that path. Suggested wording: "... then the construction shall return a typed error and no element".
+  - **Contract change.** `UndefinedReason::NonPositiveRadius` (`non_positive_radius`) is an additive variant of the `KRN.CONS.DECL` error type; the pinned code list in `crates/fid-construct/tests/contract.rs` is extended by it.
+  - **Scope choices.** Lines and circles are the 3D features (`line3`, `circle3`), as in `KRN.CONS.OPS.MID`. A line offset along a direction parallel to itself is returned (only its reference point moves). No variant reads the general thresholds. `distance` is a required `length` parameter in SI metres (absent or of another kind: the contract's `MissingParam`, an error the Design does not list); the authored value is converted once by whoever builds the parameters. No spec cards and no command rows are added here.
+  - **Evidence.** `fixtures/cons/offs-v1` holds, beside the closed-form references (exact rational arithmetic), bit pins of the pinned operation sequence and a digest over every harness outcome per variant. The worst deviation of a pin from its closed form is 2.4e-16 relative, so AC-1's 1e-12 holds with a wide margin. AC-4 rests on those pins being asserted on every platform CI runs; at build time the suite ran on x86-64 and, built for wasm32-wasip1, under Node's WASI (not under wasmtime, and not on ARM64). `evaluate` took about 0.1 microseconds (release, x86-64, informal) [unverified as a benchmark].
 
 ## Children
 

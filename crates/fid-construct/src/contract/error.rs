@@ -108,6 +108,9 @@ code_enum!(
         /// perpendicular to the target plane; `KRN.CONS.OPS.PROJ` decides it against the
         /// angular threshold, as that leaf requires).
         ProjectsToPoint => "projects_to_point",
+        /// A radius of the result would be zero or negative (for example a circle offset
+        /// radially inwards by its radius or more).
+        NonPositiveRadius => "non_positive_radius",
     }
 );
 

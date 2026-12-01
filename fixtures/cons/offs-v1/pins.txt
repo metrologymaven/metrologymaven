@@ -1,0 +1,33 @@
+# KRN.CONS.OPS.OFFS fixture offs-v1: canonical bytes and digests (synthetic, CC-BY-4.0).
+# Written by make_offs_fixtures.py; do not edit. One key=value per line.
+# params: angular_threshold 1e-06 rad, distance_threshold 1e-06 m, distance 1 mm or 2 mm;
+# decl: the declaration under those parameters for elements 00000000-0000-7000-8000-000000000001 and 00000000-0000-7000-8000-000000000002.
+# harness.digest: SHA-256 over, for each case of the variant's file in order, the canonical element
+# bytes of its result and of its result with input k replaced by input k of the next case (cyclically),
+# each followed by LF; a refused evaluation is the line error:undefined:non_positive_radius.
+# max_deviation: the largest |pin - closed form| over the file, relative to the largest input magnitude
+# (location coordinates and distance; 1 for a direction; radius and distance for circle_radial).
+params.1mm.bytes={"angular_threshold":"3eb0c6f7a0b5ed8d","distance_threshold":"3eb0c6f7a0b5ed8d","format":"construct.params@1","values":[{"kind":"length","name":"distance","unit":"m","value":"3f50624dd2f1a9fc"}]}
+params.1mm.digest=sha256:fcca94bf6b77034a119795b80ee35febf46d0932b2360269dd1df99f893085a8
+params.2mm.bytes={"angular_threshold":"3eb0c6f7a0b5ed8d","distance_threshold":"3eb0c6f7a0b5ed8d","format":"construct.params@1","values":[{"kind":"length","name":"distance","unit":"m","value":"3f60624dd2f1a9fc"}]}
+params.2mm.digest=sha256:5a82a367c6d129d5da42d26d650c8cd21c1f521ffab9fc81fdba650d2797354f
+plane_normal.decl.1mm.bytes={"algorithm":"construct.offset.plane_normal@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"plane"}],"params_digest":"sha256:fcca94bf6b77034a119795b80ee35febf46d0932b2360269dd1df99f893085a8"}
+plane_normal.decl.2mm.bytes={"algorithm":"construct.offset.plane_normal@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"plane"}],"params_digest":"sha256:5a82a367c6d129d5da42d26d650c8cd21c1f521ffab9fc81fdba650d2797354f"}
+point_dir.decl.1mm.bytes={"algorithm":"construct.offset.point_dir@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"point"},{"id":"00000000-0000-7000-8000-000000000002","role":"direction"}],"params_digest":"sha256:fcca94bf6b77034a119795b80ee35febf46d0932b2360269dd1df99f893085a8"}
+point_dir.decl.2mm.bytes={"algorithm":"construct.offset.point_dir@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"point"},{"id":"00000000-0000-7000-8000-000000000002","role":"direction"}],"params_digest":"sha256:5a82a367c6d129d5da42d26d650c8cd21c1f521ffab9fc81fdba650d2797354f"}
+line_dir.decl.1mm.bytes={"algorithm":"construct.offset.line_dir@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"line"},{"id":"00000000-0000-7000-8000-000000000002","role":"direction"}],"params_digest":"sha256:fcca94bf6b77034a119795b80ee35febf46d0932b2360269dd1df99f893085a8"}
+line_dir.decl.2mm.bytes={"algorithm":"construct.offset.line_dir@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"line"},{"id":"00000000-0000-7000-8000-000000000002","role":"direction"}],"params_digest":"sha256:5a82a367c6d129d5da42d26d650c8cd21c1f521ffab9fc81fdba650d2797354f"}
+circle_axial.decl.1mm.bytes={"algorithm":"construct.offset.circle_axial@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"circle"}],"params_digest":"sha256:fcca94bf6b77034a119795b80ee35febf46d0932b2360269dd1df99f893085a8"}
+circle_axial.decl.2mm.bytes={"algorithm":"construct.offset.circle_axial@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"circle"}],"params_digest":"sha256:5a82a367c6d129d5da42d26d650c8cd21c1f521ffab9fc81fdba650d2797354f"}
+circle_radial.decl.1mm.bytes={"algorithm":"construct.offset.circle_radial@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"circle"}],"params_digest":"sha256:fcca94bf6b77034a119795b80ee35febf46d0932b2360269dd1df99f893085a8"}
+circle_radial.decl.2mm.bytes={"algorithm":"construct.offset.circle_radial@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"circle"}],"params_digest":"sha256:5a82a367c6d129d5da42d26d650c8cd21c1f521ffab9fc81fdba650d2797354f"}
+plane_normal.harness.digest=sha256:b9cb025a367da314679d6e212a2840a623023a115d1dbeb27fd330c513f55860
+point_dir.harness.digest=sha256:898a5b52bd9b0f17c2d8739f86a45864a8160c2e3122adf8d1a96567f99f3bed
+line_dir.harness.digest=sha256:a9088810e951b2758b8210ce5b2b91fcb0216a87a5578187241a39d10b67d1b1
+circle_axial.harness.digest=sha256:91965c46a1195291b093c9311b0a9d0b344e9148bd3082e5ef142dbbb605546c
+circle_radial.harness.digest=sha256:5071298a7755fbca84aecfc23e4db21c2a4fb3c1200a7ece9bdb346b24182c78
+plane_normal.max_deviation=1.992e-16
+point_dir.max_deviation=1.774e-16
+line_dir.max_deviation=1.797e-16
+circle_axial.max_deviation=2.390e-16
+circle_radial.max_deviation=1.789e-16
