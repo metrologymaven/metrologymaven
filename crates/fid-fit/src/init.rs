@@ -1620,8 +1620,8 @@ mod tests {
             for k in 0..12 {
                 let th = (k as f64) * (core::f64::consts::TAU / 12.0);
                 let r = 0.015 + if (k + iz) % 2 == 0 { 5e-5 } else { -5e-5 };
-                xyz.push(0.03 + r * th.cos());
-                xyz.push(-0.02 + r * th.sin());
+                xyz.push(0.03 + r * fid_num::f::cos(th).unwrap());
+                xyz.push(-0.02 + r * fid_num::f::sin(th).unwrap());
                 xyz.push(z);
             }
         }

@@ -14,7 +14,7 @@
 //! 2. **Checks and data.** [`check_points`] for the cylinder under `params.thresholds` (so 4
 //!    points are `TooFewPoints`, coplanar data `Coplanar` with its condition number); the fit
 //!    runs on the centred, scaled data `q_i` of [`Centred`].
-//! 3. **Starts.** Without a fixed direction, [`init::cylinder_start`] with the caller's seed
+//! 3. **Starts.** Without a fixed direction, [`crate::init::cylinder_start`] with the caller's seed
 //!    (or [`DEFAULT_SEED`] when `seed` is `None`): its frame `(P0, A, E1, E2)` (the axis anchored
 //!    at the data's mid-height) and its `StartSpec` `[a, b, u, v, r]`, run by
 //!    `fid_solv::mstart::run`. With a fixed radius the `r` entry is dropped from the spec
@@ -105,7 +105,7 @@ use crate::contract::{
     FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, StopReason,
     Thresholds, ValueType, Weights, DEFAULT_RANK_TOL, V3,
 };
-use crate::init::{self, AxialStart, AxisFrame, PreparedCylinder};
+use crate::init::{AxialStart, AxisFrame, PreparedCylinder};
 
 /// Algorithm version of `fit.cylinder.ls`.
 pub const VERSION: (u32, u32, u32) = (1, 0, 0);
@@ -1165,7 +1165,7 @@ fn step_and_reanchor(geom: CylGeom, delta: &[f64; 5], layout: Layout) -> Result<
         let d_new = [dd[0] * inv_dn, dd[1] * inv_dn, dd[2] * inv_dn];
         let s = pp[0] * d_new[0] + pp[1] * d_new[1] + pp[2] * d_new[2];
         let foot = [pp[0] - s * d_new[0], pp[1] - s * d_new[1], pp[2] - s * d_new[2]];
-        let (e1_new, e2_new) = init::basis_fast(d_new)?;
+        let (e1_new, e2_new) = crate::init::basis_fast(d_new)?;
         (foot, d_new, e1_new, e2_new)
     } else {
         (pp, geom.d, geom.e1, geom.e2)
@@ -1202,7 +1202,7 @@ fn solve_fast_lm(
     let mut geom = if layout.dir {
         let s = pp0[0] * d0[0] + pp0[1] * d0[1] + pp0[2] * d0[2];
         let foot = [pp0[0] - s * d0[0], pp0[1] - s * d0[1], pp0[2] - s * d0[2]];
-        let (e1, e2) = init::basis_fast(d0)?;
+        let (e1, e2) = crate::init::basis_fast(d0)?;
         CylGeom { p: foot, d: d0, e1, e2, rad: rad0 }
     } else {
         CylGeom { p: pp0, d: fr0.a, e1: fr0.e1, e2: fr0.e2, rad: rad0 }
@@ -1215,6 +1215,7 @@ fn solve_fast_lm(
     let mut iterations = 0usize;
     let mut lambda: Option<f64> = None;
     let mut pending: Option<StopReason> = None;
+    let mut last_accepted = false;
     let mut chord_steps: u8 = 0;
 
     loop {
@@ -1263,10 +1264,12 @@ fn solve_fast_lm(
         }
         let rnorm = f::sqrt(cur.cost)?;
 
-        // Check deferred stop from the previous step (ensuring lambda has dropped on Step stop so
-        // exact noise-free geometries converge to full double precision).
+        // Check deferred stop from the previous step (ensuring lambda has dropped on an accepted
+        // Step stop so exact noise-free geometries converge to full double precision; unaccepted
+        // noise-floor/cost stops always terminate immediately without re-entering the loop).
         if let Some(reason) = pending {
-            let need_polish = reason == StopReason::Step
+            let need_polish = last_accepted
+                && reason == StopReason::Step
                 && lambda.is_some_and(|l| l > 1e-6)
                 && gmax > 1e-8 * rnorm
                 && iterations < cfg.max_iter;
@@ -1380,10 +1383,10 @@ fn solve_fast_lm(
             let zn = f::sqrt(zz)?;
             let dpn = f::sqrt(dp_sq)?;
 
-            // When the lightly-damped Gauss-Newton step itself is already at machine epsilon
+            // When the virtually undamped Gauss-Newton step itself is already at machine epsilon
             // (< 1e-14 relative AND <= cfg.tol_step), we are already at the exact stationary point;
             // avoid a pointless trial evaluation at the floating-point noise floor.
-            if lam_t <= 1e-4 && zn <= 1e-14 * (dpn + 1e-14) && zn <= cfg.tol_step * (dpn + cfg.tol_step) {
+            if lam_t <= 1e-6 && zn <= 1e-14 * (dpn + 1e-14) && zn <= cfg.tol_step * (dpn + cfg.tol_step) {
                 pending = Some(StopReason::Step);
                 break;
             }
@@ -1509,6 +1512,7 @@ fn solve_fast_lm(
                 break;
             }
         }
+        last_accepted = accepted;
         if !accepted && pending.is_none() {
             return Ok(None);
         }
@@ -1548,7 +1552,7 @@ fn solve_rounds(q: &[f64], fr0: Frame, layout: Layout, x0: Vec<f64>, cfg: &NllsC
         if stop {
             break;
         }
-        let (e1, e2) = if layout.dir { init::basis(d)? } else { (fr.e1, fr.e2) };
+        let (e1, e2) = if layout.dir { crate::init::basis(d)? } else { (fr.e1, fr.e2) };
         fr = Frame { p0: foot, a: if layout.dir { d } else { fr.a }, e1, e2 };
         x = layout.free([0.0, 0.0, 0.0, 0.0, r])?;
     }
@@ -1582,7 +1586,7 @@ fn exact_cond_from_cholesky(r_fac: &[[f64; 5]; 5], np: usize) -> Result<f64, Fit
 /// Computes exact signed residuals in SI metres for the winning cylinder fit directly from SoA.
 fn final_residuals_metres(soa: Soa<'_>, p: V3, d: V3, r: f64, c: &Centred) -> Result<Vec<f64>, FitError> {
     let n = soa.x.len();
-    let (e1, e2) = init::basis_fast(d)?;
+    let (e1, e2) = crate::init::basis_fast(d)?;
     let map = c.map();
     let mut res = alloc(n)?;
     let (px, py, pz) = (p[0], p[1], p[2]);
@@ -1742,7 +1746,7 @@ fn ms_error(e: MultiStartError<FitError>) -> FitError {
     }
 }
 
-/// The cylinder fit with its multi-start record, starts from [`init::cylinder_start`]
+/// The cylinder fit with its multi-start record, starts from [`crate::init::cylinder_start`]
 /// (`seed`, or [`DEFAULT_SEED`]).
 ///
 /// # Errors
@@ -1753,7 +1757,7 @@ fn ms_error(e: MultiStartError<FitError>) -> FitError {
 /// trait refuses them, rule 9).
 pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<CylinderFit, FitError> {
     let (radius, dir) = constraints(pts, params)?;
-    let prep = init::prepare_cylinder_cloud(pts, &params.thresholds)?;
+    let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
     if dir.is_some() {
         return run_prepared(&prep, radius, dir, &params.nlls, None);
     }
@@ -1763,7 +1767,7 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
     {
         check(Primitive::Cylinder, &prep.c, &Thresholds::default())?;
     }
-    let start = init::cylinder_start_prepared(pts, &prep, seed.unwrap_or(DEFAULT_SEED))?;
+    let start = crate::init::cylinder_start_prepared(pts, &prep, seed.unwrap_or(DEFAULT_SEED))?;
     run_prepared(&prep, radius, None, &params.nlls, Some(&start))
 }
 
@@ -1780,7 +1784,7 @@ pub fn fit_cylinder_from(
     start: &AxialStart,
 ) -> Result<CylinderFit, FitError> {
     let (radius, dir) = constraints(pts, params)?;
-    let prep = init::prepare_cylinder_cloud(pts, &params.thresholds)?;
+    let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
     run_prepared(&prep, radius, dir, &params.nlls, if dir.is_some() { None } else { Some(start) })
 }
 
@@ -1809,7 +1813,7 @@ fn run_prepared(
         (Some(fd), _) => {
             let a = normalize_direction(fd)?;
             // INIT's algebraic circle of the projections, in the basis of `a` (rule 3).
-            let (e1, e2, cu, cv, ra) = match init::kasa_prepared(prep, a)? {
+            let (e1, e2, cu, cv, ra) = match crate::init::kasa_prepared(prep, a)? {
                 Some((e1, e2, cen, r)) => (e1, e2, cen[0], cen[1], r),
                 None => return Err(FitError::IllConditioned { cond: None }),
             };
@@ -1820,7 +1824,7 @@ fn run_prepared(
             let tol = {
                 let mut t = alloc(names.len())?;
                 for _ in 0..names.len() {
-                    t.push(init::AGREEMENT_TOL * rms_len);
+                    t.push(crate::init::AGREEMENT_TOL * rms_len);
                 }
                 t
             };
@@ -1969,7 +1973,6 @@ impl Fit for CylinderLs {
 
 #[cfg(test)]
 mod tests {
-    use super::keeps_earlier_round;
     use fid_num::NumError;
     use fid_solv::nlls::{Diagnostics, SolverError, Stage};
 
@@ -1983,13 +1986,13 @@ mod tests {
         let limit = SolverError::IterationLimit { last };
         let rank = SolverError::RankDeficient { rank: 3, cond: None, last };
         for e in [&numeric, &non_finite] {
-            assert!(!keeps_earlier_round(e, true), "{e:?}");
+            assert!(!super::keeps_earlier_round(e, true), "{e:?}");
         }
         for e in [&limit, &rank] {
-            assert!(keeps_earlier_round(e, true), "{e:?}");
+            assert!(super::keeps_earlier_round(e, true), "{e:?}");
         }
         for e in [&numeric, &non_finite, &limit, &rank] {
-            assert!(!keeps_earlier_round(e, false), "{e:?}");
+            assert!(!super::keeps_earlier_round(e, false), "{e:?}");
         }
     }
 
@@ -2008,8 +2011,8 @@ mod tests {
                 let th = (k as f64) * (core::f64::consts::TAU / 12.0);
                 let ripple = if (k + iz) % 2 == 0 { 1e-6 } else { -1e-6 };
                 let r = radius + ripple;
-                pts.push(0.02 + r * th.cos());
-                pts.push(-0.01 + r * th.sin());
+                pts.push(0.02 + r * fid_num::f::cos(th).unwrap());
+                pts.push(-0.01 + r * fid_num::f::sin(th).unwrap());
                 pts.push(z);
             }
         }
@@ -2039,7 +2042,7 @@ mod tests {
             let dot = (fast.d[0] * qr.d[0] + fast.d[1] * qr.d[1] + fast.d[2] * qr.d[2]).abs();
             assert!((1.0 - dot).abs() < 1e-12, "axis mismatch for {layout:?}");
             let dp = [fast.p[0] - qr.p[0], fast.p[1] - qr.p[1], fast.p[2] - qr.p[2]];
-            let p_err = (dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]).sqrt();
+            let p_err = fid_num::f::sqrt(dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]).unwrap();
             assert!(p_err < 1e-11, "point mismatch {p_err:e} for {layout:?}");
         }
 
@@ -2068,5 +2071,65 @@ mod tests {
         )
         .unwrap()
         .is_none());
+    }
+
+    /// Regression test: exact zero-noise tilted cylinders (where `zn <= 1e-14` while
+    /// `1e-6 < lambda <= 1e-4` and `gmax > 1e-8 * rnorm`) must terminate promptly without looping
+    /// between an unaccepted noise-floor stop and `need_polish`, and recover exact geometry.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn fast_lm_terminates_on_exact_zero_noise_cylinder() {
+        let axis_raw = [0.3_f64, -0.4, 0.8660254037844386];
+        let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
+            .unwrap();
+        let d = [axis_raw[0] / norm, axis_raw[1] / norm, axis_raw[2] / norm];
+        let (e1, e2) = crate::init::basis_fast(d).unwrap();
+        let p0 = [0.12_f64, -0.07, 0.04];
+        let radius = 0.0125_f64;
+
+        let mut pts = Vec::with_capacity(60 * 3);
+        for iz in 0..5 {
+            let t = -0.02 + (iz as f64) * 0.01;
+            for k in 0..12 {
+                let th = (k as f64) * (core::f64::consts::TAU / 12.0);
+                let ct = fid_num::f::cos(th).unwrap();
+                let st = fid_num::f::sin(th).unwrap();
+                for c in 0..3 {
+                    pts.push(p0[c] + t * d[c] + radius * (ct * e1[c] + st * e2[c]));
+                }
+            }
+        }
+        let view = crate::contract::PointsView::new(&pts, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&view, &crate::contract::Thresholds::default()).unwrap();
+        let start = crate::init::cylinder_start_prepared(&view, &prep, 0).unwrap();
+        let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+        let fr = super::to_frame(&prep.c, &start.frame).unwrap();
+        let m = prep.c.map();
+        let rad_scaled = m.forward_length(start.spec.primary[4]).unwrap();
+        let scaled_start = [0.0, 0.0, 0.0, 0.0, rad_scaled];
+        let mut sc = super::EvalScratch::new();
+
+        for tau in [1e-3, 1e-4, 1e-5, 1e-6] {
+            let cfg = fid_solv::nlls::NllsConfig { lm_tau: tau, ..fid_solv::nlls::NllsConfig::default() };
+            let fast =
+                super::solve_fast_lm(soa, fr, super::Layout { dir: true, radius: None }, scaled_start, &cfg, &mut sc)
+                    .unwrap()
+                    .unwrap();
+            let r_si = m.inverse_length(fast.r).unwrap();
+            assert!((r_si - radius).abs() < 1e-13, "tau={tau:e} r_err={:e}", (r_si - radius).abs());
+            let dot = (fast.d[0] * d[0] + fast.d[1] * d[1] + fast.d[2] * d[2]).abs();
+            assert!((1.0 - dot).abs() < 1e-13, "tau={tau:e} axis_dot={dot}");
+        }
+
+        let fit =
+            super::fit_cylinder(&view, &crate::contract::FitParams::new(crate::contract::Method::LeastSquares), None)
+                .unwrap();
+        if let crate::contract::FittedFeature::Cylinder { d: axis, r: fit_r, .. } = fit.result.feature {
+            assert!((fit_r - radius).abs() < 1e-13);
+            let dot = (axis[0] * d[0] + axis[1] * d[1] + axis[2] * d[2]).abs();
+            assert!((1.0 - dot).abs() < 1e-13);
+        } else {
+            assert!(matches!(fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+        }
     }
 }

@@ -45,7 +45,6 @@
 //!   empty slice return `+0.0`.
 
 use crate::err::{check_finite_slice, NumError};
-use crate::f;
 
 /// Block length of the fixed partition (REQ-KRN.NUM.RED-001). A future parallel caller must
 /// use exactly these blocks and the tree described in the module documentation.
@@ -632,7 +631,7 @@ pub fn norm2(xs: &[f64]) -> Result<f64, NumError> {
             y * y
         })?
     };
-    let r = f::sqrt(s)?;
+    let r = crate::f::sqrt(s)?;
     // Scale back by 2^e: for e < -1022, first 2^(e+1022) (stays normal, exact), then 2^-1022.
     let r = if e >= -1022 { r * pow2(e) } else { r * pow2(e + 1022) * pow2(-1022) };
     if r.is_finite() {
