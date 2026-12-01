@@ -331,3 +331,237 @@ fn public_interval_outward_rounding_soundness_and_fail_closed_edges() {
     let root2 = pt(2.0).sqrt().unwrap();
     assert!(root2.sqr().unwrap().contains(2.0));
 }
+
+/// Generic linearisable LP `min q^T x s.t. A x <= b` for testing public [`fid_solv::seq::solve`]
+/// across multi-scale, infeasible, box-constrained, and outer-region edge cases.
+struct GenericLinearLp {
+    q: Vec<f64>,
+    rows: Vec<Vec<f64>>,
+    rhs: Vec<f64>,
+    scales: Vec<f64>,
+    data_scale: f64,
+    penalty: f64,
+    region: Option<Vec<(f64, f64)>>,
+    a_csc: Csc,
+    labels: Vec<RowLabel>,
+}
+
+impl GenericLinearLp {
+    fn new(
+        q: Vec<f64>,
+        rows: Vec<Vec<f64>>,
+        rhs: Vec<f64>,
+        scales: Vec<f64>,
+        data_scale: f64,
+        region: Option<Vec<(f64, f64)>>,
+    ) -> Self {
+        let n = q.len();
+        let m = rows.len();
+        let labels: Vec<RowLabel> = (0..m as u32).map(|i| RowLabel { point: i, side: 0 }).collect();
+        let mut colptr = vec![0];
+        let mut rowval = Vec::new();
+        let mut nzval = Vec::new();
+        for j in 0..n {
+            for (r, row) in rows.iter().enumerate() {
+                if row[j] != 0.0 {
+                    rowval.push(r);
+                    nzval.push(row[j]);
+                }
+            }
+            colptr.push(rowval.len());
+        }
+        let mut q_sum = 0.0_f64;
+        for &qj in &q {
+            q_sum += qj.abs();
+        }
+        let penalty = if q_sum > 0.0 { 10.0 * q_sum } else { 10.0 };
+        Self { q, rows, rhs, scales, data_scale, penalty, region, a_csc: Csc::new(m, n, colptr, rowval, nzval), labels }
+    }
+
+    fn row_eval(&self, r: usize, p: &[f64]) -> f64 {
+        let mut s = -self.rhs[r];
+        for (&a, &x) in self.rows[r].iter().zip(p) {
+            s += a * x;
+        }
+        s
+    }
+}
+
+impl ActiveSetProblem for GenericLinearLp {
+    fn n_params(&self) -> usize {
+        self.q.len()
+    }
+    fn expected_active(&self) -> usize {
+        self.q.len()
+    }
+    fn row_labels(&self) -> Vec<RowLabel> {
+        self.labels.clone()
+    }
+    fn is_linear(&self) -> bool {
+        true
+    }
+    fn start_from_set(&self, _: &[RowLabel]) -> Result<Vec<f64>, CertError> {
+        Err(CertError::Callback { reason: "linear" })
+    }
+    fn residuals_and_jacobian(&self, set: &[RowLabel], p: &[f64]) -> Result<(Vec<f64>, Mat), CertError> {
+        let mut res = Vec::with_capacity(set.len());
+        let mut flat = Vec::with_capacity(set.len() * self.q.len());
+        for &l in set {
+            let r = l.point as usize;
+            res.push(self.row_eval(r, p));
+            flat.extend_from_slice(&self.rows[r]);
+        }
+        Ok((res, Mat::new(set.len(), self.q.len(), flat)?))
+    }
+    fn value(&self, p: &[f64]) -> Result<f64, CertError> {
+        let mut v = 0.0;
+        for (&qj, &pj) in self.q.iter().zip(p) {
+            v += qj * pj;
+        }
+        Ok(v)
+    }
+    fn constraint_values(&self, p: &[f64]) -> Result<Vec<f64>, CertError> {
+        Ok((0..self.rows.len()).map(|r| self.row_eval(r, p)).collect())
+    }
+    fn objective_gradient(&self, _: &[f64]) -> Result<Vec<f64>, CertError> {
+        Ok(self.q.clone())
+    }
+    fn constraint_gradients(&self, set: &[RowLabel], _: &[f64]) -> Result<Mat, CertError> {
+        let mut flat = Vec::with_capacity(set.len() * self.q.len());
+        for &l in set {
+            flat.extend_from_slice(&self.rows[l.point as usize]);
+        }
+        Ok(Mat::new(set.len(), self.q.len(), flat)?)
+    }
+    fn value_enclosure(&self, b: &[Interval]) -> Result<Option<Interval>, CertError> {
+        let mut acc = Interval::point(0.0)?;
+        for (&qj, &bj) in self.q.iter().zip(b) {
+            acc = acc.add(Interval::point(qj)?.mul(bj)?)?;
+        }
+        Ok(Some(acc))
+    }
+    fn data_scale(&self) -> Result<f64, CertError> {
+        Ok(self.data_scale)
+    }
+    fn constraint_enclosure(&self, b: &[Interval]) -> Result<Option<Vec<Interval>>, CertError> {
+        let mut out = Vec::with_capacity(self.rows.len());
+        for r in 0..self.rows.len() {
+            let mut acc = Interval::point(-self.rhs[r])?;
+            for (&a, &bj) in self.rows[r].iter().zip(b) {
+                if a != 0.0 {
+                    acc = acc.add(Interval::point(a)?.mul(bj)?)?;
+                }
+            }
+            out.push(acc);
+        }
+        Ok(Some(out))
+    }
+    fn objective_gradient_enclosure(&self, _: &[Interval]) -> Result<Option<Vec<Interval>>, CertError> {
+        let mut out = Vec::with_capacity(self.q.len());
+        for &qj in &self.q {
+            out.push(Interval::point(qj)?);
+        }
+        Ok(Some(out))
+    }
+    fn constraint_gradient_enclosure(
+        &self,
+        set: &[RowLabel],
+        _: &[Interval],
+    ) -> Result<Option<Vec<Interval>>, CertError> {
+        let mut out = Vec::with_capacity(set.len() * self.q.len());
+        for &l in set {
+            for &a in &self.rows[l.point as usize] {
+                out.push(Interval::point(a)?);
+            }
+        }
+        Ok(Some(out))
+    }
+}
+
+impl LinearisableProblem for GenericLinearLp {
+    fn scales(&self) -> Vec<f64> {
+        self.scales.clone()
+    }
+    fn objective(&self, p: &[f64]) -> Result<f64, CertError> {
+        let mut viol = 0.0_f64;
+        for r in 0..self.rows.len() {
+            viol = total_max(viol, self.row_eval(r, p))?;
+        }
+        Ok(self.value(p)? + self.penalty * viol)
+    }
+    fn local_problem(&self, p: &[f64]) -> Result<(ConicProblem, f64), CertError> {
+        let m0 = self.value(p)?;
+        let b: Vec<f64> = (0..self.rows.len()).map(|r| -self.row_eval(r, p)).collect();
+        let prob = ConicProblemBuilder::new(self.q.clone(), self.a_csc.clone(), b, vec![Cone::Nonneg(self.rows.len())])
+            .build()
+            .map_err(|_| CertError::Callback { reason: "conic" })?;
+        Ok((prob, m0))
+    }
+    fn outer_region(&self) -> Option<Vec<(f64, f64)>> {
+        self.region.clone()
+    }
+}
+
+#[test]
+fn seq_solve_wave1_multiscale_infeasible_and_box_escape_regressions() {
+    use fid_solv::seq::SeqCause;
+
+    // 1. Repro A5f-4: inactive big*x1 <= 2*big + active x0,x1 <= 1e-7 -> certifies Ok(-2e-7).
+    // Tests both direct seq_lp (`1e5`, `1e6`) and Ruiz fallback (`1e7`).
+    for &big in &[1e5_f64, 1e6, 1e7] {
+        let prob = GenericLinearLp::new(
+            vec![-1.0, -1.0],
+            vec![vec![0.0, big], vec![1.0, 0.0], vec![0.0, 1.0], vec![-1.0, 0.0], vec![0.0, -1.0]],
+            vec![2.0 * big, 1e-7, 1e-7, 1.0, 1.0],
+            vec![1e-6, 1e-6],
+            1.0,
+            None,
+        );
+        let cfg = SeqConfig::new(CertKind::Tangential);
+        let res = seq_solve(&prob, &[0.0, 0.0], &cfg);
+        assert!(res.is_ok(), "A5f-4 big={big:e} must certify Ok(-2e-7), got {:?}", res.err());
+        let out = res.unwrap();
+        assert!((out.certified.value() + 2e-7).abs() <= 1e-16, "A5f-4 big={big:e}: val={:e}", out.certified.value());
+        assert!((out.certified.params()[0] - 1e-7).abs() <= 1e-16);
+        assert!((out.certified.params()[1] - 1e-7).abs() <= 1e-16);
+    }
+
+    // 2. Repro A5f-2: big*x1 <= big, x0 <= -1, -x0 <= -1 -> Err(SubproblemInfeasible).
+    for &big in &[1e4_f64, 1e6, 1e13, 1e15] {
+        let prob = GenericLinearLp::new(
+            vec![1.0, 0.0],
+            vec![vec![0.0, big], vec![1.0, 0.0], vec![-1.0, 0.0]],
+            vec![big, -1.0, -1.0],
+            vec![2.0, 2.0],
+            big,
+            None,
+        );
+        let cfg = SeqConfig::new(CertKind::Tangential);
+        let err = seq_solve(&prob, &[0.0, 0.0], &cfg).expect_err("A5f-2 strictly infeasible LP must fail");
+        assert_eq!(
+            err.cause,
+            SeqCause::SubproblemInfeasible,
+            "A5f-2 big={big:e}: expected SubproblemInfeasible, got {err}"
+        );
+    }
+
+    // 3. Repro A5f-3c: -big*x0 <= -100*big (x0 >= 100) in step box [-1, 1] -> Err(SubproblemInfeasible),
+    // never escaping the trust-region step box.
+    for &big in &[1e5_f64, 1e12] {
+        let prob = GenericLinearLp::new(vec![1.0], vec![vec![-big]], vec![-100.0 * big], vec![1.0], 100.0 * big, None);
+        let cfg = SeqConfig::new(CertKind::Tangential);
+        let err = seq_solve(&prob, &[0.0], &cfg).expect_err("A5f-3c box-infeasible LP must fail");
+        assert_eq!(
+            err.cause,
+            SeqCause::SubproblemInfeasible,
+            "A5f-3c big={big:e}: expected SubproblemInfeasible, got {err}"
+        );
+    }
+
+    // 4. Repro A5f-3b: -1e15*x0 <= -1e17 with outer_region = [-1, 1] -> Err(SubproblemInfeasible).
+    let prob_3b =
+        GenericLinearLp::new(vec![1.0], vec![vec![-1e15]], vec![-1e17], vec![1.0], 1e17, Some(vec![(-1.0, 1.0)]));
+    let cfg = SeqConfig::new(CertKind::Tangential);
+    let err_3b = seq_solve(&prob_3b, &[0.0], &cfg).expect_err("A5f-3b outer-region infeasible LP must fail");
+    assert_eq!(err_3b.cause, SeqCause::SubproblemInfeasible, "A5f-3b: expected SubproblemInfeasible, got {err_3b}");
+}

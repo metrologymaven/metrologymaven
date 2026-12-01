@@ -7,8 +7,10 @@
 //! exact value, so the exact value lies between the two neighbours of the rounded one (this
 //! holds for subnormal results and for results that round to zero too). Hence every interval
 //! returned here contains the exact real result of the operation on every pair of reals in the
-//! operand intervals. No FMA and no `f64::min`/`f64::max` are used (KNP-1): the end points of a
-//! product or quotient are chosen with `fid_num::f::total_min`/`total_max`.
+//! operand intervals. No FMA and no `f64::min`/`f64::max` are used (KNP-1): products and
+//! quotients check finiteness up front and order their finite end points with explicit
+//! `<=`/`>=` comparisons (bit-identical to `fid_num::f::total_min`/`total_max` after outward
+//! rounding).
 //!
 //! An interval whose bound is not finite is never returned: an operation that would produce one
 //! fails with [`CertError::BoundNotProven`] (`Overflow`), so a bound is either proven and finite
@@ -19,14 +21,18 @@ use fid_num::f;
 use crate::cert::{BoundFailure, CertError};
 
 /// The next float above finite `x` (`+0.0` and `-0.0` both step to the smallest subnormal).
-/// For `f64::MAX` the result is `+inf`, which every caller rejects. Branchless IEEE-754 bit
-/// step, bit-identical on every finite `f64`.
+/// For `f64::MAX` the result is `+inf`, which every caller rejects. Any NaN payload (including
+/// max-payload qNaN `0x7fff_ffff_ffff_ffff` / `0xffff_ffff_ffff_ffff`) stays NaN and never
+/// wraps to a finite float. Branchless IEEE-754 bit step, bit-identical on every finite `f64`.
 #[inline]
 pub(crate) fn next_up(x: f64) -> f64 {
     let b = x.to_bits();
-    let is_zero = (b & 0x7fff_ffff_ffff_ffff) == 0;
+    let abs = b & 0x7fff_ffff_ffff_ffff;
+    let is_zero = abs == 0;
+    let is_nan = abs > 0x7ff0_0000_0000_0000;
     let stepped = if (b >> 63) == 0 { b.wrapping_add(1) } else { b.wrapping_sub(1) };
-    f64::from_bits(if is_zero { 1 } else { stepped })
+    let res = if is_zero { 1 } else { stepped };
+    f64::from_bits(if is_nan { b } else { res })
 }
 
 /// The next float below finite `x`.
@@ -341,11 +347,24 @@ mod tests {
             assert_eq!(dn.to_bits(), ref_next_down(x).to_bits(), "next_down({x:?})");
             assert!(dn < x && x < up, "strict enclosure for {x:?}");
         }
-        // Non-finite inputs never produce a valid checked interval.
+        // Non-finite inputs never produce a valid checked interval, and max-payload qNaNs never
+        // wrap to finite +-0.0.
         assert!(!next_up(f64::MAX).is_finite());
         assert!(!next_down(-f64::MAX).is_finite());
         assert!(!next_up(f64::INFINITY).is_finite());
         assert!(!next_down(f64::NEG_INFINITY).is_finite());
+        for &nan_bits in &[
+            0x7ff0_0000_0000_0001_u64,
+            0x7ff8_0000_0000_0000_u64,
+            0x7fff_ffff_ffff_ffff_u64,
+            0xfff0_0000_0000_0001_u64,
+            0xfff8_0000_0000_0000_u64,
+            0xffff_ffff_ffff_ffff_u64,
+        ] {
+            let q = f64::from_bits(nan_bits);
+            assert!(!next_up(q).is_finite(), "next_up(0x{nan_bits:016x}) must stay non-finite");
+            assert!(!next_down(q).is_finite(), "next_down(0x{nan_bits:016x}) must stay non-finite");
+        }
         assert!(Interval::point(f64::INFINITY).is_err());
         assert!(Interval::point(f64::NEG_INFINITY).is_err());
         assert!(Interval::new(f64::NAN, 1.0).is_err());

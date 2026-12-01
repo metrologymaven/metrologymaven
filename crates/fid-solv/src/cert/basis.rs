@@ -622,7 +622,7 @@ fn div_exact_with_prepared(a: &[u64], tz_limbs: usize, tz_bits: u32, d_odd: &[u6
         }
         let mut q = [0_u64; MID_STACK_LIMBS];
         let q_len = vn - d_odd.len() + 1;
-        if !div_exact_odd_buf(&mut w, vn, d_odd, inv, &mut q) {
+        if !div_exact_odd_buf(w.get_mut(..vn)?, vn, d_odd, inv, &mut q) {
             return None;
         }
         return Some(Mag::from_slice(q.get(..q_len)?));
@@ -639,7 +639,7 @@ fn div_exact_with_prepared(a: &[u64], tz_limbs: usize, tz_bits: u32, d_odd: &[u6
         }
         let mut q = [0_u64; DIV_STACK_LIMBS];
         let q_len = vn - d_odd.len() + 1;
-        if !div_exact_odd_buf(&mut w, vn, d_odd, inv, &mut q) {
+        if !div_exact_odd_buf(w.get_mut(..vn)?, vn, d_odd, inv, &mut q) {
             return None;
         }
         return Some(Mag::from_slice(q.get(..q_len)?));
@@ -655,7 +655,7 @@ fn div_exact_with_prepared(a: &[u64], tz_limbs: usize, tz_bits: u32, d_odd: &[u6
     }
     let q_len = vn - d_odd.len() + 1;
     let mut q = vec![0_u64; q_len];
-    if !div_exact_odd_buf(&mut w, vn, d_odd, inv, &mut q) {
+    if !div_exact_odd_buf(w.get_mut(..vn)?, vn, d_odd, inv, &mut q) {
         return None;
     }
     Some(Mag::from_vec(q))
@@ -1368,10 +1368,10 @@ fn bareiss_pivot_i128(mr: &mut [i128], n: usize, u: &[i128; FAST_MAX_N], d: &mut
                     if dd == 1 {
                         *slot = num;
                     } else {
-                        if num % dd != 0 {
+                        if num.checked_rem(dd)? != 0 {
                             return None;
                         }
-                        *slot = num / dd;
+                        *slot = num.checked_div(dd)?;
                     }
                 }
             }
@@ -1392,10 +1392,10 @@ fn bareiss_pivot_i128(mr: &mut [i128], n: usize, u: &[i128; FAST_MAX_N], d: &mut
             if dd == 1 {
                 *slot = num;
             } else {
-                if num % dd != 0 {
+                if num.checked_rem(dd)? != 0 {
                     return None;
                 }
-                *slot = num / dd;
+                *slot = num.checked_div(dd)?;
             }
         }
     }
