@@ -23,6 +23,11 @@ impl PkgPath {
         Ok(PkgPath(s.to_string()))
     }
 
+    /// Checks `s` against the path rules without allocating a `String`.
+    pub(crate) fn validate(s: &str) -> Result<(), &'static str> {
+        check(s)
+    }
+
     /// The path text.
     pub fn as_str(&self) -> &str {
         &self.0

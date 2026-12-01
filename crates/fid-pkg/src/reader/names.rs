@@ -80,7 +80,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), &'static str> {
 }
 
 /// Whether a segment's stem is a Windows device name.
-fn is_device(seg: &str) -> bool {
+pub(crate) fn is_device(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or_default().trim_end_matches(' ');
     if stem.len() < 3 || stem.len() > 7 {
         return false;

@@ -274,8 +274,68 @@ fn obj(entries: Vec<(&str, CValue)>) -> CValue {
     CValue::Obj(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-fn canonical(v: &CValue) -> Result<Vec<u8>, PkgError> {
-    fid_canon::to_canonical_bytes(v).map_err(|e| PkgError::schema(format!("canonical JSON: {e}")))
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+/// Appends an RFC 8785 §3.2.2.2 canonical JSON string literal directly to `out`.
+fn push_json_str(out: &mut Vec<u8>, s: &str) {
+    out.push(b'"');
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            if start < i {
+                out.extend_from_slice(&bytes[start..i]);
+            }
+            match b {
+                b'"' => out.extend_from_slice(b"\\\""),
+                b'\\' => out.extend_from_slice(b"\\\\"),
+                0x08 => out.extend_from_slice(b"\\b"),
+                0x09 => out.extend_from_slice(b"\\t"),
+                0x0A => out.extend_from_slice(b"\\n"),
+                0x0C => out.extend_from_slice(b"\\f"),
+                0x0D => out.extend_from_slice(b"\\r"),
+                c => {
+                    out.extend_from_slice(&[
+                        b'\\',
+                        b'u',
+                        b'0',
+                        b'0',
+                        HEX_LOWER[(c >> 4) as usize],
+                        HEX_LOWER[(c & 0xF) as usize],
+                    ]);
+                }
+            }
+            start = i + 1;
+        }
+    }
+    if start < bytes.len() {
+        out.extend_from_slice(&bytes[start..]);
+    }
+    out.push(b'"');
+}
+
+/// Appends decimal ASCII digits of `v` without allocation.
+fn push_u64_decimal(out: &mut Vec<u8>, mut v: u64) {
+    let mut buf = [0u8; 20];
+    let mut pos = 20usize;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + ((v % 10) as u8);
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[pos..]);
+}
+
+/// Appends `"MAJOR.MINOR.PATCH"` (without surrounding quotes).
+fn push_semver(out: &mut Vec<u8>, v: SemVer) {
+    push_u64_decimal(out, v.major);
+    out.push(b'.');
+    push_u64_decimal(out, v.minor);
+    out.push(b'.');
+    push_u64_decimal(out, v.patch);
 }
 
 impl Manifest {
@@ -324,7 +384,36 @@ impl Manifest {
     /// Validates, then writes RFC 8785 canonical bytes with no trailing newline.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, PkgError> {
         self.validate()?;
-        canonical(&self.to_value())
+        let mut out = Vec::with_capacity(320 + self.members.len().saturating_mul(160));
+        out.extend_from_slice(b"{\"created_by\":");
+        push_json_str(&mut out, &self.created_by);
+        out.extend_from_slice(b",\"evidence_tier\":\"");
+        out.extend_from_slice(self.evidence_tier.as_str().as_bytes());
+        out.extend_from_slice(b"\",\"format\":\"");
+        out.extend_from_slice(FORMAT_NAME.as_bytes());
+        out.extend_from_slice(b"\",\"format_version\":\"");
+        push_semver(&mut out, self.format_version);
+        out.extend_from_slice(b"\",\"kernel_manifest_digest\":\"");
+        out.extend_from_slice(self.kernel_manifest_digest.as_str().as_bytes());
+        out.extend_from_slice(b"\",\"members\":[");
+        for (i, m) in self.members.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"{\"length\":\"");
+            push_u64_decimal(&mut out, m.length);
+            out.extend_from_slice(b"\",\"media_type\":");
+            push_json_str(&mut out, &m.media_type);
+            out.extend_from_slice(b",\"path\":");
+            push_json_str(&mut out, m.path.as_str());
+            out.extend_from_slice(b",\"sha256\":\"");
+            out.extend_from_slice(m.sha256.hex().as_bytes());
+            out.extend_from_slice(b"\"}");
+        }
+        out.extend_from_slice(b"],\"profile_digest\":\"");
+        out.extend_from_slice(self.profile_digest.as_str().as_bytes());
+        out.extend_from_slice(b"\"}");
+        Ok(out)
     }
 
     /// Reads a manifest. The format name is checked first, then the version (a different
@@ -376,7 +465,7 @@ impl Manifest {
     /// order with no whitespace, no extra keys and no JSON backslash escapes. Returns `None`
     /// on any deviation (including errors, budget overruns, future minor-version fields, or
     /// escapes) so the caller falls back to `fid_canon::parse_with_budget` + [`Manifest::from_value`].
-    pub(crate) fn try_parse_canonical(bytes: &[u8], max_elements: usize) -> Option<Manifest> {
+    pub(crate) fn try_parse_canonical(bytes: &[u8], max_elements: usize, members_hint: usize) -> Option<Manifest> {
         if bytes.len() > fid_canon::MAX_INPUT_BYTES {
             return None;
         }
@@ -432,7 +521,7 @@ impl Manifest {
         eat(&mut pos, b",\"kernel_manifest_digest\":")?;
         let kernel_manifest_digest = parse_digest(eat_plain_str(&mut pos)?, "kernel_manifest_digest").ok()?;
         eat(&mut pos, b",\"members\":[")?;
-        let mut members = Vec::new();
+        let mut members = Vec::with_capacity(members_hint.min(max_elements / 9));
         if b.get(pos) != Some(&b']') {
             loop {
                 elements = elements.checked_add(9)?;
@@ -491,6 +580,14 @@ fn get_str<'a>(o: &'a BTreeMap<String, CValue>, key: &str) -> Result<&'a str, Pk
     }
 }
 
+pub(crate) fn parse_length_str(v: &str) -> Option<u64> {
+    let digits = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    if !digits || (v.len() > 1 && v.starts_with('0')) {
+        return None;
+    }
+    v.parse::<u64>().ok()
+}
+
 fn parse_length(v: &str) -> Result<u64, PkgError> {
     let digits = !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
     if !digits || (v.len() > 1 && v.starts_with('0')) {
@@ -507,19 +604,24 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn parse_hex_digest(hex: &str) -> Result<Digest, PkgError> {
+pub(crate) fn parse_hex_digest_raw(hex: &str) -> Option<[u8; 32]> {
     let raw = hex.as_bytes();
     if raw.len() != 64 {
-        return Err(PkgError::schema(format!("sha256: not 64 lowercase hex: {hex:?}")));
+        return None;
     }
     let mut bytes = [0u8; 32];
     for (slot, pair) in bytes.iter_mut().zip(raw.chunks_exact(2)) {
-        let (Some(hi), Some(lo)) = (hex_nibble(pair[0]), hex_nibble(pair[1])) else {
-            return Err(PkgError::schema(format!("sha256: not 64 lowercase hex: {hex:?}")));
-        };
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
         *slot = (hi << 4) | lo;
     }
-    Ok(Digest::from_bytes(bytes))
+    Some(bytes)
+}
+
+fn parse_hex_digest(hex: &str) -> Result<Digest, PkgError> {
+    parse_hex_digest_raw(hex)
+        .map(Digest::from_bytes)
+        .ok_or_else(|| PkgError::schema(format!("sha256: not 64 lowercase hex: {hex:?}")))
 }
 
 fn parse_digest(v: &str, key: &str) -> Result<Digest, PkgError> {
@@ -604,7 +706,33 @@ impl Statement {
 
     /// RFC 8785 canonical bytes with no trailing newline.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, PkgError> {
-        canonical(&self.to_value())
+        let p = &self.predicate;
+        let mut out = Vec::with_capacity(280 + self.subject.len().saturating_mul(112));
+        out.extend_from_slice(b"{\"_type\":");
+        push_json_str(&mut out, &self.statement_type);
+        out.extend_from_slice(b",\"predicate\":{\"evidence_tier\":\"");
+        out.extend_from_slice(p.evidence_tier.as_str().as_bytes());
+        out.extend_from_slice(b"\",\"format_version\":\"");
+        push_semver(&mut out, p.format_version);
+        out.extend_from_slice(b"\",\"manifest_sha256\":\"");
+        out.extend_from_slice(p.manifest_sha256.hex().as_bytes());
+        out.extend_from_slice(b"\",\"result_count\":\"");
+        push_u64_decimal(&mut out, p.result_count);
+        out.extend_from_slice(b"\"},\"predicateType\":");
+        push_json_str(&mut out, &self.predicate_type);
+        out.extend_from_slice(b",\"subject\":[");
+        for (i, sub) in self.subject.iter().enumerate() {
+            if i > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(b"{\"digest\":{\"sha256\":\"");
+            out.extend_from_slice(sub.sha256.hex().as_bytes());
+            out.extend_from_slice(b"\"},\"name\":");
+            push_json_str(&mut out, &sub.name);
+            out.push(b'}');
+        }
+        out.extend_from_slice(b"]}");
+        Ok(out)
     }
 }
 
@@ -702,20 +830,60 @@ mod tests {
         };
         let bytes = m.to_canonical_bytes().unwrap();
         // Fast path matches full Manifest::parse identically.
-        assert_eq!(Manifest::try_parse_canonical(&bytes, 100), Some(m.clone()));
+        assert_eq!(Manifest::try_parse_canonical(&bytes, 100, 2), Some(m.clone()));
         assert_eq!(Manifest::parse(&bytes).unwrap(), m);
         // Budget exceeded -> None (triggers full parser's manifest_budget error).
-        assert_eq!(Manifest::try_parse_canonical(&bytes, 32), None); // 15 + 2*9 = 33 > 32
-        assert_eq!(Manifest::try_parse_canonical(&bytes, 33), Some(m));
+        assert_eq!(Manifest::try_parse_canonical(&bytes, 32, 2), None); // 15 + 2*9 = 33 > 32
+        assert_eq!(Manifest::try_parse_canonical(&bytes, 33, 2), Some(m));
         // Escaped created_by -> None (falls back to full parser).
         let escaped = String::from_utf8(bytes.clone()).unwrap().replace("test-writer", r#"test\"writer"#);
-        assert_eq!(Manifest::try_parse_canonical(escaped.as_bytes(), 100), None);
+        assert_eq!(Manifest::try_parse_canonical(escaped.as_bytes(), 100, 2), None);
         assert!(Manifest::parse(escaped.as_bytes()).is_ok());
         // Extra field or unsupported major -> None (falls back to full parser).
         let v2 = String::from_utf8(bytes.clone()).unwrap().replace("1.0.0", "2.0.0");
-        assert_eq!(Manifest::try_parse_canonical(v2.as_bytes(), 100), None);
+        assert_eq!(Manifest::try_parse_canonical(v2.as_bytes(), 100, 2), None);
         let extra = format!("{{\"extra\":1,{}}}", &String::from_utf8(bytes).unwrap()[1..]);
-        assert_eq!(Manifest::try_parse_canonical(extra.as_bytes(), 100), None);
+        assert_eq!(Manifest::try_parse_canonical(extra.as_bytes(), 100, 2), None);
+    }
+
+    #[test]
+    fn direct_canonical_writers_match_to_value_including_escapes() {
+        let mut special_created = String::from("fid-writer/1.0 \"quoted\" \\slash\\ café 日本 ");
+        for b in 0u8..0x20 {
+            special_created.push(char::from(b));
+        }
+        let m = Manifest {
+            format: FORMAT_NAME.into(),
+            format_version: SemVer::new(1, 23, 456),
+            created_by: special_created,
+            evidence_tier: EvidenceTier::Features,
+            profile_digest: hash_bytes(b"p"),
+            kernel_manifest_digest: hash_bytes(b"k"),
+            members: vec![
+                Member {
+                    path: PkgPath::parse("points/café\"quote\"\t\n.bin").unwrap(),
+                    media_type: "application/octet-stream".into(),
+                    length: 0,
+                    sha256: hash_bytes(b""),
+                },
+                Member {
+                    path: PkgPath::parse("results/records.json").unwrap(),
+                    media_type: "application/json".into(),
+                    length: u64::MAX,
+                    sha256: hash_bytes(b"{}"),
+                },
+            ],
+        };
+        let m_direct = m.to_canonical_bytes().unwrap();
+        let m_tree = fid_canon::to_canonical_bytes(&m.to_value()).unwrap();
+        assert_eq!(m_direct, m_tree);
+
+        let mut st = Statement::for_manifest(&m, &m_direct, u64::MAX);
+        st.statement_type = "https://in-toto.io/\"v1\"\\test\n\u{0001}日本".into();
+        st.predicate_type = "https://example.com/\t\r\u{0008}\u{000c}\u{001f}".into();
+        let st_direct = st.to_canonical_bytes().unwrap();
+        let st_tree = fid_canon::to_canonical_bytes(&st.to_value()).unwrap();
+        assert_eq!(st_direct, st_tree);
     }
 
     #[test]
