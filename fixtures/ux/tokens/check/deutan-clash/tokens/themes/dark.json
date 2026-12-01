@@ -16,7 +16,7 @@
     "sem.status.nonconforms": "{prim.color.lavender.400}",
     "sem.status.not-decidable": "{prim.color.olive.50}",
     "sem.status.not-evaluated": "{prim.color.olive.100}",
-    "sem.status.stale": "{prim.color.amber.250}",
+    "sem.status.stale": "{prim.color.yellow.250}",
     "sem.surface.base": "{prim.color.neutral.950}",
     "sem.surface.inverse": "{prim.color.neutral.100}",
     "sem.surface.raised": "{prim.color.neutral.900}",

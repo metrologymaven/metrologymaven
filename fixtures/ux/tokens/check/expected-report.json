@@ -709,7 +709,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.brand.accent",
       "pass": true,
-      "ratio": 10.7,
+      "ratio": 10.71,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -718,7 +718,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.brand.accent",
       "pass": true,
-      "ratio": 8.51,
+      "ratio": 8.53,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -727,7 +727,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.brand.accent",
       "pass": true,
-      "ratio": 13.32,
+      "ratio": 13.34,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -736,7 +736,7 @@
       "bg": "sem.brand.accent",
       "fg": "sem.brand.on-accent",
       "pass": true,
-      "ratio": 13.32,
+      "ratio": 13.34,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -745,7 +745,7 @@
       "bg": "sem.brand.accent-hover",
       "fg": "sem.brand.on-accent",
       "pass": true,
-      "ratio": 15.09,
+      "ratio": 17.4,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -754,7 +754,7 @@
       "bg": "sem.agent.surface",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 10.61,
+      "ratio": 10.62,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -763,7 +763,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 10.72,
+      "ratio": 10.74,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -772,7 +772,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 10.7,
+      "ratio": 10.71,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -781,7 +781,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 8.51,
+      "ratio": 8.53,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -790,7 +790,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 13.32,
+      "ratio": 13.34,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -799,7 +799,7 @@
       "bg": "sem.surface.value.claimed",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 8.82,
+      "ratio": 8.84,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -943,7 +943,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 12.23,
+      "ratio": 11.82,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -952,7 +952,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 9.74,
+      "ratio": 9.4,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -961,7 +961,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 15.23,
+      "ratio": 14.71,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -2982,7 +2982,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 45.62,
+      "de2000": 45.78,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2991,7 +2991,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 42.8,
+      "de2000": 42.75,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3000,7 +3000,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 49.48,
+      "de2000": 49.35,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3009,7 +3009,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 43.22,
+      "de2000": 44.95,
       "other": "conforms",
       "pass": true,
       "required": 20,

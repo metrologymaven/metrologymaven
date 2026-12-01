@@ -1469,13 +1469,13 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.232980853,
+        "de_ok": 0.216279596,
         "other": "sem.brand.accent",
         "theme": "dark"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.248007075,
+        "de_ok": 0.273080503,
         "other": "sem.brand.accent-hover",
         "theme": "dark"
       },
@@ -1523,7 +1523,7 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.353865379,
+        "de_ok": 0.343868022,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -1535,13 +1535,13 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.556302527,
+        "de_ok": 0.555325901,
         "other": "sem.brand.accent",
         "theme": "dark"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.59199342,
+        "de_ok": 0.636300786,
         "other": "sem.brand.accent-hover",
         "theme": "dark"
       },
@@ -1589,7 +1589,7 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.632210082,
+        "de_ok": 0.62099566,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -1601,13 +1601,13 @@
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.132204517,
+        "de_ok": 0.109558735,
         "other": "sem.brand.accent",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.113522922,
+        "de_ok": 0.110655157,
         "other": "sem.brand.accent-hover",
         "theme": "dark"
       },
@@ -1655,7 +1655,7 @@
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.267116978,
+        "de_ok": 0.262116315,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -2713,7 +2713,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.brand.accent",
-        "ratio": 10.695749546,
+        "ratio": 10.71226392,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2721,7 +2721,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.brand.accent",
-        "ratio": 8.512248608,
+        "ratio": 8.525391629,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2729,7 +2729,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.brand.accent",
-        "ratio": 13.315213521,
+        "ratio": 13.335772381,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2737,7 +2737,7 @@
       {
         "bg": "sem.brand.accent",
         "fg": "sem.brand.on-accent",
-        "ratio": 13.315213521,
+        "ratio": 13.335772381,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2745,7 +2745,7 @@
       {
         "bg": "sem.brand.accent-hover",
         "fg": "sem.brand.on-accent",
-        "ratio": 15.086891141,
+        "ratio": 17.401762726,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2753,7 +2753,7 @@
       {
         "bg": "sem.agent.surface",
         "fg": "sem.focus.ring",
-        "ratio": 10.605400177,
+        "ratio": 10.621775051,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2761,7 +2761,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.focus.ring",
-        "ratio": 10.71853895,
+        "ratio": 10.735088512,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2769,7 +2769,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.focus.ring",
-        "ratio": 10.695749546,
+        "ratio": 10.71226392,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2777,7 +2777,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.focus.ring",
-        "ratio": 8.512248608,
+        "ratio": 8.525391629,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2785,7 +2785,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.focus.ring",
-        "ratio": 13.315213521,
+        "ratio": 13.335772381,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2793,7 +2793,7 @@
       {
         "bg": "sem.surface.value.claimed",
         "fg": "sem.focus.ring",
-        "ratio": 8.823693733,
+        "ratio": 8.837317629,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2921,7 +2921,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.stale",
-        "ratio": 12.232698106,
+        "ratio": 11.817322223,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2929,7 +2929,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.stale",
-        "ratio": 9.735434341,
+        "ratio": 9.404856033,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2937,7 +2937,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.stale",
-        "ratio": 15.228571549,
+        "ratio": 14.711467203,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -4217,14 +4217,14 @@
     ],
     "values": {
       "dark": {
-        "comp.button.bg.primary": "#9ed4ff",
-        "comp.button.bg.primary-hover": "#badfff",
+        "comp.button.bg.primary": "#b1d0ff",
+        "comp.button.bg.primary-hover": "#ddebff",
         "comp.button.border.secondary": "#9fa5ad",
         "comp.button.fg.primary": "#000000",
         "comp.button.fg.secondary": "#f5f7f9",
         "comp.input.bg.default": "#1c1d1f",
         "comp.input.border.default": "#9fa5ad",
-        "comp.input.border.focus": "#9ed4ff",
+        "comp.input.border.focus": "#b1d0ff",
         "comp.input.fg.default": "#f5f7f9",
         "comp.input.fg.placeholder": "#d8dbdf",
         "comp.table.bg.header": "#000000",
@@ -4241,17 +4241,17 @@
         "sem.border.strong": "#9fa5ad",
         "sem.border.subtle": "#404449",
         "sem.border.value.claimed": "#e676c9",
-        "sem.brand.accent": "#9ed4ff",
-        "sem.brand.accent-hover": "#badfff",
+        "sem.brand.accent": "#b1d0ff",
+        "sem.brand.accent-hover": "#ddebff",
         "sem.brand.on-accent": "#000000",
         "sem.brand.subtle": "#111d30",
-        "sem.focus.ring": "#9ed4ff",
+        "sem.focus.ring": "#b1d0ff",
         "sem.status.conforms": "#3ceeff",
         "sem.status.indeterminate": "#fef7db",
         "sem.status.nonconforms": "#ffcb93",
         "sem.status.not-decidable": "#f6fae1",
         "sem.status.not-evaluated": "#ebf1d1",
-        "sem.status.stale": "#f8dc00",
+        "sem.status.stale": "#f8d700",
         "sem.surface.base": "#1c1d1f",
         "sem.surface.inverse": "#ebedf0",
         "sem.surface.raised": "#2d2f32",

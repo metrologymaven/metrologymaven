@@ -121,10 +121,15 @@ def derive_ramps():
 
 
 # Frozen output of derive_ramps() (run `make_tokens.py --derive` to print it again), plus 7
-# OKLCH-derived intermediate steps (`blue.150`, `blue.250`, `amber.250`, `orange.250`, `red.750`,
-# `magenta.250`, `azure.250`) chosen for APCA >= 75 Lc text readability across all four themes.
-# The hex values are the source of truth, so a last-bit difference in a platform's pow() cannot
-# change the shipped files.
+# OKLCH-derived intermediate steps (`blue.150`, `blue.250`, `amber.250`, `red.750`, `magenta.250`,
+# `azure.250`, `yellow.250`) chosen outside derive_ramps() for APCA >= 75 Lc text readability
+# across all four themes while preserving strict lightness monotonicity (OKLab L, CIELAB L*, WCAG Y)
+# on every ramp. In dark mode over `sem.surface.raised` (#2d2f32), sRGB gamut physics caps classic
+# red/orange chroma too low to clear CIEDE2000 neutral separation at APCA >= 75 Lc, so dark status
+# shifts to warm amber `nonconforms` (#ffcb93), vivid yellow `stale` (#f8d700), and cyan `conforms`
+# (#3ceeff) with non-gating `hue_advice` — mitigated by mandatory `P-NOCOLOR` glyphs, text, and
+# patterns. The hex values are the source of truth, so a last-bit difference in a platform's pow()
+# cannot change the shipped files.
 RAMPS = {
     "neutral": {
         "50": "#f5f7f9", "100": "#ebedf0", "200": "#d8dbdf", "300": "#bcc1c8", "400": "#9fa5ad",
@@ -132,7 +137,7 @@ RAMPS = {
         "950": "#1c1d1f", "0": "#ffffff", "1000": "#000000",
     },
     "blue": {
-        "50": "#f2f7ff", "100": "#e3eeff", "150": "#badfff", "200": "#c6dcff", "250": "#9ed4ff",
+        "50": "#f2f7ff", "100": "#e3eeff", "150": "#ddebff", "200": "#c6dcff", "250": "#b1d0ff",
         "300": "#9cc3ff", "400": "#6aa4ff", "500": "#4687eb", "600": "#2c6cce", "700": "#1454b2",
         "800": "#164183", "900": "#142e56", "950": "#111d30",
     },
@@ -147,14 +152,14 @@ RAMPS = {
         "950": "#102213",
     },
     "amber": {
-        "50": "#fff5e7", "100": "#ffeaca", "200": "#f6d5a3", "250": "#f8dc00", "300": "#e9b869",
+        "50": "#fff5e7", "100": "#ffeaca", "200": "#f6d5a3", "250": "#ffcb93", "300": "#e9b869",
         "400": "#d79700", "500": "#b47d00", "600": "#946600", "700": "#775100", "800": "#5b3d00",
         "900": "#402a00", "950": "#271b07",
     },
     "orange": {
-        "50": "#fff4ee", "100": "#ffe8da", "200": "#ffcfb3", "250": "#ffcb93", "300": "#ffaa75",
-        "400": "#f58028", "500": "#d26600", "600": "#ad5300", "700": "#8c4200", "800": "#6b3100",
-        "900": "#4d2100", "950": "#2c1709",
+        "50": "#fff4ee", "100": "#ffe8da", "200": "#ffcfb3", "300": "#ffaa75", "400": "#f58028",
+        "500": "#d26600", "600": "#ad5300", "700": "#8c4200", "800": "#6b3100", "900": "#4d2100",
+        "950": "#2c1709",
     },
     "red": {
         "50": "#fff4f2", "100": "#ffe6e3", "200": "#ffcdc7", "300": "#ffa69c", "400": "#ff7269",
@@ -177,9 +182,9 @@ RAMPS = {
         "900": "#003545", "950": "#05202a",
     },
     "yellow": {
-        "50": "#fef7db", "100": "#f7edc8", "200": "#eadba3", "300": "#d7c068", "400": "#c2a200",
-        "500": "#a28700", "600": "#856e00", "700": "#6a5800", "800": "#514300", "900": "#392e00",
-        "950": "#221d06",
+        "50": "#fef7db", "100": "#f7edc8", "200": "#eadba3", "250": "#f8d700", "300": "#d7c068",
+        "400": "#c2a200", "500": "#a28700", "600": "#856e00", "700": "#6a5800", "800": "#514300",
+        "900": "#392e00", "950": "#221d06",
     },
     "olive": {
         "50": "#f6fae1", "100": "#ebf1d1", "200": "#d9e0b0", "300": "#bfc97f", "400": "#a2ae44",
@@ -232,11 +237,11 @@ SEM = {
     "sem.focus.ring": ("Keyboard focus indicator.", dict(light="blue.600", dark="blue.250", hc="blue.800", floor="blue.700")),
     # status: the locked status palette of UX.TOKENS.STATUS (also written to tokens/status.json)
     "sem.status.conforms": ("Display state CONFORMS." + NOCOLOR + STATUS_NOTE % ("conforms", "conforms"), dict(light="azure.800", dark="azure.250", hc="azure.800", floor="azure.800")),
-    "sem.status.nonconforms": ("Display state NONCONFORMS." + NOCOLOR + STATUS_NOTE % ("nonconforms", "nonconforms"), dict(light="red.750", dark="orange.250", hc="red.700", floor="red.750")),
+    "sem.status.nonconforms": ("Display state NONCONFORMS." + NOCOLOR + STATUS_NOTE % ("nonconforms", "nonconforms"), dict(light="red.750", dark="amber.250", hc="red.700", floor="red.750")),
     "sem.status.indeterminate": ("Display state INDETERMINATE." + NOCOLOR + STATUS_NOTE % ("indeterminate", "indeterminate"), dict(light="yellow.950", dark="yellow.50", hc="yellow.950", floor="yellow.950")),
     "sem.status.not-decidable": ("Display state NOT_DECIDABLE." + NOCOLOR + STATUS_NOTE % ("not-decidable", "not-decidable"), dict(light="olive.950", dark="olive.50", hc="olive.950", floor="olive.950")),
     "sem.status.not-evaluated": ("Display state not evaluated." + NOCOLOR + STATUS_NOTE % ("not-evaluated", "not-evaluated"), dict(light="neutral.1000", dark="olive.100", hc="neutral.1000", floor="neutral.1000")),
-    "sem.status.stale": ("Display state stale." + NOCOLOR + STATUS_NOTE % ("stale", "stale"), dict(light="amber.800", dark="amber.250", hc="orange.800", floor="amber.800")),
+    "sem.status.stale": ("Display state stale." + NOCOLOR + STATUS_NOTE % ("stale", "stale"), dict(light="amber.800", dark="yellow.250", hc="orange.800", floor="amber.800")),
     # brand (the brand tier; brand-neutral defaults until OUTR.BRAND.GUIDE.VISUAL)
     "sem.brand.accent": ("Brand accent: primary buttons and selection. Brand tier.", dict(light="blue.600", dark="blue.250", hc="blue.800", floor="blue.700")),
     "sem.brand.accent-hover": ("Brand accent, hovered. Brand tier.", dict(light="blue.700", dark="blue.150", hc="blue.950", floor="blue.800")),

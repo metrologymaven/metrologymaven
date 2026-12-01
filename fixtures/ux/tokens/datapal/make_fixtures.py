@@ -674,12 +674,13 @@ LABELS = {
         1,
         ["PAL-DELTA " + TOL + " 10 over", "PAL-OOT " + TOL + " over", "PAL-CONTRAST " + TOL + " dark over"],
     ),
-    # Over-side PAL-OOT: over drawn in a mid-dark azure, near CONFORMS in light, hc and floor
-    # (dark's APCA-75 cyan is much brighter) and near the blue arm's steps.
+    # Over-side PAL-OOT: over drawn in a bright azure, near dark CONFORMS (#3ceeff, dE=18.45 < 20)
+    # and near the blue arm's in-range steps, while light/hc/floor CONFORMS are covered by
+    # oot-blue, claimed and delta-under.
     "oot-over": (
-        edit(CVD, set_key("over", "#2f7794")),
+        edit(CVD, set_key("over", "#009aee")),
         1,
-        ["PAL-OOT " + CVD + " over"] + ["PAL-OOT " + CVD + f" {t} over" for t in ("light", "hc", "floor")],
+        ["PAL-OOT " + CVD + " over", "PAL-OOT " + CVD + " dark over"],
     ),
     # PAL-UNIFORM: the blue-yellow map with a slow start (tiny steps in the blue channel only),
     # still strictly lighter at every sample.

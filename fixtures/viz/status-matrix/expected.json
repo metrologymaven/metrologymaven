@@ -166,7 +166,7 @@
       }
     },
     "status-only": {
-      "color": "#f8dc00",
+      "color": "#f8d700",
       "format": "status-render@1",
       "glyph": "state.stale",
       "interpretation": null,
@@ -193,7 +193,7 @@
       "theme": "hc"
     },
     {
-      "digest": "sha256:54c341de6c81162f1c8407ccefbff7c77a3a10efc147176340046ed95346b987",
+      "digest": "sha256:18de2d63dbd01de00ff78bbfedc8b6d4e9f5d3c7fc756eb932696e0f5af23212",
       "provenance": "suggested",
       "state": "stale",
       "theme": "dark"
@@ -212,7 +212,7 @@
       "not-decidable": "#f6fae1",
       "not-evaluated": "#ebf1d1",
       "over-tolerance": "#8b5f57",
-      "stale": "#f8dc00",
+      "stale": "#f8d700",
       "under-tolerance": "#7c6d45"
     },
     "floor": {
@@ -3277,7 +3277,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#f8dc00",
+        "color": "#f8d700",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3385,7 +3385,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#f8dc00",
+        "color": "#f8d700",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3498,7 +3498,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#f8dc00",
+        "color": "#f8d700",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3626,7 +3626,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#f8dc00",
+        "color": "#f8d700",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3754,7 +3754,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#f8dc00",
+        "color": "#f8d700",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,

@@ -199,9 +199,7 @@
       "baseline": null,
       "exit": 1,
       "findings": [
-        "PAL-OOT pal.step.cvd@1 floor over",
-        "PAL-OOT pal.step.cvd@1 hc over",
-        "PAL-OOT pal.step.cvd@1 light over",
+        "PAL-OOT pal.step.cvd@1 dark over",
         "PAL-OOT pal.step.cvd@1 over"
       ]
     },

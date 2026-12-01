@@ -380,21 +380,21 @@
       },
       {
         "bg": "sem.surface.base",
-        "ratio": 12.232698106,
+        "ratio": 11.817322223,
         "required": 4.5,
         "state": "stale",
         "theme": "dark"
       },
       {
         "bg": "sem.surface.raised",
-        "ratio": 9.735434341,
+        "ratio": 9.404856033,
         "required": 4.5,
         "state": "stale",
         "theme": "dark"
       },
       {
         "bg": "sem.surface.sunken",
-        "ratio": 15.228571549,
+        "ratio": 14.711467203,
         "required": 4.5,
         "state": "stale",
         "theme": "dark"
@@ -875,25 +875,25 @@
         "vision": "tritanopia"
       },
       {
-        "de2000": 45.621414453,
+        "de2000": 45.779390596,
         "state": "stale",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 42.80390477,
+        "de2000": 42.748146532,
         "state": "stale",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 49.484802592,
+        "de2000": 49.354044092,
         "state": "stale",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 43.220532845,
+        "de2000": 44.954337826,
         "state": "stale",
         "theme": "dark",
         "vision": "tritanopia"
@@ -1216,8 +1216,8 @@
         "theme": "dark"
       },
       {
-        "chroma": 0.185058187,
-        "hue": 99.964116,
+        "chroma": 0.181863284,
+        "hue": 97.905902,
         "state": "stale",
         "theme": "dark"
       },
@@ -1496,28 +1496,28 @@
         "vision": "tritanopia"
       },
       {
-        "de2000": 22.997479707,
+        "de2000": 23.117096532,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 22.987634556,
+        "de2000": 23.109627631,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 22.236434848,
+        "de2000": 22.312279471,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 14.138248042,
+        "de2000": 15.510557015,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
@@ -1552,28 +1552,28 @@
         "vision": "tritanopia"
       },
       {
-        "de2000": 24.90070375,
+        "de2000": 25.155472272,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 24.095248968,
+        "de2000": 24.224901336,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 23.655225639,
+        "de2000": 23.725079416,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 18.224439022,
+        "de2000": 19.601793635,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
@@ -1608,28 +1608,28 @@
         "vision": "tritanopia"
       },
       {
-        "de2000": 23.344379496,
+        "de2000": 23.610914301,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 21.976664912,
+        "de2000": 22.035875495,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 21.819085082,
+        "de2000": 21.828836758,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 18.130288699,
+        "de2000": 19.495587743,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
@@ -1979,7 +1979,7 @@
         "nonconforms": "#ffcb93",
         "not-decidable": "#f6fae1",
         "not-evaluated": "#ebf1d1",
-        "stale": "#f8dc00"
+        "stale": "#f8d700"
       },
       "floor": {
         "conforms": "#004b61",
