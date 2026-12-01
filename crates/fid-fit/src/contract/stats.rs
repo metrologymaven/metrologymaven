@@ -155,26 +155,31 @@ fn finish_norm2(s_sum: f64, e: i32) -> Result<f64, FitError> {
     }
 }
 
+/// Stack depth for `TreeReducer<M>`: `max_depth(blocks) = floor(log2(blocks - 1)) + 2`, so 64
+/// slots are panic-free by construction for every possible 64-bit `usize` slice length
+/// (`blocks <= usize::MAX / BLOCK + 1 <= 2^56`, `max_depth <= 57 < 64`).
+const TREE_STACK: usize = 64;
+
 /// Exact `O(log blocks)` streaming binary-tree reducer matching `fid_num::red`'s `left = count / 2`
 /// recursive split. Lets every pass process 4 full `BLOCK`-element chunks in lockstep (even when
 /// `blocks` splits into odd subtrees like `391 -> ... -> 3 + 3`) while combining all leaf pairs in
 /// 100% bit-identical binary-tree order.
 struct TreeReducer<const M: usize> {
-    counts: [usize; 32],
-    left_val: [[Pair; M]; 32],
-    has_left: [bool; 32],
+    counts: [usize; TREE_STACK],
+    left_val: [[Pair; M]; TREE_STACK],
+    has_left: [bool; TREE_STACK],
     depth: usize,
     result: [Pair; M],
 }
 
 impl<const M: usize> TreeReducer<M> {
     fn new(blocks: usize) -> Self {
-        let mut counts = [0usize; 32];
+        let mut counts = [0usize; TREE_STACK];
         counts[0] = blocks;
         Self {
             counts,
-            left_val: [[Pair { s: 0.0, c: 0.0 }; M]; 32],
-            has_left: [false; 32],
+            left_val: [[Pair { s: 0.0, c: 0.0 }; M]; TREE_STACK],
+            has_left: [false; TREE_STACK],
             depth: 1,
             result: [Pair { s: 0.0, c: 0.0 }; M],
         }

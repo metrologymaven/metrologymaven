@@ -85,7 +85,7 @@
 // `fixtures/fit/make_lin_fixtures.py`) term by term.
 #![allow(clippy::needless_range_loop)]
 
-use fid_num::la::{sym_eig, Mat};
+use fid_num::la::{sym_eig, Mat, MAX_DIM};
 use fid_num::{f, red, NumError};
 use fid_types::Determinism;
 
@@ -652,7 +652,13 @@ fn probe_scale_exp(xyz: &[f64], n: usize, c: V3) -> Option<i32> {
         return None;
     }
     let exp = exponent(rms);
-    if (-1022..=1022).contains(&exp) {
+    // `Centred::new` evaluates `red::norm2(&d)` before dividing by `sqrt(n)`, so unscaled
+    // `||d||_2 = sqrt(tr) * 2^exp` must stay strictly below `f64::MAX` to prevent both overflow
+    // and any 1-ULP boundary divergence against `red::norm2(&d)`. Because `PointsView::MAX_POINTS
+    // = 2^24` and Pass 2 certifies `rms_scaled < 2`, `tr < 4 * n <= 2^26` (`sqrt(tr) < 2^13`), so
+    // `exp <= 1008` guarantees `red::norm2(&d) < 2^1021 << f64::MAX` on both free-normal and
+    // fixed-normal paths at zero runtime cost.
+    if (-1022..=1008).contains(&exp) {
         Some(exp)
     } else {
         None
@@ -949,29 +955,40 @@ fn block_scatter_1(xyz: &[f64], c: V3, inv_s: f64) -> [Pair; 6] {
 
 /// Pass 2 four-block L1-transposed 6-way scatter (`24 KiB` in `tile.{qx,qy,qz}`): uses FastTwoSum
 /// on non-negative diagonals (`sxx, syy, szz`) once `s >= max(|q|)^2` and Knuth TwoSum on
-/// off-diagonals (`sxy, sxz, syz`), returning `[entry][block]` individual pairs for `TreeReducer`.
+/// off-diagonals (`sxy, sxz, syz`), returning `[entry][block]` individual pairs for `TreeReducer`
+/// plus the tile's `max |q|` across all 3 coordinates (reused from `mxv, myv, mzv`).
 #[inline(never)]
-fn block_scatter_4(xyz: &[f64], lo_pt: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> [[Pair; 4]; 6] {
+fn block_scatter_4(xyz: &[f64], lo_pt: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> ([[Pair; 4]; 6], f64) {
     deint_scale_4(xyz, lo_pt, c, inv_s, tile);
     let mxv = max_abs_tr(&tile.qx);
     let myv = max_abs_tr(&tile.qy);
     let mzv = max_abs_tr(&tile.qz);
-    [
+    let mxy = if mxv > myv { mxv } else { myv };
+    let tile_max = if mxy > mzv { mxy } else { mzv };
+    let pairs = [
         sq4_tr_fast(&tile.qx, mxv * mxv),
         sq4_tr_fast(&tile.qy, myv * myv),
         sq4_tr_fast(&tile.qz, mzv * mzv),
         dot4_tr(&tile.qx, &tile.qy),
         dot4_tr(&tile.qx, &tile.qz),
         dot4_tr(&tile.qy, &tile.qz),
-    ]
+    ];
+    (pairs, tile_max)
 }
 
-fn reduce_scatter(xyz: &[f64], n: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> [Pair; 6] {
+fn reduce_scatter(xyz: &[f64], n: usize, c: V3, inv_s: f64, tile: &mut Tile4) -> ([Pair; 6], f64) {
     let blocks = n.div_ceil(BLOCK);
     let mut red = TreeReducer::<6>::new(blocks);
+    // Max `|q_ij|` across the first `MAX_DIM = 4096` points (`tsqr` block 0). When `n > MAX_DIM`,
+    // `MAX_DIM = 4 * (4 * BLOCK)` is covered exactly by the first 4 tiles (`lo = 0, 1024, 2048,
+    // 3072`) with 4 scalar comparisons total across the entire fit.
+    let mut first_block_max = 0.0_f64;
     let mut lo = 0usize;
     while lo + 4 * BLOCK <= n {
-        let ps = block_scatter_4(xyz, lo, c, inv_s, tile);
+        let (ps, tile_max) = block_scatter_4(xyz, lo, c, inv_s, tile);
+        if lo < MAX_DIM && tile_max > first_block_max {
+            first_block_max = tile_max;
+        }
         for b in 0..4 {
             red.push([ps[0][b], ps[1][b], ps[2][b], ps[3][b], ps[4][b], ps[5][b]]);
         }
@@ -982,7 +999,7 @@ fn reduce_scatter(xyz: &[f64], n: usize, c: V3, inv_s: f64, tile: &mut Tile4) ->
         red.push(block_scatter_1(&xyz[3 * lo..3 * hi], c, inv_s));
         lo = hi;
     }
-    red.finish()
+    (red.finish(), first_block_max)
 }
 
 /// Pass 2 (fixed-normal variant): trace-only `sxx, syy, szz` to certify `exp` without off-diagonals.
@@ -1323,7 +1340,7 @@ impl Fit for PlaneLs {
         let inv_s = pow2(-exp);
         let s = pow2(exp);
 
-        // Single reusable 32 KiB L1-resident scratch tile shared across Pass 2 and Pass 3.
+        // Single reusable 40 KiB L1-resident scratch tile shared across Pass 2 and Pass 3.
         let mut tile = Tile4::new();
 
         // Pass 2 + eigensolve + Weyl rank certification.
@@ -1346,7 +1363,16 @@ impl Fit for PlaneLs {
                 (normalize_direction(f_dir)?, 0.0)
             }
             None => {
-                let sc = reduce_scatter(xyz, len, centroid, inv_s, &mut tile);
+                let (sc, first_block_max) = reduce_scatter(xyz, len, centroid, inv_s, &mut tile);
+                // Certify that `tsqr::<3>` (`MAX_DIM = 4096` row blocks) cannot reject any block
+                // with `LaError::Subnormal`. For `len <= MAX_DIM`, `rms_scaled >= 1` already
+                // guarantees `max |q| >= 1/sqrt(3) >> f64::MIN_POSITIVE`. For `len > MAX_DIM`,
+                // `first_block_max >= 4 * f64::MIN_POSITIVE` certifies block 0 passes `check_scale`
+                // and yields upper-triangular `R_0` with `max |R_0| >= (4 / sqrt(6)) * MIN_POSITIVE
+                // > 1.6 * MIN_POSITIVE`; monotonic `||R_k||_F` then certifies all later blocks.
+                if len > MAX_DIM && (first_block_max < 4.0 * f64::MIN_POSITIVE || !first_block_max.is_finite()) {
+                    return plane_ls_reference(pts, params, fixed);
+                }
                 let (Some(sxx), Some(syy), Some(szz), Some(sxy), Some(sxz), Some(syz)) = (
                     finish_pair_opt(sc[0]),
                     finish_pair_opt(sc[1]),
@@ -1366,13 +1392,15 @@ impl Fit for PlaneLs {
                     return plane_ls_reference(pts, params, fixed);
                 }
                 let s_mat = [[sxx, sxy, sxz], [sxy, syy, syz], [sxz, syz, szz]];
-                let (vals, vecs) = eig(&s_mat)?;
+                let Ok((vals, vecs)) = eig(&s_mat) else {
+                    return plane_ls_reference(pts, params, fixed);
+                };
                 // Weyl-certified rank >= 2 check MUST run before `eig_ratio` so `Collinear`
                 // retains exact priority over `IllConditioned`.
                 let l2 = vals[2];
                 let l1 = vals[1];
                 let rt = params.thresholds.rank_tol;
-                let delta = 1e-11 * l2;
+                let delta = 1e-10 * l2;
                 if !(l2 > 0.0 && l1 - delta > (rt * rt) * (l2 + delta)) {
                     return plane_ls_reference(pts, params, fixed);
                 }
@@ -1661,5 +1689,87 @@ mod tests {
         // Extreme cancellative coordinates near f64::MAX (exercises Knuth overflow fallback).
         let huge_cancel = vec![f64::MAX, 0.0, 0.0, -1.0e308, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 1.0, 0.0];
         check_plane_case("huge_cancellative", &huge_cancel, &params);
+    }
+
+    fn check_plane_case_expect_err(label: &str, xyz: &[f64], params: &FitParams, expected_err: &FitError) {
+        let pts_res = PointsView::new(xyz, None);
+        assert!(pts_res.is_ok(), "{label}: PointsView::new failed: {pts_res:?}");
+        check_plane_case(label, xyz, params);
+        if let Ok(pts) = pts_res {
+            let got = PlaneLs.fit(&pts, params, None);
+            assert_eq!(got.as_ref().err(), Some(expected_err), "{label}: expected exact error");
+        }
+    }
+
+    #[test]
+    fn plane_ls_fast_matches_reference_on_norm2_overflow_boundary() {
+        let free = FitParams::new(Method::LeastSquares);
+        let mut fixed_z = FitParams::new(Method::LeastSquares);
+        fixed_z.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
+        let norm2_inf = FitError::Num(NumError::Infinite { op: "red.norm2", index: None });
+
+        // Exact minimum n = 5 planar reproducer (`a = 1.5 * 2^1022`): `rms < 2^1023` while
+        // `red::norm2(&d) = sqrt(18) * 2^1022 > f64::MAX` in `Centred::new`.
+        let s = f64::from_bits(((1023 + 1022) as u64) << 52);
+        let a = 1.5 * s;
+        let pts5 = [a, a, 0.0, -a, -a, 0.0, -a, a, 0.0, a, -a, 0.0, 0.0, 0.0, 0.0];
+        check_plane_case_expect_err("norm2_overflow_n5_free", &pts5, &free, &norm2_inf);
+        check_plane_case_expect_err("norm2_overflow_n5_fixed", &pts5, &fixed_z, &norm2_inf);
+
+        // n = 8 planar (`5e307`, free & fixed) and isotropic alternating (must report `Infinite`,
+        // not `IllConditioned`).
+        let v = 5.0e307;
+        let pts8_planar =
+            [v, v, 0.0, -v, -v, 0.0, -v, v, 0.0, v, -v, 0.0, v, v, 0.0, -v, -v, 0.0, -v, v, 0.0, v, -v, 0.0];
+        check_plane_case_expect_err("norm2_overflow_n8_planar_free", &pts8_planar, &free, &norm2_inf);
+        check_plane_case_expect_err("norm2_overflow_n8_planar_fixed", &pts8_planar, &fixed_z, &norm2_inf);
+
+        let pts8_iso = [v, v, v, -v, -v, -v, v, v, -v, -v, -v, v, v, -v, v, -v, v, -v, -v, v, v, v, -v, -v];
+        check_plane_case_expect_err("norm2_overflow_n8_iso_free", &pts8_iso, &free, &norm2_inf);
+
+        // n = 1024 planar (`5e306`, 4-block fast-path size, free & fixed).
+        let u = 5.0e306;
+        let mut pts1024 = Vec::with_capacity(3 * 1024);
+        for _ in 0..256 {
+            pts1024.extend_from_slice(&[u, u, 0.0, -u, -u, 0.0, -u, u, 0.0, u, -u, 0.0]);
+        }
+        check_plane_case_expect_err("norm2_overflow_n1024_free", &pts1024, &free, &norm2_inf);
+        check_plane_case_expect_err("norm2_overflow_n1024_fixed", &pts1024, &fixed_z, &norm2_inf);
+    }
+
+    #[test]
+    fn plane_ls_fast_matches_reference_on_tsqr_subnormal_blocks() {
+        assert_eq!(MAX_DIM % (4 * BLOCK), 0);
+        let free = FitParams::new(Method::LeastSquares);
+        let subnormal_err = FitError::Num(NumError::Domain { op: "la.qr", detail: "subnormal_input" });
+
+        // n = 4352 (`s = 32`): valid `PointsView` with zero subnormal inputs, yet `q[4095].z =
+        // f64::MIN_POSITIVE / 32` is subnormal in `tsqr` block 0 (`0..4096`).
+        let mut pts4352 = vec![0.0_f64; 3 * 4096];
+        pts4352[3 * 4095 + 2] = f64::MIN_POSITIVE;
+        for q in 0..64 {
+            let z0 = if q == 0 { -f64::MIN_POSITIVE } else { 0.0 };
+            pts4352.extend_from_slice(&[100.0, 100.0, z0, -100.0, -100.0, 0.0, -100.0, 100.0, 0.0, 100.0, -100.0, 0.0]);
+        }
+        check_plane_case_expect_err("tsqr_subnormal_n4352_s32", &pts4352, &free, &subnormal_err);
+
+        // n = 5120 (`s = 2`): `q[4095].z = f64::MIN_POSITIVE / 2` is subnormal in `tsqr` block 0.
+        let mut pts5120 = vec![0.0_f64; 3 * 4096];
+        pts5120[3 * 4095 + 2] = f64::MIN_POSITIVE;
+        for q in 0..256 {
+            let z0 = if q == 0 { -f64::MIN_POSITIVE } else { 0.0 };
+            pts5120.extend_from_slice(&[5.0, 5.0, z0, -5.0, -5.0, 0.0, -5.0, 5.0, 0.0, 5.0, -5.0, 0.0]);
+        }
+        check_plane_case_expect_err("tsqr_subnormal_n5120_s2", &pts5120, &free, &subnormal_err);
+
+        // n = 9213 (`s = 2`): all-zero `tsqr` block 0 (`first_block_max == 0.0`) followed by a
+        // subnormal-max `tsqr` block 1 (`4096..8189`), then normal plane points (`8189..9213`).
+        let mut pts9213 = vec![0.0_f64; 3 * 8189];
+        pts9213[3 * 8188 + 2] = f64::MIN_POSITIVE;
+        for q in 0..256 {
+            let z0 = if q == 0 { -f64::MIN_POSITIVE } else { 0.0 };
+            pts9213.extend_from_slice(&[5.0, 5.0, z0, -5.0, -5.0, 0.0, -5.0, 5.0, 0.0, 5.0, -5.0, 0.0]);
+        }
+        check_plane_case_expect_err("tsqr_subnormal_zero_block0_n9213_s2", &pts9213, &free, &subnormal_err);
     }
 }
