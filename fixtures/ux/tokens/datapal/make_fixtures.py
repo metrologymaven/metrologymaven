@@ -630,11 +630,12 @@ LABELS = {
     "lightness-cont": (edit(SEQ, swap(100, 101)), 1, ["PAL-LIGHTNESS " + SEQ]),
     # The second orange step nearly equal to the first.
     "delta": (edit(CVD, setcol(6, "#e9c197")), 1, ["PAL-DELTA " + CVD + " 5 6"]),
-    # Under-range drawn in the blue arm's colour: it is CONFORMS-like and next to the blue end.
+    # Under-range drawn in the blue arm's colour: it is CONFORMS-like in light/hc/floor and next to
+    # the blue end (dark CONFORMS is APCA-75 bright cyan, >30 dE2000 away).
     "oot-blue": (
         edit(CVD, set_key("under", "#2a76c3")),
         1,
-        ["PAL-OOT " + CVD + f" {t} under" for t in THEMES] + ["PAL-OOT " + CVD + " under"],
+        ["PAL-OOT " + CVD + f" {t} under" for t in ("light", "hc", "floor")] + ["PAL-OOT " + CVD + " under"],
     ),
     # Over-range too light to see on a white surface. A pale yellow is also an in-range colour (the
     # light end of seq-a) and near the dark theme's pale INDETERMINATE.
@@ -645,13 +646,13 @@ LABELS = {
         + ["PAL-OOT " + TOL + " over", "PAL-OOT " + TOL + " dark over"],
     ),
     # Under-range drawn in the claimed border colour of the light theme: too near the claimed
-    # roles of light and floor (the same values), and, like every magenta, under 20 from an azure
-    # CONFORMS once colour vision is simulated.
+    # roles of light and floor (the same values), and under 20 from the dark-azure CONFORMS of
+    # light/hc/floor once colour vision is simulated (dark CONFORMS is APCA-75 bright, >30 away).
     "claimed": (
         edit(SCVD, set_key("under", "#ab3f92")),
         1,
         ["PAL-CLAIMED " + SCVD + f" {t}" for t in ("light", "floor")]
-        + ["PAL-OOT " + SCVD + f" {t} under" for t in THEMES]
+        + ["PAL-OOT " + SCVD + f" {t} under" for t in ("light", "hc", "floor")]
         + ["PAL-OOT " + SCVD + " under"],
     ),
     # PAL-DELTA on a mirrored pair: the last orange step drawn in a dark blue like the first blue
@@ -671,16 +672,14 @@ LABELS = {
     "delta-over": (
         edit(TOL, set_key("over", "#882903")),
         1,
-        ["PAL-DELTA " + TOL + " 10 over", "PAL-OOT " + TOL + " over", "PAL-CONTRAST " + TOL + " dark over"]
-        # and near the dark neutral status colours of the light and floor themes.
-        + ["PAL-OOT " + TOL + f" {t} over" for t in ("light", "floor")],
+        ["PAL-DELTA " + TOL + " 10 over", "PAL-OOT " + TOL + " over", "PAL-CONTRAST " + TOL + " dark over"],
     ),
-    # Over-side PAL-OOT: over drawn in a mid azure, near CONFORMS in light, dark and floor (hc's is
-    # darker) and near the blue arm's steps.
+    # Over-side PAL-OOT: over drawn in a mid-dark azure, near CONFORMS in light, hc and floor
+    # (dark's APCA-75 cyan is much brighter) and near the blue arm's steps.
     "oot-over": (
-        edit(CVD, set_key("over", "#3d8fb0")),
+        edit(CVD, set_key("over", "#2f7794")),
         1,
-        ["PAL-OOT " + CVD + " over"] + ["PAL-OOT " + CVD + f" {t} over" for t in ("light", "dark", "floor")],
+        ["PAL-OOT " + CVD + " over"] + ["PAL-OOT " + CVD + f" {t} over" for t in ("light", "hc", "floor")],
     ),
     # PAL-UNIFORM: the blue-yellow map with a slow start (tiny steps in the blue channel only),
     # still strictly lighter at every sample.

@@ -8,7 +8,7 @@
     "sem.border.subtle": "{prim.color.neutral.700}",
     "sem.border.value.claimed": "{prim.color.magenta.800}",
     "sem.brand.accent": "{prim.color.blue.800}",
-    "sem.brand.accent-hover": "{prim.color.blue.900}",
+    "sem.brand.accent-hover": "{prim.color.blue.950}",
     "sem.brand.on-accent": "{prim.color.neutral.0}",
     "sem.brand.subtle": "{prim.color.blue.50}",
     "sem.focus.ring": "{prim.color.blue.800}",
@@ -29,7 +29,7 @@
     "sem.text.muted": "{prim.color.neutral.950}",
     "sem.text.primary": "{prim.color.neutral.1000}",
     "sem.text.secondary": "{prim.color.neutral.1000}",
-    "sem.text.value.claimed": "{prim.color.magenta.800}",
+    "sem.text.value.claimed": "{prim.color.magenta.900}",
     "sem.text.value.measured": "{prim.color.neutral.1000}"
   },
   "format": "fid-design-theme@1",

@@ -1265,7 +1265,7 @@
     "claimed_distances": [
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.294216218,
+        "de_ok": 0.357109056,
         "other": "sem.text.value.measured",
         "theme": "light"
       },
@@ -1295,19 +1295,19 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.234279143,
+        "de_ok": 0.263846014,
         "other": "sem.status.conforms",
         "theme": "light"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.316734343,
+        "de_ok": 0.368449852,
         "other": "sem.status.indeterminate",
         "theme": "light"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.14807775,
+        "de_ok": 0.17512426,
         "other": "sem.status.nonconforms",
         "theme": "light"
       },
@@ -1319,19 +1319,19 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.357109056,
+        "de_ok": 0.571015445,
         "other": "sem.status.not-evaluated",
         "theme": "light"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.19590599,
+        "de_ok": 0.256325111,
         "other": "sem.status.stale",
         "theme": "light"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.591265421,
+        "de_ok": 0.664503477,
         "other": "sem.text.value.measured",
         "theme": "light"
       },
@@ -1361,19 +1361,19 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.448189564,
+        "de_ok": 0.521828925,
         "other": "sem.status.conforms",
         "theme": "light"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.598281018,
+        "de_ok": 0.667919275,
         "other": "sem.status.indeterminate",
         "theme": "light"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.376070435,
+        "de_ok": 0.467417227,
         "other": "sem.status.nonconforms",
         "theme": "light"
       },
@@ -1385,79 +1385,79 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.664503477,
+        "de_ok": 0.893889881,
         "other": "sem.status.not-evaluated",
         "theme": "light"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.441714112,
+        "de_ok": 0.520133853,
         "other": "sem.status.stale",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.231408651,
+        "de_ok": 0.109551654,
         "other": "sem.text.value.measured",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.226104451,
+        "de_ok": 0.293691963,
         "other": "sem.brand.accent",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.209823728,
+        "de_ok": 0.231787195,
         "other": "sem.brand.accent-hover",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.560390031,
+        "de_ok": 0.700038832,
         "other": "sem.brand.on-accent",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.535637112,
+        "de_ok": 0.674692563,
         "other": "sem.brand.subtle",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.217643636,
+        "de_ok": 0.151412743,
         "other": "sem.status.conforms",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.259019837,
+        "de_ok": 0.129187245,
         "other": "sem.status.indeterminate",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.167027715,
+        "de_ok": 0.197421684,
         "other": "sem.status.nonconforms",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.304305964,
+        "de_ok": 0.131853697,
         "other": "sem.status.not-decidable",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.287598386,
+        "de_ok": 0.315482781,
         "other": "sem.status.not-evaluated",
         "theme": "light"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.176901718,
+        "de_ok": 0.147162409,
         "other": "sem.status.stale",
         "theme": "light"
       },
@@ -1469,19 +1469,19 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.200003029,
+        "de_ok": 0.232980853,
         "other": "sem.brand.accent",
         "theme": "dark"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.20156866,
+        "de_ok": 0.248007075,
         "other": "sem.brand.accent-hover",
         "theme": "dark"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.517346778,
+        "de_ok": 0.739391062,
         "other": "sem.brand.on-accent",
         "theme": "dark"
       },
@@ -1493,19 +1493,19 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.255444853,
+        "de_ok": 0.319836846,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.273210378,
+        "de_ok": 0.317346059,
         "other": "sem.status.indeterminate",
         "theme": "dark"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.13981773,
+        "de_ok": 0.248274739,
         "other": "sem.status.nonconforms",
         "theme": "dark"
       },
@@ -1517,13 +1517,13 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.306513433,
+        "de_ok": 0.30338137,
         "other": "sem.status.not-evaluated",
         "theme": "dark"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.204240435,
+        "de_ok": 0.353865379,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -1535,19 +1535,19 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.518842776,
+        "de_ok": 0.556302527,
         "other": "sem.brand.accent",
         "theme": "dark"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.441739647,
+        "de_ok": 0.59199342,
         "other": "sem.brand.accent-hover",
         "theme": "dark"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.109551654,
+        "de_ok": 0.315482781,
         "other": "sem.brand.on-accent",
         "theme": "dark"
       },
@@ -1559,19 +1559,19 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.453537206,
+        "de_ok": 0.601008919,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.60035413,
+        "de_ok": 0.677630188,
         "other": "sem.status.indeterminate",
         "theme": "dark"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.436670271,
+        "de_ok": 0.583822158,
         "other": "sem.status.nonconforms",
         "theme": "dark"
       },
@@ -1583,79 +1583,79 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.675409429,
+        "de_ok": 0.651058979,
         "other": "sem.status.not-evaluated",
         "theme": "dark"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.4471543,
+        "de_ok": 0.632210082,
         "other": "sem.status.stale",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.116623161,
+        "de_ok": 0.137499387,
         "other": "sem.text.value.measured",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.137755134,
+        "de_ok": 0.132204517,
         "other": "sem.brand.accent",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.230165781,
+        "de_ok": 0.113522922,
         "other": "sem.brand.accent-hover",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.664503477,
+        "de_ok": 0.891407979,
         "other": "sem.brand.on-accent",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.665359362,
+        "de_ok": 0.662309928,
         "other": "sem.brand.subtle",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.250791667,
+        "de_ok": 0.213669429,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.131052362,
+        "de_ok": 0.158285669,
         "other": "sem.status.indeterminate",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.216195189,
+        "de_ok": 0.152588059,
         "other": "sem.status.nonconforms",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.136060168,
+        "de_ok": 0.161084514,
         "other": "sem.status.not-decidable",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.116623161,
+        "de_ok": 0.154669443,
         "other": "sem.status.not-evaluated",
         "theme": "dark"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.238421169,
+        "de_ok": 0.267116978,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -1673,7 +1673,7 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.156707558,
+        "de_ok": 0.1978157,
         "other": "sem.brand.accent-hover",
         "theme": "hc"
       },
@@ -1739,7 +1739,7 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.594687497,
+        "de_ok": 0.665359362,
         "other": "sem.brand.accent-hover",
         "theme": "hc"
       },
@@ -1793,67 +1793,67 @@
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.404488288,
+        "de_ok": 0.315482781,
         "other": "sem.text.value.measured",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.156098245,
+        "de_ok": 0.155205563,
         "other": "sem.brand.accent",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.156707558,
+        "de_ok": 0.112280726,
         "other": "sem.brand.accent-hover",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.627516634,
+        "de_ok": 0.700038832,
         "other": "sem.brand.on-accent",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.602323607,
+        "de_ok": 0.674692563,
         "other": "sem.brand.subtle",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.16672141,
+        "de_ok": 0.151412743,
         "other": "sem.status.conforms",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.213031897,
+        "de_ok": 0.129187245,
         "other": "sem.status.indeterminate",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.159057687,
+        "de_ok": 0.215484246,
         "other": "sem.status.nonconforms",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.21595576,
+        "de_ok": 0.131853697,
         "other": "sem.status.not-decidable",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.404488288,
+        "de_ok": 0.315482781,
         "other": "sem.status.not-evaluated",
         "theme": "hc"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.135767557,
+        "de_ok": 0.135655938,
         "other": "sem.status.stale",
         "theme": "hc"
       },
@@ -1889,19 +1889,19 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.217643636,
+        "de_ok": 0.221987605,
         "other": "sem.status.conforms",
         "theme": "floor"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.259019837,
+        "de_ok": 0.301320371,
         "other": "sem.status.indeterminate",
         "theme": "floor"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.167027715,
+        "de_ok": 0.143296271,
         "other": "sem.status.nonconforms",
         "theme": "floor"
       },
@@ -1913,13 +1913,13 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.287598386,
+        "de_ok": 0.494376336,
         "other": "sem.status.not-evaluated",
         "theme": "floor"
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.176901718,
+        "de_ok": 0.2129536,
         "other": "sem.status.stale",
         "theme": "floor"
       },
@@ -1955,19 +1955,19 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.448189564,
+        "de_ok": 0.521828925,
         "other": "sem.status.conforms",
         "theme": "floor"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.598281018,
+        "de_ok": 0.667919275,
         "other": "sem.status.indeterminate",
         "theme": "floor"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.376070435,
+        "de_ok": 0.467417227,
         "other": "sem.status.nonconforms",
         "theme": "floor"
       },
@@ -1979,79 +1979,79 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.664503477,
+        "de_ok": 0.893889881,
         "other": "sem.status.not-evaluated",
         "theme": "floor"
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.441714112,
+        "de_ok": 0.520133853,
         "other": "sem.status.stale",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.287598386,
+        "de_ok": 0.109551654,
         "other": "sem.text.value.measured",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.209823728,
+        "de_ok": 0.231787195,
         "other": "sem.brand.accent",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.202908376,
+        "de_ok": 0.155205563,
         "other": "sem.brand.accent-hover",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.560390031,
+        "de_ok": 0.700038832,
         "other": "sem.brand.on-accent",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.535637112,
+        "de_ok": 0.674692563,
         "other": "sem.brand.subtle",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.217643636,
+        "de_ok": 0.151412743,
         "other": "sem.status.conforms",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.259019837,
+        "de_ok": 0.129187245,
         "other": "sem.status.indeterminate",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.167027715,
+        "de_ok": 0.197421684,
         "other": "sem.status.nonconforms",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.304305964,
+        "de_ok": 0.131853697,
         "other": "sem.status.not-decidable",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.287598386,
+        "de_ok": 0.315482781,
         "other": "sem.status.not-evaluated",
         "theme": "floor"
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.176901718,
+        "de_ok": 0.147162409,
         "other": "sem.status.stale",
         "theme": "floor"
       }
@@ -2100,7 +2100,7 @@
     },
     "exit": 0,
     "findings": [],
-    "min_margin": 0.158677,
+    "min_margin": 0.174921,
     "pairs": [
       {
         "bg": "sem.surface.base",
@@ -2273,7 +2273,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.conforms",
-        "ratio": 6.804908449,
+        "ratio": 9.637252446,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2281,7 +2281,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.conforms",
-        "ratio": 6.336572558,
+        "ratio": 8.973985446,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2289,7 +2289,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.conforms",
-        "ratio": 5.801787931,
+        "ratio": 8.216612369,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2297,7 +2297,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.indeterminate",
-        "ratio": 13.4205074,
+        "ratio": 16.848632883,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2305,7 +2305,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.indeterminate",
-        "ratio": 12.496864512,
+        "ratio": 15.68905527,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2313,7 +2313,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.indeterminate",
-        "ratio": 11.442172727,
+        "ratio": 14.364953717,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2321,7 +2321,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.nonconforms",
-        "ratio": 5.464155868,
+        "ratio": 8.386179334,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2329,7 +2329,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.nonconforms",
-        "ratio": 5.088094922,
+        "ratio": 7.809015247,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2337,7 +2337,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.nonconforms",
-        "ratio": 4.658677454,
+        "ratio": 7.149961593,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2369,7 +2369,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.not-evaluated",
-        "ratio": 16.868729901,
+        "ratio": 21.0,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2377,7 +2377,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.not-evaluated",
-        "ratio": 15.707769146,
+        "ratio": 19.554711825,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2385,7 +2385,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.not-evaluated",
-        "ratio": 14.382088207,
+        "ratio": 17.90436234,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2393,7 +2393,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.stale",
-        "ratio": 7.255450706,
+        "ratio": 9.941644039,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2401,7 +2401,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.stale",
-        "ratio": 6.756107034,
+        "ratio": 9.257427821,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2409,7 +2409,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.stale",
-        "ratio": 6.185915161,
+        "ratio": 8.476133197,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2425,7 +2425,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.text.link",
-        "ratio": 6.63905168,
+        "ratio": 9.21813627,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2433,7 +2433,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.link",
-        "ratio": 7.141048769,
+        "ratio": 9.915145088,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2441,7 +2441,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.link",
-        "ratio": 6.64957861,
+        "ratio": 9.232752615,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2449,7 +2449,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.link",
-        "ratio": 6.088377364,
+        "ratio": 8.453540491,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2457,86 +2457,6 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.muted",
-        "ratio": 6.972012499,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.surface.raised",
-        "fg": "sem.text.muted",
-        "ratio": 6.492175964,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.surface.sunken",
-        "fg": "sem.text.muted",
-        "ratio": 5.944258953,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.agent.surface",
-        "fg": "sem.text.primary",
-        "ratio": 12.620757996,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.brand.subtle",
-        "fg": "sem.text.primary",
-        "ratio": 12.481291005,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.surface.base",
-        "fg": "sem.text.primary",
-        "ratio": 13.425035992,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.surface.raised",
-        "fg": "sem.text.primary",
-        "ratio": 12.501081432,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.surface.sunken",
-        "fg": "sem.text.primary",
-        "ratio": 11.446033754,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.surface.value.claimed",
-        "fg": "sem.text.primary",
-        "ratio": 9.361887802,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.brand.subtle",
-        "fg": "sem.text.secondary",
-        "ratio": 9.118756728,
-        "required": 4.5,
-        "tag": "text",
-        "theme": "light"
-      },
-      {
-        "bg": "sem.surface.base",
-        "fg": "sem.text.secondary",
         "ratio": 9.808251184,
         "required": 4.5,
         "tag": "text",
@@ -2544,7 +2464,7 @@
       },
       {
         "bg": "sem.surface.raised",
-        "fg": "sem.text.secondary",
+        "fg": "sem.text.muted",
         "ratio": 9.133215496,
         "required": 4.5,
         "tag": "text",
@@ -2552,63 +2472,71 @@
       },
       {
         "bg": "sem.surface.sunken",
-        "fg": "sem.text.secondary",
+        "fg": "sem.text.muted",
         "ratio": 8.362403958,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
       },
       {
-        "bg": "sem.surface.value.claimed",
-        "fg": "sem.text.secondary",
-        "ratio": 6.839739362,
+        "bg": "sem.agent.surface",
+        "fg": "sem.text.primary",
+        "ratio": 15.858144283,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
       },
       {
         "bg": "sem.brand.subtle",
-        "fg": "sem.text.value.claimed",
-        "ratio": 7.127541781,
+        "fg": "sem.text.primary",
+        "ratio": 15.68290222,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
       },
       {
         "bg": "sem.surface.base",
-        "fg": "sem.text.value.claimed",
-        "ratio": 7.666474959,
+        "fg": "sem.text.primary",
+        "ratio": 16.868729901,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
       },
       {
         "bg": "sem.surface.raised",
-        "fg": "sem.text.value.claimed",
-        "ratio": 7.138843264,
+        "fg": "sem.text.primary",
+        "ratio": 15.707769146,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
       },
       {
         "bg": "sem.surface.sunken",
-        "fg": "sem.text.value.claimed",
-        "ratio": 6.536349788,
+        "fg": "sem.text.primary",
+        "ratio": 14.382088207,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
       },
       {
         "bg": "sem.surface.value.claimed",
-        "fg": "sem.text.value.claimed",
-        "ratio": 5.346181451,
+        "fg": "sem.text.primary",
+        "ratio": 11.763332089,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.brand.subtle",
+        "fg": "sem.text.secondary",
+        "ratio": 12.481291005,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
       },
       {
         "bg": "sem.surface.base",
-        "fg": "sem.text.value.measured",
+        "fg": "sem.text.secondary",
         "ratio": 13.425035992,
         "required": 4.5,
         "tag": "text",
@@ -2616,7 +2544,7 @@
       },
       {
         "bg": "sem.surface.raised",
-        "fg": "sem.text.value.measured",
+        "fg": "sem.text.secondary",
         "ratio": 12.501081432,
         "required": 4.5,
         "tag": "text",
@@ -2624,8 +2552,80 @@
       },
       {
         "bg": "sem.surface.sunken",
-        "fg": "sem.text.value.measured",
+        "fg": "sem.text.secondary",
         "ratio": 11.446033754,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.value.claimed",
+        "fg": "sem.text.secondary",
+        "ratio": 9.361887802,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.brand.subtle",
+        "fg": "sem.text.value.claimed",
+        "ratio": 12.937954974,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.base",
+        "fg": "sem.text.value.claimed",
+        "ratio": 13.916229589,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.raised",
+        "fg": "sem.text.value.claimed",
+        "ratio": 12.95846949,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.sunken",
+        "fg": "sem.text.value.claimed",
+        "ratio": 11.864819855,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.value.claimed",
+        "fg": "sem.text.value.claimed",
+        "ratio": 9.704419423,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.base",
+        "fg": "sem.text.value.measured",
+        "ratio": 16.868729901,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.raised",
+        "fg": "sem.text.value.measured",
+        "ratio": 15.707769146,
+        "required": 4.5,
+        "tag": "text",
+        "theme": "light"
+      },
+      {
+        "bg": "sem.surface.sunken",
+        "fg": "sem.text.value.measured",
+        "ratio": 14.382088207,
         "required": 4.5,
         "tag": "text",
         "theme": "light"
@@ -2713,7 +2713,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.brand.accent",
-        "ratio": 9.369074631,
+        "ratio": 10.695749546,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2721,7 +2721,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.brand.accent",
-        "ratio": 7.456409871,
+        "ratio": 8.512248608,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2729,7 +2729,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.brand.accent",
-        "ratio": 11.663626628,
+        "ratio": 13.315213521,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2737,7 +2737,7 @@
       {
         "bg": "sem.brand.accent",
         "fg": "sem.brand.on-accent",
-        "ratio": 9.369074631,
+        "ratio": 13.315213521,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2745,7 +2745,7 @@
       {
         "bg": "sem.brand.accent-hover",
         "fg": "sem.brand.on-accent",
-        "ratio": 6.720998447,
+        "ratio": 15.086891141,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2753,7 +2753,7 @@
       {
         "bg": "sem.agent.surface",
         "fg": "sem.focus.ring",
-        "ratio": 9.28993198,
+        "ratio": 10.605400177,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2761,7 +2761,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.focus.ring",
-        "ratio": 9.389037293,
+        "ratio": 10.71853895,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2769,7 +2769,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.focus.ring",
-        "ratio": 9.369074631,
+        "ratio": 10.695749546,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2777,7 +2777,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.focus.ring",
-        "ratio": 7.456409871,
+        "ratio": 8.512248608,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2785,7 +2785,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.focus.ring",
-        "ratio": 11.663626628,
+        "ratio": 13.315213521,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2793,7 +2793,7 @@
       {
         "bg": "sem.surface.value.claimed",
         "fg": "sem.focus.ring",
-        "ratio": 7.729224095,
+        "ratio": 8.823693733,
         "required": 3.0,
         "tag": "non-text",
         "theme": "dark"
@@ -2801,7 +2801,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.conforms",
-        "ratio": 7.012440816,
+        "ratio": 11.941410853,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2809,7 +2809,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.conforms",
-        "ratio": 5.580874844,
+        "ratio": 9.503612391,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2817,7 +2817,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.conforms",
-        "ratio": 8.729836686,
+        "ratio": 14.865946008,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2825,7 +2825,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.indeterminate",
-        "ratio": 12.17758506,
+        "ratio": 15.697049177,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2833,7 +2833,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.indeterminate",
-        "ratio": 9.691572436,
+        "ratio": 12.492549909,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2841,7 +2841,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.indeterminate",
-        "ratio": 15.159960931,
+        "ratio": 19.541366461,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2849,7 +2849,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.nonconforms",
-        "ratio": 6.316061897,
+        "ratio": 11.419078819,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2857,7 +2857,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.nonconforms",
-        "ratio": 5.026659316,
+        "ratio": 9.087912667,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2865,7 +2865,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.nonconforms",
-        "ratio": 7.862909693,
+        "ratio": 14.215691199,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2897,7 +2897,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.not-evaluated",
-        "ratio": 15.707769146,
+        "ratio": 14.48722042,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2905,7 +2905,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.not-evaluated",
-        "ratio": 12.501081432,
+        "ratio": 11.529703582,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2913,7 +2913,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.not-evaluated",
-        "ratio": 19.554711825,
+        "ratio": 18.035242167,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2921,7 +2921,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.stale",
-        "ratio": 6.426828901,
+        "ratio": 12.232698106,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2929,7 +2929,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.stale",
-        "ratio": 5.114813612,
+        "ratio": 9.735434341,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2937,7 +2937,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.stale",
-        "ratio": 8.000804312,
+        "ratio": 15.228571549,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2953,7 +2953,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.text.link",
-        "ratio": 9.389037293,
+        "ratio": 12.141123157,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2961,7 +2961,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.link",
-        "ratio": 9.369074631,
+        "ratio": 12.115309101,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2969,7 +2969,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.link",
-        "ratio": 7.456409871,
+        "ratio": 9.642009902,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2977,7 +2977,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.link",
-        "ratio": 11.663626628,
+        "ratio": 15.082433154,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2985,7 +2985,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.muted",
-        "ratio": 9.318194068,
+        "ratio": 12.14382736,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2993,7 +2993,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.muted",
-        "ratio": 7.415916402,
+        "ratio": 9.664706255,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3001,7 +3001,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.muted",
-        "ratio": 11.600285059,
+        "ratio": 15.117935734,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3057,7 +3057,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.text.secondary",
-        "ratio": 12.16970218,
+        "ratio": 14.412732084,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3065,7 +3065,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.secondary",
-        "ratio": 12.14382736,
+        "ratio": 14.382088207,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3073,7 +3073,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.secondary",
-        "ratio": 9.664706255,
+        "ratio": 11.446033754,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3081,7 +3081,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.secondary",
-        "ratio": 15.117935734,
+        "ratio": 17.90436234,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3089,7 +3089,7 @@
       {
         "bg": "sem.surface.value.claimed",
         "fg": "sem.text.secondary",
-        "ratio": 10.018317361,
+        "ratio": 11.864819855,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3097,7 +3097,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.text.value.claimed",
-        "ratio": 11.788396189,
+        "ratio": 11.509952872,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3105,7 +3105,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.value.claimed",
-        "ratio": 11.763332089,
+        "ratio": 11.485480789,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3113,7 +3113,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.value.claimed",
-        "ratio": 9.361887802,
+        "ratio": 9.140758901,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3121,7 +3121,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.value.claimed",
-        "ratio": 14.644254507,
+        "ratio": 14.298355478,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3129,7 +3129,7 @@
       {
         "bg": "sem.surface.value.claimed",
         "fg": "sem.text.value.claimed",
-        "ratio": 9.704419423,
+        "ratio": 9.475199884,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -3273,7 +3273,7 @@
       {
         "bg": "sem.brand.accent-hover",
         "fg": "sem.brand.on-accent",
-        "ratio": 13.505520918,
+        "ratio": 16.904672058,
         "required": 7.0,
         "tag": "text",
         "theme": "hc"
@@ -3625,7 +3625,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.text.value.claimed",
-        "ratio": 9.754035261,
+        "ratio": 12.937954974,
         "required": 7.0,
         "tag": "text",
         "theme": "hc"
@@ -3633,7 +3633,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.value.claimed",
-        "ratio": 10.491564887,
+        "ratio": 13.916229589,
         "required": 7.0,
         "tag": "text",
         "theme": "hc"
@@ -3641,7 +3641,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.value.claimed",
-        "ratio": 10.491564887,
+        "ratio": 13.916229589,
         "required": 7.0,
         "tag": "text",
         "theme": "hc"
@@ -3649,7 +3649,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.value.claimed",
-        "ratio": 9.769501331,
+        "ratio": 12.95846949,
         "required": 7.0,
         "tag": "text",
         "theme": "hc"
@@ -3657,7 +3657,7 @@
       {
         "bg": "sem.surface.value.claimed",
         "fg": "sem.text.value.claimed",
-        "ratio": 7.316245066,
+        "ratio": 9.704419423,
         "required": 7.0,
         "tag": "text",
         "theme": "hc"
@@ -3857,7 +3857,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.conforms",
-        "ratio": 6.804908449,
+        "ratio": 9.637252446,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3865,7 +3865,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.conforms",
-        "ratio": 6.336572558,
+        "ratio": 8.973985446,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3873,7 +3873,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.conforms",
-        "ratio": 5.801787931,
+        "ratio": 8.216612369,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3881,7 +3881,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.indeterminate",
-        "ratio": 13.4205074,
+        "ratio": 16.848632883,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3889,7 +3889,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.indeterminate",
-        "ratio": 12.496864512,
+        "ratio": 15.68905527,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3897,7 +3897,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.indeterminate",
-        "ratio": 11.442172727,
+        "ratio": 14.364953717,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3905,7 +3905,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.nonconforms",
-        "ratio": 5.464155868,
+        "ratio": 8.386179334,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3913,7 +3913,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.nonconforms",
-        "ratio": 5.088094922,
+        "ratio": 7.809015247,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3921,7 +3921,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.nonconforms",
-        "ratio": 4.658677454,
+        "ratio": 7.149961593,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3953,7 +3953,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.not-evaluated",
-        "ratio": 16.868729901,
+        "ratio": 21.0,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3961,7 +3961,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.not-evaluated",
-        "ratio": 15.707769146,
+        "ratio": 19.554711825,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3969,7 +3969,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.not-evaluated",
-        "ratio": 14.382088207,
+        "ratio": 17.90436234,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3977,7 +3977,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.stale",
-        "ratio": 7.255450706,
+        "ratio": 9.941644039,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3985,7 +3985,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.stale",
-        "ratio": 6.756107034,
+        "ratio": 9.257427821,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -3993,7 +3993,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.stale",
-        "ratio": 6.185915161,
+        "ratio": 8.476133197,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4041,7 +4041,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.muted",
-        "ratio": 6.972012499,
+        "ratio": 9.808251184,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4049,7 +4049,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.muted",
-        "ratio": 6.492175964,
+        "ratio": 9.133215496,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4057,7 +4057,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.muted",
-        "ratio": 5.944258953,
+        "ratio": 8.362403958,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4113,7 +4113,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.text.secondary",
-        "ratio": 9.118756728,
+        "ratio": 12.481291005,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4121,7 +4121,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.secondary",
-        "ratio": 9.808251184,
+        "ratio": 13.425035992,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4129,7 +4129,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.secondary",
-        "ratio": 9.133215496,
+        "ratio": 12.501081432,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4137,7 +4137,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.secondary",
-        "ratio": 8.362403958,
+        "ratio": 11.446033754,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4145,7 +4145,7 @@
       {
         "bg": "sem.surface.value.claimed",
         "fg": "sem.text.secondary",
-        "ratio": 6.839739362,
+        "ratio": 9.361887802,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4153,7 +4153,7 @@
       {
         "bg": "sem.brand.subtle",
         "fg": "sem.text.value.claimed",
-        "ratio": 7.127541781,
+        "ratio": 12.937954974,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4161,7 +4161,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.text.value.claimed",
-        "ratio": 7.666474959,
+        "ratio": 13.916229589,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4169,7 +4169,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.text.value.claimed",
-        "ratio": 7.138843264,
+        "ratio": 12.95846949,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4177,7 +4177,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.text.value.claimed",
-        "ratio": 6.536349788,
+        "ratio": 11.864819855,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4185,7 +4185,7 @@
       {
         "bg": "sem.surface.value.claimed",
         "fg": "sem.text.value.claimed",
-        "ratio": 5.346181451,
+        "ratio": 9.704419423,
         "required": 4.5,
         "tag": "text",
         "theme": "floor"
@@ -4217,23 +4217,23 @@
     ],
     "values": {
       "dark": {
-        "comp.button.bg.primary": "#9cc3ff",
-        "comp.button.bg.primary-hover": "#6aa4ff",
+        "comp.button.bg.primary": "#9ed4ff",
+        "comp.button.bg.primary-hover": "#badfff",
         "comp.button.border.secondary": "#9fa5ad",
-        "comp.button.fg.primary": "#1c1d1f",
+        "comp.button.fg.primary": "#000000",
         "comp.button.fg.secondary": "#f5f7f9",
         "comp.input.bg.default": "#1c1d1f",
         "comp.input.border.default": "#9fa5ad",
-        "comp.input.border.focus": "#9cc3ff",
+        "comp.input.border.focus": "#9ed4ff",
         "comp.input.fg.default": "#f5f7f9",
-        "comp.input.fg.placeholder": "#bcc1c8",
+        "comp.input.fg.placeholder": "#d8dbdf",
         "comp.table.bg.header": "#000000",
         "comp.table.bg.selected": "#111d30",
         "comp.table.border.row": "#404449",
-        "comp.table.fg.header": "#d8dbdf",
+        "comp.table.fg.header": "#ebedf0",
         "comp.value.bg.claimed": "#481c3d",
         "comp.value.border.claimed": "#e676c9",
-        "comp.value.fg.claimed": "#ffc7ed",
+        "comp.value.fg.claimed": "#ffc1fd",
         "comp.value.fg.measured": "#f5f7f9",
         "sem.agent.accent": "#41b9b5",
         "sem.agent.surface": "#0d2120",
@@ -4241,28 +4241,28 @@
         "sem.border.strong": "#9fa5ad",
         "sem.border.subtle": "#404449",
         "sem.border.value.claimed": "#e676c9",
-        "sem.brand.accent": "#9cc3ff",
-        "sem.brand.accent-hover": "#6aa4ff",
-        "sem.brand.on-accent": "#1c1d1f",
+        "sem.brand.accent": "#9ed4ff",
+        "sem.brand.accent-hover": "#badfff",
+        "sem.brand.on-accent": "#000000",
         "sem.brand.subtle": "#111d30",
-        "sem.focus.ring": "#9cc3ff",
-        "sem.status.conforms": "#00b5e4",
-        "sem.status.indeterminate": "#eadba3",
-        "sem.status.nonconforms": "#ff7269",
+        "sem.focus.ring": "#9ed4ff",
+        "sem.status.conforms": "#3ceeff",
+        "sem.status.indeterminate": "#fef7db",
+        "sem.status.nonconforms": "#ffcb93",
         "sem.status.not-decidable": "#f6fae1",
-        "sem.status.not-evaluated": "#f5f7f9",
-        "sem.status.stale": "#f58028",
+        "sem.status.not-evaluated": "#ebf1d1",
+        "sem.status.stale": "#f8dc00",
         "sem.surface.base": "#1c1d1f",
         "sem.surface.inverse": "#ebedf0",
         "sem.surface.raised": "#2d2f32",
         "sem.surface.sunken": "#000000",
         "sem.surface.value.claimed": "#481c3d",
         "sem.text.inverse": "#1c1d1f",
-        "sem.text.link": "#9cc3ff",
-        "sem.text.muted": "#bcc1c8",
+        "sem.text.link": "#c6dcff",
+        "sem.text.muted": "#d8dbdf",
         "sem.text.primary": "#f5f7f9",
-        "sem.text.secondary": "#d8dbdf",
-        "sem.text.value.claimed": "#ffc7ed",
+        "sem.text.secondary": "#ebedf0",
+        "sem.text.value.claimed": "#ffc1fd",
         "sem.text.value.measured": "#f5f7f9"
       },
       "floor": {
@@ -4275,14 +4275,14 @@
         "comp.input.border.default": "#6b7178",
         "comp.input.border.focus": "#1454b2",
         "comp.input.fg.default": "#1c1d1f",
-        "comp.input.fg.placeholder": "#545a61",
+        "comp.input.fg.placeholder": "#404449",
         "comp.table.bg.header": "#ebedf0",
         "comp.table.bg.selected": "#f2f7ff",
         "comp.table.border.row": "#bcc1c8",
-        "comp.table.fg.header": "#404449",
+        "comp.table.fg.header": "#2d2f32",
         "comp.value.bg.claimed": "#ffc7ed",
         "comp.value.border.claimed": "#902679",
-        "comp.value.fg.claimed": "#902679",
+        "comp.value.fg.claimed": "#481c3d",
         "comp.value.fg.measured": "#1c1d1f",
         "sem.agent.accent": "#006765",
         "sem.agent.surface": "#e4fdfb",
@@ -4295,12 +4295,12 @@
         "sem.brand.on-accent": "#ffffff",
         "sem.brand.subtle": "#f2f7ff",
         "sem.focus.ring": "#1454b2",
-        "sem.status.conforms": "#00637e",
-        "sem.status.indeterminate": "#392e00",
-        "sem.status.nonconforms": "#c72d2e",
+        "sem.status.conforms": "#004b61",
+        "sem.status.indeterminate": "#221d06",
+        "sem.status.nonconforms": "#a00013",
         "sem.status.not-decidable": "#1c1f0c",
-        "sem.status.not-evaluated": "#1c1d1f",
-        "sem.status.stale": "#8c4200",
+        "sem.status.not-evaluated": "#000000",
+        "sem.status.stale": "#5b3d00",
         "sem.surface.base": "#ffffff",
         "sem.surface.inverse": "#2d2f32",
         "sem.surface.raised": "#f5f7f9",
@@ -4308,15 +4308,15 @@
         "sem.surface.value.claimed": "#ffc7ed",
         "sem.text.inverse": "#ffffff",
         "sem.text.link": "#164183",
-        "sem.text.muted": "#545a61",
+        "sem.text.muted": "#404449",
         "sem.text.primary": "#1c1d1f",
-        "sem.text.secondary": "#404449",
-        "sem.text.value.claimed": "#902679",
+        "sem.text.secondary": "#2d2f32",
+        "sem.text.value.claimed": "#481c3d",
         "sem.text.value.measured": "#1c1d1f"
       },
       "hc": {
         "comp.button.bg.primary": "#164183",
-        "comp.button.bg.primary-hover": "#142e56",
+        "comp.button.bg.primary-hover": "#111d30",
         "comp.button.border.secondary": "#000000",
         "comp.button.fg.primary": "#ffffff",
         "comp.button.fg.secondary": "#000000",
@@ -4331,7 +4331,7 @@
         "comp.table.fg.header": "#000000",
         "comp.value.bg.claimed": "#ffc7ed",
         "comp.value.border.claimed": "#6b225a",
-        "comp.value.fg.claimed": "#6b225a",
+        "comp.value.fg.claimed": "#481c3d",
         "comp.value.fg.measured": "#000000",
         "sem.agent.accent": "#004f4d",
         "sem.agent.surface": "#ffffff",
@@ -4340,7 +4340,7 @@
         "sem.border.subtle": "#545a61",
         "sem.border.value.claimed": "#6b225a",
         "sem.brand.accent": "#164183",
-        "sem.brand.accent-hover": "#142e56",
+        "sem.brand.accent-hover": "#111d30",
         "sem.brand.on-accent": "#ffffff",
         "sem.brand.subtle": "#f2f7ff",
         "sem.focus.ring": "#164183",
@@ -4360,7 +4360,7 @@
         "sem.text.muted": "#1c1d1f",
         "sem.text.primary": "#000000",
         "sem.text.secondary": "#000000",
-        "sem.text.value.claimed": "#6b225a",
+        "sem.text.value.claimed": "#481c3d",
         "sem.text.value.measured": "#000000"
       },
       "light": {
@@ -4368,20 +4368,20 @@
         "comp.button.bg.primary-hover": "#1454b2",
         "comp.button.border.secondary": "#6b7178",
         "comp.button.fg.primary": "#ffffff",
-        "comp.button.fg.secondary": "#2d2f32",
+        "comp.button.fg.secondary": "#1c1d1f",
         "comp.input.bg.default": "#ffffff",
         "comp.input.border.default": "#6b7178",
         "comp.input.border.focus": "#2c6cce",
-        "comp.input.fg.default": "#2d2f32",
-        "comp.input.fg.placeholder": "#545a61",
+        "comp.input.fg.default": "#1c1d1f",
+        "comp.input.fg.placeholder": "#404449",
         "comp.table.bg.header": "#ebedf0",
         "comp.table.bg.selected": "#f2f7ff",
         "comp.table.border.row": "#d8dbdf",
-        "comp.table.fg.header": "#404449",
+        "comp.table.fg.header": "#2d2f32",
         "comp.value.bg.claimed": "#ffc7ed",
         "comp.value.border.claimed": "#ab3f92",
-        "comp.value.fg.claimed": "#902679",
-        "comp.value.fg.measured": "#2d2f32",
+        "comp.value.fg.claimed": "#481c3d",
+        "comp.value.fg.measured": "#1c1d1f",
         "sem.agent.accent": "#00817e",
         "sem.agent.surface": "#e4fdfb",
         "sem.agent.text": "#004f4d",
@@ -4393,24 +4393,24 @@
         "sem.brand.on-accent": "#ffffff",
         "sem.brand.subtle": "#f2f7ff",
         "sem.focus.ring": "#2c6cce",
-        "sem.status.conforms": "#00637e",
-        "sem.status.indeterminate": "#392e00",
-        "sem.status.nonconforms": "#c72d2e",
+        "sem.status.conforms": "#004b61",
+        "sem.status.indeterminate": "#221d06",
+        "sem.status.nonconforms": "#a00013",
         "sem.status.not-decidable": "#1c1f0c",
-        "sem.status.not-evaluated": "#1c1d1f",
-        "sem.status.stale": "#8c4200",
+        "sem.status.not-evaluated": "#000000",
+        "sem.status.stale": "#5b3d00",
         "sem.surface.base": "#ffffff",
         "sem.surface.inverse": "#2d2f32",
         "sem.surface.raised": "#f5f7f9",
         "sem.surface.sunken": "#ebedf0",
         "sem.surface.value.claimed": "#ffc7ed",
         "sem.text.inverse": "#f5f7f9",
-        "sem.text.link": "#1454b2",
-        "sem.text.muted": "#545a61",
-        "sem.text.primary": "#2d2f32",
-        "sem.text.secondary": "#404449",
-        "sem.text.value.claimed": "#902679",
-        "sem.text.value.measured": "#2d2f32"
+        "sem.text.link": "#164183",
+        "sem.text.muted": "#404449",
+        "sem.text.primary": "#1c1d1f",
+        "sem.text.secondary": "#2d2f32",
+        "sem.text.value.claimed": "#481c3d",
+        "sem.text.value.measured": "#1c1d1f"
       }
     }
   }

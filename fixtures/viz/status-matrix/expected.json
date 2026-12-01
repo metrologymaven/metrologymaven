@@ -1,7 +1,7 @@
 {
   "cases": {
     "claimed-computed": {
-      "color": "#00637e",
+      "color": "#004b61",
       "format": "status-render@1",
       "glyph": "state.conforms",
       "interpretation": null,
@@ -28,7 +28,7 @@
       }
     },
     "evidence-declared-status-only": {
-      "color": "#00b5e4",
+      "color": "#3ceeff",
       "format": "status-render@1",
       "glyph": "state.conforms",
       "interpretation": null,
@@ -50,7 +50,7 @@
       "value": null
     },
     "evidence-indeterminate-du": {
-      "color": "#392e00",
+      "color": "#221d06",
       "format": "status-render@1",
       "glyph": "state.indeterminate",
       "interpretation": null,
@@ -112,7 +112,7 @@
       }
     },
     "gdt-signed-off": {
-      "color": "#00637e",
+      "color": "#004b61",
       "format": "status-render@1",
       "glyph": "state.conforms",
       "interpretation": {
@@ -166,7 +166,7 @@
       }
     },
     "status-only": {
-      "color": "#f58028",
+      "color": "#f8dc00",
       "format": "status-render@1",
       "glyph": "state.stale",
       "interpretation": null,
@@ -181,7 +181,7 @@
   },
   "digests": [
     {
-      "digest": "sha256:462abb44d19a1532ceb06adc45cdb1f8aaaef894882b7c3d84934b19677e0a75",
+      "digest": "sha256:4c4f0fdcb6d060cbd2aca51c0e191c80bd61696fde8c604afb1d636f2a3cddfd",
       "provenance": "measured",
       "state": "conforms",
       "theme": "light"
@@ -193,7 +193,7 @@
       "theme": "hc"
     },
     {
-      "digest": "sha256:8049e6220cb5711db36e264d09434940b22830c9c8917ff9bfc2fe098d23a0b5",
+      "digest": "sha256:54c341de6c81162f1c8407ccefbff7c77a3a10efc147176340046ed95346b987",
       "provenance": "suggested",
       "state": "stale",
       "theme": "dark"
@@ -206,23 +206,23 @@
   },
   "locked": {
     "dark": {
-      "conforms": "#00b5e4",
-      "indeterminate": "#eadba3",
-      "nonconforms": "#ff7269",
+      "conforms": "#3ceeff",
+      "indeterminate": "#fef7db",
+      "nonconforms": "#ffcb93",
       "not-decidable": "#f6fae1",
-      "not-evaluated": "#f5f7f9",
+      "not-evaluated": "#ebf1d1",
       "over-tolerance": "#8b5f57",
-      "stale": "#f58028",
+      "stale": "#f8dc00",
       "under-tolerance": "#7c6d45"
     },
     "floor": {
-      "conforms": "#00637e",
-      "indeterminate": "#392e00",
-      "nonconforms": "#c72d2e",
+      "conforms": "#004b61",
+      "indeterminate": "#221d06",
+      "nonconforms": "#a00013",
       "not-decidable": "#1c1f0c",
-      "not-evaluated": "#1c1d1f",
+      "not-evaluated": "#000000",
       "over-tolerance": "#8b5f57",
-      "stale": "#8c4200",
+      "stale": "#5b3d00",
       "under-tolerance": "#7c6d45"
     },
     "hc": {
@@ -236,13 +236,13 @@
       "under-tolerance": "#7c6d45"
     },
     "light": {
-      "conforms": "#00637e",
-      "indeterminate": "#392e00",
-      "nonconforms": "#c72d2e",
+      "conforms": "#004b61",
+      "indeterminate": "#221d06",
+      "nonconforms": "#a00013",
       "not-decidable": "#1c1f0c",
-      "not-evaluated": "#1c1d1f",
+      "not-evaluated": "#000000",
       "over-tolerance": "#8b5f57",
-      "stale": "#8c4200",
+      "stale": "#5b3d00",
       "under-tolerance": "#7c6d45"
     }
   },
@@ -250,7 +250,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -277,7 +277,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#00b5e4",
+        "color": "#3ceeff",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -331,7 +331,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -358,7 +358,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -385,7 +385,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#00b5e4",
+        "color": "#3ceeff",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -439,7 +439,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -466,7 +466,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -498,7 +498,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#00b5e4",
+        "color": "#3ceeff",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -562,7 +562,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -594,7 +594,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -626,7 +626,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#00b5e4",
+        "color": "#3ceeff",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -690,7 +690,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -722,7 +722,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -754,7 +754,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#00b5e4",
+        "color": "#3ceeff",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -818,7 +818,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#00637e",
+        "color": "#004b61",
         "format": "status-render@1",
         "glyph": "state.conforms",
         "interpretation": null,
@@ -850,7 +850,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -877,7 +877,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#ff7269",
+        "color": "#ffcb93",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -931,7 +931,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -958,7 +958,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -985,7 +985,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#ff7269",
+        "color": "#ffcb93",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1039,7 +1039,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1066,7 +1066,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1098,7 +1098,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#ff7269",
+        "color": "#ffcb93",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1162,7 +1162,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1194,7 +1194,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1226,7 +1226,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#ff7269",
+        "color": "#ffcb93",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1290,7 +1290,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1322,7 +1322,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1354,7 +1354,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#ff7269",
+        "color": "#ffcb93",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1418,7 +1418,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#c72d2e",
+        "color": "#a00013",
         "format": "status-render@1",
         "glyph": "state.nonconforms",
         "interpretation": null,
@@ -1450,7 +1450,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1477,7 +1477,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#eadba3",
+        "color": "#fef7db",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1531,7 +1531,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1558,7 +1558,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1585,7 +1585,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#eadba3",
+        "color": "#fef7db",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1639,7 +1639,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1666,7 +1666,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1698,7 +1698,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#eadba3",
+        "color": "#fef7db",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1762,7 +1762,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1794,7 +1794,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1826,7 +1826,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#eadba3",
+        "color": "#fef7db",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1890,7 +1890,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1922,7 +1922,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -1954,7 +1954,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#eadba3",
+        "color": "#fef7db",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -2018,7 +2018,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#392e00",
+        "color": "#221d06",
         "format": "status-render@1",
         "glyph": "state.indeterminate",
         "interpretation": null,
@@ -2650,7 +2650,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2677,7 +2677,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#f5f7f9",
+        "color": "#ebf1d1",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2731,7 +2731,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2758,7 +2758,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2785,7 +2785,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#f5f7f9",
+        "color": "#ebf1d1",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2839,7 +2839,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2866,7 +2866,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2898,7 +2898,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#f5f7f9",
+        "color": "#ebf1d1",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2962,7 +2962,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -2994,7 +2994,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -3026,7 +3026,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#f5f7f9",
+        "color": "#ebf1d1",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -3090,7 +3090,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -3122,7 +3122,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -3154,7 +3154,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#f5f7f9",
+        "color": "#ebf1d1",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -3218,7 +3218,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#1c1d1f",
+        "color": "#000000",
         "format": "status-render@1",
         "glyph": "state.not-evaluated",
         "interpretation": null,
@@ -3250,7 +3250,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3277,7 +3277,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#f58028",
+        "color": "#f8dc00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3331,7 +3331,7 @@
     {
       "provenance": "computed",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3358,7 +3358,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3385,7 +3385,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#f58028",
+        "color": "#f8dc00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3439,7 +3439,7 @@
     {
       "provenance": "measured",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3466,7 +3466,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3498,7 +3498,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#f58028",
+        "color": "#f8dc00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3562,7 +3562,7 @@
     {
       "provenance": "entered",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3594,7 +3594,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3626,7 +3626,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#f58028",
+        "color": "#f8dc00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3690,7 +3690,7 @@
     {
       "provenance": "reported-by-source",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3722,7 +3722,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3754,7 +3754,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#f58028",
+        "color": "#f8dc00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
@@ -3818,7 +3818,7 @@
     {
       "provenance": "suggested",
       "render": {
-        "color": "#8c4200",
+        "color": "#5b3d00",
         "format": "status-render@1",
         "glyph": "state.stale",
         "interpretation": null,
