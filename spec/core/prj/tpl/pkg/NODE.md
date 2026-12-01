@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid project list-templates]
 mcp: [project_list_templates]
 journal: [project.list_templates@1]
-updated: 2026-11-17
+built_in: [fid-project, fid-project-cmd]
+updated: 2026-12-01
 ---
 
 # CORE.PRJ.TPL.PKG: Template package format, digest, integrity and listing
@@ -66,7 +67,27 @@ Defines the template package: a read-only, content-addressed bundle of a project
 
 ## Open questions
 
-- None.
+- **Build (2026-12-01; `fid-project` module `template_pkg`, `fid-project-cmd` module `template`).** AC-1 to AC-4 are implemented and tested. Choices made at build, and deviations from the Design:
+  - **Placement.** `fid-project` (layer model) cannot link the bus, so `Template::load` takes a `PackageSource` port, not a handle. `fid-project-cmd` implements the port over `CORE.BUS.POL.FS` (`TemplateReader::open`, `load`, `list`) and holds the command definition and handler, as `CORE.PRJ.CONT.LIFE` placed its handlers.
+  - **File policy gap (deviation, needs a decision).** `CORE.BUS.POL.FS` has no call that lists a folder and none that opens a folder which is not a project (`open_project` needs a `format` file, which REQ-001 rules out). So:
+    - every byte is read through `resolve` and `ResolvedPath::open_read`, and the folder handle is checked by `resolve_folder`;
+    - entry names are read with `std::fs::read_dir`, at an import root's own path and at the folder the policy resolved the manifest in (`ResolvedPath::rel_path`), and one `std::fs::symlink_metadata` call tells a folder from a file at a resolved handle;
+    - an unlisted entry is named in an error only after `resolve_folder` confirmed it below the root, which relies on `resolve_folder` not checking an entry's kind before `open_project`;
+    - the policy calls get a private file-access declaration (`access_declaration`: `read_root`, a folder parameter, a file parameter with extensions `blob` and `json`), which is not a registry command.
+
+    The Design's "directory listing through the bus file policy's resolved paths only" holds for where a listing is taken, not for the listing call itself. A read-only folder target in `policy::fs` (list the entries, open a member through the held capability) would replace all four points; that is a change to `CORE.BUS.POL.FS` and is not made here.
+  - **Blob file names** are `<64 hex>.blob`, not the bare digest: the file policy opens no file without a declared extension (`CORE.BUS.POL.FS` REQ-004).
+  - **Roots and handles.** Packages are read from import roots only. A raw path is refused for every principal (`raw_path_refused` by the policy; `bad_handle` for a human). The listing shows the direct child folders of a root that hold a `template.json`; folders below them are not searched (load by handle works at any depth).
+  - **Manifest schema version 1** (the Design names the members only; the full rules are in the module docs of `template_pkg`): `plan` is `{id, label}`; `groups` are `{id, name, parent}`; `elements` are the `ElementCreated` body of `CORE.PRJ.TREE.MODEL` plus `definition` (a listed blob digest, or null); `tags` and `metadata` are keyed by `project` or an element ID under the `CORE.PRJ.META` limits; `settings` maps a setting key to any JSON value; `source_project_digest` is required. Every object is closed, set-like arrays are sorted, and an empty tag list or metadata object is left out, so one content has one manifest.
+  - **`created` is inside the digested manifest** (REQ-002, REQ-005, Design). `CORE.PRJ.TPL.SAVE` REQ-003 and its Design put the creation time outside the digested content. Both hold only if SAVE derives `created` from the project state; otherwise one of the two leaves has to change. Not resolved here.
+  - **"Manifest digest differs" (REQ-003).** A package stores no expected ID, so the check is: the stored bytes must equal the RFC 8785 form of their own content. A manifest that parses and passes the schema but is spelled otherwise is `integrity` (`not_canonical`) naming `template.json`.
+  - **First failing item.** `template.json` first (size, JSON, schema, canonical form); then the first entry in name order that is neither `template.json` nor a listed blob file (`unlisted`); then the first listed blob in manifest order without a file (`missing`); then the first blob in manifest order whose bytes do not hash to its name (`digest_mismatch`). The item is the entry name, or `.` for the folder.
+  - **Errors.** The loader's typed errors are `validation`, `integrity` and `not_found`, plus `access`, `io`, `cancelled` and `internal` from the source. The bus catalogue is closed and has no `integrity` code: on the bus `integrity` is `validation/bad_artifact` with detail `integrity: <reason>: <item>`, an oversized manifest is `validation/input_limit`, and `not_found` is `not_found/unknown_entity`. `CORE.PRJ.TPL.CREATE` REQ-004 ("shall return `integrity`") needs this mapping or a catalogue addition.
+  - **Listing result.** `{templates: [{created, handle, id, label, problem, status}]}` with `status` `valid` or `invalid`. Any failed check of a found package (integrity, schema, a refused or failed read of its contents) is `invalid` with `problem {code, reason, item, detail}`; `id`, `label` and `created` are null when the manifest was not accepted. A folder is a found package once its `template.json` was opened, or is present but not a plain file; a folder whose manifest the policy refuses to read, or that cannot be entered, is not listed. Ties and missing values in "label then ID" are broken by handle; comparison is by UTF-8 bytes, not locale. A `root` that is not a configured import root is `policy/bad_root`; a root that is not available is skipped unless named.
+  - **Limits** (the leaf gives only the 64 MiB): manifest nesting 32 and 4,000,000 JSON values and keys; 100,000 groups; 100,000 elements; 65,536 blobs; 1 GiB per blob and 4 GiB of blobs per package; 65,536 entries per listed root; 10,000 packages per listing. Passing a listing limit is `validation/input_limit`, never a cut list.
+  - **Composition.** The definition is collected into the workspace manifest (`fid_project_cmd::command_defs`), and surfaces generated from that manifest (`cargo xtask gen-surfaces`) hold `fid project list-templates` and `project_list_templates`. `fid-compose` lists `project.list_templates@1` in `UNWIRED` ("no roots source adapter yet"), because no handler source receives the approved roots yet. The `fid` binary does not run the command today: with its default embedded command tree it does not know it, and built with the generated tree it stops at "this build has no bus transport". AC-3 is therefore tested through `fid_bus::handler::run_handler`, not through the binary.
+  - **Dependencies.** `fid-project` now names `sha2` directly (streaming SHA-256; already in the lock through `fid-canon`). `fid-project-cmd` has a dev-dependency on `fid-bus` with `test-support`.
+  - **Measured once, and not run.** Loading a 100 MiB template of ten blobs through the file policy took about 0.08 s (release build, warm page cache, one x86-64 Linux machine with SHA extensions; an ad-hoc run, not a CI gate); the budget on a CPU without them is [unverified]. The tests ran on Linux only: the wasm32 run of the `fid-project` tests, and how the folder listing treats Windows junctions and case-insensitive volumes, are [unverified].
 
 ## Children
 

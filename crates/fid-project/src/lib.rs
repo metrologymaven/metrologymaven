@@ -7,6 +7,7 @@ pub mod meta;
 pub mod query;
 pub mod stage;
 pub mod stage_switch;
+pub mod template_pkg;
 pub mod tree;
 pub mod tree_cmds;
 
@@ -36,6 +37,9 @@ pub use stage::{
 pub use stage_switch::{
     set_active_stage, value_digest, MemoryValueCache, ReadStats, StageContext, ValueCache, ValueError, ValueStore,
     ACTIVE_STAGE_SET, SET_ACTIVE_STAGE,
+};
+pub use template_pkg::{
+    PackageSource, Template, TemplateError, TemplateManifest, TemplateSummary, LIST_TEMPLATES, MANIFEST_FILE,
 };
 pub use tree::{
     group_list_id, tree_index_id, DomainTranslate, Element, ElementName, ElementState, ElementTypeDef,

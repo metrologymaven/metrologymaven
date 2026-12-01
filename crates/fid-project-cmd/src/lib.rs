@@ -19,6 +19,10 @@
 //!   `CORE.PRJ.STAGE.SWITCH`, bus half); [`stage_switch`]: the store adapters of the value reads.
 //! - [`command_defs`] lists all nine commands of this crate (container, then stage) and
 //!   [`register`] registers all nine handlers.
+//! - [`template`]: template packages on the bus (spec node `CORE.PRJ.TPL.PKG`, bus half): the
+//!   reader over the bus file policy and `project.list_templates@1` (R0). Its definition is
+//!   the last of [`command_defs`]; its handler takes the approved roots, not a project, so
+//!   [`template::register`] registers it and [`register`] does not.
 //!
 //! [`container_defs`] and [`register_containers`] cover the four container commands only.
 
@@ -42,6 +46,7 @@ pub mod meta;
 pub mod query;
 pub mod stage;
 pub mod stage_switch;
+pub mod template;
 pub mod tree;
 pub mod tree_cmds;
 
@@ -155,11 +160,12 @@ impl Handler for CreateHandler {
     }
 }
 
-/// Registers all fifteen handlers of this crate: the four container commands
-/// ([`register_containers`]), the five stage commands ([`stage::register`]), the four tree
-/// group commands ([`tree_cmds::register`]), and the two tree query commands
-/// ([`query::register`]), each with its definition from [`command_defs`]. A handler already in
-/// `set` is `internal/invariant_violated`.
+/// Registers the fifteen handlers of this crate that work on an open project: the four
+/// container commands ([`register_containers`]), the five stage commands
+/// ([`stage::register`]), the four tree group commands ([`tree_cmds::register`]), and the two
+/// tree query commands ([`query::register`]), each with its definition from [`command_defs`].
+/// The template listing needs the approved roots instead and is registered by
+/// [`template::register`]. A handler already in `set` is `internal/invariant_violated`.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     register_containers(set, namespace, source)?;
     stage::register(set, namespace, source)?;
@@ -217,13 +223,14 @@ const IMPORTED: &str = "Imported ID, kept unchanged; omit it to get a new UUIDv7
 
 /// Every command definition of this crate: the four container commands in
 /// [`ContainerKind::ALL`] order, the five stage commands ([`stage::command_defs`]), the four
-/// tree group commands ([`tree_cmds::command_defs`]), and the two tree query commands
-/// ([`query::command_defs`]).
+/// tree group commands ([`tree_cmds::command_defs`]), the two tree query commands
+/// ([`query::command_defs`]), and the template listing ([`template::command_defs`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = container_defs()?;
     defs.extend(stage::command_defs()?);
     defs.extend(tree_cmds::command_defs()?);
     defs.extend(query::command_defs()?);
+    defs.extend(template::command_defs()?);
     Ok(defs)
 }
 

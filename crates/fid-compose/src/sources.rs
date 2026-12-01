@@ -213,6 +213,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("project.add_stage@1", "no tree source adapter yet"),
     ("project.create_group@1", "no tree source adapter yet"),
     ("project.list_stages@1", "no tree source adapter yet"),
+    ("project.list_templates@1", "no roots source adapter yet"),
     ("project.move_element@1", "no tree source adapter yet"),
     ("project.remove_stage@1", "no tree source adapter yet"),
     ("project.rename_element@1", "no tree source adapter yet"),

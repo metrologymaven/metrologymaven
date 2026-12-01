@@ -241,9 +241,11 @@ fn created_by_comes_from_the_principal() {
 #[test]
 fn command_definitions() {
     let defs = container_defs().unwrap();
-    // The crate's full list is the container commands, then the stage commands, then the tree group commands.
+    // The crate's full list is the container commands, then the stage commands, the tree group
+    // commands, the two tree queries and, last, the template listing (CORE.PRJ.TPL.PKG).
     let all: Vec<String> = command_defs().unwrap().iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 16);
+    assert_eq!(all.last().map(String::as_str), Some("project.list_templates@1"));
     assert!(all.iter().zip(&defs).all(|(a, d)| *a == format!("{}@{}", d.id, d.major)));
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
     assert_eq!(
@@ -289,10 +291,14 @@ fn handlers_register_on_the_bus() {
     let err = register_containers(&mut set, NAMESPACE, &source).unwrap_err();
     assert_eq!(err.code(), Code::Internal);
     assert_eq!(set.len(), 4);
-    // `register` registers all thirteen handlers of the crate.
+    // `register` registers the fifteen handlers that work on an open project; the template
+    // listing takes the approved roots and has its own registration (CORE.PRJ.TPL.PKG).
     let mut all = HandlerSet::new();
     register(&mut all, NAMESPACE, &source).unwrap();
     assert_eq!(all.len(), 15);
+    assert!(all.get("project.list_templates@1").is_err());
+    fid_project_cmd::template::register(&mut all, fid_bus::policy::fs::Roots::default()).unwrap();
+    assert_eq!(all.len(), 16);
     for d in command_defs().unwrap() {
         assert!(all.get(&format!("{}@{}", d.id, d.major)).is_ok(), "{}", d.id);
     }

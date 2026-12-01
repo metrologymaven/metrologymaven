@@ -1,6 +1,6 @@
 [package]
 name = "fid-project-cmd"
-description = "Metrology Maven project commands on the bus: container create handlers and their registry definitions, the element tree state view, the stage commands and the stage value reads (spec nodes CORE.PRJ.CONT.HIER, CORE.PRJ.TREE.MODEL, CORE.PRJ.STAGE.MODEL, CORE.PRJ.STAGE.SWITCH)"
+description = "Metrology Maven project commands on the bus: container create handlers and their registry definitions, the element tree state view, the stage commands, the stage value reads, and template packages read through the bus file policy with their listing command (spec nodes CORE.PRJ.CONT.HIER, CORE.PRJ.TREE.MODEL, CORE.PRJ.STAGE.MODEL, CORE.PRJ.STAGE.SWITCH, CORE.PRJ.TPL.PKG)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,6 +26,11 @@ fid-registry = { path = "../fid-registry" }
 fid-store = { path = "../fid-store" }
 # `sha256:` digests and command names (AGENTS.md rule 14). Layer num.
 fid-types = { path = "../fid-types" }
+
+[dev-dependencies]
+# CORE.PRJ.TPL.PKG: `ValidParams::for_tests`, to run the listing handler through `run_handler`
+# (handler tests outside fid-bus, as fid-profile-cmd and fid-journal-cmd do).
+fid-bus = { path = "../fid-bus", features = ["test-support"] }
 
 [lints]
 workspace = true

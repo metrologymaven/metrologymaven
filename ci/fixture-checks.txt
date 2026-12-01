@@ -83,6 +83,7 @@ python fixtures/core/prj/cont/life/make_p_small.py --check
 python fixtures/core/prj/meta/make_fixtures.py --check
 python fixtures/core/prj/stage/model/make_fixtures.py --check
 python fixtures/core/prj/stage/switch/make_fixtures.py --check
+python fixtures/core/prj/tpl/pkg/make_fixtures.py --check
 python fixtures/core/prj/tree/group/make_fixtures.py --check
 python fixtures/core/prj/tree/model/make_fixtures.py --check
 python fixtures/core/prj/tree/query/make_fixtures.py --check

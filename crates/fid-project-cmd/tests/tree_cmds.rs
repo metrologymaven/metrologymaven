@@ -467,7 +467,8 @@ fn registry_definitions_and_bus_registration() {
         assert_eq!(o.get("exposure"), Some(&CValue::Arr(vec![text("cli"), text("mcp")])));
     }
     let all = fid_project_cmd::command_defs().unwrap();
-    assert_eq!(all.len(), 15);
+    // Fifteen project-state commands and the template listing (CORE.PRJ.TPL.PKG).
+    assert_eq!(all.len(), 16);
     let decls: Vec<CommandDecl> = all.iter().map(CommandDecl::from_def).collect();
     assert_eq!(validate(&decls), vec![]);
 
