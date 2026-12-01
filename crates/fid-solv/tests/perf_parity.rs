@@ -640,3 +640,61 @@ fn seq_solve_wave2_asymmetric_outer_region_infeasible_regressions() {
         assert_eq!(err.iterations, 0, "shifted ({label}): expected 0 iterations, got {err}");
     }
 }
+
+#[test]
+fn seq_solve_wave3_cancellation_regressions() {
+    use fid_solv::seq::SeqCause;
+
+    // 1. 3D C4b-FEAS: well-conditioned feasible 3D LP with moderate cancellation ratio (~8e7)
+    // where x_0 - x_1 <= 1.0 and -x_0 + x_1 - 1e-3*x_2 <= -1.00005 force x_2 >= 0.05.
+    // Must certify Ok at x* = [4e7, 4e7 - 1, 0.05], val* = -79,999,949.0 (NOT SubproblemInfeasible).
+    let prob_3d = GenericLinearLp::new(
+        vec![-1.0, -1.0, 1e3],
+        vec![
+            vec![1.0, -1.0, 0.0],
+            vec![-1.0, 1.0, -1e-3],
+            vec![0.0, 0.0, -1.0],
+            vec![1.0, 0.0, 0.0],
+            vec![-1.0, 0.0, 0.0],
+            vec![0.0, 1.0, 0.0],
+            vec![0.0, -1.0, 0.0],
+            vec![0.0, 0.0, 1.0],
+        ],
+        vec![1.0, -1.00005, 0.0, 4e7, 4e7, 4e7, 4e7, 100.0],
+        vec![4e7, 4e7, 1.0],
+        4e7,
+        None,
+    );
+    let cfg = SeqConfig::new(CertKind::Tangential);
+    let out_3d =
+        seq_solve(&prob_3d, &[0.0, 0.0, 1.0], &cfg).expect("3D C4b-FEAS well-conditioned feasible LP must certify Ok");
+    assert!(
+        (out_3d.certified.value() + 79_999_949.0).abs() <= 1e-1,
+        "3D C4b-FEAS: expected val ~ -79,999,949.0, got {:e}",
+        out_3d.certified.value()
+    );
+    assert!(
+        (out_3d.certified.params()[2] - 0.05).abs() <= 1e-4,
+        "3D C4b-FEAS: expected x_2 ~ 0.05, got {:?}",
+        out_3d.certified.params()
+    );
+
+    // 2. C4b-INFEAS-SEQ: strictly infeasible 2D LP x_0 - x_1 <= 1.0, -x_0 + x_1 <= -1.00005
+    // on [-4e7, 4e7]^2 must fail closed immediately with SubproblemInfeasible at iteration 0.
+    let prob_infeas = GenericLinearLp::new(
+        vec![-1.0, -1.0],
+        vec![vec![1.0, -1.0], vec![-1.0, 1.0], vec![1.0, 0.0], vec![-1.0, 0.0], vec![0.0, 1.0], vec![0.0, -1.0]],
+        vec![1.0, -1.00005, 4e7, 4e7, 4e7, 4e7],
+        vec![4e7, 4e7],
+        4e7,
+        None,
+    );
+    let err_infeas =
+        seq_solve(&prob_infeas, &[0.0, 0.0], &cfg).expect_err("C4b-INFEAS-SEQ strictly infeasible LP must fail");
+    assert_eq!(
+        err_infeas.cause,
+        SeqCause::SubproblemInfeasible,
+        "C4b-INFEAS-SEQ: expected SubproblemInfeasible, got {err_infeas}"
+    );
+    assert_eq!(err_infeas.iterations, 0, "C4b-INFEAS-SEQ: expected 0 iterations, got {err_infeas}");
+}

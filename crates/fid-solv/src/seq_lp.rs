@@ -617,24 +617,11 @@ fn verify_basis_solution(
         }
         if sr < 0.0 {
             let abs_dot = row_abs_dot(row, &x_final, n);
-            let row_scale = larger_f64(br.abs(), abs_dot);
-            let row_limit = VERIFY_TOL * row_scale;
-            let v = -sr;
-            if !row_limit.is_finite() || v > row_limit {
-                return None;
-            }
-            // Catastrophic cancellation guard: if `sr < 0` is strictly above IEEE-754 dot-product
-            // roundoff (`16 * eps * |a_r|^T |x|`) and only passed because `|a_r|^T |x|` dwarfs
-            // `max(|b_r|, |a_r^T x|)` by > 1e8, fail closed to Clarabel whenever `v > 1e-12 * net_scale`.
             let net_scale = larger_f64(br.abs(), dot.abs());
-            let cancel_thresh = 1e8 * net_scale;
-            let net_limit = 1e-12 * net_scale;
+            let net_limit = VERIFY_TOL * net_scale;
             let roundoff_floor = 16.0 * f64::EPSILON * abs_dot;
-            if !cancel_thresh.is_finite()
-                || !net_limit.is_finite()
-                || !roundoff_floor.is_finite()
-                || (abs_dot > cancel_thresh && v > net_limit && v > roundoff_floor)
-            {
+            let v = -sr;
+            if !net_limit.is_finite() || !roundoff_floor.is_finite() || (v > net_limit && v > roundoff_floor) {
                 return None;
             }
             res_primal = larger_f64(res_primal, v);
@@ -661,33 +648,43 @@ fn verify_basis_solution(
     }
 
     // Per-row complementarity on every basic row (nonbasic rows have y == 0 identically),
-    // guarding against both `comp_limit == +Inf` overflow and `y * sr` underflow.
+    // unified with primal net_scale + roundoff_floor for problem rows and per-bound scales for
+    // box rows, guarding against both `comp_limit == +Inf` overflow and `y * sr` underflow.
     for k in 0..n {
         let r = basis[k];
-        let (sr, local_row_scale) = if r < m {
+        let (sr, sr_limit) = if r < m {
             let sr = *s.get(r)?;
             let br = *b.get(r)?;
             let row = mat.row(r)?;
-            (sr, larger_f64(br.abs(), row_abs_dot(row, &x_final, n)))
+            let dot = row_dot(row, &x_final, n);
+            let abs_dot = row_abs_dot(row, &x_final, n);
+            let net_limit = VERIFY_TOL * larger_f64(br.abs(), dot.abs());
+            let roundoff_floor = 16.0 * f64::EPSILON * abs_dot;
+            if !net_limit.is_finite() || !roundoff_floor.is_finite() {
+                return None;
+            }
+            (sr, larger_f64(net_limit, roundoff_floor))
         } else {
             let off = r - m;
             let j = off / 2;
-            if off % 2 == 0 {
+            let (sr, box_scale) = if off % 2 == 0 {
                 (upper[j] - x_final[j], larger_f64(upper[j].abs(), x_final[j].abs()))
             } else {
                 (x_final[j] - lower[j], larger_f64(lower[j].abs(), x_final[j].abs()))
+            };
+            let lim = VERIFY_TOL * box_scale;
+            if !lim.is_finite() {
+                return None;
             }
+            (sr, lim)
         };
         let comp = (y_clean[k] * sr).abs();
-        let comp_limit = VERIFY_TOL * y_clean[k] * local_row_scale;
+        let comp_limit = y_clean[k] * sr_limit;
         if !comp.is_finite() || !comp_limit.is_finite() || comp > comp_limit {
             return None;
         }
-        if y_clean[k] > 0.0 {
-            let sr_limit = VERIFY_TOL * local_row_scale;
-            if !sr_limit.is_finite() || sr.abs() > sr_limit {
-                return None;
-            }
+        if y_clean[k] > 0.0 && sr.abs() > sr_limit {
+            return None;
         }
     }
 
@@ -727,13 +724,16 @@ fn verify_basis_solution(
         gr
     };
 
-    // Fail closed if any clamped negative multiplier `y_raw[k] < 0.0` could yield a
-    // non-negligible objective improvement across the trust-region box.
+    // Fail closed if clamped negative multipliers `y_raw[k] < 0.0` could yield a non-negligible
+    // objective improvement across the trust-region box, measured strictly against the un-polluted
+    // net objective scale `max(|p_obj|, |d_obj|)` and exact per-coordinate box `span`.
     if q_inf > 0.0 {
-        let obj_limit = VERIFY_TOL * obj_scale;
+        let net_obj_scale = larger_f64(p_obj.abs(), d_obj.abs());
+        let obj_limit = VERIFY_TOL * net_obj_scale;
         if !obj_limit.is_finite() {
             return None;
         }
+        let mut total_imp = 0.0_f64;
         for k in 0..n {
             if y_raw[k] < 0.0 {
                 let neg_y = -y_raw[k];
@@ -741,41 +741,54 @@ fn verify_basis_solution(
                 if r >= m {
                     let j = (r - m) / 2;
                     let span = upper[j] - lower[j];
-                    if !span.is_finite() {
+                    if !span.is_finite() || span < 0.0 {
                         return None;
                     }
                     if span > 0.0 {
-                        if obj_scale == 0.0 {
+                        if net_obj_scale == 0.0 || obj_limit < f64::MIN_POSITIVE {
                             return None;
                         }
                         let imp = neg_y * span;
-                        if !imp.is_finite() || imp > obj_limit {
+                        if !imp.is_finite() {
                             return None;
                         }
+                        total_imp += imp;
                     }
                 } else {
-                    let mut imp_sum = 0.0_f64;
                     for j in 0..n {
                         let a_kj = a_b[k * n + j].abs();
                         if a_kj > 0.0 {
-                            let bound_mag = larger_f64(lower[j].abs(), upper[j].abs());
-                            if bound_mag > 0.0 {
-                                if obj_scale == 0.0 {
+                            let span = upper[j] - lower[j];
+                            if !span.is_finite() || span < 0.0 {
+                                return None;
+                            }
+                            if span > 0.0 {
+                                if net_obj_scale == 0.0 || obj_limit < f64::MIN_POSITIVE {
                                     return None;
                                 }
-                                let term = neg_y * (a_kj * bound_mag);
+                                let ab = a_kj * span;
+                                let term = if ab >= f64::MIN_POSITIVE {
+                                    neg_y * ab
+                                } else {
+                                    let t1 = (neg_y * a_kj) * span;
+                                    let t2 = (neg_y * span) * a_kj;
+                                    if !t1.is_finite() || !t2.is_finite() {
+                                        return None;
+                                    }
+                                    larger_f64(t1, t2)
+                                };
                                 if !term.is_finite() {
                                     return None;
                                 }
-                                imp_sum += term;
+                                total_imp += term;
                             }
                         }
                     }
-                    if !imp_sum.is_finite() || imp_sum > obj_limit {
-                        return None;
-                    }
                 }
             }
+        }
+        if !total_imp.is_finite() || total_imp > obj_limit {
+            return None;
         }
     }
 
@@ -931,8 +944,9 @@ pub(crate) fn solve_boxed_lp_warm(
     while pivots < MAX_PIVOTS {
         let bland = degenerate_streak >= BLAND_STREAK;
 
-        // Pricing: find a violated nonbasic constraint using exact per-row (`row_abs_dot`) and
-        // local box tolerances (Bland: lowest index; else most violated `-s`).
+        // Pricing: find a violated nonbasic constraint using exact net_scale + IEEE-754 dot
+        // roundoff floor for problem rows and per-bound scales for box rows (Bland: lowest index;
+        // else most violated `-s`).
         let mut enter: Option<usize> = None;
         let mut best_neg_s = 0.0_f64;
         let mat_rows = mat.as_slice().get(..m * n)?;
@@ -940,16 +954,20 @@ pub(crate) fn solve_boxed_lp_warm(
             if basis_contains(&basis, n, basis_mask, r) {
                 continue;
             }
-            let s = br - row_dot(row, &x, n);
+            let dot = row_dot(row, &x, n);
+            let s = br - dot;
             if !s.is_finite() {
                 return None;
             }
             if s < 0.0 {
-                let row_scale = larger_f64(br.abs(), row_abs_dot(row, &x, n));
-                let primal_tol = 1e-12 * row_scale;
-                if !primal_tol.is_finite() {
+                let abs_dot = row_abs_dot(row, &x, n);
+                let net_scale = larger_f64(br.abs(), dot.abs());
+                let net_tol = 1e-12 * net_scale;
+                let roundoff_floor = 16.0 * f64::EPSILON * abs_dot;
+                if !net_tol.is_finite() || !roundoff_floor.is_finite() {
                     return None;
                 }
+                let primal_tol = larger_f64(net_tol, roundoff_floor);
                 let neg_s = -s;
                 if neg_s > primal_tol {
                     if bland {
@@ -1848,6 +1866,338 @@ mod tests {
                 solve_boxed_lp(&prob, &[-l, -l], &[l, l]).is_none(),
                 "B4 L={l:e}: catastrophic row cancellation on infeasible LP must fail closed"
             );
+        }
+    }
+
+    #[test]
+    fn moderate_row_cancellation_pricing_and_verification_are_sound() {
+        // 1a. Wave-3 C4b cold-start 3D feasible LP (`q2 = 1e3, coeff = 1e-3`, ratio ~8e7):
+        // x_0 - x_1 <= 1, -x_0 + x_1 - 1e-3*x_2 <= -1.00005, -x_2 <= 0, x_0 <= 4e7
+        // -> true x* = [4e7, 4e7 - 1, 0.05], obj* = -79,999,949.0 (NOT -79,999,999.0).
+        let prob_3d_fast = ConicProblemBuilder::new(
+            vec![-1.0, -1.0, 1e3],
+            dense_to_csc(&[vec![1.0, -1.0, 0.0], vec![-1.0, 1.0, -1e-3], vec![0.0, 0.0, -1.0], vec![1.0, 0.0, 0.0]], 3),
+            vec![1.0, -1.00005, 0.0, 4e7],
+            vec![Cone::Nonneg(4)],
+        )
+        .build()
+        .unwrap();
+        let (sol_3d_fast, _) = solve_boxed_lp(&prob_3d_fast, &[-4e7, -4e7, 0.0], &[4e7, 4e7, 100.0])
+            .expect("3D C4b-FEAS (q2=1e3, coeff=1e-3) cold-start LP must solve");
+        assert!((sol_3d_fast.x[0] - 4e7).abs() <= 1e-4, "3D C4b-FEAS fast: x0={}", sol_3d_fast.x[0]);
+        assert!((sol_3d_fast.x[1] - (4e7 - 1.0)).abs() <= 1e-4, "3D C4b-FEAS fast: x1={}", sol_3d_fast.x[1]);
+        assert!((sol_3d_fast.x[2] - 0.05).abs() <= 1e-4, "3D C4b-FEAS fast: x2={}", sol_3d_fast.x[2]);
+        assert!(
+            (sol_3d_fast.objective + 79_999_949.0).abs() <= 1e-1,
+            "3D C4b-FEAS fast: expected obj=-7.9999949e7, got {:e}",
+            sol_3d_fast.objective
+        );
+
+        // 1b. Wave-3 C4b cold-start 3D feasible LP (`q2 = 1e6, coeff = 1e-5`, ratio ~8e7):
+        // true x* = [4e7, 4e7 - 1, 5.0], obj* = -74,999,999.0. Must NEVER accept the infeasible
+        // wrong vertex [4e7, 39999998.99995, 0.0] (obj = -79,999,999.0); either solves accurately
+        // or fails closed (`None`, since 1-pass LU gap_rel ~4.2e-10 > VERIFY_TOL) to Clarabel.
+        let prob_3d = ConicProblemBuilder::new(
+            vec![-1.0, -1.0, 1e6],
+            dense_to_csc(&[vec![1.0, -1.0, 0.0], vec![-1.0, 1.0, -1e-5], vec![0.0, 0.0, -1.0], vec![1.0, 0.0, 0.0]], 3),
+            vec![1.0, -1.00005, 0.0, 4e7],
+            vec![Cone::Nonneg(4)],
+        )
+        .build()
+        .unwrap();
+        let (mat_3d, _, _) = RowMat::from_csc(&prob_3d).unwrap();
+        let wrong_3d_basis = [4, 1, 9, 0, 0, 0, 0, 0];
+        assert!(
+            verify_basis_solution(
+                &mat_3d,
+                prob_3d.q(),
+                prob_3d.b(),
+                &[-4e7, -4e7, 0.0],
+                &[4e7, 4e7, 100.0],
+                4,
+                3,
+                1e6,
+                &wrong_3d_basis,
+                0,
+            )
+            .is_none(),
+            "3D C4b-FEAS (q2=1e6, coeff=1e-5): must reject wrong infeasible vertex [4e7, 4e7-1.00005, 0]"
+        );
+        match solve_boxed_lp(&prob_3d, &[-4e7, -4e7, 0.0], &[4e7, 4e7, 100.0]) {
+            Some((sol_3d, _)) => {
+                assert!((sol_3d.x[0] - 4e7).abs() <= 1e-4, "3D C4b-FEAS: x0={}", sol_3d.x[0]);
+                assert!((sol_3d.x[1] - (4e7 - 1.0)).abs() <= 1e-4, "3D C4b-FEAS: x1={}", sol_3d.x[1]);
+                assert!((sol_3d.x[2] - 5.0).abs() <= 1e-3, "3D C4b-FEAS: x2={}", sol_3d.x[2]);
+                assert!(
+                    (sol_3d.objective + 74_999_999.0).abs() <= 1e3,
+                    "3D C4b-FEAS: expected obj=-7.4999999e7, got {:e}",
+                    sol_3d.objective
+                );
+            }
+            None => {
+                // Fail-closed to Clarabel recovers the true optimum `-74,999,999.0`.
+                let ref_3d = solve_ref_with_box(&prob_3d, &[-4e7, -4e7, 0.0], &[4e7, 4e7, 100.0]);
+                assert!(
+                    (ref_3d.objective + 74_999_999.0).abs() <= 1.0,
+                    "3D C4b-FEAS Clarabel fallback: got {:e}",
+                    ref_3d.objective
+                );
+            }
+        }
+
+        // 2. Wave-3 C4b cold-start 2D feasible LP (`L = 4e7`):
+        // x_0 - x_1 <= 1.0, -x_0 + (1 + 2e-12)*x_1 <= -1.0 + 4e-5 -> exact f64 intersection
+        // x_1 = ((-1 + 4e-5) + 1) / ((1 + 2e-12) - 1) ~ 2.00004424e7, obj ~ -4.00008859e7 (NOT -8e7).
+        let a11 = 1.0_f64 + 2e-12;
+        let b1 = -1.0_f64 + 4e-5;
+        let prob_2d = ConicProblemBuilder::new(
+            vec![-1.0, -1.0],
+            dense_to_csc(&[vec![1.0, -1.0], vec![-1.0, a11]], 2),
+            vec![1.0, b1],
+            vec![Cone::Nonneg(2)],
+        )
+        .build()
+        .unwrap();
+        let (sol_2d, _) =
+            solve_boxed_lp(&prob_2d, &[-4e7, -4e7], &[4e7, 4e7]).expect("2D C4b-FEAS cold-start LP must solve");
+        let exact_x1 = (b1 + 1.0) / (a11 - 1.0);
+        let exact_x0 = exact_x1 + 1.0;
+        let exact_obj = -(exact_x0 + exact_x1);
+        assert!(
+            (sol_2d.objective - exact_obj).abs() <= 1e-4,
+            "2D C4b-FEAS: expected obj={exact_obj:e}, got {:e} at x={:?}",
+            sol_2d.objective,
+            sol_2d.x
+        );
+        assert!((sol_2d.x[0] - exact_x0).abs() <= 1e-4, "2D C4b-FEAS: x0={}", sol_2d.x[0]);
+        assert!((sol_2d.x[1] - exact_x1).abs() <= 1e-4, "2D C4b-FEAS: x1={}", sol_2d.x[1]);
+
+        // 3. Wave-3 C4b-INFEAS (`L = 4e7, v = 5e-5`): strictly infeasible LP must return None.
+        let prob_infeas = ConicProblemBuilder::new(
+            vec![-1.0, -1.0],
+            dense_to_csc(&[vec![1.0, -1.0], vec![-1.0, 1.0]], 2),
+            vec![1.0, -(1.0 + 5e-5)],
+            vec![Cone::Nonneg(2)],
+        )
+        .build()
+        .unwrap();
+        assert!(
+            solve_boxed_lp(&prob_infeas, &[-4e7, -4e7], &[4e7, 4e7]).is_none(),
+            "C4b-INFEAS (L=4e7, v=5e-5) must return None"
+        );
+
+        // 4. Wave-3 C4b-WARM-0.5PCT (`L = 4e7, v = 5e-3`): warm-start on [row 1, upper_0] must
+        // fail closed (both verify_basis_solution and solve_boxed_lp_warm return None).
+        let prob_warm_infeas = ConicProblemBuilder::new(
+            vec![-1.0, -1.0],
+            dense_to_csc(&[vec![1.0, -1.0], vec![-1.0, 1.0]], 2),
+            vec![1.0, -(1.0 + 5e-3)],
+            vec![Cone::Nonneg(2)],
+        )
+        .build()
+        .unwrap();
+        let wb = [1, 2, 0, 0, 0, 0, 0, 0];
+        let (mat, _, _) = RowMat::from_csc(&prob_warm_infeas).unwrap();
+        assert!(
+            verify_basis_solution(
+                &mat,
+                prob_warm_infeas.q(),
+                prob_warm_infeas.b(),
+                &[-4e7, -4e7],
+                &[4e7, 4e7],
+                2,
+                2,
+                1.0,
+                &wb,
+                0,
+            )
+            .is_none(),
+            "C4b-WARM-0.5PCT: verify_basis_solution must reject 0.5% row violation"
+        );
+        assert!(
+            solve_boxed_lp_warm(&prob_warm_infeas, &[-4e7, -4e7], &[4e7, 4e7], Some(&wb)).is_none(),
+            "C4b-WARM-0.5PCT: warm-start infeasible LP must return None"
+        );
+    }
+
+    #[test]
+    fn neg_y_objective_guard_uses_net_scale_exact_span_and_underflow_hardening() {
+        // 1. Wave-3 4D C3a-B3: zero-sum (x_0, x_1) inflates abs_qx while (x_2, x_3) has B3;
+        // warm_basis = [0, 1, 2, 3] must be rejected so solve reaches obj = -0.15625 (NOT 0.0).
+        let prob_4d = ConicProblemBuilder::new(
+            vec![1e5, -1e5, -(0.5e6 - 1e-9), 1e6 + 1e-9],
+            dense_to_csc(
+                &[
+                    vec![-1.0, 0.0, 0.0, 0.0],
+                    vec![0.0, 1.0, 0.0, 0.0],
+                    vec![0.0, 0.0, 1.0, 1.0],
+                    vec![0.0, 0.0, 0.5, -1.0],
+                ],
+                4,
+            ),
+            vec![-1e6, 1e6, 0.0, 0.0],
+            vec![Cone::Nonneg(4)],
+        )
+        .build()
+        .unwrap();
+        let lo_4d = [-1e6, -1e6, -1e8, -1e8];
+        let hi_4d = [1e6, 1e6, 1e8, 1e8];
+        let wb_4d = [0, 1, 2, 3, 0, 0, 0, 0];
+        let (mat_4d, _, _) = RowMat::from_csc(&prob_4d).unwrap();
+        assert!(
+            verify_basis_solution(&mat_4d, prob_4d.q(), prob_4d.b(), &lo_4d, &hi_4d, 4, 4, 1e6 + 1e-9, &wb_4d, 0)
+                .is_none(),
+            "4D C3a-B3: verify_basis_solution must reject suboptimal warm basis [0, 1, 2, 3]"
+        );
+        let (sol_4d, bf_4d, _) = solve_boxed_lp_warm(&prob_4d, &lo_4d, &hi_4d, Some(&wb_4d))
+            .expect("4D C3a-B3 warm-start must fall back to dual simplex and solve");
+        assert!(!bf_4d, "4D C3a-B3: true optimum is box-active");
+        assert!(sol_4d.iterations > 0, "4D C3a-B3: must not accept stale basis in 0 pivots");
+        assert!(
+            (sol_4d.objective + 0.15625).abs() <= 1e-6,
+            "4D C3a-B3: expected obj=-0.15625, got {:e}",
+            sol_4d.objective
+        );
+
+        // 2. Wave-3 2D C3a problem-row opposite-sign rejection (`abs_qx` cancellation):
+        // A = [[1, 0], [-1, 1]], b = [1e6, 0], q = [qsc + neg_y, -qsc] on [-1e8, 1e8]^2.
+        // At warm_basis = [0, 1], x = [1e6, 1e6], subopt obj = +neg_y*1e6, true obj = -neg_y*1e8.
+        let wb_2d = [0, 1, 0, 0, 0, 0, 0, 0];
+        for &(qsc, neg_y) in &[(1e12_f64, 0.5_f64), (1e10, 5e-3), (1e8, 5e-5)] {
+            let prob = ConicProblemBuilder::new(
+                vec![qsc + neg_y, -qsc],
+                dense_to_csc(&[vec![1.0, 0.0], vec![-1.0, 1.0]], 2),
+                vec![1e6, 0.0],
+                vec![Cone::Nonneg(2)],
+            )
+            .build()
+            .unwrap();
+            let lo = [-1e8, -1e8];
+            let hi = [1e8, 1e8];
+            let (mat, _, _) = RowMat::from_csc(&prob).unwrap();
+            assert!(
+                verify_basis_solution(&mat, prob.q(), prob.b(), &lo, &hi, 2, 2, qsc + neg_y, &wb_2d, 0).is_none(),
+                "2D C3a qsc={qsc:e}: verify_basis_solution must reject opposite-sign warm basis"
+            );
+            let (sol, bf, _) = solve_boxed_lp_warm(&prob, &lo, &hi, Some(&wb_2d))
+                .expect("2D C3a warm-start must recover true negative optimum");
+            assert!(!bf);
+            assert!(sol.iterations > 0);
+            let true_opt = -neg_y * 1e8;
+            assert!(
+                (sol.objective - true_opt).abs() <= 1e-3 * true_opt.abs(),
+                "2D C3a qsc={qsc:e}: expected obj={true_opt:e}, got {:e}",
+                sol.objective
+            );
+        }
+
+        // 3. Wave-3 2D C3a-BOX box-row opposite-sign rejection:
+        // Replace row 0 with upper[0] = 1e6, keeping row 0 = [-1, 1] <= 0; warm_basis = [upper_0 (1), row 0 (0)].
+        let prob_box = ConicProblemBuilder::new(
+            vec![1e12 + 0.5, -1e12],
+            dense_to_csc(&[vec![-1.0, 1.0]], 2),
+            vec![0.0],
+            vec![Cone::Nonneg(1)],
+        )
+        .build()
+        .unwrap();
+        let lo_box = [-1e8, -1e8];
+        let hi_box = [1e6, 1e8];
+        let wb_box = [1, 0, 0, 0, 0, 0, 0, 0];
+        let (mat_box, _, _) = RowMat::from_csc(&prob_box).unwrap();
+        assert!(
+            verify_basis_solution(&mat_box, prob_box.q(), prob_box.b(), &lo_box, &hi_box, 1, 2, 1e12 + 0.5, &wb_box, 0)
+                .is_none(),
+            "2D C3a-BOX: verify_basis_solution must reject opposite-sign box warm basis"
+        );
+        let (sol_box, bf_box, _) = solve_boxed_lp_warm(&prob_box, &lo_box, &hi_box, Some(&wb_box))
+            .expect("2D C3a-BOX warm-start must recover true optimum -5e7");
+        assert!(!bf_box);
+        assert!(sol_box.iterations > 0);
+        assert!((sol_box.objective + 5e7).abs() <= 1e4, "2D C3a-BOX: expected obj=-5e7, got {:e}", sol_box.objective);
+
+        // 4. Wave-3 C3b exact `span` vs `bound_mag` factor-of-2 rejection (no `abs_qx` cancellation):
+        // p_obj = d_obj = 1e12, obj_limit = 100.0; neg_y = 7.5e-7 on [-1e8, 1e8]^2 gives
+        // neg_y * bound_mag = 75.0 <= 100.0 (old bug), while neg_y * span = 150.0 > 100.0 (rejected).
+        let prob_c3b = ConicProblemBuilder::new(
+            vec![1e6 + 7.5e-7, -1e6],
+            dense_to_csc(&[vec![1.0, 0.0], vec![-1.0, 1.0]], 2),
+            vec![1e6, -1e6],
+            vec![Cone::Nonneg(2)],
+        )
+        .build()
+        .unwrap();
+        let (mat_c3b, _, _) = RowMat::from_csc(&prob_c3b).unwrap();
+        assert!(
+            verify_basis_solution(
+                &mat_c3b,
+                prob_c3b.q(),
+                prob_c3b.b(),
+                &[-1e8, -1e8],
+                &[1e8, 1e8],
+                2,
+                2,
+                1e6 + 7.5e-7,
+                &wb_2d,
+                0,
+            )
+            .is_none(),
+            "C3b: exact span = upper - lower must reject factor-of-2 neg_y improvement"
+        );
+
+        // 5. Wave-3 C3c subnormal `obj_limit == 0.0` rejection:
+        // p_obj = d_obj = 1e-320 (subnormal), obj_limit = VERIFY_TOL * 1e-320 == 0.0;
+        // y_raw = [-1e-113, 1e-100], span = 2e-212 -> neg_y * span underflows to 0.0,
+        // yet `obj_limit < f64::MIN_POSITIVE` must still fail closed.
+        let prob_c3c = ConicProblemBuilder::new(
+            vec![1e-100 + 1e-113, -1e-100],
+            dense_to_csc(&[vec![1.0, 0.0], vec![-1.0, 1.0]], 2),
+            vec![0.0, -1e-220],
+            vec![Cone::Nonneg(2)],
+        )
+        .build()
+        .unwrap();
+        let lo_c3c = [-1e-212, -1e-212];
+        let hi_c3c = [1e-212, 1e-212];
+        let (mat_c3c, _, _) = RowMat::from_csc(&prob_c3c).unwrap();
+        assert!(
+            verify_basis_solution(&mat_c3c, prob_c3c.q(), prob_c3c.b(), &lo_c3c, &hi_c3c, 2, 2, 1e-100, &wb_2d, 0)
+                .is_none(),
+            "C3c: subnormal obj_limit == 0.0 with negative multiplier must fail closed"
+        );
+        if let Some((sol_c3c, _, _)) = solve_boxed_lp_warm(&prob_c3c, &lo_c3c, &hi_c3c, Some(&wb_2d)) {
+            assert!(sol_c3c.iterations > 0, "C3c: must not accept stale basis in 0 pivots");
+        }
+
+        // 6. Reviewer-2 4x4 `a_kj * span` intermediate underflow rejection:
+        // a_{0,1} * span[1] = 1e-165 * 2e-160 == 0.0 in f64 while (1e82 * 1e-165) * 2e-160 = 2e-243
+        // >> obj_limit = 1e-255; warm_basis = [0, 1, 2, 3] must be rejected so solve reaches ~-1.01e-243.
+        let prob_uf = ConicProblemBuilder::new(
+            vec![-(1e95 - 1e82), 1e-70 + 1e-83, -1e-70, -1e95],
+            dense_to_csc(
+                &[
+                    vec![1.0, 1e-165, 0.0, 0.0],
+                    vec![1.0, 0.0, 0.0, 1.0],
+                    vec![0.0, -1.0, 1.0, 0.0],
+                    vec![0.0, 0.0, 1.0, 0.0],
+                ],
+                4,
+            ),
+            vec![0.0, 0.0, 1e-175, 0.0],
+            vec![Cone::Nonneg(4)],
+        )
+        .build()
+        .unwrap();
+        let lo_uf = [0.0, -1e-160, -1e-160, 0.0];
+        let hi_uf = [0.0, 1e-160, 1e-160, 0.0];
+        let (mat_uf, _, _) = RowMat::from_csc(&prob_uf).unwrap();
+        assert!(
+            verify_basis_solution(&mat_uf, prob_uf.q(), prob_uf.b(), &lo_uf, &hi_uf, 4, 4, 1e95, &wb_4d, 0).is_none(),
+            "4x4 a_kj*span underflow: verify_basis_solution must reject suboptimal warm basis"
+        );
+        if let Some((sol_uf, _, _)) = solve_boxed_lp_warm(&prob_uf, &lo_uf, &hi_uf, Some(&wb_4d)) {
+            assert!(sol_uf.iterations > 0, "4x4 underflow: must not accept stale basis in 0 pivots");
+            assert!(sol_uf.objective < -1e-244, "4x4 underflow: expected obj ~ -1.01e-243, got {:e}", sol_uf.objective);
         }
     }
 }
