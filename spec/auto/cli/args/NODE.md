@@ -17,7 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-01
 ---
 
 # AUTO.CLI.ARGS: Typed and unit-bearing parameter parsing
@@ -74,7 +74,15 @@ Fixture manifest `fixtures/manifest/cli-args.json` declaring `demo.set_offset@1`
 
 ## Open questions
 
-- None.
+- **Build attempt stopped before any code (2026-12-01; agent tool: Claude Code).** The leaf cannot be completed as written, so nothing was built and `built_in` is not set. Each point below was checked against the code on that date.
+  - **AC-1 cannot pass: no dry-run invocation reaches a bus.** Its command line carries `--dry-run`. `fid_surface::project` sets `dry_run: false` for every command (the registry has no field to declare it), the tracker's `BusRequest` has no mode field, and `fid_cli::dispatch` therefore refuses every `--dry-run` with `dry_run_unsupported` and sends nothing, whatever the gate decides (pinned by `dry_run_is_never_sent_as_a_normal_invocation` in `crates/fid-cli/tests/dispatch.rs`). Forwarding the dry-run mode is `AUTO.CLI.GATE`'s, whose own AC-1 has the same dependency. Without `--dry-run`, the same line delivers `{"offset": {"unit": "mm", "value": "12.700"}}` today. Either AC-1 drops the flag (GATE AC-1 covers it), or this leaf waits for the registry's dry-run declaration, the tracker mode and GATE.
+  - **AC-3 and REQ-002: no source for "the declared units".** The tree parameter (`CliParam`) carries the quantity kind and at most one unit. The units a kind accepts are in the quantity catalogue, which the manifest names by digest only and a surface crate may not link in full. Naming the kind and the one declared unit is possible now; a list needs the catalogue's units in the tree.
+  - **AC-5 and Scope: a `--params` file named by a root handle cannot be opened from `fid-cli`.** Handle parsing, root lookup and the checked open are `fid_bus::policy::fs`, which a surface may not link, and `BusPort` offers no file read. The bound of REQ-004 can be tested over stdin; the handle form needs a seam.
+  - **REQ-005: `path_like` is not in the tree.** `ArgParser::parse_value` receives a `CliParam`, which has no such field, and returns plain JSON, so no raw-path mark can leave the parser. Adding it is a tree format change owned by `AUTO.CLI.TREE` (with the committed tree fixtures), and how the mark reaches the gate is not stated.
+  - **Scope (lists, enums, references): no element types.** The projection carries only a parameter's top-level `type`, so the parser cannot tell an array of quantities or integers from an array of strings.
+  - **The Design's quantity grammar contradicts AC-3 and REQ-001.** Read as a regular expression it accepts `12.7` (value `12`, unit `.7`) and `12.7e5` (value `12.7`, unit `e5`), where AC-3 wants a refusal; it cannot express the unit `1` of a dimensionless quantity; and it admits `.5` and `1.`, which the bus refuses as `literal_syntax`. A longest-match scan of the number is needed, and the leaf should say so.
+  - **REQ-003 and JSON numbers.** Integer flags and number tokens of a `--params` document travel as JSON numbers; `007`, `1e3` or `9007199254740993` would be reformatted or rounded unless the parser refuses every literal that does not survive the round trip. The leaf does not say which.
+  - **Two spellings of `--params`.** Scope says `--params @root:in/params.json`, the Build prompt `--params <handle>`.
 
 ## Children
 
