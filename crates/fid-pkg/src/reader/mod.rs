@@ -57,7 +57,7 @@ mod command;
 mod error;
 mod inflate;
 mod names;
-mod sha256x4;
+pub(crate) mod sha256x4;
 
 pub use command::{
     declarations, inspect, inspect_package, invoke_cli, invoke_mcp, CliOutput, FileOpener, HandleTable, InspectParams,
@@ -69,10 +69,14 @@ pub use error::{ReadError, LIMIT_REASONS, MALFORMED_REASONS};
 use crate::casefold::casefold;
 use crate::container::crc32_update;
 use crate::error::PkgError;
-use crate::manifest::{first_ascii_folder_conflict, hash_bytes, Manifest, Member, MANIFEST_PATH, STATEMENT_PATH};
+use crate::manifest::{
+    check_media_type, first_ascii_folder_conflict, hash_bytes, parse_hex_digest_raw, parse_length_str, EvidenceTier,
+    Manifest, Member, FORMAT_NAME, MANIFEST_PATH, MEMBER_DIRS, STATEMENT_PATH,
+};
 use crate::path::PkgPath;
+use crate::version::{check_compatible, SemVer};
 use fid_types::Digest;
-use inflate::{InflateScratch, Inflater};
+use inflate::{inflate_fixed_slice_strict, InflateScratch, Inflater};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
@@ -281,6 +285,29 @@ impl<R> std::fmt::Debug for PackageReader<R> {
     }
 }
 
+impl PackageReader<std::io::Empty> {
+    /// Fail-closed verifies a Result Package from an immutable byte slice using [`Limits::default`].
+    ///
+    /// Performs the exact same structural, path, name, local-header, tiling, deflate, ratio,
+    /// length, CRC-32, manifest, cross-check, and SHA-256 checks as
+    /// `PackageReader::open(Cursor::new(bytes))?.verify_all()?`, returning the number of verified
+    /// manifest members on success. Any deviation or error falls back unconditionally to
+    /// [`PackageReader::open_with`] + [`PackageReader::verify_all`].
+    pub fn verify_bytes(bytes: &[u8]) -> Result<usize, ReadError> {
+        PackageReader::verify_bytes_with(bytes, Limits::default())
+    }
+
+    /// [`PackageReader::verify_bytes`] with explicit [`Limits`].
+    pub fn verify_bytes_with(bytes: &[u8], limits: Limits) -> Result<usize, ReadError> {
+        if let Some(member_count) = try_verify_slice_fast(bytes, limits) {
+            return Ok(member_count);
+        }
+        let mut reader = PackageReader::open_with(std::io::Cursor::new(bytes), limits)?;
+        reader.verify_all()?;
+        Ok(reader.manifest().members.len())
+    }
+}
+
 impl<R: Read + Seek> PackageReader<R> {
     /// Opens a package with the published [`Limits`].
     pub fn open(src: R) -> Result<PackageReader<R>, ReadError> {
@@ -296,8 +323,8 @@ impl<R: Read + Seek> PackageReader<R> {
         if len < EOCD_LEN {
             return Err(malformed("truncated", format!("{len} bytes is shorter than an end record")));
         }
-        let eocd_off = find_eocd(&mut src, len)?;
-        let dir = read_end_records(&mut src, eocd_off)?;
+        let (eocd_off, eocd) = find_eocd(&mut src, len)?;
+        let dir = read_end_records(&mut src, eocd_off, eocd)?;
         if dir.count > limits.max_members {
             return Err(ReadError::limit("member_count", format!("{} entries", dir.count)));
         }
@@ -579,21 +606,36 @@ impl<R: Read + Seek> PackageReader<R> {
             crc: u32,
         }
 
-        // Build exact verification order by index (zero path String clones).
+        // Build exact verification order by index via two-pointer scan over sorted slices.
         let mut tasks: Vec<(usize, Option<usize>)> = Vec::with_capacity(self.entries.len());
+        let mut ei = 0usize;
+        let mut small_bytes = 0usize;
         for (mi, m) in self.manifest.members.iter().enumerate() {
-            let ei = self.find(m.path.as_str()).ok_or_else(|| malformed("missing_member", m.path.as_str()))?;
+            let p = m.path.as_str();
+            while self.entries.get(ei).is_some_and(|e| e.name.as_str() < p) {
+                ei += 1;
+            }
+            let Some(e) = self.entries.get(ei).filter(|e| e.name.as_str() == p) else {
+                return Err(malformed("missing_member", p));
+            };
+            if e.usize <= BATCH_ENTRY_MAX {
+                small_bytes = small_bytes.saturating_add(e.usize as usize);
+            }
             tasks.push((ei, Some(mi)));
+            ei += 1;
         }
-        for (ei, e) in self.entries.iter().enumerate() {
+        for (idx, e) in self.entries.iter().enumerate() {
             if e.name == STATEMENT_PATH || is_signature(&e.name) {
-                tasks.push((ei, None));
+                if e.usize <= BATCH_ENTRY_MAX {
+                    small_bytes = small_bytes.saturating_add(e.usize as usize);
+                }
+                tasks.push((idx, None));
             }
         }
 
-        let mut arena: Vec<u8> = Vec::new();
-        let mut pending: Vec<Pending> = Vec::new();
-        let mut digests: Vec<Digest> = Vec::new();
+        let mut arena: Vec<u8> = Vec::with_capacity(small_bytes.min(BATCH_ARENA_MAX));
+        let mut pending: Vec<Pending> = Vec::with_capacity(tasks.len().min(BATCH_COUNT_MAX));
+        let mut digests: Vec<Digest> = Vec::with_capacity(tasks.len().min(BATCH_COUNT_MAX));
 
         let flush_pending = |pending: &mut Vec<Pending>,
                              arena: &mut Vec<u8>,
@@ -792,11 +834,11 @@ struct Directory {
 
 /// The end record must sit at the very end with an empty comment. A bounded backward
 /// search only tells an archive comment (`archive_comment`) from a missing record (`no_eocd`).
-fn find_eocd<R: Read + Seek>(src: &mut R, len: u64) -> Result<u64, ReadError> {
+fn find_eocd<R: Read + Seek>(src: &mut R, len: u64) -> Result<(u64, [u8; 22]), ReadError> {
     let mut tail = [0u8; 22];
     read_at(src, len - EOCD_LEN, &mut tail)?;
     if le32(&tail, 0) == SIG_EOCD && le16(&tail, 20) == 0 {
-        return Ok(len - EOCD_LEN);
+        return Ok((len - EOCD_LEN, tail));
     }
     let span = len.min(EOCD_LEN + MAX_COMMENT);
     let mut buf = vec![0u8; usize::try_from(span).unwrap_or(0)];
@@ -810,9 +852,7 @@ fn find_eocd<R: Read + Seek>(src: &mut R, len: u64) -> Result<u64, ReadError> {
     Err(malformed("no_eocd", "no end-of-central-directory record at the end of the package"))
 }
 
-fn read_end_records<R: Read + Seek>(src: &mut R, eocd_off: u64) -> Result<Directory, ReadError> {
-    let mut e = [0u8; 22];
-    read_at(src, eocd_off, &mut e)?;
+fn read_end_records<R: Read + Seek>(src: &mut R, eocd_off: u64, e: [u8; 22]) -> Result<Directory, ReadError> {
     let (disk, cd_disk) = (le16(&e, 4), le16(&e, 6));
     let (n_disk, n_total) = (le16(&e, 8), le16(&e, 10));
     let (size32, off32) = (le32(&e, 12), le32(&e, 16));
@@ -1029,10 +1069,8 @@ fn parse_central_stream<R: Read>(
         } else {
             return Err(malformed("name_encoding", "a non-ASCII name without the UTF-8 flag"));
         };
-        match PkgPath::parse(&name) {
-            Ok(_) => {}
-            Err(PkgError::BadPath { reason, .. }) => return Err(malformed("bad_path", format!("{reason}: {name:?}"))),
-            Err(other) => return Err(malformed("bad_path", other.to_string())),
+        if let Err(reason) = PkgPath::validate(&name) {
+            return Err(malformed("bad_path", format!("{reason}: {name:?}")));
         }
         names::check_name(&name).map_err(|why| malformed(why, format!("{name:?}")))?;
         if name == MANIFEST_PATH && usize > manifest_cap {
@@ -1103,7 +1141,17 @@ fn check_names(entries: &mut [Entry]) -> Result<(), ReadError> {
 /// Reads every local header in offset order, checks it against the central header, and
 /// checks that the entries tile `[0, central directory)` exactly.
 fn check_layout<R: Read + Seek>(src: &mut R, dir: &Directory, entries: &mut [Entry]) -> Result<(), ReadError> {
-    let mut order: Vec<usize> = (0..entries.len()).collect();
+    let mut stack_order = [0usize; BATCH_COUNT_MAX];
+    let mut heap_order: Vec<usize>;
+    let order: &mut [usize] = if entries.len() <= BATCH_COUNT_MAX {
+        for (i, slot) in stack_order.iter_mut().take(entries.len()).enumerate() {
+            *slot = i;
+        }
+        &mut stack_order[..entries.len()]
+    } else {
+        heap_order = (0..entries.len()).collect();
+        &mut heap_order
+    };
     order.sort_by_key(|&i| (entries.get(i).map_or(0, |e| e.offset), i));
     for pair in order.windows(2) {
         if let [a, b] = pair {
@@ -1113,7 +1161,7 @@ fn check_layout<R: Read + Seek>(src: &mut R, dir: &Directory, entries: &mut [Ent
         }
     }
     let mut expected: u64 = 0;
-    for &i in &order {
+    for &i in order.iter() {
         let e = entries.get_mut(i).ok_or_else(|| malformed("overlap", "entry index"))?;
         if e.offset < expected {
             return Err(malformed("overlap", format!("{} starts inside the previous entry", e.name)));
@@ -1285,7 +1333,7 @@ fn load_manifest<R: Read + Seek>(
         return Err(malformed("crc", MANIFEST_PATH));
     }
     let max_elements = usize::try_from(max_values).unwrap_or(usize::MAX);
-    if let Some(manifest) = Manifest::try_parse_canonical(&buf, max_elements) {
+    if let Some(manifest) = Manifest::try_parse_canonical(&buf, max_elements, entries.len().saturating_sub(2)) {
         return Ok((manifest, buf));
     }
     let root = fid_canon::parse_with_budget(&buf, fid_canon::MAX_INPUT_BYTES, MANIFEST_MAX_DEPTH, max_elements)
@@ -1304,24 +1352,554 @@ fn load_manifest<R: Read + Seek>(
 }
 
 fn cross_check(entries: &[Entry], manifest: &Manifest) -> Result<(), ReadError> {
+    // Pass 1: every non-special container entry must be listed (exact unlisted-first error order).
+    let mut mi = 0usize;
     for e in entries {
         let n = e.name.as_str();
         if n == MANIFEST_PATH || n == STATEMENT_PATH || is_signature(n) {
             continue;
         }
-        if manifest.members.binary_search_by(|m| m.path.as_str().cmp(n)).is_err() {
+        while manifest.members.get(mi).is_some_and(|m| m.path.as_str() < n) {
+            mi += 1;
+        }
+        if manifest.members.get(mi).map(|m| m.path.as_str()) != Some(n) {
             return Err(ReadError::unlisted(n));
         }
+        mi += 1;
     }
+    // Pass 2: every listed member must exist in the container with matching declared length.
+    let mut ei = 0usize;
     for m in &manifest.members {
         let p = m.path.as_str();
-        let i = entries.binary_search_by(|e| e.name.as_str().cmp(p)).map_err(|_| malformed("missing_member", p))?;
-        let e = entries.get(i).ok_or_else(|| malformed("missing_member", p))?;
+        while entries.get(ei).is_some_and(|e| e.name.as_str() < p) {
+            ei += 1;
+        }
+        let Some(e) = entries.get(ei).filter(|e| e.name.as_str() == p) else {
+            return Err(malformed("missing_member", p));
+        };
         if e.usize != m.length {
             return Err(ReadError::mismatch(p, "length"));
         }
+        ei += 1;
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ stateless slice verifier
+
+/// Fast-path entry cap (`<= 16` covers standard Result Packages while keeping stack metadata
+/// under 2 KiB; larger packages fall back seamlessly to `PackageReader::open_with + verify_all`).
+const FAST_MAX_ENTRIES: usize = 16;
+
+#[derive(Clone, Copy)]
+struct FastEntry<'a> {
+    name: &'a str,
+    crc: u32,
+    csize: u32,
+    usize_: u32,
+    offset: u32,
+    data_start: u32,
+    cd_hdr_start: u32,
+    method: u16,
+}
+
+impl FastEntry<'_> {
+    const EMPTY: Self =
+        Self { name: "", crc: 0, csize: 0, usize_: 0, offset: 0, data_start: 0, cd_hdr_start: 0, method: 0 };
+}
+
+/// Validates a pure lowercase-ASCII path against both `PkgPath` and `names::check_name` rules
+/// without allocating. Any uppercase, non-ASCII, or invalid byte returns `false` (triggering
+/// fallback to full `PackageReader`).
+#[inline(always)]
+fn is_valid_fast_ascii_lower_path(name_bytes: &[u8]) -> bool {
+    if name_bytes.is_empty() || name_bytes[0] == b'/' {
+        return false;
+    }
+    for &b in name_bytes {
+        if !(0x20..0x7f).contains(&b) || b.is_ascii_uppercase() || b == b'\\' || b == b':' {
+            return false;
+        }
+    }
+    let Ok(name) = std::str::from_utf8(name_bytes) else {
+        return false;
+    };
+    for seg in name.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || names::is_device(seg)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parses canonical `manifest.json` without heap allocations while cross-checking 1:1 against
+/// the already-validated, strictly-sorted lowercase-ASCII `entries` slice. Writes matched
+/// container entry indices into `member_entry_idx` and raw 32-byte expected SHA-256 digests
+/// into `expected_sha`. Returns `Some(member_count)` iff every manifest and cross-check rule passes.
+fn parse_and_crosscheck_manifest_fast(
+    mbytes: &[u8],
+    max_elements: usize,
+    entries: &[FastEntry<'_>],
+    member_entry_idx: &mut [u8; FAST_MAX_ENTRIES],
+    expected_sha: &mut [[u8; 32]; FAST_MAX_ENTRIES],
+) -> Option<usize> {
+    if mbytes.len() > fid_canon::MAX_INPUT_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(mbytes).ok()?;
+    let b = text.as_bytes();
+    let mut pos = 0usize;
+
+    let eat = |pos: &mut usize, lit: &[u8]| -> Option<()> {
+        if b.get(*pos..)?.starts_with(lit) {
+            *pos += lit.len();
+            Some(())
+        } else {
+            None
+        }
+    };
+    let eat_plain_str = |pos: &mut usize| -> Option<&str> {
+        if b.get(*pos) != Some(&b'"') {
+            return None;
+        }
+        *pos += 1;
+        let start = *pos;
+        while let Some(&c) = b.get(*pos) {
+            if c == b'"' {
+                let s = text.get(start..*pos)?;
+                *pos += 1;
+                return Some(s);
+            }
+            if c == b'\\' || c < 0x20 {
+                return None;
+            }
+            *pos += 1;
+        }
+        None
+    };
+
+    // Root object (1) + 7 root keys (7) + 6 scalar values + 1 members array = 15 elements.
+    let mut elements = 15usize;
+    if elements > max_elements {
+        return None;
+    }
+    eat(&mut pos, b"{\"created_by\":")?;
+    let created_by = eat_plain_str(&mut pos)?;
+    if created_by.is_empty() {
+        return None;
+    }
+    eat(&mut pos, b",\"evidence_tier\":")?;
+    let _tier = EvidenceTier::parse(eat_plain_str(&mut pos)?).ok()?;
+    eat(&mut pos, b",\"format\":")?;
+    if eat_plain_str(&mut pos)? != FORMAT_NAME {
+        return None;
+    }
+    eat(&mut pos, b",\"format_version\":")?;
+    let ver = SemVer::parse(eat_plain_str(&mut pos)?).ok()?;
+    check_compatible(&ver).ok()?;
+    eat(&mut pos, b",\"kernel_manifest_digest\":")?;
+    if !Digest::is_valid(eat_plain_str(&mut pos)?) {
+        return None;
+    }
+    eat(&mut pos, b",\"members\":[")?;
+
+    let mut ei = 0usize;
+    let mut m_count = 0usize;
+    if b.get(pos) != Some(&b']') {
+        loop {
+            elements = elements.checked_add(9)?;
+            if elements > max_elements || m_count >= FAST_MAX_ENTRIES {
+                return None;
+            }
+            eat(&mut pos, b"{\"length\":")?;
+            let m_len = parse_length_str(eat_plain_str(&mut pos)?)?;
+            eat(&mut pos, b",\"media_type\":")?;
+            check_media_type(eat_plain_str(&mut pos)?).ok()?;
+            eat(&mut pos, b",\"path\":")?;
+            let m_path = eat_plain_str(&mut pos)?;
+            let (top, _) = m_path.split_once('/')?;
+            if !MEMBER_DIRS.contains(&top) {
+                return None;
+            }
+            // Advance container pointer past non-listed special entries.
+            while ei < entries.len() {
+                let n = entries[ei].name;
+                if n == MANIFEST_PATH || n == STATEMENT_PATH || is_signature(n) {
+                    ei += 1;
+                } else {
+                    break;
+                }
+            }
+            let e = entries.get(ei)?;
+            if e.name != m_path || u64::from(e.usize_) != m_len {
+                return None;
+            }
+            eat(&mut pos, b",\"sha256\":")?;
+            expected_sha[m_count] = parse_hex_digest_raw(eat_plain_str(&mut pos)?)?;
+            eat(&mut pos, b"}")?;
+
+            member_entry_idx[m_count] = ei as u8;
+            m_count += 1;
+            ei += 1;
+
+            match b.get(pos) {
+                Some(&b',') => pos += 1,
+                Some(&b']') => break,
+                _ => return None,
+            }
+        }
+    }
+    // Confirm no unlisted container entries remain after the last listed member.
+    while ei < entries.len() {
+        let n = entries[ei].name;
+        if n == MANIFEST_PATH || n == STATEMENT_PATH || is_signature(n) {
+            ei += 1;
+        } else {
+            return None;
+        }
+    }
+    eat(&mut pos, b"],\"profile_digest\":")?;
+    if !Digest::is_valid(eat_plain_str(&mut pos)?) {
+        return None;
+    }
+    eat(&mut pos, b"}")?;
+    if pos != b.len() {
+        return None;
+    }
+    Some(m_count)
+}
+
+#[derive(Clone, Copy)]
+struct FastSliceSrc {
+    start: u32,
+    end: u32,
+    in_arena: bool,
+}
+
+impl FastSliceSrc {
+    const EMPTY: Self = Self { start: 0, end: 0, in_arena: false };
+}
+
+/// Stateless, fail-closed fast verifier for small immutable Result Packages (`<= 16` entries,
+/// `<= 16 KiB` per entry, `<= 64 KiB` arena, classic non-ZIP64 EOCD, lowercase-ASCII paths,
+/// canonical `manifest.json`, single-block fixed-Huffman or stored members).
+///
+/// Never invents reason strings; returns `None` on ANY error or deviation so
+/// [`PackageReader::verify_bytes_with`] unconditionally falls back to
+/// `PackageReader::open_with()?.verify_all()?`.
+#[inline(never)]
+fn try_verify_slice_fast(bytes: &[u8], limits: Limits) -> Option<usize> {
+    let len = bytes.len() as u64;
+    if len > limits.max_package_bytes || len < EOCD_LEN || len >= u64::from(u32::MAX) {
+        return None;
+    }
+    let eocd_off = bytes.len() - (EOCD_LEN as usize);
+    let eocd = bytes.get(eocd_off..)?;
+    if le32(eocd, 0) != SIG_EOCD || le16(eocd, 20) != 0 {
+        return None;
+    }
+    if le16(eocd, 4) != 0 || le16(eocd, 6) != 0 {
+        return None;
+    }
+    let (n_disk, n_total) = (le16(eocd, 8), le16(eocd, 10));
+    let (size32, off32) = (le32(eocd, 12), le32(eocd, 16));
+    if n_disk == u16::MAX || n_total == u16::MAX || size32 == u32::MAX || off32 == u32::MAX || n_disk != n_total {
+        return None;
+    }
+    let count = usize::from(n_total);
+    if count == 0 || count > FAST_MAX_ENTRIES || (count as u64) > limits.max_members {
+        return None;
+    }
+    let cd_size = size32 as usize;
+    let cd_off = off32 as usize;
+    if cd_off.checked_add(cd_size) != Some(eocd_off) || count.saturating_mul(46) > cd_size {
+        return None;
+    }
+
+    let mut budget_left = limits.max_index_bytes.checked_sub((count as u64).saturating_mul(ENTRY_FIXED_COST))?;
+    let manifest_cap = limits
+        .max_manifest_bytes
+        .min(MANIFEST_HEADER_BYTES.saturating_add(MANIFEST_MEMBER_BYTES.saturating_mul(count as u64)));
+    let max_values = limits
+        .max_manifest_values
+        .min(MANIFEST_HEADER_VALUES.saturating_add(MANIFEST_VALUES_PER_MEMBER.saturating_mul(count as u64)));
+    let max_elements = usize::try_from(max_values).unwrap_or(usize::MAX);
+    let max_name = limits.max_name_bytes.min(crate::path::MAX_PATH_BYTES);
+
+    let mut entries = [FastEntry::EMPTY; FAST_MAX_ENTRIES];
+    let mut cd_pos = cd_off;
+    for slot in entries.iter_mut().take(count) {
+        let h = bytes.get(cd_pos..cd_pos + 46)?;
+        if le32(h, 0) != SIG_CENTRAL {
+            return None;
+        }
+        let (made_by, needed, flags, method) = (le16(h, 4), le16(h, 6), le16(h, 8), le16(h, 10));
+        let crc = le32(h, 16);
+        let (csize32, usize32) = (le32(h, 20), le32(h, 24));
+        let (name_len, extra_len, comment_len) = (usize::from(le16(h, 28)), le16(h, 30), le16(h, 32));
+        let (disk16, ext, off32) = (le16(h, 34), le32(h, 38), le32(h, 42));
+
+        if name_len == 0 || name_len > max_name || extra_len != 0 || comment_len != 0 || disk16 != 0 {
+            return None;
+        }
+        if csize32 == u32::MAX || usize32 == u32::MAX || off32 == u32::MAX {
+            return None;
+        }
+        if flags & (FLAG_ENCRYPTED | FLAG_DESCRIPTOR) != 0 || method == METHOD_AES {
+            return None;
+        }
+        if method != METHOD_STORED && method != METHOD_DEFLATE {
+            return None;
+        }
+        let allowed = FLAG_UTF8 | if method == METHOD_DEFLATE { FLAG_DEFLATE_OPTIONS } else { 0 };
+        if flags & !allowed != 0 || needed > MAX_VERSION_NEEDED {
+            return None;
+        }
+        let host = made_by >> 8;
+        let kind = (ext >> 16) & 0o170_000;
+        if (host != 0 && host != 3) || (ext & 0x18) != 0 || (kind != 0 && kind != 0o100_000) {
+            return None;
+        }
+
+        let name_start = cd_pos + 46;
+        let name_end = name_start + name_len;
+        let name_bytes = bytes.get(name_start..name_end)?;
+        if !is_valid_fast_ascii_lower_path(name_bytes) {
+            return None;
+        }
+        let name = std::str::from_utf8(name_bytes).ok()?;
+
+        if u64::from(usize32) > BATCH_ENTRY_MAX {
+            return None;
+        }
+        if name == MANIFEST_PATH && u64::from(usize32) > manifest_cap {
+            return None;
+        }
+        if method == METHOD_STORED && csize32 != usize32 {
+            return None;
+        }
+        if method == METHOD_DEFLATE && u64::from(usize32) > limits.max_ratio.saturating_mul(u64::from(csize32).max(1)) {
+            return None;
+        }
+        budget_left = budget_left.checked_sub((name_len as u64).saturating_mul(NAME_COST_FACTOR))?;
+
+        *slot = FastEntry {
+            name,
+            crc,
+            csize: csize32,
+            usize_: usize32,
+            offset: off32,
+            data_start: 0,
+            cd_hdr_start: cd_pos as u32,
+            method,
+        };
+        cd_pos = name_end;
+    }
+    if cd_pos != eocd_off {
+        return None;
+    }
+
+    // Verify exact local headers and contiguous tiling of `[0, cd_off)` in offset order.
+    let mut order = [0u8; FAST_MAX_ENTRIES];
+    for (i, slot) in order.iter_mut().take(count).enumerate() {
+        *slot = i as u8;
+    }
+    for i in 1..count {
+        let idx = order[i];
+        let off = entries[usize::from(idx)].offset;
+        let mut j = i;
+        while j > 0 && entries[usize::from(order[j - 1])].offset > off {
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = idx;
+    }
+    let mut expected = 0usize;
+    for &idx_u8 in &order[..count] {
+        let e = &mut entries[usize::from(idx_u8)];
+        let off = e.offset as usize;
+        if off != expected {
+            return None;
+        }
+        let lfh = bytes.get(off..off + 30)?;
+        if le32(lfh, 0) != SIG_LOCAL || le16(lfh, 28) != 0 {
+            return None;
+        }
+        // Bytes 4..28 of LFH (needed, flags, method, time, date, crc, csize32, usize32, name_len)
+        // must match bytes 6..30 of the central directory header byte-for-byte.
+        let cd_h = e.cd_hdr_start as usize;
+        if lfh.get(4..28) != bytes.get(cd_h + 6..cd_h + 30) {
+            return None;
+        }
+        let name_start = off + 30;
+        let data_start = name_start.checked_add(e.name.len())?;
+        if bytes.get(name_start..data_start)? != e.name.as_bytes() {
+            return None;
+        }
+        let end = data_start.checked_add(e.csize as usize)?;
+        if end > cd_off {
+            return None;
+        }
+        e.data_start = data_start as u32;
+        expected = end;
+    }
+    if expected != cd_off {
+        return None;
+    }
+
+    // Insertion-sort entries by name (typically nearly sorted already) and reject duplicates/conflicts.
+    let active_entries = &mut entries[..count];
+    for i in 1..count {
+        let cur = active_entries[i];
+        let mut j = i;
+        while j > 0 && active_entries[j - 1].name > cur.name {
+            active_entries[j] = active_entries[j - 1];
+            j -= 1;
+        }
+        active_entries[j] = cur;
+    }
+    for k in 1..count {
+        if active_entries[k - 1].name >= active_entries[k].name {
+            return None;
+        }
+    }
+    if first_ascii_folder_conflict(active_entries, |e| e.name.as_bytes()).is_some() {
+        return None;
+    }
+
+    // Locate manifest and compute tight bounded arena size (<= BATCH_ARENA_MAX + 16).
+    let manifest_idx = active_entries.binary_search_by(|e| e.name.cmp(MANIFEST_PATH)).ok()?;
+    let me = active_entries[manifest_idx];
+    let me_usize = me.usize_ as usize;
+    if me_usize > fid_canon::MAX_INPUT_BYTES {
+        return None;
+    }
+
+    let mut deflate_members_sum = 0usize;
+    let mut max_special_deflate = 0usize;
+    for e in active_entries.iter() {
+        if e.method == METHOD_DEFLATE {
+            let usz = e.usize_ as usize;
+            if e.name == MANIFEST_PATH || e.name == STATEMENT_PATH || is_signature(e.name) {
+                max_special_deflate = max_special_deflate.max(usz);
+            } else {
+                deflate_members_sum = deflate_members_sum.checked_add(usz)?;
+            }
+        }
+    }
+    let arena_body = deflate_members_sum.max(max_special_deflate);
+    if arena_body > BATCH_ARENA_MAX {
+        return None;
+    }
+    let arena_need = arena_body + 16;
+
+    // Zero heap allocation for standard small packages (<= 7 KiB decoded members).
+    let mut stack_arena = [0u8; 7168];
+    let mut heap_arena = Vec::new();
+    let arena: &mut [u8] = if arena_need <= stack_arena.len() {
+        &mut stack_arena[..arena_need]
+    } else {
+        heap_arena.resize(arena_need, 0);
+        &mut heap_arena
+    };
+
+    // Decode, CRC-check, parse, and 1:1 cross-check `manifest.json`.
+    let mut member_entry_idx = [0u8; FAST_MAX_ENTRIES];
+    let mut expected_sha = [[0u8; 32]; FAST_MAX_ENTRIES];
+    let m_count = {
+        let ds = me.data_start as usize;
+        let comp = bytes.get(ds..ds + (me.csize as usize))?;
+        let mbytes: &[u8] = if me.method == METHOD_STORED {
+            comp
+        } else {
+            let n = inflate_fixed_slice_strict(comp, arena, me_usize, limits.max_ratio)?;
+            if n != me_usize {
+                return None;
+            }
+            &arena[..n]
+        };
+        if crc32_update(0, mbytes) != me.crc {
+            return None;
+        }
+        parse_and_crosscheck_manifest_fast(
+            mbytes,
+            max_elements,
+            active_entries,
+            &mut member_entry_idx,
+            &mut expected_sha,
+        )?
+    };
+
+    // Decode & CRC-verify `statement.json` and any `signatures/*` entries using `arena` as scratch.
+    for e in active_entries.iter() {
+        if e.name == STATEMENT_PATH || is_signature(e.name) {
+            let ds = e.data_start as usize;
+            let comp = bytes.get(ds..ds + (e.csize as usize))?;
+            if e.method == METHOD_STORED {
+                if crc32_update(0, comp) != e.crc {
+                    return None;
+                }
+            } else {
+                let usz = e.usize_ as usize;
+                let n = inflate_fixed_slice_strict(comp, arena, usz, limits.max_ratio)?;
+                if n != usz || crc32_update(0, &arena[..n]) != e.crc {
+                    return None;
+                }
+            }
+        }
+    }
+
+    // Decode & CRC-verify all listed manifest members into `arena`, then verify all SHA-256
+    // digests in a single 4-wide batch comparing raw 32-byte outputs directly.
+    let mut srcs = [FastSliceSrc::EMPTY; FAST_MAX_ENTRIES];
+    let mut cursor = 0usize;
+    for k in 0..m_count {
+        let e = active_entries[usize::from(member_entry_idx[k])];
+        let ds = e.data_start as usize;
+        let cs = e.csize as usize;
+        let comp = bytes.get(ds..ds + cs)?;
+        if e.method == METHOD_STORED {
+            if crc32_update(0, comp) != e.crc {
+                return None;
+            }
+            srcs[k] = FastSliceSrc { start: e.data_start, end: e.data_start + e.csize, in_arena: false };
+        } else {
+            let usz = e.usize_ as usize;
+            let n = inflate_fixed_slice_strict(comp, &mut arena[cursor..], usz, limits.max_ratio)?;
+            if n != usz || crc32_update(0, &arena[cursor..cursor + n]) != e.crc {
+                return None;
+            }
+            srcs[k] = FastSliceSrc { start: cursor as u32, end: (cursor + n) as u32, in_arena: true };
+            cursor += n;
+        }
+    }
+
+    if m_count > 0 {
+        let mut slices: [&[u8]; FAST_MAX_ENTRIES] = [&[]; FAST_MAX_ENTRIES];
+        for k in 0..m_count {
+            let s = srcs[k];
+            slices[k] = if s.in_arena {
+                &arena[s.start as usize..s.end as usize]
+            } else {
+                &bytes[s.start as usize..s.end as usize]
+            };
+        }
+        let mut actual_sha = [[0u8; 32]; FAST_MAX_ENTRIES];
+        sha256x4::hash_batch_raw(&slices[..m_count], &mut actual_sha[..m_count]);
+        for k in 0..m_count {
+            if actual_sha[k] != expected_sha[k] {
+                return None;
+            }
+        }
+    }
+
+    Some(m_count)
 }
 
 #[cfg(test)]

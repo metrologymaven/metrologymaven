@@ -10,6 +10,8 @@
 //!
 //! Parsing and writing are iterative, so hostile nesting cannot overflow the stack.
 
+mod ryu;
+
 use sha2::{Digest as _, Sha256};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -102,69 +104,99 @@ pub fn digest(value: &CValue) -> Result<Digest, CanonError> {
 
 enum Work<'a> {
     Val(&'a CValue),
-    Raw(&'static str),
+    Raw(&'static [u8]),
     Key(&'a str),
 }
 
 /// Serialises `value` to RFC 8785 canonical bytes. Produces no bytes on error.
 pub fn to_canonical_bytes(value: &CValue) -> Result<Vec<u8>, CanonError> {
-    let mut out = String::new();
-    let mut stack = vec![Work::Val(value)];
+    let mut out = Vec::with_capacity(256);
+    let mut stack = Vec::with_capacity(32);
+    stack.push(Work::Val(value));
     while let Some(w) = stack.pop() {
         match w {
-            Work::Raw(s) => out.push_str(s),
+            Work::Raw(s) => out.extend_from_slice(s),
             Work::Key(k) => {
                 write_str(&mut out, k);
-                out.push(':');
+                out.push(b':');
             }
             Work::Val(v) => match v {
-                CValue::Null => out.push_str("null"),
-                CValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+                CValue::Null => out.extend_from_slice(b"null"),
+                CValue::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
                 CValue::Str(s) => write_str(&mut out, s),
                 CValue::I64(i) => {
-                    out.push('"');
-                    out.push_str(&i.to_string());
-                    out.push('"');
+                    out.push(b'"');
+                    if *i < 0 {
+                        out.push(b'-');
+                    }
+                    ryu::write_u64_digits(i.unsigned_abs(), &mut out);
+                    out.push(b'"');
                 }
                 CValue::U64(u) => {
-                    out.push('"');
-                    out.push_str(&u.to_string());
-                    out.push('"');
+                    out.push(b'"');
+                    ryu::write_u64_digits(*u, &mut out);
+                    out.push(b'"');
                 }
                 CValue::F64Bits(f) => {
                     if !f.is_finite() {
                         return Err(CanonError::NonFiniteNumber);
                     }
-                    out.push_str(&format!("\"0x{:016x}\"", f.to_bits()));
+                    write_f64_bits(&mut out, f.to_bits());
                 }
-                CValue::Num(f) => out.push_str(&format_number(*f)?),
+                CValue::Num(f) => ryu::write_number(*f, &mut out)?,
                 CValue::Arr(items) => {
-                    out.push('[');
-                    stack.push(Work::Raw("]"));
+                    out.push(b'[');
+                    stack.push(Work::Raw(b"]"));
                     for (i, item) in items.iter().enumerate().rev() {
                         stack.push(Work::Val(item));
                         if i > 0 {
-                            stack.push(Work::Raw(","));
+                            stack.push(Work::Raw(b","));
                         }
                     }
                 }
                 CValue::Obj(map) => {
-                    out.push('{');
-                    stack.push(Work::Raw("}"));
-                    let mut keys: Vec<(&String, &CValue)> = map.iter().collect();
-                    keys.sort_by(|a, b| utf16_cmp(a.0, b.0));
-                    for (i, (k, item)) in keys.into_iter().enumerate().rev() {
-                        stack.push(Work::Val(item));
-                        stack.push(Work::Key(k));
-                        if i > 0 {
-                            stack.push(Work::Raw(","));
+                    out.push(b'{');
+                    stack.push(Work::Raw(b"}"));
+                    if map.keys().all(|k| k.is_ascii()) {
+                        for (i, (k, item)) in map.iter().enumerate().rev() {
+                            stack.push(Work::Val(item));
+                            stack.push(Work::Key(k));
+                            if i > 0 {
+                                stack.push(Work::Raw(b","));
+                            }
+                        }
+                    } else {
+                        let mut keys: Vec<(&String, &CValue)> = map.iter().collect();
+                        keys.sort_by(|a, b| utf16_cmp(a.0, b.0));
+                        for (i, (k, item)) in keys.into_iter().enumerate().rev() {
+                            stack.push(Work::Val(item));
+                            stack.push(Work::Key(k));
+                            if i > 0 {
+                                stack.push(Work::Raw(b","));
+                            }
                         }
                     }
                 }
             },
         }
     }
-    Ok(out.into_bytes())
+    Ok(out)
+}
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+#[inline]
+fn write_f64_bits(out: &mut Vec<u8>, bits: u64) {
+    let mut buf = [0u8; 20];
+    buf[0] = b'"';
+    buf[1] = b'0';
+    buf[2] = b'x';
+    for i in 0..16usize {
+        let nib = ((bits >> (60 - 4 * i)) & 0xF) as usize;
+        buf[3 + i] = HEX_LOWER[nib];
+    }
+    buf[19] = b'"';
+    out.extend_from_slice(&buf);
 }
 
 /// RFC 8785 §3.2.3: property names sort by their UTF-16 code units.
@@ -173,127 +205,48 @@ fn utf16_cmp(a: &str, b: &str) -> Ordering {
 }
 
 /// RFC 8785 §3.2.2.2 string serialisation.
-fn write_str(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    out.push(b'"');
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            if start < i {
+                out.extend_from_slice(&bytes[start..i]);
+            }
+            match b {
+                b'"' => out.extend_from_slice(b"\\\""),
+                b'\\' => out.extend_from_slice(b"\\\\"),
+                0x08 => out.extend_from_slice(b"\\b"),
+                0x09 => out.extend_from_slice(b"\\t"),
+                0x0A => out.extend_from_slice(b"\\n"),
+                0x0C => out.extend_from_slice(b"\\f"),
+                0x0D => out.extend_from_slice(b"\\r"),
+                c => {
+                    out.extend_from_slice(&[
+                        b'\\',
+                        b'u',
+                        b'0',
+                        b'0',
+                        HEX_LOWER[(c >> 4) as usize],
+                        HEX_LOWER[(c & 0xF) as usize],
+                    ]);
+                }
+            }
+            start = i + 1;
         }
     }
-    out.push('"');
+    if start < bytes.len() {
+        out.extend_from_slice(&bytes[start..]);
+    }
+    out.push(b'"');
 }
 
 /// RFC 8785 §3.2.2.3: ECMAScript Number::toString for finite doubles,
-/// built from Rust's shortest round-trip digits, with exact ties resolved to the even
-/// digit (ECMA-262 Number::toString, Note 2), as V8, CPython and other JCS writers do.
+/// computed directly via pure-Rust Ryū shortest round-trip formatting with exact ties
+/// resolved to the even digit (ECMA-262 Number::toString, Note 2).
 pub fn format_number(v: f64) -> Result<String, CanonError> {
-    if !v.is_finite() {
-        return Err(CanonError::NonFiniteNumber);
-    }
-    if v == 0.0 {
-        return Ok("0".to_string());
-    }
-    // Rust's `{:e}` gives the shortest round-trip digits, e.g. "1.2345e-7", "5e-324".
-    let (shortest, exp) = sci_digits(&format!("{:e}", v.abs())).ok_or(CanonError::NonFiniteNumber)?;
-    let digits = tie_to_even(v.abs(), &shortest, exp).unwrap_or(shortest);
-    let k = digits.len() as i32;
-    let n = exp + 1;
-    let mut s = String::new();
-    if v < 0.0 {
-        s.push('-');
-    }
-    if k <= n && n <= 21 {
-        s.push_str(&digits);
-        s.push_str(&"0".repeat((n - k) as usize));
-    } else if 0 < n && n <= 21 {
-        let (a, b) = digits.split_at(n as usize);
-        s.push_str(a);
-        s.push('.');
-        s.push_str(b);
-    } else if -6 < n && n <= 0 {
-        s.push_str("0.");
-        s.push_str(&"0".repeat((-n) as usize));
-        s.push_str(&digits);
-    } else {
-        let e = n - 1;
-        let (first, rest) = digits.split_at(1);
-        s.push_str(first);
-        if !rest.is_empty() {
-            s.push('.');
-            s.push_str(rest);
-        }
-        s.push('e');
-        s.push(if e < 0 { '-' } else { '+' });
-        s.push_str(&e.abs().to_string());
-    }
-    Ok(s)
-}
-
-/// Splits Rust's `{:e}` output (`"d.ddde-x"`) into its significant digits and decimal exponent.
-fn sci_digits(sci: &str) -> Option<(String, i32)> {
-    let (mant, exp) = sci.split_once('e')?;
-    let exp: i32 = exp.parse().ok()?;
-    Some((mant.chars().filter(|c| *c != '.').collect(), exp))
-}
-
-/// ECMA-262 Number::toString, Note 2: if two shortest digit strings are equally close to
-/// `a`, the even one wins. Rust's shortest formatting rounds such exact midpoints up, so
-/// when `a` lies exactly halfway between `digits` and its neighbour, this returns the even
-/// neighbour (if it also round-trips to `a`). `None` keeps `digits`.
-///
-/// Exactness is decided on Rust's exact-mode digits, which are correctly rounded and need
-/// no tie rule here: a midpoint has a finite expansion of `k + 1` digits, and every double's
-/// full expansion (at most 767 significant digits) fits in the 801 digits requested.
-fn tie_to_even(a: f64, digits: &str, exp: i32) -> Option<String> {
-    let k = digits.len();
-    let last = *digits.as_bytes().last()?;
-    if (last - b'0') % 2 == 0 {
-        return None;
-    }
-    // Cheap filter: an exact midpoint prints exactly with k + 1 significant digits.
-    let (near, near_exp) = sci_digits(&format!("{a:.k$e}"))?;
-    if near_exp != exp || !near.ends_with('5') {
-        return None;
-    }
-    let stem = near.get(..k)?;
-    let head = digits.get(..k - 1)?;
-    let candidate = if stem == digits {
-        // Midpoint above `digits`: the even neighbour is one unit up (a carry from 9 would
-        // give a shorter string, which the shortest search would already have found).
-        if last == b'9' {
-            return None;
-        }
-        format!("{head}{}", char::from(last + 1))
-    } else if stem.get(..k - 1) == Some(head) && stem.as_bytes().last() == Some(&(last - 1)) {
-        // Midpoint below `digits`: the even neighbour is one unit down.
-        stem.to_string()
-    } else {
-        return None;
-    };
-    if candidate.starts_with('0') {
-        return None;
-    }
-    // Exactness: the full expansion must be stem, '5', then only zeros.
-    let (full, full_exp) = sci_digits(&format!("{a:.800e}"))?;
-    let tail = full.get(k + 1..)?;
-    if full_exp != exp || !full.starts_with(&near) || !tail.bytes().all(|b| b == b'0') {
-        return None;
-    }
-    // The even neighbour must still round-trip (it is as close as `digits`, but the
-    // rounding interval can exclude its ends).
-    let back: f64 = format!("{candidate}e{}", i64::from(exp) - k as i64 + 1).parse().ok()?;
-    if back.to_bits() != a.to_bits() {
-        return None;
-    }
-    Some(candidate.trim_end_matches('0').to_string())
+    ryu::format_number(v)
 }
 
 // ------------------------------------------------------------------ parser
@@ -595,4 +548,43 @@ impl Parser<'_> {
 /// Parses JSON text and returns its canonical bytes.
 pub fn canonicalize(input: &[u8]) -> Result<Vec<u8>, CanonError> {
     to_canonical_bytes(&parse(input)?)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obj_key_order_ascii_fast_path_and_non_ascii_utf16() {
+        // Pure ASCII object uses BTreeMap direct order.
+        let mut ascii = BTreeMap::new();
+        ascii.insert("z".to_string(), CValue::Num(1.0));
+        ascii.insert("a".to_string(), CValue::Num(2.0));
+        ascii.insert("A".to_string(), CValue::Num(3.0));
+        assert_eq!(to_canonical_bytes(&CValue::Obj(ascii)).unwrap(), br#"{"A":3,"a":2,"z":1}"#);
+
+        // Non-ASCII object: U+10000 (UTF-16 surrogate 0xD800 0xDC00) MUST sort before U+E000
+        // even though UTF-8 sorts U+E000 before U+10000.
+        let mut non_ascii = BTreeMap::new();
+        non_ascii.insert("\u{E000}".to_string(), CValue::Num(1.0));
+        non_ascii.insert("\u{10000}".to_string(), CValue::Num(2.0));
+        non_ascii.insert("a".to_string(), CValue::Num(3.0));
+        let got = String::from_utf8(to_canonical_bytes(&CValue::Obj(non_ascii)).unwrap()).unwrap();
+        assert_eq!(got, "{\"a\":3,\"\u{10000}\":2,\"\u{E000}\":1}");
+    }
+
+    #[test]
+    fn string_escape_all_control_chars_and_utf8() {
+        let mut s = String::from("café\"\\");
+        for c in 0u8..0x20 {
+            s.push(char::from(c));
+        }
+        s.push_str("日本");
+        let got = String::from_utf8(to_canonical_bytes(&CValue::Str(s.clone())).unwrap()).unwrap();
+        assert!(got.starts_with("\"café\\\"\\\\\\u0000\\u0001"));
+        assert!(got.contains("\\b\\t\\n\\u000b\\f\\r"));
+        assert!(got.ends_with("\\u001f日本\""));
+        assert_eq!(parse(got.as_bytes()).unwrap(), CValue::Str(s));
+    }
 }

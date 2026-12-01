@@ -16,8 +16,7 @@
 //! Pure Rust, `#![forbid(unsafe_code)]`, zero `unwrap`/`expect`/`panic`, `BTreeMap` only.
 
 use std::collections::BTreeMap;
-use std::fmt;
-use std::io::Cursor;
+use std::fmt::{self, Write as _};
 
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
@@ -491,10 +490,7 @@ pub fn run_slice(job: &JobSpec) -> Result<SliceOutput, SliceError> {
 
 /// Opens and fail-closed verifies a `.zip` Result Package via `fid_pkg::reader::PackageReader`.
 pub fn verify_package_bytes(bytes: &[u8]) -> Result<usize, SliceError> {
-    let mut reader = PackageReader::open(Cursor::new(bytes))
-        .map_err(|e| SliceError::new("slice.verify", format!("open failed: {e}")))?;
-    reader.verify_all().map_err(|e| SliceError::new("slice.verify", format!("verification failed: {e}")))?;
-    Ok(reader.manifest().members.len())
+    PackageReader::verify_bytes(bytes).map_err(|e| SliceError::new("slice.verify", format!("verification failed: {e}")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -624,47 +620,65 @@ fn append_journal(journal: &mut Vec<JournalEntry>, command_id: &str, result_dige
 }
 
 fn render_form3_csv(job: &JobSpec, chars: &[CharacteristicResult]) -> String {
-    let mut out = String::from(
-        "balloon,char_id,part_number,revision,serial_number,label,requirement,result,outcome,rule_id,uec,evaluation_basis,algorithm_id,formatter_id\n",
-    );
+    const HEADER: &str = "balloon,char_id,part_number,revision,serial_number,label,requirement,result,outcome,rule_id,uec,evaluation_basis,algorithm_id,formatter_id\n";
+    let mut out = String::with_capacity(HEADER.len() + chars.len().saturating_mul(192));
+    out.push_str(HEADER);
     for c in chars {
+        let _ = write!(out, "{}", c.balloon);
         let fields = [
-            c.balloon.to_string(),
-            c.id.clone(),
-            job.part_number.clone(),
-            job.revision.clone(),
-            job.serial_number.clone(),
-            c.label.clone(),
-            c.requirement.clone(),
-            c.formatted_mm.clone(),
-            outcome_str(c.outcome).to_owned(),
-            c.rule_id.clone(),
-            c.uec.clone(),
-            c.evaluation_basis.clone(),
-            c.algorithm_id.clone(),
-            c.formatter_id.clone(),
+            c.id.as_str(),
+            job.part_number.as_str(),
+            job.revision.as_str(),
+            job.serial_number.as_str(),
+            c.label.as_str(),
+            c.requirement.as_str(),
+            c.formatted_mm.as_str(),
+            outcome_str(c.outcome),
+            c.rule_id.as_str(),
+            c.uec.as_str(),
+            c.evaluation_basis.as_str(),
+            c.algorithm_id.as_str(),
+            c.formatter_id.as_str(),
         ];
-        for (i, field) in fields.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            out.push_str(&csv_escape_safe(field));
+        for field in fields {
+            out.push(',');
+            push_csv_field(&mut out, field);
         }
         out.push('\n');
     }
     out
 }
 
-/// Neutralises spreadsheet formula-injection prefixes on untrusted free text and RFC-4180 quotes.
-fn csv_escape_safe(s: &str) -> String {
-    let safe = match s.as_bytes().first() {
-        Some(b'=' | b'@' | b'\t' | b'\r') => format!("'{s}"),
-        _ => s.to_owned(),
-    };
-    if safe.contains(',') || safe.contains('"') || safe.contains('\n') {
-        format!("\"{}\"", safe.replace('"', "\"\""))
+/// Neutralises spreadsheet formula-injection prefixes on untrusted free text and RFC-4180 quotes
+/// directly into `out` without intermediate allocations.
+fn push_csv_field(out: &mut String, s: &str) {
+    let prefix = matches!(s.as_bytes().first(), Some(b'=' | b'@' | b'\t' | b'\r'));
+    let quote = s.bytes().any(|b| b == b',' || b == b'"' || b == b'\n');
+    if !prefix && !quote {
+        out.push_str(s);
+        return;
+    }
+    if quote {
+        out.push('"');
+    }
+    if prefix {
+        out.push('\'');
+    }
+    if quote {
+        let mut start = 0usize;
+        for (i, &b) in s.as_bytes().iter().enumerate() {
+            if b == b'"' {
+                out.push_str(&s[start..=i]);
+                out.push('"');
+                start = i + 1;
+            }
+        }
+        if start < s.len() {
+            out.push_str(&s[start..]);
+        }
+        out.push('"');
     } else {
-        safe
+        out.push_str(s);
     }
 }
 
@@ -787,6 +801,28 @@ fn hash_cvalue(v: &CValue) -> Result<Digest, SliceError> {
 }
 
 fn to_fid_digest(bytes: &[u8]) -> Result<Digest, SliceError> {
-    let d = digest_bytes(bytes);
-    Digest::parse(&d.to_string()).map_err(|e| SliceError::new("slice.digest", e.to_string()))
+    Ok(Digest::from_bytes(digest_bytes(bytes).0))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_csv_field_matches_rfc4180_and_formula_neutralisation() {
+        let esc = |s: &str| {
+            let mut out = String::new();
+            push_csv_field(&mut out, s);
+            out
+        };
+        assert_eq!(esc("plain-text"), "plain-text");
+        assert_eq!(esc("=SUM(A1)"), "'=SUM(A1)");
+        assert_eq!(esc("@cmd"), "'@cmd");
+        assert_eq!(esc("\ttab"), "'\ttab");
+        assert_eq!(esc("\rcr"), "'\rcr");
+        assert_eq!(esc("a,b"), "\"a,b\"");
+        assert_eq!(esc("a\"b\"c"), "\"a\"\"b\"\"c\"");
+        assert_eq!(esc("=1,\"2\"\n3"), "\"'=1,\"\"2\"\"\n3\"");
+    }
 }

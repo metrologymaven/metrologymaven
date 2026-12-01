@@ -15,8 +15,8 @@
 
 use crate::error::PkgError;
 use crate::manifest::{
-    check_media_type, check_member_path, check_members, hash_bytes, EvidenceTier, Manifest, Member, Statement,
-    FORMAT_NAME, JSON_MEDIA_TYPE, MANIFEST_PATH, STATEMENT_PATH,
+    check_media_type, check_member_path, check_members, EvidenceTier, Manifest, Member, Statement, FORMAT_NAME,
+    JSON_MEDIA_TYPE, MANIFEST_PATH, STATEMENT_PATH,
 };
 use crate::path::PkgPath;
 use crate::version::FORMAT_VERSION;
@@ -144,15 +144,20 @@ pub fn build_package(input: &PackageInput) -> Result<BuiltPackage, PkgError> {
 pub fn build_package_with(input: &PackageInput, zip64: Zip64) -> Result<BuiltPackage, PkgError> {
     let mut sorted: Vec<&MemberInput> = input.members.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut members = Vec::with_capacity(sorted.len());
     for m in &sorted {
         check_member_path(&m.path)?;
         check_media_type(&m.media_type)?;
+    }
+    let bodies: Vec<&[u8]> = sorted.iter().map(|m| m.body.as_slice()).collect();
+    let mut digests = vec![Digest::TOMBSTONE; sorted.len()];
+    crate::reader::sha256x4::hash_batch(&bodies, &mut digests);
+    let mut members = Vec::with_capacity(sorted.len());
+    for (m, sha256) in sorted.iter().zip(digests) {
         members.push(Member {
             path: m.path.clone(),
             media_type: m.media_type.clone(),
             length: m.body.len() as u64,
-            sha256: hash_bytes(&m.body),
+            sha256,
         });
     }
     check_members(&members)?;
@@ -220,14 +225,27 @@ fn field16(v: u64, zip64: bool) -> u16 {
 
 fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
     let force = mode == Zip64::Always;
-    let mut out: Vec<u8> = Vec::new();
-    let mut central: Vec<u8> = Vec::new();
+    let cd_est: usize = entries.iter().map(|e| 46 + e.name.len() + if force { 28 } else { 0 }).sum();
+    let data_est: usize = entries
+        .iter()
+        .map(|e| {
+            30 + e.name.len()
+                + if force { 20 } else { 0 }
+                + match e.method {
+                    Method::Stored => e.data.len(),
+                    Method::Deflate => e.data.len() / 2 + 16,
+                }
+        })
+        .sum();
+    let mut out: Vec<u8> = Vec::with_capacity(data_est + cd_est + 128);
+    let mut central: Vec<u8> = Vec::with_capacity(cd_est);
+    let mut scratch = DeflateSmallScratch::new();
     for e in entries {
         let name = e.name.as_bytes();
         let name_len = u16::try_from(name.len()).map_err(|_| PkgError::bad_path(e.name, "too_long"))?;
         let comp: Cow<'_, [u8]> = match e.method {
             Method::Stored => Cow::Borrowed(e.data),
-            Method::Deflate => Cow::Owned(deflate_fixed(e.data)),
+            Method::Deflate => Cow::Owned(deflate_fixed_with_scratch(e.data, &mut scratch)),
         };
         let crc = crc32(e.data);
         let size = e.data.len() as u64;
@@ -258,20 +276,24 @@ fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
         }
         out.extend_from_slice(&comp);
 
-        // Central directory header.
-        let mut extra = Vec::new();
-        if sizes64 {
-            put64(&mut extra, size);
-            put64(&mut extra, csize);
-        }
-        if offset64 {
-            put64(&mut extra, offset);
-        }
-        let mut extra_field = Vec::new();
-        if !extra.is_empty() {
-            put16(&mut extra_field, ZIP64_TAG);
-            put16(&mut extra_field, field16(extra.len() as u64, false));
-            extra_field.extend_from_slice(&extra);
+        // Central directory header (stack-allocated zip64 extra field, max 28 bytes).
+        let mut extra_buf = [0u8; 28];
+        let mut extra_len = 0usize;
+        if sizes64 || offset64 {
+            let payload_len: u16 = (if sizes64 { 16 } else { 0 }) + (if offset64 { 8 } else { 0 });
+            extra_buf[0..2].copy_from_slice(&ZIP64_TAG.to_le_bytes());
+            extra_buf[2..4].copy_from_slice(&payload_len.to_le_bytes());
+            extra_len = 4;
+            if sizes64 {
+                extra_buf[extra_len..extra_len + 8].copy_from_slice(&size.to_le_bytes());
+                extra_len += 8;
+                extra_buf[extra_len..extra_len + 8].copy_from_slice(&csize.to_le_bytes());
+                extra_len += 8;
+            }
+            if offset64 {
+                extra_buf[extra_len..extra_len + 8].copy_from_slice(&offset.to_le_bytes());
+                extra_len += 8;
+            }
         }
         put32(&mut central, SIG_CENTRAL);
         put16(&mut central, MADE_BY);
@@ -284,14 +306,14 @@ fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
         put32(&mut central, field32(csize, sizes64));
         put32(&mut central, field32(size, sizes64));
         put16(&mut central, name_len);
-        put16(&mut central, field16(extra_field.len() as u64, false));
+        put16(&mut central, field16(extra_len as u64, false));
         put16(&mut central, 0); // comment length
         put16(&mut central, 0); // disk number start
         put16(&mut central, 0); // internal attributes
         put32(&mut central, EXTERNAL_ATTR);
         put32(&mut central, field32(offset, offset64));
         central.extend_from_slice(name);
-        central.extend_from_slice(&extra_field);
+        central.extend_from_slice(&extra_buf[..extra_len]);
     }
 
     let cd_offset = out.len() as u64;
@@ -459,10 +481,10 @@ impl BitWriter {
     fn put(&mut self, val: u32, count: u32) {
         self.acc |= u64::from(val) << self.bits;
         self.bits += count;
-        while self.bits >= 8 {
-            self.out.push((self.acc & 0xff) as u8);
-            self.acc >>= 8;
-            self.bits -= 8;
+        if self.bits >= 32 {
+            self.out.extend_from_slice(&(self.acc as u32).to_le_bytes());
+            self.acc >>= 32;
+            self.bits -= 32;
         }
     }
 
@@ -478,6 +500,11 @@ impl BitWriter {
     }
 
     fn finish(mut self) -> Vec<u8> {
+        while self.bits >= 8 {
+            self.out.push((self.acc & 0xff) as u8);
+            self.acc >>= 8;
+            self.bits -= 8;
+        }
         if self.bits > 0 {
             self.out.push((self.acc & 0xff) as u8);
         }
@@ -485,34 +512,102 @@ impl BitWriter {
     }
 }
 
+/// Safe 8-byte-at-a-time common prefix length between two equal-or-bounded byte slices.
+#[inline]
+fn match_len_fast(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    let mut off = 0usize;
+    while off + 8 <= n {
+        let wa = u64::from_le_bytes([
+            a[off],
+            a[off + 1],
+            a[off + 2],
+            a[off + 3],
+            a[off + 4],
+            a[off + 5],
+            a[off + 6],
+            a[off + 7],
+        ]);
+        let wb = u64::from_le_bytes([
+            b[off],
+            b[off + 1],
+            b[off + 2],
+            b[off + 3],
+            b[off + 4],
+            b[off + 5],
+            b[off + 6],
+            b[off + 7],
+        ]);
+        let diff = wa ^ wb;
+        if diff != 0 {
+            return off + ((diff.trailing_zeros() as usize) >> 3);
+        }
+        off += 8;
+    }
+    while off < n && a[off] == b[off] {
+        off += 1;
+    }
+    off
+}
+
+const SMALL_SCRATCH_MAX: usize = 4096;
+
+/// Reusable stack-allocated `u16` epoch-stamped LZ77 hash scratch strictly for entries of at
+/// most [`SMALL_SCRATCH_MAX`] (4,096) bytes. Entries > 4,096 bytes use the full 32 KiB `u32`
+/// window path so output bytes remain 100% bit-identical across all payload sizes.
+struct DeflateSmallScratch {
+    head: [u16; LZ_HASH_SIZE],
+    prev: [u16; SMALL_SCRATCH_MAX],
+    base: u16,
+}
+
+impl DeflateSmallScratch {
+    fn new() -> Self {
+        Self { head: [0; LZ_HASH_SIZE], prev: [0; SMALL_SCRATCH_MAX], base: 1 }
+    }
+}
+
 /// Deterministic pure-Rust RFC 1951 `BTYPE=01` Fixed-Huffman + greedy LZ77 compressor
 /// (32 KiB sliding window, 4096-entry hash table, max chain 16, match length 3..=258).
 /// Falls back to [`stored_deflate`] (`BTYPE=00`) whenever the compressed output is not
 /// strictly smaller than stored blocks.
+#[cfg(test)]
 fn deflate_fixed(data: &[u8]) -> Vec<u8> {
+    let mut scratch = DeflateSmallScratch::new();
+    deflate_fixed_with_scratch(data, &mut scratch)
+}
+
+fn deflate_fixed_with_scratch(data: &[u8], scratch: &mut DeflateSmallScratch) -> Vec<u8> {
     if data.is_empty() {
         // BFINAL=1, BTYPE=01, EOB (7 zero bits): 2 bytes (< 5 bytes stored).
         return vec![0x03, 0x00];
     }
-    if data.len() >= u32::MAX as usize {
-        return stored_deflate(data);
+    if data.len() <= SMALL_SCRATCH_MAX {
+        deflate_fixed_small(data, scratch)
+    } else {
+        deflate_fixed_large(data)
     }
-    let stored_len = stored_deflate_len(data.len());
-    let mut w = BitWriter::with_capacity(data.len().min(stored_len));
+}
+
+/// Small-entry (`1..=4096 B`) bit-identical `u16` epoch-reused deflate fast path.
+fn deflate_fixed_small(data: &[u8], scratch: &mut DeflateSmallScratch) -> Vec<u8> {
+    let n = data.len();
+    let n_u16 = n as u16;
+    if scratch.base.checked_add(n_u16).is_none() {
+        scratch.head.fill(0);
+        scratch.base = 1;
+    }
+    let base = scratch.base;
+    // Advance epoch up front so even an early stored_deflate bailout invalidates written slots.
+    scratch.base = base.wrapping_add(n_u16);
+
+    let stored_len = stored_deflate_len(n);
+    let mut w = BitWriter::with_capacity(n.min(stored_len));
     w.put(1, 1); // BFINAL = 1
     w.put(1, 2); // BTYPE = 01 (fixed Huffman)
 
-    let mut head = [LZ_NONE; LZ_HASH_SIZE];
-    let mut prev_stack = [LZ_NONE; 4096];
-    let mut prev_heap = Vec::new();
-    let prev: &mut [u32] = if data.len() <= prev_stack.len() {
-        &mut prev_stack[..data.len()]
-    } else {
-        prev_heap.resize(data.len().min(LZ_WINDOW), LZ_NONE);
-        &mut prev_heap
-    };
-
-    let n = data.len();
+    let head = &mut scratch.head;
+    let prev = &mut scratch.prev;
     let mut i = 0usize;
     while i < n {
         let mut best_len = 0usize;
@@ -526,17 +621,118 @@ fn deflate_fixed(data: &[u8]) -> Vec<u8> {
             let mut cand = head[cur_hash];
             let mut steps = 0usize;
             let max_len = LZ_MAX_MATCH.min(n - i);
+            let cur_tail = &data[i..i + max_len];
+            while cand >= base && steps < LZ_CHAIN_LIMIT {
+                let j = usize::from(cand - base);
+                if (best_len < LZ_MIN_MATCH || data[j + best_len] == cur_tail[best_len])
+                    && data[j] == b0
+                    && data[j + 1] == b1
+                    && data[j + 2] == b2
+                {
+                    let len =
+                        LZ_MIN_MATCH + match_len_fast(&data[j + LZ_MIN_MATCH..j + max_len], &cur_tail[LZ_MIN_MATCH..]);
+                    if len > best_len {
+                        best_len = len;
+                        best_dist = i - j;
+                        if best_len == max_len {
+                            break;
+                        }
+                    }
+                }
+                cand = prev[j];
+                steps += 1;
+            }
+        }
+
+        if best_len >= LZ_MIN_MATCH {
+            let lc = usize::from(LEN_CODES[best_len]);
+            w.put_fixed_lit(257 + lc);
+            let lex = u32::from(LEXT[lc]);
+            if lex > 0 {
+                w.put((best_len - usize::from(LBASE[lc])) as u32, lex);
+            }
+            let dc = dist_code(best_dist);
+            w.put_fixed_dist(dc);
+            let dex = u32::from(DEXT[dc]);
+            if dex > 0 {
+                w.put((best_dist - usize::from(DBASE[dc])) as u32, dex);
+            }
+            let insert_end = (i + best_len).min(n.saturating_sub(LZ_MIN_MATCH - 1));
+            prev[i] = head[cur_hash];
+            head[cur_hash] = base + (i as u16);
+            for p in (i + 1)..insert_end {
+                let ph = hash3(data[p], data[p + 1], data[p + 2]);
+                prev[p] = head[ph];
+                head[ph] = base + (p as u16);
+            }
+            i += best_len;
+        } else {
+            w.put_fixed_lit(usize::from(data[i]));
+            if i + LZ_MIN_MATCH <= n {
+                prev[i] = head[cur_hash];
+                head[cur_hash] = base + (i as u16);
+            }
+            i += 1;
+        }
+
+        if w.out.len() >= stored_len {
+            return stored_deflate(data);
+        }
+    }
+
+    w.put_fixed_lit(256);
+    let out = w.finish();
+    if out.len() < stored_len {
+        out
+    } else {
+        stored_deflate(data)
+    }
+}
+
+/// Full 32 KiB `u32` sliding-window deflate path for entries > 4,096 bytes.
+fn deflate_fixed_large(data: &[u8]) -> Vec<u8> {
+    if data.is_empty() {
+        return vec![0x03, 0x00];
+    }
+    if data.len() >= u32::MAX as usize {
+        return stored_deflate(data);
+    }
+    let n = data.len();
+    let stored_len = stored_deflate_len(n);
+    let mut w = BitWriter::with_capacity(n.min(stored_len));
+    w.put(1, 1); // BFINAL = 1
+    w.put(1, 2); // BTYPE = 01 (fixed Huffman)
+
+    let mut head = [LZ_NONE; LZ_HASH_SIZE];
+    let mut prev = vec![LZ_NONE; n.min(LZ_WINDOW)];
+
+    let mut i = 0usize;
+    while i < n {
+        let mut best_len = 0usize;
+        let mut best_dist = 0usize;
+        let mut cur_hash = 0usize;
+        if i + LZ_MIN_MATCH <= n {
+            let b0 = data[i];
+            let b1 = data[i + 1];
+            let b2 = data[i + 2];
+            cur_hash = hash3(b0, b1, b2);
+            let mut cand = head[cur_hash];
+            let mut steps = 0usize;
+            let max_len = LZ_MAX_MATCH.min(n - i);
+            let cur_tail = &data[i..i + max_len];
             while cand != LZ_NONE && steps < LZ_CHAIN_LIMIT {
                 let j = cand as usize;
                 let dist = i - j;
                 if dist > LZ_WINDOW {
                     break;
                 }
-                if data[j] == b0 && data[j + 1] == b1 && data[j + 2] == b2 {
-                    let mut len = LZ_MIN_MATCH;
-                    while len < max_len && data[j + len] == data[i + len] {
-                        len += 1;
-                    }
+                if (best_len < LZ_MIN_MATCH || data[j + best_len] == cur_tail[best_len])
+                    && data[j] == b0
+                    && data[j + 1] == b1
+                    && data[j + 2] == b2
+                {
+                    let len =
+                        LZ_MIN_MATCH + match_len_fast(&data[j + LZ_MIN_MATCH..j + max_len], &cur_tail[LZ_MIN_MATCH..]);
                     if len > best_len {
                         best_len = len;
                         best_dist = dist;
@@ -564,7 +760,9 @@ fn deflate_fixed(data: &[u8]) -> Vec<u8> {
                 w.put((best_dist - usize::from(DBASE[dc])) as u32, dex);
             }
             let insert_end = (i + best_len).min(n.saturating_sub(LZ_MIN_MATCH - 1));
-            for p in i..insert_end {
+            prev[i & LZ_WINDOW_MASK] = head[cur_hash];
+            head[cur_hash] = i as u32;
+            for p in (i + 1)..insert_end {
                 let ph = hash3(data[p], data[p + 1], data[p + 2]);
                 prev[p & LZ_WINDOW_MASK] = head[ph];
                 head[ph] = p as u32;
@@ -653,35 +851,27 @@ pub(crate) fn crc32_update(crc: u32, data: &[u8]) -> u32 {
     let mut c = !crc;
     let mut chunks = data.chunks_exact(16);
     for b in &mut chunks {
+        // Balanced XOR tree decouples bytes 4..15 from the loop-carried dependency on `c`.
+        let a =
+            (t[11][usize::from(b[4])] ^ t[10][usize::from(b[5])]) ^ (t[9][usize::from(b[6])] ^ t[8][usize::from(b[7])]);
+        let d =
+            (t[7][usize::from(b[8])] ^ t[6][usize::from(b[9])]) ^ (t[5][usize::from(b[10])] ^ t[4][usize::from(b[11])]);
+        let e = (t[3][usize::from(b[12])] ^ t[2][usize::from(b[13])])
+            ^ (t[1][usize::from(b[14])] ^ t[0][usize::from(b[15])]);
+        let hi = a ^ (d ^ e);
         let lo = c ^ u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        c = t[15][(lo & 0xff) as usize]
-            ^ t[14][((lo >> 8) & 0xff) as usize]
-            ^ t[13][((lo >> 16) & 0xff) as usize]
-            ^ t[12][(lo >> 24) as usize]
-            ^ t[11][usize::from(b[4])]
-            ^ t[10][usize::from(b[5])]
-            ^ t[9][usize::from(b[6])]
-            ^ t[8][usize::from(b[7])]
-            ^ t[7][usize::from(b[8])]
-            ^ t[6][usize::from(b[9])]
-            ^ t[5][usize::from(b[10])]
-            ^ t[4][usize::from(b[11])]
-            ^ t[3][usize::from(b[12])]
-            ^ t[2][usize::from(b[13])]
-            ^ t[1][usize::from(b[14])]
-            ^ t[0][usize::from(b[15])];
+        let low = (t[15][(lo & 0xff) as usize] ^ t[14][((lo >> 8) & 0xff) as usize])
+            ^ (t[13][((lo >> 16) & 0xff) as usize] ^ t[12][(lo >> 24) as usize]);
+        c = low ^ hi;
     }
     let mut rem8 = chunks.remainder().chunks_exact(8);
     for b in &mut rem8 {
+        let hi =
+            (t[3][usize::from(b[4])] ^ t[2][usize::from(b[5])]) ^ (t[1][usize::from(b[6])] ^ t[0][usize::from(b[7])]);
         let lo = c ^ u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        c = t[7][(lo & 0xff) as usize]
-            ^ t[6][((lo >> 8) & 0xff) as usize]
-            ^ t[5][((lo >> 16) & 0xff) as usize]
-            ^ t[4][(lo >> 24) as usize]
-            ^ t[3][usize::from(b[4])]
-            ^ t[2][usize::from(b[5])]
-            ^ t[1][usize::from(b[6])]
-            ^ t[0][usize::from(b[7])];
+        let low = (t[7][(lo & 0xff) as usize] ^ t[6][((lo >> 8) & 0xff) as usize])
+            ^ (t[5][((lo >> 16) & 0xff) as usize] ^ t[4][(lo >> 24) as usize]);
+        c = low ^ hi;
     }
     for &b in rem8.remainder() {
         c = t[0][((c ^ u32::from(b)) & 0xff) as usize] ^ (c >> 8);
@@ -822,5 +1012,35 @@ mod tests {
         }
         let c_rand = roundtrip(&rand_high);
         assert_eq!(c_rand, stored_deflate(&rand_high), "incompressible high-byte data must fall back to stored");
+    }
+
+    #[test]
+    fn deflate_small_scratch_bit_identical_across_epoch_rollover() {
+        let mut scratch = DeflateSmallScratch::new();
+        let mut x = 0xCAFE_BABE_1234_5678u64;
+        // Compress 25 entries up to 4096 B each (> 70 KiB total -> forces u16 epoch rollover past 65535),
+        // alternating JSON-like compressible payloads, RLE, and incompressible bailouts.
+        let sizes = [
+            0usize, 1, 2, 3, 15, 64, 112, 169, 512, 1024, 1488, 2442, 4095, 4096, 4096, 4096, 4096, 4096, 4096, 4096,
+            4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4096, 4097,
+        ];
+        for (idx, &len) in sizes.iter().enumerate() {
+            let mut buf = Vec::with_capacity(len);
+            for i in 0..len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let b = match idx % 4 {
+                    0 => b"{\"key\":\"value\",\"num\":0.0125,\"arr\":[1,2,3]} "[i % 43],
+                    1 => 144 + ((x as u8) % 112), // triggers stored_deflate bailout
+                    2 => ((i / 7) & 0x3f) as u8 + 0x20,
+                    _ => b'A' + ((x as u8) % 6),
+                };
+                buf.push(b);
+            }
+            let got = deflate_fixed_with_scratch(&buf, &mut scratch);
+            let want = deflate_fixed_large(&buf);
+            assert_eq!(got, want, "mismatch at idx={idx} len={len}");
+        }
     }
 }

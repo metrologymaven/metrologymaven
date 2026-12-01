@@ -163,6 +163,229 @@ const fn build_fixed_dist_table() -> [u32; 32] {
     table
 }
 
+/// Compile-time 8-bit LSB-first lookup table for RFC 1951 Fixed-Huffman ASCII literals
+/// (`0x00..=0x7F`). Every ASCII byte has an exact 8-bit fixed code (`0x30 + sym`); all
+/// non-ASCII literals (`128..=255`), EOB (`256`), and length symbols (`257..=287`) map to
+/// sentinel `0x80`, allowing 4-wide parallel ASCII decoding via `((v0 | v1 | v2 | v3) & 0x80) == 0`.
+const FIXED_ASCII8: [u8; 256] = build_fixed_ascii8();
+
+const fn build_fixed_ascii8() -> [u8; 256] {
+    let mut table = [0x80u8; 256];
+    let mut sym = 0u32;
+    while sym < 128 {
+        let rev = reverse_bits(0x30 + sym, 8) as usize;
+        table[rev] = sym as u8;
+        sym += 1;
+    }
+    table
+}
+
+/// Copies a deflate match of length `len` at distance `d` into `out[out_pos..]`.
+/// Caller guarantees `1 <= d <= out_pos` and `out_pos + len + 16 <= out.len()`.
+#[inline(always)]
+fn copy_match_slice(out: &mut [u8], out_pos: usize, d: usize, len: usize) {
+    let start = out_pos - d;
+    if d >= 8 && len <= 16 {
+        // Safe sloppy 8-byte copy (up to 16 bytes into caller's +16 padded buffer).
+        // When `8 <= d < 16` and `len > 8`, the first 8-byte write populates `out[out_pos..out_pos+8]`,
+        // which covers `out[start+8..start+16]` before the second 8-byte copy reads it.
+        let mut tmp = [0u8; 8];
+        tmp.copy_from_slice(&out[start..start + 8]);
+        out[out_pos..out_pos + 8].copy_from_slice(&tmp);
+        if len > 8 {
+            tmp.copy_from_slice(&out[start + 8..start + 16]);
+            out[out_pos + 8..out_pos + 16].copy_from_slice(&tmp);
+        }
+    } else if d >= len {
+        out.copy_within(start..start + len, out_pos);
+    } else if d == 1 {
+        let b = out[start];
+        out[out_pos..out_pos + len].fill(b);
+    } else {
+        let mut copied = 0usize;
+        while copied < len {
+            let step = (len - copied).min(d + copied);
+            out.copy_within(start..start + step, out_pos + copied);
+            copied += step;
+        }
+    }
+}
+
+/// Fail-closed, zero-allocation fast decoder for a single final RFC 1951 `BTYPE=01`
+/// Fixed-Huffman deflate block from `inbuf` into `out` (`out.len() >= cap + 16`).
+///
+/// Enforces exact RFC 1951 symbol/distance validity, output length `<= cap`, ratio
+/// `<= max_ratio`, and zero trailing bytes after EOB. Returns `None` on any non-fixed block,
+/// multi-block stream, error, or limit violation so the caller falls back to [`Inflater`].
+pub(crate) fn inflate_fixed_slice_strict(inbuf: &[u8], out: &mut [u8], cap: usize, max_ratio: u64) -> Option<usize> {
+    let out_bound = cap.checked_add(16)?;
+    let out = out.get_mut(..out_bound)?;
+    let inlen = inbuf.len();
+    if inlen == 0 || (inbuf[0] & 0x07) != 3 {
+        // Require single final fixed-Huffman block (BFINAL=1, BTYPE=01).
+        return None;
+    }
+
+    let mut bitpos = 3usize;
+    let mut out_pos = 0usize;
+    let fast_out_limit = cap.saturating_sub(4);
+
+    // Fast loop: each iteration holds >= 57 valid bits in `bitbuf` via a single unaligned LE u64
+    // load, decoding either 4 ASCII bytes in parallel or 0..3 leading ASCII bytes plus a match/non-ASCII symbol.
+    while (bitpos >> 3) + 8 <= inlen && out_pos <= fast_out_limit {
+        let bp = bitpos >> 3;
+        let win = &inbuf[bp..bp + 8];
+        let mut bitbuf =
+            u64::from_le_bytes([win[0], win[1], win[2], win[3], win[4], win[5], win[6], win[7]]) >> (bitpos & 7);
+
+        let v0 = FIXED_ASCII8[(bitbuf & 0xFF) as usize];
+        let v1 = FIXED_ASCII8[((bitbuf >> 8) & 0xFF) as usize];
+        let v2 = FIXED_ASCII8[((bitbuf >> 16) & 0xFF) as usize];
+        let v3 = FIXED_ASCII8[((bitbuf >> 24) & 0xFF) as usize];
+        if ((v0 | v1 | v2 | v3) & 0x80) == 0 {
+            let dst = &mut out[out_pos..out_pos + 4];
+            dst[0] = v0;
+            dst[1] = v1;
+            dst[2] = v2;
+            dst[3] = v3;
+            out_pos += 4;
+            bitpos += 32;
+            continue;
+        }
+
+        // Drain 0..=3 leading ASCII literals already looked up (leaves >= 33 valid bits in bitbuf).
+        if (v0 & 0x80) == 0 {
+            let dst4 = &mut out[out_pos..out_pos + 4];
+            dst4[0] = v0;
+            let mut adv = 1usize;
+            if (v1 & 0x80) == 0 {
+                dst4[1] = v1;
+                adv = 2;
+                if (v2 & 0x80) == 0 {
+                    dst4[2] = v2;
+                    adv = 3;
+                }
+            }
+            out_pos += adv;
+            bitbuf >>= (adv as u32) << 3;
+            bitpos += adv << 3;
+        }
+
+        let e0 = FIXED_LIT_TABLE[(bitbuf & 0x1FF) as usize];
+        let l0 = e0 & 0xF;
+        let kind = (e0 >> 8) & 3;
+        if kind == 2 {
+            // Valid match (max 8 + 5 + 5 + 13 = 31 bits <= 33 valid bits guaranteed).
+            let ext = (e0 >> 4) & 0xF;
+            let mut tb = bitbuf >> l0;
+            let len = (e0 >> 16) as usize + (tb & ((1u64 << ext) - 1)) as usize;
+            tb >>= ext;
+            let dentry = FIXED_DIST_TABLE[(tb & 0x1F) as usize];
+            if (dentry & 0x10) == 0 {
+                return None;
+            }
+            tb >>= 5;
+            let dext = dentry & 0xF;
+            let d = (dentry >> 16) as usize + (tb & ((1u64 << dext) - 1)) as usize;
+            bitpos += (l0 + ext + 5 + dext) as usize;
+            if d == 0 || d > out_pos || out_pos + len > cap {
+                return None;
+            }
+            copy_match_slice(out, out_pos, d, len);
+            out_pos += len;
+        } else if kind == 0 {
+            // Non-ASCII literal (128..=255): out_pos <= cap - 1 is guaranteed by loop entry + <=3 drains.
+            out[out_pos] = (e0 >> 16) as u8;
+            out_pos += 1;
+            bitpos += l0 as usize;
+        } else if kind == 1 {
+            bitpos += l0 as usize;
+            if ((bitpos + 7) >> 3) != inlen {
+                return None;
+            }
+            if (out_pos as u64) > max_ratio.saturating_mul((inlen as u64).max(1)) {
+                return None;
+            }
+            return Some(out_pos);
+        } else {
+            return None;
+        }
+    }
+
+    // Exact tail loop covering final <= 7 input bytes and final <= 4 output bytes.
+    let mut inpos = bitpos >> 3;
+    let bit_skip = (bitpos & 7) as u32;
+    let mut bitbuf = 0u64;
+    let mut bitcnt = 0u32;
+    if inpos < inlen {
+        bitbuf = u64::from(inbuf[inpos] >> bit_skip);
+        bitcnt = 8 - bit_skip;
+        inpos += 1;
+    }
+
+    loop {
+        while bitcnt < 32 && inpos < inlen {
+            bitbuf |= u64::from(inbuf[inpos]) << bitcnt;
+            inpos += 1;
+            bitcnt += 8;
+        }
+        let e0 = FIXED_LIT_TABLE[(bitbuf & 0x1FF) as usize];
+        let clen = e0 & 0xF;
+        if bitcnt < clen {
+            return None;
+        }
+        bitbuf >>= clen;
+        bitcnt -= clen;
+        match (e0 >> 8) & 3 {
+            0 => {
+                if out_pos >= cap {
+                    return None;
+                }
+                out[out_pos] = (e0 >> 16) as u8;
+                out_pos += 1;
+            }
+            1 => {
+                if bitcnt >= 8 || inpos < inlen {
+                    return None;
+                }
+                let consumed = (inpos - (bitcnt as usize / 8)) as u64;
+                if (out_pos as u64) > max_ratio.saturating_mul(consumed.max(1)) {
+                    return None;
+                }
+                return Some(out_pos);
+            }
+            2 => {
+                let ext = (e0 >> 4) & 0xF;
+                if bitcnt < ext + 5 {
+                    return None;
+                }
+                let len = (e0 >> 16) as usize + (bitbuf & ((1u64 << ext) - 1)) as usize;
+                bitbuf >>= ext;
+                bitcnt -= ext;
+                let dentry = FIXED_DIST_TABLE[(bitbuf & 0x1F) as usize];
+                if (dentry & 0x10) == 0 {
+                    return None;
+                }
+                bitbuf >>= 5;
+                bitcnt -= 5;
+                let dext = dentry & 0xF;
+                if bitcnt < dext {
+                    return None;
+                }
+                let d = (dentry >> 16) as usize + (bitbuf & ((1u64 << dext) - 1)) as usize;
+                bitbuf >>= dext;
+                bitcnt -= dext;
+                if d == 0 || d > out_pos || out_pos + len > cap {
+                    return None;
+                }
+                copy_match_slice(out, out_pos, d, len);
+                out_pos += len;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// Reusable bounded decode buffers shared across entries of a [`super::PackageReader`].
 /// Never exceeds [`MAX_INBUF`] (64 KiB) for input or [`MAX_OUTBUF`] (`KEEP + FLUSH + 512`)
 /// for initial output reservation.
@@ -448,7 +671,7 @@ impl<R: Read> Inflater<R> {
                 let mut fast_err: Option<ReadError> = None;
 
                 while out.len() < flush_at {
-                    if bitcnt < 24 {
+                    if bitcnt < 32 {
                         if let Some(chunk) = inbuf.get(inpos..inpos + 4) {
                             let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                             bitbuf |= u64::from(w) << bitcnt;
@@ -463,6 +686,19 @@ impl<R: Read> Inflater<R> {
                             if bitcnt < 9 {
                                 break;
                             }
+                        }
+                    }
+
+                    if bitcnt >= 32 {
+                        let v0 = FIXED_ASCII8[(bitbuf & 0xFF) as usize];
+                        let v1 = FIXED_ASCII8[((bitbuf >> 8) & 0xFF) as usize];
+                        let v2 = FIXED_ASCII8[((bitbuf >> 16) & 0xFF) as usize];
+                        let v3 = FIXED_ASCII8[((bitbuf >> 24) & 0xFF) as usize];
+                        if ((v0 | v1 | v2 | v3) & 0x80) == 0 {
+                            out.extend_from_slice(&[v0, v1, v2, v3]);
+                            bitbuf >>= 32;
+                            bitcnt -= 32;
+                            continue;
                         }
                     }
 
@@ -535,8 +771,8 @@ impl<R: Read> Inflater<R> {
                         break;
                     };
                     if d >= len {
-                        if len <= 8 {
-                            let mut tmp = [0u8; 8];
+                        if len <= 16 {
+                            let mut tmp = [0u8; 16];
                             tmp[..len].copy_from_slice(&out[start..start + len]);
                             out.extend_from_slice(&tmp[..len]);
                         } else {
@@ -1027,5 +1263,95 @@ mod tests {
         assert_eq!(got, payload);
         assert!(scratch.inbuf.capacity() <= MAX_INBUF, "inbuf cap {}", scratch.inbuf.capacity());
         assert!(scratch.out.capacity() <= MAX_OUTBUF, "out cap {}", scratch.out.capacity());
+    }
+
+    #[test]
+    fn fixed_ascii8_agrees_with_fixed_lit_table() {
+        for idx in 0..256usize {
+            let a = FIXED_ASCII8[idx];
+            let e_lo = FIXED_LIT_TABLE[idx];
+            let e_hi = FIXED_LIT_TABLE[idx | 0x100];
+            if a < 0x80 {
+                // Must be an 8-bit literal independent of bit 8.
+                assert_eq!(e_lo, e_hi, "idx={idx:#x}");
+                assert_eq!(e_lo & 0x30F, 8, "idx={idx:#x}");
+                assert_eq!((e_lo >> 16) as u8, a, "idx={idx:#x}");
+            } else {
+                assert_eq!(a, 0x80);
+                // Must NOT be an 8-bit ASCII literal 0..=127.
+                let is_ascii8 = (e_lo & 0x30F) == 8 && (e_lo >> 16) < 128;
+                assert!(!is_ascii8, "missed ascii8 at idx={idx:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn inflate_fixed_slice_strict_edge_cases() {
+        // Empty fixed block.
+        let mut out = vec![0u8; 32];
+        assert_eq!(inflate_fixed_slice_strict(&[0x03, 0x00], &mut out, 0, 1000), Some(0));
+        // Trailing byte must return None.
+        assert_eq!(inflate_fixed_slice_strict(&[0x03, 0x00, 0x00], &mut out, 0, 1000), None);
+        // Stored block header -> None.
+        assert_eq!(inflate_fixed_slice_strict(&[1, 0, 0, 0xff, 0xff], &mut out, 0, 1000), None);
+        // Insufficient output slack -> None.
+        assert_eq!(inflate_fixed_slice_strict(&[0x03, 0x00], &mut out[..15], 0, 1000), None);
+
+        // Exercise ASCII runs of length 0..=8, non-ASCII literals (0x80..=0xFF), and matches
+        // with distances 1..=20 and lengths 3..=24 (covering sloppy 8B copy including 8 <= d < len <= 16).
+        for dist in 1..=20usize {
+            for len in [3usize, 4, 7, 8, 9, 12, 16, 17, 24] {
+                let mut b = Bits::new();
+                b.put(1, 1); // BFINAL=1
+                b.put(1, 2); // BTYPE=01
+                let mut expected = Vec::new();
+                // Emit `dist + 5` prefix literals (mix of ASCII and non-ASCII).
+                for k in 0..(dist + 5) {
+                    let byte = if k == 2 { 0xC3 } else { b'a' + ((k % 26) as u8) };
+                    b.put_fixed_lit(u32::from(byte));
+                    expected.push(byte);
+                }
+                // Emit match (len, dist).
+                let lc = (0..29usize).rev().find(|&i| usize::from(LBASE[i]) <= len).unwrap();
+                b.put_fixed_lit(257 + lc as u32);
+                if LEXT[lc] > 0 {
+                    b.put((len - usize::from(LBASE[lc])) as u32, u32::from(LEXT[lc]));
+                }
+                let dc = (0..30usize).rev().find(|&i| usize::from(DBASE[i]) <= dist).unwrap();
+                b.put_fixed_dist(dc as u32);
+                if DEXT[dc] > 0 {
+                    b.put((dist - usize::from(DBASE[dc])) as u32, u32::from(DEXT[dc]));
+                }
+                for _ in 0..len {
+                    let byte = expected[expected.len() - dist];
+                    expected.push(byte);
+                }
+                // Trailing ASCII bytes to exercise fast-loop exit & tail loop.
+                for &byte in b"tail!" {
+                    b.put_fixed_lit(u32::from(byte));
+                    expected.push(byte);
+                }
+                b.put_fixed_lit(256); // EOB
+                let comp = b.finish();
+
+                // Exact match with cap == expected.len().
+                let mut buf = vec![0xAAu8; expected.len() + 16];
+                let n = inflate_fixed_slice_strict(&comp, &mut buf, expected.len(), 1000).unwrap();
+                assert_eq!(n, expected.len(), "dist={dist} len={len}");
+                assert_eq!(&buf[..n], expected.as_slice(), "dist={dist} len={len}");
+                assert_eq!(inflate(&comp).unwrap(), expected);
+
+                // Cap 1 byte too small MUST fail closed.
+                assert_eq!(inflate_fixed_slice_strict(&comp, &mut buf, expected.len() - 1, 1000), None);
+                // Trailing byte MUST fail closed.
+                let mut with_extra = comp.clone();
+                with_extra.push(0);
+                assert_eq!(inflate_fixed_slice_strict(&with_extra, &mut buf, expected.len(), 1000), None);
+                // Ratio exceeded MUST fail closed.
+                if expected.len() > comp.len() {
+                    assert_eq!(inflate_fixed_slice_strict(&comp, &mut buf, expected.len(), 1), None);
+                }
+            }
+        }
     }
 }
