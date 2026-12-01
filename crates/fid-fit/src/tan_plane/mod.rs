@@ -135,9 +135,9 @@ use fid_solv::seq::{self, SeqConfig};
 use fid_types::Determinism;
 
 use crate::contract::{
-    self, check_points, unit_direction, AlgorithmId, Centred, CommandRow, Constraint, Field, Fit, FitDiagnostics,
-    FitError, FitParams, FitResult, FittedFeature, Method, Normalisation, PointsView, Primitive, ResidualStats,
-    StopReason, ValueType, Weights, V3,
+    self, unit_direction, AlgorithmId, Centred, CommandRow, Constraint, Field, Fit, FitDiagnostics, FitError,
+    FitParams, FitResult, FittedFeature, Method, Normalisation, PointsView, Primitive, ResidualStats, StopReason,
+    ValueType, Weights, V3,
 };
 use crate::ls_lin::PlaneLs;
 use crate::tan_rock::{check_defined, rock_report, CandidateSet, MaterialSide, RockReport, TanVariant};
@@ -365,6 +365,146 @@ pub fn fit_tan_plane(
     free_normal(pts, variant, form, params, tp, seed)
 }
 
+/// Evaluates a non-empty list of fixed-normal directions in order on `pts`, returning the
+/// closed-form [`TanPlaneResult`] of the first direction with the smallest objective (strict
+/// `<` tie-break) together with the number of candidates evaluated.
+///
+/// Shares parameter validation and `Centred::new(pts)` across all candidates and builds the
+/// full `RockReport` / `ResidualStats` only for the winning candidate, producing bit-identical
+/// results to running [`fit_tan_plane`] for each candidate in turn.
+pub fn fit_tan_plane_fixed_best(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    tp: &TanPlaneParams,
+    candidates: &[V3],
+) -> Result<(TanPlaneResult, u32), FitError> {
+    let variant = check_params(params, tp, pts)?;
+    if candidates.is_empty() {
+        return Err(FitError::InvalidParams { field: "candidates" });
+    }
+    if pts.is_empty() {
+        return Err(FitError::TooFewPoints { n: 0, need: 1 });
+    }
+
+    let mut centred: Option<Centred> = None;
+    let mut t_buf = contract_alloc::<f64>(pts.len())?;
+    let mut depths_buf = contract_alloc::<f64>(pts.len())?;
+    let mut best_t = Vec::new();
+    let mut best_depths = Vec::new();
+    let mut best: Option<(V3, f64, f64, f64)> = None;
+
+    for &d in candidates {
+        if !(d.iter().all(|x| x.is_finite()) && red::norm2(&d).is_ok_and(|n| n >= f64::MIN_POSITIVE)) {
+            return Err(FitError::InvalidParams { field: "constraints.fixed_axis_direction" });
+        }
+        let n = unit_direction(d)?;
+        let n = orient(&tp.material_side, pts, n, "constraints.fixed_axis_direction")?;
+        if centred.is_none() {
+            centred = Some(Centred::new(pts)?);
+        }
+        let Some(c) = centred.as_ref() else {
+            return Err(FitError::TooFewPoints { n: 0, need: 1 });
+        };
+        let map = c.map();
+        let q = c.xyz();
+        t_buf.clear();
+        let mut tmax = f64::NEG_INFINITY;
+        for qi in q.chunks_exact(3) {
+            let ti = red::dot(qi, &n)?;
+            tmax = total_max(tmax, ti)?;
+            t_buf.push(ti);
+        }
+        depths_buf.clear();
+        for &ti in &t_buf {
+            depths_buf.push(map.inverse_length(tmax - ti)?);
+        }
+        let objective = fixed_objective(variant, &depths_buf)?;
+        let (max_violation, _) = violation(&depths_buf)?;
+        let bound = objective + tp.rock_tol * objective;
+        if !bound.is_finite() {
+            return Err(FitError::Num(NumError::Infinite { op: "fit.tan_rock.bound", index: None }));
+        }
+        let better = match best {
+            None => true,
+            Some((_, _, best_obj, _)) => objective < best_obj,
+        };
+        if better {
+            best = Some((n, tmax, objective, max_violation));
+            core::mem::swap(&mut t_buf, &mut best_t);
+            core::mem::swap(&mut depths_buf, &mut best_depths);
+        }
+    }
+
+    let (Some(c), Some((n, tmax, objective, max_violation))) = (centred.as_ref(), best) else {
+        return Err(FitError::InvalidParams { field: "candidates" });
+    };
+    let result =
+        build_fixed_normal_result(variant, tp, c.map(), n, tmax, objective, &best_t, best_depths, max_violation)?;
+    let tried = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+    Ok((result, tried))
+}
+
+fn fixed_objective(variant: TanVariant, depths: &[f64]) -> Result<f64, FitError> {
+    match variant {
+        TanVariant::ExternalMinimax => {
+            let mut m = 0.0_f64;
+            for &x in depths {
+                m = total_max(m, x)?;
+            }
+            Ok(m)
+        }
+        TanVariant::ConstrainedL1 => Ok(red::sum(depths)?),
+        TanVariant::ConstrainedL2 => Ok(red::sum_sq(depths)?),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_fixed_normal_result(
+    variant: TanVariant,
+    tp: &TanPlaneParams,
+    map: &Normalisation,
+    n: V3,
+    tmax: f64,
+    objective: f64,
+    t: &[f64],
+    depths: Vec<f64>,
+    max_violation: f64,
+) -> Result<TanPlaneResult, FitError> {
+    let mut contacts = Vec::new();
+    for (i, &ti) in t.iter().enumerate() {
+        if ti == tmax {
+            contacts
+                .try_reserve(1)
+                .map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
+            // Point counts are below MAX_POINTS < 2^32.
+            contacts.push(i as u32);
+        }
+    }
+    let p = map.inverse([tmax * n[0], tmax * n[1], tmax * n[2]])?;
+    let feature = FittedFeature::Plane { p, n };
+    let cand = CandidateSet { contacts: contacts.clone(), objective, feature: feature.clone() };
+    let rock = rock_report(&[cand], tp.rock_tol)?;
+    let stats = ResidualStats::of(&depths)?;
+    Ok(TanPlaneResult {
+        algorithm: algorithm_id(variant),
+        variant,
+        feature,
+        objective,
+        residuals: depths,
+        stats,
+        contacts,
+        max_violation,
+        side_tol: tp.side_tol + 0.0,
+        optimality: Optimality::ClosedForm,
+        certificate: None,
+        rock,
+        seed: None,
+        form_scale: 1.0,
+        starts: 0,
+        failed_starts: 0,
+    })
+}
+
 /// The outward orientation product of `n` (rule 4).
 fn orientation(side: &MaterialSide, pts: &PointsView<'_>, n: V3) -> Result<f64, FitError> {
     match side {
@@ -423,52 +563,12 @@ fn fixed_normal(
         t.push(ti);
     }
     let mut depths = contract_alloc(pts.len())?;
-    let mut contacts = Vec::new();
-    for (i, &ti) in t.iter().enumerate() {
+    for &ti in &t {
         depths.push(map.inverse_length(tmax - ti)?);
-        if ti == tmax {
-            contacts
-                .try_reserve(1)
-                .map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
-            // Point counts are below MAX_POINTS < 2^32.
-            contacts.push(i as u32);
-        }
     }
-    let objective = match variant {
-        TanVariant::ExternalMinimax => {
-            let mut m = 0.0_f64;
-            for &x in &depths {
-                m = total_max(m, x)?;
-            }
-            m
-        }
-        TanVariant::ConstrainedL1 => red::sum(&depths)?,
-        TanVariant::ConstrainedL2 => red::sum_sq(&depths)?,
-    };
-    let p = map.inverse([tmax * n[0], tmax * n[1], tmax * n[2]])?;
-    let feature = FittedFeature::Plane { p, n };
+    let objective = fixed_objective(variant, &depths)?;
     let (max_violation, _) = violation(&depths)?;
-    let cand = CandidateSet { contacts: contacts.clone(), objective, feature: feature.clone() };
-    let rock = rock_report(&[cand], tp.rock_tol)?;
-    let stats = ResidualStats::of(&depths)?;
-    Ok(TanPlaneResult {
-        algorithm: algorithm_id(variant),
-        variant,
-        feature,
-        objective,
-        residuals: depths,
-        stats,
-        contacts,
-        max_violation,
-        side_tol: tp.side_tol + 0.0,
-        optimality: Optimality::ClosedForm,
-        certificate: None,
-        rock,
-        seed: None,
-        form_scale: 1.0,
-        starts: 0,
-        failed_starts: 0,
-    })
+    build_fixed_normal_result(variant, tp, map, n, tmax, objective, &t, depths, max_violation)
 }
 
 /// The form scale of rule 5: the largest power of two not above `range` (the range of the `w`
@@ -565,13 +665,15 @@ fn free_normal(
     tp: &TanPlaneParams,
     seed: Option<u64>,
 ) -> Result<TanPlaneResult, FitError> {
-    let (c, _) = check_points(Primitive::Plane, pts, &params.thresholds)?;
+    // `PlaneLs::fit` enforces `TooFewPoints`, `Centred::new`, Weyl-certified rank >= 2 (`Collinear`
+    // before `IllConditioned`), and `IllConditioned` in identical precedence order.
     let mut ls = FitParams::new(Method::LeastSquares);
     ls.thresholds = params.thresholds;
     let n0 = match PlaneLs.fit(pts, &ls, None)?.feature {
         FittedFeature::Plane { n, .. } => n,
         _ => return Err(FitError::InvalidParams { field: "method" }),
     };
+    let c = Centred::new(pts)?;
     let n0 = orient(&tp.material_side, pts, n0, "material_side")?;
     let fr = frame(n0)?;
     let map = *c.map();
@@ -661,10 +763,27 @@ fn free_normal(
 
     let mut found = contract_alloc::<Found>(certified.len())?;
     for c in certified.into_iter().flatten() {
-        let f = candidate(&prob, &fr, &map, k, c)?;
-        if f.max_violation > tp.side_tol {
-            return Err(FitError::SideViolation { index: f.worst, violation: f.max_violation });
-        }
+        let same = found.iter().find(|prev| {
+            prev.certified.value().to_bits() == c.value().to_bits()
+                && prev.certified.params().len() == c.params().len()
+                && prev.certified.params().iter().zip(c.params()).all(|(a, b)| a.to_bits() == b.to_bits())
+                && prev.certified.certificate().active_set() == c.certificate().active_set()
+        });
+        let f = if let Some(prev) = same {
+            Found {
+                certified: c,
+                cand: prev.cand.clone(),
+                depths: prev.depths.clone(),
+                max_violation: prev.max_violation,
+                worst: prev.worst,
+            }
+        } else {
+            let f = candidate(&prob, &fr, &map, k, c)?;
+            if f.max_violation > tp.side_tol {
+                return Err(FitError::SideViolation { index: f.worst, violation: f.max_violation });
+            }
+            f
+        };
         found.push(f);
     }
     let mut cands = contract_alloc(found.len())?;
@@ -757,4 +876,67 @@ pub fn command_row() -> Result<CommandRow, FitError> {
         .map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
     row.result.extend_from_slice(&TAN_RESULT);
     Ok(row)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_tan_plane_fixed_best_matches_per_candidate_fit_tan_plane_bit_for_bit() {
+        let mut xyz = Vec::with_capacity(9 * 3);
+        for ix in 0..3 {
+            for iz in 0..3 {
+                let x = 0.015 + (ix as f64) * 0.035;
+                let y = 0.000_001 * (((ix + iz) % 3) as f64);
+                let z = -0.005 - (iz as f64) * 0.010;
+                xyz.extend_from_slice(&[x, y, z]);
+            }
+        }
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let cands: [V3; 5] = [
+            [0.01, -1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [-0.01, -1.0, 0.0],
+            [0.0, -1.0, 0.0], // exact tie with candidate 1
+            [0.005, -0.999, 0.0],
+        ];
+        for &variant in TanVariant::ALL {
+            let tp = TanPlaneParams::new(Some(variant), MaterialSide::outward([0.0, -1.0, 0.0]).unwrap(), 1e-12, 1e-9);
+            let base_fp = FitParams::new(Method::Tangential);
+            let (got, tried) = fit_tan_plane_fixed_best(&pts, &base_fp, &tp, &cands).unwrap();
+            assert_eq!(tried, cands.len() as u32);
+
+            let mut best: Option<TanPlaneResult> = None;
+            for &n in &cands {
+                let mut fp = FitParams::new(Method::Tangential);
+                fp.constraints.push(Constraint::FixedAxisDirection(n));
+                let r = fit_tan_plane(&pts, &fp, &tp, None).unwrap();
+                if best.as_ref().is_none_or(|b| r.objective < b.objective) {
+                    best = Some(r);
+                }
+            }
+            let want = best.unwrap();
+            assert_eq!(encode(&got).unwrap(), encode(&want).unwrap(), "variant={variant:?}");
+            assert_eq!(output_digest(&got).unwrap(), output_digest(&want).unwrap());
+        }
+
+        // Empty candidates and zero-norm candidate return exact typed errors.
+        let tp = TanPlaneParams::new(
+            Some(TanVariant::ExternalMinimax),
+            MaterialSide::outward([0.0, -1.0, 0.0]).unwrap(),
+            1e-12,
+            1e-9,
+        );
+        let fp = FitParams::new(Method::Tangential);
+        assert_eq!(
+            fit_tan_plane_fixed_best(&pts, &fp, &tp, &[]).unwrap_err(),
+            FitError::InvalidParams { field: "candidates" }
+        );
+        assert_eq!(
+            fit_tan_plane_fixed_best(&pts, &fp, &tp, &[[0.0, 0.0, 0.0]]).unwrap_err(),
+            FitError::InvalidParams { field: "constraints.fixed_axis_direction" }
+        );
+    }
 }

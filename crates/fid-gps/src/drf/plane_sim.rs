@@ -63,7 +63,9 @@ use super::build::{Drf, DrfError, SimGeometry, SimulatedDatum, ANGLE_TOL, MAX_DA
 use super::cyl_sim::{build_measured_drf, MeasuredFeature, MeasuredKind, Simulators};
 use crate::dmt::{AlgId, DmtKey};
 use fid_fit::contract::{Constraint, FitParams, FittedFeature, Method, PointsView};
-use fid_fit::tan_plane::{algorithm_id, fit_tan_plane, output_digest, Optimality, TanPlaneParams, TanPlaneResult};
+use fid_fit::tan_plane::{
+    encode as encode_tan_plane, fit_tan_plane, fit_tan_plane_fixed_best, Optimality, TanPlaneParams, TanPlaneResult,
+};
 use fid_fit::tan_rock::{MaterialSide, TanVariant};
 use fid_types::Digest;
 use std::fmt;
@@ -292,7 +294,12 @@ impl From<DrfError> for SimError {
 /// `fit.plane.tan_l1@1.0.0` or `fit.plane.tan_l2@1.0.0` exactly (`fid-fit`'s IDs); anything
 /// else is `None`.
 pub fn variant_of(alg: &AlgId) -> Option<TanVariant> {
-    TanVariant::ALL.iter().copied().find(|v| algorithm_id(*v).to_string() == alg.as_str())
+    match alg.as_str() {
+        "fit.plane.tan_minimax@1.0.0" => Some(TanVariant::ExternalMinimax),
+        "fit.plane.tan_l2@1.0.0" => Some(TanVariant::ConstrainedL2),
+        "fit.plane.tan_l1@1.0.0" => Some(TanVariant::ConstrainedL1),
+        _ => None,
+    }
 }
 
 pub(super) type V3 = [f64; 3];
@@ -369,13 +376,25 @@ impl Ctx<'_> {
         fit_tan_plane(pts, &fp, &self.params(side)?, None).map_err(|e| self.fit_err(e.code()))
     }
 
-    pub(super) fn evidence(
+    pub(super) fn fit_fixed_best(
+        &self,
+        pts: &PointsView<'_>,
+        candidates: &[V3],
+        side: V3,
+    ) -> Result<(TanPlaneResult, u32), SimError> {
+        let fp = FitParams::new(Method::Tangential);
+        fit_tan_plane_fixed_best(pts, &fp, &self.params(side)?, candidates).map_err(|e| self.fit_err(e.code()))
+    }
+
+    /// Validates certification/flags and encodes `r` eagerly, returning `(DatumEvidence, encoded)`
+    /// with a placeholder `fit_digest` so the caller can SHA-256 multiple planes in one batch.
+    pub(super) fn evidence_encoded(
         &self,
         r: &TanPlaneResult,
         orientation: Orientation,
         optimality: &'static str,
         candidates: u32,
-    ) -> Result<DatumEvidence, SimError> {
+    ) -> Result<(DatumEvidence, Vec<u8>), SimError> {
         let (certificate, local_optimum_only) = match (&r.certificate, r.optimality) {
             (Some(c), Optimality::StrictLocal) => (Some(*c.digest()), c.flags().local_optimum_only),
             (None, Optimality::ClosedForm) => (None, false),
@@ -391,12 +410,13 @@ impl Ctx<'_> {
         if local_optimum_only {
             return Err(SimError::FlaggedFit { label: self.label.to_owned() });
         }
-        Ok(DatumEvidence {
+        let encoded = encode_tan_plane(r).map_err(|e| self.fit_err(e.code()))?;
+        let ev = DatumEvidence {
             orientation,
             optimality,
             certificate,
             local_optimum_only,
-            fit_digest: output_digest(r).map_err(|e| self.fit_err(e.code()))?,
+            fit_digest: Digest::TOMBSTONE,
             points: r.residuals.len() as u32,
             candidates,
             objective: r.objective,
@@ -405,7 +425,21 @@ impl Ctx<'_> {
             cross_check: None,
             cross_check_work: None,
             seed: None,
-        })
+        };
+        Ok((ev, encoded))
+    }
+
+    #[cfg(test)]
+    pub(super) fn evidence(
+        &self,
+        r: &TanPlaneResult,
+        orientation: Orientation,
+        optimality: &'static str,
+        candidates: u32,
+    ) -> Result<DatumEvidence, SimError> {
+        let (mut ev, encoded) = self.evidence_encoded(r, orientation, optimality, candidates)?;
+        ev.fit_digest = Digest::from_bytes(fid_canon::digest_bytes(&encoded).0);
+        Ok(ev)
     }
 }
 
@@ -422,14 +456,14 @@ fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     if s.len() < 3 {
         return s;
     }
-    let mut lower: Vec<[f64; 2]> = Vec::new();
+    let mut lower: Vec<[f64; 2]> = Vec::with_capacity(s.len());
     for p in &s {
         while lower.len() >= 2 && cross2(lower[lower.len() - 2], lower[lower.len() - 1], *p) <= 0.0 {
             lower.pop();
         }
         lower.push(*p);
     }
-    let mut upper: Vec<[f64; 2]> = Vec::new();
+    let mut upper: Vec<[f64; 2]> = Vec::with_capacity(s.len());
     for p in s.iter().rev() {
         while upper.len() >= 2 && cross2(upper[upper.len() - 2], upper[upper.len() - 1], *p) <= 0.0 {
             upper.pop();
@@ -442,23 +476,39 @@ fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
     lower
 }
 
-/// The objective at a window end `+-e2` (module documentation), from the 2D coordinates.
-fn end_value(variant: TanVariant, v: &[f64]) -> f64 {
-    let mut hi = f64::NEG_INFINITY;
-    let mut lo = f64::INFINITY;
-    let mut sum = 0.0;
-    for &x in v {
-        if x > hi {
-            hi = x;
+/// The objectives at both window ends `+e2` and `-e2` (module documentation), computed directly
+/// over `uv` in one zero-allocation pass.
+fn end_values_uv(variant: TanVariant, uv: &[[f64; 2]]) -> (f64, f64) {
+    let mut hi_p = f64::NEG_INFINITY;
+    let mut lo_p = f64::INFINITY;
+    let mut sum_p = 0.0;
+    let mut hi_n = f64::NEG_INFINITY;
+    let mut lo_n = f64::INFINITY;
+    let mut sum_n = 0.0;
+    for p in uv {
+        let x = p[1];
+        if x > hi_p {
+            hi_p = x;
         }
-        if x < lo {
-            lo = x;
+        if x < lo_p {
+            lo_p = x;
         }
-        sum += x;
+        sum_p += x;
+        let nx = -x;
+        if nx > hi_n {
+            hi_n = nx;
+        }
+        if nx < lo_n {
+            lo_n = nx;
+        }
+        sum_n += nx;
     }
     match variant {
-        TanVariant::ConstrainedL1 => (v.len() as f64) * hi - sum,
-        _ => hi - lo,
+        TanVariant::ConstrainedL1 => {
+            let nf = uv.len() as f64;
+            (nf * hi_p - sum_p, nf * hi_n - sum_n)
+        }
+        _ => (hi_p - lo_p, hi_n - lo_n),
     }
 }
 
@@ -491,8 +541,7 @@ pub(super) fn about_z(
     if edges > MAX_CANDIDATES {
         return Err(ctx.fit_err("too_many_candidates"));
     }
-    let mut best: Option<TanPlaneResult> = None;
-    let mut tried = 0_u32;
+    let mut cands: Vec<V3> = Vec::with_capacity(edges);
     for k in 0..edges {
         let (a, b) = (h[k], h[(k + 1) % h.len()]);
         let mut m = [b[1] - a[1], a[0] - b[0]];
@@ -503,18 +552,12 @@ pub(super) fn about_z(
             // A normal perpendicular to the nominal: a window end, covered below.
             continue;
         }
-        let n = [m[0] * e1[0] + m[1] * e2[0], m[0] * e1[1] + m[1] * e2[1], m[0] * e1[2] + m[1] * e2[2]];
-        let r = ctx.fit(pts, Some(n), e1)?;
-        tried += 1;
-        let better = match &best {
-            None => true,
-            Some(b) => r.objective < b.objective,
-        };
-        if better {
-            best = Some(r);
-        }
+        cands.push([m[0] * e1[0] + m[1] * e2[0], m[0] * e1[1] + m[1] * e2[1], m[0] * e1[2] + m[1] * e2[2]]);
     }
-    let best = best.ok_or_else(|| SimError::OffNominal { label: ctx.label.to_owned() })?;
+    if cands.is_empty() {
+        return Err(SimError::OffNominal { label: ctx.label.to_owned() });
+    }
+    let (best, tried) = ctx.fit_fixed_best(pts, &cands, e1)?;
     // Guard against rounding defeating the window-end test (a face seen edge-on): the
     // selected normal must lie within 60 degrees of the nominal.
     let tilted = match best.feature {
@@ -524,9 +567,8 @@ pub(super) fn about_z(
     if tilted {
         return Err(SimError::OffNominal { label: ctx.label.to_owned() });
     }
-    let v: Vec<f64> = uv.iter().map(|p| p[1]).collect();
-    let neg: Vec<f64> = v.iter().map(|x| -x).collect();
-    if end_value(ctx.variant, &v) <= best.objective || end_value(ctx.variant, &neg) <= best.objective {
+    let (end_pos, end_neg) = end_values_uv(ctx.variant, &uv);
+    if end_pos <= best.objective || end_neg <= best.objective {
         return Err(SimError::OffNominal { label: ctx.label.to_owned() });
     }
     Ok((best, tried))
@@ -569,12 +611,23 @@ pub fn build_measured_planar_drf(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use fid_fit::tan_plane::algorithm_id;
 
     fn closed_form() -> TanPlaneResult {
         let xyz = [0.0, 0.0, 0.0, 1.0, 0.0, -1e-6, 0.0, 1.0, -2e-6];
         let pts = PointsView::new(&xyz, None).unwrap();
         let ctx = Ctx { label: "A", variant: TanVariant::ExternalMinimax };
         ctx.fit(&pts, Some([0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]).unwrap()
+    }
+
+    #[test]
+    fn variant_of_matches_fid_fit_algorithm_ids() {
+        for &v in TanVariant::ALL {
+            let id = AlgId::parse(&algorithm_id(v).to_string()).unwrap();
+            assert_eq!(variant_of(&id), Some(v));
+        }
+        let other = AlgId::parse("fit.plane.ls@1.0.0").unwrap();
+        assert_eq!(variant_of(&other), None);
     }
 
     /// Results are certified only: a free-normal result without a certificate, or a

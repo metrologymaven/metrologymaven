@@ -161,6 +161,9 @@ pub fn build_package_with(input: &PackageInput, zip64: Zip64) -> Result<BuiltPac
         });
     }
     check_members(&members)?;
+    if input.created_by.is_empty() {
+        return Err(PkgError::schema("created_by: empty"));
+    }
     let manifest = Manifest {
         format: FORMAT_NAME.to_string(),
         format_version: FORMAT_VERSION,
@@ -170,7 +173,7 @@ pub fn build_package_with(input: &PackageInput, zip64: Zip64) -> Result<BuiltPac
         kernel_manifest_digest: input.kernel_manifest_digest,
         members,
     };
-    let manifest_bytes = manifest.to_canonical_bytes()?;
+    let manifest_bytes = manifest.to_canonical_bytes_unchecked();
     let statement = Statement::for_manifest(&manifest, &manifest_bytes, input.result_count);
     let statement_bytes = statement.to_canonical_bytes()?;
 
@@ -233,7 +236,7 @@ fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
                 + if force { 20 } else { 0 }
                 + match e.method {
                     Method::Stored => e.data.len(),
-                    Method::Deflate => e.data.len() / 2 + 16,
+                    Method::Deflate => (e.data.len() * 3) / 4 + 32,
                 }
         })
         .sum();
@@ -243,14 +246,65 @@ fn write_zip(entries: &[Entry<'_>], mode: Zip64) -> Result<Vec<u8>, PkgError> {
     for e in entries {
         let name = e.name.as_bytes();
         let name_len = u16::try_from(name.len()).map_err(|_| PkgError::bad_path(e.name, "too_long"))?;
+        let crc = crc32(e.data);
+        let size = e.data.len() as u64;
+        let offset = out.len() as u64;
+
+        // Classic non-Zip64 direct-to-ZIP fast path: because `csize <= stored_deflate_len(size)`,
+        // checking `stored_deflate_len(size) < U32_LIMIT` guarantees `sizes64 == false` up front,
+        // allowing zero-copy direct deflation into `out` followed by a 4-byte `csize` backpatch.
+        if !force && size < U32_LIMIT && (stored_deflate_len(e.data.len()) as u64) < U32_LIMIT && offset < U32_LIMIT {
+            let lfh_pos = out.len();
+            let method_code = e.method.code();
+            let init_csize = if e.method == Method::Stored { size as u32 } else { 0u32 };
+            let mut lfh = [0u8; 30];
+            lfh[0..4].copy_from_slice(&SIG_LOCAL.to_le_bytes());
+            lfh[4..6].copy_from_slice(&VERSION_DEFAULT.to_le_bytes());
+            lfh[6..8].copy_from_slice(&FLAG_UTF8.to_le_bytes());
+            lfh[8..10].copy_from_slice(&method_code.to_le_bytes());
+            lfh[10..12].copy_from_slice(&DOS_TIME.to_le_bytes());
+            lfh[12..14].copy_from_slice(&DOS_DATE.to_le_bytes());
+            lfh[14..18].copy_from_slice(&crc.to_le_bytes());
+            lfh[18..22].copy_from_slice(&init_csize.to_le_bytes());
+            lfh[22..26].copy_from_slice(&(size as u32).to_le_bytes());
+            lfh[26..28].copy_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&lfh);
+            out.extend_from_slice(name);
+
+            let data_start = out.len();
+            match e.method {
+                Method::Stored => out.extend_from_slice(e.data),
+                Method::Deflate => deflate_fixed_into(e.data, &mut scratch, &mut out),
+            }
+            let csize = (out.len() - data_start) as u32;
+            if e.method == Method::Deflate {
+                out[lfh_pos + 18..lfh_pos + 22].copy_from_slice(&csize.to_le_bytes());
+            }
+
+            let mut cdh = [0u8; 46];
+            cdh[0..4].copy_from_slice(&SIG_CENTRAL.to_le_bytes());
+            cdh[4..6].copy_from_slice(&MADE_BY.to_le_bytes());
+            cdh[6..8].copy_from_slice(&VERSION_DEFAULT.to_le_bytes());
+            cdh[8..10].copy_from_slice(&FLAG_UTF8.to_le_bytes());
+            cdh[10..12].copy_from_slice(&method_code.to_le_bytes());
+            cdh[12..14].copy_from_slice(&DOS_TIME.to_le_bytes());
+            cdh[14..16].copy_from_slice(&DOS_DATE.to_le_bytes());
+            cdh[16..20].copy_from_slice(&crc.to_le_bytes());
+            cdh[20..24].copy_from_slice(&csize.to_le_bytes());
+            cdh[24..28].copy_from_slice(&(size as u32).to_le_bytes());
+            cdh[28..30].copy_from_slice(&name_len.to_le_bytes());
+            cdh[38..42].copy_from_slice(&EXTERNAL_ATTR.to_le_bytes());
+            cdh[42..46].copy_from_slice(&(offset as u32).to_le_bytes());
+            central.extend_from_slice(&cdh);
+            central.extend_from_slice(name);
+            continue;
+        }
+
         let comp: Cow<'_, [u8]> = match e.method {
             Method::Stored => Cow::Borrowed(e.data),
             Method::Deflate => Cow::Owned(deflate_fixed_with_scratch(e.data, &mut scratch)),
         };
-        let crc = crc32(e.data);
-        let size = e.data.len() as u64;
         let csize = comp.len() as u64;
-        let offset = out.len() as u64;
         let sizes64 = force || size >= U32_LIMIT || csize >= U32_LIMIT;
         let offset64 = force || offset >= U32_LIMIT;
         let needed = if sizes64 || offset64 { VERSION_ZIP64 } else { VERSION_DEFAULT };
@@ -440,7 +494,7 @@ const fn build_len_codes() -> [u8; 259] {
 
 /// Maps a match distance `1..=32768` to RFC 1951 distance code index `0..=29`.
 #[inline]
-fn dist_code(d: usize) -> usize {
+const fn dist_code(d: usize) -> usize {
     if d <= 4 {
         d.saturating_sub(1)
     } else {
@@ -450,11 +504,60 @@ fn dist_code(d: usize) -> usize {
     }
 }
 
+/// Compile-time packed length codes for `len in 3..=258`: `(combined_bits << 5) | bit_count`,
+/// merging the Fixed-Huffman length symbol (`257 + lc`) and its extra bits into one `u32`.
+const LEN_PACKED: [u32; 259] = build_len_packed();
+
+const fn build_len_packed() -> [u32; 259] {
+    let mut table = [0u32; 259];
+    let mut len = 3usize;
+    while len <= 258 {
+        let lc = LEN_CODES[len] as usize;
+        let entry = FIXED_LIT_CODES[257 + lc];
+        let sym_bits = (entry >> 4) as u32;
+        let sym_len = (entry & 0xF) as u32;
+        let lex = LEXT[lc] as u32;
+        let extra = (len - LBASE[lc] as usize) as u32;
+        let code = sym_bits | (extra << sym_len);
+        let nbits = sym_len + lex;
+        table[len] = (code << 5) | nbits;
+        len += 1;
+    }
+    table
+}
+
+/// Compact 1 KiB compile-time packed distance codes for `d in 1..=256`:
+/// `(combined_bits << 5) | bit_count`, merging the 5-bit Fixed-Huffman distance code and its
+/// extra bits into one `u32` while remaining L1d-resident alongside `head`/`prev`/`padded`.
+const DIST_PACKED_256: [u32; 257] = build_dist_packed_256();
+
+const fn build_dist_packed_256() -> [u32; 257] {
+    let mut table = [0u32; 257];
+    let mut d = 1usize;
+    while d <= 256 {
+        let dc = dist_code(d);
+        let sym_bits = FIXED_DIST_CODES[dc] as u32;
+        let dex = DEXT[dc] as u32;
+        let extra = (d - DBASE[dc] as usize) as u32;
+        let code = sym_bits | (extra << 5);
+        let nbits = 5 + dex;
+        table[d] = (code << 5) | nbits;
+        d += 1;
+    }
+    table
+}
+
 /// 12-bit deterministic multiplicative hash of 3 bytes (`0..4096`).
 #[inline]
 fn hash3(b0: u8, b1: u8, b2: u8) -> usize {
     let v = u32::from(b0) | (u32::from(b1) << 8) | (u32::from(b2) << 16);
     ((v.wrapping_mul(LZ_HASH_MULT)) >> 20) as usize
+}
+
+/// 12-bit deterministic multiplicative hash of the low 3 bytes of a little-endian `u32`.
+#[inline]
+fn hash3_u32(v: u32) -> usize {
+    (((v & 0x00FF_FFFF).wrapping_mul(LZ_HASH_MULT)) >> 20) as usize
 }
 
 /// Exact byte length of `stored_deflate` output for an input of `len` bytes.
@@ -512,6 +615,92 @@ impl BitWriter {
     }
 }
 
+/// Staged direct-to-ZIP bit writer flushing 64-byte stack chunks directly into `out`,
+/// eliminating per-entry `Vec<u8>` allocations and redundant `memcpy`.
+struct DirectBitWriter<'a> {
+    out: &'a mut Vec<u8>,
+    start_len: usize,
+    stored_len: usize,
+    stage: [u8; 64],
+    slen: usize,
+    acc: u64,
+    bits: u32,
+    bailed: bool,
+}
+
+impl<'a> DirectBitWriter<'a> {
+    #[inline]
+    fn new(out: &'a mut Vec<u8>, stored_len: usize) -> Self {
+        let start_len = out.len();
+        Self { out, start_len, stored_len, stage: [0u8; 64], slen: 0, acc: 0, bits: 0, bailed: false }
+    }
+
+    #[inline]
+    fn put(&mut self, val: u32, count: u32) {
+        self.acc |= u64::from(val) << self.bits;
+        self.bits += count;
+        if self.bits >= 32 {
+            let b = (self.acc as u32).to_le_bytes();
+            let s = self.slen & 60;
+            self.stage[s] = b[0];
+            self.stage[s + 1] = b[1];
+            self.stage[s + 2] = b[2];
+            self.stage[s + 3] = b[3];
+            self.slen = s + 4;
+            self.acc >>= 32;
+            self.bits -= 32;
+            if self.slen == 64 {
+                self.out.extend_from_slice(&self.stage);
+                self.slen = 0;
+                if self.out.len() - self.start_len >= self.stored_len {
+                    self.bailed = true;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn put_fixed_lit(&mut self, sym: usize) {
+        let entry = FIXED_LIT_CODES[sym];
+        self.put(u32::from(entry >> 4), u32::from(entry & 0xF));
+    }
+
+    #[inline]
+    fn put_match(&mut self, len: usize, dist: usize) {
+        let lp = LEN_PACKED[len];
+        let l_bits = lp >> 5;
+        let l_len = lp & 0x1F;
+        let (d_bits, d_len) = if dist <= 256 {
+            let dp = DIST_PACKED_256[dist];
+            (dp >> 5, dp & 0x1F)
+        } else {
+            let dc = dist_code(dist);
+            let sym = u32::from(FIXED_DIST_CODES[dc]);
+            let extra = (dist - usize::from(DBASE[dc])) as u32;
+            (sym | (extra << 5), 5 + u32::from(DEXT[dc]))
+        };
+        // Max bits: 13 (len) + 15 (dist <= 4096) = 28 <= 31; fits cleanly in one `put`.
+        self.put(l_bits | (d_bits << l_len), l_len + d_len);
+    }
+
+    /// Flushes remaining buffered bytes/bits and returns `true` iff total compressed bytes are
+    /// strictly smaller than `stored_len`.
+    fn finish(mut self) -> bool {
+        if self.slen > 0 {
+            self.out.extend_from_slice(&self.stage[..self.slen]);
+        }
+        while self.bits >= 8 {
+            self.out.push((self.acc & 0xff) as u8);
+            self.acc >>= 8;
+            self.bits -= 8;
+        }
+        if self.bits > 0 {
+            self.out.push((self.acc & 0xff) as u8);
+        }
+        (self.out.len() - self.start_len) < self.stored_len
+    }
+}
+
 /// Safe 8-byte-at-a-time common prefix length between two equal-or-bounded byte slices.
 #[inline]
 fn match_len_fast(a: &[u8], b: &[u8]) -> usize {
@@ -551,6 +740,9 @@ fn match_len_fast(a: &[u8], b: &[u8]) -> usize {
 }
 
 const SMALL_SCRATCH_MAX: usize = 4096;
+/// Padded input buffer length (`4096 + 512 + 16 = 4624`): guarantees `j + (best_len & 0x1FF)`
+/// (`<= 4606`) and `j + off + 8` (`<= 4361`) are provably in-bounds for every masked index.
+const PADDED_BUF_LEN: usize = SMALL_SCRATCH_MAX + 512 + 16;
 
 /// Reusable stack-allocated `u16` epoch-stamped LZ77 hash scratch strictly for entries of at
 /// most [`SMALL_SCRATCH_MAX`] (4,096) bytes. Entries > 4,096 bytes use the full 32 KiB `u32`
@@ -558,13 +750,33 @@ const SMALL_SCRATCH_MAX: usize = 4096;
 struct DeflateSmallScratch {
     head: [u16; LZ_HASH_SIZE],
     prev: [u16; SMALL_SCRATCH_MAX],
+    padded: [u8; PADDED_BUF_LEN],
     base: u16,
 }
 
 impl DeflateSmallScratch {
     fn new() -> Self {
-        Self { head: [0; LZ_HASH_SIZE], prev: [0; SMALL_SCRATCH_MAX], base: 1 }
+        Self { head: [0; LZ_HASH_SIZE], prev: [0; SMALL_SCRATCH_MAX], padded: [0; PADDED_BUF_LEN], base: 1 }
     }
+}
+
+#[inline(always)]
+fn load_u64_le(buf: &[u8; PADDED_BUF_LEN], idx: usize) -> u64 {
+    u64::from_le_bytes([
+        buf[idx],
+        buf[idx + 1],
+        buf[idx + 2],
+        buf[idx + 3],
+        buf[idx + 4],
+        buf[idx + 5],
+        buf[idx + 6],
+        buf[idx + 7],
+    ])
+}
+
+#[inline(always)]
+fn load_u32_le(buf: &[u8; PADDED_BUF_LEN], idx: usize) -> u32 {
+    u32::from_le_bytes([buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]])
 }
 
 /// Deterministic pure-Rust RFC 1951 `BTYPE=01` Fixed-Huffman + greedy LZ77 compressor
@@ -577,20 +789,34 @@ fn deflate_fixed(data: &[u8]) -> Vec<u8> {
     deflate_fixed_with_scratch(data, &mut scratch)
 }
 
-fn deflate_fixed_with_scratch(data: &[u8], scratch: &mut DeflateSmallScratch) -> Vec<u8> {
+fn deflate_fixed_into(data: &[u8], scratch: &mut DeflateSmallScratch, out: &mut Vec<u8>) {
     if data.is_empty() {
         // BFINAL=1, BTYPE=01, EOB (7 zero bits): 2 bytes (< 5 bytes stored).
+        out.extend_from_slice(&[0x03, 0x00]);
+    } else if data.len() <= SMALL_SCRATCH_MAX {
+        deflate_fixed_small_into(data, scratch, out);
+    } else {
+        let comp = deflate_fixed_large(data);
+        out.extend_from_slice(&comp);
+    }
+}
+
+fn deflate_fixed_with_scratch(data: &[u8], scratch: &mut DeflateSmallScratch) -> Vec<u8> {
+    if data.is_empty() {
         return vec![0x03, 0x00];
     }
     if data.len() <= SMALL_SCRATCH_MAX {
-        deflate_fixed_small(data, scratch)
+        let mut out = Vec::with_capacity(data.len().min(stored_deflate_len(data.len())));
+        deflate_fixed_small_into(data, scratch, &mut out);
+        out
     } else {
         deflate_fixed_large(data)
     }
 }
 
-/// Small-entry (`1..=4096 B`) bit-identical `u16` epoch-reused deflate fast path.
-fn deflate_fixed_small(data: &[u8], scratch: &mut DeflateSmallScratch) -> Vec<u8> {
+/// Small-entry (`1..=4096 B`) bounds-check-free 64-bit XOR `u16` epoch-reused deflate fast path
+/// streaming directly into `out`.
+fn deflate_fixed_small_into(data: &[u8], scratch: &mut DeflateSmallScratch, out: &mut Vec<u8>) {
     let n = data.len();
     let n_u16 = n as u16;
     if scratch.base.checked_add(n_u16).is_none() {
@@ -601,91 +827,119 @@ fn deflate_fixed_small(data: &[u8], scratch: &mut DeflateSmallScratch) -> Vec<u8
     // Advance epoch up front so even an early stored_deflate bailout invalidates written slots.
     scratch.base = base.wrapping_add(n_u16);
 
+    let start_len = out.len();
     let stored_len = stored_deflate_len(n);
-    let mut w = BitWriter::with_capacity(n.min(stored_len));
-    w.put(1, 1); // BFINAL = 1
-    w.put(1, 2); // BTYPE = 01 (fixed Huffman)
+
+    let padded = &mut scratch.padded;
+    padded[..n].copy_from_slice(data);
+    padded[n..n + 8].fill(0);
 
     let head = &mut scratch.head;
     let prev = &mut scratch.prev;
+    let mut w = DirectBitWriter::new(out, stored_len);
+    w.put(3, 3); // BFINAL = 1 (bit 0), BTYPE = 01 (bits 1..3)
+
     let mut i = 0usize;
     while i < n {
-        let mut best_len = 0usize;
-        let mut best_dist = 0usize;
-        let mut cur_hash = 0usize;
+        let im = i & 4095;
         if i + LZ_MIN_MATCH <= n {
-            let b0 = data[i];
-            let b1 = data[i + 1];
-            let b2 = data[i + 2];
-            cur_hash = hash3(b0, b1, b2);
-            let mut cand = head[cur_hash];
+            let cur8 = load_u64_le(padded, im);
+            let cur_hash = hash3_u32(cur8 as u32);
+            let first_cand = head[cur_hash];
+            if first_cand < base {
+                w.put_fixed_lit(usize::from(cur8 as u8));
+                prev[im] = first_cand;
+                head[cur_hash] = base + (i as u16);
+                i += 1;
+                if w.bailed {
+                    out.truncate(start_len);
+                    write_stored_deflate_into(data, out);
+                    return;
+                }
+                continue;
+            }
+
+            let mut best_len = 0usize;
+            let mut best_dist = 0usize;
+            let mut cand = first_cand;
             let mut steps = 0usize;
             let max_len = LZ_MAX_MATCH.min(n - i);
-            let cur_tail = &data[i..i + max_len];
             while cand >= base && steps < LZ_CHAIN_LIMIT {
-                let j = usize::from(cand - base);
-                if (best_len < LZ_MIN_MATCH || data[j + best_len] == cur_tail[best_len])
-                    && data[j] == b0
-                    && data[j + 1] == b1
-                    && data[j + 2] == b2
-                {
-                    let len =
-                        LZ_MIN_MATCH + match_len_fast(&data[j + LZ_MIN_MATCH..j + max_len], &cur_tail[LZ_MIN_MATCH..]);
-                    if len > best_len {
-                        best_len = len;
-                        best_dist = i - j;
-                        if best_len == max_len {
-                            break;
+                let j = usize::from(cand - base) & 4095;
+                let next_cand = prev[j];
+                let bl = best_len & 0x1FF;
+                if best_len < LZ_MIN_MATCH || padded[j + bl] == padded[im + bl] {
+                    let cand8 = load_u64_le(padded, j);
+                    let diff = cur8 ^ cand8;
+                    if (diff & 0x00FF_FFFF) == 0 {
+                        let len = if diff != 0 {
+                            ((diff.trailing_zeros() as usize) >> 3).min(max_len)
+                        } else if max_len <= 8 {
+                            max_len
+                        } else {
+                            let mut off = 8usize;
+                            while off + 8 <= max_len {
+                                let d = load_u64_le(padded, j + off) ^ load_u64_le(padded, im + off);
+                                if d != 0 {
+                                    off += (d.trailing_zeros() as usize) >> 3;
+                                    break;
+                                }
+                                off += 8;
+                            }
+                            if off + 8 > max_len {
+                                while off < max_len && padded[j + off] == padded[im + off] {
+                                    off += 1;
+                                }
+                            }
+                            off
+                        };
+                        if len > best_len {
+                            best_len = len;
+                            best_dist = i - j;
+                            if best_len == max_len {
+                                break;
+                            }
                         }
                     }
                 }
-                cand = prev[j];
+                cand = next_cand;
                 steps += 1;
             }
-        }
 
-        if best_len >= LZ_MIN_MATCH {
-            let lc = usize::from(LEN_CODES[best_len]);
-            w.put_fixed_lit(257 + lc);
-            let lex = u32::from(LEXT[lc]);
-            if lex > 0 {
-                w.put((best_len - usize::from(LBASE[lc])) as u32, lex);
-            }
-            let dc = dist_code(best_dist);
-            w.put_fixed_dist(dc);
-            let dex = u32::from(DEXT[dc]);
-            if dex > 0 {
-                w.put((best_dist - usize::from(DBASE[dc])) as u32, dex);
-            }
-            let insert_end = (i + best_len).min(n.saturating_sub(LZ_MIN_MATCH - 1));
-            prev[i] = head[cur_hash];
-            head[cur_hash] = base + (i as u16);
-            for p in (i + 1)..insert_end {
-                let ph = hash3(data[p], data[p + 1], data[p + 2]);
-                prev[p] = head[ph];
-                head[ph] = base + (p as u16);
-            }
-            i += best_len;
-        } else {
-            w.put_fixed_lit(usize::from(data[i]));
-            if i + LZ_MIN_MATCH <= n {
-                prev[i] = head[cur_hash];
+            if best_len >= LZ_MIN_MATCH {
+                w.put_match(best_len, best_dist);
+                let insert_end = (i + best_len).min(n.saturating_sub(LZ_MIN_MATCH - 1));
+                prev[im] = first_cand;
                 head[cur_hash] = base + (i as u16);
+                for p in (i + 1)..insert_end {
+                    let pm = p & 4095;
+                    let ph = hash3_u32(load_u32_le(padded, pm));
+                    prev[pm] = head[ph];
+                    head[ph] = base + (p as u16);
+                }
+                i += best_len;
+            } else {
+                w.put_fixed_lit(usize::from(cur8 as u8));
+                prev[im] = first_cand;
+                head[cur_hash] = base + (i as u16);
+                i += 1;
             }
+        } else {
+            w.put_fixed_lit(usize::from(padded[im]));
             i += 1;
         }
 
-        if w.out.len() >= stored_len {
-            return stored_deflate(data);
+        if w.bailed {
+            out.truncate(start_len);
+            write_stored_deflate_into(data, out);
+            return;
         }
     }
 
     w.put_fixed_lit(256);
-    let out = w.finish();
-    if out.len() < stored_len {
-        out
-    } else {
-        stored_deflate(data)
+    if !w.finish() {
+        out.truncate(start_len);
+        write_stored_deflate_into(data, out);
     }
 }
 
@@ -791,6 +1045,23 @@ fn deflate_fixed_large(data: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Appends a deflate stream of stored blocks (RFC 1951 BTYPE 00) directly into `out`.
+fn write_stored_deflate_into(data: &[u8], out: &mut Vec<u8>) {
+    if data.is_empty() {
+        out.extend_from_slice(&[0x01, 0x00, 0x00, 0xff, 0xff]);
+        return;
+    }
+    let mut chunks = data.chunks(STORED_BLOCK_MAX).peekable();
+    while let Some(chunk) = chunks.next() {
+        let last = chunks.peek().is_none();
+        let len = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
+        out.push(u8::from(last));
+        put16(out, len);
+        put16(out, !len);
+        out.extend_from_slice(chunk);
+    }
+}
+
 /// A deflate stream of stored blocks (RFC 1951 BTYPE 00), at most 65535 bytes each; empty
 /// input is one empty final block.
 fn stored_deflate(data: &[u8]) -> Vec<u8> {
@@ -798,15 +1069,7 @@ fn stored_deflate(data: &[u8]) -> Vec<u8> {
         return vec![0x01, 0x00, 0x00, 0xff, 0xff];
     }
     let mut out = Vec::with_capacity(data.len() + 5 * (data.len() / STORED_BLOCK_MAX + 1));
-    let mut chunks = data.chunks(STORED_BLOCK_MAX).peekable();
-    while let Some(chunk) = chunks.next() {
-        let last = chunks.peek().is_none();
-        let len = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
-        out.push(u8::from(last));
-        put16(&mut out, len);
-        put16(&mut out, !len);
-        out.extend_from_slice(chunk);
-    }
+    write_stored_deflate_into(data, &mut out);
     out
 }
 
@@ -1042,5 +1305,63 @@ mod tests {
             let want = deflate_fixed_large(&buf);
             assert_eq!(got, want, "mismatch at idx={idx} len={len}");
         }
+    }
+
+    #[test]
+    fn packed_tables_and_direct_writer_match_bitwriter_and_error_order() {
+        for (len, &code) in LEN_CODES.iter().enumerate().skip(3) {
+            let mut bw = BitWriter::with_capacity(8);
+            let lc = usize::from(code);
+            bw.put_fixed_lit(257 + lc);
+            let lex = u32::from(LEXT[lc]);
+            if lex > 0 {
+                bw.put((len - usize::from(LBASE[lc])) as u32, lex);
+            }
+            let d = ((len * 17) % 4096) + 1;
+            let dc = dist_code(d);
+            bw.put_fixed_dist(dc);
+            let dex = u32::from(DEXT[dc]);
+            if dex > 0 {
+                bw.put((d - usize::from(DBASE[dc])) as u32, dex);
+            }
+            bw.put_fixed_lit(256);
+            let want = bw.finish();
+
+            let mut out = Vec::new();
+            let mut dw = DirectBitWriter::new(&mut out, usize::MAX);
+            dw.put_match(len, d);
+            dw.put_fixed_lit(256);
+            assert!(dw.finish());
+            assert_eq!(out, want, "len={len} d={d}");
+        }
+        for (d, &dp) in DIST_PACKED_256.iter().enumerate().skip(1) {
+            let mut bw = BitWriter::with_capacity(8);
+            let dc = dist_code(d);
+            bw.put_fixed_dist(dc);
+            let dex = u32::from(DEXT[dc]);
+            if dex > 0 {
+                bw.put((d - usize::from(DBASE[dc])) as u32, dex);
+            }
+            let want = bw.finish();
+            let mut out = Vec::new();
+            let mut dw = DirectBitWriter::new(&mut out, usize::MAX);
+            dw.put(dp >> 5, dp & 0x1F);
+            assert!(dw.finish());
+            assert_eq!(out, want, "d={d}");
+        }
+        // Empty created_by with bad member path must still report BadPath before empty created_by.
+        let bad_input = PackageInput {
+            created_by: String::new(),
+            evidence_tier: EvidenceTier::Results,
+            profile_digest: Digest::from_bytes([0; 32]),
+            kernel_manifest_digest: Digest::from_bytes([0; 32]),
+            result_count: 0,
+            members: vec![MemberInput {
+                path: PkgPath::parse("badfolder/a.json").unwrap(),
+                media_type: "application/json".into(),
+                body: vec![],
+            }],
+        };
+        assert_eq!(build_package(&bad_input).unwrap_err().code(), "pkg.bad_path");
     }
 }

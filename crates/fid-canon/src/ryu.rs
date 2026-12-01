@@ -659,15 +659,25 @@ const fn pow5bits(e: u32) -> u32 {
     ((e * 1_217_359) >> 19) + 1
 }
 
-/// Computes `floor((m * mul) / 2^j)` where `m < 2^55`, `mul < 2^126`, and `64 <= j < 128`.
+/// Computes `(vr, vp, vm)` = `(floor(mv * mul / 2^j), floor((mv + 2) * mul / 2^j),
+/// floor((mv - 1 - mm_shift) * mul / 2^j))` with a single 64×128 multiply (`mv = 4 * m2`,
+/// `4 <= mv < 2^55`, `mul < 2^126`, `64 <= j < 128`, `mm_shift in 0..=1`).
+///
+/// Overflow/underflow safety: `b0 = mv * lo < 2^119`, `2 * lo < 2^65` so `b0 + 2*lo < 2^120 < 2^128`;
+/// `mv >= 4` and `1 + mm_shift == 1 << mm_shift <= 2` so `b0 >= (lo << mm_shift)` and
+/// `b2 >= (hi << mm_shift)` always hold.
 #[inline]
-const fn mul_shift_64(m: u64, mul: u128, j: u32) -> u64 {
-    let lo = mul as u64;
-    let hi = (mul >> 64) as u64;
-    let b0 = (m as u128) * (lo as u128);
-    let b2 = (m as u128) * (hi as u128);
-    let sum = (b0 >> 64) + b2;
-    (sum >> (j - 64)) as u64
+const fn mul_shift_all_64(mv: u64, mul: u128, j: u32, mm_shift: u32) -> (u64, u64, u64) {
+    let lo = (mul as u64) as u128;
+    let hi = ((mul >> 64) as u64) as u128;
+    let mv128 = mv as u128;
+    let b0 = mv128 * lo;
+    let b2 = mv128 * hi;
+    let shift = j - 64;
+    let vr = (((b0 >> 64) + b2) >> shift) as u64;
+    let vp = ((((b0 + (lo << 1)) >> 64) + b2 + (hi << 1)) >> shift) as u64;
+    let vm = ((((b0 - (lo << mm_shift)) >> 64) + (b2 - (hi << mm_shift))) >> shift) as u64;
+    (vr, vp, vm)
 }
 
 #[inline]
@@ -736,9 +746,7 @@ fn d2d(ieee_mantissa: u64, ieee_exponent: u32) -> (u64, i32) {
         let k = DOUBLE_POW5_INV_BITCOUNT + pow5bits(q) - 1;
         let i = (q + k) - e2u;
         let mul = POW5_INV_SPLIT[q as usize];
-        vr = mul_shift_64(mv, mul, i);
-        vp = mul_shift_64(mp, mul, i);
-        vm = mul_shift_64(mm, mul, i);
+        (vr, vp, vm) = mul_shift_all_64(mv, mul, i, mm_shift);
         if q == 0 {
             vr_is_trailing_zeros = true;
             if accept_bounds {
@@ -763,9 +771,7 @@ fn d2d(ieee_mantissa: u64, ieee_exponent: u32) -> (u64, i32) {
         let p5b = pow5bits(i);
         let j = q + DOUBLE_POW5_BITCOUNT - p5b;
         let mul = POW5_SPLIT[i as usize];
-        vr = mul_shift_64(mv, mul, j);
-        vp = mul_shift_64(mp, mul, j);
-        vm = mul_shift_64(mm, mul, j);
+        (vr, vp, vm) = mul_shift_all_64(mv, mul, j, mm_shift);
         if q == 0 {
             vr_is_trailing_zeros = true;
             if accept_bounds {
@@ -788,21 +794,50 @@ fn d2d(ieee_mantissa: u64, ieee_exponent: u32) -> (u64, i32) {
     let mut removed = 0i32;
     let output: u64 = if vm_is_trailing_zeros || vr_is_trailing_zeros {
         let mut last_removed_digit = 0u8;
-        while vp / 10 > vm / 10 {
-            vm_is_trailing_zeros &= vm % 10 == 0;
+        // Strip 4 digits at a time while vp/10000 > vm/10000, tracking exact trailing zeros.
+        loop {
+            let vp_div = vp / 10_000;
+            let vm_div = vm / 10_000;
+            if vp_div <= vm_div {
+                break;
+            }
+            vm_is_trailing_zeros &= vm == 10_000 * vm_div;
+            let vr_div = vr / 10_000;
+            let rem = vr - 10_000 * vr_div;
+            let top = rem / 1_000;
+            vr_is_trailing_zeros &= last_removed_digit == 0 && rem == top * 1_000;
+            last_removed_digit = top as u8;
+            vr = vr_div;
+            vp = vp_div;
+            vm = vm_div;
+            removed += 4;
+        }
+        loop {
+            let vp_div10 = vp / 10;
+            let vm_div10 = vm / 10;
+            if vp_div10 <= vm_div10 {
+                break;
+            }
+            vm_is_trailing_zeros &= vm == 10 * vm_div10;
             vr_is_trailing_zeros &= last_removed_digit == 0;
-            last_removed_digit = (vr % 10) as u8;
-            vr /= 10;
-            vp /= 10;
-            vm /= 10;
+            let vr_div10 = vr / 10;
+            last_removed_digit = (vr - 10 * vr_div10) as u8;
+            vr = vr_div10;
+            vp = vp_div10;
+            vm = vm_div10;
             removed += 1;
         }
         if vm_is_trailing_zeros {
-            while vm % 10 == 0 {
+            loop {
+                let vm_div10 = vm / 10;
+                if vm != 10 * vm_div10 {
+                    break;
+                }
                 vr_is_trailing_zeros &= last_removed_digit == 0;
-                last_removed_digit = (vr % 10) as u8;
-                vr /= 10;
-                vm /= 10;
+                let vr_div10 = vr / 10;
+                last_removed_digit = (vr - 10 * vr_div10) as u8;
+                vr = vr_div10;
+                vm = vm_div10;
                 removed += 1;
             }
         }
@@ -814,29 +849,80 @@ fn d2d(ieee_mantissa: u64, ieee_exponent: u32) -> (u64, i32) {
         vr + u64::from(round_up)
     } else {
         let mut round_up = false;
+        loop {
+            let vp_div = vp / 10_000;
+            let vm_div = vm / 10_000;
+            if vp_div <= vm_div {
+                break;
+            }
+            let vr_div = vr / 10_000;
+            round_up = (vr - 10_000 * vr_div) >= 5_000;
+            vr = vr_div;
+            vp = vp_div;
+            vm = vm_div;
+            removed += 4;
+        }
         let vp_div100 = vp / 100;
         let vm_div100 = vm / 100;
         if vp_div100 > vm_div100 {
             let vr_div100 = vr / 100;
-            let vr_mod100 = vr - 100 * vr_div100;
-            round_up = vr_mod100 >= 50;
+            round_up = (vr - 100 * vr_div100) >= 50;
             vr = vr_div100;
             vp = vp_div100;
             vm = vm_div100;
             removed += 2;
         }
-        while vp / 10 > vm / 10 {
+        let vp_div10 = vp / 10;
+        let vm_div10 = vm / 10;
+        if vp_div10 > vm_div10 {
             let vr_div10 = vr / 10;
-            let vr_mod10 = vr - 10 * vr_div10;
-            round_up = vr_mod10 >= 5;
+            round_up = (vr - 10 * vr_div10) >= 5;
             vr = vr_div10;
-            vp /= 10;
-            vm /= 10;
+            vm = vm_div10;
             removed += 1;
         }
         vr + u64::from(vr == vm || round_up)
     };
     (output, e10 + removed)
+}
+
+/// Formats `v` (`1 <= v < 10^17`) into `digits[..20]` from the right, returning the start index.
+#[inline]
+fn format_mantissa_digits(mant: u64, digits: &mut [u8; 20]) -> usize {
+    let mut start = 20usize;
+    let mut hi: u32 = if mant >= 100_000_000 {
+        let q = mant / 100_000_000;
+        let mut lo = (mant - q * 100_000_000) as u32;
+        for _ in 0..4 {
+            let lq = lo / 100;
+            let lr = ((lo - lq * 100) as usize) * 2;
+            start -= 2;
+            digits[start] = DIGIT_TABLE[lr];
+            digits[start + 1] = DIGIT_TABLE[lr + 1];
+            lo = lq;
+        }
+        q as u32
+    } else {
+        mant as u32
+    };
+    while hi >= 100 {
+        let q = hi / 100;
+        let r = ((hi - q * 100) as usize) * 2;
+        start -= 2;
+        digits[start] = DIGIT_TABLE[r];
+        digits[start + 1] = DIGIT_TABLE[r + 1];
+        hi = q;
+    }
+    if hi >= 10 {
+        let r = (hi as usize) * 2;
+        start -= 2;
+        digits[start] = DIGIT_TABLE[r];
+        digits[start + 1] = DIGIT_TABLE[r + 1];
+    } else {
+        start -= 1;
+        digits[start] = b'0' + (hi as u8);
+    }
+    start
 }
 
 /// Appends the RFC 8785 §3.2.2.3 / ECMA-262 shortest round-trip representation of `v` directly
@@ -850,78 +936,82 @@ pub(crate) fn write_number(v: f64, out: &mut Vec<u8>) -> Result<(), CanonError> 
         return Ok(());
     }
     let bits = v.to_bits();
-    if (bits >> 63) != 0 {
-        out.push(b'-');
-    }
     let ieee_mantissa = bits & ((1u64 << 52) - 1);
     let ieee_exponent = ((bits >> 52) & 0x7FF) as u32;
-    let (mut mant, exp) = d2d(ieee_mantissa, ieee_exponent);
+    let (mant, exp) = d2d(ieee_mantissa, ieee_exponent);
 
-    // Format `mant` into a stack buffer (at most 17 digits for binary64).
     let mut digits = [0u8; 20];
-    let mut start = 20usize;
-    while mant >= 100 {
-        let q = mant / 100;
-        let r = ((mant - q * 100) as usize) * 2;
-        start -= 2;
-        digits[start] = DIGIT_TABLE[r];
-        digits[start + 1] = DIGIT_TABLE[r + 1];
-        mant = q;
-    }
-    if mant >= 10 {
-        let r = (mant as usize) * 2;
-        start -= 2;
-        digits[start] = DIGIT_TABLE[r];
-        digits[start + 1] = DIGIT_TABLE[r + 1];
-    } else {
-        start -= 1;
-        digits[start] = b'0' + (mant as u8);
-    }
-
+    let start = format_mantissa_digits(mant, &mut digits);
     let dslice = &digits[start..];
-    let k = dslice.len() as i32;
+    let dlen = dslice.len();
+    let k = dlen as i32;
     let n = exp + k;
 
+    // Every finite ECMA-262 representation is at most 25 bytes (`-0.00000` + 17 digits).
+    let mut buf = [0u8; 32];
+    let mut pos = 0usize;
+    if (bits >> 63) != 0 {
+        buf[pos] = b'-';
+        pos += 1;
+    }
+
     if k <= n && n <= 21 {
-        out.extend_from_slice(dslice);
+        buf[pos..pos + dlen].copy_from_slice(dslice);
+        pos += dlen;
         let zeros = (n - k) as usize;
-        const ZEROS: [u8; 21] = [b'0'; 21];
-        out.extend_from_slice(&ZEROS[..zeros]);
+        buf[pos..pos + zeros].fill(b'0');
+        pos += zeros;
     } else if 0 < n && n <= 21 {
         let split = n as usize;
-        out.extend_from_slice(&dslice[..split]);
-        out.push(b'.');
-        out.extend_from_slice(&dslice[split..]);
+        buf[pos..pos + split].copy_from_slice(&dslice[..split]);
+        pos += split;
+        buf[pos] = b'.';
+        pos += 1;
+        let tail = dlen - split;
+        buf[pos..pos + tail].copy_from_slice(&dslice[split..]);
+        pos += tail;
     } else if -6 < n && n <= 0 {
-        out.extend_from_slice(b"0.");
+        buf[pos] = b'0';
+        buf[pos + 1] = b'.';
+        pos += 2;
         let zeros = (-n) as usize;
-        const ZEROS: [u8; 6] = [b'0'; 6];
-        out.extend_from_slice(&ZEROS[..zeros]);
-        out.extend_from_slice(dslice);
+        buf[pos..pos + zeros].fill(b'0');
+        pos += zeros;
+        buf[pos..pos + dlen].copy_from_slice(dslice);
+        pos += dlen;
     } else {
         let e = n - 1;
-        out.push(dslice[0]);
-        if dslice.len() > 1 {
-            out.push(b'.');
-            out.extend_from_slice(&dslice[1..]);
+        buf[pos] = dslice[0];
+        pos += 1;
+        if dlen > 1 {
+            buf[pos] = b'.';
+            pos += 1;
+            let tail = dlen - 1;
+            buf[pos..pos + tail].copy_from_slice(&dslice[1..]);
+            pos += tail;
         }
-        out.push(b'e');
-        out.push(if e < 0 { b'-' } else { b'+' });
+        buf[pos] = b'e';
+        buf[pos + 1] = if e < 0 { b'-' } else { b'+' };
+        pos += 2;
         let ae = e.unsigned_abs();
         if ae >= 100 {
             let h = ae / 100;
             let rem = ((ae - h * 100) as usize) * 2;
-            out.push(b'0' + (h as u8));
-            out.push(DIGIT_TABLE[rem]);
-            out.push(DIGIT_TABLE[rem + 1]);
+            buf[pos] = b'0' + (h as u8);
+            buf[pos + 1] = DIGIT_TABLE[rem];
+            buf[pos + 2] = DIGIT_TABLE[rem + 1];
+            pos += 3;
         } else if ae >= 10 {
             let r = (ae as usize) * 2;
-            out.push(DIGIT_TABLE[r]);
-            out.push(DIGIT_TABLE[r + 1]);
+            buf[pos] = DIGIT_TABLE[r];
+            buf[pos + 1] = DIGIT_TABLE[r + 1];
+            pos += 2;
         } else {
-            out.push(b'0' + (ae as u8));
+            buf[pos] = b'0' + (ae as u8);
+            pos += 1;
         }
     }
+    out.extend_from_slice(&buf[..pos]);
     Ok(())
 }
 
@@ -1179,6 +1269,198 @@ mod tests {
                 let back: f64 = s.parse().unwrap();
                 assert_eq!(back.to_bits(), b, "pow10 1e{e} d={d}: 0x{b:016x} -> {s}");
             }
+        }
+    }
+
+    #[test]
+    fn d2d_chunked_and_mul_shift_all_match_scalar_reference_exhaustively() {
+        fn mul_shift_64_ref(m: u64, mul: u128, j: u32) -> u64 {
+            let lo = mul as u64;
+            let hi = (mul >> 64) as u64;
+            let b0 = (m as u128) * (lo as u128);
+            let b2 = (m as u128) * (hi as u128);
+            (((b0 >> 64) + b2) >> (j - 64)) as u64
+        }
+        fn d2d_ref(ieee_mantissa: u64, ieee_exponent: u32) -> (u64, i32) {
+            let (e2, m2): (i32, u64) = if ieee_exponent == 0 {
+                (1 - 1023 - 52 - 2, ieee_mantissa)
+            } else {
+                ((ieee_exponent as i32) - 1023 - 52 - 2, (1u64 << 52) | ieee_mantissa)
+            };
+            let accept_bounds = (m2 & 1) == 0;
+            let mv = 4 * m2;
+            let mm_shift = u32::from(ieee_mantissa != 0 || ieee_exponent <= 1);
+            let mp = mv + 2;
+            let mm = mv - 1 - u64::from(mm_shift);
+            let (mut vr, mut vp, mut vm, e10): (u64, u64, u64, i32);
+            let mut vr_tz = false;
+            let mut vm_tz = false;
+            if e2 >= 0 {
+                let e2u = e2 as u32;
+                let q = log10_pow2(e2u) - u32::from(e2u > 3);
+                e10 = q as i32;
+                let k = DOUBLE_POW5_INV_BITCOUNT + pow5bits(q) - 1;
+                let i = (q + k) - e2u;
+                let mul = POW5_INV_SPLIT[q as usize];
+                vr = mul_shift_64_ref(mv, mul, i);
+                vp = mul_shift_64_ref(mp, mul, i);
+                vm = mul_shift_64_ref(mm, mul, i);
+                if q == 0 {
+                    vr_tz = true;
+                    if accept_bounds {
+                        vm_tz = true;
+                    } else {
+                        vp -= 1;
+                    }
+                } else if q <= 22 {
+                    if mv % 5 == 0 {
+                        vr_tz = multiple_of_power_of_5(mv, q);
+                    } else if accept_bounds {
+                        vm_tz = multiple_of_power_of_5(mm, q);
+                    } else if multiple_of_power_of_5(mp, q) {
+                        vp -= 1;
+                    }
+                }
+            } else {
+                let neg_e2 = (-e2) as u32;
+                let q = log10_pow5(neg_e2) - u32::from(neg_e2 > 1);
+                e10 = (q as i32) + e2;
+                let i = neg_e2 - q;
+                let j = q + DOUBLE_POW5_BITCOUNT - pow5bits(i);
+                let mul = POW5_SPLIT[i as usize];
+                vr = mul_shift_64_ref(mv, mul, j);
+                vp = mul_shift_64_ref(mp, mul, j);
+                vm = mul_shift_64_ref(mm, mul, j);
+                if q == 0 {
+                    vr_tz = true;
+                    if accept_bounds {
+                        vm_tz = true;
+                    } else {
+                        vp -= 1;
+                    }
+                } else if q == 1 {
+                    vr_tz = true;
+                    if accept_bounds {
+                        vm_tz = mm_shift == 1;
+                    } else {
+                        vp -= 1;
+                    }
+                } else if q < 63 {
+                    vr_tz = mv.trailing_zeros() >= q;
+                }
+            }
+            let mut removed = 0i32;
+            let output: u64 = if vm_tz || vr_tz {
+                let mut last = 0u8;
+                while vp / 10 > vm / 10 {
+                    vm_tz &= vm % 10 == 0;
+                    vr_tz &= last == 0;
+                    last = (vr % 10) as u8;
+                    vr /= 10;
+                    vp /= 10;
+                    vm /= 10;
+                    removed += 1;
+                }
+                if vm_tz {
+                    while vm % 10 == 0 {
+                        vr_tz &= last == 0;
+                        last = (vr % 10) as u8;
+                        vr /= 10;
+                        vm /= 10;
+                        removed += 1;
+                    }
+                }
+                if vr_tz && last == 5 && vr % 2 == 0 {
+                    last = 4;
+                }
+                let round_up = (vr == vm && (!accept_bounds || !vm_tz)) || last >= 5;
+                vr + u64::from(round_up)
+            } else {
+                let mut round_up = false;
+                while vp / 10 > vm / 10 {
+                    round_up = (vr % 10) >= 5;
+                    vr /= 10;
+                    vp /= 10;
+                    vm /= 10;
+                    removed += 1;
+                }
+                vr + u64::from(vr == vm || round_up)
+            };
+            (output, e10 + removed)
+        }
+
+        let check = |bits: u64| {
+            let m = bits & ((1u64 << 52) - 1);
+            let e = ((bits >> 52) & 0x7FF) as u32;
+            if e == 0x7FF || (e == 0 && m == 0) {
+                return;
+            }
+            assert_eq!(d2d(m, e), d2d_ref(m, e), "d2d mismatch for 0x{bits:016x}");
+        };
+
+        // All exponents x key boundary mantissas (includes subnormals, exact pow2, max/min).
+        let mantissas = [
+            0u64,
+            1,
+            2,
+            3,
+            5,
+            25,
+            125,
+            1u64 << 50,
+            (1u64 << 51) - 1,
+            1u64 << 51,
+            (1u64 << 51) + 1,
+            (1u64 << 52) - 2,
+            (1u64 << 52) - 1,
+        ];
+        for exp in 0u64..=2046 {
+            for &m in &mantissas {
+                check((exp << 52) | m);
+            }
+        }
+        // Short decimal fractions & exact dyadics hitting trailing-zero and chunked paths.
+        for &x in &[
+            1e-323,
+            5e-324,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            0.01,
+            0.025,
+            -0.005,
+            -0.000002,
+            0.050006,
+            0.040003,
+            0.010002,
+            0.00005,
+            1e-10,
+            1e-6,
+            1e-5,
+            1e20,
+            1e21,
+            0.5,
+            0.25,
+            0.125,
+            0.3,
+            0.1 + 0.2,
+            1.2345678901234567e100,
+        ] {
+            check(x.to_bits());
+        }
+        // 20,000 deterministic pseudo-random finite doubles.
+        let mut s = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..20_000 {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            check(s);
+        }
+
+        // write_number must emit zero bytes on non-finite errors (AC-4).
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut out = b"prefix".to_vec();
+            assert_eq!(write_number(bad, &mut out), Err(CanonError::NonFiniteNumber));
+            assert_eq!(out, b"prefix");
         }
     }
 }

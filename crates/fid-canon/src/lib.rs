@@ -11,8 +11,8 @@
 //! Parsing and writing are iterative, so hostile nesting cannot overflow the stack.
 
 mod ryu;
+mod sha256;
 
-use sha2::{Digest as _, Sha256};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -92,7 +92,13 @@ impl fmt::Display for Digest {
 
 /// SHA-256 over already-canonical bytes.
 pub fn digest_bytes(canonical: &[u8]) -> Digest {
-    Digest(Sha256::digest(canonical).into())
+    Digest(sha256::sha256_bytes(canonical))
+}
+
+/// Computes raw 32-byte FIPS 180-4 SHA-256 digests for `slices` into `out` (up to 4 lanes
+/// concurrently via safe auto-vectorized SIMD, with scalar fallback for single inputs and tails).
+pub fn digest_batch(slices: &[&[u8]], out: &mut [[u8; 32]]) {
+    sha256::digest_batch(slices, out);
 }
 
 /// Canonical bytes and their digest.
@@ -101,6 +107,8 @@ pub fn digest(value: &CValue) -> Result<Digest, CanonError> {
 }
 
 // ------------------------------------------------------------------ writer
+
+const RECURSION_LIMIT: usize = 32;
 
 enum Work<'a> {
     Val(&'a CValue),
@@ -111,39 +119,112 @@ enum Work<'a> {
 /// Serialises `value` to RFC 8785 canonical bytes. Produces no bytes on error.
 pub fn to_canonical_bytes(value: &CValue) -> Result<Vec<u8>, CanonError> {
     let mut out = Vec::with_capacity(256);
+    write_value_rec(value, &mut out, 0)?;
+    Ok(out)
+}
+
+fn write_value_rec(value: &CValue, out: &mut Vec<u8>, depth: usize) -> Result<(), CanonError> {
+    if depth >= RECURSION_LIMIT {
+        return write_value_iter(value, out);
+    }
+    match value {
+        CValue::Null => out.extend_from_slice(b"null"),
+        CValue::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        CValue::Str(s) => write_str(out, s),
+        CValue::I64(i) => {
+            out.push(b'"');
+            if *i < 0 {
+                out.push(b'-');
+            }
+            ryu::write_u64_digits(i.unsigned_abs(), out);
+            out.push(b'"');
+        }
+        CValue::U64(u) => {
+            out.push(b'"');
+            ryu::write_u64_digits(*u, out);
+            out.push(b'"');
+        }
+        CValue::F64Bits(f) => {
+            if !f.is_finite() {
+                return Err(CanonError::NonFiniteNumber);
+            }
+            write_f64_bits(out, f.to_bits());
+        }
+        CValue::Num(f) => ryu::write_number(*f, out)?,
+        CValue::Arr(items) => {
+            out.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                write_value_rec(item, out, depth + 1)?;
+            }
+            out.push(b']');
+        }
+        CValue::Obj(map) => {
+            out.push(b'{');
+            if map.keys().all(|k| k.is_ascii()) {
+                for (i, (k, item)) in map.iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    write_str(out, k);
+                    out.push(b':');
+                    write_value_rec(item, out, depth + 1)?;
+                }
+            } else {
+                let mut keys: Vec<(&String, &CValue)> = map.iter().collect();
+                keys.sort_by(|a, b| utf16_cmp(a.0, b.0));
+                for (i, (k, item)) in keys.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    write_str(out, k);
+                    out.push(b':');
+                    write_value_rec(item, out, depth + 1)?;
+                }
+            }
+            out.push(b'}');
+        }
+    }
+    Ok(())
+}
+
+#[cold]
+fn write_value_iter(value: &CValue, out: &mut Vec<u8>) -> Result<(), CanonError> {
     let mut stack = Vec::with_capacity(32);
     stack.push(Work::Val(value));
     while let Some(w) = stack.pop() {
         match w {
             Work::Raw(s) => out.extend_from_slice(s),
             Work::Key(k) => {
-                write_str(&mut out, k);
+                write_str(out, k);
                 out.push(b':');
             }
             Work::Val(v) => match v {
                 CValue::Null => out.extend_from_slice(b"null"),
                 CValue::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
-                CValue::Str(s) => write_str(&mut out, s),
+                CValue::Str(s) => write_str(out, s),
                 CValue::I64(i) => {
                     out.push(b'"');
                     if *i < 0 {
                         out.push(b'-');
                     }
-                    ryu::write_u64_digits(i.unsigned_abs(), &mut out);
+                    ryu::write_u64_digits(i.unsigned_abs(), out);
                     out.push(b'"');
                 }
                 CValue::U64(u) => {
                     out.push(b'"');
-                    ryu::write_u64_digits(*u, &mut out);
+                    ryu::write_u64_digits(*u, out);
                     out.push(b'"');
                 }
                 CValue::F64Bits(f) => {
                     if !f.is_finite() {
                         return Err(CanonError::NonFiniteNumber);
                     }
-                    write_f64_bits(&mut out, f.to_bits());
+                    write_f64_bits(out, f.to_bits());
                 }
-                CValue::Num(f) => ryu::write_number(*f, &mut out)?,
+                CValue::Num(f) => ryu::write_number(*f, out)?,
                 CValue::Arr(items) => {
                     out.push(b'[');
                     stack.push(Work::Raw(b"]"));
@@ -180,7 +261,7 @@ pub fn to_canonical_bytes(value: &CValue) -> Result<Vec<u8>, CanonError> {
             },
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
@@ -202,6 +283,22 @@ fn write_f64_bits(out: &mut Vec<u8>, bits: u64) {
 /// RFC 8785 §3.2.3: property names sort by their UTF-16 code units.
 fn utf16_cmp(a: &str, b: &str) -> Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// Appends an RFC 8785 §3.2.2.2 canonical JSON string literal (including quotes) directly to `out`.
+pub fn write_canonical_str(out: &mut Vec<u8>, s: &str) {
+    write_str(out, s);
+}
+
+/// Appends an RFC 8785 §3.2.2.3 / ECMA-262 canonical JSON number directly to `out`.
+/// Rejects non-finite values with [`CanonError::NonFiniteNumber`] without emitting any bytes.
+pub fn write_canonical_f64(out: &mut Vec<u8>, v: f64) -> Result<(), CanonError> {
+    ryu::write_number(v, out)
+}
+
+/// Appends plain decimal ASCII digits of `v` directly to `out` without heap allocation.
+pub fn write_u64_digits(out: &mut Vec<u8>, v: u64) {
+    ryu::write_u64_digits(v, out);
 }
 
 /// RFC 8785 §3.2.2.2 string serialisation.
@@ -586,5 +683,34 @@ mod tests {
         assert!(got.contains("\\b\\t\\n\\u000b\\f\\r"));
         assert!(got.ends_with("\\u001f日本\""));
         assert_eq!(parse(got.as_bytes()).unwrap(), CValue::Str(s));
+    }
+
+    #[test]
+    fn public_streaming_primitives_and_hybrid_recursion_boundary() {
+        let mut out = Vec::new();
+        write_canonical_str(&mut out, "a\"b\\c\n\x00日本");
+        assert_eq!(out, to_canonical_bytes(&CValue::Str("a\"b\\c\n\x00日本".into())).unwrap());
+
+        out.clear();
+        write_canonical_f64(&mut out, -0.0).unwrap();
+        assert_eq!(out, b"0");
+        assert_eq!(write_canonical_f64(&mut out, f64::NAN), Err(CanonError::NonFiniteNumber));
+        assert_eq!(out, b"0");
+
+        out.clear();
+        write_u64_digits(&mut out, 0);
+        out.push(b',');
+        write_u64_digits(&mut out, u64::MAX);
+        assert_eq!(out, format!("0,{}", u64::MAX).as_bytes());
+
+        // Cross the RECURSION_LIMIT = 32 boundary into iterative fallback and verify exact match.
+        let mut nested = CValue::Num(42.5);
+        for _ in 0..64 {
+            nested = CValue::Arr(vec![nested]);
+        }
+        let rec_bytes = to_canonical_bytes(&nested).unwrap();
+        let mut iter_bytes = Vec::new();
+        write_value_iter(&nested, &mut iter_bytes).unwrap();
+        assert_eq!(rec_bytes, iter_bytes);
     }
 }

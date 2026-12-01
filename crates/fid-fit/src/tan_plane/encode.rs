@@ -30,33 +30,77 @@ use crate::contract::{FitError, FittedFeature};
 
 const OP: &str = "fit.tan_plane.encode";
 
+/// Compile-time lowercase two-hex-digit lookup table for `0..=255`.
+const HEX_PAIRS: [[u8; 2]; 256] = build_hex_pairs();
+
+const fn build_hex_pairs() -> [[u8; 2]; 256] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut table = [[0u8; 2]; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        table[i] = [HEX[i >> 4], HEX[i & 0xF]];
+        i += 1;
+    }
+    table
+}
+
 struct Out(Vec<u8>);
 
 impl Out {
-    fn b(&mut self, b: &[u8]) -> Result<(), FitError> {
-        self.0
-            .try_reserve(b.len())
+    fn with_capacity(cap: usize) -> Result<Self, FitError> {
+        let mut v = Vec::new();
+        v.try_reserve_exact(cap)
             .map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
+        Ok(Self(v))
+    }
+
+    #[inline]
+    fn b(&mut self, b: &[u8]) -> Result<(), FitError> {
+        if self.0.capacity() - self.0.len() < b.len() {
+            self.0
+                .try_reserve(b.len())
+                .map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
+        }
         self.0.extend_from_slice(b);
         Ok(())
     }
 
+    #[inline]
     fn s(&mut self, s: &str) -> Result<(), FitError> {
         self.b(s.as_bytes())
     }
 
+    #[inline]
     fn f(&mut self, x: f64) -> Result<(), FitError> {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let bits = x.to_bits();
+        let bytes = x.to_bits().to_be_bytes();
         let mut b = [b'"'; 20];
         b[1] = b'0';
         b[2] = b'x';
-        for (k, slot) in b[3..19].iter_mut().enumerate() {
-            *slot = HEX[((bits >> (60 - 4 * k)) & 0xF) as usize];
+        for (k, &byte) in bytes.iter().enumerate() {
+            let pair = HEX_PAIRS[usize::from(byte)];
+            b[3 + 2 * k] = pair[0];
+            b[4 + 2 * k] = pair[1];
         }
         self.b(&b)
     }
 
+    #[inline]
+    fn u64_bare(&mut self, v: u64) -> Result<(), FitError> {
+        let mut d = [0u8; 20];
+        let mut pos = d.len();
+        let mut x = v;
+        loop {
+            pos -= 1;
+            d[pos] = b'0' + (x % 10) as u8;
+            x /= 10;
+            if x == 0 {
+                break;
+            }
+        }
+        self.b(&d[pos..])
+    }
+
+    #[inline]
     fn i(&mut self, v: u64) -> Result<(), FitError> {
         let mut d = [b'"'; 22];
         let mut pos = d.len() - 1;
@@ -113,9 +157,24 @@ fn usize_u64(x: usize) -> u64 {
 
 /// The canonical bytes of `r` (module documentation).
 pub fn encode(r: &TanPlaneResult) -> Result<Vec<u8>, FitError> {
-    let mut o = Out(Vec::new());
+    let cap = 640usize
+        .saturating_add(r.residuals.len().saturating_mul(21))
+        .saturating_add(r.contacts.len().saturating_mul(6))
+        .saturating_add(r.rock.candidates.len().saturating_mul(220));
+    let mut o = Out::with_capacity(cap)?;
+    let (va, vb, vc) = r.algorithm.version;
     o.s("{\"algorithm\":\"")?;
-    o.s(&r.algorithm.to_string())?;
+    o.s(&r.algorithm.module)?;
+    o.s(".")?;
+    o.s(&r.algorithm.feature)?;
+    o.s(".")?;
+    o.s(&r.algorithm.method)?;
+    o.s("@")?;
+    o.u64_bare(u64::from(va))?;
+    o.s(".")?;
+    o.u64_bare(u64::from(vb))?;
+    o.s(".")?;
+    o.u64_bare(u64::from(vc))?;
     o.s("\",\"variant\":\"")?;
     o.s(r.variant.slug())?;
     o.s("\",\"feature\":")?;
