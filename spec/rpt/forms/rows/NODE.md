@@ -18,7 +18,7 @@ determinism: D0
 cli: [fid report generate-fai]
 mcp: [report_generate_fai]
 journal: [report.generate_fai@1]
-updated: 2026-11-17
+updated: 2026-12-01
 ---
 
 # RPT.FORMS.ROWS: Characteristic accountability rows (form 3)
@@ -83,6 +83,15 @@ Builds the form 3 table of an FAI, one row per ballooned characteristic in ballo
 ## Open questions
 
 - Using the latest result when a characteristic was measured several times in the run (rather than all results as sub-rows) is assumed; sub-rows would be a new major of the command.
+- **Build attempt stopped (2026-12-01).** No code was written. Checked facts:
+  - AC-1 and AC-7 cannot both hold with the committed files. AC-1 needs `fixtures/rpt/forms/fai_complete` to be a 12-balloon project with CMM, scan and hand-gauge results. The committed fixture is one file, `fai_complete.json` (format `fid-fai-fixture@1`): pre-rendered strings with 3 form 3 rows, 3 form 2 items and 2 form 1 assemblies, and no FAI record, balloon register, run or journal. AC-7 needs the AC-1 generation to equal the golden digests of `RPT.FORMS.LAYOUT.FAI`. Those goldens (`fixtures/rpt/forms/golden/fai-form{1,2,3}.digest`) hash that 3-row text through a test-local `FixtureSource` (`crates/fid-report-forms/tests/layout_fai.rs`, test `ac2_fai_complete_resolves_to_committed_golden_digests`). A 12-row form 3 cannot hash to the 3-row golden, so meeting both criteria means replacing another leaf's fixture and goldens.
+  - The golden text has no producer for some cells. The fixture's form 1 holds `prepared_by`, `reviewed_by` and `detail_or_assembly`; the header fields of `RPT.FORMS.HDR` (`crates/fid-report-forms/src/hdr.rs`) have none of them.
+  - The only code that resolves the FAI templates with cell text is `resolve_fai_form` (`crates/fid-report-forms/src/layout/fai.rs`), which returns a `ResolvedFaiReport`, the type the goldens hash. The Design asks for one `ResolvedReport` from `RPT.MODEL.BIND.GEN`.
+  - AC-3 needs a characteristic measured twice in one run. The result store of `GDT.CHAR.RECORD` holds one record per branch, run and characteristic and refuses a second with `duplicate_result` (`crates/fid-gdt/src/chars/record/store.rs`), so "the later result" needs a definition.
+  - AC-5 needs gauge and transcription facts. Their producers, `RPT.BALLOON.GAUGE` and `RPT.BALLOON.ENTRY.RECORD`, are not built.
+  - `fixtures/rpt/forms/` has no generator and no line in `ci/fixture-checks.txt`. `fai_gaps` and `fai_remeasured` (AC-2, AC-3) do not exist yet.
+  - Reported by the attempt and not re-checked [unverified]: `fid_report::bind::generate` fails on all three locked FAI templates (the `form_field` payloads carry no binding, and the forms footer payload is not a `footer_block@1`); the formatter has no tolerance or callout text, no basis label and no "algorithm plus program" tool label; `FaiRecord` has no drawing revision; the registry build collects no command definitions from `fid-report-forms`.
+  - Options (not decisions). Option 1: this leaf owns the fixture and the goldens. It replaces `fai_complete` with a generated 12-balloon project, pins the three FAI digests again from the real `FieldSource`, and adjusts the two `RPT.FORMS.LAYOUT` tests that read the fixture. This touches files of two built leaves. Option 2: amend AC-7 by decision so this leaf has its own goldens and `RPT.FORMS.LAYOUT.FAI` keeps its text fixture. Either way a decision should first fix the output type (`ResolvedReport` or `ResolvedFaiReport`), the mapping from header fields to template fields, and the source of the basis, tool and tolerance labels.
 
 ## Children
 
