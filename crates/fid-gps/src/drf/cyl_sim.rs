@@ -136,7 +136,7 @@ impl Simulators {
         if algs.is_empty() {
             return Err(SimError::UnsupportedSimulator { alg: "none".to_owned() });
         }
-        let mcc = mcc_algorithm_id();
+        const MCC_ALG_ID: &str = "fit.cylinder.mc@1.0.0";
         let mut plane: Option<(AlgId, TanVariant)> = None;
         let mut cylinder: Option<AlgId> = None;
         for alg in algs {
@@ -146,7 +146,7 @@ impl Simulators {
                     return Err(bad());
                 }
                 plane = Some(((*alg).clone(), v));
-            } else if alg.as_str() == mcc {
+            } else if alg.as_str() == MCC_ALG_ID {
                 if cylinder.is_some() {
                     return Err(bad());
                 }
@@ -349,8 +349,11 @@ pub fn build_measured_drf(
             _ => {}
         }
     }
-    let mut datums: Vec<SimulatedDatum> = Vec::new();
-    let mut evidence = Vec::new();
+    let mut datums: Vec<SimulatedDatum> = Vec::with_capacity(features.len());
+    let mut evidence: Vec<DatumEvidence> = Vec::with_capacity(features.len());
+    // Deferred planar evidence encodings hashed together via 4-lane SIMD `digest_batch` once all
+    // fail-closed datum validations succeed (at most MAX_DATUMS == 3 entries).
+    let mut pending_plane_digests: Vec<(usize, Vec<u8>)> = Vec::with_capacity(features.len());
     for (i, f) in features.iter().enumerate() {
         let nominal = nominals[i];
         let oblique = || SimError::ObliqueDatum { label: f.label.to_owned() };
@@ -393,23 +396,25 @@ pub fn build_measured_drf(
                 let (alg, variant) = sims.plane.as_ref().ok_or_else(none)?;
                 let ctx = Ctx { label: f.label, variant: *variant };
                 let pts = PointsView::new(f.xyz, None).map_err(|e| ctx.fit_err(e.code()))?;
-                let (r, ev) = match hold {
+                let (r, ev, encoded) = match hold {
                     Hold::Free => {
                         let r = ctx.fit(&pts, None, nominal)?;
-                        let ev = ctx.evidence(&r, Orientation::Free, "strict_local", 1)?;
-                        (r, ev)
+                        let (ev, encoded) = ctx.evidence_encoded(&r, Orientation::Free, "strict_local", 1)?;
+                        (r, ev, encoded)
                     }
                     Hold::Fixed(axis) => {
                         let r = ctx.fit(&pts, Some(sign_toward(axis, nominal)), nominal)?;
-                        let ev = ctx.evidence(&r, Orientation::Fixed, "closed_form", 1)?;
-                        (r, ev)
+                        let (ev, encoded) = ctx.evidence_encoded(&r, Orientation::Fixed, "closed_form", 1)?;
+                        (r, ev, encoded)
                     }
                     Hold::AboutZ(z) => {
                         let (r, tried) = about_z(&ctx, &pts, f.xyz, z, nominal)?;
-                        let ev = ctx.evidence(&r, Orientation::AboutZ, "closed_form_enumerated", tried)?;
-                        (r, ev)
+                        let (ev, encoded) =
+                            ctx.evidence_encoded(&r, Orientation::AboutZ, "closed_form_enumerated", tried)?;
+                        (r, ev, encoded)
                     }
                 };
+                pending_plane_digests.push((evidence.len(), encoded));
                 (plane_of(f.label, &r)?, ev, alg.clone())
             }
             MeasuredKind::Cylinder(_) => {
@@ -427,6 +432,20 @@ pub fn build_measured_drf(
         evidence.push(ev);
     }
     let drf = build_drf(&datums)?;
+    if !pending_plane_digests.is_empty() {
+        let mut slices: [&[u8]; MAX_DATUMS] = [&[]; MAX_DATUMS];
+        let mut raw = [[0u8; 32]; MAX_DATUMS];
+        let count = pending_plane_digests.len().min(MAX_DATUMS);
+        for (slot, (_, bytes)) in slices[..count].iter_mut().zip(pending_plane_digests.iter()) {
+            *slot = bytes.as_slice();
+        }
+        fid_canon::digest_batch(&slices[..count], &mut raw[..count]);
+        for ((ev_idx, _), digest_bytes) in pending_plane_digests.iter().zip(raw[..count].iter()) {
+            if let Some(ev) = evidence.get_mut(*ev_idx) {
+                ev.fit_digest = Digest::from_bytes(*digest_bytes);
+            }
+        }
+    }
     Ok(MeasuredDrf { drf, datums, evidence })
 }
 
@@ -437,6 +456,7 @@ mod tests {
 
     #[test]
     fn simulators_from_the_chain() {
+        assert_eq!(mcc_algorithm_id(), "fit.cylinder.mc@1.0.0");
         let p = AlgId::parse("fit.plane.tan_minimax@1.0.0").unwrap();
         let c = AlgId::parse("fit.cylinder.mc@1.0.0").unwrap();
         let s = Simulators::from_association(&[&p, &c]).unwrap();

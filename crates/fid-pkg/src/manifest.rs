@@ -100,7 +100,7 @@ pub struct Manifest {
 
 /// SHA-256 of a byte slice.
 pub fn hash_bytes(bytes: &[u8]) -> Digest {
-    Digest::from_bytes(Sha256::digest(bytes).into())
+    Digest::from_bytes(fid_canon::digest_bytes(bytes).0)
 }
 
 /// Streaming SHA-256 of everything `reader` yields, with the byte count. A read error is
@@ -384,6 +384,12 @@ impl Manifest {
     /// Validates, then writes RFC 8785 canonical bytes with no trailing newline.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, PkgError> {
         self.validate()?;
+        Ok(self.to_canonical_bytes_unchecked())
+    }
+
+    /// Writes RFC 8785 canonical bytes with no trailing newline; caller must have already
+    /// validated every [`Manifest::validate`] invariant.
+    pub(crate) fn to_canonical_bytes_unchecked(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(320 + self.members.len().saturating_mul(160));
         out.extend_from_slice(b"{\"created_by\":");
         push_json_str(&mut out, &self.created_by);
@@ -413,7 +419,7 @@ impl Manifest {
         out.extend_from_slice(b"],\"profile_digest\":\"");
         out.extend_from_slice(self.profile_digest.as_str().as_bytes());
         out.extend_from_slice(b"\"}");
-        Ok(out)
+        out
     }
 
     /// Reads a manifest. The format name is checked first, then the version (a different
