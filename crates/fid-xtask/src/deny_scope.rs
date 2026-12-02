@@ -1,24 +1,27 @@
-//! Keeps the `cargo deny` advisory exceptions scoped (decision D-044).
+//! Keeps the `cargo deny` advisory exceptions scoped (decisions D-044 and D-057).
 //!
-//! `deny.toml` ignores four "unmaintained" advisories (not vulnerabilities) that reach the
-//! workspace only through the egui UI spike, `fid-spike-ui` (VIZ.SHELL.SPKTREE). This check
-//! fails closed when that stops being true:
+//! `deny.toml` ignores four "unmaintained" advisories (not vulnerabilities) scoped strictly to
+//! the UI spike crates: `fid-spike-ui` (`VIZ.SHELL.SPKTREE`, D-044) and `fid-spike-gpui`
+//! (`VIZ.SHELL.SPKGPUI`, D-057, `ttf-parser` only). This check fails closed when that stops
+//! being true:
 //!
 //! - `unlisted_ignore`: `deny.toml` ignores an advisory that is not in [`EXCEPTIONS`]; any new
 //!   ignore needs its own entry here and its own decision, never a widened one;
 //! - `bad_reason`: an ignore entry has no `reason`, or its reason does not name the crate, the
-//!   `only via fid-spike-ui` path, `unmaintained, not a vulnerability` and one
-//!   `expires YYYY-MM-DD` date;
+//!   allowed `only via ...` root(s) and required dependency crate(s) from [`Exception::scopes`],
+//!   `unmaintained, not a vulnerability` and one `expires YYYY-MM-DD` date;
 //! - `expired`: the expiry date has passed (today is later than it), or it is later than
 //!   [`LATEST_EXPIRY`];
-//! - `egui_upgraded`: the graph holds egui 0.34 or later, which ends every exception
-//!   ("2027-03-01 or the egui >= 0.34 upgrade, whichever comes first");
-//! - `escaped_scope`: a workspace crate other than [`SCOPED_ROOT`] reaches an advisory crate,
-//!   directly or transitively, through normal, build or dev dependencies;
+//! - `egui_upgraded`: for exceptions with [`Exception::ends_on_egui_upgrade`], the graph holds
+//!   egui 0.34 or later, which ends those D-044 exceptions ("2027-03-01 or the egui >= 0.34
+//!   upgrade, whichever comes first");
+//! - `escaped_scope`: a workspace crate outside an advisory's allowed roots reaches that
+//!   advisory's crate(s), directly or transitively, through normal, build or dev dependencies
+//!   (evaluated per allowed-root set so `fid-spike-gpui` can never reach the `zbus` crates);
 //! - `stale_ignore`: an advisory crate is no longer in the graph, so its ignore can go;
-//! - `bypass_path`: `fid-spike-ui` reaches an advisory crate without going through the crate
-//!   the exception was granted for (`epaint` for `ttf-parser`, `accesskit_unix` for the zbus
-//!   crates);
+//! - `bypass_path`: an allowed spike root reaches an advisory crate without going through the
+//!   dependency crate granted for that root (`epaint` for `fid-spike-ui` and `gpui-fast` for
+//!   `fid-spike-gpui` on `ttf-parser`; `accesskit_unix` for `fid-spike-ui` on the zbus crates);
 //! - `relaxed_config`: `[advisories]` holds a key other than `version`, `yanked` and `ignore`,
 //!   `yanked` is not `"deny"`, `[graph]` holds a key other than `all-features`, or
 //!   `all-features` is not `true`. So `unmaintained`/`unsound` scope changes, `exclude`,
@@ -33,22 +36,55 @@
 use super::Graph;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// The only workspace crate allowed to reach the advisory crates.
-pub const SCOPED_ROOT: &str = "fid-spike-ui";
+/// Allowed `(workspace_root, required_via_crate)` scope entry.
+pub type ScopePath = (&'static str, &'static str);
 
-/// The latest expiry any exception may carry (D-044).
+/// One scoped unmaintained-advisory exception (decisions D-044 and D-057).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exception {
+    pub id: &'static str,
+    pub crates: &'static [&'static str],
+    pub scopes: &'static [ScopePath],
+    pub ends_on_egui_upgrade: bool,
+}
+
+/// Workspace crates that may hold scoped advisory exceptions (D-044, D-057).
+/// Each entry in [`EXCEPTIONS`] restricts which subset of these roots may reach its crates.
+pub const ALLOWED_ROOTS: &[&str] = &["fid-spike-ui", "fid-spike-gpui"];
+
+/// The latest expiry any exception may carry (D-044, kept unchanged by D-057).
 pub const LATEST_EXPIRY: Date = Date { y: 2027, m: 3, d: 1 };
 
-/// Every exception ends when egui reaches this (major, minor) version.
+/// Exceptions with [`Exception::ends_on_egui_upgrade`] end when egui reaches this (major, minor) version.
 pub const EGUI_END: (u64, u64) = (0, 34);
 
-/// Advisory ID, the crates it names, and the crate every path from [`SCOPED_ROOT`] to them
-/// must go through. Each entry is decided separately (D-044).
-pub const EXCEPTIONS: &[(&str, &[&str], &str)] = &[
-    ("RUSTSEC-2026-0192", &["ttf-parser"], "epaint"),
-    ("RUSTSEC-2026-0370", &["zvariant"], "accesskit_unix"),
-    ("RUSTSEC-2026-0371", &["zbus_names"], "accesskit_unix"),
-    ("RUSTSEC-2026-0372", &["zvariant_derive"], "accesskit_unix"),
+/// Advisory ID, the crates it names, the per-root `(allowed_root, via)` paths it permits, and
+/// whether an `egui >= EGUI_END` upgrade ends it. Each entry is decided separately (D-044, D-057).
+pub const EXCEPTIONS: &[Exception] = &[
+    Exception {
+        id: "RUSTSEC-2026-0192",
+        crates: &["ttf-parser"],
+        scopes: &[("fid-spike-ui", "epaint"), ("fid-spike-gpui", "gpui-fast")],
+        ends_on_egui_upgrade: true,
+    },
+    Exception {
+        id: "RUSTSEC-2026-0370",
+        crates: &["zvariant"],
+        scopes: &[("fid-spike-ui", "accesskit_unix")],
+        ends_on_egui_upgrade: true,
+    },
+    Exception {
+        id: "RUSTSEC-2026-0371",
+        crates: &["zbus_names"],
+        scopes: &[("fid-spike-ui", "accesskit_unix")],
+        ends_on_egui_upgrade: true,
+    },
+    Exception {
+        id: "RUSTSEC-2026-0372",
+        crates: &["zvariant_derive"],
+        scopes: &[("fid-spike-ui", "accesskit_unix")],
+        ends_on_egui_upgrade: true,
+    },
 ];
 
 /// Keys allowed in `[advisories]` and `[graph]`; anything else is a `relaxed_config` finding.
@@ -213,11 +249,127 @@ fn first_path(g: &Graph, root: &str, targets: &BTreeSet<&str>, avoid: &BTreeSet<
     None
 }
 
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+/// True if `needle` occurs in `haystack` without an ASCII crate-identifier byte (`[A-Za-z0-9_-]`)
+/// directly adjacent to an identifier byte at the start or end of `needle`.
+fn contains_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let nbytes = needle.as_bytes();
+    let check_left = nbytes.first().is_some_and(|&b| is_ident_byte(b));
+    let check_right = nbytes.last().is_some_and(|&b| is_ident_byte(b));
+    for (start, _) in haystack.match_indices(needle) {
+        let end = start + needle.len();
+        let left_ok = !check_left || start.checked_sub(1).and_then(|i| bytes.get(i)).is_none_or(|&b| !is_ident_byte(b));
+        let right_ok = !check_right || bytes.get(end).is_none_or(|&b| !is_ident_byte(b));
+        if left_ok && right_ok {
+            return true;
+        }
+    }
+    false
+}
+
+fn check_reason(id: &str, reason: &str, ex: &Exception, today: Date, out: &mut BTreeSet<String>) {
+    if !reason.contains("unmaintained, not a vulnerability") {
+        out.insert(format!("{id}: bad_reason lacks \"unmaintained, not a vulnerability\""));
+    }
+    if ex.crates.is_empty() {
+        out.insert(format!("{id}: bad_reason exception names no crates"));
+    }
+    for &c in ex.crates {
+        if !contains_token(reason, c) {
+            out.insert(format!("{id}: bad_reason does not name {c}"));
+        }
+    }
+    match ex.scopes {
+        [] => {
+            out.insert(format!("{id}: bad_reason exception has no allowed scopes"));
+        }
+        [(root, via)] => {
+            let need = format!("only via {root}");
+            if !contains_token(reason, &need) {
+                out.insert(format!("{id}: bad_reason lacks \"{need}\""));
+            }
+            if !contains_token(reason, via) {
+                out.insert(format!("{id}: bad_reason does not name {via}"));
+            }
+        }
+        scopes => {
+            if !contains_token(reason, "only via ") {
+                out.insert(format!("{id}: bad_reason lacks \"only via \""));
+            }
+            for &(root, via) in scopes {
+                if !contains_token(reason, root) {
+                    out.insert(format!("{id}: bad_reason does not name {root}"));
+                }
+                if !contains_token(reason, via) {
+                    out.insert(format!("{id}: bad_reason does not name {via}"));
+                }
+            }
+        }
+    }
+    match expiry(reason) {
+        None => {
+            out.insert(format!("{id}: bad_reason needs exactly one \"expires YYYY-MM-DD\""));
+        }
+        Some(exp) => {
+            if exp > LATEST_EXPIRY {
+                out.insert(format!("{id}: expired date {exp} is past the D-044 limit {LATEST_EXPIRY}"));
+            }
+            if today > exp {
+                out.insert(format!("{id}: expired on {exp} (today {today})"));
+            }
+        }
+    }
+}
+
+fn check_bypass_paths(id: &str, ex: &Exception, g: &Graph, out: &mut BTreeSet<String>) {
+    let only: BTreeSet<&str> = ex.crates.iter().copied().collect();
+    if only.is_empty() {
+        return;
+    }
+    let mut vias_by_root: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for &(allowed_root, via) in ex.scopes {
+        vias_by_root.entry(allowed_root).or_default().insert(via);
+    }
+    for (allowed_root, vias) in &vias_by_root {
+        let mut matching: Vec<&str> = g
+            .members
+            .iter()
+            .filter(|member_id| g.names.get(*member_id).is_some_and(|n| n == allowed_root))
+            .map(String::as_str)
+            .collect();
+        matching.sort_unstable();
+        let via_label = vias.iter().copied().collect::<Vec<_>>().join(" or ");
+        for root in matching {
+            if let Some(path) = first_path(g, root, &only, vias) {
+                out.insert(format!("{id}: bypass_path {} (must go through {via_label})", path.join(" -> ")));
+            }
+        }
+    }
+}
+
 /// Checks `deny.toml`'s ignores against [`EXCEPTIONS`], the date `today` and the graph.
 /// Returns sorted findings, one per line: `<advisory or crate>: <rule> <detail>`.
 pub fn check(deny_toml: &str, g: &Graph, today: Date) -> Result<Vec<String>, String> {
+    check_with(deny_toml, g, today, EXCEPTIONS)
+}
+
+/// Checks `deny.toml`'s ignores against an explicit `exceptions` table, the date `today` and
+/// the graph. Returns sorted findings, one per line: `<advisory or crate>: <rule> <detail>`.
+pub fn check_with(deny_toml: &str, g: &Graph, today: Date, exceptions: &[Exception]) -> Result<Vec<String>, String> {
     let ignores = parse_ignores(deny_toml)?;
-    let table: BTreeMap<&str, (&[&str], &str)> = EXCEPTIONS.iter().map(|&(id, c, via)| (id, (c, via))).collect();
+    let mut table: BTreeMap<&str, &Exception> = BTreeMap::new();
+    for ex in exceptions {
+        if table.insert(ex.id, ex).is_some() {
+            return Err(format!("deny_scope: duplicate exception {}", ex.id));
+        }
+    }
     let mut out = BTreeSet::new();
     relaxed_config(deny_toml, &mut out)?;
     let present: BTreeSet<&str> = g.names.values().map(String::as_str).collect();
@@ -230,72 +382,49 @@ pub fn check(deny_toml: &str, g: &Graph, today: Date) -> Result<Vec<String>, Str
         .filter_map(|v| version_of(v.as_str()))
         .collect();
 
-    let mut targets: BTreeSet<&str> = BTreeSet::new();
+    let mut scope_groups: BTreeMap<BTreeSet<&str>, BTreeSet<&str>> = BTreeMap::new();
     for ig in &ignores {
-        let Some(&(crates, via)) = table.get(ig.id.as_str()) else {
+        let Some(&ex) = table.get(ig.id.as_str()) else {
             out.insert(format!("{}: unlisted_ignore not in fid_xtask::deny_scope::EXCEPTIONS", ig.id));
             continue;
         };
-        targets.extend(crates.iter().copied());
-        let Some(reason) = &ig.reason else {
-            out.insert(format!("{}: bad_reason missing", ig.id));
-            continue;
-        };
-        for need in ["only via fid-spike-ui", "unmaintained, not a vulnerability"] {
-            if !reason.contains(need) {
-                out.insert(format!("{}: bad_reason lacks \"{need}\"", ig.id));
-            }
-        }
-        for c in crates.iter() {
-            if !reason.contains(c) {
-                out.insert(format!("{}: bad_reason does not name {c}", ig.id));
-            }
-        }
-        match expiry(reason) {
+        let allowed_roots: BTreeSet<&str> = ex.scopes.iter().map(|&(root, _)| root).collect();
+        scope_groups.entry(allowed_roots).or_default().extend(ex.crates.iter().copied());
+
+        match &ig.reason {
             None => {
-                out.insert(format!("{}: bad_reason needs exactly one \"expires YYYY-MM-DD\"", ig.id));
+                out.insert(format!("{}: bad_reason missing", ig.id));
             }
-            Some(exp) => {
-                if exp > LATEST_EXPIRY {
-                    out.insert(format!("{}: expired date {exp} is past the D-044 limit {LATEST_EXPIRY}", ig.id));
-                }
-                if today > exp {
-                    out.insert(format!("{}: expired on {exp} (today {today})", ig.id));
-                }
+            Some(reason) => {
+                check_reason(&ig.id, reason, ex, today, &mut out);
             }
         }
-        if egui.iter().any(|v| *v >= EGUI_END) {
+        if ex.ends_on_egui_upgrade && egui.iter().any(|v| *v >= EGUI_END) {
             out.insert(format!("{}: egui_upgraded egui >= {}.{} is in the graph", ig.id, EGUI_END.0, EGUI_END.1));
         }
-        for c in crates.iter() {
+        for &c in ex.crates {
             if !present.contains(c) {
                 out.insert(format!("{c}: stale_ignore {} names a crate no longer in the graph", ig.id));
             }
         }
-        let spike: Vec<&str> = g
-            .members
-            .iter()
-            .filter(|id| g.names.get(*id).is_some_and(|n| n == SCOPED_ROOT))
-            .map(String::as_str)
-            .collect();
-        let only: BTreeSet<&str> = crates.iter().copied().collect();
-        for root in spike {
-            if let Some(path) = first_path(g, root, &only, &BTreeSet::from([via])) {
-                out.insert(format!("{}: bypass_path {} (must go through {via})", ig.id, path.join(" -> ")));
-            }
-        }
+        check_bypass_paths(&ig.id, ex, g, &mut out);
     }
 
-    if !targets.is_empty() {
+    if !scope_groups.is_empty() {
         let mut roots: Vec<(&str, &str)> =
             g.members.iter().map(|id| (g.names.get(id).map(String::as_str).unwrap_or(id), id.as_str())).collect();
         roots.sort();
-        for (root_name, root_id) in roots {
-            if root_name == SCOPED_ROOT {
+        for (allowed_roots, group_targets) in &scope_groups {
+            if group_targets.is_empty() {
                 continue;
             }
-            if let Some(path) = first_path(g, root_id, &targets, &BTreeSet::new()) {
-                out.insert(format!("{root_name}: escaped_scope {}", path.join(" -> ")));
+            for &(root_name, root_id) in &roots {
+                if allowed_roots.contains(root_name) {
+                    continue;
+                }
+                if let Some(path) = first_path(g, root_id, group_targets, &BTreeSet::new()) {
+                    out.insert(format!("{root_name}: escaped_scope {}", path.join(" -> ")));
+                }
             }
         }
     }
