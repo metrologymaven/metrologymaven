@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-spike-gpui]
+built_pr: 734
 satisfies: [REQ-VIZ.SHELL-003, REQ-VIZ.SHELL-004, REQ-VIZ.SHELL-006, REQ-VIZ.SHELL-007, REQ-VIZ.SHELL-009]
 covers: []
 depends_on: [VIZ.RENDER.FRAME.GRAPH]
