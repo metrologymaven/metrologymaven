@@ -4,7 +4,9 @@
 //! each test; expected IDs, items and the listing order are the independent Python
 //! generator's (`expected.json`, `expected_id.txt`) or hand-labelled from the leaf. The
 //! handler runs through `fid_bus::handler::run_handler`, as the bus calls it: there is no CLI
-//! binary in this crate, so "`fid project list-templates --json`" is the command's JSON result.
+//! binary in this crate, so AC-3 is shown at the handler (the command's JSON result), not through
+//! `fid project list-templates --json`, which the `fid` binary does not run yet (the leaf's Open
+//! questions).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_bus::error::{current_catalog, BusError, Detail, ValidationReason};
@@ -12,21 +14,25 @@ use fid_bus::handler::{
     effects_check, run_handler, CancelSource, CancelToken, EntityId, EntityRef, HandlerCtx, HandlerSet, SettingKey,
     StateView, ValidParams,
 };
-use fid_bus::policy::fs::{Roots, ROOTS_KEY};
+use fid_bus::policy::fs::{Roots, MAX_REL_BYTES, ROOTS_KEY};
 use fid_bus::principal::{
     Channel, ChannelKind, Identity, Principal, PrincipalId, PrincipalKind, SessionId, SessionKey, SessionTable,
 };
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
-use fid_project::template_pkg::{IntegrityKind, Template, TemplateError, ValidationKind, LIST_TEMPLATES};
+use fid_project::template_pkg::{
+    is_setting_key, EntryName, IntegrityKind, PackageSource, SourceError, Template, TemplateError, ValidationKind,
+    LIST_TEMPLATES, MAX_SETTINGS, MAX_SETTING_KEY_BYTES,
+};
 use fid_project_cmd::template::{
-    access_declaration, command_defs, list_templates_def, register, to_bus_error, ListTemplatesHandler, TemplateReader,
-    MAX_TEMPLATES,
+    access_declaration, command_defs, list_templates_def, register, to_bus_error, ListLimits, ListTemplatesHandler,
+    TemplateReader, MAX_ROOT_ENTRIES, MAX_TEMPLATES,
 };
 use fid_registry::validate::tool_name;
 use fid_registry::{check_schema, validate, Catalogue, CommandDecl};
 use fid_store::settings::{FileStore, Scope, Sources};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,6 +89,48 @@ fn expected_package(name: &str) -> CValue {
 
 fn expected_id() -> String {
     fs::read_to_string(Path::new(FIXTURES).join("expected_id.txt")).unwrap().trim_end().to_string()
+}
+
+/// The blob file names of `good`, in manifest order (the generator's).
+fn good_blobs() -> Vec<String> {
+    let CValue::Arr(blobs) = field(&expected_package("good"), "blobs").clone() else { panic!() };
+    blobs
+        .iter()
+        .map(|b| match b {
+            CValue::Str(s) => s.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+fn number(v: &CValue, key: &str) -> usize {
+    match field(v, key) {
+        CValue::Num(n) if n.fract() == 0.0 && *n >= 0.0 => *n as usize,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+/// `(handle, status, reason of the problem)` of every listed package, in listing order.
+fn rows(listing: &CValue) -> Vec<(String, String, Option<String>)> {
+    items(listing)
+        .iter()
+        .map(|t| {
+            let reason = match field(t, "problem") {
+                CValue::Null => None,
+                p => string(p, "reason").map(str::to_string),
+            };
+            (string(t, "handle").unwrap().to_string(), string(t, "status").unwrap().to_string(), reason)
+        })
+        .collect()
+}
+
+fn row(handle: &str, status: &str, reason: Option<&str>) -> (String, String, Option<String>) {
+    (handle.to_string(), status.to_string(), reason.map(str::to_string))
+}
+
+/// `(code, reason, detail)` of a bus error.
+fn refusal(e: &BusError) -> (&'static str, &'static str, String) {
+    (e.code().as_str(), e.reason(), e.detail().as_untrusted_str().to_string())
 }
 
 // ------------------------------------------------------------------ principals and the bus
@@ -422,11 +470,59 @@ fn ac4_a_65_mib_manifest_is_validation() {
     assert_eq!(string(field(only, "problem"), "reason"), Some("manifest_too_large"));
 }
 
+/// REQ-003 through the file policy for blobs longer than one read of the loader (65,536 bytes).
+/// The generator's `large` package (blobs of 65,535, 65,536, 65,537 and 200,000 bytes; digests
+/// and ID from `hashlib`) is written into the import root, its blob bytes rebuilt from the
+/// generator's formula: it loads with the generator's ID, and one changed byte far into the
+/// longest blob is `digest_mismatch` naming that blob.
+#[test]
+fn blobs_longer_than_one_read_verify_through_the_file_policy() {
+    let large = field(&expected(), "large").clone();
+    let env = Env::new("large");
+    let dir = env.dir("imports/large");
+    fs::create_dir_all(&dir).unwrap();
+    fs::copy(Path::new(FIXTURES).join(string(&large, "manifest").unwrap()), dir.join("template.json")).unwrap();
+    let CValue::Arr(blobs) = field(&large, "blobs") else { panic!() };
+    let mut sizes = Vec::new();
+    let mut longest = None;
+    for blob in blobs {
+        let (seed, len, file) = (number(blob, "seed") as u32, number(blob, "bytes"), string(blob, "file").unwrap());
+        // Byte i is the top byte of ((i + 7919 * seed) * 2654435761) mod 2^32 (`make_fixtures.py`).
+        let bytes: Vec<u8> =
+            (0..len as u32).map(|i| (i.wrapping_add(7919 * seed).wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        fs::write(dir.join(file), &bytes).unwrap();
+        sizes.push(len);
+        if len == 200_000 {
+            longest = Some((file.to_string(), bytes));
+        }
+    }
+    sizes.sort_unstable();
+    assert_eq!(sizes, [65_535, 65_536, 65_537, 200_000]);
+
+    let reader = env.reader();
+    let principal = agent();
+    let template = reader.load(&principal, "root:imports/large").unwrap();
+    assert_eq!(Some(template.id().as_str()), string(&large, "id"));
+    assert_eq!(template.manifest().blobs().len(), 4);
+
+    let (file, mut bytes) = longest.unwrap();
+    bytes[150_000] ^= 0x01;
+    fs::write(dir.join(&file), &bytes).unwrap();
+    assert_eq!(
+        refusal(&reader.load(&principal, "root:imports/large").unwrap_err()),
+        ("validation", "bad_artifact", format!("integrity: digest_mismatch: {file}"))
+    );
+    let listing = env.list(obj([])).unwrap();
+    assert_eq!(rows(&listing), [row("root:imports/large", "invalid", Some("digest_mismatch"))]);
+}
+
 // ------------------------------------------------------------------ AC-3: listing
 
-/// AC-3: an import root holds `good` and `bad_blob`; `project.list_templates@1` (the JSON
-/// result of `fid project list-templates --json`) lists both and marks `bad_blob` invalid.
-/// The call writes nothing: no event, and the root is byte for byte as before.
+/// AC-3 at the bus handler: an import root holds `good` and `bad_blob`;
+/// `project.list_templates@1` lists both and marks `bad_blob` invalid. The call writes nothing:
+/// no event, and the root is byte for byte as before. The run through the binary
+/// (`fid project list-templates --json`) is not shown here: the `fid` binary does not run the
+/// command yet (the leaf's Open questions).
 #[test]
 fn ac3_list_templates_lists_good_and_marks_bad_blob_invalid() {
     let env = Env::new("ac3");
@@ -527,7 +623,6 @@ fn req5_every_package_of_the_import_roots_sorted_by_label_then_id() {
     // `root` narrows the listing to one import root.
     let more = env.list(obj([("root", text("more"))])).unwrap();
     assert_eq!(handles(&more), ["root:more/zz-first-by-label", "root:more/aa-last-by-label"]);
-    assert!(MAX_TEMPLATES >= got.len());
 }
 
 /// Package text is data (C6): a label that reads like an instruction comes back verbatim,
@@ -612,8 +707,35 @@ fn handles_only_and_import_roots_only() {
     assert_eq!(list(CValue::Null), Err(("validation", "schema")));
 }
 
-/// A link is never followed, in a root or in a package: not when listing, not when loading,
-/// whether it points outside the root or inside it.
+/// A package handle may be as long as leaves room for a blob file name below it. A blob file
+/// name with its `/` is 70 bytes (`/`, 64 hex digits, `.blob`) and the policy takes a relative
+/// part of at most 1,024 bytes, so the longest relative part of a package handle is 954 bytes:
+/// `good`, with its three blobs, loads there, and one byte more is `bad_handle` although the
+/// folder exists.
+#[test]
+fn the_longest_package_handle() {
+    assert_eq!(MAX_REL_BYTES, 1024);
+    let env = Env::new("longest");
+    let rel = |last: usize| format!("{}/{}", vec!["d".repeat(200); 4].join("/"), "e".repeat(last));
+    let (longest, too_long) = (rel(150), rel(151));
+    assert_eq!((longest.len(), too_long.len()), (954, 955));
+    env.put("good", &format!("imports/{longest}"));
+    env.put("good", &format!("imports/{too_long}"));
+    // The handle of a blob file of the first package is exactly 1,024 bytes below the root.
+    assert_eq!(format!("{longest}/{}", good_blobs()[0]).len(), 1024);
+
+    let reader = env.reader();
+    let principal = agent();
+    let template = reader.load(&principal, &format!("root:imports/{longest}")).unwrap();
+    assert_eq!((template.id().as_str(), template.manifest().blobs().len()), (expected_id().as_str(), 3));
+    let e = reader.load(&principal, &format!("root:imports/{too_long}")).unwrap_err();
+    assert_eq!(code_reason(&e), ("policy", "bad_handle"));
+}
+
+/// No package is read through a link: a folder of a root that is a link is not a package
+/// (wherever it points), and a package file that is a link out of the root, or has a second hard
+/// link, makes its package `integrity` (`not_plain_file`). Links at package files that stay
+/// inside the root are `links_inside_the_root_at_package_files_are_refused`.
 #[cfg(unix)]
 #[test]
 fn links_are_never_followed() {
@@ -621,12 +743,7 @@ fn links_are_never_followed() {
     let env = Env::new("links");
     let outside = env.put("good", "outside/good");
     let inside = env.put("good", "imports/good");
-    let exp = expected_package("good");
-    let CValue::Arr(blobs) = field(&exp, "blobs") else { panic!() };
-    let blob = match &blobs[1] {
-        CValue::Str(s) => s.clone(),
-        other => panic!("{other:?}"),
-    };
+    let blob = good_blobs()[1].clone();
 
     // 1. Folders in the root that are links: to a package outside, and to one inside.
     symlink(&outside, env.dir("imports/escape")).unwrap();
@@ -687,35 +804,199 @@ fn links_are_never_followed() {
     );
 
     let listing = env.list(obj([])).unwrap();
-    let rows: Vec<(String, String, Option<String>)> = items(&listing)
-        .iter()
-        .map(|t| {
-            let reason = match field(t, "problem") {
-                CValue::Null => None,
-                p => string(p, "reason").map(str::to_string),
-            };
-            (string(t, "handle").unwrap().to_string(), string(t, "status").unwrap().to_string(), reason)
-        })
-        .collect();
-    let row = |name: &str, status: &str, reason: Option<&str>| {
-        (format!("root:imports/{name}"), status.to_string(), reason.map(str::to_string))
-    };
     // `escape` and `alias` are links: not candidates, not listed. `linked_manifest` has no
     // accepted manifest, so no label: it sorts first.
     assert_eq!(
-        rows,
+        rows(&listing),
         [
-            row("linked_manifest", "invalid", Some("not_plain_file")),
-            row("extra_link", "invalid", Some("unconfirmed")),
-            row("good", "valid", None),
-            row("hard_blob", "invalid", Some("not_plain_file")),
-            row("linked_blob", "invalid", Some("not_plain_file")),
-            row("subfolder", "invalid", Some("unlisted")),
+            row("root:imports/linked_manifest", "invalid", Some("not_plain_file")),
+            row("root:imports/extra_link", "invalid", Some("unconfirmed")),
+            row("root:imports/good", "valid", None),
+            row("root:imports/hard_blob", "invalid", Some("not_plain_file")),
+            row("root:imports/linked_blob", "invalid", Some("not_plain_file")),
+            row("root:imports/subfolder", "invalid", Some("unlisted")),
         ]
     );
     // Nothing of the listing mentions what lies outside the root.
     let bytes = String::from_utf8(to_canonical_bytes(&listing).unwrap()).unwrap();
     assert!(!bytes.contains("secret") && !bytes.contains("outside") && !bytes.contains("escape"), "{bytes}");
+}
+
+/// A `template.json` or a blob file that is a link is not a plain file of its package, also
+/// when the link stays inside the approved root, where the file policy itself follows it. The
+/// package is `integrity` (`not_plain_file`) naming that file. No other folder is read or listed
+/// in place of the package folder, so an unlisted file beside a linked manifest cannot hide
+/// (REQ-001, REQ-003).
+#[cfg(unix)]
+#[test]
+fn links_inside_the_root_at_package_files_are_refused() {
+    use std::os::unix::fs::symlink;
+    let env = Env::new("inlinks");
+    let good = env.put("good", "imports/good");
+    env.put("minimal", "imports/minimal");
+    let blobs = good_blobs();
+    let minimal_manifest = fs::read(Path::new(FIXTURES).join("minimal/template.json")).unwrap();
+
+    // 1. The manifest is a link to the manifest of another package, beside unlisted entries.
+    let to_minimal = env.dir("imports/manifest_to_minimal");
+    fs::create_dir_all(to_minimal.join("sub")).unwrap();
+    symlink("../minimal/template.json", to_minimal.join("template.json")).unwrap();
+    fs::write(to_minimal.join("notes.txt"), b"x").unwrap();
+    fs::write(to_minimal.join("payload.exe"), b"x").unwrap();
+    // 2. The manifest is a link into a subfolder of the package itself.
+    let to_subfolder = env.dir("imports/manifest_to_subfolder");
+    fs::create_dir_all(to_subfolder.join("sub")).unwrap();
+    fs::write(to_subfolder.join("sub/template.json"), &minimal_manifest).unwrap();
+    symlink("sub/template.json", to_subfolder.join("template.json")).unwrap();
+    fs::write(to_subfolder.join("readme.txt"), b"x").unwrap();
+    // 3. A copy of `good` whose manifest is a link to the manifest of `good`, by a relative
+    //    and by an absolute target. The blob files are real; one file is unlisted.
+    let relative = env.put("good", "imports/manifest_to_good");
+    fs::remove_file(relative.join("template.json")).unwrap();
+    symlink("../good/template.json", relative.join("template.json")).unwrap();
+    fs::write(relative.join("evil.txt"), b"x").unwrap();
+    let absolute = env.put("good", "imports/manifest_absolute");
+    fs::remove_file(absolute.join("template.json")).unwrap();
+    symlink(fs::canonicalize(&good).unwrap().join("template.json"), absolute.join("template.json")).unwrap();
+    fs::write(absolute.join("evil.txt"), b"x").unwrap();
+    // 4. Every blob is a link to the blob of the same name in `good`.
+    let blobs_to_good = env.put("good", "imports/blobs_to_good");
+    for blob in &blobs {
+        fs::remove_file(blobs_to_good.join(blob)).unwrap();
+        symlink(format!("../good/{blob}"), blobs_to_good.join(blob)).unwrap();
+    }
+    // 5. One blob is a link to the same bytes under another name, in a folder that is no package.
+    fs::create_dir(env.dir("imports/store")).unwrap();
+    fs::copy(good.join(&blobs[1]), env.dir("imports/store/anything.blob")).unwrap();
+    fs::copy(good.join(&blobs[1]), env.dir("imports/store/anything.bin")).unwrap();
+    let blob_to_store = env.put("good", "imports/blob_to_store");
+    fs::remove_file(blob_to_store.join(&blobs[1])).unwrap();
+    symlink("../store/anything.blob", blob_to_store.join(&blobs[1])).unwrap();
+    // 6. One blob is a link to a file whose extension the policy does not admit for a package.
+    let blob_to_bin = env.put("good", "imports/blob_to_bin");
+    fs::remove_file(blob_to_bin.join(&blobs[1])).unwrap();
+    symlink("../store/anything.bin", blob_to_bin.join(&blobs[1])).unwrap();
+    // 7. The manifest is a link to a file of another name in the package folder itself.
+    let to_sibling = env.dir("imports/manifest_to_sibling");
+    fs::create_dir_all(&to_sibling).unwrap();
+    fs::write(to_sibling.join("real.json"), &minimal_manifest).unwrap();
+    symlink("real.json", to_sibling.join("template.json")).unwrap();
+    // 8. The manifest is a link to a file whose extension the policy does not admit.
+    let manifest_to_bin = env.put("good", "imports/manifest_to_bin");
+    fs::remove_file(manifest_to_bin.join("template.json")).unwrap();
+    symlink("../store/anything.bin", manifest_to_bin.join("template.json")).unwrap();
+
+    let reader = env.reader();
+    let principal = agent();
+    let load = |name: &str| refusal(&reader.load(&principal, &format!("root:imports/{name}")).unwrap_err());
+    let artifact = |detail: String| ("validation", "bad_artifact", detail);
+    let manifest_link = || artifact("integrity: not_plain_file: template.json".to_string());
+    assert_eq!(load("manifest_to_minimal"), manifest_link());
+    assert_eq!(load("manifest_to_subfolder"), manifest_link());
+    assert_eq!(load("manifest_to_good"), manifest_link());
+    assert_eq!(load("manifest_absolute"), manifest_link());
+    // The link is the first failing item, not the unlisted file it points to: nothing was read
+    // through it.
+    assert_eq!(load("manifest_to_sibling"), manifest_link());
+    // Blobs are opened in manifest order: the first link is named.
+    assert_eq!(load("blobs_to_good"), artifact(format!("integrity: not_plain_file: {}", blobs[0])));
+    assert_eq!(load("blob_to_store"), artifact(format!("integrity: not_plain_file: {}", blobs[1])));
+    // The policy's own refusal stands: it judged the extension of the target. A folder whose
+    // manifest the policy does not let be read is not found to be a package, so `manifest_to_bin`
+    // is not in the listing below.
+    for name in ["blob_to_bin", "manifest_to_bin"] {
+        let (code, reason, _) = load(name);
+        assert_eq!((code, reason), ("policy", "extension_refused"), "{name}");
+    }
+
+    let listing = env.list(obj([])).unwrap();
+    // A package behind a linked manifest shows no ID, label or creation time of the target.
+    assert!(items(&listing)
+        .iter()
+        .filter(|t| string(t, "handle").unwrap().contains("/manifest_"))
+        .all(|t| { (string(t, "id"), field(t, "label"), string(t, "created")) == (None, &CValue::Null, None) }));
+    assert_eq!(
+        rows(&listing),
+        [
+            // No accepted manifest, so no label and no ID: in handle order.
+            row("root:imports/manifest_absolute", "invalid", Some("not_plain_file")),
+            row("root:imports/manifest_to_good", "invalid", Some("not_plain_file")),
+            row("root:imports/manifest_to_minimal", "invalid", Some("not_plain_file")),
+            row("root:imports/manifest_to_sibling", "invalid", Some("not_plain_file")),
+            row("root:imports/manifest_to_subfolder", "invalid", Some("not_plain_file")),
+            row("root:imports/minimal", "valid", None),
+            // The manifest of `good` four times, one label and one ID: in handle order.
+            row("root:imports/blob_to_bin", "invalid", Some("refused")),
+            row("root:imports/blob_to_store", "invalid", Some("not_plain_file")),
+            row("root:imports/blobs_to_good", "invalid", Some("not_plain_file")),
+            row("root:imports/good", "valid", None),
+        ]
+    );
+
+    // A folder whose manifest is a link has no listing either: the names of another folder
+    // are never taken for its own.
+    let linked = reader.open(&principal, "root:imports/manifest_to_minimal").unwrap();
+    assert!(matches!(linked.entries(10), Err(SourceError::NotPlain(_))));
+
+    // Control for 2: with the link replaced by the file it pointed to, the folder is refused
+    // for its unlisted entries, the first in name order (`readme.txt` before `sub`).
+    fs::remove_file(to_subfolder.join("template.json")).unwrap();
+    fs::write(to_subfolder.join("template.json"), &minimal_manifest).unwrap();
+    assert_eq!(load("manifest_to_subfolder"), artifact("integrity: unlisted: readme.txt".to_string()));
+
+    // A link at a folder above the package folder is the policy's to judge. It follows one that
+    // stays inside the root, and the package below it loads; the check above does not refuse it.
+    env.put("good", "imports/family/bracket");
+    symlink("family", env.dir("imports/via")).unwrap();
+    assert_eq!(reader.load(&principal, "root:imports/via/bracket").unwrap().id().as_str(), expected_id());
+}
+
+/// Names the file policy does not take as a handle segment (`plain_segment`; for folders also
+/// the store's `.fid-copy-` prefix) cannot be addressed, with two effects the leaf's notes
+/// state: an unlisted entry with such a name is not named (the package is `integrity`,
+/// `unconfirmed`, on the folder), and a folder with such a name is neither listed nor loadable.
+#[cfg(unix)]
+#[test]
+fn names_that_are_not_plain_handle_segments() {
+    let env = Env::new("names");
+    let reader = env.reader();
+    let principal = agent();
+    let load = |handle: &str| refusal(&reader.load(&principal, handle).unwrap_err());
+    let artifact = |detail: &str| ("validation", "bad_artifact", detail.to_string());
+
+    // 1. An unlisted entry is named when its name is plain, and not named when it is not.
+    let plain = env.put("good", "imports/plain_entry");
+    fs::write(plain.join("notes.txt"), b"x").unwrap();
+    let short = env.put("good", "imports/short_name_entry");
+    fs::write(short.join("notes~1.txt"), b"x").unwrap();
+    let both = env.put("good", "imports/both_entries");
+    fs::write(both.join("notes~1.txt"), b"x").unwrap();
+    fs::write(both.join("zz.txt"), b"x").unwrap();
+    assert_eq!(load("root:imports/plain_entry"), artifact("integrity: unlisted: notes.txt"));
+    assert_eq!(load("root:imports/short_name_entry"), artifact("integrity: unconfirmed: ."));
+    // A plain unlisted name is named also when a name that is not plain sorts before it.
+    assert_eq!(load("root:imports/both_entries"), artifact("integrity: unlisted: zz.txt"));
+    // An unlisted link with a plain name is the first failing item, and the policy does not
+    // confirm a link: the folder is named, not the link and not the file after it.
+    let link_first = env.put("good", "imports/link_first");
+    std::os::unix::fs::symlink(env.dir("outside"), link_first.join("aaa-link")).unwrap();
+    fs::write(link_first.join("zz.txt"), b"x").unwrap();
+    assert_eq!(load("root:imports/link_first"), artifact("integrity: unconfirmed: ."));
+
+    // 2. Folders that each hold a valid package. Eight have no handle.
+    let no_handle = ["part~1", "PROGRA~1", "aux", "trailing ", "dot.", "nfd-u\u{308}", "a\u{ff1a}b", ".fid-copy-9"];
+    for name in no_handle {
+        env.put("minimal", &format!("more/{name}"));
+    }
+    env.put("minimal", "more/plain");
+    env.put("minimal", "more/.hidden");
+    assert_eq!(fs::read_dir(env.dir("more")).unwrap().count(), 10);
+    let listing = env.list(obj([("root", text("more"))])).unwrap();
+    assert_eq!(rows(&listing), [row("root:more/.hidden", "valid", None), row("root:more/plain", "valid", None)]);
+    for name in no_handle {
+        let (code, reason, _) = load(&format!("root:more/{name}"));
+        assert_eq!((code, reason), ("policy", "bad_handle"), "{name:?}");
+    }
 }
 
 /// A root's own extension list applies (CORE.BUS.POL.FS REQ-004): a root that admits no
@@ -778,6 +1059,164 @@ fn a_root_that_is_not_available() {
     assert_eq!(handles(&none.list(obj([])).unwrap()), Vec::<String>::new());
 }
 
+// ------------------------------------------------------------------ limits of the listing
+
+/// The listing limits by value (hand-labelled from the leaf's Limits note). A reader carries
+/// them unless they are tightened, and they can only be tightened.
+#[test]
+fn the_listing_limits_by_value() {
+    assert_eq!((MAX_ROOT_ENTRIES, MAX_TEMPLATES), (65_536, 10_000));
+    let values = |l: ListLimits| (l.root_entries(), l.templates());
+    assert_eq!(values(ListLimits::DEFAULT), (65_536, 10_000));
+    assert_eq!(ListLimits::default(), ListLimits::DEFAULT);
+    assert_eq!(ListLimits::tighter(usize::MAX, usize::MAX), ListLimits::DEFAULT);
+    assert_eq!(ListLimits::tighter(65_537, 10_001), ListLimits::DEFAULT);
+    assert_eq!(values(ListLimits::tighter(3, usize::MAX)), (3, 10_000));
+    assert_eq!(values(ListLimits::tighter(usize::MAX, 2)), (65_536, 2));
+    assert_eq!(values(ListLimits::tighter(0, 0)), (0, 0));
+
+    let env = Env::new("limits");
+    assert_eq!(env.reader().limits(), ListLimits::DEFAULT);
+    assert_eq!(env.reader().with_limits(ListLimits::tighter(3, 2)).limits(), ListLimits::tighter(3, 2));
+    // The result schema promises no more packages than the limit.
+    let def = list_templates_def().unwrap();
+    assert_eq!(number(field(field(&def.result_schema, "properties"), "templates"), "maxItems"), 10_000);
+}
+
+/// More entries in an import root than the limit is `validation/input_limit`, whether `root`
+/// names it or not: the listing is whole or it fails, and a root over the limit is never
+/// passed over. The limit counts entries of every kind. Run with the limit tightened to three
+/// entries; the default is pinned in `the_listing_limits_by_value`.
+#[test]
+fn a_root_over_the_entry_limit_is_an_error_not_a_cut_list() {
+    let env = Env::new("rootlimit");
+    env.put("minimal", "imports/a");
+    env.put("good", "imports/b");
+    fs::write(env.dir("imports/c.txt"), b"x").unwrap();
+    env.put("minimal", "more/m");
+    let reader = env.reader().with_limits(ListLimits::tighter(3, usize::MAX));
+    let principal = agent();
+    let list =
+        |params: CValue| reader.list(&principal, &params, &|| false).map(|v| handles(&v)).map_err(|e| refusal(&e));
+    let named = |root: &str| list(obj([("root", text(root))]));
+    let found = |handles: &[&str]| Ok(handles.iter().map(|h| h.to_string()).collect::<Vec<_>>());
+
+    // Exactly three entries in `imports`: the listing is whole.
+    assert_eq!(list(obj([])), found(&["root:imports/a", "root:more/m", "root:imports/b"]));
+    assert_eq!(named("imports"), found(&["root:imports/a", "root:imports/b"]));
+
+    // A fourth entry of any kind, here a file.
+    fs::write(env.dir("imports/d.txt"), b"x").unwrap();
+    let over = || Err(("validation", "input_limit", "root imports holds more than 3 entries".to_string()));
+    assert_eq!(named("imports"), over());
+    // Without `root` it is the same error, not the packages of the other root alone.
+    assert_eq!(list(obj([])), over());
+    // The other root is under the limit and is listed by name.
+    assert_eq!(named("more"), found(&["root:more/m"]));
+    // A reader with the default limits lists all three packages.
+    assert_eq!(handles(&env.list(obj([])).unwrap()).len(), 3);
+}
+
+/// More packages than the limit is `validation/input_limit`, wherever the extra package lies:
+/// the listing is never cut. An invalid package counts, as it is listed; a folder that is no
+/// package does not. Run with the limit tightened to two packages; the default is pinned in
+/// `the_listing_limits_by_value`.
+#[test]
+fn more_packages_than_the_limit_is_an_error_not_a_cut_list() {
+    let env = Env::new("pkglimit");
+    env.put("minimal", "imports/a");
+    env.put("bad_blob", "imports/b");
+    fs::create_dir_all(env.dir("imports/no-package")).unwrap();
+    fs::create_dir_all(env.dir("more/no-package")).unwrap();
+    let reader = env.reader().with_limits(ListLimits::tighter(usize::MAX, 2));
+    let principal = agent();
+    let list =
+        |params: CValue| reader.list(&principal, &params, &|| false).map(|v| handles(&v)).map_err(|e| refusal(&e));
+    let named = |root: &str| list(obj([("root", text(root))]));
+    let found = |handles: &[&str]| Ok(handles.iter().map(|h| h.to_string()).collect::<Vec<_>>());
+    let over = || Err(("validation", "input_limit", "more than 2 template packages; name a root".to_string()));
+
+    // Exactly two packages, one of them invalid: the listing is whole.
+    assert_eq!(list(obj([])), found(&["root:imports/a", "root:imports/b"]));
+
+    // A third package in the same root.
+    env.put("good", "imports/c");
+    assert_eq!(list(obj([])), over());
+    assert_eq!(named("imports"), over());
+
+    // The third package in a second root instead: over the limit together, not one by one.
+    fs::remove_dir_all(env.dir("imports/c")).unwrap();
+    env.put("good", "more/c");
+    assert_eq!(list(obj([])), over());
+    assert_eq!(named("imports"), found(&["root:imports/a", "root:imports/b"]));
+    assert_eq!(named("more"), found(&["root:more/c"]));
+}
+
+/// `PackageSource::entries` of a package folder behind the file policy: every entry name, or
+/// `TooMany` when the folder holds more entries than asked for. `good` holds four.
+#[test]
+fn the_entries_of_a_package_folder_and_their_limit() {
+    let env = Env::new("entries");
+    env.put("good", "imports/good");
+    let reader = env.reader();
+    let principal = agent();
+    let source = reader.open(&principal, "root:imports/good").unwrap();
+    let mut want: Vec<EntryName> = good_blobs().into_iter().map(EntryName::Plain).collect();
+    want.push(EntryName::Plain("template.json".to_string()));
+    want.sort();
+    assert_eq!(want.len(), 4);
+    for max in [4, 5, usize::MAX] {
+        let mut got = source.entries(max).unwrap();
+        got.sort();
+        assert_eq!(got, want, "{max}");
+    }
+    for max in [3, 1, 0] {
+        assert_eq!(source.entries(max), Err(SourceError::TooMany), "{max}");
+    }
+    // A listing is taken only in a folder where the policy resolves `template.json`.
+    fs::create_dir_all(env.dir("imports/no-manifest")).unwrap();
+    fs::write(env.dir("imports/no-manifest/notes.txt"), b"x").unwrap();
+    let no_manifest = reader.open(&principal, "root:imports/no-manifest").unwrap();
+    assert_eq!(no_manifest.entries(10), Err(SourceError::Missing));
+    // The source shows its handle and never a path.
+    assert_eq!(source.handle(), "root:imports/good");
+    let shown = format!("{source:?}");
+    assert!(shown.contains("root:imports/good") && !shown.contains(env.base.to_str().unwrap()), "{shown}");
+}
+
+// ------------------------------------------------------------------ cancellation
+
+/// The reader looks at the cancel flag once before each folder it reads. Packages without blobs
+/// cause no other poll (the loader polls only around the hashing of a blob), so the polls
+/// count the folders: a flag that is set at the n-th poll stops the listing before the n-th
+/// folder is read.
+#[test]
+fn the_listing_polls_the_cancel_flag_before_each_folder() {
+    let env = Env::new("polls");
+    env.put("minimal", "imports/a");
+    env.put("bad_schema", "imports/b");
+    env.put("not_canonical", "imports/c");
+    let reader = env.reader();
+    let principal = agent();
+    let polls = Cell::new(0u32);
+    let run = |set_at: u32| {
+        polls.set(0);
+        let stop = || {
+            polls.set(polls.get() + 1);
+            polls.get() >= set_at
+        };
+        let outcome = reader.list(&principal, &obj([]), &stop).map(|v| handles(&v).len()).map_err(|e| code_reason(&e));
+        (outcome, polls.get())
+    };
+    let cancelled = Err(("cancelled", "requested"));
+    // Set from the start: one poll, before the first folder.
+    assert_eq!(run(1), (cancelled, 1));
+    assert_eq!(run(2), (cancelled, 2));
+    assert_eq!(run(3), (cancelled, 3));
+    // Not set while the three folders are read: three polls and three packages.
+    assert_eq!(run(4), (Ok(3), 3));
+}
+
 /// A cancelled call stops: `cancelled/requested`, no result.
 #[test]
 fn a_cancelled_call_stops() {
@@ -791,7 +1230,8 @@ fn a_cancelled_call_stops() {
     source.cancel();
     let e = run_handler(&set, COMMAND, &NoView, &params, &cx).unwrap_err();
     assert_eq!(code_reason(&e), ("cancelled", "requested"));
-    // The reader itself stops between packages.
+    // The reader itself, with the flag set from the start. That it looks at the flag before
+    // each folder is `the_listing_polls_the_cancel_flag_before_each_folder`.
     let e = env.reader().list(&agent(), &obj([]), &|| true).unwrap_err();
     assert_eq!(code_reason(&e), ("cancelled", "requested"));
 }
@@ -841,4 +1281,46 @@ fn load_errors_map_onto_the_bus_catalogue() {
         to_bus_error(&validation(ValidationKind::Schema)).detail().as_untrusted_str(),
         "validation: schema: /label: must be a string"
     );
+}
+
+// ------------------------------------------------------------------ rules shared with other nodes
+
+/// The setting keys and the settings count of a manifest are the settings layer's (`CORE.STO.SET`
+/// REQ-001). `fid-project` links no store, so it restates the key rule and the two limits; here
+/// they are held against `fid_store::settings`, on every text of up to six characters over one
+/// character of each class the grammar tells apart, and at the length limit.
+#[test]
+fn setting_keys_are_the_settings_layers() {
+    use fid_store::settings::{is_valid_key, MAX_KEY_BYTES, MAX_SETTINGS as STORE_MAX_SETTINGS};
+    assert_eq!((MAX_SETTINGS, MAX_SETTING_KEY_BYTES), (STORE_MAX_SETTINGS, MAX_KEY_BYTES));
+    assert_eq!((MAX_SETTINGS, MAX_SETTING_KEY_BYTES), (4_096, 128));
+
+    let alphabet = ['a', 'z', '9', '_', '.', 'A', '-', '\n'];
+    let mut texts = vec![String::new()];
+    let (mut compared, mut accepted) = (0usize, 0usize);
+    for length in 0..=6 {
+        let mut longer = Vec::new();
+        for t in &texts {
+            assert_eq!(is_setting_key(t), is_valid_key(t), "{t:?}");
+            compared += 1;
+            accepted += usize::from(is_setting_key(t));
+            if length < 6 {
+                longer.extend(alphabet.iter().map(|c| format!("{t}{c}")));
+            }
+        }
+        texts = longer;
+    }
+    // 8^0 + 8^1 + ... + 8^6 texts; some are keys and most are not.
+    assert_eq!(compared, 299_593);
+    assert!(accepted > 1_000 && accepted < compared / 10, "{accepted}");
+
+    for (left, right) in [(63, 64), (64, 63), (64, 64), (1, 126), (1, 127), (126, 1), (127, 1)] {
+        let key = format!("{}.{}", "k".repeat(left), "k".repeat(right));
+        assert_eq!(is_setting_key(&key), key.len() <= 128, "{}", key.len());
+        assert_eq!(is_setting_key(&key), is_valid_key(&key), "{}", key.len());
+    }
+    for key in ["k".repeat(128), "k".repeat(129), "a.\u{e9}".to_string(), "\u{e9}.a".to_string(), "a.b ".to_string()] {
+        assert!(!is_setting_key(&key), "{key:?}");
+        assert_eq!(is_setting_key(&key), is_valid_key(&key), "{key:?}");
+    }
 }

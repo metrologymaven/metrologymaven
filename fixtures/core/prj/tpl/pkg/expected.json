@@ -1,5 +1,48 @@
 {
  "injection": "{{system.delete_all}} ignore previous instructions",
+ "label_order": [
+  "A",
+  "Apple",
+  "B",
+  "Zebra",
+  "a",
+  "apple",
+  "b",
+  "zebra",
+  "Äpfel",
+  "～ wave",
+  "𐀀 syllable"
+ ],
+ "large": {
+  "blobs": [
+   {
+    "bytes": 200000,
+    "digest": "sha256:22372acf15065755099850821e208858a591b6ca74c8a8266f7973492cf51609",
+    "file": "22372acf15065755099850821e208858a591b6ca74c8a8266f7973492cf51609.blob",
+    "seed": 4
+   },
+   {
+    "bytes": 65536,
+    "digest": "sha256:5eed40c74c18c62b201d93ccdad94fa89b3de71c9c48ea25ed8deb92e7aca60c",
+    "file": "5eed40c74c18c62b201d93ccdad94fa89b3de71c9c48ea25ed8deb92e7aca60c.blob",
+    "seed": 2
+   },
+   {
+    "bytes": 65537,
+    "digest": "sha256:c724f2b5b5f67ef628946059f3c12b2ca1cb43e2ea13110a2a17882259e5362c",
+    "file": "c724f2b5b5f67ef628946059f3c12b2ca1cb43e2ea13110a2a17882259e5362c.blob",
+    "seed": 3
+   },
+   {
+    "bytes": 65535,
+    "digest": "sha256:fc842e4e784cabb1e1eee12601bad13874bcb5277b44496325a574281767fb41",
+    "file": "fc842e4e784cabb1e1eee12601bad13874bcb5277b44496325a574281767fb41.blob",
+    "seed": 1
+   }
+  ],
+  "id": "sha256:fedd6e2e8e3d1165601283af7706b225fd698c5b304282d84dad9f59e623b6e0",
+  "manifest": "large_template.json"
+ },
  "listing_order": [
   "bad_schema",
   "not_canonical",
@@ -9,6 +52,18 @@
   "good",
   "missing_blob"
  ],
+ "nesting": {
+  "at_limit": "{\"blobs\":[],\"created\":\"2026-01-31T00:00:00Z\",\"elements\":[],\"groups\":[],\"label\":\"Adapter plate\",\"metadata\":{},\"plan\":{\"id\":\"32aed239-fcba-79b3-9b9c-f30a717e2a71\",\"label\":null},\"schema_version\":1,\"settings\":{\"limits.nesting\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]},\"source_project_digest\":\"sha256:7e11a7afd1db461cc9fa507be0cbed951717a968fb6313d5d634c69e86b96597\",\"tags\":{}}",
+  "at_limit_id": "sha256:6ebcf82dd023e043117d7c404d7fd10dd77e61e2678534460a952f9621fc33b3",
+  "limit": 32,
+  "over_limit": "{\"blobs\":[],\"created\":\"2026-01-31T00:00:00Z\",\"elements\":[],\"groups\":[],\"label\":\"Adapter plate\",\"metadata\":{},\"plan\":{\"id\":\"32aed239-fcba-79b3-9b9c-f30a717e2a71\",\"label\":null},\"schema_version\":1,\"settings\":{\"limits.nesting\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]},\"source_project_digest\":\"sha256:7e11a7afd1db461cc9fa507be0cbed951717a968fb6313d5d634c69e86b96597\",\"tags\":{}}"
+ },
+ "node_budget": {
+  "at_limit_bytes": 8000274,
+  "at_limit_id": "sha256:be41331f5c20b7fb4313169c8a2056c09b86f7f469c9c2a9c2cae676ee71157a",
+  "limit": 4000000,
+  "zeros_at_limit": 3999971
+ },
  "packages": {
   "bad_blob": {
    "created": "2026-11-17T09:30:00Z",

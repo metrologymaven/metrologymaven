@@ -33,18 +33,27 @@
 //!   array of tags under the `CORE.PRJ.META` rules (1 to 64 characters, NFC, at most 64).
 //! - `metadata`: an object from a target to a non-empty object of metadata key to string
 //!   value under the `CORE.PRJ.META` rules (key `[a-z0-9_.-]{1,64}`, value at most 4,096 bytes).
-//! - `settings`: an object from a project-scope setting key (`[a-z0-9_.]`, alphanumeric at
-//!   both ends, at most 128 bytes) to any JSON value.
+//!   `CORE.PRJ.META` sets no count of keys per target, so this schema sets none either: the
+//!   byte and node limits of the manifest bound it.
+//! - `settings`: an object of at most [`MAX_SETTINGS`] members, from a project-scope setting
+//!   key to any JSON value. The key and the count are the settings layer's (`CORE.STO.SET`
+//!   REQ-001 and `fid_store::settings`; [`is_setting_key`]): dotted lowercase segments
+//!   `[a-z][a-z0-9_]*`, at least two, at most 128 bytes, and at most 4,096 settings. A value
+//!   is content: it is checked against its setting's schema when the template is
+//!   instantiated, not here.
 //! - `blobs`: an array of `sha256:` digests, ascending, no repeat: the blob files of the
 //!   package.
 //!
 //! IDs are canonical lowercase UUID text and are pairwise distinct across the plan, the groups
 //! and the elements. Arrays that stand for sets are sorted and an empty tag list or metadata
-//! object is left out, so one content has one canonical manifest. A template holds no measured
-//! data, no stage and no Run: the schema has no member for them. Checks run in this order and
-//! the first failure is returned: `schema_version`, the member names, `blobs`, `label`,
-//! `created`, `source_project_digest`, `plan`, `groups`, `elements`, `tags`, `metadata`,
-//! `settings`.
+//! object is left out, so one content has one canonical manifest. Version 1 treats the groups
+//! and the elements as sets too: it has no member for the order of the children of a group
+//! (`child_order` of `CORE.PRJ.TREE.MODEL`), and the array position cannot carry it because
+//! both arrays ascend by `id`. Whether a template keeps that order is open (the leaf's Open
+//! questions). A template holds no measured data, no stage and no Run: the schema has no
+//! member for them. Checks run in this order and the first failure is returned:
+//! `schema_version`, the member names, `blobs`, `label`, `created`, `source_project_digest`,
+//! `plan`, `groups`, `elements`, `tags`, `metadata`, `settings`.
 //!
 //! **Loading** ([`Template::load`], REQ-003, REQ-004). This crate is in the model layer and has
 //! no file access: a package is read through a [`PackageSource`]. `fid-project-cmd` implements
@@ -53,7 +62,8 @@
 //!
 //! 1. Read `template.json`, at most [`MAX_MANIFEST_BYTES`] (64 MiB) plus one byte. A longer
 //!    file is `validation` (`manifest_too_large`). No folder listing and no blob is read before
-//!    step 5.
+//!    step 5. A read that fails, here or in step 6, is `io`: a fault is never taken for the
+//!    end of the data, and a short read is not the end either.
 //! 2. Parse it as JSON within [`MAX_MANIFEST_DEPTH`] and [`MAX_MANIFEST_NODES`] (duplicate keys
 //!    refused): `validation` (`json`).
 //! 3. Check it against the schema above: `validation` (`schema`).
@@ -63,9 +73,15 @@
 //! 5. List the folder (at most [`MAX_PACKAGE_ENTRIES`] entries, else `too_many_entries`). The
 //!    first entry, in name order, that is neither `template.json` nor a listed blob file is
 //!    `integrity` (`unlisted`), named only once the source confirms it
-//!    ([`PackageSource::confirm`]); an entry the source does not confirm, or whose name it
-//!    cannot address, is `integrity` (`unconfirmed`) on the folder, with no name. Then the
-//!    first listed blob, in manifest order, with no file is `integrity` (`missing`).
+//!    ([`PackageSource::confirm`]); if the source does not confirm it, the package is
+//!    `integrity` (`unconfirmed`) on the folder, with no name. Entries whose names the source
+//!    cannot address ([`EntryName::Other`]) are looked at after those: one of them alone is
+//!    `unconfirmed` on the folder too. Then the first listed blob, in manifest order, with no
+//!    file is `integrity` (`missing`). A listing that cannot be had is never read as "nothing
+//!    unlisted": a folder that is gone, and a listing without the `template.json` that was
+//!    just read, are `integrity` (`unconfirmed`) on the folder; a folder the source reports as
+//!    not plain is `not_plain_file` on the folder; a refused or failed listing or confirmation
+//!    is the source's `access` or `io`.
 //! 6. Hash every blob file in manifest order by streaming SHA-256, at most [`MAX_BLOB_BYTES`]
 //!    per blob and [`MAX_PACKAGE_BLOB_BYTES`] per package (`too_large`). The first one whose
 //!    digest differs from its name is `integrity` (`digest_mismatch`); one the source will not
@@ -91,7 +107,7 @@ use crate::id::Uuid;
 use crate::meta::{validate_meta_value, MetaKey, MetaTarget, Tag, Untrusted, MAX_TAGS_PER_TARGET, PROJECT_TARGET};
 use crate::tree::{is_type_id, ElementName, MAX_GROUP_DEPTH, RESERVED_TYPE_PREFIX};
 use fid_canon::{digest_bytes, parse_with_budget, to_canonical_bytes, CValue, CanonError};
-use fid_types::{CommandName, Digest};
+use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -117,11 +133,11 @@ pub const MAX_MANIFEST_NODES: usize = 4_000_000;
 pub const MAX_GROUPS: usize = 100_000;
 /// Most element definitions in a manifest.
 pub const MAX_ELEMENTS: usize = 100_000;
-/// Most metadata keys of one target.
-pub const MAX_METADATA_KEYS: usize = 1_024;
-/// Most project-scope settings in a manifest.
-pub const MAX_SETTINGS: usize = 1_024;
-/// Longest setting key, in bytes.
+/// Most project-scope settings in a manifest: as many as the settings layer declares at most
+/// (`fid_store::settings::MAX_SETTINGS`, `CORE.STO.SET`). This crate links no store; a test in
+/// `fid-project-cmd` holds the two values, and the two key rules, against each other.
+pub const MAX_SETTINGS: usize = 4_096;
+/// Longest setting key, in bytes (`fid_store::settings::MAX_KEY_BYTES`).
 pub const MAX_SETTING_KEY_BYTES: usize = 128;
 /// Most blobs of a package.
 pub const MAX_BLOBS: usize = 65_536;
@@ -448,10 +464,18 @@ pub fn is_utc_timestamp(s: &str) -> bool {
     (1..=days).contains(&day) && hour < 24 && minute < 60 && second < 60
 }
 
-/// Whether `s` is a project-scope setting key: the command-name grammar (`[a-z0-9_.]`,
-/// alphanumeric at both ends), at most [`MAX_SETTING_KEY_BYTES`] bytes.
+/// Whether `s` is a project-scope setting key as the settings layer declares one (`CORE.STO.SET`
+/// REQ-001): `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, that is at least two dotted segments,
+/// each starting with a lowercase letter, and at most [`MAX_SETTING_KEY_BYTES`] bytes. The rule
+/// is restated here because this crate links no store; a test in `fid-project-cmd` holds it
+/// against `fid_store::settings::is_valid_key`.
 pub fn is_setting_key(s: &str) -> bool {
-    s.len() <= MAX_SETTING_KEY_BYTES && CommandName::is_valid(s)
+    let segment_ok = |segment: &str| {
+        let b = segment.as_bytes();
+        b.first().is_some_and(u8::is_ascii_lowercase)
+            && b.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    };
+    s.len() <= MAX_SETTING_KEY_BYTES && s.split('.').count() >= 2 && s.split('.').all(segment_ok)
 }
 
 // ------------------------------------------------------------------ manifest records
@@ -739,7 +763,8 @@ impl TemplateManifest {
             let at = At::item("metadata", n);
             let who = target(key, &elements)
                 .ok_or_else(|| fail(at, "is not named \"project\" or by the id of an element of this template"))?;
-            let pairs = object(value, at, MAX_METADATA_KEYS)?;
+            // No count of keys: `CORE.PRJ.META` sets none, and the parse budget bounds the object.
+            let pairs = object(value, at, usize::MAX)?;
             if pairs.is_empty() {
                 return Err(fail(at, "must not be empty; leave the target out instead"));
             }

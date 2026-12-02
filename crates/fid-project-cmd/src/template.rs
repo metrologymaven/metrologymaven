@@ -22,23 +22,45 @@
 //!
 //! - **Every byte** is read from a file the policy resolved and opened
 //!   (`resolve`, `ResolvedPath::open_read`): held root capability, no link followed at the
-//!   file, no file with a second hard link, containment in the root. A blob file is
+//!   opened file, no file with a second hard link, containment in the root. A blob file is
 //!   `<64 hex>.blob` and the manifest `template.json`, because the policy opens no file without
 //!   a declared extension.
+//! - **Links at a package file.** The policy's `resolve` expands a link whose target stays
+//!   inside the root and returns the place of the target. A package file must be the entry of
+//!   that name in the package folder itself, so [`PolicySource`] refuses a file the policy
+//!   resolved to any other place (`not_plain_file`), before a byte is read and before the
+//!   folder is listed. So no byte of a package is read through a link at `template.json` or
+//!   at a blob file: a link that leaves the root is refused by the policy (`not_plain_file`
+//!   here), one that stays inside is refused here, and one whose target has an extension the
+//!   policy does not admit keeps the policy's own refusal (`extension_refused`).
 //! - **The folder handle** is checked by `resolve_folder` (lexical rules, configured root,
-//!   containment, no link at the folder itself). The policy checks what kind of entry a folder
-//!   target is only when a project is opened, so one `std::fs::symlink_metadata` call on the
-//!   resolved handle tells a folder from a file (`not_found` for a file).
-//! - **Names.** The policy has no call that lists a folder. Entry names are read with
-//!   `std::fs::read_dir` at two places only: an approved import root's own path, and the folder
-//!   the policy resolved the manifest in (`ResolvedPath::rel_path`, link-free, below the root).
-//!   A listing opens nothing and follows nothing: a name is only text until the policy
-//!   resolves it. A child of a root is a candidate only if it is a real folder (never a link)
-//!   with a plain name, and it is then resolved as a handle; a package file is opened as
-//!   above; an entry the manifest does not list is named in an `integrity` error only after
-//!   `resolve_folder` confirmed an entry of that name below the root
-//!   ([`PackageSource::confirm`]). So no name and no byte from outside an approved root reaches
-//!   a result or an error, even if a folder is swapped for a link between two steps.
+//!   containment, no link at the folder itself). A link at a folder above the package folder
+//!   is the policy's to judge: it follows one that stays inside the root.
+//! - **Read by path, not through the policy (an open gap).** The policy has no call that lists
+//!   a folder and none that tells a folder from a file (it checks the kind of a folder target
+//!   only when a project is opened). So three things are read with `std::fs` path calls,
+//!   which do not go through the root capability the policy holds:
+//!   - the entry names and entry types of an approved import root (`read_dir` at the root's
+//!     canonical path);
+//!   - the canonical path and the kind of the folder a handle names (`canonicalize` and
+//!     `symlink_metadata`, right after `resolve_folder` accepted the handle; the canonical
+//!     path must lie below the canonical root);
+//!   - the entry names of a package folder (`read_dir` at that canonical path, right after
+//!     the policy resolved the manifest in that folder).
+//!
+//!   A path call follows a link at every folder on its way. While no folder changes, these
+//!   are the places the policy resolved. If a folder is swapped for a link while a package is
+//!   read, the listing of the package folder or the kind check can be taken in another
+//!   folder, also in one outside the approved root. No byte is read through such a call: a
+//!   name is only text until the policy resolves it, a child of a root is resolved as a
+//!   handle before it is read, and an entry the manifest does not list is named in an
+//!   `integrity` error only after `resolve_folder` confirmed an entry of that name below the
+//!   root ([`PackageSource::confirm`]). But the **verdict** can be wrong: a listing taken in
+//!   another folder does not show an unlisted entry of the package folder, so a package that
+//!   holds one can load, and can be listed `valid`. The leaf's Design asks for "directory
+//!   listing through the bus file policy's resolved paths only"; that needs a folder target
+//!   in `CORE.BUS.POL.FS` that lists and opens members through the held capability. Until
+//!   then this half of the leaf is a partial build (the leaf's Open questions).
 //! - The policy functions take a command definition to read `fs_effect` and the file
 //!   parameters from. [`access_declaration`] is that declaration for package reads
 //!   (`read_root`; `package`, a folder; `file`, with extensions `blob` and `json`). It is not a
@@ -50,11 +72,26 @@
 //! folders below them are not searched. A folder is listed once its `template.json` was found:
 //! opened by the policy, or present but not a plain file (then `invalid`). A folder whose
 //! manifest the policy does not let be read, or that cannot be entered, is not listed: it was
-//! not found to be a package. Roots are visited in ID order and folders in name order; the
-//! result is sorted by label, then ID, then handle. A root that is not available is skipped
-//! unless `root` names it. More than [`MAX_ROOT_ENTRIES`] entries in a root or
-//! [`MAX_TEMPLATES`] packages in all is `validation/input_limit`, never a silently cut list.
-//! Every listed package is fully verified, blobs included; the call polls the cancel flag.
+//! not found to be a package.
+//!
+//! **Names without a handle.** A handle segment must be a plain name
+//! (`fid_bus::policy::fs::plain_segment`: no trailing space or dot, no `~` before a digit, no
+//! Windows device name, NFC text, and more), and no segment of a folder handle may start
+//! `.fid-copy-`. A child folder of a root with any other name has no handle: it is neither
+//! listed nor loadable, and the listing does not say that it was passed over. Inside a
+//! package, an entry the manifest does not list is named in the `integrity` error only if the
+//! policy confirms it. A link is not confirmed: if the first unlisted entry in name order is
+//! one, the package is `integrity` (`unconfirmed`) on the folder (item `.`), without the name.
+//! An entry whose name is not plain cannot be asked about: an unlisted entry with a plain name
+//! is named in its place if there is one, else the package is `unconfirmed` on the folder.
+//!
+//! Roots are visited in ID order and folders in name order; the result is sorted by label,
+//! then ID, then handle. A root that is not available is skipped unless `root` names it. More
+//! than [`MAX_ROOT_ENTRIES`] entries of any kind in one root, or more than [`MAX_TEMPLATES`]
+//! packages in all, is `validation/input_limit`, with or without `root`: the listing is whole
+//! or it fails, it is never cut ([`ListLimits`]). Every listed package is fully verified,
+//! blobs included; the call polls the cancel flag once before each folder it looks at, and
+//! the loader polls it before and while it hashes each blob.
 //!
 //! Determinism D0 given the bytes below the import roots, which are an observed input.
 
@@ -76,10 +113,11 @@ use fid_project::template_pkg::{
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::PathBuf;
 
 const LIFECYCLE_SINCE: &str = "2026-12-01";
 /// Most entries of one import root the listing looks at.
@@ -237,10 +275,45 @@ pub fn access_declaration() -> Result<CommandDef, DefError> {
 
 // ------------------------------------------------------------------ the reader
 
+/// Count limits of one listing. A caller can tighten a limit but never raise it above the
+/// constants of this module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListLimits {
+    root_entries: usize,
+    templates: usize,
+}
+
+impl ListLimits {
+    /// [`MAX_ROOT_ENTRIES`] and [`MAX_TEMPLATES`].
+    pub const DEFAULT: ListLimits = ListLimits { root_entries: MAX_ROOT_ENTRIES, templates: MAX_TEMPLATES };
+
+    /// Limits no larger than the defaults: each argument is clamped to its constant.
+    pub fn tighter(root_entries: usize, templates: usize) -> ListLimits {
+        ListLimits { root_entries: root_entries.min(MAX_ROOT_ENTRIES), templates: templates.min(MAX_TEMPLATES) }
+    }
+
+    /// Most entries of one import root the listing looks at.
+    pub fn root_entries(&self) -> usize {
+        self.root_entries
+    }
+
+    /// Most packages one listing returns.
+    pub fn templates(&self) -> usize {
+        self.templates
+    }
+}
+
+impl Default for ListLimits {
+    fn default() -> ListLimits {
+        ListLimits::DEFAULT
+    }
+}
+
 /// Reads template packages below a snapshot of the approved roots (module docs).
 pub struct TemplateReader {
     roots: Roots,
     access: CommandDef,
+    limits: ListLimits,
 }
 
 impl fmt::Debug for TemplateReader {
@@ -254,8 +327,12 @@ impl fmt::Debug for TemplateReader {
 pub struct PolicySource<'a> {
     reader: &'a TemplateReader,
     principal: &'a Principal,
-    root: RootId,
     handle: String,
+    /// The OS-canonical path of the approved root when the source was opened.
+    canonical_root: PathBuf,
+    /// The OS-canonical path of the package folder when the source was opened: where entry
+    /// names are read, and where a package file must lie. Never shown.
+    folder: PathBuf,
 }
 
 impl fmt::Debug for PolicySource<'_> {
@@ -269,13 +346,33 @@ impl PolicySource<'_> {
         format!("{}/{name}", self.handle)
     }
 
-    /// The policy's resolution of the package file `name`.
-    fn resolve_file(&self, name: &str) -> Result<ResolvedPath, BusError> {
-        resolve(self.principal, &self.reader.access, FILE_PARAM, &self.child(name), &self.reader.roots)
+    /// The policy's resolution of the package file `name`, refused unless it is the entry
+    /// `name` of the package folder itself.
+    ///
+    /// The policy expands a link that stays inside the root (`CORE.BUS.POL.FS`, containment)
+    /// and reports where the file really lies. A `template.json` or a blob file that is such a
+    /// link is not a plain file of this package, and the folder of its target is not the
+    /// package folder, so nothing may be read or listed there: [`SourceError::NotPlain`]. The
+    /// folder part is compared after the OS made both sides canonical, so the spelling of the
+    /// handle on a case-insensitive volume does not matter [unverified off Linux]; the last
+    /// part must be the name the loader asked for. A folder part that cannot be made canonical
+    /// (it changed since the policy resolved it) is refused the same way.
+    fn resolve_file(&self, name: &str) -> Result<ResolvedPath, SourceError> {
+        let resolved = resolve(self.principal, &self.reader.access, FILE_PARAM, &self.child(name), &self.reader.roots)
+            .map_err(|e| source_error(&e))?;
+        let rel = resolved.rel_path();
+        let in_folder = rel
+            .parent()
+            .is_some_and(|parent| fs::canonicalize(self.canonical_root.join(parent)).is_ok_and(|p| p == self.folder));
+        if in_folder && rel.file_name() == Some(OsStr::new(name)) {
+            Ok(resolved)
+        } else {
+            Err(SourceError::NotPlain("the policy resolved the entry to another place than the package folder".into()))
+        }
     }
 
     fn open_file(&self, name: &str) -> Result<Box<dyn Read + '_>, SourceError> {
-        let file = self.resolve_file(name).and_then(|p| p.open_read()).map_err(|e| source_error(&e))?;
+        let file = self.resolve_file(name)?.open_read().map_err(|e| source_error(&e))?;
         Ok(Box::new(file))
     }
 }
@@ -289,15 +386,15 @@ impl PackageSource for PolicySource<'_> {
         self.open_file(MANIFEST_FILE)
     }
 
-    /// The names in the folder the policy resolves the manifest in (module docs, "Names").
-    /// Nothing is opened and no entry type is read: what an entry is shows when the policy
-    /// opens it.
+    /// The names in the package folder, read by path right after the policy resolved the
+    /// manifest in it (module docs, "Read by path"). Nothing is opened and no entry type is
+    /// read: what an entry is shows when the policy opens it. A folder in which the policy
+    /// does not resolve `template.json` as its own plain file has no listing: `Missing`
+    /// without one, `NotPlain` for a link, so the names of another folder are never returned
+    /// for this one while the folders do not change.
     fn entries(&self, max: usize) -> Result<Vec<EntryName>, SourceError> {
-        let manifest = self.resolve_file(MANIFEST_FILE).map_err(|e| source_error(&e))?;
-        let root = self.reader.roots.get(&self.root).ok_or(SourceError::Missing)?;
-        let canonical_root = fs::canonicalize(root.path()).map_err(|e| SourceError::Io(io_kind(&e)))?;
-        let folder = canonical_root.join(manifest.rel_path().parent().unwrap_or(Path::new("")));
-        let listing = fs::read_dir(folder).map_err(|e| match e.kind() {
+        self.resolve_file(MANIFEST_FILE)?;
+        let listing = fs::read_dir(&self.folder).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => SourceError::Missing,
             _ => SourceError::Io(io_kind(&e)),
         })?;
@@ -336,7 +433,19 @@ impl TemplateReader {
     /// A reader over `roots`. Roots are an admin setting: nothing here adds or widens one.
     pub fn new(roots: Roots) -> Result<TemplateReader, BusError> {
         let access = access_declaration().map_err(|e| invariant(&format!("template access declaration: {e}")))?;
-        Ok(TemplateReader { roots, access })
+        Ok(TemplateReader { roots, access, limits: ListLimits::DEFAULT })
+    }
+
+    /// The same reader with these listing limits ([`ListLimits::tighter`]: never above the
+    /// defaults).
+    pub fn with_limits(mut self, limits: ListLimits) -> TemplateReader {
+        self.limits = limits;
+        self
+    }
+
+    /// The listing limits: [`ListLimits::DEFAULT`] unless tightened.
+    pub fn limits(&self) -> ListLimits {
+        self.limits
     }
 
     /// Resolves `handle` as a package folder for `principal`. Nothing is read yet.
@@ -361,21 +470,24 @@ impl TemplateReader {
             other => other,
         })?;
         // The policy resolved an entry that is not a link, but it checks the kind of a folder
-        // target only when a project is opened: tell a folder from a file here, so a handle
-        // to a file is `not_found` and not a file-system fault of the first read.
-        let is_folder = self.roots.get(&parsed.root).is_some_and(|root| {
-            fs::canonicalize(root.path())
-                .and_then(|mut path| {
-                    // Segment by segment: a canonical Windows path takes no `/` separator.
-                    path.extend(parsed.rel.segments());
-                    fs::symlink_metadata(path)
-                })
-                .is_ok_and(|entry| entry.is_dir())
+        // target only when a project is opened, and it shows no path. So the folder's canonical
+        // path and its kind are read by path here (module docs, "Read by path"): a handle to a
+        // file is `not_found`, not a file-system fault of the first read. The canonical path
+        // must lie strictly below the canonical root.
+        let located = self.roots.get(&parsed.root).and_then(|root| {
+            let canonical_root = fs::canonicalize(root.path()).ok()?;
+            let mut path = canonical_root.clone();
+            // Segment by segment: a canonical Windows path takes no `/` separator.
+            path.extend(parsed.rel.segments());
+            let folder = fs::canonicalize(path).ok()?;
+            let below = folder.strip_prefix(&canonical_root).is_ok_and(|rest| !rest.as_os_str().is_empty());
+            let is_folder = fs::symlink_metadata(&folder).is_ok_and(|entry| entry.is_dir());
+            (below && is_folder).then_some((canonical_root, folder))
         });
-        if !is_folder {
+        let Some((canonical_root, folder)) = located else {
             return Err(BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("the handle names no folder")));
-        }
-        Ok(PolicySource { reader: self, principal, root: parsed.root, handle: handle.to_string() })
+        };
+        Ok(PolicySource { reader: self, principal, handle: handle.to_string(), canonical_root, folder })
     }
 
     /// `Template::load` behind a handle (REQ-003, REQ-004): the verified package, or the bus
@@ -401,10 +513,13 @@ impl TemplateReader {
                 None => return Err(policy(PolicyReason::BadRoot, "the root is not configured")),
             },
         };
+        let most = self.limits.templates;
         let mut found = Vec::new();
         for root in roots {
-            let folders = match folder_names(root) {
+            let folders = match folder_names(root, self.limits.root_entries) {
                 Ok(names) => names,
+                // A root over the entry limit is an error also when no root is named: the
+                // listing is whole or it fails, it is never cut.
                 Err(e) if named.is_some() || is_input_limit(&e) => return Err(e),
                 // A root that is not there now (an unplugged share) has no package to list.
                 Err(_) => continue,
@@ -418,8 +533,8 @@ impl TemplateReader {
                 let Ok(source) = self.open(principal, &handle) else { continue };
                 match summarize(&source, &Limits::DEFAULT, stop) {
                     Ok(None) => {}
-                    Ok(Some(_)) if found.len() >= MAX_TEMPLATES => {
-                        return Err(input_limit(&format!("more than {MAX_TEMPLATES} template packages; name a root")));
+                    Ok(Some(_)) if found.len() >= most => {
+                        return Err(input_limit(&format!("more than {most} template packages; name a root")));
                     }
                     Ok(Some(summary)) => found.push(summary),
                     Err(e) => return Err(to_bus_error(&e)),
@@ -450,17 +565,18 @@ fn root_param(params: &CValue) -> Result<Option<RootId>, BusError> {
 }
 
 /// The names of the direct child folders of `root`, sorted: real folders only (a link is not
-/// followed, so it is never a candidate) with plain names. Reads names and entry types;
-/// opens nothing.
-fn folder_names(root: &Root) -> Result<Vec<String>, BusError> {
+/// followed, so it is never a candidate) with plain names; a folder with any other name has
+/// no handle and is passed over. Reads names and entry types by path (module docs, "Read by
+/// path"); opens nothing. More than `most` entries of any kind is `validation/input_limit`.
+fn folder_names(root: &Root, most: usize) -> Result<Vec<String>, BusError> {
     let unavailable =
         || BusError::Precondition(PreconditionReason::False, Detail::new("the approved root is not available"));
     let storage = |e: &io::Error| BusError::Internal(InternalReason::Storage, Detail::new(&io_kind(e)));
     let canonical_root = fs::canonicalize(root.path()).map_err(|_| unavailable())?;
     let mut names = Vec::new();
     for (seen, entry) in fs::read_dir(canonical_root).map_err(|e| storage(&e))?.enumerate() {
-        if seen >= MAX_ROOT_ENTRIES {
-            return Err(input_limit(&format!("root {} holds more than {MAX_ROOT_ENTRIES} entries", root.id())));
+        if seen >= most {
+            return Err(input_limit(&format!("root {} holds more than {most} entries", root.id())));
         }
         let entry = entry.map_err(|e| storage(&e))?;
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {

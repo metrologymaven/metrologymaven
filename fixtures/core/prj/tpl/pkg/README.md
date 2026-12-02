@@ -15,7 +15,16 @@ folders: an extra file changes what the package is.
 - `minimal/`: a valid package with nothing but the required members.
 - `not_canonical/`: the manifest of `minimal` followed by a line feed (`integrity`).
 - `bad_schema/`: the manifest of `minimal` with an unknown member (`validation`).
-- `expected.json`: the expected outcome of loading each folder, and the listing order.
+- `large_template.json`: the manifest of a valid package whose four blobs (65,535, 65,536,
+  65,537 and 200,000 bytes) are not stored: a test rebuilds their bytes from the formula in the
+  generator's docstring. It lies beside the package folders because a folder with a manifest
+  and no blob files would be a package with missing blobs.
+- `expected.json`: the expected outcome of loading each folder and the listing order; the
+  digests, file names and template ID of the `large` package; labels in the order of their
+  UTF-8 bytes (`label_order`); two manifests nested 32 and 33 deep (`nesting`); and the size of
+  a manifest of exactly 4,000,000 JSON values and keys with its template ID (`node_budget`).
+- `created_cases.json`: the days 28 to 32 of every month of two common and two leap years as
+  creation times, split into real and not real dates by Python's `datetime`.
 - `manifest_cases.jsonl`: one manifest per line with its hand-labelled schema verdict.
 
 The files hold no carriage return, so the repository's line-ending rule (`eol=lf`) leaves them

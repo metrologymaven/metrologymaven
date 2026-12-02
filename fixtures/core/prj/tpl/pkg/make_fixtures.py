@@ -18,8 +18,26 @@ Files written next to this script:
 - not_canonical/: the manifest of `minimal` followed by one line feed, so the stored bytes are
   not the RFC 8785 form.
 - bad_schema/: the manifest of `minimal` with an unknown member `measured` (canonical bytes).
+- large_template.json: the manifest of `large`, a valid package whose four blobs are not stored
+  as files. Byte i of the blob with seed s is the top byte of
+  ((i + 7919 * s) * 2654435761) mod 2**32; the (seed, length) pairs are LARGE_BLOBS: one byte
+  under, exactly and one byte over the 65,536 bytes the loader hashes per read, and 200,000
+  bytes (more than three reads). A test rebuilds the bytes from the formula.
 - expected.json: for each folder the expected load outcome (status, ID, label, creation time,
-  or error code, reason and first failing item), and the expected listing order.
+  or error code, reason and first failing item), and the expected listing order. Also:
+  - `large`: the seed, length, digest and file name of each blob in manifest order and the
+    template ID, all from hashlib;
+  - `label_order`: labels in the order of their UTF-8 bytes;
+  - `nesting`: the manifest of `minimal` with one setting whose value is arrays inside arrays,
+    as text: nested exactly 32 deep (`at_limit`, with its template ID) and 33 deep
+    (`over_limit`), counted by depth() below;
+  - `node_budget`: how many zeros the array of one setting holds (`zeros_at_limit`) when the
+    manifest of `minimal` with that setting has exactly 4,000,000 JSON values and object keys,
+    counted by count_nodes() below, and the template ID of that manifest. Its 8 MB are not
+    stored: a test rebuilds them (`"settings":{"limits.nodes":[0,0,...,0]}`).
+- created_cases.json: the days 28 to 32 of every month of four years (1900 and 2026, common
+  years; 2000 and 2024, leap years) as `created` texts, split into `real` and `not_real` by
+  Python's datetime.
 - manifest_cases.jsonl: one manifest per line with the hand-labelled verdict of the schema
   check (`ok` or `schema`); non-ASCII text is \\u-escaped so the file holds no control or bidi
   character.
@@ -35,8 +53,12 @@ Pinned choices (stated in the leaf's Open questions):
   the first listed blob in manifest order without a file (missing); then the first blob in
   manifest order whose bytes do not hash to its name (digest_mismatch). The item is the entry
   name.
-- Listing order: label, then ID, then folder name, each by code point; a package without an
-  accepted manifest has no label and no ID, which sort as the empty string.
+- Listing order: label, then ID, then folder name, each by code point (the order of the UTF-8
+  bytes: no case folding, no collation, not the order of UTF-16 code units); a package without
+  an accepted manifest has no label and no ID, which sort as the empty string.
+- Parse limits of a manifest (the leaf's Limits note): arrays and objects nested at most 32
+  deep, the manifest object counted; at most 4,000,000 JSON values and object keys, every
+  value and every key counted once.
 - Canonical JSON here: sorted keys, compact, ensure_ascii=False. That is RFC 8785 for these
   values: ASCII keys, strings without control characters, booleans, null and small integers
   (asserted in canon()).
@@ -56,15 +78,16 @@ MANIFEST RULES (schema version 1), restated for the hand labels of manifest_case
 - tags: {target: [tag]}; target "project" or an element id; the list non-empty, ascending, no
   repeat, at most 64 tags of 1..64 characters in NFC.
 - metadata: {target: {key: string}}; the inner object non-empty; key [a-z0-9_.-]{1,64}; value
-  at most 4096 UTF-8 bytes.
-- settings: {key: any JSON}; key [a-z0-9_.] with an alphanumeric first and last character, at
-  most 128 bytes.
+  at most 4096 UTF-8 bytes. No count of keys per target: CORE.PRJ.META sets none.
+- settings: {key: any JSON}, at most 4096 members; key as CORE.STO.SET REQ-001 declares
+  setting keys: [a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+ (at least two dotted segments, each
+  starting with a letter), at most 128 bytes.
 - blobs: [digest] ascending, no repeat. Every object is closed: an unknown member is refused.
 
 Run:  python fixtures/core/prj/tpl/pkg/make_fixtures.py [--check]
 """
 
-import copy
+import datetime
 import hashlib
 import json
 import sys
@@ -77,6 +100,30 @@ PACKAGES = ["good", "bad_blob", "missing_blob", "extra_file", "minimal", "not_ca
 OWN_FILES = {"make_fixtures.py", "README.md"}
 MANIFEST = "template.json"
 CREATED = "2026-11-17T09:30:00Z"
+LARGE_MANIFEST = "large_template.json"
+# (seed, length in bytes) of the blobs of `large`.
+LARGE_BLOBS = [(1, 65_535), (2, 65_536), (3, 65_537), (4, 200_000)]
+# Labels whose order shows the comparison rule: an upper-case letter before every lower-case
+# one (no case folding), a non-ASCII letter after every ASCII letter (no collation), and U+FF5E
+# before U+10000 (code point order, which UTF-8 bytes keep and UTF-16 code units do not).
+# Written with escapes: U+00C4 is A with diaeresis (one code point, NFC), U+FF5E the fullwidth
+# tilde, U+10000 the first code point above the Basic Multilingual Plane.
+ORDER_LABELS = [
+    "a",
+    "Zebra",
+    "\u00c4pfel",
+    "B",
+    "apple",
+    "\U00010000 syllable",
+    "A",
+    "zebra",
+    "Apple",
+    "\uff5e wave",
+    "b",
+]
+# Parse limits of a manifest (pinned choices above).
+MAX_DEPTH = 32
+MAX_NODES = 4_000_000
 
 
 def check_canonical_subset(v):
@@ -211,6 +258,130 @@ def minimal_manifest():
     }
 
 
+# ------------------------------------------------------------------ the `large` template
+
+
+def formula_blob(seed: int, length: int) -> bytes:
+    """Byte i is the top byte of ((i + 7919 * seed) * 2654435761) mod 2**32."""
+    return bytes((((i + 7919 * seed) * 2654435761) & 0xFFFFFFFF) >> 24 for i in range(length))
+
+
+def large_package():
+    """The manifest bytes of `large` and what a load of it must find."""
+    blobs = [(seed, length, formula_blob(seed, length)) for seed, length in LARGE_BLOBS]
+    assert len({digest(b) for _, _, b in blobs}) == len(blobs)
+    manifest = minimal_manifest() | {
+        "blobs": sorted(digest(b) for _, _, b in blobs),
+        "created": "2026-12-02T00:00:00Z",
+        "label": "Large blobs",
+        "plan": {"id": v7_like("tpl-pkg-large-plan"), "label": None},
+        "source_project_digest": digest(b"CORE.PRJ.TPL.PKG fixture: large blobs"),
+    }
+    manifest_bytes = canon(manifest)
+    rows = [{"bytes": length, "digest": digest(b), "file": blob_name(b), "seed": seed} for seed, length, b in blobs]
+    rows.sort(key=lambda r: r["digest"])
+    assert [r["digest"] for r in rows] == manifest["blobs"]
+    return manifest_bytes, {"blobs": rows, "id": digest(manifest_bytes), "manifest": LARGE_MANIFEST}
+
+
+# ------------------------------------------------------------------ parse limits
+
+
+def depth(v) -> int:
+    """Nesting of arrays and objects: 0 for a scalar, 1 for an array or object of scalars."""
+    if isinstance(v, dict):
+        return 1 + max((depth(item) for item in v.values()), default=0)
+    if isinstance(v, list):
+        return 1 + max((depth(item) for item in v), default=0)
+    return 0
+
+
+def count_nodes(v) -> int:
+    """JSON values and object keys of v: every value counts one, and so does every key."""
+    if isinstance(v, dict):
+        return 1 + len(v) + sum(count_nodes(item) for item in v.values())
+    if isinstance(v, list):
+        return 1 + sum(count_nodes(item) for item in v)
+    return 1
+
+
+def nesting_cases():
+    """The manifest of `minimal` with one setting whose value is arrays inside arrays: nested
+    exactly MAX_DEPTH deep (accepted) and one level deeper (not acceptable JSON)."""
+
+    def manifest(arrays):
+        value = []
+        for _ in range(arrays - 1):
+            value = [value]
+        return minimal_manifest() | {"settings": {"limits.nesting": value}}
+
+    # The manifest object and the settings object are two levels; the arrays are the rest.
+    at_limit, over = manifest(MAX_DEPTH - 2), manifest(MAX_DEPTH - 1)
+    assert (depth(minimal_manifest()), depth(at_limit), depth(over)) == (2, MAX_DEPTH, MAX_DEPTH + 1)
+    at_limit_bytes = canon(at_limit)
+    return {
+        "at_limit": at_limit_bytes.decode("ascii"),
+        "at_limit_id": digest(at_limit_bytes),
+        "limit": MAX_DEPTH,
+        "over_limit": canon(over).decode("ascii"),
+    }
+
+
+def node_budget():
+    """The manifest of `minimal` with one setting, an array of zeros, sized so that the manifest
+    has exactly MAX_NODES JSON values and object keys: the number of zeros and the template ID."""
+
+    def manifest(zeros):
+        return minimal_manifest() | {"settings": {"limits.nodes": [0] * zeros}}
+
+    # Hand count: the manifest object, its 11 keys and 11 values, and the plan's 2 keys and 2
+    # values are 27; the setting's key and its array make 29. Each zero adds one value.
+    empty = count_nodes(manifest(0))
+    assert (count_nodes(minimal_manifest()), empty) == (27, 29)
+    assert [count_nodes(manifest(k)) for k in (1, 2, 1000)] == [empty + 1, empty + 2, empty + 1000]
+    zeros = MAX_NODES - empty
+
+    # The canonical bytes without four million Python values: the array is written
+    # `[0,0,...,0]`, and the bytes around it are the same for any number of zeros.
+    marker = b'"limits.nodes":['
+    text = canon(manifest(0))
+    assert text.count(marker) == 1
+    head, tail = text.split(marker)
+
+    def stored(k):
+        return head + marker + b"0," * (k - 1) + b"0" + tail
+
+    assert stored(1) == canon(manifest(1)) and stored(1000) == canon(manifest(1000))
+    at_limit_bytes = stored(zeros)
+    assert len(at_limit_bytes) == len(text) + 2 * zeros - 1 and len(at_limit_bytes) < 64 * 1024 * 1024
+    return {
+        "at_limit_bytes": len(at_limit_bytes),
+        "at_limit_id": digest(at_limit_bytes),
+        "limit": MAX_NODES,
+        "zeros_at_limit": zeros,
+    }
+
+
+def created_cases():
+    """`created` texts around every month end, with the verdict of datetime."""
+    real, not_real = [], []
+    for year in (1900, 2000, 2024, 2026):
+        for month in range(1, 13):
+            for day in range(28, 33):
+                text = f"{year:04d}-{month:02d}-{day:02d}T12:00:00Z"
+                try:
+                    datetime.date(year, month, day)
+                except ValueError:
+                    not_real.append(text)
+                else:
+                    real.append(text)
+    # Hand check of the split. Of the days 28 to 32, a 31-day month has 4, a 30-day month 3 and
+    # February 1, or 2 in a leap year; 1900 and 2026 are common years, 2000 and 2024 leap years.
+    assert len(real) == 2 * (7 * 4 + 4 * 3 + 1) + 2 * (7 * 4 + 4 * 3 + 2), len(real)
+    assert len(real) + len(not_real) == 4 * 12 * 5
+    return {"not_real": not_real, "real": real}
+
+
 # ------------------------------------------------------------------ packages and expectations
 
 
@@ -273,7 +444,27 @@ def packages():
     # Listing order: label, then ID, then folder name; no label and no ID sort as "".
     order = sorted(PACKAGES, key=lambda n: (expected[n]["label"] or "", expected[n]["id"] or "", n))
     assert order == ["bad_schema", "not_canonical", "minimal", "bad_blob", "extra_file", "good", "missing_blob"], order
-    return folders, {"injection": INJECTION, "listing_order": order, "packages": expected}, good_id
+
+    # Labels in the order of their UTF-8 bytes, with the hand-labelled order beside it.
+    label_order = sorted((nfc(s) for s in ORDER_LABELS), key=lambda s: s.encode("utf-8"))
+    by_hand = ["A", "Apple", "B", "Zebra", "a", "apple", "b", "zebra", "\u00c4pfel", "\uff5e wave", "\U00010000 syllable"]
+    assert label_order == by_hand, label_order
+    # The same labels by UTF-16 code units and by lower case come out otherwise, so a reader
+    # that compares either way fails the order.
+    assert sorted(ORDER_LABELS, key=lambda s: s.encode("utf-16-be")) != label_order
+    assert sorted(ORDER_LABELS, key=lambda s: s.lower().encode("utf-8")) != label_order
+
+    large_bytes, large = large_package()
+    everything = {
+        "injection": INJECTION,
+        "label_order": label_order,
+        "large": large,
+        "listing_order": order,
+        "nesting": nesting_cases(),
+        "node_budget": node_budget(),
+        "packages": expected,
+    }
+    return folders, everything, good_id, large_bytes
 
 
 # ------------------------------------------------------------------ manifest schema cases
@@ -356,7 +547,10 @@ def manifest_cases():
     case("tags_on_element", "ok", put(["tags", e1], ["a", "b"]))
     case("metadata_value_4096_bytes", "ok", put(["metadata", e1, "k"], "v" * 4096))
     case("metadata_on_project", "ok", put(["metadata", "project"], {"customer.name-1": ""}))
-    case("setting_key_128_bytes", "ok", put(["settings"], {"k" * 128: None}))
+    case("setting_key_128_bytes", "ok", put(["settings"], {"k" * 63 + "." + "k" * 64: None}))
+    case("setting_key_three_segments", "ok", put(["settings"], {"a1_b.c_2.d": 1}))
+    case("settings_4096", "ok", put(["settings"], {f"s.k{i:04d}": i for i in range(4096)}))
+    case("metadata_1025_keys", "ok", put(["metadata", e1], {f"k{i:04d}": "" for i in range(1025)}))
     case("setting_value_nested", "ok", put(["settings", "a.b"], {"list": [1, True, None, "x"], "more": {"deep": []}}))
     case("meta_with_content", "ok", put(["elements", 0, "meta"], {"any": ["thing", 1, {"x": None}]}))
     case("groups_64_deep", "ok", lambda m: m | {"elements": [], "groups": group_chain(64), "metadata": {}})
@@ -374,8 +568,8 @@ def manifest_cases():
     case("label_empty", "schema", put(["label"], ""))
     case("label_257_characters", "schema", put(["label"], "x" * 257))
     case("label_control_character", "schema", put(["label"], "a\u0007b"))
-    case("label_bidi_control", "schema", put(["label"], "a‮b"))
-    case("label_not_nfc", "schema", put(["label"], "é"))
+    case("label_bidi_control", "schema", put(["label"], "a\u202eb"))
+    case("label_not_nfc", "schema", put(["label"], "e\u0301"))
     case("label_number", "schema", put(["label"], 7))
     case("created_february_30", "schema", put(["created"], "2026-02-30T00:00:00Z"))
     case("created_no_leap_day_2023", "schema", put(["created"], "2023-02-29T00:00:00Z"))
@@ -429,7 +623,7 @@ def manifest_cases():
     case("element_definition_bad_digest", "schema", put(["elements", 0, "definition"], "sha256:xyz"))
     # A template holds no measured data: an element has no slots member.
     case("element_with_slots", "schema", put(["elements", 0, "slots"], {}))
-    case("element_name_not_nfc", "schema", put(["elements", 0, "name"], "Å"))
+    case("element_name_not_nfc", "schema", put(["elements", 0, "name"], "A\u030a"))
     # Refused: tags.
     case("tags_target_unknown", "schema", put(["tags", e2], ["a"]))
     case("tags_target_uppercase", "schema", put(["tags", e1.upper()], ["a"]))
@@ -439,7 +633,7 @@ def manifest_cases():
     case("tags_repeated", "schema", put(["tags", "project"], ["a", "a"]))
     case("tag_empty", "schema", put(["tags", "project"], [""]))
     case("tag_65_characters", "schema", put(["tags", "project"], ["t" * 65]))
-    case("tag_not_nfc", "schema", put(["tags", "project"], ["é"]))
+    case("tag_not_nfc", "schema", put(["tags", "project"], ["e\u0301"]))
     case("tags_65", "schema", put(["tags", "project"], sorted(f"t{i:02d}" for i in range(65))))
     case("tag_number", "schema", put(["tags", "project"], [1]))
     case("tags_is_array", "schema", put(["tags"], []))
@@ -453,8 +647,19 @@ def manifest_cases():
     case("metadata_target_unknown", "schema", put(["metadata", e2], {"k": "v"}))
     # Refused: settings and blobs.
     case("setting_key_with_space", "schema", put(["settings"], {"Bad Key": 1}))
-    case("setting_key_129_bytes", "schema", put(["settings"], {"k" * 129: 1}))
+    case("setting_key_129_bytes", "schema", put(["settings"], {"k" * 64 + "." + "k" * 64: 1}))
     case("setting_key_trailing_dot", "schema", put(["settings"], {"a.": 1}))
+    case("setting_key_leading_dot", "schema", put(["settings"], {".a": 1}))
+    # The key grammar of CORE.STO.SET REQ-001, not the looser command-name grammar.
+    case("setting_key_one_segment", "schema", put(["settings"], {"units": 1}))
+    case("setting_key_one_segment_128_bytes", "schema", put(["settings"], {"k" * 128: 1}))
+    case("setting_key_starts_with_digit", "schema", put(["settings"], {"9a.b": 1}))
+    case("setting_key_segment_starts_with_digit", "schema", put(["settings"], {"a.9b": 1}))
+    case("setting_key_segment_starts_with_underscore", "schema", put(["settings"], {"a._b": 1}))
+    case("setting_key_empty_segment", "schema", put(["settings"], {"a..b": 1}))
+    case("setting_key_uppercase", "schema", put(["settings"], {"ui.Units": 1}))
+    case("setting_key_hyphen", "schema", put(["settings"], {"ui.grid-pitch": 1}))
+    case("settings_4097", "schema", put(["settings"], {f"s.k{i:04d}": i for i in range(4097)}))
     case("settings_is_array", "schema", put(["settings"], []))
     case("blobs_not_ascending", "schema", put(["blobs"], sorted([blob, other_blob], reverse=True)))
     case("blobs_repeated", "schema", put(["blobs"], [blob, blob]))
@@ -471,13 +676,17 @@ def manifest_cases():
 
 
 def outputs():
-    folders, expected, good_id = packages()
+    folders, expected, good_id, large_bytes = packages()
     out = {}
     for folder, files in folders.items():
         for name, data in files.items():
             out[f"{folder}/{name}"] = data
     out["expected_id.txt"] = (good_id + "\n").encode("ascii")
     out["expected.json"] = (json.dumps(expected, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+    # The manifest of `large` lies beside the package folders: its blobs are not stored, so a
+    # folder with it alone would be a package with missing blobs.
+    out[LARGE_MANIFEST] = large_bytes
+    out["created_cases.json"] = (json.dumps(created_cases(), indent=1, sort_keys=True) + "\n").encode("ascii")
     lines = [json.dumps(c, sort_keys=True, separators=(",", ":"), ensure_ascii=True) for c in manifest_cases()]
     out["manifest_cases.jsonl"] = ("\n".join(lines) + "\n").encode("ascii")
     for data in out.values():
