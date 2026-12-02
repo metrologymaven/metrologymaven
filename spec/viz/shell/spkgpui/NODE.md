@@ -18,7 +18,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-30
+updated: 2026-12-02
 ---
 
 # VIZ.SHELL.SPKGPUI: Toolkit spike - GPUI shell, zero-copy wgpu viewport and headless a11y gate
@@ -34,7 +34,7 @@ The `D-055` gate spike that validates **GPUI** (`Apache-2.0`) as the primary des
 2. Virtualised 10⁴-item element tree (`fixtures/viz/tree-10k`) and 10⁵-row × 14-column characteristic table (`fixtures/viz/char-table-100k`) loaded directly from the fixture generators with exact decimal string preservation, frozen columns, tabular numerals, and full keyboard navigation;
 3. Automated headless AccessKit assertions (`Tree`, `Table`, `RowHeader`, `ColumnHeader`, role/name/state);
 4. Headless rendered RGBA and layout-tree artifact export audited out-of-process by the `fid-northstar` CLI (`D-056`: pixel APCA/WCAG contrast across themes and 75 %–200 % scales, zero clipping/overlap, colorblind separability);
-5. `cargo deny check` licence/advisory audit (zero `unknown-git`, zero new advisory ignores) and explicit MSRV report written to `crates/fid-spike-gpui/REPORT-GPUI.md`.
+5. `cargo deny check` licence/advisory audit (zero `unknown-git`, zero new advisory ignores outside `D-057`'s scoped `RUSTSEC-2026-0192` `ttf-parser` path via `fid-spike-gpui -> gpui-fast`, zero `RUSTSEC-2026-0370..0372` / `zbus 5` / `oo7` / `chrono` reachability, enforced by `cargo test -p fid-xtask --test deny_scope`) and explicit MSRV report (`rust-version = "1.100"` per `D-057`) written to `crates/fid-spike-gpui/REPORT-GPUI.md`.
 **Out:** production docking shell (`VIZ.SHELL.DOCK.HOST`), production panels (`VIZ.SHELL.TREE`, `VIZ.INBOX`), 200-block print report canvas (`VIZ.SHELL.SPKVELLO`, `fixtures/viz/report-canvas-200`), retiring `fid-spike-ui` / `D-044` (performed in a dedicated follow-up cleanup PR after this spike passes).
 
 ## Requirements
@@ -43,7 +43,7 @@ The `D-055` gate spike that validates **GPUI** (`Apache-2.0`) as the primary des
 - **REQ-VIZ.SHELL.SPKGPUI-002** When the spike loads `fixtures/viz/tree-10k` and `fixtures/viz/char-table-100k`, the spike shall support keyboard-only navigation, sorting, filtering, and exact decimal cell editing without binary floating-point round trips, recording p95 frame time and deterministic layout/operation counters against the 16.6 ms stretch / 33 ms floor budget [unverified].
 - **REQ-VIZ.SHELL.SPKGPUI-003** When the headless accessibility test inspects the GPUI widget tree, the spike shall expose AccessKit `Tree`, `Table`, `RowHeader`, and `ColumnHeader` container roles with non-empty accessible names and states across all tested platforms.
 - **REQ-VIZ.SHELL.SPKGPUI-004** When the spike exports headless RGBA frames and layout trees across `light`, `dark`, `high-contrast`, and `shop-floor` themes at 75 %–200 % scale, the exported artifacts shall pass out-of-process `fid-northstar` (`D-056`) pixel contrast, zero-clipping, zero-overlap, and colorblind-separability checks.
-- **REQ-VIZ.SHELL.SPKGPUI-005** The spike shall pass `cargo deny check` with zero `unknown-git` sources and zero new advisory exceptions while publishing `REPORT-GPUI.md` with crate versions, MSRV, backend matrix (Linux/macOS/Windows/WASM), and pass/fail verdicts per criterion.
+- **REQ-VIZ.SHELL.SPKGPUI-005** When audited with `cargo deny check` across all targets and features and `cargo test -p fid-xtask --test deny_scope`, the spike shall pass with zero `unknown-git` sources, zero licence violations, zero `RUSTSEC-2026-0370..0372` / `zbus 5` / `oo7` / `chrono` reachability, and zero advisory ignores outside `D-057`'s scoped `RUSTSEC-2026-0192` (`ttf-parser`, unmaintained, expires `2027-03-01`) while publishing `REPORT-GPUI.md` with crate versions, MSRV (`1.100` per `D-057`), backend matrix (Linux/macOS/Windows/WASM), and pass/fail verdicts per criterion.
 
 ## Acceptance criteria
 
@@ -51,13 +51,13 @@ The `D-055` gate spike that validates **GPUI** (`Apache-2.0`) as the primary des
 - **AC-2** Given `fixtures/viz/tree-10k` and `fixtures/viz/char-table-100k`, when the scripted keyboard sequence executes headlessly, then every operation succeeds without pointer input and editing a cell to `"0.0500"` preserves `"0.0500"` verbatim.
 - **AC-3** Given the headless GPUI test context, when the AccessKit tree snapshot is dumped, then `Tree`, `Table`, `RowHeader`, and `ColumnHeader` roles are present with valid names and states.
 - **AC-4** Given headless RGBA and layout-tree artifacts exported at 75 %, 100 %, 150 %, and 200 % scale across all four themes, when audited out-of-process by the `fid-northstar` CLI, then contrast, clipping, overlap, and CVD invariants report zero findings.
-- **AC-5** Given `cargo deny check` across all targets and features, then zero licence or advisory violations appear outside existing scoped `D-044` entries, and `REPORT-GPUI.md` documents the verified crate pin and MSRV.
+- **AC-5** Given `cargo deny check` across all targets and features, then zero licence or advisory violations appear outside scoped `D-044`/`D-057` entries (zero `zvariant`/`zbus_names`/`zvariant_derive`/`chrono` reachability from `fid-spike-gpui`; `RUSTSEC-2026-0192` `ttf-parser` reachable only via `fid-spike-gpui -> gpui-fast`), `cargo test -p fid-xtask --test deny_scope` passes, and `REPORT-GPUI.md` documents the verified crate pin and MSRV (`1.100` per `D-057`).
 
 ## Design
 
 - **Registry command(s):** none (throwaway toolkit gate spike).
 - **Data structures:** `trait ExternalViewportSurface` (shared-device `wgpu::TextureView` presentation + explicit offscreen capture handle for headless testing); `PanelUi` prototype facade; self-contained fixture loaders reading `fixtures/viz/tree-10k` and `fixtures/viz/char-table-100k` directly (zero Cargo dependency on `fid-spike-ui` so `deny_scope` is never violated); headless benchmark + AccessKit dump + RGBA/layout artifact exporter.
-- **Algorithm:** evaluate latest crates.io `Apache-2.0` GPUI line (`gpui-kit` / `gpui-pre` / standalone `gpui` as published) with `accesskit`; cache 3D viewport texture keyed by `(scene_digest, camera_hash, physical_size)`; run headless GPUI `TestAppContext` for keyboard, AccessKit, layout, and pixel artifact export; invoke `fid-northstar` out-of-process as a CLI binary on those artifacts (never linked in `Cargo.toml` under `LAYER-TOOL`); emit `REPORT-GPUI.md`.
+- **Algorithm:** evaluate latest crates.io `Apache-2.0` GPUI line (`gpui-fast` / `gpui-pre` / `gpui-kit` / standalone `gpui` as published, pinning `gpui-fast 0.1.20` per `D-057`) with `accesskit`; cache 3D viewport texture keyed by `(scene_digest, camera_hash, physical_size)`; run headless GPUI `TestAppContext` / `HeadlessAppContext` for keyboard, AccessKit, layout, and pixel artifact export; invoke `fid-northstar` out-of-process as a CLI binary on those artifacts (never linked in `Cargo.toml` under `LAYER-TOOL`); emit `REPORT-GPUI.md`.
 - **Errors:** typed `GpuiSpikeError` (`NoAdapter`, `SurfaceMismatch`, `A11yMissingRole`, `PerceptualViolation`).
 - **Determinism:** N (wall-clock timings observed); AccessKit snapshot, decimal preservation, and layout/perceptual invariants are D0/D1 deterministic.
 - **Performance budget:** 10k tree and 100k table p95 < 16.6 ms stretch (< 33 ms floor); idle UI scroll = 0 3D passes [unverified].
@@ -69,11 +69,11 @@ The `D-055` gate spike that validates **GPUI** (`Apache-2.0`) as the primary des
 
 ## Build prompt
 
-> Create throwaway crate `fid-spike-gpui` (`viewer` layer in `layers.toml`, never linked by product crates, and **never** depending on `fid-spike-ui` or any `tool`-layer crate such as `fid-northstar`) implementing `D-055`'s automated GPUI gate spike: define the toolkit-neutral `ExternalViewportSurface` and `PanelUi` prototype traits, mount a `fid-render` `wgpu` viewport with dirty-driven texture caching (zero 3D passes during UI-only scroll/filter), implement self-contained loaders and virtualised views for the 10k-item element tree (`fixtures/viz/tree-10k`) and 100k-row × 14-column characteristic table (`fixtures/viz/char-table-100k`) with exact decimal string preservation and full keyboard control, assert headless AccessKit container roles (`Tree`, `Table`, `RowHeader`, `ColumnHeader`), export headless RGBA frames and layout trees audited out-of-process by the `fid-northstar` CLI across all four themes and 75 %–200 % scales, verify `cargo deny check` cleanly (zero `unknown-git`, zero new advisory ignores), and publish `crates/fid-spike-gpui/REPORT-GPUI.md`. Rules: CONSTITUTION §8 (`#![forbid(unsafe_code)]`, `[lints] workspace = true`, no `unwrap`/`expect`/`panic` in non-test code), C2 (GPU display-only), C6 (`UntrustedText`).
+> Create throwaway crate `fid-spike-gpui` (`viewer` layer in `layers.toml`, `rust-version = "1.100"` per `D-057`, never linked by product crates, and **never** depending on `fid-spike-ui` or any `tool`-layer crate such as `fid-northstar`) implementing `D-055`'s and `D-057`'s automated GPUI gate spike on `gpui-fast 0.1.20`: define the toolkit-neutral `ExternalViewportSurface` and `PanelUi` prototype traits, mount a `fid-render` `wgpu` viewport with dirty-driven texture caching (zero 3D passes during UI-only scroll/filter), implement self-contained loaders and virtualised views for the 10k-item element tree (`fixtures/viz/tree-10k`) and 100k-row × 14-column characteristic table (`fixtures/viz/char-table-100k`) with exact decimal string preservation and full keyboard control, assert headless AccessKit container roles (`Tree`, `Table`, `RowHeader`, `ColumnHeader`), export headless RGBA frames and layout trees audited out-of-process by the `fid-northstar` CLI across all four themes and 75 %–200 % scales, verify `cargo deny check` and `cargo test -p fid-xtask --test deny_scope` cleanly (zero `unknown-git`, zero `zbus 5`/`oo7`/`chrono` reachability, zero advisory ignores outside `D-057`'s scoped `RUSTSEC-2026-0192` via `fid-spike-gpui -> gpui-fast`), and publish `crates/fid-spike-gpui/REPORT-GPUI.md`. Rules: CONSTITUTION §8 (`#![forbid(unsafe_code)]`, `[lints] workspace = true`, no `unwrap`/`expect`/`panic` in non-test code), C2 (GPU display-only), C6 (`UntrustedText`).
 
 ## Open questions
 
-- Track convergence between `gpui-kit` / `gpui-pre` (crates.io `Apache-2.0`, built-in `accesskit`) and Zed's standalone `gpui` crates.io publish + upstream `ExternalCompositor` (`zed#60572`); keep `ExternalViewportSurface` thin so switching crate pins touches only `fid-shell`.
+- Track convergence between `gpui-fast` / `gpui-pre` / `gpui-kit` (crates.io `Apache-2.0`, built-in `accesskit`) and Zed's standalone `gpui` crates.io publish + upstream `ExternalCompositor` (`zed#60572`); keep `ExternalViewportSurface` thin so switching crate pins touches only `fid-shell`.
 
 ## Children
 
