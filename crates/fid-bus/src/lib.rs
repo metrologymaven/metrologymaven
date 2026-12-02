@@ -34,8 +34,11 @@ pub use policy::class::{
 };
 pub use policy::egress::{
     permits_network, ApprovalDialog, Cleared, Destination, DestinationId, DestinationKind, Destinations,
-    EgressApproval, EgressDecision, EgressPrompt, EgressSender, HttpMethod, HttpsUrl, NetPermit, NetworkRootTransport,
-    Outcome, PermitScope, SendOutcome, SendParams, Sent, Transport, Transports,
+    DestinationsError, DestinationsSource, EgressApproval, EgressDecision, EgressPrompt, EgressSender, HandshakePermit,
+    HostEndpoint, HostIp, HttpMethod, HttpsUrl, MachineDestinations, NetPermit, NetworkRootTransport, Outcome,
+    OwnedTransports, PermitScope, ResponseLimit, SendOutcome, SendParams, Sent, Transport, Transports,
+    EMPTY_ARTIFACT_DIGEST, MAX_HANDSHAKE_ENDPOINTS, MAX_HANDSHAKE_READ_BYTES, MAX_HANDSHAKE_TIMEOUT,
+    MAX_HANDSHAKE_WRITE_BYTES, MAX_RESPONSE_B64_CHARS, MAX_RESPONSE_BYTES,
 };
 pub use policy::projection::{
     authorise, authorise_projection, list_requests, Approval, Authorised, Decision, Filing, Projected, RejectHandler,

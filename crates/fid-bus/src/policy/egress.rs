@@ -42,7 +42,7 @@
 //! (`no_approval`) instead of silently sending elsewhere.
 //!
 //! **Principal.** The principal is derived by the bus from the channel
-//! ([`SessionTable::derive_principal`]); parameters are `{artifact, destination, note?}`
+//! ([`SessionTable::derive_principal`]); parameters are `{artifact, destination, note?, max_response_bytes?}`
 //! and anything else is `validation/schema`, so no parameter can name an approver, a
 //! principal or a URL. An `agent` (any channel) or `script` call becomes a pending request
 //! (`policy::projection::Filing`); only a `human` with an approval from the approval dialog
@@ -59,12 +59,12 @@
 //! bytes and nothing was written). A failure or a cancellation is recorded, never retried
 //! (REQ-006).
 //!
-//! **Redirects and name resolution.** The spec does not cover them; this module never
-//! follows a redirect itself (it has no HTTP client), and the [`Transport`] contract
-//! requires an `https` transport to treat any redirect as `failed` and to connect only to
-//! the configured host. This build ships no `https` transport (see the PR for the deferred
-//! TLS stack), so an `https` destination is refused with `bad_destination` until one is
-//! given to [`Transports`]; `network_root` destinations are written by
+//! **Redirects, name resolution, bounded responses and R0 handshakes (D-035, D-059).**
+//! This module stays free of `std::net` and TLS dependencies; `fid-net` provides
+//! `HttpsTransport` (TLS 1.2+, strict host pinning, fail-closed DNS rebinding defense,
+//! bounded timeouts and headers, strict no-redirect, and bounded `Untrusted<Vec<u8>>`
+//! response reading) and `connect_host_handshake` (bounded R0 driver-host handshakes
+//! gated by [`HandshakePermit`]), while `network_root` destinations are written by
 //! [`NetworkRootTransport`].
 
 #![deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
@@ -81,7 +81,7 @@ use crate::principal::{
 use cap_std::fs::Dir;
 use fid_canon::CValue;
 use fid_journal::EntryTime;
-use fid_registry::{CommandDef, DefError};
+use fid_registry::{CommandDef, DefError, Network};
 use fid_store::cas::{BlobStore, CasError, ChunkManifest, CHUNK_SIZE};
 use fid_store::settings::{
     machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning,
@@ -97,6 +97,7 @@ use std::io::{self, Read, Write};
 use std::marker::PhantomData;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `egress.send@1`.
@@ -119,6 +120,20 @@ pub const MAX_NOTE_CHARS: usize = 500;
 pub const MAX_RECEIPT_CHARS: usize = 500;
 /// Largest artifact sent: one store blob ([`CHUNK_SIZE`]); chunked objects are not sent yet.
 pub const MAX_ARTIFACT_BYTES: u64 = CHUNK_SIZE;
+/// SHA-256 digest of the empty artifact (`b""`), required for `https` `GET` fetches (D-035, D-059).
+pub const EMPTY_ARTIFACT_DIGEST: &str = "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+/// Hard ceiling on untrusted response bodies returned by `egress.send@1` (1 MiB; D-035, D-059).
+pub const MAX_RESPONSE_BYTES: usize = 1_048_576;
+/// Exact RFC 4648 base64 character length of [`MAX_RESPONSE_BYTES`] (`ceil(1_048_576 / 3) * 4`).
+pub const MAX_RESPONSE_B64_CHARS: usize = 1_398_104;
+/// Most configured driver-host endpoints a [`HandshakePermit`] may allowlist (matches [`MAX_DESTINATIONS`]).
+pub const MAX_HANDSHAKE_ENDPOINTS: usize = 64;
+/// Hard write cap per R0 driver-host handshake (4 KiB; D-035, D-059).
+pub const MAX_HANDSHAKE_WRITE_BYTES: usize = 4 * 1024;
+/// Hard read cap per R0 driver-host handshake (64 KiB; D-035, D-059).
+pub const MAX_HANDSHAKE_READ_BYTES: usize = 64 * 1024;
+/// Hard deadline cap per R0 driver-host handshake (5 s; D-023, D-035, D-059).
+pub const MAX_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the approval dialog waits for the person.
 pub const APPROVAL_DEADLINE: Duration = Duration::from_secs(120);
 /// Oldest approval [`authorise`] accepts, by the monotonic clock (maintainer decision on #336).
@@ -143,7 +158,7 @@ fid_store::fid_settings! {
                     "kind": {"type": "string", "enum": ["network_root", "https"]},
                     "path": {"type": "string", "minLength": 1, "maxLength": 4096},
                     "url": {"type": "string", "minLength": 1, "maxLength": 2048},
-                    "method": {"type": "string", "enum": ["PUT", "POST"]}
+                    "method": {"type": "string", "enum": ["PUT", "POST", "GET"]}
                 }
             }
         }"#,
@@ -357,14 +372,16 @@ impl HttpsUrl {
 pub enum HttpMethod {
     Put,
     Post,
+    Get,
 }
 
 impl HttpMethod {
-    /// The wire string (`PUT`, `POST`).
+    /// The wire string (`PUT`, `POST`, `GET`).
     pub const fn as_str(self) -> &'static str {
         match self {
             HttpMethod::Put => "PUT",
             HttpMethod::Post => "POST",
+            HttpMethod::Get => "GET",
         }
     }
 }
@@ -474,7 +491,7 @@ impl Destinations {
     /// [`MAX_DESTINATIONS`] items, an item that is not an object, an unknown field or a field
     /// of the other kind, a malformed or duplicate ID, an unknown kind, a `network_root`
     /// path that breaks [`check_root_path`], an `https` URL that breaks
-    /// [`HttpsUrl::parse`], or a method other than `PUT` or `POST`.
+    /// [`HttpsUrl::parse`], or a method other than `PUT`, `POST` or `GET`.
     fn parse_value(v: &CValue) -> Result<Destinations, DestinationsError> {
         let err = |s: String| Err(DestinationsError(s));
         let CValue::Arr(items) = v else { return err("must be an array".into()) };
@@ -519,7 +536,8 @@ impl Destinations {
                 let method = match o.get("method") {
                     Some(CValue::Str(m)) if m == "PUT" => HttpMethod::Put,
                     Some(CValue::Str(m)) if m == "POST" => HttpMethod::Post,
-                    _ => return err(format!("destination {id}: method must be PUT or POST")),
+                    Some(CValue::Str(m)) if m == "GET" => HttpMethod::Get,
+                    _ => return err(format!("destination {id}: method must be PUT, POST or GET")),
                 };
                 DestinationKind::Https { url, method }
             };
@@ -596,6 +614,22 @@ impl Destinations {
     }
 }
 
+/// Source of administrator-configured egress destinations for long-lived bus instances
+/// (`CORE.BUS.PIPE.STAGE`). On error callers fail closed to [`Destinations::default`].
+pub trait DestinationsSource: Send + Sync {
+    fn load(&self) -> Result<Destinations, DestinationsError>;
+}
+
+/// Production destination source backed by [`Destinations::from_machine_settings`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MachineDestinations;
+
+impl DestinationsSource for MachineDestinations {
+    fn load(&self) -> Result<Destinations, DestinationsError> {
+        Destinations::from_machine_settings().map(|(destinations, _)| destinations)
+    }
+}
+
 /// The rules for a `network_root` path: at most [`MAX_ROOT_PATH_BYTES`] bytes, no NUL or
 /// other control character, absolute on this platform, no `.` or `..` segment (split on `/`
 /// and `\\`), no Windows device or verbatim path (`\\.\\`, `\\?\\`, `\\??\\`, also
@@ -659,23 +693,51 @@ pub fn check_root_path(s: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------ parameters
 
+/// Validated response body cap in bytes (`0..=MAX_RESPONSE_BYTES`; D-035, D-059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ResponseLimit(usize);
+
+impl Default for ResponseLimit {
+    fn default() -> Self {
+        ResponseLimit(MAX_RESPONSE_BYTES)
+    }
+}
+
+impl ResponseLimit {
+    /// Checks `bytes <= MAX_RESPONSE_BYTES`; returns `validation/schema` if out of range.
+    pub fn new(bytes: usize) -> Result<Self, BusError> {
+        if bytes > MAX_RESPONSE_BYTES {
+            return Err(schema(&format!("max_response_bytes must be 0 to {MAX_RESPONSE_BYTES}")));
+        }
+        Ok(ResponseLimit(bytes))
+    }
+
+    /// The maximum response body size, in bytes.
+    pub const fn bytes(self) -> usize {
+        self.0
+    }
+}
+
 /// The parameters of `egress.send@1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendParams {
     artifact: Digest,
     destination: String,
     note: Option<Untrusted<String>>,
+    max_response_bytes: ResponseLimit,
 }
 
 impl SendParams {
-    /// Reads `{artifact, destination, note?}`; anything else, a malformed digest, a
-    /// non-string destination, or a note longer than [`MAX_NOTE_CHARS`] or holding a
-    /// forbidden character (`policy::projection::forbidden_in_reason`) is
-    /// `validation/schema`. The destination text is checked against the configuration
-    /// later (`bad_destination`).
+    /// Reads `{artifact, destination, note?, max_response_bytes?}`; anything else, a
+    /// malformed digest, a non-string destination, a note longer than [`MAX_NOTE_CHARS`] or
+    /// holding a forbidden character (`policy::projection::forbidden_in_reason`), or an
+    /// out-of-range/non-integer `max_response_bytes` is `validation/schema`. The destination
+    /// text is checked against the configuration later (`bad_destination`).
     pub fn parse(v: &CValue) -> Result<SendParams, BusError> {
         let CValue::Obj(o) = v else { return Err(schema("parameters must be an object")) };
-        if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "artifact" | "destination" | "note")) {
+        if let Some(k) =
+            o.keys().find(|k| !matches!(k.as_str(), "artifact" | "destination" | "note" | "max_response_bytes"))
+        {
             let k: String = k.chars().take(64).collect();
             return Err(schema(&format!("parameters have unknown field {k:?}")));
         }
@@ -700,7 +762,21 @@ impl SendParams {
             }
             Some(_) => return Err(schema("note must be a string")),
         };
-        Ok(SendParams { artifact, destination, note })
+        let max_response_bytes = match o.get("max_response_bytes") {
+            None => ResponseLimit::default(),
+            Some(CValue::Num(n)) => {
+                if !n.is_finite() || n.fract() != 0.0 || *n < 0.0 || *n > (MAX_RESPONSE_BYTES as f64) {
+                    return Err(schema(&format!(
+                        "max_response_bytes must be an integer from 0 to {MAX_RESPONSE_BYTES}"
+                    )));
+                }
+                ResponseLimit::new(*n as usize)?
+            }
+            Some(_) => {
+                return Err(schema(&format!("max_response_bytes must be an integer from 0 to {MAX_RESPONSE_BYTES}")));
+            }
+        };
+        Ok(SendParams { artifact, destination, note, max_response_bytes })
     }
 
     pub fn artifact(&self) -> Digest {
@@ -715,6 +791,11 @@ impl SendParams {
     pub fn note(&self) -> Option<&Untrusted<String>> {
         self.note.as_ref()
     }
+
+    /// Bounded response body cap (`0..=MAX_RESPONSE_BYTES`, default `MAX_RESPONSE_BYTES`).
+    pub const fn max_response_bytes(&self) -> ResponseLimit {
+        self.max_response_bytes
+    }
 }
 
 // ------------------------------------------------------------------ approval
@@ -728,14 +809,14 @@ pub struct EgressPrompt {
     pub kind: &'static str,
     /// The URL or folder the bytes go to.
     pub target: String,
-    /// `PUT` or `POST` for `https`.
+    /// `PUT`, `POST` or `GET` for `https`.
     pub method: Option<&'static str>,
 }
 
 /// The approval dialog of a desktop app (implemented by the apps): shows the artifact
 /// digest and the destination and asks the person to confirm. Must give up after
 /// `deadline`.
-pub trait ApprovalDialog {
+pub trait ApprovalDialog: Send + Sync {
     fn confirm(&self, prompt: &EgressPrompt, deadline: Duration) -> PresenceOutcome;
 }
 
@@ -845,6 +926,7 @@ pub struct Cleared {
     destination: Destination,
     artifact: Digest,
     note: Option<Untrusted<String>>,
+    max_response_bytes: ResponseLimit,
     request: Option<Approval>,
 }
 
@@ -860,6 +942,11 @@ impl Cleared {
 
     pub fn artifact(&self) -> Digest {
         self.artifact
+    }
+
+    /// The validated response body cap for this invocation.
+    pub const fn max_response_bytes(&self) -> ResponseLimit {
+        self.max_response_bytes
     }
 
     /// The approval of a pending request this send carries out, if any; the commit must
@@ -967,6 +1054,7 @@ pub fn authorise(
         destination: destination.clone(),
         artifact: p.artifact,
         note: p.note,
+        max_response_bytes: p.max_response_bytes,
         request,
     };
     Ok((principal, EgressDecision::Send(Box::new(cleared))))
@@ -1063,13 +1151,148 @@ pub fn issue_permit_for_tests<'s>(def: &CommandDef, scope: &'s mut PermitScope) 
     issue_permit(def, scope)
 }
 
+// ------------------------------------------------------------------ R0 driver-host handshake permit
+
+/// Pure-data IP address for an administrator-configured driver-host endpoint (`D-059` §3).
+/// Kept free of `std::net` so `fid-bus` carries zero socket types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HostIp {
+    V4([u8; 4]),
+    V6([u8; 16]),
+}
+
+/// An administrator-configured driver-host endpoint: an IP address and a non-zero TCP port
+/// (`D-023`, `D-035`, `D-059`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HostEndpoint {
+    ip: HostIp,
+    port: u16,
+}
+
+impl HostEndpoint {
+    /// Builds a validated endpoint; port `0` is refused with `validation/schema`.
+    pub fn new(ip: HostIp, port: u16) -> Result<Self, BusError> {
+        if port == 0 {
+            return Err(schema("driver-host endpoint port must be 1 to 65535"));
+        }
+        Ok(HostEndpoint { ip, port })
+    }
+
+    /// The configured IP address.
+    pub const fn ip(self) -> HostIp {
+        self.ip
+    }
+
+    /// The configured non-zero TCP port.
+    pub const fn port(self) -> u16 {
+        self.port
+    }
+}
+
+/// Scoped, non-cloneable, lifetime-bound permit for an executing `R0` command declaring
+/// `network: "device"` to run bounded read-only driver-host handshakes (`D-023`, `D-035`,
+/// `D-059`, `REQ-CORE.BUS.POL.EGRESS-010`).
+///
+/// Pinned to a bounded non-empty allowlist of `1..=MAX_HANDSHAKE_ENDPOINTS` configured
+/// [`HostEndpoint`] values. Unlocks only `fid_net::connect_host_handshake`; passing it to
+/// `fid_net::connect_tcp` or [`EgressSender::send`] fails to compile.
+pub struct HandshakePermit<'s> {
+    endpoints: Vec<HostEndpoint>,
+    _scope: PhantomData<&'s mut PermitScope>,
+}
+
+impl fmt::Debug for HandshakePermit<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HandshakePermit").field("endpoints", &self.endpoints.len()).finish()
+    }
+}
+
+impl HandshakePermit<'_> {
+    /// The allowlisted configured driver-host endpoints.
+    pub fn endpoints(&self) -> &[HostEndpoint] {
+        &self.endpoints
+    }
+
+    /// Whether `target` is in this permit's allowlist (exact IP and port match).
+    pub fn allows(&self, target: HostEndpoint) -> bool {
+        self.endpoints.contains(&target)
+    }
+}
+
+/// Issues the one [`HandshakePermit`] of an executing `R0` command with `network: "device"`
+/// (`REQ-010`, `D-059` §3). Refuses any other class, network declaration or second issuance
+/// with `policy/class_forbidden`, and refuses empty, oversize (`> MAX_HANDSHAKE_ENDPOINTS`)
+/// or port-0 endpoint lists with `validation/schema`, always leaving `scope` unchanged on
+/// refusal. Crate-private: called by `CORE.BUS.PIPE.STAGE`.
+#[allow(dead_code)] // first production caller: CORE.BUS.PIPE.STAGE
+pub(crate) fn issue_handshake_permit<'s>(
+    def: &CommandDef,
+    endpoints: Vec<HostEndpoint>,
+    scope: &'s mut PermitScope,
+) -> Result<HandshakePermit<'s>, BusError> {
+    if scope.issued || def.side_effect != SideEffect::R0 || def.network != Network::Device {
+        return Err(policy(
+            PolicyReason::ClassForbidden,
+            &format!(
+                "{}@{} is {} (network={}); only an executing R0 command with network=device gets one handshake permit",
+                def.id,
+                def.major,
+                def.side_effect.as_str(),
+                def.network.as_str()
+            ),
+        ));
+    }
+    if endpoints.is_empty() || endpoints.len() > MAX_HANDSHAKE_ENDPOINTS {
+        return Err(schema(&format!("handshake permit requires 1 to {MAX_HANDSHAKE_ENDPOINTS} configured endpoints")));
+    }
+    if endpoints.iter().any(|e| e.port == 0) {
+        return Err(schema("driver-host endpoint port must be 1 to 65535"));
+    }
+    scope.issued = true;
+    Ok(HandshakePermit { endpoints, _scope: PhantomData })
+}
+
+/// Single-endpoint convenience constructor delegating to [`issue_handshake_permit`].
+#[allow(dead_code)] // first production caller: CORE.BUS.PIPE.STAGE
+pub(crate) fn issue_single_handshake_permit<'s>(
+    def: &CommandDef,
+    endpoint: HostEndpoint,
+    scope: &'s mut PermitScope,
+) -> Result<HandshakePermit<'s>, BusError> {
+    issue_handshake_permit(def, vec![endpoint], scope)
+}
+
+/// Test-only access to `issue_handshake_permit` for integration tests outside this crate;
+/// guarded by `permit-test-hooks` (`tests/test_hooks.rs` + CI release-tree check).
+#[cfg(feature = "permit-test-hooks")]
+#[doc(hidden)]
+pub fn issue_handshake_permit_for_tests<'s>(
+    def: &CommandDef,
+    endpoints: Vec<HostEndpoint>,
+    scope: &'s mut PermitScope,
+) -> Result<HandshakePermit<'s>, BusError> {
+    issue_handshake_permit(def, endpoints, scope)
+}
+
+/// Test-only single-endpoint convenience hook guarded by `permit-test-hooks`.
+#[cfg(feature = "permit-test-hooks")]
+#[doc(hidden)]
+pub fn issue_single_handshake_permit_for_tests<'s>(
+    def: &CommandDef,
+    endpoint: HostEndpoint,
+    scope: &'s mut PermitScope,
+) -> Result<HandshakePermit<'s>, BusError> {
+    issue_single_handshake_permit(def, endpoint, scope)
+}
+
 // ------------------------------------------------------------------ transports
 
 /// What a transport observed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendOutcome {
-    /// The destination accepted all the bytes; with the remote's receipt, untrusted.
-    Sent { receipt: Option<Untrusted<String>> },
+    /// The destination accepted all the bytes; with the remote's receipt and optional
+    /// bounded response body, both untrusted.
+    Sent { receipt: Option<Untrusted<String>>, response_body: Option<Untrusted<Vec<u8>>> },
     /// The destination already held exactly these bytes and nothing was written (a
     /// `network_root` file of the digest's name with the same content). Recorded as `sent`
     /// with `already_present: true` in the event.
@@ -1082,9 +1305,11 @@ pub enum SendOutcome {
 
 /// Sends bytes to one kind of destination. Contract: send `bytes` once to exactly the
 /// configured target of `destination` (no retry, no other host); for `https`, use the
-/// configured method, verify the server certificate, connect only to the configured host
-/// and port, and treat any redirect (3xx) as `Failed` without following it; open sockets
-/// only through `fid_net` with `permit`; stop and return `Cancelled` when `cancel` is set.
+/// configured method (`PUT`, `POST` or `GET`), verify the server certificate, connect only
+/// to the configured host and port, treat any redirect (3xx) or other non-2xx as `Failed`
+/// without following it, bound response reading to `response_limit` (failing closed if
+/// exceeded), open sockets only through `fid_net` with `permit`, and stop and return
+/// `Cancelled` when `cancel` is set.
 pub trait Transport: Send + Sync {
     fn send(
         &self,
@@ -1092,6 +1317,7 @@ pub trait Transport: Send + Sync {
         destination: &Destination,
         artifact: &Digest,
         bytes: &[u8],
+        response_limit: ResponseLimit,
         cancel: &CancelToken,
     ) -> SendOutcome;
 }
@@ -1102,6 +1328,29 @@ pub trait Transport: Send + Sync {
 pub struct Transports<'a> {
     pub network_root: Option<&'a dyn Transport>,
     pub https: Option<&'a dyn Transport>,
+}
+
+/// Owned transport handles for long-lived bus instances (`CORE.BUS.PIPE.STAGE`).
+#[derive(Clone, Default)]
+pub struct OwnedTransports {
+    pub network_root: Option<Arc<dyn Transport>>,
+    pub https: Option<Arc<dyn Transport>>,
+}
+
+impl OwnedTransports {
+    /// Borrows the configured transports for one [`EgressSender`] invocation.
+    pub fn as_borrowed(&self) -> Transports<'_> {
+        Transports { network_root: self.network_root.as_deref(), https: self.https.as_deref() }
+    }
+}
+
+impl fmt::Debug for OwnedTransports {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnedTransports")
+            .field("network_root", &self.network_root.is_some())
+            .field("https", &self.https.is_some())
+            .finish()
+    }
 }
 
 /// Writes the artifact into a `network_root` folder under the name of the digest's 64 hex
@@ -1202,6 +1451,7 @@ impl Transport for NetworkRootTransport {
         destination: &Destination,
         artifact: &Digest,
         bytes: &[u8],
+        _response_limit: ResponseLimit,
         cancel: &CancelToken,
     ) -> SendOutcome {
         let failed = |why: String| SendOutcome::Failed { reason: Untrusted::new(why) };
@@ -1235,7 +1485,7 @@ impl Transport for NetworkRootTransport {
             Ok(()) => {
                 self.tamper(&target);
                 match holds(path, name, artifact) {
-                    Ok(()) => SendOutcome::Sent { receipt: None },
+                    Ok(()) => SendOutcome::Sent { receipt: None, response_body: None },
                     Err(why) => failed(format!("the placed file does not verify; it was left as it is: {why}")),
                 }
             }
@@ -1271,19 +1521,56 @@ impl Outcome {
 }
 
 /// What one send produced: the events to commit (one [`EGRESS_EVENT`]), the command result
-/// `{outcome, bytes, remote_receipt?}`, and the request approval to commit with them.
+/// `{outcome, bytes, remote_receipt?, response_bytes?, response_digest?, response_body_b64?}`,
+/// the optional bounded untrusted response body (C6), and the request approval to commit with
+/// them.
 #[derive(Debug)]
 pub struct Sent {
     pub outcome: Outcome,
     pub events: Vec<Event>,
     pub result: CValue,
     pub request_approval: Option<Approval>,
+    pub response_body: Option<Untrusted<Vec<u8>>>,
 }
 
 /// Keeps at most [`MAX_RECEIPT_CHARS`] characters of untrusted remote text, without
 /// forbidden characters.
 fn bounded(t: &Untrusted<String>) -> String {
     t.as_untrusted().chars().filter(|c| !forbidden_in_reason(*c)).take(MAX_RECEIPT_CHARS).collect()
+}
+
+const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Pure-Rust RFC 4648 standard base64 encoder (zero external crate, zero panics).
+fn encode_base64(input: &[u8]) -> String {
+    let out_len = input.len().div_ceil(3).saturating_mul(4);
+    let mut out = Vec::with_capacity(out_len);
+    let mut chunks = input.chunks_exact(3);
+    for chunk in &mut chunks {
+        let n = ((chunk[0] as usize) << 16) | ((chunk[1] as usize) << 8) | (chunk[2] as usize);
+        out.push(B64_TABLE[(n >> 18) & 0x3f]);
+        out.push(B64_TABLE[(n >> 12) & 0x3f]);
+        out.push(B64_TABLE[(n >> 6) & 0x3f]);
+        out.push(B64_TABLE[n & 0x3f]);
+    }
+    match chunks.remainder() {
+        [a] => {
+            let n = (*a as usize) << 16;
+            out.push(B64_TABLE[(n >> 18) & 0x3f]);
+            out.push(B64_TABLE[(n >> 12) & 0x3f]);
+            out.push(b'=');
+            out.push(b'=');
+        }
+        [a, b] => {
+            let n = ((*a as usize) << 16) | ((*b as usize) << 8);
+            out.push(B64_TABLE[(n >> 18) & 0x3f]);
+            out.push(B64_TABLE[(n >> 12) & 0x3f]);
+            out.push(B64_TABLE[(n >> 6) & 0x3f]);
+            out.push(b'=');
+        }
+        _ => {}
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Sends cleared egresses.
@@ -1325,25 +1612,12 @@ impl<'a> EgressSender<'a> {
         Ok(bytes)
     }
 
-    /// Sends a cleared egress under `permit` (REQ-001, REQ-006): `class_forbidden` unless
-    /// the permit is for X1; `no_approval` unless `ctx`'s principal is the approving human;
-    /// `bad_destination` if the destination is no longer in `current` (the setting as read
-    /// now) and `no_approval` if its configuration digest changed since the approval;
-    /// `bad_destination` when this build has no transport for the kind; `bad_artifact`
-    /// when the artifact is missing, larger than one blob, does not verify, does not hash to
-    /// the approved digest, or is a chunk manifest. Nothing is
-    /// sent on any of these. Then the transport is called exactly once (not at all when
-    /// cancellation was already requested) and the outcome is recorded.
-    pub fn send(
+    fn prepare(
         &self,
-        cleared: Cleared,
+        cleared: &Cleared,
         current: &Destinations,
-        permit: &NetPermit<'_>,
         ctx: &HandlerCtx,
-    ) -> Result<Sent, BusError> {
-        if permit.class() != SideEffect::X1 {
-            return Err(policy(PolicyReason::ClassForbidden, "egress needs a permit issued for X1"));
-        }
+    ) -> Result<(&'a dyn Transport, Vec<u8>), BusError> {
         if ctx.principal().reference() != cleared.principal.reference() {
             return Err(no_approval("the executing principal is not the approving human"));
         }
@@ -1361,18 +1635,24 @@ impl<'a> EgressSender<'a> {
             )));
         };
         let bytes = self.load(&cleared.artifact)?;
-        let observed = if ctx.cancel().is_cancelled() {
-            SendOutcome::Cancelled
-        } else {
-            transport.send(permit, &cleared.destination, &cleared.artifact, &bytes, ctx.cancel())
-        };
-        let size = bytes.len() as f64; // at most CHUNK_SIZE, exact
-        let (outcome, receipt, failure, already_present) = match &observed {
-            SendOutcome::Sent { receipt } => (Outcome::Sent, receipt.as_ref().map(bounded), None, false),
-            SendOutcome::AlreadyPresent => (Outcome::Sent, None, None, true),
-            SendOutcome::Failed { reason } => (Outcome::Failed, None, Some(bounded(reason)), false),
-            SendOutcome::Cancelled => (Outcome::Cancelled, None, None, false),
-        };
+        if matches!(cleared.destination.kind, DestinationKind::Https { method: HttpMethod::Get, .. })
+            && !bytes.is_empty()
+        {
+            return Err(bad_artifact("GET egress destination requires an empty artifact"));
+        }
+        Ok((transport, bytes))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_sent(
+        cleared: Cleared,
+        size: f64,
+        outcome: Outcome,
+        receipt: Option<String>,
+        response_body: Option<Untrusted<Vec<u8>>>,
+        failure: Option<String>,
+        already_present: bool,
+    ) -> Result<Sent, BusError> {
         let mut body = BTreeMap::new();
         // Distinct from a write: `true` only when the destination already held exactly these
         // bytes and nothing was written (outcome `sent`).
@@ -1396,14 +1676,91 @@ impl<'a> EgressSender<'a> {
         if let Some(a) = &cleared.request {
             body.insert("request".to_string(), text(&a.request().to_string()));
         }
-        let event = Event::new(EventType::new(EGRESS_EVENT)?, CValue::Obj(body));
         let mut result = BTreeMap::new();
         result.insert("outcome".to_string(), text(outcome.as_str()));
         result.insert("bytes".to_string(), CValue::Num(size));
         if let Some(r) = receipt {
             result.insert("remote_receipt".to_string(), CValue::Str(r));
         }
-        Ok(Sent { outcome, events: vec![event], result: CValue::Obj(result), request_approval: cleared.request })
+        if let Some(ref resp) = response_body {
+            let raw = resp.as_untrusted();
+            let resp_len = raw.len() as f64;
+            let resp_digest = Digest::from_bytes(fid_canon::digest_bytes(raw).0);
+            // Journal records ONLY size and digest, never raw response payload bytes (D-059 §2.4).
+            body.insert("response_bytes".to_string(), CValue::Num(resp_len));
+            body.insert("response_digest".to_string(), text(resp_digest.as_str()));
+            result.insert("response_bytes".to_string(), CValue::Num(resp_len));
+            result.insert("response_digest".to_string(), text(resp_digest.as_str()));
+            result.insert("response_body_b64".to_string(), CValue::Str(encode_base64(raw)));
+        }
+        let event = Event::new(EventType::new(EGRESS_EVENT)?, CValue::Obj(body));
+        Ok(Sent {
+            outcome,
+            events: vec![event],
+            result: CValue::Obj(result),
+            request_approval: cleared.request,
+            response_body,
+        })
+    }
+
+    /// Validates a cleared egress and constructs its would-be `EgressSend` event without
+    /// requiring a [`NetPermit`] or invoking any transport (`CORE.BUS.PIPE.STAGE` dry-run).
+    pub fn dry_run(&self, cleared: Cleared, current: &Destinations, ctx: &HandlerCtx) -> Result<Sent, BusError> {
+        let (_transport, bytes) = self.prepare(&cleared, current, ctx)?;
+        let size = bytes.len() as f64;
+        Self::build_sent(cleared, size, Outcome::Sent, None, None, None, false)
+    }
+
+    /// Sends a cleared egress under `permit` (REQ-001, REQ-006, REQ-009): `class_forbidden`
+    /// unless the permit is for X1; `no_approval` unless `ctx`'s principal is the approving
+    /// human; `bad_destination` if the destination is no longer in `current` (the setting as
+    /// read now) and `no_approval` if its configuration digest changed since the approval;
+    /// `bad_destination` when this build has no transport for the kind; `bad_artifact` when
+    /// the artifact is missing, larger than one blob, does not verify, does not hash to the
+    /// approved digest, is a chunk manifest, or is non-empty on a `GET` destination. Nothing
+    /// is sent on any of these. Then the transport is called exactly once (not at all when
+    /// cancellation was already requested) and the outcome is recorded.
+    pub fn send(
+        &self,
+        cleared: Cleared,
+        current: &Destinations,
+        permit: &NetPermit<'_>,
+        ctx: &HandlerCtx,
+    ) -> Result<Sent, BusError> {
+        if permit.class() != SideEffect::X1 {
+            return Err(policy(PolicyReason::ClassForbidden, "egress needs a permit issued for X1"));
+        }
+        let (transport, bytes) = self.prepare(&cleared, current, ctx)?;
+        let observed = if ctx.cancel().is_cancelled() {
+            SendOutcome::Cancelled
+        } else {
+            transport.send(
+                permit,
+                &cleared.destination,
+                &cleared.artifact,
+                &bytes,
+                cleared.max_response_bytes,
+                ctx.cancel(),
+            )
+        };
+        let size = bytes.len() as f64; // at most CHUNK_SIZE, exact
+        let max_resp = cleared.max_response_bytes.bytes();
+        let (outcome, receipt, response_body, failure, already_present) = match observed {
+            SendOutcome::Sent { receipt, response_body } => match response_body {
+                Some(ref body) if body.as_untrusted().len() > max_resp => (
+                    Outcome::Failed,
+                    None,
+                    None,
+                    Some(format!("response body exceeded limit of {max_resp} bytes")),
+                    false,
+                ),
+                other => (Outcome::Sent, receipt.as_ref().map(bounded), other, None, false),
+            },
+            SendOutcome::AlreadyPresent => (Outcome::Sent, None, None, None, true),
+            SendOutcome::Failed { reason } => (Outcome::Failed, None, None, Some(bounded(&reason)), false),
+            SendOutcome::Cancelled => (Outcome::Cancelled, None, None, None, false),
+        };
+        Self::build_sent(cleared, size, outcome, receipt, response_body, failure, already_present)
     }
 }
 
@@ -1447,6 +1804,16 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ]),
             ),
             (
+                "max_response_bytes",
+                obj([
+                    ("type", text("integer")),
+                    ("minimum", CValue::Num(0.0)),
+                    ("maximum", CValue::Num(MAX_RESPONSE_BYTES as f64)),
+                    ("default", CValue::Num(MAX_RESPONSE_BYTES as f64)),
+                    ("description", text("Optional cap on the untrusted response body, in bytes (0 to 1048576).")),
+                ]),
+            ),
+            (
                 "note",
                 obj([
                     ("type", text("string")),
@@ -1470,6 +1837,32 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     ("maxLength", CValue::Num(500.0)),
                     ("x-untrusted", CValue::Bool(true)),
                     ("description", text("What the destination returned, untrusted text.")),
+                ]),
+            ),
+            (
+                "response_bytes",
+                obj([
+                    ("type", text("integer")),
+                    ("minimum", CValue::Num(0.0)),
+                    ("maximum", CValue::Num(MAX_RESPONSE_BYTES as f64)),
+                    ("description", text("Size of the untrusted response body, in bytes.")),
+                ]),
+            ),
+            (
+                "response_digest",
+                obj([
+                    ("type", text("string")),
+                    ("pattern", text(Digest::PATTERN)),
+                    ("description", text("SHA-256 digest of the untrusted response body.")),
+                ]),
+            ),
+            (
+                "response_body_b64",
+                obj([
+                    ("type", text("string")),
+                    ("maxLength", CValue::Num(MAX_RESPONSE_B64_CHARS as f64)),
+                    ("x-untrusted", CValue::Bool(true)),
+                    ("description", text("Untrusted response body, RFC 4648 base64 encoded.")),
                 ]),
             ),
         ]),

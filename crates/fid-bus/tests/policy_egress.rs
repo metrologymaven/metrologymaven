@@ -11,10 +11,14 @@
 use fid_bus::error::{BusError, Code};
 use fid_bus::handler::{CancelSource, CancelToken, Event, HandlerCtx, ValidParams};
 use fid_bus::policy::egress::{
-    authorise, check_root_path, command_defs, issue_permit_for_tests, ApprovalDialog, Destination, DestinationId,
-    Destinations, EgressApproval, EgressDecision, EgressPrompt, EgressSender, HttpsUrl, NetworkRootTransport, Outcome,
-    PermitScope, SendOutcome, Sent, Transport, Transports, APPROVAL_MAX_AGE, DESTINATIONS_KEY, EGRESS_EVENT,
-    MAX_NOTE_CHARS, MAX_RECEIPT_CHARS, SEND_COMMAND,
+    authorise, check_root_path, command_defs, issue_handshake_permit_for_tests, issue_permit_for_tests,
+    issue_single_handshake_permit_for_tests, permits_network, ApprovalDialog, Destination, DestinationId, Destinations,
+    DestinationsError, DestinationsSource, EgressApproval, EgressDecision, EgressPrompt, EgressSender, HandshakePermit,
+    HostEndpoint, HostIp, HttpMethod, HttpsUrl, MachineDestinations, NetworkRootTransport, Outcome, OwnedTransports,
+    PermitScope, ResponseLimit, SendOutcome, SendParams, Sent, Transport, Transports, APPROVAL_MAX_AGE,
+    DESTINATIONS_KEY, EGRESS_EVENT, EMPTY_ARTIFACT_DIGEST, MAX_HANDSHAKE_ENDPOINTS, MAX_HANDSHAKE_READ_BYTES,
+    MAX_HANDSHAKE_TIMEOUT, MAX_HANDSHAKE_WRITE_BYTES, MAX_NOTE_CHARS, MAX_RECEIPT_CHARS, MAX_RESPONSE_B64_CHARS,
+    MAX_RESPONSE_BYTES, SEND_COMMAND,
 };
 use fid_bus::policy::projection::{EntryOrigin, RecordContext, RequestBook, RequestId, RequestState};
 use fid_bus::principal::{
@@ -29,11 +33,10 @@ use fid_store::cas::{BlobStore, PutOpts};
 use fid_store::settings::check::validate_value;
 use fid_store::settings::{FileStore, Scope, Sources};
 use fid_types::{CommandId, Digest};
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 type Obj = BTreeMap<String, CValue>;
@@ -137,7 +140,7 @@ fn channel(table: &mut SessionTable, kind: ChannelKind, subject: &str) -> TestCh
 /// An approval dialog that answers with a fixed outcome and records what it showed.
 struct Dialog {
     answer: PresenceOutcome,
-    shown: RefCell<Vec<EgressPrompt>>,
+    shown: Mutex<Vec<EgressPrompt>>,
 }
 
 impl Dialog {
@@ -147,19 +150,19 @@ impl Dialog {
                 os_user: OsUser::new(user).unwrap(),
                 method: ConfirmMethod::GuiPrompt,
             },
-            shown: RefCell::new(Vec::new()),
+            shown: Mutex::new(Vec::new()),
         }
     }
 
     fn answering(answer: PresenceOutcome) -> Dialog {
-        Dialog { answer, shown: RefCell::new(Vec::new()) }
+        Dialog { answer, shown: Mutex::new(Vec::new()) }
     }
 }
 
 impl ApprovalDialog for Dialog {
     fn confirm(&self, prompt: &EgressPrompt, deadline: Duration) -> PresenceOutcome {
         assert!(deadline > Duration::ZERO);
-        self.shown.borrow_mut().push(prompt.clone());
+        self.shown.lock().unwrap().push(prompt.clone());
         self.answer.clone()
     }
 }
@@ -212,7 +215,7 @@ fn rid(n: u8) -> RequestId {
 /// An in-process stand-in for an `https` endpoint: records every send and answers with a
 /// fixed outcome.
 struct Recorder {
-    sends: Mutex<Vec<(String, Vec<u8>)>>,
+    sends: Mutex<Vec<(String, Vec<u8>, ResponseLimit)>>,
     answer: SendOutcome,
 }
 
@@ -222,7 +225,7 @@ impl Recorder {
     }
 
     fn ok() -> Recorder {
-        Recorder::new(SendOutcome::Sent { receipt: Some(Untrusted::new("stored as 42".into())) })
+        Recorder::new(SendOutcome::Sent { receipt: Some(Untrusted::new("stored as 42".into())), response_body: None })
     }
 
     fn count(&self) -> usize {
@@ -230,7 +233,11 @@ impl Recorder {
     }
 
     fn received(&self) -> Vec<(String, Vec<u8>)> {
-        self.sends.lock().unwrap().clone()
+        self.sends.lock().unwrap().iter().map(|(t, b, _)| (t.clone(), b.clone())).collect()
+    }
+
+    fn limits(&self) -> Vec<ResponseLimit> {
+        self.sends.lock().unwrap().iter().map(|(_, _, l)| *l).collect()
     }
 }
 
@@ -241,10 +248,11 @@ impl Transport for Recorder {
         destination: &Destination,
         _artifact: &Digest,
         bytes: &[u8],
+        response_limit: ResponseLimit,
         _cancel: &CancelToken,
     ) -> SendOutcome {
         assert_eq!(permit.class(), fid_types::SideEffect::X1);
-        self.sends.lock().unwrap().push((destination.target(), bytes.to_vec()));
+        self.sends.lock().unwrap().push((destination.target(), bytes.to_vec(), response_limit));
         self.answer.clone()
     }
 }
@@ -500,7 +508,7 @@ fn configuration_digests_match_python() {
         assert_eq!(got.digest().as_str(), st(o, "digest"));
         checked += 1;
     }
-    assert_eq!(checked, 2, "the https case and the root case of this platform");
+    assert_eq!(checked, 3, "the https PUT and GET cases and the root case of this platform");
 }
 
 #[test]
@@ -519,14 +527,14 @@ fn the_definition_is_x1_request_only_and_observed() {
 
 /// AC-1 (the bus part): a GUI human confirms the dialog; the endpoint receives exactly the
 /// bytes whose SHA-256 is the digest, once; the entry records digest, size, destination and
-/// `sent`. The endpoint is the in-process recorder (the TLS transport is not in this build).
+/// `sent`. The endpoint is the in-process recorder (the TLS transport lives in `fid-net`).
 #[test]
 fn ac1_a_gui_human_with_the_dialog_confirmed_sends_the_exact_bytes_once() {
     let mut w = World::new();
     let alice = w.channel(ChannelKind::Gui, "alice");
     let dialog = Dialog::confirm_as("alice");
     let consent = EgressApproval::ask(&w.table, &alice, &dialog, &mut Clock, w.digest, w.dest("upload")).unwrap();
-    let shown = dialog.shown.borrow().clone();
+    let shown = dialog.shown.lock().unwrap().clone();
     assert_eq!(shown.len(), 1);
     assert_eq!((shown[0].artifact, shown[0].destination.as_str()), (w.digest, "upload"));
     assert_eq!((shown[0].kind, shown[0].target.as_str(), shown[0].method), ("https", UPLOAD_URL, Some("PUT")));
@@ -759,7 +767,7 @@ fn the_dialog_gives_an_approval_only_to_the_confirming_human() {
         let ch = w.channel(kind, who);
         let d = Dialog::confirm_as(who);
         assert_err(EgressApproval::ask(&w.table, &ch, &d, &mut Clock, w.digest, &dest), Code::Policy, "no_approval");
-        assert!(d.shown.borrow().is_empty(), "{kind:?}: the dialog is not even shown");
+        assert!(d.shown.lock().unwrap().is_empty(), "{kind:?}: the dialog is not even shown");
     }
 }
 
@@ -905,7 +913,8 @@ fn a_failed_send_is_recorded_and_never_retried() {
     assert!(!failure.contains('\u{202e}'));
     check_schemas(&p, &sent);
 
-    let long = Recorder::new(SendOutcome::Sent { receipt: Some(Untrusted::new("r".repeat(5000))) });
+    let long =
+        Recorder::new(SendOutcome::Sent { receipt: Some(Untrusted::new("r".repeat(5000))), response_body: None });
     let consent = w.approval(&alice, w.digest, "upload");
     let sent =
         w.send(&alice, w.authorise(&alice, &p, None, Some(consent)).unwrap(), https(&long), CancelToken::never());
@@ -1060,7 +1069,7 @@ fn transport_send_with_deadline(share: &Path, t: NetworkRootTransport, digest: D
         let mut scope = PermitScope::new();
         let permit = issue_permit_for_tests(&d, &mut scope).unwrap();
         let dest = destinations.lookup("lab-share").unwrap();
-        let _ = tx.send(t.send(&permit, dest, &digest, &bytes, &CancelToken::never()));
+        let _ = tx.send(t.send(&permit, dest, &digest, &bytes, ResponseLimit::default(), &CancelToken::never()));
     });
     rx.recv_timeout(Duration::from_secs(30)).expect("the network_root send blocked")
 }
@@ -1252,4 +1261,381 @@ fn network_root_paths_are_checked() {
         checked += 1;
     }
     assert!(checked >= 20);
+}
+
+// ------------------------------------------------------------------ D-059: GET, bounded responses & base64
+
+fn get_destinations_value(share: &Path, url: &str) -> CValue {
+    let mut lab = Obj::new();
+    lab.insert("id".into(), CValue::Str("lab-share".into()));
+    lab.insert("kind".into(), CValue::Str("network_root".into()));
+    lab.insert("path".into(), CValue::Str(share.to_string_lossy().into_owned()));
+    let mut fetch = Obj::new();
+    fetch.insert("id".into(), CValue::Str("fetch".into()));
+    fetch.insert("kind".into(), CValue::Str("https".into()));
+    fetch.insert("url".into(), CValue::Str(url.into()));
+    fetch.insert("method".into(), CValue::Str("GET".into()));
+    CValue::Arr(vec![CValue::Obj(lab), CValue::Obj(fetch)])
+}
+
+/// Pure test decoder for RFC 4648 standard base64 to independently round-trip `response_body_b64`.
+fn decode_base64(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    assert_eq!(bytes.len() % 4, 0, "base64 length must be a multiple of 4");
+    let val = |b: u8| -> u8 {
+        match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            other => panic!("unexpected base64 byte {other}"),
+        }
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes.chunks_exact(4) {
+        let a = val(chunk[0]);
+        let b = val(chunk[1]);
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]);
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]);
+                out.push((c << 6) | d);
+            }
+        } else {
+            assert_eq!(chunk[3], b'=');
+        }
+    }
+    out
+}
+
+#[test]
+fn d059_empty_artifact_digest_and_constants_match_spec() {
+    assert_eq!(Digest::from_bytes(fid_canon::digest_bytes(b"").0).as_str(), EMPTY_ARTIFACT_DIGEST);
+    assert_eq!(MAX_RESPONSE_BYTES, 1_048_576);
+    assert_eq!(MAX_RESPONSE_B64_CHARS, 1_398_104);
+    assert_eq!(MAX_RESPONSE_BYTES.div_ceil(3) * 4, MAX_RESPONSE_B64_CHARS);
+    assert_eq!(MAX_HANDSHAKE_ENDPOINTS, 64);
+    assert_eq!(MAX_HANDSHAKE_WRITE_BYTES, 4 * 1024);
+    assert_eq!(MAX_HANDSHAKE_READ_BYTES, 64 * 1024);
+    assert_eq!(MAX_HANDSHAKE_TIMEOUT, Duration::from_secs(5));
+}
+
+#[test]
+fn d059_max_response_bytes_schema_and_response_limit() {
+    assert_eq!(ResponseLimit::default().bytes(), MAX_RESPONSE_BYTES);
+    assert_eq!(ResponseLimit::new(0).unwrap().bytes(), 0);
+    assert_eq!(ResponseLimit::new(MAX_RESPONSE_BYTES).unwrap().bytes(), MAX_RESPONSE_BYTES);
+    assert_err(ResponseLimit::new(MAX_RESPONSE_BYTES + 1), Code::Validation, "schema");
+
+    let mut w = World::new();
+    let alice = w.channel(ChannelKind::Gui, "alice");
+    let d = w.digest;
+
+    for ok_limit in [0usize, 1, 750_000, MAX_RESPONSE_BYTES] {
+        let p = json(&format!(r#"{{"artifact":"{d}","destination":"upload","max_response_bytes":{ok_limit}}}"#));
+        let parsed = SendParams::parse(&p).unwrap();
+        assert_eq!(parsed.max_response_bytes().bytes(), ok_limit);
+        let consent = w.approval(&alice, d, "upload");
+        let EgressDecision::Send(cleared) = w.authorise(&alice, &p, None, Some(consent)).unwrap() else { panic!() };
+        assert_eq!(cleared.max_response_bytes().bytes(), ok_limit);
+        validate_value(&def().params_schema, &p).unwrap();
+    }
+
+    // Omitting max_response_bytes defaults to MAX_RESPONSE_BYTES (1 MiB).
+    let omitted = params(&d, "upload");
+    assert_eq!(SendParams::parse(&omitted).unwrap().max_response_bytes().bytes(), MAX_RESPONSE_BYTES);
+
+    // Out-of-range, negative, fractional, or non-integer values are validation/schema.
+    for bad in ["-1", "1.5", "1048577", r#""1024""#, "true", "null", "[]"] {
+        let p = json(&format!(r#"{{"artifact":"{d}","destination":"upload","max_response_bytes":{bad}}}"#));
+        assert_err(SendParams::parse(&p), Code::Validation, "schema");
+        let consent = w.approval(&alice, d, "upload");
+        assert_err(w.authorise(&alice, &p, None, Some(consent)), Code::Validation, "schema");
+    }
+
+    // Verify `max_response_bytes` schema property carries `default: 1048576` (provably Additive).
+    let schema = def().params_schema;
+    let props = obj(obj(&schema).get("properties").unwrap());
+    let mrb = obj(props.get("max_response_bytes").unwrap());
+    assert_eq!(num(mrb, "minimum"), 0.0);
+    assert_eq!(num(mrb, "maximum"), MAX_RESPONSE_BYTES as f64);
+    assert_eq!(num(mrb, "default"), MAX_RESPONSE_BYTES as f64);
+}
+
+#[test]
+fn d059_get_accepts_only_empty_artifact_and_refuses_non_empty_before_transport() {
+    let mut w = World::new();
+    w.destinations =
+        Destinations::from_value(&get_destinations_value(&w.share.0, "https://upload.example.org/manifest")).unwrap();
+    assert!(matches!(w.dest("fetch").kind(), fid_bus::DestinationKind::Https { method: HttpMethod::Get, .. }));
+    let empty_digest = w.store.put_bytes(b"", PutOpts::default()).unwrap().digest();
+    assert_eq!(empty_digest.as_str(), EMPTY_ARTIFACT_DIGEST);
+
+    let alice = w.channel(ChannelKind::Gui, "alice");
+    let r = Recorder::new(SendOutcome::Sent {
+        receipt: None,
+        response_body: Some(Untrusted::new(b"release-manifest".to_vec())),
+    });
+
+    // Non-empty staged artifact on GET -> validation/bad_artifact BEFORE calling transport!
+    let bad_p = params(&w.digest, "fetch");
+    let consent = w.approval(&alice, w.digest, "fetch");
+    let decision = w.authorise(&alice, &bad_p, None, Some(consent)).unwrap();
+    assert_err(w.send(&alice, decision, https(&r), CancelToken::never()), Code::Validation, "bad_artifact");
+    assert_eq!(r.count(), 0, "GET refusal must happen before transport.send");
+
+    // Empty staged artifact on GET succeeds and returns exact Untrusted<Vec<u8>> body.
+    let ok_p = json(&format!(r#"{{"artifact":"{empty_digest}","destination":"fetch","max_response_bytes":64}}"#));
+    let consent = w.approval(&alice, empty_digest, "fetch");
+    let decision = w.authorise(&alice, &ok_p, None, Some(consent)).unwrap();
+    let sent = w.send(&alice, decision, https(&r), CancelToken::never()).unwrap();
+    assert_eq!(r.count(), 1);
+    assert_eq!(r.received()[0].1, b"");
+    assert_eq!(r.limits(), vec![ResponseLimit::new(64).unwrap()]);
+    assert_eq!(sent.outcome, Outcome::Sent);
+    assert_eq!(sent.response_body.as_ref().unwrap().as_untrusted(), b"release-manifest");
+
+    // Journal event records ONLY response_bytes and response_digest (NEVER raw payload / b64).
+    let ev = event_body(&sent);
+    let expected_digest = Digest::from_bytes(fid_canon::digest_bytes(b"release-manifest").0);
+    assert_eq!(num(ev, "response_bytes"), 16.0);
+    assert_eq!(st(ev, "response_digest"), expected_digest.as_str());
+    assert!(ev.get("response_body_b64").is_none(), "journal must never hold raw/b64 response body");
+
+    // Result JSON holds response_bytes, response_digest, and exact RFC 4648 response_body_b64.
+    let res = obj(&sent.result);
+    assert_eq!(num(res, "response_bytes"), 16.0);
+    assert_eq!(st(res, "response_digest"), expected_digest.as_str());
+    assert_eq!(decode_base64(st(res, "response_body_b64")), b"release-manifest");
+    check_schemas(&ok_p, &sent);
+}
+
+#[test]
+fn d059_base64_rfc4648_vectors_and_full_1mib_response_cap_and_overflow_backstop() {
+    let mut w = World::new();
+    let alice = w.channel(ChannelKind::Gui, "alice");
+    let p = params(&w.digest, "upload");
+
+    // RFC 4648 §10 test vectors + all 256 byte values.
+    let vectors: [(&[u8], &str); 7] = [
+        (b"", ""),
+        (b"f", "Zg=="),
+        (b"fo", "Zm8="),
+        (b"foo", "Zm9v"),
+        (b"foob", "Zm9vYg=="),
+        (b"fooba", "Zm9vYmE="),
+        (b"foobar", "Zm9vYmFy"),
+    ];
+    for (raw, expected_b64) in vectors {
+        let r = Recorder::new(SendOutcome::Sent { receipt: None, response_body: Some(Untrusted::new(raw.to_vec())) });
+        let consent = w.approval(&alice, w.digest, "upload");
+        let sent = w
+            .send(&alice, w.authorise(&alice, &p, None, Some(consent)).unwrap(), https(&r), CancelToken::never())
+            .unwrap();
+        assert_eq!(sent.outcome, Outcome::Sent);
+        assert_eq!(st(obj(&sent.result), "response_body_b64"), expected_b64);
+        assert!(event_body(&sent).get("response_body_b64").is_none());
+        check_schemas(&p, &sent);
+    }
+
+    // Full 1 MiB (1_048_576 bytes) response -> exact 1_398_104-char base64, passes schema.
+    let full_1mib: Vec<u8> = (0..MAX_RESPONSE_BYTES).map(|i| (i % 256) as u8).collect();
+    let r = Recorder::new(SendOutcome::Sent { receipt: None, response_body: Some(Untrusted::new(full_1mib.clone())) });
+    let consent = w.approval(&alice, w.digest, "upload");
+    let sent =
+        w.send(&alice, w.authorise(&alice, &p, None, Some(consent)).unwrap(), https(&r), CancelToken::never()).unwrap();
+    assert_eq!(sent.outcome, Outcome::Sent);
+    assert_eq!(sent.response_body.as_ref().unwrap().as_untrusted().len(), MAX_RESPONSE_BYTES);
+    let b64 = st(obj(&sent.result), "response_body_b64");
+    assert_eq!(b64.len(), MAX_RESPONSE_B64_CHARS);
+    assert_eq!(decode_base64(b64), full_1mib);
+    let ev = event_body(&sent);
+    assert_eq!(num(ev, "response_bytes"), MAX_RESPONSE_BYTES as f64);
+    assert_eq!(st(ev, "response_digest"), Digest::from_bytes(fid_canon::digest_bytes(&full_1mib).0).as_str());
+    assert!(ev.get("response_body_b64").is_none());
+    check_schemas(&p, &sent);
+
+    // Defense-in-depth backstop: buggy transport returning limit + 1 bytes -> Failed, partial bytes discarded!
+    let p_small = json(&format!(r#"{{"artifact":"{}","destination":"upload","max_response_bytes":16}}"#, w.digest));
+    let buggy = Recorder::new(SendOutcome::Sent {
+        receipt: Some(Untrusted::new("ignored".into())),
+        response_body: Some(Untrusted::new(vec![b'x'; 17])),
+    });
+    let consent = w.approval(&alice, w.digest, "upload");
+    let sent = w
+        .send(&alice, w.authorise(&alice, &p_small, None, Some(consent)).unwrap(), https(&buggy), CancelToken::never())
+        .unwrap();
+    assert_eq!(sent.outcome, Outcome::Failed);
+    assert!(sent.response_body.is_none(), "oversized partial response must be discarded");
+    let ev = event_body(&sent);
+    assert_eq!(st(ev, "outcome"), "failed");
+    assert!(st(ev, "failure").contains("16"));
+    assert!(ev.get("response_bytes").is_none());
+    assert!(ev.get("response_digest").is_none());
+    assert!(obj(&sent.result).get("response_body_b64").is_none());
+    check_schemas(&p_small, &sent);
+}
+
+// ------------------------------------------------------------------ D-059: HandshakePermit
+
+fn probe_def(class: &str, network: &str) -> CommandDef {
+    let projection = match class {
+        "M1" | "S1" | "A0" => "never",
+        "W3" | "X1" | "D1" => "request_only",
+        _ => "exposed",
+    };
+    let text = format!(
+        r#"{{"id":"test.handshake_probe","major":1,"title":"Handshake probe","description":"Synthetic.",
+        "params_schema":{{"type":"object"}},"result_schema":{{"type":"object"}},
+        "side_effect":"{class}","mcp_projection":"{projection}","determinism":"N","idempotency":"none",
+        "fs_effect":"none","undo":"not_undoable","preconditions":[],"effects":[],"algorithms":[],
+        "exposure":["cli"],"lifecycle":{{"state":"active","since":"2026-11-20"}},"human_only":false,
+        "network":"{network}","web":"available","cli_bare":false}}"#
+    );
+    CommandDef::from_value(parse(text.as_bytes()).unwrap()).unwrap()
+}
+
+#[test]
+fn d059_handshake_permit_enforces_r0_device_allowlist_and_single_issue() {
+    assert!(!permits_network(fid_types::SideEffect::R0), "permits_network(R0) must stay false");
+
+    // Port 0 rejected.
+    assert_err(HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), 0), Code::Validation, "schema");
+    assert_err(HostEndpoint::new(HostIp::V6([0; 16]), 0), Code::Validation, "schema");
+
+    let ep1 = HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), 5001).unwrap();
+    let ep2 = HostEndpoint::new(HostIp::V6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), 5002).unwrap();
+    let other = HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), 5003).unwrap();
+    assert_eq!(ep1.ip(), HostIp::V4([127, 0, 0, 1]));
+    assert_eq!(ep1.port(), 5001);
+
+    let r0_dev = probe_def("R0", "device");
+
+    // Non-(R0 && device) combinations refused with policy/class_forbidden, leaving scope unchanged.
+    for (cls, net) in [
+        ("R0", "none"),
+        ("R0", "egress"),
+        ("R1", "device"),
+        ("W2", "device"),
+        ("X1", "egress"),
+        ("X1", "device"),
+        ("D1", "device"),
+        ("I1", "device"),
+    ] {
+        let d = probe_def(cls, net);
+        let mut scope = PermitScope::new();
+        assert_err(issue_handshake_permit_for_tests(&d, vec![ep1], &mut scope), Code::Policy, "class_forbidden");
+        assert!(!scope.issued(), "{cls}/{net}: refused issuance must leave scope unchanged");
+    }
+
+    // Empty and >64 allowlists refused with validation/schema, leaving scope unchanged.
+    let mut scope = PermitScope::new();
+    assert_err(issue_handshake_permit_for_tests(&r0_dev, vec![], &mut scope), Code::Validation, "schema");
+    assert!(!scope.issued());
+    let too_many: Vec<HostEndpoint> = (1..=(MAX_HANDSHAKE_ENDPOINTS as u16 + 1))
+        .map(|p| HostEndpoint::new(HostIp::V4([10, 0, 0, 1]), p).unwrap())
+        .collect();
+    assert_err(issue_handshake_permit_for_tests(&r0_dev, too_many, &mut scope), Code::Validation, "schema");
+    assert!(!scope.issued());
+
+    // Exact max 64 endpoints accepted.
+    let max_eps: Vec<HostEndpoint> = (1..=(MAX_HANDSHAKE_ENDPOINTS as u16))
+        .map(|p| HostEndpoint::new(HostIp::V4([10, 0, 0, 1]), p).unwrap())
+        .collect();
+    {
+        let p: HandshakePermit<'_> = issue_handshake_permit_for_tests(&r0_dev, max_eps.clone(), &mut scope).unwrap();
+        assert_eq!(p.endpoints().len(), MAX_HANDSHAKE_ENDPOINTS);
+        assert!(p.allows(max_eps[0]));
+        assert!(p.allows(max_eps[MAX_HANDSHAKE_ENDPOINTS - 1]));
+        assert!(!p.allows(other));
+        assert_eq!(format!("{p:?}"), "HandshakePermit { endpoints: 64 }");
+    }
+    assert!(scope.issued());
+    // Second issuance on same scope refused (both handshake and net permit).
+    assert_err(issue_handshake_permit_for_tests(&r0_dev, vec![ep1], &mut scope), Code::Policy, "class_forbidden");
+    assert_err(issue_permit_for_tests(&probe_def("X1", "egress"), &mut scope), Code::Policy, "class_forbidden");
+
+    // Multi-endpoint & single-endpoint convenience constructor.
+    let mut scope2 = PermitScope::new();
+    let p2 = issue_handshake_permit_for_tests(&r0_dev, vec![ep1, ep2], &mut scope2).unwrap();
+    assert!(p2.allows(ep1) && p2.allows(ep2) && !p2.allows(other));
+
+    let mut scope3 = PermitScope::new();
+    let p3 = issue_single_handshake_permit_for_tests(&r0_dev, ep1, &mut scope3).unwrap();
+    assert_eq!(p3.endpoints(), &[ep1]);
+    assert!(p3.allows(ep1) && !p3.allows(ep2));
+}
+
+// ------------------------------------------------------------------ M13c pipeline ergonomics
+
+#[test]
+fn m13c_ergonomics_send_sync_destinations_source_owned_transports_and_dry_run() {
+    fn assert_send_sync<T: Send + Sync + ?Sized>() {}
+    assert_send_sync::<dyn ApprovalDialog>();
+    assert_send_sync::<dyn DestinationsSource>();
+    assert_send_sync::<MachineDestinations>();
+    assert_send_sync::<OwnedTransports>();
+
+    // DestinationsSource + MachineDestinations + DestinationsError re-export.
+    struct StaticSource(Result<Destinations, DestinationsError>);
+    impl DestinationsSource for StaticSource {
+        fn load(&self) -> Result<Destinations, DestinationsError> {
+            self.0.clone()
+        }
+    }
+    let mut w = World::new();
+    let src: Arc<dyn DestinationsSource> = Arc::new(StaticSource(Ok(w.destinations.clone())));
+    assert_eq!(src.load().unwrap().len(), 2);
+    let _machine_res = MachineDestinations.load();
+
+    // OwnedTransports -> Transports<'_> + EgressSender::dry_run (no NetPermit, zero transport calls!).
+    let r = Arc::new(Recorder::ok());
+    let owned = OwnedTransports {
+        network_root: Some(Arc::new(NetworkRootTransport::new())),
+        https: Some(Arc::clone(&r) as Arc<dyn Transport>),
+    };
+    assert!(format!("{owned:?}").contains("https: true"));
+
+    let alice = w.channel(ChannelKind::Gui, "alice");
+    let bob = w.channel(ChannelKind::Gui, "bob");
+    let p = params(&w.digest, "upload");
+    let consent = w.approval(&alice, w.digest, "upload");
+    let EgressDecision::Send(cleared) = w.authorise(&alice, &p, None, Some(consent)).unwrap() else { panic!() };
+    let ctx = HandlerCtx::derive(&w.table, &alice, 0, CancelToken::never()).unwrap();
+    let sender = EgressSender::new(&w.store, owned.as_borrowed());
+    let dry = sender.dry_run(*cleared, &w.destinations, &ctx).unwrap();
+    assert_eq!(dry.outcome, Outcome::Sent);
+    assert!(dry.response_body.is_none());
+    assert_eq!(r.count(), 0, "dry_run must never call transport.send");
+    assert_eq!(st(event_body(&dry), "outcome"), "sent");
+    assert_eq!(num(event_body(&dry), "bytes"), w.bytes.len() as f64);
+    check_schemas(&p, &dry);
+
+    // dry_run still rejects wrong principal, changed destination, missing transport, bad artifact, and non-empty GET.
+    let consent = w.approval(&alice, w.digest, "upload");
+    let EgressDecision::Send(cleared) = w.authorise(&alice, &p, None, Some(consent)).unwrap() else { panic!() };
+    let bob_ctx = HandlerCtx::derive(&w.table, &bob, 0, CancelToken::never()).unwrap();
+    assert_err(sender.dry_run(*cleared, &w.destinations, &bob_ctx), Code::Policy, "no_approval");
+
+    let consent = w.approval(&alice, w.digest, "upload");
+    let EgressDecision::Send(cleared) = w.authorise(&alice, &p, None, Some(consent)).unwrap() else { panic!() };
+    let changed = Destinations::from_value(&destinations_value(&w.share.0, "https://other.example/inbox")).unwrap();
+    assert_err(sender.dry_run(*cleared, &changed, &ctx), Code::Policy, "no_approval");
+
+    let consent = w.approval(&alice, w.digest, "upload");
+    let EgressDecision::Send(cleared) = w.authorise(&alice, &p, None, Some(consent)).unwrap() else { panic!() };
+    let no_https = EgressSender::new(&w.store, Transports::default());
+    assert_err(no_https.dry_run(*cleared, &w.destinations, &ctx), Code::Policy, "bad_destination");
+
+    // Non-empty artifact on GET fails dry_run with validation/bad_artifact.
+    w.destinations =
+        Destinations::from_value(&get_destinations_value(&w.share.0, "https://upload.example.org/manifest")).unwrap();
+    let get_p = params(&w.digest, "fetch");
+    let consent = w.approval(&alice, w.digest, "fetch");
+    let EgressDecision::Send(cleared) = w.authorise(&alice, &get_p, None, Some(consent)).unwrap() else { panic!() };
+    assert_err(sender.dry_run(*cleared, &w.destinations, &ctx), Code::Validation, "bad_artifact");
+    assert_eq!(r.count(), 0);
 }

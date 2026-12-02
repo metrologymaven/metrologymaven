@@ -11,14 +11,24 @@ repository.workspace = true
 # The permit type lives in the bus, which alone can issue it (crate-private constructor), so no
 # other crate can forge one. Engine layer, same as this crate.
 fid-bus = { path = "../fid-bus" }
+fid-types = { path = "../fid-types" }
+# TLS 1.3 / 1.2 (ring crypto provider: Apache-2.0 AND ISC, pregenerated ASM, MSRV 1.66, 0 CMake/NASM)
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+# OS native trust roots (Linux openssl-probe, macOS security-framework, Windows schannel)
+rustls-native-certs = "0.8"
 
 [dev-dependencies]
 # Tests mint permits through the bus's `permit-test-hooks` feature, which only
 # `[dev-dependencies]` may enable (fid-bus `tests/test_hooks.rs` checks every crate).
 fid-bus = { path = "../fid-bus", features = ["permit-test-hooks"] }
 fid-canon = { path = "../fid-canon" }
+fid-journal = { path = "../fid-journal", features = ["store"] }
 fid-registry = { path = "../fid-registry" }
-fid-types = { path = "../fid-types" }
+fid-store = { path = "../fid-store" }
+fid-uuid = { path = "../fid-uuid" }
+# Zero extra lock crates (already via rustls/ring): mints ephemeral 2-cert Ed25519 X.509 v3 DER test certs.
+ring = "0.17"
 
 [lints]
 workspace = true
