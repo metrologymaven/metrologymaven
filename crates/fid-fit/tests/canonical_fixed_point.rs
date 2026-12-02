@@ -3,10 +3,11 @@
 //! `normalize_direction2` or `unit_direction` returns it bit for bit, so
 //! `f.canonical()?.canonical()? == f.canonical()?` for every feature.
 //!
-//! Seeded inputs come from the kernel's counter-based generator (`fid_num::rng`) and plain
-//! IEEE-754 `+`, `-`, `*`; the other inputs are bit patterns or single correctly rounded
-//! quotients. So every case is the same bits on x86-64, ARM64 and wasm32. Pinned output bits
-//! come from an independent Python model of `red::norm2` and of the rule, not from this crate.
+//! Seeded inputs come from the kernel's counter-based generator (`fid_num::rng`), plain
+//! IEEE-754 `+`, `-`, `*`, `/` and the kernel's own `red::norm2`; the other inputs are bit
+//! patterns or single correctly rounded quotients. So every case is the same bits on x86-64,
+//! ARM64 and wasm32. Pinned output bits come from an independent Python model of `red::norm2`
+//! and of the rule, not from this crate.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_fit::contract::{
@@ -176,8 +177,9 @@ fn tolerance_edge_with_two_components() {
 
 /// The ends of the accepted range of lengths. The fixed point holds "for every accepted
 /// input", so the smallest accepted length (all components subnormal, the length rounding up
-/// to exactly `2^-1022`), lengths near overflow and a subnormal next to a huge component are
-/// pinned here; the seeded cases only cover lengths from `2^-40` to `2^41`.
+/// to exactly `2^-1022`), lengths near overflow (the largest exponent, where `red::norm2`
+/// scales in two steps) and a subnormal next to a huge component are pinned here; the seeded
+/// cases only cover lengths from `2^-40` to `2^41`.
 #[test]
 fn extreme_lengths_are_fixed_points() {
     let sub = f64::from_bits(0x000b_504f_333f_9de6);
@@ -186,8 +188,10 @@ fn extreme_lengths_are_fixed_points() {
     assert_eq!(normalize_direction([below, sub, 0.0]).unwrap_err(), FitError::InvalidDirection);
     let max = f64::MAX;
     assert!(matches!(normalize_direction([max, max, 0.0]), Err(FitError::Num(_))));
-    let cases: [(V3, [u64; 3]); 5] = [
+    let top = f64::from_bits(0x7fe0_0000_0000_0000); // 2^1023
+    let cases: [(V3, [u64; 3]); 6] = [
         ([sub, sub, 0.0], [0x3fe6_a09e_667f_3bcc, 0x3fe6_a09e_667f_3bcc, 0]),
+        ([top, -top, 0.0], [0x3fe6_a09e_667f_3bcc, 0xbfe6_a09e_667f_3bcc, 0]),
         ([max / 2.0, max / 4.0, -max / 4.0], [0x3fea_20bd_700c_2c3e, 0x3fda_20bd_700c_2c3e, 0xbfda_20bd_700c_2c3e]),
         ([1e300, 5e-324, -1e300], [0x3fe6_a09e_667f_3bcc, 0, 0xbfe6_a09e_667f_3bcc]),
         ([1e-300, -1e-300, 1e-300], [0x3fe2_79a7_4590_331c, 0xbfe2_79a7_4590_331c, 0x3fe2_79a7_4590_331c]),

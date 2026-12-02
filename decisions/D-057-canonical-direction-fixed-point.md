@@ -43,9 +43,9 @@ rule. It is deterministic and bit-identical across targets, but it is not a fixe
 
   | Directions | Fixed at once | One more change | Two or more, then fixed | Never settle |
   |---|---|---|---|---|
-  | 3D, Gaussian components | 66.65 % | 32.62 % | 0.54 % | 0.19 % |
+  | 3D, independent normal components | 66.68 % | 32.58 % | 0.54 % | 0.20 % |
   | 3D, uniform in the cube | 66.83 % | 32.33 % | 0.53 % | 0.31 % |
-  | 2D, Gaussian components | 72.56 % | 26.93 % | 0.50 % | none seen |
+  | 2D, independent normal components | 68.22 % | 31.13 % | 0.65 % | none seen |
   | 2D, uniform in the square | 68.87 % | 30.49 % | 0.63 % | none seen |
 
 - The fit code itself normalised twice: a fit calls `normalize_direction` and
@@ -190,10 +190,14 @@ down to subnormal) the computed length after one division differed from 1 by at 
   - Every test that compares with an independent reference under a tolerance passes
     unchanged.
 - **Unit length of fit results.** A direction a fit computes within the tolerance of unit
-  length is now returned as computed instead of being divided once more. Measured on 20 000
-  least-squares planes and lines and 3 000 tangential planes of near-flat plates, the sum
-  of squares of the returned direction was within `4 * 2^-53` of 1 under the old rule and
-  within `6 * 2^-53` under the new one; the guarantee is `14 * 2^-53`.
+  length is now returned as computed instead of being divided once more, so fit results
+  are unit length to within the guarantee (`14 * 2^-53` in the sum of squares), no longer
+  to within the rounding of a division. Measured: on 20 000 least-squares planes and
+  20 000 lines the sum of squares of the returned direction was within `4 * 2^-53` of 1
+  under the old rule and within `6 * 2^-53` under the new one. Tangential planes reach the
+  guarantee: on 11 942 near-flat plates whose form error tilts the tangential plane by
+  `3e-9` to `3e-7` rad against the least-squares start, it was within `4 * 2^-53` before;
+  now 625 results are further than `6 * 2^-53` from 1 and 88 sit at `1 + 14 * 2^-53`.
 - **Spec.** No node is edited: REQ-KRN.LSQ.TRAIT-007 and REQ-KRN.CONS.DECL-005 hold as
   written, and this record is the pinned rule's home besides the code.
 - **Follow-up for KRN.CONS.OPS.OFFS** (the leaf that found this, not built on main yet). Its
@@ -224,3 +228,9 @@ narrowed to `3 * 2^-52` before merge, the cross-crate test above was added, and 
 changed between the two values. The review also corrected statements of this record (how
 often a direction changes again, what `CORE.DEP.RECOMP` does, the scope of D-046) and asked
 for the tests of extreme lengths, of the two-component edge and of fit results.
+
+A second pass by the same reviewer on the narrowed tolerance found no defect in the rule:
+by its report, no direction changed on a second pass in 5.8 thousand million vectors, and
+`ImpactDisclosure::new` refused none of 210 million canonical features. It corrected two
+measured statements above (the 2D row of the table and the unit length of tangential-plane
+results) and asked for the test of a length with the largest exponent.
