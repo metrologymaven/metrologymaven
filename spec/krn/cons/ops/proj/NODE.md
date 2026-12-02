@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-02
 ---
 
 # KRN.CONS.OPS.PROJ: Projections onto planes and lines
