@@ -18,6 +18,7 @@ cli: [fid egress send]
 mcp: [egress_send]
 journal: [egress.send@1]
 built_in: [fid-bus, fid-net]
+built_pr: 739
 updated: 2026-12-02
 ---
 
