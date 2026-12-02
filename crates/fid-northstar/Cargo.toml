@@ -15,10 +15,21 @@ path = "src/main.rs"
 # Tool layer: links only non-tool workspace crates (LAYER-TOOL) and reads design/ tokens
 # and repository documents as artifacts. Zero new third-party dependencies.
 [dependencies]
+fid-align-solve = { path = "../fid-align-solve" }
 fid-canon = { path = "../fid-canon" }
 fid-fit = { path = "../fid-fit" }
+fid-geo-dist = { path = "../fid-geo-dist" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-geo-index = { path = "../fid-geo-index" }
+fid-geo-types = { path = "../fid-geo-types" }
+fid-gps = { path = "../fid-gps" }
+fid-kdec = { path = "../fid-kdec" }
+fid-render = { path = "../fid-render" }
 fid-slice = { path = "../fid-slice" }
+fid-types = { path = "../fid-types" }
+fid-view = { path = "../fid-view" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
 
 [lints]
 workspace = true

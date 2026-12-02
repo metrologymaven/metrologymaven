@@ -66,6 +66,61 @@ moonshot = 6000.0
 ci_gated = true
 anti_gaming = "All 6 reserved members + manifest.json + statement.json verified by PackageReader"
 
+[[target]]
+id = "p1.render.scene_proj_kelem_s"
+pillar = "P1"
+title = "fid-render SceneGraph full projection (2k elements -> 5.6k nodes) + dirty reproject/stale cycle"
+unit = "kelem/s"
+direction = "higher"
+floor = 5.0
+moonshot = 500.0
+ci_gated = false
+anti_gaming = "D0 bit-exact SceneGraph::digest() verified across warmup + 3 reps with 0 projection diagnostics"
+
+[[target]]
+id = "p1.render.viewport_frame_ms"
+pillar = "P1"
+title = "fid-render 320x240 offscreen 3D metrology part frame time (150 tris, reversed-Z, median)"
+unit = "ms"
+direction = "lower"
+floor = 250.0
+moonshot = 4.0
+ci_gated = false
+anti_gaming = "Real fid-render FrameGraph::render + device.poll(Wait) on wgpu adapter or deterministic reversed-Z CPU rasterizer strictly on NoAdapter; ID/depth oracle + >= 15% coverage verified"
+
+[[target]]
+id = "p1.align.icp_bestfit_us"
+pillar = "P1"
+title = "fid-align-solve PointToPlane SE(3) ICP best-fit over 600 gauge-block points (median)"
+unit = "us"
+direction = "lower"
+floor = 100000.0
+moonshot = 500.0
+ci_gated = false
+anti_gaming = "D0 bit-exact ResidualReport digest, proper SO(3) rotation, and <= 1e-12 m/rad analytical recovery verified on every repetition"
+
+[[target]]
+id = "p1.gdt.roundness_mz_us"
+pillar = "P1"
+title = "fid-gps Voronoi Minimum-Zone Circularity evaluation over 512 points (median)"
+unit = "us"
+direction = "lower"
+floor = 100000.0
+moonshot = 250.0
+ci_gated = false
+anti_gaming = "D0 bit-exact FormPayload digest, FormAssociation::MinimumZone with empty flags, and <= 1e-12 m analytical width/center verified"
+
+[[target]]
+id = "p1.gdt.zone_eval_10k_us"
+pillar = "P1"
+title = "fid-gps fixed-pose TwoPlanes + Cylinder tolerance-zone evaluation over 10k tilted 3D points (median)"
+unit = "us"
+direction = "lower"
+floor = 50000.0
+moonshot = 100.0
+ci_gated = false
+anti_gaming = "Exact lowest-index tie-break (driving_index == 137), exact contains boundary, and <= 1e-12 m analytical zone size verified"
+
 # --- P2: Pixel-Verified Visual Readability & Layout Hygiene ---
 
 [[target]]
@@ -124,26 +179,48 @@ ci_gated = true
 anti_gaming = "Every interactive control, text run and decimal column inspected"
 
 [[target]]
-id = "p2.callout3d.overlap_count"
+id = "p2.render3d.viewport_coverage_pct"
 pillar = "P2"
-title = "Overlapping 3D label boxes on deterministic 500-callout dense scene"
+title = "Real 320x240 3D metrology viewport rendered pixel coverage (ID+depth oracle verified)"
+unit = "%"
+direction = "higher"
+floor = 15.0
+moonshot = 25.0
+ci_gated = true
+anti_gaming = "Real ID+depth buffers (read_id/read_depth on wgpu or CPU reversed-Z on NoAdapter): 15% <= cov <= 95%, all non-zero pixels resolve Slot::Live in SceneGraph::ids(), 4 face-centre probes < 1e-3 rel depth err, 0 rear-face pixels, bg corners [0,0]/0.0"
+
+[[target]]
+id = "p2.callout3d.occlusion_errors"
+pillar = "P2"
+title = "3D callout Z-buffer occlusion misclassifications, occluded leaks, viewport clips & dropped NONCONFORMS labels (650 anchors)"
 unit = "count"
 direction = "lower"
 floor = 0.0
 moonshot = 0.0
 ci_gated = true
-anti_gaming = "Exact pairwise AABB intersection over all 500 placed callout boxes"
+anti_gaming = "650 real 3D SceneGraph anchors (500 visible + 150 rear/self-occluded) projected via fid-view Camera & tested against live reversed-Z depth buffer vs exact f64 Moller-Trumbore ray-mesh oracle"
+
+[[target]]
+id = "p2.callout3d.overlap_count"
+pillar = "P2"
+title = "Overlapping 3D label boxes on real 3D-projected 500-callout metrology scene"
+unit = "count"
+direction = "lower"
+floor = 0.0
+moonshot = 0.0
+ci_gated = true
+anti_gaming = "Exact pairwise AABB intersection over all 500 Z-buffer-visible 3D-projected callout boxes placed inside 3840x2160 viewport"
 
 [[target]]
 id = "p2.callout3d.crossing_pct"
 pillar = "P2"
-title = "Percentage of 3D callouts with crossing or overlapping leaders on 500-callout dense scene"
+title = "Percentage of 3D callouts with crossing or overlapping leaders on real 3D-projected 500-callout metrology scene"
 unit = "%"
 direction = "lower"
 floor = 5.0
 moonshot = 0.0
 ci_gated = true
-anti_gaming = "Percentage of callouts with >= 1 intersecting/overlapping leader segment (bounded 0..100%)"
+anti_gaming = "Exact pairwise segment-intersection & collinear-overlap over all 500 Z-buffer-visible 3D-projected leaders after polar sort + 2-opt Euclidean uncrossing (bounded 0..100%)"
 
 # --- P3: Prose, Error & Report Readability ---
 
@@ -238,6 +315,50 @@ floor = 0.0
 moonshot = 0.0
 ci_gated = true
 anti_gaming = "Compares full package bytes, SHA-256 digest and journal head across 5 runs"
+
+[[target]]
+id = "p5.oracle.align_icp_exact_err_pm"
+pillar = "P5"
+title = "Exact tilted SE(3) gauge-block PointToPlane ICP max pose & 3D point-mapping error"
+unit = "pm"
+direction = "lower"
+floor = 10.0
+moonshot = 0.01
+ci_gated = true
+anti_gaming = "Exact rational quaternion SO(3) + dyadic translation; verifies orthonormality, det=+1, rotation <= 1e-11 rad, max 3D point error across 240 pts, and 2-run D0 digest"
+
+[[target]]
+id = "p5.oracle.align_321_exact_err_pm"
+pillar = "P5"
+title = "Exact tilted non-orthogonal 3-2-1 datum alignment max origin, translation & corner error"
+unit = "pm"
+direction = "lower"
+floor = 10.0
+moonshot = 0.01
+ci_gated = true
+anti_gaming = "Non-orthogonal secondary line exercising Gram-Schmidt; verifies proper SO(3), rotation <= 1e-11 rad, 8 box corners, and 2-run D0 ResidualReport digest"
+
+[[target]]
+id = "p5.oracle.gdt_roundness_mz_err_pm"
+pillar = "P5"
+title = "Exact off-origin Voronoi Minimum-Zone Circularity max width, center & mean-radius error"
+unit = "pm"
+direction = "lower"
+floor = 10.0
+moonshot = 0.01
+ci_gated = true
+anti_gaming = "3+3 interlaced off-axis contacts (unique global MZ annulus); verifies MinimumZone (zero fallback flags), contact peak/valley indices, and 2-run D0 FormPayload digest"
+
+[[target]]
+id = "p5.oracle.gdt_zone_exact_err_pm"
+pillar = "P5"
+title = "Exact tilted 3D tolerance-zone sizing max error across TwoPlanes, Cylinder, Sphere & Offset"
+unit = "pm"
+direction = "lower"
+floor = 10.0
+moonshot = 0.01
+ci_gated = true
+anti_gaming = "4096 tilted pts/shape; verifies exact lowest-index tie-break (137 over 2911), contains(size)==true & contains(size.next_down())==false, and 2-run D0 digest"
 
 # --- P6: Anti-Bloat & Workspace Hygiene ---
 
