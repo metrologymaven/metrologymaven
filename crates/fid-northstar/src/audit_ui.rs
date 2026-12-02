@@ -1,8 +1,8 @@
 //! Real rendered UI artifact auditor (`fid-northstar audit-ui <artifact-dir>`).
 //!
 //! Audits exported headless RGBA8 frames, 2D layout trees, Machado (2009) CVD status pairs,
-//! AccessKit accessibility trees (canonical `fid-northstar`, `gpui-pre 0.3.15`
-//! `window.debug_a11y_tree_json()`, and raw `accesskit 0.25.2` `TreeUpdate` + flat tuple
+//! AccessKit accessibility trees (canonical `fid-northstar`, `gpui-fast 0.1.20` / `gpui-pre 0.3.15`
+//! `window.debug_a11y_tree_json()`, and raw `accesskit 0.24.1` / `0.25.2` `TreeUpdate` + flat tuple
 //! formats), and optional 3D callout layouts out-of-process with strict path containment,
 //! bounded I/O, anti-gaming guards, and D0 byte-exact canonical reporting.
 
@@ -39,11 +39,19 @@ pub const REQUIRED_MATRIX_SCALES: [u16; 4] = [75, 100, 150, 200];
 pub const ALLOWED_SCALES: [u16; 6] = [75, 100, 125, 150, 175, 200];
 /// Maximum allowable 3D callout leader crossing percentage floor (`benchmarks/targets.toml`).
 pub const MAX_CALLOUT_CROSSING_FLOOR_PCT: f64 = 5.0;
+/// Maximum absolute pixel coordinate accepted in 2D layout boxes and 3D callouts.
+///
+/// At `|v| <= 1e7`, IEEE-754 `f64` ULP is `< 2e-9` and 2D orientation cross-products
+/// (`<= (2e7)^2 = 4e14`) remain strictly finite with zero precision absorption or `Inf - Inf` NaN.
+pub const MAX_COORD_ABS: f64 = 1.0e7;
 
-/// Maximum integer representable without skipping values in IEEE-754 `f64` (`2^53`).
-const MAX_SAFE_JSON_INT: f64 = 9_007_199_254_740_992.0;
+/// Maximum exact safe integer in IEEE-754 `f64` (`2^53 - 1`, `Number.MAX_SAFE_INTEGER`).
+///
+/// Both `2^53` (`9007199254740992`) and `2^53 + 1` (`9007199254740993`, which rounds to `2^53`
+/// under ties-to-even) are rejected so numeric JSON IDs remain strictly injective.
+const MAX_SAFE_JSON_INT: f64 = 9_007_199_254_740_991.0;
 
-/// AccessKit `Action` bit positions (`accesskit 0.25.2`).
+/// AccessKit `Action` bit positions (`accesskit 0.24.1` / `0.25.2`).
 const ACTION_CLICK: u32 = 1 << 0;
 const ACTION_FOCUS: u32 = 1 << 1;
 const ACTION_COLLAPSE: u32 = 1 << 3;
@@ -66,7 +74,8 @@ const INTERACTIVE_ACTION_MASK: u32 = ACTION_CLICK
     | ACTION_SHOW_CONTEXT_MENU;
 const VALID_ACTIONS_MASK: u32 = (1u32 << 22) - 1;
 
-/// AccessKit `Flag` bit positions (`accesskit 0.25.2`).
+/// AccessKit `Flag` bit positions (`accesskit 0.24.1` / `0.25.2`).
+const FLAG_HIDDEN: u32 = 1 << 0;
 const FLAG_MULTISELECTABLE: u32 = 1 << 1;
 const FLAG_REQUIRED: u32 = 1 << 2;
 const FLAG_BUSY: u32 = 1 << 4;
@@ -133,6 +142,14 @@ impl ProbeKind {
                 "NS-CONFIG",
                 format!("unknown probe kind/tag '{other}'; expected 'text', 'large-text', or 'non-text'"),
             )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::LargeText => "large-text",
+            Self::NonText => "non-text",
         }
     }
 
@@ -274,11 +291,16 @@ struct ParsedManifest {
     frames: Vec<ParsedFrame>,
     layout_path: Option<String>,
     a11y_path: Option<String>,
-    status_pairs_inline: Option<CValue>,
+    status_pairs_inline: Option<Vec<StatusCvdPair>>,
     status_pairs_path: Option<String>,
     callouts_path: Option<String>,
     max_callout_crossing_pct: f64,
     matrix_complete: bool,
+}
+
+struct ParsedRegion {
+    kind: ProbeKind,
+    probe: TextProbeRegion,
 }
 
 struct ParsedFrame {
@@ -290,7 +312,7 @@ struct ParsedFrame {
     expected_rgba_bytes: usize,
     bg_rgb: Rgb8,
     rgba_path: String,
-    regions: Vec<TextProbeRegion>,
+    regions: Vec<ParsedRegion>,
     layout_path: Option<String>,
     a11y_path: Option<String>,
 }
@@ -313,12 +335,10 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
 
     let manifest_abs = resolve_artifact_path(&canonical_root, "manifest.json", "manifest")?;
     let manifest_val = read_bounded_json(&manifest_abs, "manifest.json")?;
-    let manifest_canon = to_canonical_bytes(&manifest_val)
+    let manifest = parse_manifest(&manifest_val, opts)?;
+    let manifest_canon = to_canonical_bytes(&canonicalize_manifest(&manifest))
         .map_err(|e| NorthStarError::new("NS-CONFIG", format!("cannot canonicalize manifest.json: {e}")))?;
     let manifest_digest = digest_bytes(&manifest_canon).to_string();
-
-    let mut manifest = parse_manifest(&manifest_val, opts)?;
-    manifest.frames.sort_by(|a, b| a.theme.cmp(&b.theme).then(a.scale_pct.cmp(&b.scale_pct)).then(a.id.cmp(&b.id)));
 
     let mut findings: Vec<AuditUiFinding> = Vec::new();
 
@@ -358,12 +378,15 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
         let mut in_bounds_regions = Vec::with_capacity(frame.regions.len());
         let fw = f64::from(frame.width);
         let fh = f64::from(frame.height);
-        for region in &frame.regions {
+        for parsed_region in &frame.regions {
+            let region = &parsed_region.probe;
             let positive_area = region.rect.is_valid() && region.rect.w > 0.0 && region.rect.h > 0.0;
             let oob = positive_area
                 && (region.rect.x < -1e-6
                     || region.rect.y < -1e-6
+                    || !region.rect.right().is_finite()
                     || region.rect.right() > fw + 1e-6
+                    || !region.rect.bottom().is_finite()
                     || region.rect.bottom() > fh + 1e-6);
             if oob {
                 frame_findings_count += 1;
@@ -414,7 +437,7 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
     if let Some(rel) = &manifest.layout_path {
         let abs = resolve_artifact_path(&canonical_root, rel, "layout_path")?;
         let val = read_bounded_json(&abs, "layout_path")?;
-        let force_kiosk = manifest.frames.iter().all(|f| f.theme == ThemeId::Floor);
+        let force_kiosk = manifest.frames.iter().any(|f| f.theme == ThemeId::Floor && f.layout_path.is_none());
         let boxes = parse_layout_json(&val, force_kiosk, "layout_path")?;
         layouts_audited += 1;
         layout_boxes_audited += boxes.len();
@@ -457,11 +480,14 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
     // 3. Audit optional Machado (2009) CVD status pairs.
     let mut cvd_pairs_audited = 0usize;
     let mut min_cvd_delta_e: Option<f64> = None;
-    let status_pairs_val = match (&manifest.status_pairs_inline, &manifest.status_pairs_path) {
+    let status_pairs = match (&manifest.status_pairs_inline, &manifest.status_pairs_path) {
         (Some(inline), None) => Some(inline.clone()),
         (None, Some(rel)) => {
             let abs = resolve_artifact_path(&canonical_root, rel, "status_pairs_path")?;
-            Some(read_bounded_json(&abs, "status_pairs_path")?)
+            let val = read_bounded_json(&abs, "status_pairs_path")?;
+            let mut pairs = parse_status_pairs(&val, true)?;
+            pairs.sort_by(|a, b| a.id.cmp(&b.id));
+            Some(pairs)
         }
         (None, None) => None,
         (Some(_), Some(_)) => {
@@ -471,9 +497,7 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
             ));
         }
     };
-    if let Some(val) = status_pairs_val {
-        let mut pairs = parse_status_pairs(&val, manifest.status_pairs_path.is_some())?;
-        pairs.sort_by(|a, b| a.id.cmp(&b.id));
+    if let Some(pairs) = status_pairs {
         cvd_pairs_audited = pairs.len();
         let (min_de, cvd_findings) = audit_status_cvd(&pairs);
         min_cvd_delta_e = min_de;
@@ -669,7 +693,7 @@ pub fn render_audit_ui_markdown(report: &AuditUiReport) -> String {
     md.push_str("_Generated by `fid-northstar audit-ui` (`PLAT.HW.SUITE.NSTAR`, D-056). Do not hand-edit._\n\n");
     md.push_str(&format!(
         "- **Suite:** `{}`\n- **Verdict:** **{}**\n- **Matrix required / complete:** {} / {}\n- **Frames audited:** {}\n- **Layouts / boxes audited:** {} / {}\n- **CVD pairs / min ΔE / moonshot ≥35:** {} / {} / {}\n- **AccessKit format / trees / nodes / completeness:** `{}` / {} / {} / {:.2}%\n- **3D callouts / overlaps / crossing %:** {} / {} / {:.2}%\n- **Total findings:** {} (vis={}, lay={}, cvd={}, a11y={})\n- **Canonical digest:** `{}`\n\n",
-        report.suite.replace('`', "'"),
+        escape_md_inline_code(&report.suite),
         verdict,
         report.require_matrix,
         report.matrix_complete,
@@ -700,7 +724,7 @@ pub fn render_audit_ui_markdown(report: &AuditUiReport) -> String {
     for f in &report.frames {
         md.push_str(&format!(
             "| `{}` | `{}` | {}% | {}x{} | {:.2}% | {} | {} | `{}` |\n",
-            f.id.replace('|', "\\|"),
+            escape_md_table_cell(&f.id),
             f.theme.as_str(),
             f.scale_pct,
             f.width,
@@ -724,12 +748,38 @@ pub fn render_audit_ui_markdown(report: &AuditUiReport) -> String {
                 "| `{}` | `{}` | `{}` | {} |\n",
                 f.category.as_str(),
                 f.code,
-                f.subject.replace('|', "\\|"),
-                f.detail.replace('|', "\\|")
+                escape_md_table_cell(&f.subject),
+                escape_md_table_cell(&f.detail)
             ));
         }
     }
     md
+}
+
+fn escape_md_inline_code(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            '`' => out.push('\''),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn escape_md_table_cell(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            '`' => out.push('\''),
+            '\\' => out.push_str("\\\\"),
+            '|' => out.push_str("\\|"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 // ------------------------------------------------------------------ path containment & bounded I/O
@@ -738,8 +788,14 @@ fn resolve_artifact_path(canonical_root: &Path, rel: &str, field: &str) -> Resul
     if rel.is_empty() || rel.trim() != rel || rel.trim().is_empty() {
         return Err(NorthStarError::new("NS-CONFIG", format!("{field} must be a non-empty trimmed relative path")));
     }
-    if rel.contains('\0') || rel.contains('\\') || rel.starts_with('/') || rel.ends_with('/') {
+    if rel.bytes().any(|b| b < 0x20 || b == 0x7f) || rel.chars().any(char::is_control) {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{field} contains disallowed control character")));
+    }
+    if rel.contains('\\') || rel.starts_with('/') || rel.ends_with('/') {
         return Err(NorthStarError::new("NS-CONFIG", format!("{field} '{rel}' contains disallowed path syntax")));
+    }
+    if rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{field} '{rel}' contains disallowed path segment")));
     }
     // Cross-platform rejection of Windows drive-letter prefixes (e.g. "C:foo").
     let bytes = rel.as_bytes();
@@ -776,6 +832,15 @@ fn resolve_artifact_path(canonical_root: &Path, rel: &str, field: &str) -> Resul
 }
 
 fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, NorthStarError> {
+    // Reject non-regular files (such as Unix FIFOs) and oversized files BEFORE File::open(path)
+    // so opening a named pipe cannot block the auditor indefinitely in open(2).
+    let pre_meta = fs::metadata(path).map_err(|e| NorthStarError::new("NS-IO", format!("cannot stat {label}: {e}")))?;
+    if !pre_meta.is_file() {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{label} is not a regular file")));
+    }
+    if pre_meta.len() > max_bytes as u64 {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{label} exceeds {max_bytes} bytes")));
+    }
     let file = File::open(path).map_err(|e| NorthStarError::new("NS-IO", format!("cannot open {label}: {e}")))?;
     let meta = file.metadata().map_err(|e| NorthStarError::new("NS-IO", format!("cannot stat {label}: {e}")))?;
     if !meta.is_file() {
@@ -846,16 +911,21 @@ fn parse_manifest(root: &CValue, opts: AuditUiOptions) -> Result<ParsedManifest,
     let layout_path = opt_non_empty_str(obj, "layout_path", "manifest.json")?;
     let a11y_path = opt_non_empty_str(obj, "a11y_path", "manifest.json")?;
     let status_pairs_path = opt_non_empty_str(obj, "status_pairs_path", "manifest.json")?;
-    let status_pairs_inline = match obj.get("status_pairs") {
-        None | Some(CValue::Null) => None,
-        Some(v) => Some(v.clone()),
-    };
-    if status_pairs_inline.is_some() && status_pairs_path.is_some() {
+    let has_status_pairs_inline = obj.get("status_pairs").is_some_and(|v| !matches!(v, CValue::Null));
+    if has_status_pairs_inline && status_pairs_path.is_some() {
         return Err(NorthStarError::new(
             "NS-CONFIG",
             "manifest.json cannot specify both 'status_pairs' and 'status_pairs_path'",
         ));
     }
+    let status_pairs_inline = match obj.get("status_pairs") {
+        None | Some(CValue::Null) => None,
+        Some(v) => {
+            let mut pairs = parse_status_pairs(v, false)?;
+            pairs.sort_by(|a, b| a.id.cmp(&b.id));
+            Some(pairs)
+        }
+    };
     let callouts_path = opt_non_empty_str(obj, "callouts_path", "manifest.json")?;
 
     let max_callout_crossing_pct = match obj.get("max_callout_crossing_pct") {
@@ -955,6 +1025,8 @@ fn parse_manifest(root: &CValue, opts: AuditUiOptions) -> Result<ParsedManifest,
         ));
     }
 
+    frames.sort_by(|a, b| a.theme.cmp(&b.theme).then(a.scale_pct.cmp(&b.scale_pct)).then(a.id.cmp(&b.id)));
+
     Ok(ParsedManifest {
         suite,
         frames,
@@ -966,6 +1038,80 @@ fn parse_manifest(root: &CValue, opts: AuditUiOptions) -> Result<ParsedManifest,
         max_callout_crossing_pct,
         matrix_complete,
     })
+}
+
+fn rgb_to_hex(c: Rgb8) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+}
+
+fn opt_str_cvalue(opt: &Option<String>) -> CValue {
+    match opt {
+        Some(s) => CValue::Str(s.clone()),
+        None => CValue::Null,
+    }
+}
+
+fn canonicalize_manifest(manifest: &ParsedManifest) -> CValue {
+    let mut frames_arr = Vec::with_capacity(manifest.frames.len());
+    for frame in &manifest.frames {
+        let mut regions_arr = Vec::with_capacity(frame.regions.len());
+        for r in &frame.regions {
+            let mut ro = BTreeMap::new();
+            ro.insert("id".to_owned(), CValue::Str(r.probe.id.clone()));
+            ro.insert("kind".to_owned(), CValue::Str(r.kind.as_str().to_owned()));
+            ro.insert("min_apca_lc".to_owned(), CValue::Num(r.probe.min_apca_lc));
+            ro.insert("min_wcag".to_owned(), CValue::Num(r.probe.min_wcag));
+            ro.insert("rect".to_owned(), rect_to_cvalue(r.probe.rect));
+            regions_arr.push(CValue::Obj(ro));
+        }
+        let mut fo = BTreeMap::new();
+        fo.insert("a11y_path".to_owned(), opt_str_cvalue(&frame.a11y_path));
+        fo.insert("bg_hex".to_owned(), CValue::Str(rgb_to_hex(frame.bg_rgb)));
+        fo.insert("height".to_owned(), CValue::Num(f64::from(frame.height)));
+        fo.insert("id".to_owned(), CValue::Str(frame.id.clone()));
+        fo.insert("layout_path".to_owned(), opt_str_cvalue(&frame.layout_path));
+        fo.insert("regions".to_owned(), CValue::Arr(regions_arr));
+        fo.insert("rgba_path".to_owned(), CValue::Str(frame.rgba_path.clone()));
+        fo.insert("scale_pct".to_owned(), CValue::Num(f64::from(frame.scale_pct)));
+        fo.insert("theme".to_owned(), CValue::Str(frame.theme.as_str().to_owned()));
+        fo.insert("width".to_owned(), CValue::Num(f64::from(frame.width)));
+        frames_arr.push(CValue::Obj(fo));
+    }
+
+    let status_pairs_val = match &manifest.status_pairs_inline {
+        None => CValue::Null,
+        Some(pairs) => {
+            let mut arr = Vec::with_capacity(pairs.len());
+            for p in pairs {
+                let mut po = BTreeMap::new();
+                po.insert("a_glyph".to_owned(), CValue::Str(p.a_glyph.clone()));
+                po.insert("a_hex".to_owned(), CValue::Str(rgb_to_hex(p.a_color)));
+                po.insert("a_label".to_owned(), CValue::Str(p.a_label.clone()));
+                po.insert("a_text".to_owned(), CValue::Str(p.a_text.clone()));
+                po.insert("b_glyph".to_owned(), CValue::Str(p.b_glyph.clone()));
+                po.insert("b_hex".to_owned(), CValue::Str(rgb_to_hex(p.b_color)));
+                po.insert("b_label".to_owned(), CValue::Str(p.b_label.clone()));
+                po.insert("b_text".to_owned(), CValue::Str(p.b_text.clone()));
+                po.insert("id".to_owned(), CValue::Str(p.id.clone()));
+                po.insert("min_delta_e".to_owned(), CValue::Num(p.min_delta_e));
+                po.insert("theme".to_owned(), CValue::Str(p.theme.clone()));
+                arr.push(CValue::Obj(po));
+            }
+            CValue::Arr(arr)
+        }
+    };
+
+    let mut root = BTreeMap::new();
+    root.insert("a11y_path".to_owned(), opt_str_cvalue(&manifest.a11y_path));
+    root.insert("callouts_path".to_owned(), opt_str_cvalue(&manifest.callouts_path));
+    root.insert("frames".to_owned(), CValue::Arr(frames_arr));
+    root.insert("layout_path".to_owned(), opt_str_cvalue(&manifest.layout_path));
+    root.insert("max_callout_crossing_pct".to_owned(), CValue::Num(manifest.max_callout_crossing_pct));
+    root.insert("schema".to_owned(), CValue::Num(f64::from(AUDIT_UI_SCHEMA)));
+    root.insert("status_pairs".to_owned(), status_pairs_val);
+    root.insert("status_pairs_path".to_owned(), opt_str_cvalue(&manifest.status_pairs_path));
+    root.insert("suite".to_owned(), CValue::Str(manifest.suite.clone()));
+    CValue::Obj(root)
 }
 
 fn parse_frame(val: &CValue, idx: usize) -> Result<ParsedFrame, NorthStarError> {
@@ -1028,14 +1174,15 @@ fn parse_frame(val: &CValue, idx: usize) -> Result<ParsedFrame, NorthStarError> 
     let mut seen_region_ids = BTreeSet::new();
     for (ridx, rval) in regions_arr.iter().enumerate() {
         let region = parse_probe_region(rval, theme, &id, ridx)?;
-        if !seen_region_ids.insert(region.id.clone()) {
+        if !seen_region_ids.insert(region.probe.id.clone()) {
             return Err(NorthStarError::new(
                 "NS-CONFIG",
-                format!("frame '{id}' has duplicate region id '{}'", region.id),
+                format!("frame '{id}' has duplicate region id '{}'", region.probe.id),
             ));
         }
         regions.push(region);
     }
+    regions.sort_by(|a, b| a.probe.id.cmp(&b.probe.id));
 
     Ok(ParsedFrame {
         id,
@@ -1118,7 +1265,7 @@ fn parse_probe_region(
     theme: ThemeId,
     frame_id: &str,
     idx: usize,
-) -> Result<TextProbeRegion, NorthStarError> {
+) -> Result<ParsedRegion, NorthStarError> {
     let ctx = format!("frame '{frame_id}' regions[{idx}]");
     let obj = expect_obj(val, &ctx)?;
     check_allowed_keys(obj, &["id", "tag", "kind", "rect", "x", "y", "w", "h", "min_wcag", "min_apca_lc"], &ctx)?;
@@ -1191,7 +1338,7 @@ fn parse_probe_region(
         }
     };
 
-    Ok(TextProbeRegion { id, rect, min_wcag, min_apca_lc })
+    Ok(ParsedRegion { kind, probe: TextProbeRegion { id, rect, min_wcag, min_apca_lc } })
 }
 
 // ------------------------------------------------------------------ 2D layout parsing & validation
@@ -1248,10 +1395,10 @@ fn parse_layout_json(val: &CValue, force_kiosk: bool, ctx: &str) -> Result<Vec<L
         let rect_val = obj
             .get("rect")
             .ok_or_else(|| NorthStarError::new("NS-CONFIG", format!("{bctx} ('{id}') missing 'rect'")))?;
-        let rect = parse_rect2d(rect_val, &format!("{bctx}.rect"))?;
+        let rect = parse_bounded_rect2d(rect_val, &format!("{bctx}.rect"))?;
         let text_bounds = match obj.get("text_bounds") {
             None | Some(CValue::Null) => None,
-            Some(v) => Some(parse_rect2d(v, &format!("{bctx}.text_bounds"))?),
+            Some(v) => Some(parse_bounded_rect2d(v, &format!("{bctx}.text_bounds"))?),
         };
         let interactive = opt_bool(obj, "interactive", &bctx)?.unwrap_or(false);
         let parsed_kiosk = opt_bool(obj, "kiosk_mode", &bctx)?.unwrap_or(false);
@@ -1285,6 +1432,7 @@ fn parse_layout_json(val: &CValue, force_kiosk: bool, ctx: &str) -> Result<Vec<L
         }
     }
     check_acyclic_parents(&ids, &parent_of, &format!("{ctx} layout"))?;
+    boxes.sort_by(|a, b| a.id.cmp(&b.id));
 
     Ok(boxes)
 }
@@ -1294,7 +1442,7 @@ fn parse_decimal_column(val: &CValue, ctx: &str) -> Result<(String, f64), NorthS
         CValue::Obj(obj) => {
             check_allowed_keys(obj, &["column", "x"], ctx)?;
             let col = req_non_empty_str(obj, "column", ctx)?;
-            let x = req_finite_f64(obj, "x", ctx)?;
+            let x = req_bounded_coord(obj, "x", ctx)?;
             Ok((col, x))
         }
         CValue::Arr(arr) => {
@@ -1306,7 +1454,7 @@ fn parse_decimal_column(val: &CValue, ctx: &str) -> Result<(String, f64), NorthS
                 _ => return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}[0] must be a non-empty column name"))),
             };
             let x = match arr.get(1) {
-                Some(v) => expect_finite_f64(v, &format!("{ctx}[1]"))?,
+                Some(v) => expect_bounded_coord(v, &format!("{ctx}[1]"))?,
                 None => return Err(NorthStarError::new("NS-CONFIG", format!("{ctx}[1] missing"))),
             };
             Ok((col, x))
@@ -1511,7 +1659,7 @@ fn parse_callouts_json(val: &CValue) -> Result<Vec<Callout3d>, NorthStarError> {
         let rect_val = obj
             .get("box_rect")
             .ok_or_else(|| NorthStarError::new("NS-CONFIG", format!("{cctx} missing 'box_rect'")))?;
-        let box_rect = parse_rect2d(rect_val, &format!("{cctx}.box_rect"))?;
+        let box_rect = parse_bounded_rect2d(rect_val, &format!("{cctx}.box_rect"))?;
         if !box_rect.is_valid() {
             return Err(NorthStarError::new("NS-CONFIG", format!("{cctx}.box_rect has invalid dimensions")));
         }
@@ -1535,8 +1683,8 @@ fn parse_point2d(val: &CValue, ctx: &str) -> Result<[f64; 2], NorthStarError> {
     if arr.len() != 2 {
         return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} must have exactly 2 coordinates")));
     }
-    let x = expect_finite_f64(&arr[0], &format!("{ctx}[0]"))?;
-    let y = expect_finite_f64(&arr[1], &format!("{ctx}[1]"))?;
+    let x = expect_bounded_coord(&arr[0], &format!("{ctx}[0]"))?;
+    let y = expect_bounded_coord(&arr[1], &format!("{ctx}[1]"))?;
     Ok([x, y])
 }
 
@@ -1912,14 +2060,26 @@ fn collect_gpui_aria_states(
     if let Some(s) = opt_non_empty_str(aria, "orientation", ctx)? {
         out.push(format!("orientation={s}"));
     }
-    if let Some(s) = opt_non_empty_str(aria, "value", ctx)? {
-        out.push(format!("value={s}"));
+    if let Some(s) = opt_str_allow_empty(aria, "value", ctx)? {
+        if !s.trim().is_empty() {
+            out.push(format!("value={s}"));
+        }
     }
-    if let Some(s) = opt_non_empty_str(aria, "role_description", ctx)? {
-        out.push(format!("role_desc={s}"));
+    if let Some(s) = opt_str_allow_empty(aria, "role_description", ctx)? {
+        if !s.trim().is_empty() {
+            out.push(format!("role_desc={s}"));
+        }
     }
-    if let Some(s) = opt_non_empty_str(aria, "description", ctx)? {
-        out.push(format!("desc={s}"));
+    if let Some(s) = opt_str_allow_empty(aria, "description", ctx)? {
+        if !s.trim().is_empty() {
+            out.push(format!("desc={s}"));
+        }
+    }
+    for opt_str_key in ["keyboard_shortcut", "access_key", "placeholder", "tooltip"] {
+        let _ = opt_str_allow_empty(aria, opt_str_key, ctx)?;
+    }
+    for opt_num_key in ["min_numeric_value", "max_numeric_value", "numeric_value_step"] {
+        let _ = opt_finite_f64(aria, opt_num_key, ctx)?;
     }
     push_opt_num_state(aria, "numeric_value", "num", ctx, out)?;
     push_opt_num_state(aria, "level", "level", ctx, out)?;
@@ -1944,6 +2104,8 @@ fn parse_a11y_tree_update(
         Some(tv) => {
             let tobj = expect_obj(tv, &format!("{ctx}.tree"))?;
             check_allowed_keys(tobj, &["root", "toolkitName", "toolkitVersion"], &format!("{ctx}.tree"))?;
+            let _ = opt_str_allow_empty(tobj, "toolkitName", &format!("{ctx}.tree"))?;
+            let _ = opt_str_allow_empty(tobj, "toolkitVersion", &format!("{ctx}.tree"))?;
             let rv = tobj
                 .get("root")
                 .ok_or_else(|| NorthStarError::new("NS-CONFIG", format!("{ctx}.tree missing 'root'")))?;
@@ -2198,9 +2360,35 @@ fn parse_a11y_tree_update(
     let parent_of_ref: BTreeMap<&str, &str> = parent_of_owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     check_acyclic_parents(&ids, &parent_of_ref, ctx)?;
 
-    let mut out = Vec::with_capacity(raw_nodes.len());
+    // Exclude `Flag::Hidden` nodes and all of their descendants iteratively so hidden stubs
+    // cannot satisfy required visible accessibility roles.
+    let hidden_ids: BTreeSet<String> = {
+        let children_by_id: BTreeMap<&str, &[String]> =
+            raw_nodes.iter().map(|rn| (rn.id.as_str(), rn.children.as_slice())).collect();
+        let mut hidden: BTreeSet<String> = BTreeSet::new();
+        let mut worklist: Vec<&str> = Vec::new();
+        for rn in &raw_nodes {
+            if (rn.flags_mask & FLAG_HIDDEN) != 0 && hidden.insert(rn.id.clone()) {
+                worklist.push(rn.id.as_str());
+            }
+        }
+        while let Some(cur) = worklist.pop() {
+            if let Some(children) = children_by_id.get(cur) {
+                for child in *children {
+                    if hidden.insert(child.clone()) {
+                        worklist.push(child.as_str());
+                    }
+                }
+            }
+        }
+        hidden
+    };
+
+    let mut out = Vec::with_capacity(raw_nodes.len().saturating_sub(hidden_ids.len()));
     for mut rn in raw_nodes {
-        let _ = rn.flags_mask;
+        if hidden_ids.contains(&rn.id) {
+            continue;
+        }
         let parent_id = parent_of_owned.get(&rn.id).cloned();
         let inherited_actions =
             parent_id.as_ref().and_then(|pid| child_actions_by_parent.get(pid).copied()).unwrap_or(0);
@@ -2255,14 +2443,20 @@ fn collect_accesskit_prop_states(
     if let Some(s) = opt_non_empty_str(props, "orientation", ctx)? {
         out.push(format!("orientation={s}"));
     }
-    if let Some(s) = opt_non_empty_str(props, "value", ctx)? {
-        out.push(format!("value={s}"));
+    if let Some(s) = opt_str_allow_empty(props, "value", ctx)? {
+        if !s.trim().is_empty() {
+            out.push(format!("value={s}"));
+        }
     }
-    if let Some(s) = opt_non_empty_str(props, "stateDescription", ctx)? {
-        out.push(format!("state={s}"));
+    if let Some(s) = opt_str_allow_empty(props, "stateDescription", ctx)? {
+        if !s.trim().is_empty() {
+            out.push(format!("state={s}"));
+        }
     }
-    if let Some(s) = opt_non_empty_str(props, "roleDescription", ctx)? {
-        out.push(format!("role_desc={s}"));
+    if let Some(s) = opt_str_allow_empty(props, "roleDescription", ctx)? {
+        if !s.trim().is_empty() {
+            out.push(format!("role_desc={s}"));
+        }
     }
     if let Some(s) = opt_non_empty_str(props, "sortDirection", ctx)? {
         out.push(format!("sort={s}"));
@@ -2277,11 +2471,15 @@ fn collect_accesskit_prop_states(
     push_opt_num_state(props, "columnCount", "cols", ctx, out)?;
 
     if !strict_camel {
-        if let Some(s) = opt_non_empty_str(props, "state", ctx)? {
-            out.push(format!("state={s}"));
+        if let Some(s) = opt_str_allow_empty(props, "state", ctx)? {
+            if !s.trim().is_empty() {
+                out.push(format!("state={s}"));
+            }
         }
-        if let Some(s) = opt_non_empty_str(props, "state_summary", ctx)? {
-            out.push(format!("state={s}"));
+        if let Some(s) = opt_str_allow_empty(props, "state_summary", ctx)? {
+            if !s.trim().is_empty() {
+                out.push(format!("state={s}"));
+            }
         }
         if let Some(s) = opt_non_empty_str(props, "sort_direction", ctx)? {
             out.push(format!("sort={s}"));
@@ -2330,7 +2528,9 @@ fn parse_node_id(val: &CValue, ctx: &str) -> Result<String, NorthStarError> {
             if !n.is_finite() || n.is_sign_negative() || n.fract() != 0.0 || *n > MAX_SAFE_JSON_INT {
                 return Err(NorthStarError::new(
                     "NS-CONFIG",
-                    format!("{ctx} numeric NodeId {n} must be an exact integer in 0..=2^53 (use string IDs for 64-bit hashes)"),
+                    format!(
+                        "{ctx} numeric NodeId {n} must be an exact integer in 0..=2^53-1 (use string IDs for 64-bit hashes)"
+                    ),
                 ));
             }
             Ok((*n as u64).to_string())
@@ -2375,10 +2575,20 @@ fn parse_u32_mask(val: Option<&CValue>, valid_bits: u32, ctx: &str) -> Result<u3
 
 fn audit_a11y_checked(nodes: &[A11yNode]) -> (f64, Vec<AuditUiFinding>) {
     let (_base_pct, base_findings) = audit_a11y_tree(nodes);
+    let by_id: BTreeMap<&str, &A11yNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let mut findings: Vec<AuditUiFinding> = Vec::with_capacity(base_findings.len());
     let mut seen: BTreeSet<(&'static str, String)> = BTreeSet::new();
 
     for f in base_findings {
+        // `p4_ergonomics::audit_a11y_tree` stops ancestor walks after 64 hops as a cycle guard.
+        // Because `audit_ui` has already proven full acyclicity via `check_acyclic_parents`,
+        // verify deeper valid acyclic trees up to `by_id.len()` hops before reporting an orphan.
+        if f.code == "NS-A11Y-ORPHAN-TREEITEM" && has_ancestor_role_acyclic(&by_id, &f.node_id, "Tree") {
+            continue;
+        }
+        if f.code == "NS-A11Y-ORPHAN-TABLECELL" && has_ancestor_role_acyclic(&by_id, &f.node_id, "Table") {
+            continue;
+        }
         if seen.insert((f.code, f.node_id.clone())) {
             findings.push(AuditUiFinding {
                 category: FindingCategory::A11y,
@@ -2443,6 +2653,26 @@ fn audit_a11y_checked(nodes: &[A11yNode]) -> (f64, Vec<AuditUiFinding>) {
     let raw_pct = if checks_total == 0 { 0.0 } else { round2((passed_checks as f64 / checks_total as f64) * 100.0) };
     let pct = if failed > 0 && raw_pct >= 100.0 { 99.99 } else { raw_pct };
     (pct, findings)
+}
+
+fn has_ancestor_role_acyclic(by_id: &BTreeMap<&str, &A11yNode>, node_id: &str, target_role: &str) -> bool {
+    let Some(mut cur) = by_id.get(node_id).and_then(|n| n.parent_id.as_deref()) else {
+        return false;
+    };
+    let max_hops = by_id.len();
+    for _ in 0..max_hops {
+        let Some(parent) = by_id.get(cur) else {
+            return false;
+        };
+        if parent.role == target_role {
+            return true;
+        }
+        match parent.parent_id.as_deref() {
+            Some(next) => cur = next,
+            None => return false,
+        }
+    }
+    false
 }
 
 fn canonicalize_a11y_tree(label: &str, nodes: &[A11yNode]) -> CValue {
@@ -2727,14 +2957,37 @@ fn expect_finite_f64(val: &CValue, ctx: &str) -> Result<f64, NorthStarError> {
     }
 }
 
+fn opt_finite_f64(obj: &BTreeMap<String, CValue>, key: &str, ctx: &str) -> Result<Option<f64>, NorthStarError> {
+    match obj.get(key) {
+        None | Some(CValue::Null) => Ok(None),
+        Some(v) => Ok(Some(expect_finite_f64(v, &format!("{ctx}.{key}"))?)),
+    }
+}
+
 fn req_finite_f64(obj: &BTreeMap<String, CValue>, key: &str, ctx: &str) -> Result<f64, NorthStarError> {
     let v = obj.get(key).ok_or_else(|| NorthStarError::new("NS-CONFIG", format!("{ctx} missing numeric '{key}'")))?;
     expect_finite_f64(v, &format!("{ctx}.{key}"))
 }
 
+fn expect_bounded_coord(val: &CValue, ctx: &str) -> Result<f64, NorthStarError> {
+    let n = expect_finite_f64(val, ctx)?;
+    if n.abs() > MAX_COORD_ABS {
+        return Err(NorthStarError::new(
+            "NS-CONFIG",
+            format!("{ctx} coordinate {n} exceeds max magnitude {MAX_COORD_ABS}"),
+        ));
+    }
+    Ok(n)
+}
+
+fn req_bounded_coord(obj: &BTreeMap<String, CValue>, key: &str, ctx: &str) -> Result<f64, NorthStarError> {
+    let v = obj.get(key).ok_or_else(|| NorthStarError::new("NS-CONFIG", format!("{ctx} missing numeric '{key}'")))?;
+    expect_bounded_coord(v, &format!("{ctx}.{key}"))
+}
+
 fn expect_exact_u32(val: &CValue, ctx: &str) -> Result<u32, NorthStarError> {
     let n = expect_finite_f64(val, ctx)?;
-    if n < 0.0 || n.fract() != 0.0 || n > f64::from(u32::MAX) {
+    if n.is_sign_negative() || n.fract() != 0.0 || n > f64::from(u32::MAX) {
         return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} must be an integer in 0..={}, got {n}", u32::MAX)));
     }
     Ok(n as u32)
@@ -2756,6 +3009,21 @@ fn parse_rect2d(val: &CValue, ctx: &str) -> Result<Rect2d, NorthStarError> {
     ))
 }
 
+fn parse_bounded_rect2d(val: &CValue, ctx: &str) -> Result<Rect2d, NorthStarError> {
+    let obj = expect_obj(val, ctx)?;
+    check_allowed_keys(obj, &["x", "y", "w", "h"], ctx)?;
+    let rect = Rect2d::new(
+        req_bounded_coord(obj, "x", ctx)?,
+        req_bounded_coord(obj, "y", ctx)?,
+        req_bounded_coord(obj, "w", ctx)?,
+        req_bounded_coord(obj, "h", ctx)?,
+    );
+    if !rect.right().is_finite() || !rect.bottom().is_finite() {
+        return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} right/bottom edge is non-finite")));
+    }
+    Ok(rect)
+}
+
 fn parse_opaque_hex_rgb(hex: &str, ctx: &str) -> Result<Rgb8, NorthStarError> {
     if hex.len() != 7 || !hex.starts_with('#') {
         return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} '{hex}' must be opaque #RRGGBB hex")));
@@ -2764,13 +3032,13 @@ fn parse_opaque_hex_rgb(hex: &str, ctx: &str) -> Result<Rgb8, NorthStarError> {
         .ok_or_else(|| NorthStarError::new("NS-CONFIG", format!("{ctx} '{hex}' is not valid #RRGGBB hex")))
 }
 
-// ------------------------------------------------------------------ AccessKit 0.25.2 allowlists
+// ------------------------------------------------------------------ AccessKit 0.24.1 / 0.25.2 allowlists
 
 /// Metrology-specific canonical accessibility roles (`VIZ.SHELL.A11Y.AXTREE`).
 const METROLOGY_ROLES: &[&str] =
     &["value_of_record", "not_decidable", "catalogued_state", "explanation", "status_chip"];
 
-/// Complete `accesskit 0.25.2` `Role` allowlist (PascalCase).
+/// Complete `accesskit 0.24.1` / `0.25.2` `Role` allowlist (182 variants, PascalCase).
 const ACCESSKIT_ROLES: &[&str] = &[
     "Unknown",
     "TextRun",
@@ -2956,7 +3224,7 @@ const ACCESSKIT_ROLES: &[&str] = &[
     "Terminal",
 ];
 
-/// Complete `accesskit 0.25.2` `Action` allowlist ordered by discriminant `0..=21`.
+/// Complete `accesskit 0.24.1` / `0.25.2` `Action` allowlist (22 variants, ordered by discriminant `0..=21`).
 const ACCESSKIT_ACTIONS: &[&str] = &[
     "Click",
     "Focus",
@@ -2982,7 +3250,7 @@ const ACCESSKIT_ACTIONS: &[&str] = &[
     "ShowContextMenu",
 ];
 
-/// Complete `accesskit 0.25.2` `PropertyId` allowlist (camelCase).
+/// Complete `accesskit 0.25.2` `PropertyId` allowlist (87 variants, camelCase; strict superset of `accesskit 0.24.1`'s 86 variants).
 const ACCESSKIT_PROPERTIES: &[&str] = &[
     "children",
     "controls",

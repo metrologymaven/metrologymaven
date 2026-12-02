@@ -1,12 +1,13 @@
 //! Comprehensive library + out-of-process CLI integration test suite for
 //! `fid-northstar audit-ui <artifact-dir>` (`PLAT.HW.SUITE.NSTAR`, Track C1).
 //!
-//! Covers all 26+ cases: 4x4 theme-by-scale matrix, per-theme WCAG/APCA floors (including `hc` 7:1
+//! Covers all 42+ cases: 4x4 theme-by-scale matrix, per-theme WCAG/APCA floors (including `hc` 7:1
 //! and `floor` 44px auto-enforcement), RGBA anti-gaming & OOB probes, 2D layout hygiene,
-//! Machado (2009) CVD + non-color cues, all 3 AccessKit wire formats (canonical, `gpui-pre 0.3.15`
-//! `window.debug_a11y_tree_json()`, raw `accesskit 0.25.2` `TreeUpdate` + flat tuple variant),
-//! optional 3D callouts, path traversal / symlink containment, bounded JSON/RGBA caps, no-write
-//! guarantee without `--out`, and D0 byte-exact determinism across repeated CLI invocations.
+//! Machado (2009) CVD + non-color cues, all 3 AccessKit wire formats (canonical, `gpui-fast 0.1.20`
+//! / `gpui-pre 0.3.15` `window.debug_a11y_tree_json()`, raw `accesskit 0.24.1` / `0.25.2`
+//! `TreeUpdate` + flat tuple variant), optional 3D callouts, path traversal / symlink / FIFO
+//! containment, bounded JSON/RGBA/coordinate caps, no-write guarantee without `--out`,
+//! `AUDIT-UI.md` GFM table escaping, and D0 byte-exact determinism across shuffled arrays.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue};
 use fid_northstar::audit_ui::{
     audit_ui_dir, audit_ui_report_to_canonical_json, A11yInputFormat, AuditUiOptions, ThemeId, MAX_AUDIT_JSON_BYTES,
+    MAX_COORD_ABS,
 };
 use fid_northstar::p2_visual::{
     audit_status_cvd, Rect2d, Rgb8, RgbaImage, StatusCvdPair, MIN_CVD_DELTA_E_FLOOR, MIN_CVD_DELTA_E_MOONSHOT,
@@ -1544,4 +1546,739 @@ fn negative_zero_nodeid_and_invalid_gpui_metadata_rejected() {
     write_single_frame_suite(&d2, "light", bg_hex, bg, fg);
     d2.write("a11y.json", br#"{"root":"a","nodes":{"a":{"synthetic":"yes","aria":{"role":"Window","label":"App"}}}}"#);
     assert_eq!(audit_ui_dir(d2.path(), AuditUiOptions::default()).unwrap_err().code, "NS-CONFIG");
+}
+
+// ================================================================== Test 32 (Fixes 1 & 12)
+#[test]
+fn gpui_fast_0120_empty_aria_strings_null_metadata_and_type_checks() {
+    let (bg_hex, bg, fg) = theme_colors("dark");
+
+    // (a) Valid gpui-fast 0.1.20 payload: tab_stop_count=null, window_title=null, empty TextInput
+    // value="", space Label value=" ", empty description="", empty role_description="", plus all
+    // 7 optional GPUI aria keys with valid types -> exit 0 PASS.
+    let d1 = TempDir::new("gpui-fast-empty-str-pass");
+    write_single_frame_suite(&d1, "dark", bg_hex, bg, fg);
+    let gpui_fast_ok = r#"{
+  "root": "a",
+  "gpui_focus": "c",
+  "active_descendant_focus": null,
+  "frame": {
+    "rendered_at": "2026-12-02T03:00:00.123-08:00",
+    "frame_number": 7,
+    "window_title": null,
+    "node_count": 12,
+    "tab_stop_count": null,
+    "viewport_size": {"width": 1280.0, "height": 720.0},
+    "scale_factor": 1.0
+  },
+  "nodes": {
+    "a": {"accesskit_id": "1", "children": ["b", "d", "i", "j", "k", "l"], "aria": {"role": "Window", "label": "Metrology Maven"}},
+    "b": {"accesskit_id": "2", "children": ["c"], "aria": {"role": "Tree", "label": "Element Tree", "on_action": ["Focus"], "orientation": "Vertical"}},
+    "c": {"accesskit_id": "3", "aria": {"role": "TreeItem", "label": "Datum A", "on_action": ["Click", "Focus"], "expanded": true, "selected": true}},
+    "d": {"accesskit_id": "4", "children": ["e"], "aria": {"role": "Table", "label": "Results", "on_action": ["Focus"], "row_count": 1, "column_count": 2}},
+    "e": {"accesskit_id": "5", "children": ["f", "g", "h"], "aria": {"role": "Row", "row_index": 0}},
+    "f": {"accesskit_id": "6", "aria": {"role": "ColumnHeader", "label": "Measured", "column_index": 1}},
+    "g": {"accesskit_id": "7", "aria": {"role": "RowHeader", "label": "CHAR-001", "row_index": 0}},
+    "h": {"accesskit_id": "8", "aria": {"role": "Cell", "label": "0.0500", "value": "0.0500", "row_index": 0, "column_index": 1}},
+    "i": {"accesskit_id": "9", "aria": {"role": "TextInput", "label": "Filter characteristics", "value": "", "placeholder": "Type to filter...", "on_action": ["Focus", "SetValue"]}},
+    "j": {"accesskit_id": "10", "aria": {"role": "Label", "label": "Spacer", "value": " "}},
+    "k": {"accesskit_id": "11", "aria": {"role": "Button", "label": "Export", "description": "", "role_description": "", "tooltip": "", "keyboard_shortcut": "Ctrl+E", "access_key": "e", "on_action": ["Click", "Focus"]}},
+    "l": {"accesskit_id": "12", "aria": {"role": "Slider", "label": "Zoom", "numeric_value": 100.0, "min_numeric_value": 75.0, "max_numeric_value": 200.0, "numeric_value_step": 25.0, "on_action": ["Focus", "Increment", "Decrement"]}}
+  }
+}"#;
+    d1.write("a11y.json", gpui_fast_ok.as_bytes());
+    let c1 = run_cli(&["audit-ui", d1.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c1), 0, "stderr: {}", String::from_utf8_lossy(&c1.stderr));
+
+    // (b) Anti-gaming: required semantic role (Cell) with ONLY "value": "" still fails
+    // NS-A11Y-NO-STATE with exit 1 (NOT exit 2 NS-CONFIG).
+    let gpui_cell_empty_state = gpui_fast_ok.replace(
+        r#""label": "0.0500", "value": "0.0500", "row_index": 0, "column_index": 1"#,
+        r#""label": "0.0500", "value": "", "description": "   ", "role_description": """#,
+    );
+    d1.write("a11y.json", gpui_cell_empty_state.as_bytes());
+    let c2 = run_cli(&["audit-ui", d1.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c2), 1, "stderr: {}", String::from_utf8_lossy(&c2.stderr));
+    let out2 = String::from_utf8_lossy(&c2.stdout);
+    assert!(out2.contains("NS-A11Y-NO-STATE") && out2.contains("\"subject\":\"h\""), "stdout: {out2}");
+
+    // (c) accesskit 0.24.1 TreeUpdate with empty "value": "" on textInput/label, empty
+    // stateDescription/roleDescription, and null toolkitName/toolkitVersion -> exit 0 PASS.
+    let d2 = TempDir::new("accesskit-024-empty-str-pass");
+    write_single_frame_suite(&d2, "dark", bg_hex, bg, fg);
+    let ak_024 = r#"{
+  "nodes": [
+    [0, {"role": "window", "actions": 0, "childActions": 0, "flags": 0, "properties": {"children": [1, 3, 8, 9, 10], "label": "Metrology Maven"}}],
+    [1, {"role": "tree", "actions": 2, "childActions": 2, "flags": 0, "properties": {"children": [2], "label": "Element Tree", "orientation": "vertical"}}],
+    [2, {"role": "treeItem", "actions": 1, "childActions": 0, "flags": 0, "properties": {"label": "Datum A", "expanded": true}}],
+    [3, {"role": "table", "actions": 2, "childActions": 0, "flags": 0, "properties": {"children": [4], "label": "Results", "rowCount": 1, "columnCount": 2}}],
+    [4, {"role": "row", "actions": 0, "childActions": 0, "flags": 0, "properties": {"children": [5, 6, 7], "rowIndex": 0}}],
+    [5, {"role": "columnHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {"label": "Measured", "columnIndex": 1}}],
+    [6, {"role": "rowHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {"label": "CHAR-001", "rowIndex": 0}}],
+    [7, {"role": "cell", "actions": 0, "childActions": 0, "flags": 256, "properties": {"label": "0.0500", "rowIndex": 0, "columnIndex": 1}}],
+    [8, {"role": "textInput", "actions": 2, "childActions": 0, "flags": 0, "properties": {"label": "Search", "value": ""}}],
+    [9, {"role": "label", "actions": 0, "childActions": 0, "flags": 0, "properties": {"label": "Blank", "value": " "}}],
+    [10, {"role": "button", "actions": 3, "childActions": 0, "flags": 0, "properties": {"label": "Run", "stateDescription": "", "roleDescription": ""}}]
+  ],
+  "tree": {"root": 0, "toolkitName": null, "toolkitVersion": null},
+  "treeId": "00000000-0000-0000-0000-000000000000",
+  "focus": 2
+}"#;
+    d2.write("a11y.json", ak_024.as_bytes());
+    let c3 = run_cli(&["audit-ui", d2.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c3), 0, "stderr: {}", String::from_utf8_lossy(&c3.stderr));
+
+    // (d) accesskit 0.24.1 required Cell with ONLY "value": "" -> exit 1 NS-A11Y-NO-STATE.
+    let ak_cell_empty = ak_024.replace(
+        r#""flags": 256, "properties": {"label": "0.0500", "rowIndex": 0, "columnIndex": 1}"#,
+        r#""flags": 0, "properties": {"label": "0.0500", "value": "", "stateDescription": "  "}"#,
+    );
+    d2.write("a11y.json", ak_cell_empty.as_bytes());
+    let c4 = run_cli(&["audit-ui", d2.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c4), 1, "stderr: {}", String::from_utf8_lossy(&c4.stderr));
+    assert!(String::from_utf8_lossy(&c4.stdout).contains("NS-A11Y-NO-STATE"));
+
+    // (e) Invalid types on optional GPUI aria keys & AccessKit tree metadata -> exit 2 NS-CONFIG.
+    for (tag, bad_json) in [
+        ("bad-placeholder", gpui_fast_ok.replace(r#""placeholder": "Type to filter...""#, r#""placeholder": 12345"#)),
+        ("bad-min-num", gpui_fast_ok.replace(r#""min_numeric_value": 75.0"#, r#""min_numeric_value": "bad""#)),
+        ("bad-tooltip", gpui_fast_ok.replace(r#""tooltip": """#, r#""tooltip": true"#)),
+        ("bad-step", gpui_fast_ok.replace(r#""numeric_value_step": 25.0"#, r#""numeric_value_step": "25""#)),
+        ("bad-toolkit", ak_024.replace(r#""toolkitName": null"#, r#""toolkitName": 99"#)),
+    ] {
+        d1.write("a11y.json", bad_json.as_bytes());
+        let err = audit_ui_dir(d1.path(), AuditUiOptions::default())
+            .expect_err(&format!("case '{tag}' must fail with NS-CONFIG"));
+        assert_eq!(err.code, "NS-CONFIG", "case {tag}: {err}");
+    }
+}
+
+// ================================================================== Test 33 (Fix 2)
+#[test]
+fn mixed_theme_and_require_matrix_floor_44px_kiosk_enforcement() {
+    // (a) 4x4 --require-matrix with ONLY shared top-level layout.json (28x28 button, kiosk_mode=false)
+    // and no per-frame floor layouts MUST fail NS-LAY-TARGET (exit 1).
+    let d1 = TempDir::new("matrix-shared-layout-floor-fail");
+    let scales: [u16; 4] = [75, 100, 150, 200];
+    let mut frames_json = Vec::new();
+    for theme in ["light", "dark", "hc", "floor"] {
+        let (bg_hex, bg, fg) = theme_colors(theme);
+        for &scale_pct in &scales {
+            let w = (128u32 * u32::from(scale_pct)) / 100;
+            let h = (64u32 * u32::from(scale_pct)) / 100;
+            let rel = format!("frames/{theme}_{scale_pct}.rgba");
+            d1.write(&rel, &make_valid_rgba(w, h, bg, fg));
+            frames_json.push(format!(
+                r#"    {{"id":"{theme}-{scale_pct}","theme":"{theme}","scale_pct":{scale_pct},"width":{w},"height":{h},"bg_hex":"{bg_hex}","rgba_path":"{rel}","regions":[{{"id":"hdr","x":8,"y":8,"w":{},"h":{}}}]}}"#,
+                w - 16,
+                h - 16
+            ));
+        }
+    }
+    d1.write("layout.json", valid_layout_json(false).as_bytes()); // interactive button is 220x28 (< 44px!)
+    d1.write("a11y.json", valid_canonical_a11y_json().as_bytes());
+    let m1 = format!(
+        r#"{{"schema":1,"suite":"matrix-shared-layout","layout_path":"layout.json","a11y_path":"a11y.json","frames":[{}]}}"#,
+        frames_json.join(",")
+    );
+    d1.write("manifest.json", m1.as_bytes());
+
+    let c1 = run_cli(&["audit-ui", d1.path().to_str().unwrap(), "--require-matrix", "--json"]);
+    assert_eq!(
+        exit_code(&c1),
+        1,
+        "shared top-level 28px layout with floor frames must fail: {}",
+        String::from_utf8_lossy(&c1.stdout)
+    );
+    let out1 = String::from_utf8_lossy(&c1.stdout);
+    assert!(out1.contains("NS-LAY-TARGET") && out1.contains("layout:row.0.btn"), "stdout: {out1}");
+
+    // (b) Mixed theme (light + floor) where every floor frame provides its OWN 44x44 per-frame
+    // layout_path while top-level desktop layout has 24x24 button -> exit 0 PASS!
+    let d2 = TempDir::new("mixed-theme-per-frame-floor-pass");
+    let (lhex, lbg, lfg) = theme_colors("light");
+    let (fhex, fbg, ffg) = theme_colors("floor");
+    d2.write("frames/light.rgba", &make_valid_rgba(128, 64, lbg, lfg));
+    d2.write("frames/floor.rgba", &make_valid_rgba(128, 64, fbg, ffg));
+    d2.write(
+        "desktop_layout.json",
+        br#"[{"id":"btn","rect":{"x":0,"y":0,"w":24,"h":24},"interactive":true,"kiosk_mode":false}]"#,
+    );
+    d2.write(
+        "floor_layout.json",
+        br#"[{"id":"btn","rect":{"x":0,"y":0,"w":44,"h":44},"interactive":true,"kiosk_mode":false}]"#,
+    );
+    d2.write("a11y.json", valid_canonical_a11y_json().as_bytes());
+    let m2 = format!(
+        r#"{{
+  "schema": 1, "suite": "mixed-per-frame", "layout_path": "desktop_layout.json", "a11y_path": "a11y.json",
+  "frames": [
+    {{"id": "light-100", "theme": "light", "scale": 1.0, "width": 128, "height": 64, "bg_hex": "{lhex}", "rgba_path": "frames/light.rgba", "regions": [{{"id": "r", "x": 8, "y": 8, "w": 112, "h": 48}}]}},
+    {{"id": "floor-100", "theme": "floor", "scale": 1.0, "width": 128, "height": 64, "bg_hex": "{fhex}", "rgba_path": "frames/floor.rgba", "layout_path": "floor_layout.json", "regions": [{{"id": "r", "x": 8, "y": 8, "w": 112, "h": 48}}]}}
+  ]
+}}"#
+    );
+    d2.write("manifest.json", m2.as_bytes());
+    let c2 = run_cli(&["audit-ui", d2.path().to_str().unwrap(), "--json"]);
+    assert_eq!(
+        exit_code(&c2),
+        0,
+        "stderr: {} stdout: {}",
+        String::from_utf8_lossy(&c2.stderr),
+        String::from_utf8_lossy(&c2.stdout)
+    );
+
+    // (c) If floor frame's own layout drops below 44px (43.9x44), it still fails NS-LAY-TARGET.
+    d2.write(
+        "floor_layout.json",
+        br#"[{"id":"btn","rect":{"x":0,"y":0,"w":43.9,"h":44},"interactive":true,"kiosk_mode":false}]"#,
+    );
+    let c3 = run_cli(&["audit-ui", d2.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c3), 1);
+    assert!(String::from_utf8_lossy(&c3.stdout).contains("NS-LAY-TARGET"));
+}
+
+// ================================================================== Test 34 (Fixes 3 & 12)
+#[test]
+fn nodeid_2pow53_boundary_aliasing_and_neg_zero_masks() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+    let make_tree = |root_id: &str, tree_id: &str, child_ref: &str| {
+        format!(
+            r#"{{
+  "nodes": [
+    [{root_id}, {{"role": "window", "actions": 0, "childActions": 0, "flags": 0, "properties": {{"children": [{child_ref}, 3], "label": "App"}}}}],
+    [{tree_id}, {{"role": "tree", "actions": 2, "childActions": 2, "flags": 0, "properties": {{"children": [2], "label": "Tree", "orientation": "vertical"}}}}],
+    [2, {{"role": "treeItem", "actions": 1, "childActions": 0, "flags": 0, "properties": {{"label": "Item", "expanded": true}}}}],
+    [3, {{"role": "table", "actions": 2, "childActions": 0, "flags": 0, "properties": {{"children": [4, 5, 6], "label": "Table", "rowCount": 1}}}}],
+    [4, {{"role": "columnHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {{"label": "Col", "columnIndex": 0}}}}],
+    [5, {{"role": "rowHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {{"label": "Row", "rowIndex": 0}}}}],
+    [6, {{"role": "cell", "actions": 0, "childActions": 0, "flags": 256, "properties": {{"label": "0.0500", "rowIndex": 0}}}}]
+  ],
+  "tree": {{"root": {root_id}}},
+  "focus": 2
+}}"#
+        )
+    };
+
+    // (a) 2^53 - 1 (9007199254740991, Number.MAX_SAFE_INTEGER) -> PASS (exit 0).
+    let d1 = TempDir::new("nodeid-max-safe");
+    write_single_frame_suite(&d1, "light", bg_hex, bg, fg);
+    d1.write("a11y.json", make_tree("0", "9007199254740991", "9007199254740991").as_bytes());
+    let c1 = run_cli(&["audit-ui", d1.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c1), 0, "2^53-1 must pass: {}", String::from_utf8_lossy(&c1.stderr));
+
+    // (b) 2^53 (9007199254740992), 2^53 + 1 (9007199254740993), and silent-aliasing dangling
+    // child edge (9007199254740993 -> 9007199254740992) -> ALL exit 2 NS-CONFIG.
+    for (tag, json) in [
+        ("2pow53", make_tree("0", "9007199254740992", "9007199254740992")),
+        ("2pow53-plus-1", make_tree("0", "9007199254740993", "9007199254740993")),
+        ("silent-alias-edge", make_tree("0", "9007199254740992", "9007199254740993")),
+    ] {
+        d1.write("a11y.json", json.as_bytes());
+        let cli = run_cli(&["audit-ui", d1.path().to_str().unwrap()]);
+        assert_eq!(exit_code(&cli), 2, "case '{tag}' must exit 2");
+        assert!(
+            String::from_utf8_lossy(&cli.stderr).contains("NS-CONFIG"),
+            "case '{tag}' stderr: {}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+    }
+
+    // (c) u64::MAX as string NodeId -> PASS (exit 0).
+    d1.write("a11y.json", make_tree("0", "\"18446744073709551615\"", "\"18446744073709551615\"").as_bytes());
+    let c_str = run_cli(&["audit-ui", d1.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c_str), 0, "u64::MAX string NodeId must pass: {}", String::from_utf8_lossy(&c_str.stderr));
+
+    // (d) -0 in actions, childActions, and flags bitmasks -> exit 2 NS-CONFIG.
+    let base_ok = make_tree("0", "1", "1");
+    for (tag, field_from, field_to) in [
+        ("neg-zero-actions", r#""actions": 2"#, r#""actions": -0"#),
+        ("neg-zero-child-actions", r#""childActions": 2"#, r#""childActions": -0"#),
+        ("neg-zero-flags", r#""flags": 256"#, r#""flags": -0"#),
+    ] {
+        d1.write("a11y.json", base_ok.replacen(field_from, field_to, 1).as_bytes());
+        let err = audit_ui_dir(d1.path(), AuditUiOptions::default())
+            .expect_err(&format!("case '{tag}' must fail with NS-CONFIG"));
+        assert_eq!(err.code, "NS-CONFIG", "case {tag}: {err}");
+    }
+}
+
+// ================================================================== Test 35 (Fix 4)
+#[test]
+fn d0_shuffled_arrays_manifest_and_overlapping_boxes_byte_exact() {
+    let (lhex, lbg, lfg) = theme_colors("light");
+    let (dhex, dbg, dfg) = theme_colors("dark");
+
+    let build_suite = |dir: &TempDir, reversed: bool| {
+        dir.write("frames/light.rgba", &make_valid_rgba(128, 64, lbg, lfg));
+        dir.write("frames/dark.rgba", &make_valid_rgba(128, 64, dbg, dfg));
+        dir.write("a11y.json", valid_canonical_a11y_json().as_bytes());
+
+        let box_alpha = r#"{"id": "box_alpha", "parent_id": "panel", "rect": {"x": 10, "y": 10, "w": 60, "h": 30}, "interactive": true}"#;
+        let box_beta = r#"{"id": "box_beta", "parent_id": "panel", "rect": {"x": 40, "y": 15, "w": 60, "h": 30}, "interactive": true}"#;
+        let panel =
+            r#"{"id": "panel", "parent_id": null, "rect": {"x": 0, "y": 0, "w": 200, "h": 100}, "interactive": false}"#;
+        let layout = if reversed {
+            format!("[{box_beta}, {panel}, {box_alpha}]")
+        } else {
+            format!("[{panel}, {box_alpha}, {box_beta}]")
+        };
+        dir.write("layout.json", layout.as_bytes());
+
+        let reg_a = r#"{"id": "reg_alpha", "tag": "text", "x": 8, "y": 8, "w": 50, "h": 48}"#;
+        let reg_b = r#"{"id": "reg_beta", "kind": "text", "rect": {"x": 64, "y": 8, "w": 56, "h": 48}}"#;
+        let regions = if reversed { format!("[{reg_b}, {reg_a}]") } else { format!("[{reg_a}, {reg_b}]") };
+
+        let frame_light = format!(
+            r#"{{"id": "light-100", "theme": "light", "scale": 1.0, "width": 128, "height": 64, "bg_hex": "{lhex}", "rgba_path": "frames/light.rgba", "regions": {regions}}}"#
+        );
+        let frame_dark = format!(
+            r#"{{"id": "dark-100", "theme": "dark", "scale_pct": 100, "width": 128, "height": 64, "bg_hex": "{dhex}", "rgba_path": "frames/dark.rgba", "regions": {regions}}}"#
+        );
+        let frames =
+            if reversed { format!("[{frame_dark}, {frame_light}]") } else { format!("[{frame_light}, {frame_dark}]") };
+
+        let pair_a = r##"{"id": "pair_a", "theme": "light", "a_label": "ok", "a_hex": "#004b61", "a_glyph": "check", "a_text": "OK", "b_label": "bad", "b_hex": "#a00013", "b_glyph": "cross", "b_text": "BAD"}"##;
+        let pair_b = r##"{"id": "pair_b", "theme": "dark", "a_label": "ok", "a_hex": "#5ce1e6", "a_glyph": "check", "a_text": "OK", "b_label": "bad", "b_hex": "#ff5a6e", "b_glyph": "cross", "b_text": "BAD"}"##;
+        let pairs = if reversed { format!("[{pair_b}, {pair_a}]") } else { format!("[{pair_a}, {pair_b}]") };
+
+        let manifest = format!(
+            r#"{{"schema": 1, "suite": "d0-shuffle", "layout_path": "layout.json", "a11y_path": "a11y.json", "status_pairs": {pairs}, "frames": {frames}}}"#
+        );
+        dir.write("manifest.json", manifest.as_bytes());
+    };
+
+    let d_orig = TempDir::new("d0-shuffle-orig");
+    let d_rev = TempDir::new("d0-shuffle-rev");
+    let o_orig = TempDir::new("d0-shuffle-out-orig");
+    let o_rev = TempDir::new("d0-shuffle-out-rev");
+    build_suite(&d_orig, false);
+    build_suite(&d_rev, true);
+
+    let c_orig =
+        run_cli(&["audit-ui", d_orig.path().to_str().unwrap(), "--json", "--out", o_orig.path().to_str().unwrap()]);
+    let c_rev =
+        run_cli(&["audit-ui", d_rev.path().to_str().unwrap(), "--json", "--out", o_rev.path().to_str().unwrap()]);
+
+    assert_eq!(exit_code(&c_orig), 1);
+    assert_eq!(exit_code(&c_rev), 1);
+    let stdout_str = String::from_utf8_lossy(&c_orig.stdout);
+    assert!(stdout_str.contains("layout:box_alpha<->box_beta"), "overlap subject must be canonical: {stdout_str}");
+    assert!(!stdout_str.contains("box_beta<->box_alpha"));
+    assert_eq!(c_orig.stdout, c_rev.stdout, "shuffled arrays must yield byte-identical --json stdout");
+    assert_eq!(
+        fs::read(o_orig.path().join("audit-ui.json")).unwrap(),
+        fs::read(o_rev.path().join("audit-ui.json")).unwrap(),
+        "shuffled arrays must yield byte-identical audit-ui.json"
+    );
+    assert_eq!(
+        fs::read(o_orig.path().join("AUDIT-UI.md")).unwrap(),
+        fs::read(o_rev.path().join("AUDIT-UI.md")).unwrap(),
+        "shuffled arrays must yield byte-identical AUDIT-UI.md"
+    );
+    verify_self_digest(&fs::read(o_orig.path().join("audit-ui.json")).unwrap());
+}
+
+// ================================================================== Test 36 (Fix 6)
+#[test]
+fn lexical_path_hygiene_dots_double_slash_and_control_chars() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+    let dir = TempDir::new("path-hygiene");
+    write_single_frame_suite(&dir, "light", bg_hex, bg, fg);
+    let base_manifest = fs::read_to_string(dir.path().join("manifest.json")).unwrap();
+
+    // Even when a file with an embedded newline actually exists on disk, lexical hygiene rejects it with NS-CONFIG.
+    let _ = fs::write(dir.path().join("frames/a\nb.rgba"), make_valid_rgba(128, 64, bg, fg));
+
+    for (tag, bad_json_path) in [
+        ("interior-dot", "frames/./main.rgba"),
+        ("double-slash", "frames//main.rgba"),
+        ("trailing-dot", "frames/main.rgba/."),
+        ("embedded-nl", r"frames/a\nb.rgba"),
+        ("embedded-cr", r"frames/a\rb.rgba"),
+        ("embedded-soh", r"frames/a\u0001b.rgba"),
+        ("embedded-del", r"frames/a\u007fb.rgba"),
+    ] {
+        let m = base_manifest.replace("frames/main.rgba", bad_json_path);
+        dir.write("manifest.json", m.as_bytes());
+        let cli = run_cli(&["audit-ui", dir.path().to_str().unwrap()]);
+        assert_eq!(exit_code(&cli), 2, "case '{tag}' must exit 2");
+        let stderr = String::from_utf8_lossy(&cli.stderr);
+        assert!(stderr.contains("NS-CONFIG"), "case '{tag}' must emit NS-CONFIG, got: {stderr}");
+    }
+}
+
+// ================================================================== Test 37 (Fix 5)
+#[cfg(unix)]
+#[test]
+fn fifo_artifact_rejected_without_hanging() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+
+    // (a) FIFO replacing frames/main.rgba -> exit 2 NS-CONFIG immediately (zero hang).
+    let d1 = TempDir::new("fifo-rgba");
+    write_single_frame_suite(&d1, "light", bg_hex, bg, fg);
+    let rgba_path = d1.path().join("frames/main.rgba");
+    fs::remove_file(&rgba_path).unwrap();
+    let mk1 = Command::new("mkfifo").arg(&rgba_path).status().expect("spawn mkfifo");
+    assert!(mk1.success(), "mkfifo failed");
+
+    let start = std::time::Instant::now();
+    let c1 = run_cli(&["audit-ui", d1.path().to_str().unwrap()]);
+    assert!(start.elapsed().as_secs() < 5, "FIFO audit must not hang");
+    assert_eq!(exit_code(&c1), 2);
+    assert!(
+        String::from_utf8_lossy(&c1.stderr).contains("NS-CONFIG"),
+        "stderr: {}",
+        String::from_utf8_lossy(&c1.stderr)
+    );
+
+    // (b) FIFO replacing manifest.json -> exit 2 NS-CONFIG immediately (zero hang).
+    let d2 = TempDir::new("fifo-manifest");
+    write_single_frame_suite(&d2, "light", bg_hex, bg, fg);
+    let man_path = d2.path().join("manifest.json");
+    fs::remove_file(&man_path).unwrap();
+    let mk2 = Command::new("mkfifo").arg(&man_path).status().expect("spawn mkfifo");
+    assert!(mk2.success(), "mkfifo failed");
+
+    let start2 = std::time::Instant::now();
+    let c2 = run_cli(&["audit-ui", d2.path().to_str().unwrap()]);
+    assert!(start2.elapsed().as_secs() < 5, "FIFO manifest must not hang");
+    assert_eq!(exit_code(&c2), 2);
+    assert!(String::from_utf8_lossy(&c2.stderr).contains("NS-CONFIG"));
+}
+
+// ================================================================== Test 38 (Fix 7)
+#[test]
+fn huge_coordinates_rejected_in_layout_and_callouts() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+    let dir = TempDir::new("huge-coords");
+    write_single_frame_suite(&dir, "light", bg_hex, bg, fg);
+
+    // (a) Huge layout coordinates (1e20, 1e200, 1e308, MAX_COORD_ABS + 1) -> exit 2 NS-CONFIG.
+    let bad_layouts = [
+        (
+            "overlap-1e20",
+            r#"[{"id":"a","rect":{"x":1e20,"y":0,"w":100,"h":48}},{"id":"b","rect":{"x":1e20,"y":0,"w":100,"h":48}}]"#,
+        ),
+        (
+            "clip-1e20",
+            r#"[{"id":"a","rect":{"x":1e20,"y":0,"w":50,"h":48},"text_bounds":{"x":1e20,"y":0,"w":500,"h":48}}]"#,
+        ),
+        (
+            "clip-1e308",
+            r#"[{"id":"a","rect":{"x":1e308,"y":0,"w":1e308,"h":48},"text_bounds":{"x":1e308,"y":0,"w":1.5e308,"h":48}}]"#,
+        ),
+        (
+            "overflow-1e200",
+            r#"[{"id":"p","rect":{"x":1e200,"y":0,"w":50,"h":48}},{"id":"c","parent_id":"p","rect":{"x":1e200,"y":0,"w":500,"h":48}}]"#,
+        ),
+        ("decimal-1e20", r#"[{"id":"a","rect":{"x":0,"y":0,"w":100,"h":28},"decimal_column":["col",1e20]}]"#),
+        ("just-over-bound", r#"[{"id":"a","rect":{"x":10000001,"y":0,"w":50,"h":28}}]"#),
+    ];
+    for (tag, lay) in bad_layouts {
+        dir.write("layout.json", lay.as_bytes());
+        let cli = run_cli(&["audit-ui", dir.path().to_str().unwrap()]);
+        assert_eq!(exit_code(&cli), 2, "layout '{tag}' must exit 2 (never 0)");
+        assert!(
+            String::from_utf8_lossy(&cli.stderr).contains("NS-CONFIG"),
+            "layout '{tag}' stderr: {}",
+            String::from_utf8_lossy(&cli.stderr)
+        );
+    }
+
+    // Exact MAX_COORD_ABS boundary passes layout parsing cleanly.
+    let at_bound = format!(r#"[{{"id":"a","rect":{{"x":{},"y":0,"w":50,"h":28}}}}]"#, MAX_COORD_ABS);
+    dir.write("layout.json", at_bound.as_bytes());
+    assert!(audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap().passed);
+
+    // (b) Huge 3D callout coordinates (box_rect 1e20 and leader anchor/tip 2e200) -> exit 2 NS-CONFIG.
+    dir.write("layout.json", valid_layout_json(false).as_bytes());
+    let m_callouts = fs::read_to_string(dir.path().join("manifest.json"))
+        .unwrap()
+        .replace(r#""a11y_path": "a11y.json","#, r#""a11y_path": "a11y.json", "callouts_path": "callouts.json","#);
+    dir.write("manifest.json", m_callouts.as_bytes());
+
+    for (tag, callouts) in [
+        (
+            "callout-box-1e20",
+            r#"[{"id":"L1","box_rect":{"x":1e20,"y":0,"w":40,"h":20},"anchor":[0,0],"tip":[10,10]},{"id":"L2","box_rect":{"x":1e20,"y":0,"w":40,"h":20},"anchor":[0,50],"tip":[10,60]}]"#,
+        ),
+        (
+            "callout-leader-2e200",
+            r#"[{"id":"L1","box_rect":{"x":0,"y":0,"w":40,"h":20},"anchor":[0,0],"tip":[2e200,1e200]},{"id":"L2","box_rect":{"x":0,"y":50,"w":40,"h":20},"anchor":[1e200,1e200],"tip":[1e200,-1e200]}]"#,
+        ),
+    ] {
+        dir.write("callouts.json", callouts.as_bytes());
+        let cli = run_cli(&["audit-ui", dir.path().to_str().unwrap()]);
+        assert_eq!(exit_code(&cli), 2, "callouts '{tag}' must exit 2 (never 0)");
+        assert!(String::from_utf8_lossy(&cli.stderr).contains("NS-CONFIG"));
+    }
+
+    // (c) Finite OOB probe region (even 1e308) still emits NS-VIS-OOB-REGION (exit 1).
+    let d_oob = TempDir::new("huge-oob-probe");
+    write_single_frame_suite(&d_oob, "light", bg_hex, bg, fg);
+    let m_oob = fs::read_to_string(d_oob.path().join("manifest.json"))
+        .unwrap()
+        .replace(r#""x": 8, "y": 8, "w": 112, "h": 48"#, r#""x": 1e308, "y": 8, "w": 1e308, "h": 48"#);
+    d_oob.write("manifest.json", m_oob.as_bytes());
+    let c_oob = run_cli(&["audit-ui", d_oob.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c_oob), 1);
+    assert!(String::from_utf8_lossy(&c_oob.stdout).contains("NS-VIS-OOB-REGION"));
+}
+
+// ================================================================== Test 39 (Fix 8)
+#[test]
+fn a11y_flag_hidden_excluded_from_required_roles() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+    let dir = TempDir::new("a11y-flag-hidden");
+    write_single_frame_suite(&dir, "light", bg_hex, bg, fg);
+
+    // (a) Probe D: all 6 required semantic roles marked flags=1 (Flag::Hidden) -> exit 1,
+    // 6x NS-A11Y-MISSING-CONTAINER, a11y_completeness_pct = 0.0.
+    let all_hidden = r#"{
+  "nodes": [
+    [0, {"role": "window", "actions": 0, "childActions": 0, "flags": 0, "properties": {"children": [1, 3], "label": "App"}}],
+    [1, {"role": "tree", "actions": 2, "childActions": 2, "flags": 1, "properties": {"children": [2], "label": "Tree", "orientation": "vertical"}}],
+    [2, {"role": "treeItem", "actions": 1, "childActions": 0, "flags": 1, "properties": {"label": "Item", "expanded": true}}],
+    [3, {"role": "table", "actions": 2, "childActions": 0, "flags": 1, "properties": {"children": [4, 5, 6], "label": "Table", "rowCount": 1}}],
+    [4, {"role": "columnHeader", "actions": 0, "childActions": 0, "flags": 1, "properties": {"label": "Col", "columnIndex": 0}}],
+    [5, {"role": "rowHeader", "actions": 0, "childActions": 0, "flags": 1, "properties": {"label": "Row", "rowIndex": 0}}],
+    [6, {"role": "cell", "actions": 0, "childActions": 0, "flags": 257, "properties": {"label": "0.0500", "rowIndex": 0}}]
+  ],
+  "tree": {"root": 0},
+  "focus": 0
+}"#;
+    dir.write("a11y.json", all_hidden.as_bytes());
+    let cli = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&cli), 1, "hidden required containers must fail exit 1");
+    let rep = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+    assert!(!rep.passed);
+    assert!((rep.a11y_completeness_pct - 0.0).abs() < 1e-6);
+    assert_eq!(rep.findings.iter().filter(|f| f.code == "NS-A11Y-MISSING-CONTAINER").count(), 6);
+
+    // (b) Hidden ancestor (Group with flags=1) hides its descendant TreeItem (flags=0) -> exit 1!
+    let hidden_ancestor = r#"{
+  "nodes": [
+    [0, {"role": "window", "actions": 0, "childActions": 0, "flags": 0, "properties": {"children": [1, 3], "label": "App"}}],
+    [1, {"role": "tree", "actions": 2, "childActions": 0, "flags": 0, "properties": {"children": [10], "label": "Tree", "orientation": "vertical"}}],
+    [10, {"role": "group", "actions": 0, "childActions": 0, "flags": 1, "properties": {"children": [2], "label": "CollapsedSubtree"}}],
+    [2, {"role": "treeItem", "actions": 3, "childActions": 0, "flags": 0, "properties": {"label": "Item", "expanded": true}}],
+    [3, {"role": "table", "actions": 2, "childActions": 0, "flags": 0, "properties": {"children": [4, 5, 6], "label": "Table", "rowCount": 1}}],
+    [4, {"role": "columnHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {"label": "Col", "columnIndex": 0}}],
+    [5, {"role": "rowHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {"label": "Row", "rowIndex": 0}}],
+    [6, {"role": "cell", "actions": 0, "childActions": 0, "flags": 256, "properties": {"label": "0.0500", "rowIndex": 0}}]
+  ],
+  "tree": {"root": 0},
+  "focus": 1
+}"#;
+    dir.write("a11y.json", hidden_ancestor.as_bytes());
+    let rep2 = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+    assert!(!rep2.passed);
+    assert!(
+        rep2.findings.iter().any(|f| f.code == "NS-A11Y-MISSING-CONTAINER" && f.subject == "TreeItem"),
+        "findings: {:?}",
+        rep2.findings
+    );
+
+    // (c) Visible complete tree PLUS an extra hidden Dialog (flags=1) -> exit 0 PASS!
+    let visible_plus_hidden = r#"{
+  "nodes": [
+    [0, {"role": "window", "actions": 0, "childActions": 0, "flags": 0, "properties": {"children": [1, 3, 99], "label": "App"}}],
+    [1, {"role": "tree", "actions": 2, "childActions": 2, "flags": 0, "properties": {"children": [2], "label": "Tree", "orientation": "vertical"}}],
+    [2, {"role": "treeItem", "actions": 1, "childActions": 0, "flags": 0, "properties": {"label": "Item", "expanded": true}}],
+    [3, {"role": "table", "actions": 2, "childActions": 0, "flags": 0, "properties": {"children": [4, 5, 6], "label": "Table", "rowCount": 1}}],
+    [4, {"role": "columnHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {"label": "Col", "columnIndex": 0}}],
+    [5, {"role": "rowHeader", "actions": 0, "childActions": 0, "flags": 0, "properties": {"label": "Row", "rowIndex": 0}}],
+    [6, {"role": "cell", "actions": 0, "childActions": 0, "flags": 256, "properties": {"label": "0.0500", "rowIndex": 0}}],
+    [99, {"role": "dialog", "actions": 0, "childActions": 0, "flags": 1, "properties": {"label": "Closed Dialog"}}]
+  ],
+  "tree": {"root": 0},
+  "focus": 2
+}"#;
+    dir.write("a11y.json", visible_plus_hidden.as_bytes());
+    let rep3 = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+    assert!(rep3.passed);
+    assert_eq!(rep3.a11y_nodes_audited, 7, "hidden dialog should be omitted from audited visible nodes");
+}
+
+// ================================================================== Test 40 (Fix 9)
+#[test]
+fn a11y_deep_acyclic_nesting_beyond_64_hops() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+    let dir = TempDir::new("a11y-deep-70-hops");
+    write_single_frame_suite(&dir, "light", bg_hex, bg, fg);
+
+    let build_deep = |attach_under_containers: bool| -> String {
+        let mut nodes = vec![
+            r#"{"id":"win","parent_id":null,"role":"Window","name":"App","interactive":false,"keyboard_focusable":false,"state_summary":"active"}"#.to_owned(),
+            r#"{"id":"tr","parent_id":"win","role":"Tree","name":"Element Tree","interactive":true,"keyboard_focusable":true,"state_summary":"expanded"}"#.to_owned(),
+            r#"{"id":"tb","parent_id":"win","role":"Table","name":"Results","interactive":false,"keyboard_focusable":false,"state_summary":"rows=1"}"#.to_owned(),
+        ];
+        // Build 69 intermediate Group nodes (70 total hops from leaf to Tree/Table).
+        let mut prev_tr = if attach_under_containers { "tr".to_owned() } else { "win".to_owned() };
+        let mut prev_tb = "tb".to_owned();
+        for hop in 0..69 {
+            let tg = format!("tg_{hop}");
+            nodes.push(format!(
+                r#"{{"id":"{tg}","parent_id":"{prev_tr}","role":"Group","name":"G","interactive":false,"keyboard_focusable":false,"state_summary":"ok"}}"#
+            ));
+            prev_tr = tg;
+            let bg_id = format!("bg_{hop}");
+            nodes.push(format!(
+                r#"{{"id":"{bg_id}","parent_id":"{prev_tb}","role":"Group","name":"G","interactive":false,"keyboard_focusable":false,"state_summary":"ok"}}"#
+            ));
+            prev_tb = bg_id;
+        }
+        nodes.push(format!(
+            r#"{{"id":"ti","parent_id":"{prev_tr}","role":"TreeItem","name":"Deep Datum","interactive":true,"keyboard_focusable":true,"state_summary":"selected"}}"#
+        ));
+        nodes.push(format!(
+            r#"{{"id":"rh","parent_id":"{prev_tb}","role":"RowHeader","name":"Row 1","interactive":false,"keyboard_focusable":false,"state_summary":"row=0"}}"#
+        ));
+        nodes.push(format!(
+            r#"{{"id":"ch","parent_id":"{prev_tb}","role":"ColumnHeader","name":"Col 1","interactive":false,"keyboard_focusable":false,"state_summary":"col=0"}}"#
+        ));
+        nodes.push(format!(
+            r#"{{"id":"cl","parent_id":"{prev_tb}","role":"Cell","name":"0.0500","interactive":false,"keyboard_focusable":false,"state_summary":"readonly"}}"#
+        ));
+        format!(r#"{{"schema":1,"nodes":[{}]}}"#, nodes.join(","))
+    };
+
+    // (a) Valid 70-hop acyclic nesting under Tree and Table -> exit 0 PASS!
+    dir.write("a11y.json", build_deep(true).as_bytes());
+    let c1 = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c1), 0, "70-hop valid acyclic tree must pass: {}", String::from_utf8_lossy(&c1.stdout));
+    let rep1 = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+    assert!(rep1.passed);
+    assert!((rep1.a11y_completeness_pct - 100.0).abs() < 1e-6);
+
+    // (b) True orphan TreeItem nested 70 hops under Window (no Tree ancestor) -> exit 1!
+    dir.write("a11y.json", build_deep(false).as_bytes());
+    let c2 = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c2), 1);
+    assert!(String::from_utf8_lossy(&c2.stdout).contains("NS-A11Y-ORPHAN-TREEITEM"));
+}
+
+// ================================================================== Test 41 (Fix 10)
+#[test]
+fn cli_out_rejects_flag_swallow_and_empty_value() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+    let suite = TempDir::new("out-flag-suite");
+    write_single_frame_suite(&suite, "light", bg_hex, bg, fg);
+    let cwd = TempDir::new("out-flag-cwd");
+
+    for bad_out in ["--require-matrix", "--json", "", "-x"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fid-northstar"))
+            .current_dir(cwd.path())
+            .args(["audit-ui", suite.path().to_str().unwrap(), "--out", bad_out])
+            .output()
+            .expect("spawn fid-northstar");
+        assert_eq!(exit_code(&out), 2, "--out '{bad_out}' must exit 2");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("NS-CONFIG"),
+            "--out '{bad_out}' stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let entries: Vec<_> = fs::read_dir(cwd.path()).unwrap().collect();
+    assert!(entries.is_empty(), "rejected --out must create zero directories in CWD, found: {entries:?}");
+}
+
+// ================================================================== Test 42 (Fix 11)
+#[test]
+fn audit_ui_markdown_escaping_preserves_gfm_tables() {
+    // Helper: count unescaped GFM table cells on a `| ... |` row (respecting `\\` vs `\|`).
+    fn count_gfm_cells(line: &str) -> usize {
+        let trimmed = line.trim();
+        assert!(trimmed.starts_with('|') && trimmed.ends_with('|'), "malformed table row: {line}");
+        let mut unescaped_pipes = 0usize;
+        let mut backslashes = 0usize;
+        for ch in trimmed.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else {
+                if ch == '|' && backslashes % 2 == 0 {
+                    unescaped_pipes += 1;
+                }
+                backslashes = 0;
+            }
+        }
+        unescaped_pipes.saturating_sub(1)
+    }
+
+    let (bg_hex, bg, fg) = theme_colors("light");
+    let dir = TempDir::new("md-escaping");
+    let out = TempDir::new("md-escaping-out");
+    dir.write("frames/main.rgba", &make_valid_rgba(128, 64, bg, fg));
+    dir.write("a11y.json", valid_canonical_a11y_json().as_bytes());
+    // Trigger NS-LAY-OVERFLOW & NS-LAY-OVERLAP & NS-VIS-OOB-REGION & NS-CVD-NO-CUE with
+    // hostile `|`, `\|`, `\\|`, backticks, `\n`, and `\r` in identifiers/labels.
+    dir.write(
+        "layout.json",
+        br#"[
+  {"id": "par|pipe\\|esc`tick\nline2", "parent_id": null, "rect": {"x": 0, "y": 0, "w": 50, "h": 50}},
+  {"id": "box|a\\|b`c\r\nd", "parent_id": "par|pipe\\|esc`tick\nline2", "rect": {"x": 0, "y": 0, "w": 120, "h": 30}},
+  {"id": "box2\\|x`y", "parent_id": "par|pipe\\|esc`tick\nline2", "rect": {"x": 10, "y": 5, "w": 30, "h": 30}}
+]"#,
+    );
+    let manifest = format!(
+        r##"{{
+  "schema": 1,
+  "suite": "suite`tick\nline2\\|pipe",
+  "layout_path": "layout.json",
+  "a11y_path": "a11y.json",
+  "status_pairs": [{{
+    "id": "pair\\|p`1\nrow", "theme": "light",
+    "a_label": "ok`a\\|1", "a_hex": "#004b61", "a_glyph": "", "a_text": "OK",
+    "b_label": "bad`b|2", "b_hex": "#a00013", "b_glyph": "x", "b_text": "BAD"
+  }}],
+  "frames": [{{
+    "id": "frame|a\\|b`tick\nline2", "theme": "light", "scale": 1.0,
+    "width": 128, "height": 64, "bg_hex": "{bg_hex}", "rgba_path": "frames/main.rgba",
+    "regions": [{{"id": "oob|r\\|1`t\nx", "x": 100, "y": 8, "w": 50, "h": 20}}]
+  }}]
+}}"##
+    );
+    dir.write("manifest.json", manifest.as_bytes());
+
+    let cli = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--out", out.path().to_str().unwrap()]);
+    assert_eq!(exit_code(&cli), 1);
+
+    let md = fs::read_to_string(out.path().join("AUDIT-UI.md")).unwrap();
+    let suite_line = md.lines().find(|l| l.starts_with("- **Suite:** ")).expect("suite line");
+    assert_eq!(suite_line.chars().filter(|&c| c == '`').count(), 2, "broken suite code span: {suite_line}");
+
+    // Parse sections and verify every single table row has exact column counts and even backticks.
+    let mut section = "";
+    let mut frame_rows = 0usize;
+    let mut finding_rows = 0usize;
+    for line in md.lines() {
+        if line == "## Audited Frames" {
+            section = "frames";
+            continue;
+        }
+        if line == "## Findings" {
+            section = "findings";
+            continue;
+        }
+        if line.starts_with('|') {
+            if line.starts_with("| Frame ID |") || line.starts_with("| Category |") || line.starts_with("|---|") {
+                continue;
+            }
+            assert_eq!(line.chars().filter(|&c| c == '`').count() % 2, 0, "unbalanced backticks in row: {line}");
+            match section {
+                "frames" => {
+                    assert_eq!(count_gfm_cells(line), 8, "expected 8 frame table cells in: {line}");
+                    frame_rows += 1;
+                }
+                "findings" => {
+                    assert_eq!(count_gfm_cells(line), 4, "expected 4 finding table cells in: {line}");
+                    finding_rows += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(frame_rows, 1, "frame row must not split across lines");
+    assert!(finding_rows >= 4, "expected at least 4 intact finding rows, got {finding_rows}");
 }

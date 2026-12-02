@@ -98,7 +98,14 @@ fn dispatch_audit_ui(args: &[String]) -> Result<ExitCode, NorthStarError> {
             }
             "--out" => {
                 i += 1;
-                out_dir = Some(PathBuf::from(req_arg(args, i, "--out")?));
+                let val = req_arg(args, i, "--out")?;
+                if val.is_empty() || val.starts_with('-') {
+                    return Err(NorthStarError::new(
+                        "NS-CONFIG",
+                        format!("invalid value '{val}' for --out; expected an output directory path"),
+                    ));
+                }
+                out_dir = Some(PathBuf::from(val));
             }
             "--json" => json_out = true,
             "--require-matrix" => require_matrix = true,
