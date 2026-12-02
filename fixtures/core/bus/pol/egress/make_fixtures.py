@@ -179,6 +179,7 @@ ROOT_PATHS = [
 LAB = {"id": "lab-share", "kind": "network_root", "path": "/srv/egress/lab"}
 WIN_LAB = {"id": "lab-share", "kind": "network_root", "path": "C:\\egress\\lab"}
 UPLOAD = {"id": "upload", "kind": "https", "url": "https://upload.example.org/inbox", "method": "PUT"}
+FETCH = {"id": "fetch", "kind": "https", "url": "https://upload.example.org/manifest", "method": "GET"}
 
 # Whole setting values. Network root paths must be absolute on the platform running the
 # test, so each case names the platforms it applies to ("unix", "windows" or "all").
@@ -194,7 +195,8 @@ SETTINGS = [
     ("url on network root", "unix", [dict(LAB, url="https://a.example/x")], False),
     ("unknown kind", "all", [dict(UPLOAD, kind="ftp")], False),
     ("lowercase method", "all", [dict(UPLOAD, method="put")], False),
-    ("GET method", "all", [dict(UPLOAD, method="GET")], False),
+    ("GET method", "all", [dict(UPLOAD, method="GET")], True),
+    ("DELETE method", "all", [dict(UPLOAD, method="DELETE")], False),
     ("missing method", "all", [{"id": "upload", "kind": "https", "url": "https://upload.example.org/inbox"}], False),
     ("bad url", "all", [dict(UPLOAD, url="http://upload.example.org/inbox")], False),
     ("relative path", "all", [dict(LAB, path="egress/lab")], False),
@@ -221,7 +223,7 @@ def build():
         "urls": [{"name": n, "url": u, "valid": ok} for n, u, ok in URLS],
         "root_paths": [{"name": n, "platform": p, "path": v, "valid": ok} for n, p, v, ok in ROOT_PATHS],
         "settings": [{"name": n, "platform": p, "value": v, "valid": ok} for n, p, v, ok in SETTINGS],
-        "config_digests": [{"destination": d, "digest": config_digest(d)} for d in (LAB, WIN_LAB, UPLOAD)],
+        "config_digests": [{"destination": d, "digest": config_digest(d)} for d in (LAB, WIN_LAB, UPLOAD, FETCH)],
     }
     text = json.dumps(cases, indent=2, ensure_ascii=True, sort_keys=True) + "\n"
     return {"artifact.bin": art, "cases.json": text.encode("ascii")}

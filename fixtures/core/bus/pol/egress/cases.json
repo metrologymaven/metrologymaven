@@ -29,6 +29,15 @@
         "url": "https://upload.example.org/inbox"
       },
       "digest": "sha256:fcb844802a517e8457bece5a2cc396fb6203855103db7b1fcfde6ec203038e1c"
+    },
+    {
+      "destination": {
+        "id": "fetch",
+        "kind": "https",
+        "method": "GET",
+        "url": "https://upload.example.org/manifest"
+      },
+      "digest": "sha256:e9a452239256af8851a45e5223bb1b297cdb01b48dc7d90bae7a4a0373812731"
     }
   ],
   "ids": [
@@ -575,12 +584,25 @@
     {
       "name": "GET method",
       "platform": "all",
-      "valid": false,
+      "valid": true,
       "value": [
         {
           "id": "upload",
           "kind": "https",
           "method": "GET",
+          "url": "https://upload.example.org/inbox"
+        }
+      ]
+    },
+    {
+      "name": "DELETE method",
+      "platform": "all",
+      "valid": false,
+      "value": [
+        {
+          "id": "upload",
+          "kind": "https",
+          "method": "DELETE",
           "url": "https://upload.example.org/inbox"
         }
       ]
