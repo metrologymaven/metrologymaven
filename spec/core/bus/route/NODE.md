@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-bus, fid-journal, fid-store]
+built_pr: 737
 satisfies: [REQ-CORE.BUS-006, REQ-CORE.BUS-009, REQ-CORE.BUS-010]
 covers: []
 depends_on: [CORE.JRN.CHAIN, CORE.JRN.BR, CORE.BUS.PRIN, CORE.BUS.PIPE.ERR, CORE.STO.SQL]
