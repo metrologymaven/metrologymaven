@@ -101,6 +101,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_circle2d", "MIC circle fit: every point is a row or checked"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_sphere", "MIC sphere fit: every point is a row or checked"),
     ("fid-fit/src/tan_plane/mod.rs::fit_tan_plane", "tangent plane fit"),
+    (
+        "fid-fit/src/tan_plane/mod.rs::fit_tan_plane_fixed_best",
+        "closed-form fixed-normal tangent plane fit over candidate directions: every point, count and order kept, uniform weights only; one residual per point in input order",
+    ),
     ("fid-fit/src/tan_rock.rs::MaterialSide::validate", "checks the material side against the view, returns unit"),
     ("fid-fit/src/vor/mod.rs::mz_circle2d", "MZ circle fit"),
 ];
