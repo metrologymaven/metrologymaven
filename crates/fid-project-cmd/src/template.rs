@@ -18,7 +18,10 @@
 //!
 //! A package is named by a handle `root:<root id>/<folder>` in an approved **import** root. A
 //! raw path is refused for every principal: `raw_path_refused` by the policy for all but
-//! `human`, `bad_handle` here for a human.
+//! `human`, `bad_handle` here for a human. A handle in any other root (an export root, or a
+//! root that is not configured) is `bad_root`: [`TemplateReader::open`] decides that from the
+//! handle and the configured roots, before the file system is looked at, so the answer is the
+//! same whatever an export root holds under the name, and whether or not its folder is there.
 //!
 //! - **Every byte** is read from a file the policy resolved and opened
 //!   (`resolve`, `ResolvedPath::open_read`): held root capability, no link followed at the
@@ -34,8 +37,10 @@
 //!   here), one that stays inside is refused here, and one whose target has an extension the
 //!   policy does not admit keeps the policy's own refusal (`extension_refused`).
 //! - **The folder handle** is checked by `resolve_folder` (lexical rules, configured root,
-//!   containment, no link at the folder itself). A link at a folder above the package folder
-//!   is the policy's to judge: it follows one that stays inside the root.
+//!   containment, no link at the folder itself). `resolve_folder` takes a folder to open in an
+//!   export root as well, so the import-only rule is the reader's own check, made before that
+//!   call. A link at a folder above the package folder is the policy's to judge: it follows
+//!   one that stays inside the root.
 //! - **Read by path, not through the policy (an open gap).** The policy has no call that lists
 //!   a folder and none that tells a folder from a file (it checks the kind of a folder target
 //!   only when a project is opened). So three things are read with `std::fs` path calls,
@@ -450,10 +455,15 @@ impl TemplateReader {
 
     /// Resolves `handle` as a package folder for `principal`. Nothing is read yet.
     ///
+    /// The handle text and its root are judged first, without a file-system call. A root that
+    /// is not an import root is `bad_root` whatever it holds, so the answer does not show
+    /// whether a folder exists in an export root, or whether the root is available.
+    ///
     /// Errors: `policy` with reason `raw_path_refused` (a raw path from any principal but
     /// `human`), `bad_handle` (a raw path from a human, a malformed handle, or one too long
-    /// for its blob files to be named), `bad_root`, `outside_root` (also when the folder is a
-    /// link); `not_found/unknown_entity` when there is no such folder.
+    /// for its blob files to be named), `bad_root` (the root is not configured, or is not an
+    /// import root), `outside_root` (also when the folder is a link);
+    /// `not_found/unknown_entity` when there is no such folder.
     pub fn open<'a>(&'a self, principal: &'a Principal, handle: &str) -> Result<PolicySource<'a>, BusError> {
         if !is_handle(handle) {
             check_raw_paths(principal, &self.access, &obj([(PACKAGE_PARAM, text(handle))]))?;
@@ -462,6 +472,16 @@ impl TemplateReader {
         let parsed = FileHandle::parse(handle)?;
         if parsed.rel.to_string().len() + BLOB_NAME_ROOM > MAX_REL_BYTES {
             return Err(policy(PolicyReason::BadHandle, "the handle is too long to name the package's blob files"));
+        }
+        // `resolve_folder` takes a folder to open in an export root too, and it looks at the
+        // file system: asked first, it would tell a folder that exists there from one that does
+        // not. So the import-only rule is applied here, on the handle and the roots alone.
+        match self.roots.get(&parsed.root).map(Root::kind) {
+            Some(RootKind::Import) => {}
+            Some(RootKind::Export) => {
+                return Err(policy(PolicyReason::BadRoot, "template packages are read from import roots"))
+            }
+            None => return Err(policy(PolicyReason::BadRoot, "the root is not configured")),
         }
         resolve_folder(principal, &self.access, PACKAGE_PARAM, handle, &self.roots).map_err(|e| match e {
             BusError::Precondition(PreconditionReason::False, d) => {

@@ -14,7 +14,7 @@ use fid_bus::handler::{
     effects_check, run_handler, CancelSource, CancelToken, EntityId, EntityRef, HandlerCtx, HandlerSet, SettingKey,
     StateView, ValidParams,
 };
-use fid_bus::policy::fs::{Roots, MAX_REL_BYTES, ROOTS_KEY};
+use fid_bus::policy::fs::{FileHandle, Roots, MAX_REL_BYTES, ROOTS_KEY};
 use fid_bus::principal::{
     Channel, ChannelKind, Identity, Principal, PrincipalId, PrincipalKind, SessionId, SessionKey, SessionTable,
 };
@@ -677,6 +677,7 @@ fn handles_only_and_import_roots_only() {
     for kind in [ChannelKind::Mcp, ChannelKind::Gui] {
         assert_eq!(load(kind, "root:imports/good"), Ok(expected_id()));
         assert_eq!(load(kind, "root:exports/good"), Err(("policy", "bad_root")));
+        assert_eq!(load(kind, "root:exports/missing"), Err(("policy", "bad_root")));
         assert_eq!(load(kind, "root:nowhere/good"), Err(("policy", "bad_root")));
         assert_eq!(load(kind, "root:imports/../outside/good"), Err(("policy", "outside_root")));
         assert_eq!(load(kind, "root:imports/good/../good"), Err(("policy", "outside_root")));
@@ -694,6 +695,35 @@ fn handles_only_and_import_roots_only() {
         assert_eq!(load(kind, &long), Err(("policy", "bad_handle")));
     }
 
+    // A root that is not an import root is refused by `open` already, from the handle and the
+    // configured roots alone. The answer is the same whatever the export root holds under the
+    // name (a package, nothing, a file, on Unix a link, a file below a package), so it does not
+    // show whether a folder exists there.
+    fs::write(env.dir("exports/file.json"), b"{}").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(env.dir("outside"), env.dir("exports/link")).unwrap();
+    let principal = agent();
+    let open = |handle: &str| reader.open(&principal, handle).map(|_| ()).map_err(|e| refusal(&e));
+    let not_import = || Err(("policy", "bad_root", "template packages are read from import roots".to_string()));
+    for name in ["good", "missing", "file.json", "link", "good/template.json", "missing/below"] {
+        let handle = format!("root:exports/{name}");
+        assert_eq!(open(&handle), not_import(), "{name}");
+        assert_eq!(reader.load(&principal, &handle).map(|_| ()).map_err(|e| refusal(&e)), not_import(), "{name}");
+    }
+    // Nor does it show whether the export root itself is there: `gone` is a configured export
+    // root without a folder.
+    let absent = Env::with_roots("absent", &[("gone", "export", None)]);
+    assert!(!absent.dir("gone").exists());
+    let absent_reader = absent.reader();
+    assert_eq!(absent_reader.open(&principal, "root:gone/good").map(|_| ()).map_err(|e| refusal(&e)), not_import());
+    assert_eq!(open("root:nowhere/good"), Err(("policy", "bad_root", "the root is not configured".to_string())));
+    // The same names in the import root, for comparison: there the answer depends on the entry.
+    assert_eq!(open("root:imports/good"), Ok(()));
+    assert_eq!(
+        open("root:imports/missing").map_err(|(code, reason, _)| (code, reason)),
+        Err(("not_found", "unknown_entity"))
+    );
+
     // The command: `root` must be a configured import root.
     let list = |params: CValue| env.list(params).map(|v| handles(&v)).map_err(|e| (e.code().as_str(), e.reason()));
     assert_eq!(list(obj([("root", text("imports"))])), Ok(vec!["root:imports/good".to_string()]));
@@ -707,22 +737,76 @@ fn handles_only_and_import_roots_only() {
     assert_eq!(list(CValue::Null), Err(("validation", "schema")));
 }
 
+/// The relative part of a folder handle: four folders of 200 bytes and one of `last` bytes,
+/// `804 + last` bytes in all.
+fn long_rel(last: usize) -> String {
+    format!("{}/{}", vec!["d".repeat(200); 4].join("/"), "e".repeat(last))
+}
+
 /// A package handle may be as long as leaves room for a blob file name below it. A blob file
 /// name with its `/` is 70 bytes (`/`, 64 hex digits, `.blob`) and the policy takes a relative
-/// part of at most 1,024 bytes, so the longest relative part of a package handle is 954 bytes:
-/// `good`, with its three blobs, loads there, and one byte more is `bad_handle` although the
-/// folder exists.
+/// part of at most 1,024 bytes, so the longest relative part of a package handle is 954 bytes.
+///
+/// The limit is on the handle text and is applied before a root is looked at. So it shows on
+/// an import root whose folder is not there: a relative part of 954 bytes gets as far as the
+/// missing root, and one byte more is `bad_handle`, from this reader (the policy itself takes
+/// 955 bytes). The test puts no long path on disk, so it is not tied to a platform. That a
+/// package at the longest handle loads is `the_longest_package_handle_loads`.
 #[test]
-fn the_longest_package_handle() {
+fn a_package_handle_leaves_room_for_a_blob_file_name() {
     assert_eq!(MAX_REL_BYTES, 1024);
-    let env = Env::new("longest");
-    let rel = |last: usize| format!("{}/{}", vec!["d".repeat(200); 4].join("/"), "e".repeat(last));
-    let (longest, too_long) = (rel(150), rel(151));
+    let (longest, too_long) = (long_rel(150), long_rel(151));
     assert_eq!((longest.len(), too_long.len()), (954, 955));
-    env.put("good", &format!("imports/{longest}"));
+    // The handle of a blob file below the longest package handle is exactly 1,024 bytes below
+    // the root.
+    let blob = &good_blobs()[0];
+    assert_eq!(blob.len(), 69);
+    assert_eq!(format!("{longest}/{blob}").len(), 1024);
+    // The policy's own lexical check takes both handles: the refusal below is the reader's.
+    for rel in [&longest, &too_long] {
+        assert_eq!(FileHandle::parse(&format!("root:gone/{rel}")).unwrap().rel.to_string(), **rel);
+    }
+
+    // `gone` is a configured import root without a folder.
+    let env = Env::with_roots("length", &[("gone", "import", None)]);
+    assert!(!env.dir("gone").exists());
+    let reader = env.reader();
+    for kind in [ChannelKind::Mcp, ChannelKind::Cli, ChannelKind::Gui] {
+        let cx = ctx(kind);
+        let open = |rel: &str| reader.open(cx.principal(), &format!("root:gone/{rel}")).map(|_| ());
+        assert_eq!(code_reason(&open(&longest).unwrap_err()), ("not_found", "unknown_entity"), "{kind:?}");
+        assert_eq!(
+            refusal(&open(&too_long).unwrap_err()),
+            ("policy", "bad_handle", "the handle is too long to name the package's blob files".to_string()),
+            "{kind:?}"
+        );
+        let load = |rel: &str| reader.load(cx.principal(), &format!("root:gone/{rel}")).map(|_| ());
+        assert_eq!(code_reason(&load(&longest).unwrap_err()), ("not_found", "unknown_entity"), "{kind:?}");
+        assert_eq!(code_reason(&load(&too_long).unwrap_err()), ("policy", "bad_handle"), "{kind:?}");
+    }
+}
+
+/// The longest package handle can be used: `good`, with its three blobs, loads from a folder
+/// whose relative part is 954 bytes, where the handle of a blob file is exactly 1,024 bytes below
+/// the root, and one byte more is `bad_handle` although the folder exists.
+///
+/// Linux only. The absolute path of such a blob file is the path of the root plus 1,025 bytes,
+/// wherever the checkout lies. That is more than macOS takes in one path (`PATH_MAX` 1,024), so
+/// there neither this test's files can be written by path nor can the file policy's own path
+/// calls reach them [unverified: derived from that limit, not run on macOS]. Whether the load
+/// works on Windows is [unverified] too.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_longest_package_handle_loads() {
+    let env = Env::new("longest");
+    let (longest, too_long) = (long_rel(150), long_rel(151));
+    assert_eq!((longest.len(), too_long.len()), (954, 955));
+    let package = env.put("good", &format!("imports/{longest}"));
     env.put("good", &format!("imports/{too_long}"));
-    // The handle of a blob file of the first package is exactly 1,024 bytes below the root.
-    assert_eq!(format!("{longest}/{}", good_blobs()[0]).len(), 1024);
+    // The reason for the `cfg`: a blob file lies 1,025 bytes beyond the path of its root.
+    let blob_path = package.join(&good_blobs()[0]);
+    assert!(blob_path.is_file());
+    assert_eq!(blob_path.as_os_str().len(), env.dir("imports").as_os_str().len() + 1 + 1024);
 
     let reader = env.reader();
     let principal = agent();
