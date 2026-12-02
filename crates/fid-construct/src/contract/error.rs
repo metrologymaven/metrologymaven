@@ -17,6 +17,40 @@
 //! comparison `value < threshold` (strict: a value equal to the threshold passes). A
 //! threshold of zero therefore refuses nothing beyond the exact `Undefined` cases.
 //!
+//! ## As practised
+//!
+//! The rules above are the default. A construction whose spec leaf names the error it
+//! requires for a whole threshold band follows its leaf (for the operations,
+//! `REQ-KRN.CONS.OPS-002` allows either error there). The departures in this crate today, as
+//! a record and not as a rule for new constructions:
+//!
+//! - **`Undefined` decided against a threshold.** Three reasons are returned against a
+//!   threshold of `ConstructParams`, not only for the exact case: `parallel` by the bisectors
+//!   of `KRN.CONS.OPS.MID` (`construct.bisect.lines`, `construct.bisect.planes`: directions
+//!   within the angular threshold of parallel, REQ-KRN.CONS.OPS.MID-004), `projects_to_point`
+//!   by `construct.project.line_plane` of `KRN.CONS.OPS.PROJ` (a line within the angular
+//!   threshold of the plane's normal, REQ-KRN.CONS.OPS.PROJ-002) and `skew` by
+//!   `construct.build_plane.two_lines` of `KRN.CONS.ELEM.PRIM` (lines that pass each other
+//!   at more than the distance threshold). With a zero threshold each of the three is an
+//!   exact test again. `Undefined` has no field for a measured value, so the angle or
+//!   distance that decided does not travel with these errors.
+//! - **`IllConditioned` for the exact case.** Where a leaf requires `IllConditioned` for a
+//!   band that contains the exact degenerate case, that case is reported with its band, with
+//!   value 0, and is `Undefined` only under a zero threshold, where no `IllConditioned` can
+//!   be built: an edge-on circle in `construct.project.circle_plane` (`KRN.CONS.OPS.PROJ`)
+//!   and equal radii in `construct.build_cone.two_circles` (`KRN.CONS.ELEM.SHAPE`). For
+//!   these inputs `Undefined` is not tested first, and the class of the error depends on the
+//!   threshold.
+//! - **Exact tests look at computed values.** An exact test is made on a quantity computed
+//!   in binary64, not on the inputs in exact arithmetic. Where that quantity comes from
+//!   normalised directions, their rounding can leave it at a few `1e-16` for inputs that are
+//!   exactly degenerate as supplied. A threshold above that rounding catches such inputs in
+//!   its band; a smaller one, zero included, does not single them out (worked out for
+//!   `KRN.CONS.OPS.PROJ` in the documentation of `ops_proj`).
+//!
+//! No decision record reconciles the two error classes for threshold bands yet; this section
+//! records the practice.
+//!
 //! Every error is a whole result: [`super::Construction::evaluate`] returns
 //! `Result<ConstructedElement, ConstructError>`, so no partial element travels with an
 //! error.
@@ -51,7 +85,8 @@ macro_rules! code_enum {
 }
 
 code_enum!(
-    /// Why a construction is geometrically undefined (exact tests only).
+    /// Why a construction is geometrically undefined (exact tests, and for some reasons a
+    /// threshold: module documentation, "As practised").
     UndefinedReason {
         /// Directions are exactly parallel (for example parallel planes, a line parallel to a
         /// plane).

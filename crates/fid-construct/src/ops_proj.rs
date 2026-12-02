@@ -39,7 +39,7 @@
 //!   the result is the line through the foot of the line's point with direction
 //!   `n x (u x n)` (which is `u - (u . n) n`, written so that rounding leaves no component
 //!   along `n`), normalised. A projected direction too short to normalise (below `2^-1022`,
-//!   possible only under a zero threshold) is `projects_to_point` as well.
+//!   possible only under a threshold below that) is `projects_to_point` as well.
 //! - **`circle_plane`.** `theta = atan2(|m x n|, |m . n|)` in `[0, pi/2]` is the angle between
 //!   the circle's plane and the target. If `theta <= angular_threshold` the result is a circle
 //!   in the target plane: centre at the foot of the centre, normal `n`, radius unchanged.
@@ -47,19 +47,43 @@
 //!   goes through [`Condition::check`] with the angular threshold: `phi < angular_threshold`
 //!   is `IllConditioned` with measure `angle` (REQ-KRN.CONS.OPS.PROJ-003). Otherwise the
 //!   result is an ellipse in the target plane: centre at the foot of the centre, normal `n`,
-//!   major-axis direction `m x n` normalised (the direction common to both planes, along which
-//!   nothing is foreshortened), semi-axes `a = r` and `b = r |m . n|`. A minor semi-axis that
-//!   is not positive (an exactly edge-on circle with a zero threshold), or a major-axis
-//!   direction too short to normalise, is `Undefined { reason: zero_length }`. The parallel
-//!   test comes first, so for thresholds above `pi/4`, where the two bands overlap, the result
-//!   is a circle.
+//!   major-axis direction `n x ((m x n) x n)` normalised, semi-axes `a = r` and
+//!   `b = r |m . n|` (with `|m . n|` limited to 1, which its rounding can exceed). `m x n` is
+//!   the direction common to both planes, along which nothing is foreshortened. The two outer
+//!   products equal it in exact arithmetic and, as for the line, are written so that the
+//!   rounding of `m x n` leaves no component along `n`: that rounding is of the order of
+//!   `1e-16` in every direction, which is large beside `m x n` itself when the planes are
+//!   nearly parallel. The axis therefore lies in the target plane to rounding however small
+//!   the angle between the planes; within the plane it stays conditioned by one over that
+//!   angle. A minor semi-axis that is not positive (a computed `|m . n|` of exactly zero
+//!   under a zero threshold), or a major-axis direction too short to normalise, is
+//!   `Undefined { reason: zero_length }`. The parallel test comes first, so for thresholds
+//!   above `pi/4`, where the two bands overlap, the result is a circle.
 //! - **Thresholds.** The only threshold read is [`ConstructParams::angular_threshold`]
 //!   (`line_plane`, `circle_plane`); the point variants read none. `projects_to_point` is
-//!   decided against that threshold because the leaf requires it; with a zero threshold it is
-//!   the exact test the contract's `Undefined` otherwise stands for.
-//! - **Errors.** An input of another kind is `WrongInputKind` with its declared index; a
-//!   result that is not finite (coordinates that overflow) is `Num`. No element is returned
-//!   with an error, and an error carries no diagnostics.
+//!   decided against that threshold because the leaf requires it; `Undefined` has no field
+//!   for a measured value, so the angle does not travel with that error. A circle whose
+//!   computed `|m . n|` is exactly zero lies in the edge-on band of every positive threshold
+//!   and is `IllConditioned` with value 0 like the rest of the band; it is `Undefined` only
+//!   under a zero threshold, where the contract can build no `IllConditioned`.
+//!   REQ-KRN.CONS.OPS.PROJ-003 is followed there, not the contract's rule that `Undefined` is
+//!   tested first, so the class of that error depends on the threshold.
+//! - **What a threshold can separate.** Both angles are measured between the *normalised*
+//!   directions, and normalising rounds a direction by up to `2^-53` rad (1.1e-16).
+//!   Directions that are exactly parallel or exactly perpendicular as supplied therefore
+//!   measure exactly zero only where the rounding allows it (a negation or a power-of-two
+//!   multiple of a direction normalises to the same bits; products with an axis-aligned
+//!   direction are exact). In general they measure up to a few `1e-16` rad apart: to first
+//!   order, the rounding of the two normalisations and of the cross or dot product bounds
+//!   the measured angle by `3.5 * 2^-53` rad (3.9e-16). An angular threshold below that, zero
+//!   included, does not single out the exact cases: the outcome follows the computed angle,
+//!   and where that angle is rounding noise, so is the direction computed from it within the
+//!   target plane (the projected line's direction, the ellipse's major axis). From `1e-15`
+//!   rad up, every exactly degenerate input is inside its band.
+//! - **Errors.** An input of another kind is `WrongInputKind` with its declared index; an
+//!   intermediate or a result that is not finite (coordinates that overflow, or whose
+//!   difference does) is `Num`. No element is returned with an error, and an error carries no
+//!   diagnostics.
 //!
 //! # Determinism
 //!
@@ -147,7 +171,10 @@ fn norm3(a: V3) -> Result<f64, ConstructError> {
     Ok(red::norm2(&a)?)
 }
 
-/// `normalize_direction`, with a direction that has no length reported as `zero`.
+/// `normalize_direction`, with a direction that has no length reported as `zero`. The `Num`
+/// arm is defensive: every direction that reaches this function is a supplied one, which
+/// `Inputs::bind` has already validated by normalising it, or is built from cross products
+/// of unit vectors, and neither has a component or a length that is not finite.
 fn unit_or(d: V3, zero: UndefinedReason) -> Result<V3, ConstructError> {
     normalize_direction(d).map_err(|e| match e {
         FitError::Num(num) => ConstructError::Num(num),
@@ -190,6 +217,9 @@ fn make_pair_declared(
     Ok((decl, r1, r2))
 }
 
+/// The error for a feature of another primitive than `expected`. Defensive: the three readers
+/// below call it from the arm their `match` needs for the other primitives, which is not
+/// reached, because [`Inputs::feature`] has already refused every kind but the expected one.
 fn wrong_kind(inputs: &Inputs<'_>, r: &ElementRef, expected: Primitive, got: &FittedFeature) -> ConstructError {
     match inputs.get(r) {
         Ok((index, _)) => ConstructError::WrongInputKind {
@@ -300,6 +330,7 @@ impl ProjectPointLine {
         let w = sub3(x, p);
         let t = dot3(w, u);
         let c = check_v3(OP, add3(p, scale3(u, t)))?;
+        // The check is defensive: a length from `norm3` is finite and never a negative zero.
         let dist = check_fin(OP, norm3(cross3(w, u))?)?;
         let elem = ConstructedElement::feature(&FittedFeature::Point { c })?;
         Ok((elem, ProjectionDiagnostics { signed_distance_m: dist }))
@@ -416,11 +447,16 @@ impl ProjectCirclePlane {
         // The angle left before the circle is seen edge-on, where its projection is a segment.
         let from_edge_on = numf::atan2(cos_t, sin_t)?;
         Condition::check(Measure::Angle, from_edge_on, params.angular_threshold())?;
+        // The check is defensive: the radius is positive and finite and `cos_t` is in `[+0, 1]`.
         let b = check_fin(OP, r * cos_t)?;
         if b <= 0.0 {
             return Err(ConstructError::Undefined { reason: UndefinedReason::ZeroLength });
         }
-        let d = unit_or(cr, UndefinedReason::ZeroLength)?;
+        // n x ((m x n) x n) is m x n in exact arithmetic. Computed, `cr` carries a rounding
+        // error of the order of 1e-16 in every direction, the plane's normal included, which
+        // is large beside `cr` itself when the planes are nearly parallel; the two outer
+        // products leave that error no component along n.
+        let d = unit_or(cross3(n, cross3(cr, n)), UndefinedReason::ZeroLength)?;
         let (centre, s) = foot_on_plane(OP, c, p0, n)?;
         let elem = ConstructedElement::feature(&FittedFeature::Ellipse { c: centre, n, d, a: r, b })?;
         Ok((elem, ProjectionDiagnostics { signed_distance_m: s }))

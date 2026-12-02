@@ -303,7 +303,8 @@ def pin_circle_plane(src, tgt, threshold):
     b = r * cos + 0.0
     if b <= 0.0:
         return ("undefined", "zero_length", None)
-    d = normalize_direction(cr)
+    # n x ((m x n) x n): m x n with the component its rounding leaves along n removed.
+    d = normalize_direction(cross3(n, cross3(cr, n)))
     centre, s = foot_on_plane(c, p0, n)
     return ("ellipse", {"c": centre, "n": n, "d": d, "a": r, "b": b}, s)
 
@@ -520,7 +521,7 @@ def positions(variant, src, tgt) -> list[float]:
 
 
 def case_scale(variant, src, tgt) -> float:
-    return max([1.0] + [abs(x) for x in positions(variant, src, tgt)])
+    return max(abs(x) for x in positions(variant, src, tgt))
 
 
 def tan_to(d, n) -> float:

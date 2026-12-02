@@ -19,9 +19,9 @@ use fid_construct::ops_proj::{
     ALG_PROJECT_CIRCLE_PLANE, ALG_PROJECT_LINE_PLANE, ALG_PROJECT_POINT_LINE, ALG_PROJECT_POINT_PLANE, ROLE_CIRCLE,
     ROLE_LINE, ROLE_PLANE, ROLE_POINT,
 };
-use fid_fit::contract::{FittedFeature, PointsView, Primitive};
+use fid_fit::contract::{normalize_direction, FittedFeature, PointsView, Primitive};
 use fid_kci::kci::sha256_digest;
-use fid_num::NumError;
+use fid_num::{f as numf, NumError};
 
 const POINT_PLANE_TSV: &str = include_str!("../../../fixtures/cons/proj-v1/point_plane.tsv");
 const POINT_LINE_TSV: &str = include_str!("../../../fixtures/cons/proj-v1/point_line.tsv");
@@ -35,8 +35,8 @@ const DEGENERATE_TSV: &str = include_str!("../../../fixtures/cons/proj-v1/degene
 const PINS_TXT: &str = include_str!("../../../fixtures/cons/proj-v1/pins.txt");
 
 /// AC-1's tolerance [unverified tolerance in the spec]. Positions and distances are compared
-/// relative to the case scale (the largest input coordinate or radius, at least 1 m), unit
-/// directions absolutely, and radii and semi-axes relative to their own value.
+/// relative to the case scale (the largest input coordinate or radius), unit directions
+/// absolutely, and radii and semi-axes relative to their own value.
 const REL_TOL: f64 = 1e-12;
 
 type V3 = [f64; 3];
@@ -338,7 +338,7 @@ fn diagnose<V: Variant>(geoms: &[ElementGeom<'static>; 2], params: &ConstructPar
 }
 
 fn case_scale<V: Variant>(r: &[f64]) -> f64 {
-    V::POSITIONS.iter().fold(1.0, |m, &i| m.max(r[i].abs()))
+    V::POSITIONS.iter().fold(0.0, |m, &i| m.max(r[i].abs()))
 }
 
 fn same_bits(a: &Diagnosed, b: &Diagnosed) -> bool {
@@ -432,8 +432,11 @@ fn req1_results_are_orthogonal_projections_and_distances_are_displacements() {
         // The result lies in the target plane: its normal is the plane's.
         assert!(len3(cross3(v3(&f.v, 3), n)) <= 4.0 * f64::EPSILON, "case {i}: normal");
         if f.kind == Kind::Ellipse {
-            // The major axis lies in both planes and keeps the radius.
-            assert!(dot3(v3(&f.v, 6), n).abs() <= REL_TOL, "case {i}: major axis not in the target plane");
+            // The major axis lies in both planes and keeps the radius. In the target plane it
+            // lies to rounding, like a projected line's direction; in the circle's plane only
+            // as well as the angle between the two planes conditions it.
+            let in_plane = dot3(v3(&f.v, 6), n).abs();
+            assert!(in_plane <= 4.0 * f64::EPSILON, "case {i}: major axis {in_plane:e} out of the target plane");
             assert!(dot3(v3(&f.v, 6), unit3(v3(r, 3))).abs() <= REL_TOL, "case {i}: major axis not in the circle");
             assert_eq!(f.v[9].to_bits(), r[6].to_bits(), "case {i}: major semi-axis is the radius");
         } else {
@@ -500,16 +503,19 @@ fn ac3_line_1e_10_rad_from_the_plane_normal_with_a_1e_8_threshold_projects_to_a_
     let ev = run(&c, &g, &ConstructParams::new(1e-11, 1e-6).unwrap()).unwrap();
     assert_eq!(*ev.output().as_feature().unwrap(), FittedFeature::Line3 { p: [0.5, -0.5, 0.25], d: [1.0, 0.0, 0.0] });
 
-    // Exactly perpendicular: undefined whatever the threshold, zero included, and whatever
-    // the sign or length of the supplied directions.
+    // Exactly perpendicular, with a direction that is the normal, its negation or a
+    // power-of-two multiple of it: such a direction normalises to the normal's own bits, the
+    // measured angle is exactly zero, and the line is undefined whatever the threshold, zero
+    // included. (Other exact multiples do not normalise to the same bits: see
+    // `thresholds_below_the_rounding_of_the_directions_do_not_single_out_exact_cases`.)
     for d in [[0.0, 0.0, 1.0], [0.0, 0.0, -4.0]] {
         for thr in [0.0, 1e-8, 1.0] {
             let g = [line([0.5, -0.5, 2.0], d), target.clone()];
             assert_eq!(run(&c, &g, &ConstructParams::new(thr, 1e-6).unwrap()).unwrap_err(), projects_to_point);
         }
     }
-    // A zero threshold refuses the exact case only: 1e-200 rad from the normal is still a line
-    // (the square of that tilt underflows, the tilt itself must not).
+    // A zero threshold refuses a measured angle of exactly zero only: 1e-200 rad from the
+    // normal is still a line (the square of that tilt underflows, the tilt itself must not).
     let g = [line([0.0; 3], [1e-200, 0.0, 1.0]), target.clone()];
     let ev = run(&c, &g, &ConstructParams::new(0.0, 0.0).unwrap()).unwrap();
     assert_eq!(*ev.output().as_feature().unwrap(), FittedFeature::Line3 { p: [0.0, 0.0, 0.25], d: [1.0, 0.0, 0.0] });
@@ -558,6 +564,171 @@ fn thresholds_are_inclusive_except_the_ill_conditioned_band() {
         panic!("expected IllConditioned")
     };
     assert_eq!((cond.measure(), cond.value(), cond.threshold()), (Measure::Angle, angle, above));
+
+    // What is compared with the threshold, and reported, is the angle, not its sine or its
+    // tangent. Above, the three are the same double; at 0.1 rad they differ by 1e-4 and more.
+    let wide = p(0.1);
+    let target = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    let tilted = |angle: f64| [numf::sin(angle).unwrap(), 0.0, numf::cos(angle).unwrap()];
+    let c = ProjectLinePlane::make();
+    // 0.1001 rad from the normal is outside the threshold, although its sine (0.09993) is not.
+    let ev = run(&c, &[line([0.0; 3], tilted(0.1001)), target.clone()], &wide).unwrap();
+    assert_eq!(*ev.output().as_feature().unwrap(), FittedFeature::Line3 { p: [0.0; 3], d: [1.0, 0.0, 0.0] });
+    // 0.0999 rad from the normal is within it, although its tangent (0.10023) is not.
+    assert_eq!(
+        run(&c, &[line([0.0; 3], tilted(0.0999)), target.clone()], &wide).unwrap_err(),
+        ConstructError::Undefined { reason: UndefinedReason::ProjectsToPoint }
+    );
+    // A circle 0.05 rad from edge-on (its normal 0.05 rad out of the target plane): the value
+    // reported is that angle, not the `|m . n|` it was measured from (0.049979).
+    let g = [circle([0.0; 3], [numf::cos(0.05).unwrap(), 0.0, numf::sin(0.05).unwrap()], 0.01), target];
+    let ConstructError::IllConditioned(cond) = run(&ProjectCirclePlane::make(), &g, &wide).unwrap_err() else {
+        panic!("expected IllConditioned")
+    };
+    assert_eq!((cond.measure(), cond.threshold()), (Measure::Angle, 0.1));
+    assert!((cond.value() - 0.05).abs() <= 1e-15, "angle {:e}", cond.value());
+}
+
+/// The largest angle the module can measure between directions that are exactly parallel or
+/// exactly perpendicular as supplied. Normalising rounds each direction by up to `2^-53` rad,
+/// and the cross or dot product of the two unit vectors rounds by up to `1.5 * 2^-53`; to
+/// first order that bounds the measured angle by `3.5 * 2^-53` = 3.9e-16 rad (module
+/// documentation, "What a threshold can separate").
+const EXACT_CASE_ROUNDING: f64 = 4e-16;
+
+/// What an angular threshold below the rounding of the normalised directions does and does
+/// not separate (module documentation, "What a threshold can separate"). Directions that are
+/// exactly parallel or perpendicular as supplied, but do not normalise to matching bits,
+/// measure about 1e-16 rad apart: from 1e-15 rad up they are inside their band; below that
+/// the computed angle decides, and the exact case is not singled out.
+#[test]
+fn thresholds_below_the_rounding_of_the_directions_do_not_single_out_exact_cases() {
+    let p = |thr: f64| ConstructParams::new(thr, 1e-6).unwrap();
+    let (at_least_the_rounding, below_the_rounding) = ([1e-15, 1e-12, 1e-8, 1.0], [0.0, 1e-300, 1e-17]);
+    // A normal in an output: normalised by the construction, and once more when the element is
+    // put in canonical form.
+    let twice = |n: V3| normalize_direction(normalize_direction(n).unwrap()).unwrap();
+    let plane_normal = [1.0, 3.0, 3.0];
+    let target = plane([0.0, 0.0, 0.25], plane_normal);
+    let unit_normal = twice(plane_normal);
+    let in_plane = |d: V3| dot3(d, unit_normal).abs() <= 4.0 * f64::EPSILON;
+    let is_unit = |d: V3| (len3(d) - 1.0).abs() <= 4.0 * f64::EPSILON;
+
+    // A line whose direction is exactly 7 times the plane's normal is exactly perpendicular
+    // to the plane, but (7, 21, 21) and (1, 3, 3) normalise to different bits.
+    let g = [line([0.5, -0.25, 2.0], [7.0, 21.0, 21.0]), target.clone()];
+    for thr in at_least_the_rounding {
+        assert_eq!(
+            diagnose::<ProjectLinePlane>(&g, &p(thr)).unwrap_err(),
+            ConstructError::Undefined { reason: UndefinedReason::ProjectsToPoint },
+            "threshold {thr:e}"
+        );
+    }
+    // Below the rounding the line is not refused. What comes back is the foot of its point
+    // and a direction that is rounding noise within the plane, but does lie in the plane.
+    let (foot, foot_diag) =
+        diagnose::<ProjectPointPlane>(&[point([0.5, -0.25, 2.0]), target.clone()], &p(0.0)).unwrap();
+    for thr in below_the_rounding {
+        let (elem, diag) = diagnose::<ProjectLinePlane>(&g, &p(thr)).unwrap();
+        let f = flat(&elem);
+        assert_eq!((f.kind, &f.v[0..3]), (Kind::Line, &flat(&foot).v[..]), "threshold {thr:e}");
+        assert_eq!(diag.signed_distance_m.to_bits(), foot_diag.signed_distance_m.to_bits(), "threshold {thr:e}");
+        assert!(in_plane(v3(&f.v, 3)) && is_unit(v3(&f.v, 3)), "threshold {thr:e}: {f:?}");
+    }
+
+    // A circle whose normal is exactly 7 times the plane's lies in a parallel plane.
+    let g = [circle([0.5, -0.25, 2.0], [7.0, 21.0, 21.0], 0.0125), target.clone()];
+    for thr in at_least_the_rounding {
+        let f = flat(&diagnose::<ProjectCirclePlane>(&g, &p(thr)).unwrap().0);
+        assert_eq!(
+            (f.kind, &f.v[0..3], &f.v[3..6], f.v[6]),
+            (Kind::Circle, &flat(&foot).v[..], &unit_normal[..], 0.0125)
+        );
+    }
+    // Below the rounding it comes back as an ellipse within rounding of that circle: the
+    // semi-axes differ by a few units in the last place (the dot product of the two unit
+    // normals is that close to 1), and the major axis is noise within the plane.
+    for thr in below_the_rounding {
+        let f = flat(&diagnose::<ProjectCirclePlane>(&g, &p(thr)).unwrap().0);
+        assert_eq!((f.kind, &f.v[0..3], &f.v[3..6]), (Kind::Ellipse, &flat(&foot).v[..], &unit_normal[..]));
+        assert!(in_plane(v3(&f.v, 6)) && is_unit(v3(&f.v, 6)), "threshold {thr:e}: {f:?}");
+        assert_eq!(f.v[9], 0.0125, "threshold {thr:e}");
+        assert!(f.v[10] <= f.v[9] && f.v[9] - f.v[10] <= 8.0 * f64::EPSILON * f.v[9], "threshold {thr:e}: {f:?}");
+    }
+
+    // A circle whose normal is exactly perpendicular to the plane's, (2, 3, 4) . (1, -2, 1) = 0,
+    // is exactly edge-on, but the dot product of the normalised normals is about 5.6e-17.
+    let target = plane([0.0; 3], [1.0, -2.0, 1.0]);
+    let unit_normal = twice([1.0, -2.0, 1.0]);
+    let g = [circle([0.0; 3], [2.0, 3.0, 4.0], 0.0125), target];
+    for thr in at_least_the_rounding {
+        let ConstructError::IllConditioned(cond) = diagnose::<ProjectCirclePlane>(&g, &p(thr)).unwrap_err() else {
+            panic!("expected IllConditioned at threshold {thr:e}")
+        };
+        assert_eq!((cond.measure(), cond.threshold()), (Measure::Angle, thr));
+        // The measured angle is the rounding, not zero.
+        assert!(
+            cond.value() > 0.0 && cond.value() <= EXACT_CASE_ROUNDING,
+            "threshold {thr:e}: angle {:e}",
+            cond.value()
+        );
+    }
+    // Below the rounding it comes back as an ellipse as thin as that rounding. Its major axis,
+    // the direction common to both planes, (2, 3, 4) x (1, -2, 1) = (11, 2, -7), is well
+    // conditioned here.
+    let common = normalize_direction([11.0, 2.0, -7.0]).unwrap();
+    for thr in below_the_rounding {
+        let f = flat(&diagnose::<ProjectCirclePlane>(&g, &p(thr)).unwrap().0);
+        assert_eq!((f.kind, &f.v[0..3], &f.v[3..6]), (Kind::Ellipse, &[0.0; 3][..], &unit_normal[..]));
+        assert!(dist(&f.v[6..9], &common) <= 4.0 * f64::EPSILON, "threshold {thr:e}: {f:?}");
+        assert!(dot3(v3(&f.v, 6), unit_normal).abs() <= 4.0 * f64::EPSILON, "threshold {thr:e}: {f:?}");
+        assert_eq!(f.v[9], 0.0125, "threshold {thr:e}");
+        assert!(f.v[10] > 0.0 && f.v[10] <= EXACT_CASE_ROUNDING * f.v[9], "threshold {thr:e}: {f:?}");
+    }
+
+    // At 1e-15 rad every exactly degenerate input is inside its band: all 124 directions with
+    // components from a few small integers, against three exact multiples of themselves
+    // (exactly parallel) and their cross products with two other directions, neither parallel
+    // to any of them (exactly perpendicular). Small integers keep every one of these products
+    // exact.
+    let at = p(1e-15);
+    let ints = [-3.0, -1.0, 0.0, 2.0, 5.0];
+    let mut directions = 0;
+    for x in ints {
+        for y in ints {
+            for z in ints {
+                let n = [x, y, z];
+                if n == [0.0; 3] {
+                    continue;
+                }
+                directions += 1;
+                let target = plane([0.25, -0.5, 1.0], n);
+                for k in [3.0, 7.0, -11.0] {
+                    let multiple = [k * x, k * y, k * z];
+                    assert_eq!(
+                        diagnose::<ProjectLinePlane>(&[line([1.0, 2.0, 3.0], multiple), target.clone()], &at)
+                            .unwrap_err(),
+                        ConstructError::Undefined { reason: UndefinedReason::ProjectsToPoint },
+                        "line {multiple:?} on {n:?}"
+                    );
+                    let g = [circle([1.0, 2.0, 3.0], multiple, 0.5), target.clone()];
+                    let f = flat(&diagnose::<ProjectCirclePlane>(&g, &at).unwrap().0);
+                    assert_eq!(f.kind, Kind::Circle, "circle {multiple:?} on {n:?}");
+                }
+                for w in [[1.0, 2.0, 3.0], [-2.0, 1.0, 4.0]] {
+                    let across = cross3(n, w);
+                    assert_ne!(across, [0.0; 3], "{n:?} is parallel to {w:?}");
+                    let g = [circle([1.0, 2.0, 3.0], across, 0.5), target.clone()];
+                    let ConstructError::IllConditioned(cond) = diagnose::<ProjectCirclePlane>(&g, &at).unwrap_err()
+                    else {
+                        panic!("expected IllConditioned for {across:?} on {n:?}")
+                    };
+                    assert!(cond.value() <= EXACT_CASE_ROUNDING, "{across:?} on {n:?}: angle {:e}", cond.value());
+                }
+            }
+        }
+    }
+    assert_eq!(directions, 124);
 }
 
 // ------------------------------------------------------------------ REQ-003
@@ -587,7 +758,10 @@ fn req3_circle_is_a_circle_when_parallel_an_ellipse_otherwise_and_ill_conditione
     assert_eq!((a, d), (0.0125, [0.0, 1.0, 0.0]));
     assert!(b <= a && a - b <= 1e-12 * a, "b = {b:e}");
 
-    // Edge-on, exactly: ill-conditioned with a measured angle of zero.
+    // Edge-on, exactly (these normals have a dot product of exactly zero with the plane's):
+    // ill-conditioned with a measured angle of zero, like the rest of the band. REQ-003 is
+    // followed here, not the contract's rule that `Undefined` is tested first, so the class
+    // of this error depends on the threshold (see the zero threshold below).
     for n in [[1.0, 0.0, 0.0], [0.0, -2.0, 0.0], [3.0, 4.0, 0.0]] {
         let ConstructError::IllConditioned(cond) = run(&c, &on(n), &params).unwrap_err() else {
             panic!("expected IllConditioned for {n:?}")
@@ -607,7 +781,8 @@ fn req3_circle_is_a_circle_when_parallel_an_ellipse_otherwise_and_ill_conditione
     assert_eq!((a, d), (0.0125, [0.0, 1.0, 0.0]));
     assert!((b - 0.0125e-7).abs() <= 1e-12 * a, "b = {b:e}");
 
-    // A zero threshold refuses nothing but the exact case, which has no ellipse at all.
+    // A zero threshold cannot make anything ill-conditioned. It refuses nothing but a
+    // computed `|m . n|` of exactly zero, which leaves no ellipse at all: `Undefined`.
     let zero = ConstructParams::new(0.0, 0.0).unwrap();
     assert_eq!(
         run(&c, &on([1.0, 0.0, 0.0]), &zero).unwrap_err(),
@@ -621,6 +796,87 @@ fn req3_circle_is_a_circle_when_parallel_an_ellipse_otherwise_and_ill_conditione
     let wide = ConstructParams::new(1.0, 1e-6).unwrap();
     assert_eq!(flat(run(&c, &on([1.0, 0.0, 1.0]), &wide).unwrap().output()).kind, Kind::Circle);
     assert!(matches!(run(&c, &on([1.0, 0.0, 0.1]), &wide).unwrap_err(), ConstructError::IllConditioned(_)));
+}
+
+/// The major axis of a projected circle lies in the target plane however small the angle
+/// between the two planes, also where its direction within that plane is no more than
+/// rounding. Only a threshold far below the usual ones lets such tilts through, so the
+/// threshold here is zero.
+#[test]
+fn ellipse_major_axis_stays_in_the_target_plane_however_small_the_tilt() {
+    let zero = ConstructParams::new(0.0, 0.0).unwrap();
+    let c = ProjectCirclePlane::make();
+    let ellipse = |g: &[ElementGeom<'static>; 2]| {
+        let FittedFeature::Ellipse { c, n, d, a, b } = *run(&c, g, &zero).unwrap().output().as_feature().unwrap()
+        else {
+            panic!("expected Ellipse for {g:?}")
+        };
+        (c, n, d, a, b)
+    };
+
+    // The circle's normal is 1.1 times the plane's, rounded: the planes are parallel to about
+    // 1e-16 rad, but not bit for bit after normalising, so a zero threshold gives an ellipse.
+    // Its axis is noise within the plane; it must not leave the plane. (The plane's normal
+    // has length 11, so the unit normal is these three quotients.)
+    let g = [circle([0.0; 3], [2.2, 6.6000000000000005, 9.9], 1.0), plane([0.0; 3], [2.0, 6.0, 9.0])];
+    let (centre, n, d, a, b) = ellipse(&g);
+    assert_eq!(centre, [0.0; 3]);
+    assert!(dist(&n, &[2.0 / 11.0, 6.0 / 11.0, 9.0 / 11.0]) <= 2.0 * f64::EPSILON, "normal {n:?}");
+    assert!(dot3(d, n).abs() <= 4.0 * f64::EPSILON, "major axis {d:?} is {:e} out of the plane", dot3(d, n));
+    assert!((len3(d) - 1.0).abs() <= 4.0 * f64::EPSILON);
+    assert!(a == 1.0 && b <= a && a - b <= 8.0 * f64::EPSILON, "a = {a:e}, b = {b:e}");
+
+    // Tilts from 1e-15 to 1e-3 about several axes, on planes of general orientation: the
+    // direction common to both planes is conditioned by 1 / tilt within the plane and by
+    // nothing across it.
+    let normals: [V3; 4] = [[2.0, 6.0, 9.0], [-0.3, 0.7, 0.2], [1.0, 1.0, 1e-3], [0.0, 3.0, -4.0]];
+    let others: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.3, -0.5, 0.8]];
+    for normal in normals {
+        let n_hat = unit3(normal);
+        for other in others {
+            // A unit direction in the plane, and normals tilted towards it.
+            let in_plane = unit3(cross3(n_hat, other));
+            for tilt in [1e-15, 1e-14, 1e-13, 1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3] {
+                let m = [n_hat[0] + tilt * in_plane[0], n_hat[1] + tilt * in_plane[1], n_hat[2] + tilt * in_plane[2]];
+                let g = [circle([0.1, -0.2, 0.3], m, 0.25), plane([0.0, 0.5, 0.0], normal)];
+                let (_, n, d, a, b) = ellipse(&g);
+                let out_of_plane = dot3(d, n).abs();
+                assert!(out_of_plane <= 4.0 * f64::EPSILON, "{normal:?} {other:?} tilt {tilt:e}: {out_of_plane:e}");
+                assert!((len3(d) - 1.0).abs() <= 4.0 * f64::EPSILON);
+                assert!(
+                    a == 0.25 && b <= a && a - b <= (tilt * tilt + 8.0 * f64::EPSILON) * a,
+                    "tilt {tilt:e}: b = {b:e}"
+                );
+            }
+        }
+    }
+}
+
+/// Rounding can leave the dot product of two unit normals one unit in the last place above 1.
+/// The module limits `|m . n|` to 1; without that the minor semi-axis `r |m . n|` would exceed
+/// the major one, and a valid projection would be refused as an invalid ellipse.
+#[test]
+fn a_cosine_that_rounds_above_one_is_limited_to_one() {
+    let m = [0.42335458936410586, -0.8428745046587954, 0.9892085007701463];
+    let n = [0.42335458763113265, -0.8428745062932308, 0.9892085015636325];
+    // The case is one that needs the limit: the planes are 1.67e-9 rad apart, and the binary64
+    // dot product of their normalised normals is above 1.
+    let (um, un) = (normalize_direction(m).unwrap(), normalize_direction(n).unwrap());
+    assert_eq!(dot3(um, un).to_bits(), 1.0_f64.to_bits() + 1);
+    let tilt = len3(cross3(um, un));
+    assert!(tilt > 1.6e-9 && tilt < 1.7e-9, "tilt {tilt:e}");
+
+    let g = [circle([0.0; 3], m, 0.25), plane([0.0; 3], n)];
+    // Thresholds below the tilt, so the planes are not parallel within them: an ellipse whose
+    // minor semi-axis is the radius times a cosine of exactly 1.
+    for thr in [0.0, 5e-10] {
+        let ev = run(&ProjectCirclePlane::make(), &g, &ConstructParams::new(thr, 1e-6).unwrap());
+        let ev = ev.unwrap_or_else(|e| panic!("threshold {thr:e}: {e}"));
+        let FittedFeature::Ellipse { a, b, .. } = *ev.output().as_feature().unwrap() else {
+            panic!("expected Ellipse at threshold {thr:e}")
+        };
+        assert_eq!((a.to_bits(), b.to_bits()), (0.25_f64.to_bits(), 0.25_f64.to_bits()), "threshold {thr:e}");
+    }
 }
 
 /// One line of `degenerate.tsv`.
@@ -704,8 +960,17 @@ fn req2_req3_seeded_cases_on_both_sides_of_the_angular_threshold() {
                 let (elem, diag) = got.unwrap_or_else(|e| panic!("{ctx}: {e}"));
                 // A computed direction is conditioned by 1 / tan near the parallel configuration.
                 let dir_tol = REL_TOL + 16.0 * f64::EPSILON * (1.0 / tan).max(1.0);
-                assert_close(&ctx, &flat(&elem), &want, scale, dir_tol, Some(REL_TOL));
+                let f = flat(&elem);
+                assert_close(&ctx, &f, &want, scale, dir_tol, Some(REL_TOL));
                 assert!((diag.signed_distance_m - want_s).abs() <= REL_TOL * scale, "{ctx}: distance");
+                // That conditioning is within the target plane only: however small the angle,
+                // the computed direction has no component along the plane's normal beyond
+                // rounding (for the ellipse, the normal is its own).
+                let out_of_plane = match f.kind {
+                    Kind::Line => dot3(v3(&f.v, 3), unit3(v3(r, 9))).abs(),
+                    _ => dot3(v3(&f.v, 6), v3(&f.v, 3)).abs(),
+                };
+                assert!(out_of_plane <= 4.0 * f64::EPSILON, "{ctx}: direction {out_of_plane:e} out of the plane");
             }
         }
         if !seen.contains(&(case.group, case.outcome)) {
@@ -942,6 +1207,28 @@ fn point_projections_report_the_signed_distance_and_keep_points_on_the_target() 
     assert_eq!((c, s.to_bits()), (vec![1.0, 1.0, 42.0], 0.0_f64.to_bits()));
     // A distance whose square is beyond the binary64 range is still a distance.
     assert_eq!(pl([1e300, 1.0, 5.0]), (vec![1.0, 1.0, 5.0], 1e300));
+
+    // Negative zeros in the inputs leave none in the outputs: a distance or a coordinate of
+    // zero is +0.0 (`ProjectionDiagnostics`), so the element has the canonical bytes, and the
+    // digest, of the same inputs written with +0.0. `==` cannot tell the zeros apart, hence
+    // the bit patterns.
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
+    let bytes =
+        |g: &[ElementGeom<'static>; 2]| run(&ProjectPointPlane::make(), g, &params).unwrap().output().canonical_bytes();
+    // The distance: (-0, -0, -0) lies in the plane z = 0, at (x - p0) . n = -0.0 before the rule.
+    let through_origin = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    let (c, s) = pp([-0.0, -0.0, -0.0], &through_origin);
+    assert_eq!((bits(&c), s.to_bits()), (bits(&[0.0; 3]), 0.0_f64.to_bits()));
+    assert_eq!(bytes(&[point([-0.0; 3]), through_origin.clone()]), bytes(&[point([0.0; 3]), through_origin]));
+    // A coordinate: the foot of (-0, 5, 7) on the plane z = 7 is the point itself.
+    let z7 = plane([0.0, 0.0, 7.0], [0.0, 0.0, 1.0]);
+    let (c, s) = pp([-0.0, 5.0, 7.0], &z7);
+    assert_eq!((bits(&c), s.to_bits()), (bits(&[0.0, 5.0, 7.0]), 0.0_f64.to_bits()));
+    assert_eq!(bytes(&[point([-0.0, 5.0, 7.0]), z7.clone()]), bytes(&[point([0.0, 5.0, 7.0]), z7]));
+    // The foot on a line: p + t u has the x coordinate -0.0 + 0.0 * (-3) = -0.0 before the rule.
+    let through_minus_zero = line([-0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (elem, diag) = diagnose::<ProjectPointLine>(&[point([5.0, 1.0, -3.0]), through_minus_zero], &params).unwrap();
+    assert_eq!((bits(&flat(&elem).v), diag.signed_distance_m), (bits(&[0.0, 1.0, -3.0]), 5.0));
 }
 
 /// Negating a supplied direction or scaling it by a power of two changes no output bit.
@@ -987,31 +1274,36 @@ fn wrong_input_kinds_counts_and_non_finite_values_are_typed_errors() {
     };
     let feature = InputKind::Feature;
 
+    // For each variant: one input of the wrong kind, then (the last line of the block) both,
+    // where the first is the one reported. The error is part of the outcome the harness
+    // compares, so which input it names is pinned for every variant.
     let c = ProjectPointPlane::make();
     let err = |g: [&ElementGeom<'static>; 2]| run(&c, &[g[0].clone(), g[1].clone()], &params).unwrap_err();
     assert_eq!(err([&a_plane, &a_plane]), wrong(0, Primitive::Point, feature(Primitive::Plane)));
     assert_eq!(err([&a_sphere, &a_plane]), wrong(0, Primitive::Point, feature(Primitive::Sphere)));
     assert_eq!(err([&a_point, &a_line]), wrong(1, Primitive::Plane, feature(Primitive::Line3)));
     assert_eq!(err([&a_point, &a_scalar]), wrong(1, Primitive::Plane, InputKind::Scalar(QuantityKind::Length)));
+    assert_eq!(err([&a_plane, &a_point]), wrong(0, Primitive::Point, feature(Primitive::Plane)));
 
     let c = ProjectPointLine::make();
     let err = |g: [&ElementGeom<'static>; 2]| run(&c, &[g[0].clone(), g[1].clone()], &params).unwrap_err();
     assert_eq!(err([&a_line, &a_line]), wrong(0, Primitive::Point, feature(Primitive::Line3)));
     assert_eq!(err([&a_point, &a_plane]), wrong(1, Primitive::Line3, feature(Primitive::Plane)));
     assert_eq!(err([&a_point, &a_line2]), wrong(1, Primitive::Line3, feature(Primitive::Line2)));
+    assert_eq!(err([&a_line, &a_point]), wrong(0, Primitive::Point, feature(Primitive::Line3)));
 
     let c = ProjectLinePlane::make();
     let err = |g: [&ElementGeom<'static>; 2]| run(&c, &[g[0].clone(), g[1].clone()], &params).unwrap_err();
     assert_eq!(err([&a_point, &a_plane]), wrong(0, Primitive::Line3, feature(Primitive::Point)));
     assert_eq!(err([&a_line2, &a_plane]), wrong(0, Primitive::Line3, feature(Primitive::Line2)));
     assert_eq!(err([&a_line, &a_circle]), wrong(1, Primitive::Plane, feature(Primitive::Circle3)));
-    // The first wrong input is the one reported.
     assert_eq!(err([&a_plane, &a_line]), wrong(0, Primitive::Line3, feature(Primitive::Plane)));
 
     let c = ProjectCirclePlane::make();
     let err = |g: [&ElementGeom<'static>; 2]| run(&c, &[g[0].clone(), g[1].clone()], &params).unwrap_err();
     assert_eq!(err([&a_sphere, &a_plane]), wrong(0, Primitive::Circle3, feature(Primitive::Sphere)));
     assert_eq!(err([&a_circle, &a_circle]), wrong(1, Primitive::Plane, feature(Primitive::Circle3)));
+    assert_eq!(err([&a_plane, &a_circle]), wrong(0, Primitive::Circle3, feature(Primitive::Plane)));
 
     // Input count, checked before any input is read.
     assert_eq!(
@@ -1054,6 +1346,27 @@ fn wrong_input_kinds_counts_and_non_finite_values_are_typed_errors() {
         run(&ProjectPointLine::make(), &[point([1e308, 0.0, 0.0]), far_line], &params).unwrap_err(),
         ConstructError::Num(NumError::Infinite { op: "construct.project.point_line", index: None })
     );
+    // An intermediate that is not a number: the difference overflows along x, where the normal
+    // has no component, and infinity times zero is NaN, which is reported as a NaN and not as
+    // an infinity. (The exact foot, the point itself at distance 0, would be representable.)
+    let far_across = plane([-1e308, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    assert_eq!(
+        run(&ProjectPointPlane::make(), &[point([1e308, 0.0, 0.0]), far_across], &params).unwrap_err(),
+        ConstructError::Num(NumError::NotANumber { op: "construct.project.point_plane", index: None })
+    );
+    // Every coordinate of a result is checked: here only the third one overflows
+    // (t = 1.02e308, foot (6.12e307, 0, 1.6e308 + 8.16e307)).
+    let steep = line([0.0, 0.0, 1.6e308], [0.6, 0.0, 0.8]);
+    assert_eq!(
+        run(&ProjectPointLine::make(), &[point([1.7e308, 0.0, 1.6e308]), steep], &params).unwrap_err(),
+        ConstructError::Num(NumError::Infinite { op: "construct.project.point_line", index: None })
+    );
+    // A distance beyond the binary64 range although the foot is not: the point is 2.26e308 m
+    // from the line through the origin, and its foot is the origin. The error is numeric too;
+    // it comes from the length reduction and carries that operation's name.
+    let diagonal = line([0.0; 3], [1.0, 1.0, 0.0]);
+    let err = run(&ProjectPointLine::make(), &[point([1.6e308, -1.6e308, 0.0]), diagonal], &params).unwrap_err();
+    assert!(matches!(err, ConstructError::Num(NumError::Infinite { op: "red.norm2", .. })), "{err:?}");
 
     // A point set is not a point.
     static XYZ: [f64; 3] = [1.0, 2.0, 3.0];
@@ -1099,7 +1412,9 @@ fn sweep<V: Variant>(cases: &[[ElementGeom<'static>; 2]]) -> Met {
                         Kind::Line => assert!(unit(3), "{ctx}: {f:?}"),
                         Kind::Circle => assert!(unit(3) && f.v[6] > 0.0, "{ctx}: {f:?}"),
                         Kind::Ellipse => {
-                            assert!(unit(3) && unit(6) && f.v[9] >= f.v[10] && f.v[10] > 0.0, "{ctx}: {f:?}")
+                            assert!(unit(3) && unit(6) && f.v[9] >= f.v[10] && f.v[10] > 0.0, "{ctx}: {f:?}");
+                            // The major axis lies in the ellipse's own plane.
+                            assert!(dot3(v3(&f.v, 6), v3(&f.v, 3)).abs() <= 4.0 * f64::EPSILON, "{ctx}: {f:?}");
                         }
                     }
                     met.elements += 1;
