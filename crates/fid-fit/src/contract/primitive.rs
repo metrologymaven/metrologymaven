@@ -424,9 +424,16 @@ fn copy_points(src: &[V3]) -> Result<Vec<V3>, FitError> {
 }
 
 /// Largest `|red::norm2(d) - 1|` at which a direction is unit length already and is returned
-/// unchanged instead of being divided by its length (decision D-057): `2^-50`, four units in
-/// the last place of 1.0.
-pub const UNIT_DIRECTION_TOL: f64 = 4.0 * f64::EPSILON;
+/// unchanged instead of being divided by its length (decision D-057): `3 * 2^-52`, three
+/// units in the last place of 1.0.
+///
+/// The value is bounded on both sides. It must be at least `5 * 2^-53`, the largest error the
+/// computed length of a divided direction can have (so the result of a division is a fixed
+/// point). It must be small enough that a direction left unchanged passes the unit-length
+/// checks of the code that consumes canonical features: with this value the sum of squares
+/// of a canonical direction is within `14 * 2^-53` of 1, inside the `16 * 2^-53` that
+/// `fid_filter::disclose::UNIT_LENGTH_TOL` accepts.
+pub const UNIT_DIRECTION_TOL: f64 = 3.0 * f64::EPSILON;
 
 /// Unit length (pinned rule, decision D-057). With `len = red::norm2(d)`:
 ///
@@ -442,7 +449,10 @@ pub const UNIT_DIRECTION_TOL: f64 = 4.0 * f64::EPSILON;
 /// component by one unit in the last place, and some vectors alternate between two values
 /// for ever. Rule 4 always lands inside rule 3: `red::norm2` is within `2 * 2^-53` (relative)
 /// of the true length and a division within `2^-53`, so the computed length of `d / len` is
-/// within `5 * 2^-53` of 1, and the tolerance is `8 * 2^-53` (the full argument is in D-057).
+/// within `5 * 2^-53` of 1, and the tolerance is `6 * 2^-53` (the full argument is in D-057).
+///
+/// A direction that rule 3 leaves unchanged is unit length to within the tolerance, not to
+/// within the rounding of one division: its length can be off by up to `6 * 2^-53`.
 fn unit<const K: usize>(d: [f64; K]) -> Result<[f64; K], FitError> {
     check_finite_slice("fit.direction", &d)?;
     let len = red::norm2(&d)?;

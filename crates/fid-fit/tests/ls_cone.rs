@@ -550,9 +550,9 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 ///
 /// Re-recorded for decision D-057 (previous value
 /// `sha256:4149e8eff01d461365260e64f80fe863fef6e9119cf434bba4733674e3ed90a2`): a direction whose
-/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
-/// directions lose the last-place change of a second normalisation and the iterations that start
-/// from them follow slightly different paths.
+/// `red::norm2` is within `UNIT_DIRECTION_TOL` of 1 is returned unchanged instead of being divided
+/// again, so directions lose the last-place change of a second normalisation and the iterations
+/// that start from them follow slightly different paths.
 const OUTPUT_PIN: &str = "sha256:c8f4e6f8f916e4aaebc7200bb6b17d7fd1c7502c52f5d09c22347ed7c5656e18";
 
 #[test]

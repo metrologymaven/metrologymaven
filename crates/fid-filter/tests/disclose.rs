@@ -639,3 +639,78 @@ fn error_codes_are_stable() {
         assert!(e.to_string().starts_with(code), "{e}");
     }
 }
+
+/// One unit vector per case, each component then moved by up to 12 units in the last place:
+/// the neighbourhood of unit length in which fid-fit's rule decides between "unit length
+/// already" and "divide" (decision D-057).
+fn near_unit(c: &mut fid_num::rng::Cursor) -> [f64; 3] {
+    let v = loop {
+        let v = [0.0; 3].map(|_| 2.0 * c.uniform_f64() - 1.0);
+        if v.iter().any(|x| x.abs() > 1e-3) {
+            break v;
+        }
+    };
+    let u = fid_fit::contract::unit_direction(v).unwrap();
+    u.map(|x| {
+        let k = c.next_u64() % 25;
+        let magnitude = (x.to_bits() & (u64::MAX >> 1)) + 12;
+        let moved = f64::from_bits(magnitude - k.min(magnitude));
+        if x.is_sign_negative() {
+            -moved
+        } else {
+            moved
+        }
+    })
+}
+
+/// Decision D-057: whatever `FittedFeature::canonical` returns, the record accepts. fid-fit
+/// leaves a direction unchanged when its `red::norm2` is within `UNIT_DIRECTION_TOL` of 1, so
+/// every direction it calls canonical has to stay inside this module's own unit-length check
+/// (`UNIT_LENGTH_TOL` on the sum of squares). With a tolerance of `2^-50` it did not: the
+/// first vector below (sum of squares `1 + 18 * 2^-53`, computed length `1 + 2^-50`) was
+/// canonical and was refused here.
+#[test]
+fn accepts_what_fid_fit_calls_canonical() {
+    use fid_filter::disclose::UNIT_LENGTH_TOL;
+    use fid_fit::contract::UNIT_DIRECTION_TOL;
+    use fid_num::red;
+    use fid_num::rng::{Address, Cursor};
+    use FittedFeature as F;
+    let good = |f: &F| (f.clone(), stats(10));
+    let accepted = |f: F| {
+        let canonical = f.canonical().unwrap();
+        ImpactDisclosure::new(good(&canonical), (canonical, stats(9)))
+    };
+    let edge = [1.0, f64::from_bits(0x3e68_0000_0000_0000), 0.0];
+    assert_eq!(red::sum_sq(&edge).unwrap(), 1.0 + 9.0 * f64::EPSILON);
+    assert!(accepted(plane(edge)).is_ok(), "the vector of the D-057 review");
+
+    let mut c = Cursor::new(Address { seed: 0xD057_0000_2026_1202, stream: 1 }, 0);
+    let (mut kept, mut divided) = (0usize, 0usize);
+    for i in 0..20_000 {
+        let (n, d) = (near_unit(&mut c), near_unit(&mut c));
+        // How many of these fid-fit leaves alone: both branches of its rule must be met.
+        let len = red::norm2(&n).unwrap();
+        if (len - 1.0).abs() <= UNIT_DIRECTION_TOL {
+            kept += 1;
+        } else {
+            divided += 1;
+        }
+        let feats = [
+            plane(n),
+            F::Cylinder { p: [0.0; 3], d, r: 0.25 },
+            F::Cone { apex: [0.0; 3], d, half_angle: 0.5 },
+            F::Slot { c: [0.0; 3], n, d, length: 3.0, width: 1.0 },
+        ];
+        for f in feats {
+            let r = accepted(f.clone());
+            assert!(r.is_ok(), "case {i}: {f:?}: {r:?}");
+        }
+        // The margin the two tolerances leave: a canonical direction's sum of squares is
+        // within 7 eps of 1, this module accepts 8 eps.
+        let F::Plane { n: u, .. } = plane(n).canonical().unwrap() else { panic!() };
+        let sq = red::sum_sq(&u).unwrap();
+        assert!((sq - 1.0).abs() <= 7.0 * f64::EPSILON && 7.0 * f64::EPSILON < UNIT_LENGTH_TOL, "case {i}: {sq:e}");
+    }
+    assert!(kept > 2_000 && divided > 2_000, "kept {kept}, divided {divided}");
+}

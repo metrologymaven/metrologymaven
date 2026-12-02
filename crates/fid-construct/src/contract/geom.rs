@@ -163,9 +163,10 @@ impl ConstructedElement {
     ///
     /// Canonicalising is idempotent (decision D-057): a feature that is canonical already,
     /// such as the feature of a fit result or of another constructed element, is stored bit
-    /// for bit, so a construction that passes a direction through returns the direction it
-    /// was given and the output digest equals the digest of the input element. A direction
-    /// that is not canonical yet (any length, either sign) is normalised once.
+    /// for bit. So a construction that passes the feature of a constructed element through
+    /// returns an element with the same canonical bytes, and therefore the same digest, as
+    /// that element. A direction that is not canonical yet (any length, either sign) is
+    /// normalised once.
     pub fn feature(f: &FittedFeature) -> Result<ConstructedElement, ConstructError> {
         let f = f.canonical().map_err(|e| ConstructError::InvalidFeature { index: None, code: e.code() })?;
         Ok(ConstructedElement { out: Out::Feature(f) })

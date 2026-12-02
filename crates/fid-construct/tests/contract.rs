@@ -812,7 +812,8 @@ impl Construction for PassThrough {
 /// Decision D-057: the canonical form is a fixed point, so an element that a construction
 /// passes on unchanged keeps its canonical bytes and its digest, over any number of
 /// generations. Before D-057 about a third of these directions moved by one unit in the
-/// last place per generation, and the vector in `ALTERNATING` never settled.
+/// last place the first time they were passed on (about one in a hundred moved again), and
+/// the vector in `ALTERNATING` moved back and forth for ever.
 #[test]
 fn an_element_passed_through_unchanged_keeps_its_digest() {
     use fid_num::rng::{Address, Cursor};

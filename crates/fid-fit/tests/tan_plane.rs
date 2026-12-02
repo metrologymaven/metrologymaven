@@ -569,9 +569,9 @@ fn canonical_bytes() {
 ///
 /// Re-recorded for decision D-057 (previous value
 /// `sha256:f79fa4893b35c08bdf96539f9293f9a634164daaa45ca7e09a94e86968d5a353`): a direction whose
-/// `red::norm2` is within `2^-50` of 1 is returned unchanged instead of being divided again, so
-/// directions lose the last-place change of a second normalisation and the iterations that start
-/// from them follow slightly different paths.
+/// `red::norm2` is within `UNIT_DIRECTION_TOL` of 1 is returned unchanged instead of being divided
+/// again, so directions lose the last-place change of a second normalisation and the iterations
+/// that start from them follow slightly different paths.
 const OUTPUT_PIN: &str = "sha256:e1c60ef1f43f61850cae21dfb3eb267597945e254c6b17d445d432328b9274fa";
 
 #[test]
