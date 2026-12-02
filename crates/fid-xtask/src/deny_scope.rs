@@ -1,27 +1,27 @@
-//! Keeps the `cargo deny` advisory exceptions scoped (decisions D-044 and D-057).
+//! Keeps the `cargo deny` advisory exceptions scoped (decision D-057; D-044 egui/zbus
+//! exceptions retired after `VIZ.SHELL.SPKGPUI` passed).
 //!
-//! `deny.toml` ignores four "unmaintained" advisories (not vulnerabilities) scoped strictly to
-//! the UI spike crates: `fid-spike-ui` (`VIZ.SHELL.SPKTREE`, D-044) and `fid-spike-gpui`
-//! (`VIZ.SHELL.SPKGPUI`, D-057, `ttf-parser` only). This check fails closed when that stops
+//! `deny.toml` ignores one "unmaintained" advisory (not a vulnerability), `RUSTSEC-2026-0192`
+//! (`ttf-parser`), scoped strictly to the GPUI spike crate `fid-spike-gpui`
+//! (`VIZ.SHELL.SPKGPUI`, D-057) through `gpui-fast`. This check fails closed when that stops
 //! being true:
 //!
-//! - `unlisted_ignore`: `deny.toml` ignores an advisory that is not in [`EXCEPTIONS`]; any new
-//!   ignore needs its own entry here and its own decision, never a widened one;
+//! - `unlisted_ignore`: `deny.toml` ignores an advisory that is not in [`EXCEPTIONS`] (including
+//!   any retired D-044 `zbus` ignore); any new ignore needs its own entry here and its own
+//!   decision, never a widened one;
 //! - `bad_reason`: an ignore entry has no `reason`, or its reason does not name the crate, the
 //!   allowed `only via ...` root(s) and required dependency crate(s) from [`Exception::scopes`],
 //!   `unmaintained, not a vulnerability` and one `expires YYYY-MM-DD` date;
 //! - `expired`: the expiry date has passed (today is later than it), or it is later than
 //!   [`LATEST_EXPIRY`];
-//! - `egui_upgraded`: for exceptions with [`Exception::ends_on_egui_upgrade`], the graph holds
-//!   egui 0.34 or later, which ends those D-044 exceptions ("2027-03-01 or the egui >= 0.34
-//!   upgrade, whichever comes first");
+//! - `egui_upgraded`: for exceptions with [`Exception::ends_on_egui_upgrade`] (retained in
+//!   [`check_with`]), the graph holds egui 0.34 or later;
 //! - `escaped_scope`: a workspace crate outside an advisory's allowed roots reaches that
 //!   advisory's crate(s), directly or transitively, through normal, build or dev dependencies
-//!   (evaluated per allowed-root set so `fid-spike-gpui` can never reach the `zbus` crates);
+//!   (including the archived `fid-spike-ui` crate);
 //! - `stale_ignore`: an advisory crate is no longer in the graph, so its ignore can go;
 //! - `bypass_path`: an allowed spike root reaches an advisory crate without going through the
-//!   dependency crate granted for that root (`epaint` for `fid-spike-ui` and `gpui-fast` for
-//!   `fid-spike-gpui` on `ttf-parser`; `accesskit_unix` for `fid-spike-ui` on the zbus crates);
+//!   dependency crate granted for that root (`gpui-fast` for `fid-spike-gpui` on `ttf-parser`);
 //! - `relaxed_config`: `[advisories]` holds a key other than `version`, `yanked` and `ignore`,
 //!   `yanked` is not `"deny"`, `[graph]` holds a key other than `all-features`, or
 //!   `all-features` is not `true`. So `unmaintained`/`unsound` scope changes, `exclude`,
@@ -30,8 +30,8 @@
 //! The date is the later of the system date and any override ([`effective_today`]): an
 //! override can only move it forward, never keep an expired exception alive.
 //!
-//! The graph must be resolved for all targets and all features ([`Graph::load_all_targets`]):
-//! `zvariant` and friends only appear on Linux, through `accesskit_unix`.
+//! The graph must be resolved for all targets and all features ([`Graph::load_all_targets`]) so
+//! target-specific dependencies on other platforms cannot escape the check.
 
 use super::Graph;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -48,9 +48,9 @@ pub struct Exception {
     pub ends_on_egui_upgrade: bool,
 }
 
-/// Workspace crates that may hold scoped advisory exceptions (D-044, D-057).
+/// Workspace crates that may hold scoped advisory exceptions (D-057; D-044 egui exceptions retired).
 /// Each entry in [`EXCEPTIONS`] restricts which subset of these roots may reach its crates.
-pub const ALLOWED_ROOTS: &[&str] = &["fid-spike-ui", "fid-spike-gpui"];
+pub const ALLOWED_ROOTS: &[&str] = &["fid-spike-gpui"];
 
 /// The latest expiry any exception may carry (D-044, kept unchanged by D-057).
 pub const LATEST_EXPIRY: Date = Date { y: 2027, m: 3, d: 1 };
@@ -59,33 +59,13 @@ pub const LATEST_EXPIRY: Date = Date { y: 2027, m: 3, d: 1 };
 pub const EGUI_END: (u64, u64) = (0, 34);
 
 /// Advisory ID, the crates it names, the per-root `(allowed_root, via)` paths it permits, and
-/// whether an `egui >= EGUI_END` upgrade ends it. Each entry is decided separately (D-044, D-057).
-pub const EXCEPTIONS: &[Exception] = &[
-    Exception {
-        id: "RUSTSEC-2026-0192",
-        crates: &["ttf-parser"],
-        scopes: &[("fid-spike-ui", "epaint"), ("fid-spike-gpui", "gpui-fast")],
-        ends_on_egui_upgrade: true,
-    },
-    Exception {
-        id: "RUSTSEC-2026-0370",
-        crates: &["zvariant"],
-        scopes: &[("fid-spike-ui", "accesskit_unix")],
-        ends_on_egui_upgrade: true,
-    },
-    Exception {
-        id: "RUSTSEC-2026-0371",
-        crates: &["zbus_names"],
-        scopes: &[("fid-spike-ui", "accesskit_unix")],
-        ends_on_egui_upgrade: true,
-    },
-    Exception {
-        id: "RUSTSEC-2026-0372",
-        crates: &["zvariant_derive"],
-        scopes: &[("fid-spike-ui", "accesskit_unix")],
-        ends_on_egui_upgrade: true,
-    },
-];
+/// whether an `egui >= EGUI_END` upgrade ends it. Each entry is decided separately (D-057).
+pub const EXCEPTIONS: &[Exception] = &[Exception {
+    id: "RUSTSEC-2026-0192",
+    crates: &["ttf-parser"],
+    scopes: &[("fid-spike-gpui", "gpui-fast")],
+    ends_on_egui_upgrade: false,
+}];
 
 /// Keys allowed in `[advisories]` and `[graph]`; anything else is a `relaxed_config` finding.
 pub const ADVISORIES_KEYS: &[&str] = &["version", "yanked", "ignore"];

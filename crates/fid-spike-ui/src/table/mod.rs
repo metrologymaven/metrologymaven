@@ -13,13 +13,9 @@
 //!   the benchmark schedule (AC-1, AC-2);
 //! - [`report`]: the deterministic `REPORT.md` renderer (REQ-VIZ.SHELL.SPKTABLE-005).
 //!
-//! The example `chartable` is the egui + winit + wgpu prototype over this module:
-//!
-//! ```text
-//! cargo run --release -p fid-spike-ui --example chartable                    # interactive
-//! cargo run --release -p fid-spike-ui --example chartable -- --bench <dir> \
-//!     --hardware "<CPU, RAM, OS>" [--h1] [--font <ttf>] [--screen-reader pass|fail]  # scripted
-//! ```
+//! The `egui` + `winit` + `wgpu` example `chartable` was retired under D-055 and D-057
+//! Option 5A after `VIZ.SHELL.SPKGPUI` passed in `fid-spike-gpui`
+//! (see `crates/fid-spike-gpui/REPORT-GPUI.md`).
 
 pub mod data;
 pub mod dec;
