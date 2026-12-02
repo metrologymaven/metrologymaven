@@ -14,10 +14,12 @@ use fid_bus::error::{BusError, Detail, InternalReason};
 use fid_bus::handler::{EntityId, EntityRef, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet};
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
 use fid_bus::pipeline::{
-    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, Invocation, RecordJournal,
-    Router,
+    AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, CommitRecord, Invocation,
+    RecordJournal, Router, StagedFold, Watch,
 };
-use fid_bus::policy::projection::RequestId;
+use fid_bus::policy::projection::{
+    RequestBook, RequestId, RequestState, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED, REQUEST_WITHDRAWN,
+};
 use fid_bus::principal::{
     Channel, ChannelKind, ClientId, ConfirmMethod, HumanPresence, Identity, JournalAppend, OsUser, PresenceOutcome,
     Principal, PrincipalId, PrincipalKind, SelfAsserted, SessionId, SessionKey, SessionTable, UpgradeClock,
@@ -30,14 +32,16 @@ use fid_bus::route::{
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{parse, CValue, Digest};
 use fid_journal::branch::{
-    command_defs as branch_command_defs, plan_coediting, Actor, BranchName, EventSource, SET_BRANCH_COEDITING,
+    command_defs as branch_command_defs, plan_coediting, plan_create, Actor, BranchName, EventSource, CREATE_BRANCH,
+    SET_BRANCH_COEDITING,
 };
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, RecordingFlag, Streams};
 use fid_journal::{
-    AppendRequest, EntryDraft, EntryHash, EntryHeader, EntryTime, HeaderBody, IdempotencyRecord, IdempotencyWrite,
-    Journal, ListQuery, Manifests, VerifyOptions, GENESIS_PREV,
+    idempotency_no_result_digest, AppendRequest, EntryDraft, EntryHash, EntryHeader, EntryTime, HeaderBody,
+    IdempotencyRecord, IdempotencyWrite, Journal, ListQuery, Manifests, VerifyOptions, GENESIS_PREV, ROLE_PAYLOAD,
 };
 use fid_registry::{Catalogue, CommandDef, ContextTypes};
+use fid_store::schema::{open_read, open_write};
 use fid_store::{OpenMode, ProjectLocation};
 use fid_types::{CommandId, SideEffect};
 use fid_uuid::Uuid;
@@ -863,6 +867,9 @@ impl RecordJournal for CrashAfterCommitJournal {
     fn read_entry_events(&self, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
         RecordJournal::read_entry_events(self.inner.as_ref(), hash)
     }
+    fn read_entry_events_on_branch(&self, branch: &str, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
+        RecordJournal::read_entry_events_on_branch(self.inner.as_ref(), branch, hash)
+    }
 }
 
 // ------------------------------------------------------------------ AC-1
@@ -1376,6 +1383,8 @@ fn branch_session_id_and_idempotency_key_validation_edges() {
     assert!(validate_idempotency_key("k1").is_ok());
     assert!(validate_idempotency_key(&"x".repeat(256)).is_ok());
     assert_err(validate_idempotency_key(""), "validation", "schema");
+    assert_err(validate_idempotency_key(" "), "validation", "schema");
+    assert_err(validate_idempotency_key("   "), "validation", "schema");
     assert_err(validate_idempotency_key(&"x".repeat(257)), "validation", "schema");
     assert_err(validate_idempotency_key("bad\nkey"), "validation", "schema");
     assert_err(validate_idempotency_key("bad\u{200B}key"), "validation", "schema");
@@ -1417,4 +1426,1190 @@ fn set_agent_client_and_close_session_lifecycle() {
     h.router.close_session(&mcp.session).unwrap();
     assert_eq!(h.router.agent_branch_of(&mcp.session).unwrap(), None);
     assert_err(h.run(&mcp, &write("c2", 2)), "policy", "agent_write_forbidden");
+}
+
+// ------------------------------------------------------------------ Wave-1 remediation tests
+
+/// Real `journal.create_branch@1` handler backed by `BranchHook`, using `plan_create`.
+struct CreateBranchHandler {
+    branches: Arc<BranchHook>,
+}
+
+impl Handler for CreateBranchHandler {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        let CValue::Obj(p) = params.value() else {
+            return Err(HandlerError::Failed(Detail::new("params not object")));
+        };
+        let name = match p.get("name") {
+            Some(CValue::Str(s)) => s.as_str(),
+            _ => return Err(HandlerError::Failed(Detail::new("missing name"))),
+        };
+        let from = match p.get("from") {
+            Some(CValue::Str(s)) => s.as_str(),
+            _ => return Err(HandlerError::Failed(Detail::new("missing from"))),
+        };
+        let table = self.branches.branches().map_err(HandlerError::Refused)?;
+        let actor = Actor::of(ctx.principal().kind());
+        let ev = plan_create(&table, actor, name, from, &|d| table.knows_head(d))
+            .map_err(|e| HandlerError::Failed(Detail::new(&e.to_string())))?;
+        Ok(vec![Event::new(EventType::new(ev.type_id()).unwrap(), ev.body())])
+    }
+}
+
+/// `CoeditingHandler` that optionally pauses on `allow: false` revocations to deterministically
+/// test same-branch revocation TOCTOU races under `BranchTicket`.
+struct PausableCoeditingHandler {
+    branches: Arc<BranchHook>,
+    pause_on_revoke: Option<(Arc<Gate>, Mutex<mpsc::Sender<()>>)>,
+}
+
+impl Handler for PausableCoeditingHandler {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        if let CValue::Obj(p) = params.value() {
+            if matches!(p.get("allow"), Some(CValue::Bool(false))) {
+                if let Some((ref gate, ref entered)) = self.pause_on_revoke {
+                    let _ = entered.lock().unwrap().send(());
+                    gate.wait();
+                }
+            }
+        }
+        CoeditingHandler { branches: Arc::clone(&self.branches) }.run(view, params, ctx)
+    }
+}
+
+/// Write/request handler that supports gating (`target` starting with `"block"`), injected
+/// handler errors (`target == "fail"`), and structured results.
+struct ControllableWriteHandler {
+    calls: Arc<AtomicUsize>,
+    return_result: bool,
+    gate: Arc<Gate>,
+    entered: Mutex<mpsc::Sender<String>>,
+}
+
+impl Handler for ControllableWriteHandler {
+    fn run(&self, _view: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let CValue::Obj(p) = params.value() else { panic!("params not object") };
+        let target = match p.get("target") {
+            Some(CValue::Str(s)) => s.clone(),
+            other => panic!("target {other:?}"),
+        };
+        if target == "fail" {
+            return Err(HandlerError::Failed(Detail::new("injected handler failure")));
+        }
+        if target.starts_with("block") {
+            let _ = self.entered.lock().unwrap().send(target.clone());
+            self.gate.wait();
+        }
+        let mut body = Obj::new();
+        body.insert("target".into(), CValue::Str(target));
+        body.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
+        Ok(vec![Event::new(EventType::new("TestWritten").unwrap(), CValue::Obj(body))])
+    }
+
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        let events = self.run(view, params, ctx)?;
+        if !self.return_result {
+            return Ok((events, None));
+        }
+        let CValue::Obj(p) = params.value() else { panic!("params not object") };
+        let mut res = Obj::new();
+        res.insert("ok".into(), CValue::Bool(true));
+        res.insert("target".into(), p.get("target").cloned().unwrap_or(CValue::Null));
+        res.insert("count".into(), p.get("count").cloned().unwrap_or(CValue::Null));
+        Ok((events, Some(CValue::Obj(res))))
+    }
+}
+
+/// RequestBook commit hook for testing `File` / `Run` / `RunApproved` idempotency separation.
+struct BookHook {
+    book: Mutex<RequestBook>,
+}
+
+struct BookStage<'a> {
+    hook: &'a BookHook,
+    copy: RequestBook,
+}
+
+impl CommitHook for BookHook {
+    fn name(&self) -> &str {
+        "requests"
+    }
+    fn watch(&self) -> Watch {
+        Watch::Effects(
+            [REQUEST_FILED, REQUEST_APPROVED, REQUEST_WITHDRAWN, REQUEST_REJECTED]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        )
+    }
+    fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
+        Ok(Box::new(BookStage { hook: self, copy: self.book.lock().unwrap().clone() }))
+    }
+}
+
+impl StagedFold for BookStage<'_> {
+    fn precommit(&mut self, r: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
+        self.copy.apply_entry(r.origin().unwrap(), events)
+    }
+    fn install(self: Box<Self>) -> Result<(), BusError> {
+        *self.hook.book.lock().unwrap() = self.copy;
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_full_bus(
+    alog_dir: PathBuf,
+    journal: Arc<dyn RecordJournal>,
+    branch_hook: Arc<BranchHook>,
+    router: Arc<dyn Router>,
+    calls: Arc<AtomicUsize>,
+    return_result: bool,
+    write_gate: Arc<Gate>,
+    write_entered: mpsc::Sender<String>,
+    revoke_pause: Option<(Arc<Gate>, mpsc::Sender<()>)>,
+    book_hook: Option<Arc<BookHook>>,
+) -> Bus {
+    let mut handlers = HandlerSet::new();
+    for d in defs_with_branch_cmds() {
+        if d.id == SET_BRANCH_COEDITING {
+            let pause_on_revoke = revoke_pause.as_ref().map(|(g, tx)| (Arc::clone(g), Mutex::new(tx.clone())));
+            handlers
+                .register(d, Box::new(PausableCoeditingHandler { branches: Arc::clone(&branch_hook), pause_on_revoke }))
+                .unwrap();
+        } else if d.id == CREATE_BRANCH {
+            handlers.register(d, Box::new(CreateBranchHandler { branches: Arc::clone(&branch_hook) })).unwrap();
+        } else if d.id == "test.write" || d.id == "test.request" {
+            handlers
+                .register(
+                    d,
+                    Box::new(ControllableWriteHandler {
+                        calls: Arc::clone(&calls),
+                        return_result,
+                        gate: Arc::clone(&write_gate),
+                        entered: Mutex::new(write_entered.clone()),
+                    }),
+                )
+                .unwrap();
+        } else {
+            let (tx, _rx) = mpsc::channel();
+            let h =
+                WriteHandler { calls: Arc::clone(&calls), emits: false, gate: Arc::new(Gate::default()), entered: tx };
+            handlers.register(d, Box::new(h)).unwrap();
+        }
+    }
+    let activity = Arc::new(ActivityLog::new(alog_dir, ActivityLogConfig::default(), manifests()));
+    let mut bus = Bus::new(BusParts {
+        table: table_with_branch_cmds(),
+        handlers,
+        router,
+        journal,
+        streams: Streams::with_flag(activity, Arc::new(RecordingFlag::new())),
+        env: Arc::new(Env { mono: AtomicU64::new(1) }) as Arc<dyn BusEnv>,
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.register_hook(Arc::clone(&branch_hook) as Arc<dyn CommitHook>);
+    if let Some(bh) = book_hook {
+        bus.register_hook(bh as Arc<dyn CommitHook>);
+    }
+    bus.set_branch_state(branch_hook as Arc<dyn BranchState>);
+    bus
+}
+
+/// Finding #1 (Interleaving A — Cross-Branch Revocation TOCTOU):
+/// Agent `S` passes `route()` + `guard()` and holds `BranchTicket("main")` inside its handler
+/// with a static `StateView(h_optin)`. Concurrently, Human on `feature/ops` commits
+/// `journal.set_branch_coediting@1(main, S, allow: false)` (without moving `main`'s head!).
+/// When Agent `S` reaches `Bus::commit` under `commit_lock`, it MUST fail closed with
+/// `policy/agent_write_forbidden` and commit 0 entries after revocation.
+#[test]
+fn coediting_revocation_cross_branch_toctou_refused_under_commit_lock() {
+    let (dir, project_root) = fixture_route_project("toctou-cross");
+    let h3 = fixture_expected_head();
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let write_gate = Arc::new(Gate::default());
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::clone(&calls),
+        false,
+        Arc::clone(&write_gate),
+        entered_tx,
+        None,
+        None,
+    );
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+    let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+    let mcp_sid = branch_session_id(&mcp.session).unwrap();
+    let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+
+    // Create human branch `feature/ops` from h3, then opt Agent `S` into co-editing `main`.
+    let create_ops =
+        Invocation::new(cid("journal.create_branch@1"), json(&format!(r#"{{"name":"feature/ops","from":"{h3}"}}"#)));
+    entry(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &create_ops)
+            .unwrap(),
+    );
+    let opt_in = Invocation::new(
+        cid("journal.set_branch_coediting@1"),
+        json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, mcp_sid.as_str())),
+    );
+    let h_optin = entry(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &opt_in).unwrap(),
+    );
+
+    // Human switches to `feature/ops` so revocation does NOT move `main`'s head.
+    router.open_branch(&gui.session, bname("feature/ops")).unwrap();
+    let ops_view = StaticView(h3);
+    let static_main_view = StaticView(h_optin);
+
+    std::thread::scope(|s| {
+        // Agent S enters handler holding BranchTicket("main") at static view h_optin and pauses.
+        let agent_thread = s.spawn(|| {
+            let mut inv = write("block-cross-toctou", 1);
+            inv.expected_head = Some(h_optin);
+            bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &static_main_view, roots: &NoRoots }, &inv)
+        });
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "block-cross-toctou");
+
+        // Human commits revocation on `feature/ops` while Agent S is inside its handler!
+        let revoke = Invocation::new(
+            cid("journal.set_branch_coediting@1"),
+            json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":false}}"#, mcp_sid.as_str())),
+        );
+        let h_revoke = entry(
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &ops_view, roots: &NoRoots }, &revoke)
+                .unwrap(),
+        );
+        assert_eq!(RecordJournal::branch_head(journal.as_ref(), "feature/ops").unwrap(), Some(h_revoke));
+        assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), Some(h_optin), "main head unmoved");
+
+        // Release Agent S -> must fail closed under commit_lock with policy/agent_write_forbidden!
+        write_gate.release();
+        let agent_res = agent_thread.join().unwrap();
+        assert_err(agent_res, "policy", "agent_write_forbidden");
+    });
+
+    // Zero agent entries landed on `main` after revocation.
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), Some(h_optin));
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+    assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
+}
+
+/// Finding #1 (Interleaving B — Same-Branch LiveView Revocation TOCTOU, both `Bus::run` & `Bus::file`):
+/// Human holds `BranchTicket("main")` committing `CoeditingSet(main, S, allow: false)`. While
+/// Human holds the ticket, Agent `S` passes unlocked `route()`/`route_request()` and queues on
+/// `BranchTicket("main")` with `LiveView`. Once Human commits revocation and releases the ticket,
+/// Agent `S` MUST fail fast inside `Bus::guard` with `policy/agent_write_forbidden`, running 0
+/// handlers and committing 0 entries after revocation.
+#[test]
+fn coediting_revocation_same_branch_live_view_toctou_refused_under_branch_ticket() {
+    let (dir, project_root) = fixture_route_project("toctou-same");
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let write_gate = Arc::new(Gate::default());
+    let (write_tx, _write_rx) = mpsc::channel();
+    let revoke_gate = Arc::new(Gate::default());
+    let (revoke_tx, revoke_rx) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::clone(&calls),
+        false,
+        write_gate,
+        write_tx,
+        Some((Arc::clone(&revoke_gate), revoke_tx)),
+        None,
+    );
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+    let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+    let mcp_sid = branch_session_id(&mcp.session).unwrap();
+    let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+
+    // Grant co-editing on `main`.
+    let opt_in = Invocation::new(
+        cid("journal.set_branch_coediting@1"),
+        json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, mcp_sid.as_str())),
+    );
+    entry(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &opt_in).unwrap(),
+    );
+
+    let h_revoked: EntryHash = std::thread::scope(|s| {
+        // Human begins revoking on `main`, holding BranchTicket("main") paused inside CoeditingHandler.
+        let human_thread = s.spawn(|| {
+            let revoke = Invocation::new(
+                cid("journal.set_branch_coediting@1"),
+                json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":false}}"#, mcp_sid.as_str())),
+            );
+            entry(
+                bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &revoke)
+                    .unwrap(),
+            )
+        });
+        revoke_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        // Agent S executes BOTH a direct W2 write (`Bus::run`) and a pending filing (`Bus::file`)
+        // using LiveView; both pass unlocked route() before revocation commits and queue on BranchTicket("main").
+        let agent_run_thread = s.spawn(|| {
+            bus.execute(
+                &Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots },
+                &write("live-race-write", 1),
+            )
+        });
+        let agent_file_thread = s.spawn(|| {
+            let req = Invocation::new(cid("test.request@1"), json(r#"{"target":"live-race-file","count":2}"#));
+            bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots }, &req)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while bus.branch_writers(MAIN) < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(bus.branch_writers(MAIN) >= 3, "both agent calls must be queued on BranchTicket(main)");
+
+        // Release Human -> revocation commits and drops BranchTicket("main").
+        revoke_gate.release();
+        let rev_hash = human_thread.join().unwrap();
+        assert_err(agent_run_thread.join().unwrap(), "policy", "agent_write_forbidden");
+        assert_err(agent_file_thread.join().unwrap(), "policy", "agent_write_forbidden");
+        rev_hash
+    });
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "handler must never run after revocation");
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), Some(h_revoked));
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+    assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
+}
+
+/// Finding #2: `Bus::file`, non-approval `Bus::run`, and `approval_of: Some(req_id)` occupy
+/// disjoint idempotency `args_digest` domains on the same branch with identical behavior on
+/// `dry_run: true` and `dry_run: false`, and `extract_filed_request_id` parses `RequestFiled.request`.
+#[test]
+fn file_run_and_approval_idempotency_keys_are_domain_separated() {
+    let (dir, project_root) = fixture_route_project("idem-domain-sep");
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let book_hook = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (tx, _rx) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::clone(&calls),
+        true,
+        Arc::new(Gate::default()),
+        tx,
+        None,
+        Some(Arc::clone(&book_hook)),
+    );
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+    let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+    let mcp_sid = branch_session_id(&mcp.session).unwrap();
+
+    let head_of = |j: &Journal| RecordJournal::branch_head(j, MAIN).unwrap().unwrap_or(GENESIS_PREV);
+
+    // Human opts Agent S into co-editing `main` so filings and human executions share branch `main`.
+    let opt_in = Invocation::new(
+        cid("journal.set_branch_coediting@1"),
+        json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, mcp_sid.as_str())),
+    );
+    {
+        let b = book_hook.book.lock().unwrap().clone();
+        entry(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &opt_in,
+            )
+            .unwrap(),
+        );
+    }
+
+    let params = json(r#"{"target":"bore-1","count":5}"#);
+
+    // 1. Agent files `test.request@1(P)` on `main` with key "k1".
+    let mut file_inv = Invocation::new(cid("test.request@1"), params.clone());
+    file_inv.idempotency_key = Some("k1".into());
+    let filed = {
+        let b = book_hook.book.lock().unwrap().clone();
+        bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+            &file_inv,
+        )
+        .unwrap()
+    };
+    let CommandResult::Pending { request_id: r1, entry: f1 } = filed else { panic!("expected Pending: {filed:?}") };
+    assert_eq!(book_hook.book.lock().unwrap().get(&r1).unwrap().state(), RequestState::Pending);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Exact retry of File with "k1" replays Pending (real) and WouldFile (dry_run).
+    {
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_eq!(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &file_inv
+            )
+            .unwrap(),
+            CommandResult::Pending { request_id: r1, entry: f1 }
+        );
+        let mut dry_file = file_inv.clone();
+        dry_file.dry_run = true;
+        assert_eq!(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &dry_file
+            )
+            .unwrap(),
+            CommandResult::WouldFile { command: cid("test.request@1") }
+        );
+    }
+
+    // 2. File -> Run (direct) reusing "k1" on `main` MUST return idempotency_mismatch on BOTH dry_run=false and dry_run=true!
+    let mut human_direct_k1 = Invocation::new(cid("test.request@1"), params.clone());
+    human_direct_k1.idempotency_key = Some("k1".into());
+    for dry in [false, true] {
+        let mut inv = human_direct_k1.clone();
+        inv.dry_run = dry;
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_err(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &inv,
+            ),
+            "idempotency_mismatch",
+            "args_digest_differs",
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 3. File -> RunApproved(r1) reusing "k1" on `main` MUST return idempotency_mismatch on BOTH dry_run=false and dry_run=true!
+    let mut human_app_k1 = Invocation::new(cid("test.request@1"), params.clone());
+    human_app_k1.idempotency_key = Some("k1".into());
+    human_app_k1.approval_of = Some(r1);
+    for dry in [false, true] {
+        let mut inv = human_app_k1.clone();
+        inv.dry_run = dry;
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_err(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &inv,
+            ),
+            "idempotency_mismatch",
+            "args_digest_differs",
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 4. Approve r1 with key "k-app-1"; verify replay, direct-Run mismatch, and distinct-approval_of mismatch!
+    let pre_app_book = book_hook.book.lock().unwrap().clone();
+    let pre_app_head = head_of(&journal);
+    let mut app_inv = Invocation::new(cid("test.request@1"), params.clone());
+    app_inv.idempotency_key = Some("k-app-1".into());
+    app_inv.approval_of = Some(r1);
+    let app_done = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &gui, view: &pre_app_book.view(pre_app_head), roots: &NoRoots },
+            &app_inv,
+        )
+        .unwrap();
+    assert!(matches!(app_done, CommandResult::Done { entry: Some(_), .. }));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Exact retry of approval against pre-approval view replays identically with 0 extra handler runs.
+    assert_eq!(
+        bus.execute(
+            &Call { sessions: &sessions, channel: &gui, view: &pre_app_book.view(pre_app_head), roots: &NoRoots },
+            &app_inv
+        )
+        .unwrap(),
+        app_done
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // Direct Run reusing "k-app-1" MUST mismatch on both dry_run=false and dry_run=true.
+    let mut direct_reuse_app = Invocation::new(cid("test.request@1"), params.clone());
+    direct_reuse_app.idempotency_key = Some("k-app-1".into());
+    for dry in [false, true] {
+        let mut inv = direct_reuse_app.clone();
+        inv.dry_run = dry;
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_err(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &inv,
+            ),
+            "idempotency_mismatch",
+            "args_digest_differs",
+        );
+    }
+
+    // File a second pending request r2 and verify approving r2 with key "k-app-1" mismatches (distinct approval_of UUID).
+    let mut file_inv2 = Invocation::new(cid("test.request@1"), params.clone());
+    file_inv2.idempotency_key = Some("k-file-2".into());
+    let filed2 = {
+        let b = book_hook.book.lock().unwrap().clone();
+        bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+            &file_inv2,
+        )
+        .unwrap()
+    };
+    let CommandResult::Pending { request_id: r2, .. } = filed2 else {
+        panic!("expected Pending r2: {filed2:?}");
+    };
+    assert_ne!(r1, r2);
+    let mut app_r2_reuse = Invocation::new(cid("test.request@1"), params.clone());
+    app_r2_reuse.idempotency_key = Some("k-app-1".into());
+    app_r2_reuse.approval_of = Some(r2);
+    for dry in [false, true] {
+        let mut inv = app_r2_reuse.clone();
+        inv.dry_run = dry;
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_err(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &inv,
+            ),
+            "idempotency_mismatch",
+            "args_digest_differs",
+        );
+    }
+
+    // 5. Reverse (Run -> File): Human commits direct Run with key "k-run"; Agent filing with "k-run"
+    //    MUST return idempotency_mismatch on BOTH dry_run=false and dry_run=true!
+    let mut run_inv = Invocation::new(cid("test.request@1"), params.clone());
+    run_inv.idempotency_key = Some("k-run".into());
+    {
+        let b = book_hook.book.lock().unwrap().clone();
+        entry(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &run_inv,
+            )
+            .unwrap(),
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    for dry in [false, true] {
+        let mut inv = run_inv.clone();
+        inv.dry_run = dry;
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_err(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &inv,
+            ),
+            "idempotency_mismatch",
+            "args_digest_differs",
+        );
+    }
+
+    // 6. End-to-end check that `extract_filed_request_id` reads `RequestFiled.body["request"]`
+    //    even when `idempotency.result_json` is NULL (with `idempotency_no_result_digest()`).
+    drop(bus);
+    drop(router);
+    drop(branch_hook);
+    drop(journal);
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        let no_res = idempotency_no_result_digest().to_string();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET result_json = NULL, result_digest = ?1 WHERE branch = 'main' AND key = 'k1'",
+                [no_res.as_str()],
+            )
+            .unwrap();
+    }
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let (tx2, _rx2) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog2"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::new(AtomicUsize::new(0)),
+        true,
+        Arc::new(Gate::default()),
+        tx2,
+        None,
+        None,
+    );
+    // Keep same live session `mcp` (still opted into `main`) and retry "k1" -> extracts `r1` from RequestFiled.request!
+    let replayed_from_event = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &StaticView(head_of(&journal)), roots: &NoRoots },
+            &file_inv,
+        )
+        .unwrap();
+    assert_eq!(replayed_from_event, CommandResult::Pending { request_id: r1, entry: f1 });
+}
+
+/// Finding #3: `branch_session_id` encodes ALL 10 valid `SessionKey` shapes into ASCII
+/// `SESSION_PATTERN` (`<= 128` bytes), isolates distinct `SessionTable` instances in-process,
+/// and prevents a fresh post-restart session reusing the same display label from inheriting
+/// persisted `CoeditingSet` opt-in on `main`.
+#[test]
+fn branch_session_id_encodes_all_valid_session_keys_and_isolates_tables_and_restarts() {
+    // 1. All 10 valid SessionKey shapes (spaces, slashes, leading -/./_/:, NFC Unicode, lengths 125/127/256).
+    let mut sessions = SessionTable::new();
+    // Advance session number to >= 100 so 125-byte label tests multi-digit numbers too.
+    for _ in 0..99 {
+        let _ = sessions.open_session(SessionId::new("pad").unwrap()).unwrap();
+    }
+    let labels = [
+        "Claude Code".to_string(),
+        "mcp/claude".to_string(),
+        "-leading-dash".to_string(),
+        ".leading-dot".to_string(),
+        "_leading-under".to_string(),
+        ":leading-colon".to_string(),
+        "mcp-café".to_string(),
+        "a".repeat(125),
+        "b".repeat(127),
+        "c".repeat(256),
+    ];
+    let mut seen = BTreeSet::new();
+    for label in &labels {
+        let key = sessions.open_session(SessionId::new(label).unwrap()).unwrap();
+        let sid = branch_session_id(&key).unwrap();
+        assert!(sid.as_str().len() <= 128, "len {} for {label:?}", sid.as_str().len());
+        assert!(sid.as_str().is_ascii(), "non-ASCII sid for {label:?}");
+        assert!(seen.insert(sid.as_str().to_string()), "collision on {label:?}");
+    }
+    assert_eq!(seen.len(), 10);
+
+    // 2. Two distinct SessionTables in-process opening identical labels at number=1 never collide.
+    let mut t1 = SessionTable::new();
+    let mut t2 = SessionTable::new();
+    let k1 = t1.open_session(SessionId::new("mcp-claude").unwrap()).unwrap();
+    let k2 = t2.open_session(SessionId::new("mcp-claude").unwrap()).unwrap();
+    assert_eq!((k1.number(), k2.number()), (1, 1));
+    assert_ne!(branch_session_id(&k1).unwrap(), branch_session_id(&k2).unwrap());
+
+    // 3. Full reopen/restart isolation: a brand-new SessionTable after reopen opening "mcp-claude"
+    //    (number=1) MUST NOT inherit persisted co-editing opt-in on `main`!
+    let (dir, project_root) = fixture_route_project("restart-coedit-isolation");
+    let old_sid;
+    let h_after_first_run;
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let router =
+            Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+        let bus = build_bus_on(
+            dir.0.join("alog1"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&branch_hook),
+            Arc::clone(&router) as Arc<dyn Router>,
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let mut s1 = SessionTable::new();
+        let mcp1 = mcp_channel(&mut s1, "mcp-claude", "agent-1", "Claude Code");
+        let gui1 = channel(&mut s1, ChannelKind::Gui, "gui-alice", "alice");
+        old_sid = branch_session_id(&mcp1.session).unwrap();
+        assert_eq!(mcp1.session.number(), 1);
+        let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+        let opt_in = Invocation::new(
+            cid("journal.set_branch_coediting@1"),
+            json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, old_sid.as_str())),
+        );
+        entry(
+            bus.execute(&Call { sessions: &s1, channel: &gui1, view: &main_view, roots: &NoRoots }, &opt_in).unwrap(),
+        );
+        h_after_first_run = entry(
+            bus.execute(&Call { sessions: &s1, channel: &mcp1, view: &main_view, roots: &NoRoots }, &write("run1", 1))
+                .unwrap(),
+        );
+        assert!(load_header_by_hash(&journal, h_after_first_run).agent_coedited);
+    }
+
+    // Reopen from disk with a brand-new SessionTable opening the exact same label ("mcp-claude", number=1).
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let bus = build_bus_on(
+        dir.0.join("alog2"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::new(AtomicUsize::new(0)),
+        false,
+    );
+    let mut s2 = SessionTable::new();
+    let mcp2 = mcp_channel(&mut s2, "mcp-claude", "agent-1", "Claude Code");
+    assert_eq!(mcp2.session.number(), 1);
+    let new_sid = branch_session_id(&mcp2.session).unwrap();
+    assert_ne!(new_sid, old_sid, "post-restart session must have a distinct branch_session_id");
+
+    let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+    let e2 = entry(
+        bus.execute(&Call { sessions: &s2, channel: &mcp2, view: &main_view, roots: &NoRoots }, &write("run2", 2))
+            .unwrap(),
+    );
+    // Must land on agent/claude-code/1 (NOT main) with agent_coedited == false!
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), Some(h_after_first_run));
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), "agent/claude-code/1").unwrap(), Some(e2));
+    assert!(!load_header_by_hash(&journal, e2).agent_coedited);
+}
+
+/// Finding #4 (bus reopen): Deleting the CAS payload blob of a `journal.set_branch_coediting@1`
+/// revocation entry causes `BranchHook::from_journal` to fail closed (never silently resurrecting
+/// revoked co-editing permissions).
+#[test]
+fn branch_hook_from_journal_fails_closed_when_coediting_revocation_blob_missing() {
+    let (dir, project_root) = fixture_route_project("reopen-missing-revoke-blob");
+    let revoke_hash: EntryHash;
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let router =
+            Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+        let bus = build_bus_on(
+            dir.0.join("alog"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&branch_hook),
+            Arc::clone(&router) as Arc<dyn Router>,
+            Arc::new(AtomicUsize::new(0)),
+            false,
+        );
+        let mut sessions = SessionTable::new();
+        let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+        let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+        let sid = branch_session_id(&mcp.session).unwrap();
+        let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+        let grant = Invocation::new(
+            cid("journal.set_branch_coediting@1"),
+            json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, sid.as_str())),
+        );
+        entry(
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &grant)
+                .unwrap(),
+        );
+        let revoke = Invocation::new(
+            cid("journal.set_branch_coediting@1"),
+            json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":false}}"#, sid.as_str())),
+        );
+        revoke_hash = entry(
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &revoke)
+                .unwrap(),
+        );
+    }
+
+    // Delete ONLY the CAS payload blob of the revocation entry on disk.
+    let (loc, _) = ProjectLocation::open(&project_root, OpenMode::Read).unwrap();
+    let db = open_read(&loc).unwrap();
+    let digest_s: String = db
+        .connection()
+        .query_row(
+            "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = ?2",
+            [revoke_hash.to_string().as_str(), ROLE_PAYLOAD],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(db);
+    let hex = digest_s.strip_prefix("sha256:").unwrap();
+    let blob_path = project_root.join("blobs").join("sha256").join(&hex[..2]).join(&hex[2..4]).join(hex);
+    std::fs::remove_file(&blob_path).unwrap();
+
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Journal::open(loc, lock.unwrap(), STREAM).unwrap();
+    assert_err(BranchHook::from_journal(&journal), "internal", "journal_unavailable");
+}
+
+/// Finding #5: `BranchHook` (`Watch::All` + `set_head`) stays bit-for-bit identical to
+/// `Journal::replay_branches()` across mixed commits (`main` W2, `CoeditingSet`, agent 2nd commit),
+/// AND lazily forking an agent branch from a freshly created empty human branch `feature/x` at
+/// `h3` forks from `h3` (NOT `GENESIS_PREV`), succeeding with `view = h3`.
+#[test]
+fn branch_hook_stays_in_sync_with_replay_branches_and_forks_empty_human_branch() {
+    let (dir, project_root) = fixture_route_project("hook-sync-empty-fork");
+    let h3 = fixture_expected_head();
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let (tx, _rx) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::new(AtomicUsize::new(0)),
+        false,
+        Arc::new(Gate::default()),
+        tx,
+        None,
+        None,
+    );
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+    let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+    let sid = branch_session_id(&mcp.session).unwrap();
+    let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+
+    // 1. Ordinary W2 commit on main -> BranchHook == replay_branches.
+    let h4 = entry(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &write("m4", 4))
+            .unwrap(),
+    );
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+    assert_eq!(branch_hook.branches().unwrap().head(MAIN), Some(fid_types::Digest::from_bytes(h4.0)));
+
+    // 2. CoeditingSet grant + agent co-edited write + revoke on main -> BranchHook == replay_branches.
+    let grant = Invocation::new(
+        cid("journal.set_branch_coediting@1"),
+        json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, sid.as_str())),
+    );
+    entry(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &grant).unwrap(),
+    );
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+
+    entry(
+        bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots }, &write("coed", 5))
+            .unwrap(),
+    );
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+
+    let revoke = Invocation::new(
+        cid("journal.set_branch_coediting@1"),
+        json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":false}}"#, sid.as_str())),
+    );
+    let h_revoke = entry(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &revoke).unwrap(),
+    );
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+    assert_ne!(h_revoke, h3);
+
+    // 3. Human creates a brand-new empty branch `feature/x` at `main`'s latest head `h_revoke`
+    //    (proving `BranchHook` updated `main`'s head after W2 + CoeditingSet so `plan_create`'s
+    //    `knows_head` accepts `h_revoke`, and `feature/x` has 0 direct entries in SQLite!).
+    let create_fx = Invocation::new(
+        cid("journal.create_branch@1"),
+        json(&format!(r#"{{"name":"feature/x","from":"{h_revoke}"}}"#)),
+    );
+    entry(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &create_fx)
+            .unwrap(),
+    );
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), "feature/x").unwrap(), None);
+    assert_eq!(branch_hook.branches().unwrap().head("feature/x"), Some(fid_types::Digest::from_bytes(h_revoke.0)));
+
+    // 4. Agent opens `feature/x`: view=GENESIS_PREV must fail with conflict/head_moved (NEVER fork
+    //    from GENESIS_PREV!), while view=h_revoke succeeds with logical_parent == Some(h_revoke)
+    //    and created_from == Some(h_revoke).
+    router.open_branch(&mcp.session, bname("feature/x")).unwrap();
+    assert_err(
+        bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &StaticView(GENESIS_PREV), roots: &NoRoots },
+            &write("bad-genesis", 1),
+        ),
+        "conflict",
+        "head_moved",
+    );
+    let a1 = entry(
+        bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &StaticView(h_revoke), roots: &NoRoots },
+            &write("forked-from-fx", 1),
+        )
+        .unwrap(),
+    );
+    let hdr1 = load_header_by_hash(&journal, a1);
+    assert_eq!(hdr1.branch, "agent/claude-code/1");
+    assert_eq!(hdr1.logical_parent, Some(h_revoke));
+    let table = branch_hook.branches().unwrap();
+    let ab = table.get("agent/claude-code/1").unwrap();
+    assert_eq!(ab.created_from, Some(fid_types::Digest::from_bytes(h_revoke.0)));
+    assert_eq!(ab.head, fid_types::Digest::from_bytes(a1.0));
+    assert_eq!(table, journal.replay_branches().unwrap());
+
+    // 5. Second commit on agent/claude-code/1 updates head and stays in exact sync with replay_branches.
+    let a2 = entry(
+        bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &StaticView(a1), roots: &NoRoots },
+            &write("agent-second", 2),
+        )
+        .unwrap(),
+    );
+    assert_eq!(branch_hook.branches().unwrap().head("agent/claude-code/1"), Some(fid_types::Digest::from_bytes(a2.0)));
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+}
+
+/// Finding #6 (bus-level): Tampering `idempotency.entry_hash` on `("main", "k-main")` to point
+/// to a valid committed entry on `agent/claude-code/1` fails closed on `Bus::execute`.
+#[test]
+fn cross_branch_idempotency_entry_hash_tamper_fails_closed_on_bus() {
+    let (dir, project_root) = fixture_route_project("idem-cross-branch-bus");
+    let mut inv_main = write("main-op", 1);
+    inv_main.idempotency_key = Some("k-main".into());
+    let agent_hash: EntryHash;
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let router =
+            Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+        let bus = build_bus_on(
+            dir.0.join("alog1"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&branch_hook),
+            Arc::clone(&router) as Arc<dyn Router>,
+            Arc::new(AtomicUsize::new(0)),
+            true,
+        );
+        let mut sessions = SessionTable::new();
+        let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+        let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+        let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+        entry(
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &inv_main)
+                .unwrap(),
+        );
+        let mut inv_agent = write("agent-op", 2);
+        inv_agent.idempotency_key = Some("k-agent".into());
+        agent_hash = entry(
+            bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &main_view, roots: &NoRoots }, &inv_agent)
+                .unwrap(),
+        );
+    }
+
+    // Tamper `idempotency` so ('main', 'k-main') points to `agent/claude-code/1`'s entry.
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET entry_hash = ?1 WHERE branch = 'main' AND key = 'k-main'",
+                [agent_hash.to_string().as_str()],
+            )
+            .unwrap();
+    }
+
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let bus = build_bus_on(
+        dir.0.join("alog2"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::clone(&calls),
+        true,
+    );
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+    let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &main_view, roots: &NoRoots }, &inv_main),
+        "internal",
+        "journal_unavailable",
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// Finding #7 (Part A): `dry_run: true` and pre-commit failures (`expected_head_mismatch`,
+/// invalid idempotency key, handler failure) MUST roll back tentative agent-branch reservations
+/// so `agent_branch_of(S1) == None`, `S2` allocates `agent/<client>/1`, and a subsequent
+/// `set_agent_client` update on `S1` takes effect.
+#[test]
+fn dry_run_and_failed_first_commits_roll_back_agent_branch_reservation() {
+    let (dir, project_root) = fixture_route_project("rollback-reservation");
+    let h3 = fixture_expected_head();
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let (tx, _rx) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::new(AtomicUsize::new(0)),
+        false,
+        Arc::new(Gate::default()),
+        tx,
+        None,
+        None,
+    );
+    let mut sessions = SessionTable::new();
+    let s1 = channel(&mut sessions, ChannelKind::Mcp, "mcp-s1", "agent-1");
+    router.set_agent_client(&s1.session, "Alpha").unwrap();
+    let s2 = mcp_channel(&mut sessions, "mcp-s2", "agent-2", "Alpha");
+    let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+
+    // 1. dry_run: true W2 write leaves agent_branch_of(s1) == None.
+    let mut dry_w = write("dry-w", 1);
+    dry_w.dry_run = true;
+    assert!(matches!(
+        bus.execute(&Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots }, &dry_w).unwrap(),
+        CommandResult::DryRun { .. }
+    ));
+    assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None);
+
+    // 2. dry_run: true pending filing leaves agent_branch_of(s1) == None.
+    let mut dry_f = Invocation::new(cid("test.request@1"), json(r#"{"target":"dry-f","count":1}"#));
+    dry_f.dry_run = true;
+    assert_eq!(
+        bus.execute(&Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots }, &dry_f).unwrap(),
+        CommandResult::WouldFile { command: cid("test.request@1") }
+    );
+    assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None);
+
+    // 3. expected_head_mismatch rolls back tentative reservation.
+    let mut bad_head = write("bad-head", 1);
+    bad_head.expected_head = Some(GENESIS_PREV);
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots }, &bad_head),
+        "conflict",
+        "expected_head_mismatch",
+    );
+    assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None);
+
+    // 4. Invalid whitespace-only idempotency key rolls back tentative reservation.
+    let mut bad_key = write("bad-key", 1);
+    bad_key.idempotency_key = Some("   ".into());
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots }, &bad_key),
+        "validation",
+        "schema",
+    );
+    assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None);
+
+    // 5. Handler error rolls back tentative reservation.
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots }, &write("fail", 1)),
+        "internal",
+        "handler_failed",
+    );
+    assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None);
+
+    // S2 of "Alpha" MUST get agent/alpha/1 (not /2!).
+    let e_s2 = entry(
+        bus.execute(&Call { sessions: &sessions, channel: &s2, view: &main_view, roots: &NoRoots }, &write("s2", 2))
+            .unwrap(),
+    );
+    assert_eq!(router.agent_branch_of(&s2.session).unwrap(), Some(bname("agent/alpha/1")));
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), "agent/alpha/1").unwrap(), Some(e_s2));
+
+    // Updating S1's bound client name to "Beta" takes effect cleanly -> agent/beta/1!
+    router.set_agent_client(&s1.session, "Beta").unwrap();
+    let e_s1 = entry(
+        bus.execute(&Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots }, &write("s1", 3))
+            .unwrap(),
+    );
+    assert_eq!(router.agent_branch_of(&s1.session).unwrap(), Some(bname("agent/beta/1")));
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), "agent/beta/1").unwrap(), Some(e_s1));
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap(), Some(h3));
+}
+
+/// Finding #7 (Part B): Calling `close_session(S1)` while `S1`'s first commit is still in flight
+/// inside its handler MUST keep `agent/<client>/1` reserved until `S1` finishes, so a concurrent
+/// `S2` allocates `agent/<client>/2` with zero collision onto `/1`.
+#[test]
+fn close_session_during_in_flight_first_commit_prevents_branch_collision() {
+    let (dir, project_root) = fixture_route_project("inflight-close-session");
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let write_gate = Arc::new(Gate::default());
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::new(AtomicUsize::new(0)),
+        false,
+        Arc::clone(&write_gate),
+        entered_tx,
+        None,
+        None,
+    );
+    let mut sessions = SessionTable::new();
+    let s1 = mcp_channel(&mut sessions, "mcp-s1", "agent-1", "Claude Code");
+    let s2 = mcp_channel(&mut sessions, "mcp-s2", "agent-2", "Claude Code");
+    let main_view = LiveView { journal: Arc::clone(&journal), branch: MAIN.to_string() };
+
+    let (e1, e2) = std::thread::scope(|s| {
+        // S1 reserves agent/claude-code/1 and pauses inside its handler before committing.
+        let t1 = s.spawn(|| {
+            entry(
+                bus.execute(
+                    &Call { sessions: &sessions, channel: &s1, view: &main_view, roots: &NoRoots },
+                    &write("block-s1-first", 1),
+                )
+                .unwrap(),
+            )
+        });
+        assert_eq!(entered_rx.recv_timeout(Duration::from_secs(10)).unwrap(), "block-s1-first");
+
+        // Close S1 mid-handler!
+        router.close_session(&s1.session).unwrap();
+        assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None);
+
+        // S2 commits concurrently while S1 has NOT yet written agent/claude-code/1 to SQLite ->
+        // S2 MUST get agent/claude-code/2 (ZERO collision onto /1!).
+        let e2 = entry(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &s2, view: &main_view, roots: &NoRoots },
+                &write("s2-clean", 2),
+            )
+            .unwrap(),
+        );
+        assert_eq!(router.agent_branch_of(&s2.session).unwrap(), Some(bname("agent/claude-code/2")));
+        assert_eq!(RecordJournal::branch_head(journal.as_ref(), "agent/claude-code/2").unwrap(), Some(e2));
+
+        // Release S1 -> S1 finishes committing cleanly on agent/claude-code/1.
+        write_gate.release();
+        let e1 = t1.join().unwrap();
+        (e1, e2)
+    });
+
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), "agent/claude-code/1").unwrap(), Some(e1));
+    assert_eq!(RecordJournal::branch_head(journal.as_ref(), "agent/claude-code/2").unwrap(), Some(e2));
+    assert_eq!(router.agent_branch_of(&s1.session).unwrap(), None, "closed S1 stays unbound");
+    assert_eq!(branch_hook.branches().unwrap(), journal.replay_branches().unwrap());
+    assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
 }

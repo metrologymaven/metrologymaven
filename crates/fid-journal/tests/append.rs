@@ -1185,3 +1185,334 @@ fn borrowed_journal_ref_supports_atomic_idempotency_and_replays() {
     assert_eq!(jr.known_branch_names().unwrap(), vec!["main".to_string()]);
     assert_eq!(jr.replay_branches().unwrap().head("main").map(|d| d.to_bytes()), Some(hash.0));
 }
+
+/// Removes the on-disk CAS payload blob file for entry `entry_hash`.
+fn delete_payload_blob_for_entry(root: &Path, entry_hash: &Digest) {
+    let (loc, _) = ProjectLocation::open(root, OpenMode::Read).unwrap();
+    let db = open_read(&loc).unwrap();
+    let digest_s: String = db
+        .connection()
+        .query_row(
+            "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = ?2",
+            [entry_hash.to_string().as_str(), ROLE_PAYLOAD],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let hex = digest_s.strip_prefix("sha256:").unwrap();
+    let path = root.join("blobs").join("sha256").join(&hex[..2]).join(&hex[2..4]).join(hex);
+    assert!(path.exists(), "expected payload blob at {}", path.display());
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// Builds a human command request carrying `events` and optional `event_sources`.
+fn branch_cmd_req(
+    branch: &str,
+    cmd_id: &str,
+    events: Vec<CValue>,
+    event_sources: Vec<fid_journal::EventSource>,
+    utc: &str,
+) -> AppendRequest {
+    let mut req = w2(branch, utc, 1, 0);
+    req.draft.principal.kind = fid_journal::PrincipalKind::Human;
+    if let DraftBody::Command(c) = &mut req.draft.body {
+        c.id = cmd_id.to_string();
+        c.major = 1;
+        c.events = events;
+        c.event_sources = event_sources;
+    }
+    req
+}
+
+#[test]
+fn replay_branches_fails_closed_when_branch_control_payload_blob_is_missing() {
+    use fid_journal::branch::{
+        plan_agent_branch, plan_coediting, plan_protect, Actor, Branches, PROTECT_BRANCH, SET_BRANCH_COEDITING,
+    };
+    use fid_journal::EventSource;
+    use fid_types::Digest as StoreDigest;
+
+    // 1. Missing payload blob on a `journal.set_branch_coediting@1` revocation MUST fail closed
+    //    (never resurrecting revoked co-editing permissions).
+    {
+        let (_t, root, j) = new_journal("replay-coedit-missing");
+        let b0 = Branches::genesis(StoreDigest::from_bytes(GENESIS_PREV.0));
+        let ev_grant = plan_coediting(&b0, Actor::Human, "main", "s.test.1", true).unwrap().unwrap();
+        let grant_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_grant.body()),
+            ("type".to_string(), CValue::Str(ev_grant.type_id().to_string())),
+        ]));
+        let _h1 = j
+            .append(branch_cmd_req("main", SET_BRANCH_COEDITING, vec![grant_val], Vec::new(), "2026-11-19T10:00:00Z"))
+            .unwrap();
+        let b1 = j.replay_branches().unwrap();
+        assert!(b1.coediting("main").unwrap().iter().any(|s| s.as_str() == "s.test.1"));
+
+        let ev_revoke = plan_coediting(&b1, Actor::Human, "main", "s.test.1", false).unwrap().unwrap();
+        let revoke_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_revoke.body()),
+            ("type".to_string(), CValue::Str(ev_revoke.type_id().to_string())),
+        ]));
+        let h2 = j
+            .append(branch_cmd_req("main", SET_BRANCH_COEDITING, vec![revoke_val], Vec::new(), "2026-11-19T10:00:01Z"))
+            .unwrap();
+        assert!(!j.replay_branches().unwrap().coediting("main").unwrap().iter().any(|s| s.as_str() == "s.test.1"));
+        drop(j);
+
+        delete_payload_blob_for_entry(&root, &h2);
+        let j = reopen(&root);
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "missing_blob", "revocation blob deletion must fail closed: {err}");
+    }
+
+    // 2. Missing payload blob on `journal.protect_branch@1` MUST fail closed.
+    {
+        let (_t, root, j) = new_journal("replay-protect-missing");
+        let b0 = Branches::genesis(StoreDigest::from_bytes(GENESIS_PREV.0));
+        let ev_prot = plan_protect(&b0, Actor::Human, "main").unwrap().unwrap();
+        let prot_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_prot.body()),
+            ("type".to_string(), CValue::Str(ev_prot.type_id().to_string())),
+        ]));
+        let h1 = j
+            .append(branch_cmd_req("main", PROTECT_BRANCH, vec![prot_val], Vec::new(), "2026-11-19T10:00:00Z"))
+            .unwrap();
+        assert!(j.replay_branches().unwrap().get("main").unwrap().protected);
+        drop(j);
+
+        delete_payload_blob_for_entry(&root, &h1);
+        let j = reopen(&root);
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "missing_blob", "protect_branch blob deletion must fail closed: {err}");
+    }
+
+    // 3. Missing payload blob on an `EventSource::BusRoute` lazy agent branch creation MUST fail closed.
+    {
+        let (_t, root, j) = new_journal("replay-busroute-missing");
+        let h_main = j.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+        let b1 = j.replay_branches().unwrap();
+        let fork_from = StoreDigest::from_bytes(h_main.0);
+        let ev_create = plan_agent_branch(&b1, "claude", 1, fork_from, &|d| *d == fork_from).unwrap();
+        let create_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_create.body()),
+            ("type".to_string(), CValue::Str(ev_create.type_id().to_string())),
+        ]));
+        let mut req = branch_cmd_req(
+            "agent/claude/1",
+            "test.write",
+            vec![create_val],
+            vec![EventSource::BusRoute],
+            "2026-11-19T10:00:01Z",
+        );
+        req.draft.principal.kind = fid_journal::PrincipalKind::Agent;
+        let h2 = j.append(req).unwrap();
+        assert!(j.replay_branches().unwrap().get("agent/claude/1").is_some());
+        drop(j);
+
+        delete_payload_blob_for_entry(&root, &h2);
+        let j = reopen(&root);
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "missing_blob", "BusRoute blob deletion must fail closed: {err}");
+    }
+
+    // 4. Ordinary non-branch command entry with missing payload blob still allows detached replay
+    //    while updating the branch head from the verified header.
+    {
+        let (_t, root, j) = new_journal("replay-ordinary-detached");
+        let h1 = j.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+        drop(j);
+        delete_payload_blob_for_entry(&root, &h1);
+        let j = reopen(&root);
+        let replayed = j.replay_branches().unwrap();
+        assert_eq!(replayed.head("main").map(|d| d.to_bytes()), Some(h1.0));
+    }
+
+    // 5. Branch event envelope with an extra unknown top-level key fails closed with chain_invalid.
+    {
+        let (_t, _root, j) = new_journal("replay-extra-key");
+        let b0 = Branches::genesis(StoreDigest::from_bytes(GENESIS_PREV.0));
+        let ev_prot = plan_protect(&b0, Actor::Human, "main").unwrap().unwrap();
+        let bad_ev = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_prot.body()),
+            ("extra".to_string(), CValue::Bool(true)),
+            ("type".to_string(), CValue::Str(ev_prot.type_id().to_string())),
+        ]));
+        j.append(branch_cmd_req("main", PROTECT_BRANCH, vec![bad_ev], Vec::new(), "2026-11-19T10:00:00Z")).unwrap();
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "extra envelope key must fail closed: {err}");
+    }
+}
+
+#[test]
+fn idempotency_rejects_cross_branch_tamper_non_canonical_result_non_command_and_batch_dup() {
+    use fid_canon::digest_bytes;
+    use fid_journal::{idempotency_no_result_digest, HeadMove, IdempotencyWrite};
+
+    let (_t, root, j) = new_journal("idem-hardening");
+    let args = digest_bytes(b"args-hardening");
+
+    // 1. Non-Command draft rejected by append_idempotent with schema.
+    let mut non_cmd = w2("main", "2026-11-19T10:00:00Z", 1, 0);
+    non_cmd.draft.body = DraftBody::HeadMove(HeadMove { from: GENESIS_PREV, to: GENESIS_PREV });
+    let idem_none = IdempotencyWrite {
+        key: "k-noncmd".to_string(),
+        args_digest: args,
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    assert_eq!(j.append_idempotent(non_cmd, idem_none).unwrap_err().code(), "schema");
+
+    // 2. Non-JSON, sentinel-string ("fid:no_result"), and non-canonical RFC 8785 result_json
+    //    all rejected by precheck with schema.
+    for (k, bytes, dg) in [
+        ("k-sentinel", b"fid:no_result".to_vec(), idempotency_no_result_digest()),
+        ("k-notjson", b"not json".to_vec(), digest_bytes(b"not json")),
+        ("k-noncanon", b"{ \"a\" : 1 }".to_vec(), digest_bytes(b"{ \"a\" : 1 }")),
+        ("k-unsorted", b"{\"b\":1,\"a\":2}".to_vec(), digest_bytes(b"{\"b\":1,\"a\":2}")),
+    ] {
+        let bad =
+            IdempotencyWrite { key: k.to_string(), args_digest: args, result_digest: dg, result_json: Some(bytes) };
+        assert_eq!(
+            j.append_idempotent(w2("main", "2026-11-19T10:00:00Z", 1, 0), bad).unwrap_err().code(),
+            "schema",
+            "{k} must be rejected"
+        );
+    }
+
+    // 3. Commit valid idempotent entries on `main` and `agent/claude/1`.
+    let res_ok = b"{\"a\":1}".to_vec();
+    let h_main = j
+        .append_idempotent(
+            w2("main", "2026-11-19T10:00:00Z", 1, 0),
+            IdempotencyWrite {
+                key: "k-main".to_string(),
+                args_digest: args,
+                result_digest: digest_bytes(&res_ok),
+                result_json: Some(res_ok.clone()),
+            },
+        )
+        .unwrap();
+    let h_agent = j
+        .append_idempotent(
+            w2("agent/claude/1", "2026-11-19T10:00:01Z", 2, 0),
+            IdempotencyWrite {
+                key: "k-agent".to_string(),
+                args_digest: args,
+                result_digest: idempotency_no_result_digest(),
+                result_json: None,
+            },
+        )
+        .unwrap();
+
+    // Branch-scoped read_entry_events_on_branch rejects mismatched branch with chain_invalid.
+    assert!(j.read_entry_events_on_branch("agent/claude/1", &h_agent).unwrap().is_some());
+    assert_eq!(j.read_entry_events_on_branch("main", &h_agent).unwrap_err().code(), "chain_invalid");
+    drop(j);
+
+    // 4. Cross-branch tamper: UPDATE idempotency SET entry_hash = h_agent on ('main', 'k-main')
+    //    must fail closed with chain_invalid.
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET entry_hash = ?1 WHERE branch = 'main' AND key = 'k-main'",
+                [h_agent.to_string().as_str()],
+            )
+            .unwrap();
+    }
+    let j = reopen(&root);
+    assert_eq!(j.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
+    drop(j);
+
+    // 5. Tampering result_json to non-canonical JSON WITH matching forged result_digest also fails closed.
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        let noncanon = b"{ \"a\" : 1 }";
+        let forged_dg = digest_bytes(noncanon).to_string();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                 WHERE branch = 'main' AND key = 'k-main'",
+                (h_main.to_string().as_str(), noncanon.as_slice(), forged_dg.as_str()),
+            )
+            .unwrap();
+    }
+    let j = reopen(&root);
+    assert_eq!(j.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
+    drop(j);
+
+    // 6. Intra-batch concurrent `batch_idem` duplicate rejection without poisoning.
+    let (_t2, root2, j2) = new_journal("idem-batch-dup");
+    let j2 = Arc::new(j2);
+    let (leader_paused_tx, leader_paused_rx) = std::sync::mpsc::channel::<()>();
+    let (leader_go_tx, leader_go_rx) = std::sync::mpsc::channel::<()>();
+    let prechecked_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let paused_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let leader_paused_tx = Mutex::new(leader_paused_tx);
+        let leader_go_rx = Mutex::new(leader_go_rx);
+        let prechecked_count = Arc::clone(&prechecked_count);
+        let paused_once = Arc::clone(&paused_once);
+        j2.set_fault_hook(Some(Arc::new(move |q: CrashPoint| {
+            if q == CrashPoint::BatchTaken && !paused_once.swap(true, AtomicOrdering::SeqCst) {
+                leader_paused_tx.lock().unwrap().send(()).unwrap();
+                leader_go_rx.lock().unwrap().recv().unwrap();
+            } else if q == CrashPoint::Prechecked {
+                prechecked_count.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+            true
+        })));
+    }
+
+    // Leader takes batch #1 and pauses at BatchTaken while holding q.leader = true.
+    let t_leader = {
+        let j2 = Arc::clone(&j2);
+        std::thread::spawn(move || j2.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)))
+    };
+    leader_paused_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Two concurrent workers enqueue the exact same (branch, key) into q.waiting so they coalesce
+    // into batch #2 inside a single transaction.
+    let make_idem = || IdempotencyWrite {
+        key: "k-batch-dup".to_string(),
+        args_digest: digest_bytes(b"same-batch-args"),
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    let t_a = {
+        let j2 = Arc::clone(&j2);
+        std::thread::spawn(move || j2.append_idempotent(w2("main", "2026-11-19T10:00:01Z", 2, 0), make_idem()))
+    };
+    let t_b = {
+        let j2 = Arc::clone(&j2);
+        std::thread::spawn(move || j2.append_idempotent(w2("main", "2026-11-19T10:00:01Z", 3, 0), make_idem()))
+    };
+
+    // Wait until both duplicate calls have passed precheck and entered q.waiting.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while prechecked_count.load(AtomicOrdering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    leader_go_tx.send(()).unwrap();
+
+    t_leader.join().unwrap().unwrap();
+    let res_a = t_a.join().unwrap();
+    let res_b = t_b.join().unwrap();
+    let (ok_hash, err) = match (res_a, res_b) {
+        (Ok(h), Err(e)) | (Err(e), Ok(h)) => (h, e),
+        other => panic!("expected exactly one Ok and one Err(schema), got {other:?}"),
+    };
+    assert_eq!(err.code(), "schema", "duplicate batch key must fail with schema: {err}");
+    assert!(
+        err.to_string().contains("already staged on branch"),
+        "expected intra-batch batch_idem rejection, got: {err}"
+    );
+    assert!(!j2.is_poisoned(), "intra-batch duplicate must NOT poison the journal");
+    assert_eq!(j2.lookup_idempotency("main", "k-batch-dup").unwrap().unwrap().entry_hash, ok_hash);
+    // Subsequent append continues cleanly.
+    j2.set_fault_hook(None);
+    j2.append(w2("main", "2026-11-19T10:00:02Z", 4, 0)).unwrap();
+    assert_eq!(verify_chain(&root2).len(), 3);
+}

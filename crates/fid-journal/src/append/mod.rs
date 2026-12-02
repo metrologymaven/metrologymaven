@@ -84,11 +84,14 @@
 //!   proving the store is writable and holds its write lock ([`Store::claim_append`]). See
 //!   module `borrowed`.
 
-use crate::branch::{BranchEvent, BranchName, Branches, EntryOrigin, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET};
+use crate::branch::{
+    BranchEvent, BranchName, Branches, EntryOrigin, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET, CREATE_BRANCH,
+    PROTECT_BRANCH, SET_BRANCH_COEDITING,
+};
 use crate::checkpoint::MAX_BRANCHES;
 use crate::entry::{
-    build, parse_digest, verify_commitment, verify_header_value, EntryDraft, EntryError, EntryHeader, Field,
-    HeaderBody, OsSalts, RecordedSalts, Salt, FIRST_SEQ, GENESIS_PREV,
+    build, parse_digest, verify_commitment, verify_header_value, CommandHeader, DraftBody, EntryDraft, EntryError,
+    EntryHeader, EventSource, Field, HeaderBody, OsSalts, RecordedSalts, Salt, FIRST_SEQ, GENESIS_PREV,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_store::cas::{address_of, Address, BlobStore, CasError, CHUNK_SIZE};
@@ -694,6 +697,17 @@ impl Journal {
         self.core().read_entry_events(entry_hash)
     }
 
+    /// Reads and cryptographically verifies the committed `events` array of command entry
+    /// `entry_hash`, failing closed with `chain_invalid` if the verified header's branch differs
+    /// from `branch` (`CORE.BUS.ROUTE` REQ-006..008).
+    pub fn read_entry_events_on_branch(
+        &self,
+        branch: &str,
+        entry_hash: &Digest,
+    ) -> Result<Option<Vec<CValue>>, JournalError> {
+        self.core().read_entry_events_for_branch(Some(branch), entry_hash)
+    }
+
     /// Every distinct branch name present in this stream's committed entries, in sorted order
     /// (`CORE.BUS.ROUTE` REQ-001).
     pub fn known_branch_names(&self) -> Result<Vec<String>, JournalError> {
@@ -790,7 +804,8 @@ impl Core<'_> {
         Ok(())
     }
 
-    /// Looks up `(branch, key)` in `idempotency` and verifies its stored digests and payload.
+    /// Looks up `(branch, key)` in `idempotency` and verifies its stored digests, canonical
+    /// `result_json`, and cross-branch binding against the referenced verified command entry.
     pub(crate) fn lookup_idempotency(
         &self,
         branch: &str,
@@ -799,39 +814,105 @@ impl Core<'_> {
         self.check_poison()?;
         let _gate = guard(self.gate);
         self.check_poison()?;
-        type IdemRow = (String, String, String, Option<Vec<u8>>);
-        let row: Option<IdemRow> = self
+        let max_res = i64::try_from(MAX_IDEMPOTENCY_RESULT_BYTES).unwrap_or(i64::MAX);
+        let max_hdr = i64::try_from(MAX_HEADER_BYTES).unwrap_or(i64::MAX);
+        struct IdemJoinRow {
+            args_s: String,
+            entry_s: String,
+            result_s: String,
+            result_json: Option<Vec<u8>>,
+            result_json_len: Option<i64>,
+            e_seq: Option<i64>,
+            e_hash: Option<String>,
+            e_stream: Option<String>,
+            e_branch: Option<String>,
+            e_kind: Option<String>,
+            e_prev: Option<String>,
+            e_header: Option<Vec<u8>>,
+        }
+        let row: Option<IdemJoinRow> = self
             .store
             .read(|conn| {
                 let mut st = conn.prepare(
-                    "SELECT args_digest, entry_hash, result_digest, result_json \
-                     FROM idempotency WHERE branch = ?1 AND key = ?2 LIMIT 1",
+                    "SELECT i.args_digest, i.entry_hash, i.result_digest, \
+                            CASE WHEN i.result_json IS NULL THEN NULL \
+                                 WHEN length(CAST(i.result_json AS BLOB)) <= ?3 THEN CAST(i.result_json AS BLOB) \
+                                 ELSE NULL END, \
+                            CASE WHEN i.result_json IS NULL THEN NULL \
+                                 ELSE length(CAST(i.result_json AS BLOB)) END, \
+                            e.seq, e.hash, e.stream, e.branch, e.kind, e.prev_hash, \
+                            CASE WHEN e.header IS NOT NULL AND length(CAST(e.header AS BLOB)) <= ?4 \
+                                 THEN CAST(e.header AS BLOB) ELSE NULL END \
+                     FROM idempotency i \
+                     LEFT JOIN entries e ON e.hash = i.entry_hash \
+                     WHERE i.branch = ?1 AND i.key = ?2 \
+                     LIMIT 1",
                 )?;
-                let mut rows = st.query_map([branch, key], |r| -> Result<IdemRow, _> {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                let mut rows = st.query_map((branch, key, max_res, max_hdr), |r| {
+                    Ok(IdemJoinRow {
+                        args_s: r.get(0)?,
+                        entry_s: r.get(1)?,
+                        result_s: r.get(2)?,
+                        result_json: r.get(3)?,
+                        result_json_len: r.get(4)?,
+                        e_seq: r.get(5)?,
+                        e_hash: r.get(6)?,
+                        e_stream: r.get(7)?,
+                        e_branch: r.get(8)?,
+                        e_kind: r.get(9)?,
+                        e_prev: r.get(10)?,
+                        e_header: r.get(11)?,
+                    })
                 })?;
                 rows.next().transpose()
             })
             .map_err(|e| failed("lookup idempotency", e))?;
-        let Some((args_s, entry_s, result_s, result_json)) = row else { return Ok(None) };
+        let Some(row) = row else { return Ok(None) };
         let bad = |why: &str| JournalError::ChainInvalid(format!("idempotency ({branch:?}, {key:?}): {why}"));
-        let args_digest = parse_digest(&args_s).ok_or_else(|| bad("args_digest is not a sha256 digest"))?;
-        let entry_hash = parse_digest(&entry_s).ok_or_else(|| bad("entry_hash is not a sha256 digest"))?;
-        let result_digest = parse_digest(&result_s).ok_or_else(|| bad("result_digest is not a sha256 digest"))?;
-        match &result_json {
-            Some(bytes) => {
+        let args_digest = parse_digest(&row.args_s).ok_or_else(|| bad("args_digest is not a sha256 digest"))?;
+        let entry_hash = parse_digest(&row.entry_s).ok_or_else(|| bad("entry_hash is not a sha256 digest"))?;
+        let result_digest = parse_digest(&row.result_s).ok_or_else(|| bad("result_digest is not a sha256 digest"))?;
+        match (&row.result_json, row.result_json_len) {
+            (Some(bytes), _) => {
                 if bytes.len() > MAX_IDEMPOTENCY_RESULT_BYTES {
                     return Err(bad("result_json exceeds size bound"));
                 }
                 if digest_bytes(bytes) != result_digest {
                     return Err(bad("result_json does not match result_digest"));
                 }
+                let parsed = parse_with_limits(bytes, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_DEPTH)
+                    .map_err(|_| bad("result_json is not valid JSON"))?;
+                if to_canonical_bytes(&parsed).ok().as_deref() != Some(bytes.as_slice()) {
+                    return Err(bad("result_json is not canonical RFC 8785"));
+                }
             }
-            None => {
+            (None, Some(_)) => {
+                return Err(bad("result_json exceeds size bound"));
+            }
+            (None, None) => {
                 if result_digest != idempotency_no_result_digest() {
                     return Err(bad("result_json is NULL for a non-empty result_digest"));
                 }
             }
+        }
+        let (Some(seq), Some(hash), Some(stream), Some(row_branch), Some(kind)) =
+            (row.e_seq, row.e_hash, row.e_stream, row.e_branch, row.e_kind)
+        else {
+            return Err(bad("referenced entry is missing from entries"));
+        };
+        let Some(header_bytes) = row.e_header else {
+            return Err(bad("referenced entry header exceeds size bound"));
+        };
+        let entry_row: TailRow = (seq, hash, stream, row_branch, kind, row.e_prev, header_bytes);
+        let header = verify_stored_header(&entry_row, self.stream)?;
+        if header.hash != entry_hash {
+            return Err(bad("referenced entry hash differs from idempotency.entry_hash"));
+        }
+        if header.branch != branch {
+            return Err(bad("referenced entry belongs to another branch"));
+        }
+        if !matches!(header.body, HeaderBody::Command(_)) {
+            return Err(bad("referenced entry is not a command entry"));
         }
         Ok(Some(IdempotencyRecord {
             branch: branch.to_string(),
@@ -839,25 +920,39 @@ impl Core<'_> {
             args_digest,
             entry_hash,
             result_digest,
-            result_json,
+            result_json: row.result_json,
         }))
     }
 
     /// Reads and cryptographically verifies the committed `events` array of command entry
     /// `entry_hash` against its verified header and `events_commit`.
     pub(crate) fn read_entry_events(&self, entry_hash: &Digest) -> Result<Option<Vec<CValue>>, JournalError> {
+        self.read_entry_events_for_branch(None, entry_hash)
+    }
+
+    /// Reads and cryptographically verifies the committed `events` array of command entry
+    /// `entry_hash`; when `expected_branch` is `Some`, fails closed with `chain_invalid` if the
+    /// verified header's branch does not match.
+    pub(crate) fn read_entry_events_for_branch(
+        &self,
+        expected_branch: Option<&str>,
+        entry_hash: &Digest,
+    ) -> Result<Option<Vec<CValue>>, JournalError> {
         self.check_poison()?;
         let _gate = guard(self.gate);
         self.check_poison()?;
         let hash_s = entry_hash.to_string();
+        let max_hdr = i64::try_from(MAX_HEADER_BYTES).unwrap_or(i64::MAX);
+        type GuardedRow = (i64, String, String, String, String, Option<String>, Option<Vec<u8>>);
         let loaded = self
             .store
             .read(|conn| {
                 let mut st = conn.prepare(
-                    "SELECT seq, hash, stream, branch, kind, prev_hash, header \
+                    "SELECT seq, hash, stream, branch, kind, prev_hash, \
+                            CASE WHEN length(CAST(header AS BLOB)) <= ?2 THEN CAST(header AS BLOB) ELSE NULL END \
                      FROM entries WHERE hash = ?1 LIMIT 1",
                 )?;
-                let mut rows = st.query_map([hash_s.as_str()], |r| -> Result<TailRow, _> {
+                let mut rows = st.query_map((hash_s.as_str(), max_hdr), |r| -> Result<GuardedRow, _> {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
                 })?;
                 let Some(entry_row) = rows.next().transpose()? else { return Ok(None) };
@@ -870,10 +965,24 @@ impl Core<'_> {
                 Ok(Some((entry_row, payload_refs)))
             })
             .map_err(|e| failed("read entry events", e))?;
-        let Some((row, payload_refs)) = loaded else { return Ok(None) };
+        let Some(((seq, hash, stream, row_branch, kind, prev, maybe_hdr), payload_refs)) = loaded else {
+            return Ok(None);
+        };
+        let Some(header_bytes) = maybe_hdr else {
+            return Err(JournalError::ChainInvalid(format!("entry {seq}: header over the size bound")));
+        };
+        let row: TailRow = (seq, hash, stream, row_branch, kind, prev, header_bytes);
         let header = verify_stored_header(&row, self.stream)?;
         if header.hash != *entry_hash {
             return Err(JournalError::ChainInvalid("entry header hash differs from requested hash".into()));
+        }
+        if let Some(branch) = expected_branch {
+            if header.branch != branch {
+                return Err(JournalError::ChainInvalid(format!(
+                    "entry {} is on branch {:?}, expected {:?}",
+                    header.hash, header.branch, branch
+                )));
+            }
         }
         if !matches!(header.body, HeaderBody::Command(_)) {
             return Err(JournalError::ChainInvalid(format!(
@@ -909,70 +1018,127 @@ impl Core<'_> {
     }
 
     /// Rebuilds the authoritative [`Branches`] table from every committed entry in append order,
-    /// verifying every header and every payload `events_commit` before folding branch events.
+    /// streaming rows with bounded header reads, verifying monotonic `seq`/`prev` linkage, every
+    /// header, and every payload `events_commit` before folding branch events. Fails closed if
+    /// any branch-authority entry (`journal.{create_branch,protect_branch,set_branch_coediting}@1`
+    /// or `EventSource::{BusRoute,BusRelease}`) is missing its CAS payload blob.
     pub(crate) fn replay_branches(&self) -> Result<Branches, JournalError> {
         self.check_poison()?;
         let _gate = guard(self.gate);
         self.check_poison()?;
-        let rows: Vec<(TailRow, Vec<String>)> = self
-            .store
+        let max_hdr = i64::try_from(MAX_HEADER_BYTES).unwrap_or(i64::MAX);
+        type GuardedRow = (i64, String, String, String, String, Option<String>, Option<Vec<u8>>);
+        self.store
             .read(|conn| {
                 let mut st = conn.prepare(
-                    "SELECT seq, hash, stream, branch, kind, prev_hash, header \
-                     FROM entries WHERE stream = ?1 ORDER BY seq",
+                    "SELECT seq, hash, stream, branch, kind, prev_hash, \
+                            CASE WHEN length(CAST(header AS BLOB)) <= ?1 THEN CAST(header AS BLOB) ELSE NULL END \
+                     FROM entries ORDER BY seq",
                 )?;
                 let mut ref_st = conn.prepare(
                     "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = ?2 ORDER BY digest LIMIT 2",
                 )?;
-                let mut out = Vec::new();
-                let mut iter = st.query_map([self.stream], |r| -> Result<TailRow, _> {
+                let mut branches = Branches::genesis(to_store(&GENESIS_PREV));
+                let mut expected_seq: u64 = FIRST_SEQ;
+                let mut expected_prev = GENESIS_PREV;
+                let mut iter = st.query_map([max_hdr], |r| -> Result<GuardedRow, _> {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
                 })?;
-                while let Some(row) = iter.next().transpose()? {
-                    let payload_refs: Vec<String> = ref_st
-                        .query_map([row.1.as_str(), ROLE_PAYLOAD], |r| r.get::<_, String>(0))?
-                        .collect::<Result<_, _>>()?;
-                    out.push((row, payload_refs));
-                }
-                Ok(out)
-            })
-            .map_err(|e| failed("replay branches", e))?;
-        let mut branches = Branches::genesis(to_store(&GENESIS_PREV));
-        for (row, payload_refs) in &rows {
-            let header = verify_stored_header(row, self.stream)?;
-            if matches!(header.body, HeaderBody::Command(_)) {
-                if let Some(events) = load_verified_events(self.store.blobs(), &header, payload_refs, true)? {
-                    for (i, ev_val) in events.iter().enumerate() {
-                        let CValue::Obj(o) = ev_val else { continue };
-                        let Some(CValue::Str(ty)) = o.get("type") else { continue };
-                        if !matches!(ty.as_str(), BRANCH_CREATED | BRANCH_PROTECTED | COEDITING_SET) {
-                            continue;
+                while let Some((seq, hash, row_stream, row_branch, row_kind, prev, maybe_hdr)) =
+                    iter.next().transpose()?
+                {
+                    let Some(header_bytes) = maybe_hdr else {
+                        return Ok(Err(JournalError::ChainInvalid(format!("entry {seq}: header over the size bound"))));
+                    };
+                    let row: TailRow = (seq, hash, row_stream, row_branch, row_kind, prev, header_bytes);
+                    let header = match verify_stored_header(&row, self.stream) {
+                        Ok(h) => h,
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    if header.seq != expected_seq {
+                        return Ok(Err(JournalError::ChainInvalid(format!(
+                            "entry {}: expected sequence {expected_seq}",
+                            header.seq
+                        ))));
+                    }
+                    if header.prev != expected_prev {
+                        return Ok(Err(JournalError::ChainInvalid(format!(
+                            "entry {}: prev does not link to expected hash",
+                            header.seq
+                        ))));
+                    }
+                    expected_prev = header.hash;
+                    expected_seq = match expected_seq.checked_add(1) {
+                        Some(n) => n,
+                        None => return Ok(Err(JournalError::ChainInvalid("sequence numbers exhausted".into()))),
+                    };
+                    if let HeaderBody::Command(ref cmd) = header.body {
+                        let payload_refs: Vec<String> = ref_st
+                            .query_map([row.1.as_str(), ROLE_PAYLOAD], |r| r.get::<_, String>(0))?
+                            .collect::<Result<_, _>>()?;
+                        let allow_detached = !command_requires_branch_payload(cmd);
+                        let loaded =
+                            match load_verified_events(self.store.blobs(), &header, &payload_refs, allow_detached) {
+                                Ok(v) => v,
+                                Err(e) => return Ok(Err(e)),
+                            };
+                        if let Some(events) = loaded {
+                            for (i, ev_val) in events.iter().enumerate() {
+                                let CValue::Obj(o) = ev_val else { continue };
+                                let Some(CValue::Str(ty)) = o.get("type") else { continue };
+                                if !matches!(ty.as_str(), BRANCH_CREATED | BRANCH_PROTECTED | COEDITING_SET) {
+                                    continue;
+                                }
+                                let Some(body) = o.get("body") else {
+                                    return Ok(Err(JournalError::ChainInvalid(format!(
+                                        "entry {} event {i}: missing body",
+                                        header.seq
+                                    ))));
+                                };
+                                if o.len() != 2 {
+                                    return Ok(Err(JournalError::ChainInvalid(format!(
+                                        "entry {} event {i}: branch event envelope must have only \"body\" and \"type\"",
+                                        header.seq
+                                    ))));
+                                }
+                                let origin = match EntryOrigin::of_event(&header, i) {
+                                    Ok(o) => o,
+                                    Err(e) => {
+                                        return Ok(Err(JournalError::ChainInvalid(format!(
+                                            "entry {} event {i}: {e}",
+                                            header.seq
+                                        ))));
+                                    }
+                                };
+                                let be = match BranchEvent::from_parts(ty, body) {
+                                    Ok(b) => b,
+                                    Err(e) => {
+                                        return Ok(Err(JournalError::ChainInvalid(format!(
+                                            "entry {} event {i}: {e}",
+                                            header.seq
+                                        ))));
+                                    }
+                                };
+                                if let Err(e) = branches.apply(&origin, &be) {
+                                    return Ok(Err(JournalError::ChainInvalid(format!(
+                                        "entry {} event {i}: {e}",
+                                        header.seq
+                                    ))));
+                                }
+                            }
                         }
-                        let Some(body) = o.get("body") else {
-                            return Err(JournalError::ChainInvalid(format!(
-                                "entry {} event {i}: missing body",
-                                header.seq
-                            )));
-                        };
-                        let origin = EntryOrigin::of_event(&header, i)
-                            .map_err(|e| JournalError::ChainInvalid(format!("entry {} event {i}: {e}", header.seq)))?;
-                        let be = BranchEvent::from_parts(ty, body)
-                            .map_err(|e| JournalError::ChainInvalid(format!("entry {} event {i}: {e}", header.seq)))?;
-                        branches
-                            .apply(&origin, &be)
-                            .map_err(|e| JournalError::ChainInvalid(format!("entry {} event {i}: {e}", header.seq)))?;
+                    }
+                    if let Ok(bname) = BranchName::parse(&header.branch) {
+                        if branches.get(bname.as_str()).is_some() {
+                            if let Err(e) = branches.set_head(&bname, to_store(&header.hash)) {
+                                return Ok(Err(JournalError::ChainInvalid(format!("entry {}: {e}", header.seq))));
+                            }
+                        }
                     }
                 }
-            }
-            if let Ok(bname) = BranchName::parse(&header.branch) {
-                if branches.get(bname.as_str()).is_some() {
-                    branches
-                        .set_head(&bname, to_store(&header.hash))
-                        .map_err(|e| JournalError::ChainInvalid(format!("entry {}: {e}", header.seq)))?;
-                }
-            }
-        }
-        Ok(branches)
+                Ok(Ok(branches))
+            })
+            .map_err(|e| failed("replay branches", e))?
     }
 
     /// Calls the hook at `p`: `false` means the hook refused.
@@ -1015,6 +1181,12 @@ impl Core<'_> {
             }
         }
         if let Some(idem) = idem {
+            if !matches!(req.draft.body, DraftBody::Command(_)) {
+                return Err(JournalError::Schema(format!(
+                    "append_idempotent accepts command entries only, not {}",
+                    req.draft.kind()
+                )));
+            }
             if idem.key.is_empty() {
                 return Err(JournalError::Schema("idempotency key is empty".into()));
             }
@@ -1031,6 +1203,11 @@ impl Core<'_> {
                             "idempotency result_json of {} bytes, at most {MAX_IDEMPOTENCY_RESULT_BYTES}",
                             bytes.len()
                         )));
+                    }
+                    let parsed = parse_with_limits(bytes, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_DEPTH)
+                        .map_err(|e| JournalError::Schema(format!("idempotency result_json is not valid JSON: {e}")))?;
+                    if to_canonical_bytes(&parsed).ok().as_deref() != Some(bytes.as_slice()) {
+                        return Err(JournalError::Schema("idempotency result_json is not canonical RFC 8785".into()));
                     }
                     if digest_bytes(bytes) != idem.result_digest {
                         return Err(JournalError::Schema(
@@ -1296,6 +1473,19 @@ impl Core<'_> {
         self.at(CrashPoint::SavepointReleased)?;
         Ok(Ok((Tail { seq, hash, utc: req.draft.time.utc.clone() }, bytes)))
     }
+}
+
+/// Whether a verified `command` header may carry security-critical branch-table events
+/// (`journal.{create_branch,protect_branch,set_branch_coediting}@1` or `EventSource::BusRoute`
+/// / `EventSource::BusRelease`), so its CAS payload blob MUST be present during
+/// [`Core::replay_branches`] (fail closed on missing blob rather than skipping).
+fn command_requires_branch_payload(c: &CommandHeader) -> bool {
+    let is_branch_cmd = c.major == 1 && matches!(c.id.as_str(), CREATE_BRANCH | PROTECT_BRANCH | SET_BRANCH_COEDITING);
+    let has_bus_branch_source = c
+        .event_sources
+        .as_deref()
+        .is_some_and(|srcs| srcs.iter().any(|s| matches!(s, EventSource::BusRoute | EventSource::BusRelease)));
+    is_branch_cmd || has_bus_branch_source
 }
 
 /// Parses and verifies a stored `entries` row against its canonical header bytes and columns.

@@ -312,6 +312,25 @@ fn v1_fixture_migrates_to_v2_idempotency_schema() {
             (&args_dg, &entry_1),
         )
         .is_err());
+    // 71-char uppercase hex and 71-char non-hex directly exercise the GLOB hex CHECK branch.
+    let upper_71 = format!("sha256:{}", "A".repeat(64));
+    let nonhex_71 = format!("sha256:{}", "g".repeat(64));
+    for (k, bad_args, bad_res) in [
+        ("bad-args-upper", upper_71.as_str(), none_dg.as_str()),
+        ("bad-args-nonhex", nonhex_71.as_str(), none_dg.as_str()),
+        ("bad-res-upper", args_dg.as_str(), upper_71.as_str()),
+        ("bad-res-nonhex", args_dg.as_str(), nonhex_71.as_str()),
+    ] {
+        assert!(
+            c.execute(
+                "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest, result_json) \
+                 VALUES ('main', ?1, ?2, ?3, ?4, NULL)",
+                (k, bad_args, &entry_1, bad_res),
+            )
+            .is_err(),
+            "CHECK must reject {k}"
+        );
+    }
     let missing_entry = format!("sha256:{}", hex_sha("missing-entry"));
     assert!(c
         .execute(

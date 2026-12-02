@@ -519,6 +519,9 @@ impl RecordJournal for TestJournal {
     fn read_entry_events(&self, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
         RecordJournal::read_entry_events(self.inner.as_ref(), hash)
     }
+    fn read_entry_events_on_branch(&self, branch: &str, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
+        RecordJournal::read_entry_events_on_branch(self.inner.as_ref(), branch, hash)
+    }
 }
 
 // ------------------------------------------------------------------ the harness
@@ -943,6 +946,14 @@ fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     let after_view = View { head: e1 };
     assert_err(h.run_on("mcp", &after_view, &conflict_dry), "idempotency_mismatch", "args_digest_differs");
     assert_err(h.run_on("mcp", &after_view, &conflict), "idempotency_mismatch", "args_digest_differs");
+
+    // Reusing the filing's idempotency key with a whitespace-only key is validation/schema on both dry_run and real.
+    let mut blank_key = base.clone();
+    blank_key.idempotency_key = Some("   ".into());
+    let mut blank_dry = blank_key.clone();
+    blank_dry.dry_run = true;
+    assert_err(h.run_on("mcp", &after_view, &blank_dry), "validation", "schema");
+    assert_err(h.run_on("mcp", &after_view, &blank_key), "validation", "schema");
     assert_eq!(h.tail().unwrap().0, 1);
 }
 

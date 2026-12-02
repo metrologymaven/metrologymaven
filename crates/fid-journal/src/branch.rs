@@ -656,6 +656,9 @@ pub fn plan_agent_branch(
     from: Digest,
     is_head: &dyn Fn(&Digest) -> bool,
 ) -> Result<BranchEvent, BranchError> {
+    if n == 0 {
+        return Err(bad("agent branch number must be a positive integer (>= 1)"));
+    }
     let ok = matches_ascii(
         client,
         63,
@@ -756,6 +759,7 @@ mod tests {
         };
         let mut t = b.clone();
         t.apply(&route, &e).unwrap();
+        assert_eq!(plan_agent_branch(&b, "claude", 0, head(), &known).unwrap_err().reason(), "bad_branch_name");
         assert_eq!(plan_agent_branch(&t, "claude", 1, head(), &known).unwrap_err().reason(), "bad_branch_name");
         assert_eq!(plan_agent_branch(&t, "Claude", 2, head(), &known).unwrap_err().reason(), "bad_branch_name");
         let other = Digest::from_bytes([2; 32]);

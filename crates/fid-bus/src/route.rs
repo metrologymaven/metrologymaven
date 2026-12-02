@@ -38,7 +38,7 @@ use crate::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundRea
 use crate::handler::Event;
 use crate::pipeline::{is_read, CommitHook, CommitRecord, RecordJournal, Router, StagedFold, Watch};
 use crate::principal::{forbidden, Channel, Principal, PrincipalKind, SessionKey};
-use fid_canon::{digest as canon_digest, CValue, Digest};
+use fid_canon::{digest as canon_digest, digest_bytes, CValue, Digest};
 use fid_journal::branch::{
     BranchError, BranchEvent, BranchName, Branches, EntryOrigin as JournalOrigin, Owner, SessionId as JournalSessionId,
     AGENT_PREFIX, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET,
@@ -47,7 +47,7 @@ use fid_journal::{EntryHash, Journal, MAX_IDEMPOTENCY_KEY_BYTES as JOURNAL_MAX_I
 use fid_registry::CommandDef;
 use fid_types::{CommandId, Digest as TypesDigest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use unicode_normalization::is_nfc;
 
@@ -151,12 +151,15 @@ pub fn next_agent_branch_number<'a>(
     max_n.checked_add(1).ok_or_else(|| invariant("agent branch number overflows u64"))
 }
 
-/// Validates an idempotency key: 1..=[`MAX_IDEMPOTENCY_KEY_BYTES`] UTF-8 bytes in Unicode NFC
-/// with no forbidden control, format, separator, private-use, default-ignorable, unassigned or
-/// non-ASCII blank characters (`validation/schema` on failure).
+/// Validates an idempotency key: 1..=[`MAX_IDEMPOTENCY_KEY_BYTES`] UTF-8 bytes in Unicode NFC,
+/// not whitespace-only, with no forbidden control, format, separator, private-use,
+/// default-ignorable, unassigned or non-ASCII blank characters (`validation/schema` on failure).
 pub fn validate_idempotency_key(key: &str) -> Result<(), BusError> {
-    if key.is_empty() {
-        return Err(BusError::Validation(ValidationReason::Schema, Detail::new("idempotency_key must not be empty")));
+    if key.trim().is_empty() {
+        return Err(BusError::Validation(
+            ValidationReason::Schema,
+            Detail::new("idempotency_key must not be empty or whitespace-only"),
+        ));
     }
     if key.len() > MAX_IDEMPOTENCY_KEY_BYTES {
         return Err(BusError::Validation(
@@ -194,11 +197,18 @@ pub fn args_digest(command: &CommandId, params: &CValue) -> Result<Digest, BusEr
 /// `SESSION_PATTERN` (`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, never using `#` from
 /// [`SessionKey::journal_id`]).
 ///
-/// The format `<label>:<number>` is injective over bus-issued session numbers within a
-/// [`crate::principal::SessionTable`], so a new session that reuses a display label never
-/// inherits an earlier session's co-editing opt-in.
+/// The format `s.<table_uuid>.<table_id>.<number>.<label_sha256_16hex>` is strictly ASCII
+/// (`<= 97` bytes), valid for every bus-issued [`SessionKey`] (including spaces, slashes,
+/// leading punctuation, Unicode NFC, and 256-byte labels), strictly injective over
+/// `(table_id, number)` across every [`crate::principal::SessionTable`] in-process, and
+/// isolated across process restarts via [`SessionKey::table_uuid`].
 pub fn branch_session_id(session: &SessionKey) -> Result<JournalSessionId, BusError> {
-    let raw = format!("{}:{}", session.label().as_str(), session.number());
+    let label_hash = digest_bytes(session.label().as_str().as_bytes());
+    let mut label_hex = String::with_capacity(16);
+    for b in label_hash.0.iter().take(8) {
+        let _ = write!(&mut label_hex, "{b:02x}");
+    }
+    let raw = format!("s.{}.{}.{}.{label_hex}", session.table_uuid(), session.table_id(), session.number());
     JournalSessionId::parse(&raw).map_err(|e| branch_error_to_bus(&e))
 }
 
@@ -230,9 +240,9 @@ pub trait BranchState: Send + Sync {
 }
 
 /// Authoritative branch-table fold implementing both [`BranchState`] and [`CommitHook`]
-/// (watching `BranchCreated`, `BranchProtected`, and `CoeditingSet`), so human
-/// `journal.set_branch_coediting@1` and `EventSource::BusRoute` `BranchCreated` events fold
-/// atomically with their commits.
+/// (watching [`Watch::All`]), so `BranchCreated`, `BranchProtected`, `CoeditingSet` and every
+/// branch head update fold atomically in exact lockstep with [`Journal::replay_branches`]
+/// (`REQ-CORE.RPL.RECON.FOLD-008 (d)`).
 #[derive(Debug)]
 pub struct BranchHook {
     branches: Mutex<Branches>,
@@ -273,11 +283,7 @@ impl CommitHook for BranchHook {
     }
 
     fn watch(&self) -> Watch {
-        Watch::Effects(BTreeSet::from([
-            BRANCH_CREATED.to_string(),
-            BRANCH_PROTECTED.to_string(),
-            COEDITING_SET.to_string(),
-        ]))
+        Watch::All
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
@@ -288,21 +294,44 @@ impl CommitHook for BranchHook {
 
 impl StagedFold for BranchStage<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
+        let hdr = record.header();
+        // Defence-in-depth under the commit lock: verify `agent_coedited` and agent-on-non-agent
+        // branch authority against the staged branch table before folding.
+        if let Ok(bname) = BranchName::parse(&hdr.branch) {
+            if hdr.principal.kind == PrincipalKind::Agent {
+                if bname.owner() != Owner::Agent {
+                    let has_opt_in = self.copy.coediting(bname.as_str()).is_some_and(|set| !set.is_empty());
+                    if !hdr.agent_coedited || !has_opt_in {
+                        return Err(BusError::Policy(
+                            PolicyReason::AgentWriteForbidden,
+                            Detail::new(&format!(
+                                "agent entry on non-agent branch {bname} requires agent_coedited and an active \
+                                 co-editing opt-in"
+                            )),
+                        ));
+                    }
+                } else if hdr.agent_coedited {
+                    return Err(invariant("agent_coedited cannot be set on an agent branch"));
+                }
+            } else if hdr.agent_coedited {
+                return Err(invariant("non-agent entry cannot carry agent_coedited"));
+            }
+        }
         for (i, ev) in events.iter().enumerate() {
             let ty = ev.type_id().as_str();
             if !matches!(ty, BRANCH_CREATED | BRANCH_PROTECTED | COEDITING_SET) {
                 continue;
             }
-            let origin = JournalOrigin::of_event(record.header(), i)
+            let origin = JournalOrigin::of_event(hdr, i)
                 .map_err(|e| invariant(&format!("branch fold origin at event {i}: {e}")))?;
             let branch_ev = BranchEvent::from_parts(ty, ev.body()).map_err(|e| branch_error_to_bus(&e))?;
             self.copy.apply(&origin, &branch_ev).map_err(|e| branch_error_to_bus(&e))?;
-            if let BranchEvent::Created { ref name, .. } = branch_ev {
-                if name.as_str() == record.header().branch {
-                    self.copy
-                        .set_head(name, TypesDigest::from_bytes(record.hash().0))
-                        .map_err(|e| branch_error_to_bus(&e))?;
-                }
+        }
+        if let Ok(bname) = BranchName::parse(&hdr.branch) {
+            if self.copy.get(bname.as_str()).is_some() {
+                self.copy
+                    .set_head(&bname, TypesDigest::from_bytes(record.hash().0))
+                    .map_err(|e| branch_error_to_bus(&e))?;
             }
         }
         Ok(())
@@ -339,6 +368,27 @@ pub enum IdempotencyDecision {
     Replay { entry: EntryHash, result: Option<CValue>, events: Vec<Event> },
 }
 
+/// An in-flight tentative `agent/<client>/<n>` reservation held between [`Router::route`] (or
+/// [`Router::route_request`]) and commit/release.
+///
+/// Released on `dry_run`, pre-commit error, or `AppendOutcome::NotAppended`; promoted to
+/// `committed` ONLY once the commit appends or reaches `AppendOutcome::Unknown`. If
+/// [`SessionRouter::close_session`] runs while a call is still in flight, `session` becomes
+/// `None` so `agent_branch_of` reports `None` while `branch` remains reserved until the
+/// in-flight call finishes, preventing another session from colliding onto `agent/<client>/<n>`.
+#[derive(Debug)]
+struct TentativeReservation {
+    session: Option<(u64, u64)>,
+    branch: BranchName,
+    in_flight: usize,
+}
+
+#[derive(Debug, Default)]
+struct AgentBranchState {
+    committed: BTreeMap<(u64, u64), BranchName>,
+    tentative: Vec<TentativeReservation>,
+}
+
 /// The session router: each session's open branch (defaulting to the project's working branch),
 /// lazily allocated agent branches `agent/<client>/<n>`, optional session-bound agent client
 /// names, and optional authoritative [`BranchState`] for co-editing opt-in checks.
@@ -348,8 +398,8 @@ pub enum IdempotencyDecision {
 pub struct SessionRouter {
     working: BranchName,
     open: Mutex<OpenBranches>,
-    agent_branches: Mutex<BTreeMap<(u64, u64), BranchName>>,
-    agent_clients: Mutex<BTreeMap<(u64, u64), String>>,
+    agent_branches: Mutex<AgentBranchState>,
+    agent_clients: Mutex<AgentClients>,
     branches: Option<Arc<dyn BranchState>>,
 }
 
@@ -366,9 +416,6 @@ impl fmt::Debug for SessionRouter {
 /// branch.
 type OpenBranches = BTreeMap<(u64, u64), BranchName>;
 
-/// Each agent session's allocated `agent/<client>/<n>` branch, by (session table, session number).
-type AgentBranches = BTreeMap<(u64, u64), BranchName>;
-
 /// Each agent session's authenticated client name binding, by (session table, session number).
 type AgentClients = BTreeMap<(u64, u64), String>;
 
@@ -383,7 +430,7 @@ impl SessionRouter {
         SessionRouter {
             working,
             open: Mutex::new(BTreeMap::new()),
-            agent_branches: Mutex::new(BTreeMap::new()),
+            agent_branches: Mutex::new(AgentBranchState::default()),
             agent_clients: Mutex::new(BTreeMap::new()),
             branches: None,
         }
@@ -396,7 +443,7 @@ impl SessionRouter {
         SessionRouter {
             working,
             open: Mutex::new(BTreeMap::new()),
-            agent_branches: Mutex::new(BTreeMap::new()),
+            agent_branches: Mutex::new(AgentBranchState::default()),
             agent_clients: Mutex::new(BTreeMap::new()),
             branches: Some(branches),
         }
@@ -406,7 +453,7 @@ impl SessionRouter {
         self.open.lock().map_err(|_| invariant("the session router's open-branch lock is poisoned"))
     }
 
-    fn agent_branch_map(&self) -> Result<MutexGuard<'_, AgentBranches>, BusError> {
+    fn agent_branch_state(&self) -> Result<MutexGuard<'_, AgentBranchState>, BusError> {
         self.agent_branches.lock().map_err(|_| invariant("the session router's agent-branch lock is poisoned"))
     }
 
@@ -439,17 +486,28 @@ impl SessionRouter {
         Ok(())
     }
 
-    /// The `agent/<client>/<n>` branch currently allocated to `session`, if any.
+    /// The committed `agent/<client>/<n>` branch currently bound to `session`, if any.
+    /// Returns `None` for tentative (uncommitted / dry-run / failed) allocations.
     pub fn agent_branch_of(&self, session: &SessionKey) -> Result<Option<BranchName>, BusError> {
-        Ok(self.agent_branch_map()?.get(&session_id(session)).cloned())
+        Ok(self.agent_branch_state()?.committed.get(&session_id(session)).cloned())
     }
 
-    /// Forgets the open branch, any allocated agent branch, and any bound agent client name
-    /// for `session` (call when the session ends).
+    /// Forgets the open branch, any committed agent branch, and any bound agent client name
+    /// for `session` (call when the session ends). Active in-flight tentative reservations keep
+    /// their branch name reserved until the in-flight call finishes so another session cannot
+    /// collide onto `agent/<client>/<n>`.
     pub fn close_session(&self, session: &SessionKey) -> Result<(), BusError> {
         let key = session_id(session);
         self.open_map()?.remove(&key);
-        self.agent_branch_map()?.remove(&key);
+        {
+            let mut state = self.agent_branch_state()?;
+            state.committed.remove(&key);
+            for res in &mut state.tentative {
+                if res.session == Some(key) {
+                    res.session = None;
+                }
+            }
+        }
         self.agent_client_map()?.remove(&key);
         Ok(())
     }
@@ -459,8 +517,9 @@ impl SessionRouter {
         Ok(self.open_map()?.get(&session_id(session)).cloned().unwrap_or_else(|| self.working.clone()))
     }
 
-    /// `route::target` (REQ-001..003) without an external journal branch list; uses attached
-    /// [`BranchState`] and in-flight allocations.
+    /// Pure routing query (`REQ-001..003`) without an external journal branch list; uses
+    /// attached [`BranchState`], committed session bindings, and active in-flight reservations
+    /// without mutating router state.
     pub fn target(
         &self,
         principal: &Principal,
@@ -470,14 +529,29 @@ impl SessionRouter {
         self.route_target(principal, session, class, &[])
     }
 
-    /// Full routing decision against `existing_branches` from the durable journal plus any
-    /// attached [`BranchState`] and in-flight session allocations (REQ-001..003).
+    /// Pure routing query against `existing_branches` from the durable journal plus any
+    /// attached [`BranchState`], committed session bindings, and active in-flight reservations
+    /// without mutating router state (`REQ-001..003`).
     pub fn route_target(
         &self,
         principal: &Principal,
         session: &SessionKey,
         class: SideEffect,
         existing_branches: &[String],
+    ) -> Result<RouteTarget, BusError> {
+        self.route_target_inner(principal, session, class, existing_branches, false)
+    }
+
+    /// Core routing logic; when `reserve` is `true`, creates or increments a tentative
+    /// reservation whenever `RouteTarget::create_agent_branch` is `Some(..)`, which the bus
+    /// MUST either confirm on commit/unknown or release on `dry_run`/pre-commit failure.
+    fn route_target_inner(
+        &self,
+        principal: &Principal,
+        session: &SessionKey,
+        class: SideEffect,
+        existing_branches: &[String],
+        reserve: bool,
     ) -> Result<RouteTarget, BusError> {
         let open = self.open_branch_of(session)?;
         if is_read(class) || principal.kind() != PrincipalKind::Agent {
@@ -490,13 +564,13 @@ impl SessionRouter {
         };
 
         // 1. Check recorded human co-editing opt-in first (REQ-002, AC-2).
+        // Never swallow errors from `branch_session_id`.
         if open.owner() != Owner::Agent {
             if let Some(ref table) = branches_table {
                 if let Some(allowed) = table.coediting(open.as_str()) {
-                    if let Ok(sid) = branch_session_id(session) {
-                        if allowed.contains(&sid) {
-                            return Ok(RouteTarget { branch: open, coedited: true, create_agent_branch: None });
-                        }
+                    let sid = branch_session_id(session)?;
+                    if allowed.contains(&sid) {
+                        return Ok(RouteTarget { branch: open, coedited: true, create_agent_branch: None });
                     }
                 }
             }
@@ -524,20 +598,103 @@ impl SessionRouter {
             }
         }
 
-        let mut map = self.agent_branch_map()?;
-        if let Some(assigned) = map.get(&key).cloned() {
+        let mut state = self.agent_branch_state()?;
+        if let Some(assigned) = state.committed.get(&key).cloned() {
             let create =
                 if durable.contains(assigned.as_str()) { None } else { Some(parse_agent_branch_parts(&assigned)?) };
+            if reserve && create.is_some() {
+                if let Some(res) = state.tentative.iter_mut().find(|r| r.session == Some(key) && r.branch == assigned) {
+                    res.in_flight = res.in_flight.saturating_add(1);
+                } else {
+                    state.tentative.push(TentativeReservation {
+                        session: Some(key),
+                        branch: assigned.clone(),
+                        in_flight: 1,
+                    });
+                }
+            }
+            return Ok(RouteTarget { branch: assigned, coedited: false, create_agent_branch: create });
+        }
+
+        if let Some(idx) = state.tentative.iter().position(|r| r.session == Some(key)) {
+            let assigned =
+                state.tentative.get(idx).map(|r| r.branch.clone()).ok_or_else(|| invariant("missing reservation"))?;
+            let create =
+                if durable.contains(assigned.as_str()) { None } else { Some(parse_agent_branch_parts(&assigned)?) };
+            if reserve && create.is_some() {
+                if let Some(res) = state.tentative.get_mut(idx) {
+                    res.in_flight = res.in_flight.saturating_add(1);
+                }
+            }
             return Ok(RouteTarget { branch: assigned, coedited: false, create_agent_branch: create });
         }
 
         let n = next_agent_branch_number(
             &client,
-            durable.iter().map(String::as_str).chain(map.values().map(BranchName::as_str)),
+            durable
+                .iter()
+                .map(String::as_str)
+                .chain(state.committed.values().map(BranchName::as_str))
+                .chain(state.tentative.iter().map(|r| r.branch.as_str())),
         )?;
         let branch = BranchName::parse(&format!("{AGENT_PREFIX}{client}/{n}")).map_err(|e| branch_error_to_bus(&e))?;
-        map.insert(key, branch.clone());
+        if reserve {
+            state.tentative.push(TentativeReservation { session: Some(key), branch: branch.clone(), in_flight: 1 });
+        }
         Ok(RouteTarget { branch, coedited: false, create_agent_branch: Some((client, n)) })
+    }
+
+    fn release_tentative(&self, session: &SessionKey, branch: &BranchName) {
+        let key = session_id(session);
+        let mut state = self.agent_branches.lock().unwrap_or_else(PoisonError::into_inner);
+        let idx = state
+            .tentative
+            .iter()
+            .position(|r| r.session == Some(key) && r.branch == *branch)
+            .or_else(|| state.tentative.iter().position(|r| r.session.is_none() && r.branch == *branch));
+        if let Some(i) = idx {
+            let remove = match state.tentative.get_mut(i) {
+                Some(res) => {
+                    res.in_flight = res.in_flight.saturating_sub(1);
+                    res.in_flight == 0
+                }
+                None => false,
+            };
+            if remove {
+                state.tentative.remove(i);
+            }
+        }
+    }
+
+    fn confirm_tentative(&self, session: &SessionKey, branch: &BranchName) {
+        let key = session_id(session);
+        let mut state = self.agent_branches.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(i) = state.tentative.iter().position(|r| r.session == Some(key) && r.branch == *branch) {
+            let remove = match state.tentative.get_mut(i) {
+                Some(res) => {
+                    res.in_flight = res.in_flight.saturating_sub(1);
+                    res.in_flight == 0
+                }
+                None => false,
+            };
+            if remove {
+                state.tentative.remove(i);
+            }
+            state.committed.insert(key, branch.clone());
+        } else if let Some(i) = state.tentative.iter().position(|r| r.session.is_none() && r.branch == *branch) {
+            // `close_session` ran while this commit was in flight: drop the reservation now that
+            // the branch is durable, and do NOT re-bind the closed session in `committed`.
+            let remove = match state.tentative.get_mut(i) {
+                Some(res) => {
+                    res.in_flight = res.in_flight.saturating_sub(1);
+                    res.in_flight == 0
+                }
+                None => false,
+            };
+            if remove {
+                state.tentative.remove(i);
+            }
+        }
     }
 }
 
@@ -562,7 +719,7 @@ impl Router for SessionRouter {
     ) -> Result<RouteTarget, BusError> {
         if principal.kind() == PrincipalKind::Agent && !is_read(def.side_effect) {
             let existing = journal.branch_names()?;
-            return self.route_target(principal, channel.session(), def.side_effect, &existing);
+            return self.route_target_inner(principal, channel.session(), def.side_effect, &existing, true);
         }
         self.target(principal, channel.session(), def.side_effect)
     }
@@ -575,7 +732,7 @@ impl Router for SessionRouter {
     ) -> Result<RouteTarget, BusError> {
         if principal.kind() == PrincipalKind::Agent {
             let existing = journal.branch_names()?;
-            return self.route_target(principal, channel.session(), SideEffect::W1, &existing);
+            return self.route_target_inner(principal, channel.session(), SideEffect::W1, &existing, true);
         }
         Ok(RouteTarget { branch: self.open_branch_of(channel.session())?, coedited: false, create_agent_branch: None })
     }
@@ -583,6 +740,14 @@ impl Router for SessionRouter {
     fn fork_source(&self, channel: &dyn Channel) -> Result<Option<BranchName>, BusError> {
         let open = self.open_branch_of(channel.session())?;
         Ok(Some(if open.owner() == Owner::Agent { self.working.clone() } else { open }))
+    }
+
+    fn release_tentative_branch(&self, channel: &dyn Channel, branch: &BranchName) {
+        self.release_tentative(channel.session(), branch);
+    }
+
+    fn confirm_agent_branch(&self, channel: &dyn Channel, branch: &BranchName) {
+        self.confirm_tentative(channel.session(), branch);
     }
 }
 

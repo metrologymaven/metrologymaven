@@ -205,6 +205,17 @@ impl<'s> JournalRef<'s> {
         self.core().read_entry_events(entry_hash)
     }
 
+    /// Reads and verifies the committed `events` of `entry_hash`, failing closed with
+    /// `chain_invalid` if the entry does not belong to `branch`
+    /// ([`Journal::read_entry_events_on_branch`]).
+    pub fn read_entry_events_on_branch(
+        &self,
+        branch: &str,
+        entry_hash: &Digest,
+    ) -> Result<Option<Vec<CValue>>, JournalError> {
+        self.core().read_entry_events_for_branch(Some(branch), entry_hash)
+    }
+
     /// Every distinct branch name present in this stream ([`Journal::known_branch_names`]).
     pub fn known_branch_names(&self) -> Result<Vec<String>, JournalError> {
         self.core().known_branch_names()

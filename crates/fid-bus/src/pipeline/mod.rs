@@ -114,14 +114,18 @@ use crate::error::{
 };
 use crate::handler::{run_stage, CancelToken, CheckedEvents, Event, EventType, HandlerCtx, HandlerSet, StateView};
 use crate::policy::fs::check_raw_paths;
-use crate::policy::projection::{authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId};
+use crate::policy::projection::{
+    authorise, Decision, EntryOrigin, Filing, RecordContext, RequestId, FILE_REQUEST, REQUEST_APPROVED, REQUEST_FILED,
+};
 use crate::principal::{Channel, ChannelKind, JournalAppend, Principal, PrincipalKind, SessionTable};
 use crate::route::{
     args_digest, branch_error_to_bus, branch_session_id, check_expected_head, validate_idempotency_key, BranchLocks,
     BranchState, BranchTicket, IdempotencyDecision, RouteTarget,
 };
 use crate::validate::{CommandTable, Validated};
-use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
+use fid_canon::{
+    digest as canon_digest, digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH,
+};
 use fid_journal::branch::{
     plan_agent_branch, BranchName, Branches, EntryOrigin as JournalOrigin, EventSource, Owner, AGENT_PREFIX, MAIN,
 };
@@ -338,6 +342,15 @@ pub trait Router: Send + Sync {
     fn fork_source(&self, _channel: &dyn Channel) -> Result<Option<BranchName>, BusError> {
         Ok(None)
     }
+
+    /// Releases a tentative `agent/<client>/<n>` reservation when a call routed with
+    /// `create_agent_branch: Some(..)` finishes without committing (`dry_run`, pre-commit error,
+    /// or `AppendOutcome::NotAppended`). Default is a no-op.
+    fn release_tentative_branch(&self, _channel: &dyn Channel, _branch: &BranchName) {}
+
+    /// Confirms a tentative `agent/<client>/<n>` reservation once its commit has appended (or
+    /// reached `AppendOutcome::Unknown`). Default is a no-op.
+    fn confirm_agent_branch(&self, _channel: &dyn Channel, _branch: &BranchName) {}
 }
 
 /// The Record Journal as the commit stage uses it. [`Journal`] implements it.
@@ -379,6 +392,13 @@ pub trait RecordJournal: Send + Sync {
     /// idempotency replay (REQ-006, AC-7). Default returns `Ok(None)`.
     fn read_entry_events(&self, _hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
         Ok(None)
+    }
+
+    /// Reads and verifies the committed `events` array of command entry `hash` on `branch`,
+    /// failing closed if the verified header belongs to another branch (`CORE.BUS.ROUTE`
+    /// REQ-006..008). Default delegates to [`RecordJournal::read_entry_events`].
+    fn read_entry_events_on_branch(&self, _branch: &str, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
+        self.read_entry_events(hash)
     }
 }
 
@@ -482,6 +502,10 @@ impl RecordJournal for Journal {
 
     fn read_entry_events(&self, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
         Journal::read_entry_events(self, hash).map_err(|e| journal_error(&e))
+    }
+
+    fn read_entry_events_on_branch(&self, branch: &str, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
+        Journal::read_entry_events_on_branch(self, branch, hash).map_err(|e| journal_error(&e))
     }
 }
 
@@ -681,6 +705,75 @@ fn ai_assistance(kind: PrincipalKind) -> AiAssistance {
     }
 }
 
+/// Execution path for idempotency domain separation (`CORE.BUS.ROUTE` REQ-006..007):
+/// direct execution, approval execution (`approval_of`), and pending request filing
+/// (`request.file_request@1`) occupy disjoint `args_digest` domains on the same branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdempotencyKind {
+    Run,
+    RunApproved(RequestId),
+    File,
+}
+
+/// Computes the canonical RFC 8785 `args_digest` for a pending request filing, matching the
+/// actual committed `request.file_request@1` command and `{"command", "params"}` arguments
+/// written by [`Filing::commit`].
+fn filing_args_digest(command: &CommandId, entry_params: &CValue) -> Result<Digest, BusError> {
+    let file_cmd = CommandId::parse(&format!("{FILE_REQUEST}@1"))
+        .map_err(|e| invariant(&format!("file_request command id: {e}")))?;
+    let mut params = BTreeMap::new();
+    params.insert("command".to_string(), CValue::Str(command.as_str().to_string()));
+    params.insert("params".to_string(), entry_params.clone());
+    args_digest(&file_cmd, &CValue::Obj(params))
+}
+
+/// Computes the canonical RFC 8785 `args_digest` for an approval execution (`approval_of: Some`),
+/// domain-separated from both non-approval `Bus::run` (2-key object) and different `approval_of`
+/// UUIDs.
+fn approval_args_digest(
+    command: &CommandId,
+    entry_params: &CValue,
+    approval_of: RequestId,
+) -> Result<Digest, BusError> {
+    let mut o = BTreeMap::new();
+    o.insert("approval_of".to_string(), CValue::Str(approval_of.to_string()));
+    o.insert("command".to_string(), CValue::Str(command.as_str().to_string()));
+    o.insert("params".to_string(), entry_params.clone());
+    canon_digest(&CValue::Obj(o)).map_err(|e| {
+        BusError::Validation(ValidationReason::Schema, Detail::new(&format!("idempotency approval args_digest: {e}")))
+    })
+}
+
+/// RAII guard for a tentative `agent/<client>/<n>` reservation acquired during [`Router::route`]
+/// or [`Router::route_request`]. Dropping without [`Self::confirm`] releases the tentative
+/// reservation (covering `dry_run`, pre-commit errors, `AppendOutcome::NotAppended`, and unwinds).
+struct TentativeReservationGuard<'r, 'c> {
+    router: &'r dyn Router,
+    channel: &'c dyn Channel,
+    branch: Option<BranchName>,
+}
+
+impl<'r, 'c> TentativeReservationGuard<'r, 'c> {
+    fn new(router: &'r dyn Router, channel: &'c dyn Channel, route: &RouteTarget) -> Self {
+        let branch = route.create_agent_branch.as_ref().map(|_| route.branch.clone());
+        TentativeReservationGuard { router, channel, branch }
+    }
+
+    fn confirm(&mut self) {
+        if let Some(branch) = self.branch.take() {
+            self.router.confirm_agent_branch(self.channel, &branch);
+        }
+    }
+}
+
+impl Drop for TentativeReservationGuard<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(branch) = self.branch.take() {
+            self.router.release_tentative_branch(self.channel, &branch);
+        }
+    }
+}
+
 /// Information required to lazily create `agent/<client>/<n>` on its first commit.
 struct PendingAgentCreate {
     client: String,
@@ -690,21 +783,24 @@ struct PendingAgentCreate {
 }
 
 /// The routed branch, the head the call is decided against, co-editing and lazy-branch flags,
-/// optional idempotency key + `args_digest`, and the branch's writer ticket, held until the
-/// target is dropped at the end of the call (CORE.BUS.ROUTE REQ-005).
-struct Target {
+/// optional idempotency key + `args_digest`, tentative agent-branch reservation guard, and the
+/// branch's writer ticket, held until the target is dropped at the end of the call
+/// (CORE.BUS.ROUTE REQ-005).
+struct Target<'r, 'c> {
+    route: RouteTarget,
     branch: String,
     head: Digest,
     coedited: bool,
     create_agent_branch: Option<PendingAgentCreate>,
     idempotency: Option<(String, Digest)>,
+    reservation: TentativeReservationGuard<'r, 'c>,
     _ticket: BranchTicket,
 }
 
 /// Result of the route guard: proceed to handler/commit under `Target`, or short-circuit with
 /// a verified idempotency replay.
-enum GuardOutcome {
-    Proceed(Target),
+enum GuardOutcome<'r, 'c> {
+    Proceed(Box<Target<'r, 'c>>),
     Replay { entry: EntryHash, result: Option<CValue>, events: Vec<Event> },
 }
 
@@ -714,23 +810,63 @@ struct Built {
     entry: Entry,
 }
 
-/// Extracts the filed `RequestId` from a replayed filing's stored result or `RequestFiled` event.
+/// Extracts and cross-checks the filed `RequestId` from a replayed filing's committed
+/// `RequestFiled` event (`body.request`, matching [`Filing::commit`]'s `filed_body`), requiring
+/// a `RequestFiled` event to be present and rejecting any conflicting `result_json`.
 fn extract_filed_request_id(result: Option<&CValue>, events: &[Event]) -> Result<RequestId, BusError> {
-    if let Some(CValue::Obj(o)) = result {
-        if let Some(CValue::Str(s)) = o.get("request_id") {
-            return RequestId::parse(s);
-        }
-    }
+    let mut event_id: Option<RequestId> = None;
     for ev in events {
-        if ev.type_id().as_str() == "RequestFiled" {
-            if let CValue::Obj(o) = ev.body() {
-                if let Some(CValue::Str(s)) = o.get("request_id") {
-                    return RequestId::parse(s);
-                }
+        if ev.type_id().as_str() == REQUEST_FILED {
+            let CValue::Obj(o) = ev.body() else {
+                return Err(invariant("replayed RequestFiled event body is not an object"));
+            };
+            let Some(CValue::Str(s)) = o.get("request") else {
+                return Err(invariant("replayed RequestFiled event lacks string \"request\" field"));
+            };
+            let parsed = RequestId::parse(s)
+                .map_err(|_| invariant("replayed RequestFiled event \"request\" is not a valid request_id"))?;
+            if event_id.replace(parsed).is_some() {
+                return Err(invariant("replayed filing entry contains multiple RequestFiled events"));
             }
         }
     }
-    Err(invariant("replayed filing record lacks request_id"))
+    let id = event_id.ok_or_else(|| invariant("replayed filing record lacks a RequestFiled event"))?;
+    if let Some(CValue::Obj(o)) = result {
+        if let Some(CValue::Str(s)) = o.get("request_id") {
+            let res_id = RequestId::parse(s)
+                .map_err(|_| invariant("replayed filing result_json \"request_id\" is not a valid request_id"))?;
+            if res_id != id {
+                return Err(invariant("replayed filing result_json request_id differs from RequestFiled event"));
+            }
+        }
+    }
+    Ok(id)
+}
+
+/// Enforces replay kind consistency between the replayed committed entry's events and the
+/// current execution path (`Run`, `RunApproved`, or `File`) on both `dry_run: true` and
+/// `dry_run: false`.
+fn validate_replay_kind(kind: IdempotencyKind, result: Option<&CValue>, events: &[Event]) -> Result<(), BusError> {
+    let has_filed = events.iter().any(|ev| ev.type_id().as_str() == REQUEST_FILED);
+    let has_approved = events.iter().any(|ev| ev.type_id().as_str() == REQUEST_APPROVED);
+    match kind {
+        IdempotencyKind::File => {
+            let _ = extract_filed_request_id(result, events)?;
+            Ok(())
+        }
+        IdempotencyKind::Run => {
+            if has_filed || has_approved {
+                return Err(invariant("replayed Run record contains request filing/approval events"));
+            }
+            Ok(())
+        }
+        IdempotencyKind::RunApproved(_) => {
+            if has_filed || !has_approved {
+                return Err(invariant("replayed RunApproved record lacks RequestApproved or carries RequestFiled"));
+            }
+            Ok(())
+        }
+    }
 }
 
 impl Bus {
@@ -855,10 +991,13 @@ impl Bus {
         let authorised =
             authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
         let (principal, decision) = authorised.into_parts();
-        let approval = match decision {
+        let (approval, idem_kind) = match decision {
             Decision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
-            Decision::RunApproved(a) => Some(a.event()?),
-            Decision::Run => None,
+            Decision::RunApproved(a) => {
+                let req_id = inv.approval_of.ok_or_else(|| invariant("RunApproved without approval_of"))?;
+                (Some(a.event()?), IdempotencyKind::RunApproved(req_id))
+            }
+            Decision::Run => (None, IdempotencyKind::Run),
         };
         // 4. precondition
         self.enter(at, Stage::Precondition)?;
@@ -868,7 +1007,7 @@ impl Bus {
             None
         } else {
             self.enter(at, Stage::Route)?;
-            match self.route(call, inv, &principal, def, validated.entry_params())? {
+            match self.route(call, inv, &principal, def, validated.entry_params(), idem_kind)? {
                 GuardOutcome::Proceed(t) => Some(t),
                 GuardOutcome::Replay { entry, result, events } => {
                     self.refuse_if_poisoned()?;
@@ -907,7 +1046,7 @@ impl Bus {
             }
             return Ok(CommandResult::DryRun { events });
         }
-        let Some(target) = target else {
+        let Some(mut target) = target else {
             return self.hand_off_read(call, inv, &principal, def, &validated, seed, events, &sources, result);
         };
         // 8. commit
@@ -926,36 +1065,59 @@ impl Bus {
             unset_time(),
         )?;
         draft.agent_coedited = target.coedited;
-        let hash = self.commit(&target, draft, &events, result.as_ref())?;
+        let hash = self.commit(&mut target, &principal, call.channel, draft, &events, result.as_ref())?;
         Ok(CommandResult::Done { result, events, entry: Some(hash), activity: None })
     }
 
     /// The route stage of a commit-class call.
-    fn route(
-        &self,
-        call: &Call<'_>,
+    fn route<'r, 'c>(
+        &'r self,
+        call: &Call<'c>,
         inv: &Invocation,
         principal: &Principal,
         def: &CommandDef,
         entry_params: &CValue,
-    ) -> Result<GuardOutcome, BusError> {
+        idem_kind: IdempotencyKind,
+    ) -> Result<GuardOutcome<'r, 'c>, BusError> {
         let route_target = self.router.route(principal, call.channel, def, self.journal.as_ref())?;
+        let reservation = TentativeReservationGuard::new(self.router.as_ref(), call.channel, &route_target);
         check_agent_branch(principal, &route_target, call.channel, self.branches.as_deref())?;
-        self.guard(call, inv, &route_target, entry_params)
+        self.guard(call, inv, principal, route_target, reservation, entry_params, idem_kind)
+    }
+
+    /// Resolves the current head of `branch`: first from durable entries in the journal, then
+    /// from authoritative [`BranchState`] (for a freshly created empty branch whose head is its
+    /// `created_from` digest), falling back to [`GENESIS_PREV`].
+    fn resolve_branch_head(&self, branch: &str) -> Result<Digest, BusError> {
+        if let Some(h) = self.journal.branch_head(branch)? {
+            return Ok(h);
+        }
+        if let Some(ref state) = self.branches {
+            let table = state.branches()?;
+            if let Some(h) = table.head(branch) {
+                return Ok(Digest(h.to_bytes()));
+            }
+        }
+        Ok(GENESIS_PREV)
     }
 
     /// Checks `(branch, key)` against the idempotency table: mismatched arguments fail with
     /// `idempotency_mismatch/args_digest_differs`, matching arguments decode and verify the
-    /// stored result + committed entry events for replay, and absent keys proceed.
+    /// stored result, branch binding, committed entry events, and replay kind consistency, and
+    /// absent keys proceed.
     fn check_idempotency(
         &self,
         branch: &str,
         key: &str,
         req_args_digest: Digest,
+        idem_kind: IdempotencyKind,
     ) -> Result<IdempotencyDecision, BusError> {
         let Some(rec) = self.journal.lookup_idempotency(branch, key)? else {
             return Ok(IdempotencyDecision::Proceed);
         };
+        if rec.branch != branch {
+            return Err(invariant("stored idempotency row belongs to another branch"));
+        }
         if rec.args_digest != req_args_digest {
             return Err(BusError::IdempotencyMismatch(
                 IdempotencyMismatchReason::ArgsDigestDiffers,
@@ -985,12 +1147,13 @@ impl Bus {
         };
         let raw_events = self
             .journal
-            .read_entry_events(&rec.entry_hash)?
+            .read_entry_events_on_branch(branch, &rec.entry_hash)?
             .ok_or_else(|| invariant("idempotency row references an entry missing from the journal"))?;
         let events = raw_events
             .into_iter()
             .map(|v| Event::from_value(v).map_err(|e| invariant(&format!("stored event envelope: {e}"))))
             .collect::<Result<Vec<_>, BusError>>()?;
+        validate_replay_kind(idem_kind, result.as_ref(), &events)?;
         Ok(IdempotencyDecision::Replay { entry: rec.entry_hash, result, events })
     }
 
@@ -1010,25 +1173,38 @@ impl Bus {
 
     /// The branch's writer ticket (CORE.BUS.ROUTE REQ-005; taken while the call holds no
     /// other bus lock), then, under it, the route guards:
-    /// 1. idempotency lookup (BEFORE `expected_head`/`view.head()`, so post-crash retries with
+    /// 1. re-verify agent branch / co-editing authorisation (closing same-branch revocation
+    ///    TOCTOU before running the handler, REQ-002);
+    /// 2. idempotency lookup (BEFORE `expected_head`/`view.head()`, so post-crash retries with
     ///    a now-stale `expected_head` replay the original committed result, AC-7);
-    /// 2. `expected_head` (`conflict/expected_head_mismatch` naming the current head, REQ-004);
-    /// 3. the view's head against the branch head (or fork head for a lazily created agent
+    /// 3. `expected_head` (`conflict/expected_head_mismatch` naming the current head, REQ-004);
+    /// 4. the view's head against the branch head (or fork head for a lazily created agent
     ///    branch).
-    fn guard(
-        &self,
-        call: &Call<'_>,
+    #[allow(clippy::too_many_arguments)]
+    fn guard<'r, 'c>(
+        &'r self,
+        call: &Call<'c>,
         inv: &Invocation,
-        route: &RouteTarget,
+        principal: &Principal,
+        route: RouteTarget,
+        reservation: TentativeReservationGuard<'r, 'c>,
         entry_params: &CValue,
-    ) -> Result<GuardOutcome, BusError> {
+        idem_kind: IdempotencyKind,
+    ) -> Result<GuardOutcome<'r, 'c>, BusError> {
         let ticket = self.branch_locks.acquire(&route.branch)?;
+        // Re-verify co-editing / agent branch authority immediately after acquiring the branch
+        // ticket so a revocation that committed while we queued fails fast before any work.
+        check_agent_branch(principal, &route, call.channel, self.branches.as_deref())?;
         let branch = route.branch.as_str().to_string();
 
         let idempotency = if let Some(key) = inv.idempotency_key.as_deref() {
             validate_idempotency_key(key)?;
-            let req_args = args_digest(&inv.command, entry_params)?;
-            match self.check_idempotency(&branch, key, req_args)? {
+            let req_args = match idem_kind {
+                IdempotencyKind::Run => args_digest(&inv.command, entry_params)?,
+                IdempotencyKind::RunApproved(req_id) => approval_args_digest(&inv.command, entry_params, req_id)?,
+                IdempotencyKind::File => filing_args_digest(&inv.command, entry_params)?,
+            };
+            match self.check_idempotency(&branch, key, req_args, idem_kind)? {
                 IdempotencyDecision::Replay { entry, result, events } => {
                     return Ok(GuardOutcome::Replay { entry, result, events });
                 }
@@ -1046,13 +1222,13 @@ impl Bus {
                     Some(b) => b,
                     None => BranchName::parse(MAIN).map_err(|e| branch_error_to_bus(&e))?,
                 };
-                let fork_from = self.journal.branch_head(fork_from_branch.as_str())?.unwrap_or(GENESIS_PREV);
+                let fork_from = self.resolve_branch_head(fork_from_branch.as_str())?;
                 (
                     fork_from,
                     Some(PendingAgentCreate { client: client.clone(), number: *n, fork_from_branch, fork_from }),
                 )
             }
-            (None, None) => (GENESIS_PREV, None),
+            (None, None) => (self.resolve_branch_head(&branch)?, None),
         };
         check_expected_head(&branch, inv.expected_head, head)?;
         let seen = call.view.head();
@@ -1062,14 +1238,17 @@ impl Bus {
                 Detail::new(&format!("the call's state is at {seen}, branch {branch} is at {head}")),
             ));
         }
-        Ok(GuardOutcome::Proceed(Target {
+        let coedited = route.coedited;
+        Ok(GuardOutcome::Proceed(Box::new(Target {
+            route,
             branch,
             head,
-            coedited: route.coedited,
+            coedited,
             create_agent_branch,
             idempotency,
+            reservation,
             _ticket: ticket,
-        }))
+        })))
     }
 
     /// REQ-003: a pending request instead of the command. A dry run stops after the route
@@ -1085,15 +1264,24 @@ impl Bus {
     ) -> Result<CommandResult, BusError> {
         self.enter(at, Stage::Route)?;
         let route_target = self.router.route_request(principal, call.channel, self.journal.as_ref())?;
+        let reservation = TentativeReservationGuard::new(self.router.as_ref(), call.channel, &route_target);
         check_agent_branch(principal, &route_target, call.channel, self.branches.as_deref())?;
-        let target = match self.guard(call, inv, &route_target, validated.entry_params())? {
+        let mut target = match self.guard(
+            call,
+            inv,
+            principal,
+            route_target,
+            reservation,
+            validated.entry_params(),
+            IdempotencyKind::File,
+        )? {
             GuardOutcome::Proceed(t) => t,
             GuardOutcome::Replay { entry, result, events } => {
                 self.refuse_if_poisoned()?;
+                let request_id = extract_filed_request_id(result.as_ref(), &events)?;
                 if inv.dry_run {
                     return Ok(CommandResult::WouldFile { command: filing.command().clone() });
                 }
-                let request_id = extract_filed_request_id(result.as_ref(), &events)?;
                 return Ok(CommandResult::Pending { request_id, entry });
             }
         };
@@ -1106,7 +1294,14 @@ impl Bus {
         let id = self.env.request_id()?;
         let ctx =
             RecordContext { stream: self.stream.clone(), branch: target.branch.clone(), manifests: self.manifests };
-        let mut sink = FilingSink { bus: self, target: &target, request_id: id, entry: None };
+        let mut sink = FilingSink {
+            bus: self,
+            target: &mut target,
+            principal,
+            channel: call.channel,
+            request_id: id,
+            entry: None,
+        };
         filing.commit(id, call.view, unset_time(), &ctx, &mut sink)?;
         let entry = sink.entry.ok_or_else(|| invariant("the filing appended no entry"))?;
         Ok(CommandResult::Pending { request_id: id, entry })
@@ -1237,7 +1432,9 @@ impl Bus {
     /// The commit (module docs, steps 1 to 5).
     fn commit(
         &self,
-        target: &Target,
+        target: &mut Target<'_, '_>,
+        principal: &Principal,
+        channel: &dyn Channel,
         mut draft: EntryDraft,
         events: &[Event],
         result: Option<&CValue>,
@@ -1251,6 +1448,10 @@ impl Bus {
             ));
         };
         self.refuse_if_poisoned()?;
+        // Re-verify agent branch / co-editing authorisation under the bus-wide commit lock
+        // against authoritative `self.branches` so a concurrent revocation committed on another
+        // branch while this call ran its handler cannot be bypassed (REQ-002).
+        check_agent_branch(principal, &target.route, channel, self.branches.as_deref())?;
         // 1. tail, then branch head (or fork head), then the entry time.
         let (tail_seq, tail_hash) = self.journal.tail()?.unwrap_or((0, GENESIS_PREV));
         let decided_at = match &target.create_agent_branch {
@@ -1264,7 +1465,7 @@ impl Bus {
                         )),
                     ));
                 }
-                let fork_now = self.journal.branch_head(create.fork_from_branch.as_str())?.unwrap_or(GENESIS_PREV);
+                let fork_now = self.resolve_branch_head(create.fork_from_branch.as_str())?;
                 if fork_now != create.fork_from {
                     return Err(BusError::Conflict(
                         ConflictReason::HeadMoved,
@@ -1278,7 +1479,7 @@ impl Bus {
                 create.fork_from
             }
             None => {
-                let head = self.journal.branch_head(&target.branch)?.unwrap_or(GENESIS_PREV);
+                let head = self.resolve_branch_head(&target.branch)?;
                 if head != target.head {
                     return Err(BusError::Conflict(
                         ConflictReason::HeadMoved,
@@ -1338,10 +1539,14 @@ impl Bus {
             None => self.journal.append(req),
         };
         let hash = match append_res {
-            Ok(hash) => hash,
+            Ok(hash) => {
+                target.reservation.confirm();
+                hash
+            }
             Err(f) => {
                 if f.outcome == AppendOutcome::Unknown {
-                    // The entry may have landed without being folded.
+                    // The entry may have landed without being folded: keep the branch bound and poison.
+                    target.reservation.confirm();
                     self.poison();
                 }
                 return Err(f.error);
@@ -1408,14 +1613,16 @@ impl Bus {
 }
 
 /// Commits the one entry of a [`Filing`] through the commit stage.
-struct FilingSink<'b> {
+struct FilingSink<'b, 'r, 'c> {
     bus: &'b Bus,
-    target: &'b Target,
+    target: &'b mut Target<'r, 'c>,
+    principal: &'b Principal,
+    channel: &'c dyn Channel,
     request_id: RequestId,
     entry: Option<EntryHash>,
 }
 
-impl JournalAppend for FilingSink<'_> {
+impl JournalAppend for FilingSink<'_, '_, '_> {
     fn append(&mut self, draft: &EntryDraft) -> Result<(), BusError> {
         if self.entry.is_some() {
             return Err(invariant("a filing appends exactly one entry"));
@@ -1436,8 +1643,70 @@ impl JournalAppend for FilingSink<'_> {
         draft.agent_coedited = self.target.coedited;
         let filed_result =
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));
-        let hash = self.bus.commit(self.target, draft, &events, Some(&filed_result))?;
+        let hash = self.bus.commit(self.target, self.principal, self.channel, draft, &events, Some(&filed_result))?;
         self.entry = Some(hash);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn req_id(tail: u8) -> RequestId {
+        RequestId::parse(&format!("01900000-0000-7000-8000-0000000000{tail:02x}")).unwrap()
+    }
+
+    #[test]
+    fn extract_filed_request_id_reads_request_field_and_requires_event() {
+        let id1 = req_id(1);
+        let id2 = req_id(2);
+        let filed_ev = Event::new(
+            EventType::new(REQUEST_FILED).unwrap(),
+            CValue::Obj(BTreeMap::from([("request".to_string(), CValue::Str(id1.to_string()))])),
+        );
+        // Reads from RequestFiled.body["request"] even when result_json is None.
+        assert_eq!(extract_filed_request_id(None, std::slice::from_ref(&filed_ev)).unwrap(), id1);
+
+        // Matching result_json["request_id"] succeeds.
+        let res1 = CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(id1.to_string()))]));
+        assert_eq!(extract_filed_request_id(Some(&res1), std::slice::from_ref(&filed_ev)).unwrap(), id1);
+
+        // Missing RequestFiled event fails closed even when result_json has a valid UUID "request_id".
+        let other_ev = Event::new(EventType::new("TestWritten").unwrap(), CValue::Obj(BTreeMap::new()));
+        let err = extract_filed_request_id(Some(&res1), &[other_ev]).unwrap_err();
+        assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));
+
+        // Mismatched result_json["request_id"] vs RequestFiled.body["request"] fails closed.
+        let res2 = CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(id2.to_string()))]));
+        let err = extract_filed_request_id(Some(&res2), std::slice::from_ref(&filed_ev)).unwrap_err();
+        assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));
+
+        // Old dead key "request_id" inside RequestFiled body without "request" fails closed.
+        let dead_ev = Event::new(
+            EventType::new(REQUEST_FILED).unwrap(),
+            CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(id1.to_string()))])),
+        );
+        let err = extract_filed_request_id(None, &[dead_ev]).unwrap_err();
+        assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));
+    }
+
+    #[test]
+    fn idempotency_args_digests_domain_separate_run_file_and_approvals() {
+        let cmd = CommandId::parse("test.request@1").unwrap();
+        let params = CValue::Obj(BTreeMap::from([("target".to_string(), CValue::Str("bore-1".to_string()))]));
+        let r1 = req_id(1);
+        let r2 = req_id(2);
+
+        let d_run = args_digest(&cmd, &params).unwrap();
+        let d_file = filing_args_digest(&cmd, &params).unwrap();
+        let d_app1 = approval_args_digest(&cmd, &params, r1).unwrap();
+        let d_app2 = approval_args_digest(&cmd, &params, r2).unwrap();
+
+        assert_ne!(d_run, d_file);
+        assert_ne!(d_run, d_app1);
+        assert_ne!(d_file, d_app1);
+        assert_ne!(d_app1, d_app2);
     }
 }

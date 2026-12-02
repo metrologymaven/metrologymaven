@@ -26,13 +26,16 @@
 use crate::error::{
     BusError, ConflictReason, Detail, InternalReason, UnauthenticatedReason, Untrusted, UpgradeRefusedReason,
 };
-use fid_canon::CValue;
-use fid_journal::{AiAssistance, DraftBody, EntryDraft, EntryTime, Manifests, PrincipalDraft, UpgradeDraft};
+use fid_canon::{digest_bytes, CValue};
+use fid_journal::{
+    AiAssistance, DraftBody, EntryDraft, EntryTime, Field, Manifests, OsSalts, PrincipalDraft, SaltSource, UpgradeDraft,
+};
+use fid_uuid::Uuid;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use unicode_normalization::is_nfc;
 
 pub use fid_journal::ConfirmMethod;
@@ -425,6 +428,7 @@ impl Identity {
 #[derive(Debug, PartialEq, Eq)]
 pub struct SessionKey {
     table: u64,
+    table_uuid: Uuid,
     number: u64,
     label: SessionId,
     /// The table holds a weak reference: dropping the key closes the session's row.
@@ -442,6 +446,13 @@ impl SessionKey {
     /// by both).
     pub(crate) fn table_id(&self) -> u64 {
         self.table
+    }
+
+    /// Unique 128-bit per-[`SessionTable`] nonce so durable session identifiers (such as
+    /// co-editing opt-ins in `CORE.BUS.ROUTE`) never collide across distinct tables or process
+    /// restarts.
+    pub fn table_uuid(&self) -> Uuid {
+        self.table_uuid
     }
 
     /// The surface's label, for display.
@@ -728,12 +739,41 @@ impl ConfirmedUpgrade {
     }
 }
 
+/// Derives a unique 128-bit per-[`SessionTable`] RFC 9562 v4 nonce from OS CSPRNG entropy
+/// (`OsSalts`), the process-unique table number, process ID and current timestamp.
+fn make_table_uuid(table_id: Option<u64>) -> Uuid {
+    let mut seed = Vec::with_capacity(44);
+    if let Ok(salt) = OsSalts.salt(Field::Identity) {
+        seed.extend_from_slice(&salt.0);
+    } else {
+        seed.extend_from_slice(&[0u8; 16]);
+    }
+    seed.extend_from_slice(&table_id.unwrap_or(u64::MAX).to_be_bytes());
+    seed.extend_from_slice(&std::process::id().to_be_bytes());
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_nanos();
+    seed.extend_from_slice(&nanos.to_be_bytes());
+    let digest = digest_bytes(&seed);
+    let mut bytes = [0u8; 16];
+    for (dst, src) in bytes.iter_mut().zip(digest.0.iter()) {
+        *dst = *src;
+    }
+    // RFC 9562 UUIDv4 version (0b0100) and variant (0b10).
+    if let Some(b) = bytes.get_mut(6) {
+        *b = (*b & 0x0f) | 0x40;
+    }
+    if let Some(b) = bytes.get_mut(8) {
+        *b = (*b & 0x3f) | 0x80;
+    }
+    Uuid::from_bytes(bytes)
+}
+
 /// Session keys and upgrade grants, in memory only; never persisted, so a restart starts
 /// every session as `script`.
 #[derive(Debug)]
 pub struct SessionTable {
     /// `None` once the process has used up every table number; such a table opens no session.
     id: Option<u64>,
+    table_uuid: Uuid,
     next: u64,
     rows: BTreeMap<u64, Row>,
     /// Row count at which `open_session` next prunes rows of dropped keys.
@@ -747,7 +787,7 @@ impl Default for SessionTable {
 }
 
 impl SessionTable {
-    /// An empty table with a process-unique number.
+    /// An empty table with a process-unique number and 128-bit random nonce.
     pub fn new() -> Self {
         // Compare-and-swap rather than `fetch_add`, so the counter never wraps and reuses a
         // number (`fetch_update` is deprecated on newer toolchains).
@@ -761,7 +801,8 @@ impl SessionTable {
                 Err(actual) => current = actual,
             }
         };
-        SessionTable { id, next: 1, rows: BTreeMap::new(), prune_at: PRUNE_FLOOR }
+        let table_uuid = make_table_uuid(id);
+        SessionTable { id, table_uuid, next: 1, rows: BTreeMap::new(), prune_at: PRUNE_FLOOR }
     }
 
     /// Issues the key of a new authenticated connection. Numbers are monotonic and never
@@ -781,7 +822,7 @@ impl SessionTable {
         self.next = next;
         let open = Arc::new(());
         self.rows.insert(number, Row { open: Arc::downgrade(&open), generation: 0, grant: None });
-        Ok(SessionKey { table, number, label, open })
+        Ok(SessionKey { table, table_uuid: self.table_uuid, number, label, open })
     }
 
     /// Number of live upgrade grants.
