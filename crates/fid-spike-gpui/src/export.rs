@@ -3,7 +3,7 @@
 //!
 //! Exports all 16 `(theme, scale_pct)` cells (`{light, dark, hc, floor} × {75, 100, 150, 200}`)
 //! rendered genuinely by GPUI + [`SoftwareSceneRenderer`], with strict `fid-northstar audit-ui`
-//! schema-v1 canonical JSON emitted exclusively via `fid-canon` (zero `serde_json`).
+//! schema-v1 canonical JSON emitted exclusively via `fid-canon` (zero direct `serde_json`).
 
 use crate::error::GpuiSpikeError;
 use crate::gpui_view::{
@@ -39,15 +39,10 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
     let tokens_dir = repo_root.join("design/tokens");
     let bundle = TokenBundle::load_from_dir(&tokens_dir)?;
     let tree_path = repo_root.join("fixtures/viz/tree-10k/tree.tsv");
-    let mut tree = ElementTree::load_file(&tree_path)?;
+    let tree = ElementTree::load_file(&tree_path)?;
     let table = CharTable::fixture()?;
     let policy_path = repo_root.join("platform/gpu-policy.toml");
     let policy_opt = policy_path.exists().then_some(policy_path.as_path());
-
-    // Expand the first root so the rendered Element Tree displays both parent and child TreeItems.
-    let mut expanded_tree_preview = crate::tree10k::TreeView::new(&tree);
-    expanded_tree_preview.apply(&mut tree, &TreeAction::Right);
-    let _ = expanded_tree_preview;
 
     fs::create_dir_all(out_dir.join("frames"))?;
     fs::create_dir_all(out_dir.join("layouts"))?;
@@ -110,7 +105,7 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
             let a11y_rel = format!("a11y/{frame_id}.json");
 
             fs::write(out_dir.join(&rgba_rel), &raw_rgba)?;
-            write_canonical_json(&out_dir.join(&layout_rel), &layout_to_cvalue(&layout))?;
+            write_layout_json(&out_dir.join(&layout_rel), &layout)?;
             fs::write(out_dir.join(&a11y_rel), a11y_json.as_bytes())?;
 
             frame_entries.push(frame_spec_to_cvalue(
@@ -147,6 +142,11 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
         probe_outcome,
         manifest_digest,
     })
+}
+
+/// Writes a captured frame layout as canonical RFC 8785 schema-v1 JSON (`fid-northstar audit-ui`).
+pub fn write_layout_json(path: &Path, layout: &CapturedFrameLayout) -> Result<(), GpuiSpikeError> {
+    write_canonical_json(path, &layout_to_cvalue(layout))
 }
 
 fn write_canonical_json(path: &Path, val: &CValue) -> Result<(), GpuiSpikeError> {

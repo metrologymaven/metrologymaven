@@ -15,6 +15,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+const MAX_RENDER_DIM: u32 = 16_384;
+const MAX_RENDER_PIXELS: u64 = 8192 * 8192;
+
 /// Canonical `Ord` key equivalent to `gpui::AtlasKey` so `SoftwareAtlas` uses `BTreeMap` only.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum AtlasCacheKey {
@@ -171,6 +174,10 @@ impl SoftwareSceneRenderer {
     pub fn render_scene(&self, scene: &Scene, size: Size<DevicePixels>) -> Result<RgbaImage> {
         let w = u32::try_from(size.width.0.max(1)).map_err(|_| anyhow::anyhow!("invalid target width"))?;
         let h = u32::try_from(size.height.0.max(1)).map_err(|_| anyhow::anyhow!("invalid target height"))?;
+        let pixels = u64::from(w).saturating_mul(u64::from(h));
+        if w > MAX_RENDER_DIM || h > MAX_RENDER_DIM || pixels > MAX_RENDER_PIXELS {
+            anyhow::bail!("render target {w}x{h} exceeds max {MAX_RENDER_DIM} dim / {MAX_RENDER_PIXELS} pixels");
+        }
         let mut img = RgbaImage::from_pixel(w, h, Rgba([self.clear_bg.r, self.clear_bg.g, self.clear_bg.b, 255]));
 
         for batch in scene.batches() {
@@ -207,27 +214,62 @@ impl SoftwareSceneRenderer {
                             if tile.kind != AtlasTextureKind::Monochrome || tile.width == 0 || tile.height == 0 {
                                 continue;
                             }
+                            if !sprite.color.a.is_finite() || sprite.color.a <= 0.0 {
+                                continue;
+                            }
+                            let ox = sprite.bounds.origin.x.0;
+                            let oy = sprite.bounds.origin.y.0;
+                            if !ox.is_finite() || !oy.is_finite() {
+                                continue;
+                            }
                             let clip = clip_rect(&sprite.content_mask.bounds, w, h);
-                            let dst_x0 = sprite.bounds.origin.x.0.round() as i32;
-                            let dst_y0 = sprite.bounds.origin.y.0.round() as i32;
+                            if clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+                                continue;
+                            }
+                            let dst_x0 = ox.round() as i64;
+                            let dst_y0 = oy.round() as i64;
+                            let tile_w_i64 = i64::try_from(tile.width).unwrap_or(i64::MAX);
+                            let tile_h_i64 = i64::try_from(tile.height).unwrap_or(i64::MAX);
+                            if dst_x0 >= clip.x1
+                                || dst_y0 >= clip.y1
+                                || dst_x0.saturating_add(tile_w_i64) <= clip.x0
+                                || dst_y0.saturating_add(tile_h_i64) <= clip.y0
+                            {
+                                continue;
+                            }
+                            let tx_start = clip.x0.saturating_sub(dst_x0).clamp(0, tile_w_i64) as usize;
+                            let tx_end = clip.x1.saturating_sub(dst_x0).clamp(0, tile_w_i64) as usize;
+                            let ty_start = clip.y0.saturating_sub(dst_y0).clamp(0, tile_h_i64) as usize;
+                            let ty_end = clip.y1.saturating_sub(dst_y0).clamp(0, tile_h_i64) as usize;
+
                             let rgba = hsla_to_rgba_u8(sprite.color);
                             let base_a = sprite.color.a.clamp(0.0, 1.0);
-                            for ty in 0..tile.height {
-                                let dy = dst_y0 + ty as i32;
-                                if dy < clip.y0 || dy >= clip.y1 {
+                            for ty in ty_start..ty_end {
+                                let Some(dy) = dst_y0
+                                    .checked_add(i64::try_from(ty).unwrap_or(i64::MAX))
+                                    .and_then(|v| u32::try_from(v).ok())
+                                else {
                                     continue;
-                                }
-                                for tx in 0..tile.width {
-                                    let dx = dst_x0 + tx as i32;
-                                    if dx < clip.x0 || dx >= clip.x1 {
+                                };
+                                let Some(row_off) = ty.checked_mul(tile.width) else {
+                                    continue;
+                                };
+                                for tx in tx_start..tx_end {
+                                    let Some(dx) = dst_x0
+                                        .checked_add(i64::try_from(tx).unwrap_or(i64::MAX))
+                                        .and_then(|v| u32::try_from(v).ok())
+                                    else {
                                         continue;
-                                    }
-                                    let cov = tile.bytes.get(ty * tile.width + tx).copied().unwrap_or(0);
+                                    };
+                                    let Some(byte_idx) = row_off.checked_add(tx) else {
+                                        continue;
+                                    };
+                                    let cov = tile.bytes.get(byte_idx).copied().unwrap_or(0);
                                     if cov == 0 {
                                         continue;
                                     }
                                     let alpha = (f32::from(cov) / 255.0) * base_a;
-                                    blend_pixel(&mut img, dx as u32, dy as u32, rgba, alpha);
+                                    blend_pixel(&mut img, dx, dy, rgba, alpha);
                                 }
                             }
                         }
@@ -248,17 +290,19 @@ impl SoftwareSceneRenderer {
 
 #[derive(Clone, Copy)]
 struct IntRect {
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
+    x0: i64,
+    y0: i64,
+    x1: i64,
+    y1: i64,
 }
 
 fn clip_rect(bounds: &Bounds<ScaledPixels>, img_w: u32, img_h: u32) -> IntRect {
-    let x0 = (bounds.origin.x.0.floor() as i32).clamp(0, img_w as i32);
-    let y0 = (bounds.origin.y.0.floor() as i32).clamp(0, img_h as i32);
-    let x1 = ((bounds.origin.x.0 + bounds.size.width.0).ceil() as i32).clamp(0, img_w as i32);
-    let y1 = ((bounds.origin.y.0 + bounds.size.height.0).ceil() as i32).clamp(0, img_h as i32);
+    let max_w = i64::from(img_w);
+    let max_h = i64::from(img_h);
+    let x0 = (bounds.origin.x.0.floor() as i64).clamp(0, max_w);
+    let y0 = (bounds.origin.y.0.floor() as i64).clamp(0, max_h);
+    let x1 = ((bounds.origin.x.0 + bounds.size.width.0).ceil() as i64).clamp(0, max_w);
+    let y1 = ((bounds.origin.y.0 + bounds.size.height.0).ceil() as i64).clamp(0, max_h);
     IntRect { x0, y0, x1, y1 }
 }
 
@@ -272,24 +316,40 @@ fn hsla_to_rgba_u8(hsla: Hsla) -> [u8; 3] {
 }
 
 fn fill_rect(img: &mut RgbaImage, bounds: &Bounds<ScaledPixels>, clip: IntRect, color: Hsla) {
-    let x0 = (bounds.origin.x.0.round() as i32).max(clip.x0);
-    let y0 = (bounds.origin.y.0.round() as i32).max(clip.y0);
-    let x1 = ((bounds.origin.x.0 + bounds.size.width.0).round() as i32).min(clip.x1);
-    let y1 = ((bounds.origin.y.0 + bounds.size.height.0).round() as i32).min(clip.y1);
+    if !color.a.is_finite() || color.a <= 0.0 || clip.x1 <= clip.x0 || clip.y1 <= clip.y0 {
+        return;
+    }
+    if !bounds.origin.x.0.is_finite()
+        || !bounds.origin.y.0.is_finite()
+        || !bounds.size.width.0.is_finite()
+        || !bounds.size.height.0.is_finite()
+    {
+        return;
+    }
+    let x0 = (bounds.origin.x.0.round() as i64).max(clip.x0);
+    let y0 = (bounds.origin.y.0.round() as i64).max(clip.y0);
+    let x1 = ((bounds.origin.x.0 + bounds.size.width.0).round() as i64).min(clip.x1);
+    let y1 = ((bounds.origin.y.0 + bounds.size.height.0).round() as i64).min(clip.y1);
     if x1 <= x0 || y1 <= y0 {
         return;
     }
     let rgb = hsla_to_rgba_u8(color);
     let alpha = color.a.clamp(0.0, 1.0);
     for y in y0..y1 {
+        let Ok(yu) = u32::try_from(y) else {
+            continue;
+        };
         for x in x0..x1 {
-            blend_pixel(img, x as u32, y as u32, rgb, alpha);
+            let Ok(xu) = u32::try_from(x) else {
+                continue;
+            };
+            blend_pixel(img, xu, yu, rgb, alpha);
         }
     }
 }
 
 fn draw_borders(img: &mut RgbaImage, quad: &gpui::Quad, clip: IntRect) {
-    if quad.border_color.a <= 0.0 {
+    if !quad.border_color.a.is_finite() || quad.border_color.a <= 0.0 {
         return;
     }
     let bx = quad.bounds.origin.x.0;
@@ -348,7 +408,10 @@ fn blend_pixel(img: &mut RgbaImage, x: u32, y: u32, fg: [u8; 3], alpha: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px, size, FontId, GlyphId, RenderGlyphParams};
+    use gpui::{
+        point, px, size, ContentMask, Edges, FontId, GlyphId, MonochromeSprite, Quad, RenderGlyphParams,
+        SpriteAnimationId, TransformationMatrix,
+    };
 
     #[test]
     fn software_atlas_btreemap_roundtrip() -> Result<()> {
@@ -374,6 +437,106 @@ mod tests {
         assert_eq!(stored.bytes, vec![255, 0, 0, 255]);
         atlas.remove(&key);
         assert!(!atlas.contains(&key));
+        Ok(())
+    }
+
+    #[test]
+    fn render_scene_extreme_and_non_finite_sprite_and_quad_coords_never_panic() -> Result<()> {
+        let atlas = SoftwareAtlas::new();
+        let key = AtlasKey::Glyph(RenderGlyphParams {
+            font_id: FontId(1),
+            glyph_id: GlyphId(b'X' as u32),
+            font_size: px(14.0),
+            subpixel_variant: point(0, 0),
+            scale_factor: 1.0,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        });
+        let tile = atlas
+            .get_or_insert_with(key, &mut || {
+                Ok(Some((size(DevicePixels(4), DevicePixels(4)), Cow::Owned(vec![255; 16]))))
+            })?
+            .ok_or_else(|| anyhow::anyhow!("expected tile"))?;
+
+        let clear = Rgb8 { r: 10, g: 20, b: 30 };
+        let fg = Rgb8 { r: 240, g: 245, b: 250 };
+        let fg_hsla = fg.to_gpui_hsla();
+        let renderer = SoftwareSceneRenderer::new(atlas, clear);
+        let full_mask = ContentMask {
+            bounds: Bounds {
+                origin: point(ScaledPixels(0.0), ScaledPixels(0.0)),
+                size: size(ScaledPixels(16.0), ScaledPixels(16.0)),
+            },
+        };
+
+        let mut scene = Scene::default();
+        let hostile_origins = [
+            (f32::INFINITY, f32::INFINITY),
+            (i32::MAX as f32, i32::MAX as f32),
+            (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            (i32::MIN as f32, i32::MIN as f32),
+            (f32::MAX, f32::MAX),
+            (-f32::MAX, -f32::MAX),
+            (f32::NAN, f32::NAN),
+        ];
+        for (idx, (ox, oy)) in hostile_origins.into_iter().enumerate() {
+            scene.monochrome_sprites.push(MonochromeSprite {
+                order: idx as u32,
+                animation: SpriteAnimationId::NONE,
+                tile,
+                bounds: Bounds {
+                    origin: point(ScaledPixels(ox), ScaledPixels(oy)),
+                    size: size(ScaledPixels(4.0), ScaledPixels(4.0)),
+                },
+                content_mask: full_mask,
+                color: fg_hsla,
+                transformation: TransformationMatrix::unit(),
+            });
+        }
+        // Hostile quad with non-finite origin/border widths must also never panic.
+        scene.quads.push(Quad {
+            order: 100,
+            bounds: Bounds {
+                origin: point(ScaledPixels(f32::INFINITY), ScaledPixels(f32::NEG_INFINITY)),
+                size: size(ScaledPixels(10.0), ScaledPixels(10.0)),
+            },
+            content_mask: full_mask,
+            background: fg_hsla.into(),
+            border_color: fg_hsla,
+            border_widths: Edges {
+                top: ScaledPixels(f32::INFINITY),
+                right: ScaledPixels(f32::NAN),
+                bottom: ScaledPixels(f32::INFINITY),
+                left: ScaledPixels(2.0),
+            },
+            ..Quad::default()
+        });
+
+        let img = renderer.render_scene(&scene, size(DevicePixels(16), DevicePixels(16)))?;
+        assert_eq!(*img.get_pixel(0, 0), Rgba([clear.r, clear.g, clear.b, 255]));
+        assert_eq!(*img.get_pixel(15, 15), Rgba([clear.r, clear.g, clear.b, 255]));
+
+        // Verify partially-clipped negative origin (-2, -2) with 4x4 tile paints strictly [0..2, 0..2].
+        let mut clipped_scene = Scene::default();
+        clipped_scene.monochrome_sprites.push(MonochromeSprite {
+            order: 0,
+            animation: SpriteAnimationId::NONE,
+            tile,
+            bounds: Bounds {
+                origin: point(ScaledPixels(-2.0), ScaledPixels(-2.0)),
+                size: size(ScaledPixels(4.0), ScaledPixels(4.0)),
+            },
+            content_mask: full_mask,
+            color: fg_hsla,
+            transformation: TransformationMatrix::unit(),
+        });
+        let clipped_img = renderer.render_scene(&clipped_scene, size(DevicePixels(16), DevicePixels(16)))?;
+        assert_eq!(*clipped_img.get_pixel(1, 1), Rgba([fg.r, fg.g, fg.b, 255]));
+        assert_eq!(*clipped_img.get_pixel(2, 2), Rgba([clear.r, clear.g, clear.b, 255]));
+
+        // Oversized target dimensions fail cleanly instead of panicking/OOMing in RgbaImage::from_pixel.
+        assert!(renderer.render_scene(&scene, size(DevicePixels(i32::MAX), DevicePixels(i32::MAX))).is_err());
         Ok(())
     }
 }

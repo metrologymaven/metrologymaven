@@ -8,6 +8,7 @@
 
 use crate::error::GpuiSpikeError;
 use crate::panel::PanelUi;
+use fid_hal_idl::UntrustedText;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -288,6 +289,12 @@ impl TableRow {
             Column::Feature => Cow::Borrowed(&self.feature),
             Column::Note => Cow::Borrowed(&self.note),
         }
+    }
+
+    /// Escaped display text safe for screen, AccessKit, and clipboard output (`CONSTITUTION C6`).
+    pub fn display_text(&self, c: Column) -> String {
+        let raw = self.text(c);
+        UntrustedText::new(raw.as_ref()).as_display()
     }
 
     pub fn tsv_line(&self) -> String {
@@ -1086,19 +1093,19 @@ impl TableGrid {
 
     fn navigate(&mut self, a: &TableAction) {
         let p = self.focus_pos().map_or(0, |p| p as isize);
-        let page = self.page_rows as isize;
+        let page = isize::try_from(self.page_rows).unwrap_or(isize::MAX);
         let cpos = self.column_pos(self.focus_col) as isize;
         match a {
-            TableAction::Up => self.move_row(p - 1),
-            TableAction::Down => self.move_row(p + 1),
-            TableAction::PageUp => self.move_row(p - page),
-            TableAction::PageDown => self.move_row(p + page),
+            TableAction::Up => self.move_row(p.saturating_sub(1)),
+            TableAction::Down => self.move_row(p.saturating_add(1)),
+            TableAction::PageUp => self.move_row(p.saturating_sub(page)),
+            TableAction::PageDown => self.move_row(p.saturating_add(page)),
             TableAction::CtrlHome => self.move_row(0),
-            TableAction::CtrlEnd => self.move_row(self.view.len() as isize - 1),
-            TableAction::Left => self.move_col(cpos - 1),
-            TableAction::Right => self.move_col(cpos + 1),
+            TableAction::CtrlEnd => self.move_row((self.view.len() as isize).saturating_sub(1)),
+            TableAction::Left => self.move_col(cpos.saturating_sub(1)),
+            TableAction::Right => self.move_col(cpos.saturating_add(1)),
             TableAction::Home => self.move_col(0),
-            TableAction::End => self.move_col(self.order.len() as isize - 1),
+            TableAction::End => self.move_col((self.order.len() as isize).saturating_sub(1)),
             _ => {}
         }
     }
@@ -1121,14 +1128,13 @@ impl TableGrid {
         if (r1 - r0 + 1).saturating_mul(cols.len()) > MAX_COPY_CELLS {
             return;
         }
-        let clean = |s: &str| -> String { s.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect() };
         let mut out = String::new();
         let titles: Vec<&str> = cols.iter().map(|c| c.title()).collect();
         out.push_str(&titles.join("\t"));
         out.push('\n');
         for id in self.view.get(r0..=r1).unwrap_or(&[]) {
             let Some(r) = table.get(*id) else { continue };
-            let cells: Vec<String> = cols.iter().map(|c| clean(&r.text(*c))).collect();
+            let cells: Vec<String> = cols.iter().map(|c| r.display_text(*c)).collect();
             out.push_str(&cells.join("\t"));
             out.push('\n');
         }
@@ -1146,6 +1152,7 @@ impl TableGrid {
     pub fn a11y(&self, table: &CharTable, pos: usize, c: Column) -> Option<CellA11y> {
         let r = table.get(*self.view.get(pos)?)?;
         let column_index = self.column_pos(c);
+        let safe_char = UntrustedText::new(&r.characteristic).as_display();
         Some(CellA11y {
             row_index: pos,
             row_count: self.view.len(),
@@ -1153,8 +1160,8 @@ impl TableGrid {
             column_count: self.order.len(),
             row_header_cell: column_index < FROZEN,
             column_header: c.title().to_string(),
-            row_header: format!("Balloon {} {}", r.balloon, r.characteristic),
-            value: r.text(c).into_owned(),
+            row_header: format!("Balloon {} {safe_char}", r.balloon),
+            value: r.display_text(c),
             status: r.status.word(),
         })
     }
@@ -1462,6 +1469,40 @@ mod tests {
         assert!(!grid.move_column_to(Column::Id, 2));
         assert!(!grid.move_column_to(Column::Note, 1));
         assert!(grid.move_column_to(Column::Note, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn hostile_table_cells_are_c6_escaped_in_display_a11y_and_copy() -> Result<(), GpuiSpikeError> {
+        let mut table = CharTable::generate(FIXTURE_SEED, 4)?;
+        let row1 = table.get_mut(1).ok_or_else(|| GpuiSpikeError::Fixture("missing row 1".into()))?;
+        row1.characteristic = "Diam\u{202e}eter".to_string();
+        row1.note = "check \u{202e}gnp.exe\u{200b}\t\\path".to_string();
+
+        // 1. display_text escapes bidi override, ZWSP, tab, and backslash.
+        assert_eq!(row1.display_text(Column::Characteristic), "Diam\\u{202e}eter");
+        assert_eq!(row1.display_text(Column::Note), "check \\u{202e}gnp.exe\\u{200b}\\u{9}\\\\path");
+
+        // 2. Clean ASCII fixture row remains 100% byte-identical.
+        let row2 = table.get(2).ok_or_else(|| GpuiSpikeError::Fixture("missing row 2".into()))?;
+        for col in Column::ALL {
+            assert_eq!(row2.display_text(col), row2.text(col).as_ref());
+        }
+
+        // 3. TableGrid::a11y escapes both row_header (characteristic) and cell value (note).
+        let mut grid = TableGrid::new(&table);
+        let a11y = grid.a11y(&table, 0, Column::Note).ok_or_else(|| GpuiSpikeError::Fixture("missing a11y".into()))?;
+        assert_eq!(a11y.row_header, "Balloon 1 Diam\\u{202e}eter");
+        assert_eq!(a11y.value, "check \\u{202e}gnp.exe\\u{200b}\\u{9}\\\\path");
+        let label = a11y.label();
+        assert!(!label.contains('\u{202e}') && !label.contains('\u{200b}') && !label.contains('\t'));
+
+        // 4. TableGrid::copy escapes hostile note cleanly without TSV column injection or bidi leak.
+        grid.apply(&table, &TableAction::End);
+        grid.apply(&table, &TableAction::Copy);
+        let clip = grid.clipboard().ok_or_else(|| GpuiSpikeError::Fixture("missing clipboard".into()))?;
+        assert_eq!(clip, "Note\ncheck \\u{202e}gnp.exe\\u{200b}\\u{9}\\\\path\n");
+        assert!(!clip.contains('\u{202e}') && !clip.contains('\u{200b}'));
         Ok(())
     }
 }

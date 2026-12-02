@@ -97,7 +97,8 @@ pub struct CapturedFrameLayout {
 }
 
 impl CapturedFrameLayout {
-    fn clear(&mut self) {
+    /// Resets collected layout boxes and probe regions before a new frame render pass.
+    pub fn clear(&mut self) {
         self.boxes.clear();
         self.probes.clear();
     }
@@ -640,61 +641,75 @@ fn char_key(ch: char) -> Keystroke {
     Keystroke { modifiers: Modifiers::default(), key: s.clone(), key_char: Some(s) }
 }
 
-struct BoxRecordSpec {
-    id: String,
-    parent_id: Option<String>,
-    interactive: bool,
-    kiosk_mode: bool,
-    text_left_offset: Option<f64>,
-    text_len_chars: usize,
-    font_px: f64,
-    char_w: f64,
-    decimal_col: Option<(String, f64)>,
-    probe_tag: Option<&'static str>,
-    min_wcag: f64,
-    min_apca_lc: f64,
+/// Layout and contrast-probe specification attached to a GPUI element via [`layout_observer`].
+pub struct BoxRecordSpec {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub interactive: bool,
+    pub kiosk_mode: bool,
+    pub text_left_offset: Option<f64>,
+    pub text_len_chars: usize,
+    pub font_px: f64,
+    pub char_w: f64,
+    pub decimal_col: Option<(String, f64)>,
+    pub probe_tag: Option<&'static str>,
+    pub min_wcag: f64,
+    pub min_apca_lc: f64,
 }
 
-fn layout_observer(sink: Rc<RefCell<CapturedFrameLayout>>, spec: BoxRecordSpec) -> AnyElement {
+fn compute_text_bounds(rect: Rect2d, left_off: f64, text_len_chars: usize, font_px: f64, char_w: f64) -> Rect2d {
+    let tw = text_len_chars as f64 * char_w;
+    let th = font_px;
+    let ty = rect.y + (rect.h - th) * 0.5;
+    Rect2d { x: rect.x + left_off, y: ty, w: tw, h: th }
+}
+
+fn build_layout_box(rect: Rect2d, spec: &BoxRecordSpec) -> ExportedLayoutBox {
+    let text_bounds = spec
+        .text_left_offset
+        .map(|left_off| compute_text_bounds(rect, left_off, spec.text_len_chars, spec.font_px, spec.char_w));
+    let decimal_column = spec.decimal_col.as_ref().map(|(col, x_off)| (col.clone(), rect.x + *x_off));
+    ExportedLayoutBox {
+        id: spec.id.clone(),
+        parent_id: spec.parent_id.clone(),
+        rect,
+        text_bounds,
+        interactive: spec.interactive,
+        kiosk_mode: spec.kiosk_mode,
+        decimal_column,
+    }
+}
+
+fn build_probe_region(rect: Rect2d, spec: &BoxRecordSpec) -> Option<ExportedProbeRegion> {
+    let tag = spec.probe_tag?;
+    // Inset by 3 px inside the padding box so top-left (x0, y0) lands on pure local background
+    // fill while enclosing rendered glyphs. Never drop probes on collapsed boxes so `audit-ui`
+    // emits `NS-VIS-EMPTY-REGION` / `NS-VIS-NO-GLYPHS` instead of silently skipping them.
+    let inset = 3.0;
+    let w = (rect.w - inset * 2.0).floor().max(0.0);
+    let h = (rect.h - inset * 2.0).floor().max(0.0);
+    Some(ExportedProbeRegion {
+        id: format!("probe-{}", spec.id),
+        tag,
+        rect: Rect2d { x: (rect.x + inset).floor(), y: (rect.y + inset).floor(), w, h },
+        min_wcag: spec.min_wcag,
+        min_apca_lc: spec.min_apca_lc,
+    })
+}
+
+/// Attaches a zero-paint GPUI `canvas` observer that records real Taffy prepaint bounds,
+/// unclamped shaped text extents, decimal-point column anchors, and contrast probe regions.
+pub fn layout_observer(sink: Rc<RefCell<CapturedFrameLayout>>, spec: BoxRecordSpec) -> AnyElement {
     canvas(
         move |bounds, _window, _cx| {
             let rect = Rect2d::from_gpui(bounds);
-            let text_bounds = spec.text_left_offset.map(|left_off| {
-                let tw = (spec.text_len_chars as f64 * spec.char_w).min((rect.w - left_off - 2.0).max(0.0));
-                let th = spec.font_px.min((rect.h - 2.0).max(0.0));
-                let ty = rect.y + ((rect.h - th) * 0.5).max(1.0);
-                Rect2d { x: rect.x + left_off, y: ty, w: tw, h: th }
-            });
-            let decimal_column = spec.decimal_col.as_ref().map(|(col, x_off)| (col.clone(), rect.x + *x_off));
+            let layout_box = build_layout_box(rect, &spec);
+            let probe = build_probe_region(rect, &spec);
 
             let mut guard = sink.borrow_mut();
-            guard.record_box(ExportedLayoutBox {
-                id: spec.id.clone(),
-                parent_id: spec.parent_id.clone(),
-                rect,
-                text_bounds,
-                interactive: spec.interactive,
-                kiosk_mode: spec.kiosk_mode,
-                decimal_column,
-            });
-            if let Some(tag) = spec.probe_tag {
-                // Inset by 3 px inside border/padding so top-left (x0, y0) always lands on
-                // pure local background fill while enclosing all rendered glyphs.
-                let inset = 3.0;
-                if rect.w > inset * 2.0 + 2.0 && rect.h > inset * 2.0 + 2.0 {
-                    guard.record_probe(ExportedProbeRegion {
-                        id: format!("probe-{}", spec.id),
-                        tag,
-                        rect: Rect2d {
-                            x: (rect.x + inset).floor(),
-                            y: (rect.y + inset).floor(),
-                            w: (rect.w - inset * 2.0).floor().max(1.0),
-                            h: (rect.h - inset * 2.0).floor().max(1.0),
-                        },
-                        min_wcag: spec.min_wcag,
-                        min_apca_lc: spec.min_apca_lc,
-                    });
-                }
+            guard.record_box(layout_box);
+            if let Some(region) = probe {
+                guard.record_probe(region);
             }
         },
         |_, _, _, _| {},
@@ -706,11 +721,13 @@ fn layout_observer(sink: Rc<RefCell<CapturedFrameLayout>>, spec: BoxRecordSpec) 
     .into_any_element()
 }
 
-fn decimal_alignment_offset(value: &str, pad_left: f32, char_w: f32) -> (f32, Option<f64>) {
-    if let Some(dot_idx) = value.find('.') {
+/// Computes left padding to align decimal points up to [`DECIMAL_DOT_CHAR_INDEX`] and returns
+/// the true rendered decimal-point x-offset (`left_pad + dot_idx * char_w`) relative to the box.
+pub fn decimal_alignment_offset(value: &str, pad_left: f32, char_w: f32) -> (f32, Option<f64>) {
+    if let Some(dot_idx) = value.chars().position(|c| c == '.') {
         let shift_chars = DECIMAL_DOT_CHAR_INDEX.saturating_sub(dot_idx);
         let left_pad = pad_left + (shift_chars as f32) * char_w;
-        let dot_x_off = f64::from(pad_left) + (DECIMAL_DOT_CHAR_INDEX as f64) * f64::from(char_w);
+        let dot_x_off = f64::from(left_pad) + (dot_idx as f64) * f64::from(char_w);
         (left_pad, Some(dot_x_off))
     } else {
         (pad_left, None)
@@ -822,7 +839,7 @@ impl Render for SpikeWorkspaceView {
                         parent_id: Some("toolbar".to_string()),
                         interactive: true,
                         kiosk_mode: kiosk,
-                        text_left_offset: Some(11.0),
+                        text_left_offset: Some(10.0),
                         text_len_chars: label.chars().count(),
                         font_px: f64::from(geom.font_px),
                         char_w: f64::from(geom.char_w),
@@ -856,7 +873,7 @@ impl Render for SpikeWorkspaceView {
                         parent_id: Some("toolbar".to_string()),
                         interactive: false,
                         kiosk_mode: kiosk,
-                        text_left_offset: Some(9.0),
+                        text_left_offset: Some(8.0),
                         text_len_chars: text.chars().count(),
                         font_px: f64::from(geom.font_px),
                         char_w: f64::from(geom.char_w),
@@ -933,7 +950,7 @@ impl Render for SpikeWorkspaceView {
                     parent_id: Some("element-tree-pane".to_string()),
                     interactive: false,
                     kiosk_mode: kiosk,
-                    text_left_offset: Some(9.0),
+                    text_left_offset: Some(8.0),
                     text_len_chars: tree_header_text.chars().count(),
                     font_px: f64::from(geom.font_px),
                     char_w: f64::from(geom.char_w),
@@ -1003,7 +1020,7 @@ impl Render for SpikeWorkspaceView {
                             parent_id: Some("tree-list".to_string()),
                             interactive: true,
                             kiosk_mode: kiosk,
-                            text_left_offset: Some(f64::from(pad_left) + 1.0),
+                            text_left_offset: Some(f64::from(pad_left)),
                             text_len_chars: text_shown.chars().count(),
                             font_px: f64::from(geom.font_px),
                             char_w: f64::from(geom.char_w),
@@ -1224,7 +1241,7 @@ impl Render for SpikeWorkspaceView {
                             parent_id: Some("table-header-row".to_string()),
                             interactive: false,
                             kiosk_mode: kiosk,
-                            text_left_offset: Some(9.0),
+                            text_left_offset: Some(8.0),
                             text_len_chars: title.chars().count(),
                             font_px: f64::from(geom.font_px),
                             char_w: f64::from(geom.char_w),
@@ -1283,11 +1300,11 @@ impl Render for SpikeWorkspaceView {
 
                     for (col_ix, col) in DISPLAY_COLUMNS.iter().copied().enumerate() {
                         let col_w = geom.col_widths[col_ix];
-                        let raw_val = row_data.text(col).into_owned();
+                        let safe_val = row_data.display_text(col);
                         let display_val = if col == Column::Status {
                             format!("{} {}", row_data.status.cue_prefix(), row_data.status.word())
                         } else {
-                            raw_val.clone()
+                            safe_val.clone()
                         };
                         let fg = if col == Column::Status {
                             status_color(&view.tokens, row_data.status)
@@ -1306,7 +1323,7 @@ impl Render for SpikeWorkspaceView {
 
                         let a11y = view.table_panel.grid.a11y(&view.table_panel.table, pos, col);
                         let aria_label = a11y.as_ref().map_or_else(|| display_val.clone(), |a| a.label());
-                        let aria_val = if raw_val.is_empty() { "-".to_string() } else { raw_val };
+                        let aria_val = if safe_val.is_empty() { "-".to_string() } else { safe_val };
                         let role = if col_ix < 2 { Role::RowHeader } else { Role::Cell };
                         let cell_box_id = format!("cell-r{pos}-c{col_ix}");
                         let probe =
@@ -1342,7 +1359,7 @@ impl Render for SpikeWorkspaceView {
                                         parent_id: Some(row_box_id.clone()),
                                         interactive: false,
                                         kiosk_mode: kiosk,
-                                        text_left_offset: Some(f64::from(pad_left) + 1.0),
+                                        text_left_offset: Some(f64::from(pad_left)),
                                         text_len_chars: display_val.chars().count(),
                                         font_px: f64::from(geom.font_px),
                                         char_w: f64::from(geom.char_w),
@@ -1540,4 +1557,294 @@ pub fn verify_tree_update_roles(update: &accesskit::TreeUpdate) -> Result<(), Gp
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::headless_platform::SpikeHarness;
+    use crate::table100k::FIXTURE_SEED;
+    use crate::theme::TokenBundle;
+    use crate::viewport::sample_scene_digest;
+    use gpui::AppContext as _;
+    use std::path::Path;
+
+    fn rect_inside(inner: Rect2d, outer: Rect2d) -> bool {
+        inner.x + 1e-6 >= outer.x
+            && inner.y + 1e-6 >= outer.y
+            && (inner.x + inner.w) <= (outer.x + outer.w) + 1e-6
+            && (inner.y + inner.h) <= (outer.y + outer.h) + 1e-6
+    }
+
+    fn test_spec(
+        id: &str,
+        text_left_offset: Option<f64>,
+        text_len_chars: usize,
+        font_px: f64,
+        char_w: f64,
+        decimal_col: Option<(String, f64)>,
+        probe_tag: Option<&'static str>,
+    ) -> BoxRecordSpec {
+        BoxRecordSpec {
+            id: id.to_string(),
+            parent_id: None,
+            interactive: false,
+            kiosk_mode: false,
+            text_left_offset,
+            text_len_chars,
+            font_px,
+            char_w,
+            decimal_col,
+            probe_tag,
+            min_wcag: 4.5,
+            min_apca_lc: 75.0,
+        }
+    }
+
+    #[test]
+    fn text_bounds_unclamped_exposes_horizontal_and_vertical_clip() -> Result<(), GpuiSpikeError> {
+        // Horizontal overflow: 12 chars * 8 px = 96 px starting at left_off=8 px inside 60 px wide box
+        let narrow_rect = Rect2d { x: 10.0, y: 20.0, w: 60.0, h: 32.0 };
+        let h_box = build_layout_box(narrow_rect, &test_spec("narrow", Some(8.0), 12, 14.0, 8.0, None, None));
+        let tb_h = h_box.text_bounds.ok_or_else(|| GpuiSpikeError::Fixture("expected text_bounds".into()))?;
+        assert_eq!(tb_h.x, 18.0);
+        assert_eq!(tb_h.w, 96.0);
+        assert!(tb_h.x + tb_h.w > narrow_rect.x + narrow_rect.w);
+        assert!(!rect_inside(tb_h, narrow_rect), "horizontal overflow must extend outside rect for NS-LAY-CLIP");
+
+        // Vertical overflow: 18 px font inside 12 px tall box -> ty = 20 + (12 - 18) * 0.5 = 17 < 20
+        let short_rect = Rect2d { x: 10.0, y: 20.0, w: 200.0, h: 12.0 };
+        let v_box = build_layout_box(short_rect, &test_spec("short", Some(8.0), 4, 18.0, 11.0, None, None));
+        let tb_v = v_box.text_bounds.ok_or_else(|| GpuiSpikeError::Fixture("expected text_bounds".into()))?;
+        assert_eq!(tb_v.h, 18.0);
+        assert_eq!(tb_v.y, 17.0);
+        assert!(tb_v.y < short_rect.y && tb_v.y + tb_v.h > short_rect.y + short_rect.h);
+        assert!(!rect_inside(tb_v, short_rect), "vertical overflow must extend outside rect for NS-LAY-CLIP");
+
+        // In-bounds normal button: exact padding-box coordinates without +1.0 border over-offset
+        let normal_rect = Rect2d { x: 208.0, y: 20.0, w: 110.0, h: 32.0 };
+        let ok_box = build_layout_box(normal_rect, &test_spec("ok", Some(10.0), 8, 14.0, 8.0, None, None));
+        assert_eq!(ok_box.text_bounds, Some(Rect2d { x: 218.0, y: 29.0, w: 64.0, h: 14.0 }));
+        assert!(ok_box.text_bounds.is_some_and(|tb| rect_inside(tb, normal_rect)));
+        Ok(())
+    }
+
+    #[test]
+    fn decimal_alignment_offset_aligns_up_to_5_and_exposes_overflow_jitter() -> Result<(), GpuiSpikeError> {
+        let pad_left = 8.0_f32;
+        let char_w = 8.0_f32;
+        let expected_aligned = f64::from(pad_left) + 5.0 * f64::from(char_w);
+
+        // All dot_idx <= 5 align identically to 0.0 px jitter.
+        for sample in ["0.0000", "12.3456", "-0.0625", "201.0000", "-1234.5678"] {
+            let (lp, dot_x) = decimal_alignment_offset(sample, pad_left, char_w);
+            let dot_idx = sample
+                .chars()
+                .position(|c| c == '.')
+                .ok_or_else(|| GpuiSpikeError::Fixture("sample missing '.'".into()))?;
+            assert_eq!(dot_x, Some(expected_aligned), "sample {sample} should align to col 5");
+            assert_eq!(f64::from(lp) + (dot_idx as f64) * f64::from(char_w), expected_aligned);
+        }
+
+        // dot_idx = 6 ("100000.0000") saturates shift_chars to 0 and MUST honestly report pad_left + 6 * char_w.
+        let (lp6, dot6) = decimal_alignment_offset("100000.0000", pad_left, char_w);
+        assert_eq!(lp6, pad_left);
+        assert_eq!(dot6, Some(f64::from(pad_left) + 6.0 * f64::from(char_w)));
+
+        // dot_idx = 7 ("-123456.7890") shifts further to pad_left + 7 * char_w.
+        let (lp7, dot7) = decimal_alignment_offset("-123456.7890", pad_left, char_w);
+        assert_eq!(lp7, pad_left);
+        assert_eq!(dot7, Some(f64::from(pad_left) + 7.0 * f64::from(char_w)));
+
+        // Non-decimal cells omit decimal_column.
+        assert_eq!(decimal_alignment_offset("-", pad_left, char_w), (pad_left, None));
+        assert_eq!(decimal_alignment_offset("42", pad_left, char_w), (pad_left, None));
+
+        // Multi-byte UTF-8 prefix uses char index (3), not byte offset (4).
+        let (lp_utf8, dot_utf8) = decimal_alignment_offset("\u{00b1}12.34", pad_left, char_w);
+        assert_eq!(lp_utf8, pad_left + 2.0 * char_w);
+        assert_eq!(dot_utf8, Some(expected_aligned));
+        Ok(())
+    }
+
+    #[test]
+    fn probe_region_never_silently_dropped_on_collapsed_box() -> Result<(), GpuiSpikeError> {
+        let collapsed = Rect2d { x: 10.0, y: 10.0, w: 4.0, h: 4.0 };
+        let spec = test_spec("tiny", Some(0.0), 4, 14.0, 8.0, None, Some("text"));
+        let probe = build_probe_region(collapsed, &spec)
+            .ok_or_else(|| GpuiSpikeError::Fixture("probe must not be silently dropped on collapsed box".into()))?;
+        assert_eq!(probe.rect.w, 0.0);
+        assert_eq!(probe.rect.h, 0.0);
+        Ok(())
+    }
+
+    struct OverflowProbeView {
+        sink: Rc<RefCell<CapturedFrameLayout>>,
+    }
+
+    impl Render for OverflowProbeView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.sink.borrow_mut().clear();
+            let char_w = 8.0_f32;
+            let font_px = 14.0_f32;
+            let (pad_a, dot_a) = decimal_alignment_offset("12.3456", 8.0, char_w);
+            let (pad_b, dot_b) = decimal_alignment_offset("100000.0000", 8.0, char_w);
+            let clip_text = "OverflowingLabel";
+
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .w(px(40.0))
+                        .h(px(12.0))
+                        .px(px(8.0))
+                        .border_1()
+                        .child(clip_text)
+                        .child(layout_observer(
+                            self.sink.clone(),
+                            test_spec(
+                                "clip-box",
+                                Some(8.0),
+                                clip_text.chars().count(),
+                                f64::from(font_px),
+                                f64::from(char_w),
+                                None,
+                                None,
+                            ),
+                        )),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .w(px(160.0))
+                        .h(px(32.0))
+                        .pl(px(pad_a))
+                        .border_1()
+                        .child("12.3456")
+                        .child(layout_observer(
+                            self.sink.clone(),
+                            test_spec(
+                                "num-ok",
+                                Some(f64::from(pad_a)),
+                                7,
+                                f64::from(font_px),
+                                f64::from(char_w),
+                                dot_a.map(|x| ("nominal".to_string(), x)),
+                                None,
+                            ),
+                        )),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .w(px(160.0))
+                        .h(px(32.0))
+                        .pl(px(pad_b))
+                        .border_1()
+                        .child("100000.0000")
+                        .child(layout_observer(
+                            self.sink.clone(),
+                            test_spec(
+                                "num-wide",
+                                Some(f64::from(pad_b)),
+                                11,
+                                f64::from(font_px),
+                                f64::from(char_w),
+                                dot_b.map(|x| ("nominal".to_string(), x)),
+                                None,
+                            ),
+                        )),
+                )
+        }
+    }
+
+    #[test]
+    fn layout_observer_gpui_render_exposes_real_clip_and_tabular_jitter() -> Result<(), GpuiSpikeError> {
+        let sink = Rc::new(RefCell::new(CapturedFrameLayout::default()));
+        let sink_view = sink.clone();
+        let mut harness = SpikeHarness::open(320.0, 160.0, 1.0, Rgb8 { r: 255, g: 255, b: 255 }, move |_w, cx| {
+            cx.new(|_| OverflowProbeView { sink: sink_view })
+        })?;
+        harness.draw_frame()?;
+
+        let captured = sink.borrow();
+        let Some(clip_box) = captured.boxes.get("clip-box") else {
+            return Err(GpuiSpikeError::Fixture("missing clip-box".into()));
+        };
+        let Some(tb) = clip_box.text_bounds else {
+            return Err(GpuiSpikeError::Fixture("missing clip-box text_bounds".into()));
+        };
+        // Bordered 40x12 div -> padding box is 38x10; 16*8=128 px text at 14 px height overflows both axes!
+        assert!(!rect_inside(tb, clip_box.rect), "real GPUI layout_observer must expose NS-LAY-CLIP");
+        assert!(tb.x + tb.w > clip_box.rect.x + clip_box.rect.w);
+        assert!(tb.y < clip_box.rect.y && tb.y + tb.h > clip_box.rect.y + clip_box.rect.h);
+
+        let Some(a_x) = captured.boxes.get("num-ok").and_then(|b| b.decimal_column.as_ref()).map(|(_, x)| *x) else {
+            return Err(GpuiSpikeError::Fixture("missing num-ok decimal_column".into()));
+        };
+        let Some(b_x) = captured.boxes.get("num-wide").and_then(|b| b.decimal_column.as_ref()).map(|(_, x)| *x) else {
+            return Err(GpuiSpikeError::Fixture("missing num-wide decimal_column".into()));
+        };
+        assert!(
+            (b_x - a_x - 8.0).abs() < 1e-6,
+            "dot_idx=6 must shift decimal_column.x by +8.0 px, got a={a_x} b={b_x}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn gpui_table_render_and_accesskit_escape_hostile_c6_text() -> Result<(), GpuiSpikeError> {
+        let tokens_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/tokens");
+        let bundle = TokenBundle::load_from_dir(&tokens_dir)?;
+        let tokens = bundle.theme(ThemeId::Light)?.clone();
+        let geom = workspace_geometry(&tokens, 100);
+        let tree = ElementTree::parse("1\t0\troot\tok\tPart\n")?;
+        let mut table = CharTable::generate(FIXTURE_SEED, 2)?;
+        if let Some(row) = table.get_mut(1) {
+            row.characteristic = "Diam\u{202e}eter\u{200b}".to_string();
+        }
+        let viewport = FidRenderViewport::new_headless(None)?;
+        let scene0 = sample_scene_digest(1);
+
+        let mut harness =
+            SpikeHarness::open(geom.win_w as f32, geom.win_h as f32, 1.0, tokens.surface_base, move |_window, cx| {
+                cx.new(|cx| SpikeWorkspaceView::new(tokens, 100, viewport, scene0, tree, table, cx))
+            })?;
+
+        let update =
+            harness.last_tree_update().ok_or_else(|| GpuiSpikeError::A11yMissingRole("missing TreeUpdate".into()))?;
+        let mut saw_escaped_cell = false;
+        for (_, node) in &update.nodes {
+            if let Some(label) = node.label() {
+                assert!(
+                    !label.contains('\u{202e}') && !label.contains('\u{200b}'),
+                    "raw C6 char leaked in label: {label:?}"
+                );
+            }
+            if let Some(val) = node.value() {
+                assert!(!val.contains('\u{202e}') && !val.contains('\u{200b}'), "raw C6 char leaked in value: {val:?}");
+                if val == "Diam\\u{202e}eter\\u{200b}" {
+                    saw_escaped_cell = true;
+                }
+            }
+        }
+        assert!(saw_escaped_cell, "expected C6-escaped characteristic cell in live AccessKit TreeUpdate");
+
+        let debug_json = harness.debug_a11y_tree_json()?;
+        assert!(!debug_json.contains('\u{202e}') && !debug_json.contains('\u{200b}'));
+        assert!(debug_json.contains("Diam\\\\u{202e}eter\\\\u{200b}"));
+
+        let _img = harness.render_to_image()?;
+        Ok(())
+    }
 }

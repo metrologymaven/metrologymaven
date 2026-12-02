@@ -23,10 +23,34 @@ const ASCENT_RATIO: f32 = 0.75;
 const DESCENT_RATIO: f32 = 0.25;
 const ADVANCE_RATIO: f32 = 0.6;
 const FALLBACK_GLYPH_ID: u32 = 0x7F;
+const MIN_FONT_SIZE_PX: f32 = 6.0;
+const MAX_FONT_SIZE_PX: f32 = 256.0;
+const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
+const MIN_SCALE_FACTOR: f32 = 0.5;
+const MAX_SCALE_FACTOR: f32 = 8.0;
+const DEFAULT_SCALE_FACTOR: f32 = 1.0;
+/// Upper bound on any single rasterized glyph dimension (`256.0 * 8.0 = 2048` px, max 4 MiB).
+const MAX_RASTER_GLYPH_DIM: usize = 2048;
+
+fn sanitize_font_size(font_size_px: f32) -> f32 {
+    if font_size_px.is_finite() {
+        font_size_px.clamp(MIN_FONT_SIZE_PX, MAX_FONT_SIZE_PX)
+    } else {
+        DEFAULT_FONT_SIZE_PX
+    }
+}
+
+fn sanitize_scale_factor(scale_factor: f32) -> f32 {
+    if scale_factor.is_finite() {
+        scale_factor.clamp(MIN_SCALE_FACTOR, MAX_SCALE_FACTOR)
+    } else {
+        DEFAULT_SCALE_FACTOR
+    }
+}
 
 /// Deterministic fixed tabular advance width in logical pixels for a given font size.
 pub fn tabular_advance_px(font_size_px: f32) -> f32 {
-    (font_size_px * ADVANCE_RATIO).round().max(6.0)
+    (sanitize_font_size(font_size_px) * ADVANCE_RATIO).round().max(6.0)
 }
 
 /// Deterministic `PlatformTextSystem` backed by an embedded 8×8 monochrome ASCII bitmap font.
@@ -87,8 +111,8 @@ impl PlatformTextSystem for BitmapTextSystem {
         if params.glyph_id.0 == 0x20 {
             return Ok(Bounds::default());
         }
-        let scale = params.scale_factor.max(0.5);
-        let fs = params.font_size.as_f32().max(6.0);
+        let scale = sanitize_scale_factor(params.scale_factor);
+        let fs = sanitize_font_size(params.font_size.as_f32());
         let adv_logical = tabular_advance_px(fs);
         let glyph_w = (adv_logical * scale).round().max(6.0) as i32;
         let glyph_h = (fs * scale).round().max(8.0) as i32;
@@ -109,8 +133,12 @@ impl PlatformTextSystem for BitmapTextSystem {
         if w == 0 || h == 0 || params.glyph_id.0 == 0x20 {
             return Ok((size(DevicePixels(0), DevicePixels(0)), Vec::new()));
         }
+        if w > MAX_RASTER_GLYPH_DIM || h > MAX_RASTER_GLYPH_DIM {
+            anyhow::bail!("glyph raster size {w}x{h} exceeds max {MAX_RASTER_GLYPH_DIM}x{MAX_RASTER_GLYPH_DIM}");
+        }
+        let len = w.checked_mul(h).ok_or_else(|| anyhow::anyhow!("glyph raster size overflow"))?;
         let bitmap = glyph_bitmap_8x8(params.glyph_id.0);
-        let mut pixels = vec![0u8; w * h];
+        let mut pixels = vec![0u8; len];
         // Leave 1 px right gap on wider glyphs so consecutive characters remain legible.
         let draw_w = if w >= 7 { w - 1 } else { w };
         let top_pad = h / 10;
@@ -137,7 +165,7 @@ impl PlatformTextSystem for BitmapTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        let fs = font_size.as_f32().max(6.0);
+        let fs = sanitize_font_size(font_size.as_f32());
         let adv = px(tabular_advance_px(fs));
         let default_font = runs.first().map_or(FontId(1), |r| r.font_id);
         let mut x = px(0.0);
@@ -150,7 +178,7 @@ impl PlatformTextSystem for BitmapTextSystem {
         let shaped_runs =
             if glyphs.is_empty() { Vec::new() } else { vec![ShapedRun { font_id: default_font, glyphs }] };
         LineLayout {
-            font_size,
+            font_size: px(fs),
             width: x,
             ascent: px(fs * ASCENT_RATIO),
             // Positive descent matches gpui-fast's paint_line baseline offset formula.
@@ -318,6 +346,68 @@ mod tests {
         let (sz, bytes) = ts.rasterize_glyph(&params, bounds)?;
         assert_eq!(bytes.len(), (sz.width.0 * sz.height.0) as usize);
         assert!(bytes.contains(&255));
+        Ok(())
+    }
+
+    #[test]
+    fn bitmap_text_guards_infinite_and_extreme_scale_and_font_size() -> Result<()> {
+        let ts = BitmapTextSystem::new();
+        let gid = ts.glyph_for_char(FontId(1), 'A').ok_or_else(|| anyhow::anyhow!("missing A glyph"))?;
+
+        for (scale, fs) in [
+            (f32::INFINITY, 14.0),
+            (f32::NEG_INFINITY, 14.0),
+            (f32::NAN, 14.0),
+            (1_000.0, 14.0),
+            (1.0, f32::INFINITY),
+            (1.0, f32::NEG_INFINITY),
+            (1.0, f32::NAN),
+            (1.0, 10_000.0),
+            (f32::INFINITY, f32::INFINITY),
+            (0.0, -5.0),
+        ] {
+            let params = RenderGlyphParams {
+                font_id: FontId(1),
+                glyph_id: gid,
+                font_size: px(fs),
+                subpixel_variant: point(0, 0),
+                scale_factor: scale,
+                is_emoji: false,
+                subpixel_rendering: false,
+                dilation: 0,
+            };
+            let bounds = ts.glyph_raster_bounds(&params)?;
+            assert!(bounds.size.width.0 > 0 && (bounds.size.width.0 as usize) <= MAX_RASTER_GLYPH_DIM);
+            assert!(bounds.size.height.0 > 0 && (bounds.size.height.0 as usize) <= MAX_RASTER_GLYPH_DIM);
+            assert!(bounds.origin.y.0 < 0);
+            let (sz, bytes) = ts.rasterize_glyph(&params, bounds)?;
+            assert_eq!(bytes.len(), (sz.width.0 as usize) * (sz.height.0 as usize));
+            assert!(bytes.contains(&255));
+        }
+
+        // Direct hostile raster_bounds bypassing glyph_raster_bounds must return Err without OOM.
+        let params = RenderGlyphParams {
+            font_id: FontId(1),
+            glyph_id: gid,
+            font_size: px(14.0),
+            subpixel_variant: point(0, 0),
+            scale_factor: 1.0,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let huge_bounds = Bounds {
+            origin: point(DevicePixels(0), DevicePixels(0)),
+            size: size(DevicePixels(i32::MAX), DevicePixels(i32::MAX)),
+        };
+        assert!(ts.rasterize_glyph(&params, huge_bounds).is_err());
+
+        // layout_line also yields finite metrics on non-finite font sizes.
+        let line = ts.layout_line("0.0500", px(f32::INFINITY), &[]);
+        assert!(line.width.as_f32().is_finite() && line.width.as_f32() > 0.0);
+        assert!(line.ascent.as_f32().is_finite() && line.ascent.as_f32() > 0.0);
+        assert!(line.descent.as_f32().is_finite() && line.descent.as_f32() > 0.0);
+        assert!(tabular_advance_px(f32::INFINITY).is_finite());
         Ok(())
     }
 }

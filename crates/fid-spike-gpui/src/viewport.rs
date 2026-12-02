@@ -18,6 +18,14 @@ use fid_render::frame::graph::{
 use fid_render::frame::tier::CapabilityTier;
 use std::path::Path;
 
+/// Maximum single viewport dimension accepted by [`FidRenderViewport::present`], matching
+/// standard `wgpu` 2D texture limits.
+pub const MAX_VIEWPORT_DIM: u32 = 16_384;
+
+/// Maximum total pixel count accepted by [`FidRenderViewport::present`] (`4096 × 4096`, matching
+/// `fid_render::frame::graph::MAX_READBACK_PIXELS` = 64 MiB RGBA8).
+pub const MAX_VIEWPORT_PIXELS: u64 = fid_render::frame::graph::MAX_READBACK_PIXELS;
+
 /// Canonical dirty-key for the 3D viewport cache (`REQ-VIZ.SHELL.SPKGPUI-001`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewportKey {
@@ -119,8 +127,8 @@ pub trait ExternalViewportSurface {
 
     /// Interactive presentation path.
     ///
-    /// Executes a 3D render pass ONLY when `key != cached_key`; returns the cached presentation
-    /// handle on UI-only frames with zero 3D render passes and zero GPU-to-CPU readbacks.
+    /// Executes a 3D render pass ONLY when `key` or `clear_srgb` changes; returns the cached
+    /// presentation handle on UI-only frames with zero 3D render passes and zero GPU-to-CPU readbacks.
     fn present(&mut self, key: ViewportKey, clear_srgb: [u8; 3]) -> Result<PresentedFrame<'_>, GpuiSpikeError>;
 }
 
@@ -160,6 +168,7 @@ pub struct FidRenderViewport {
     probe: ProbeOutcome,
     backend: ViewportBackend,
     cached_key: Option<ViewportKey>,
+    cached_clear_srgb: Option<[u8; 3]>,
     metrics: ViewportMetrics,
 }
 
@@ -202,6 +211,7 @@ impl FidRenderViewport {
                     probe,
                     backend: ViewportBackend::Wgpu { graph: Box::new(graph), targets: None },
                     cached_key: None,
+                    cached_clear_srgb: None,
                     metrics: ViewportMetrics::default(),
                 })
             }
@@ -209,6 +219,7 @@ impl FidRenderViewport {
                 probe: ProbeOutcome::NoAdapter { tried },
                 backend: ViewportBackend::Software { rgba: Vec::new(), size: (0, 0) },
                 cached_key: None,
+                cached_clear_srgb: None,
                 metrics: ViewportMetrics::default(),
             }),
             Err(other) => Err(GpuiSpikeError::SurfaceMismatch(other.to_string())),
@@ -238,6 +249,17 @@ impl FidRenderViewport {
         }
         h
     }
+
+    #[cfg(test)]
+    fn new_software_for_test() -> Self {
+        Self {
+            probe: ProbeOutcome::NoAdapter { tried: Vec::new() },
+            backend: ViewportBackend::Software { rgba: Vec::new(), size: (0, 0) },
+            cached_key: None,
+            cached_clear_srgb: None,
+            metrics: ViewportMetrics::default(),
+        }
+    }
 }
 
 impl ExternalViewportSurface for FidRenderViewport {
@@ -258,33 +280,51 @@ impl ExternalViewportSurface for FidRenderViewport {
         if w == 0 || h == 0 {
             return Err(GpuiSpikeError::SurfaceMismatch(format!("viewport physical_size must be >= 1x1, got {w}x{h}")));
         }
+        let pixels = u64::from(w).saturating_mul(u64::from(h));
+        if w > MAX_VIEWPORT_DIM || h > MAX_VIEWPORT_DIM || pixels > MAX_VIEWPORT_PIXELS {
+            return Err(GpuiSpikeError::SurfaceMismatch(format!(
+                "viewport physical_size {w}x{h} exceeds max {MAX_VIEWPORT_DIM} dim / {MAX_VIEWPORT_PIXELS} pixels"
+            )));
+        }
 
-        let dirty = self.cached_key != Some(key);
+        let dirty = self.cached_key != Some(key) || self.cached_clear_srgb != Some(clear_srgb);
         if !dirty {
             self.metrics.ui_only_cache_hits = self.metrics.ui_only_cache_hits.saturating_add(1);
         } else {
             let size_changed = self.cached_key.is_none_or(|prev| prev.physical_size != key.physical_size);
             match &mut self.backend {
                 ViewportBackend::Wgpu { graph, targets } => {
-                    if size_changed || targets.is_none() {
-                        let new_targets = FrameTargets::new(graph, w, h)
-                            .map_err(|e| GpuiSpikeError::SurfaceMismatch(e.to_string()))?;
-                        *targets = Some(Box::new(new_targets));
-                        self.metrics.target_rebuilds = self.metrics.target_rebuilds.saturating_add(1);
-                    }
-                    let Some(t) = targets.as_deref() else {
-                        return Err(GpuiSpikeError::SurfaceMismatch(
-                            "wgpu FrameTargets unexpectedly missing".to_string(),
-                        ));
+                    let rebuilt = if size_changed || targets.is_none() {
+                        Some(Box::new(
+                            FrameTargets::new(graph, w, h)
+                                .map_err(|e| GpuiSpikeError::SurfaceMismatch(e.to_string()))?,
+                        ))
+                    } else {
+                        None
+                    };
+                    let active_targets = match (&rebuilt, targets.as_deref()) {
+                        (Some(new_t), _) => new_t.as_ref(),
+                        (None, Some(existing_t)) => existing_t,
+                        (None, None) => {
+                            return Err(GpuiSpikeError::SurfaceMismatch(
+                                "wgpu FrameTargets unexpectedly missing".to_string(),
+                            ));
+                        }
                     };
                     graph
-                        .render(t, srgb_to_wgpu_color(clear_srgb))
+                        .render(active_targets, srgb_to_wgpu_color(clear_srgb))
                         .map_err(|e| GpuiSpikeError::SurfaceMismatch(e.to_string()))?;
+                    if let Some(new_t) = rebuilt {
+                        *targets = Some(new_t);
+                        self.metrics.target_rebuilds = self.metrics.target_rebuilds.saturating_add(1);
+                    }
                 }
                 ViewportBackend::Software { rgba, size } => {
                     if size_changed || *size != (w, h) {
-                        let byte_len = usize::try_from(u64::from(w) * u64::from(h) * 4)
-                            .map_err(|_| GpuiSpikeError::SurfaceMismatch("size overflow".into()))?;
+                        let byte_len = pixels
+                            .checked_mul(4)
+                            .and_then(|b| usize::try_from(b).ok())
+                            .ok_or_else(|| GpuiSpikeError::SurfaceMismatch("size overflow".into()))?;
                         rgba.resize(byte_len, 0);
                         *size = (w, h);
                         self.metrics.target_rebuilds = self.metrics.target_rebuilds.saturating_add(1);
@@ -294,6 +334,7 @@ impl ExternalViewportSurface for FidRenderViewport {
             }
             self.metrics.render_3d_passes = self.metrics.render_3d_passes.saturating_add(1);
             self.cached_key = Some(key);
+            self.cached_clear_srgb = Some(clear_srgb);
         }
 
         match &self.backend {
@@ -353,20 +394,24 @@ fn render_software_viewport(rgba: &mut [u8], width: u32, height: u32, key: Viewp
         }
     }
 
-    let shift_x = ((key.camera_hash & 0x1F) as i32) - 16;
-    let shift_y = (((key.camera_hash >> 8) & 0x0F) as i32) - 8;
-    let cx = (w as i32 / 2) + shift_x;
-    let cy = (h as i32 / 2) + shift_y;
-    let radius = (w.min(h) as i32 / 3).max(8);
-    let r_outer = radius * radius;
-    let r_inner = ((radius * 6) / 10) * ((radius * 6) / 10);
+    let shift_x = i64::from((key.camera_hash & 0x1F) as u32) - 16;
+    let shift_y = i64::from(((key.camera_hash >> 8) & 0x0F) as u32) - 8;
+    let w_i64 = i64::from(width);
+    let h_i64 = i64::from(height);
+    let cx = (w_i64 / 2).saturating_add(shift_x);
+    let cy = (h_i64 / 2).saturating_add(shift_y);
+    let radius = (w_i64.min(h_i64) / 3).max(8);
+    let r_outer = radius.saturating_mul(radius);
+    let inner_r = radius.saturating_mul(6) / 10;
+    let r_inner = inner_r.saturating_mul(inner_r);
     let accent =
         [0x2C_u8.wrapping_add(key.scene_digest[0] & 0x1F), 0x8A_u8.wrapping_add(key.scene_digest[1] & 0x1F), 0xC8_u8];
     for y in 0..h {
-        let dy = y as i32 - cy;
+        let dy = i64::try_from(y).unwrap_or(i64::MAX).saturating_sub(cy);
+        let dy2 = dy.saturating_mul(dy);
         for x in 0..w {
-            let dx = x as i32 - cx;
-            let d2 = dx * dx + dy * dy;
+            let dx = i64::try_from(x).unwrap_or(i64::MAX).saturating_sub(cx);
+            let d2 = dx.saturating_mul(dx).saturating_add(dy2);
             if d2 <= r_outer && d2 >= r_inner {
                 put_px(rgba, w, x, y, accent);
             }
@@ -375,8 +420,13 @@ fn render_software_viewport(rgba: &mut [u8], width: u32, height: u32, key: Viewp
 }
 
 fn put_px(rgba: &mut [u8], stride: usize, x: usize, y: usize, rgb: [u8; 3]) {
-    let idx = (y * stride + x) * 4;
-    if let Some(dst) = rgba.get_mut(idx..idx + 4) {
+    let Some(idx) = y.checked_mul(stride).and_then(|o| o.checked_add(x)).and_then(|p| p.checked_mul(4)) else {
+        return;
+    };
+    let Some(end) = idx.checked_add(4) else {
+        return;
+    };
+    if let Some(dst) = rgba.get_mut(idx..end) {
         dst[0] = rgb[0];
         dst[1] = rgb[1];
         dst[2] = rgb[2];
@@ -404,5 +454,117 @@ mod tests {
         assert_eq!(a.hash(), b.hash());
         b.eye[2] += 1.0;
         assert_ne!(a.hash(), b.hash());
+    }
+
+    #[test]
+    fn software_viewport_wide_dims_overlimit_guard_and_clear_color_cache() -> Result<(), GpuiSpikeError> {
+        let mut vp = FidRenderViewport::new_software_for_test();
+        let wide_key = ViewportKey {
+            scene_digest: sample_scene_digest(1),
+            camera_hash: CameraState::default().hash(),
+            physical_size: (MAX_VIEWPORT_DIM, 1),
+        };
+
+        // 1. Wide dimension (16_384, 1) succeeds with zero debug overflow.
+        let first_px = match vp.present(wide_key, [10, 20, 30])? {
+            PresentedFrame::SoftwareRgba { rgba, size } => {
+                assert_eq!(size, (MAX_VIEWPORT_DIM, 1));
+                assert_eq!(rgba.len(), (MAX_VIEWPORT_DIM as usize) * 4);
+                // Row y=0 lies on the 32-px horizontal grid line, so pixel (1, 0) receives
+                // grid_rgb = clear_srgb + [18, 22, 26] (avoiding the bore silhouette near cx~8192).
+                [rgba[4], rgba[5], rgba[6], rgba[7]]
+            }
+            PresentedFrame::GpuTextureView { .. } => {
+                return Err(GpuiSpikeError::SurfaceMismatch("expected software backend".into()));
+            }
+        };
+        assert_eq!(first_px, [28, 42, 56, 255]);
+        assert_eq!(
+            vp.metrics(),
+            ViewportMetrics {
+                render_3d_passes: 1,
+                target_rebuilds: 1,
+                interactive_readbacks: 0,
+                ui_only_cache_hits: 0,
+            }
+        );
+
+        // 2. Identical (key, clear_srgb) hits cache without re-rendering 3D.
+        let _ = vp.present(wide_key, [10, 20, 30])?;
+        assert_eq!(
+            vp.metrics(),
+            ViewportMetrics {
+                render_3d_passes: 1,
+                target_rebuilds: 1,
+                interactive_readbacks: 0,
+                ui_only_cache_hits: 1,
+            }
+        );
+
+        // 3. Theme switch (new clear_srgb, unchanged ViewportKey) triggers a fresh render without target rebuild.
+        let second_px = match vp.present(wide_key, [200, 210, 220])? {
+            PresentedFrame::SoftwareRgba { rgba, size } => {
+                assert_eq!(size, (MAX_VIEWPORT_DIM, 1));
+                [rgba[4], rgba[5], rgba[6], rgba[7]]
+            }
+            PresentedFrame::GpuTextureView { .. } => {
+                return Err(GpuiSpikeError::SurfaceMismatch("expected software backend".into()));
+            }
+        };
+        assert_eq!(second_px, [218, 232, 246, 255]);
+        assert_eq!(
+            vp.metrics(),
+            ViewportMetrics {
+                render_3d_passes: 2,
+                target_rebuilds: 1,
+                interactive_readbacks: 0,
+                ui_only_cache_hits: 1,
+            }
+        );
+
+        // 4. Over-limit dimensions and pixel budgets return Err(SurfaceMismatch) without mutating metrics or cache.
+        let before_metrics = vp.metrics();
+        let before_key = vp.cached_key();
+        for bad_size in [(100_000, 1), (1, 100_000), (MAX_VIEWPORT_DIM, MAX_VIEWPORT_DIM), (u32::MAX, u32::MAX), (0, 8)]
+        {
+            let bad_key = ViewportKey { physical_size: bad_size, ..wide_key };
+            let err = vp.present(bad_key, [200, 210, 220]);
+            assert!(matches!(err, Err(GpuiSpikeError::SurfaceMismatch(_))), "expected rejection for {bad_size:?}");
+            assert_eq!(vp.metrics(), before_metrics, "metrics mutated on error for {bad_size:?}");
+            assert_eq!(vp.cached_key(), before_key, "cached_key mutated on error for {bad_size:?}");
+        }
+
+        // 5. Direct rasterizer call at (100_000, 1) proves i64 math never panics in debug even past the guard.
+        let mut wide_buf = vec![0u8; 100_000 * 4];
+        let huge_key = ViewportKey { physical_size: (100_000, 1), ..wide_key };
+        render_software_viewport(&mut wide_buf, 100_000, 1, huge_key, [12, 34, 56]);
+        assert_eq!(&wide_buf[4..8], &[30, 56, 82, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn headless_viewport_rejects_overlimit_and_re_renders_on_clear_change() -> Result<(), GpuiSpikeError> {
+        let mut vp = FidRenderViewport::new_headless(None)?;
+        let key = ViewportKey {
+            scene_digest: sample_scene_digest(2),
+            camera_hash: CameraState::default().hash(),
+            physical_size: (128, 64),
+        };
+        let _ = vp.present(key, [20, 30, 40])?;
+        let _ = vp.present(key, [20, 30, 40])?;
+        let _ = vp.present(key, [210, 220, 230])?;
+        let expected = ViewportMetrics {
+            render_3d_passes: 2,
+            target_rebuilds: 1,
+            interactive_readbacks: 0,
+            ui_only_cache_hits: 1,
+        };
+        assert_eq!(vp.metrics(), expected);
+
+        let over_key = ViewportKey { physical_size: (100_000, 1), ..key };
+        assert!(matches!(vp.present(over_key, [210, 220, 230]), Err(GpuiSpikeError::SurfaceMismatch(_))));
+        assert_eq!(vp.metrics(), expected);
+        assert_eq!(vp.cached_key(), Some(key));
+        Ok(())
     }
 }

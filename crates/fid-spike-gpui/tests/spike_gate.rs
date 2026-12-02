@@ -4,25 +4,27 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
-use fid_spike_gpui::export::export_audit_matrix;
+use fid_spike_gpui::export::{export_audit_matrix, write_layout_json};
 use fid_spike_gpui::gpui_view::{
-    table_action_to_keystrokes, tree_action_to_keystrokes, verify_tree_update_roles, workspace_geometry,
-    SpikeWorkspaceView,
+    decimal_alignment_offset, layout_observer, table_action_to_keystrokes, tree_action_to_keystrokes,
+    verify_tree_update_roles, workspace_geometry, BoxRecordSpec, CapturedFrameLayout, SpikeWorkspaceView,
 };
 use fid_spike_gpui::headless_platform::SpikeHarness;
 use fid_spike_gpui::panel::PanelUi;
 use fid_spike_gpui::table100k::{load_table_keyboard, verify_table_fixtures, CharTable, EXACT_DECIMAL_TEXT};
-use fid_spike_gpui::theme::{ThemeId, TokenBundle};
+use fid_spike_gpui::theme::{Rgb8, ThemeId, TokenBundle};
 use fid_spike_gpui::tree10k::{load_tree_keyboard, ElementTree, TreeAction};
 use fid_spike_gpui::viewport::{
     sample_scene_digest, CameraState, ExternalViewportSurface, FidRenderViewport, ViewportKey,
 };
 use fid_spike_gpui::GpuiSpikeError;
-use gpui::AppContext as _;
+use gpui::{div, px, AppContext as _, Context, IntoElement, ParentElement, Render, Styled, Window};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
@@ -68,15 +70,84 @@ fn is_northstar_fresh(bin: &Path, root: &Path) -> bool {
     let Ok(bin_mtime) = fs::metadata(bin).and_then(|m| m.modified()) else {
         return false;
     };
-    let ns_dir = root.join("crates/fid-northstar");
+    let ns_dir = root.join("crates").join("fid-northstar");
     let cargo_mtime = max_mtime_in_tree(&ns_dir.join("Cargo.toml"));
     let src_mtime = max_mtime_in_tree(&ns_dir.join("src"));
     let latest_src = match (cargo_mtime, src_mtime) {
         (Some(a), Some(b)) => a.max(b),
         (Some(a), None) | (None, Some(a)) => a,
-        (None, None) => return true,
+        (None, None) => return false,
     };
     bin_mtime >= latest_src
+}
+
+fn sibling_northstar_candidates(cur_exe: Option<&Path>, root: &Path, exe_suffix: &str) -> Vec<PathBuf> {
+    let bin_name = format!("fid-northstar{exe_suffix}");
+    let mut candidates = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    };
+
+    // Walk `cur_exe` ancestors innermost-first so we find the exact active Cargo profile dir
+    // across Rust 1.100+ (`<target>/<profile>/build/<pkg>/<hash>/out/<bin>`), classic Cargo
+    // (`<target>/<profile>/deps/<bin>`), custom profiles, `--target <triple>`, and custom
+    // `CARGO_TARGET_DIR` without ever climbing past `<target_base>`.
+    let mut detected_profile: Option<&'static str> = None;
+    if let Some(exe) = cur_exe {
+        for ancestor in exe.ancestors().skip(1) {
+            let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == "build" || name == "deps" {
+                if let Some(profile_dir) = ancestor.parent() {
+                    push_unique(profile_dir.join(&bin_name));
+                    let profile_name = profile_dir.file_name().and_then(|n| n.to_str());
+                    if let Some(target_base) = profile_dir.parent() {
+                        match profile_name {
+                            Some("release") => {
+                                detected_profile = Some("release");
+                                push_unique(target_base.join("debug").join(&bin_name));
+                            }
+                            Some("debug") => {
+                                detected_profile = Some("debug");
+                                push_unique(target_base.join("release").join(&bin_name));
+                            }
+                            _ => {
+                                push_unique(target_base.join("debug").join(&bin_name));
+                                push_unique(target_base.join("release").join(&bin_name));
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            if name == "debug" || name == "release" {
+                let primary = if name == "release" { "release" } else { "debug" };
+                let secondary = if primary == "release" { "debug" } else { "release" };
+                detected_profile = Some(primary);
+                push_unique(ancestor.join(&bin_name));
+                if let Some(target_base) = ancestor.parent() {
+                    push_unique(target_base.join(secondary).join(&bin_name));
+                }
+                break;
+            }
+        }
+    }
+
+    // Also check `<workspace_root>/target/{primary,secondary}/fid-northstar{EXE_SUFFIX}`
+    // (covers custom `CARGO_TARGET_DIR` / `--target <triple>` when a fresh host binary
+    // already exists in the default workspace target directory).
+    let (primary_profile, secondary_profile) = match detected_profile {
+        Some("release") => ("release", "debug"),
+        _ => ("debug", "release"),
+    };
+    let ws_target = root.join("target");
+    push_unique(ws_target.join(primary_profile).join(&bin_name));
+    push_unique(ws_target.join(secondary_profile).join(&bin_name));
+
+    candidates
 }
 
 fn resolve_fid_northstar_bin() -> &'static PathBuf {
@@ -93,33 +164,52 @@ fn resolve_fid_northstar_bin() -> &'static PathBuf {
             }
         }
 
-        // 2. Fast zero-lock sibling binary in current Cargo profile dir (if fresh)
-        if let Ok(cur_exe) = std::env::current_exe() {
-            if let Some(profile_dir) = cur_exe.parent().and_then(Path::parent) {
-                let candidate = profile_dir.join(format!("fid-northstar{exe_suffix}"));
-                if candidate.is_file() && is_northstar_fresh(&candidate, &root) {
-                    return candidate;
-                }
+        // 2. Fast zero-lock sibling binary in active Cargo target root or workspace target/ (if fresh)
+        let cur_exe = std::env::current_exe().ok();
+        for candidate in sibling_northstar_candidates(cur_exe.as_deref(), &root, exe_suffix) {
+            if candidate.is_file() && is_northstar_fresh(&candidate, &root) {
+                return candidate;
             }
         }
 
-        // 3. Deadlock-free isolated build under CARGO_TARGET_TMPDIR/fid-northstar-build
+        // 3. Deadlock-free isolated build under CARGO_TARGET_TMPDIR/fid-northstar-build.
+        // Try `--offline --locked` first (zero-network in CI after `cargo fetch`); fall back to
+        // `--locked` only if `--offline` fails (e.g. cold local developer cache).
         let isolated_target = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fid-northstar-build");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let status = Command::new(cargo)
-            .args(["build", "--offline", "--locked", "-q", "--manifest-path"])
-            .arg(root.join("Cargo.toml"))
-            .args(["-p", "fid-northstar", "--bin", "fid-northstar", "--target-dir"])
-            .arg(&isolated_target)
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("RUSTFLAGS")
-            .env_remove("CARGO_ENCODED_RUSTFLAGS")
-            .env_remove("RUSTC_WRAPPER")
-            .env_remove("RUSTC_WORKSPACE_WRAPPER")
-            .stdin(Stdio::null())
-            .status()
-            .expect("spawn isolated cargo build for fid-northstar");
-        assert!(status.success(), "isolated cargo build -p fid-northstar failed with {status}");
+        let run_isolated_build = |offline: bool| {
+            let mut cmd = Command::new(&cargo);
+            cmd.arg("build");
+            if offline {
+                cmd.arg("--offline");
+            }
+            cmd.args(["--locked", "-q", "--manifest-path"])
+                .arg(root.join("Cargo.toml"))
+                .args(["-p", "fid-northstar", "--bin", "fid-northstar", "--target-dir"])
+                .arg(&isolated_target)
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .env_remove("RUSTC_WRAPPER")
+                .env_remove("RUSTC_WORKSPACE_WRAPPER")
+                .stdin(Stdio::null());
+            cmd.output().expect("spawn isolated cargo build for fid-northstar")
+        };
+
+        let offline_out = run_isolated_build(true);
+        if !offline_out.status.success() {
+            let offline_stderr = String::from_utf8_lossy(&offline_out.stderr);
+            let fallback_out = run_isolated_build(false);
+            assert!(
+                fallback_out.status.success(),
+                "isolated cargo build -p fid-northstar failed.\n\
+                 --offline --locked ({:?}):\n{offline_stderr}\n\
+                 --locked fallback ({:?}):\n{}",
+                offline_out.status.code(),
+                fallback_out.status.code(),
+                String::from_utf8_lossy(&fallback_out.stderr),
+            );
+        }
         let built = isolated_target.join("debug").join(format!("fid-northstar{exe_suffix}"));
         assert!(built.is_file(), "expected built fid-northstar binary at {}", built.display());
         built
@@ -441,6 +531,7 @@ fn ac4_matrix_export_and_out_of_process_northstar_audit_ui() {
     assert_eq!(summary.status_pairs_exported, 8);
 
     let ns_bin = resolve_fid_northstar_bin();
+    eprintln!("[AC-4] fid-northstar binary: {}", ns_bin.display());
     let output = Command::new(ns_bin)
         .arg("audit-ui")
         .arg(&out_dir)
@@ -469,4 +560,240 @@ fn ac4_matrix_export_and_out_of_process_northstar_audit_ui() {
     assert_eq!(obj.get("cvd_moonshot_35_met"), Some(&CValue::Bool(true)));
     assert_eq!(obj.get("findings"), Some(&CValue::Arr(Vec::new())));
     eprintln!("[AC-4] fid-northstar audit-ui --require-matrix PASS: {stdout}");
+}
+
+#[test]
+fn northstar_sibling_lookup_handles_cargo_1100_and_cross_os_layouts() {
+    let ws = PathBuf::from("ws");
+
+    // 1. Rust 1.100+ debug layout (`target/debug/build/fid-spike-gpui/<hash>/out/spike_gate-<hash>`)
+    let exe_1100_dbg = ws
+        .join("target")
+        .join("debug")
+        .join("build")
+        .join("fid-spike-gpui")
+        .join("548d64488d4e154e")
+        .join("out")
+        .join("spike_gate-548d64488d4e154e");
+    assert_eq!(
+        sibling_northstar_candidates(Some(&exe_1100_dbg), &ws, ""),
+        vec![
+            ws.join("target").join("debug").join("fid-northstar"),
+            ws.join("target").join("release").join("fid-northstar"),
+        ]
+    );
+
+    // 2. Rust 1.100+ release layout prefers release before debug
+    let exe_1100_rel = ws
+        .join("target")
+        .join("release")
+        .join("build")
+        .join("fid-spike-gpui")
+        .join("50ce415f70547d4a")
+        .join("out")
+        .join("spike_gate-50ce415f70547d4a");
+    assert_eq!(
+        sibling_northstar_candidates(Some(&exe_1100_rel), &ws, ""),
+        vec![
+            ws.join("target").join("release").join("fid-northstar"),
+            ws.join("target").join("debug").join("fid-northstar"),
+        ]
+    );
+
+    // 3. Classic Cargo `deps/` layout
+    let exe_classic = ws.join("target").join("debug").join("deps").join("spike_gate-abcdef");
+    assert_eq!(
+        sibling_northstar_candidates(Some(&exe_classic), &ws, ""),
+        vec![
+            ws.join("target").join("debug").join("fid-northstar"),
+            ws.join("target").join("release").join("fid-northstar"),
+        ]
+    );
+
+    // 4. Custom CARGO_TARGET_DIR + Windows `.exe` suffix falls back to workspace `target/`
+    let custom = PathBuf::from("custom_target");
+    let exe_win_custom = custom
+        .join("x86_64-pc-windows-msvc")
+        .join("debug")
+        .join("build")
+        .join("fid-spike-gpui")
+        .join("abc123")
+        .join("out")
+        .join("spike_gate-abc123.exe");
+    assert_eq!(
+        sibling_northstar_candidates(Some(&exe_win_custom), &ws, ".exe"),
+        vec![
+            custom.join("x86_64-pc-windows-msvc").join("debug").join("fid-northstar.exe"),
+            custom.join("x86_64-pc-windows-msvc").join("release").join("fid-northstar.exe"),
+            ws.join("target").join("debug").join("fid-northstar.exe"),
+            ws.join("target").join("release").join("fid-northstar.exe"),
+        ]
+    );
+}
+
+struct FalsifiabilityProbeView {
+    sink: Rc<RefCell<CapturedFrameLayout>>,
+}
+
+impl Render for FalsifiabilityProbeView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.sink.borrow_mut().clear();
+        let char_w = 8.0_f32;
+        let font_px = 14.0_f32;
+        let (pad_a, dot_a) = decimal_alignment_offset("12.3456", 8.0, char_w);
+        let (pad_b, dot_b) = decimal_alignment_offset("100000.0000", 8.0, char_w);
+        let clip_text = "OverflowingLabel";
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .w(px(40.0))
+                    .h(px(12.0))
+                    .px(px(8.0))
+                    .border_1()
+                    .child(clip_text)
+                    .child(layout_observer(
+                        self.sink.clone(),
+                        BoxRecordSpec {
+                            id: "clip-box".to_string(),
+                            parent_id: None,
+                            interactive: false,
+                            kiosk_mode: false,
+                            text_left_offset: Some(8.0),
+                            text_len_chars: clip_text.chars().count(),
+                            font_px: f64::from(font_px),
+                            char_w: f64::from(char_w),
+                            decimal_col: None,
+                            probe_tag: None,
+                            min_wcag: 4.5,
+                            min_apca_lc: 75.0,
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .w(px(160.0))
+                    .h(px(32.0))
+                    .pl(px(pad_a))
+                    .border_1()
+                    .child("12.3456")
+                    .child(layout_observer(
+                        self.sink.clone(),
+                        BoxRecordSpec {
+                            id: "num-ok".to_string(),
+                            parent_id: None,
+                            interactive: false,
+                            kiosk_mode: false,
+                            text_left_offset: Some(f64::from(pad_a)),
+                            text_len_chars: 7,
+                            font_px: f64::from(font_px),
+                            char_w: f64::from(char_w),
+                            decimal_col: dot_a.map(|x| ("nominal".to_string(), x)),
+                            probe_tag: None,
+                            min_wcag: 4.5,
+                            min_apca_lc: 75.0,
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .w(px(160.0))
+                    .h(px(32.0))
+                    .pl(px(pad_b))
+                    .border_1()
+                    .child("100000.0000")
+                    .child(layout_observer(
+                        self.sink.clone(),
+                        BoxRecordSpec {
+                            id: "num-wide".to_string(),
+                            parent_id: None,
+                            interactive: false,
+                            kiosk_mode: false,
+                            text_left_offset: Some(f64::from(pad_b)),
+                            text_len_chars: 11,
+                            font_px: f64::from(font_px),
+                            char_w: f64::from(char_w),
+                            decimal_col: dot_b.map(|x| ("nominal".to_string(), x)),
+                            probe_tag: None,
+                            min_wcag: 4.5,
+                            min_apca_lc: 75.0,
+                        },
+                    )),
+            )
+    }
+}
+
+#[test]
+fn ac4_layout_observer_is_falsifiable_by_northstar_audit_ui() {
+    let root = repo_root();
+    let out_dir = temp_target_dir("spkgpui-audit-falsifiable");
+    let _guard = TempDirGuard(out_dir.clone());
+
+    export_audit_matrix(&root, &out_dir).expect("export baseline 4x4 audit matrix");
+
+    // Capture a real GPUI prepaint layout from `layout_observer` + `decimal_alignment_offset`
+    // containing an overflowing text box and a dot_idx=6 decimal misalignment.
+    let sink = Rc::new(RefCell::new(CapturedFrameLayout::default()));
+    let sink_view = sink.clone();
+    let mut harness = SpikeHarness::open(320.0, 160.0, 1.0, Rgb8 { r: 255, g: 255, b: 255 }, move |_w, cx| {
+        cx.new(|_| FalsifiabilityProbeView { sink: sink_view })
+    })
+    .expect("open falsifiability probe harness");
+    harness.draw_frame().expect("draw falsifiability probe frame");
+
+    let captured = sink.borrow();
+    write_layout_json(&out_dir.join("layouts").join("light-100.json"), &captured)
+        .expect("overwrite light-100 layout with real GPUI overflow capture");
+
+    let ns_bin = resolve_fid_northstar_bin();
+    let output = Command::new(ns_bin)
+        .arg("audit-ui")
+        .arg(&out_dir)
+        .args(["--require-matrix", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("invoke fid-northstar audit-ui negative control");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "expected audit-ui exit code 1 on real layout_observer overflow/jitter\nstderr:\n{stderr}\nstdout:\n{stdout}"
+    );
+
+    let parsed = fid_canon::parse(stdout.trim().as_bytes()).expect("parse negative-control audit-ui json");
+    let CValue::Obj(obj) = parsed else {
+        panic!("expected JSON object from audit-ui --json");
+    };
+    assert_eq!(obj.get("passed"), Some(&CValue::Bool(false)));
+
+    let Some(CValue::Arr(findings)) = obj.get("findings") else {
+        panic!("expected findings array in audit-ui json");
+    };
+    let codes: BTreeSet<String> = findings
+        .iter()
+        .filter_map(|item| match item {
+            CValue::Obj(m) => match m.get("code") {
+                Some(CValue::Str(code)) => Some(code.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert!(codes.contains("NS-LAY-CLIP"), "expected NS-LAY-CLIP in findings, got {codes:?} ({stdout})");
+    assert!(codes.contains("NS-LAY-TABULAR"), "expected NS-LAY-TABULAR in findings, got {codes:?} ({stdout})");
 }
