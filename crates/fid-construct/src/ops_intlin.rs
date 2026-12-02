@@ -17,12 +17,22 @@
 //!
 //! # Pinned rules
 //!
-//! Every input direction and normal is first made unit length and sign-normalised with
-//! `fid_fit::contract::normalize_direction`, so flipping the sign of any input direction or
-//! normal changes no output bit. Below, `u` and `n` are these unit vectors, `a . b` is
-//! `(a0*b0 + a1*b1) + a2*b2`, `a x b` the component-wise cross product (one product pair and
-//! one subtraction per component) and `|v|` is `fid_num::red::norm2`, which is zero exactly
-//! when every component is zero.
+//! Every input direction and normal `d` is used in two forms:
+//!
+//! - `u` (for a normal also written `n`): unit length and sign-normalised with
+//!   `fid_fit::contract::normalize_direction`. Every measured angle and every result is
+//!   computed from these unit vectors.
+//! - `r`: `d` as supplied, multiplied by the power of two `2^-e` that brings its largest
+//!   magnitude `m` into `[1, 2)` (`2^e <= m < 2^(e + 1)`, the exponent rule of
+//!   `fid_num::red::norm2`; two normal factors when `2^-e` is not a normal number). The
+//!   multiplication is exact, except that a component more than `2^1022` times smaller than
+//!   `m` can round. `r` is used only by the exact tests below; it keeps their products inside
+//!   the binary64 range whatever the length of `d`.
+//!
+//! Flipping the sign of an input direction or normal, or rescaling it exactly by a power of
+//! two, changes no output bit. Below, `a . b` is `(a0*b0 + a1*b1) + a2*b2`, `a x b` the
+//! component-wise cross product (one product pair and one subtraction per component) and `|v|`
+//! is `fid_num::red::norm2`, which is zero exactly when every component is zero.
 //!
 //! **Undefined, then ill-conditioned.** Exact tests come first and return
 //! [`ConstructError::Undefined`]; then the measured angle is checked with
@@ -30,10 +40,33 @@
 //! [`ConstructError::IllConditioned`] when `angle < threshold` (REQ-003). No element is
 //! returned with either error.
 //!
+//! Each exact test is made on the vectors as supplied (`r`) and on the unit vectors (`u`),
+//! and the input is undefined when either form gives an exact zero:
+//!
+//! - On `r`, because the unit vectors of two exactly parallel inputs of different lengths
+//!   are rounded separately and need not be parallel. If two directions or normals are
+//!   exactly parallel, the two products in every component of `r1 x r2` are the same real
+//!   number and so round to the same binary64 value: the cross product is exactly zero, and
+//!   every exactly parallel pair is found, whatever the lengths. The other tests on `r` (a
+//!   dot product, a triple product, and the coincidence tests, which also use the rounded
+//!   difference `w` of two points) are sums of rounded products: they are exact where those
+//!   products and sums are exact in binary64 (for example components that are small integers
+//!   or have few significant bits), and not otherwise.
+//! - On `u`, because the result is computed from the unit vectors and a zero there would be a
+//!   division by zero.
+//!
+//! **Limit of the exact tests.** An exactly degenerate input whose products are not exact can
+//! pass both forms unnoticed. Its measured angle is then of rounding size (about 1e-16 rad),
+//! so under any angular threshold above that it is `IllConditioned` and not `Undefined`, and
+//! under a zero threshold an element far from the inputs can be returned. In the other
+//! direction, an input within about 1e-16 rad of a degenerate one can give an exact zero and
+//! be reported `Undefined`. Deciding every binary64 input exactly needs exact predicates
+//! (`KRN.NUM.PRED`), which this module does not use.
+//!
 //! - **Two lines** (`p1 + s u1`, `p2 + t u2`; `w = p2 - p1`, `l = u1 x u2`, `sin = |l|`):
-//!   `sin == 0` is `Undefined(coincident)` when `w x u1` is exactly zero, else
-//!   `Undefined(parallel)`. The angle is `atan2(sin, |u1 . u2|)`, in `(0, pi/2]`. With
-//!   `lh = l / sin`, the skew distance is `|w . lh|`; rule `strict` returns
+//!   `r1 x r2` exactly zero, or `sin == 0`, is `Undefined(coincident)` when `w x r1` is
+//!   exactly zero, else `Undefined(parallel)`. The angle is `atan2(sin, |u1 . u2|)`, in
+//!   `(0, pi/2]`. With `lh = l / sin`, the skew distance is `|w . lh|`; rule `strict` returns
 //!   `Undefined(skew)` when it is above `params.distance_threshold()` (strictly; this
 //!   threshold-dependent refusal is asked for by REQ-002 and is tested after the angle).
 //!   Otherwise `s = ((w x u2) . lh) / sin`, `t = ((w x u1) . lh) / sin` (the solution of the
@@ -41,32 +74,47 @@
 //!   `|u1 x u2|^2`), and the result is the midpoint `((p1 + s u1) + (p2 + t u2)) * 0.5` of
 //!   the common perpendicular. Two 2D lines are the 3D lines in the plane `z = 0` of their
 //!   frame: the result is the point `(x, y, +0.0)` and the skew distance is exactly `+0.0`.
-//! - **Line and plane** (line `p + t u`, plane through `q` with normal `n`): `n . u == 0` is
-//!   `Undefined(parallel)`. The angle between line and plane is
-//!   `atan2(|n . u|, |n x u|)`. The result is `p + t u` with `t = (n . (q - p)) / (n . u)`.
+//! - **Line and plane** (line `p + t u`, plane through `q` with normal `n`; `rd`, `rn` the
+//!   line direction and the normal as supplied): `rn . rd == 0`, or `n . u == 0`, is
+//!   `Undefined(parallel)`, whether or not the line lies in the plane. The angle between line
+//!   and plane is `atan2(|n . u|, |n x u|)`. The result is `p + t u` with
+//!   `t = (n . (q - p)) / (n . u)`.
 //! - **Two planes** (through `p1`, `p2` with normals `u1`, `u2`; `w`, `l`, `sin`, `lh` as
-//!   for two lines): `sin == 0` is `Undefined(coincident)` when `u1 . w` is exactly zero, else
-//!   `Undefined(parallel)`. The angle is `atan2(sin, |u1 . u2|)`. The line direction is `lh`
-//!   (sign-normalised in the result). Its point is the point of the line nearest the origin
-//!   (the minimum-norm solution of the two plane equations), computed from the first plane's
-//!   point so that accuracy does not degrade far from the origin:
-//!   `xa = p1 + ((u2 . w) / sin) (lh x u1)`, then `xa - (xa . lh) lh`.
-//! - **Three planes** (`cij = ui x uj`, `sij = |cij|`, `det = u1 . c23`): a zero `sij`
-//!   (pairs in the order 12, 13, 23) is `Undefined(coincident)` when `ui . (pj - pi)` is
-//!   exactly zero, else `Undefined(parallel)`; `det == 0` is `Undefined(parallel)` (the line
-//!   of two planes is parallel to the third). Then the three pairwise angles
-//!   `atan2(sij, |ui . uj|)` are checked in the same order, and then the angle
-//!   `asin(|det| / max sij)`, which is the smallest angle between the line of two of the
-//!   planes and the remaining plane: three planes whose normals are nearly coplanar have no
-//!   stable common point although no two of them are nearly parallel. The point is
-//!   `p1 + y`, where `y` solves `[u1; u2; u3] y = (0, u2 . (p2 - p1), u3 . (p3 - p1))` with
-//!   `fid_num::la::lstsq` (Householder QR with column pivoting) under a relative tolerance
-//!   of zero, so no hidden threshold decides rank; an exactly singular factor is
-//!   `Undefined(parallel)`.
+//!   for two lines): `r1 x r2` exactly zero, or `sin == 0`, is `Undefined(coincident)` when
+//!   `r1 . w` is exactly zero, else `Undefined(parallel)`. The angle is
+//!   `atan2(sin, |u1 . u2|)`. The line direction is `lh` (sign-normalised in the result). Its
+//!   point is the point of the line nearest the origin (the minimum-norm solution of the two
+//!   plane equations), computed from the first plane's point so that accuracy does not
+//!   degrade far from the origin: `xa = p1 + ((u2 . w) / sin) (lh x u1)`, then
+//!   `xa - (xa . lh) lh`.
+//! - **Three planes** (`cij = ui x uj`, `sij = |cij|`, `det = u1 . c23`): the pairs are
+//!   tested in the order 12, 13, 23, and the first pair with `ri x rj` exactly zero or
+//!   `sij == 0` is `Undefined(coincident)` when `ri . (pj - pi)` is exactly zero, else
+//!   `Undefined(parallel)`. Then `r1 . (r2 x r3) == 0`, or `det == 0`, is
+//!   `Undefined(parallel)` (the line of two planes is parallel to the third). Then the three
+//!   pairwise angles `atan2(sij, |ui . uj|)` are checked in the same order, and then the
+//!   angle `asin(min(|det| / max sij, 1))`, which is the smallest angle between the line of
+//!   two of the planes and the remaining plane: three planes whose normals are nearly
+//!   coplanar have no stable common point although no two of them are nearly parallel. The
+//!   quotient is limited to 1 because rounding can put it one unit in the last place above
+//!   (three mutually perpendicular planes). Near `pi/2` this arcsine turns one unit in the
+//!   last place of the quotient into about 1.5e-8 rad, so the reported angle of three nearly
+//!   perpendicular planes can be a few 1e-8 rad below the exact one (2.6e-8 rad at most in
+//!   fixture `plane3_perp.tsv`); small angles, which are what the threshold decides, are
+//!   accurate to rounding. The point is `p1 + y`, where `y` solves
+//!   `[u1; u2; u3] y = (0, u2 . (p2 - p1), u3 . (p3 - p1))` with `fid_num::la::lstsq`
+//!   (Householder QR with column pivoting) under a relative tolerance of zero, so no hidden
+//!   threshold decides rank. A factor that is exactly singular in binary64 is
+//!   `Undefined(parallel)`. This refusal follows the angle checks (the factor is formed only
+//!   when they pass), so the same planes are `IllConditioned` under any angular threshold
+//!   above their smallest measured angle, which is of rounding size when no two of the planes
+//!   are nearly parallel (below 1e-15 rad in fixture `plane3_flat.tsv`).
 //!
-//! A result that is not finite (overflow) is [`ConstructError::Num`], and so is any other
-//! refusal of `fid_num` (for three planes, `lstsq` refuses a right-hand side whose largest
-//! magnitude is subnormal).
+//! A result or an intermediate value that is not finite (overflow) is
+//! [`ConstructError::Num`], even where the exact result is representable (for two lines that
+//! meet beyond half of `f64::MAX`, the sum of the two closest points overflows before it is
+//! halved), and so is any other refusal of `fid_num` (for three planes, `lstsq` refuses a
+//! right-hand side whose largest magnitude is subnormal).
 
 use fid_fit::contract::{normalize_direction, FittedFeature, Primitive, V3};
 use fid_num::la::{lstsq, LaError, Mat};
@@ -158,8 +206,9 @@ impl LineLineRule {
 pub struct IntersectDiagnostics {
     /// The condition angle in radians, in `(0, pi/2]`: the angle between the two lines, the
     /// line and the plane or the two planes; for three planes the smallest of the three
-    /// pairwise angles and the angle between the line of two planes and the third. It is
-    /// the value that was compared with the angular threshold.
+    /// pairwise angles and the angle between the line of two planes and the third (which
+    /// near `pi/2` is accurate to a few 1e-8 rad only, module documentation). It is the
+    /// value that was compared with the angular threshold.
     pub angle_rad: f64,
     /// The distance between the two lines in metres (`line_line` only; exactly `0.0` for
     /// two 2D lines and for the other variants).
@@ -212,6 +261,48 @@ fn is_zero3(a: V3) -> bool {
 
 fn canonical_dir(d: V3) -> Result<V3, ConstructError> {
     normalize_direction(d).map_err(|_| ConstructError::Undefined { reason: UndefinedReason::ZeroLength })
+}
+
+/// `2^k` for `k` in `[-1022, 1023]`: a normal number, exact.
+fn pow2(k: i32) -> f64 {
+    f64::from_bits(((k + 1023) as u64) << 52)
+}
+
+/// The vector `d` as supplied, multiplied by the power of two `2^-e` that brings its largest
+/// magnitude `m` into `[1, 2)`, where `2^e <= m < 2^(e + 1)` (subnormal `m` included): the
+/// exponent rule of `fid_num::red::norm2`, in two normal factors when `2^-e` is not a normal
+/// number. Scaling up is exact; scaling down rounds a component only if it lands below
+/// `2^-1022`. A vector of zeros is returned unchanged. `d` is finite (the caller has
+/// normalised it with [`canonical_dir`] first).
+fn pow2_scaled(d: V3) -> V3 {
+    let mut m = 0.0_f64;
+    for x in d {
+        if x.abs() > m {
+            m = x.abs();
+        }
+    }
+    if m == 0.0 {
+        return d;
+    }
+    let bits = m.to_bits();
+    let biased = ((bits >> 52) & 0x7FF) as i32;
+    let e = if biased == 0 { 63 - bits.leading_zeros() as i32 - 1074 } else { biased - 1023 };
+    let (f1, f2) = if e > 1022 {
+        (pow2(-1022), pow2(1022 - e))
+    } else if e >= -1022 {
+        (pow2(-e), 1.0)
+    } else {
+        (pow2(1022), pow2(-e - 1022))
+    };
+    [d[0] * f1 * f2, d[1] * f1 * f2, d[2] * f1 * f2]
+}
+
+/// The two forms of an input direction or normal (module documentation): the unit,
+/// sign-normalised vector `u` that angles and results are computed from, and the vector as
+/// supplied, scaled by a power of two, `r`, that the exact tests also use.
+fn dir_forms(d: V3) -> Result<(V3, V3), ConstructError> {
+    let u = canonical_dir(d)?;
+    Ok((u, pow2_scaled(d)))
 }
 
 fn undefined(reason: UndefinedReason) -> ConstructError {
@@ -304,12 +395,13 @@ impl IntersectLineLine {
             (other, _) => return Err(wrong_kind(0, Primitive::Line3, other)),
         };
 
-        let u1 = canonical_dir(d1)?;
-        let u2 = canonical_dir(d2)?;
+        let (u1, r1) = dir_forms(d1)?;
+        let (u2, r2) = dir_forms(d2)?;
         let (l, sin, cos) = sin_cos(u1, u2)?;
         let w = sub3(p2, p1);
-        if sin == 0.0 {
-            let reason = if is_zero3(cross3(w, u1)) { UndefinedReason::Coincident } else { UndefinedReason::Parallel };
+        // Exactly parallel as supplied, or parallel once the unit vectors are rounded.
+        if is_zero3(cross3(r1, r2)) || sin == 0.0 {
+            let reason = if is_zero3(cross3(w, r1)) { UndefinedReason::Coincident } else { UndefinedReason::Parallel };
             return Err(undefined(reason));
         }
         let angle = checked_angle(sin, cos, params)?;
@@ -365,11 +457,12 @@ impl IntersectLinePlane {
     ) -> Result<(ConstructedElement, IntersectDiagnostics), ConstructError> {
         let (p, d) = read_line3(inputs, &self.line, 0)?;
         let (q, n) = read_plane(inputs, &self.plane, 1)?;
-        let u = canonical_dir(d)?;
-        let nn = canonical_dir(n)?;
+        let (u, rd) = dir_forms(d)?;
+        let (nn, rn) = dir_forms(n)?;
 
         let dn = dot3(nn, u);
-        if dn == 0.0 {
+        // Exactly parallel as supplied, or parallel once the unit vectors are rounded.
+        if dot3(rn, rd) == 0.0 || dn == 0.0 {
             return Err(undefined(UndefinedReason::Parallel));
         }
         let cos = red::norm2(&cross3(nn, u))?;
@@ -419,13 +512,14 @@ impl IntersectPlanePlane {
     ) -> Result<(ConstructedElement, IntersectDiagnostics), ConstructError> {
         let (p1, n1) = read_plane(inputs, &self.first, 0)?;
         let (p2, n2) = read_plane(inputs, &self.second, 1)?;
-        let u1 = canonical_dir(n1)?;
-        let u2 = canonical_dir(n2)?;
+        let (u1, r1) = dir_forms(n1)?;
+        let (u2, r2) = dir_forms(n2)?;
 
         let (l, sin, cos) = sin_cos(u1, u2)?;
         let w = sub3(p2, p1);
-        if sin == 0.0 {
-            let reason = if dot3(u1, w) == 0.0 { UndefinedReason::Coincident } else { UndefinedReason::Parallel };
+        // Exactly parallel as supplied, or parallel once the unit vectors are rounded.
+        if is_zero3(cross3(r1, r2)) || sin == 0.0 {
+            let reason = if dot3(r1, w) == 0.0 { UndefinedReason::Coincident } else { UndefinedReason::Parallel };
             return Err(undefined(reason));
         }
         let angle = checked_angle(sin, cos, params)?;
@@ -482,23 +576,26 @@ impl IntersectPlane3 {
         let (p1, n1) = read_plane(inputs, &self.first, 0)?;
         let (p2, n2) = read_plane(inputs, &self.second, 1)?;
         let (p3, n3) = read_plane(inputs, &self.third, 2)?;
-        let u1 = canonical_dir(n1)?;
-        let u2 = canonical_dir(n2)?;
-        let u3 = canonical_dir(n3)?;
+        let (u1, r1) = dir_forms(n1)?;
+        let (u2, r2) = dir_forms(n2)?;
+        let (u3, r3) = dir_forms(n3)?;
 
-        // Exact tests first: a parallel pair (12, 13, 23), then a zero triple product.
+        // Exact tests first, each on the normals as supplied and on the unit normals: a
+        // parallel pair (12, 13, 23), then a zero triple product.
         let (_, s12, k12) = sin_cos(u1, u2)?;
         let (_, s13, k13) = sin_cos(u1, u3)?;
         let (c23, s23, k23) = sin_cos(u2, u3)?;
-        for (sin, ua, pa, pb) in [(s12, u1, p1, p2), (s13, u1, p1, p3), (s23, u2, p2, p3)] {
-            if sin == 0.0 {
+        let x23 = cross3(r2, r3);
+        let pairs = [(cross3(r1, r2), s12, r1, p1, p2), (cross3(r1, r3), s13, r1, p1, p3), (x23, s23, r2, p2, p3)];
+        for (x, sin, ra, pa, pb) in pairs {
+            if is_zero3(x) || sin == 0.0 {
                 let reason =
-                    if dot3(ua, sub3(pb, pa)) == 0.0 { UndefinedReason::Coincident } else { UndefinedReason::Parallel };
+                    if dot3(ra, sub3(pb, pa)) == 0.0 { UndefinedReason::Coincident } else { UndefinedReason::Parallel };
                 return Err(undefined(reason));
             }
         }
         let det = dot3(u1, c23);
-        if det == 0.0 {
+        if dot3(r1, x23) == 0.0 || det == 0.0 {
             return Err(undefined(UndefinedReason::Parallel));
         }
 

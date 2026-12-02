@@ -5,6 +5,10 @@
 # by input k of the next case (cyclically). <file>.skew: SHA-256 of the 16 hex digits of every
 # case's skew distance, each followed by a line feed. decl.<variant>: the canonical declaration
 # bytes for element IDs 00000000-0000-7000-8000-00000000000{1,2,3} under these thresholds.
+# params.rule_<rule>, params_digest.rule_<rule>, decl.line_line.rule_<rule>: the canonical parameter
+# bytes, their digest and the line_line declaration when the same thresholds also name the rule
+# (default: common_perpendicular_midpoint, count 0; strict: count 1). <file>.cases: the number of
+# cases in the file; plane3_flat.ok: how many of the cases of plane3_flat.tsv expect ok.
 seed	20261201
 angular_threshold	3e45798ee2308c3a
 distance_threshold	3eb0c6f7a0b5ed8d
@@ -14,6 +18,12 @@ decl.line_line	{"algorithm":"construct.intersect.line_line@1.0.0","format":"cons
 decl.line_plane	{"algorithm":"construct.intersect.line_plane@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"line"},{"id":"00000000-0000-7000-8000-000000000002","role":"plane"}],"params_digest":"sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be"}
 decl.plane_plane	{"algorithm":"construct.intersect.plane_plane@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"first"},{"id":"00000000-0000-7000-8000-000000000002","role":"second"}],"params_digest":"sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be"}
 decl.plane3	{"algorithm":"construct.intersect.plane3@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"first"},{"id":"00000000-0000-7000-8000-000000000002","role":"second"},{"id":"00000000-0000-7000-8000-000000000003","role":"third"}],"params_digest":"sha256:addbd2c3aca569a3ffbff1fed1161d2d287e071885d158019036be7e44e9f7be"}
+params.rule_default	{"angular_threshold":"3e45798ee2308c3a","distance_threshold":"3eb0c6f7a0b5ed8d","format":"construct.params@1","values":[{"kind":"count","name":"rule","unit":"1","value":"0000000000000000"}]}
+params_digest.rule_default	sha256:1d42576c0588a96c78aa600edf4569efb34546281bff0e1953378aa22cd0913a
+decl.line_line.rule_default	{"algorithm":"construct.intersect.line_line@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"first"},{"id":"00000000-0000-7000-8000-000000000002","role":"second"}],"params_digest":"sha256:1d42576c0588a96c78aa600edf4569efb34546281bff0e1953378aa22cd0913a"}
+params.rule_strict	{"angular_threshold":"3e45798ee2308c3a","distance_threshold":"3eb0c6f7a0b5ed8d","format":"construct.params@1","values":[{"kind":"count","name":"rule","unit":"1","value":"3ff0000000000000"}]}
+params_digest.rule_strict	sha256:17f915a9448422a38701f2b54f2c9255222f0133ee82ff621ab4d9ca9b080356
+decl.line_line.rule_strict	{"algorithm":"construct.intersect.line_line@1.0.0","format":"construct.dependency_decl@1","inputs":[{"id":"00000000-0000-7000-8000-000000000001","role":"first"},{"id":"00000000-0000-7000-8000-000000000002","role":"second"}],"params_digest":"sha256:17f915a9448422a38701f2b54f2c9255222f0133ee82ff621ab4d9ca9b080356"}
 line_line_3d.cases	1000
 line_line_3d.outputs	sha256:405a37d2f0d37c6f7f9ce05bc0ca08140e0f7143e99b0482ec48bf2ddbc1a0bb
 line_line_3d.replace.0	sha256:606d2d35559ce51eb94ae3ff9dea6c3952ee5f4fe600497dbf22e3b53624340e
@@ -36,9 +46,16 @@ plane3.outputs	sha256:7b2acdfa71f6cf6eb2c22480314507d9682c5277d043e9b75cd838feed
 plane3.replace.0	sha256:21fe5a3f87c06f3aae50d2b3e0764e4a1bc2643d9ba03b1c5d2e481234fe6266
 plane3.replace.1	sha256:19eb4aabf08e12dd2806bcdeee0f975d7531673c6a49045ff7fdb409e19d65e3
 plane3.replace.2	sha256:b7bf89b4d4e2c09a4f1bc07a4ad537072757c90129cac11f6405534f96099ba5
+plane3_perp.cases	400
+plane3_perp.outputs	sha256:9dff6e0d1c97f4a2c31e4ca57e99de7dbb2b61dfca593a8117fe5795bbab837e
+plane3_perp.replace.0	sha256:4346e2b3da8b9d69fb1f6f30143df2a4542c45441ac609d7949dbc7d7c9d21fd
+plane3_perp.replace.1	sha256:bbdba17c5deeeaa1284c4616d8f353ce06a29e66e73e3e1122dae8ba4fc34aea
+plane3_perp.replace.2	sha256:b52dca2c46ac34072a504e697dee33a036239f7f8080e1b421b8fd20163c1a42
 skew.cases	100
 skew.outputs	sha256:670135cfe769bf87f8dfc8d0ad8df91708a434584de6b5a6606596573ab499e2
 skew.replace.0	sha256:86cfe548927e66971fc5e32985a813e48553288ca6963b4c90ccd3814fb409d9
 skew.replace.1	sha256:6ee2348a44385f1354f6b72a8ededdcbaccc32245f0e304ace0fa7080a643946
 skew.skew	sha256:7569b3da11395dad2db659e3d1389943dced4a82e67b6a4472cc6cdf7545f1f5
 near_parallel.cases	240
+plane3_flat.cases	24
+plane3_flat.ok	16

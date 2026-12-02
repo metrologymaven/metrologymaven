@@ -9,9 +9,12 @@ Writes `fixtures/cons/intlin-v1/`:
   - `line_plane.tsv`:    1,000 seeded line and plane pairs
   - `plane_plane.tsv`:   1,000 seeded plane pairs
   - `plane3.tsv`:        1,000 seeded plane triples
+  - `plane3_perp.tsv`:   400 seeded triples of mutually perpendicular planes in general position
+  - `plane3_flat.tsv`:   seeded triples of planes through one point whose normals are coplanar to
+                         rounding (the three-plane solve at a zero angular threshold)
   - `skew.tsv`:          100 seeded pairs of 3D lines with a 0.3 mm common perpendicular (AC-2)
   - `near_parallel.tsv`: seeded near-parallel inputs of every variant (AC-3, REQ-003)
-  - `pins.tsv`:          declaration bytes and cross-target digests (AC-4)
+  - `pins.tsv`:          parameter and declaration bytes and cross-target digests (AC-4)
 
 Every number in a fixture is the 16-hex-digit bit pattern of an IEEE-754 binary64 value, so
 both sides hold bit-identical inputs. Inputs are built with +, -, *, / and sqrt only (correctly
@@ -43,6 +46,12 @@ Two independent layers:
    quotient (or `x`) itself: the series remainder (`x^3 / 3`, or `x^3 / 6`) is below half an
    ulp. Each such value is confirmed here with the 256-bit arctangent before it is written.
 
+   The model makes the leaf's exact tests in both of their forms: on the directions and normals
+   as supplied, scaled by a power of two (`f_pow2_scaled`), and on the unit vectors. No seeded
+   case of the AC-1 files or of `near_parallel.tsv` is undefined, so these tests decide no pin
+   there; `plane3_flat.tsv` is drawn so that none of them fires and the outcome is decided by
+   the solve alone.
+
 Run: python3 fixtures/cons/make_intlin_fixtures.py [--check] [--verbose]
 Licence: CC-BY-4.0.
 """
@@ -62,6 +71,9 @@ SEED = 20261201
 N_CASES = 1000
 N_SKEW = 100
 N_NEAR = 40
+N_PERP = 400
+N_FLAT_OK = 16  # plane3_flat.tsv: rows the zero-tolerance solve answers
+N_FLAT_SOLVE = 8  # plane3_flat.tsv: rows whose factor is exactly singular
 
 ANGULAR = 1e-8  # rad, the angular threshold of every fixture run
 DISTANCE = 1e-6  # m, the distance threshold of every fixture run
@@ -69,6 +81,11 @@ SKEW_GAP = 3e-4  # m, the common perpendicular of skew.tsv (AC-2)
 TOL = Q(1, 10**12)  # AC-1: 1e-12 relative to max(1 m, |reference point|)
 SIN_MIN = 0.02  # smallest sine of a condition angle in the seeded AC-1 cases (about 1.1 degrees)
 ROBUST = 1e-6  # every measured sine of a pinned case is above this (threshold 1e-8)
+PERP_ANGLE_TOL = 1e-7  # rad: how far below pi/2 the measured angle of perpendicular planes may be
+
+# The line-line rule as the leaf pins it on the wire: the named count `rule` of the parameters.
+RULE_PARAM = "rule"
+RULES = {"default": 0.0, "strict": 1.0}  # common_perpendicular_midpoint, strict
 
 ALG = {
     "line_line": "construct.intersect.line_line@1.0.0",
@@ -415,6 +432,26 @@ def f_normalize(d):
     return [x + 0.0 for x in u]
 
 
+def f_pow2_scaled(d):
+    """The leaf's second form of a direction or normal: the vector as supplied, multiplied by the
+    power of two that brings its largest magnitude into [1, 2) (the exponent rule of
+    `f_norm2`, in two normal factors when that power is not a normal number)."""
+    m = 0.0
+    for x in d:
+        if abs(x) > m:
+            m = abs(x)
+    if m == 0.0:
+        return list(d)
+    e = math.frexp(m)[1] - 1
+    if e > 1022:
+        f1, f2 = math.ldexp(1.0, -1022), math.ldexp(1.0, 1022 - e)
+    elif e >= -1022:
+        f1, f2 = math.ldexp(1.0, -e), 1.0
+    else:
+        f1, f2 = math.ldexp(1.0, 1022), math.ldexp(1.0, -e - 1022)
+    return [x * f1 * f2 for x in d]
+
+
 def f_lstsq(rows, b):
     """fid_num::la::lstsq for a square system under a relative tolerance of zero: Householder
     QR with column pivoting (largest remaining column norm, ties to the lowest index), then
@@ -503,13 +540,20 @@ def ok(c, body: bytes, angles, **more):
     return {"kind": "ok", "point": c, "bytes": body, "angles": angles, **more}
 
 
+def undefined(reason: str, by: str = "exact", **more):
+    """A model refusal. `by`: "exact" for one of the exact tests (on the vectors as supplied or
+    on the unit vectors), "solve" for a factor of the three-plane solve that is exactly singular."""
+    return {"kind": "undefined", "reason": reason, "by": by, **more}
+
+
 def m_line_line(p1, d1, p2, d2):
     """Model of construct.intersect.line_line (default rule) on 3D lines."""
     u1, u2 = f_normalize(d1), f_normalize(d2)
+    r1, r2 = f_pow2_scaled(d1), f_pow2_scaled(d2)
     l, sin, cos = m_sin_cos(u1, u2)
     w = sub(p2, p1)
-    if sin == 0.0:
-        return {"kind": "undefined", "reason": "coincident" if is_zero(cross(w, u1)) else "parallel"}
+    if is_zero(cross(r1, r2)) or sin == 0.0:
+        return undefined("coincident" if is_zero(cross(w, r1)) else "parallel")
     lh = [l[0] / sin, l[1] / sin, l[2] / sin]
     skew = abs(dot(w, lh)) + 0.0
     s = dot(cross(w, u2), lh) / sin
@@ -534,9 +578,10 @@ def m_line_line_2d(p1, d1, p2, d2):
 
 def m_line_plane(p, d, q, n):
     u, nn = f_normalize(d), f_normalize(n)
+    rd, rn = f_pow2_scaled(d), f_pow2_scaled(n)
     dn = dot(nn, u)
-    if dn == 0.0:
-        return {"kind": "undefined", "reason": "parallel"}
+    if dot(rn, rd) == 0.0 or dn == 0.0:
+        return undefined("parallel")
     cos = f_norm2(cross(nn, u))
     t = dot(nn, sub(q, p)) / dn
     c = [x + 0.0 for x in add(p, scale(u, t))]
@@ -545,10 +590,11 @@ def m_line_plane(p, d, q, n):
 
 def m_plane_plane(p1, n1, p2, n2):
     u1, u2 = f_normalize(n1), f_normalize(n2)
+    r1, r2 = f_pow2_scaled(n1), f_pow2_scaled(n2)
     l, sin, cos = m_sin_cos(u1, u2)
     w = sub(p2, p1)
-    if sin == 0.0:
-        return {"kind": "undefined", "reason": "coincident" if dot(u1, w) == 0.0 else "parallel"}
+    if is_zero(cross(r1, r2)) or sin == 0.0:
+        return undefined("coincident" if dot(r1, w) == 0.0 else "parallel")
     lh = [l[0] / sin, l[1] / sin, l[2] / sin]
     k = dot(u2, w) / sin
     xa = add(p1, scale(cross(lh, u1), k))
@@ -560,24 +606,29 @@ def m_plane_plane(p1, n1, p2, n2):
 
 def m_plane3(p1, n1, p2, n2, p3, n3):
     u1, u2, u3 = f_normalize(n1), f_normalize(n2), f_normalize(n3)
+    r1, r2, r3 = f_pow2_scaled(n1), f_pow2_scaled(n2), f_pow2_scaled(n3)
     _, s12, k12 = m_sin_cos(u1, u2)
     _, s13, k13 = m_sin_cos(u1, u3)
     c23, s23, k23 = m_sin_cos(u2, u3)
-    for sin, ui, pi, pj in ((s12, u1, p1, p2), (s13, u1, p1, p3), (s23, u2, p2, p3)):
-        if sin == 0.0:
-            return {"kind": "undefined", "reason": "coincident" if dot(ui, sub(pj, pi)) == 0.0 else "parallel"}
+    x23 = cross(r2, r3)
+    pairs = ((cross(r1, r2), s12, r1, p1, p2), (cross(r1, r3), s13, r1, p1, p3), (x23, s23, r2, p2, p3))
+    for x, sin, ri, pi, pj in pairs:
+        if is_zero(x) or sin == 0.0:
+            return undefined("coincident" if dot(ri, sub(pj, pi)) == 0.0 else "parallel")
     det = dot(u1, c23)
-    if det == 0.0:
-        return {"kind": "undefined", "reason": "parallel"}
+    if dot(r1, x23) == 0.0 or det == 0.0:
+        return undefined("parallel")
     smax = max(max(s12, s13), s23)
-    ratio = min(abs(det) / smax, 1.0)
+    quotient = abs(det) / smax  # can round to one unit in the last place above 1
+    angles = [("atan2", s12, k12), ("atan2", s13, k13), ("atan2", s23, k23), ("asin", min(quotient, 1.0))]
     rhs = [0.0, dot(u2, sub(p2, p1)), dot(u3, sub(p3, p1))]
     y = f_lstsq([u1, u2, u3], rhs)
     if y is None:
-        return {"kind": "undefined", "reason": "parallel"}
+        # The leaf checks the four angles before it solves: it reaches this refusal only under
+        # an angular threshold that every one of them passes.
+        return undefined("parallel", by="solve", angles=angles)
     c = [x + 0.0 for x in add(p1, y)]
-    angles = [("atan2", s12, k12), ("atan2", s13, k13), ("atan2", s23, k23), ("asin", ratio)]
-    return ok(c, point_bytes(c), angles)
+    return ok(c, point_bytes(c), angles, quotient=quotient)
 
 
 MODELS = {
@@ -586,6 +637,7 @@ MODELS = {
     "line_plane": (m_line_plane, 2),
     "plane_plane": (m_plane_plane, 2),
     "plane3": (m_plane3, 3),
+    "plane3_perp": (m_plane3, 3),
     "skew": (m_line_line, 2),
 }
 
@@ -629,6 +681,9 @@ def err_ratio(got, exact, scale_by_point: bool = True) -> float:
 
 
 WORST: dict[str, float] = {}
+# plane3_perp.tsv: cases whose quotient |det| / max sij rounds above 1, and the largest
+# difference between the measured and the exact angle (radians).
+PERP = {"above_one": 0, "worst": 0.0}
 
 
 def note(key: str, ratio: float) -> None:
@@ -711,6 +766,16 @@ def gen_plane3(rng: Rng, i: int):
     return planes
 
 
+def gen_plane3_perp(rng: Rng, i: int):
+    """Three mutually perpendicular planes in general position (three datum planes): normals
+    orthonormal to rounding, each of its own length and sign, each plane through its own point."""
+    x = origin(rng, i % 4 == 3)
+    n1 = unit3(rng)
+    n2 = perp_unit(rng, n1)
+    n3 = unit(cross(n1, n2))
+    return [[in_plane(rng, x, n, 2.0), dress(rng, n)] for n in (n1, n2, n3)]
+
+
 def flat(elements):
     return [x for el in elements for part in el for x in part]
 
@@ -768,11 +833,25 @@ def lines_for(name: str, cases):
             check_point(name, r["point"], x)
             ang = min(angles)
             expected = [float(c) for c in x] + [fx_float(ang)]
-        # The measured angle is not pinned (no arctangent in the model); the platform's
-        # arctangent of the model's sine and cosine must still agree with the reference.
-        assert abs(min(libm_angle(a) for a in r["angles"]) - fx_float(ang)) <= 1e-12, (name, i)
+        measured = min(libm_angle(a) for a in r["angles"])
+        if name == "plane3_perp":
+            # Perpendicular to rounding: every exact angle is within 1e-15 rad of pi/2. The
+            # measured one is an arcsine of a quotient next to 1, where one unit in the last
+            # place of the quotient is about 1.5e-8 rad: it is at most pi/2 and not more than
+            # PERP_ANGLE_TOL below it. A quotient that rounds above 1 is limited to 1.
+            assert all(abs(fx_float(a) - math.pi / 2) <= 1e-15 for a in angles), (name, i)
+            assert 0.0 <= math.pi / 2 - measured <= PERP_ANGLE_TOL, (name, i, measured)
+            PERP["above_one"] += r["quotient"] > 1.0
+            PERP["worst"] = max(PERP["worst"], abs(measured - fx_float(ang)))
+        else:
+            # The measured angle is not pinned (no arctangent in the model); the platform's
+            # arctangent of the model's sine and cosine must still agree with the reference.
+            assert abs(measured - fx_float(ang)) <= 1e-12, (name, i)
         assert fx_float(ang) > 100.0 * ANGULAR, (name, i)
         out.append(row(flat(elements) + expected))
+    if name == "plane3_perp":
+        # The cases must exercise the limit: without it the arcsine has no value for them.
+        assert PERP["above_one"] >= len(cases) // 20, PERP
     return out
 
 
@@ -940,12 +1019,181 @@ def build_near():
     return lines, counts
 
 
+# ---------------------------------------------------------------- the three-plane solve
+
+
+def flat_planes(rng: Rng, j: int):
+    """Three planes through one point whose normals are coplanar to rounding: the third normal
+    is a rounded combination of the other two. No two of the planes are nearly parallel."""
+    x = origin(rng, j % 4 == 3)
+    while True:
+        n1, n2 = unit3(rng), unit3(rng)
+        if norm(cross(n1, n2)) >= 0.5 and dot(n1, n2) >= -0.5:
+            break
+    n3 = unit(add(scale(n1, rng.rng(0.3, 1.0)), scale(n2, rng.rng(0.3, 1.0))))
+    return [[x, dress(rng, n)] for n in (n1, n2, n3)]
+
+
+def build_flat():
+    """Rows of plane3_flat.tsv: what the three-plane solve does once no angle check stands in
+    front of it (a zero angular threshold), on planes that are degenerate to rounding.
+
+    The three planes share one point, so the exact answer is that point and the right-hand side
+    of the leaf's solve is zero: whenever the factor is not exactly singular the result is the
+    point, bit for bit. The leaf solves under a relative tolerance of zero, so only an exactly
+    singular factor is refused (`undefined`, reason `parallel`); which rows those are is decided
+    by this model of `fid_num::la::lstsq`. Rows for which one of the leaf's exact tests fires (a
+    floating-point product or sum that is exactly zero) are not kept: every row is decided by
+    the solve. Under the fixture threshold every row is ill-conditioned, and the value reported
+    is the measured angle between the line of two planes and the third, which is below 2^-26
+    and so equal to its sine bit for bit."""
+    rng = Rng(SEED + 9)
+    quota = {"ok": N_FLAT_OK, "undefined": N_FLAT_SOLVE}
+    kept = {"ok": 0, "undefined": 0}
+    lines = []
+    drawn = 0
+    while kept != quota:
+        drawn += 1
+        assert drawn <= 2000, kept
+        elements = flat_planes(rng, drawn)
+        args = [part for el in elements for part in el]
+        r = m_plane3(*args)
+        if r["kind"] == "undefined" and r["by"] != "solve":
+            continue
+        expect = r["kind"]
+        if kept[expect] == quota[expect]:
+            continue
+        point = [c + 0.0 for c in elements[0][0]]
+        if expect == "ok":
+            assert [hx(c) for c in r["point"]] == [hx(c) for c in point], (drawn, r["point"], point)
+        # The exact inputs: three planes with one common point, the stored one. A draw whose
+        # normals are exactly coplanar has no such point (the oracle divides by the triple
+        # product) and is not kept.
+        try:
+            exact, angles = exact_plane3(*args)
+        except ZeroDivisionError:
+            continue
+        assert exact == qv(point), drawn
+        threshold = fx(Q(ANGULAR))
+        assert all(a > 5000000 * threshold for a in angles[:3]) and angles[3] < threshold // 1000, (drawn, angles)
+        # The leaf's four angles, in check order: the pairwise ones pass, the last one decides.
+        measured = r["angles"]
+        assert all(a[0] == "atan2" and a[1] > ROBUST for a in measured[:3]) and measured[3][0] == "asin", drawn
+        value = tiny_angle(measured[3])
+        assert value is not None and 0.0 < value < 1e-15 and abs(value - fx_float(angles[3])) <= 1e-15, (drawn, value)
+        kept[expect] += 1
+        lines.append("\t".join([expect] + [hx(v) for v in flat(elements)] + [hx(fx_float(angles[3])), hx(value)]))
+    return lines
+
+
+# ---------------------------------------------------------------- hand-written test cases
+
+
+def check_hand_cases() -> None:
+    """The hand-written cases of `crates/fid-construct/tests/ops_intlin.rs` that assert a result
+    bit for bit, or an outcome that depends on how a product rounds: the model and the exact
+    oracle give that result too. Nothing is written."""
+    o, x, y, z = [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
+    tiny = 1e-15
+
+    def bits(v):
+        return [hx(c) for c in v]
+
+    def vectors(rows):
+        return [[struct.unpack(">d", bytes.fromhex(word))[0] for word in row.split()] for row in rows]
+
+    # Inputs 1e-15 rad from parallel that meet at the origin: no exact test fires, the element
+    # is exact, the measured sine is 1e-15 and the cosine 1, and atan2(1e-15, 1) rounds to 1e-15.
+    near = ("atan2", tiny, 1.0)
+    assert tiny_angle(near) == tiny and tiny_angle(("asin", tiny)) == tiny
+    r = m_line_line(o, x, [2.0, 2.0 * tiny, 0.0], [1.0, tiny, 0.0])
+    assert r["kind"] == "ok" and bits(r["point"]) == bits(o) and r["angles"] == [near] and hx(r["skew"]) == hx(0.0), r
+    r = m_line_line_2d([0.0, 0.0], [1.0, 0.0], [2.0, 2.0 * tiny], [1.0, tiny])
+    assert r["kind"] == "ok" and bits(r["point"]) == bits(o) and r["angles"] == [near], r
+    r = m_line_plane([-1.0, 0.0, -tiny], [1.0, 0.0, tiny], o, z)
+    assert r["kind"] == "ok" and bits(r["point"]) == bits(o) and r["angles"] == [near], r
+    r = m_plane_plane(o, z, o, [tiny, 0.0, 1.0])
+    assert r["kind"] == "ok" and bits(r["point"]) == bits(o) and bits(r["dir"]) == bits(y) and r["angles"] == [near], r
+    r = m_plane3(o, z, o, [tiny, 0.0, 1.0], o, y)
+    assert r["kind"] == "ok" and bits(r["point"]) == bits(o), r
+    assert r["angles"][0] == near and r["angles"][3] == ("asin", tiny) and min(a[1] for a in r["angles"][1:3]) == 1.0, r
+
+    # The planes x = 0, y = 0 and the plane through (0, 0, 1) with normal (1, 1, 1e-13): the
+    # point (0, 0, 1), and a measured angle equal to the exact one rounded.
+    tilted = (o, x, o, y, z, [1.0, 1.0, 1e-13])
+    r = m_plane3(*tilted)
+    exact, angles = exact_plane3(*tilted)
+    assert r["kind"] == "ok" and bits(r["point"]) == bits(z) and exact == qv(z), r
+    assert tiny_angle(r["angles"][3]) == fx_float(min(angles)) and all(a[1] > 0.5 for a in r["angles"][:3]), r
+
+    # Three planes through (1, 2, 3) with orthonormal normals in general position: the point,
+    # exact angles within 1e-15 rad of pi/2, and a quotient that rounds above 1.
+    c = [1.0, 2.0, 3.0]
+    n = vectors([
+        "bfd1892ad783a7c0 3fe9d3ada7125b38 bfe0bc70641462fa",
+        "bfcd0887ea4a86ce bfe2a5833d2c7dbf bfe8f8f2ae0394c7",
+        "bfede83e1b99cbec bfb85eb890c5f2f8 3fd5ef3747a610c4",
+    ])
+    r = m_plane3(c, n[0], c, n[1], c, n[2])
+    exact, angles = exact_plane3(c, n[0], c, n[1], c, n[2])
+    assert r["kind"] == "ok" and bits(r["point"]) == bits(c) and exact == qv(c) and r["quotient"] > 1.0, r
+    assert all(abs(fx_float(a) - math.pi / 2) <= 1e-15 for a in angles), angles
+
+    # Three planes through the origin, named in the review of the first build: the normals are
+    # not exactly coplanar (their exact triple product is not zero), yet the triple product of
+    # the normals as supplied rounds to exactly zero, so an exact test of the leaf refuses the
+    # planes (reason parallel) before any angle is checked and before the solve.
+    n = vectors([
+        "bfe0b611c40e668e 3fd6edbb0e6ab6ca 3fe8c3d6a4ffa854",
+        "3fd86ac54c2c55bc bfeb819da5c4b3f7 bfd5c2172ee0a595",
+        "3fb2894db3d89d0e bfeefc52e63b8bd5 3fce998745636d2a",
+    ])
+    r = m_plane3(o, n[0], o, n[1], o, n[2])
+    assert r == undefined("parallel", by="exact"), r
+    assert qdot(qv(n[0]), qcross(qv(n[1]), qv(n[2]))) != 0
+
+    # Inputs that are not exactly degenerate although their unit vectors are, so that only the
+    # leaf's tests on the unit vectors refuse them. a is (2, 1, 0) with its first component one
+    # unit in the last place smaller: not parallel to (2, 1, 0) or (6, 3, 0) and not
+    # perpendicular to (1, -2, 0) as supplied (those products are exact and not zero), while
+    # the unit vectors are exactly parallel, or perpendicular, in binary64.
+    a = vectors(["3fffffffffffffff 3ff0000000000000 0000000000000000"])[0]
+    b, b3, n = [2.0, 1.0, 0.0], [6.0, 3.0, 0.0], [1.0, -2.0, 0.0]
+    assert 2.0 - a[0] == math.ldexp(1.0, -52)
+    for other in (b, b3):
+        assert not is_zero(cross(f_pow2_scaled(a), f_pow2_scaled(other)))
+        assert m_sin_cos(f_normalize(a), f_normalize(other))[1] == 0.0
+    assert dot(f_pow2_scaled(n), f_pow2_scaled(a)) != 0.0 and dot(f_normalize(n), f_normalize(a)) == 0.0
+    on = [2.0 * a[0], 2.0, 0.0]  # a point of the line through the origin along a
+    parallel, coincident = undefined("parallel"), undefined("coincident")
+    assert m_line_line(o, a, z, b) == parallel and m_line_line(o, a, z, b3) == parallel
+    assert m_line_line(o, a, on, b3) == coincident
+    assert m_line_line_2d(o[:2], a[:2], [0.0, 1.0], b3[:2]) == parallel
+    assert m_line_line_2d(o[:2], a[:2], on[:2], b[:2]) == coincident
+    assert m_line_plane(z, a, o, n) == parallel
+    assert m_plane_plane(o, a, x, b3) == parallel and m_plane_plane(o, a, z, b3) == coincident
+    assert m_plane3(o, a, x, b3, o, z) == parallel and m_plane3(o, a, o, z, x, b3) == parallel
+    assert m_plane3(o, z, o, a, x, b3) == parallel and m_plane3(o, a, z, b3, o, z) == coincident
+    # Three planes with no parallel pair: the triple product of the normals (1, 1, 0), (0, 1, 1)
+    # and (1 + 2^-52, 2, 1) is 2^-52, that of their unit normals is exactly zero.
+    n = [[1.0, 1.0, 0.0], [0.0, 1.0, 1.0], vectors(["3ff0000000000001 4000000000000000 3ff0000000000000"])[0]]
+    assert qdot(qv(n[0]), qcross(qv(n[1]), qv(n[2]))) == Q(1, 2**52)
+    r3 = [f_pow2_scaled(v) for v in n]
+    u3 = [f_normalize(v) for v in n]
+    assert dot(r3[0], cross(r3[1], r3[2])) != 0.0 and dot(u3[0], cross(u3[1], u3[2])) == 0.0
+    assert all(m_sin_cos(u3[i], u3[j])[1] > 0.4 for i, j in ((0, 1), (0, 2), (1, 2)))
+    assert m_plane3(o, n[0], o, n[1], z, n[2]) == parallel
+
+
 # ---------------------------------------------------------------- declarations (AC-4, REQ-001)
 
 
-def params_bytes() -> bytes:
+def params_bytes(rule: str | None = None) -> bytes:
+    """The canonical parameter bytes (`construct.params@1`, KRN.CONS.DECL) of the fixture
+    thresholds: without a named value, or with the line-line rule named (`rule`, a count)."""
+    values = [] if rule is None else [{"kind": "count", "name": RULE_PARAM, "unit": "1", "value": hx(RULES[rule])}]
     return canon({"angular_threshold": hx(ANGULAR), "distance_threshold": hx(DISTANCE),
-                  "format": "construct.params@1", "values": []})
+                  "format": "construct.params@1", "values": values})
 
 
 def decl_bytes(variant: str, params_digest: str) -> bytes:
@@ -977,6 +1225,11 @@ HEADERS = {
         "angle: the smallest of the three pairwise angles and of the angles between the line of two planes"
         " and the third.",
     ),
+    "plane3_perp": (
+        "p1(3) n1(3) p2(3) n2(3) p3(3) n3(3) -> point(3) angle",
+        "Three mutually perpendicular planes (normals orthonormal to rounding). angle: as in plane3.tsv,"
+        " exact, within 1e-15 rad of pi/2; the measured angle is up to 1e-7 rad below pi/2.",
+    ),
     "skew": LINE_LINE_3D,
 }
 
@@ -991,6 +1244,7 @@ def head(name: str, *what: str) -> list[str]:
 
 
 def gen_all() -> dict[str, bytes]:
+    check_hand_cases()
     files: dict[str, bytes] = {}
     pins = [
         ("seed", str(SEED)),
@@ -1002,6 +1256,13 @@ def gen_all() -> dict[str, bytes]:
     pins.append(("params_digest", p_digest))
     for variant in ("line_line", "line_plane", "plane_plane", "plane3"):
         pins.append(("decl." + variant, decl_bytes(variant, p_digest).decode("ascii")))
+    # The same thresholds with the line-line rule named: the wire name and encoding of `rule`.
+    for rule in ("default", "strict"):
+        named = params_bytes(rule)
+        named_digest = "sha256:" + hashlib.sha256(named).hexdigest()
+        pins.append((f"params.rule_{rule}", named.decode("ascii")))
+        pins.append((f"params_digest.rule_{rule}", named_digest))
+        pins.append((f"decl.line_line.rule_{rule}", decl_bytes("line_line", named_digest).decode("ascii")))
 
     regular = [
         ("line_line_3d", gen_line_line_3d, N_CASES, 1, {}),
@@ -1009,6 +1270,7 @@ def gen_all() -> dict[str, bytes]:
         ("line_plane", gen_line_plane, N_CASES, 3, {}),
         ("plane_plane", gen_plane_plane, N_CASES, 4, {}),
         ("plane3", gen_plane3, N_CASES, 5, {}),
+        ("plane3_perp", gen_plane3_perp, N_PERP, 8, {}),
         ("skew", gen_line_line_3d, N_SKEW, 6, {"gap": SKEW_GAP}),
     ]
     for name, gen, n_cases, salt, kwargs in regular:
@@ -1032,6 +1294,21 @@ def gen_all() -> dict[str, bytes]:
     files["near_parallel.tsv"] = ("\n".join(head("near_parallel", what) + extra + near) + "\n").encode("ascii")
     pins.append(("near_parallel.cases", str(len(near))))
 
+    flat_rows = build_flat()
+    what = (
+        "expect inputs -> angle value. Three planes through one point (p1 = p2 = p3) whose normals are"
+        " coplanar to rounding; inputs as plane3.tsv."
+    )
+    extra = [
+        "# expect: the outcome at a zero angular threshold. ok: the point p1, bit for bit. undefined: reason",
+        "# parallel, because the factor of the solve is exactly singular. angle: the exact angle between the",
+        "# line of two planes and the third. value: the bit pattern of the measured angle, which is what the",
+        "# ok rows report at a zero threshold and what every row reports as ill-conditioned at 1e-8 rad.",
+    ]
+    files["plane3_flat.tsv"] = ("\n".join(head("plane3_flat", what) + extra + flat_rows) + "\n").encode("ascii")
+    pins.append(("plane3_flat.cases", str(len(flat_rows))))
+    pins.append(("plane3_flat.ok", str(N_FLAT_OK)))
+
     pin_lines = [
         "# KRN.CONS.OPS.INTLIN fixture intlin-v1, pins.tsv (synthetic, CC-BY-4.0).",
         "# Written by fixtures/cons/make_intlin_fixtures.py from its own IEEE-754 model; do not edit.",
@@ -1040,6 +1317,10 @@ def gen_all() -> dict[str, bytes]:
         "# by input k of the next case (cyclically). <file>.skew: SHA-256 of the 16 hex digits of every",
         "# case's skew distance, each followed by a line feed. decl.<variant>: the canonical declaration",
         "# bytes for element IDs 00000000-0000-7000-8000-00000000000{1,2,3} under these thresholds.",
+        "# params.rule_<rule>, params_digest.rule_<rule>, decl.line_line.rule_<rule>: the canonical parameter",
+        "# bytes, their digest and the line_line declaration when the same thresholds also name the rule",
+        "# (default: common_perpendicular_midpoint, count 0; strict: count 1). <file>.cases: the number of",
+        "# cases in the file; plane3_flat.ok: how many of the cases of plane3_flat.tsv expect ok.",
     ]
     pin_lines += [f"{k}\t{v}" for k, v in pins]
     files["pins.tsv"] = ("\n".join(pin_lines) + "\n").encode("ascii")
@@ -1054,6 +1335,8 @@ def main(argv: list[str]) -> int:
     if "--verbose" in argv[1:]:
         for key in sorted(WORST):
             print(f"  {key}: {WORST[key]:.4f} of the tolerance")
+        print(f"  plane3_perp: {PERP['above_one']} of {N_PERP} quotients round above 1;"
+              f" measured angle at most {PERP['worst']:.3e} rad from the exact one")
     if check:
         drift = [name for name, data in files.items() if not (HERE / name).exists() or (HERE / name).read_bytes() != data]
         if drift:
