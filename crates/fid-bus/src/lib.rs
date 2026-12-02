@@ -52,7 +52,11 @@ pub use principal::{
     DEFAULT_IGNORABLE_RANGES, FORMAT_RANGES, MAX_ID_BYTES, MAX_SELF_ASSERTED_CHARS, MAX_UPGRADED_SESSIONS,
     PRIVATE_USE_RANGES, UNASSIGNED_RANGES, UPGRADE_DEADLINE,
 };
-pub use route::{check_expected_head, BranchLocks, BranchTicket, HeadConflict, RouteTarget, SessionRouter};
+pub use route::{
+    args_digest, branch_session_id, check_expected_head, next_agent_branch_number, reduce_client_name,
+    validate_idempotency_key, BranchHook, BranchLocks, BranchState, BranchTicket, HeadConflict, IdempotencyDecision,
+    RouteTarget, SessionRouter, MAX_CLIENT_BYTES, MAX_IDEMPOTENCY_KEY_BYTES,
+};
 pub use unit::{
     algorithm_id, normalise, normalise_value, AuthoredLiteral, DecimalString, Normalised, UnitSymbol, ALGORITHM,
     MAX_EXPONENT, MAX_LITERAL_BYTES, MAX_SIG_DIGITS, MIN_EXPONENT,

@@ -493,6 +493,35 @@ impl RecordJournal for TestJournal {
             _ => RecordJournal::append(self.inner.as_ref(), req),
         }
     }
+    fn branch_names(&self) -> Result<Vec<String>, BusError> {
+        RecordJournal::branch_names(self.inner.as_ref())
+    }
+    fn lookup_idempotency(&self, branch: &str, key: &str) -> Result<Option<fid_journal::IdempotencyRecord>, BusError> {
+        RecordJournal::lookup_idempotency(self.inner.as_ref(), branch, key)
+    }
+    fn append_idempotent(
+        &self,
+        req: AppendRequest,
+        idem: fid_journal::IdempotencyWrite,
+    ) -> Result<EntryHash, AppendFailure> {
+        match self.fail_append.load(Ordering::SeqCst) {
+            APPEND_UNKNOWN => Err(AppendFailure {
+                error: BusError::Internal(
+                    fid_bus::error::InternalReason::JournalUnavailable,
+                    Detail::new("injected append failure"),
+                ),
+                outcome: AppendOutcome::Unknown,
+            }),
+            APPEND_REFUSED => Err(AppendFailure { error: stale(), outcome: AppendOutcome::NotAppended }),
+            _ => RecordJournal::append_idempotent(self.inner.as_ref(), req, idem),
+        }
+    }
+    fn read_entry_events(&self, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
+        RecordJournal::read_entry_events(self.inner.as_ref(), hash)
+    }
+    fn read_entry_events_on_branch(&self, branch: &str, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
+        RecordJournal::read_entry_events_on_branch(self.inner.as_ref(), branch, hash)
+    }
 }
 
 // ------------------------------------------------------------------ the harness
@@ -876,7 +905,8 @@ fn ac8_dry_run_returns_the_events_and_commits_nothing() {
 }
 
 /// REQ-008: a dry-run filing runs the route guards, so it reports the same refusal a real
-/// filing would: a wrong `expected_head`, a stale view, an idempotency key.
+/// filing would: a wrong `expected_head`, a stale view, an invalid idempotency key, or an
+/// idempotency key reused with different arguments.
 #[test]
 fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     let h = harness("dryfile");
@@ -885,12 +915,12 @@ fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
     let base = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
     let mut wrong_head = base.clone();
     wrong_head.expected_head = Some(Digest([9; 32]));
-    let mut keyed = base.clone();
-    keyed.idempotency_key = Some("k1".into());
+    let mut bad_key = base.clone();
+    bad_key.idempotency_key = Some(String::new());
     let cases: [(&Invocation, &View, &str, &str); 3] = [
         (&wrong_head, &agent_view, "conflict", "expected_head_mismatch"),
         (&base, &stale_view, "conflict", "head_moved"),
-        (&keyed, &agent_view, "validation", "schema"),
+        (&bad_key, &agent_view, "validation", "schema"),
     ];
     for (inv, view, code, reason) in cases {
         let mut dry = inv.clone();
@@ -899,6 +929,32 @@ fn a_dry_run_filing_reports_the_route_conflicts_of_a_real_one() {
         assert_err(h.run_on("mcp", view, inv), code, reason);
     }
     assert_eq!(h.tail(), None);
+
+    // Commit one keyed filing, then verify a conflicting-args reuse fails identically on dry run and real run.
+    let mut first = base.clone();
+    first.idempotency_key = Some("k1".into());
+    let filed = h.run_on("mcp", &agent_view, &first).unwrap();
+    let CommandResult::Pending { request_id: id1, entry: e1 } = filed else { panic!("expected Pending") };
+    // Exact replay returns the original request_id and entry hash.
+    assert_eq!(h.run_on("mcp", &agent_view, &first).unwrap(), CommandResult::Pending { request_id: id1, entry: e1 });
+    assert_eq!(h.tail().unwrap().0, 1);
+
+    let mut conflict = Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#));
+    conflict.idempotency_key = Some("k1".into());
+    let mut conflict_dry = conflict.clone();
+    conflict_dry.dry_run = true;
+    let after_view = View { head: e1 };
+    assert_err(h.run_on("mcp", &after_view, &conflict_dry), "idempotency_mismatch", "args_digest_differs");
+    assert_err(h.run_on("mcp", &after_view, &conflict), "idempotency_mismatch", "args_digest_differs");
+
+    // Reusing the filing's idempotency key with a whitespace-only key is validation/schema on both dry_run and real.
+    let mut blank_key = base.clone();
+    blank_key.idempotency_key = Some("   ".into());
+    let mut blank_dry = blank_key.clone();
+    blank_dry.dry_run = true;
+    assert_err(h.run_on("mcp", &after_view, &blank_dry), "validation", "schema");
+    assert_err(h.run_on("mcp", &after_view, &blank_key), "validation", "schema");
+    assert_eq!(h.tail().unwrap().0, 1);
 }
 
 /// A read carrying an envelope field only a commit can honour is refused, not ignored.
@@ -1218,19 +1274,40 @@ fn reason_parameter_is_recorded_as_the_entry_reason() {
     assert!(hook.folds.lock().unwrap()[1].header.reason_commit.is_none());
 }
 
-// ------------------------------------------------------------------ fail-closed gaps
+// ------------------------------------------------------------------ fail-closed route checks
 
-/// Until CORE.BUS.ROUTE part 2: an agent's commit is refused at route, and an idempotency key is
-/// refused rather than ignored.
+/// CORE.BUS.ROUTE Part 2 fail-closed invariants: an agent without an authenticated client name
+/// is refused with `policy/agent_write_forbidden`, an invalid idempotency key is refused with
+/// `validation/schema`, and reusing a committed idempotency key with different arguments is
+/// refused with `idempotency_mismatch/args_digest_differs`.
 #[test]
 fn route_gaps_fail_closed() {
     let h = harness("gaps");
+    // Agent without bound client_id fails closed.
     assert_err(h.run("mcp", &write("a", 1)), "policy", "agent_write_forbidden");
-    let mut inv = write("a", 1);
-    inv.idempotency_key = Some("k1".into());
-    assert_err(h.run("gui", &inv), "validation", "schema");
+    // Empty and control-character idempotency keys fail closed.
+    let mut bad = write("a", 1);
+    bad.idempotency_key = Some(String::new());
+    assert_err(h.run("gui", &bad), "validation", "schema");
+    bad.idempotency_key = Some("bad\0key".into());
+    assert_err(h.run("gui", &bad), "validation", "schema");
     assert_eq!(h.tail(), None);
     assert_eq!(h.calls.load(Ordering::SeqCst), 0);
+
+    // Valid idempotency key commits once, replays identically on retry, and rejects arg changes.
+    let mut keyed = write("a", 1);
+    keyed.idempotency_key = Some("k1".into());
+    let first = h.run("gui", &keyed).unwrap();
+    let replay = h.run("gui", &keyed).unwrap();
+    assert_eq!(first, replay);
+    assert_eq!(h.tail().unwrap().0, 1);
+    assert_eq!(h.calls.load(Ordering::SeqCst), 1);
+
+    let mut diff = write("b", 2);
+    diff.idempotency_key = Some("k1".into());
+    assert_err(h.run("gui", &diff), "idempotency_mismatch", "args_digest_differs");
+    assert_eq!(h.tail().unwrap().0, 1);
+    assert_eq!(h.calls.load(Ordering::SeqCst), 1);
 }
 
 /// The bus's own agent-branch check holds whatever the router says: a hostile router that

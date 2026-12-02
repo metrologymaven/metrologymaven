@@ -960,3 +960,682 @@ fn append_trait_serves_the_bus_shape() {
     assert_eq!(bus.append(&late.draft).unwrap_err(), "time_regressed");
     assert_eq!(verify_chain(&root).len(), 2);
 }
+
+// ------------------------------------------------------------------ atomic idempotency (CORE.BUS.ROUTE)
+
+#[test]
+fn append_idempotent_before_commit_fault_writes_neither_entry_nor_idempotency() {
+    use fid_canon::digest_bytes;
+    use fid_journal::IdempotencyWrite;
+
+    let (_t, root, j) = new_journal("idem-before");
+    let result_json = br#"{"created":"F-1","ok":true}"#.to_vec();
+    let idem = IdempotencyWrite {
+        key: "k-before".to_string(),
+        args_digest: digest_bytes(b"args-before"),
+        result_digest: digest_bytes(&result_json),
+        result_json: Some(result_json.clone()),
+    };
+    let req = w2("main", "2026-11-19T10:00:00Z", 1, 0);
+    let expected_events = match &req.draft.body {
+        DraftBody::Command(c) => c.events.clone(),
+        _ => panic!("not command"),
+    };
+
+    j.set_fault_hook(Some(Arc::new(|q: CrashPoint| q != CrashPoint::BeforeCommit)));
+    let err = j.append_idempotent(req.clone(), idem.clone()).unwrap_err();
+    assert_eq!(err.code(), "append_failed");
+    assert!(err.to_string().contains("before_commit"), "{err}");
+    assert!(!j.is_poisoned());
+    j.set_fault_hook(None);
+    drop(j);
+
+    // On reopen neither the entry nor the idempotency row exists.
+    let j = reopen(&root);
+    assert_eq!(j.tail().unwrap(), None);
+    assert_eq!(j.lookup_idempotency("main", "k-before").unwrap(), None);
+
+    // Retry commits both atomically.
+    let hash = j.append_idempotent(req, idem.clone()).unwrap();
+    let rec = j.lookup_idempotency("main", "k-before").unwrap().unwrap();
+    assert_eq!(rec.branch, "main");
+    assert_eq!(rec.key, "k-before");
+    assert_eq!(rec.args_digest, idem.args_digest);
+    assert_eq!(rec.entry_hash, hash);
+    assert_eq!(rec.result_digest, idem.result_digest);
+    assert_eq!(rec.result_json, Some(result_json));
+    assert_eq!(j.read_entry_events(&hash).unwrap(), Some(expected_events));
+    assert_eq!(verify_chain(&root).len(), 1);
+}
+
+#[test]
+fn append_idempotent_committed_fault_poisons_and_persists_entry_and_idempotency_atomically() {
+    use fid_canon::digest_bytes;
+    use fid_journal::IdempotencyWrite;
+
+    let (_t, root, j) = new_journal("idem-committed");
+    let result_json = br#"{"value":42}"#.to_vec();
+    let idem = IdempotencyWrite {
+        key: "k-committed".to_string(),
+        args_digest: digest_bytes(b"args-committed"),
+        result_digest: digest_bytes(&result_json),
+        result_json: Some(result_json.clone()),
+    };
+    let req = w2("main", "2026-11-19T10:00:00Z", 7, 0);
+    let expected_events = match &req.draft.body {
+        DraftBody::Command(c) => c.events.clone(),
+        _ => panic!("not command"),
+    };
+
+    // Simulate a crash / commit error right after SQLite COMMIT returned.
+    j.set_fault_hook(Some(Arc::new(|q: CrashPoint| q != CrashPoint::Committed)));
+    let err = j.append_idempotent(req, idem.clone()).unwrap_err();
+    assert_eq!(err.code(), "append_failed");
+    assert!(err.to_string().contains("outcome unknown"), "{err}");
+    assert!(j.is_poisoned());
+    j.set_fault_hook(None);
+
+    // While poisoned every idempotency/event/branch query fails closed.
+    assert_eq!(j.lookup_idempotency("main", "k-committed").unwrap_err().code(), "append_failed");
+    assert_eq!(j.read_entry_events(&GENESIS_PREV).unwrap_err().code(), "append_failed");
+    assert_eq!(j.known_branch_names().unwrap_err().code(), "append_failed");
+    assert_eq!(j.replay_branches().unwrap_err().code(), "append_failed");
+    drop(j);
+
+    // After reopen, both entry and idempotency row exist atomically and verify cleanly.
+    let j = reopen(&root);
+    assert!(!j.is_poisoned());
+    let tail = j.tail().unwrap().unwrap();
+    let rec = j.lookup_idempotency("main", "k-committed").unwrap().unwrap();
+    assert_eq!(rec.entry_hash, tail.hash);
+    assert_eq!(rec.args_digest, idem.args_digest);
+    assert_eq!(rec.result_digest, idem.result_digest);
+    assert_eq!(rec.result_json, Some(result_json));
+    assert_eq!(j.read_entry_events(&rec.entry_hash).unwrap(), Some(expected_events));
+    assert_eq!(verify_chain(&root).len(), 1);
+}
+
+#[test]
+fn append_idempotent_validates_inputs_distinguishes_null_vs_none_and_detects_tamper() {
+    use fid_canon::digest_bytes;
+    use fid_journal::{idempotency_no_result_digest, IdempotencyWrite, MAX_IDEMPOTENCY_KEY_BYTES};
+
+    let (_t, root, j) = new_journal("idem-edges");
+    let args = digest_bytes(b"args-1");
+
+    // Empty key -> schema.
+    let bad_empty = IdempotencyWrite {
+        key: String::new(),
+        args_digest: args,
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    assert_eq!(j.append_idempotent(w2("main", "2026-11-19T10:00:00Z", 1, 0), bad_empty).unwrap_err().code(), "schema");
+
+    // Over-long key -> input_limit.
+    let bad_long = IdempotencyWrite {
+        key: "k".repeat(MAX_IDEMPOTENCY_KEY_BYTES + 1),
+        args_digest: args,
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    assert_eq!(
+        j.append_idempotent(w2("main", "2026-11-19T10:00:00Z", 1, 0), bad_long).unwrap_err().code(),
+        "input_limit"
+    );
+
+    // Mismatched result_digest -> schema.
+    let bad_digest = IdempotencyWrite {
+        key: "k-bad".to_string(),
+        args_digest: args,
+        result_digest: digest_bytes(b"wrong"),
+        result_json: Some(b"null".to_vec()),
+    };
+    assert_eq!(j.append_idempotent(w2("main", "2026-11-19T10:00:00Z", 1, 0), bad_digest).unwrap_err().code(), "schema");
+
+    // None result with non-sentinel digest -> schema.
+    let bad_none = IdempotencyWrite {
+        key: "k-bad-none".to_string(),
+        args_digest: args,
+        result_digest: digest_bytes(b"null"),
+        result_json: None,
+    };
+    assert_eq!(j.append_idempotent(w2("main", "2026-11-19T10:00:00Z", 1, 0), bad_none).unwrap_err().code(), "schema");
+
+    // `None` vs `Some(b"null")` have distinct digests and both round-trip cleanly.
+    let null_bytes = b"null".to_vec();
+    assert_ne!(digest_bytes(&null_bytes), idempotency_no_result_digest());
+    let idem_none = IdempotencyWrite {
+        key: "k-shared".to_string(),
+        args_digest: args,
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    let h1 = j.append_idempotent(w2("main", "2026-11-19T10:00:00Z", 1, 0), idem_none).unwrap();
+
+    // Same key on a DIFFERENT branch succeeds independently.
+    let idem_null = IdempotencyWrite {
+        key: "k-shared".to_string(),
+        args_digest: args,
+        result_digest: digest_bytes(&null_bytes),
+        result_json: Some(null_bytes.clone()),
+    };
+    let h2 = j.append_idempotent(w2("agent/claude/1", "2026-11-19T10:00:01Z", 2, 0), idem_null).unwrap();
+    assert_ne!(h1, h2);
+
+    // Duplicate (branch, key) fails cleanly with schema without poisoning the journal.
+    let dup = IdempotencyWrite {
+        key: "k-shared".to_string(),
+        args_digest: args,
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    assert_eq!(j.append_idempotent(w2("main", "2026-11-19T10:00:02Z", 3, 0), dup).unwrap_err().code(), "schema");
+    assert!(!j.is_poisoned());
+
+    assert_eq!(j.lookup_idempotency("main", "k-shared").unwrap().unwrap().result_json, None);
+    assert_eq!(j.lookup_idempotency("agent/claude/1", "k-shared").unwrap().unwrap().result_json, Some(null_bytes));
+    assert_eq!(j.known_branch_names().unwrap(), vec!["agent/claude/1".to_string(), "main".to_string()]);
+    drop(j);
+
+    // Tampering with stored result_json causes lookup_idempotency to fail closed with chain_invalid.
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET result_json = ?1 WHERE branch = 'agent/claude/1' AND key = 'k-shared'",
+                [b"{\"tampered\":1}".as_slice()],
+            )
+            .unwrap();
+    }
+    let j = reopen(&root);
+    assert_eq!(j.lookup_idempotency("agent/claude/1", "k-shared").unwrap_err().code(), "chain_invalid");
+}
+
+#[test]
+fn borrowed_journal_ref_supports_atomic_idempotency_and_replays() {
+    use fid_canon::digest_bytes;
+    use fid_journal::IdempotencyWrite;
+    use fid_store::Store;
+
+    let t = TempDir::new("borrowed-idem");
+    let root = t.0.join("p");
+    let (loc, lock) = ProjectLocation::create(&root).unwrap();
+    let store = Store::open_locked(loc, lock).unwrap();
+    let jr = Journal::on_store_with_clock(&store, STREAM, Arc::new(FixedClock(1_795_082_400))).unwrap();
+
+    let result_json = br#"{"status":"ok"}"#.to_vec();
+    let idem = IdempotencyWrite {
+        key: "k-ref".to_string(),
+        args_digest: digest_bytes(b"ref-args"),
+        result_digest: digest_bytes(&result_json),
+        result_json: Some(result_json.clone()),
+    };
+    let req = w2("main", "2026-11-19T10:00:00Z", 1, 0);
+    let expected_events = match &req.draft.body {
+        DraftBody::Command(c) => c.events.clone(),
+        _ => panic!("not command"),
+    };
+    let hash = jr.append_idempotent(req, idem.clone()).unwrap();
+    let rec = jr.lookup_idempotency("main", "k-ref").unwrap().unwrap();
+    assert_eq!(rec.entry_hash, hash);
+    assert_eq!(rec.result_json, Some(result_json));
+    assert_eq!(jr.read_entry_events(&hash).unwrap(), Some(expected_events));
+    assert_eq!(jr.known_branch_names().unwrap(), vec!["main".to_string()]);
+    assert_eq!(jr.replay_branches().unwrap().head("main").map(|d| d.to_bytes()), Some(hash.0));
+}
+
+/// Removes the on-disk CAS payload blob file for entry `entry_hash`.
+fn delete_payload_blob_for_entry(root: &Path, entry_hash: &Digest) {
+    let (loc, _) = ProjectLocation::open(root, OpenMode::Read).unwrap();
+    let db = open_read(&loc).unwrap();
+    let digest_s: String = db
+        .connection()
+        .query_row(
+            "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = ?2",
+            [entry_hash.to_string().as_str(), ROLE_PAYLOAD],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let hex = digest_s.strip_prefix("sha256:").unwrap();
+    let path = root.join("blobs").join("sha256").join(&hex[..2]).join(&hex[2..4]).join(hex);
+    assert!(path.exists(), "expected payload blob at {}", path.display());
+    std::fs::remove_file(&path).unwrap();
+}
+
+/// Builds a human command request carrying `events` and optional `event_sources`.
+fn branch_cmd_req(
+    branch: &str,
+    cmd_id: &str,
+    events: Vec<CValue>,
+    event_sources: Vec<fid_journal::EventSource>,
+    utc: &str,
+) -> AppendRequest {
+    let mut req = w2(branch, utc, 1, 0);
+    req.draft.principal.kind = fid_journal::PrincipalKind::Human;
+    if let DraftBody::Command(c) = &mut req.draft.body {
+        c.id = cmd_id.to_string();
+        c.major = 1;
+        c.events = events;
+        c.event_sources = event_sources;
+    }
+    req
+}
+
+#[test]
+fn replay_branches_fails_closed_when_branch_control_payload_blob_is_missing() {
+    use fid_journal::branch::{
+        plan_agent_branch, plan_coediting, plan_protect, Actor, Branches, PROTECT_BRANCH, SET_BRANCH_COEDITING,
+    };
+    use fid_journal::EventSource;
+    use fid_types::Digest as StoreDigest;
+
+    // 1. Missing payload blob on a `journal.set_branch_coediting@1` revocation MUST fail closed
+    //    (never resurrecting revoked co-editing permissions).
+    {
+        let (_t, root, j) = new_journal("replay-coedit-missing");
+        let b0 = Branches::genesis(StoreDigest::from_bytes(GENESIS_PREV.0));
+        let ev_grant = plan_coediting(&b0, Actor::Human, "main", "s.test.1", true).unwrap().unwrap();
+        let grant_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_grant.body()),
+            ("type".to_string(), CValue::Str(ev_grant.type_id().to_string())),
+        ]));
+        let _h1 = j
+            .append(branch_cmd_req("main", SET_BRANCH_COEDITING, vec![grant_val], Vec::new(), "2026-11-19T10:00:00Z"))
+            .unwrap();
+        let b1 = j.replay_branches().unwrap();
+        assert!(b1.coediting("main").unwrap().iter().any(|s| s.as_str() == "s.test.1"));
+
+        let ev_revoke = plan_coediting(&b1, Actor::Human, "main", "s.test.1", false).unwrap().unwrap();
+        let revoke_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_revoke.body()),
+            ("type".to_string(), CValue::Str(ev_revoke.type_id().to_string())),
+        ]));
+        let h2 = j
+            .append(branch_cmd_req("main", SET_BRANCH_COEDITING, vec![revoke_val], Vec::new(), "2026-11-19T10:00:01Z"))
+            .unwrap();
+        assert!(!j.replay_branches().unwrap().coediting("main").unwrap().iter().any(|s| s.as_str() == "s.test.1"));
+        drop(j);
+
+        delete_payload_blob_for_entry(&root, &h2);
+        let j = reopen(&root);
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "missing_blob", "revocation blob deletion must fail closed: {err}");
+    }
+
+    // 2. Missing payload blob on `journal.protect_branch@1` MUST fail closed.
+    {
+        let (_t, root, j) = new_journal("replay-protect-missing");
+        let b0 = Branches::genesis(StoreDigest::from_bytes(GENESIS_PREV.0));
+        let ev_prot = plan_protect(&b0, Actor::Human, "main").unwrap().unwrap();
+        let prot_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_prot.body()),
+            ("type".to_string(), CValue::Str(ev_prot.type_id().to_string())),
+        ]));
+        let h1 = j
+            .append(branch_cmd_req("main", PROTECT_BRANCH, vec![prot_val], Vec::new(), "2026-11-19T10:00:00Z"))
+            .unwrap();
+        assert!(j.replay_branches().unwrap().get("main").unwrap().protected);
+        drop(j);
+
+        delete_payload_blob_for_entry(&root, &h1);
+        let j = reopen(&root);
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "missing_blob", "protect_branch blob deletion must fail closed: {err}");
+    }
+
+    // 3. Missing payload blob on an `EventSource::BusRoute` lazy agent branch creation MUST fail closed.
+    {
+        let (_t, root, j) = new_journal("replay-busroute-missing");
+        let h_main = j.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+        let b1 = j.replay_branches().unwrap();
+        let fork_from = StoreDigest::from_bytes(h_main.0);
+        let ev_create = plan_agent_branch(&b1, "claude", 1, fork_from, &|d| *d == fork_from).unwrap();
+        let create_val = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_create.body()),
+            ("type".to_string(), CValue::Str(ev_create.type_id().to_string())),
+        ]));
+        let mut req = branch_cmd_req(
+            "agent/claude/1",
+            "test.write",
+            vec![create_val],
+            vec![EventSource::BusRoute],
+            "2026-11-19T10:00:01Z",
+        );
+        req.draft.principal.kind = fid_journal::PrincipalKind::Agent;
+        let h2 = j.append(req).unwrap();
+        assert!(j.replay_branches().unwrap().get("agent/claude/1").is_some());
+        drop(j);
+
+        delete_payload_blob_for_entry(&root, &h2);
+        let j = reopen(&root);
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "missing_blob", "BusRoute blob deletion must fail closed: {err}");
+    }
+
+    // 4. Ordinary non-branch command entry with missing payload blob still allows detached replay
+    //    while updating the branch head from the verified header.
+    {
+        let (_t, root, j) = new_journal("replay-ordinary-detached");
+        let h1 = j.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+        drop(j);
+        delete_payload_blob_for_entry(&root, &h1);
+        let j = reopen(&root);
+        let replayed = j.replay_branches().unwrap();
+        assert_eq!(replayed.head("main").map(|d| d.to_bytes()), Some(h1.0));
+    }
+
+    // 5. Branch event envelope with an extra unknown top-level key fails closed with chain_invalid.
+    {
+        let (_t, _root, j) = new_journal("replay-extra-key");
+        let b0 = Branches::genesis(StoreDigest::from_bytes(GENESIS_PREV.0));
+        let ev_prot = plan_protect(&b0, Actor::Human, "main").unwrap().unwrap();
+        let bad_ev = CValue::Obj(BTreeMap::from([
+            ("body".to_string(), ev_prot.body()),
+            ("extra".to_string(), CValue::Bool(true)),
+            ("type".to_string(), CValue::Str(ev_prot.type_id().to_string())),
+        ]));
+        j.append(branch_cmd_req("main", PROTECT_BRANCH, vec![bad_ev], Vec::new(), "2026-11-19T10:00:00Z")).unwrap();
+        let err = j.replay_branches().unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "extra envelope key must fail closed: {err}");
+    }
+}
+
+#[test]
+fn idempotency_rejects_cross_branch_tamper_non_canonical_result_non_command_and_batch_dup() {
+    use fid_canon::digest_bytes;
+    use fid_journal::{idempotency_no_result_digest, HeadMove, IdempotencyWrite, MAX_IDEMPOTENCY_RESULT_BYTES};
+    use fid_store::Store;
+
+    let (_t, root, j) = new_journal("idem-hardening");
+    let args = digest_bytes(b"args-hardening");
+
+    // 1. Non-Command draft rejected by append_idempotent with schema.
+    let mut non_cmd = w2("main", "2026-11-19T10:00:00Z", 1, 0);
+    non_cmd.draft.body = DraftBody::HeadMove(HeadMove { from: GENESIS_PREV, to: GENESIS_PREV });
+    let idem_none = IdempotencyWrite {
+        key: "k-noncmd".to_string(),
+        args_digest: args,
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    assert_eq!(j.append_idempotent(non_cmd, idem_none).unwrap_err().code(), "schema");
+
+    // 2. Non-JSON, sentinel-string ("fid:no_result"), and non-canonical RFC 8785 result_json
+    //    all rejected by precheck with schema.
+    for (k, bytes, dg) in [
+        ("k-sentinel", b"fid:no_result".to_vec(), idempotency_no_result_digest()),
+        ("k-notjson", b"not json".to_vec(), digest_bytes(b"not json")),
+        ("k-noncanon", b"{ \"a\" : 1 }".to_vec(), digest_bytes(b"{ \"a\" : 1 }")),
+        ("k-unsorted", b"{\"b\":1,\"a\":2}".to_vec(), digest_bytes(b"{\"b\":1,\"a\":2}")),
+    ] {
+        let bad =
+            IdempotencyWrite { key: k.to_string(), args_digest: args, result_digest: dg, result_json: Some(bytes) };
+        assert_eq!(
+            j.append_idempotent(w2("main", "2026-11-19T10:00:00Z", 1, 0), bad).unwrap_err().code(),
+            "schema",
+            "{k} must be rejected"
+        );
+    }
+
+    // 3. Commit valid idempotent entries on `main` and `agent/claude/1`.
+    let res_ok = b"{\"a\":1}".to_vec();
+    let h_main = j
+        .append_idempotent(
+            w2("main", "2026-11-19T10:00:00Z", 1, 0),
+            IdempotencyWrite {
+                key: "k-main".to_string(),
+                args_digest: args,
+                result_digest: digest_bytes(&res_ok),
+                result_json: Some(res_ok.clone()),
+            },
+        )
+        .unwrap();
+    let h_agent = j
+        .append_idempotent(
+            w2("agent/claude/1", "2026-11-19T10:00:01Z", 2, 0),
+            IdempotencyWrite {
+                key: "k-agent".to_string(),
+                args_digest: args,
+                result_digest: idempotency_no_result_digest(),
+                result_json: None,
+            },
+        )
+        .unwrap();
+
+    // MISS on a non-empty `idempotency` table returns Ok(None) cleanly (fast Step-A path).
+    assert_eq!(j.lookup_idempotency("main", "k-does-not-exist").unwrap(), None);
+    assert_eq!(j.lookup_idempotency("agent/claude/1", "k-main").unwrap(), None);
+    assert_eq!(j.lookup_idempotency("main", "k-main").unwrap().unwrap().entry_hash, h_main);
+
+    // Branch-scoped read_entry_events_on_branch rejects mismatched branch with chain_invalid.
+    assert!(j.read_entry_events_on_branch("agent/claude/1", &h_agent).unwrap().is_some());
+    assert_eq!(j.read_entry_events_on_branch("main", &h_agent).unwrap_err().code(), "chain_invalid");
+    drop(j);
+
+    // 4. Cross-branch tamper: UPDATE idempotency SET entry_hash = h_agent on ('main', 'k-main')
+    //    must fail closed with chain_invalid in BOTH Journal and borrowed JournalRef.
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET entry_hash = ?1 WHERE branch = 'main' AND key = 'k-main'",
+                [h_agent.to_string().as_str()],
+            )
+            .unwrap();
+    }
+    let j = reopen(&root);
+    assert_eq!(j.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
+    drop(j);
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let store = Store::open_locked(loc, lock.unwrap()).unwrap();
+        let jr = Journal::on_store_with_clock(&store, STREAM, Arc::new(FixedClock(TEST_NOW))).unwrap();
+        assert_eq!(jr.lookup_idempotency("main", "k-missing-ref").unwrap(), None);
+        assert_eq!(jr.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
+    }
+
+    // 5. Tampering result_json to non-canonical JSON WITH matching forged result_digest also fails closed.
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        let noncanon = b"{ \"a\" : 1 }";
+        let forged_dg = digest_bytes(noncanon).to_string();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                 WHERE branch = 'main' AND key = 'k-main'",
+                (h_main.to_string().as_str(), noncanon.as_slice(), forged_dg.as_str()),
+            )
+            .unwrap();
+    }
+    let j = reopen(&root);
+    assert_eq!(j.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
+    drop(j);
+
+    // 5b. SQLite 3.54.1 `octet_length`/`typeof` tamper guards:
+    //     - oversized BLOB (`MAX_IDEMPOTENCY_RESULT_BYTES + 1`)
+    //     - oversized multibyte UTF-8 TEXT (`500_000 × '😀'` = 2_000_000 bytes, `length` = 500_000)
+    //     - oversized embedded-NUL TEXT (`"{\"a\":1}\0"` + 2_000_000 `'x'`, `length` = 7)
+    //     - tampered small TEXT (`"{\"a\":1}"` with forged matching `result_digest`)
+    //     - tampered INTEGER (`42` with forged matching `result_digest`)
+    //     ALL must fail closed with `chain_invalid` (never `append_failed`).
+    {
+        let oversized_blob = vec![b'x'; MAX_IDEMPOTENCY_RESULT_BYTES + 1];
+        let oversized_blob_dg = digest_bytes(&oversized_blob).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), oversized_blob.as_slice(), oversized_blob_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "oversized BLOB must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("exceeds size bound"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let multibyte_text = "😀".repeat(500_000);
+        assert_eq!(multibyte_text.len(), 2_000_000);
+        let multibyte_dg = digest_bytes(multibyte_text.as_bytes()).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), multibyte_text.as_str(), multibyte_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "oversized multibyte TEXT must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("exceeds size bound"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let mut nul_text = String::with_capacity(8 + 2_000_000);
+        nul_text.push_str("{\"a\":1}\0");
+        nul_text.extend(std::iter::repeat_n('x', 2_000_000));
+        let nul_dg = digest_bytes(nul_text.as_bytes()).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), nul_text.as_str(), nul_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "oversized embedded-NUL TEXT must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("exceeds size bound"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let small_text = "{\"a\":1}";
+        let small_dg = digest_bytes(small_text.as_bytes()).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), small_text, small_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "tampered small TEXT must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("must be a BLOB or NULL"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let int_dg = digest_bytes(b"42").to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), 42_i64, int_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "tampered INTEGER must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("must be a BLOB or NULL"), "unexpected error: {err}");
+        drop(j);
+    }
+
+    // 6. Intra-batch concurrent `batch_idem` duplicate rejection without poisoning.
+    let (_t2, root2, j2) = new_journal("idem-batch-dup");
+    let j2 = Arc::new(j2);
+    let (leader_paused_tx, leader_paused_rx) = std::sync::mpsc::channel::<()>();
+    let (leader_go_tx, leader_go_rx) = std::sync::mpsc::channel::<()>();
+    let prechecked_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let paused_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let leader_paused_tx = Mutex::new(leader_paused_tx);
+        let leader_go_rx = Mutex::new(leader_go_rx);
+        let prechecked_count = Arc::clone(&prechecked_count);
+        let paused_once = Arc::clone(&paused_once);
+        j2.set_fault_hook(Some(Arc::new(move |q: CrashPoint| {
+            if q == CrashPoint::BatchTaken && !paused_once.swap(true, AtomicOrdering::SeqCst) {
+                leader_paused_tx.lock().unwrap().send(()).unwrap();
+                leader_go_rx.lock().unwrap().recv().unwrap();
+            } else if q == CrashPoint::Prechecked {
+                prechecked_count.fetch_add(1, AtomicOrdering::SeqCst);
+            }
+            true
+        })));
+    }
+
+    // Leader takes batch #1 and pauses at BatchTaken while holding q.leader = true.
+    let t_leader = {
+        let j2 = Arc::clone(&j2);
+        std::thread::spawn(move || j2.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)))
+    };
+    leader_paused_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // Two concurrent workers enqueue the exact same (branch, key) into q.waiting so they coalesce
+    // into batch #2 inside a single transaction.
+    let make_idem = || IdempotencyWrite {
+        key: "k-batch-dup".to_string(),
+        args_digest: digest_bytes(b"same-batch-args"),
+        result_digest: idempotency_no_result_digest(),
+        result_json: None,
+    };
+    let t_a = {
+        let j2 = Arc::clone(&j2);
+        std::thread::spawn(move || j2.append_idempotent(w2("main", "2026-11-19T10:00:01Z", 2, 0), make_idem()))
+    };
+    let t_b = {
+        let j2 = Arc::clone(&j2);
+        std::thread::spawn(move || j2.append_idempotent(w2("main", "2026-11-19T10:00:01Z", 3, 0), make_idem()))
+    };
+
+    // Wait until both duplicate calls have passed precheck and entered q.waiting.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while prechecked_count.load(AtomicOrdering::SeqCst) < 3 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    leader_go_tx.send(()).unwrap();
+
+    t_leader.join().unwrap().unwrap();
+    let res_a = t_a.join().unwrap();
+    let res_b = t_b.join().unwrap();
+    let (ok_hash, err) = match (res_a, res_b) {
+        (Ok(h), Err(e)) | (Err(e), Ok(h)) => (h, e),
+        other => panic!("expected exactly one Ok and one Err(schema), got {other:?}"),
+    };
+    assert_eq!(err.code(), "schema", "duplicate batch key must fail with schema: {err}");
+    assert!(
+        err.to_string().contains("already staged on branch"),
+        "expected intra-batch batch_idem rejection, got: {err}"
+    );
+    assert!(!j2.is_poisoned(), "intra-batch duplicate must NOT poison the journal");
+    assert_eq!(j2.lookup_idempotency("main", "k-batch-dup").unwrap().unwrap().entry_hash, ok_hash);
+    // Subsequent append continues cleanly.
+    j2.set_fault_hook(None);
+    j2.append(w2("main", "2026-11-19T10:00:02Z", 4, 0)).unwrap();
+    assert_eq!(verify_chain(&root2).len(), 3);
+}
