@@ -42,9 +42,10 @@
 //!    namespace or loops more than [`MAX_LINK_HOPS`] times gives `outside_root`. The resolved
 //!    file (read) or folder (write) is then canonicalised by the OS and checked again, on
 //!    canonical components, to lie below the canonical root. A file to read with more than one
-//!    hard link gives `outside_root` (Unix `st_nlink`, Windows `nNumberOfLinks` from the open
-//!    handle): a hard link may share its data with a file outside the root and cannot be told
-//!    apart by path.
+//!    hard link gives `outside_root` (Unix `st_nlink`, Windows `nNumberOfLinks`): a hard link
+//!    may share its data with a file outside the root and cannot be told apart by path. The
+//!    count is not taken from the open handle alone, because a planted link can be removed
+//!    again right after the open (see `open_checked`).
 //! 6. **Existence**: a file to read must exist (`precondition/false`) and be a regular file
 //!    (`bad_handle` otherwise). For `write_root` the parent folder must exist
 //!    (`precondition/false`) and the target must not (`would_overwrite`, REQ-005); a link of
@@ -59,7 +60,8 @@
 //! component is opened without following links (`O_NOFOLLOW` on Unix,
 //! `FILE_FLAG_OPEN_REPARSE_POINT` on Windows, where an opened reparse point is then refused),
 //! so the name whose extension was checked is the file that is opened; the opened file is
-//! re-checked (regular file, one hard link). `create_new` creates with `O_EXCL` /
+//! re-checked (regular file, one hard link, and on Unix still the file its name stands for:
+//! see `open_checked`). `create_new` creates with `O_EXCL` /
 //! `CREATE_NEW`, so a file or link that appears between resolution and open is never
 //! overwritten (`would_overwrite`).
 //!
@@ -69,6 +71,30 @@
 //! extension rule still hold). On Windows, files that are reparse points for other reasons
 //! (cloud placeholders, deduplicated files) are refused (fail closed). Crash-safe writes are
 //! `CORE.STO`'s job.
+//!
+//! The hard-link rule is confirmed at open as `open_checked` describes, and that confirmation
+//! has limits. On Linux it holds against a name that is added, removed, renamed or replaced in
+//! the file's folder, however fast. It can still be deceived when the entry is moved to
+//! another folder after the open and removed there, that removal is still under way through
+//! the whole confirmation, and the two folders trade names twice, in step with the policy's
+//! three reads of them. It also relies on the local kernel taking part in every change, which
+//! a network file system does not promise. And it refuses what it cannot confirm, harmless or
+//! not: a file whose absolute path is 4,096 bytes or longer, which the kernel does not give
+//! back, and a file whose own name ends in ` (deleted)`. On other Unix systems, and on Linux without a
+//! `/proc` file system, the rule is only narrowed: a process that adds and removes the link in
+//! a tight loop can get the outside file returned now and then (on Linux with only that
+//! fallback, 1 to 3 opens in 100,000 on ext4; not measured on other systems). The spec node's
+//! Design has the measurements.
+//!
+//! **Read-only folder targets** (REQ-012 to REQ-028, decision D-058; submodule `read_folder`).
+//! A command that reads a folder which is not a project resolves it with
+//! [`resolve_read_folder`] and calls [`FolderTarget::open_read`]: import roots only, decided
+//! before any file-system call, and no link followed at the last component. The [`ReadFolder`]
+//! it returns holds the opened folder itself as the capability. It lists the folder's entries
+//! under a bound, with names and kinds read without following a link, and opens a member by one
+//! handle-safe name with the checked open described above. [`resolve_root_folders`] gives a
+//! command that takes a root ID the direct child folders of an import root. None of these
+//! returns a path the policy derived.
 //!
 //! A human's raw path must be absolute. It follows links (the person chose it), but the
 //! extension list and the no-overwrite rule still apply. Determinism D0 given the file-system
@@ -89,6 +115,12 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 use unicode_normalization::is_nfc;
+
+mod read_folder;
+
+pub use read_folder::{
+    resolve_root_folders, EntryKind, FolderEntry, FolderListing, ReadFolder, RootFolders, MAX_FOLDER_ENTRIES,
+};
 
 /// The handle scheme.
 pub const HANDLE_PREFIX: &str = "root:";
@@ -145,6 +177,56 @@ fid_store::fid_settings! {
         scopes: [Machine],
         admin: true,
     }
+}
+
+// ------------------------------------------------------------------ test seam
+
+/// A seam for this crate's tests: a callback that runs at named points of the checked opens, so
+/// a test can change the file system between a check and the open it guards, which is where
+/// the open-time checks earn their keep. It exists only under `cfg(test)` or the feature
+/// `fs-test-hooks`, which only `[dev-dependencies]` may enable (`tests/test_hooks.rs` fails
+/// otherwise); a build without it has no trace of the seam.
+#[cfg(any(test, feature = "fs-test-hooks"))]
+#[doc(hidden)]
+pub mod test_hooks {
+    use std::cell::RefCell;
+
+    /// A callback given the name of each point reached.
+    pub type Hook = Box<dyn FnMut(&'static str)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Installs `hook` for the calling thread; `None` removes it. The points are
+    /// `file:checked` (a member or file passed its check and is about to be opened),
+    /// `file:opened` (it is open and nothing about the open file has been read yet) and
+    /// `folder:checked` (a folder passed its check and is about to be opened).
+    pub fn set(hook: Option<Hook>) {
+        HOOK.with(|slot| *slot.borrow_mut() = hook);
+    }
+
+    pub(super) fn reach(point: &'static str) {
+        // The hook is taken out while it runs, so a hook that opens through the policy itself
+        // does not run again inside its own call.
+        let taken = HOOK.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = taken {
+            hook(point);
+            HOOK.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(hook);
+                }
+            });
+        }
+    }
+}
+
+/// A named point of a checked open (see `test_hooks`). Does nothing outside test builds.
+#[inline]
+fn reach(_point: &'static str) {
+    #[cfg(any(test, feature = "fs-test-hooks"))]
+    test_hooks::reach(_point);
 }
 
 // ------------------------------------------------------------------ errors
@@ -798,18 +880,83 @@ impl ResolvedPath {
     }
 }
 
+/// How often [`open_checked`] looks at the name again after the open where it cannot ask about
+/// the opened file's own directory entry.
+#[cfg(unix)]
+const LINK_RECHECKS: usize = 8;
+
+/// `FILE_SHARE_READ | FILE_SHARE_WRITE`: no delete sharing.
+#[cfg(windows)]
+const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+
+#[cfg(unix)]
+fn changed() -> BusError {
+    outside("the file changed while it was opened")
+}
+
+/// Linux: the open could not be confirmed, so it is refused (fail closed).
+#[cfg(target_os = "linux")]
+fn unconfirmed() -> BusError {
+    outside("the opened file's name could not be confirmed")
+}
+
 /// Opens `rel` below `dir` for reading: a regular file, not followed if it is a link
 /// (`O_NOFOLLOW` on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` on Windows, then refused if the opened
-/// file is a reparse point), so the name whose extension was checked is the file opened. With
-/// `root_bound`, a file with more than one hard link is refused (`outside_root`).
+/// file is a reparse point), so the name whose extension was checked is the file opened.
+///
+/// The folder that holds the name is opened once, and the look at the name, the open and the
+/// confirmation below all go through that one folder handle.
+///
+/// With `root_bound`, a file with more than one hard link is refused (`outside_root`, REQ-020).
+/// The link count on the open handle alone would not do: whoever planted the link can remove
+/// the name again right after the open, and the handle, still on the outside file, then
+/// reports one link. A second look at the name does not settle it either: one status call
+/// reads the name's file first and that file's link count afterwards, and a link removed in
+/// between is reported as "this file, one link". So the name must show a regular file with at
+/// most one link before the open, the handle must show that same file with one link after it,
+/// and then:
+///
+/// - **Linux:** the kernel removes or replaces a name under the lock of the name's folder, and
+///   what a process can see of that changes in two steps: the link count a status call reports
+///   goes down first, and the kernel's own record of the directory entry (its name cache) is
+///   marked as removed afterwards. In between, the name still leads to the file while the
+///   count already says one. After the handle reported one link, the policy therefore waits on that lock for
+///   a change under way to finish (it reads from the folder, or, in a folder it may search but
+///   not read, looks up a name that nothing asked for before), and then reads back, from
+///   `/proc/self/fd`, the entry the file was opened through: it must still read as that name
+///   in that folder. A removed or replaced entry reads as `<name> (deleted)` and stays that
+///   way, so an entry that is still in place had not lost its link when the count was read,
+///   and the one link was the opened name. Whatever cannot be confirmed is refused: a name
+///   that itself ends in ` (deleted)`, a folder that can be neither read nor searched, and a
+///   file whose absolute path the kernel does not give back because it is 4,096 bytes or
+///   longer, whether someone moved it there or it always lay there. Only without a `/proc`
+///   file system does Linux fall back to the next item. The module documentation says what
+///   this does not cover.
+/// - **Other Unix systems:** the name is looked at [`LINK_RECHECKS`] more times, each time
+///   after a read of the folder, and must show the opened file with one link every time. This
+///   narrows the gap and does not close it.
+/// - **Windows:** the file is opened without delete sharing, so while the handle is open no
+///   name of the file can be removed; one link on the handle then means the opened name is the
+///   only one.
 pub(crate) fn open_checked(dir: &Dir, rel: &Path, root_bound: bool) -> Result<File, BusError> {
-    let meta = dir.symlink_metadata(rel).map_err(|e| io_refusal(&e))?;
-    if meta.file_type().is_symlink() {
+    let name = Path::new(rel.file_name().ok_or_else(|| bad_handle("the handle does not name a file"))?);
+    let parent = match rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+        Some(p) => Some(dir.open_dir(p).map_err(|e| io_refusal(&e))?),
+        None => None,
+    };
+    let holder = parent.as_ref().unwrap_or(dir);
+    let before = holder.symlink_metadata(name).map_err(|e| io_refusal(&e))?;
+    if before.file_type().is_symlink() {
         return Err(outside("the file is a link"));
     }
-    if !meta.is_file() {
+    if !before.is_file() {
         return Err(bad_handle("the handle does not name a regular file"));
     }
+    #[cfg(unix)]
+    if root_bound && cap_std::fs::MetadataExt::nlink(&before) > 1 {
+        return Err(outside("the file has more than one hard link"));
+    }
+    reach("file:checked");
     let mut opts = cap_std::fs::OpenOptions::new();
     opts.read(true);
     OpenOptionsFollowExt::follow(&mut opts, FollowSymlinks::No);
@@ -819,11 +966,17 @@ pub(crate) fn open_checked(dir: &Dir, rel: &Path, root_bound: bool) -> Result<Fi
         // Never block on a FIFO swapped in after the check; never adopt a terminal.
         opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
     }
-    let file = match dir.open_with(rel, &opts) {
+    #[cfg(windows)]
+    if root_bound {
+        use cap_std::fs::OpenOptionsExt;
+        opts.share_mode(SHARE_READ_WRITE);
+    }
+    let file = match holder.open_with(name, &opts) {
         Ok(f) => f.into_std(),
         Err(e) if is_link_refusal(&e) => return Err(outside("the file became a link")),
         Err(e) => return Err(io_refusal(&e)),
     };
+    reach("file:opened");
     let meta = file.metadata().map_err(|e| storage(&e))?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err(outside("the opened file is not a plain regular file"));
@@ -835,16 +988,145 @@ pub(crate) fn open_checked(dir: &Dir, rel: &Path, root_bound: bool) -> Result<Fi
     if root_bound && links.count > 1 {
         return Err(outside("the file has more than one hard link"));
     }
+    #[cfg(unix)]
+    if root_bound {
+        confirm_single_link(holder, name, &before, &file, &meta)?;
+    }
     Ok(file)
 }
 
-/// `ELOOP` (or FreeBSD/NetBSD's `EMLINK`) from an `O_NOFOLLOW` open of a link.
+/// Unix: confirms that the opened file's one link is the name it was opened through in
+/// `holder` (see [`open_checked`]).
+#[cfg(unix)]
+fn confirm_single_link(
+    holder: &Dir,
+    name: &Path,
+    before: &cap_std::fs::Metadata,
+    file: &File,
+    opened: &std::fs::Metadata,
+) -> Result<(), BusError> {
+    use cap_std::fs::MetadataExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let id = (opened.dev(), opened.ino());
+    if (before.dev(), before.ino()) != id {
+        return Err(changed());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // A removed entry of the name without this ending would read back as this name.
+        if name.as_os_str().as_encoded_bytes().ends_with(DELETED_MARK) {
+            return Err(unconfirmed());
+        }
+        if !wait_for_folder(holder) {
+            return Err(unconfirmed());
+        }
+        match opened_entry(holder, file, name.as_os_str()) {
+            OpenedEntry::InPlace => return Ok(()),
+            OpenedEntry::Changed => return Err(changed()),
+            OpenedEntry::TooLong => {
+                return Err(outside("the file's path is too long for the system to confirm its name"));
+            }
+            OpenedEntry::Unreadable => return Err(unconfirmed()),
+            OpenedEntry::NoProc => {}
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = file;
+    for _ in 0..LINK_RECHECKS {
+        wait_for_folder(holder);
+        let now = holder.symlink_metadata(name).map_err(|_| changed())?;
+        if (now.dev(), now.ino()) != id || now.nlink() != 1 || !now.is_file() {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}
+
+/// Waits for a removal or a rename of an entry of `holder` that is under way to finish. On
+/// Linux the kernel holds the folder's lock across such a change, and both a read of the
+/// folder and the lookup of a name that is not in the kernel's name cache take that lock. The
+/// lookup is the second choice, for a folder that may be searched but not read, because every
+/// such lookup leaves an entry in that cache. False if neither could be done.
+#[cfg(unix)]
+fn wait_for_folder(holder: &Dir) -> bool {
+    use std::hash::{BuildHasher, Hasher};
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Ok(mut entries) = holder.entries() {
+        if !matches!(entries.next(), Some(Err(_))) {
+            return true;
+        }
+    }
+    // A name nothing asked for before: a counter and the process ID under a random key.
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    h.write_u32(std::process::id());
+    let unasked = format!(".fid-wait-{:016x}", h.finish());
+    matches!(holder.symlink_metadata(unasked), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// How the kernel marks the path of a directory entry that was removed.
+#[cfg(target_os = "linux")]
+const DELETED_MARK: &[u8] = b" (deleted)";
+
+/// Linux: what `/proc/self/fd` says about the directory entry a file was opened through.
+#[cfg(target_os = "linux")]
+enum OpenedEntry {
+    /// It still reads as the name, in the folder.
+    InPlace,
+    /// It was removed or replaced (`<name> (deleted)`), renamed, or moved to another folder.
+    Changed,
+    /// `/proc` is there, but gives back no path of 4,096 bytes or more.
+    TooLong,
+    /// `/proc` is there, but a path could not be read from it for another reason.
+    Unreadable,
+    /// There is no `/proc` file system to ask.
+    NoProc,
+}
+
+/// Linux: reads back the directory entry `file` was opened through and compares it with
+/// `name` in `holder`.
+#[cfg(target_os = "linux")]
+fn opened_entry(holder: &Dir, file: &File, name: &OsStr) -> OpenedEntry {
+    use std::os::fd::AsRawFd;
+    let path_of = |fd: i32| std::fs::read_link(format!("/proc/self/fd/{fd}"));
+    let unread = |e: &io::Error| match e.raw_os_error() {
+        Some(libc::ENAMETOOLONG) => OpenedEntry::TooLong,
+        _ => OpenedEntry::Unreadable,
+    };
+    let folder = match path_of(holder.as_raw_fd()) {
+        Ok(p) => p,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return OpenedEntry::NoProc,
+        Err(e) => return unread(&e),
+    };
+    // The folder is read again after the entry: a folder that was renamed in between, so that
+    // another folder could stand under its path for a moment, does not read the same twice.
+    let entry = match path_of(file.as_raw_fd()) {
+        Ok(p) => p,
+        Err(e) => return unread(&e),
+    };
+    let folder_again = match path_of(holder.as_raw_fd()) {
+        Ok(p) => p,
+        Err(e) => return unread(&e),
+    };
+    if folder == folder_again && entry.parent() == Some(folder.as_path()) && entry.file_name() == Some(name) {
+        OpenedEntry::InPlace
+    } else {
+        OpenedEntry::Changed
+    }
+}
+
+/// A no-follow open that met a link: `ELOOP` (or FreeBSD/NetBSD's `EMLINK`) on Unix,
+/// `ERROR_STOPPED_ON_SYMLINK` on Windows.
 fn is_link_refusal(e: &io::Error) -> bool {
     #[cfg(unix)]
     {
         matches!(e.raw_os_error(), Some(c) if c == libc::ELOOP || c == libc::EMLINK)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        e.raw_os_error() == Some(681)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = e;
         false
@@ -918,9 +1200,7 @@ pub fn resolve(
     }
     check_extension(handle.rel.file_name(), &allowed, Some(root))?;
 
-    let canon = std::fs::canonicalize(&root.path).map_err(|_| missing("the approved root is not available"))?;
-    let root_key = path_key(&canon).ok_or_else(|| missing("the approved root is not an absolute local path"))?;
-    let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| storage(&e))?;
+    let (canon, root_key, dir) = open_root(root)?;
     let segs = handle.rel.segments();
     match access {
         Access::Read => {
@@ -1192,12 +1472,15 @@ enum FolderUse {
     Write,
     /// An existing project folder to open (`open_project`; import or export root, REQ-011).
     Open,
+    /// An existing folder to read that need not be a project (`open_read`; import root only).
+    Read,
 }
 
-/// A folder target that passed the checks of [`resolve_folder`] (REQ-007 to REQ-011). Only
-/// this module builds one. It holds the canonical root folder (or, for a human's raw path, the
-/// canonical parent folder) open as a capability and the link-free path of the folder below it.
-/// It implements no `Display`; its `Debug` shows the handle only (REQ-010).
+/// A folder target that passed the checks of [`resolve_folder`] or [`resolve_read_folder`]
+/// (REQ-007 to REQ-013). Only this module builds one. It holds the canonical root folder (or,
+/// for a human's raw path, the canonical parent folder) open as a capability and the link-free
+/// path of the folder below it. It implements no `Display`; its `Debug` shows the handle only
+/// (REQ-010).
 pub struct FolderTarget {
     dir: Dir,
     canon: PathBuf,
@@ -1205,12 +1488,15 @@ pub struct FolderTarget {
     rel: PathBuf,
     handle: String,
     folder_use: FolderUse,
-    read_only: bool,
+    /// The kind of the approved root the handle names; `None` for a human's raw path.
+    root_kind: Option<RootKind>,
+    /// That root's own extension list, if it has one.
+    root_exts: Option<BTreeSet<Ext>>,
 }
 
 impl fmt::Debug for FolderTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FolderTarget").field("handle", &self.handle).field("read_only", &self.read_only).finish()
+        f.debug_struct("FolderTarget").field("handle", &self.handle).field("read_only", &self.is_read_only()).finish()
     }
 }
 
@@ -1331,14 +1617,84 @@ fn dir_id(d: &Dir) -> Result<FolderId, BusError> {
     FolderId::of(&file).map_err(|e| storage(&e))
 }
 
-/// Refuses a link or other reparse point at `rel` below `dir` (`outside_root`, wherever it
-/// points: REQ-008, AC-6). `Ok(false)` if nothing is there, `Ok(true)` for a plain entry.
-fn plain_entry(dir: &Dir, rel: &Path) -> Result<bool, BusError> {
+/// What is at `rel` below `dir`, looked at without following a link; `None` if nothing is
+/// there. A link or other reparse point is refused (`outside_root`, wherever it points:
+/// REQ-008, AC-6).
+fn entry_state(dir: &Dir, rel: &Path) -> Result<Option<cap_std::fs::Metadata>, BusError> {
     match dir.symlink_metadata(rel) {
         Ok(m) if m.file_type().is_symlink() => Err(outside("the target is a link")),
-        Ok(_) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io_refusal(&e)),
+    }
+}
+
+/// [`entry_state`] as a yes or no: `Ok(false)` if nothing is there, `Ok(true)` for a plain
+/// entry, `outside_root` for a link.
+fn plain_entry(dir: &Dir, rel: &Path) -> Result<bool, BusError> {
+    entry_state(dir, rel).map(|found| found.is_some())
+}
+
+/// Windows: refuses a folder held open that is a reparse point (`outside_root`). Elsewhere
+/// there is nothing to check: a link is refused before and at the open.
+fn refuse_reparse_point(d: &Dir) -> Result<(), BusError> {
+    #[cfg(windows)]
+    {
+        let file = d.try_clone().map_err(|e| storage(&e))?.into_std_file();
+        if handle_info(&file)?.reparse_point {
+            return Err(outside("the folder is a reparse point"));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = d;
+    Ok(())
+}
+
+/// Opens the existing folder `rel` below `dir` without following a link at the last component
+/// (REQ-009, REQ-013): a link or other reparse point there is `outside_root`, a missing entry
+/// `precondition/false`, and anything that is not a folder `bad_handle`. An entry that stops
+/// being a plain folder between the check and the open is `outside_root`.
+fn open_plain_folder(dir: &Dir, rel: &Path) -> Result<Dir, BusError> {
+    match entry_state(dir, rel)? {
+        None => return Err(missing("the folder does not exist")),
+        Some(found) if !found.is_dir() => return Err(bad_handle("the handle does not name a folder")),
+        Some(_) => {}
+    }
+    reach("folder:checked");
+    let opened = dir.open_dir_nofollow(rel).map_err(|e| {
+        // It was a plain folder a moment ago. Linux answers a no-follow folder open of a link
+        // with "not a directory", so that error means a swap as well: an escape, never a
+        // storage fault. 267 is Windows' `ERROR_DIRECTORY`, whatever kind it is given.
+        if is_link_refusal(&e)
+            || e.kind() == io::ErrorKind::NotADirectory
+            || (cfg!(windows) && e.raw_os_error() == Some(267))
+        {
+            outside("the folder changed while it was opened")
+        } else {
+            io_refusal(&e)
+        }
+    })?;
+    refuse_reparse_point(&opened)?;
+    Ok(opened)
+}
+
+/// The canonical folder of an approved root, its comparison key, and that folder held open as
+/// a capability.
+fn open_root(root: &Root) -> Result<(PathBuf, Vec<KeyPart>, Dir), BusError> {
+    let canon = std::fs::canonicalize(&root.path).map_err(|_| missing("the approved root is not available"))?;
+    let root_key = path_key(&canon).ok_or_else(|| missing("the approved root is not an absolute local path"))?;
+    let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| storage(&e))?;
+    Ok((canon, root_key, dir))
+}
+
+/// The OS's canonical path of the folder `rel` below the canonical root, checked to lie
+/// strictly below it: the second, independent containment check of a resolved folder.
+fn canonical_below(canon: &Path, rel: &Path, root_key: &[KeyPart]) -> Result<PathBuf, BusError> {
+    let full = std::fs::canonicalize(canon.join(rel)).map_err(|e| io_refusal(&e))?;
+    if strictly_below(&full, root_key) {
+        Ok(full)
+    } else {
+        Err(outside("the folder resolves outside its approved root"))
     }
 }
 
@@ -1369,8 +1725,9 @@ fn folder_param(def: &CommandDef, param: &str) -> Result<(), BusError> {
 /// (REQ-007): the raw-path, lexical, root-kind and containment rules of [`resolve`], with no
 /// link followed out of the root and no extension rule. A `write_root` command resolves a
 /// folder to create or a copy target in an export root; a `read_root` command resolves an
-/// existing project folder in an import root (read-only, REQ-011) or an export root. A last
-/// component starting `.fid-copy-` is `bad_handle`.
+/// existing project folder, for [`FolderTarget::open_project`], in an import root (read-only,
+/// REQ-011) or an export root. A segment starting `.fid-copy-` is `bad_handle`. A folder that
+/// is read without being a project is resolved with [`resolve_read_folder`].
 ///
 /// Errors: `policy` with reason `raw_path_refused`, `bad_handle`, `bad_root`, `outside_root` or
 /// `would_overwrite`; `precondition/false` for a missing folder or parent; `internal/storage`;
@@ -1382,31 +1739,71 @@ pub fn resolve_folder(
     value: &str,
     roots: &Roots,
 ) -> Result<FolderTarget, BusError> {
-    folder_param(def, param)?;
     let folder_use = match def.fs_effect {
         FsEffect::WriteRoot => FolderUse::Write,
         FsEffect::ReadRoot => FolderUse::Open,
         FsEffect::None => return Err(policy(PolicyReason::BadRoot, "the command declares no file effect")),
     };
+    resolve_folder_for(principal, def, param, value, roots, folder_use)
+}
+
+/// Resolves the value of the `path_like` parameter `param` of `def` as an existing folder to
+/// read, for [`FolderTarget::open_read`] (REQ-012, REQ-013). The folder need not be a project.
+/// The rules of [`resolve_folder`] apply, with these differences:
+///
+/// - **Root kind:** import roots only. An export root is `bad_root`, decided from the handle
+///   and the roots alone, before any file-system call, so a refusal says nothing about what an
+///   export root holds.
+/// - **Declared effect:** the command must declare a file effect, `read_root` or `write_root`.
+///   A `write_root` command may read a folder while it writes another (a command that builds a
+///   project from a template, for one). The root's kind, not the command's effect, decides
+///   that the folder is only read.
+/// - **Kind of entry:** the handle must name a folder (`bad_handle` for a file).
+///
+/// Errors: `policy` with reason `raw_path_refused`, `bad_handle`, `bad_root` or `outside_root`;
+/// `precondition/false` for a missing folder; `internal/storage`;
+/// `internal/invariant_violated` for a parameter that is not a folder parameter of `def`.
+pub fn resolve_read_folder(
+    principal: &Principal,
+    def: &CommandDef,
+    param: &str,
+    value: &str,
+    roots: &Roots,
+) -> Result<FolderTarget, BusError> {
+    if def.fs_effect == FsEffect::None {
+        return Err(policy(PolicyReason::BadRoot, "the command declares no file effect"));
+    }
+    resolve_folder_for(principal, def, param, value, roots, FolderUse::Read)
+}
+
+/// The resolution behind [`resolve_folder`] and [`resolve_read_folder`].
+fn resolve_folder_for(
+    principal: &Principal,
+    def: &CommandDef,
+    param: &str,
+    value: &str,
+    roots: &Roots,
+    folder_use: FolderUse,
+) -> Result<FolderTarget, BusError> {
+    folder_param(def, param)?;
     let kind = principal.kind();
-    let (dir, canon, root_key, rel, read_only) = if is_handle(value) {
+    let (dir, canon, root_key, rel, root_kind, root_exts) = if is_handle(value) {
         let handle = FileHandle::parse(value)?;
         if handle.rel.segments().iter().any(|s| is_copy_name(s)) {
             return Err(bad_handle("the name is reserved for a copy in progress"));
         }
         let root =
             roots.get(&handle.root).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
-        let read_only = match (folder_use, root.kind) {
-            (FolderUse::Write, RootKind::Export) => false,
+        match (folder_use, root.kind) {
             (FolderUse::Write, RootKind::Import) => {
                 return Err(policy(PolicyReason::BadRoot, &format!("root {} is an import root", root.id)))
             }
-            (FolderUse::Open, RootKind::Import) => true,
-            (FolderUse::Open, RootKind::Export) => false,
-        };
-        let canon = std::fs::canonicalize(&root.path).map_err(|_| missing("the approved root is not available"))?;
-        let root_key = path_key(&canon).ok_or_else(|| missing("the approved root is not an absolute local path"))?;
-        let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| storage(&e))?;
+            (FolderUse::Read, RootKind::Export) => {
+                return Err(policy(PolicyReason::BadRoot, &format!("root {} is an export root", root.id)))
+            }
+            (FolderUse::Write, RootKind::Export) | (FolderUse::Read, RootKind::Import) | (FolderUse::Open, _) => {}
+        }
+        let (canon, root_key, dir) = open_root(root)?;
         let segs = handle.rel.segments();
         let (last, folders) = segs.split_last().ok_or_else(|| bad_handle("the handle names the root itself"))?;
         let mut rel: PathBuf = walk(&canon, &root_key, folders)?.iter().collect();
@@ -1415,7 +1812,7 @@ pub fn resolve_folder(
             return Err(outside("the parent folder resolves outside its approved root"));
         }
         rel.push(last);
-        (dir, canon, root_key, rel, read_only)
+        (dir, canon, root_key, rel, Some(root.kind), root.extensions.clone())
     } else {
         if !may_pass_raw(kind) {
             return Err(raw_refused(kind));
@@ -1439,44 +1836,31 @@ pub fn resolve_folder(
         let canon = std::fs::canonicalize(parent).map_err(|e| io_refusal(&e))?;
         let root_key = path_key(&canon).ok_or_else(|| bad_handle("the raw path is not an absolute local path"))?;
         let dir = Dir::open_ambient_dir(&canon, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
-        (dir, canon, root_key, PathBuf::from(name), false)
+        (dir, canon, root_key, PathBuf::from(name), None, None)
     };
-    let exists = plain_entry(&dir, &rel)?;
-    match (folder_use, exists) {
-        (FolderUse::Write, true) => {
+    match (folder_use, entry_state(&dir, &rel)?) {
+        (FolderUse::Write, Some(_)) => {
             return Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
         }
-        (FolderUse::Open, false) => return Err(missing("the folder does not exist")),
+        (FolderUse::Open | FolderUse::Read, None) => return Err(missing("the folder does not exist")),
+        (FolderUse::Read, Some(found)) if !found.is_dir() => {
+            return Err(bad_handle("the handle does not name a folder"))
+        }
         _ => {}
     }
-    Ok(FolderTarget { dir, canon, root_key, rel, handle: value.to_string(), folder_use, read_only })
+    Ok(FolderTarget { dir, canon, root_key, rel, handle: value.to_string(), folder_use, root_kind, root_exts })
 }
 
 impl FolderTarget {
     /// The canonical path of the folder, checked to lie strictly below the root.
     fn canonical(&self) -> Result<PathBuf, BusError> {
-        let full = std::fs::canonicalize(self.canon.join(&self.rel)).map_err(|e| io_refusal(&e))?;
-        if strictly_below(&full, &self.root_key) {
-            Ok(full)
-        } else {
-            Err(outside("the folder resolves outside its approved root"))
-        }
+        canonical_below(&self.canon, &self.rel, &self.root_key)
     }
 
     /// Opens the folder below the root capability without following a link at the last
     /// component.
     fn open_folder(&self) -> Result<Dir, BusError> {
-        if plain_entry(&self.dir, &self.rel)? {
-            self.dir.open_dir_nofollow(&self.rel).map_err(|e| {
-                if is_link_refusal(&e) {
-                    outside("the folder became a link")
-                } else {
-                    io_refusal(&e)
-                }
-            })
-        } else {
-            Err(missing("the folder does not exist"))
-        }
+        open_plain_folder(&self.dir, &self.rel)
     }
 
     /// Creates the folder exclusively through the root capability (REQ-008): a link at the
@@ -1507,7 +1891,7 @@ impl FolderTarget {
     /// root (REQ-011). Only for `read_root`.
     pub fn open_project(self) -> Result<ProjectFolder, BusError> {
         if self.folder_use != FolderUse::Open {
-            return Err(invariant("open_project on a folder resolved for writing"));
+            return Err(invariant("open_project on a folder that was not resolved as a project"));
         }
         let opened = self.open_folder()?;
         let mut format = open_checked(&opened, Path::new(FORMAT_FILE), false)
@@ -1520,7 +1904,7 @@ impl FolderTarget {
         }
         let id = dir_id(&opened)?;
         let path = self.canonical()?;
-        Ok(ProjectFolder { path, id, read_only: self.read_only, handle: self.handle })
+        Ok(ProjectFolder { path, id, read_only: self.is_read_only(), handle: self.handle })
     }
 
     /// Checks a save-as target without creating anything (Design, never `create_new`): the
@@ -1556,7 +1940,7 @@ impl FolderTarget {
 
     /// Resolved in an import root (REQ-011).
     pub fn is_read_only(&self) -> bool {
-        self.read_only
+        self.root_kind == Some(RootKind::Import)
     }
 }
 
