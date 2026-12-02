@@ -2077,10 +2077,21 @@ dependencies = [
 name = "fid-northstar"
 version = "0.0.1"
 dependencies = [
+ "fid-align-solve",
  "fid-canon",
  "fid-fit",
+ "fid-geo-dist",
+ "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-types",
+ "fid-gps",
+ "fid-kdec",
+ "fid-render",
  "fid-slice",
+ "fid-types",
+ "fid-view",
  "toml",
+ "wgpu",
 ]
 
 [[package]]

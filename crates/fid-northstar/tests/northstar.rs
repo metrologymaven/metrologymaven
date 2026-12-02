@@ -9,9 +9,16 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use fid_northstar::p1_speed::verified_axis_angle_rad;
+use fid_fit::contract::FittedFeature;
+use fid_gps::form::{FormAssociation, FormElement, FormFlag, FormPayload};
+use fid_gps::zone::shape::{ZoneInput, ZoneShape};
+use fid_northstar::p1_speed::{
+    build_tilted_zone_pose, synth_zone_two_planes, verified_axis_angle_rad, verify_form_mz_circle, verify_so3_rotation,
+    ZONE_DRIVING_PRIMARY,
+};
 use fid_northstar::p2_visual::{
     apca_lc, audit_callouts_3d, audit_layout, audit_rgba_frame, cielab_delta_e, parse_hex_rgb, simulate_cvd,
     wcag_contrast, Callout3d, LayoutBox, Rect2d, Rgb8, RgbaImage, TextProbeRegion, VisionMode,
@@ -42,14 +49,29 @@ fn ac1_full_northstar_suite_runs_and_passes_all_ci_floors() {
 
     let board = run_and_write(&root, &targets, Some(&baseline), &out).expect("full North Star run must succeed");
     assert!(board.ci_failures.is_empty(), "unexpected CI floor failures: {:?}", board.ci_failures);
-    assert!(board.metrics.len() >= 20, "expected full 6-pillar target coverage");
+    assert_eq!(board.metrics.len(), 34, "expected full 34-target 6-pillar North Star coverage");
     assert!(out.join("scoreboard.json").exists());
     assert!(out.join("SCOREBOARD.md").exists());
 
     let md = std::fs::read_to_string(out.join("SCOREBOARD.md")).unwrap();
     assert!(md.contains("Ranked Moonshot Gaps"));
-    assert!(md.contains("p2.tokens.min_apca_lc_text"));
-    assert!(md.contains("p5.oracle.cylinder_exact_err_pm"));
+    for required_id in [
+        "p2.tokens.min_apca_lc_text",
+        "p5.oracle.cylinder_exact_err_pm",
+        "p1.render.scene_proj_kelem_s",
+        "p1.render.viewport_frame_ms",
+        "p1.align.icp_bestfit_us",
+        "p1.gdt.roundness_mz_us",
+        "p1.gdt.zone_eval_10k_us",
+        "p2.render3d.viewport_coverage_pct",
+        "p2.callout3d.occlusion_errors",
+        "p5.oracle.align_icp_exact_err_pm",
+        "p5.oracle.align_321_exact_err_pm",
+        "p5.oracle.gdt_roundness_mz_err_pm",
+        "p5.oracle.gdt_zone_exact_err_pm",
+    ] {
+        assert!(md.contains(required_id), "SCOREBOARD.md missing metric '{required_id}'");
+    }
 
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -529,4 +551,49 @@ fn regression_ratchet_rounding_manifest_floor_gap_and_strict_baseline() {
     let missing = std::env::temp_dir().join("fid-northstar-definitely-missing-baseline.json");
     let _ = std::fs::remove_file(&missing);
     assert_eq!(load_baseline_strict(&missing).unwrap_err().code, "NS-IO");
+}
+
+#[test]
+fn regression_align_and_gdt_anti_gaming_guards() {
+    // 1. Improper reflection (det = -1) and non-orthonormal matrix rejected by SO(3) verifier.
+    let reflection = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert_eq!(verify_so3_rotation(&reflection, "reflection").unwrap_err().code, "NS-ANTI-GAME");
+
+    let non_ortho = [[1.0, 0.05, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    assert_eq!(verify_so3_rotation(&non_ortho, "non_ortho").unwrap_err().code, "NS-ANTI-GAME");
+
+    // 2. Voronoi MZ form verifier rejects ConservativeUpperBound flag or LeastSquares fallback.
+    let outer = [36usize, 109, 182];
+    let inner = [73usize, 146, 219];
+    let mut flags_cub = BTreeSet::new();
+    flags_cub.insert(FormFlag::ConservativeUpperBound);
+    let bad_flag_payload = FormPayload {
+        element: FormElement::Circle2d,
+        value_si: 25.0e-6,
+        reference: FittedFeature::Circle2 { c: [0.0375, -0.0235], r: 0.015 },
+        association: FormAssociation::MinimumZone,
+        algorithm_id: "fit.circle2d.mz_vor@1.0.0".to_owned(),
+        peak_index: outer[0],
+        valley_index: inner[0],
+        flags: flags_cub,
+    };
+    assert_eq!(
+        verify_form_mz_circle(&bad_flag_payload, &outer, &inner, [0.0375, -0.0235], 0.015, 12.5e-6).unwrap_err().code,
+        "NS-ANTI-GAME"
+    );
+
+    let bad_assoc_payload =
+        FormPayload { association: FormAssociation::LeastSquares, flags: BTreeSet::new(), ..bad_flag_payload };
+    assert_eq!(
+        verify_form_mz_circle(&bad_assoc_payload, &outer, &inner, [0.0375, -0.0235], 0.015, 12.5e-6).unwrap_err().code,
+        "NS-ANTI-GAME"
+    );
+
+    // 3. ZoneShape exact boundary (`contains(size.next_down()) == false`) & lowest-index tie-break (137 over 2911).
+    let (pose, r_zone, origin) = build_tilted_zone_pose().unwrap();
+    let pts = synth_zone_two_planes(4096, &r_zone, origin, 18.0e-6, 0x0520_9999);
+    let usage = ZoneShape::TwoPlanes.usage(&pose, ZoneInput::Points(&pts)).unwrap();
+    assert_eq!(usage.driving_index as usize, ZONE_DRIVING_PRIMARY, "lowest-index tie-break must pick 137 over 2911");
+    assert_eq!(ZoneShape::TwoPlanes.contains(&pose, usage.size_m, ZoneInput::Points(&pts)), Ok(true));
+    assert_eq!(ZoneShape::TwoPlanes.contains(&pose, usage.size_m.next_down(), ZoneInput::Points(&pts)), Ok(false));
 }

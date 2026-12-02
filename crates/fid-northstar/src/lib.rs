@@ -13,6 +13,7 @@ pub mod p3_readability;
 pub mod p4_ergonomics;
 pub mod p5_truth;
 pub mod p6_hygiene;
+pub mod render3d;
 pub mod targets;
 
 use std::fs;
@@ -29,6 +30,11 @@ pub fn run_all_pillars(repo_root: &Path) -> Result<Vec<RawMetric>, NorthStarErro
     let mut raw = Vec::new();
     raw.extend(p1_speed::run_p1_speed()?);
     raw.extend(p2_visual::run_p2_visual(repo_root)?);
+    {
+        let r3d = render3d::run_render3d_suite(repo_root)?;
+        raw.extend(r3d.p1_metrics);
+        raw.extend(r3d.p2_metrics);
+    }
     raw.extend(p3_readability::run_p3_readability(repo_root)?);
     raw.extend(p4_ergonomics::run_p4_ergonomics()?);
     raw.extend(p5_truth::run_p5_truth()?);

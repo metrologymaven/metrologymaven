@@ -877,26 +877,8 @@ pub fn run_p2_visual(repo_root: &Path) -> Result<Vec<RawMetric>, NorthStarError>
         detail: format!("{} layout boxes audited (clip/overlap/target/tabular)", layout.len()),
     });
 
-    // 5. Dense 500-label 3D callout legibility audit (zero box overlaps, bounded crossing %).
-    let callouts = synth_dense_500_callouts();
-    let (overlaps, crossings, crossing_pct) = audit_callouts_3d(&callouts);
-    let callout_digest =
-        digest_bytes(format!("callouts:{}:{}:{}:{:.2}", callouts.len(), overlaps, crossings, crossing_pct).as_bytes())
-            .to_string();
-    metrics.push(RawMetric {
-        id: "p2.callout3d.overlap_count".to_owned(),
-        value: overlaps as f64,
-        unit: "count".to_owned(),
-        digest: callout_digest.clone(),
-        detail: "500 callout boxes checked (pairwise AABB)".to_owned(),
-    });
-    metrics.push(RawMetric {
-        id: "p2.callout3d.crossing_pct".to_owned(),
-        value: crossing_pct,
-        unit: "%".to_owned(),
-        digest: callout_digest,
-        detail: format!("{crossings} leader crossing pairs across 500 radial callouts"),
-    });
+    // 5. Real 3D 500-callout overlap, leader-crossing & occlusion metrics (`p2.callout3d.*`) are
+    //    emitted by `render3d::run_render3d_suite` from live camera projection and depth buffers.
 
     Ok(metrics)
 }
