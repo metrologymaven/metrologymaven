@@ -2282,3 +2282,317 @@ fn audit_ui_markdown_escaping_preserves_gfm_tables() {
     assert_eq!(frame_rows, 1, "frame row must not split across lines");
     assert!(finding_rows >= 4, "expected at least 4 intact finding rows, got {finding_rows}");
 }
+
+// ================================================================== Test 43 (Iter 3 Fix 1)
+#[test]
+fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+
+    let build_tree = |wrapped: bool, focus_json: &str, extra_root_children: &[u32], extra_nodes: &[String]| -> String {
+        let mut root_kids = vec!["1".to_owned(), "3".to_owned(), "7".to_owned()];
+        for id in extra_root_children {
+            root_kids.push(id.to_string());
+        }
+        let root_kids_json = root_kids.join(",");
+        let node = |id: u32, role: &str, actions: u32, flags: u32, prop_fields: &str| -> String {
+            if wrapped {
+                format!(
+                    r#"[{id},{{"role":"{role}","actions":{actions},"childActions":0,"flags":{flags},"properties":{{{prop_fields}}}}}]"#
+                )
+            } else if prop_fields.is_empty() {
+                format!(r#"[{id},{{"role":"{role}","actions":{actions},"childActions":0,"flags":{flags}}}]"#)
+            } else {
+                format!(
+                    r#"[{id},{{"role":"{role}","actions":{actions},"childActions":0,"flags":{flags},{prop_fields}}}]"#
+                )
+            }
+        };
+
+        let mut nodes = vec![
+            node(0, "window", 0, 0, &format!(r#""children":[{root_kids_json}],"label":"App""#)),
+            node(1, "tree", 2, 0, r#""children":[2],"label":"Tree","orientation":"vertical""#),
+            // Visible pointer-only stateless TreeItem (actions=1 Click, no Focus, no state).
+            node(2, "treeItem", 1, 0, r#""label":"Pointer Stateless Item""#),
+            node(3, "table", 2, 0, r#""children":[4,5,6],"label":"Table","rowCount":1"#),
+            node(4, "columnHeader", 0, 0, r#""label":"Col","columnIndex":0"#),
+            node(5, "rowHeader", 0, 0, r#""label":"Row","rowIndex":0"#),
+            node(6, "cell", 0, 256, r#""label":"0.0500","rowIndex":0"#),
+            // Visible pointer-only Button (actions=1 Click, no Focus).
+            node(7, "button", 1, 0, r#""label":"Pointer Button""#),
+        ];
+        nodes.extend(extra_nodes.iter().cloned());
+        format!(r#"{{"nodes":[{}],"tree":{{"root":0}},"focus":{focus_json}}}"#, nodes.join(","))
+    };
+
+    let make_extra = |wrapped: bool, id: u32, role: &str, flags: u32, prop_fields: &str| -> String {
+        if wrapped {
+            format!(
+                r#"[{id},{{"role":"{role}","actions":0,"childActions":0,"flags":{flags},"properties":{{{prop_fields}}}}}]"#
+            )
+        } else {
+            format!(r#"[{id},{{"role":"{role}","actions":0,"childActions":0,"flags":{flags},{prop_fields}}}]"#)
+        }
+    };
+
+    for wrapped in [true, false] {
+        let fmt_tag = if wrapped { "properties-wrapped" } else { "flat-tuple" };
+        let dir = TempDir::new(if wrapped { "ad-wrapped" } else { "ad-flat" });
+        write_single_frame_suite(&dir, "light", bg_hex, bg, fg);
+
+        // (a) Control tree (focus=1 and focus=null): must fail exit 1 with 2x NS-A11Y-NO-KB + 1x NS-A11Y-NO-STATE.
+        dir.write("a11y.json", build_tree(wrapped, "1", &[], &[]).as_bytes());
+        let c_ctrl = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+        assert_eq!(exit_code(&c_ctrl), 1, "{fmt_tag} control must exit 1");
+        let rep_ctrl = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert!(!rep_ctrl.passed, "{fmt_tag} control must fail");
+        assert_eq!(rep_ctrl.a11y_nodes_audited, 8);
+        assert_eq!(rep_ctrl.findings.len(), 3, "{fmt_tag} control findings: {:?}", rep_ctrl.findings);
+        assert_eq!(rep_ctrl.findings.iter().filter(|f| f.code == "NS-A11Y-NO-KB").count(), 2);
+        assert_eq!(rep_ctrl.findings.iter().filter(|f| f.code == "NS-A11Y-NO-STATE").count(), 1);
+
+        dir.write("a11y.json", build_tree(wrapped, "null", &[], &[]).as_bytes());
+        let rep_ctrl_null = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert_eq!(rep_ctrl_null.findings.len(), 3);
+
+        // (b) Flag::Hidden node (90, flags=1 -> activeDescendant: 2) AND its flags=0 child (91 -> activeDescendant: 7)
+        //     must NOT grant focus or state, producing exact same findings and exact same a11y_digest (for both
+        //     focus=1 and focus=null).
+        let hidden_pair = vec![
+            make_extra(wrapped, 90, "group", 1, r#""children":[91],"label":"Ghost","activeDescendant":2"#),
+            make_extra(wrapped, 91, "group", 0, r#""label":"GhostChild","activeDescendant":7"#),
+        ];
+        dir.write("a11y.json", build_tree(wrapped, "1", &[90], &hidden_pair).as_bytes());
+        let c_hid = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+        assert_eq!(exit_code(&c_hid), 1, "{fmt_tag} hidden activeDescendant must still fail exit 1");
+        let rep_hid = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert_eq!(rep_hid.a11y_nodes_audited, 8);
+        assert_eq!(rep_hid.findings, rep_ctrl.findings, "{fmt_tag} hidden activeDescendant altered findings");
+        assert_eq!(rep_hid.a11y_digest, rep_ctrl.a11y_digest, "{fmt_tag} hidden activeDescendant altered a11y_digest");
+
+        dir.write("a11y.json", build_tree(wrapped, "null", &[90], &hidden_pair).as_bytes());
+        let rep_hid_null = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert_eq!(rep_hid_null.findings, rep_ctrl_null.findings);
+        assert_eq!(rep_hid_null.a11y_digest, rep_ctrl_null.a11y_digest);
+
+        // (c) Flag::Disabled (512 = 1 << 9) visible container targeting node 7 cannot grant focus even when
+        //     focused itself or when focus is null.
+        let disabled_node =
+            vec![make_extra(wrapped, 92, "group", 512, r#""label":"DisabledHost","activeDescendant":7"#)];
+        for focus_arg in ["92", "null"] {
+            dir.write("a11y.json", build_tree(wrapped, focus_arg, &[92], &disabled_node).as_bytes());
+            let c_dis = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+            assert_eq!(exit_code(&c_dis), 1, "{fmt_tag} disabled activeDescendant (focus={focus_arg}) must exit 1");
+            let rep_dis = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+            assert!(
+                rep_dis.findings.iter().any(|f| f.code == "NS-A11Y-NO-KB" && f.subject == "7"),
+                "{fmt_tag} disabled host must not focus button 7: {:?}",
+                rep_dis.findings
+            );
+        }
+
+        // (d) Visible, non-disabled, unfocused container (93) cannot activate activeDescendant when focus=1,
+        //     whereas focusing 93 itself legitimately activates its activeDescendant (7).
+        let other_host = vec![make_extra(wrapped, 93, "group", 0, r#""label":"OtherHost","activeDescendant":7"#)];
+        dir.write("a11y.json", build_tree(wrapped, "1", &[93], &other_host).as_bytes());
+        let rep_unfoc = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert!(
+            rep_unfoc.findings.iter().any(|f| f.code == "NS-A11Y-NO-KB" && f.subject == "7"),
+            "{fmt_tag} unfocused container must not focus button 7: {:?}",
+            rep_unfoc.findings
+        );
+        dir.write("a11y.json", build_tree(wrapped, "93", &[93], &other_host).as_bytes());
+        let rep_foc = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert!(
+            !rep_foc.findings.iter().any(|f| f.code == "NS-A11Y-NO-KB" && f.subject == "7"),
+            "{fmt_tag} focused visible non-disabled container must focus button 7: {:?}",
+            rep_foc.findings
+        );
+
+        // (e) Hidden node with a dangling activeDescendant still fails closed with exit 2 (NS-CONFIG).
+        let dangling_hidden =
+            vec![make_extra(wrapped, 94, "group", 1, r#""label":"DanglingGhost","activeDescendant":9999"#)];
+        dir.write("a11y.json", build_tree(wrapped, "1", &[94], &dangling_hidden).as_bytes());
+        let c_dang = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+        assert_eq!(exit_code(&c_dang), 2, "{fmt_tag} dangling activeDescendant on hidden node must exit 2");
+        assert!(
+            String::from_utf8_lossy(&c_dang.stderr).contains("NS-CONFIG"),
+            "{fmt_tag} stderr: {}",
+            String::from_utf8_lossy(&c_dang.stderr)
+        );
+    }
+}
+
+// ================================================================== Test 44 (Iter 3 Fixes 2, 3 & 4)
+#[test]
+fn a11y_deep_5000_chain_linear_time_and_all_floor_dual_layout() {
+    let (bg_hex, bg, fg) = theme_colors("light");
+
+    // (a) 5,000-node nested Tree -> TreeItem chain completes cleanly in linear O(N log N) time (exit 0, 100%).
+    let dir = TempDir::new("deep-5000-chain");
+    write_single_frame_suite(&dir, "light", bg_hex, bg, fg);
+    const CHAIN_LEN: u32 = 5_000;
+    let mut nodes: Vec<String> = Vec::with_capacity((CHAIN_LEN as usize) + 6);
+    nodes.push(
+        r#"[0,{"role":"window","actions":0,"childActions":0,"flags":0,"properties":{"children":[1,2],"label":"App"}}]"#
+            .to_owned(),
+    );
+    nodes.push(r#"[1,{"role":"tree","actions":2,"childActions":0,"flags":0,"properties":{"children":[100],"label":"Tree","orientation":"vertical"}}]"#.to_owned());
+    nodes.push(r#"[2,{"role":"table","actions":2,"childActions":0,"flags":0,"properties":{"children":[3,4,5],"label":"Table","rowCount":1}}]"#.to_owned());
+    nodes.push(r#"[3,{"role":"columnHeader","actions":0,"childActions":0,"flags":0,"properties":{"label":"Col","columnIndex":0}}]"#.to_owned());
+    nodes.push(
+        r#"[4,{"role":"rowHeader","actions":0,"childActions":0,"flags":0,"properties":{"label":"Row","rowIndex":0}}]"#
+            .to_owned(),
+    );
+    nodes.push(
+        r#"[5,{"role":"cell","actions":0,"childActions":0,"flags":256,"properties":{"label":"0.0500","rowIndex":0}}]"#
+            .to_owned(),
+    );
+    for i in 0..CHAIN_LEN {
+        let id = 100 + i;
+        if i + 1 < CHAIN_LEN {
+            let next = id + 1;
+            nodes.push(format!(
+                r#"[{id},{{"role":"treeItem","actions":2,"childActions":0,"flags":0,"properties":{{"children":[{next}],"label":"I{i}","expanded":true}}}}]"#
+            ));
+        } else {
+            nodes.push(format!(
+                r#"[{id},{{"role":"treeItem","actions":2,"childActions":0,"flags":0,"properties":{{"label":"I{i}","expanded":true}}}}]"#
+            ));
+        }
+    }
+    let a11y_5k = format!(r#"{{"nodes":[{}],"tree":{{"root":0}},"focus":1}}"#, nodes.join(","));
+    dir.write("a11y.json", a11y_5k.as_bytes());
+
+    let start = std::time::Instant::now();
+    let cli = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+    let elapsed = start.elapsed();
+    assert_eq!(exit_code(&cli), 0, "5,000-node acyclic Tree chain must pass: {}", String::from_utf8_lossy(&cli.stderr));
+    let rep = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+    assert!(rep.passed);
+    assert!((rep.a11y_completeness_pct - 100.0).abs() < 1e-6);
+    assert_eq!(rep.a11y_nodes_audited, (CHAIN_LEN as usize) + 6);
+    assert!(
+        elapsed.as_secs_f64() < 5.0,
+        "5,000-node deep chain should complete in linear O(N log N) time (< 5s debug), took {:.3}s",
+        elapsed.as_secs_f64()
+    );
+
+    // Negative check: 200-node deep orphan TreeItem chain directly under Window still emits 200 orphan findings.
+    let mut orphan_nodes: Vec<String> = Vec::with_capacity(206);
+    orphan_nodes.push(r#"[0,{"role":"window","actions":0,"childActions":0,"flags":0,"properties":{"children":[1,2,100],"label":"App"}}]"#.to_owned());
+    orphan_nodes.push(r#"[1,{"role":"tree","actions":2,"childActions":0,"flags":0,"properties":{"label":"Tree","orientation":"vertical"}}]"#.to_owned());
+    orphan_nodes.push(r#"[2,{"role":"table","actions":2,"childActions":0,"flags":0,"properties":{"children":[3,4,5],"label":"Table","rowCount":1}}]"#.to_owned());
+    orphan_nodes.push(r#"[3,{"role":"columnHeader","actions":0,"childActions":0,"flags":0,"properties":{"label":"Col","columnIndex":0}}]"#.to_owned());
+    orphan_nodes.push(
+        r#"[4,{"role":"rowHeader","actions":0,"childActions":0,"flags":0,"properties":{"label":"Row","rowIndex":0}}]"#
+            .to_owned(),
+    );
+    orphan_nodes.push(
+        r#"[5,{"role":"cell","actions":0,"childActions":0,"flags":256,"properties":{"label":"0.0500","rowIndex":0}}]"#
+            .to_owned(),
+    );
+    for i in 0..200u32 {
+        let id = 100 + i;
+        if i + 1 < 200 {
+            let next = id + 1;
+            orphan_nodes.push(format!(
+                r#"[{id},{{"role":"treeItem","actions":2,"childActions":0,"flags":0,"properties":{{"children":[{next}],"label":"O{i}","expanded":true}}}}]"#
+            ));
+        } else {
+            orphan_nodes.push(format!(
+                r#"[{id},{{"role":"treeItem","actions":2,"childActions":0,"flags":0,"properties":{{"label":"O{i}","expanded":true}}}}]"#
+            ));
+        }
+    }
+    let a11y_orphan = format!(r#"{{"nodes":[{}],"tree":{{"root":0}},"focus":1}}"#, orphan_nodes.join(","));
+    dir.write("a11y.json", a11y_orphan.as_bytes());
+    let rep_orph = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+    assert!(!rep_orph.passed);
+    assert_eq!(rep_orph.findings.iter().filter(|f| f.code == "NS-A11Y-ORPHAN-TREEITEM").count(), 200);
+
+    // (b) All-floor manifest with BOTH per-frame 44x44 layout AND top-level 24x24 layout must fail NS-LAY-TARGET.
+    let (fl_hex, fl_bg, fl_fg) = theme_colors("floor");
+    let d_floor = TempDir::new("all-floor-dual-layout");
+    d_floor.write("frames/floor.rgba", &make_valid_rgba(128, 64, fl_bg, fl_fg));
+    d_floor.write("a11y.json", valid_canonical_a11y_json().as_bytes());
+    d_floor.write("layout_kiosk.json", valid_layout_json(true).as_bytes());
+    d_floor.write(
+        "layout_top_24.json",
+        br#"{"schema":1,"boxes":[{"id":"btn_small","parent_id":null,"rect":{"x":0,"y":0,"w":24,"h":24},"interactive":true,"kiosk_mode":false}]}"#,
+    );
+    let m_floor = format!(
+        r#"{{
+  "schema": 1,
+  "suite": "all-floor-dual",
+  "layout_path": "layout_top_24.json",
+  "a11y_path": "a11y.json",
+  "frames": [
+    {{
+      "id": "floor-100",
+      "theme": "floor",
+      "scale": 1.0,
+      "width": 128,
+      "height": 64,
+      "bg_hex": "{fl_hex}",
+      "rgba_path": "frames/floor.rgba",
+      "layout_path": "layout_kiosk.json",
+      "regions": [{{"id": "hdr", "tag": "text", "x": 8, "y": 8, "w": 112, "h": 48}}]
+    }}
+  ]
+}}"#
+    );
+    d_floor.write("manifest.json", m_floor.as_bytes());
+    let c_floor = run_cli(&["audit-ui", d_floor.path().to_str().unwrap(), "--json"]);
+    assert_eq!(exit_code(&c_floor), 1, "all-floor dual-layout 24x24 top-level must fail exit 1");
+    let rep_floor = audit_ui_dir(d_floor.path(), AuditUiOptions::default()).unwrap();
+    assert!(!rep_floor.passed);
+    assert!(
+        rep_floor.findings.iter().any(|f| f.code == "NS-LAY-TARGET" && f.subject == "layout:btn_small"),
+        "expected NS-LAY-TARGET on top-level layout, got: {:?}",
+        rep_floor.findings
+    );
+
+    // (c) resolve_artifact_path errors must never echo raw control chars (ANSI ESC, newline, DEL, C1) from frame.id.
+    let d_ctrl = TempDir::new("ctrl-frame-id-stderr");
+    d_ctrl.write("layout.json", valid_layout_json(false).as_bytes());
+    d_ctrl.write("a11y.json", valid_canonical_a11y_json().as_bytes());
+    for (tag, bad_rgba_json) in [
+        ("ctrl-in-path", r"frames/a\nb.rgba"),
+        ("traversal-in-path", "frames/../escape.rgba"),
+        ("missing-file", "frames/missing.rgba"),
+    ] {
+        let m_ctrl = format!(
+            r#"{{
+  "schema": 1,
+  "suite": "ctrl-stderr",
+  "layout_path": "layout.json",
+  "a11y_path": "a11y.json",
+  "frames": [
+    {{
+      "id": "evil\u001b[31m\nframe\u007f\u009b",
+      "theme": "light",
+      "scale": 1.0,
+      "width": 128,
+      "height": 64,
+      "bg_hex": "{bg_hex}",
+      "rgba_path": "{bad_rgba_json}",
+      "regions": [{{"id": "hdr", "tag": "text", "x": 8, "y": 8, "w": 112, "h": 48}}]
+    }}
+  ]
+}}"#
+        );
+        d_ctrl.write("manifest.json", m_ctrl.as_bytes());
+        let c_ctrl = run_cli(&["audit-ui", d_ctrl.path().to_str().unwrap()]);
+        assert_eq!(exit_code(&c_ctrl), 2, "case '{tag}' must exit 2");
+        let stderr = String::from_utf8(c_ctrl.stderr).expect("stderr must be valid UTF-8");
+        let trimmed = stderr.trim_end_matches('\n');
+        assert!(
+            !trimmed.chars().any(char::is_control) && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f),
+            "case '{tag}' leaked raw control char into stderr: {trimmed:?}"
+        );
+        assert!(
+            trimmed.contains("evil?[31m?frame??"),
+            "case '{tag}' expected sanitized frame id in stderr, got: {trimmed:?}"
+        );
+    }
+}

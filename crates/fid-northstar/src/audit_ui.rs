@@ -437,7 +437,8 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
     if let Some(rel) = &manifest.layout_path {
         let abs = resolve_artifact_path(&canonical_root, rel, "layout_path")?;
         let val = read_bounded_json(&abs, "layout_path")?;
-        let force_kiosk = manifest.frames.iter().any(|f| f.theme == ThemeId::Floor && f.layout_path.is_none());
+        let force_kiosk = manifest.frames.iter().all(|f| f.theme == ThemeId::Floor)
+            || manifest.frames.iter().any(|f| f.theme == ThemeId::Floor && f.layout_path.is_none());
         let boxes = parse_layout_json(&val, force_kiosk, "layout_path")?;
         layouts_audited += 1;
         layout_boxes_audited += boxes.len();
@@ -784,7 +785,12 @@ fn escape_md_table_cell(s: &str) -> String {
 
 // ------------------------------------------------------------------ path containment & bounded I/O
 
+fn sanitize_err_label(s: &str) -> String {
+    s.chars().map(|ch| if ch.is_control() || (ch as u32) < 0x20 || ch == '\x7f' { '?' } else { ch }).collect()
+}
+
 fn resolve_artifact_path(canonical_root: &Path, rel: &str, field: &str) -> Result<PathBuf, NorthStarError> {
+    let field = sanitize_err_label(field);
     if rel.is_empty() || rel.trim() != rel || rel.trim().is_empty() {
         return Err(NorthStarError::new("NS-CONFIG", format!("{field} must be a non-empty trimmed relative path")));
     }
@@ -2322,7 +2328,6 @@ fn parse_a11y_tree_update(
 
     let mut parent_of_owned: BTreeMap<String, String> = BTreeMap::new();
     let mut child_actions_by_parent: BTreeMap<String, u32> = BTreeMap::new();
-    let mut active_descendants: BTreeSet<String> = BTreeSet::new();
 
     for rn in &raw_nodes {
         child_actions_by_parent.insert(rn.id.clone(), rn.child_actions_mask);
@@ -2333,7 +2338,6 @@ fn parse_a11y_tree_update(
                     format!("{ctx} node '{}' activeDescendant references missing node '{ad}'", rn.id),
                 ));
             }
-            active_descendants.insert(ad.clone());
         }
         for child_id in &rn.children {
             if child_id == &rn.id {
@@ -2383,6 +2387,21 @@ fn parse_a11y_tree_update(
         }
         hidden
     };
+
+    // Under WAI-ARIA `aria-activedescendant`, only a visible, non-disabled, focused container
+    // (or a visible, non-disabled container when `focus` is absent in an incremental update)
+    // may activate its `activeDescendant`.
+    let mut active_descendants: BTreeSet<String> = BTreeSet::new();
+    for rn in &raw_nodes {
+        if let Some(ad) = &rn.active_descendant {
+            if !hidden_ids.contains(&rn.id)
+                && !rn.disabled
+                && (focus_id.is_none() || focus_id.as_deref() == Some(rn.id.as_str()))
+            {
+                active_descendants.insert(ad.clone());
+            }
+        }
+    }
 
     let mut out = Vec::with_capacity(raw_nodes.len().saturating_sub(hidden_ids.len()));
     for mut rn in raw_nodes {
@@ -2576,17 +2595,23 @@ fn parse_u32_mask(val: Option<&CValue>, valid_bits: u32, ctx: &str) -> Result<u3
 fn audit_a11y_checked(nodes: &[A11yNode]) -> (f64, Vec<AuditUiFinding>) {
     let (_base_pct, base_findings) = audit_a11y_tree(nodes);
     let by_id: BTreeMap<&str, &A11yNode> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut tree_anc_cache: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut table_anc_cache: BTreeMap<&str, bool> = BTreeMap::new();
     let mut findings: Vec<AuditUiFinding> = Vec::with_capacity(base_findings.len());
     let mut seen: BTreeSet<(&'static str, String)> = BTreeSet::new();
 
     for f in base_findings {
         // `p4_ergonomics::audit_a11y_tree` stops ancestor walks after 64 hops as a cycle guard.
         // Because `audit_ui` has already proven full acyclicity via `check_acyclic_parents`,
-        // verify deeper valid acyclic trees up to `by_id.len()` hops before reporting an orphan.
-        if f.code == "NS-A11Y-ORPHAN-TREEITEM" && has_ancestor_role_acyclic(&by_id, &f.node_id, "Tree") {
+        // verify deeper valid acyclic trees in O(N log N) via per-role memoization.
+        if f.code == "NS-A11Y-ORPHAN-TREEITEM"
+            && has_ancestor_role_acyclic(&by_id, &f.node_id, "Tree", &mut tree_anc_cache)
+        {
             continue;
         }
-        if f.code == "NS-A11Y-ORPHAN-TABLECELL" && has_ancestor_role_acyclic(&by_id, &f.node_id, "Table") {
+        if f.code == "NS-A11Y-ORPHAN-TABLECELL"
+            && has_ancestor_role_acyclic(&by_id, &f.node_id, "Table", &mut table_anc_cache)
+        {
             continue;
         }
         if seen.insert((f.code, f.node_id.clone())) {
@@ -2655,24 +2680,47 @@ fn audit_a11y_checked(nodes: &[A11yNode]) -> (f64, Vec<AuditUiFinding>) {
     (pct, findings)
 }
 
-fn has_ancestor_role_acyclic(by_id: &BTreeMap<&str, &A11yNode>, node_id: &str, target_role: &str) -> bool {
-    let Some(mut cur) = by_id.get(node_id).and_then(|n| n.parent_id.as_deref()) else {
+fn has_ancestor_role_acyclic<'a>(
+    by_id: &BTreeMap<&'a str, &'a A11yNode>,
+    node_id: &str,
+    target_role: &str,
+    cache: &mut BTreeMap<&'a str, bool>,
+) -> bool {
+    if let Some(&cached) = cache.get(node_id) {
+        return cached;
+    }
+    let Some(start) = by_id.get(node_id) else {
         return false;
     };
+    let Some(mut cur) = start.parent_id.as_deref() else {
+        cache.insert(start.id.as_str(), false);
+        return false;
+    };
+    let mut visited: Vec<&'a str> = vec![start.id.as_str()];
+    let mut found = false;
     let max_hops = by_id.len();
     for _ in 0..max_hops {
         let Some(parent) = by_id.get(cur) else {
-            return false;
+            break;
         };
         if parent.role == target_role {
-            return true;
+            found = true;
+            break;
         }
+        if let Some(&cached) = cache.get(parent.id.as_str()) {
+            found = cached;
+            break;
+        }
+        visited.push(parent.id.as_str());
         match parent.parent_id.as_deref() {
             Some(next) => cur = next,
-            None => return false,
+            None => break,
         }
     }
-    false
+    for id in visited {
+        cache.insert(id, found);
+    }
+    found
 }
 
 fn canonicalize_a11y_tree(label: &str, nodes: &[A11yNode]) -> CValue {
