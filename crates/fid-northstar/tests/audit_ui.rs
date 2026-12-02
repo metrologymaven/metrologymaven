@@ -2283,12 +2283,16 @@ fn audit_ui_markdown_escaping_preserves_gfm_tables() {
     assert!(finding_rows >= 4, "expected at least 4 intact finding rows, got {finding_rows}");
 }
 
-// ================================================================== Test 43 (Iter 3 Fix 1)
+// ================================================================== Test 43 (Iter 3 Fix 1 + Iter 4 Fix 1)
 #[test]
 fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
     let (bg_hex, bg, fg) = theme_colors("light");
 
-    let build_tree = |wrapped: bool, focus_json: &str, extra_root_children: &[u32], extra_nodes: &[String]| -> String {
+    let build_tree = |wrapped: bool,
+                      focus_json: Option<&str>,
+                      extra_root_children: &[u32],
+                      extra_nodes: &[String]|
+     -> String {
         let mut root_kids = vec!["1".to_owned(), "3".to_owned(), "7".to_owned()];
         for id in extra_root_children {
             root_kids.push(id.to_string());
@@ -2321,7 +2325,10 @@ fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
             node(7, "button", 1, 0, r#""label":"Pointer Button""#),
         ];
         nodes.extend(extra_nodes.iter().cloned());
-        format!(r#"{{"nodes":[{}],"tree":{{"root":0}},"focus":{focus_json}}}"#, nodes.join(","))
+        match focus_json {
+            Some(f) => format!(r#"{{"nodes":[{}],"tree":{{"root":0}},"focus":{f}}}"#, nodes.join(",")),
+            None => format!(r#"{{"nodes":[{}],"tree":{{"root":0}}}}"#, nodes.join(",")),
+        }
     };
 
     let make_extra = |wrapped: bool, id: u32, role: &str, flags: u32, prop_fields: &str| -> String {
@@ -2329,6 +2336,8 @@ fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
             format!(
                 r#"[{id},{{"role":"{role}","actions":0,"childActions":0,"flags":{flags},"properties":{{{prop_fields}}}}}]"#
             )
+        } else if prop_fields.is_empty() {
+            format!(r#"[{id},{{"role":"{role}","actions":0,"childActions":0,"flags":{flags}}}]"#)
         } else {
             format!(r#"[{id},{{"role":"{role}","actions":0,"childActions":0,"flags":{flags},{prop_fields}}}]"#)
         }
@@ -2339,8 +2348,9 @@ fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
         let dir = TempDir::new(if wrapped { "ad-wrapped" } else { "ad-flat" });
         write_single_frame_suite(&dir, "light", bg_hex, bg, fg);
 
-        // (a) Control tree (focus=1 and focus=null): must fail exit 1 with 2x NS-A11Y-NO-KB + 1x NS-A11Y-NO-STATE.
-        dir.write("a11y.json", build_tree(wrapped, "1", &[], &[]).as_bytes());
+        // (a) Control tree (focus=1, focus=null, and focus omitted): must fail exit 1 with
+        //     2x NS-A11Y-NO-KB (nodes 2, 7) + 1x NS-A11Y-NO-STATE (node 2).
+        dir.write("a11y.json", build_tree(wrapped, Some("1"), &[], &[]).as_bytes());
         let c_ctrl = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
         assert_eq!(exit_code(&c_ctrl), 1, "{fmt_tag} control must exit 1");
         let rep_ctrl = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
@@ -2350,18 +2360,23 @@ fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
         assert_eq!(rep_ctrl.findings.iter().filter(|f| f.code == "NS-A11Y-NO-KB").count(), 2);
         assert_eq!(rep_ctrl.findings.iter().filter(|f| f.code == "NS-A11Y-NO-STATE").count(), 1);
 
-        dir.write("a11y.json", build_tree(wrapped, "null", &[], &[]).as_bytes());
+        dir.write("a11y.json", build_tree(wrapped, Some("null"), &[], &[]).as_bytes());
         let rep_ctrl_null = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
-        assert_eq!(rep_ctrl_null.findings.len(), 3);
+        assert_eq!(rep_ctrl_null.findings, rep_ctrl.findings);
+
+        dir.write("a11y.json", build_tree(wrapped, None, &[], &[]).as_bytes());
+        let rep_ctrl_omitted = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert_eq!(rep_ctrl_omitted.findings, rep_ctrl_null.findings);
+        assert_eq!(rep_ctrl_omitted.a11y_digest, rep_ctrl_null.a11y_digest);
 
         // (b) Flag::Hidden node (90, flags=1 -> activeDescendant: 2) AND its flags=0 child (91 -> activeDescendant: 7)
-        //     must NOT grant focus or state, producing exact same findings and exact same a11y_digest (for both
-        //     focus=1 and focus=null).
+        //     must NOT grant focus or state, producing exact same findings and exact same a11y_digest (for
+        //     focus=1, focus=null, and focus omitted).
         let hidden_pair = vec![
             make_extra(wrapped, 90, "group", 1, r#""children":[91],"label":"Ghost","activeDescendant":2"#),
             make_extra(wrapped, 91, "group", 0, r#""label":"GhostChild","activeDescendant":7"#),
         ];
-        dir.write("a11y.json", build_tree(wrapped, "1", &[90], &hidden_pair).as_bytes());
+        dir.write("a11y.json", build_tree(wrapped, Some("1"), &[90], &hidden_pair).as_bytes());
         let c_hid = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
         assert_eq!(exit_code(&c_hid), 1, "{fmt_tag} hidden activeDescendant must still fail exit 1");
         let rep_hid = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
@@ -2369,19 +2384,21 @@ fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
         assert_eq!(rep_hid.findings, rep_ctrl.findings, "{fmt_tag} hidden activeDescendant altered findings");
         assert_eq!(rep_hid.a11y_digest, rep_ctrl.a11y_digest, "{fmt_tag} hidden activeDescendant altered a11y_digest");
 
-        dir.write("a11y.json", build_tree(wrapped, "null", &[90], &hidden_pair).as_bytes());
-        let rep_hid_null = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
-        assert_eq!(rep_hid_null.findings, rep_ctrl_null.findings);
-        assert_eq!(rep_hid_null.a11y_digest, rep_ctrl_null.a11y_digest);
+        for focus_opt in [Some("null"), None] {
+            dir.write("a11y.json", build_tree(wrapped, focus_opt, &[90], &hidden_pair).as_bytes());
+            let rep_hid_nf = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+            assert_eq!(rep_hid_nf.findings, rep_ctrl_null.findings);
+            assert_eq!(rep_hid_nf.a11y_digest, rep_ctrl_null.a11y_digest);
+        }
 
         // (c) Flag::Disabled (512 = 1 << 9) visible container targeting node 7 cannot grant focus even when
-        //     focused itself or when focus is null.
+        //     focused itself, when focus is null, or when focus is omitted.
         let disabled_node =
             vec![make_extra(wrapped, 92, "group", 512, r#""label":"DisabledHost","activeDescendant":7"#)];
-        for focus_arg in ["92", "null"] {
-            dir.write("a11y.json", build_tree(wrapped, focus_arg, &[92], &disabled_node).as_bytes());
+        for focus_opt in [Some("92"), Some("null"), None] {
+            dir.write("a11y.json", build_tree(wrapped, focus_opt, &[92], &disabled_node).as_bytes());
             let c_dis = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
-            assert_eq!(exit_code(&c_dis), 1, "{fmt_tag} disabled activeDescendant (focus={focus_arg}) must exit 1");
+            assert_eq!(exit_code(&c_dis), 1, "{fmt_tag} disabled activeDescendant (focus={focus_opt:?}) must exit 1");
             let rep_dis = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
             assert!(
                 rep_dis.findings.iter().any(|f| f.code == "NS-A11Y-NO-KB" && f.subject == "7"),
@@ -2390,28 +2407,104 @@ fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
             );
         }
 
-        // (d) Visible, non-disabled, unfocused container (93) cannot activate activeDescendant when focus=1,
-        //     whereas focusing 93 itself legitimately activates its activeDescendant (7).
+        // (d) Visible, non-disabled container(s) CANNOT activate activeDescendant when another node is
+        //     focused (focus=1), when focus is null, OR when focus is omitted — including multiple empty
+        //     visible Group containers targeting every broken widget. Focusing container 93 itself still
+        //     legitimately activates its activeDescendant (7).
+        let other_host_ctrl = vec![make_extra(wrapped, 93, "group", 0, r#""label":"OtherHost""#)];
         let other_host = vec![make_extra(wrapped, 93, "group", 0, r#""label":"OtherHost","activeDescendant":7"#)];
-        dir.write("a11y.json", build_tree(wrapped, "1", &[93], &other_host).as_bytes());
-        let rep_unfoc = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
-        assert!(
-            rep_unfoc.findings.iter().any(|f| f.code == "NS-A11Y-NO-KB" && f.subject == "7"),
-            "{fmt_tag} unfocused container must not focus button 7: {:?}",
-            rep_unfoc.findings
-        );
-        dir.write("a11y.json", build_tree(wrapped, "93", &[93], &other_host).as_bytes());
+
+        dir.write("a11y.json", build_tree(wrapped, Some("null"), &[93], &other_host_ctrl).as_bytes());
+        let rep_93_ctrl_null = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert_eq!(rep_93_ctrl_null.findings, rep_ctrl_null.findings);
+
+        for (tag, focus_opt) in [("focus=1", Some("1")), ("focus=null", Some("null")), ("focus-omitted", None)] {
+            dir.write("a11y.json", build_tree(wrapped, focus_opt, &[93], &other_host).as_bytes());
+            let c_unfoc = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+            assert_eq!(exit_code(&c_unfoc), 1, "{fmt_tag} container 93 ({tag}) must exit 1");
+            let rep_unfoc = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+            assert!(!rep_unfoc.passed);
+            assert_eq!(
+                rep_unfoc.findings, rep_ctrl_null.findings,
+                "{fmt_tag} container 93 ({tag}) must not suppress any finding"
+            );
+            if focus_opt != Some("1") {
+                assert_eq!(
+                    rep_unfoc.a11y_digest, rep_93_ctrl_null.a11y_digest,
+                    "{fmt_tag} container 93 ({tag}) must match no-decoy control a11y_digest"
+                );
+            }
+        }
+
+        // Multiple empty visible Group containers (actions=0, flags=0, activeDescendant=<target>) targeting
+        // both broken widgets (2 and 7) when focus is null or omitted must still fail exit 1 with exact
+        // findings and exact a11y_digest parity with the no-decoy control.
+        let empty_groups_ctrl = vec![make_extra(wrapped, 95, "group", 0, ""), make_extra(wrapped, 96, "group", 0, "")];
+        let empty_groups_spoof = vec![
+            make_extra(wrapped, 95, "group", 0, r#""activeDescendant":2"#),
+            make_extra(wrapped, 96, "group", 0, r#""activeDescendant":7"#),
+        ];
+        dir.write("a11y.json", build_tree(wrapped, Some("null"), &[95, 96], &empty_groups_ctrl).as_bytes());
+        let rep_groups_ctrl = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert_eq!(rep_groups_ctrl.findings, rep_ctrl_null.findings);
+
+        for (tag, focus_opt) in [("focus=null", Some("null")), ("focus-omitted", None)] {
+            dir.write("a11y.json", build_tree(wrapped, focus_opt, &[95, 96], &empty_groups_spoof).as_bytes());
+            let c_spoof = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+            assert_eq!(exit_code(&c_spoof), 1, "{fmt_tag} multi-group spoof ({tag}) must exit 1");
+            let rep_spoof = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+            assert!(!rep_spoof.passed, "{fmt_tag} multi-group spoof ({tag}) must fail");
+            assert_eq!(
+                rep_spoof.findings, rep_ctrl_null.findings,
+                "{fmt_tag} multi-group spoof ({tag}) must preserve exact NS-A11Y-NO-KB and NS-A11Y-NO-STATE findings"
+            );
+            assert_eq!(
+                rep_spoof.a11y_digest, rep_groups_ctrl.a11y_digest,
+                "{fmt_tag} multi-group spoof ({tag}) must match no-decoy control a11y_digest"
+            );
+        }
+
+        // Positive: focusing visible, non-disabled container 93 legitimately activates its activeDescendant (7).
+        dir.write("a11y.json", build_tree(wrapped, Some("93"), &[93], &other_host).as_bytes());
         let rep_foc = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
         assert!(
             !rep_foc.findings.iter().any(|f| f.code == "NS-A11Y-NO-KB" && f.subject == "7"),
             "{fmt_tag} focused visible non-disabled container must focus button 7: {:?}",
             rep_foc.findings
         );
+        assert_eq!(
+            rep_foc.findings.len(),
+            2,
+            "{fmt_tag} focusing 93 should clear only button 7's finding, leaving node 2's 2 findings: {:?}",
+            rep_foc.findings
+        );
+        assert!(rep_foc.findings.iter().all(|f| f.subject == "2"));
+
+        // Positive full-pass check: when node 2 is valid and focused container 93 activates button 7, exit 0.
+        let valid_tree_with_93 = build_tree(wrapped, Some("93"), &[93], &other_host)
+            .replace(
+                r#""actions":1,"childActions":0,"flags":0,"properties":{"label":"Pointer Stateless Item"}"#,
+                r#""actions":2,"childActions":0,"flags":0,"properties":{"label":"Valid Item","expanded":true}"#,
+            )
+            .replace(
+                r#""actions":1,"childActions":0,"flags":0,"label":"Pointer Stateless Item""#,
+                r#""actions":2,"childActions":0,"flags":0,"label":"Valid Item","expanded":true"#,
+            );
+        dir.write("a11y.json", valid_tree_with_93.as_bytes());
+        let c_pass = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
+        assert_eq!(
+            exit_code(&c_pass),
+            0,
+            "{fmt_tag} valid tree with focused container 93 activating button 7 must pass exit 0: {}",
+            String::from_utf8_lossy(&c_pass.stderr)
+        );
+        let rep_pass = audit_ui_dir(dir.path(), AuditUiOptions::default()).unwrap();
+        assert!(rep_pass.passed && rep_pass.findings.is_empty());
 
         // (e) Hidden node with a dangling activeDescendant still fails closed with exit 2 (NS-CONFIG).
         let dangling_hidden =
             vec![make_extra(wrapped, 94, "group", 1, r#""label":"DanglingGhost","activeDescendant":9999"#)];
-        dir.write("a11y.json", build_tree(wrapped, "1", &[94], &dangling_hidden).as_bytes());
+        dir.write("a11y.json", build_tree(wrapped, Some("1"), &[94], &dangling_hidden).as_bytes());
         let c_dang = run_cli(&["audit-ui", dir.path().to_str().unwrap(), "--json"]);
         assert_eq!(exit_code(&c_dang), 2, "{fmt_tag} dangling activeDescendant on hidden node must exit 2");
         assert!(
@@ -2422,7 +2515,7 @@ fn a11y_hidden_and_disabled_active_descendant_cannot_spoof_focus() {
     }
 }
 
-// ================================================================== Test 44 (Iter 3 Fixes 2, 3 & 4)
+// ================================================================== Test 44 (Iter 3 Fixes 2-4 + Iter 4 Fix 2)
 #[test]
 fn a11y_deep_5000_chain_linear_time_and_all_floor_dual_layout() {
     let (bg_hex, bg, fg) = theme_colors("light");
@@ -2552,15 +2645,51 @@ fn a11y_deep_5000_chain_linear_time_and_all_floor_dual_layout() {
         rep_floor.findings
     );
 
-    // (c) resolve_artifact_path errors must never echo raw control chars (ANSI ESC, newline, DEL, C1) from frame.id.
+    // (c) ALL audit-ui & CLI error paths (resolve_artifact_path AND post-path-resolution errors) must
+    //     never echo raw C0 (< 0x20), DEL (0x7F), or C1 (0x80..=0x9F) control bytes to stderr or Err.message.
+    let assert_no_ctrl = |tag: &str, text: &str, expected_code: &str, expected_substr: &str| {
+        assert!(
+            !text.chars().any(|ch| ch.is_control()
+                || (ch as u32) < 0x20
+                || ch == '\x7f'
+                || (0x80..=0x9f).contains(&(ch as u32)))
+                && !text.bytes().any(|b| b < 0x20 || b == 0x7f),
+            "case '{tag}' leaked raw control char: {text:?}"
+        );
+        assert!(text.contains(expected_code), "case '{tag}' expected code '{expected_code}', got: {text:?}");
+        assert!(
+            text.contains(expected_substr),
+            "case '{tag}' expected sanitized substring '{expected_substr}', got: {text:?}"
+        );
+    };
+
     let d_ctrl = TempDir::new("ctrl-frame-id-stderr");
     d_ctrl.write("layout.json", valid_layout_json(false).as_bytes());
     d_ctrl.write("a11y.json", valid_canonical_a11y_json().as_bytes());
-    for (tag, bad_rgba_json) in [
-        ("ctrl-in-path", r"frames/a\nb.rgba"),
-        ("traversal-in-path", "frames/../escape.rgba"),
-        ("missing-file", "frames/missing.rgba"),
-    ] {
+    d_ctrl.write("frames/short.rgba", b"12345");
+    d_ctrl.write("frames/solid.rgba", &RgbaImage::solid(128, 64, bg).pixels);
+    d_ctrl.write("frames/ok.rgba", &make_valid_rgba(128, 64, bg, fg));
+    d_ctrl.write("frames/corrupt_layout.json", b"{");
+    d_ctrl.write("frames/corrupt_a11y.json", b"{");
+
+    let ctrl_cases: [(&str, u32, &str, &str, &str); 8] = [
+        ("ctrl-in-path", 128, r"frames/a\nb.rgba", "", "NS-CONFIG"),
+        ("traversal-in-path", 128, "frames/../escape.rgba", "", "NS-CONFIG"),
+        ("missing-file", 128, "frames/missing.rgba", "", "NS-IO"),
+        ("wrong-rgba-len", 128, "frames/short.rgba", "", "NS-ANTI-GAME"),
+        ("uniform-solid-rgba", 128, "frames/solid.rgba", "", "NS-ANTI-GAME"),
+        (
+            "corrupt-frame-layout-json",
+            128,
+            "frames/ok.rgba",
+            r#""layout_path": "frames/corrupt_layout.json","#,
+            "NS-CONFIG",
+        ),
+        ("corrupt-frame-a11y-json", 128, "frames/ok.rgba", r#""a11y_path": "frames/corrupt_a11y.json","#, "NS-CONFIG"),
+        ("zero-width-frame", 0, "frames/ok.rgba", "", "NS-ANTI-GAME"),
+    ];
+
+    for (tag, width, rgba_json, extra_frame_field, expected_code) in ctrl_cases {
         let m_ctrl = format!(
             r#"{{
   "schema": 1,
@@ -2572,10 +2701,11 @@ fn a11y_deep_5000_chain_linear_time_and_all_floor_dual_layout() {
       "id": "evil\u001b[31m\nframe\u007f\u009b",
       "theme": "light",
       "scale": 1.0,
-      "width": 128,
+      "width": {width},
       "height": 64,
       "bg_hex": "{bg_hex}",
-      "rgba_path": "{bad_rgba_json}",
+      "rgba_path": "{rgba_json}",
+      {extra_frame_field}
       "regions": [{{"id": "hdr", "tag": "text", "x": 8, "y": 8, "w": 112, "h": 48}}]
     }}
   ]
@@ -2585,14 +2715,18 @@ fn a11y_deep_5000_chain_linear_time_and_all_floor_dual_layout() {
         let c_ctrl = run_cli(&["audit-ui", d_ctrl.path().to_str().unwrap()]);
         assert_eq!(exit_code(&c_ctrl), 2, "case '{tag}' must exit 2");
         let stderr = String::from_utf8(c_ctrl.stderr).expect("stderr must be valid UTF-8");
-        let trimmed = stderr.trim_end_matches('\n');
-        assert!(
-            !trimmed.chars().any(char::is_control) && !trimmed.bytes().any(|b| b < 0x20 || b == 0x7f),
-            "case '{tag}' leaked raw control char into stderr: {trimmed:?}"
-        );
-        assert!(
-            trimmed.contains("evil?[31m?frame??"),
-            "case '{tag}' expected sanitized frame id in stderr, got: {trimmed:?}"
-        );
+        let trimmed = stderr.strip_suffix('\n').expect("stderr must end with trailing newline from eprintln!");
+        assert_no_ctrl(tag, trimmed, expected_code, "evil?[31m?frame??");
+
+        let lib_err = audit_ui_dir(d_ctrl.path(), AuditUiOptions::default()).expect_err("library API must fail");
+        assert_eq!(lib_err.code, expected_code, "case '{tag}' library error code mismatch");
+        assert_no_ctrl(&format!("{tag}-lib"), &lib_err.to_string(), expected_code, "evil?[31m?frame??");
     }
+
+    // CLI argument error path with raw C0/DEL/C1 control characters must also sanitize stderr.
+    let c_arg = run_cli(&["audit-ui", "--evil\x1b[31m\narg\x7f\u{009b}"]);
+    assert_eq!(exit_code(&c_arg), 2, "evil CLI arg must exit 2");
+    let stderr_arg = String::from_utf8(c_arg.stderr).expect("stderr must be valid UTF-8");
+    let trimmed_arg = stderr_arg.strip_suffix('\n').expect("stderr must end with trailing newline from eprintln!");
+    assert_no_ctrl("cli-evil-arg", trimmed_arg, "NS-CONFIG", "--evil?[31m?arg??");
 }

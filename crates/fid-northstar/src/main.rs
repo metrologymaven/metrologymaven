@@ -38,11 +38,15 @@ Options:
   -h, --help            Show this help message
 ";
 
+fn sanitize_stderr_line(s: &str) -> String {
+    s.chars().map(|ch| if ch.is_control() || (ch as u32) < 0x20 || ch == '\x7f' { '?' } else { ch }).collect()
+}
+
 fn main() -> ExitCode {
     match dispatch(env::args().skip(1).collect()) {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("{err}");
+            eprintln!("{}", sanitize_stderr_line(&err.to_string()));
             ExitCode::from(2)
         }
     }

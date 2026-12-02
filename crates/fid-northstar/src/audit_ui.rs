@@ -109,7 +109,7 @@ impl ThemeId {
             "floor" | "shop-floor" | "shop_floor" => Ok(Self::Floor),
             other => Err(NorthStarError::new(
                 "NS-CONFIG",
-                format!("unknown theme '{other}'; expected light, dark, hc, or floor"),
+                format!("unknown theme '{}'; expected light, dark, hc, or floor", sanitize_err_label(other)),
             )),
         }
     }
@@ -140,7 +140,10 @@ impl ProbeKind {
             "non-text" => Ok(Self::NonText),
             other => Err(NorthStarError::new(
                 "NS-CONFIG",
-                format!("unknown probe kind/tag '{other}'; expected 'text', 'large-text', or 'non-text'"),
+                format!(
+                    "unknown probe kind/tag '{}'; expected 'text', 'large-text', or 'non-text'",
+                    sanitize_err_label(other)
+                ),
             )),
         }
     }
@@ -320,6 +323,10 @@ struct ParsedFrame {
 /// Audits a UI artifact directory read-only, failing closed on any I/O, schema, path-escape, or
 /// anti-gaming violation (`NS-IO`, `NS-CONFIG`, `NS-ANTI-GAME`).
 pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUiReport, NorthStarError> {
+    audit_ui_dir_inner(artifact_dir, opts).map_err(sanitize_northstar_err)
+}
+
+fn audit_ui_dir_inner(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUiReport, NorthStarError> {
     let canonical_root = fs::canonicalize(artifact_dir).map_err(|e| {
         NorthStarError::new("NS-IO", format!("cannot resolve artifact directory '{}': {e}", artifact_dir.display()))
     })?;
@@ -345,15 +352,15 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
     // 1. Audit RGBA8 frames & probe regions.
     let mut frame_summaries = Vec::with_capacity(manifest.frames.len());
     for frame in &manifest.frames {
+        let frame_err_id = sanitize_err_label(&frame.id);
         let rgba_abs =
-            resolve_artifact_path(&canonical_root, &frame.rgba_path, &format!("frame '{}' rgba_path", frame.id))?;
-        let pixels = read_bounded_file(&rgba_abs, MAX_RGBA_BYTES, &format!("frame '{}' rgba", frame.id))?;
+            resolve_artifact_path(&canonical_root, &frame.rgba_path, &format!("frame '{frame_err_id}' rgba_path"))?;
+        let pixels = read_bounded_file(&rgba_abs, MAX_RGBA_BYTES, &format!("frame '{frame_err_id}' rgba"))?;
         if pixels.len() != frame.expected_rgba_bytes {
             return Err(NorthStarError::new(
                 "NS-ANTI-GAME",
                 format!(
-                    "frame '{}' RGBA byte length {} != expected {} ({}x{}x4)",
-                    frame.id,
+                    "frame '{frame_err_id}' RGBA byte length {} != expected {} ({}x{}x4)",
                     pixels.len(),
                     frame.expected_rgba_bytes,
                     frame.width,
@@ -367,8 +374,7 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
             return Err(NorthStarError::new(
                 "NS-ANTI-GAME",
                 format!(
-                    "frame '{}' has fewer than 2 distinct alpha-composited RGB colors (uniform solid frame)",
-                    frame.id
+                    "frame '{frame_err_id}' has fewer than 2 distinct alpha-composited RGB colors (uniform solid frame)"
                 ),
             ));
         }
@@ -455,7 +461,7 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
 
     for frame in &manifest.frames {
         if let Some(rel) = &frame.layout_path {
-            let field = format!("frame '{}' layout_path", frame.id);
+            let field = format!("frame '{}' layout_path", sanitize_err_label(&frame.id));
             let abs = resolve_artifact_path(&canonical_root, rel, &field)?;
             let val = read_bounded_json(&abs, &field)?;
             let force_kiosk = frame.theme == ThemeId::Floor;
@@ -521,7 +527,7 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
     }
     for frame in &manifest.frames {
         if let Some(rel) = &frame.a11y_path {
-            let field = format!("frame '{}' a11y_path", frame.id);
+            let field = format!("frame '{}' a11y_path", sanitize_err_label(&frame.id));
             let abs = resolve_artifact_path(&canonical_root, rel, &field)?;
             a11y_sources.push((frame.id.clone(), abs, true));
         }
@@ -541,8 +547,9 @@ pub fn audit_ui_dir(artifact_dir: &Path, opts: AuditUiOptions) -> Result<AuditUi
     let mut a11y_canon_entries: Vec<CValue> = Vec::new();
 
     for (label, abs, prefix_subject) in &a11y_sources {
-        let val = read_bounded_json(abs, label)?;
-        let (fmt, mut nodes) = parse_a11y_json(&val, label)?;
+        let err_label = sanitize_err_label(label);
+        let val = read_bounded_json(abs, &err_label)?;
+        let (fmt, mut nodes) = parse_a11y_json(&val, &err_label)?;
         nodes.sort_by(|a, b| a.id.cmp(&b.id));
         if primary_a11y_format.is_none() {
             primary_a11y_format = Some(fmt);
@@ -665,14 +672,17 @@ pub fn audit_ui_and_write(
 ) -> Result<AuditUiReport, NorthStarError> {
     let report = audit_ui_dir(artifact_dir, opts)?;
     if let Some(out) = out_dir {
-        fs::create_dir_all(out)
-            .map_err(|e| NorthStarError::new("NS-IO", format!("cannot create '{}': {e}", out.display())))?;
+        fs::create_dir_all(out).map_err(|e| {
+            sanitize_northstar_err(NorthStarError::new("NS-IO", format!("cannot create '{}': {e}", out.display())))
+        })?;
         let json_bytes = audit_ui_report_to_canonical_json(&report)?;
         let md = render_audit_ui_markdown(&report);
-        fs::write(out.join("audit-ui.json"), &json_bytes)
-            .map_err(|e| NorthStarError::new("NS-IO", format!("cannot write audit-ui.json: {e}")))?;
-        fs::write(out.join("AUDIT-UI.md"), md.as_bytes())
-            .map_err(|e| NorthStarError::new("NS-IO", format!("cannot write AUDIT-UI.md: {e}")))?;
+        fs::write(out.join("audit-ui.json"), &json_bytes).map_err(|e| {
+            sanitize_northstar_err(NorthStarError::new("NS-IO", format!("cannot write audit-ui.json: {e}")))
+        })?;
+        fs::write(out.join("AUDIT-UI.md"), md.as_bytes()).map_err(|e| {
+            sanitize_northstar_err(NorthStarError::new("NS-IO", format!("cannot write AUDIT-UI.md: {e}")))
+        })?;
     }
     Ok(report)
 }
@@ -682,8 +692,9 @@ pub fn audit_ui_and_write(
 pub fn audit_ui_report_to_canonical_json(report: &AuditUiReport) -> Result<Vec<u8>, NorthStarError> {
     let mut map = canonical_payload_map(report);
     map.insert("digest".to_owned(), CValue::Str(report.digest.clone()));
-    to_canonical_bytes(&CValue::Obj(map))
-        .map_err(|e| NorthStarError::new("NS-IO", format!("canonicalising audit-ui report failed: {e}")))
+    to_canonical_bytes(&CValue::Obj(map)).map_err(|e| {
+        sanitize_northstar_err(NorthStarError::new("NS-IO", format!("canonicalising audit-ui report failed: {e}")))
+    })
 }
 
 /// Renders a human- and agent-readable Markdown summary (`AUDIT-UI.md`).
@@ -789,6 +800,11 @@ fn sanitize_err_label(s: &str) -> String {
     s.chars().map(|ch| if ch.is_control() || (ch as u32) < 0x20 || ch == '\x7f' { '?' } else { ch }).collect()
 }
 
+fn sanitize_northstar_err(mut err: NorthStarError) -> NorthStarError {
+    err.message = sanitize_err_label(&err.message);
+    err
+}
+
 fn resolve_artifact_path(canonical_root: &Path, rel: &str, field: &str) -> Result<PathBuf, NorthStarError> {
     let field = sanitize_err_label(field);
     if rel.is_empty() || rel.trim() != rel || rel.trim().is_empty() {
@@ -838,6 +854,7 @@ fn resolve_artifact_path(canonical_root: &Path, rel: &str, field: &str) -> Resul
 }
 
 fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>, NorthStarError> {
+    let label = sanitize_err_label(label);
     // Reject non-regular files (such as Unix FIFOs) and oversized files BEFORE File::open(path)
     // so opening a named pipe cannot block the auditor indefinitely in open(2).
     let pre_meta = fs::metadata(path).map_err(|e| NorthStarError::new("NS-IO", format!("cannot stat {label}: {e}")))?;
@@ -868,7 +885,8 @@ fn read_bounded_file(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u
 }
 
 fn read_bounded_json(path: &Path, label: &str) -> Result<CValue, NorthStarError> {
-    let bytes = read_bounded_file(path, MAX_AUDIT_JSON_BYTES, label)?;
+    let label = sanitize_err_label(label);
+    let bytes = read_bounded_file(path, MAX_AUDIT_JSON_BYTES, &label)?;
     parse_with_budget(&bytes, MAX_AUDIT_JSON_BYTES, MAX_AUDIT_JSON_DEPTH, MAX_AUDIT_JSON_ELEMENTS)
         .map_err(|e| NorthStarError::new("NS-CONFIG", format!("invalid {label} JSON: {e}")))
 }
@@ -976,7 +994,10 @@ fn parse_manifest(root: &CValue, opts: AuditUiOptions) -> Result<ParsedManifest,
     for (idx, item) in frames_arr.iter().enumerate() {
         let frame = parse_frame(item, idx)?;
         if !seen_ids.insert(frame.id.clone()) {
-            return Err(NorthStarError::new("NS-CONFIG", format!("duplicate frame id '{}'", frame.id)));
+            return Err(NorthStarError::new(
+                "NS-CONFIG",
+                format!("duplicate frame id '{}'", sanitize_err_label(&frame.id)),
+            ));
         }
         if !seen_cells.insert((frame.theme, frame.scale_pct)) {
             return Err(NorthStarError::new(
@@ -1142,6 +1163,7 @@ fn parse_frame(val: &CValue, idx: usize) -> Result<ParsedFrame, NorthStarError> 
     )?;
 
     let id = req_non_empty_str(obj, "id", &ctx)?;
+    let id_err = sanitize_err_label(&id);
     let theme_str = req_non_empty_str(obj, "theme", &ctx)?;
     let theme = ThemeId::parse(&theme_str)?;
     let scale_pct = parse_frame_scale(obj, &ctx)?;
@@ -1149,41 +1171,41 @@ fn parse_frame(val: &CValue, idx: usize) -> Result<ParsedFrame, NorthStarError> 
     let width = req_exact_u32(obj, "width", &ctx)?;
     let height = req_exact_u32(obj, "height", &ctx)?;
     if width == 0 || height == 0 {
-        return Err(NorthStarError::new("NS-ANTI-GAME", format!("{ctx} ('{id}') has zero width or height")));
+        return Err(NorthStarError::new("NS-ANTI-GAME", format!("{ctx} ('{id_err}') has zero width or height")));
     }
-    let expected_rgba_bytes = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|px| px.checked_mul(4))
-        .ok_or_else(|| NorthStarError::new("NS-CONFIG", format!("{ctx} ('{id}') RGBA byte size overflows usize")))?;
+    let expected_rgba_bytes =
+        (width as usize).checked_mul(height as usize).and_then(|px| px.checked_mul(4)).ok_or_else(|| {
+            NorthStarError::new("NS-CONFIG", format!("{ctx} ('{id_err}') RGBA byte size overflows usize"))
+        })?;
     if expected_rgba_bytes > MAX_RGBA_BYTES {
         return Err(NorthStarError::new(
             "NS-CONFIG",
-            format!("{ctx} ('{id}') declared RGBA size {expected_rgba_bytes} exceeds max {MAX_RGBA_BYTES}"),
+            format!("{ctx} ('{id_err}') declared RGBA size {expected_rgba_bytes} exceeds max {MAX_RGBA_BYTES}"),
         ));
     }
 
     let bg_hex = req_non_empty_str(obj, "bg_hex", &ctx)?;
-    let bg_rgb = parse_opaque_hex_rgb(&bg_hex, &format!("{ctx} ('{id}') bg_hex"))?;
+    let bg_rgb = parse_opaque_hex_rgb(&bg_hex, &format!("{ctx} ('{id_err}') bg_hex"))?;
     let rgba_path = req_non_empty_str(obj, "rgba_path", &ctx)?;
     let layout_path = opt_non_empty_str(obj, "layout_path", &ctx)?;
     let a11y_path = opt_non_empty_str(obj, "a11y_path", &ctx)?;
 
     let regions_arr = match obj.get("regions") {
         Some(CValue::Arr(arr)) => arr,
-        _ => return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} ('{id}') missing 'regions' array"))),
+        _ => return Err(NorthStarError::new("NS-CONFIG", format!("{ctx} ('{id_err}') missing 'regions' array"))),
     };
     if regions_arr.is_empty() {
-        return Err(NorthStarError::new("NS-ANTI-GAME", format!("{ctx} ('{id}') declares zero probe regions")));
+        return Err(NorthStarError::new("NS-ANTI-GAME", format!("{ctx} ('{id_err}') declares zero probe regions")));
     }
 
     let mut regions = Vec::with_capacity(regions_arr.len());
     let mut seen_region_ids = BTreeSet::new();
     for (ridx, rval) in regions_arr.iter().enumerate() {
-        let region = parse_probe_region(rval, theme, &id, ridx)?;
+        let region = parse_probe_region(rval, theme, &id_err, ridx)?;
         if !seen_region_ids.insert(region.probe.id.clone()) {
             return Err(NorthStarError::new(
                 "NS-CONFIG",
-                format!("frame '{id}' has duplicate region id '{}'", region.probe.id),
+                format!("frame '{id_err}' has duplicate region id '{}'", sanitize_err_label(&region.probe.id)),
             ));
         }
         regions.push(region);
@@ -1272,11 +1294,12 @@ fn parse_probe_region(
     frame_id: &str,
     idx: usize,
 ) -> Result<ParsedRegion, NorthStarError> {
-    let ctx = format!("frame '{frame_id}' regions[{idx}]");
+    let ctx = format!("frame '{}' regions[{idx}]", sanitize_err_label(frame_id));
     let obj = expect_obj(val, &ctx)?;
     check_allowed_keys(obj, &["id", "tag", "kind", "rect", "x", "y", "w", "h", "min_wcag", "min_apca_lc"], &ctx)?;
 
     let id = req_non_empty_str(obj, "id", &ctx)?;
+    let id_err = sanitize_err_label(&id);
     let tag_opt = opt_non_empty_str(obj, "tag", &ctx)?;
     let kind_opt = opt_non_empty_str(obj, "kind", &ctx)?;
     let kind = match (tag_opt, kind_opt) {
@@ -1317,7 +1340,7 @@ fn parse_probe_region(
                 return Err(NorthStarError::new(
                     "NS-ANTI-GAME",
                     format!(
-                        "{ctx} ('{id}') min_wcag={n} weakens mandatory floor {mandatory_wcag} for theme '{}'",
+                        "{ctx} ('{id_err}') min_wcag={n} weakens mandatory floor {mandatory_wcag} for theme '{}'",
                         theme.as_str()
                     ),
                 ));
@@ -1335,7 +1358,7 @@ fn parse_probe_region(
                 return Err(NorthStarError::new(
                     "NS-ANTI-GAME",
                     format!(
-                        "{ctx} ('{id}') min_apca_lc={n} weakens mandatory floor {mandatory_apca} for theme '{}'",
+                        "{ctx} ('{id_err}') min_apca_lc={n} weakens mandatory floor {mandatory_apca} for theme '{}'",
                         theme.as_str()
                     ),
                 ));
@@ -2388,16 +2411,14 @@ fn parse_a11y_tree_update(
         hidden
     };
 
-    // Under WAI-ARIA `aria-activedescendant`, only a visible, non-disabled, focused container
-    // (or a visible, non-disabled container when `focus` is absent in an incremental update)
-    // may activate its `activeDescendant`.
+    // Under WAI-ARIA 1.2 `aria-activedescendant` and upstream `accesskit::TreeUpdate` semantics,
+    // only the currently focused, visible, non-disabled container may activate its
+    // `activeDescendant`. When `focus` is `null` or omitted, zero containers activate an
+    // `activeDescendant`.
     let mut active_descendants: BTreeSet<String> = BTreeSet::new();
     for rn in &raw_nodes {
         if let Some(ad) = &rn.active_descendant {
-            if !hidden_ids.contains(&rn.id)
-                && !rn.disabled
-                && (focus_id.is_none() || focus_id.as_deref() == Some(rn.id.as_str()))
-            {
+            if !hidden_ids.contains(&rn.id) && !rn.disabled && focus_id.as_deref() == Some(rn.id.as_str()) {
                 active_descendants.insert(ad.clone());
             }
         }
