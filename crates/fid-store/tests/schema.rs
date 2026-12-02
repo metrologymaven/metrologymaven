@@ -9,7 +9,7 @@ use fid_canon::CValue;
 use fid_store::layout::{CREATED_ENTRIES, DB_COMPANIONS, DB_FILE};
 use fid_store::schema::{
     check_journal_mode, is_append_only, open_read, open_write, open_write_with, read_version, APPEND_ONLY_TABLES,
-    LATEST, MIGRATIONS, MUTABLE_TABLES, TABLES, V1_SQL,
+    LATEST, MIGRATIONS, MUTABLE_TABLES, TABLES, V1_SQL, V2_SQL,
 };
 use fid_store::{Migration, MigrationPlan, OpenMode, ProjectLocation, SchemaVersion};
 use rusqlite::Connection;
@@ -147,8 +147,11 @@ fn triggers_on(c: &Connection, table: &str) -> Vec<(String, String)> {
     rows.map(Result::unwrap).collect()
 }
 
-const V2_ADD_COLUMN: Migration = Migration { from: 1, to: 2, sql: "ALTER TABLE entries ADD COLUMN note TEXT;" };
-static PLAN_V2: [Migration; 2] = [Migration { from: 0, to: 1, sql: V1_SQL }, V2_ADD_COLUMN];
+static PLAN_V1: [Migration; 1] = [Migration { from: 0, to: 1, sql: V1_SQL }];
+
+const V3_ADD_COLUMN: Migration = Migration { from: 2, to: 3, sql: "ALTER TABLE entries ADD COLUMN note TEXT;" };
+static PLAN_V3: [Migration; 3] =
+    [Migration { from: 0, to: 1, sql: V1_SQL }, Migration { from: 1, to: 2, sql: V2_SQL }, V3_ADD_COLUMN];
 
 /// v2 whose second statement fails (no such table).
 static PLAN_V2_FAILING: [Migration; 2] = [
@@ -172,20 +175,24 @@ fn ac1_new_project_is_version_1_with_two_triggers_on_each_append_only_table() {
     let root = t.0.join("p");
     let (loc, lock) = ProjectLocation::create(&root).unwrap();
     let db = open_write(&loc, &lock).unwrap();
-    assert_eq!(db.version(), SchemaVersion(1));
+    assert_eq!(db.version(), SchemaVersion(LATEST));
     assert_eq!(db.mode(), OpenMode::Write);
     let c = db.connection();
     let meta: Vec<i64> = c
-        .prepare("SELECT version FROM schema_meta")
+        .prepare("SELECT version FROM schema_meta ORDER BY version")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(meta, [1]);
+    assert_eq!(meta, [1, 2]);
     for table in TABLES {
         assert!(count(c, table) >= 0, "{table} exists");
     }
+    assert_eq!(
+        columns(c, "idempotency"),
+        ["branch", "key", "args_digest", "entry_hash", "result_digest", "result_json"]
+    );
     for table in APPEND_ONLY_TABLES {
         let trig = triggers_on(c, table);
         for suffix in ["no_update", "no_delete"] {
@@ -205,10 +212,10 @@ fn ac1_new_project_is_version_1_with_two_triggers_on_each_append_only_table() {
     let fk: i64 = c.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
     assert_eq!(fk, 1);
     drop(db);
-    // A second write open finds version 1 and applies nothing.
+    // A second write open finds LATEST and applies nothing.
     let db = open_write(&loc, &lock).unwrap();
-    assert_eq!(db.version(), SchemaVersion(1));
-    assert_eq!(count(db.connection(), "schema_meta"), 1);
+    assert_eq!(db.version(), SchemaVersion(LATEST));
+    assert_eq!(count(db.connection(), "schema_meta"), i64::from(LATEST));
 }
 
 #[test]
@@ -216,7 +223,7 @@ fn the_v1_fixture_schema_matches_the_compiled_ddl() {
     let (_t, root) = new_project("same");
     {
         let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
-        open_write(&loc, &lock.unwrap()).unwrap();
+        open_write_with(&loc, &lock.unwrap(), &plan(&PLAN_V1)).unwrap();
     }
     let ours = raw(&root);
     let (_t2, theirs) = pristine("same-fx");
@@ -230,6 +237,94 @@ fn the_v1_fixture_schema_matches_the_compiled_ddl() {
     for (table, n) in expected_counts() {
         assert_eq!(count(&theirs, &table), n, "{table}");
     }
+}
+
+#[test]
+fn v1_fixture_migrates_to_v2_idempotency_schema() {
+    let (_t, root) = fixture_project("v1-to-v2");
+    let (_t2, pristine) = pristine("v1-to-v2-fx");
+    let non_idem_before: Vec<(String, Vec<String>)> =
+        data_snapshot(&pristine).into_iter().filter(|(t, _)| t != "idempotency").collect();
+    let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+    let lock = lock.unwrap();
+    let db = open_write(&loc, &lock).unwrap();
+    assert_eq!(db.version(), SchemaVersion(2));
+    let c = db.connection();
+    let meta: Vec<i64> = c
+        .prepare("SELECT version FROM schema_meta ORDER BY version")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(meta, [1, 2]);
+    let non_idem_after: Vec<(String, Vec<String>)> =
+        data_snapshot_over(c, &pristine).into_iter().filter(|(t, _)| t != "idempotency").collect();
+    assert_eq!(non_idem_after, non_idem_before);
+    for (table, n) in expected_counts() {
+        if table == "idempotency" {
+            assert_eq!(count(c, &table), 0, "placeholder v1 idempotency replaced by v2");
+        } else {
+            assert_eq!(count(c, &table), n, "{table}");
+        }
+    }
+    assert_eq!(
+        columns(c, "idempotency"),
+        ["branch", "key", "args_digest", "entry_hash", "result_digest", "result_json"]
+    );
+    // Insert valid rows (both non-null and null result_json) on two branches with the same key.
+    let entry_1: String = c.query_row("SELECT hash FROM entries WHERE seq = 1", [], |r| r.get(0)).unwrap();
+    let args_dg = format!("sha256:{}", hex_sha("args-1"));
+    let res_dg = format!("sha256:{}", hex_sha("res-1"));
+    let none_dg = format!("sha256:{}", hex_sha("fid:no_result"));
+    c.execute(
+        "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest, result_json) \
+         VALUES ('main', 'k1', ?1, ?2, ?3, ?4)",
+        (&args_dg, &entry_1, &res_dg, b"{\"ok\":true}".as_slice()),
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest, result_json) \
+         VALUES ('agent/claude/1', 'k1', ?1, ?2, ?3, NULL)",
+        (&args_dg, &entry_1, &none_dg),
+    )
+    .unwrap();
+    // Duplicate (branch, key) is rejected by PRIMARY KEY (branch, key).
+    assert!(c
+        .execute(
+            "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest, result_json) \
+             VALUES ('main', 'k1', ?1, ?2, ?3, NULL)",
+            (&args_dg, &entry_1, &none_dg),
+        )
+        .is_err());
+    // Malformed digests and unknown entry_hash FK are rejected.
+    assert!(c
+        .execute(
+            "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest, result_json) \
+             VALUES ('main', 'bad1', 'not-a-digest', ?1, ?2, NULL)",
+            (&entry_1, &none_dg),
+        )
+        .is_err());
+    assert!(c
+        .execute(
+            "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest, result_json) \
+             VALUES ('main', 'bad2', ?1, ?2, 'sha256:UPPER', NULL)",
+            (&args_dg, &entry_1),
+        )
+        .is_err());
+    let missing_entry = format!("sha256:{}", hex_sha("missing-entry"));
+    assert!(c
+        .execute(
+            "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest, result_json) \
+             VALUES ('main', 'bad3', ?1, ?2, ?3, NULL)",
+            (&args_dg, &missing_entry, &none_dg),
+        )
+        .is_err());
+    // Mutable table still allows DELETE; append-only triggers still abort on entries.
+    c.execute("DELETE FROM idempotency WHERE branch = 'agent/claude/1' AND key = 'k1'", []).unwrap();
+    assert_eq!(count(c, "idempotency"), 1);
+    let err = c.execute("DELETE FROM entries WHERE seq = 1", []).unwrap_err();
+    assert!(is_append_only(&err), "{err}");
 }
 
 // ---------------------------------------------------------------- AC-2
@@ -309,12 +404,13 @@ fn hex_sha(s: &str) -> String {
 fn ac3_v1_fixture_migrates_to_v2_with_every_row_intact() {
     let (_t, root) = fixture_project("ac3");
     let (_t2, pristine) = pristine("ac3-fx");
-    let before = data_snapshot(&pristine);
+    let before: Vec<(String, Vec<String>)> =
+        data_snapshot(&pristine).into_iter().filter(|(t, _)| t != "idempotency").collect();
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
     {
-        let db = open_write_with(&loc, &lock, &plan(&PLAN_V2)).unwrap();
-        assert_eq!(db.version(), SchemaVersion(2));
+        let db = open_write_with(&loc, &lock, &plan(&PLAN_V3)).unwrap();
+        assert_eq!(db.version(), SchemaVersion(3));
         let c = db.connection();
         assert!(columns(c, "entries").contains(&"note".to_string()));
         let meta: Vec<i64> = c
@@ -324,31 +420,38 @@ fn ac3_v1_fixture_migrates_to_v2_with_every_row_intact() {
             .unwrap()
             .map(Result::unwrap)
             .collect();
-        assert_eq!(meta, [1, 2]);
-        // Every v1 row of every data table is intact; schema_meta is checked above ([1, 2]).
-        assert_eq!(data_snapshot_over(c, &pristine), before);
+        assert_eq!(meta, [1, 2, 3]);
+        // Every non-idempotency v1 row is intact; idempotency was replaced by the v2 schema.
+        let after: Vec<(String, Vec<String>)> =
+            data_snapshot_over(c, &pristine).into_iter().filter(|(t, _)| t != "idempotency").collect();
+        assert_eq!(after, before);
         for (table, n) in expected_counts() {
-            assert_eq!(count(c, &table), n, "{table}");
+            let expected = if table == "idempotency" { 0 } else { n };
+            assert_eq!(count(c, &table), expected, "{table}");
         }
         // The triggers survive the migration.
         let err = c.execute("UPDATE entries SET note = 'x'", []).unwrap_err();
         assert!(is_append_only(&err), "{err}");
     }
-    // Reopening at v2 applies nothing; this build's own plan (latest 1) refuses the file.
-    let db = open_write_with(&loc, &lock, &plan(&PLAN_V2)).unwrap();
-    assert_eq!(db.version(), SchemaVersion(2));
+    // Reopening at v3 applies nothing; this build's own plan (latest 2) refuses the file.
+    let db = open_write_with(&loc, &lock, &plan(&PLAN_V3)).unwrap();
+    assert_eq!(db.version(), SchemaVersion(3));
     drop(db);
     let err = open_write(&loc, &lock).unwrap_err();
     assert_eq!(err.code(), "schema_too_new", "{err}");
+    match err {
+        fid_store::SchemaError::SchemaTooNew { found, supported } => assert_eq!((found, supported), (3, LATEST)),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
 fn a_new_project_runs_every_migration_in_one_go() {
-    let t = TempDir::new("fresh2");
+    let t = TempDir::new("fresh3");
     let (loc, lock) = ProjectLocation::create(&t.0.join("p")).unwrap();
-    let db = open_write_with(&loc, &lock, &plan(&PLAN_V2)).unwrap();
-    assert_eq!(db.version(), SchemaVersion(2));
-    assert_eq!(count(db.connection(), "schema_meta"), 2);
+    let db = open_write_with(&loc, &lock, &plan(&PLAN_V3)).unwrap();
+    assert_eq!(db.version(), SchemaVersion(3));
+    assert_eq!(count(db.connection(), "schema_meta"), 3);
 }
 
 // ---------------------------------------------------------------- AC-4
@@ -401,7 +504,7 @@ fn plans_must_be_contiguous_from_zero() {
     static JUMP: [Migration; 1] = [Migration { from: 0, to: 2, sql: V1_SQL }];
     assert!(plan(&MIGRATIONS).validate().is_ok());
     assert_eq!(MIGRATIONS.len() as u32, LATEST);
-    for p in [plan(&GAP), plan(&JUMP), MigrationPlan { latest: 2, migrations: &MIGRATIONS }] {
+    for p in [plan(&GAP), plan(&JUMP), MigrationPlan { latest: LATEST + 1, migrations: &MIGRATIONS }] {
         assert_eq!(p.validate().unwrap_err().code(), "migration_failed");
     }
 }
@@ -422,7 +525,7 @@ fn ac5_version_99_fails_write_open_with_schema_too_new() {
     let before = sha256_file(&root.join(DB_FILE));
     let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
     let lock = lock.unwrap();
-    for p in [fid_store::schema::PLAN, plan(&PLAN_V2)] {
+    for p in [fid_store::schema::PLAN, plan(&PLAN_V3)] {
         match open_write_with(&loc, &lock, &p).unwrap_err() {
             fid_store::SchemaError::SchemaTooNew { found, supported } => {
                 assert_eq!((found, supported), (99, p.latest));
@@ -509,7 +612,7 @@ fn only_layout_entries_appear_and_a_second_writer_is_locked_out() {
     // A reader can open the database next to the writer and sees the committed row.
     let (ro, _) = ProjectLocation::open(&root, OpenMode::Read).unwrap();
     let reader = open_read(&ro).unwrap();
-    assert_eq!(reader.version(), SchemaVersion(1));
+    assert_eq!(reader.version(), SchemaVersion(LATEST));
     assert_eq!(count(reader.connection(), "entries"), 1);
     let allowed: Vec<&str> = CREATED_ENTRIES.iter().chain(DB_COMPANIONS.iter()).copied().collect();
     for name in loc.list().unwrap() {
@@ -572,9 +675,9 @@ fn windows_project_at_a_1024_character_path_opens_its_database() {
     let root = path_of_len(&t.0, fid_store::layout::MAX_PATH_CHARS);
     let (loc, lock) = ProjectLocation::create(&root).unwrap();
     let db = open_write(&loc, &lock).unwrap();
-    assert_eq!(db.version(), SchemaVersion(1));
+    assert_eq!(db.version(), SchemaVersion(LATEST));
     drop(db);
-    assert_eq!(open_read(&loc).unwrap().version(), SchemaVersion(1));
+    assert_eq!(open_read(&loc).unwrap().version(), SchemaVersion(LATEST));
 }
 
 #[cfg(unix)]
@@ -585,7 +688,7 @@ fn unix_database_path_limit_is_reported_as_path_too_long() {
     // Fits: the database path stays below SQLite's limit.
     let ok = path_of_len(&t.0, 440);
     let (loc, lock) = ProjectLocation::create(&ok).unwrap();
-    assert_eq!(open_write(&loc, &lock).unwrap().version(), SchemaVersion(1));
+    assert_eq!(open_write(&loc, &lock).unwrap().version(), SchemaVersion(LATEST));
     drop(lock);
     // Too long for SQLite's Unix VFS, though fine for the layout.
     let long = path_of_len(&t.0, UNIX_MAX_DB_PATH_BYTES);
@@ -802,7 +905,7 @@ fn leftover_rollback_journal_is_refused_and_not_replayed() {
     std::fs::write(&journal, b"").unwrap();
     {
         let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
-        assert_eq!(open_write(&loc, &lock.unwrap()).unwrap().version(), SchemaVersion(1));
+        assert_eq!(open_write(&loc, &lock.unwrap()).unwrap().version(), SchemaVersion(LATEST));
     }
     let before = sha256_file(&db);
     // A non-empty one (hot-journal header plus junk) is refused before SQLite sees it.
@@ -838,7 +941,7 @@ fn symlink_in_the_path_to_the_root_still_opens() {
     let link = t.0.join("link");
     std::os::unix::fs::symlink(&root, &link).unwrap();
     let (loc, lock) = ProjectLocation::open(&link, OpenMode::Write).unwrap();
-    assert_eq!(open_write(&loc, &lock.unwrap()).unwrap().version(), SchemaVersion(1));
+    assert_eq!(open_write(&loc, &lock.unwrap()).unwrap().version(), SchemaVersion(LATEST));
 }
 
 /// The signature text of every `pub fn` in `src` (up to its body), with its name.

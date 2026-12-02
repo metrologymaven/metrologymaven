@@ -647,11 +647,9 @@ pub fn plan_create(
 }
 
 /// The agent branch `agent/<client>/<n>` at `from`, for the bus routing module
-/// (`CORE.BUS.ROUTE`); the name is built here, never taken from a caller. Crate-private until
-/// ROUTE lands and fixes how the bus reaches it; its event folds only with an
-/// [`EventSource::BusRoute`] origin.
-#[allow(dead_code)]
-pub(crate) fn plan_agent_branch(
+/// (`CORE.BUS.ROUTE`); the name is built here, never taken from a caller. Its event folds
+/// only with an [`EventSource::BusRoute`] origin.
+pub fn plan_agent_branch(
     b: &Branches,
     client: &str,
     n: u64,

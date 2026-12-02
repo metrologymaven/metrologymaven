@@ -42,12 +42,14 @@
 #[cfg(feature = "test-hooks")]
 use super::FaultHook;
 use super::{
-    check_chain, check_stream_name, failed, guard, Append, AppendRequest, Clock, Core, EntryHash, JournalError,
-    Pending, SystemClock, Tail,
+    check_chain, check_stream_name, failed, guard, Append, AppendRequest, Clock, Core, EntryHash, IdempotencyRecord,
+    IdempotencyWrite, JournalError, Pending, SystemClock, Tail,
 };
+use crate::branch::Branches;
 use crate::checkpoint::BranchHead;
 use crate::verify::{verify_store, ReadError, VerifyOptions, VerifyReport};
 use crate::Journal;
+use fid_canon::{CValue, Digest};
 use fid_store::cas::BlobStore;
 use fid_store::{AppendClaim, Store, StoreError, TxnError};
 use std::fmt;
@@ -165,12 +167,22 @@ impl<'s> JournalRef<'s> {
     /// its hash once the COMMIT returned. `head_moved` if `expected_prev` is set and is not
     /// the tail hash.
     pub fn append(&self, req: AppendRequest) -> Result<EntryHash, JournalError> {
+        self.append_inner(req, None)
+    }
+
+    /// Appends one entry and inserts its idempotency row in the same SQLite transaction
+    /// ([`Journal::append_idempotent`]).
+    pub fn append_idempotent(&self, req: AppendRequest, idem: IdempotencyWrite) -> Result<EntryHash, JournalError> {
+        self.append_inner(req, Some(idem))
+    }
+
+    fn append_inner(&self, req: AppendRequest, idem: Option<IdempotencyWrite>) -> Result<EntryHash, JournalError> {
         let core = self.core();
-        core.precheck(&req)?;
+        core.precheck(&req, idem.as_ref())?;
         let _gate = guard(&self.gate);
         core.check_poison()?;
         self.claim.verify_lock().map_err(claim_error)?;
-        let outcome = core.transaction(&[Pending { ticket: 0, req }]);
+        let outcome = core.transaction(&[Pending { ticket: 0, req, idem }]);
         if self.is_poisoned() {
             self.claim.poison();
         }
@@ -181,6 +193,26 @@ impl<'s> JournalRef<'s> {
             },
             Err(e) => Err(e),
         }
+    }
+
+    /// Looks up a committed `(branch, key)` idempotency row ([`Journal::lookup_idempotency`]).
+    pub fn lookup_idempotency(&self, branch: &str, key: &str) -> Result<Option<IdempotencyRecord>, JournalError> {
+        self.core().lookup_idempotency(branch, key)
+    }
+
+    /// Reads and verifies the committed `events` of `entry_hash` ([`Journal::read_entry_events`]).
+    pub fn read_entry_events(&self, entry_hash: &Digest) -> Result<Option<Vec<CValue>>, JournalError> {
+        self.core().read_entry_events(entry_hash)
+    }
+
+    /// Every distinct branch name present in this stream ([`Journal::known_branch_names`]).
+    pub fn known_branch_names(&self) -> Result<Vec<String>, JournalError> {
+        self.core().known_branch_names()
+    }
+
+    /// Rebuilds the authoritative [`Branches`] table ([`Journal::replay_branches`]).
+    pub fn replay_branches(&self) -> Result<Branches, JournalError> {
+        self.core().replay_branches()
     }
 
     /// The current chain tail, verified; `None` for an empty chain ([`Journal::tail`]).
