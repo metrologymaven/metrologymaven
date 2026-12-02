@@ -1085,22 +1085,24 @@
     layer.appendChild(sel("text", { x: xOf(lsl) - 12, y: baseY + 15, class: "svg-lbl" }, "LSL"));
     layer.appendChild(sel("text", { x: xOf(usl) - 12, y: baseY + 15, class: "svg-lbl" }, "USL"));
 
-    // Measured value marker (never fabricate a Gaussian PDF when UEC-0 / expanded_u is absent).
+    // Measured value marker. No PDF is ever drawn: fid-kdec does not assume a distribution
+    // (mc_validation is "not_run" for dec.evaluate), so the lab shows only what the kernel
+    // returned: the expanded interval [y - U, y + U] when U is present.
     layer.appendChild(sel("line", { x1: xOf(y), y1: 35, x2: xOf(y), y2: baseY, class: "svg-center" }));
     if (r.expanded_u != null && r.evidence_class !== "UEC-0") {
-      const uMm = (r.expanded_u / 2) * 1e3;
-      const pts = [];
-      for (let i = 0; i <= 120; i++) {
-        const mm = lo + (i / 120) * (hi - lo);
-        const z = (mm - y) / Math.max(uMm, 0.0005);
-        const py = baseY - Math.exp(-0.5 * z * z) * 135;
-        pts.push(`${xOf(mm).toFixed(1)},${py.toFixed(1)}`);
-      }
-      layer.appendChild(sel("polyline", { points: pts.join(" "), class: "svg-fit" }));
-      layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, "Green = acceptance zone · Red = [LSL, USL] · Curve = N(y, u_std)"));
-    } else {
+      const uMm = r.expanded_u * 1e3;
+      const x0 = xOf(Math.max(lo, y - uMm)), x1 = xOf(Math.min(hi, y + uMm)), by = 90;
+      layer.appendChild(sel("line", { x1: x0, y1: by, x2: x1, y2: by, class: "svg-fit" }));
+      layer.appendChild(sel("line", { x1: x0, y1: by - 8, x2: x0, y2: by + 8, class: "svg-fit" }));
+      layer.appendChild(sel("line", { x1: x1, y1: by - 8, x2: x1, y2: by + 8, class: "svg-fit" }));
+      layer.appendChild(sel("text", { x: x0, y: by - 12, class: "svg-lbl" }, "y \u00b1 U"));
+      layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, "Green = acceptance zone \u00b7 Red = [LSL, USL] \u00b7 Bracket = [y - U, y + U] (no PDF assumed)"));
+    } else if (r.evidence_class === "UEC-0") {
       layer.appendChild(sel("text", { x: 76, y: 112, class: "svg-lbl" }, "UEC-0: uncertainty missing (no PDF fabricated)"));
-      layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, "Red = [LSL, USL] · Vertical line = y (UEC-0 -> NOT_DECIDABLE)"));
+      layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, "Red = [LSL, USL] \u00b7 Vertical line = y (UEC-0 -> NOT_DECIDABLE)"));
+    } else {
+      layer.appendChild(sel("text", { x: 76, y: 112, class: "svg-lbl" }, `${r.evidence_class}: no uncertainty interval evaluated`));
+      layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, `Red = [LSL, USL] \u00b7 Vertical line = y (${r.outcome})`));
     }
   }
 

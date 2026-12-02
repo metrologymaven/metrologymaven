@@ -15,6 +15,7 @@ import hashlib
 import html
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,8 @@ from pathlib import Path
 SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
 GUIDE_DIR = ROOT / "guide"
-WASM_SRC = ROOT / "target" / "wasm32-wasip1" / "release" / "fid-guide-wasm.wasm"
+# Honour CARGO_TARGET_DIR (relative paths resolve against the workspace root, as cargo does).
+WASM_SRC = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "wasm32-wasip1" / "release" / "fid-guide-wasm.wasm"
 sys.path.insert(0, str(ROOT / "tools"))
 import scope  # noqa: E402
 

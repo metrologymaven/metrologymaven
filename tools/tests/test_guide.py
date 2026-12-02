@@ -36,8 +36,10 @@ import scope  # noqa: E402
 FIELD_MAP = ROOT / "guide" / "map" / "field-map.json"
 TOPICS_DIR = ROOT / "guide" / "topics"
 INCUMBENTS = ROOT / "house-rules" / "vocab" / "incumbents.txt"
-NATIVE_BIN = ROOT / "target" / "debug" / ("fid-guide-wasm.exe" if os.name == "nt" else "fid-guide-wasm")
-WASM_BIN = ROOT / "target" / "wasm32-wasip1" / "release" / "fid-guide-wasm.wasm"
+# Honour CARGO_TARGET_DIR (relative paths resolve against the workspace root, as cargo does).
+TARGET = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+NATIVE_BIN = TARGET / "debug" / ("fid-guide-wasm.exe" if os.name == "nt" else "fid-guide-wasm")
+WASM_BIN = TARGET / "wasm32-wasip1" / "release" / "fid-guide-wasm.wasm"
 DIST = ROOT / "site" / "dist"
 STAGED_WASM = DIST / "guide" / "fid-guide-wasm.wasm"
 # The site workflow sets this: there a missing WASM binary is a failure, never a skip. Other
