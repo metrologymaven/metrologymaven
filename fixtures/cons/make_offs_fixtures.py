@@ -8,7 +8,8 @@ Writes fixtures/cons/offs-v1/
   circle_axial.tsv         AC-1/AC-4: 1 000 seeded cases of construct.offset.circle_axial@1.0.0
   circle_radial.tsv        AC-1/AC-4: 1 000 seeded cases of construct.offset.circle_radial@1.0.0
   circle_radial_limit.tsv  AC-2: radii one step either side of zero, and the 5 mm circle
-  pins.txt                 AC-3/AC-4: canonical parameter and declaration bytes, digests
+  pins.txt                 AC-3/AC-4: canonical parameter and declaration bytes, digests;
+                           REQ-001: what the direction rule does to a canonical direction
 
 Synthetic data, not a measurement. Nothing here runs the Rust code (stdlib only). Each case
 carries two expected results, computed separately:
@@ -24,6 +25,13 @@ carries two expected results, computed separately:
 
 This script itself checks every pin against its exact closed form (within 1e-12 relative, the
 largest deviation is written to pins.txt), so the pinned sequence is verified here too.
+
+The direction rule is not idempotent: applied to a direction that is already canonical, it can
+move a component by a few binary64 steps. An element a project holds is canonical, and the
+kernel applies the rule to the direction of every result, so the orientation of such an element
+is unchanged by an offset only up to those steps. pins.txt records, per variant whose result has
+a direction, how many of the file's canonical directions the rule changes and the largest change
+(the `recanonical` keys); the Rust tests must find the same counts on canonical inputs.
 
 Authored quantities: a distance is an integer number of nanometres and a radius an integer
 number of micrometres; each becomes SI metres by one correctly rounded division.
@@ -275,6 +283,31 @@ def translate(p, u, d):
     return [(p[i] + d * u[i]) + 0.0 for i in range(3)]
 
 
+def position(x):
+    """The place of the finite float x on the ordered line of binary64 values (both zeros at
+    0), so the distance between two places is the number of binary64 steps between them."""
+    b = bits(x)
+    magnitude = b & ((1 << 63) - 1)
+    return -magnitude if b >> 63 else magnitude
+
+
+class Recanonical:
+    """What the direction rule does to directions that are already canonical: how many it
+    changes, and the largest change of a component in binary64 steps."""
+
+    def __init__(self):
+        self.changed = 0
+        self.max_steps = 0
+
+    def add(self, u):
+        """u is a canonical direction, unit(v) of a supplied v."""
+        again = unit(u)
+        worst = max(abs(position(a) - position(b)) for a, b in zip(u, again))
+        if worst:
+            self.changed += 1
+        self.max_steps = max(self.max_steps, worst)
+
+
 # ---------------------------------------------------------------- pin against ref
 
 
@@ -416,6 +449,7 @@ def direction_element(rng, i):
 def gen_plane_normal(rng, dev):
     lines = ["# p(3) n(3) distance | ref: p(3) n(3) | pin: p(3) n(3)"]
     cases = []
+    directions = []
     for i in range(N_CASES):
         p = location(rng, i)
         n = direction(rng, i % 7, i)
@@ -426,7 +460,8 @@ def gen_plane_normal(rng, dev):
         ref_q = check_location(dev, p, n, d, q, ("plane_normal", i))
         lines.append(row(p, n, d, ref_q, ref_u, q, u))
         cases.append(([(p, n)], d))
-    return lines, cases
+        directions.append(u)
+    return lines, cases, directions
 
 
 def gen_point_dir(rng, dev):
@@ -441,12 +476,13 @@ def gen_point_dir(rng, dev):
         ref_q = check_location(dev, c, v, d, q, ("point_dir", i))
         lines.append(row(c, kind, ep, v, d, ref_q, q))
         cases.append(([c, (kind, ep, v)], d))
-    return lines, cases
+    return lines, cases, []
 
 
 def gen_line_dir(rng, dev):
     lines = ["# p(3) d(3) direction: kind p(3) v(3) distance | ref: p(3) d(3) | pin: p(3) d(3)"]
     cases = []
+    directions = []
     for i in range(N_CASES):
         p = location(rng, i)
         ld = direction(rng, i % 7, i)
@@ -459,12 +495,14 @@ def gen_line_dir(rng, dev):
         ref_q = check_location(dev, p, v, d, q, ("line_dir", i))
         lines.append(row(p, ld, kind, ep, v, d, ref_q, ref_lu, q, lu))
         cases.append(([(p, ld), (kind, ep, v)], d))
-    return lines, cases
+        directions.append(lu)
+    return lines, cases, directions
 
 
 def gen_circle_axial(rng, dev):
     lines = ["# c(3) n(3) r distance | ref: c(3) n(3) r | pin: c(3) n(3) r"]
     cases = []
+    directions = []
     for i in range(N_CASES):
         c = location(rng, i)
         n = direction(rng, i % 7, i)
@@ -476,12 +514,14 @@ def gen_circle_axial(rng, dev):
         ref_q = check_location(dev, c, n, d, q, ("circle_axial", i))
         lines.append(row(c, n, r, d, ref_q, ref_u, r, q, u, r))
         cases.append(([(c, n, r)], d))
-    return lines, cases
+        directions.append(u)
+    return lines, cases, directions
 
 
 def gen_circle_radial(rng, dev):
     lines = ["# c(3) n(3) r distance | ref: c(3) n(3) r | pin: c(3) n(3) r"]
     cases = []
+    directions = []
     for i in range(N_CASES):
         c = location(rng, i)
         n = direction(rng, i % 7, i)
@@ -509,7 +549,8 @@ def gen_circle_radial(rng, dev):
         same_c = [x + 0.0 for x in c]
         lines.append(row(c, n, r, d, same_c, ref_u, float(exact_r), same_c, u, new_r))
         cases.append(([(c, n, r)], d))
-    return lines, cases
+        directions.append(u)
+    return lines, cases, directions
 
 
 # ---------------------------------------------------------------- AC-2 limit cases
@@ -553,7 +594,7 @@ def gen_limit(rng):
 # ---------------------------------------------------------------- pins.txt
 
 
-def gen_pins(all_cases, deviations):
+def gen_pins(all_cases, deviations, recanonical):
     d1 = metres(1, 10**3)
     d2 = metres(2, 10**3)
     assert digest(params_bytes(d1)) != digest(params_bytes(d2))
@@ -570,6 +611,9 @@ def gen_pins(all_cases, deviations):
         rows.append((f"{variant}.harness.digest", harness_digest(variant, all_cases[variant])))
     for variant in ALG:
         rows.append((f"{variant}.max_deviation", f"{float(deviations[variant].worst):.3e}"))
+    for variant, again in recanonical.items():
+        rows.append((f"{variant}.recanonical.changed", str(again.changed)))
+        rows.append((f"{variant}.recanonical.max_steps", str(again.max_steps)))
     head = [
         "# KRN.CONS.OPS.OFFS fixture offs-v1: canonical bytes and digests (synthetic, CC-BY-4.0).",
         "# Written by make_offs_fixtures.py; do not edit. One key=value per line.",
@@ -580,6 +624,10 @@ def gen_pins(all_cases, deviations):
         "# each followed by LF; a refused evaluation is the line error:undefined:non_positive_radius.",
         "# max_deviation: the largest |pin - closed form| over the file, relative to the largest input magnitude",
         "# (location coordinates and distance; 1 for a direction; radius and distance for circle_radial).",
+        "# recanonical (variants whose result has a direction; REQ-001 for an element that is already canonical):",
+        "# of the file's cases, `changed` is the number whose canonical direction (the pin) the direction rule",
+        "# changes when it is applied once more, as the kernel does to every result; `max_steps` is the largest",
+        "# such change of one component, in binary64 steps.",
     ]
     return head + [f"{k}={v}" for k, v in rows]
 
@@ -592,6 +640,7 @@ def build():
     files = {}
     all_cases = {}
     deviations = {}
+    recanonical = {}
     for variant, gen in [
         ("plane_normal", gen_plane_normal),
         ("point_dir", gen_point_dir),
@@ -600,8 +649,14 @@ def build():
         ("circle_radial", gen_circle_radial),
     ]:
         deviations[variant] = Deviation()
-        lines, cases = gen(rng, deviations[variant])
+        lines, cases, directions = gen(rng, deviations[variant])
         assert len(cases) == N_CASES
+        # The canonical direction of each result; none for point_dir, whose result is a point.
+        assert len(directions) == (0 if variant == "point_dir" else N_CASES)
+        if directions:
+            recanonical[variant] = Recanonical()
+            for u in directions:
+                recanonical[variant].add(u)
         head = [
             f"# KRN.CONS.OPS.OFFS fixture offs-v1: {ALG[variant]} (synthetic, CC-BY-4.0).",
             "# Written by make_offs_fixtures.py; do not edit. Tab-separated; every number is the bit pattern",
@@ -615,7 +670,7 @@ def build():
         "# Written by make_offs_fixtures.py; do not edit. Tab-separated; numbers are binary64 bit patterns in hex.",
     ]
     files["circle_radial_limit.tsv"] = limit_head + gen_limit(rng)
-    files["pins.txt"] = gen_pins(all_cases, deviations)
+    files["pins.txt"] = gen_pins(all_cases, deviations, recanonical)
     return {name: ("\n".join(lines) + "\n").encode("utf-8") for name, lines in files.items()}
 
 

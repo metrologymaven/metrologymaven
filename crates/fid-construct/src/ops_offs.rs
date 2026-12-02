@@ -1,8 +1,9 @@
 //! Offsets of points, lines, planes and circles (spec node `KRN.CONS.OPS.OFFS`).
 //!
 //! Pure Rust, `f64`, single-threaded, no I/O, no `unsafe`, KNP-1 compliant (the only
-//! non-arithmetic operation is the square root inside `fid_num::red::norm2`, taken through
-//! `fid_num::f::sqrt`; no FMA, no `f64::min`/`max`, no `HashMap`/`HashSet`, zero panics).
+//! non-arithmetic operation is the square root inside the direction rule of `fid-fit`, which
+//! takes its norm with `fid_num::red::norm2` and so through `fid_num::f::sqrt`; no FMA, no
+//! `f64::min`/`max`, no `HashMap`/`HashSet`, zero panics).
 //!
 //! Variants implementing [`Construction`] (input roles in declared order):
 //! - [`OffsetPlaneNormal`] — `construct.offset.plane_normal@1.0.0` (`plane`): a plane along
@@ -35,6 +36,19 @@
 //! rounding of the normalisation (none for a power-of-two factor): `(0, 0, -2)` and
 //! `(0, 0, 1)` give the same offset, bit for bit.
 //!
+//! The side is therefore not continuous in the direction. Two elements whose directions
+//! differ only in the sign of the first component that is not zero, however small that
+//! component is, are offset to opposite sides by the same distance: a plane at `z = 20 mm`
+//! offset by `-5 mm` lies at `z = 15 mm` for the normal `(1e-9, 0, 1)` and at `z = 25 mm`
+//! for `(-1e-9, 0, 1)`. For a measured plane, line or circle whose direction lies near the
+//! yz-plane (a top face with its normal near Z, a side face with its normal near Y), the
+//! sign of that component is measurement noise. The signed distance is a parameter value:
+//! the declaration holds its digest, and the same value is applied when the element is
+//! evaluated again on a replaced input, so a sign chosen for one measurement holds only
+//! for the geometry the caller looked at. These variants take no orientation reference (a
+//! direction or a point that names the side); whether one is added, and where, is an open
+//! question in the leaf's `NODE.md`.
+//!
 //! **Arithmetic.** The translated location is, per coordinate `i`,
 //! `q[i] = (p[i] + distance * u[i]) + 0.0` (one product, one sum, then `-0.0` becomes
 //! `+0.0`). `circle_radial` returns the radius `r + distance` (one sum) and the centre
@@ -43,9 +57,11 @@
 //! **What stays unchanged (REQ-001).** The orientation and the sizes of the offset element
 //! are passed through as supplied and canonicalised once by [`ConstructedElement::feature`],
 //! so the result's direction (and, for `circle_axial`, its radius) equals that of
-//! `FittedFeature::canonical` of the input, bit for bit. A line offset along a direction
-//! parallel to itself keeps its point set and moves only its reference point; that is not an
-//! error.
+//! `FittedFeature::canonical` of the input, bit for bit. That canonical form is not
+//! idempotent: for an element that is already canonical, a component of the direction can
+//! move by one or two binary64 steps. A location coordinate that the offset leaves at
+//! `-0.0` is returned as `+0.0`. A line offset along a direction parallel to itself keeps
+//! its point set and moves only its reference point; that is not an error.
 //!
 //! # Errors
 //!
@@ -53,25 +69,32 @@
 //! input features); an error is the whole result, never with an element:
 //!
 //! 1. [`ConstructError::MissingParam`] (`distance`): the parameter is absent or not a length.
-//! 2. [`ConstructError::WrongInputKind`] with the declared index: the offset element is not
-//!    of the variant's kind (2D lines and circles are not accepted), or the `direction`
-//!    element is neither a 3D line nor a plane (the error then names `line3`).
-//! 3. [`ConstructError::IllConditioned`] with [`Measure::Ratio`] (REQ-003, the direction
-//!    norm, dimensionless): the norm of the direction is below [`DIRECTION_NORM_FLOOR`].
-//!    [`crate::contract::run`] never lets such an input reach a variant: binding the inputs
-//!    refuses a feature with a zero or sub-floor direction first, as
-//!    [`ConstructError::InvalidFeature`] (`invalid_direction`) with its index.
-//! 4. [`ConstructError::Num`]: a result coordinate or radius is not finite (overflow).
-//! 5. [`ConstructError::Undefined`] with [`UndefinedReason::NonPositiveRadius`] (REQ-002):
+//! 2. [`ConstructError::WrongInputKind`] with the declared index, the offset element before
+//!    the `direction` element: the offset element is not of the variant's kind (2D lines and
+//!    circles are not accepted), or the `direction` element is neither a 3D line nor a
+//!    plane. For a `direction` element the error names one expected kind although two are
+//!    accepted: `line3` when the element is a feature of another kind, any feature when it
+//!    is a scalar or a point set.
+//! 3. [`ConstructError::Num`]: a result coordinate or radius is not finite (overflow).
+//! 4. [`ConstructError::Undefined`] with [`UndefinedReason::NonPositiveRadius`] (REQ-002):
 //!    `circle_radial` and `r + distance <= 0` (an exact test: the sum of two `f64` has the
 //!    sign of the exact sum).
+//!
+//! **A direction that cannot be normalised (REQ-003).** A direction with a norm below
+//! `2^-1022`, zero included, never reaches a variant: [`crate::contract::run`] binds the
+//! inputs first, and the binding refuses such a feature as
+//! [`ConstructError::InvalidFeature`] (`invalid_direction`) with its index. The binding
+//! normalises the same vector with the same function as the variants, so the variants' own
+//! normalisation cannot fail for a bound input; it maps a failure to that same error. No
+//! variant returns [`ConstructError::IllConditioned`], so REQ-003 is not met as worded
+//! (the leaf's `NODE.md` records the deviation).
 
-use fid_fit::contract::{normalize_direction, FitError, FittedFeature, Primitive, V3};
-use fid_num::{check_finite, red};
+use fid_fit::contract::{normalize_direction, FittedFeature, Primitive, V3};
+use fid_num::check_finite;
 
 use crate::contract::{
-    Condition, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement, Construction, Declared,
-    DependencyDecl, ElementId, ElementRef, InputKind, Inputs, Measure, QuantityKind, Role, UndefinedReason,
+    ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement, Construction, Declared, DependencyDecl,
+    ElementId, ElementRef, InputKind, Inputs, QuantityKind, Role, UndefinedReason,
 };
 
 /// Named `ConstructParams` length value: the signed offset distance in SI metres (required).
@@ -83,12 +106,6 @@ pub const ALG_OFFSET_POINT_DIR: &str = "construct.offset.point_dir@1.0.0";
 pub const ALG_OFFSET_LINE_DIR: &str = "construct.offset.line_dir@1.0.0";
 pub const ALG_OFFSET_CIRCLE_AXIAL: &str = "construct.offset.circle_axial@1.0.0";
 pub const ALG_OFFSET_CIRCLE_RADIAL: &str = "construct.offset.circle_radial@1.0.0";
-
-/// The smallest norm a direction may have: `2^-1022`, the floor below which
-/// `fid_fit::contract` refuses to normalise a vector (`FitError::InvalidDirection`). It is
-/// the threshold of the REQ-003 condition report; it is a limit of the feature model, not a
-/// tunable threshold, so it is not a `ConstructParams` field.
-pub const DIRECTION_NORM_FLOOR: f64 = f64::MIN_POSITIVE;
 
 const ROLE_PLANE: &str = "plane";
 const ROLE_POINT: &str = "point";
@@ -159,7 +176,8 @@ fn circle_of(inputs: &Inputs<'_>, r: &ElementRef) -> Result<(usize, V3, V3, f64)
 
 /// `(index, v)` of the direction element declared as `r`: the direction of a 3D line or the
 /// normal of a plane, as supplied. Any other feature is [`ConstructError::WrongInputKind`]
-/// naming `line3`, the first accepted kind.
+/// naming `line3`, the first accepted kind; a scalar or a point set is the same error naming
+/// any feature (module documentation, "Errors").
 fn direction_of(inputs: &Inputs<'_>, r: &ElementRef) -> Result<(usize, V3), ConstructError> {
     let (index, _) = inputs.get(r)?;
     let f = inputs.feature(r, InputKind::AnyFeature)?;
@@ -173,22 +191,13 @@ fn direction_of(inputs: &Inputs<'_>, r: &ElementRef) -> Result<(usize, V3), Cons
 // ------------------------------------------------------------------ pinned arithmetic
 
 /// The canonical unit direction of `v`, the direction of input `index` (module
-/// documentation, "Sense"). A norm below [`DIRECTION_NORM_FLOOR`], zero included, is
-/// [`ConstructError::IllConditioned`] with [`Measure::Ratio`], the measured norm and the
-/// floor (REQ-003).
+/// documentation, "Sense"). [`Inputs::bind`] has normalised this same vector with this same
+/// function before a variant runs, so for a bound input this cannot fail. A failure is
+/// reported as the binding reports it: [`ConstructError::InvalidFeature`] with the index of
+/// the input and the code of the `fid_fit::contract::FitError` (`invalid_direction` for a
+/// norm below `2^-1022`, `numeric` for a component or a norm that is not finite).
 fn unit(v: V3, index: usize) -> Result<V3, ConstructError> {
-    match normalize_direction(v) {
-        Ok(u) => Ok(u),
-        Err(FitError::InvalidDirection) => {
-            // `normalize_direction` refuses exactly the vectors whose `red::norm2` is below
-            // the floor, so this check always reports; the last line only keeps the function
-            // total without a panic.
-            Condition::check(Measure::Ratio, red::norm2(&v)?, DIRECTION_NORM_FLOOR)?;
-            Err(ConstructError::InvalidFeature { index: Some(index), code: FitError::InvalidDirection.code() })
-        }
-        Err(FitError::Num(e)) => Err(ConstructError::Num(e)),
-        Err(e) => Err(ConstructError::InvalidFeature { index: Some(index), code: e.code() }),
-    }
+    normalize_direction(v).map_err(|e| ConstructError::InvalidFeature { index: Some(index), code: e.code() })
 }
 
 /// A finite result value; `-0.0` becomes `+0.0`, every other value is unchanged.
@@ -372,40 +381,63 @@ impl Construction for OffsetCircleRadial {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::contract::{run, ElementGeom};
 
-    /// REQ-003 at the variant level. `contract::run` refuses these directions when it binds
-    /// the inputs, so the mapping is only observable here.
+    /// A direction that cannot be normalised (REQ-003). `contract::run` refuses such an input
+    /// when it binds it, so no variant can be made to normalise one; `unit` is the only place
+    /// where the variants' own mapping can be observed. It is the binding's error, with the
+    /// index of the input, and never `IllConditioned`.
     #[test]
-    fn req3_direction_norm_below_the_floor_is_ill_conditioned() {
-        let half_floor = f64::MIN_POSITIVE / 2.0;
-        for (v, norm) in [
-            ([0.0, 0.0, 0.0], 0.0),
-            ([-0.0, 0.0, -0.0], 0.0),
-            ([0.0, half_floor, 0.0], half_floor),
-            ([0.0, 0.0, -f64::from_bits(1)], f64::from_bits(1)),
-        ] {
-            let Err(ConstructError::IllConditioned(c)) = unit(v, 1) else { panic!("{v:?}: {:?}", unit(v, 1)) };
-            assert_eq!(c.measure(), Measure::Ratio, "{v:?}");
-            assert_eq!(c.measure().unit(), "1");
-            assert_eq!(c.value().to_bits(), norm.to_bits(), "{v:?}");
-            assert_eq!(c.threshold().to_bits(), DIRECTION_NORM_FLOOR.to_bits(), "{v:?}");
+    fn a_direction_that_cannot_be_normalised_is_reported_as_the_binding_reports_it() {
+        let refused = |index, code| Err(ConstructError::InvalidFeature { index: Some(index), code });
+        // The floor of the direction rule of `fid-fit` is 2^-1022, the smallest normal
+        // binary64: every smaller norm is refused, down from the largest subnormal.
+        let floor = f64::from_bits(0x0010_0000_0000_0000);
+        let largest_subnormal = f64::from_bits(0x000F_FFFF_FFFF_FFFF);
+        let below_the_floor = [
+            [0.0, 0.0, 0.0],
+            [-0.0, 0.0, -0.0],
+            [0.0, floor / 2.0, 0.0],
+            [0.0, 0.0, -f64::from_bits(1)],
+            [largest_subnormal, 0.0, 0.0],
+        ];
+        for v in below_the_floor {
+            assert_eq!(unit(v, 0), refused(0, "invalid_direction"), "{v:?}");
+            assert_eq!(unit(v, 1), refused(1, "invalid_direction"), "{v:?}");
         }
         // At the floor and above, the direction is normalised (and sign-normalised).
-        assert_eq!(unit([0.0, 0.0, -f64::MIN_POSITIVE], 1), Ok([0.0, 0.0, 1.0]));
+        assert_eq!(unit([0.0, 0.0, -floor], 1), Ok([0.0, 0.0, 1.0]));
         assert_eq!(unit([0.0, -3.0, 4.0], 0), Ok([0.0, 0.6, -0.8]));
-        // A non-finite direction is a numeric error, never a direction.
-        for bad in [f64::NAN, f64::INFINITY] {
-            assert_eq!(unit([1.0, bad, 0.0], 0).map_err(|e| e.code()), Err("numeric"));
+        // A direction that is not finite is refused with the numeric code.
+        let not_finite = [[1.0, f64::NAN, 0.0], [1.0, f64::INFINITY, 0.0]];
+        for v in not_finite {
+            assert_eq!(unit(v, 0), refused(0, "numeric"), "{v:?}");
         }
-        // An overflowing norm cannot occur: `red::norm2` scales before squaring.
+        // A norm that is a binary64 value never overflows on the way (`red::norm2` scales
+        // before it squares); a norm that is not one is refused with the numeric code.
         assert_eq!(unit([f64::MAX, 0.0, 0.0], 0), Ok([1.0, 0.0, 0.0]));
+        let overflowing = [f64::MAX, f64::MAX, 0.0];
+        assert_eq!(unit(overflowing, 2), refused(2, "numeric"));
+
+        // The binding refuses each of these vectors as the normal of a supplied plane, and
+        // `unit` returns exactly the binding's error for it.
+        let id = ElementId::parse("00000000-0000-7000-8000-000000000001").unwrap();
+        let offset = OffsetPlaneNormal::new(id).unwrap();
+        let params = ConstructParams::new(1e-6, 1e-6).unwrap();
+        let params = params.with(PARAM_DISTANCE, QuantityKind::Length, 0.001).unwrap();
+        for v in below_the_floor.into_iter().chain(not_finite).chain([overflowing]) {
+            let supplied = [ElementGeom::Feature(FittedFeature::Plane { p: [0.0; 3], n: v })];
+            let bound = run(&offset, &supplied, &params).map(|_| ());
+            assert!(matches!(bound, Err(ConstructError::InvalidFeature { index: Some(0), .. })), "{v:?}: {bound:?}");
+            assert_eq!(unit(v, 0).map(|_| ()), bound, "{v:?}");
+        }
     }
 
     #[test]
-    fn translate_is_one_product_and_one_sum_per_coordinate() {
+    fn translate_is_one_product_and_one_unfused_sum_per_coordinate() {
         let p = [1.0, -2.0, -0.0];
         let u = [0.6, -0.8, 0.0];
         let q = translate("t", p, u, 0.1).unwrap();
@@ -414,6 +446,14 @@ mod tests {
         // -0.0 + 0.1 * 0.0 is +0.0 already; -0.0 + -0.1 * 0.0 is -0.0 and becomes +0.0.
         assert_eq!(q[2].to_bits(), 0.0_f64.to_bits());
         assert_eq!(translate("t", p, u, -0.1).unwrap()[2].to_bits(), 0.0_f64.to_bits());
+        // Not fused, in any coordinate. None of 0.1 * 0.6, 0.1 * -0.8 and 0.1 * 0.3 is a
+        // binary64 value (checked in exact rational arithmetic). With the rounded product
+        // subtracted, a product and a sum give exactly zero, while a fused multiply-add gives
+        // the rounding error of the product: 3.3e-18, 6.7e-18 and 1.7e-18.
+        let w = [0.6, -0.8, 0.3];
+        let cancel = [-(0.1 * 0.6), -(0.1 * -0.8), -(0.1 * 0.3)];
+        let zero = translate("t", cancel, w, 0.1).unwrap();
+        assert_eq!(zero.map(f64::to_bits), [0, 0, 0]);
         let far = translate("t", [f64::MAX, 0.0, 0.0], [1.0, 0.0, 0.0], f64::MAX);
         assert_eq!(far.map_err(|e| e.code()), Err("numeric"));
     }

@@ -1,12 +1,15 @@
-//! Acceptance tests AC-1..AC-4 and REQ-001..REQ-004 of `KRN.CONS.OPS.OFFS`
-//! (`fid_construct::ops_offs`).
+//! Acceptance tests AC-1..AC-4 and REQ-001, REQ-002 and REQ-004 of `KRN.CONS.OPS.OFFS`
+//! (`fid_construct::ops_offs`). REQ-003 is not met as worded: no variant can return
+//! `IllConditioned` for a direction that cannot be normalised, because the contract refuses
+//! such an input first. The test named `req3_...` pins what the contract returns instead
+//! (the leaf's NODE.md records the deviation).
 //!
 //! Expected values come from `fixtures/cons/make_offs_fixtures.py` (stdlib Python, never this
 //! crate). Each fixture case carries a `ref` (the exact closed form, rounded once) and a `pin`
-//! (the binary64 result of the pinned operation sequence); `pins.txt` holds canonical bytes
-//! and digests. Uses `include_str!` so every test runs identically on x86-64, ARM64 and
-//! `wasm32-wasip1`: a result that equals the committed pins on each of them is bit-identical
-//! across them.
+//! (the binary64 result of the pinned operation sequence); `pins.txt` holds canonical bytes,
+//! digests and the generator's counts for canonical inputs. Uses `include_str!` so every
+//! test runs identically on x86-64, ARM64 and `wasm32-wasip1`: a result that equals the
+//! committed pins on each of them is bit-identical across them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_construct::contract::{
@@ -474,9 +477,87 @@ fn req1_orientation_and_other_parameters_are_unchanged() {
     each_variant!(unchanged_parameters);
 }
 
+/// The number of binary64 values from `a` to `b` on the ordered line of finite values (both
+/// zeros at the same place): 0 when they are the same value.
+fn steps(a: f64, b: f64) -> u64 {
+    let magnitude = |x: f64| x.to_bits() & (u64::MAX >> 1);
+    if a.is_sign_negative() == b.is_sign_negative() {
+        magnitude(a).abs_diff(magnitude(b))
+    } else {
+        magnitude(a) + magnitude(b)
+    }
+}
+
+fn pinned_count(key: &str) -> u64 {
+    pin(key).parse().unwrap_or_else(|e| panic!("pins.txt: {key} is not a count: {e}"))
+}
+
+/// REQ-001 for inputs that are already canonical, which is what a fit or an earlier
+/// construction hands over. The contract canonicalises every result, and the direction rule
+/// of `KRN.LSQ.TRAIT` is not idempotent: applied to a unit vector it can move a component by
+/// a binary64 step or two. So the orientation of a canonical element is unchanged by an
+/// offset only up to those steps, not bit for bit. How many of the fixture's cases move, and
+/// by how much at most, is computed by the fixture generator's own model of the rule
+/// (`pins.txt`, the `recanonical` keys) and must be found here exactly; a canonical form that
+/// becomes idempotent changes those pins to zero. The sizes are unchanged bit for bit, a zero
+/// distance returns the location bit for bit, and the result still agrees with the closed
+/// form within AC-1's tolerance.
+fn canonical_inputs<C: Construction>(name: &str, make: impl Fn() -> C, cases: &[Case]) {
+    let c = make();
+    let (mut changed, mut max_steps, mut zero_distances) = (0, 0, 0);
+    for (i, case) in cases.iter().enumerate() {
+        let ctx = format!("{name} case {i}, canonical inputs");
+        let inputs: Vec<ElementGeom<'static>> =
+            case.inputs.iter().map(|g| ElementGeom::Feature(feature(g).canonical().unwrap())).collect();
+        let got = output(&c, &inputs, &params(case.distance), &ctx);
+        assert_close(&got, &case.reference, feature(&inputs[0]), case.distance, &ctx);
+        let (got_l, got_d, got_r) = parts(&got);
+        let (in_l, in_d, in_r) = parts(feature(&inputs[0]));
+        assert_eq!(got_d.is_some(), in_d.is_some(), "{ctx}");
+        if let (Some(g), Some(d)) = (got_d, in_d) {
+            let moved = (0..3).map(|k| steps(g[k], d[k])).max().unwrap();
+            changed += u64::from(moved > 0);
+            max_steps = max_steps.max(moved);
+        }
+        if name == "circle_radial" {
+            assert_eq!(got_r.map(f64::to_bits), in_r.map(|r| (r + case.distance).to_bits()), "{ctx}: radius");
+            assert_eq!(bits3(got_l), bits3(in_l.map(|x| x + 0.0)), "{ctx}: centre changed");
+        } else {
+            assert_eq!(got_r.map(f64::to_bits), in_r.map(f64::to_bits), "{ctx}: radius changed");
+            if case.distance == 0.0 {
+                assert_eq!(bits3(got_l), bits3(in_l.map(|x| x + 0.0)), "{ctx}: moved by a zero distance");
+                zero_distances += 1;
+            }
+        }
+    }
+    assert!(name == "circle_radial" || zero_distances >= N_CASES / 10, "{name}: {zero_distances}");
+    let pinned = if name == "point_dir" {
+        // The result is a point: it has no direction, so nothing can move.
+        (0, 0)
+    } else {
+        (pinned_count(&format!("{name}.recanonical.changed")), pinned_count(&format!("{name}.recanonical.max_steps")))
+    };
+    assert_eq!((changed, max_steps), pinned, "{name}: (cases whose direction moved, largest move in steps)");
+    // The bound the leaf's notes state.
+    assert!(max_steps <= 2, "{name}: a component moved by {max_steps} binary64 steps");
+}
+
+#[test]
+fn req1_a_canonical_element_keeps_its_orientation_within_two_binary64_steps() {
+    assert_eq!(steps(1.0, 1.0), 0);
+    assert_eq!(steps(0.0, -0.0), 0);
+    assert_eq!(steps(1.0, f64::from_bits(1.0_f64.to_bits() + 2)), 2);
+    assert_eq!(steps(-1.0, f64::from_bits((-1.0_f64).to_bits() + 1)), 1);
+    assert_eq!(steps(f64::from_bits(1), -f64::from_bits(2)), 3);
+    each_variant!(canonical_inputs);
+}
+
 #[test]
 fn req1_offset_sense_is_the_canonical_direction_whatever_the_supplied_sign() {
-    // "A plane 5 mm below the top face": the top face at z = 20 mm, offset by -5 mm.
+    // A top face at z = 20 mm whose normal is exactly along z, offset by -5 mm: the result
+    // is 5 mm below it, whichever way the normal is supplied. This holds because the first
+    // two components of the normal are exactly zero; the next test shows a normal a hair
+    // off z.
     let offset = OffsetPlaneNormal::new(id1()).unwrap();
     let p = params(-0.005);
     let up = run(&offset, &[plane([0.1, 0.2, 0.02], [0.0, 0.0, 1.0])], &p).unwrap();
@@ -537,6 +618,62 @@ fn req1_offset_sense_is_the_canonical_direction_whatever_the_supplied_sign() {
 }
 
 #[test]
+fn req1_directions_a_hair_apart_are_offset_to_opposite_sides() {
+    // The sense is the canonical direction, and its sign is the sign of the first component
+    // of the supplied direction that is not zero, however small that component is. So the
+    // side is not continuous in the direction: the first two normals below are 2e-9 rad
+    // apart, and the same -5 mm puts the plane 5 mm below z = 20 mm for one and 5 mm above
+    // it for the other. For a measured face that component is noise, so the sign of the
+    // distance alone does not fix the side (module documentation of `ops_offs`, "Sense").
+    // This pins that behaviour of `construct.offset.*@1.0.0`; the expected values are those
+    // of the fixture generator's model of the pinned sequence, not of this crate.
+    let offset = OffsetPlaneNormal::new(id1()).unwrap();
+    let five_mm_back = params(-0.005);
+    let at = [0.1, 0.2, 0.02];
+    let least = f64::from_bits(1);
+    for (n, want_p, want_n) in [
+        ([1e-9, 0.0, 1.0], [0.099999999995, 0.2, 0.015], [1e-9, 0.0, 1.0]),
+        ([-1e-9, 0.0, 1.0], [0.099999999995, 0.2, 0.025], [1e-9, 0.0, -1.0]),
+        // The smallest binary64 magnitude decides in the same way.
+        ([least, 0.0, 1.0], [0.1, 0.2, 0.015], [least, 0.0, 1.0]),
+        ([-least, 0.0, 1.0], [0.1, 0.2, 0.025], [least, 0.0, -1.0]),
+        // With a first component of exactly zero, the second decides.
+        ([0.0, 1e-9, 1.0], [0.1, 0.199999999995, 0.015], [0.0, 1e-9, 1.0]),
+        ([-0.0, -1e-9, 1.0], [0.1, 0.199999999995, 0.025], [0.0, 1e-9, -1.0]),
+    ] {
+        let ctx = format!("plane with normal {n:?}");
+        let got = output(&offset, &[plane(at, n)], &five_mm_back, &ctx);
+        assert_bits(&got, &FittedFeature::Plane { p: want_p, n: want_n }, &ctx);
+    }
+
+    // Every variant that moves along a direction flips in the same way: 1 mm from the origin
+    // along (1e-9, 0, 1) ends at z = +1 mm, along (-1e-9, 0, 1) at z = -1 mm. The radial
+    // offset has no such side: a positive distance always enlarges the circle.
+    let one_mm = params(0.001);
+    let origin = [0.0; 3];
+    let along_x = 1.0000000000000002e-12; // 0.001 * 1e-9, rounded: not the binary64 nearest 1e-12
+    let axial = OffsetCircleAxial::new(id1()).unwrap();
+    let radial = OffsetCircleRadial::new(id1()).unwrap();
+    let point_dir = OffsetPointDir::new(id1(), id2()).unwrap();
+    let line_dir = OffsetLineDir::new(id1(), id2()).unwrap();
+    for (n, side) in [([1e-9, 0.0, 1.0], 1.0), ([-1e-9, 0.0, 1.0], -1.0)] {
+        let ctx = format!("direction {n:?}");
+        let end = [along_x, 0.0, side * 0.001];
+        let canonical = [1e-9, 0.0, side];
+        let got = output(&axial, &[circle(origin, n, 0.01)], &one_mm, &ctx);
+        assert_bits(&got, &FittedFeature::Circle3 { c: end, n: canonical, r: 0.01 }, &ctx);
+        for direction in [line(at, n), plane(at, n)] {
+            let got = output(&point_dir, &[point(origin), direction.clone()], &one_mm, &ctx);
+            assert_bits(&got, &FittedFeature::Point { c: end }, &ctx);
+            let got = output(&line_dir, &[line(origin, [1.0, 0.0, 0.0]), direction], &one_mm, &ctx);
+            assert_bits(&got, &FittedFeature::Line3 { p: end, d: [1.0, 0.0, 0.0] }, &ctx);
+        }
+        let got = output(&radial, &[circle(origin, n, 0.01)], &one_mm, &ctx);
+        assert_bits(&got, &FittedFeature::Circle3 { c: origin, n: canonical, r: 0.01 + 0.001 }, &ctx);
+    }
+}
+
+#[test]
 fn req1_only_the_direction_of_a_direction_element_matters() {
     let point_dir = OffsetPointDir::new(id1(), id2()).unwrap();
     let line_dir = OffsetLineDir::new(id1(), id2()).unwrap();
@@ -574,9 +711,10 @@ fn req1_only_the_direction_of_a_direction_element_matters() {
 
 #[test]
 fn req3_a_direction_that_cannot_be_normalised_gives_a_typed_error_and_no_element() {
-    // REQ-003 asks for `IllConditioned` (direction norm). Through `run`, the contract's input
-    // binding refuses a zero or sub-floor direction first, with the index of the element;
-    // the variant-level mapping is unit-tested in `ops_offs` itself.
+    // REQ-003 asks for `IllConditioned` (direction norm) and is not met as worded: the
+    // contract's input binding refuses a zero or sub-floor direction first, with the index
+    // of the element, and no variant can be reached with one. This pins what is returned
+    // instead; `ops_offs` unit-tests that its own normalisation reports the same error.
     let p = params(0.001);
     let tiny = f64::MIN_POSITIVE / 4.0;
     for v in [[0.0, 0.0, 0.0], [-0.0, 0.0, -0.0], [0.0, tiny, 0.0], [tiny, -tiny, tiny]] {
@@ -682,7 +820,14 @@ fn wrong_kinds_counts_and_overflow_are_typed_errors() {
     let nan_plane = plane([f64::NAN, 0.0, 0.0], [0.0, 0.0, 1.0]);
     assert_eq!(run(&plane_normal, &[nan_plane], &p).map(|_| ()).map_err(|e| e.code()), Err("invalid_feature"));
     let inf_dir = line([0.0; 3], [f64::INFINITY, 0.0, 0.0]);
-    assert_eq!(run(&point_dir, &[a_point, inf_dir], &p).map(|_| ()).map_err(|e| e.code()), Err("invalid_feature"));
+    let e = run(&point_dir, &[a_point.clone(), inf_dir], &p).map(|_| ());
+    assert_eq!(e.map_err(|e| e.code()), Err("invalid_feature"));
+    // Nor does a direction whose norm is not a binary64 value (finite components, a norm
+    // above the largest finite value): the contract refuses it with the numeric code.
+    let numeric = |index| ConstructError::InvalidFeature { index: Some(index), code: "numeric" };
+    let too_long = [f64::MAX, f64::MAX, 0.0];
+    assert_eq!(run(&plane_normal, &[plane([0.0; 3], too_long)], &p).map(|_| ()), Err(numeric(0)));
+    assert_eq!(run(&point_dir, &[a_point, line([0.0; 3], too_long)], &p).map(|_| ()), Err(numeric(1)));
 
     // A result that overflows is a numeric error, not an element.
     let far = params(1.5e308);
@@ -698,6 +843,51 @@ fn wrong_kinds_counts_and_overflow_are_typed_errors() {
     assert_eq!(e, Err(infinite("construct.offset.circle_axial")));
     let e = run(&radial, &[circle([0.0; 3], [0.0, 0.0, 1.0], 1.5e308)], &far).map(|_| ());
     assert_eq!(e, Err(infinite("construct.offset.circle_radial")));
+}
+
+#[test]
+fn errors_are_reported_in_the_documented_order() {
+    // The order of the module documentation of `ops_offs` ("Errors"), with two errors
+    // present at once.
+    let a_sphere = ElementGeom::Feature(FittedFeature::Sphere { c: [0.0; 3], r: 0.01 });
+    let one = [a_sphere.clone()];
+    let two = [a_sphere.clone(), a_sphere];
+    let plane_normal = OffsetPlaneNormal::new(id1()).unwrap();
+    let point_dir = OffsetPointDir::new(id1(), id2()).unwrap();
+    let line_dir = OffsetLineDir::new(id1(), id2()).unwrap();
+    let axial = OffsetCircleAxial::new(id1()).unwrap();
+    let radial = OffsetCircleRadial::new(id1()).unwrap();
+
+    // The checks of the contract come first: the input count, then the validity of each
+    // input, whatever the parameters hold.
+    let no_distance = base_params();
+    let e = run(&plane_normal, &two, &no_distance).map(|_| ());
+    assert_eq!(e, Err(ConstructError::InputCount { expected: 1, got: 2 }));
+    let e = run(&plane_normal, &[plane([0.0; 3], [0.0; 3])], &no_distance).map(|_| ());
+    assert_eq!(e, Err(ConstructError::InvalidFeature { index: Some(0), code: "invalid_direction" }));
+
+    // 1. Then the distance: when it is missing, or is not a length, that is the error even if
+    //    every input is of the wrong kind.
+    let missing = ConstructError::MissingParam { name: PARAM_DISTANCE };
+    let as_angle = base_params().with(PARAM_DISTANCE, QuantityKind::Angle, 0.001).unwrap();
+    for p in [&no_distance, &as_angle] {
+        assert_eq!(run(&plane_normal, &one, p).map(|_| ()), Err(missing), "plane_normal");
+        assert_eq!(run(&point_dir, &two, p).map(|_| ()), Err(missing), "point_dir");
+        assert_eq!(run(&line_dir, &two, p).map(|_| ()), Err(missing), "line_dir");
+        assert_eq!(run(&axial, &one, p).map(|_| ()), Err(missing), "circle_axial");
+        assert_eq!(run(&radial, &one, p).map(|_| ()), Err(missing), "circle_radial");
+    }
+
+    // 2. Then the kinds, the offset element before the direction element: with both of the
+    //    wrong kind, the error names input 0.
+    let p = params(0.001);
+    let wrong = |expected| ConstructError::WrongInputKind {
+        index: 0,
+        expected: InputKind::Feature(expected),
+        got: InputKind::Feature(Primitive::Sphere),
+    };
+    assert_eq!(run(&point_dir, &two, &p).map(|_| ()), Err(wrong(Primitive::Point)));
+    assert_eq!(run(&line_dir, &two, &p).map(|_| ()), Err(wrong(Primitive::Line3)));
 }
 
 // ------------------------------------------------------------------ algorithm IDs and declarations

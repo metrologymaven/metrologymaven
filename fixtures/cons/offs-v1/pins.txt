@@ -7,6 +7,10 @@
 # each followed by LF; a refused evaluation is the line error:undefined:non_positive_radius.
 # max_deviation: the largest |pin - closed form| over the file, relative to the largest input magnitude
 # (location coordinates and distance; 1 for a direction; radius and distance for circle_radial).
+# recanonical (variants whose result has a direction; REQ-001 for an element that is already canonical):
+# of the file's cases, `changed` is the number whose canonical direction (the pin) the direction rule
+# changes when it is applied once more, as the kernel does to every result; `max_steps` is the largest
+# such change of one component, in binary64 steps.
 params.1mm.bytes={"angular_threshold":"3eb0c6f7a0b5ed8d","distance_threshold":"3eb0c6f7a0b5ed8d","format":"construct.params@1","values":[{"kind":"length","name":"distance","unit":"m","value":"3f50624dd2f1a9fc"}]}
 params.1mm.digest=sha256:fcca94bf6b77034a119795b80ee35febf46d0932b2360269dd1df99f893085a8
 params.2mm.bytes={"angular_threshold":"3eb0c6f7a0b5ed8d","distance_threshold":"3eb0c6f7a0b5ed8d","format":"construct.params@1","values":[{"kind":"length","name":"distance","unit":"m","value":"3f60624dd2f1a9fc"}]}
@@ -31,3 +35,11 @@ point_dir.max_deviation=1.774e-16
 line_dir.max_deviation=1.797e-16
 circle_axial.max_deviation=2.390e-16
 circle_radial.max_deviation=1.789e-16
+plane_normal.recanonical.changed=219
+plane_normal.recanonical.max_steps=2
+line_dir.recanonical.changed=235
+line_dir.recanonical.max_steps=2
+circle_axial.recanonical.changed=239
+circle_axial.recanonical.max_steps=2
+circle_radial.recanonical.changed=224
+circle_radial.recanonical.max_steps=2
