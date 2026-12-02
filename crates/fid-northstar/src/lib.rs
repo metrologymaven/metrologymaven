@@ -6,6 +6,7 @@
 //! Tool-layer crate: links only non-`tool` crates (`LAYER-TOOL`) and reads `design/` and
 //! repository documents as artifacts.
 
+pub mod audit_ui;
 pub mod p1_speed;
 pub mod p2_visual;
 pub mod p3_readability;

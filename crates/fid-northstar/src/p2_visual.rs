@@ -27,6 +27,10 @@ pub const MIN_PIXEL_COVERAGE_PCT: f64 = 5.0;
 pub const MIN_DESKTOP_TARGET_PX: f64 = 24.0;
 /// Minimum shop-floor / kiosk touch target in logical pixels.
 pub const MIN_KIOSK_TARGET_PX: f64 = 44.0;
+/// Minimum CIELAB ΔE across Normal/Protanopia/Deuteranopia/Tritanopia (D-056 Floor).
+pub const MIN_CVD_DELTA_E_FLOOR: f64 = 18.0;
+/// Moonshot CIELAB ΔE across Normal/Protanopia/Deuteranopia/Tritanopia (D-056 Moonshot).
+pub const MIN_CVD_DELTA_E_MOONSHOT: f64 = 35.0;
 
 /// sRGB 8-bit colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -620,6 +624,80 @@ pub fn audit_callouts_3d(callouts: &[Callout3d]) -> (usize, usize, f64) {
     }
     let crossing_pct = if n == 0 { 0.0 } else { round2((crossing_callouts.len() as f64 / n as f64) * 100.0) };
     (overlaps, crossing_pairs, crossing_pct)
+}
+
+/// Status colour/cue pair audited for Machado (2009) CVD separability and distinct non-color cues.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StatusCvdPair {
+    pub id: String,
+    pub theme: String,
+    pub a_label: String,
+    pub a_color: Rgb8,
+    pub a_glyph: String,
+    pub a_text: String,
+    pub b_label: String,
+    pub b_color: Rgb8,
+    pub b_glyph: String,
+    pub b_text: String,
+    pub min_delta_e: f64,
+}
+
+/// Audits status pairs across Normal, Protanopia, Deuteranopia, and Tritanopia (Machado 2009
+/// severity 1.0) plus non-empty distinct glyph and text cues (`P-NOCOLOR`).
+///
+/// Emits `NS-CVD-NO-CUE`, `NS-CVD-CUE-CLASH`, and `NS-CVD-DELTA-E` findings and returns
+/// `(min_delta_e, findings)`.
+pub fn audit_status_cvd(pairs: &[StatusCvdPair]) -> (Option<f64>, Vec<VisualFinding>) {
+    let mut min_de: Option<f64> = None;
+    let mut findings = Vec::new();
+
+    for p in pairs {
+        let ag = p.a_glyph.trim();
+        let bg = p.b_glyph.trim();
+        let at = p.a_text.trim();
+        let bt = p.b_text.trim();
+        if ag.is_empty() || bg.is_empty() || at.is_empty() || bt.is_empty() {
+            findings.push(VisualFinding {
+                code: "NS-CVD-NO-CUE",
+                subject: p.id.clone(),
+                detail: format!(
+                    "theme '{}' status pair '{}' vs '{}' has empty glyph or text cue",
+                    p.theme, p.a_label, p.b_label
+                ),
+            });
+        } else if ag == bg || at.eq_ignore_ascii_case(bt) {
+            findings.push(VisualFinding {
+                code: "NS-CVD-CUE-CLASH",
+                subject: p.id.clone(),
+                detail: format!(
+                    "theme '{}' status pair '{}' vs '{}' shares glyph or text cue",
+                    p.theme, p.a_label, p.b_label
+                ),
+            });
+        }
+
+        for mode in [VisionMode::Normal, VisionMode::Protanopia, VisionMode::Deuteranopia, VisionMode::Tritanopia] {
+            let de = cielab_delta_e(simulate_cvd(p.a_color, mode), simulate_cvd(p.b_color, mode));
+            min_de = Some(min_de.map_or(de, |cur| if !de.is_finite() || de < cur { de } else { cur }));
+            if !de.is_finite() || !p.min_delta_e.is_finite() || de + 1e-6 < p.min_delta_e {
+                findings.push(VisualFinding {
+                    code: "NS-CVD-DELTA-E",
+                    subject: format!("{}:{}", p.id, mode.as_str()),
+                    detail: format!(
+                        "theme '{}' '{}' vs '{}' ΔE={:.2} < {:.2} under {}",
+                        p.theme,
+                        p.a_label,
+                        p.b_label,
+                        de,
+                        p.min_delta_e,
+                        mode.as_str()
+                    ),
+                });
+            }
+        }
+    }
+
+    (min_de.map(round2), findings)
 }
 
 fn segments_intersect_or_overlap(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
