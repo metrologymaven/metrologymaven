@@ -816,55 +816,105 @@ impl Core<'_> {
         self.check_poison()?;
         let max_res = i64::try_from(MAX_IDEMPOTENCY_RESULT_BYTES).unwrap_or(i64::MAX);
         let max_hdr = i64::try_from(MAX_HEADER_BYTES).unwrap_or(i64::MAX);
-        struct IdemJoinRow {
+        struct EntryHitRow {
+            seq: i64,
+            hash: String,
+            stream: String,
+            branch: String,
+            kind: String,
+            prev: Option<String>,
+            header_type: String,
+            header: Option<Vec<u8>>,
+        }
+        struct IdemHitRow {
             args_s: String,
             entry_s: String,
             result_s: String,
-            result_json: Option<Vec<u8>>,
+            result_json_type: String,
             result_json_len: Option<i64>,
-            e_seq: Option<i64>,
-            e_hash: Option<String>,
-            e_stream: Option<String>,
-            e_branch: Option<String>,
-            e_kind: Option<String>,
-            e_prev: Option<String>,
-            e_header: Option<Vec<u8>>,
+            result_json: Option<Vec<u8>>,
+            entry: Option<EntryHitRow>,
         }
-        let row: Option<IdemJoinRow> = self
+        let row: Option<IdemHitRow> = self
             .store
             .read(|conn| {
-                let mut st = conn.prepare(
-                    "SELECT i.args_digest, i.entry_hash, i.result_digest, \
-                            CASE WHEN i.result_json IS NULL THEN NULL \
-                                 WHEN length(CAST(i.result_json AS BLOB)) <= ?3 THEN CAST(i.result_json AS BLOB) \
-                                 ELSE NULL END, \
-                            CASE WHEN i.result_json IS NULL THEN NULL \
-                                 ELSE length(CAST(i.result_json AS BLOB)) END, \
-                            e.seq, e.hash, e.stream, e.branch, e.kind, e.prev_hash, \
-                            CASE WHEN e.header IS NOT NULL AND length(CAST(e.header AS BLOB)) <= ?4 \
-                                 THEN CAST(e.header AS BLOB) ELSE NULL END \
-                     FROM idempotency i \
-                     LEFT JOIN entries e ON e.hash = i.entry_hash \
-                     WHERE i.branch = ?1 AND i.key = ?2 \
-                     LIMIT 1",
+                // Step A (hot MISS path): minimal 14-op PK probe with no JOIN/CASE/CAST so
+                // uncontended lock+lookup stays well below < 20 us (`CORE.BUS.ROUTE`) despite
+                // `fid-store` disabling rusqlite's statement cache. `Store::read` runs inside
+                // `PRAGMA query_only=ON; BEGIN DEFERRED`, pinning one WAL MVCC snapshot across
+                // Step A and Step B.
+                {
+                    let mut probe = conn.prepare("SELECT 1 FROM idempotency WHERE branch = ?1 AND key = ?2")?;
+                    let mut probe_rows = probe.query([branch, key])?;
+                    if probe_rows.next()?.is_none() {
+                        return Ok(None);
+                    }
+                }
+                // Step B1 (HIT only): bounded read using `octet_length` (exact UTF-8/BLOB byte
+                // length without `CAST(... AS BLOB)` duplication) and `typeof` (fail closed on
+                // tampered non-BLOB storage classes).
+                let mut idem_st = conn.prepare(
+                    "SELECT args_digest, entry_hash, result_digest, \
+                            typeof(result_json), octet_length(result_json), \
+                            CASE WHEN typeof(result_json) = 'blob' AND octet_length(result_json) <= ?3 \
+                                 THEN result_json ELSE NULL END \
+                     FROM idempotency WHERE branch = ?1 AND key = ?2",
                 )?;
-                let mut rows = st.query_map((branch, key, max_res, max_hdr), |r| {
-                    Ok(IdemJoinRow {
-                        args_s: r.get(0)?,
-                        entry_s: r.get(1)?,
-                        result_s: r.get(2)?,
-                        result_json: r.get(3)?,
-                        result_json_len: r.get(4)?,
-                        e_seq: r.get(5)?,
-                        e_hash: r.get(6)?,
-                        e_stream: r.get(7)?,
-                        e_branch: r.get(8)?,
-                        e_kind: r.get(9)?,
-                        e_prev: r.get(10)?,
-                        e_header: r.get(11)?,
-                    })
+                let mut idem_rows = idem_st.query_map((branch, key, max_res), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, Option<Vec<u8>>>(5)?,
+                    ))
                 })?;
-                rows.next().transpose()
+                let Some((args_s, entry_s, result_s, result_json_type, result_json_len, result_json)) =
+                    idem_rows.next().transpose()?
+                else {
+                    return Ok(None);
+                };
+                let result_ok = match (result_json_type.as_str(), result_json_len, &result_json) {
+                    ("null", None, None) => true,
+                    ("blob", Some(n), Some(_)) if (0..=max_res).contains(&n) => true,
+                    _ => false,
+                };
+                // Step B2 (HIT only, same WAL snapshot): indexed lookup of the referenced entry
+                // with bounded `header` read, skipped if `result_json` already failed bounds/type.
+                let entry = if result_ok {
+                    let mut entry_st = conn.prepare(
+                        "SELECT seq, hash, stream, branch, kind, prev_hash, \
+                                typeof(header), \
+                                CASE WHEN typeof(header) = 'blob' AND octet_length(header) <= ?2 \
+                                     THEN header ELSE NULL END \
+                         FROM entries WHERE hash = ?1",
+                    )?;
+                    let mut entry_rows = entry_st.query_map((entry_s.as_str(), max_hdr), |r| {
+                        Ok(EntryHitRow {
+                            seq: r.get(0)?,
+                            hash: r.get(1)?,
+                            stream: r.get(2)?,
+                            branch: r.get(3)?,
+                            kind: r.get(4)?,
+                            prev: r.get(5)?,
+                            header_type: r.get(6)?,
+                            header: r.get(7)?,
+                        })
+                    })?;
+                    entry_rows.next().transpose()?
+                } else {
+                    None
+                };
+                Ok(Some(IdemHitRow {
+                    args_s,
+                    entry_s,
+                    result_s,
+                    result_json_type,
+                    result_json_len,
+                    result_json,
+                    entry,
+                }))
             })
             .map_err(|e| failed("lookup idempotency", e))?;
         let Some(row) = row else { return Ok(None) };
@@ -872,9 +922,9 @@ impl Core<'_> {
         let args_digest = parse_digest(&row.args_s).ok_or_else(|| bad("args_digest is not a sha256 digest"))?;
         let entry_hash = parse_digest(&row.entry_s).ok_or_else(|| bad("entry_hash is not a sha256 digest"))?;
         let result_digest = parse_digest(&row.result_s).ok_or_else(|| bad("result_digest is not a sha256 digest"))?;
-        match (&row.result_json, row.result_json_len) {
-            (Some(bytes), _) => {
-                if bytes.len() > MAX_IDEMPOTENCY_RESULT_BYTES {
+        match (row.result_json_type.as_str(), row.result_json_len, &row.result_json) {
+            ("blob", Some(len), Some(bytes)) => {
+                if !(0..=max_res).contains(&len) || bytes.len() > MAX_IDEMPOTENCY_RESULT_BYTES {
                     return Err(bad("result_json exceeds size bound"));
                 }
                 if digest_bytes(bytes) != result_digest {
@@ -886,24 +936,32 @@ impl Core<'_> {
                     return Err(bad("result_json is not canonical RFC 8785"));
                 }
             }
-            (None, Some(_)) => {
-                return Err(bad("result_json exceeds size bound"));
-            }
-            (None, None) => {
+            ("null", None, None) => {
                 if result_digest != idempotency_no_result_digest() {
                     return Err(bad("result_json is NULL for a non-empty result_digest"));
                 }
             }
+            (_, Some(len), _) if !(0..=max_res).contains(&len) => {
+                return Err(bad("result_json exceeds size bound"));
+            }
+            ("blob", _, None) => {
+                return Err(bad("result_json exceeds size bound"));
+            }
+            _ => {
+                return Err(bad("result_json must be a BLOB or NULL"));
+            }
         }
-        let (Some(seq), Some(hash), Some(stream), Some(row_branch), Some(kind)) =
-            (row.e_seq, row.e_hash, row.e_stream, row.e_branch, row.e_kind)
-        else {
+        let Some(entry) = row.entry else {
             return Err(bad("referenced entry is missing from entries"));
         };
-        let Some(header_bytes) = row.e_header else {
+        if entry.header_type != "blob" {
+            return Err(bad("referenced entry header is not a BLOB"));
+        }
+        let Some(header_bytes) = entry.header else {
             return Err(bad("referenced entry header exceeds size bound"));
         };
-        let entry_row: TailRow = (seq, hash, stream, row_branch, kind, row.e_prev, header_bytes);
+        let entry_row: TailRow =
+            (entry.seq, entry.hash, entry.stream, entry.branch, entry.kind, entry.prev, header_bytes);
         let header = verify_stored_header(&entry_row, self.stream)?;
         if header.hash != entry_hash {
             return Err(bad("referenced entry hash differs from idempotency.entry_hash"));

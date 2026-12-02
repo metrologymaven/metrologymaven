@@ -1345,7 +1345,8 @@ fn replay_branches_fails_closed_when_branch_control_payload_blob_is_missing() {
 #[test]
 fn idempotency_rejects_cross_branch_tamper_non_canonical_result_non_command_and_batch_dup() {
     use fid_canon::digest_bytes;
-    use fid_journal::{idempotency_no_result_digest, HeadMove, IdempotencyWrite};
+    use fid_journal::{idempotency_no_result_digest, HeadMove, IdempotencyWrite, MAX_IDEMPOTENCY_RESULT_BYTES};
+    use fid_store::Store;
 
     let (_t, root, j) = new_journal("idem-hardening");
     let args = digest_bytes(b"args-hardening");
@@ -1403,13 +1404,18 @@ fn idempotency_rejects_cross_branch_tamper_non_canonical_result_non_command_and_
         )
         .unwrap();
 
+    // MISS on a non-empty `idempotency` table returns Ok(None) cleanly (fast Step-A path).
+    assert_eq!(j.lookup_idempotency("main", "k-does-not-exist").unwrap(), None);
+    assert_eq!(j.lookup_idempotency("agent/claude/1", "k-main").unwrap(), None);
+    assert_eq!(j.lookup_idempotency("main", "k-main").unwrap().unwrap().entry_hash, h_main);
+
     // Branch-scoped read_entry_events_on_branch rejects mismatched branch with chain_invalid.
     assert!(j.read_entry_events_on_branch("agent/claude/1", &h_agent).unwrap().is_some());
     assert_eq!(j.read_entry_events_on_branch("main", &h_agent).unwrap_err().code(), "chain_invalid");
     drop(j);
 
     // 4. Cross-branch tamper: UPDATE idempotency SET entry_hash = h_agent on ('main', 'k-main')
-    //    must fail closed with chain_invalid.
+    //    must fail closed with chain_invalid in BOTH Journal and borrowed JournalRef.
     {
         let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
         let db = open_write(&loc, &lock.unwrap()).unwrap();
@@ -1423,6 +1429,13 @@ fn idempotency_rejects_cross_branch_tamper_non_canonical_result_non_command_and_
     let j = reopen(&root);
     assert_eq!(j.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
     drop(j);
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let store = Store::open_locked(loc, lock.unwrap()).unwrap();
+        let jr = Journal::on_store_with_clock(&store, STREAM, Arc::new(FixedClock(TEST_NOW))).unwrap();
+        assert_eq!(jr.lookup_idempotency("main", "k-missing-ref").unwrap(), None);
+        assert_eq!(jr.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
+    }
 
     // 5. Tampering result_json to non-canonical JSON WITH matching forged result_digest also fails closed.
     {
@@ -1441,6 +1454,116 @@ fn idempotency_rejects_cross_branch_tamper_non_canonical_result_non_command_and_
     let j = reopen(&root);
     assert_eq!(j.lookup_idempotency("main", "k-main").unwrap_err().code(), "chain_invalid");
     drop(j);
+
+    // 5b. SQLite 3.54.1 `octet_length`/`typeof` tamper guards:
+    //     - oversized BLOB (`MAX_IDEMPOTENCY_RESULT_BYTES + 1`)
+    //     - oversized multibyte UTF-8 TEXT (`500_000 × '😀'` = 2_000_000 bytes, `length` = 500_000)
+    //     - oversized embedded-NUL TEXT (`"{\"a\":1}\0"` + 2_000_000 `'x'`, `length` = 7)
+    //     - tampered small TEXT (`"{\"a\":1}"` with forged matching `result_digest`)
+    //     - tampered INTEGER (`42` with forged matching `result_digest`)
+    //     ALL must fail closed with `chain_invalid` (never `append_failed`).
+    {
+        let oversized_blob = vec![b'x'; MAX_IDEMPOTENCY_RESULT_BYTES + 1];
+        let oversized_blob_dg = digest_bytes(&oversized_blob).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), oversized_blob.as_slice(), oversized_blob_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "oversized BLOB must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("exceeds size bound"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let multibyte_text = "😀".repeat(500_000);
+        assert_eq!(multibyte_text.len(), 2_000_000);
+        let multibyte_dg = digest_bytes(multibyte_text.as_bytes()).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), multibyte_text.as_str(), multibyte_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "oversized multibyte TEXT must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("exceeds size bound"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let mut nul_text = String::with_capacity(8 + 2_000_000);
+        nul_text.push_str("{\"a\":1}\0");
+        nul_text.extend(std::iter::repeat_n('x', 2_000_000));
+        let nul_dg = digest_bytes(nul_text.as_bytes()).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), nul_text.as_str(), nul_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "oversized embedded-NUL TEXT must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("exceeds size bound"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let small_text = "{\"a\":1}";
+        let small_dg = digest_bytes(small_text.as_bytes()).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), small_text, small_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "tampered small TEXT must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("must be a BLOB or NULL"), "unexpected error: {err}");
+        drop(j);
+    }
+    {
+        let int_dg = digest_bytes(b"42").to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET entry_hash = ?1, result_json = ?2, result_digest = ?3 \
+                     WHERE branch = 'main' AND key = 'k-main'",
+                    (h_main.to_string().as_str(), 42_i64, int_dg.as_str()),
+                )
+                .unwrap();
+        }
+        let j = reopen(&root);
+        let err = j.lookup_idempotency("main", "k-main").unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "tampered INTEGER must fail with chain_invalid: {err}");
+        assert!(err.to_string().contains("must be a BLOB or NULL"), "unexpected error: {err}");
+        drop(j);
+    }
 
     // 6. Intra-batch concurrent `batch_idem` duplicate rejection without poisoning.
     let (_t2, root2, j2) = new_journal("idem-batch-dup");

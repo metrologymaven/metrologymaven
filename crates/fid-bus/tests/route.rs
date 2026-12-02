@@ -30,7 +30,7 @@ use fid_bus::route::{
     BranchHook, BranchLocks, BranchState, HeadConflict, RouteTarget, SessionRouter,
 };
 use fid_bus::validate::{CommandTable, NoRoots};
-use fid_canon::{parse, CValue, Digest};
+use fid_canon::{digest as canon_digest, digest_bytes, parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::branch::{
     command_defs as branch_command_defs, plan_coediting, plan_create, Actor, BranchName, EventSource, CREATE_BRANCH,
     SET_BRANCH_COEDITING,
@@ -1392,23 +1392,140 @@ fn branch_session_id_and_idempotency_key_validation_edges() {
     assert_err(validate_idempotency_key("e\u{0301}"), "validation", "schema");
 }
 
-/// Non-flaky smoke check for the uncontended route lock + lookup path (Design target < 20 µs).
+/// Non-flaky smoke check for the uncontended route lock + lookup path (Design target < 20 µs)
+/// against a real warmed SQLite `Journal` with a non-empty `idempotency` table copied from
+/// `fixtures/core/bus/route/project`.
 #[test]
 fn uncontended_route_lock_and_lookup_smoke_check() {
+    let (_dir, project_root) = fixture_route_project("perf-smoke");
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let commit_router =
+        Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let (tx, _rx) = mpsc::channel();
+    let bus = build_full_bus(
+        _dir.0.join("alog"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&commit_router) as Arc<dyn Router>,
+        Arc::new(AtomicUsize::new(0)),
+        true,
+        Arc::new(Gate::default()),
+        tx,
+        None,
+        None,
+    );
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-perf-seed", "alice");
+    let main_head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap_or(GENESIS_PREV);
+    let mut seed_inv = write("perf-hit", 1);
+    seed_inv.idempotency_key = Some("k-hit".into());
+    let done = bus
+        .execute(&Call { sessions: &sessions, channel: &gui, view: &StaticView(main_head), roots: &NoRoots }, &seed_inv)
+        .unwrap();
+    let CommandResult::Done { result: Some(hit_result), entry: Some(hit_entry), .. } = done else {
+        panic!("expected Done with structured result: {done:?}");
+    };
+    let expected_result_bytes = to_canonical_bytes(&hit_result).unwrap();
+    drop(bus);
+    drop(commit_router);
+    drop(branch_hook);
+
     let locks = BranchLocks::new();
     let router = SessionRouter::new(bname(MAIN));
-    let mut sessions = SessionTable::new();
     let key = sessions.open_session(SessionId::new("gui-perf").unwrap()).unwrap();
     let main = bname(MAIN);
 
-    let start = Instant::now();
+    // Warm up SQLite pages and branch lock/router paths before sampling.
+    for _ in 0..50 {
+        let b = router.open_branch_of(&key).unwrap();
+        let ticket = locks.acquire(&b).unwrap();
+        assert!(journal.lookup_idempotency(ticket.branch(), "k-miss").unwrap().is_none());
+        drop(ticket);
+    }
+    for _ in 0..10 {
+        let b = router.open_branch_of(&key).unwrap();
+        let ticket = locks.acquire(&b).unwrap();
+        let rec = journal.lookup_idempotency(ticket.branch(), "k-hit").unwrap().unwrap();
+        assert_eq!(rec.entry_hash, hit_entry);
+        drop(ticket);
+    }
+
+    let mut miss_samples = Vec::with_capacity(1_000);
     for _ in 0..1_000 {
+        let t0 = Instant::now();
         let b = router.open_branch_of(&key).unwrap();
         let ticket = locks.acquire(&b).unwrap();
         assert_eq!(ticket.branch(), main.as_str());
+        assert!(journal.lookup_idempotency(ticket.branch(), "k-miss").unwrap().is_none());
+        drop(ticket);
+        miss_samples.push(t0.elapsed());
     }
-    let avg_us = start.elapsed().as_secs_f64() * 1_000_000.0 / 1_000.0;
-    assert!(avg_us < 500.0, "uncontended route lookup + lock averaged {avg_us:.2} us");
+    miss_samples.sort();
+    let miss_min = miss_samples[0];
+    let miss_p10 = miss_samples[100];
+    let miss_med = miss_samples[500];
+
+    let mut hit_samples = Vec::with_capacity(200);
+    for _ in 0..200 {
+        let t0 = Instant::now();
+        let b = router.open_branch_of(&key).unwrap();
+        let ticket = locks.acquire(&b).unwrap();
+        assert_eq!(ticket.branch(), main.as_str());
+        let rec = journal.lookup_idempotency(ticket.branch(), "k-hit").unwrap().unwrap();
+        assert_eq!(rec.entry_hash, hit_entry);
+        assert_eq!(rec.result_json.as_deref(), Some(expected_result_bytes.as_slice()));
+        drop(ticket);
+        hit_samples.push(t0.elapsed());
+    }
+    hit_samples.sort();
+    let hit_min = hit_samples[0];
+    let hit_p10 = hit_samples[20];
+    let hit_med = hit_samples[100];
+
+    let us = |d: Duration| d.as_secs_f64() * 1_000_000.0;
+    println!(
+        "uncontended_route_lock_and_lookup_smoke_check: MISS(1000) min={:.3}us p10={:.3}us med={:.3}us | HIT(200) min={:.3}us p10={:.3}us med={:.3}us",
+        us(miss_min),
+        us(miss_p10),
+        us(miss_med),
+        us(hit_min),
+        us(hit_p10),
+        us(hit_med),
+    );
+
+    #[cfg(debug_assertions)]
+    {
+        assert!(
+            miss_med < Duration::from_micros(2_000),
+            "debug uncontended route+lock+lookup MISS median {:.2} us >= 2000 us",
+            us(miss_med)
+        );
+        assert!(
+            hit_med < Duration::from_micros(10_000),
+            "debug uncontended route+lock+lookup HIT median {:.2} us >= 10000 us",
+            us(hit_med)
+        );
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        assert!(
+            miss_p10 < Duration::from_micros(20),
+            "release uncontended route+lock+lookup MISS p10 {:.3} us >= 20 us (spec budget)",
+            us(miss_p10)
+        );
+        assert!(
+            miss_med < Duration::from_micros(30),
+            "release uncontended route+lock+lookup MISS median {:.3} us >= 30 us",
+            us(miss_med)
+        );
+        assert!(
+            hit_med < Duration::from_micros(1_000),
+            "release uncontended route+lock+lookup HIT median {:.3} us >= 1000 us",
+            us(hit_med)
+        );
+    }
 }
 
 #[test]
@@ -2074,6 +2191,435 @@ fn file_run_and_approval_idempotency_keys_are_domain_separated() {
         )
         .unwrap();
     assert_eq!(replayed_from_event, CommandResult::Pending { request_id: r1, entry: f1 });
+}
+
+/// Wave-2 Probe 2f regression: tampering the mutable `idempotency.args_digest` on a committed
+/// `RunApproved(r1)` row to match `approval_args_digest(..., r3)` MUST fail closed with
+/// `internal/invariant_violated` on BOTH `dry_run: false` and `dry_run: true`, leaving `r3`
+/// `Pending` with 0 handler executions and an unchanged journal tail.
+#[test]
+fn tampered_approval_args_digest_cannot_replay_other_request_on_real_or_dry_run() {
+    let (dir, project_root) = fixture_route_project("tamper-app-args");
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let book_hook = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (tx, _rx) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog1"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::clone(&calls),
+        true,
+        Arc::new(Gate::default()),
+        tx,
+        None,
+        Some(Arc::clone(&book_hook)),
+    );
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+    let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+    let mcp_sid = branch_session_id(&mcp.session).unwrap();
+    let head_of = |j: &Journal| RecordJournal::branch_head(j, MAIN).unwrap().unwrap_or(GENESIS_PREV);
+
+    // Opt `mcp` into co-editing `main`.
+    let opt_in = Invocation::new(
+        cid("journal.set_branch_coediting@1"),
+        json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, mcp_sid.as_str())),
+    );
+    {
+        let b = book_hook.book.lock().unwrap().clone();
+        entry(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &opt_in,
+            )
+            .unwrap(),
+        );
+    }
+
+    let params = json(r#"{"target":"bore-x","count":5}"#);
+
+    // 1. Agent files r1 with key "k-f1".
+    let mut f1_inv = Invocation::new(cid("test.request@1"), params.clone());
+    f1_inv.idempotency_key = Some("k-f1".into());
+    let CommandResult::Pending { request_id: r1, .. } = ({
+        let b = book_hook.book.lock().unwrap().clone();
+        bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+            &f1_inv,
+        )
+        .unwrap()
+    }) else {
+        panic!("expected Pending r1");
+    };
+
+    // 2. Human approves r1 with key "k-app1".
+    let mut app1_inv = Invocation::new(cid("test.request@1"), params.clone());
+    app1_inv.idempotency_key = Some("k-app1".into());
+    app1_inv.approval_of = Some(r1);
+    let _e_app1 = {
+        let b = book_hook.book.lock().unwrap().clone();
+        entry(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &app1_inv,
+            )
+            .unwrap(),
+        )
+    };
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 3. Agent files r3 with identical params and key "k-f3".
+    let mut f3_inv = Invocation::new(cid("test.request@1"), params.clone());
+    f3_inv.idempotency_key = Some("k-f3".into());
+    let CommandResult::Pending { request_id: r3, .. } = ({
+        let b = book_hook.book.lock().unwrap().clone();
+        bus.execute(
+            &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+            &f3_inv,
+        )
+        .unwrap()
+    }) else {
+        panic!("expected Pending r3");
+    };
+    assert_ne!(r1, r3);
+    let book_after_f3 = book_hook.book.lock().unwrap().clone();
+    assert_eq!(book_after_f3.get(&r3).unwrap().state(), RequestState::Pending);
+    let tail_before = RecordJournal::tail(journal.as_ref()).unwrap();
+
+    drop(bus);
+    drop(router);
+    drop(branch_hook);
+    drop(book_hook);
+    drop(journal);
+
+    let app_digest = |req: RequestId| -> String {
+        let mut o = Obj::new();
+        o.insert("approval_of".to_string(), CValue::Str(req.to_string()));
+        o.insert("command".to_string(), CValue::Str("test.request@1".to_string()));
+        o.insert("params".to_string(), params.clone());
+        canon_digest(&CValue::Obj(o)).unwrap().to_string()
+    };
+
+    // Tamper `idempotency.args_digest` on ('main', 'k-app1') from app_digest(r1) to app_digest(r3).
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        let stored: String = db
+            .connection()
+            .query_row("SELECT args_digest FROM idempotency WHERE branch = 'main' AND key = 'k-app1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, app_digest(r1), "self-check: stored digest must match approval_args_digest(r1)");
+        let forged_r3 = app_digest(r3);
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET args_digest = ?1 WHERE branch = 'main' AND key = 'k-app1'",
+                [forged_r3.as_str()],
+            )
+            .unwrap();
+    }
+
+    // Reopen and attempt to replay key "k-app1" with `approval_of: Some(r3)` on both real and dry_run.
+    let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+    let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+    let book_hook = Arc::new(BookHook { book: Mutex::new(book_after_f3) });
+    let router = Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+    let fresh_calls = Arc::new(AtomicUsize::new(0));
+    let (tx2, _rx2) = mpsc::channel();
+    let bus = build_full_bus(
+        dir.0.join("alog2"),
+        Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        Arc::clone(&branch_hook),
+        Arc::clone(&router) as Arc<dyn Router>,
+        Arc::clone(&fresh_calls),
+        true,
+        Arc::new(Gate::default()),
+        tx2,
+        None,
+        Some(Arc::clone(&book_hook)),
+    );
+
+    for dry in [false, true] {
+        let mut inv = Invocation::new(cid("test.request@1"), params.clone());
+        inv.idempotency_key = Some("k-app1".into());
+        inv.approval_of = Some(r3);
+        inv.dry_run = dry;
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_err(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &inv,
+            ),
+            "internal",
+            "invariant_violated",
+        );
+    }
+    assert_eq!(fresh_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(book_hook.book.lock().unwrap().get(&r3).unwrap().state(), RequestState::Pending);
+    assert_eq!(RecordJournal::tail(journal.as_ref()).unwrap(), tail_before);
+    assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
+}
+
+/// Wave-2 Probe 2c & Probe 2g regression: tampering a committed filing row's `result_json` to any
+/// malformed canonical JSON shape (with matching forged `result_digest`) OR tampering its
+/// `args_digest` to match different filing parameters MUST fail closed with
+/// `internal/invariant_violated` on BOTH `dry_run: false` and `dry_run: true`, while `NULL`
+/// `result_json` with `idempotency_no_result_digest()` continues to replay cleanly.
+#[test]
+fn tampered_filing_result_json_and_args_digest_fail_closed_on_real_and_dry_run() {
+    let (dir, project_root) = fixture_route_project("tamper-file-idem");
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, ChannelKind::Gui, "gui-alice", "alice");
+    let mcp = mcp_channel(&mut sessions, "mcp-claude", "agent-1", "Claude Code");
+    let mcp_sid = branch_session_id(&mcp.session).unwrap();
+    let head_of = |j: &Journal| RecordJournal::branch_head(j, MAIN).unwrap().unwrap_or(GENESIS_PREV);
+
+    let params1 = json(r#"{"target":"bore-file-1","count":5}"#);
+    let params2 = json(r#"{"target":"bore-file-2","count":9}"#);
+
+    let (r1, f1, book_after_f1, tail_after_f1) = {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let book_hook = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
+        let router =
+            Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (tx, _rx) = mpsc::channel();
+        let bus = build_full_bus(
+            dir.0.join("alog0"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&branch_hook),
+            Arc::clone(&router) as Arc<dyn Router>,
+            Arc::clone(&calls),
+            true,
+            Arc::new(Gate::default()),
+            tx,
+            None,
+            Some(Arc::clone(&book_hook)),
+        );
+
+        let opt_in = Invocation::new(
+            cid("journal.set_branch_coediting@1"),
+            json(&format!(r#"{{"branch":"main","agent_session":"{}","allow":true}}"#, mcp_sid.as_str())),
+        );
+        {
+            let b = book_hook.book.lock().unwrap().clone();
+            entry(
+                bus.execute(
+                    &Call { sessions: &sessions, channel: &gui, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                    &opt_in,
+                )
+                .unwrap(),
+            );
+        }
+
+        let mut file_inv = Invocation::new(cid("test.request@1"), params1.clone());
+        file_inv.idempotency_key = Some("k1".into());
+        let filed = {
+            let b = book_hook.book.lock().unwrap().clone();
+            bus.execute(
+                &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &file_inv,
+            )
+            .unwrap()
+        };
+        let CommandResult::Pending { request_id: r1, entry: f1 } = filed else {
+            panic!("expected Pending r1: {filed:?}");
+        };
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let book_snapshot = book_hook.book.lock().unwrap().clone();
+        let tail_snapshot = RecordJournal::tail(journal.as_ref()).unwrap();
+        (r1, f1, book_snapshot, tail_snapshot)
+    };
+
+    // Probe 2c: 4 malformed canonical result_json payloads with forged matching result_digest.
+    let bad_payloads = [
+        json(r#"{"request_id":123}"#),
+        json("123"),
+        json("{}"),
+        json(&format!(r#"{{"extra":1,"request_id":"{r1}"}}"#)),
+    ];
+    for (idx, bad_val) in bad_payloads.iter().enumerate() {
+        let bytes = to_canonical_bytes(bad_val).unwrap();
+        let dg = digest_bytes(&bytes).to_string();
+        {
+            let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE idempotency SET result_json = ?1, result_digest = ?2 \
+                     WHERE branch = 'main' AND key = 'k1'",
+                    (bytes.as_slice(), dg.as_str()),
+                )
+                .unwrap();
+        }
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let book_hook = Arc::new(BookHook { book: Mutex::new(book_after_f1.clone()) });
+        let router =
+            Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (tx, _rx) = mpsc::channel();
+        let bus = build_full_bus(
+            dir.0.join(format!("alog-bad-{idx}")),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&branch_hook),
+            Arc::clone(&router) as Arc<dyn Router>,
+            Arc::clone(&calls),
+            true,
+            Arc::new(Gate::default()),
+            tx,
+            None,
+            Some(Arc::clone(&book_hook)),
+        );
+        for dry in [false, true] {
+            let mut inv = Invocation::new(cid("test.request@1"), params1.clone());
+            inv.idempotency_key = Some("k1".into());
+            inv.dry_run = dry;
+            let b = book_hook.book.lock().unwrap().clone();
+            assert_err(
+                bus.execute(
+                    &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                    &inv,
+                ),
+                "internal",
+                "invariant_violated",
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(RecordJournal::tail(journal.as_ref()).unwrap(), tail_after_f1);
+    }
+
+    // NULL positive control: result_json = NULL with idempotency_no_result_digest() replays cleanly.
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        let no_res = idempotency_no_result_digest().to_string();
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET result_json = NULL, result_digest = ?1 \
+                 WHERE branch = 'main' AND key = 'k1'",
+                [no_res.as_str()],
+            )
+            .unwrap();
+    }
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let book_hook = Arc::new(BookHook { book: Mutex::new(book_after_f1.clone()) });
+        let router =
+            Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (tx, _rx) = mpsc::channel();
+        let bus = build_full_bus(
+            dir.0.join("alog-null"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&branch_hook),
+            Arc::clone(&router) as Arc<dyn Router>,
+            Arc::clone(&calls),
+            true,
+            Arc::new(Gate::default()),
+            tx,
+            None,
+            Some(Arc::clone(&book_hook)),
+        );
+        let mut real_inv = Invocation::new(cid("test.request@1"), params1.clone());
+        real_inv.idempotency_key = Some("k1".into());
+        let b = book_hook.book.lock().unwrap().clone();
+        assert_eq!(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &real_inv,
+            )
+            .unwrap(),
+            CommandResult::Pending { request_id: r1, entry: f1 }
+        );
+        let mut dry_inv = real_inv;
+        dry_inv.dry_run = true;
+        assert_eq!(
+            bus.execute(
+                &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                &dry_inv,
+            )
+            .unwrap(),
+            CommandResult::WouldFile { command: cid("test.request@1") }
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    // Probe 2g: same-branch `File` args_digest tamper from params1 to params2 MUST fail closed.
+    let filing_digest = |p: &CValue| -> String {
+        let mut inner = Obj::new();
+        inner.insert("command".to_string(), CValue::Str("test.request@1".to_string()));
+        inner.insert("params".to_string(), p.clone());
+        let mut outer = Obj::new();
+        outer.insert("command".to_string(), CValue::Str("request.file_request@1".to_string()));
+        outer.insert("params".to_string(), CValue::Obj(inner));
+        canon_digest(&CValue::Obj(outer)).unwrap().to_string()
+    };
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let db = open_write(&loc, &lock.unwrap()).unwrap();
+        let stored: String = db
+            .connection()
+            .query_row("SELECT args_digest FROM idempotency WHERE branch = 'main' AND key = 'k1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, filing_digest(&params1), "self-check: stored digest must match filing_args_digest(params1)");
+        let forged_p2 = filing_digest(&params2);
+        db.connection()
+            .execute(
+                "UPDATE idempotency SET args_digest = ?1 WHERE branch = 'main' AND key = 'k1'",
+                [forged_p2.as_str()],
+            )
+            .unwrap();
+    }
+    {
+        let (loc, lock) = ProjectLocation::open(&project_root, OpenMode::Write).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock.unwrap(), STREAM).unwrap());
+        let branch_hook = Arc::new(BranchHook::from_journal(&journal).unwrap());
+        let book_hook = Arc::new(BookHook { book: Mutex::new(book_after_f1) });
+        let router =
+            Arc::new(SessionRouter::with_branches(bname(MAIN), Arc::clone(&branch_hook) as Arc<dyn BranchState>));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (tx, _rx) = mpsc::channel();
+        let bus = build_full_bus(
+            dir.0.join("alog-p2g"),
+            Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            Arc::clone(&branch_hook),
+            Arc::clone(&router) as Arc<dyn Router>,
+            Arc::clone(&calls),
+            true,
+            Arc::new(Gate::default()),
+            tx,
+            None,
+            Some(Arc::clone(&book_hook)),
+        );
+        for dry in [false, true] {
+            let mut inv = Invocation::new(cid("test.request@1"), params2.clone());
+            inv.idempotency_key = Some("k1".into());
+            inv.dry_run = dry;
+            let b = book_hook.book.lock().unwrap().clone();
+            assert_err(
+                bus.execute(
+                    &Call { sessions: &sessions, channel: &mcp, view: &b.view(head_of(&journal)), roots: &NoRoots },
+                    &inv,
+                ),
+                "internal",
+                "invariant_violated",
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(RecordJournal::tail(journal.as_ref()).unwrap(), tail_after_f1);
+        assert_eq!(journal.verify_chain(&VerifyOptions::default()).unwrap().failure, None);
+    }
 }
 
 /// Finding #3: `branch_session_id` encodes ALL 10 valid `SessionKey` shapes into ASCII

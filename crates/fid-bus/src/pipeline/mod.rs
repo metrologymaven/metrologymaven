@@ -709,10 +709,10 @@ fn ai_assistance(kind: PrincipalKind) -> AiAssistance {
 /// direct execution, approval execution (`approval_of`), and pending request filing
 /// (`request.file_request@1`) occupy disjoint `args_digest` domains on the same branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IdempotencyKind {
+enum IdempotencyKind<'a> {
     Run,
-    RunApproved(RequestId),
-    File,
+    RunApproved { request: RequestId, command_name: &'a str, command_major: u32, params_commitment: TypesDigest },
+    File { command_name: &'a str, command_major: u32, params_commitment: TypesDigest },
 }
 
 /// Computes the canonical RFC 8785 `args_digest` for a pending request filing, matching the
@@ -812,7 +812,8 @@ struct Built {
 
 /// Extracts and cross-checks the filed `RequestId` from a replayed filing's committed
 /// `RequestFiled` event (`body.request`, matching [`Filing::commit`]'s `filed_body`), requiring
-/// a `RequestFiled` event to be present and rejecting any conflicting `result_json`.
+/// exactly one `RequestFiled` event and strictly validating any present `result_json` as
+/// `{"request_id": "<matching uuid>"}` while permitting `result: None` (`result_json = NULL`).
 fn extract_filed_request_id(result: Option<&CValue>, events: &[Event]) -> Result<RequestId, BusError> {
     let mut event_id: Option<RequestId> = None;
     for ev in events {
@@ -831,27 +832,70 @@ fn extract_filed_request_id(result: Option<&CValue>, events: &[Event]) -> Result
         }
     }
     let id = event_id.ok_or_else(|| invariant("replayed filing record lacks a RequestFiled event"))?;
-    if let Some(CValue::Obj(o)) = result {
-        if let Some(CValue::Str(s)) = o.get("request_id") {
-            let res_id = RequestId::parse(s)
-                .map_err(|_| invariant("replayed filing result_json \"request_id\" is not a valid request_id"))?;
-            if res_id != id {
-                return Err(invariant("replayed filing result_json request_id differs from RequestFiled event"));
-            }
+    if let Some(val) = result {
+        let CValue::Obj(o) = val else {
+            return Err(invariant("replayed filing result_json must be an object"));
+        };
+        if o.len() != 1 {
+            return Err(invariant("replayed filing result_json must contain only \"request_id\""));
+        }
+        let Some(CValue::Str(s)) = o.get("request_id") else {
+            return Err(invariant("replayed filing result_json lacks string \"request_id\" field"));
+        };
+        let res_id = RequestId::parse(s)
+            .map_err(|_| invariant("replayed filing result_json \"request_id\" is not a valid request_id"))?;
+        if res_id != id {
+            return Err(invariant("replayed filing result_json request_id differs from RequestFiled event"));
         }
     }
     Ok(id)
 }
 
+/// Verifies that a replayed `RequestFiled` or `RequestApproved` event body binds the expected
+/// command `(name, major)` and `params_commitment` (defence against mutable-table
+/// `idempotency.args_digest` tampering on the same branch).
+fn check_request_event_binding(
+    body: &BTreeMap<String, CValue>,
+    event_name: &str,
+    command_name: &str,
+    command_major: u32,
+    params_commitment: TypesDigest,
+) -> Result<(), BusError> {
+    let Some(CValue::Str(ev_cmd)) = body.get("command") else {
+        return Err(invariant(&format!("replayed {event_name} event lacks string \"command\" field")));
+    };
+    let Ok(parsed_cmd) = CommandId::parse(ev_cmd) else {
+        return Err(invariant(&format!("replayed {event_name} event \"command\" is not a valid command id")));
+    };
+    if parsed_cmd.name() != command_name || parsed_cmd.major() != command_major {
+        return Err(invariant(&format!("replayed {event_name} event command differs from invocation")));
+    }
+    let Some(CValue::Str(ev_pc)) = body.get("params_commitment") else {
+        return Err(invariant(&format!("replayed {event_name} event lacks string \"params_commitment\" field")));
+    };
+    if ev_pc.as_str() != params_commitment.as_str() {
+        return Err(invariant(&format!("replayed {event_name} event params_commitment differs from invocation")));
+    }
+    Ok(())
+}
+
 /// Enforces replay kind consistency between the replayed committed entry's events and the
 /// current execution path (`Run`, `RunApproved`, or `File`) on both `dry_run: true` and
 /// `dry_run: false`.
-fn validate_replay_kind(kind: IdempotencyKind, result: Option<&CValue>, events: &[Event]) -> Result<(), BusError> {
+fn validate_replay_kind(kind: IdempotencyKind<'_>, result: Option<&CValue>, events: &[Event]) -> Result<(), BusError> {
     let has_filed = events.iter().any(|ev| ev.type_id().as_str() == REQUEST_FILED);
     let has_approved = events.iter().any(|ev| ev.type_id().as_str() == REQUEST_APPROVED);
     match kind {
-        IdempotencyKind::File => {
+        IdempotencyKind::File { command_name, command_major, params_commitment } => {
+            if has_approved {
+                return Err(invariant("replayed File record contains RequestApproved event"));
+            }
             let _ = extract_filed_request_id(result, events)?;
+            let Some(CValue::Obj(o)) = events.iter().find(|ev| ev.type_id().as_str() == REQUEST_FILED).map(Event::body)
+            else {
+                return Err(invariant("replayed filing record lacks a RequestFiled object body"));
+            };
+            check_request_event_binding(o, REQUEST_FILED, command_name, command_major, params_commitment)?;
             Ok(())
         }
         IdempotencyKind::Run => {
@@ -860,10 +904,34 @@ fn validate_replay_kind(kind: IdempotencyKind, result: Option<&CValue>, events: 
             }
             Ok(())
         }
-        IdempotencyKind::RunApproved(_) => {
-            if has_filed || !has_approved {
-                return Err(invariant("replayed RunApproved record lacks RequestApproved or carries RequestFiled"));
+        IdempotencyKind::RunApproved { request: expected_req, command_name, command_major, params_commitment } => {
+            if has_filed {
+                return Err(invariant("replayed RunApproved record carries RequestFiled"));
             }
+            let mut approved: Option<(RequestId, &BTreeMap<String, CValue>)> = None;
+            for ev in events {
+                if ev.type_id().as_str() == REQUEST_APPROVED {
+                    let CValue::Obj(o) = ev.body() else {
+                        return Err(invariant("replayed RequestApproved event body is not an object"));
+                    };
+                    let Some(CValue::Str(s)) = o.get("request") else {
+                        return Err(invariant("replayed RequestApproved event lacks string \"request\" field"));
+                    };
+                    let parsed = RequestId::parse(s).map_err(|_| {
+                        invariant("replayed RequestApproved event \"request\" is not a valid request_id")
+                    })?;
+                    if approved.replace((parsed, o)).is_some() {
+                        return Err(invariant("replayed approval entry contains multiple RequestApproved events"));
+                    }
+                }
+            }
+            let Some((approved_req, o)) = approved else {
+                return Err(invariant("replayed RunApproved record lacks a RequestApproved event"));
+            };
+            if approved_req != expected_req {
+                return Err(invariant("replayed RunApproved RequestApproved.request differs from approval_of"));
+            }
+            check_request_event_binding(o, REQUEST_APPROVED, command_name, command_major, params_commitment)?;
             Ok(())
         }
     }
@@ -995,7 +1063,15 @@ impl Bus {
             Decision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
             Decision::RunApproved(a) => {
                 let req_id = inv.approval_of.ok_or_else(|| invariant("RunApproved without approval_of"))?;
-                (Some(a.event()?), IdempotencyKind::RunApproved(req_id))
+                (
+                    Some(a.event()?),
+                    IdempotencyKind::RunApproved {
+                        request: req_id,
+                        command_name: &def.id,
+                        command_major: def.major,
+                        params_commitment: a.params_commitment(),
+                    },
+                )
             }
             Decision::Run => (None, IdempotencyKind::Run),
         };
@@ -1077,7 +1153,7 @@ impl Bus {
         principal: &Principal,
         def: &CommandDef,
         entry_params: &CValue,
-        idem_kind: IdempotencyKind,
+        idem_kind: IdempotencyKind<'_>,
     ) -> Result<GuardOutcome<'r, 'c>, BusError> {
         let route_target = self.router.route(principal, call.channel, def, self.journal.as_ref())?;
         let reservation = TentativeReservationGuard::new(self.router.as_ref(), call.channel, &route_target);
@@ -1110,7 +1186,7 @@ impl Bus {
         branch: &str,
         key: &str,
         req_args_digest: Digest,
-        idem_kind: IdempotencyKind,
+        idem_kind: IdempotencyKind<'_>,
     ) -> Result<IdempotencyDecision, BusError> {
         let Some(rec) = self.journal.lookup_idempotency(branch, key)? else {
             return Ok(IdempotencyDecision::Proceed);
@@ -1189,7 +1265,7 @@ impl Bus {
         route: RouteTarget,
         reservation: TentativeReservationGuard<'r, 'c>,
         entry_params: &CValue,
-        idem_kind: IdempotencyKind,
+        idem_kind: IdempotencyKind<'_>,
     ) -> Result<GuardOutcome<'r, 'c>, BusError> {
         let ticket = self.branch_locks.acquire(&route.branch)?;
         // Re-verify co-editing / agent branch authority immediately after acquiring the branch
@@ -1201,8 +1277,10 @@ impl Bus {
             validate_idempotency_key(key)?;
             let req_args = match idem_kind {
                 IdempotencyKind::Run => args_digest(&inv.command, entry_params)?,
-                IdempotencyKind::RunApproved(req_id) => approval_args_digest(&inv.command, entry_params, req_id)?,
-                IdempotencyKind::File => filing_args_digest(&inv.command, entry_params)?,
+                IdempotencyKind::RunApproved { request, .. } => {
+                    approval_args_digest(&inv.command, entry_params, request)?
+                }
+                IdempotencyKind::File { .. } => filing_args_digest(&inv.command, entry_params)?,
             };
             match self.check_idempotency(&branch, key, req_args, idem_kind)? {
                 IdempotencyDecision::Replay { entry, result, events } => {
@@ -1273,7 +1351,11 @@ impl Bus {
             route_target,
             reservation,
             validated.entry_params(),
-            IdempotencyKind::File,
+            IdempotencyKind::File {
+                command_name: filing.command().name(),
+                command_major: filing.command().major(),
+                params_commitment: filing.params_commitment(),
+            },
         )? {
             GuardOutcome::Proceed(t) => t,
             GuardOutcome::Replay { entry, result, events } => {
@@ -1690,6 +1772,215 @@ mod tests {
         );
         let err = extract_filed_request_id(None, &[dead_ev]).unwrap_err();
         assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));
+    }
+
+    #[test]
+    fn extract_filed_request_id_rejects_malformed_result_json() {
+        let id1 = req_id(1);
+        let filed_ev = Event::new(
+            EventType::new(REQUEST_FILED).unwrap(),
+            CValue::Obj(BTreeMap::from([("request".to_string(), CValue::Str(id1.to_string()))])),
+        );
+        // Positive controls: `None` (`result_json = NULL`) and exact 1-key `{"request_id": id1}`.
+        assert_eq!(extract_filed_request_id(None, std::slice::from_ref(&filed_ev)).unwrap(), id1);
+        let ok_res = CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(id1.to_string()))]));
+        assert_eq!(extract_filed_request_id(Some(&ok_res), std::slice::from_ref(&filed_ev)).unwrap(), id1);
+
+        let malformed_results = [
+            // Exact Probe 2c shape (`{"request_id": 123}` as Num and I64).
+            CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Num(123.0))])),
+            CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::I64(123))])),
+            // Non-object JSON values.
+            CValue::Null,
+            CValue::Bool(true),
+            CValue::Num(123.0),
+            CValue::Str(id1.to_string()),
+            CValue::Arr(Vec::new()),
+            // Empty object and wrong single key.
+            CValue::Obj(BTreeMap::new()),
+            CValue::Obj(BTreeMap::from([("other".to_string(), CValue::Str(id1.to_string()))])),
+            // Extra key alongside valid request_id.
+            CValue::Obj(BTreeMap::from([
+                ("extra".to_string(), CValue::Bool(true)),
+                ("request_id".to_string(), CValue::Str(id1.to_string())),
+            ])),
+            // Invalid UUID string.
+            CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str("not-a-uuid".to_string()))])),
+        ];
+        for bad in &malformed_results {
+            let err = extract_filed_request_id(Some(bad), std::slice::from_ref(&filed_ev)).unwrap_err();
+            assert_eq!(
+                (err.code().as_str(), err.reason()),
+                ("internal", "invariant_violated"),
+                "expected invariant_violated for {bad:?}, got {err}"
+            );
+        }
+
+        // Multiple RequestFiled events fail closed.
+        let err = extract_filed_request_id(Some(&ok_res), &[filed_ev.clone(), filed_ev]).unwrap_err();
+        assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));
+    }
+
+    #[test]
+    fn validate_replay_kind_enforces_approved_request_id_and_event_bindings() {
+        let r1 = req_id(1);
+        let r3 = req_id(3);
+        let pc1 = TypesDigest::from_bytes([0x11; 32]);
+        let pc2 = TypesDigest::from_bytes([0x22; 32]);
+
+        let make_req_ev = |ty: &str, req: RequestId, cmd: &str, pc: TypesDigest| {
+            Event::new(
+                EventType::new(ty).unwrap(),
+                CValue::Obj(BTreeMap::from([
+                    ("command".to_string(), CValue::Str(cmd.to_string())),
+                    ("params_commitment".to_string(), CValue::Str(pc.as_str().to_string())),
+                    ("request".to_string(), CValue::Str(req.to_string())),
+                ])),
+            )
+        };
+        let written = Event::new(EventType::new("TestWritten").unwrap(), CValue::Obj(BTreeMap::new()));
+        let branch_created =
+            Event::new(EventType::new(fid_journal::branch::BRANCH_CREATED).unwrap(), CValue::Obj(BTreeMap::new()));
+        let app_r1 = make_req_ev(REQUEST_APPROVED, r1, "test.request@1", pc1);
+        let app_r3 = make_req_ev(REQUEST_APPROVED, r3, "test.request@1", pc1);
+        let filed_r1 = make_req_ev(REQUEST_FILED, r1, "test.request@1", pc1);
+        let filed_res1 = CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(r1.to_string()))]));
+
+        let assert_inv = |res: Result<(), BusError>, ctx: &str| {
+            let err = res.expect_err(ctx);
+            assert_eq!(
+                (err.code().as_str(), err.reason()),
+                ("internal", "invariant_violated"),
+                "{ctx}: unexpected error {err}"
+            );
+        };
+
+        // --- RunApproved ---
+        let kind_app_r1 = IdempotencyKind::RunApproved {
+            request: r1,
+            command_name: "test.request",
+            command_major: 1,
+            params_commitment: pc1,
+        };
+        let kind_app_r3 = IdempotencyKind::RunApproved {
+            request: r3,
+            command_name: "test.request",
+            command_major: 1,
+            params_commitment: pc1,
+        };
+        validate_replay_kind(kind_app_r1, None, &[written.clone(), app_r1.clone()]).unwrap();
+        // Leading-zero major formatting ("test.request@01") normalizes cleanly to ("test.request", 1).
+        let app_r1_lz = make_req_ev(REQUEST_APPROVED, r1, "test.request@01", pc1);
+        validate_replay_kind(kind_app_r1, None, &[written.clone(), app_r1_lz]).unwrap();
+
+        // Probe 2f: RequestApproved(r1) MUST fail when expected_req = r3.
+        assert_inv(
+            validate_replay_kind(kind_app_r3, None, &[written.clone(), app_r1.clone()]),
+            "Probe 2f: mismatched approved request id",
+        );
+        // 0 RequestApproved events.
+        assert_inv(validate_replay_kind(kind_app_r1, None, std::slice::from_ref(&written)), "missing RequestApproved");
+        // 2 RequestApproved events (same or distinct request ids).
+        assert_inv(
+            validate_replay_kind(kind_app_r1, None, &[app_r1.clone(), app_r1.clone()]),
+            "duplicate RequestApproved (same id)",
+        );
+        assert_inv(
+            validate_replay_kind(kind_app_r1, None, &[app_r1.clone(), app_r3.clone()]),
+            "duplicate RequestApproved (distinct ids)",
+        );
+        // Malformed RequestApproved body / request field.
+        let bad_app_events = [
+            Event::new(EventType::new(REQUEST_APPROVED).unwrap(), CValue::Arr(Vec::new())),
+            Event::new(
+                EventType::new(REQUEST_APPROVED).unwrap(),
+                CValue::Obj(BTreeMap::from([
+                    ("command".to_string(), CValue::Str("test.request@1".to_string())),
+                    ("params_commitment".to_string(), CValue::Str(pc1.as_str().to_string())),
+                ])),
+            ),
+            Event::new(
+                EventType::new(REQUEST_APPROVED).unwrap(),
+                CValue::Obj(BTreeMap::from([
+                    ("command".to_string(), CValue::Str("test.request@1".to_string())),
+                    ("params_commitment".to_string(), CValue::Str(pc1.as_str().to_string())),
+                    ("request".to_string(), CValue::Num(123.0)),
+                ])),
+            ),
+            Event::new(
+                EventType::new(REQUEST_APPROVED).unwrap(),
+                CValue::Obj(BTreeMap::from([
+                    ("command".to_string(), CValue::Str("test.request@1".to_string())),
+                    ("params_commitment".to_string(), CValue::Str(pc1.as_str().to_string())),
+                    ("request".to_string(), CValue::Str("not-a-uuid".to_string())),
+                ])),
+            ),
+            make_req_ev(REQUEST_APPROVED, r1, "other.cmd@1", pc1),
+            make_req_ev(REQUEST_APPROVED, r1, "test.request@2", pc1),
+            make_req_ev(REQUEST_APPROVED, r1, "not-a-command", pc1),
+            make_req_ev(REQUEST_APPROVED, r1, "test.request@1", pc2),
+        ];
+        for ev in &bad_app_events {
+            assert_inv(validate_replay_kind(kind_app_r1, None, std::slice::from_ref(ev)), "bad RequestApproved event");
+        }
+        // Stray RequestFiled alongside RequestApproved.
+        assert_inv(
+            validate_replay_kind(kind_app_r1, None, &[filed_r1.clone(), app_r1.clone()]),
+            "RunApproved with stray RequestFiled",
+        );
+
+        // --- File ---
+        let kind_file =
+            IdempotencyKind::File { command_name: "test.request", command_major: 1, params_commitment: pc1 };
+        validate_replay_kind(kind_file, Some(&filed_res1), std::slice::from_ref(&filed_r1)).unwrap();
+        validate_replay_kind(kind_file, None, std::slice::from_ref(&filed_r1)).unwrap();
+        validate_replay_kind(kind_file, Some(&filed_res1), &[branch_created.clone(), filed_r1.clone()]).unwrap();
+        validate_replay_kind(kind_file, None, &[branch_created, filed_r1.clone()]).unwrap();
+
+        // Gap #2A: File entry carrying RequestApproved MUST fail closed.
+        assert_inv(
+            validate_replay_kind(kind_file, Some(&filed_res1), &[filed_r1.clone(), app_r1.clone()]),
+            "Gap #2A: File with RequestApproved",
+        );
+        // Probe 2c: malformed result_json on File.
+        let bad_res_num = CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Num(123.0))]));
+        assert_inv(
+            validate_replay_kind(kind_file, Some(&bad_res_num), std::slice::from_ref(&filed_r1)),
+            "Probe 2c: File result_json {request_id: 123}",
+        );
+        assert_inv(
+            validate_replay_kind(kind_file, Some(&CValue::Num(123.0)), std::slice::from_ref(&filed_r1)),
+            "Probe 2c: File result_json non-object",
+        );
+        // Gap #2B (Probe 2g): mismatched command or params_commitment on File.
+        assert_inv(
+            validate_replay_kind(kind_file, Some(&filed_res1), &[make_req_ev(REQUEST_FILED, r1, "other.cmd@1", pc1)]),
+            "Probe 2g: File mismatched command name",
+        );
+        assert_inv(
+            validate_replay_kind(
+                kind_file,
+                Some(&filed_res1),
+                &[make_req_ev(REQUEST_FILED, r1, "test.request@2", pc1)],
+            ),
+            "Probe 2g: File mismatched command major",
+        );
+        assert_inv(
+            validate_replay_kind(
+                kind_file,
+                Some(&filed_res1),
+                &[make_req_ev(REQUEST_FILED, r1, "test.request@1", pc2)],
+            ),
+            "Probe 2g: File mismatched params_commitment",
+        );
+
+        // --- Run ---
+        validate_replay_kind(IdempotencyKind::Run, None, std::slice::from_ref(&written)).unwrap();
+        assert_inv(
+            validate_replay_kind(IdempotencyKind::Run, None, &[written.clone(), filed_r1]),
+            "Run with RequestFiled",
+        );
+        assert_inv(validate_replay_kind(IdempotencyKind::Run, None, &[written, app_r1]), "Run with RequestApproved");
     }
 
     #[test]
