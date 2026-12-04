@@ -9,11 +9,19 @@ fixtures/knp1/flags/**/*.wasm binary
 fixtures/hal/idl/base/cfg/** -text
 # HAL.IDL.BASE.ERR fixtures: records are compared byte for byte after a round trip.
 fixtures/hal/idl/base/err/** -text
+# HAL.IDL.PROFILE fixtures: digested and compared byte for byte by make_fixtures.py --check.
+fixtures/hal/idl/profile/** -text
 schemas/hal/** -text
 # CORE.JOB.CMD fixtures: hand-labelled status documents compared byte for byte.
 fixtures/core/job/cmd/** -text
 # E57 physical-layer fixtures: binary files and exact-byte text compared by --check and the tests.
 fixtures/io/e57/phys/** -text
+# IO.CLOUD.E57.XML fixtures: hand-written XML sections (one with a BOM) and the writer's golden
+# bytes, compared byte for byte by make_fixtures.py --check and the tests.
+fixtures/io/cloud/e57/xml/** -text
+# IO.CLOUD.E57.CVEC fixtures: binary E57 files and expected outcomes compared byte for byte by
+# make_fixtures.py --check and the tests.
+fixtures/io/cloud/e57/cvec/** -text
 # IO.CLOUD.LAS.HDR fixtures: binary LAS files, a stored ZIP and expected output compared by --check.
 fixtures/io/cloud/las/hdr/** -text
 # DMIS lexer fixtures (IO.DMIS.PARSE.LEX): CRLF, tabs and non-UTF-8 bytes are part of the test.
@@ -89,6 +97,8 @@ fixtures/gdt/rowflow/** -text
 fixtures/flow/journey/** -text
 # OUTR.LAUNCH.GATE fixtures: hand-labelled inputs read byte for byte; never convert line endings.
 fixtures/outr/launch/gate/** -text
+# MIG.COVER.CORPUS fixtures: compared byte for byte by make_fixtures.py --check.
+fixtures/mig/cover/corpus/** -text
 # MIG.LADDER.DEF fixtures: written by make_fixtures.py, which --check compares byte for byte.
 fixtures/mig/ladder/def/** -text
 # ECO.COMM.CLAIM fixtures: hand-labelled PR JSON, spec tree and expected output compared byte for byte.
@@ -223,3 +233,16 @@ fixtures/pkg/golden/** -text
 # IO.REG.PLUGIN.DRAW fixtures: PDF, PNG and TIFF drawing fixtures and SHA-256 digests compared byte for byte.
 fixtures/io/reg/plugin/draw/** -text
 fixtures/rpt/balloon/auto/** -text
+# HAL.IDL.SENS.LINE fixtures: a binary payload and canonical headers compared byte for byte by --check.
+fixtures/hal/idl/sens/line/** -text
+# HAL.IDL.SENS.GAUENV fixtures: canonical readings compared byte for byte by --check and the tests.
+fixtures/hal/idl/sens/gauenv/** -text
+# IO.CAD.IGES.SECT fixtures: digested in iges.toml and compared byte for byte (one uses CRLF).
+fixtures/io/cad/iges/sect/** -text
+# RPT.STATS.SPC.CONST released table: digested byte for byte (fixtures/rpt/stats/spc_constants_v1.sha256).
+crates/fid-stats/src/spc_constants_normal_v1.json -text
+# QUAL.VAP.TPL golden renders (Markdown and stored-ZIP .odt): compared byte for byte.
+fixtures/qual/vap/tpl/golden/** -text
+# ALN.DATUM.SYS.FIXT corpus: point files and canonical JSON digested byte for byte (truths.txt,
+# corpus.json, make_datum_fixtures.py --check); never convert line endings.
+fixtures/aln/datum/sys/fixt/** -text

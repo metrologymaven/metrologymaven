@@ -1098,7 +1098,10 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 name = "fid-accept"
 version = "0.0.1"
 dependencies = [
+ "fid-bus",
  "fid-canon",
+ "fid-registry",
+ "fid-registry-build",
  "fid-types",
  "sha2 0.10.9",
  "toml",
@@ -1110,6 +1113,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-gdt",
  "fid-journal",
  "fid-mcp",
  "fid-registry",
@@ -1126,6 +1130,8 @@ dependencies = [
  "fid-canon",
  "fid-dep",
  "fid-geo-frame",
+ "fid-geo-sel",
+ "fid-geo-types",
  "fid-gps",
  "fid-kci",
  "fid-project",
@@ -1138,11 +1144,29 @@ dependencies = [
 name = "fid-align-solve"
 version = "0.0.1"
 dependencies = [
+ "fid-filter",
+ "fid-fit",
+ "fid-geo-cad",
+ "fid-geo-dist",
  "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-types",
  "fid-kci",
  "fid-num",
+ "fid-solv",
  "fid-testkit",
  "fid-types",
+]
+
+[[package]]
+name = "fid-app-manifest"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-registry",
+ "fid-store",
+ "fid-types",
+ "toml",
 ]
 
 [[package]]
@@ -1160,6 +1184,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "fid-bus",
+ "fid-bus-api",
  "fid-canon",
  "fid-geo-frame",
  "fid-journal",
@@ -1175,6 +1200,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-bus-api"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+ "toml",
+]
+
+[[package]]
 name = "fid-cad-proto"
 version = "0.0.1"
 dependencies = [
@@ -1187,6 +1221,16 @@ name = "fid-canon"
 version = "0.0.1"
 dependencies = [
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "fid-capture"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-registry",
+ "fid-registry-build",
+ "fid-store",
 ]
 
 [[package]]
@@ -1215,6 +1259,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-chart-series"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-frame",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-clarabel"
 version = "0.11.1"
 dependencies = [
@@ -1225,10 +1278,33 @@ dependencies = [
 name = "fid-cli"
 version = "0.0.1"
 dependencies = [
+ "fid-bus-api",
  "fid-canon",
  "fid-ctrl",
+ "fid-registry-build",
  "fid-surface",
  "fid-types",
+]
+
+[[package]]
+name = "fid-compose"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-bus-api",
+ "fid-canon",
+ "fid-cli",
+ "fid-ctrl",
+ "fid-ctrl-acl",
+ "fid-journal",
+ "fid-project",
+ "fid-project-cmd",
+ "fid-registry",
+ "fid-registry-build",
+ "fid-store",
+ "fid-surface",
+ "fid-types",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -1308,6 +1384,7 @@ dependencies = [
  "fid-canon",
  "fid-design-pkg",
  "fid-types",
+ "regex",
  "toml",
  "unicode-normalization",
 ]
@@ -1318,6 +1395,17 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "toml",
+]
+
+[[package]]
+name = "fid-doctor"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-gpu-policy",
+ "fid-gpu-select",
+ "fid-platform-core",
+ "sysinfo",
 ]
 
 [[package]]
@@ -1377,6 +1465,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-filter"
+version = "0.0.1"
+dependencies = [
+ "fid-fit",
+ "fid-kci",
+ "fid-num",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-fit"
 version = "0.0.1"
 dependencies = [
@@ -1417,6 +1515,7 @@ dependencies = [
 name = "fid-geo-cad"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-frame",
  "fid-geo-nurbs",
  "fid-kci",
  "fid-num",
@@ -1443,8 +1542,10 @@ dependencies = [
 name = "fid-geo-dist"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-cad",
  "fid-geo-frame",
  "fid-geo-index",
+ "fid-geo-nurbs",
  "fid-geo-types",
  "fid-kci",
  "fid-num",
@@ -1486,9 +1587,11 @@ version = "0.0.1"
 dependencies = [
  "cap",
  "fid-canon",
+ "fid-geo-index",
  "fid-geo-types",
  "fid-kci",
  "fid-num",
+ "fid-scan-poly",
  "fid-store",
  "fid-types",
 ]
@@ -1497,8 +1600,10 @@ dependencies = [
 name = "fid-geo-sel"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-cad",
  "fid-geo-frame",
  "fid-geo-index",
+ "fid-geo-nurbs",
  "fid-geo-types",
  "fid-kci",
  "fid-num",
@@ -1520,7 +1625,12 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-fit",
+ "fid-geo-cad",
+ "fid-geo-dist",
  "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-nurbs",
+ "fid-geo-types",
  "fid-num",
  "fid-types",
  "fid-uuid",
@@ -1568,9 +1678,14 @@ dependencies = [
 name = "fid-hal-runtime"
 version = "0.0.1"
 dependencies = [
+ "fid-bus",
+ "fid-canon",
  "fid-hal-idl",
  "fid-num",
+ "fid-registry",
  "fid-testkit",
+ "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]
@@ -1583,6 +1698,18 @@ dependencies = [
  "fid-profile",
  "fid-profile-cmd",
  "fid-types",
+]
+
+[[package]]
+name = "fid-io-cad-export"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-frame",
+ "fid-geo-nurbs",
+ "fid-num",
+ "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]
@@ -1625,7 +1752,18 @@ dependencies = [
 name = "fid-io-e57"
 version = "0.0.1"
 dependencies = [
+ "cap",
  "fid-io-reg",
+ "fid-xml",
+]
+
+[[package]]
+name = "fid-io-iges"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-io-reg",
+ "toml",
 ]
 
 [[package]]
@@ -1633,6 +1771,7 @@ name = "fid-io-las"
 version = "0.0.1"
 dependencies = [
  "fid-io-reg",
+ "fid-num",
 ]
 
 [[package]]
@@ -1658,6 +1797,13 @@ dependencies = [
  "fid-io-reg",
  "fid-project",
  "fid-types",
+]
+
+[[package]]
+name = "fid-io-pmi"
+version = "0.0.1"
+dependencies = [
+ "fid-io-step",
 ]
 
 [[package]]
@@ -1701,7 +1847,9 @@ name = "fid-io-step"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-geo-nurbs",
  "fid-io-reg",
+ "fid-num",
 ]
 
 [[package]]
@@ -1768,6 +1916,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-keystore"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-keystore",
+ "fid-sign-core",
+ "getrandom 0.2.17",
+ "zeroize",
+]
+
+[[package]]
 name = "fid-knp1-lint"
 version = "0.0.1"
 dependencies = [
@@ -1779,7 +1938,9 @@ dependencies = [
 name = "fid-kunc"
 version = "0.0.1"
 dependencies = [
+ "fid-fit",
  "fid-kci",
+ "fid-kunc",
  "fid-num",
  "fid-types",
 ]
@@ -1817,6 +1978,7 @@ dependencies = [
  "fid-io-reg",
  "fid-registry",
  "fid-types",
+ "toml",
 ]
 
 [[package]]
@@ -1893,8 +2055,17 @@ dependencies = [
  "fid-canon",
  "fid-gpu-policy",
  "fid-io-reg",
+ "fid-platform-core",
  "fid-types",
  "sha2 0.10.9",
+ "toml",
+]
+
+[[package]]
+name = "fid-platform-core"
+version = "0.0.1"
+dependencies = [
+ "fid-gpu-policy",
  "toml",
 ]
 
@@ -1925,8 +2096,10 @@ name = "fid-program"
 version = "0.0.1"
 dependencies = [
  "cap",
+ "fid-bus",
  "fid-canon",
  "fid-geo-frame",
+ "fid-num",
  "fid-registry",
  "fid-types",
 ]
@@ -2012,6 +2185,7 @@ dependencies = [
  "fid-surface",
  "fid-types",
  "fid-uuid",
+ "toml",
 ]
 
 [[package]]
@@ -2052,6 +2226,7 @@ dependencies = [
 name = "fid-registry-build"
 version = "0.0.1"
 dependencies = [
+ "fid-agent",
  "fid-align",
  "fid-bus",
  "fid-canon",
@@ -2061,6 +2236,7 @@ dependencies = [
  "fid-gdt",
  "fid-geo-cmd",
  "fid-geo-types",
+ "fid-hal-runtime",
  "fid-io-reg",
  "fid-jobs",
  "fid-journal",
@@ -2068,6 +2244,7 @@ dependencies = [
  "fid-ors",
  "fid-pkg",
  "fid-profile-cmd",
+ "fid-program",
  "fid-program-rec",
  "fid-project",
  "fid-project-cmd",
@@ -2076,10 +2253,12 @@ dependencies = [
  "fid-registry",
  "fid-registry-build",
  "fid-report",
+ "fid-scan-mesh-cmd",
  "fid-sign-core",
  "fid-store",
  "fid-surface",
  "fid-unc",
+ "fid-unc-inst",
  "fid-uuid",
 ]
 
@@ -2190,6 +2369,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-scan-cloud"
+version = "0.0.1"
+dependencies = [
+ "fid-align-solve",
+ "fid-geo-dist",
+ "fid-geo-frame",
+ "fid-geo-index",
+ "fid-geo-types",
+ "fid-kci",
+ "fid-num",
+ "fid-testkit",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-scan-cmp"
 version = "0.0.1"
 dependencies = [
@@ -2201,10 +2395,64 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-scan-edge"
+version = "0.0.1"
+dependencies = [
+ "fid-geo-cad",
+ "fid-geo-index",
+ "fid-geo-nurbs",
+ "fid-geo-types",
+ "fid-num",
+ "fid-scan-edge",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-scan-mesh"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-sel",
  "fid-geo-types",
+ "fid-kci",
+ "fid-num",
+ "fid-testkit",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-scan-mesh-cmd"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-cmd",
+ "fid-geo-sel",
+ "fid-geo-types",
+ "fid-registry",
+ "fid-scan-mesh",
+ "fid-testkit",
+ "fid-types",
+ "fid-uuid",
+]
+
+[[package]]
+name = "fid-scan-poly"
+version = "0.0.1"
+dependencies = [
+ "fid-fit",
+ "fid-geo-index",
+ "fid-geo-types",
+ "fid-num",
+ "fid-testkit",
+]
+
+[[package]]
+name = "fid-scan-sect"
+version = "0.0.1"
+dependencies = [
+ "fid-construct",
+ "fid-fit",
+ "fid-geo-cad",
+ "fid-geo-frame",
  "fid-kci",
  "fid-num",
  "fid-testkit",
@@ -2273,6 +2521,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-stats"
+version = "0.0.1"
+dependencies = [
+ "fid-num",
+ "fid-testkit",
+]
+
+[[package]]
 name = "fid-store"
 version = "0.0.1"
 dependencies = [
@@ -2291,6 +2547,7 @@ name = "fid-surface"
 version = "0.0.1"
 dependencies = [
  "fid-bus",
+ "fid-bus-api",
  "fid-canon",
  "fid-journal",
  "fid-registry",
@@ -2349,6 +2606,22 @@ dependencies = [
  "fid-replay",
  "fid-store",
  "fid-types",
+]
+
+[[package]]
+name = "fid-unc-inst"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-hal-idl",
+ "fid-kci",
+ "fid-kunc",
+ "fid-registry",
+ "fid-replay",
+ "fid-store",
+ "fid-types",
+ "fid-unc",
 ]
 
 [[package]]
@@ -2445,6 +2718,7 @@ dependencies = [
  "fid-accept",
  "fid-canon",
  "fid-mig",
+ "fid-qual",
  "fid-registry",
  "fid-registry-build",
  "fid-types",
@@ -3063,6 +3337,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
+name = "ntapi"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
+dependencies = [
+ "winapi",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3163,6 +3446,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-foundation"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
 name = "objc2-core-image"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3203,6 +3495,16 @@ dependencies = [
  "dispatch",
  "libc",
  "objc2",
+]
+
+[[package]]
+name = "objc2-io-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -3986,6 +4288,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysinfo"
+version = "0.36.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "252800745060e7b9ffb7b2badbd8b31cfa4aa2e61af879d0a3bf2a317c20217d"
+dependencies = [
+ "libc",
+ "memchr",
+ "ntapi",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4555,6 +4871,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "winapi"
+version = "0.3.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
+dependencies = [
+ "winapi-i686-pc-windows-gnu",
+ "winapi-x86_64-pc-windows-gnu",
+]
+
+[[package]]
+name = "winapi-i686-pc-windows-gnu"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
+
+[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4562,6 +4894,12 @@ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "winapi-x86_64-pc-windows-gnu"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windows"

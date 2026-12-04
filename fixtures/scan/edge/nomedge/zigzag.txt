@@ -1,0 +1,10 @@
+fid-scan-edge-nomedge-body 1
+vertex z0 0.0 0.0 0.0
+vertex z3 0.06 0.06 0.0
+nurbs poly z0 z3 0.0 3.0 1 0.0,0.0,1.0,2.0,3.0,3.0 0.0,0.0,0.0;0.03,0.01,0.0;0.05,0.03,0.0;0.06,0.06,0.0
+nurbs quad z3 z0 0.0 2.0 2 0.0,0.0,0.0,0.7,0.7,2.0,2.0,2.0 0.06,0.06,0.0;0.05,0.08,0.0;0.03,0.05,0.0;0.0,0.03,0.0;0.0,0.0,0.0
+coedge cpoly poly same
+coedge cquad quad same
+loop l1 outer cpoly cquad
+plane top same 0.0 0.0 0.0 0.0 0.0 1.0 1.0 0.0 0.0 l1
+shell open top

@@ -60,6 +60,7 @@ HITS (discrete-hit deviation along vectors), SURF (scan-surface intersection alo
 
 - Hints HITS and LOOP are merged into LOOP (the hit provider is a few lines); SURF is its own P1b leaf because it needs GEO.DIST.BATCH's directional projection (P1b). LOOP calls the kernel NLLS driver directly because ALN.RPS.LOCK only locks shared frame axes, so `ALN.RPS.LOCK` is removed from depends_on. `ALN.RPS.ITER` reuses LOOP.
 - Whether unlocked vector points should contribute to the fit with low weight (some incumbents' "best-fit with RPS" variants) [unverified]; currently they are reported only.
+- Conflict found building ALN.RPS.VECTOR.SURF (PR 701): REQ-003's default change threshold (1e-6 m) does not deliver REQ-005's 1e-9 m for surface providers. On a tessellated curved panel the counterparts slide along the facets and settle geometrically, so the default run stops `converged` after three solves with a locked deviation of about 2.1e-9 m (the build is partial on SURF AC-1). Proposed spec change: either a tighter default threshold for surface sources (for example 1e-12 m, above the loop's resolution floor), or SURF AC-1 and REQ-005 naming the threshold they assume.
 
 ## Children
 

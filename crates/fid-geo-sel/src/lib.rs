@@ -19,7 +19,13 @@
 //! - `GEO.SEL.QUERY.GRAMMAR` (see [`query`]): closed v1 JSON AST grammar, bounded iterative
 //!   parser, canonical form and SHA-256 digest (`QueryDigest`).
 //!
-//! Query evaluation (`GEO.SEL.QUERY.EVAL`, `NEAR`, `CAD`) and commands (`GEO.SEL.CMD`) are other leaves.
+//! - `GEO.SEL.QUERY.EVAL` (see [`query::eval`]): query evaluation with point and triangle
+//!   predicates and pluggable `near` and CAD evaluators.
+//!
+//! - `GEO.SEL.QUERY.CAD` (see [`query::cad`]): `CadEvaluatorImpl`, the CAD face predicates
+//!   (`face_ids`, `in_body`, `in_group`, `in_layer`) and tangent growth over a GEO.CAD body.
+//!
+//! Distance predicates (`GEO.SEL.QUERY.NEAR`) and commands (`GEO.SEL.QUERY.CMD`) are other leaves.
 
 pub mod algebra;
 pub mod model;

@@ -4,7 +4,8 @@
 //! `threads` threads and returns one [`Projection`] per point, in input order.
 //! [`summary`] reduces the results to a [`BatchSummary`]. The mesh target is
 //! [`SignTarget`] (GEO.DIST.MESH closest point with the GEO.DIST.SIGN sign of record).
-//! GEO.DIST.FACE implements the same trait for CAD faces and bodies.
+//! GEO.DIST.FACE.BODY implements the same trait for CAD faces, face sets, bodies and instances
+//! ([`crate::face::body`]).
 //!
 //! # Determinism (pinned, REQ-001, REQ-004)
 //!
@@ -64,6 +65,7 @@
 //!
 //! The subset option restricts the triangles in both modes.
 
+use crate::face::body::BodyError;
 use crate::mesh::{check_query, corners, DistError, MeshProjection, MeshQuery, TriangleSubset, COORD_LIMIT};
 use crate::sign::{SignError, SignStatus, SignTarget};
 use core::fmt;
@@ -84,6 +86,8 @@ pub const MAX_THREADS: usize = 256;
 pub const RECORD_BYTES: usize = 67;
 /// The sign code [`Projection::write_bytes`] writes for [`HitSign::Along`].
 pub const ALONG_SIGN_CODE: u8 = 254;
+/// The sign code [`Projection::write_bytes`] writes for [`HitSign::PointNormal`].
+pub const POINT_NORMAL_SIGN_CODE: u8 = 253;
 
 type V3 = [f64; 3];
 
@@ -92,10 +96,17 @@ type V3 = [f64; 3];
 /// The sign carried by a hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitSign {
-    /// The GEO.DIST.SIGN status of a closest-point projection.
+    /// The GEO.DIST.SIGN status of a closest-point projection onto a mesh.
     Mesh(SignStatus),
+    /// The GEO.DIST.SIGN status of a closest-point projection onto CAD faces
+    /// (GEO.DIST.FACE.INCID, [`crate::face::body`]).
+    Cad(SignStatus),
     /// A projection along a direction: the sign is the side of `p` along `v`.
     Along,
+    /// A projection onto the tangent plane of an oriented point (an oriented point-cloud
+    /// target, SCAN.CLOUD.REG.CTGT): the sign is the side of `p` along that point's stored
+    /// normal. It is always defined; it is not a GEO.DIST.SIGN status.
+    PointNormal,
 }
 
 /// One projected point.
@@ -119,8 +130,10 @@ impl ProjectionHit {
     /// True when `signed_distance` carries a sign of record.
     pub fn sign_defined(&self) -> bool {
         match self.sign {
-            HitSign::Mesh(s) => matches!(s, SignStatus::Outside | SignStatus::Inside | SignStatus::OnSurface),
-            HitSign::Along => true,
+            HitSign::Mesh(s) | HitSign::Cad(s) => {
+                matches!(s, SignStatus::Outside | SignStatus::Inside | SignStatus::OnSurface)
+            }
+            HitSign::Along | HitSign::PointNormal => true,
         }
     }
 }
@@ -137,8 +150,8 @@ pub enum Projection {
 impl Projection {
     /// Appends the pinned [`RECORD_BYTES`]-byte record: tag `u8` (0 no hit, 1 hit), entity
     /// `u64` LE, foot x y z, distance and signed distance as `f64` LE bit patterns, sign
-    /// code `u8` (`SignStatus::code`, or [`ALONG_SIGN_CODE`]), params flag `u8` and two
-    /// `f64`. A no-hit record is the tag followed by zeros.
+    /// code `u8` (`SignStatus::code`, [`ALONG_SIGN_CODE`] or [`POINT_NORMAL_SIGN_CODE`]),
+    /// params flag `u8` and two `f64`. A no-hit record is the tag followed by zeros.
     pub fn write_bytes(&self, out: &mut Vec<u8>) {
         match self {
             Projection::NoHit => out.extend_from_slice(&[0u8; RECORD_BYTES]),
@@ -149,8 +162,9 @@ impl Projection {
                     out.extend_from_slice(&x.to_bits().to_le_bytes());
                 }
                 out.push(match h.sign {
-                    HitSign::Mesh(s) => s.code(),
+                    HitSign::Mesh(s) | HitSign::Cad(s) => s.code(),
                     HitSign::Along => ALONG_SIGN_CODE,
+                    HitSign::PointNormal => POINT_NORMAL_SIGN_CODE,
                 });
                 let (flag, (u, v)) = match h.params {
                     Some(uv) => (1u8, uv),
@@ -193,6 +207,8 @@ pub enum ProjectError {
     Sign(SignError),
     /// The direction is non-finite, beyond [`COORD_LIMIT`] or zero.
     InvalidDirection,
+    /// An error of a CAD face, face-set, body or instance target (GEO.DIST.FACE.BODY).
+    Body(BodyError),
 }
 
 impl From<SignError> for ProjectError {
@@ -213,6 +229,7 @@ impl ProjectError {
         match self {
             ProjectError::Sign(e) => e.code(),
             ProjectError::InvalidDirection => "invalid_direction",
+            ProjectError::Body(e) => e.code(),
         }
     }
 }
@@ -222,6 +239,7 @@ impl fmt::Display for ProjectError {
         match self {
             ProjectError::Sign(e) => write!(f, "{e}"),
             ProjectError::InvalidDirection => write!(f, "direction must be finite, within 2^250 and not zero"),
+            ProjectError::Body(e) => write!(f, "{e}"),
         }
     }
 }
@@ -467,10 +485,29 @@ impl SignTarget<'_> {
         v: V3,
         opts: &ProjectionOptions<'_, '_>,
     ) -> Result<Projection, ProjectError> {
-        self.along(p, v, opts, true)
+        self.along(p, v, opts, true).map(|(r, _)| r)
     }
 
-    fn along(&self, p: V3, v: V3, opts: &ProjectionOptions<'_, '_>, brute: bool) -> Result<Projection, ProjectError> {
+    /// [`ProjectionTarget::project_along`] (through the hierarchy, the same result bit for
+    /// bit) together with the number of exact ties the pinned rule 4 broke: how many other
+    /// allowed triangles the line meets at exactly the winning `|t|` (they lose to the lowest
+    /// triangle index). `0` when there is no tie and for `NoHit`.
+    pub fn project_along_ties(
+        &self,
+        p: V3,
+        v: V3,
+        opts: &ProjectionOptions<'_, '_>,
+    ) -> Result<(Projection, u64), ProjectError> {
+        self.along(p, v, opts, false)
+    }
+
+    fn along(
+        &self,
+        p: V3,
+        v: V3,
+        opts: &ProjectionOptions<'_, '_>,
+        brute: bool,
+    ) -> Result<(Projection, u64), ProjectError> {
         check_query(&p)?;
         check_direction(&v)?;
         check_max(opts.max_distance)?;
@@ -486,6 +523,7 @@ impl SignTarget<'_> {
         let wlen = fid_num::f::sqrt((w[0] * w[0] + w[1] * w[1]) + w[2] * w[2])
             .map_err(|_| ProjectError::Sign(SignError::Inconsistent))?;
         let mut best: Option<(f64, f64, u64)> = None;
+        let mut ties = 0u64;
         let mut consider = |t: u64| -> Result<(), ProjectError> {
             if opts.subset.is_some_and(|s| !s.contains(t)) {
                 return Ok(());
@@ -497,6 +535,11 @@ impl SignTarget<'_> {
                     None => true,
                     Some((b, _, bt)) => at < b || (at == b && t < bt),
                 };
+                match best {
+                    Some((b, _, bt)) if at == b && t != bt => ties = ties.saturating_add(1),
+                    Some((b, _, _)) if at < b => ties = 0,
+                    _ => {}
+                }
                 if better {
                     best = Some((at, param, t));
                 }
@@ -513,21 +556,22 @@ impl SignTarget<'_> {
             }
         }
         let Some((at, param, tri)) = best else {
-            return Ok(Projection::NoHit);
+            return Ok((Projection::NoHit, 0));
         };
         let distance = at * wlen;
         if opts.max_distance.is_some_and(|d| distance > d) {
-            return Ok(Projection::NoHit);
+            return Ok((Projection::NoHit, 0));
         }
         let foot = [p[0] + param * w[0], p[1] + param * w[1], p[2] + param * w[2]];
-        Ok(Projection::Hit(ProjectionHit {
+        let hit = ProjectionHit {
             foot,
             distance,
             signed_distance: param * wlen,
             sign: HitSign::Along,
             entity_id: tri,
             params: None,
-        }))
+        };
+        Ok((Projection::Hit(hit), ties))
     }
 }
 
@@ -564,7 +608,7 @@ impl ProjectionTarget for SignTarget<'_> {
     }
 
     fn project_along(&self, p: V3, v: V3, opts: &ProjectionOptions<'_, '_>) -> Result<Projection, ProjectError> {
-        self.along(p, v, opts, false)
+        self.along(p, v, opts, false).map(|(r, _)| r)
     }
 }
 

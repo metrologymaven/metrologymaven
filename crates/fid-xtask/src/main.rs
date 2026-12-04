@@ -60,10 +60,14 @@ const MIG_LADDER_USAGE: &str =
     "usage: cargo xtask mig ladder-check --ladder <json> --manifest <registry manifest json>";
 const MIG_SOURCES_USAGE: &str =
     "usage: cargo xtask mig sources-check --register <json> --manifest <registry manifest json> [--vocab-rules <toml>]";
+const MIG_CORPUS_USAGE: &str = "usage: cargo xtask mig corpus-check --manifest <json> --catalogue <toml> --sources <json> \n                                [--registry-manifest <registry manifest json>]";
 const MIG_TAXONOMY_USAGE: &str =
     "usage: cargo xtask mig taxonomy-check --dir <dir> [--dmis-conf <json>] [--reports <dir>] [--previous <dir>]";
 const GEN_SURFACES_USAGE: &str =
     "usage: cargo xtask gen-surfaces --manifest <registry manifest json> --out <dir> [--test-emitter echo]...";
+const QUAL_VAP_TPL_USAGE: &str =
+    "usage: cargo xtask qual vap check-templates --dir <dir> [--catalogue <intended-uses.toml>]";
+const QUAL_VAP_PROTO_USAGE: &str = "usage: cargo xtask qual vap check-protocols --manifest <registry manifest json>      --record-schema <qual-record/1 schema json> [--dir <template dir>] [--catalogue <intended-uses.toml>]";
 const LINT_USAGE: &str =
     "usage: cargo xtask lint-crate-graph [--workspace <dir>] [--allowlist <file>] [--writers <file>]";
 
@@ -71,12 +75,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("layers") => layers(&args[1..]),
+        Some("fmt") => fid_xtask::fmt::cli(&args[1..]),
         Some("licence-check") => fid_xtask::licence_check::cli(&args[1..]),
         Some("lint-crate-graph") => lint_crate_graph(&args[1..]),
         Some("kernel-allow") => kernel_allow(&args[1..]),
         Some("datasets-check" | "data") => datasets_check(&args),
         Some("bench") => fid_xtask::bench::cli(&args[1..]),
         Some("bots-check") => bots_check(&args[1..]),
+        Some("ci-plan") => fid_xtask::ci_plan::cli(&args[1..]),
         Some("bot-blocking") => bot_blocking(&args[1..]),
         Some("plat-matrix") if args.get(1).map(String::as_str) == Some("lint-tiers") => lint_tiers(&args[2..]),
         Some("plat-matrix") => fid_platform(&args, "plat-matrix"),
@@ -96,6 +102,7 @@ fn main() -> ExitCode {
         Some("mig") if args.get(1).map(String::as_str) == Some("ladder-check") => mig_ladder_check(&args[2..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("sources-check") => mig_sources_check(&args[2..]),
         Some("mig") if args.get(1).map(String::as_str) == Some("taxonomy-check") => mig_taxonomy_check(&args[2..]),
+        Some("mig") if args.get(1).map(String::as_str) == Some("corpus-check") => mig_corpus_check(&args[2..]),
         Some("conic-audit") => fid_xtask::conic_audit::cli(&args[1..]),
         Some("registry-gate") => fid_xtask::registry_gate::cli(&args[1..]),
         Some("convergence-check") => fid_xtask::convergence::check_cli(&args[1..]),
@@ -104,6 +111,18 @@ fn main() -> ExitCode {
         Some("surface-check") => surface_check(&args[1..]),
         Some("crash-harness") => crash_harness(&args[1..]),
         Some("personas-check") => personas_check(&args[1..]),
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("vap")
+                && args.get(2).map(String::as_str) == Some("check-templates") =>
+        {
+            qual_vap_check_templates(&args[3..])
+        }
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("vap")
+                && args.get(2).map(String::as_str) == Some("check-protocols") =>
+        {
+            qual_vap_check_protocols(&args[3..])
+        }
         Some("apps-policy") => apps_policy_check(&args[1..]),
         Some("study-tasks-check") => study_tasks_check(&args[1..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("version-check") => version_check(&args[2..]),
@@ -122,13 +141,17 @@ fn main() -> ExitCode {
             eprintln!("{MIG_LADDER_USAGE}");
             eprintln!("{MIG_SOURCES_USAGE}");
             eprintln!("{MIG_TAXONOMY_USAGE}");
+            eprintln!("{MIG_CORPUS_USAGE}");
             eprintln!("{}", fid_xtask::conic_audit::USAGE);
             eprintln!("{}", fid_xtask::licence_check::USAGE);
             eprintln!("{}", fid_xtask::registry_gate::USAGE);
             eprintln!("{}", fid_xtask::convergence::CHECK_USAGE);
             eprintln!("{}", fid_xtask::convergence::DOC_USAGE);
             eprintln!("{GEN_SURFACES_USAGE}");
+            eprintln!("{QUAL_VAP_TPL_USAGE}");
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
+            eprintln!("{}", fid_xtask::fmt::USAGE);
+            eprintln!("{}", fid_xtask::ci_plan::USAGE);
             ExitCode::from(2)
         }
     }
@@ -324,6 +347,70 @@ fn mig_taxonomy_check(args: &[String]) -> ExitCode {
     } else {
         println!("taxonomy-check: {} findings", report.findings.len());
         ExitCode::from(1)
+    }
+}
+
+/// MIG.COVER.CORPUS: `mig corpus-check`. Checks a `mig-corpus@1` manifest against the dataset
+/// catalogue and the source register. Prints one line per finding (`CORPUS-SCHEMA`,
+/// `CORPUS-DUP`, `CORPUS-UNCATALOGUED`, `CORPUS-DIGEST`, `CORPUS-VISIBILITY`, `CORPUS-SOURCE`)
+/// sorted by subject and code, or, when it passes, the corpus digest and the `private_run`
+/// label. Exit 0: pass; 1: findings; 2: usage error or an unreadable file. Offline; reads only.
+fn mig_corpus_check(args: &[String]) -> ExitCode {
+    use fid_mig::cover::corpus;
+    let (mut manifest, mut catalogue, mut sources, mut registry) = (None, None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.next()) {
+            ("--manifest", Some(v)) if manifest.is_none() => manifest = Some(PathBuf::from(v)),
+            ("--catalogue", Some(v)) if catalogue.is_none() => catalogue = Some(PathBuf::from(v)),
+            ("--sources", Some(v)) if sources.is_none() => sources = Some(PathBuf::from(v)),
+            ("--registry-manifest", Some(v)) if registry.is_none() => registry = Some(PathBuf::from(v)),
+            _ => {
+                eprintln!("{MIG_CORPUS_USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(manifest), Some(catalogue), Some(sources)) = (manifest, catalogue, sources) else {
+        eprintln!(
+            "mig corpus-check: --manifest, --catalogue and --sources are required
+{MIG_CORPUS_USAGE}"
+        );
+        return ExitCode::from(2);
+    };
+    let report = match corpus::check_paths(&manifest, &catalogue, &sources, registry.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("mig corpus-check: cannot read {e}");
+            return ExitCode::from(2);
+        }
+    };
+    for f in &report.findings {
+        println!("{f}");
+    }
+    // A pass is never reported without saying whether the format registry was checked.
+    let qualifier = match report.registry {
+        corpus::RegistryCheck::Checked => "format registry checked",
+        corpus::RegistryCheck::NotChecked => "format registry not checked",
+    };
+    match (&report.manifest, report.digest()) {
+        (Some(m), Some(digest)) => {
+            println!(
+                "corpus-check: ok ({qualifier}) {} format={} entries={}",
+                corpus::SCHEMA,
+                m.format_id.as_str(),
+                m.entries.len()
+            );
+            println!("{}", report.registry.line());
+            println!("corpus_digest: {}", digest.as_str());
+            println!("private_run: {}", m.private_run());
+            ExitCode::SUCCESS
+        }
+        _ => {
+            println!("{}", report.registry.line());
+            println!("corpus-check: {} findings", report.findings.len());
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -648,6 +735,150 @@ fn personas_check(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         println!("personas-check: {} findings", report.findings.len());
+        ExitCode::from(1)
+    }
+}
+
+/// QUAL.VAP.TPL: `qual vap check-templates`. Checks every `*.json` template in `--dir`
+/// against `vap-template/1` and the licence rule, and that the eight required documents are
+/// present. Exit 0: clean; 1: findings (one `TPL-SCHEMA|TPL-LICENCE|TPL-MISSING` line each);
+/// 2: usage error or an unreadable directory or catalogue.
+fn qual_vap_check_templates(args: &[String]) -> ExitCode {
+    use fid_qual::vap::tpl;
+    let mut dir: Option<PathBuf> = None;
+    let mut catalogue: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.next()) {
+            ("--dir", Some(v)) if dir.is_none() => dir = Some(PathBuf::from(v)),
+            ("--catalogue", Some(v)) if catalogue.is_none() => catalogue = Some(PathBuf::from(v)),
+            _ => {
+                eprintln!("{QUAL_VAP_TPL_USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(dir) = dir else {
+        eprintln!(
+            "check-templates: --dir is required
+{QUAL_VAP_TPL_USAGE}"
+        );
+        return ExitCode::from(2);
+    };
+    let catalogue = catalogue.unwrap_or_else(|| PathBuf::from("vap/intended-uses.toml"));
+    let catalogue = match tpl::Catalogue::from_path(&catalogue) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("check-templates: intended-use catalogue: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let files = match tpl::read_set_dir(&dir) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("check-templates: template directory: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = tpl::check_set(&files, &catalogue);
+    for f in &report.findings {
+        println!("{f}");
+    }
+    if report.is_ok() {
+        println!("check-templates: ok, {} templates", report.valid.len());
+        ExitCode::SUCCESS
+    } else {
+        println!("check-templates: {} findings", report.findings.len());
+        ExitCode::from(1)
+    }
+}
+
+/// QUAL.VAP.PROTO: `qual vap check-protocols`. Checks the IQ and OQ protocol templates in
+/// `--dir` (default `vap/templates`): each passes `vap-template/1`, has a well-formed step
+/// table, names only commands the Registry Manifest lists and record fields the
+/// `qual-record/1` schema has, and has a step for every required command. Exit 0: clean;
+/// 1: findings (one `PROTO-*` line each); 2: usage error, or an unreadable or invalid
+/// directory, catalogue, manifest or schema.
+fn qual_vap_check_protocols(args: &[String]) -> ExitCode {
+    use fid_qual::vap::tpl;
+    use fid_xtask::qual::vap::proto;
+    let (mut dir, mut catalogue, mut manifest, mut schema) = (None, None, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match (a.as_str(), it.next()) {
+            ("--dir", Some(v)) if dir.is_none() => dir = Some(PathBuf::from(v)),
+            ("--catalogue", Some(v)) if catalogue.is_none() => catalogue = Some(PathBuf::from(v)),
+            ("--manifest", Some(v)) if manifest.is_none() => manifest = Some(PathBuf::from(v)),
+            ("--record-schema", Some(v)) if schema.is_none() => schema = Some(PathBuf::from(v)),
+            _ => {
+                eprintln!("{QUAL_VAP_PROTO_USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(manifest), Some(schema)) = (manifest, schema) else {
+        eprintln!(
+            "check-protocols: --manifest and --record-schema are required
+{QUAL_VAP_PROTO_USAGE}"
+        );
+        return ExitCode::from(2);
+    };
+    let read = |p: &Path, limit: usize| -> Result<Vec<u8>, String> {
+        // Like the template directory and catalogue: no symbolic link, a regular file only.
+        let meta = std::fs::symlink_metadata(p).map_err(|e| format!("cannot open {}: {}", p.display(), e.kind()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{} is a symbolic link", p.display()));
+        }
+        if !meta.is_file() {
+            return Err(format!("{} is not a regular file", p.display()));
+        }
+        let file = std::fs::File::open(p).map_err(|e| format!("cannot open {}: {}", p.display(), e.kind()))?;
+        let mut bytes = Vec::new();
+        // One byte over the limit is enough for the parser to report the input as too large.
+        let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+        file.take(cap).read_to_end(&mut bytes).map_err(|e| format!("cannot read {}: {}", p.display(), e.kind()))?;
+        Ok(bytes)
+    };
+    let dir = dir.unwrap_or_else(|| PathBuf::from("vap/templates"));
+    let catalogue = catalogue.unwrap_or_else(|| PathBuf::from("vap/intended-uses.toml"));
+    let catalogue = match tpl::Catalogue::from_path(&catalogue) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("check-protocols: intended-use catalogue: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let manifest = match read(&manifest, proto::MAX_MANIFEST_BYTES).and_then(|b| proto::ManifestCommands::from_json(&b))
+    {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("check-protocols: registry manifest: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let schema = match read(&schema, proto::MAX_SCHEMA_BYTES).and_then(|b| proto::RecordSchema::from_json(&b)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("check-protocols: record schema: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let files = match tpl::read_set_dir(&dir) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("check-protocols: template directory: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = proto::check(&files, &catalogue, &manifest, &schema);
+    for f in &report.findings {
+        println!("{f}");
+    }
+    if report.is_ok() {
+        println!("check-protocols: ok, {} protocols, {} steps", report.steps.len(), report.step_count());
+        ExitCode::SUCCESS
+    } else {
+        println!("check-protocols: {} findings", report.findings.len());
         ExitCode::from(1)
     }
 }

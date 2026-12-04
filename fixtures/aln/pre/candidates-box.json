@@ -1,0 +1,193 @@
+{
+  "candidates": [
+    {
+      "construction": "G = I, E = Rz(0.2 deg) Rx(0.1 deg), e = (0.0002, -0.0001, 0.00005) m",
+      "inlier_fraction": "3fef645a1cac0831",
+      "label": "rz000",
+      "r": [
+        "3feffff33932dcce",
+        "bf6c986a5abda565",
+        "3ed98d97b96d9f1d",
+        "3f6c986d3571a3ca",
+        "3feffff00780b1ad",
+        "bf5c9864a5555fac",
+        "0000000000000000",
+        "3f5c98701025eb1f",
+        "3feffffcce4c8e64"
+      ],
+      "score": "3fef645a1cac0831",
+      "t": [
+        "3fcb647b6e1f46db",
+        "bfb63915879c5873",
+        "3f9fd7ffe92b9cb9"
+      ]
+    },
+    {
+      "construction": "G = Rz(180 deg), E = I, e = (0, 0, 0) m",
+      "inlier_fraction": "3fef53f7ced91687",
+      "label": "rz180",
+      "r": [
+        "bff0000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "bff0000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "3ff0000000000000"
+      ],
+      "score": "3fef53f7ced91687",
+      "t": [
+        "bf8ba5e353f7ced9",
+        "3fc7fcb923a29c78",
+        "3f9ff2e48e8a71de"
+      ]
+    },
+    {
+      "construction": "G = Rz(90 deg), E = Ry(0.15 deg), e = (0.0003, 0, 0) m",
+      "inlier_fraction": "3fda5e353f7ced91",
+      "label": "rz090",
+      "r": [
+        "0000000000000000",
+        "bff0000000000000",
+        "0000000000000000",
+        "3feffff8d02c66a4",
+        "0000000000000000",
+        "3f65725327c41610",
+        "bf65725327c41610",
+        "0000000000000000",
+        "3feffff8d02c66a4"
+      ],
+      "score": "3fda5e353f7ced91",
+      "t": [
+        "3fce631f8a0902de",
+        "3fc4fa0d0b9ecc49",
+        "3f9f60577b75f10f"
+      ]
+    },
+    {
+      "construction": "G = Rz(270 deg), E = Rz(0.1 deg), e = (0, 0.0002, 0) m",
+      "inlier_fraction": "3fd9eb851eb851ec",
+      "label": "rz270",
+      "r": [
+        "3f5c98701025eb1f",
+        "3feffffcce4c8e64",
+        "0000000000000000",
+        "bfeffffcce4c8e64",
+        "3f5c98701025eb1f",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "3ff0000000000000"
+      ],
+      "score": "3fd9eb851eb851ec",
+      "t": [
+        "bfa2db051895ed2a",
+        "bfb04b82fc45a37b",
+        "3f9ff2e48e8a71de"
+      ]
+    },
+    {
+      "construction": "G = Rx(180 deg), E = Rz(0.1 deg), e = (0, 0, 0.0001) m",
+      "inlier_fraction": "3fef4bc6a7ef9db2",
+      "label": "rx180",
+      "r": [
+        "3feffffcce4c8e64",
+        "bf5c98701025eb1f",
+        "0000000000000000",
+        "bf5c98701025eb1f",
+        "bfeffffcce4c8e64",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "bff0000000000000"
+      ],
+      "score": "3fef4bc6a7ef9db2",
+      "t": [
+        "3fcb58f4b15604f1",
+        "3fc7f0823213758f",
+        "3f932617c1bda512"
+      ]
+    },
+    {
+      "construction": "G = Ry(180 deg), E = I, e = (0, 0, 0) m",
+      "inlier_fraction": "3fef3b645a1cac08",
+      "label": "ry180",
+      "r": [
+        "bff0000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "3ff0000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "bff0000000000000"
+      ],
+      "score": "3fef3b645a1cac08",
+      "t": [
+        "bf8ba5e353f7ced9",
+        "bfb65fd8adab9f56",
+        "3f93404ea4a8c155"
+      ]
+    },
+    {
+      "construction": "G = Rx(90 deg), E = I, e = (0, 0, 0) m",
+      "inlier_fraction": "3fd34395810624dd",
+      "label": "rx090",
+      "r": [
+        "3ff0000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "0000000000000000",
+        "bff0000000000000",
+        "0000000000000000",
+        "3ff0000000000000",
+        "0000000000000000"
+      ],
+      "score": "3fd34395810624dd",
+      "t": [
+        "3fcb53f7ced91687",
+        "3fa66cf41f212d77",
+        "bfbcc63f141205bc"
+      ]
+    },
+    {
+      "construction": "G = Ry(-90 deg), E = Rz(0.2 deg), e = (-0.0001, 0, 0) m",
+      "inlier_fraction": "3fd2f1a9fbe76c8b",
+      "label": "rym090",
+      "r": [
+        "0000000000000000",
+        "0000000000000000",
+        "bff0000000000000",
+        "3f6c986d3571a3ca",
+        "3feffff33932dcce",
+        "0000000000000000",
+        "3feffff33932dcce",
+        "bf6c986d3571a3ca",
+        "0000000000000000"
+      ],
+      "score": "3fd2f1a9fbe76c8b",
+      "t": [
+        "3fb80346dc5d6388",
+        "bfb62ef874d6697e",
+        "3fc1c10ba83af239"
+      ]
+    }
+  ],
+  "description": "8 prealignment candidates for a 200 x 100 x 50 mm box with its corner at the reference origin (bounding-box centre (0.1, 0.05, 0.025) m): the four turns about Z (+Z stays up) and four tilted poses, each S o E o P_true with small perturbations E. Scores are inlier fractions.",
+  "licence": "CC-BY-4.0",
+  "reference_centre": [
+    "3fb999999999999a",
+    "3fa999999999999a",
+    "3f9999999999999a"
+  ],
+  "schema": "fid.test.prealign-candidates/1",
+  "t0": [
+    "3fcb53f7ced91687",
+    "bfb65fd8adab9f56",
+    "3f9ff2e48e8a71de"
+  ]
+}

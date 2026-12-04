@@ -141,11 +141,23 @@ impl<'a> EvalContext<'a> {
 }
 
 /// Evaluates `query` on `ctx.element` and returns the canonical [`IndexSet`] (`REQ-001`..`REQ-006`).
+///
+/// A domain the element does not have fails with [`EvalError::ElementMismatch`], except that a
+/// `faces` or `edges` query on an element that is not a CAD body which holds a CAD predicate
+/// fails with [`EvalError::DomainMismatch`] naming the first CAD predicate in canonical order
+/// (REQ-GEO.SEL.QUERY.CAD-004).
 pub fn evaluate(query: &SelectionQuery, ctx: &EvalContext<'_>) -> Result<IndexSet, EvalError> {
     let canon = canonicalize(query).map_err(|e| EvalError::InvalidPredicate { detail: e.to_string() })?;
     let count = match domain_count(ctx.element, canon.domain) {
         Ok(c) => c,
         Err(_) => {
+            let topology_domain = matches!(canon.domain, Domain::Faces | Domain::Edges);
+            let cad_element = matches!(ctx.element, GeometryElement::CadBody(_));
+            if topology_domain && !cad_element {
+                if let Some(predicate) = first_cad_predicate(&canon.root) {
+                    return Err(EvalError::DomainMismatch { predicate, domain: canon.domain });
+                }
+            }
             return Err(EvalError::ElementMismatch { domain: canon.domain, element_kind: ctx.element.kind() });
         }
     };
@@ -162,6 +174,24 @@ pub fn evaluate_selection(
     let set = evaluate(query, ctx)?;
     let elem_digest = digest(ctx.element);
     Ok(Selection::new(target, elem_digest, SelectionBody::IndexSet(set)))
+}
+
+/// The name of the first CAD predicate of `root` in canonical (pre-order, left-to-right) order.
+fn first_cad_predicate(root: &Expr) -> Option<&'static str> {
+    let mut stack: Vec<&Expr> = vec![root];
+    while let Some(e) = stack.pop() {
+        match e {
+            Expr::And(children) | Expr::Or(children) => stack.extend(children.iter().rev()),
+            Expr::Not(inner) => stack.push(inner),
+            Expr::Pred(Predicate::FaceIds { .. }) => return Some("face_ids"),
+            Expr::Pred(Predicate::InGroup { .. }) => return Some("in_group"),
+            Expr::Pred(Predicate::InLayer { .. }) => return Some("in_layer"),
+            Expr::Pred(Predicate::InBody { .. }) => return Some("in_body"),
+            Expr::Pred(Predicate::TangentGrow { .. }) => return Some("tangent_grow"),
+            Expr::Pred(_) => {}
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------------ explicit-stack post-order walk

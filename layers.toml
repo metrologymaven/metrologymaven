@@ -18,23 +18,50 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # and fid-types, below CORE so fid-replay (engine) and the WASM verifier can use it.
 "fid-rep" = "kernel"
 "fid-solv" = "kernel"
+# Statistics kernel (RPT.STATS.CAP.INDEX first): KNP-1 pure functions over fid-num only.
+"fid-stats" = "kernel"
 # Vendored conic solver (KRN.SOLV.CONIC.PATCH): Clarabel 0.11.1 patched to KNP-1, only fid-num;
 # lives in vendor/fid-clarabel/crate and is audited by `cargo xtask conic-audit`.
 "fid-clarabel" = "kernel"
 "fid-fit" = "kernel"
 # Construction contract (KRN.CONS.DECL): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
 "fid-construct" = "kernel"
+# Outlier policies and point selection (KRN.OUT.POL first): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
+"fid-filter" = "kernel"
 "fid-scan-cmp" = "kernel"
-# Mesh quality report (SCAN.POLY.QUAL) and mesh-operation contract (SCAN.MESHOP.PROV): KNP-1,
-# only fid-geo-types, fid-kci, fid-num and fid-types.
+# Mesh quality report (SCAN.POLY.QUAL), mesh-operation contract (SCAN.MESHOP.PROV) and normal
+# inversion (SCAN.MESHOP.CUT.INVERT): KNP-1, only fid-geo-sel, fid-geo-types, fid-kci, fid-num
+# and fid-types.
 "fid-scan-mesh" = "kernel"
-# B-rep model (GEO.CAD.TOPO.MODEL, ADJ, PCURVE): L0 library code, KNP-1; only fid-geo-nurbs, fid-num,
-# fid-kci, fid-types.
+# Cloud polygonization (SCAN.POLY.SURF.PREP, FAN): KNP-1, only fid-fit (exact predicates),
+# fid-geo-index, fid-geo-types and fid-num.
+"fid-scan-poly" = "kernel"
+# Scan registration building blocks (SCAN.CLOUD.REG.CTGT, GRAPH, RREP): KNP-1, only fid-align-solve
+# (the stop Verdict), fid-geo-dist (the ProjectionTarget trait), fid-geo-frame, fid-geo-index,
+# fid-geo-types, fid-kci (canonical JSON, SHA-256), fid-num and fid-types.
+"fid-scan-cloud" = "kernel"
+# Scan edge analysis (SCAN.EDGE.EST.EFIX first: the synthetic edge fixture generator behind the
+# `testkit` feature; SCAN.EDGE.NOMEDGE; SCAN.EDGE.MESHBND): KNP-1, only fid-geo-cad, fid-geo-index,
+# fid-geo-nurbs, fid-geo-types, fid-num and fid-types.
+"fid-scan-edge" = "kernel"
+# B-rep model (GEO.CAD.TOPO.MODEL, ADJ, PCURVE) and assembly instances (GEO.CAD.ASSY.MODEL): L0
+# library code, KNP-1; only fid-geo-frame, fid-geo-nurbs, fid-num, fid-kci, fid-types.
 "fid-geo-cad" = "kernel"
+# Section definitions (SCAN.SECT.DEF): KNP-1, only fid-construct, fid-fit, fid-geo-cad, fid-geo-frame,
+# fid-kci, fid-num and fid-types (plane of a CAD face or constructed plane for FromElement).
+"fid-scan-sect" = "kernel"
 # Alignment kernel (ALN.QA.REPORT first): residual report, fixed-order statistics, digest;
-# ALN.BFIT.CONSTR locks and weights (adds fid-geo-frame, kernel).
+# ALN.BFIT.CONSTR locks and weights (adds fid-geo-frame, kernel); ALN.BFIT.ICP.LOOP adds
+# fid-filter and fid-fit (kernel: the KRN.OUT.POL outlier policies and their point view);
+# ALN.PRE.GLOBAL.SAMPLE adds fid-geo-index (kernel: the GEO.INDEX.KDTREE queries).
 "fid-align-solve" = "kernel"
 "fid-canon" = "model"
+# ChartSeries contract (RPT.STATS.TREND.CONTRACT): types, schema and validation only, no I/O; over
+# fid-canon (model), fid-geo-frame (kernel, the unit catalogue) and fid-types.
+"fid-chart-series" = "model"
+# Bus API (CORE.BUS.API): call, reply and channel types and the BusPort trait, over fid-canon and
+# fid-types only; below fid-bus (engine) so surface crates may link it (CORE.BUS.LINT `bus_api`).
+"fid-bus-api" = "model"
 # GD&T evaluation library (CONSTITUTION §2.1 L0). Model, not kernel: the DMT schema hashes
 # through fid-canon (model) and sha2, which the kernel graph (KNP-1, zero dependencies) cannot reach.
 "fid-gps" = "model"
@@ -44,6 +71,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-store" = "model"
 # PLAT.GPU.POLICY schemas and validators, below the tool layer for PLAT.GPU.DETECT (fid-platform re-exports them).
 "fid-gpu-policy" = "model"
+# PLAT.MATRIX.FILE and PLAT.HW.PROFILE schemas, below the tool layer for PLAT.DOCTOR.LOOKUP (fid-platform re-exports them).
+"fid-platform-core" = "model"
 "fid-journal" = "model"
 # Out-of-core point clouds (GEO.OOC.LAYOUT): model, not kernel, because it stores chunks in the
 # CORE.STO blob store (fid-store, model) and spills to files.
@@ -84,10 +113,16 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # GEO command adapter (GEO.TYPES.REG): element registration and geo.describe_element@1; needs
 # fid-dep (engine), so engine, outside the kernel graph.
 "fid-geo-cmd" = "engine"
+# SCAN mesh-operation command adapter (SCAN.MESHOP.CUT.INVERT): registry definition, CLI and MCP
+# of mesh.invert_normals@1 over fid-scan-mesh (kernel), fid-geo-cmd (engine) and fid-registry.
+"fid-scan-mesh-cmd" = "engine"
 "fid-hal-runtime" = "engine"
 # Uncertainty commands (UNC.MODEL.GRAPH.STORE first): model store, journal and surfaces over the
 # fid-kunc kernel types; needs fid-bus and fid-replay (engine), so engine, outside the kernel graph.
 "fid-unc" = "engine"
+# Instrument uncertainty models (UNC.INST.SCHEMA): instrument-model/v1, import/show/bind commands
+# and the range check; needs fid-bus, fid-replay and fid-unc (engine), so engine.
+"fid-unc-inst" = "engine"
 "fid-surface" = "services"
 # MCP surface (AUTO.MCP.PROJ): tool projection over fid-surface (services) and the tool-call adapter;
 # a [surfaces] crate in lint-allowlist.toml, so it never links the bus.
@@ -118,6 +153,13 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-las" = "services"
 "fid-io-mesh" = "services"
 "fid-io-step" = "services"
+# Bounded fixed-column IGES section parser and writer (IO.CAD.IGES.SECT): needs fid-io-reg (services).
+"fid-io-iges" = "services"
+# CAD export plan (IO.CAD.EXPORT.BOUND): elements moved into the target frame and bounded; the
+# STEP/IGES writers (IO.CAD.EXPORT.STEPW/IGESW) will join it next to fid-io-step and fid-io-iges.
+"fid-io-cad-export" = "services"
+# AP242 PMI entity graph extraction and classification (IO.CAD.PMI.READ): needs fid-io-step (services).
+"fid-io-pmi" = "services"
 "fid-cad-proto" = "services"
 "fid-io-res" = "services"
 "fid-xml" = "services"
@@ -125,6 +167,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-ctrl" = "services"
 # Windows ACL shim for the control-channel token file (AUTO.CTRL.AUTH): the named `unsafe` exception.
 "fid-ctrl-acl" = "services"
+# Key store contract (TRUST.SIGN.KEYSTORE.TRAIT): KeyStore trait, test backend and conformance suite
+# over fid-sign-core and fid-canon (model).
+"fid-keystore" = "services"
 "fid-gdt" = "services"
 "fid-mig" = "services"
 # RDL record format (UNC.RDL.FORMAT): needs fid-surface (services) and fid-replay (engine).
@@ -134,6 +179,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Installation and operational qualification records and commands (QUAL.IQOQ.RECORD): L3 services.
 "fid-qual" = "services"
 "fid-cli" = "app"
+# Composition root (AUTO.SURF.COMPOSE): links the bus, the store, the handler crates and the
+# surfaces, and builds the `fid` executable; above fid-cli (app), never linked by a surface.
+"fid-compose" = "app"
 "fid-slice" = "app"
 "fid-kernel-wasm" = "app"
 "fid-xtask" = "tool"
@@ -177,12 +225,20 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-overlay" = "viewer"
 # Proposal Inbox governance gates (VIZ.INBOX.GATES.PLAN): pure over fid-profile, fid-journal, fid-canon, fid-types.
 "fid-inbox" = "viewer"
+# Capture (VIZ.CAPTURE.REC.POLICY first): recording-policy keys and fail-closed evaluation over fid-store
+# settings (model); viewer because screenshots and video will need fid-render.
+"fid-capture" = "viewer"
+# App manifest schema, validation and start-up loader (ECO.APPS.MANIFEST.SCHEMA): shared app
+# machinery below the `app` crates; over fid-registry and fid-store (model).
+"fid-app-manifest" = "viewer"
 # View state model (VIZ.VIEW.STATE): ViewState, its canonical form and digest.
 "fid-view" = "viewer"
 # View and render commands on the bus (VIZ.RENDER.FRAME.TIER: view.get_render_info@1).
 "fid-view-cmd" = "viewer"
 "fid-eval-harness" = "tool"
 "fid-eval-redteam" = "tool"
+# Environment diagnostics (PLAT.DOCTOR.PROBE): app layer, above fid-gpu-select (viewer) and below fid-cli (app).
+"fid-doctor" = "app"
 "fid-testkit" = "test-support"
 # VIZ.SHELL.SPKTREE throwaway toolkit spike; never a dependency of product crates.
 "fid-spike-ui" = "viewer"

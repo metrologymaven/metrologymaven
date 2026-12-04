@@ -23,8 +23,12 @@
 //! inputs and `$param:<name>` operator parameters, prefixes every node ID with
 //! `<instance_id>.`, and validates the resulting [`UncertaintyModel`] through
 //! `fid_kunc::model::validate` (`contributor_invalid { findings }`).
+//!
+//! Shipped contributors: [`stylus`] (`uc:stylus-qual@1.0.0`, spec node
+//! `UNC.MODEL.CONTRIB.STYLUS`).
 
 pub mod command;
+pub mod stylus;
 
 pub use command::{
     cli_params, declarations, invoke_cli, invoke_mcp, list_contributor, mcp_params, show_contributor, ContribCall,
@@ -548,12 +552,34 @@ impl SubGraph {
 ///    with `<instance_id>.`.
 /// 5. Canonicalize as an [`UncertaintyModel`] and validate through `fid_kunc::model::validate`
 ///    against `manifest`, returning `contributor_invalid { findings }` on any finding.
+/// 6. Check every node of a kernel operator whose parameters `contributor/v1` cannot
+///    express as ranges (today `unc.contrib.stylus_radius`, see [`stylus`]): its parameters
+///    must be ones the operator applies (`out_of_range` naming the parameter otherwise) and
+///    its input must have the distribution the operator's contract fixes (`bad_params`).
+///
+/// A distribution override ([`ParamInput::with_distribution`]) for a parameter whose valid
+/// range is a single value (`min == max`) is refused with `bad_params`: such a parameter fixes
+/// its input's location, and its spread is the contributor's, never the caller's.
 pub fn expand(
     contributor: &ContributorModel,
     instance_id: &str,
     params: &BTreeMap<String, ParamInput>,
     sources: &BTreeMap<String, SourceRef>,
     manifest: &KernelManifest,
+) -> Result<SubGraph, ContribError> {
+    expand_inner(contributor, instance_id, params, sources, manifest, None)
+}
+
+/// [`expand`], except that the crate's own typed expansion may set the distribution of the
+/// one fixed-value parameter `fixed_override` (the stylus contributor's tip radius, whose
+/// spread step 6 then checks).
+pub(crate) fn expand_inner(
+    contributor: &ContributorModel,
+    instance_id: &str,
+    params: &BTreeMap<String, ParamInput>,
+    sources: &BTreeMap<String, SourceRef>,
+    manifest: &KernelManifest,
+    fixed_override: Option<&str>,
 ) -> Result<SubGraph, ContribError> {
     if !is_instance_id(instance_id) {
         return Err(ContribError::bad("instance_id must match [a-z0-9][a-z0-9_-]{0,31}"));
@@ -587,6 +613,9 @@ pub fn expand(
         if let Some(dist) = input.distribution {
             if dist.unit() != spec.unit {
                 return Err(ContribError::bad("parameter distribution unit does not match spec unit"));
+            }
+            if spec.min.to_bits() == spec.max.to_bits() && fixed_override != Some(spec.name.as_str()) {
+                return Err(ContribError::bad("distribution override refused for a fixed-value parameter"));
             }
         }
         match sources.get(&spec.name) {
@@ -653,6 +682,7 @@ pub fn expand(
 
     let valid_model =
         validate(&expanded, manifest).map_err(|findings| ContribError::ContributorInvalid { findings })?;
+    stylus::check_nodes(contributor, instance_id, params, valid_model.model())?;
 
     Ok(SubGraph {
         contributor_id: contributor.id.clone(),

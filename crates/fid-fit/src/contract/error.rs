@@ -74,6 +74,11 @@ pub enum FitError {
     SideViolation { index: usize, violation: f64 },
     /// A parameter is out of range; `field` names it (for example `thresholds.rank_tol`).
     InvalidParams { field: &'static str },
+    /// A maximum inscribed fit's final centre or axis point lies on, within `boundary_tol` of,
+    /// or beyond its trust region's boundary (`mic_tr`, KRN.ENV.MIC.TR): the envelope is not
+    /// bounded by the data, so none is returned. `boundary_distance_m` is the signed distance
+    /// to the nearest facet plane (metres, negative outside). Code `unbounded_envelope`.
+    UnboundedEnvelope { boundary_distance_m: f64 },
     /// A direction vector is zero or too small to normalise (norm below `2^-1022`).
     InvalidDirection,
     /// An ill-posed cone (`ls_cone`, KRN.LSQ.AXIS.CONE): its fitted `half_angle` (radians) is
@@ -84,6 +89,11 @@ pub enum FitError {
     /// uncertainty is above the cone's limit. `cond` is `None` beyond the `f64` range. Code
     /// `ill_conditioned`, like [`FitError::IllConditioned`].
     IllPosedCone { half_angle: f64, cond: Option<f64> },
+    /// A fit refused because a named shape measure is too close to a degenerate value
+    /// (`ls_ell`, KRN.LSQ.PLAN2D.ELL: `measure` `axis_ratio` with `value = b / a` within the
+    /// configured `ratio_tol` of 1, a near-circle whose orientation is undefined). Code
+    /// `ill_conditioned`, like [`FitError::IllConditioned`].
+    IllConditionedMeasure { measure: &'static str, value: f64 },
     /// A converged least-squares fit whose residual RMS `rms` is not below `bound` (by a
     /// relative margin), the RMS of the best plane its feature family tends to as the radius
     /// grows (both metres). The family's least-squares infimum is at most the bound's, so the fit
@@ -121,7 +131,9 @@ impl FitError {
             FitError::Collinear { .. } => "collinear",
             FitError::Coplanar { .. } => "coplanar",
             FitError::InsufficientCoverage { .. } => "insufficient_coverage",
-            FitError::IllConditioned { .. } | FitError::IllPosedCone { .. } => "ill_conditioned",
+            FitError::IllConditioned { .. }
+            | FitError::IllPosedCone { .. }
+            | FitError::IllConditionedMeasure { .. } => "ill_conditioned",
             FitError::NotConverged { .. } => "not_converged",
             FitError::MethodUndefined { .. } | FitError::TanMethodUndefined { .. } => "method_undefined",
             FitError::AmbiguousCandidate { .. } => "ambiguous_candidate",
@@ -129,6 +141,7 @@ impl FitError {
             FitError::NotCertifiable { .. } => "not_certifiable",
             FitError::SideViolation { .. } => "side_violation",
             FitError::InvalidParams { .. } => "invalid_params",
+            FitError::UnboundedEnvelope { .. } => "unbounded_envelope",
             FitError::InvalidDirection => "invalid_direction",
             FitError::ImplausibleFit { .. } => "implausible_fit",
             FitError::FlaggedFit { .. } => "flagged_fit",
@@ -169,6 +182,9 @@ impl fmt::Display for FitError {
             FitError::IllPosedCone { half_angle, cond: None } => {
                 write!(f, "fit: ill-posed cone (half-angle {half_angle:e} rad, cond beyond range)")
             }
+            FitError::IllConditionedMeasure { measure, value } => {
+                write!(f, "fit: ill-conditioned ({measure} {value:e})")
+            }
             FitError::NotConverged { iterations, reason, .. } => {
                 write!(f, "fit: not converged after {iterations} iterations ({})", reason.as_str())
             }
@@ -192,6 +208,10 @@ impl fmt::Display for FitError {
                 write!(f, "fit: point {index} lies {violation:e} m on the material-free side, beyond side_tol")
             }
             FitError::InvalidParams { field } => write!(f, "fit: invalid parameter {field}"),
+            FitError::UnboundedEnvelope { boundary_distance_m } => write!(
+                f,
+                "fit: unbounded envelope (centre {boundary_distance_m:e} m from the trust-region boundary)"
+            ),
             FitError::InvalidDirection => write!(f, "fit: zero or too small direction vector"),
             FitError::ImplausibleFit { rms, bound } => {
                 write!(f, "fit: residual RMS {rms:e} m is not below the bounding plane's {bound:e} m (not the global optimum, or none exists)")

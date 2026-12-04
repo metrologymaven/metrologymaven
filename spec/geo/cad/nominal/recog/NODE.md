@@ -9,6 +9,8 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-geo-cad]
+built_pr: 711
 satisfies: [REQ-GEO.CAD.NOMINAL-002, REQ-GEO.CAD.NOMINAL-003, REQ-GEO.CAD.NOMINAL-006]
 covers: []
 depends_on: [GEO.CAD.NOMINAL.DIRECT, GEO.CAD.TOPO.TRIM, GEO.NURBS.EVAL, GEO.NURBS.ANALYTIC]
@@ -79,6 +81,15 @@ Many CAD exporters write planes, cylinders and spheres as NURBS. This leaf recog
 ## Open questions
 
 - The default tolerance and grid size need evidence from IO.CORP STEP corpora (inherited from the parent) [unverified].
+- Build notes (PR for `fid-geo-cad` `nominal::recog`), interpretations to confirm:
+  - The decision is `deviation + guard <= tol`, where the guard (about 1e-12 m at the AC-1 scale) bounds the rounding of sample evaluation and inversion [unverified for NURBS evaluation, as in GEO.CAD.TOPO.TRIM]. A face whose true sample deviation lies within the guard below the tolerance is therefore `NotRecognised` (REQ-002 fails closed); a tolerance below the guard recognises nothing. Proposal: state the guard in REQ-001.
+  - `NotRecognised` carries `entity` (the face, or the edge from `recognise_edge`) instead of `face`, `best_kind` and `best_deviation_m` as `Option` (`None` when every candidate was skipped, each with its reason), plus a report of every candidate tried, the samples and the ties broken. Analytic geometry returns `Recognition::Direct(DIRECT's result)` rather than `Element`, so DIRECT's `UnsupportedKind` and errors come back unchanged (REQ-003).
+  - `recognise_edge(body, edge, tol_m)` takes no grid size (edges use their 33 samples), so it cannot be given a parameter it does not apply. REQ-006 is checked before anything else, so an analytic face with a bad grid size is `BadParameter`, not DIRECT's result.
+  - "Nearest the domain centre" is measured in the normalised parameter square (grid indexes); the TRIM band of the sample set is the fixed TOPO default 1e-8 m, never the recognition tolerance, so the sample set does not depend on it (REQ-005).
+  - The torus axis is the cross product of the circumferential curvature-line directions at the centre and at a second sample (the one at the largest angle), and its centre is where the radial lines of the spine circle at the two tube centres meet (no division by the circumferential curvature, which is zero at the top of the tube). Neither principal magnitude identifies the tube direction everywhere (on the inner side, where R < 2 r |cos v|, the circumferential curvature is the larger), so the torus is tried twice in a fixed, reported order: tube along the larger, then the smaller |k|; at the second sample the tube is the principal curvature nearer the centre's (the tube curvature is constant on a torus). The cone uses the largest-angle rule for its second ruling. The cone's placement origin is its apex (radius 0).
+  - A candidate within the tolerance whose material side cannot be decided ends the search (REQ-004 "first"): the result is `NotRecognised` with `MaterialUndecided` for it, never a later kind.
+  - `Recognised` is a claim about the sample set only, as REQ-001 is written: the recorded deviation is the computed maximum at the samples, and nothing bounds the surface between samples. Follow-up proposal: a conservative inter-sample check, starting with planes, where every control point within `tol` of the candidate plane bounds the whole patch (a positive-weight NURBS lies in the convex hull of its control points); the analogue for curved candidates needs a bound on the distance function over each span.
+  - Recognised elements carry `Extent::NotDefined`: this leaf computes no extent. Whether MERGE or CMD needs extents of recognised faces is open.
 
 ## Children
 

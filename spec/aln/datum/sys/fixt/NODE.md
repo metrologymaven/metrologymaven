@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-align-solve]
+built_pr: 692
 satisfies: [REQ-ALN.DATUM.SYS-005]
 covers: []
 depends_on: [GEO.TYPES.POINTS, KRN.NUM]
@@ -65,6 +67,11 @@ This leaf produces them: `fixtures/aln/datum/sys/`, CC0.
 ## Open questions
 
 - Fixtures are geometric only; which simulator a DMT row names does not change noise-free results, so no standards interpretation is embedded here.
+- **Build notes (fid-align-solve test utilities, `tests/datum_fixtures/`).** The corpus is in `fixtures/aln/datum/sys/fixt/` (a subdirectory, because `ALN.DATUM.SYS.GATE`'s fixtures already sit in `fixtures/aln/datum/sys/`), documented in its `README.md`, with the independent reference `make_datum_fixtures.py` and its `truths.txt`. Choices made where the spec is silent: real numbers are written as IEEE-754 bit patterns (16 hex digits), so they are exact on every platform; the stored `true_transform` maps nominal to measured (`m = R p + t`), so the alignment `ALN.DATUM.SYS.BUILD` recovers (`T = F_nominal F_measured^-1`) is its inverse; the corpus seed 0 is refused (`invalid_seed`) because `noise.seed` 0 means no noise, and seeds above 2^53 - 1 are refused because a JSON integer cannot carry them exactly; the reader also refuses unknown keys, unsupported versions, a BOM, control bytes and unreferenced files.
+- **Noise seed (proposal, no REQ change made).** REQ-001 says "from one seed" and REQ-002 gives each case a noise seed; `ALN.DATUM.SYS.BUILD` AC-4 names `block_abc_noisy` with seed 17. The build takes transforms and jitter from the corpus seed (1) and the noise from the stated per-case noise seed (17); `block_abc_noisy` reuses `block_abc`'s points and transform, so it differs from it by the noise alone (sigma 2 um, chosen here). Suggest REQ-001 say so explicitly.
+- **`measured` holds simulated points (proposal).** The Design's field name `measured` is kept for v1, but every entry carries `"source":"simulated"`, every point file header says `simulated` and every case `"data":"synthetic"` (D-045). Suggest naming the field `simulated_measurement` in a future version.
+- **Bore in `plate_bore`.** Datum B is an internal cylinder. `GDT.DRF.BUILD` currently refuses internal cylinders (`unsupported_datum_type_p1a`, its simulator `KRN.ENV.MIC.CYL` is unbuilt), so `ALN.DATUM.SYS.BUILD` AC-2 and AC-3 on this case wait on that simulator, not on these fixtures.
+- **Performance budget** (whole set in under 5 s) stays `[unverified]`: the whole set is about 2,700 points and is not benchmarked here.
 
 ## Children
 

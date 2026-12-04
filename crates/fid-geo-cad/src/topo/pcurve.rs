@@ -343,7 +343,7 @@ impl<'a> Surf<'a> {
 
     /// Analytic surfaces take any unwrapped value; a NURBS surface's periodic coordinates are
     /// reduced into its domain first.
-    fn param(&self, uv: [f64; DIM]) -> [f64; DIM] {
+    pub(crate) fn param(&self, uv: [f64; DIM]) -> [f64; DIM] {
         match self {
             Surf::A(_) => uv,
             Surf::N(n) => {
@@ -426,7 +426,7 @@ fn accept_nurbs(
     }
 }
 
-fn curve_point(c: &CurveDef, t: f64) -> Result<[f64; 3], EvalError> {
+pub(crate) fn curve_point(c: &CurveDef, t: f64) -> Result<[f64; 3], EvalError> {
     if let Some(a) = c.as_analytic() {
         return Ok(a.eval(t, 0)?.p);
     }

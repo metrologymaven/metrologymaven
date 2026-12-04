@@ -1,0 +1,376 @@
+{
+ "body": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+ "cases": [
+  {
+   "expected": [
+    0,
+    1,
+    3,
+    4,
+    5
+   ],
+   "name": "ac1_tangent_1deg_from_F1",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "name": "ac2_tangent_91deg_from_F1",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\"]}},\"angle\":{\"text\":\"91\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\"]}},\"angle\":{\"text\":\"91\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    3,
+    4,
+    5
+   ],
+   "name": "tangent_89deg_from_F1",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\"]}},\"angle\":{\"text\":\"89\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\"]}},\"angle\":{\"text\":\"89\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    2
+   ],
+   "name": "tangent_1deg_from_F6",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F6\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"c87e1428-c499-55c5-86b1-0738b6a68ec1\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    3,
+    4,
+    5
+   ],
+   "name": "tangent_1deg_from_F3",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F3\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"36c0bd08-8bfa-50bc-95de-b2083c7e421d\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    3,
+    4,
+    5
+   ],
+   "name": "tangent_0deg_from_F3",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F3\"]}},\"angle\":{\"text\":\"0\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"36c0bd08-8bfa-50bc-95de-b2083c7e421d\"]}},\"angle\":{\"text\":\"0\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "name": "tangent_90deg_from_F1",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\"]}},\"angle\":{\"text\":\"90\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\"]}},\"angle\":{\"text\":\"90\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "name": "tangent_91deg_from_F6",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F6\"]}},\"angle\":{\"text\":\"91\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"c87e1428-c499-55c5-86b1-0738b6a68ec1\"]}},\"angle\":{\"text\":\"91\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "name": "tangent_1deg_from_F1_F6",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\",\"F6\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\",\"c87e1428-c499-55c5-86b1-0738b6a68ec1\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "name": "tangent_nested_91deg",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F6\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}},\"angle\":{\"text\":\"91\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"tangent_grow\":{\"seed\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"c87e1428-c499-55c5-86b1-0738b6a68ec1\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}},\"angle\":{\"text\":\"91\",\"unit\":\"deg\"}}}}"
+  },
+  {
+   "expected": [
+    3,
+    4
+   ],
+   "name": "in_group_G1",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a01\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a01\"}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "name": "in_group_G2",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a02\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a02\"}}}"
+  },
+  {
+   "expected": [],
+   "name": "in_group_G_empty",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a03\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a03\"}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2
+   ],
+   "name": "in_layer_L1",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b01\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b01\"}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "name": "in_body_faces",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_body\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_body\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\"}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18
+   ],
+   "name": "in_body_edges",
+   "query": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"in_body\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"in_body\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\"}}}"
+  },
+  {
+   "expected": [
+    3,
+    4
+   ],
+   "name": "face_ids_F5_F2",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F5\",\"F2\",\"F2\"]}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"6ba70e9e-f69d-5382-a71d-6a13802c4179\",\"d5fcda13-3176-5517-84de-af3da24de05c\",\"d5fcda13-3176-5517-84de-af3da24de05c\"]}}}"
+  },
+  {
+   "expected": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ],
+   "name": "or_group_layer",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"or\":[{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a01\"}},{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b01\"}}]}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"or\":[{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a01\"}},{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b01\"}}]}}"
+  },
+  {
+   "expected": [
+    2
+   ],
+   "name": "and_layer_face_ids",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"and\":[{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b01\"}},{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F2\",\"F6\"]}}]}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"and\":[{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b01\"}},{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"d5fcda13-3176-5517-84de-af3da24de05c\",\"c87e1428-c499-55c5-86b1-0738b6a68ec1\"]}}]}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_face_ids_missing",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\",\"F9\"]}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\",\"0190b2c4-0000-7000-8000-00000000ffff\"]}}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_face_ids_other_body",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6072\",\"ids\":[\"F1\"]}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6072\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\"]}}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_in_body_other_body",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_body\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6072\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_body\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6072\"}}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_in_group_missing",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a0f\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a0f\"}}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_in_layer_missing",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b0f\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_layer\":{\"layer\":\"0190b2c4-0000-7000-8000-000000000b0f\"}}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_in_group_member_face_missing",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a04\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a04\"}}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_in_group_three_bad_members",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a06\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a06\"}}}"
+  },
+  {
+   "error": "unresolved_reference",
+   "name": "err_in_group_member_not_a_face",
+   "query": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a05\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"faces\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a05\"}}}"
+  },
+  {
+   "error": "domain_mismatch",
+   "name": "err_face_ids_on_edges",
+   "query": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\"]}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\"]}}}"
+  },
+  {
+   "error": "domain_mismatch",
+   "name": "err_in_group_on_edges",
+   "query": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a01\"}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"in_group\":{\"group\":\"0190b2c4-0000-7000-8000-000000000a01\"}}}"
+  },
+  {
+   "error": "domain_mismatch",
+   "name": "err_tangent_grow_on_edges",
+   "query": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"F1\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}",
+   "query_derived": "{\"v\":1,\"domain\":\"edges\",\"where\":{\"tangent_grow\":{\"seed\":{\"face_ids\":{\"body\":\"0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071\",\"ids\":[\"98234db2-dc20-5aee-a7da-44447d49e3d6\"]}},\"angle\":{\"text\":\"1\",\"unit\":\"deg\"}}}}"
+  }
+ ],
+ "edge_count": 19,
+ "face_count": 6,
+ "faces": [
+  {
+   "derived_id": "98234db2-dc20-5aee-a7da-44447d49e3d6",
+   "index": 1,
+   "label": "F1"
+  },
+  {
+   "derived_id": "d5fcda13-3176-5517-84de-af3da24de05c",
+   "index": 3,
+   "label": "F2"
+  },
+  {
+   "derived_id": "36c0bd08-8bfa-50bc-95de-b2083c7e421d",
+   "index": 5,
+   "label": "F3"
+  },
+  {
+   "derived_id": "ea56b3b5-9c66-5cd1-b009-8efd9feb527d",
+   "index": 0,
+   "label": "F4"
+  },
+  {
+   "derived_id": "6ba70e9e-f69d-5382-a71d-6a13802c4179",
+   "index": 4,
+   "label": "F5"
+  },
+  {
+   "derived_id": "c87e1428-c499-55c5-86b1-0738b6a68ec1",
+   "index": 2,
+   "label": "F6"
+  }
+ ],
+ "license": "CC-BY-4.0",
+ "schema": "geo-sel-query-cad-bracket-expected/v1",
+ "shared_edge_angles": [
+  {
+   "degrees": 0,
+   "edge": 1,
+   "faces": [
+    "F1",
+    "F2"
+   ]
+  },
+  {
+   "degrees": 0,
+   "edge": 2,
+   "faces": [
+    "F2",
+    "F3"
+   ]
+  },
+  {
+   "degrees": 0,
+   "edge": 3,
+   "faces": [
+    "F3",
+    "F4"
+   ]
+  },
+  {
+   "degrees": 0,
+   "edge": 4,
+   "faces": [
+    "F4",
+    "F5"
+   ]
+  },
+  {
+   "degrees": 90,
+   "edge": 5,
+   "faces": [
+    "F5",
+    "F6"
+   ]
+  }
+ ]
+}

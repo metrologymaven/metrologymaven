@@ -16,16 +16,36 @@
 //! outputs from samples, see [`prop::mcm::interval`]), `UNC.PROP.MCM.ADAPT` (the adaptive
 //! stopping rule `mcm-adapt@1` and trial cap, see [`prop::mcm::adapt`]),
 //! `UNC.PROP.MCM.SAMP` (retained sample sets `mcm-samples@1` and their digest, see
-//! [`prop::mcm::samples`]) and `UNC.PROP.VALID` (validation of LPU against Monte Carlo,
-//! `unc.prop.validate_lpu@1.0.0`, see [`prop::valid`]).
+//! [`prop::mcm::samples`]), `UNC.PROP.VALID` (validation of LPU against Monte Carlo,
+//! `unc.prop.validate_lpu@1.0.0`, see [`prop::valid`]) and `UNC.PROP.LPU.TAN` (the operator
+//! tangent contract, the tangent table and the `tangent-coverage@1` report, see
+//! [`prop::lpu::tan`]; its test-only central-difference harness is `tangent_harness`, behind
+//! the `tangent-harness` feature) and `UNC.PROP.MVAR.PARAM` (the feature covariance type and
+//! the `fcov-param@1` parameterisations, see [`prop::mvar::param`]), `UNC.PROP.MVAR.VMCM`
+//! (joint Monte Carlo sample covariance and Mahalanobis coverage region of a characteristic
+//! group, see [`prop::mvar::vmcm`]), `UNC.PROP.RANK` (contributor ranking,
+//! `unc.prop.rank@1.0.0`, see [`prop::rank`]), `UNC.INST.PORT.SPH` (the Cartesian
+//! covariance of a spherical tracker or total-station observation, `unc.inst.sph_cov@1.0.0`,
+//! see [`inst::sph`]), `UNC.INST.PORT.ARM` (the covariance of an articulated-arm probing
+//! point without joint data, `unc.inst.arm_cov@1.0.0`, see [`inst::arm`]) and
+//! `UNC.INST.PORT.OPT` (the covariance of an optical scanner point from range and incidence,
+//! `unc.inst.opt_cov@1.0.0`, see [`inst::opt`]) and `UNC.INST.WEIGHT` (the weight matrix and
+//! whitening factor of an observation covariance, `unc.inst.weights@1.0.0`, see
+//! [`inst::weight`]) and `UNC.MODEL.CONTRIB.STYLUS` (the effective stylus tip radius
+//! uncertainty from a probe qualification, `unc.contrib.stylus_radius@1.0.0`, see
+//! [`contrib::stylus`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.
 
+pub mod contrib;
 pub mod dist;
+pub mod inst;
 pub mod model;
 pub mod prop;
 pub mod statement;
+#[cfg(feature = "tangent-harness")]
+pub mod tangent_harness;
 pub mod uec;
 
 pub use statement::{

@@ -1,0 +1,22 @@
+# Spec card (KRN.LSQ.PLAN2D.ELL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.ellipse.ls@1.0.0"
+title = "Least-squares orthogonal-distance ellipse in a plane"
+method = "Projects the points orthogonally onto the projection plane (default z = 0; in-plane frame as fit.line2.ls) and minimises the sum of squared orthogonal in-plane distances to the ellipse on centred, scaled data by Levenberg-Marquardt (fid_solv::nlls) over centre, semi-axes and orientation, with an analytic Jacobian. Each distance comes from a foot point found by Newton on the foot-point equation, safeguarded by bisection, at most 50 evaluations, accepted when its tangent residual (with a first-order rounding bound) is at most 1e-12 m [unverified]. The start is the ellipse-specific direct least-squares conic fit, a 3 x 3 generalised eigenproblem reduced through blocked Householder QR, an SVD and a symmetric eigendecomposition (fid_num::la). The result is normalised to a >= b and an orientation in [0, pi)."
+applicability = "At least 5 projected points, not collinear. A start or fit whose axis ratio b/a is within ratio_tol of 1 (1e-3 by default [unverified]) is refused with ill_conditioned (measure axis_ratio): the orientation of a near-circle is undefined; fit those with fit.circle2.ls. The condition estimate at the solution must be at most thresholds.cond_max (1e8 [unverified]), else ill_conditioned. Only the projection-plane constraint and uniform weights are accepted."
+references = [
+  "Fitzgibbon, A., Pilu, M. and Fisher, R. B. (1999). Direct least square fitting of ellipses. IEEE Transactions on Pattern Analysis and Machine Intelligence 21(5). [unverified citation]",
+  "Halir, R. and Flusser, J. (1998). Numerically stable direct least squares fitting of ellipses. WSCG 1998. [unverified citation]",
+  "Ahn, S. J., Rauh, W. and Warnecke, H.-J. (2001). Least-squares orthogonal distances fitting of circle, sphere, ellipse, hyperbola, and parabola. Pattern Recognition 34(12). [unverified citation]",
+  "Eberly, D. Distance from a point to an ellipse, an ellipsoid, or a hyperellipsoid. Geometric Tools. [unverified citation]",
+  "More, J. J. (1978). The Levenberg-Marquardt algorithm: implementation and theory. Lecture Notes in Mathematics 630.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Near-circles: the orientation is undefined and the orientation column of the Jacobian vanishes; refused by ratio_tol on the start and on the fit.",
+  "Short arcs: centre, semi-axes and orientation are strongly correlated and the noise is amplified; refused by the condition limit when extreme.",
+  "Points on one non-elliptic conic (a hyperbola or parabola, to rounding): the algebraic start is not an ellipse, IllConditioned.",
+  "Extreme outliers far beyond the ellipse's size: the foot-point tolerance can fall below the rounding floor of the foot-point equation, and the solve stops with a numeric foot_point_not_converged instead of a result.",
+  "Collinear projections (a plane seen edge on): Collinear; fewer than 5 points: TooFewPoints.",
+]
+validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem with Eberly foot points, the propagated noise and the Decimal ellipse-specific start: fixtures/fit/ell-v1 (make_ell_fixtures.py), b/a 0.2 to 0.98, full and half arcs, a tilted plane, a centre 1 km out and a noise-free ellipse, checked on x86-64, ARM64 and wasm32; a hand-labelled near-circle. No NMI reference data exist for ellipses [unverified]."

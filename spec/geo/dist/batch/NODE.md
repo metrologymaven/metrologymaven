@@ -95,6 +95,7 @@ These pins were made when the leaf was built. Where one differs from the text ab
 ## Open questions
 
 - Reference hardware for REQ-GEO.DIST.BATCH-005 depends on D-014 and PLAT.
+- Build note (ALN.RPS.VECTOR.SURF, PR 701): an additive public `SignTarget::project_along_ties` (`crates/fid-geo-dist/src/batch.rs`) returns the same directional projection as `project_along` plus the number of exact ties that rule 4 broke; existing results are unchanged.
 
 ## Children
 

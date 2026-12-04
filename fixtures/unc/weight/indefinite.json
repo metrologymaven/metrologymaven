@@ -1,0 +1,407 @@
+{
+ "algorithm": "unc.inst.weights@1.0.0",
+ "cases": [
+  {
+   "data": [
+    "3e10000000000000",
+    "3e20000000000000",
+    "0000000000000000",
+    "3e20000000000000",
+    "3e10000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3e10000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "be10000000000000",
+     "limit": "3baa636641c4df1a",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "3",
+   "name": "pairwise-indefinite/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3e10000000000000",
+    "3e20000000000000",
+    "0000000000000000",
+    "3e20000000000000",
+    "3e10000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3e10000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "be10000000000000",
+     "limit": "3baa636641c4df1a",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "3",
+   "name": "pairwise-indefinite/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "bd819799812dea11"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bd819799812dea11",
+     "limit": "3d719799812dea11",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "3",
+   "name": "below-threshold/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "bd819799812dea11"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bd819799812dea11",
+     "limit": "3d719799812dea11",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "3",
+   "name": "below-threshold/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "bd719799812dec00"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bd719799812dec00",
+     "limit": "3d719799812dea11",
+     "near_limit": "true",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "3",
+   "name": "threshold-tie/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "bd719799812dec00"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bd719799812dec00",
+     "limit": "3d719799812dea11",
+     "near_limit": "true",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "3",
+   "name": "threshold-tie/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "bddb7cdfd9d7bdbb"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bddb7cdfd9d7bdbb",
+     "limit": "3b5e392010175ee6",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "1",
+   "name": "negative-1x1/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "bddb7cdfd9d7bdbb"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bddb7cdfd9d7bdbb",
+     "limit": "3b5e392010175ee6",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "1",
+   "name": "negative-1x1/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ddb7cdfd9d7bdbb",
+    "3deb7cdfd9d7bdbb",
+    "3deb7cdfd9d7bdbb",
+    "3ddb7cdfd9d7bdbb"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bddb7cdfd9d7bdbb",
+     "limit": "3b76aad80c11872c",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "2",
+   "name": "indefinite-2x2/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ddb7cdfd9d7bdbb",
+    "3deb7cdfd9d7bdbb",
+    "3deb7cdfd9d7bdbb",
+    "3ddb7cdfd9d7bdbb"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "lambda_min": "bddb7cdfd9d7bdbb",
+     "limit": "3b76aad80c11872c",
+     "near_limit": "false",
+     "reason": "negative_eigenvalue"
+    }
+   },
+   "n": "2",
+   "name": "indefinite-2x2/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "3fe0000000000000",
+    "0000000000000000",
+    "3fe0000000000001",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "i": "0",
+     "j": "1",
+     "reason": "not_symmetric"
+    }
+   },
+   "n": "3",
+   "name": "not-symmetric/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "3fe0000000000000",
+    "0000000000000000",
+    "3fe0000000000001",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "i": "0",
+     "j": "1",
+     "reason": "not_symmetric"
+    }
+   },
+   "n": "3",
+   "name": "not-symmetric/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "3fd0000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "i": "0",
+     "j": "2",
+     "reason": "not_symmetric"
+    }
+   },
+   "n": "3",
+   "name": "not-symmetric-02/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "3fd0000000000000",
+    "0000000000000000",
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "i": "0",
+     "j": "2",
+     "reason": "not_symmetric"
+    }
+   },
+   "n": "3",
+   "name": "not-symmetric-02/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "7ff8000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "index": "4",
+     "reason": "not_finite"
+    }
+   },
+   "n": "3",
+   "name": "nan/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "7ff8000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "0000000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "index": "4",
+     "reason": "not_finite"
+    }
+   },
+   "n": "3",
+   "name": "nan/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "fff0000000000000",
+    "fff0000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "index": "1",
+     "reason": "not_finite"
+    }
+   },
+   "n": "2",
+   "name": "infinity/strict",
+   "policy": "strict"
+  },
+  {
+   "data": [
+    "3ff0000000000000",
+    "fff0000000000000",
+    "fff0000000000000",
+    "3ff0000000000000"
+   ],
+   "expect": {
+    "err": {
+     "code": "invalid_covariance",
+     "index": "1",
+     "reason": "not_finite"
+    }
+   },
+   "n": "2",
+   "name": "infinity/pseudo",
+   "policy": "pseudo:3e112e0be826d695"
+  }
+ ]
+}

@@ -1,0 +1,927 @@
+{
+ "body_id": "0190b2c4-5d6e-7f80-9a1b-2c3d4e5f6071",
+ "coedges": [
+  {
+   "edge": 7,
+   "sense": "same"
+  },
+  {
+   "edge": 1,
+   "sense": "same"
+  },
+  {
+   "edge": 8,
+   "sense": "reversed"
+  },
+  {
+   "edge": 0,
+   "sense": "reversed"
+  },
+  {
+   "edge": 9,
+   "sense": "reversed"
+  },
+  {
+   "edge": 2,
+   "sense": "same"
+  },
+  {
+   "edge": 10,
+   "sense": "same"
+  },
+  {
+   "edge": 1,
+   "sense": "reversed"
+  },
+  {
+   "edge": 11,
+   "sense": "same"
+  },
+  {
+   "edge": 3,
+   "sense": "same"
+  },
+  {
+   "edge": 12,
+   "sense": "reversed"
+  },
+  {
+   "edge": 2,
+   "sense": "reversed"
+  },
+  {
+   "edge": 13,
+   "sense": "same"
+  },
+  {
+   "edge": 4,
+   "sense": "same"
+  },
+  {
+   "edge": 14,
+   "sense": "reversed"
+  },
+  {
+   "edge": 3,
+   "sense": "reversed"
+  },
+  {
+   "edge": 15,
+   "sense": "same"
+  },
+  {
+   "edge": 5,
+   "sense": "same"
+  },
+  {
+   "edge": 16,
+   "sense": "reversed"
+  },
+  {
+   "edge": 4,
+   "sense": "reversed"
+  },
+  {
+   "edge": 17,
+   "sense": "same"
+  },
+  {
+   "edge": 6,
+   "sense": "same"
+  },
+  {
+   "edge": 18,
+   "sense": "reversed"
+  },
+  {
+   "edge": 5,
+   "sense": "reversed"
+  }
+ ],
+ "edges": [
+  {
+   "curve": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 1,
+   "range": [
+    0,
+    2
+   ],
+   "start": 0
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     2,
+     0,
+     0
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 3,
+   "range": [
+    0,
+    2
+   ],
+   "start": 2
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     3,
+     0,
+     1
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 5,
+   "range": [
+    0,
+    2
+   ],
+   "start": 4
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     3,
+     0,
+     3
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 7,
+   "range": [
+    0,
+    2
+   ],
+   "start": 6
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     4,
+     0,
+     4
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 9,
+   "range": [
+    0,
+    2
+   ],
+   "start": 8
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     6,
+     0,
+     4
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 11,
+   "label": "E5",
+   "range": [
+    0,
+    2
+   ],
+   "start": 10
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     6,
+     0,
+     2
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 13,
+   "range": [
+    0,
+    2
+   ],
+   "start": 12
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "ref_dir": [
+     1,
+     0,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 2,
+   "range": [
+    0,
+    2
+   ],
+   "start": 0
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     0,
+     2,
+     0
+    ],
+    "ref_dir": [
+     1,
+     0,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 3,
+   "range": [
+    0,
+    2
+   ],
+   "start": 1
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     2,
+     0,
+     1
+    ],
+    "radius": 1,
+    "ref_dir": [
+     -1,
+     0,
+     0
+    ],
+    "type": "circle"
+   },
+   "end": 2,
+   "range_quarter_turns": [
+    2,
+    3
+   ],
+   "start": 4
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     2,
+     2,
+     1
+    ],
+    "radius": 1,
+    "ref_dir": [
+     -1,
+     0,
+     0
+    ],
+    "type": "circle"
+   },
+   "end": 3,
+   "range_quarter_turns": [
+    2,
+    3
+   ],
+   "start": 5
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     3,
+     0,
+     1
+    ],
+    "ref_dir": [
+     0,
+     0,
+     1
+    ],
+    "type": "line"
+   },
+   "end": 6,
+   "range": [
+    0,
+    2
+   ],
+   "start": 4
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     3,
+     2,
+     1
+    ],
+    "ref_dir": [
+     0,
+     0,
+     1
+    ],
+    "type": "line"
+   },
+   "end": 7,
+   "range": [
+    0,
+    2
+   ],
+   "start": 5
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     4,
+     0,
+     3
+    ],
+    "radius": 1,
+    "ref_dir": [
+     0,
+     0,
+     -1
+    ],
+    "type": "circle"
+   },
+   "end": 8,
+   "range_quarter_turns": [
+    1,
+    2
+   ],
+   "start": 6
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     4,
+     2,
+     3
+    ],
+    "radius": 1,
+    "ref_dir": [
+     0,
+     0,
+     -1
+    ],
+    "type": "circle"
+   },
+   "end": 9,
+   "range_quarter_turns": [
+    1,
+    2
+   ],
+   "start": 7
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     4,
+     0,
+     4
+    ],
+    "ref_dir": [
+     1,
+     0,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 10,
+   "range": [
+    0,
+    2
+   ],
+   "start": 8
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     4,
+     2,
+     4
+    ],
+    "ref_dir": [
+     1,
+     0,
+     0
+    ],
+    "type": "line"
+   },
+   "end": 11,
+   "range": [
+    0,
+    2
+   ],
+   "start": 9
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     6,
+     0,
+     4
+    ],
+    "ref_dir": [
+     0,
+     0,
+     -1
+    ],
+    "type": "line"
+   },
+   "end": 12,
+   "range": [
+    0,
+    2
+   ],
+   "start": 10
+  },
+  {
+   "curve": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     6,
+     2,
+     4
+    ],
+    "ref_dir": [
+     0,
+     0,
+     -1
+    ],
+    "type": "line"
+   },
+   "end": 13,
+   "range": [
+    0,
+    2
+   ],
+   "start": 11
+  }
+ ],
+ "faces": [
+  {
+   "label": "F1",
+   "loops": [
+    0
+   ],
+   "sense": "same",
+   "surface": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     0,
+     0,
+     0
+    ],
+    "ref_dir": [
+     1,
+     0,
+     0
+    ],
+    "type": "plane"
+   }
+  },
+  {
+   "label": "F2",
+   "loops": [
+    1
+   ],
+   "sense": "reversed",
+   "surface": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     2,
+     0,
+     1
+    ],
+    "radius": 1,
+    "ref_dir": [
+     -1,
+     0,
+     0
+    ],
+    "type": "cylinder"
+   }
+  },
+  {
+   "label": "F3",
+   "loops": [
+    2
+   ],
+   "sense": "reversed",
+   "surface": {
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "origin": [
+     3,
+     0,
+     0
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "plane"
+   }
+  },
+  {
+   "label": "F4",
+   "loops": [
+    3
+   ],
+   "sense": "same",
+   "surface": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "origin": [
+     4,
+     0,
+     3
+    ],
+    "radius": 1,
+    "ref_dir": [
+     0,
+     0,
+     -1
+    ],
+    "type": "cylinder"
+   }
+  },
+  {
+   "label": "F5",
+   "loops": [
+    4
+   ],
+   "sense": "same",
+   "surface": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "origin": [
+     0,
+     0,
+     4
+    ],
+    "ref_dir": [
+     1,
+     0,
+     0
+    ],
+    "type": "plane"
+   }
+  },
+  {
+   "label": "F6",
+   "loops": [
+    5
+   ],
+   "sense": "same",
+   "surface": {
+    "axis": [
+     1,
+     0,
+     0
+    ],
+    "origin": [
+     6,
+     0,
+     0
+    ],
+    "ref_dir": [
+     0,
+     1,
+     0
+    ],
+    "type": "plane"
+   }
+  }
+ ],
+ "license": "CC-BY-4.0",
+ "loops": [
+  {
+   "coedges": [
+    0,
+    1,
+    2,
+    3
+   ],
+   "outer": true
+  },
+  {
+   "coedges": [
+    4,
+    5,
+    6,
+    7
+   ],
+   "outer": true
+  },
+  {
+   "coedges": [
+    8,
+    9,
+    10,
+    11
+   ],
+   "outer": true
+  },
+  {
+   "coedges": [
+    12,
+    13,
+    14,
+    15
+   ],
+   "outer": true
+  },
+  {
+   "coedges": [
+    16,
+    17,
+    18,
+    19
+   ],
+   "outer": true
+  },
+  {
+   "coedges": [
+    20,
+    21,
+    22,
+    23
+   ],
+   "outer": true
+  }
+ ],
+ "schema": "geo-sel-query-cad-bracket-body/v1",
+ "shells": [
+  {
+   "closed": false,
+   "faces": [
+    3,
+    0,
+    5,
+    1,
+    4,
+    2
+   ]
+  }
+ ],
+ "vertices": [
+  {
+   "point": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "point": [
+    0,
+    2,
+    0
+   ]
+  },
+  {
+   "point": [
+    2,
+    0,
+    0
+   ]
+  },
+  {
+   "point": [
+    2,
+    2,
+    0
+   ]
+  },
+  {
+   "point": [
+    3,
+    0,
+    1
+   ]
+  },
+  {
+   "point": [
+    3,
+    2,
+    1
+   ]
+  },
+  {
+   "point": [
+    3,
+    0,
+    3
+   ]
+  },
+  {
+   "point": [
+    3,
+    2,
+    3
+   ]
+  },
+  {
+   "point": [
+    4,
+    0,
+    4
+   ]
+  },
+  {
+   "point": [
+    4,
+    2,
+    4
+   ]
+  },
+  {
+   "point": [
+    6,
+    0,
+    4
+   ]
+  },
+  {
+   "point": [
+    6,
+    2,
+    4
+   ]
+  },
+  {
+   "point": [
+    6,
+    0,
+    2
+   ]
+  },
+  {
+   "point": [
+    6,
+    2,
+    2
+   ]
+  }
+ ]
+}

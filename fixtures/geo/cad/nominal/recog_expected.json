@@ -1,0 +1,248 @@
+{
+ "description": "Generating analytic values of tools/fixtures/nurbs_primitives.py (AC-1), and the corner deviation of the perturbed cylinder (AC-3)",
+ "edges": {
+  "e.cylinder.0": {
+   "axis": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "body": "cylinder",
+   "kind": "circle",
+   "origin": [
+    0.1,
+    0.05,
+    -0.03
+   ],
+   "radius": 0.025
+  },
+  "e.plane.0": {
+   "axis": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "body": "plane",
+   "kind": "line",
+   "origin": [
+    0.015625,
+    -0.03125,
+    0.0078125
+   ]
+  }
+ },
+ "faces": {
+  "f.cone": {
+   "axis": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "body": "cone",
+   "kind": "cone",
+   "material": "outside",
+   "origin": [
+    -0.02,
+    0.03,
+    0.0625
+   ],
+   "out_normal": [
+    0.1609968943799847,
+    -0.679764665159936,
+    0.7155417527999327
+   ],
+   "ref_dir": [
+    -0.64,
+    0.48,
+    0.6
+   ],
+   "tan_half_angle": 0.5
+  },
+  "f.cylinder": {
+   "axis": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "body": "cylinder",
+   "kind": "cylinder",
+   "material": "outside",
+   "origin": [
+    0.1,
+    0.05,
+    -0.03
+   ],
+   "out_normal": [
+    -0.64,
+    0.48000000000000004,
+    0.5999999999999999
+   ],
+   "radius": 0.025,
+   "ref_dir": [
+    0.6,
+    0.8,
+    0.0
+   ]
+  },
+  "f.plane": {
+   "axis": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "body": "plane",
+   "kind": "plane",
+   "material": null,
+   "origin": [
+    0.015625,
+    -0.03125,
+    0.0078125
+   ],
+   "out_normal": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "ref_dir": [
+    0.6,
+    0.8,
+    0.0
+   ]
+  },
+  "f.sphere": {
+   "axis": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "body": "sphere",
+   "kind": "sphere",
+   "material": "outside",
+   "origin": [
+    0.03125,
+    0.015625,
+    -0.0625
+   ],
+   "out_normal": [
+    -0.11313708498984759,
+    0.0848528137423857,
+    0.9899494936611666
+   ],
+   "radius": 0.03,
+   "ref_dir": [
+    -0.64,
+    0.48,
+    0.6
+   ]
+  },
+  "f.torus": {
+   "axis": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "body": "torus",
+   "kind": "torus",
+   "major_radius": 0.05,
+   "material": "outside",
+   "minor_radius": 0.0125,
+   "origin": [
+    -0.03125,
+    0.0625,
+    0.015625
+   ],
+   "out_normal": [
+    0.31941125496954276,
+    0.38544155877284303,
+    0.865685424949238
+   ],
+   "ref_dir": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "tube": "larger"
+  },
+  "f.torus_inner": {
+   "axis": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "body": "torus_inner",
+   "kind": "torus",
+   "major_radius": 0.03,
+   "material": "outside",
+   "minor_radius": 0.02,
+   "origin": [
+    0.015625,
+    -0.0625,
+    0.03125
+   ],
+   "out_normal": [
+    0.1131370849898476,
+    -0.08485281374238571,
+    -0.9899494936611666
+   ],
+   "ref_dir": [
+    -0.64,
+    0.48,
+    0.6
+   ],
+   "tube": "smaller"
+  },
+  "f.torus_top": {
+   "axis": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "body": "torus_top",
+   "kind": "torus",
+   "major_radius": 0.04,
+   "material": "outside",
+   "minor_radius": 0.01,
+   "origin": [
+    0.0625,
+    0.03125,
+    -0.015625
+   ],
+   "out_normal": [
+    0.48,
+    -0.36000000000000015,
+    0.7999999999999999
+   ],
+   "ref_dir": [
+    0.6,
+    0.8,
+    0.0
+   ],
+   "tube": "larger"
+  }
+ },
+ "license": "CC-BY-4.0",
+ "perturbed": {
+  "body": "cylinder_perturbed",
+  "corner_deviation_m": 9.999999999912857e-07,
+  "face": "f.cylinder_perturbed",
+  "generating": {
+   "axis": [
+    0.48,
+    -0.36,
+    0.8
+   ],
+   "kind": "cylinder",
+   "origin": [
+    0.1,
+    0.05,
+    -0.03
+   ],
+   "radius": 0.025,
+   "ref_dir": [
+    0.6,
+    0.8,
+    0.0
+   ]
+  }
+ }
+}

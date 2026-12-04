@@ -2,9 +2,12 @@
 # One line per run: <crate> [extra `cargo test` arguments]. Every crate must be a workspace
 # package. Keep the lines sorted (LC_ALL=C sort) and unique; CI checks both.
 fid-align-solve
+fid-bus-api
 fid-canon
+fid-chart-series
 fid-clarabel
 fid-construct
+fid-filter
 fid-fit
 fid-geo-cad
 fid-geo-cmd
@@ -19,7 +22,11 @@ fid-geo-nurbs --test invert -- ac5
 fid-geo-ooc --no-default-features --test layout --test format
 fid-geo-sel --test model
 fid-geo-types --test digest
+fid-gps --test dim_section
+fid-gps --test dim_size_rank
+fid-gps --test prof_zdef
 fid-gps --test zone_shape
+fid-io-cad-export
 fid-kci
 fid-kdec
 fid-kunc
@@ -32,10 +39,15 @@ fid-rdl-gen
 fid-rep
 fid-replay
 fid-report-pdf
+fid-scan-cloud
 fid-scan-cmp --lib
+fid-scan-edge
 fid-scan-mesh
+fid-scan-poly
+fid-scan-sect
 fid-sign-core
 fid-solv
+fid-stats
 fid-surface
 fid-types
 fid-view
