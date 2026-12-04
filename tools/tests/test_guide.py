@@ -86,7 +86,7 @@ class FieldGuideTest(unittest.TestCase):
         """Fails under FID_GUIDE_REQUIRE_WASM=1 when the WASM binary is missing, else skips visibly."""
         if WASM_BIN.exists():
             return
-        msg = f"{what}: {WASM_BIN.relative_to(ROOT)} is not built"
+        msg = f"{what}: {os.path.relpath(WASM_BIN, ROOT)} is not built"
         if REQUIRE_WASM:
             self.fail(msg + " (FID_GUIDE_REQUIRE_WASM=1); run "
                       "cargo build --release --target wasm32-wasip1 -p fid-guide-wasm first")
