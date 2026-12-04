@@ -11,13 +11,13 @@ owners: []
 claimed_by:
 satisfies: [REQ-VIZ.SHELL.TREE-001, REQ-VIZ.SHELL.TREE-004, REQ-VIZ.SHELL.TREE-005]
 covers: []
-depends_on: [VIZ.SHELL.SPKTABLE, VIZ.SHELL.DOCK.HOST, VIZ.SHELL.A11Y.AXTREE, VIZ.OVERLAY.STATUS, VIZ.VIEW.CAMERA.SET]
+depends_on: [VIZ.SHELL.SPKGPUI, VIZ.SHELL.DOCK.HOST, VIZ.SHELL.A11Y.AXTREE, VIZ.OVERLAY.STATUS, VIZ.VIEW.CAMERA.SET]
 side_effect: R0
 determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-22
+updated: 2026-11-30
 ---
 
 # VIZ.SHELL.TREE.RESULTS: Results table with outcome filters and fly-to

@@ -11,11 +11,11 @@ owners: []
 claimed_by:
 satisfies: [REQ-VIZ.SHELL-001, REQ-VIZ.SHELL-009]
 covers: []
-depends_on: [VIZ.SHELL.SPKTREE, VIZ.SHELL.SPKTABLE, VIZ.SHELL.DOCK, CORE]
+depends_on: [VIZ.SHELL.SPKGPUI, VIZ.SHELL.DOCK, CORE]
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 
 # VIZ.SHELL.TREE: Element tree, inspector and results panels
@@ -58,7 +58,7 @@ ELTREE, INSPECT, RESULTS, PROBLEMS, CONSOLE, WHY.
 
 ## Open questions
 
-- Blocked in practice until SPKTREE and SPKTABLE report; their findings set the widget approach.
+- Gated on `VIZ.SHELL.SPKGPUI` (D-055); panels render through `PanelUi` so widget implementation stays isolated inside `fid-shell`.
 - Applied: the roles and attributes requested by `FLOW.DEADEND.WHY` and `FLOW.RUNNER.CHKUI` are set by RESULTS, INSPECT, PROBLEMS and WHY using the vocabulary of `VIZ.SHELL.A11Y.AXTREE`; read-only provenance from `ECO.APPS.HANDOFF.RO` arrives through the `ReadOnlyInfo` trait in ELTREE (no code edge, since RO depends on this node).
 
 ## Children
