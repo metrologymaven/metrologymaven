@@ -72,7 +72,7 @@ CAD kernels often split one cylinder into two half faces or one plane into sever
 
 ## Open questions
 
-- None.
+- Build in progress on branch `build/nominal-merge` (draft PR).
 
 ## Children
 
