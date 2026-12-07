@@ -4,16 +4,21 @@
 //! zero third-party image/XML dependencies, and zero literal style colors:
 //! - Maximum encoded asset size: [`MAX_LOGO_BYTES`] (`1 MiB`), enforced via `Read::take` before
 //!   allocating the full buffer.
-//! - PNG: signature, chunk bounds, IEEE CRC-32 per chunk, `IHDR` dimension & pixel caps
-//!   (`<= 2048x2048`), strict RFC 1950 zlib + RFC 1951 DEFLATE (stored, fixed Huffman, dynamic
-//!   Huffman) bounded at [`MAX_DECOMPRESSED_BYTES`] to stop decompression bombs before OOM,
-//!   Adler-32 verification, scanline unfiltering (`None`/`Sub`/`Up`/`Average`/`Paeth`), `IEND`
-//!   termination with no trailing garbage, and RGBA8 normalization.
-//! - SVG: strict UTF-8, rejects `<!DOCTYPE`, `<!ENTITY`, `<?xml-stylesheet`, `<script>`,
-//!   `<foreignObject>`, `on*=` event handlers, external/scripted URIs (`javascript:`, `http://`,
-//!   `https://`, `file://`, `data:`), balanced XML element hierarchy (`depth <= 32`,
-//!   `elements <= 4096`, `attrs <= 64`), and root `<svg>` with finite positive `viewBox` or
-//!   `width`/`height`.
+//! - PNG: signature, ASCII-alphabetic chunk types, chunk bounds, IEEE CRC-32 per chunk, `IHDR`
+//!   dimension & pixel caps (`<= 2048x2048`), PNG color-type/ordering rules for `PLTE`/`tRNS` with
+//!   full 16-bit big-endian `tRNS` sample matching, strict RFC 1950 zlib + RFC 1951 DEFLATE
+//!   (stored, lazily cached fixed Huffman, dynamic Huffman up to `hdist <= 32`) bounded at
+//!   [`MAX_DECOMPRESSED_BYTES`] to stop decompression bombs before OOM, Adler-32 verification,
+//!   scanline unfiltering (`None`/`Sub`/`Up`/`Average`/`Paeth`), `IEND` termination with no
+//!   trailing garbage, and RGBA8 normalization.
+//! - SVG: strict UTF-8, rejects `<!DOCTYPE`, `<!ENTITY`, `<?xml-stylesheet`, malformed comments
+//!   and processing instructions, `<script>`, `<style>`, `<foreignObject>`, SMIL animation/mutation
+//!   tags (`<animate*>`, `<set>`, `<discard>`), `<handler>`, `<listener>`, `<feImage>`, HTML
+//!   frame/meta/media tags, `on*=` event handlers, CSS escapes/comments/imports/bindings,
+//!   external/scripted URIs (`javascript:`, `http://`, `https://`, `file://`, `data:`, `blob:`,
+//!   protocol-relative `//`), non-`#id` `url(...)` references, balanced XML QName hierarchy
+//!   (`depth <= 32` including self-closing leaves, `elements <= 4096`, `attrs <= 64`), and root
+//!   `<svg>` with unique case-insensitive finite positive `viewBox` or `width`/`height`.
 
 use crate::error::ThemeTokenError;
 use std::collections::BTreeSet;
@@ -224,6 +229,9 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
             return Err(invalid_asset(asset_name, "PNG chunk CRC-32 mismatch"));
         }
 
+        if !ctype.iter().all(u8::is_ascii_alphabetic) {
+            return Err(invalid_asset(asset_name, "invalid PNG chunk type"));
+        }
         let cdata = &bytes[data_start..data_end];
         pos = crc_end;
 
@@ -275,7 +283,16 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
                 ihdr = Some((w, h, bit_depth, color_type));
             }
             b"PLTE" => {
-                if idat_started || palette.is_some() {
+                let Some((_, _, _, color_type)) = ihdr else {
+                    return Err(invalid_asset(asset_name, "PNG PLTE before IHDR"));
+                };
+                if matches!(color_type, 0 | 4) {
+                    return Err(invalid_asset(
+                        asset_name,
+                        format!("PNG PLTE chunk is forbidden for color_type={color_type}"),
+                    ));
+                }
+                if idat_started || palette.is_some() || trns_data.is_some() {
                     return Err(invalid_asset(asset_name, "invalid PNG PLTE chunk placement"));
                 }
                 if cdata.is_empty() || cdata.len() % 3 != 0 || cdata.len() > 256 * 3 {
@@ -288,8 +305,38 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
                 palette = Some(entries);
             }
             b"tRNS" => {
+                let Some((_, _, _, color_type)) = ihdr else {
+                    return Err(invalid_asset(asset_name, "PNG tRNS before IHDR"));
+                };
                 if idat_started || trns_data.is_some() {
                     return Err(invalid_asset(asset_name, "invalid PNG tRNS chunk placement"));
+                }
+                match color_type {
+                    0 => {
+                        if cdata.len() != 2 {
+                            return Err(invalid_asset(asset_name, "invalid grayscale PNG tRNS chunk"));
+                        }
+                    }
+                    2 => {
+                        if cdata.len() != 6 {
+                            return Err(invalid_asset(asset_name, "invalid RGB PNG tRNS chunk"));
+                        }
+                    }
+                    3 => {
+                        let Some(pal) = palette.as_ref() else {
+                            return Err(invalid_asset(asset_name, "indexed PNG tRNS chunk before PLTE"));
+                        };
+                        if cdata.len() > pal.len() {
+                            return Err(invalid_asset(asset_name, "indexed PNG tRNS exceeds PLTE length"));
+                        }
+                    }
+                    4 | 6 => {
+                        return Err(invalid_asset(
+                            asset_name,
+                            format!("PNG tRNS chunk is forbidden for color_type={color_type}"),
+                        ));
+                    }
+                    _ => return Err(invalid_asset(asset_name, "unsupported PNG color type")),
                 }
                 trns_data = Some(cdata.to_vec());
             }
@@ -373,13 +420,15 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
     let mut prev_row = vec![0u8; row_bytes];
     let mut cur_row = vec![0u8; row_bytes];
 
-    let trns_gray: Option<u8> = match (color_type, trns_data.as_deref()) {
-        (0, Some(t)) if t.len() == 2 => Some(t[1]),
+    let trns_gray: Option<u16> = match (color_type, trns_data.as_deref()) {
+        (0, Some(t)) if t.len() == 2 => Some(u16::from_be_bytes([t[0], t[1]])),
         (0, Some(_)) => return Err(invalid_asset(asset_name, "invalid grayscale PNG tRNS chunk")),
         _ => None,
     };
-    let trns_rgb: Option<[u8; 3]> = match (color_type, trns_data.as_deref()) {
-        (2, Some(t)) if t.len() == 6 => Some([t[1], t[3], t[5]]),
+    let trns_rgb: Option<[u16; 3]> = match (color_type, trns_data.as_deref()) {
+        (2, Some(t)) if t.len() == 6 => {
+            Some([u16::from_be_bytes([t[0], t[1]]), u16::from_be_bytes([t[2], t[3]]), u16::from_be_bytes([t[4], t[5]])])
+        }
         (2, Some(_)) => return Err(invalid_asset(asset_name, "invalid RGB PNG tRNS chunk")),
         _ => None,
     };
@@ -394,13 +443,13 @@ fn decode_png(bytes: &[u8], asset_name: &str) -> Result<DecodedLogo, ThemeTokenE
         match color_type {
             0 => {
                 for &g in &cur_row {
-                    let a = if trns_gray == Some(g) { 0 } else { 255 };
+                    let a = if trns_gray == Some(u16::from(g)) { 0 } else { 255 };
                     pixels.extend_from_slice(&[g, g, g, a]);
                 }
             }
             2 => {
                 for rgb in cur_row.chunks_exact(3) {
-                    let key = [rgb[0], rgb[1], rgb[2]];
+                    let key = [u16::from(rgb[0]), u16::from(rgb[1]), u16::from(rgb[2])];
                     let a = if trns_rgb == Some(key) { 0 } else { 255 };
                     pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], a]);
                 }
@@ -665,7 +714,7 @@ fn read_dynamic_tables(br: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable),
     let hlit = br.read_bits(5)? as usize + 257;
     let hdist = br.read_bits(5)? as usize + 1;
     let hclen = br.read_bits(4)? as usize + 4;
-    if hlit > 286 || hdist > 30 {
+    if hlit > 286 || hdist > 32 {
         return Err("invalid dynamic Huffman header");
     }
     let mut cl_lens = [0u8; 19];
@@ -707,8 +756,50 @@ fn read_dynamic_tables(br: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable),
     Ok((HuffTable::from_lengths(&lens[..hlit])?, HuffTable::from_lengths(&lens[hlit..])?))
 }
 
+fn inflate_huffman_block(
+    br: &mut BitReader<'_>,
+    lit_table: &HuffTable,
+    dist_table: &HuffTable,
+    out: &mut Vec<u8>,
+    max_out: usize,
+) -> Result<(), &'static str> {
+    loop {
+        let sym = lit_table.decode(br)?;
+        match sym {
+            0..=255 => {
+                if out.len() >= max_out {
+                    return Err("decompressed stream exceeds maximum bound");
+                }
+                out.push(sym as u8);
+            }
+            256 => return Ok(()),
+            257..=285 => {
+                let li = usize::from(sym - 257);
+                let length = usize::from(LEN_BASE[li]) + br.read_bits(LEN_EXTRA[li])? as usize;
+                let dsym = dist_table.decode(br)? as usize;
+                if dsym >= DIST_BASE.len() {
+                    return Err("invalid deflate back-reference distance code");
+                }
+                let dist = usize::from(DIST_BASE[dsym]) + br.read_bits(DIST_EXTRA[dsym])? as usize;
+                if dist == 0 || dist > out.len() {
+                    return Err("invalid deflate back-reference distance");
+                }
+                if out.len().saturating_add(length) > max_out {
+                    return Err("decompressed stream exceeds maximum bound");
+                }
+                for _ in 0..length {
+                    let b = out[out.len() - dist];
+                    out.push(b);
+                }
+            }
+            _ => return Err("invalid deflate literal/length symbol"),
+        }
+    }
+}
+
 fn inflate_raw(br: &mut BitReader<'_>, max_out: usize) -> Result<Vec<u8>, &'static str> {
     let mut out = Vec::new();
+    let mut cached_fixed: Option<(HuffTable, HuffTable)> = None;
     loop {
         let bfinal = br.read_bits(1)?;
         let btype = br.read_bits(2)?;
@@ -727,40 +818,18 @@ fn inflate_raw(br: &mut BitReader<'_>, max_out: usize) -> Result<Vec<u8>, &'stat
                 let bytes = br.read_exact_bytes(len_usize)?;
                 out.extend_from_slice(&bytes);
             }
-            1 | 2 => {
-                let (lit_table, dist_table) = if btype == 1 { fixed_tables()? } else { read_dynamic_tables(br)? };
-                loop {
-                    let sym = lit_table.decode(br)?;
-                    match sym {
-                        0..=255 => {
-                            if out.len() >= max_out {
-                                return Err("decompressed stream exceeds maximum bound");
-                            }
-                            out.push(sym as u8);
-                        }
-                        256 => break,
-                        257..=285 => {
-                            let li = usize::from(sym - 257);
-                            let length = usize::from(LEN_BASE[li]) + br.read_bits(LEN_EXTRA[li])? as usize;
-                            let dsym = dist_table.decode(br)? as usize;
-                            if dsym >= DIST_BASE.len() {
-                                return Err("invalid deflate back-reference distance code");
-                            }
-                            let dist = usize::from(DIST_BASE[dsym]) + br.read_bits(DIST_EXTRA[dsym])? as usize;
-                            if dist == 0 || dist > out.len() {
-                                return Err("invalid deflate back-reference distance");
-                            }
-                            if out.len().saturating_add(length) > max_out {
-                                return Err("decompressed stream exceeds maximum bound");
-                            }
-                            for _ in 0..length {
-                                let b = out[out.len() - dist];
-                                out.push(b);
-                            }
-                        }
-                        _ => return Err("invalid deflate literal/length symbol"),
-                    }
+            1 => {
+                if cached_fixed.is_none() {
+                    cached_fixed = Some(fixed_tables()?);
                 }
+                let Some((lit_table, dist_table)) = cached_fixed.as_ref() else {
+                    return Err("missing fixed Huffman tables");
+                };
+                inflate_huffman_block(br, lit_table, dist_table, &mut out, max_out)?;
+            }
+            2 => {
+                let (lit_table, dist_table) = read_dynamic_tables(br)?;
+                inflate_huffman_block(br, &lit_table, &dist_table, &mut out, max_out)?;
             }
             _ => return Err("invalid deflate block type"),
         }
@@ -798,7 +867,35 @@ fn zlib_decompress(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static str>
 
 // ------------------------------------------------------------------ bounded SVG validator
 
-const FORBIDDEN_SVG_TAGS: &[&str] = &["script", "foreignobject", "iframe", "object", "embed", "applet", "set"];
+const FORBIDDEN_SVG_TAGS: &[&str] = &[
+    "script",
+    "style",
+    "foreignobject",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "set",
+    "animate",
+    "animatetransform",
+    "animatemotion",
+    "animatecolor",
+    "mpath",
+    "discard",
+    "handler",
+    "listener",
+    "feimage",
+    "tref",
+    "link",
+    "meta",
+    "base",
+    "audio",
+    "video",
+    "source",
+    "track",
+];
 
 fn decode_svg(trimmed: &str, asset_name: &str) -> Result<DecodedLogo, ThemeTokenError> {
     for ch in trimmed.chars() {
@@ -834,14 +931,15 @@ fn decode_svg(trimmed: &str, asset_name: &str) -> Result<DecodedLogo, ThemeToken
             continue;
         }
 
-        // XML comment `<!-- ... -->`
+        // XML comment `<!-- ... -->` (XML 1.0 §2.5 + HTML5 abrupt-close smuggling defense)
         if bytes[pos..].starts_with(b"<!--") {
             let after_open = pos + 4;
             let Some(rel_end) = trimmed[after_open..].find("-->") else {
                 return Err(invalid_asset(asset_name, "unterminated XML comment in SVG"));
             };
-            if trimmed[after_open..after_open + rel_end].contains("--") {
-                return Err(invalid_asset(asset_name, "malformed XML comment containing '--'"));
+            let body = &trimmed[after_open..after_open + rel_end];
+            if body.starts_with('>') || body.starts_with("->") || body.ends_with('-') || body.contains("--") {
+                return Err(invalid_asset(asset_name, "malformed XML comment in SVG"));
             }
             pos = after_open + rel_end + 3;
             continue;
@@ -854,6 +952,12 @@ fn decode_svg(trimmed: &str, asset_name: &str) -> Result<DecodedLogo, ThemeToken
                 return Err(invalid_asset(asset_name, "unterminated processing instruction in SVG"));
             };
             let pi_body = &trimmed[after_open..after_open + rel_end];
+            if pi_body.as_bytes().first().is_some_and(u8::is_ascii_whitespace)
+                || pi_body.contains('<')
+                || pi_body.contains('>')
+            {
+                return Err(invalid_asset(asset_name, "malformed SVG processing instruction"));
+            }
             let target = pi_body.split_whitespace().next().unwrap_or("");
             let target_lower = target.to_ascii_lowercase();
             if target_lower == "xml-stylesheet" || target_lower != "xml" || saw_root {
@@ -978,11 +1082,11 @@ fn decode_svg(trimmed: &str, asset_name: &str) -> Result<DecodedLogo, ThemeToken
             root_dims = Some(extract_svg_dimensions(&attrs, asset_name)?);
         }
 
+        if stack.len().saturating_add(1) > MAX_SVG_DEPTH {
+            return Err(invalid_asset(asset_name, format!("SVG nesting depth exceeds {MAX_SVG_DEPTH}")));
+        }
         if !self_closing {
             stack.push(name);
-            if stack.len() > MAX_SVG_DEPTH {
-                return Err(invalid_asset(asset_name, format!("SVG nesting depth exceeds {MAX_SVG_DEPTH}")));
-            }
         } else if stack.is_empty() {
             root_closed = true;
         }
@@ -1015,9 +1119,23 @@ fn parse_xml_name(src: &str, pos: &mut usize, asset_name: &str) -> Result<String
         return Err(invalid_asset(asset_name, "invalid start byte in XML identifier"));
     }
     *pos += 1;
+    let mut saw_colon = false;
     while *pos < bytes.len() {
         let b = bytes[*pos];
-        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':') {
+        if b == b':' {
+            if saw_colon {
+                return Err(invalid_asset(asset_name, "invalid multiple colons in XML QName"));
+            }
+            saw_colon = true;
+            *pos += 1;
+            let Some(&local_start) = bytes.get(*pos) else {
+                return Err(invalid_asset(asset_name, "dangling colon in XML QName"));
+            };
+            if !(local_start.is_ascii_alphabetic() || local_start == b'_') {
+                return Err(invalid_asset(asset_name, "invalid local name after colon in XML QName"));
+            }
+            *pos += 1;
+        } else if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.') {
             *pos += 1;
         } else {
             break;
@@ -1049,12 +1167,17 @@ fn decode_xml_entities(text: &str, asset_name: &str) -> Result<String, ThemeToke
             "apos" => out.push('\''),
             num if num.starts_with('#') => {
                 let code = if let Some(hex) = num.strip_prefix("#x").or_else(|| num.strip_prefix("#X")) {
+                    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(invalid_asset(asset_name, "invalid hex character reference"));
+                    }
                     u32::from_str_radix(hex, 16)
                         .map_err(|_| invalid_asset(asset_name, "invalid hex character reference"))?
                 } else {
-                    num[1..]
-                        .parse::<u32>()
-                        .map_err(|_| invalid_asset(asset_name, "invalid decimal character reference"))?
+                    let dec = &num[1..];
+                    if dec.is_empty() || !dec.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(invalid_asset(asset_name, "invalid decimal character reference"));
+                    }
+                    dec.parse::<u32>().map_err(|_| invalid_asset(asset_name, "invalid decimal character reference"))?
                 };
                 if code == 0 || (code < 0x20 && !matches!(code, 0x09 | 0x0A | 0x0D)) || code == 0x7F {
                     return Err(invalid_asset(asset_name, "forbidden control character entity in SVG"));
@@ -1076,8 +1199,12 @@ fn validate_svg_attribute(attr_name: &str, value: &str, asset_name: &str) -> Res
     if local_lower.starts_with("on") && local_lower.len() > 2 {
         return Err(invalid_asset(asset_name, format!("forbidden SVG event handler attribute `{attr_name}`")));
     }
+    if matches!(local_lower, "srcdoc" | "srcset" | "action" | "formaction" | "poster" | "ping" | "codebase" | "usemap")
+    {
+        return Err(invalid_asset(asset_name, format!("forbidden SVG resource attribute `{attr_name}`")));
+    }
 
-    // Ignore XML namespace declarations (`xmlns` / `xmlns:*`) for standard SVG namespace URI only.
+    // Allow XML namespace declarations (`xmlns` / `xmlns:*`) for standard SVG namespace URIs only.
     if lower_name == "xmlns" || lower_name.starts_with("xmlns:") {
         let trimmed = value.trim();
         let allowed_ns = matches!(
@@ -1093,9 +1220,33 @@ fn validate_svg_attribute(attr_name: &str, value: &str, asset_name: &str) -> Res
         return Ok(());
     }
 
+    // Reject CSS backslash escapes and CSS comments in `style` and CSS-parsed presentation attributes.
+    if matches!(
+        local_lower,
+        "style"
+            | "fill"
+            | "stroke"
+            | "filter"
+            | "clip-path"
+            | "mask"
+            | "marker"
+            | "marker-start"
+            | "marker-mid"
+            | "marker-end"
+            | "cursor"
+            | "background"
+            | "background-image"
+    ) && (value.contains('\\') || value.contains("/*") || value.contains("*/"))
+    {
+        return Err(invalid_asset(
+            asset_name,
+            format!("forbidden CSS escape or comment in SVG attribute `{attr_name}`"),
+        ));
+    }
+
     // Strip whitespace when scanning for obfuscated URI schemes.
     let compact: String = value.chars().filter(|c| !c.is_ascii_whitespace()).map(|c| c.to_ascii_lowercase()).collect();
-    for forbidden in ["javascript:", "vbscript:", "http://", "https://", "file://", "ftp://", "data:", "//"] {
+    for forbidden in ["javascript:", "vbscript:", "http://", "https://", "file://", "ftp://", "data:", "blob:", "//"] {
         if compact.contains(forbidden) {
             return Err(invalid_asset(
                 asset_name,
@@ -1106,18 +1257,89 @@ fn validate_svg_attribute(attr_name: &str, value: &str, asset_name: &str) -> Res
 
     if local_lower == "href" || local_lower == "src" {
         let trimmed = value.trim();
-        if !trimmed.starts_with('#') {
-            return Err(invalid_asset(
-                asset_name,
-                format!("SVG `{attr_name}` must reference a local `#id`, not external resource"),
-            ));
+        validate_local_fragment_ref(trimmed, attr_name, asset_name)?;
+    }
+
+    if local_lower == "style" {
+        for forbidden_css in
+            ["@import", "expression(", "behavior:", "-moz-binding", "image-set(", "-webkit-image-set(", "image("]
+        {
+            if compact.contains(forbidden_css) {
+                return Err(invalid_asset(
+                    asset_name,
+                    format!("forbidden CSS construct (`{forbidden_css}`) in SVG `style` attribute"),
+                ));
+            }
         }
     }
 
-    if local_lower == "style" && (compact.contains("expression(") || compact.contains("@import")) {
-        return Err(invalid_asset(asset_name, "forbidden CSS construct in SVG `style` attribute"));
-    }
+    // Enforce local fragment-only `url(#id)` across EVERY SVG attribute (`fill`, `stroke`,
+    // `filter`, `clip-path`, `mask`, `marker-*`, `style`, etc.).
+    validate_svg_url_references(attr_name, value, asset_name)?;
 
+    Ok(())
+}
+
+fn validate_local_fragment_ref(target: &str, attr_name: &str, asset_name: &str) -> Result<(), ThemeTokenError> {
+    let Some(frag) = target.strip_prefix('#') else {
+        return Err(invalid_asset(
+            asset_name,
+            format!("SVG `{attr_name}` must reference a local `#id`, not external resource"),
+        ));
+    };
+    if frag.is_empty() || !frag.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return Err(invalid_asset(asset_name, format!("SVG `{attr_name}` has invalid local `#id` fragment reference")));
+    }
+    Ok(())
+}
+
+fn validate_svg_url_references(attr_name: &str, value: &str, asset_name: &str) -> Result<(), ThemeTokenError> {
+    let lower = value.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut search = 0usize;
+
+    while let Some(rel) = lower[search..].find("url(") {
+        let idx = search + rel;
+        let preceded_by_ident =
+            idx > 0 && (bytes[idx - 1].is_ascii_alphanumeric() || matches!(bytes[idx - 1], b'_' | b'-'));
+        if preceded_by_ident {
+            search = idx + 4;
+            continue;
+        }
+
+        let after_open = idx + 4;
+        let Some(rel_close) = lower[after_open..].find(')') else {
+            return Err(invalid_asset(
+                asset_name,
+                format!("unterminated `url(...)` reference in SVG attribute `{attr_name}`"),
+            ));
+        };
+        let raw_arg = &value[after_open..after_open + rel_close];
+        let trimmed = raw_arg.trim();
+
+        let unquoted = if let Some(inner) = trimmed.strip_prefix('"') {
+            let Some(inner) = inner.strip_suffix('"') else {
+                return Err(invalid_asset(
+                    asset_name,
+                    format!("malformed quoted `url(...)` in SVG attribute `{attr_name}`"),
+                ));
+            };
+            inner.trim()
+        } else if let Some(inner) = trimmed.strip_prefix('\'') {
+            let Some(inner) = inner.strip_suffix('\'') else {
+                return Err(invalid_asset(
+                    asset_name,
+                    format!("malformed quoted `url(...)` in SVG attribute `{attr_name}`"),
+                ));
+            };
+            inner.trim()
+        } else {
+            trimmed
+        };
+
+        validate_local_fragment_ref(unquoted, attr_name, asset_name)?;
+        search = after_open + rel_close + 1;
+    }
     Ok(())
 }
 
@@ -1127,8 +1349,12 @@ fn extract_svg_dimensions(attrs: &[(String, String)], asset_name: &str) -> Resul
     let mut attr_h: Option<f32> = None;
 
     for (name, val) in attrs {
-        match local_name(name) {
-            "viewBox" | "viewbox" => {
+        let local_lower = local_name(name).to_ascii_lowercase();
+        match local_lower.as_str() {
+            "viewbox" => {
+                if vb_dims.is_some() {
+                    return Err(invalid_asset(asset_name, "duplicate SVG viewBox attribute"));
+                }
                 let nums: Result<Vec<f32>, _> = val
                     .split(|c: char| c.is_ascii_whitespace() || c == ',')
                     .filter(|s| !s.is_empty())
@@ -1148,10 +1374,16 @@ fn extract_svg_dimensions(attrs: &[(String, String)], asset_name: &str) -> Resul
                 vb_dims = Some((w, h));
             }
             "width" => {
+                if attr_w.is_some() {
+                    return Err(invalid_asset(asset_name, "duplicate SVG width attribute"));
+                }
                 let w = parse_svg_length(val, asset_name, "width")?;
                 attr_w = Some(w);
             }
             "height" => {
+                if attr_h.is_some() {
+                    return Err(invalid_asset(asset_name, "duplicate SVG height attribute"));
+                }
                 let h = parse_svg_length(val, asset_name, "height")?;
                 attr_h = Some(h);
             }
@@ -1238,6 +1470,57 @@ mod tests {
         out
     }
 
+    fn make_custom_png(w: u32, h: u32, color_type: u8, extra_chunks: &[(&[u8; 4], &[u8])], raw: &[u8]) -> Vec<u8> {
+        let mut out = PNG_SIGNATURE.to_vec();
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, color_type, 0, 0, 0]);
+        out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        for &(ctype, data) in extra_chunks {
+            out.extend_from_slice(&png_chunk(ctype, data));
+        }
+        let z = build_stored_zlib(raw);
+        out.extend_from_slice(&png_chunk(b"IDAT", &z));
+        out.extend_from_slice(&png_chunk(b"IEND", &[]));
+        out
+    }
+
+    struct BitWriter {
+        out: Vec<u8>,
+        buf: u32,
+        nbits: u8,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            Self { out: Vec::new(), buf: 0, nbits: 0 }
+        }
+
+        fn write_bits(&mut self, val: u32, n: u8) {
+            self.buf |= (val & ((1u32 << n) - 1)) << self.nbits;
+            self.nbits += n;
+            while self.nbits >= 8 {
+                self.out.push((self.buf & 0xFF) as u8);
+                self.buf >>= 8;
+                self.nbits -= 8;
+            }
+        }
+
+        fn write_bits_msb(&mut self, val: u32, n: u8) {
+            for shift in (0..n).rev() {
+                self.write_bits((val >> shift) & 1, 1);
+            }
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            if self.nbits > 0 {
+                self.out.push((self.buf & 0xFF) as u8);
+            }
+            self.out
+        }
+    }
+
     #[test]
     fn decodes_valid_png_and_rejects_bad_crc_and_oversized() -> Result<(), ThemeTokenError> {
         let png = make_rgba_png(2, 2, [10, 20, 30, 255]);
@@ -1289,6 +1572,268 @@ mod tests {
                 "expected hostile SVG `{name}` to be rejected"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn svg_accepts_legitimate_brand_marks_and_depth_32_leaf() -> Result<(), ThemeTokenError> {
+        let rich_svg = br##"<?xml version="1.0" encoding="UTF-8"?>
+<!-- Brand mark - clean --><!---->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64">
+  <title>Acme &#65;&#x42;</title>
+  <desc>Vector brand mark</desc>
+  <defs>
+    <linearGradient id="grad-1"><stop offset="0%" stop-color="currentColor"/></linearGradient>
+    <radialGradient id="rad_2"><stop offset="100%" stop-color="currentColor"/></radialGradient>
+    <clipPath id="clip.0"><rect x="0" y="0" width="64" height="64"/></clipPath>
+    <mask id="mask-0"><circle cx="32" cy="32" r="24"/></mask>
+    <path id="shape-1" d="M4 4 L60 60"/>
+  </defs>
+  <g clip-path="url(#clip.0)" mask="url('#mask-0')">
+    <rect x="4" y="4" width="56" height="56" fill="url(#grad-1)" stroke="url(&quot;#grad-1&quot;)"/>
+    <ellipse cx="32" cy="32" rx="16" ry="8" style="fill: url(#rad_2); opacity: 0.9;"/>
+    <line x1="0" y1="0" x2="64" y2="64"/>
+    <polyline points="0,0 16,16 32,0"/>
+    <polygon points="8,8 56,8 32,56"/>
+    <use href="#shape-1"/>
+    <use xlink:href="#shape-1"/>
+    <text x="8" y="20"><tspan>MM</tspan></text>
+  </g>
+</svg>"##;
+        let decoded = decode_logo_bytes(rich_svg, "rich.svg")?;
+        assert_eq!((decoded.width(), decoded.height()), (64, 64));
+
+        // Exact depth-32 self-closing leaf: <svg> (1) + 30 <g> (31) + <rect/> (32) -> Ok.
+        let mut d32 = String::from(r#"<svg viewBox="0 0 16 16">"#);
+        for _ in 0..30 {
+            d32.push_str("<g>");
+        }
+        d32.push_str(r#"<rect width="1" height="1"/>"#);
+        for _ in 0..30 {
+            d32.push_str("</g>");
+        }
+        d32.push_str("</svg>");
+        let d32_dec = decode_logo_bytes(d32.as_bytes(), "d32.svg")?;
+        assert_eq!((d32_dec.width(), d32_dec.height()), (16, 16));
+        Ok(())
+    }
+
+    #[test]
+    fn svg_rejects_content_security_bypasses_and_malformed_xml() -> Result<(), ThemeTokenError> {
+        let mut d33 = String::from(r#"<svg viewBox="0 0 16 16">"#);
+        for _ in 0..31 {
+            d33.push_str("<g>");
+        }
+        d33.push_str(r#"<rect width="1" height="1"/>"#);
+        for _ in 0..31 {
+            d33.push_str("</g>");
+        }
+        d33.push_str("</svg>");
+
+        let hostile: &[(&str, &[u8])] = &[
+            ("style_import", br##"<svg viewBox="0 0 10 10"><style>@import url(http://evil)</style></svg>"##),
+            ("style_bg", br##"<svg viewBox="0 0 10 10"><style>rect{background:url(https://evil/x.png)}</style></svg>"##),
+            ("style_mixed_case", br##"<svg viewBox="0 0 10 10"><StYlE>rect{fill:red}</StYlE></svg>"##),
+            ("comment_abrupt_1", br##"<!--><script>alert(1)</script><!--><svg viewBox="0 0 10 10"/>"##),
+            ("comment_abrupt_2", br##"<!---><script>alert(1)</script><!---><svg viewBox="0 0 10 10"/>"##),
+            ("comment_bang_close", br##"<!-- foo --!><script>alert(1)</script><!-- --><svg viewBox="0 0 10 10"/>"##),
+            ("comment_trailing_dash", br##"<!-- foo ---><svg viewBox="0 0 10 10"/>"##),
+            ("comment_five_dashes", br##"<!-----><svg viewBox="0 0 10 10"/>"##),
+            ("pi_smuggle_gt", br##"<?xml ><script>alert(1)</script>?><svg viewBox="0 0 10 10"/>"##),
+            ("pi_leading_ws", br##"<? xml version="1.0"?><svg viewBox="0 0 10 10"/>"##),
+            ("css_esc_url", br##"<svg viewBox="0 0 10 10"><rect style="fill: url('https:\2f\2fattacker.example/x.svg#a')"/></svg>"##),
+            ("css_esc_import", br##"<svg viewBox="0 0 10 10"><rect style="@\69mport 'https:\2f\2fattacker.example/x.css'"/></svg>"##),
+            ("css_esc_expr", br##"<svg viewBox="0 0 10 10"><rect style="width: expr\65ssion(alert(1))"/></svg>"##),
+            ("css_esc_scheme", br##"<svg viewBox="0 0 10 10"><rect style="background:url(https\3a \2f \2f evil/x.png)"/></svg>"##),
+            ("css_entity_esc", br##"<svg viewBox="0 0 10 10"><rect style="background:url(https&#92;3a evil)"/></svg>"##),
+            ("css_comment_expr", br##"<svg viewBox="0 0 10 10"><rect style="width: expr/**/ession(alert(1))"/></svg>"##),
+            ("css_behavior", br##"<svg viewBox="0 0 10 10"><rect style="behavior: url(#x)"/></svg>"##),
+            ("css_moz_binding", br##"<svg viewBox="0 0 10 10"><rect style="-moz-binding: url(#x)"/></svg>"##),
+            ("css_image_set", br##"<svg viewBox="0 0 10 10"><rect style="background-image: image-set('evil.png' 1x)"/></svg>"##),
+            ("css_filter_esc", br##"<svg viewBox="0 0 10 10"><rect filter="u\72l(evil.svg#f)"/></svg>"##),
+            ("url_rel_style", br##"<svg viewBox="0 0 10 10"><rect style="background:url(evil.png)"/></svg>"##),
+            ("url_multi_second_bad", br##"<svg viewBox="0 0 10 10"><rect style="fill:url(#ok);stroke:url(evil.svg#g)"/></svg>"##),
+            ("url_ext_fill", br##"<svg viewBox="0 0 10 10"><rect fill="url(external.svg#g)"/></svg>"##),
+            ("url_ext_filter", br##"<svg viewBox="0 0 10 10"><rect filter="url(external.svg#xss)"/></svg>"##),
+            ("url_empty_frag", br##"<svg viewBox="0 0 10 10"><rect fill="url(#)"/></svg>"##),
+            ("url_unclosed", br##"<svg viewBox="0 0 10 10"><rect fill="url(#grad"/></svg>"##),
+            ("url_quote_smuggle", br##"<svg viewBox="0 0 10 10"><rect fill="url('#a' 'evil.png')"/></svg>"##),
+            ("href_empty_frag", br##"<svg viewBox="0 0 10 10"><use href="#"/></svg>"##),
+            ("blob_uri", br##"<svg viewBox="0 0 10 10"><rect fill="blob:https://evil/1"/></svg>"##),
+            ("srcdoc_attr", br##"<svg viewBox="0 0 10 10"><rect srcdoc="x"/></svg>"##),
+            ("animate", br##"<svg viewBox="0 0 10 10"><animate attributeName="x"/></svg>"##),
+            ("animate_transform", br##"<svg viewBox="0 0 10 10"><animateTransform attributeName="transform"/></svg>"##),
+            ("animate_motion", br##"<svg viewBox="0 0 10 10"><animateMotion path="M0 0"/></svg>"##),
+            ("animate_color", br##"<svg viewBox="0 0 10 10"><animateColor attributeName="fill"/></svg>"##),
+            ("discard", br##"<svg viewBox="0 0 10 10"><discard/></svg>"##),
+            ("handler", br##"<svg viewBox="0 0 10 10"><handler/></svg>"##),
+            ("listener", br##"<svg viewBox="0 0 10 10"><listener/></svg>"##),
+            ("feimage", br##"<svg viewBox="0 0 10 10"><feImage/></svg>"##),
+            ("link", br##"<svg viewBox="0 0 10 10"><link/></svg>"##),
+            ("meta", br##"<svg viewBox="0 0 10 10"><meta/></svg>"##),
+            ("base", br##"<svg viewBox="0 0 10 10"><base/></svg>"##),
+            ("frame", br##"<svg viewBox="0 0 10 10"><frame/></svg>"##),
+            ("frameset", br##"<svg viewBox="0 0 10 10"><frameset/></svg>"##),
+            ("audio", br##"<svg viewBox="0 0 10 10"><audio/></svg>"##),
+            ("video", br##"<svg viewBox="0 0 10 10"><video/></svg>"##),
+            ("source", br##"<svg viewBox="0 0 10 10"><source/></svg>"##),
+            ("depth_33_leaf", d33.as_bytes()),
+            ("mixed_viewbox_nan", br##"<svg ViewBox="0 0 NaN 10" width="10" height="10"/>"##),
+            ("dup_viewbox_case", br##"<svg viewBox="0 0 10 10" ViewBox="0 0 20 20"/>"##),
+            ("dup_width_case", br##"<svg width="10" WIDTH="20" height="10"/>"##),
+            ("plus_dec_ref", br##"<svg viewBox="0 0 10 10"><text>&#+65;</text></svg>"##),
+            ("plus_hex_ref", br##"<svg viewBox="0 0 10 10"><text>&#x+41;</text></svg>"##),
+            ("dangling_colon_tag", br##"<svg viewBox="0 0 10 10"><script:/></svg>"##),
+            ("multi_colon_tag", br##"<svg viewBox="0 0 10 10"><a:b:c/></svg>"##),
+        ];
+
+        for &(name, payload) in hostile {
+            assert!(
+                matches!(decode_logo_bytes(payload, name), Err(ThemeTokenError::InvalidAsset { .. })),
+                "expected hostile SVG `{name}` to be rejected"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn png_trns_checks_full_u16_and_enforces_chunk_color_type_rules() -> Result<(), ThemeTokenError> {
+        // Grayscale (ct=0) with high byte != 0 ([0x01, 0x2A]) must stay opaque (alpha = 255).
+        let gray_hi = make_custom_png(1, 1, 0, &[(b"tRNS", &[0x01, 0x2A])], &[0, 0x2A]);
+        assert_eq!(
+            decode_logo_bytes(&gray_hi, "gray_hi.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![0x2A, 0x2A, 0x2A, 255] }
+        );
+        // Grayscale (ct=0) exact match ([0x00, 0x2A]) becomes transparent (alpha = 0).
+        let gray_lo = make_custom_png(1, 1, 0, &[(b"tRNS", &[0x00, 0x2A])], &[0, 0x2A]);
+        assert_eq!(
+            decode_logo_bytes(&gray_lo, "gray_lo.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![0x2A, 0x2A, 0x2A, 0] }
+        );
+
+        // RGB (ct=2) with high byte != 0 stays opaque; exact match becomes transparent.
+        let rgb_hi =
+            make_custom_png(1, 1, 2, &[(b"tRNS", &[0x01, 0x10, 0x00, 0x20, 0x00, 0x30])], &[0, 0x10, 0x20, 0x30]);
+        assert_eq!(
+            decode_logo_bytes(&rgb_hi, "rgb_hi.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![0x10, 0x20, 0x30, 255] }
+        );
+        let rgb_lo =
+            make_custom_png(1, 1, 2, &[(b"tRNS", &[0x00, 0x10, 0x00, 0x20, 0x00, 0x30])], &[0, 0x10, 0x20, 0x30]);
+        assert_eq!(
+            decode_logo_bytes(&rgb_lo, "rgb_lo.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![0x10, 0x20, 0x30, 0] }
+        );
+
+        // Valid optional PLTE on ct=2 and ct=6 accepted.
+        let rgb_opt_plte = make_custom_png(1, 1, 2, &[(b"PLTE", &[1, 2, 3])], &[0, 4, 5, 6]);
+        assert_eq!(
+            decode_logo_bytes(&rgb_opt_plte, "rgb_plte.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![4, 5, 6, 255] }
+        );
+        let rgba_opt_plte = make_custom_png(1, 1, 6, &[(b"PLTE", &[1, 2, 3])], &[0, 4, 5, 6, 7]);
+        assert_eq!(
+            decode_logo_bytes(&rgba_opt_plte, "rgba_plte.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![4, 5, 6, 7] }
+        );
+
+        // Invalid chunk color-type / ordering combinations rejected with InvalidAsset.
+        let invalid_cases: &[(&str, Vec<u8>)] = &[
+            ("plte_on_gray", make_custom_png(1, 1, 0, &[(b"PLTE", &[1, 2, 3])], &[0, 5])),
+            ("plte_on_gray_alpha", make_custom_png(1, 1, 4, &[(b"PLTE", &[1, 2, 3])], &[0, 5, 255])),
+            ("trns_on_gray_alpha", make_custom_png(1, 1, 4, &[(b"tRNS", &[0, 5])], &[0, 5, 255])),
+            ("trns_on_rgba", make_custom_png(1, 1, 6, &[(b"tRNS", &[0, 5])], &[0, 1, 2, 3, 4])),
+            ("trns_exceeds_plte", make_custom_png(1, 1, 3, &[(b"PLTE", &[1, 2, 3]), (b"tRNS", &[255, 128])], &[0, 0])),
+            ("trns_before_plte", make_custom_png(1, 1, 3, &[(b"tRNS", &[128]), (b"PLTE", &[1, 2, 3])], &[0, 0])),
+            ("non_alpha_chunk", make_custom_png(1, 1, 6, &[(b"t3s!", &[])], &[0, 1, 2, 3, 4])),
+        ];
+        for (name, bytes) in invalid_cases {
+            assert!(
+                matches!(decode_logo_bytes(bytes, name), Err(ThemeTokenError::InvalidAsset { .. })),
+                "expected invalid PNG `{name}` to be rejected"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn png_deflate_accepts_hdist_31_and_reuses_fixed_tables_across_blocks() -> Result<(), ThemeTokenError> {
+        // 1. Dynamic Huffman (BTYPE=10) with hdist=31 (RFC 1951 §3.2.7 permits 1..=32) for [0, 10, 20, 30, 40].
+        let raw_dyn = [0u8, 10, 20, 30, 40];
+        let mut bw = BitWriter::new();
+        bw.write_bits(1, 1); // bfinal = 1
+        bw.write_bits(2, 2); // btype = 10 (dynamic)
+        bw.write_bits(0, 5); // hlit = 257
+        bw.write_bits(30, 5); // hdist = 31 (index 30 present with length 0)
+        bw.write_bits(15, 4); // hclen = 19
+        const CL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+        for &idx in &CL_ORDER {
+            let len = if idx <= 3 { 2 } else { 0 };
+            bw.write_bits(len, 3);
+        }
+        // Complete lit/len code lengths: 0->2, 10->2, 20->3, 30->3, 40->3, 256->3 (all others 0).
+        for sym in 0usize..257 {
+            let l = match sym {
+                0 | 10 => 2u32,
+                20 | 30 | 40 | 256 => 3u32,
+                _ => 0u32,
+            };
+            bw.write_bits_msb(l, 2);
+        }
+        // Distance lengths (hdist = 31): sym 0 -> 1, syms 1..31 -> 0.
+        bw.write_bits_msb(1, 2);
+        for _ in 1..31 {
+            bw.write_bits_msb(0, 2);
+        }
+        // Canonical codes: 0->00(2), 10->01(2), 20->100(3), 30->101(3), 40->110(3), 256->111(3).
+        bw.write_bits_msb(0b00, 2);
+        bw.write_bits_msb(0b01, 2);
+        bw.write_bits_msb(0b100, 3);
+        bw.write_bits_msb(0b101, 3);
+        bw.write_bits_msb(0b110, 3);
+        bw.write_bits_msb(0b111, 3);
+        let mut z_dyn = vec![0x78, 0x01];
+        z_dyn.extend_from_slice(&bw.finish());
+        z_dyn.extend_from_slice(&adler32(&raw_dyn).to_be_bytes());
+
+        let mut png_dyn = PNG_SIGNATURE.to_vec();
+        png_dyn.extend_from_slice(&png_chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]));
+        png_dyn.extend_from_slice(&png_chunk(b"IDAT", &z_dyn));
+        png_dyn.extend_from_slice(&png_chunk(b"IEND", &[]));
+        assert_eq!(
+            decode_logo_bytes(&png_dyn, "hdist31.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![10, 20, 30, 40] }
+        );
+
+        // 2. Multi-block Fixed Huffman (BTYPE=01 x2) reusing cached fixed tables for [0, 1, 2, 3, 4].
+        let raw_fix = [0u8, 1, 2, 3, 4];
+        let mut bw2 = BitWriter::new();
+        // Block 1 (bfinal = 0, btype = 01): literals 0, 1, 2 + EOB 256.
+        bw2.write_bits(0, 1);
+        bw2.write_bits(1, 2);
+        for lit in [0u32, 1, 2] {
+            bw2.write_bits_msb(0x30 + lit, 8);
+        }
+        bw2.write_bits_msb(0, 7); // EOB 256
+                                  // Block 2 (bfinal = 1, btype = 01): literals 3, 4 + EOB 256.
+        bw2.write_bits(1, 1);
+        bw2.write_bits(1, 2);
+        for lit in [3u32, 4] {
+            bw2.write_bits_msb(0x30 + lit, 8);
+        }
+        bw2.write_bits_msb(0, 7); // EOB 256
+        let mut z_fix = vec![0x78, 0x01];
+        z_fix.extend_from_slice(&bw2.finish());
+        z_fix.extend_from_slice(&adler32(&raw_fix).to_be_bytes());
+
+        let mut png_fix = PNG_SIGNATURE.to_vec();
+        png_fix.extend_from_slice(&png_chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]));
+        png_fix.extend_from_slice(&png_chunk(b"IDAT", &z_fix));
+        png_fix.extend_from_slice(&png_chunk(b"IEND", &[]));
+        assert_eq!(
+            decode_logo_bytes(&png_fix, "fixed_multi.png")?,
+            DecodedLogo::RasterRgba { width: 1, height: 1, pixels: vec![1, 2, 3, 4] }
+        );
         Ok(())
     }
 }

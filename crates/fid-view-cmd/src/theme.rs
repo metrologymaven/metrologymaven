@@ -10,7 +10,7 @@ use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
 use fid_bus::principal::Principal;
-use fid_canon::CValue;
+use fid_canon::{to_canonical_bytes, CValue};
 use fid_overlay::status::{
     DisplayState, Palette, PaletteGuardConfig, Skin as OverlaySkin, Slot as OverlaySlot, StatusError,
     Theme as OverlayTheme,
@@ -18,13 +18,18 @@ use fid_overlay::status::{
 use fid_registry::{CommandDef, Surface};
 use fid_shell::theme::tokens::{StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot};
 use fid_shell::theme::ThemeId;
+use fid_store::privacy::{SET_TELEMETRY_CONSENT, TELEMETRY_CONSENT_KEY};
 use fid_store::settings::{
     self, list_to_value, ActivityLog, Caller, FileStore, ListValuesParams, ListedValue,
     PrincipalKind as SettingsPrincipalKind, ResetValueParams, ResetValueResult, Scope, SetValueParams, SetValueResult,
-    SettingValue, SettingsCtx, SettingsError, SettingsJournal, SettingsRegistry, LIST_VALUES, RESET_VALUE, SET_VALUE,
+    SettingValue, SettingsCtx, SettingsError, SettingsJournal, SettingsRegistry, Sources, WarningReason, LIST_VALUES,
+    MAX_VALUE_BYTES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
 };
 use fid_types::PrincipalKind as BusPrincipalKind;
 use std::collections::BTreeMap;
+use std::fs::{self, Metadata};
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Registered setting key for the active application shell theme (`REQ-VIZ.SHELL.THEME.TOKENS-003`).
@@ -341,8 +346,9 @@ impl SettingsBackend for FileSettingsBackend {
 
     fn dry_run_set_value(&self, caller: Caller, params: &SetValueParams) -> Result<SetValueResult, SettingsError> {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        validate_dry_run_change(&guard.registry, caller, &params.key, params.scope, Some(&params.value.0))?;
-        Ok(SetValueResult { key: params.key.clone(), scope: params.scope, value: params.value.clone(), previous: None })
+        let wire = validate_dry_run_change(&guard, caller, &params.key, params.scope, Some(&params.value.0))?;
+        let value = SettingValue(wire.unwrap_or_else(|| params.value.0.clone()));
+        Ok(SetValueResult { key: params.key.clone(), scope: params.scope, value, previous: None })
     }
 
     fn dry_run_reset_value(
@@ -351,34 +357,219 @@ impl SettingsBackend for FileSettingsBackend {
         params: &ResetValueParams,
     ) -> Result<ResetValueResult, SettingsError> {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        validate_dry_run_change(&guard.registry, caller, &params.key, params.scope, None)?;
+        let _ = validate_dry_run_change(&guard, caller, &params.key, params.scope, None)?;
         Ok(ResetValueResult { key: params.key.clone(), scope: params.scope, previous: None })
     }
 }
 
+/// Mirrors the exact pinned pre-commit guard order of `fid_store::settings::commands::change`
+/// (steps 1–6) without creating any files/directories, writing to `ActivityLog`, or committing
+/// to `SettingsJournal`.
 fn validate_dry_run_change(
-    registry: &SettingsRegistry,
+    state: &FileBackendState,
     caller: Caller,
     key: &str,
     scope: Scope,
     value: Option<&CValue>,
-) -> Result<(), SettingsError> {
-    let decl = registry.get(key).ok_or_else(|| SettingsError::UnknownKey(format!("no setting {key}")))?;
+) -> Result<Option<CValue>, SettingsError> {
+    // 1. Declared key (`commands.rs:534`).
+    let decl = state.registry.get(key).ok_or_else(|| SettingsError::UnknownKey(format!("no setting {key}")))?;
+
+    // 1b. Dedicated-command guard (`CORE.STO.PRIV`, `commands.rs:537-542`).
+    if key == TELEMETRY_CONSENT_KEY {
+        return Err(SettingsError::Policy(format!("{key} changes only through {SET_TELEMETRY_CONSENT}")));
+    }
+
+    // 2. Admin flag (`commands.rs:544-549`; W2 commands never run as `SET_ADMIN_VALUE`).
     if decl.admin() {
-        return Err(SettingsError::AdminSetting(format!("{key} is an admin setting")));
+        return Err(SettingsError::AdminSetting(format!(
+            "{key} is an admin setting; it changes only through {SET_ADMIN_VALUE}"
+        )));
     }
-    if caller.is_agent() && scope != Scope::Project {
-        return Err(SettingsError::Policy(format!("agents cannot change {scope}-scope values")));
+
+    // 3. Surface and principal (`commands.rs:564-571`).
+    // `FileSettingsBackend` always runs with `project: None`, so an agent has no active
+    // `agent/<client>/<n>` project branch even for `Scope::Project`.
+    if caller.is_agent() {
+        if scope != Scope::Project {
+            return Err(SettingsError::Policy(format!("agents cannot change {scope}-scope values")));
+        }
+        return Err(SettingsError::Policy("agents change project values only on their agent branch".into()));
     }
+
+    // 4. Allowed scope (`commands.rs:573-575`).
     if !decl.allows(scope) {
         return Err(SettingsError::ScopeNotAllowed(format!("{key} cannot be set in scope {scope}")));
     }
-    if let Some(v) = value {
-        let wire = settings::wire_form(v).map_err(|e| SettingsError::Validation(e.message))?;
-        settings::validate_value(decl.schema(), &wire)
-            .map_err(|e| SettingsError::Validation(format!("value fails the schema of {key} {e}")))?;
+
+    // 5. Canonical value byte cap (`MAX_VALUE_BYTES`) + wire form + schema (`commands.rs:578-587`).
+    let canonical_value = match value {
+        None => None,
+        Some(v) => {
+            let bytes = to_canonical_bytes(v)
+                .map_err(|e| SettingsError::Validation(format!("value has no canonical form ({})", e.code())))?;
+            if bytes.len() > MAX_VALUE_BYTES {
+                return Err(SettingsError::Validation(format!("value is larger than {MAX_VALUE_BYTES} bytes")));
+            }
+            let wire = settings::wire_form(v).map_err(|e| SettingsError::Validation(e.message))?;
+            settings::validate_value(decl.schema(), &wire)
+                .map_err(|e| SettingsError::Validation(format!("value fails the schema of {key} {e}")))?;
+            Some(wire)
+        }
+    };
+
+    // 6. Writable store check without mutating disk or journal (`commands.rs:588-602`).
+    match scope {
+        Scope::Project => return Err(SettingsError::ScopeNotWritable("no project is open".into())),
+        Scope::User => check_file_store_dry_run_writable(state, &state.user)?,
+        Scope::Machine => check_file_store_dry_run_writable(state, &state.machine)?,
+    }
+
+    Ok(canonical_value)
+}
+
+/// Non-mutating counterpart to `fid_store::settings::files::FileStore::check_writable`:
+/// verifies the target settings file is readable (or absent) via `fid-store`'s own read-only
+/// `settings::resolve`, then checks that the nearest existing ancestor directory is a writable
+/// directory without creating any directories or probe files.
+fn check_file_store_dry_run_writable(state: &FileBackendState, store: &FileStore) -> Result<(), SettingsError> {
+    let scope = store.scope();
+    let not_writable = |why: &str| SettingsError::ScopeNotWritable(format!("{scope} settings file: {why}"));
+
+    // 6a. Exact `FileStore::load().unreadable` parity via read-only `settings::resolve`
+    // (`resolve.rs:116-131`, `files.rs:114-126`): catches corrupt JSON, bad format, > 1 MiB,
+    // > 64 nesting, > 4096 keys, duplicate keys, 0o000 file permissions, or directory at path.
+    let sources = Sources { project: None, user: &state.user, machine: &state.machine };
+    let (_, warnings) = settings::resolve(&state.registry, &sources, |_| false);
+    if warnings.iter().any(|w| w.scope == scope && w.key.is_none() && w.reason == WarningReason::Unreadable) {
+        return Err(not_writable("the file is unreadable; repair or remove it by hand"));
+    }
+
+    // 6b. Parent path existence & nearest existing directory ancestor check (`files.rs:139-155`).
+    let dir = store.path().parent().ok_or_else(|| not_writable("no parent directory"))?;
+    if dir.as_os_str().is_empty() {
+        return Err(not_writable("cannot create the directory (empty parent path)"));
+    }
+
+    let mut cur = dir;
+    let ancestor_meta = loop {
+        match fs::symlink_metadata(cur) {
+            Ok(_) => match fs::metadata(cur) {
+                Ok(meta) if meta.is_dir() => break meta,
+                Ok(_) => return Err(not_writable("parent path is not a directory")),
+                Err(e) => return Err(not_writable(&format!("cannot access parent directory ({})", e.kind()))),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match cur.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => cur = parent,
+                Some(_) if cur != Path::new(".") => cur = Path::new("."),
+                _ => return Err(not_writable("no existing parent directory")),
+            },
+            Err(e) => return Err(not_writable(&format!("cannot access parent directory ({})", e.kind()))),
+        }
+    };
+
+    if !dir_is_writable_without_mutation(cur, &ancestor_meta, dir, store.path()) {
+        return Err(not_writable("cannot write (permission denied)"));
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+struct ProcessUnixCreds {
+    fsuid: u32,
+    fsgid: u32,
+    groups: Vec<u32>,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_process_creds() -> Option<ProcessUnixCreds> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let mut fsuid = None;
+    let mut fsgid = None;
+    let mut groups = Vec::new();
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let mut fields = rest.split_whitespace();
+            let _real = fields.next();
+            let eff = fields.next().and_then(|s| s.parse::<u32>().ok());
+            let _saved = fields.next();
+            let fs_id = fields.next().and_then(|s| s.parse::<u32>().ok());
+            fsuid = fs_id.or(eff);
+        } else if let Some(rest) = line.strip_prefix("Gid:") {
+            let mut fields = rest.split_whitespace();
+            let _real = fields.next();
+            let eff = fields.next().and_then(|s| s.parse::<u32>().ok());
+            let _saved = fields.next();
+            let fs_id = fields.next().and_then(|s| s.parse::<u32>().ok());
+            fsgid = fs_id.or(eff);
+        } else if let Some(rest) = line.strip_prefix("Groups:") {
+            for tok in rest.split_whitespace() {
+                if let Ok(g) = tok.parse::<u32>() {
+                    groups.push(g);
+                }
+            }
+        }
+    }
+    Some(ProcessUnixCreds { fsuid: fsuid?, fsgid: fsgid?, groups })
+}
+
+#[cfg(target_os = "linux")]
+fn dir_is_writable_without_mutation(
+    ancestor: &Path,
+    ancestor_meta: &Metadata,
+    parent_dir: &Path,
+    target_path: &Path,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Some(creds) = parse_linux_process_creds() else {
+        return !ancestor_meta.permissions().readonly();
+    };
+    if creds.fsuid == 0 {
+        return true;
+    }
+    let mode = ancestor_meta.mode();
+    let dir_uid = ancestor_meta.uid();
+    let dir_gid = ancestor_meta.gid();
+    let can_write_dir = if creds.fsuid == dir_uid {
+        (mode & 0o300) == 0o300
+    } else if creds.fsgid == dir_gid || creds.groups.contains(&dir_gid) {
+        (mode & 0o030) == 0o030
+    } else {
+        (mode & 0o003) == 0o003
+    };
+    if !can_write_dir {
+        return false;
+    }
+    // In a sticky directory (e.g. /tmp, mode 0o1777), atomic rename over an existing file
+    // requires owning either the existing file or the directory.
+    if (mode & 0o1000) != 0 && ancestor == parent_dir {
+        if let Ok(file_meta) = fs::symlink_metadata(target_path) {
+            if creds.fsuid != dir_uid && creds.fsuid != file_meta.uid() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn dir_is_writable_without_mutation(
+    _ancestor: &Path,
+    ancestor_meta: &Metadata,
+    _parent_dir: &Path,
+    _target_path: &Path,
+) -> bool {
+    !ancestor_meta.permissions().readonly()
+}
+
+#[cfg(not(unix))]
+fn dir_is_writable_without_mutation(
+    _ancestor: &Path,
+    _ancestor_meta: &Metadata,
+    _parent_dir: &Path,
+    _target_path: &Path,
+) -> bool {
+    true
 }
 
 struct ListValuesHandler {
@@ -591,5 +782,238 @@ mod tests {
         assert_eq!(decls[0].default, r#""system""#);
         assert_eq!(decls[0].scopes, &[Scope::User, Scope::Machine]);
         assert!(!decls[0].admin);
+    }
+
+    fid_store::fid_settings! {
+        fn unit_test_project_settings;
+        {
+            key: "test.dry_run_project_note",
+            owner: "test",
+            schema: r#"{"type": "string"}"#,
+            default: r#""""#,
+            scopes: [Project, User],
+            admin: false,
+        }
+    }
+
+    struct DummyJournal;
+    impl SettingsJournal for DummyJournal {
+        fn commit(
+            &self,
+            _target: &fid_store::settings::JournalTarget,
+            _entry: &fid_store::settings::ChangeEntry,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct DummyLog;
+    impl ActivityLog for DummyLog {
+        fn warn(&self, _w: &fid_store::settings::SettingWarning) {}
+    }
+
+    struct UnitTempDir(std::path::PathBuf);
+    impl Drop for UnitTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn validate_dry_run_change_matches_fid_store_guard_order_and_limits() -> Result<(), String> {
+        let mut sources: Vec<fid_registry_build::SettingsSource> = fid_registry_build::SETTINGS_SOURCES.to_vec();
+        sources.push(fid_registry_build::SettingsSource { krate: "fid-view-cmd", settings: shell_theme_settings });
+        sources.push(fid_registry_build::SettingsSource {
+            krate: "fid-view-cmd-unit",
+            settings: unit_test_project_settings,
+        });
+        let cat = fid_registry_build::workspace_catalogue().map_err(|e| format!("catalogue: {e}"))?;
+        let registry = fid_registry_build::settings(&sources, &cat).map_err(|e| format!("registry: {e}"))?;
+
+        let base = std::env::temp_dir().join(format!("fid-view-cmd-dryrun-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("user")).map_err(|e| format!("mkdir user: {e}"))?;
+        let _guard = UnitTempDir(base.clone());
+
+        let user_path = base.join("user").join("settings.json");
+        let blocker = base.join("machine_file_blocker");
+        fs::write(&blocker, b"not-a-dir").map_err(|e| format!("write blocker: {e}"))?;
+        let machine_path = blocker.join("settings.json");
+
+        let user_store = FileStore::new(Scope::User, user_path.clone()).map_err(|e| e.to_string())?;
+        let machine_store = FileStore::new(Scope::Machine, machine_path).map_err(|e| e.to_string())?;
+        let backend =
+            FileSettingsBackend::new(registry, user_store, machine_store, Box::new(DummyJournal), Box::new(DummyLog));
+
+        let human = Caller { kind: SettingsPrincipalKind::Human, surface: Surface::Gui };
+        let agent = Caller { kind: SettingsPrincipalKind::Agent, surface: Surface::Mcp };
+
+        // 1. UnknownKey.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: "no.such.setting".into(),
+                    scope: Scope::User,
+                    value: SettingValue(CValue::Str("x".into())),
+                },
+            ),
+            Err(SettingsError::UnknownKey(_))
+        ));
+
+        // 1b. Dedicated telemetry consent guard.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: TELEMETRY_CONSENT_KEY.into(),
+                    scope: Scope::User,
+                    value: SettingValue(CValue::Bool(true)),
+                },
+            ),
+            Err(SettingsError::Policy(_))
+        ));
+        assert!(matches!(
+            backend.dry_run_reset_value(
+                human,
+                &ResetValueParams { key: TELEMETRY_CONSENT_KEY.into(), scope: Scope::User },
+            ),
+            Err(SettingsError::Policy(_))
+        ));
+
+        // 2. AdminSetting takes precedence even for an agent caller.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                agent,
+                &SetValueParams {
+                    key: "bus.fs_roots".into(),
+                    scope: Scope::Machine,
+                    value: SettingValue(CValue::Arr(Vec::new())),
+                },
+            ),
+            Err(SettingsError::AdminSetting(_))
+        ));
+
+        // 3. Agent policy (non-project AND project without active agent branch) precedes ScopeNotAllowed.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                agent,
+                &SetValueParams {
+                    key: THEME_SETTING_KEY.into(),
+                    scope: Scope::User,
+                    value: theme_setting_cvalue("dark"),
+                },
+            ),
+            Err(SettingsError::Policy(_))
+        ));
+        assert!(matches!(
+            backend.dry_run_set_value(
+                agent,
+                &SetValueParams {
+                    key: THEME_SETTING_KEY.into(),
+                    scope: Scope::Project,
+                    value: theme_setting_cvalue("dark"),
+                },
+            ),
+            Err(SettingsError::Policy(_))
+        ));
+
+        // 4. ScopeNotAllowed for human on viz.shell.theme project scope.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: THEME_SETTING_KEY.into(),
+                    scope: Scope::Project,
+                    value: theme_setting_cvalue("dark"),
+                },
+            ),
+            Err(SettingsError::ScopeNotAllowed(_))
+        ));
+
+        // 5. Non-finite canonical form, MAX_VALUE_BYTES overflow, and schema mismatch -> Validation.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: "test.dry_run_project_note".into(),
+                    scope: Scope::User,
+                    value: SettingValue(CValue::Num(f64::NAN)),
+                },
+            ),
+            Err(SettingsError::Validation(_))
+        ));
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: "test.dry_run_project_note".into(),
+                    scope: Scope::User,
+                    value: SettingValue(CValue::Str("a".repeat(MAX_VALUE_BYTES - 1))),
+                },
+            ),
+            Err(SettingsError::Validation(_))
+        ));
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: THEME_SETTING_KEY.into(),
+                    scope: Scope::User,
+                    value: theme_setting_cvalue("neon"),
+                },
+            ),
+            Err(SettingsError::Validation(_))
+        ));
+
+        // Exact MAX_VALUE_BYTES (65534 chars + 2 quotes = 65536 bytes) succeeds without touching disk.
+        backend
+            .dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: "test.dry_run_project_note".into(),
+                    scope: Scope::User,
+                    value: SettingValue(CValue::Str("a".repeat(MAX_VALUE_BYTES - 2))),
+                },
+            )
+            .map_err(|e| format!("exact MAX_VALUE_BYTES failed: {e}"))?;
+        assert!(!user_path.exists());
+
+        // 6. ScopeNotWritable: no project open, non-directory parent, and unreadable corrupt file.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: "test.dry_run_project_note".into(),
+                    scope: Scope::Project,
+                    value: SettingValue(CValue::Str("ok".into())),
+                },
+            ),
+            Err(SettingsError::ScopeNotWritable(_))
+        ));
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: THEME_SETTING_KEY.into(),
+                    scope: Scope::Machine,
+                    value: theme_setting_cvalue("dark"),
+                },
+            ),
+            Err(SettingsError::ScopeNotWritable(_))
+        ));
+        fs::write(&user_path, b"{not json").map_err(|e| format!("write corrupt user: {e}"))?;
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: THEME_SETTING_KEY.into(),
+                    scope: Scope::User,
+                    value: theme_setting_cvalue("dark"),
+                },
+            ),
+            Err(SettingsError::ScopeNotWritable(_))
+        ));
+        Ok(())
     }
 }

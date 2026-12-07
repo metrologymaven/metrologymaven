@@ -350,13 +350,26 @@ fn ac3_negative_logos_oversized_corrupt_hostile_svg_and_path_traversal_fail_clos
     assert_eq!(rt.active_tokens().unwrap(), &before);
     assert_eq!(rt.theme_epoch(), before_epoch);
 
-    // 2. Hostile SVG with <script>, <!DOCTYPE>, external URI, or protocol-relative // -> InvalidAsset.
+    // 2. Hostile SVG with <script>, <!DOCTYPE>, external URI, protocol-relative //, <style>,
+    //    comment smuggling, CSS escapes, external url(), or SMIL <animate> -> InvalidAsset.
     for (tag, payload) in [
         ("script", br#"<svg viewBox="0 0 16 16"><script>alert(1)</script></svg>"#.as_slice()),
         ("doctype", br#"<!DOCTYPE svg><svg viewBox="0 0 16 16"/>"#.as_slice()),
         ("entity", br#"<!ENTITY x "1"><svg viewBox="0 0 16 16"/>"#.as_slice()),
         ("proto_rel", br#"<svg viewBox="0 0 16 16"><image href="//evil.example/x.png"/></svg>"#.as_slice()),
         ("truncated_png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".as_slice()),
+        (
+            "style_elem",
+            br##"<svg viewBox="0 0 16 16"><style>@import url(https://evil.invalid/x.css);</style></svg>"##.as_slice(),
+        ),
+        ("comment_smuggle", br##"<!--><script>alert(1)</script><!--><svg viewBox="0 0 16 16"/>"##.as_slice()),
+        (
+            "css_escape",
+            br##"<svg viewBox="0 0 16 16"><rect style="fill: url('https:\2f\2fevil.invalid/x.svg#a')"/></svg>"##
+                .as_slice(),
+        ),
+        ("relative_url", br##"<svg viewBox="0 0 16 16"><rect fill="url(external.svg#g)"/></svg>"##.as_slice()),
+        ("animate_tag", br##"<svg viewBox="0 0 16 16"><animate attributeName="x"/></svg>"##.as_slice()),
     ] {
         let skin = RawSkin::parse_json(
             br##"{"format":"fid-shell-skin@1","tokens":{"sem.brand.accent":"#6a1b9a"}}"##,
@@ -531,6 +544,450 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
             fs::copy(&src_path, &dst_path).unwrap();
         }
     }
+}
+
+// ------------------------------------------------------------------ Iteration 2 Hardening Regression Tests
+
+#[test]
+fn missing_theme_and_density_bindings_fail_closed_to_bundled_fallback() {
+    let fx = theme_fixtures_dir();
+    let tmp = TempDirGuard::new("missing-bindings");
+
+    // 08a: delete `sem.text.primary` from `tokens/themes/dark.json`.
+    let d_dark = tmp.path().join("pkg-missing-dark");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_dark);
+    let dark_path = d_dark.join("tokens/themes/dark.json");
+    let dark_text = fs::read_to_string(&dark_path).unwrap();
+    let pruned_dark: String =
+        dark_text.lines().filter(|l| !l.contains("\"sem.text.primary\"")).collect::<Vec<_>>().join("\n");
+    fs::write(&dark_path, pruned_dark).unwrap();
+    let rt_dark = ThemeRuntime::load_or_fallback(Some(&d_dark), ThemeSetting::Dark, ThemeId::Light);
+    assert!(rt_dark.is_fallback());
+    assert!(
+        rt_dark.diagnostics().iter().any(|d| d.code == "UnresolvedAlias"
+            && d.detail.contains("sem.text.primary")
+            && d.detail.contains("themes/dark.json")),
+        "expected missing dark binding diagnostic, got {:?}",
+        rt_dark.diagnostics()
+    );
+
+    // 08b: empty `tokens/themes/floor.json` bindings.
+    let d_floor = tmp.path().join("pkg-empty-floor");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_floor);
+    fs::write(
+        d_floor.join("tokens/themes/floor.json"),
+        r#"{"bindings":{},"format":"fid-design-theme@1","theme":"floor"}"#,
+    )
+    .unwrap();
+    let rt_floor = ThemeRuntime::load_or_fallback(Some(&d_floor), ThemeSetting::ShopFloor, ThemeId::Light);
+    assert!(rt_floor.is_fallback());
+    assert!(
+        rt_floor.diagnostics().iter().any(|d| d.detail.contains("themes/floor.json")),
+        "expected themes/floor.json diagnostic, got {:?}",
+        rt_floor.diagnostics()
+    );
+
+    // 08d: empty `tokens/density/compact.json` bindings.
+    let d_compact = tmp.path().join("pkg-empty-compact");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_compact);
+    fs::write(
+        d_compact.join("tokens/density/compact.json"),
+        r#"{"bindings":{},"density":"compact","format":"fid-design-density@1","target_min":{"dark":"28px","floor":"44px","hc":"28px","light":"28px"}}"#,
+    )
+    .unwrap();
+    let rt_compact = ThemeRuntime::load_or_fallback(Some(&d_compact), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_compact.is_fallback());
+    assert!(
+        rt_compact
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "PackageInvalid" && d.subject.contains("density/compact.json")),
+        "expected PackageInvalid for density/compact.json, got {:?}",
+        rt_compact.diagnostics()
+    );
+}
+
+#[test]
+fn multihop_broken_alias_names_leaf_missing_alias_cycle_and_depth_limit() {
+    let fx = theme_fixtures_dir();
+    let tmp = TempDirGuard::new("multihop-alias");
+
+    // 1. Break `sem.brand.accent` (consumed by `comp.button.bg.primary`) -> names `prim.color.ghost.999`.
+    let d_brand = tmp.path().join("pkg-ghost-brand");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_brand);
+    let sem_path = d_brand.join("tokens/semantic/color.tokens.json");
+    let sem_orig = fs::read_to_string(&sem_path).unwrap();
+    let broken_brand = sem_orig.replacen("\"{prim.color.cobalt.600}\"", "\"{prim.color.ghost.999}\"", 1);
+    assert_ne!(broken_brand, sem_orig);
+    fs::write(&sem_path, broken_brand).unwrap();
+    let rt_brand = ThemeRuntime::load_or_fallback(Some(&d_brand), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_brand.is_fallback());
+    assert!(
+        rt_brand.diagnostics().iter().any(|d| d.code == "UnresolvedAlias"
+            && d.detail.contains("prim.color.ghost.999")
+            && d.detail.contains("sem.brand.accent")),
+        "expected direct-owner UnresolvedAlias naming prim.color.ghost.999 and sem.brand.accent, got {:?}",
+        rt_brand.diagnostics()
+    );
+
+    // 2. Break `sem.text.secondary` (consumed by `comp.table.fg.header`) -> names `prim.color.ghost.999`.
+    let d_sec = tmp.path().join("pkg-ghost-sec");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_sec);
+    let sec_path = d_sec.join("tokens/semantic/color.tokens.json");
+    let broken_sec = sem_orig.replacen("\"{prim.color.slate.900}\"", "\"{prim.color.ghost.999}\"", 1);
+    assert_ne!(broken_sec, sem_orig);
+    fs::write(&sec_path, broken_sec).unwrap();
+    let rt_sec = ThemeRuntime::load_or_fallback(Some(&d_sec), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_sec.is_fallback());
+    assert!(
+        rt_sec.diagnostics().iter().any(|d| d.code == "UnresolvedAlias"
+            && d.detail.contains("prim.color.ghost.999")
+            && d.detail.contains("sem.text.secondary")),
+        "expected direct-owner UnresolvedAlias naming prim.color.ghost.999 and sem.text.secondary, got {:?}",
+        rt_sec.diagnostics()
+    );
+
+    // 3. 17-hop alias chain in DTCG `tokens/semantic/color.tokens.json` -> diagnostic names "more than 16 alias hops".
+    let d_hops = tmp.path().join("pkg-17-hops");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_hops);
+    let hops_path = d_hops.join("tokens/semantic/color.tokens.json");
+    let mut val = fid_canon::parse_with_limits(sem_orig.as_bytes(), 1024 * 1024, 32).unwrap();
+    let chain = [
+        ("agent", "accent"),
+        ("agent", "surface"),
+        ("agent", "text"),
+        ("border", "strong"),
+        ("border", "subtle"),
+        ("brand", "accent"),
+        ("brand", "accent-hover"),
+        ("brand", "on-accent"),
+        ("brand", "subtle"),
+        ("focus", "ring"),
+        ("surface", "base"),
+        ("surface", "inverse"),
+        ("surface", "raised"),
+        ("surface", "sunken"),
+        ("text", "inverse"),
+        ("text", "link"),
+        ("text", "muted"),
+        ("text", "primary"),
+    ];
+    if let CValue::Obj(ref mut root) = val {
+        if let Some(CValue::Obj(ref mut sem)) = root.get_mut("sem") {
+            for pair in chain.windows(2) {
+                let (g, k) = pair[0];
+                let (ng, nk) = pair[1];
+                if let Some(CValue::Obj(ref mut group)) = sem.get_mut(g) {
+                    if let Some(CValue::Obj(ref mut leaf)) = group.get_mut(k) {
+                        leaf.insert("$value".to_string(), CValue::Str(format!("{{sem.{ng}.{nk}}}")));
+                    }
+                }
+            }
+        }
+    }
+    fs::write(&hops_path, fid_canon::to_canonical_bytes(&val).unwrap()).unwrap();
+    let rt_hops = ThemeRuntime::load_or_fallback(Some(&d_hops), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_hops.is_fallback());
+    assert!(
+        rt_hops
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == "UnresolvedAlias" && d.detail.contains("more than 16 alias hops")),
+        "expected 16-hop depth diagnostic, got {:?}",
+        rt_hops.diagnostics()
+    );
+}
+
+#[test]
+fn tampered_brand_tier_and_display_font_brand_skin_end_to_end() {
+    let fx = theme_fixtures_dir();
+    let tmp = TempDirGuard::new("brand-tier-e2e");
+
+    // 1. Tampered `brand-tier.json` including `sem.text.value.claimed` -> PackageInvalid fallback.
+    let d_claimed = tmp.path().join("pkg-claimed");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_claimed);
+    fs::write(
+        d_claimed.join("tokens/brand-tier.json"),
+        r#"{"format":"fid-design-brand-tier@1","tokens":["sem.brand.accent","sem.text.value.claimed"]}"#,
+    )
+    .unwrap();
+    let rt_claimed = ThemeRuntime::load_or_fallback(Some(&d_claimed), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_claimed.is_fallback());
+    assert!(rt_claimed.diagnostics().iter().any(|d| d.code == "PackageInvalid"));
+
+    // 2. Tampered `brand-tier.json` listing 13 tokens -> PackageInvalid fallback.
+    let d_13 = tmp.path().join("pkg-13");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_13);
+    fs::write(
+        d_13.join("tokens/brand-tier.json"),
+        r#"{"format":"fid-design-brand-tier@1","tokens":["sem.brand.t0","sem.brand.t1","sem.brand.t2","sem.brand.t3","sem.brand.t4","sem.brand.t5","sem.brand.t6","sem.brand.t7","sem.brand.t8","sem.brand.t9","sem.brand.t10","sem.brand.t11","sem.brand.t12"]}"#,
+    )
+    .unwrap();
+    let rt_13 = ThemeRuntime::load_or_fallback(Some(&d_13), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_13.is_fallback());
+    assert!(rt_13.diagnostics().iter().any(|d| d.code == "PackageInvalid"));
+
+    // 3. Valid `type.family.display` in `brand-tier.json` + brand skin override updates only display font across all 4 themes.
+    let d_disp = tmp.path().join("pkg-display");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_disp);
+    fs::write(
+        d_disp.join("tokens/brand-tier.json"),
+        r#"{"format":"fid-design-brand-tier@1","tokens":["sem.brand.accent","sem.brand.accent-hover","sem.brand.on-accent","sem.brand.subtle","type.family.display"]}"#,
+    )
+    .unwrap();
+    let mut rt_disp = ThemeRuntime::load_or_fallback(Some(&d_disp), ThemeSetting::Light, ThemeId::Light);
+    assert!(!rt_disp.is_fallback(), "display brand-tier package failed: {:?}", rt_disp.diagnostics());
+    let before_all: BTreeMap<ThemeId, _> =
+        ThemeId::ALL.into_iter().map(|id| (id, rt_disp.tokens_for(id).unwrap().clone())).collect();
+    let guard = rt_disp.package().locked_status_guard();
+    let disp_skin = RawSkin::parse_json(
+        br#"{"format":"fid-shell-skin@1","name":"display-brand","tokens":{"type.family.display":"Acme Display"}}"#,
+        None,
+        "display-skin",
+    )
+    .unwrap();
+    rt_disp.apply_skin(&disp_skin, &guard).expect("apply display font brand skin");
+    for id in ThemeId::ALL {
+        let before = &before_all[&id];
+        let after = rt_disp.tokens_for(id).unwrap();
+        assert_eq!(after.type_scale.get("type.family.display").unwrap().font_family, "Acme Display");
+        assert_eq!(after.color, before.color);
+        assert_eq!(after.all_bindings, before.all_bindings);
+        assert_eq!(after.type_scale.len(), before.type_scale.len());
+        for (role, tok) in &before.type_scale {
+            if role != "type.family.display" {
+                assert_eq!(after.type_scale.get(role), Some(tok), "non-display role {role} changed in {id:?}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_containment_rejects_pkg_root_dtcg_and_dangling_companions() {
+    use std::os::unix::fs::symlink;
+
+    let fx = theme_fixtures_dir();
+    let tmp = TempDirGuard::new("symlink-containment");
+
+    // 02c: symlinked package root -> PackageInvalid naming "symbolic link".
+    let pkg_link = tmp.path().join("pkg-link");
+    symlink(fx.join("pkg-ok"), &pkg_link).unwrap();
+    let rt_root = ThemeRuntime::load_or_fallback(Some(&pkg_link), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_root.is_fallback());
+    assert!(
+        rt_root.diagnostics().iter().any(|d| d.code == "PackageInvalid" && d.detail.contains("symbolic link")),
+        "expected symlink root PackageInvalid, got {:?}",
+        rt_root.diagnostics()
+    );
+
+    // 02b: symlinked DTCG `.tokens.json` -> PackageInvalid naming "symbolic link" (NOT UnresolvedAlias / names.json).
+    let d_dtcg = tmp.path().join("pkg-dtcg-symlink");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_dtcg);
+    let ext_copy = tmp.path().join("external-color.tokens.json");
+    let color_path = d_dtcg.join("tokens/primitive/color.tokens.json");
+    fs::copy(&color_path, &ext_copy).unwrap();
+    fs::remove_file(&color_path).unwrap();
+    symlink(&ext_copy, &color_path).unwrap();
+    let rt_dtcg = ThemeRuntime::load_or_fallback(Some(&d_dtcg), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_dtcg.is_fallback());
+    assert!(
+        rt_dtcg.diagnostics().iter().any(|d| d.code == "PackageInvalid"
+            && d.detail.contains("symbolic link")
+            && !d.detail.contains("names.json")),
+        "expected symlink PackageInvalid ahead of names.json/alias cascades, got {:?}",
+        rt_dtcg.diagnostics()
+    );
+
+    // Dangling symlink at optional `tokens/palettes/catalogue.json`.
+    let d_cat = tmp.path().join("pkg-dangling-cat");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_cat);
+    let cat_path = d_cat.join("tokens/palettes/catalogue.json");
+    fs::remove_file(&cat_path).unwrap();
+    symlink(tmp.path().join("nonexistent/catalogue.json"), &cat_path).unwrap();
+    let rt_cat = ThemeRuntime::load_or_fallback(Some(&d_cat), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_cat.is_fallback());
+    assert!(
+        rt_cat.diagnostics().iter().any(|d| d.code == "PackageInvalid" && d.detail.contains("symbolic link")),
+        "expected dangling catalogue symlink PackageInvalid, got {:?}",
+        rt_cat.diagnostics()
+    );
+
+    // Dangling symlink at optional `tokens/density/compact.json`.
+    let d_comp = tmp.path().join("pkg-dangling-compact");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_comp);
+    let comp_path = d_comp.join("tokens/density/compact.json");
+    fs::remove_file(&comp_path).unwrap();
+    symlink(tmp.path().join("nonexistent/compact.json"), &comp_path).unwrap();
+    let rt_comp = ThemeRuntime::load_or_fallback(Some(&d_comp), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_comp.is_fallback());
+    assert!(
+        rt_comp.diagnostics().iter().any(|d| d.code == "PackageInvalid" && d.detail.contains("symbolic link")),
+        "expected dangling compact symlink PackageInvalid, got {:?}",
+        rt_comp.diagnostics()
+    );
+
+    // Dangling symlink at intermediate optional `tokens/palettes` directory.
+    let d_pal_dir = tmp.path().join("pkg-dangling-palettes-dir");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_pal_dir);
+    let pal_dir = d_pal_dir.join("tokens/palettes");
+    fs::remove_dir_all(&pal_dir).unwrap();
+    symlink(tmp.path().join("nonexistent/palettes"), &pal_dir).unwrap();
+    let rt_pal = ThemeRuntime::load_or_fallback(Some(&d_pal_dir), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_pal.is_fallback());
+    assert!(
+        rt_pal.diagnostics().iter().any(|d| d.code == "PackageInvalid" && d.detail.contains("symbolic link")),
+        "expected dangling palettes dir symlink PackageInvalid, got {:?}",
+        rt_pal.diagnostics()
+    );
+}
+
+#[test]
+fn negative_and_overflow_dimensions_fail_closed_while_signed_shadow_offsets_work() {
+    let fx = theme_fixtures_dir();
+    let tmp = TempDirGuard::new("dim-bounds");
+
+    // 1. Overflowing `type.body.light.fontSize` ("3.4e38pt") -> PackageInvalid fallback.
+    let d_font = tmp.path().join("pkg-overflow-font");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_font);
+    let type_path = d_font.join("tokens/type.tokens.json");
+    let type_json = fs::read_to_string(&type_path).unwrap();
+    let bad_font = type_json.replacen("\"fontSize\": \"15px\"", "\"fontSize\": \"3.4e38pt\"", 1);
+    assert_ne!(bad_font, type_json);
+    fs::write(&type_path, bad_font).unwrap();
+    let rt_font = ThemeRuntime::load_or_fallback(Some(&d_font), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_font.is_fallback());
+    assert!(rt_font.diagnostics().iter().any(|d| d.code == "PackageInvalid"));
+
+    // 2. Negative `prim.space.1` ("-4px") -> PackageInvalid fallback.
+    let d_space = tmp.path().join("pkg-neg-space");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_space);
+    let space_path = d_space.join("tokens/space.tokens.json");
+    let space_json = fs::read_to_string(&space_path).unwrap();
+    let bad_space = space_json.replacen("\"$value\": \"4px\"", "\"$value\": \"-4px\"", 1);
+    assert_ne!(bad_space, space_json);
+    fs::write(&space_path, bad_space).unwrap();
+    let rt_space = ThemeRuntime::load_or_fallback(Some(&d_space), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_space.is_fallback());
+    assert!(rt_space.diagnostics().iter().any(|d| d.code == "PackageInvalid"));
+
+    // 3. Negative `elev.1.blur` ("-2px") -> PackageInvalid fallback.
+    let d_blur = tmp.path().join("pkg-neg-blur");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_blur);
+    let elev_path = d_blur.join("tokens/elevation.tokens.json");
+    let elev_json = fs::read_to_string(&elev_path).unwrap();
+    let bad_blur = elev_json.replacen("\"blur\": \"3px\"", "\"blur\": \"-2px\"", 1);
+    assert_ne!(bad_blur, elev_json);
+    fs::write(&elev_path, bad_blur).unwrap();
+    let rt_blur = ThemeRuntime::load_or_fallback(Some(&d_blur), ThemeSetting::Light, ThemeId::Light);
+    assert!(rt_blur.is_fallback());
+    assert!(rt_blur.diagnostics().iter().any(|d| d.code == "PackageInvalid"));
+
+    // 4. Signed negative `elev.1.{offsetX, offsetY, spread}` -> loads cleanly with exact (-1.0, -2.0, -1.0).
+    let d_signed = tmp.path().join("pkg-signed-shadow");
+    copy_dir_recursive(&fx.join("pkg-ok"), &d_signed);
+    let signed_elev_path = d_signed.join("tokens/elevation.tokens.json");
+    let mut elev_val = fid_canon::parse_with_limits(elev_json.as_bytes(), 1024 * 1024, 32).unwrap();
+    if let CValue::Obj(ref mut root) = elev_val {
+        if let Some(CValue::Obj(ref mut elev)) = root.get_mut("elev") {
+            if let Some(CValue::Obj(ref mut e1)) = elev.get_mut("1") {
+                if let Some(CValue::Obj(ref mut val_obj)) = e1.get_mut("$value") {
+                    val_obj.insert("offsetX".to_string(), CValue::Str("-1px".to_string()));
+                    val_obj.insert("offsetY".to_string(), CValue::Str("-2px".to_string()));
+                    val_obj.insert("spread".to_string(), CValue::Str("-1px".to_string()));
+                }
+            }
+        }
+    }
+    fs::write(&signed_elev_path, fid_canon::to_canonical_bytes(&elev_val).unwrap()).unwrap();
+    let rt_signed = ThemeRuntime::load_or_fallback(Some(&d_signed), ThemeSetting::Light, ThemeId::Light);
+    assert!(!rt_signed.is_fallback(), "signed shadow offsets must be accepted: {:?}", rt_signed.diagnostics());
+    let e1 = rt_signed.active_tokens().unwrap().elevation.get("elev.1").unwrap();
+    assert_eq!((e1.offset_x_px, e1.offset_y_px, e1.spread_px), (-1.0, -2.0, -1.0));
+}
+
+#[test]
+fn set_theme_via_bus_reconciles_effective_setting_under_scope_precedence() {
+    use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+    use fid_shell::ShellBus;
+    use fid_surface::Outcome;
+    use fid_types::Digest;
+
+    struct MockSettingsPort {
+        user: Option<String>,
+        machine: Option<String>,
+    }
+
+    impl BusPort for MockSettingsPort {
+        fn channel(&self) -> ChannelInfo {
+            ChannelInfo { kind: PortKind::Cli, identity: "user:mock".to_string(), session: "mock-1".to_string() }
+        }
+        fn principal_kind(&self) -> PrincipalKind {
+            PrincipalKind::Human
+        }
+        fn confirm_human(&mut self) -> Result<(), ApiError> {
+            Ok(())
+        }
+        fn call(&mut self, call: &BusCall) -> ApiReply {
+            match call.command.as_str() {
+                "settings.set_value@1" => {
+                    if let CValue::Obj(obj) = &call.params {
+                        let scope = match obj.get("scope") {
+                            Some(CValue::Str(s)) => s.as_str(),
+                            _ => "",
+                        };
+                        let val = match obj.get("value") {
+                            Some(CValue::Str(s)) => s.clone(),
+                            _ => String::new(),
+                        };
+                        match scope {
+                            "user" => self.user = Some(val),
+                            "machine" => self.machine = Some(val),
+                            _ => {}
+                        }
+                    }
+                    ApiReply::Committed { entry: Digest::from_bytes([0x55; 32]), result: Some(CValue::Null) }
+                }
+                "settings.list_values@1" => {
+                    let effective =
+                        self.user.clone().or_else(|| self.machine.clone()).unwrap_or_else(|| "system".to_string());
+                    let mut row = BTreeMap::new();
+                    row.insert("key".to_string(), CValue::Str(ThemeSetting::KEY.to_string()));
+                    row.insert("value".to_string(), CValue::Str(effective));
+                    ApiReply::Computed { result: Some(CValue::Arr(vec![CValue::Obj(row)])) }
+                }
+                _ => ApiReply::Computed { result: Some(CValue::Null) },
+            }
+        }
+    }
+
+    let fx = theme_fixtures_dir();
+    let mut rt = ThemeRuntime::load_or_fallback(Some(&fx.join("pkg-ok")), ThemeSetting::System, ThemeId::Light);
+    let mut bus = ShellBus::new(Box::new(MockSettingsPort { user: None, machine: None }));
+
+    // (a) Committing "machine" = Dark with "user" unset activates Dark and bumps epoch +1.
+    let e0 = rt.theme_epoch();
+    let env1 = rt.set_theme_via_bus(&mut bus, "machine", ThemeSetting::Dark).expect("machine set");
+    assert_eq!(env1.outcome, Outcome::Committed);
+    assert_eq!(rt.setting(), ThemeSetting::Dark);
+    assert_eq!(rt.active_theme(), ThemeId::Dark);
+    assert_eq!(rt.theme_epoch(), e0 + 1);
+
+    // (b) Committing "user" = HighContrast switches to Hc and bumps epoch +1.
+    let e1 = rt.theme_epoch();
+    let env2 = rt.set_theme_via_bus(&mut bus, "user", ThemeSetting::HighContrast).expect("user set");
+    assert_eq!(env2.outcome, Outcome::Committed);
+    assert_eq!(rt.setting(), ThemeSetting::HighContrast);
+    assert_eq!(rt.active_theme(), ThemeId::Hc);
+    assert_eq!(rt.theme_epoch(), e1 + 1);
+
+    // (c) Committing "machine" = Light while "user" = HighContrast commits but leaves setting/theme/epoch unchanged.
+    let e2 = rt.theme_epoch();
+    let env3 = rt.set_theme_via_bus(&mut bus, "machine", ThemeSetting::Light).expect("shadowed machine set");
+    assert_eq!(env3.outcome, Outcome::Committed);
+    assert_eq!(rt.setting(), ThemeSetting::HighContrast);
+    assert_eq!(rt.active_theme(), ThemeId::Hc);
+    assert_eq!(rt.theme_epoch(), e2, "shadowed machine write must not bump theme_epoch");
 }
 
 // ------------------------------------------------------------------ Performance budget (< 20 ms load + resolve)

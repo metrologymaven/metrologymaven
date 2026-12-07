@@ -37,6 +37,10 @@ pub const OVERLAY_STATUS_SKIN_FORMAT: &str = "status-skin@1";
 pub const SETTINGS_LIST_VALUES_CMD: &str = "settings.list_values@1";
 /// Settings mutation command ID (`CORE.STO.SET`, `W2`).
 pub const SETTINGS_SET_VALUE_CMD: &str = "settings.set_value@1";
+/// Maximum number of token names allowed in `tokens/brand-tier.json` (`REQ-UX.TOKENS.COLOR-005`).
+pub const MAX_BRAND_TIER_TOKENS: usize = 12;
+/// The sole non-`sem.brand.*` token allowed in `tokens/brand-tier.json` (`REQ-UX.TOKENS.COLOR-005`).
+const BRAND_TIER_DISPLAY_FONT_TOKEN: &str = "type.family.display";
 
 const REQUIRED_SEMANTIC_COLORS: [&str; 29] = [
     "sem.agent.accent",
@@ -68,6 +72,20 @@ const REQUIRED_SEMANTIC_COLORS: [&str; 29] = [
     "sem.text.secondary",
     "sem.text.value.claimed",
     "sem.text.value.measured",
+];
+
+const REQUIRED_SEMANTIC_SPACE: [&str; 11] = [
+    "sem.space.gap.lg",
+    "sem.space.gap.md",
+    "sem.space.gap.sm",
+    "sem.space.gap.xs",
+    "sem.space.inset.lg",
+    "sem.space.inset.md",
+    "sem.space.inset.sm",
+    "sem.space.inset.xs",
+    "sem.space.stack.lg",
+    "sem.space.stack.md",
+    "sem.space.stack.sm",
 ];
 
 // ------------------------------------------------------------------ status palette guard contract
@@ -360,21 +378,49 @@ impl TokenPackage {
     /// plus companion theme, density, brand-tier, status, and palette JSONs (`REQ-001`, `REQ-002`).
     pub fn load_from_dir(pkg_root: &Path) -> Result<(Self, Vec<ThemeDiagnostic>), ThemeTokenError> {
         let root_str = pkg_root.display().to_string();
+        let meta = fs::symlink_metadata(pkg_root).map_err(|e| ThemeTokenError::PackageInvalid {
+            path: root_str.clone(),
+            detail: format!("cannot access package dir: {e}"),
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: root_str,
+                detail: "symbolic links are not allowed for package root".to_string(),
+            });
+        }
+        if !meta.is_dir() {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: root_str,
+                detail: "package root must be a directory".to_string(),
+            });
+        }
+
         let pkg = Package::load(pkg_root)
             .map_err(|e| ThemeTokenError::PackageInvalid { path: root_str.clone(), detail: e.to_string() })?;
 
-        // Check unresolved alias findings first so AC-4 always names the offending alias directly.
-        if let Some(alias_finding) = pkg.findings.iter().find(|f| f.code == Code::AliasUnresolved) {
+        // Prioritize security/structural findings over cascading AliasUnresolved findings
+        // (e.g. a symlinked `.tokens.json` file causes skipped tokens -> names.json + alias cascades).
+        if let Some(sym) =
+            pkg.findings.iter().find(|f| f.code != Code::AliasUnresolved && f.detail.contains("symbolic link"))
+        {
+            return Err(ThemeTokenError::PackageInvalid { path: root_str, detail: format!("{sym}") });
+        }
+        if let Some(bad) = pkg.findings.iter().find(|f| {
+            f.code != Code::AliasUnresolved && f.detail != "names.json lists a token that no token file defines"
+        }) {
+            return Err(ThemeTokenError::PackageInvalid { path: root_str, detail: format!("{bad}") });
+        }
+        if let Some(bad) = pkg.findings.iter().find(|f| f.code != Code::AliasUnresolved) {
+            return Err(ThemeTokenError::PackageInvalid { path: root_str, detail: format!("{bad}") });
+        }
+
+        if let Some(alias_finding) = select_primary_alias_finding(&pkg) {
             let alias = extract_alias_from_finding(&pkg, alias_finding);
             return Err(ThemeTokenError::UnresolvedAlias {
                 theme: "package".to_string(),
                 token: alias_finding.subject.clone(),
                 alias,
             });
-        }
-
-        if let Some(bad) = pkg.findings.first() {
-            return Err(ThemeTokenError::PackageInvalid { path: root_str, detail: format!("{bad}") });
         }
 
         let manifest = pkg.manifest.as_ref().ok_or_else(|| ThemeTokenError::PackageInvalid {
@@ -593,7 +639,7 @@ impl RawSkin {
         let (json_path, base_dir) = if meta.is_dir() {
             (path.join("skin.json"), Some(path))
         } else if meta.is_file() {
-            (path.to_path_buf(), path.parent())
+            (path.to_path_buf(), Some(skin_file_base_dir(path)))
         } else {
             return Err(ThemeTokenError::PackageInvalid {
                 path: path_str,
@@ -663,25 +709,44 @@ impl RawSkin {
         let mut skin = RawSkin { source: source.to_string(), ..RawSkin::default() };
 
         if format_str == OVERLAY_STATUS_SKIN_FORMAT {
-            if let Some(CValue::Obj(themes)) = root.get("themes") {
-                for (t_key, t_val) in themes {
-                    let theme_id = ThemeId::parse_any(t_key).ok_or_else(|| ThemeTokenError::PackageInvalid {
+            let Some(CValue::Obj(themes)) = root.get("themes") else {
+                return Err(ThemeTokenError::PackageInvalid {
+                    path: source.to_string(),
+                    detail: "status-skin@1 must contain a `themes` object".to_string(),
+                });
+            };
+            if themes.is_empty() {
+                return Err(ThemeTokenError::PackageInvalid {
+                    path: source.to_string(),
+                    detail: "status-skin@1 `themes` object must contain at least one theme".to_string(),
+                });
+            }
+            for (t_key, t_val) in themes {
+                let theme_id = ThemeId::parse_any(t_key).ok_or_else(|| ThemeTokenError::PackageInvalid {
+                    path: source.to_string(),
+                    detail: format!("unknown theme key {t_key:?} in status-skin@1"),
+                })?;
+                let CValue::Obj(slots) = t_val else {
+                    return Err(ThemeTokenError::PackageInvalid {
                         path: source.to_string(),
-                        detail: format!("unknown theme key {t_key:?} in status-skin@1"),
-                    })?;
-                    let CValue::Obj(slots) = t_val else {
-                        return Err(ThemeTokenError::PackageInvalid {
+                        detail: format!("theme {t_key:?} entry must be an object"),
+                    });
+                };
+                if slots.is_empty() {
+                    return Err(ThemeTokenError::PackageInvalid {
+                        path: source.to_string(),
+                        detail: format!("theme {t_key:?} in status-skin@1 must contain at least one slot"),
+                    });
+                }
+                let entry = skin.per_theme_tokens.entry(theme_id).or_default();
+                for (slot_key, raw_val) in slots {
+                    let slot =
+                        StatusPaletteSlot::parse_skin_key(slot_key).ok_or_else(|| ThemeTokenError::PackageInvalid {
                             path: source.to_string(),
-                            detail: format!("theme {t_key:?} entry must be an object"),
-                        });
-                    };
-                    let entry = skin.per_theme_tokens.entry(theme_id).or_default();
-                    for (slot_key, raw_val) in slots {
-                        let canonical_key = StatusPaletteSlot::parse_skin_key(slot_key)
-                            .map_or_else(|| slot_key.clone(), |s| s.token_name().to_string());
-                        let s = value_as_skin_string(raw_val, source, slot_key)?;
-                        entry.insert(canonical_key, s);
-                    }
+                            detail: format!("unknown status/tolerance slot {slot_key:?} in status-skin@1"),
+                        })?;
+                    let s = value_as_skin_string(raw_val, source, slot_key)?;
+                    entry.insert(slot.token_name().to_string(), s);
                 }
             }
             return Ok(skin);
@@ -954,10 +1019,13 @@ impl ThemeRuntime {
     /// Changes `viz.shell.theme` **exclusively** through `ShellBus::submit("settings.set_value@1", ...)`
     /// (`W2`, `REQ-003`, `AC-1`).
     ///
-    /// Updates the active theme and increments `theme_epoch` immediately (within 1 frame) **only**
-    /// when the bus commits the command (`Outcome::Committed`). If the bus refuses (for example
-    /// an agent policy refusal or disallowed scope), the active theme and `theme_epoch` remain
-    /// unchanged.
+    /// When the bus commits the command (`Outcome::Committed`), reconciles the active theme
+    /// against the effective resolved value via [`Self::sync_from_bus`] (`settings.list_values@1`,
+    /// `R0`) so `CORE.STO.SET` scope precedence (`project > user > machine > default`) is always
+    /// honored. Writing a shadowed lower-precedence scope (for example `"machine"` while `"user"`
+    /// is set) commits to that scope without changing the active theme or incrementing
+    /// `theme_epoch`. If the bus refuses (for example an agent policy refusal or disallowed
+    /// scope), the active theme and `theme_epoch` remain unchanged.
     pub fn set_theme_via_bus(
         &mut self,
         bus: &mut ShellBus,
@@ -973,12 +1041,7 @@ impl ThemeRuntime {
 
         let env = bus.submit(cmd, CValue::Obj(params));
         if env.outcome == Outcome::Committed {
-            let prev_theme = self.active_theme();
-            let changed_setting = self.setting != setting;
-            self.setting = setting;
-            if changed_setting || self.active_theme() != prev_theme {
-                self.theme_epoch = self.theme_epoch.saturating_add(1);
-            }
+            let _ = self.sync_from_bus(bus)?;
         }
         Ok(env)
     }
@@ -1149,7 +1212,8 @@ impl ThemeRuntime {
         let mut next_themes = base_themes.clone();
         apply_validated_skin_to_themes(&self.package, &validated_skin, &mut next_themes);
 
-        // 6. Verify defense-in-depth: ZERO status or non-brand semantic color tokens changed.
+        // 6. Verify defense-in-depth: ZERO status/non-brand color or type-scale tokens changed,
+        //    and the 4 typed `ThemeTokens` brand fields stay synced with `color` and `all_bindings`.
         for theme_id in ThemeId::ALL {
             if let (Some(before), Some(after)) = (base_themes.get(&theme_id), next_themes.get(&theme_id)) {
                 for (tok, before_color) in &before.color {
@@ -1160,6 +1224,37 @@ impl ThemeRuntime {
                         return Err(ThemeTokenError::SkinRejected {
                             tokens: vec![tok.clone()],
                             detail: format!("internal guard refused mutation of non-brand token {tok}"),
+                        });
+                    }
+                }
+                if after.type_scale.len() != before.type_scale.len() {
+                    return Err(ThemeTokenError::SkinRejected {
+                        tokens: vec![BRAND_TIER_DISPLAY_FONT_TOKEN.to_string()],
+                        detail: "internal guard detected unexpected typography role count change".to_string(),
+                    });
+                }
+                for (role, before_role) in &before.type_scale {
+                    let allowed_display =
+                        role == BRAND_TIER_DISPLAY_FONT_TOKEN && self.package.brand_tier.contains(role);
+                    if !allowed_display && after.type_scale.get(role) != Some(before_role) {
+                        return Err(ThemeTokenError::SkinRejected {
+                            tokens: vec![role.clone()],
+                            detail: format!("internal guard refused mutation of non-brand typography role {role}"),
+                        });
+                    }
+                }
+                for (brand_key, field_rgb) in [
+                    ("sem.brand.accent", after.brand_accent),
+                    ("sem.brand.accent-hover", after.brand_accent_hover),
+                    ("sem.brand.on-accent", after.brand_on_accent),
+                    ("sem.brand.subtle", after.brand_subtle),
+                ] {
+                    let map_rgb = after.color.get(brand_key).copied().map(Rgba::to_rgb8);
+                    let binding_rgb = after.all_bindings.get(brand_key).copied();
+                    if map_rgb != Some(field_rgb) || binding_rgb != Some(field_rgb) {
+                        return Err(ThemeTokenError::SkinRejected {
+                            tokens: vec![brand_key.to_string()],
+                            detail: format!("internal guard detected typed-field desync for {brand_key}"),
                         });
                     }
                 }
@@ -1272,7 +1367,35 @@ fn diagnostic_from_load_error(err: &ThemeTokenError) -> ThemeDiagnostic {
     }
 }
 
+fn select_primary_alias_finding(pkg: &Package) -> Option<&fid_design_pkg::Finding> {
+    // Prefer the token that directly holds the missing target alias (e.g. `sem.brand.accent`
+    // rather than an alphabetically earlier `comp.button.bg.primary` consumer).
+    let direct = pkg.findings.iter().find(|f| {
+        f.code == Code::AliasUnresolved
+            && f.detail.trim().strip_suffix(" is not a token").is_some_and(|target| {
+                pkg.tokens
+                    .get(&f.subject)
+                    .is_some_and(|tok| tok.alias() == Some(target) || tok.nested_refs.iter().any(|r| r == target))
+            })
+    });
+    direct.or_else(|| pkg.findings.iter().find(|f| f.code == Code::AliasUnresolved))
+}
+
 fn extract_alias_from_finding(pkg: &Package, finding: &fid_design_pkg::Finding) -> String {
+    let detail = finding.detail.trim();
+    if let Some(target) = detail.strip_suffix(" is not a token") {
+        if !target.is_empty() {
+            return format!("{{{target}}}");
+        }
+    }
+    if let Some(target) = detail.strip_prefix("alias cycle through ") {
+        if !target.is_empty() {
+            return format!("{{{target}}} (cycle)");
+        }
+    }
+    if !detail.is_empty() {
+        return detail.to_string();
+    }
     if let Some(tok) = pkg.tokens.get(&finding.subject) {
         if let Some(target) = tok.alias() {
             return format!("{{{target}}}");
@@ -1281,7 +1404,7 @@ fn extract_alias_from_finding(pkg: &Package, finding: &fid_design_pkg::Finding) 
             return format!("{{{first_nested}}}");
         }
     }
-    finding.detail.clone()
+    finding.subject.clone()
 }
 
 fn is_protected_non_brand_token(name: &str) -> bool {
@@ -1307,7 +1430,7 @@ fn value_as_skin_string(val: &CValue, source: &str, key: &str) -> Result<String,
 }
 
 fn parse_brand_override_value(tok: &str, raw_val: &str, source: &str) -> Result<SkinValue, ThemeTokenError> {
-    if tok.starts_with("type.") {
+    if tok == BRAND_TIER_DISPLAY_FONT_TOKEN {
         let trimmed = raw_val.trim();
         if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(fid_types::text::is_forbidden_char) {
             return Err(ThemeTokenError::PackageInvalid {
@@ -1324,6 +1447,13 @@ fn parse_brand_override_value(tok: &str, raw_val: &str, source: &str) -> Result<
     Ok(SkinValue::Color(rgba))
 }
 
+fn skin_file_base_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
 fn resolve_contained_asset_path(base_dir: &Path, rel: &str, asset_name: &str) -> Result<PathBuf, ThemeTokenError> {
     if rel.is_empty() {
         return Err(ThemeTokenError::InvalidAsset {
@@ -1338,7 +1468,8 @@ fn resolve_contained_asset_path(base_dir: &Path, rel: &str, asset_name: &str) ->
             detail: "logo path must be relative to the skin directory".to_string(),
         });
     }
-    let mut cur = base_dir.to_path_buf();
+    let effective_base = if base_dir.as_os_str().is_empty() { Path::new(".") } else { base_dir };
+    let mut cur = effective_base.to_path_buf();
     for comp in rel_path.components() {
         match comp {
             Component::Normal(seg) => {
@@ -1363,7 +1494,7 @@ fn resolve_contained_asset_path(base_dir: &Path, rel: &str, asset_name: &str) ->
             }
         }
     }
-    let canon_base = fs::canonicalize(base_dir).map_err(|e| ThemeTokenError::InvalidAsset {
+    let canon_base = fs::canonicalize(effective_base).map_err(|e| ThemeTokenError::InvalidAsset {
         asset: asset_name.to_string(),
         detail: format!("cannot canonicalize skin base dir: {e}"),
     })?;
@@ -1399,6 +1530,52 @@ fn check_no_symlinks_under(root: &Path, target: &Path) -> Result<(), ThemeTokenE
         }
     }
     Ok(())
+}
+
+fn optional_file_present(root: &Path, target: &Path) -> Result<bool, ThemeTokenError> {
+    let rel = target.strip_prefix(root).unwrap_or(target);
+    let segs: Vec<_> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    let mut cur = root.to_path_buf();
+    for (idx, seg) in segs.iter().enumerate() {
+        cur.push(seg);
+        let is_last = idx + 1 == segs.len();
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(ThemeTokenError::PackageInvalid {
+                        path: cur.display().to_string(),
+                        detail: "symbolic links are not allowed in token packages".to_string(),
+                    });
+                }
+                if is_last && !meta.is_file() {
+                    return Err(ThemeTokenError::PackageInvalid {
+                        path: cur.display().to_string(),
+                        detail: "optional package entry must be a regular file".to_string(),
+                    });
+                }
+                if !is_last && !meta.is_dir() {
+                    return Err(ThemeTokenError::PackageInvalid {
+                        path: cur.display().to_string(),
+                        detail: "package path component must be a directory".to_string(),
+                    });
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                return Err(ThemeTokenError::PackageInvalid {
+                    path: cur.display().to_string(),
+                    detail: format!("cannot inspect optional file: {e}"),
+                });
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn read_json_bounded(root: &Path, path: &Path) -> Result<CValue, ThemeTokenError> {
@@ -1492,7 +1669,7 @@ impl CompanionJsonSet {
         let comfortable_path = tokens_dir.join("density/comfortable.json");
         densities.insert(DensityMode::Comfortable, read_json_bounded(root, &comfortable_path)?);
         let compact_path = tokens_dir.join("density/compact.json");
-        if compact_path.exists() {
+        if optional_file_present(root, &compact_path)? {
             densities.insert(DensityMode::Compact, read_json_bounded(root, &compact_path)?);
         }
 
@@ -1500,18 +1677,19 @@ impl CompanionJsonSet {
         let status = read_json_bounded(root, &tokens_dir.join("status.json"))?;
 
         let elev_path = tokens_dir.join("elevation.tokens.json");
-        let elevation_raw = if elev_path.exists() { Some(read_json_bounded(root, &elev_path)?) } else { None };
+        let elevation_raw =
+            if optional_file_present(root, &elev_path)? { Some(read_json_bounded(root, &elev_path)?) } else { None };
 
         // Optional fonts.json structural check if present.
         let fonts_path = tokens_dir.join("fonts.json");
-        if fonts_path.exists() {
+        if optional_file_present(root, &fonts_path)? {
             let fonts_val = read_json_bounded(root, &fonts_path)?;
             validate_fonts_json(&fonts_val, &fonts_path.display().to_string())?;
         }
 
         // Optional palettes/catalogue.json -> read locked under/over tolerance colors.
         let cat_path = tokens_dir.join("palettes/catalogue.json");
-        let tolerance_under_over = if cat_path.exists() {
+        let tolerance_under_over = if optional_file_present(root, &cat_path)? {
             let cat_val = read_json_bounded(root, &cat_path)?;
             let default_pal = parse_palette_catalogue_default(&cat_val, &cat_path.display().to_string())?;
             let pal_path = tokens_dir.join("palettes").join(format!("{default_pal}.json"));
@@ -1655,22 +1833,45 @@ fn parse_brand_tier(val: &CValue) -> Result<BTreeSet<String>, ThemeTokenError> {
             detail: "brand-tier.json missing `tokens` array".to_string(),
         });
     };
+    if items.len() > MAX_BRAND_TIER_TOKENS {
+        return Err(ThemeTokenError::PackageInvalid {
+            path: "brand-tier.json".to_string(),
+            detail: format!(
+                "brand-tier.json lists {} tokens; at most {MAX_BRAND_TIER_TOKENS} allowed (REQ-UX.TOKENS.COLOR-005)",
+                items.len()
+            ),
+        });
+    }
     let mut out = BTreeSet::new();
     for item in items {
         let name = as_str(item, "brand-tier.json", "tokens[]")?;
-        if !fid_design_pkg::is_valid_name(name) {
-            return Err(ThemeTokenError::PackageInvalid {
-                path: "brand-tier.json".to_string(),
-                detail: format!("invalid token name {name:?} in brand-tier.json"),
-            });
-        }
+        // Retain explicit protected-token rejection first (defense-in-depth + clear diagnostic).
         if is_protected_non_brand_token(name) {
             return Err(ThemeTokenError::PackageInvalid {
                 path: "brand-tier.json".to_string(),
                 detail: format!("protected status/tolerance/data-palette token {name:?} cannot be in brand tier"),
             });
         }
-        out.insert(name.to_string());
+        if !fid_design_pkg::is_valid_name(name) {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: "brand-tier.json".to_string(),
+                detail: format!("invalid token name {name:?} in brand-tier.json"),
+            });
+        }
+        if !(name.starts_with("sem.brand.") || name == BRAND_TIER_DISPLAY_FONT_TOKEN) {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: "brand-tier.json".to_string(),
+                detail: format!(
+                    "token {name:?} is outside sem.brand.* and {BRAND_TIER_DISPLAY_FONT_TOKEN} (REQ-UX.TOKENS.COLOR-005)"
+                ),
+            });
+        }
+        if !out.insert(name.to_string()) {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: "brand-tier.json".to_string(),
+                detail: format!("duplicate token {name:?} in brand-tier.json"),
+            });
+        }
     }
     Ok(out)
 }
@@ -1689,6 +1890,12 @@ fn parse_density(val: &CValue, mode: DensityMode) -> Result<ParsedDensity, Theme
             detail: "density file format must be \"fid-design-density@1\"".to_string(),
         });
     }
+    if obj.get("density") != Some(&CValue::Str(mode.as_str().to_string())) {
+        return Err(ThemeTokenError::PackageInvalid {
+            path: label,
+            detail: format!("density file `density` must equal {:?}", mode.as_str()),
+        });
+    }
     let bindings_obj = as_obj(
         obj.get("bindings").ok_or_else(|| ThemeTokenError::PackageInvalid {
             path: label.clone(),
@@ -1698,7 +1905,21 @@ fn parse_density(val: &CValue, mode: DensityMode) -> Result<ParsedDensity, Theme
     )?;
     let mut bindings = BTreeMap::new();
     for (k, v) in bindings_obj {
+        if !k.starts_with("sem.space.") {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: label.clone(),
+                detail: format!("density file binding {k:?} must be under sem.space.*"),
+            });
+        }
         bindings.insert(k.clone(), as_str(v, &label, k)?.to_string());
+    }
+    for req in REQUIRED_SEMANTIC_SPACE {
+        if !bindings.contains_key(req) {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: label.clone(),
+                detail: format!("density file missing required semantic spacing binding {req}"),
+            });
+        }
     }
 
     let targets_obj = as_obj(
@@ -1718,8 +1939,8 @@ fn parse_density(val: &CValue, mode: DensityMode) -> Result<ParsedDensity, Theme
             &label,
             theme_id.as_str(),
         )?;
-        let px = parse_dimension_px(raw, &label, theme_id.as_str())?;
-        if px <= 0.0 || px > 512.0 {
+        let px = parse_dimension_px(raw, &label, theme_id.as_str(), DimensionBounds::Positive)?;
+        if !px.is_finite() || px <= 0.0 || px > 512.0 {
             return Err(ThemeTokenError::PackageInvalid {
                 path: label,
                 detail: format!("target_min.{} must be in (0, 512] px, got {raw:?}", theme_id.as_str()),
@@ -1892,7 +2113,22 @@ fn parse_theme_bindings(val: &CValue, theme_id: ThemeId) -> Result<BTreeMap<Stri
     )?;
     let mut out = BTreeMap::new();
     for (k, v) in bindings_obj {
+        if !(k.starts_with("sem.") && !k.starts_with("sem.space.")) {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: label.clone(),
+                detail: format!("theme file binding {k:?} must be a semantic color token under sem.*"),
+            });
+        }
         out.insert(k.clone(), as_str(v, &label, k)?.to_string());
+    }
+    for req in REQUIRED_SEMANTIC_COLORS {
+        if !out.contains_key(req) {
+            return Err(ThemeTokenError::UnresolvedAlias {
+                theme: theme_id.setting_str().to_string(),
+                token: req.to_string(),
+                alias: format!("missing required semantic color binding {req} in {label}"),
+            });
+        }
     }
     Ok(out)
 }
@@ -1988,7 +2224,17 @@ fn resolve_cvalue_alias<'a>(
     })
 }
 
-fn parse_dimension_px(raw: &str, path: &str, ctx: &str) -> Result<f32, ThemeTokenError> {
+#[derive(Clone, Copy)]
+enum DimensionBounds {
+    /// Any finite signed length (e.g. shadow `offsetX`, `offsetY`, `spread`).
+    Signed,
+    /// Any finite length `>= 0.0` (e.g. `prim.space.*`, `sem.space.*`, shadow `blur`).
+    NonNegative,
+    /// Any finite length `> 0.0` (e.g. `size.*`, `type.*.fontSize`, `target_min`).
+    Positive,
+}
+
+fn parse_dimension_px(raw: &str, path: &str, ctx: &str, bounds: DimensionBounds) -> Result<f32, ThemeTokenError> {
     let (num_str, factor) = if let Some(n) = raw.strip_suffix("px") {
         (n, 1.0_f32)
     } else if let Some(n) = raw.strip_suffix("pt") {
@@ -2004,13 +2250,30 @@ fn parse_dimension_px(raw: &str, path: &str, ctx: &str) -> Result<f32, ThemeToke
         path: path.to_string(),
         detail: format!("invalid numeric dimension for {ctx}: {raw:?}"),
     })?;
-    if !val.is_finite() {
+    let px = val * factor;
+    if !val.is_finite() || !px.is_finite() {
         return Err(ThemeTokenError::PackageInvalid {
             path: path.to_string(),
             detail: format!("non-finite dimension for {ctx}: {raw:?}"),
         });
     }
-    Ok(val * factor)
+    match bounds {
+        DimensionBounds::Signed => {}
+        DimensionBounds::NonNegative if px < 0.0 => {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: path.to_string(),
+                detail: format!("dimension {ctx} must be non-negative, got {raw:?}"),
+            });
+        }
+        DimensionBounds::Positive if px <= 0.0 => {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: path.to_string(),
+                detail: format!("dimension {ctx} must be positive, got {raw:?}"),
+            });
+        }
+        _ => {}
+    }
+    Ok(if px == 0.0 { 0.0 } else { px })
 }
 
 fn parse_duration_ms(raw: &str, path: &str, ctx: &str) -> Result<u32, ThemeTokenError> {
@@ -2078,36 +2341,75 @@ fn build_token_package(
         }
     }
 
+    let declared_sem_colors: BTreeSet<&str> = dtcg_tokens
+        .keys()
+        .map(String::as_str)
+        .filter(|k| k.starts_with("sem.") && !k.starts_with("sem.space."))
+        .collect();
+    let declared_sem_spaces: BTreeSet<&str> =
+        dtcg_tokens.keys().map(String::as_str).filter(|k| k.starts_with("sem.space.")).collect();
+
+    for b in &brand_tier {
+        if b != BRAND_TIER_DISPLAY_FONT_TOKEN && !declared_sem_colors.contains(b.as_str()) {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: "brand-tier.json".to_string(),
+                detail: format!("brand-tier token {b:?} is not defined in this token package"),
+            });
+        }
+    }
+
     let mut resolved_themes = BTreeMap::new();
 
     for (&density_mode, density) in &parsed_densities {
         for theme_id in ThemeId::ALL {
             let theme_label = theme_id.setting_str();
-            let mut value_table: BTreeMap<String, CValue> =
-                dtcg_tokens.iter().map(|(k, t)| (k.clone(), t.value.clone())).collect();
+            // Strip ALL `sem.*` defaults from DTCG files so missing theme/density bindings fail closed.
+            let mut value_table: BTreeMap<String, CValue> = dtcg_tokens
+                .iter()
+                .filter(|(k, _)| !k.starts_with("sem."))
+                .map(|(k, t)| (k.clone(), t.value.clone()))
+                .collect();
 
-            // Overlay active theme semantic color bindings.
-            if let Some(bindings) = theme_bindings.get(&theme_id) {
-                for (sem_key, raw_ref) in bindings {
-                    value_table.insert(sem_key.clone(), CValue::Str(raw_ref.clone()));
+            // Overlay active theme semantic color bindings (requiring every declared semantic color).
+            let bindings = theme_bindings.get(&theme_id).ok_or_else(|| ThemeTokenError::PackageInvalid {
+                path: format!("themes/{}", theme_id.file_name()),
+                detail: "missing parsed theme bindings".to_string(),
+            })?;
+            for declared in &declared_sem_colors {
+                if !bindings.contains_key(*declared) {
+                    return Err(ThemeTokenError::UnresolvedAlias {
+                        theme: theme_label.to_string(),
+                        token: (*declared).to_string(),
+                        alias: format!("missing semantic color binding {declared} in themes/{}", theme_id.file_name()),
+                    });
                 }
             }
+            for (sem_key, raw_ref) in bindings {
+                value_table.insert(sem_key.clone(), CValue::Str(raw_ref.clone()));
+            }
 
-            // Overlay active density semantic spacing bindings.
+            // Overlay active density semantic spacing bindings (requiring every declared semantic space).
+            for declared in &declared_sem_spaces {
+                if !density.bindings.contains_key(*declared) {
+                    return Err(ThemeTokenError::PackageInvalid {
+                        path: format!("density/{}.json", density_mode.as_str()),
+                        detail: format!("density file missing semantic spacing binding {declared}"),
+                    });
+                }
+            }
             for (space_key, raw_ref) in &density.bindings {
                 value_table.insert(space_key.clone(), CValue::Str(raw_ref.clone()));
             }
 
-            // 1. Resolve all `sem.*` and `comp.*` color tokens.
+            // 1. Resolve all `sem.*` color tokens first, then `comp.*` consumers.
             let mut color_map = BTreeMap::new();
             let mut all_bindings = BTreeMap::new();
-            let color_names: BTreeSet<String> = value_table
-                .keys()
-                .filter(|k| (k.starts_with("sem.") && !k.starts_with("sem.space.")) || k.starts_with("comp."))
-                .cloned()
-                .collect();
+            let sem_color_names: BTreeSet<String> =
+                value_table.keys().filter(|k| k.starts_with("sem.") && !k.starts_with("sem.space.")).cloned().collect();
+            let comp_color_names: BTreeSet<String> =
+                value_table.keys().filter(|k| k.starts_with("comp.")).cloned().collect();
 
-            for tok_name in &color_names {
+            for tok_name in sem_color_names.iter().chain(comp_color_names.iter()) {
                 if let Some(raw_val) = value_table.get(tok_name) {
                     let resolved_val =
                         resolve_cvalue_alias(theme_label, tok_name, raw_val, &value_table, deprecations, diagnostics)?;
@@ -2164,11 +2466,11 @@ fn build_token_package(
                     let resolved_val =
                         resolve_cvalue_alias(theme_label, tok_name, raw_val, &value_table, deprecations, diagnostics)?;
                     let dim_str = as_str(resolved_val, theme_label, tok_name)?;
-                    let px = parse_dimension_px(dim_str, theme_label, tok_name)?;
+                    let px = parse_dimension_px(dim_str, theme_label, tok_name, DimensionBounds::NonNegative)?;
                     space_map.insert(tok_name.clone(), px);
                 }
             }
-            for req_space in ["sem.space.inset.md", "sem.space.gap.sm"] {
+            for req_space in REQUIRED_SEMANTIC_SPACE {
                 if !space_map.contains_key(req_space) {
                     return Err(ThemeTokenError::PackageInvalid {
                         path: theme_label.to_string(),
@@ -2184,7 +2486,7 @@ fn build_token_package(
                     let resolved_val =
                         resolve_cvalue_alias(theme_label, tok_name, raw_val, &value_table, deprecations, diagnostics)?;
                     let dim_str = as_str(resolved_val, theme_label, tok_name)?;
-                    let px = parse_dimension_px(dim_str, theme_label, tok_name)?;
+                    let px = parse_dimension_px(dim_str, theme_label, tok_name, DimensionBounds::Positive)?;
                     size_map.insert(tok_name.clone(), px);
                 }
             }
@@ -2220,7 +2522,8 @@ fn build_token_package(
                         tok_name,
                         "fontSize",
                     )?;
-                    let font_size_px = parse_dimension_px(font_size_str, tok_name, "fontSize")?;
+                    let font_size_px =
+                        parse_dimension_px(font_size_str, tok_name, "fontSize", DimensionBounds::Positive)?;
                     let fw_f64 = parse_f64_num(
                         tobj.get("fontWeight").ok_or_else(|| ThemeTokenError::PackageInvalid {
                             path: tok_name.clone(),
@@ -2278,6 +2581,17 @@ fn build_token_package(
                 return Err(ThemeTokenError::PackageInvalid {
                     path: theme_label.to_string(),
                     detail: format!("missing required typography role type.body.{}", theme_id.as_str()),
+                });
+            }
+            if brand_tier.contains(BRAND_TIER_DISPLAY_FONT_TOKEN)
+                && !type_scale.contains_key(BRAND_TIER_DISPLAY_FONT_TOKEN)
+            {
+                return Err(ThemeTokenError::PackageInvalid {
+                    path: "brand-tier.json".to_string(),
+                    detail: format!(
+                        "brand-tier token {BRAND_TIER_DISPLAY_FONT_TOKEN:?} is not defined for theme {}",
+                        theme_id.as_str()
+                    ),
                 });
             }
 
@@ -2346,6 +2660,7 @@ fn build_token_package(
                         resolve_cvalue_alias(theme_label, tok_name, raw_val, &value_table, deprecations, diagnostics)?;
                     let eobj = as_obj(resolved_val, tok_name)?;
                     let resolve_dim_field = |field: &str,
+                                             bounds: DimensionBounds,
                                              diags: &mut Vec<ThemeDiagnostic>|
                      -> Result<f32, ThemeTokenError> {
                         let fv = eobj.get(field).ok_or_else(|| ThemeTokenError::PackageInvalid {
@@ -2353,12 +2668,12 @@ fn build_token_package(
                             detail: format!("elevation token missing `{field}`"),
                         })?;
                         let rv = resolve_cvalue_alias(theme_label, tok_name, fv, &value_table, deprecations, diags)?;
-                        parse_dimension_px(as_str(rv, tok_name, field)?, tok_name, field)
+                        parse_dimension_px(as_str(rv, tok_name, field)?, tok_name, field, bounds)
                     };
-                    let offset_x_px = resolve_dim_field("offsetX", diagnostics)?;
-                    let offset_y_px = resolve_dim_field("offsetY", diagnostics)?;
-                    let blur_px = resolve_dim_field("blur", diagnostics)?;
-                    let spread_px = resolve_dim_field("spread", diagnostics)?;
+                    let offset_x_px = resolve_dim_field("offsetX", DimensionBounds::Signed, diagnostics)?;
+                    let offset_y_px = resolve_dim_field("offsetY", DimensionBounds::Signed, diagnostics)?;
+                    let blur_px = resolve_dim_field("blur", DimensionBounds::NonNegative, diagnostics)?;
+                    let spread_px = resolve_dim_field("spread", DimensionBounds::Signed, diagnostics)?;
                     let color_raw = eobj.get("color").ok_or_else(|| ThemeTokenError::PackageInvalid {
                         path: tok_name.clone(),
                         detail: "elevation token missing `color`".to_string(),
@@ -2501,12 +2816,10 @@ fn follow_component_alias(
 
 fn apply_single_brand_override(tokens: &mut ThemeTokens, name: &str, val: &SkinValue) {
     match val {
-        SkinValue::Color(rgba) => {
+        SkinValue::Color(rgba) if name.starts_with("sem.brand.") => {
             tokens.color.insert(name.to_string(), *rgba);
             let rgb = rgba.to_rgb8();
-            if name.starts_with("sem.") {
-                tokens.all_bindings.insert(name.to_string(), rgb);
-            }
+            tokens.all_bindings.insert(name.to_string(), rgb);
             match name {
                 "sem.brand.accent" => tokens.brand_accent = rgb,
                 "sem.brand.accent-hover" => tokens.brand_accent_hover = rgb,
@@ -2515,11 +2828,12 @@ fn apply_single_brand_override(tokens: &mut ThemeTokens, name: &str, val: &SkinV
                 _ => {}
             }
         }
-        SkinValue::FontFamily(family) => {
-            if let Some(entry) = tokens.type_scale.get_mut(name) {
+        SkinValue::FontFamily(family) if name == BRAND_TIER_DISPLAY_FONT_TOKEN => {
+            if let Some(entry) = tokens.type_scale.get_mut(BRAND_TIER_DISPLAY_FONT_TOKEN) {
                 entry.font_family = family.clone();
             }
         }
+        _ => {}
     }
 }
 
@@ -2560,6 +2874,216 @@ mod tests {
         for bad in ["hc", "floor", "high-contrast", "shop-floor", "", "auto"] {
             assert!(matches!(ThemeSetting::parse(bad), Err(ThemeTokenError::SettingError(_))));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn density_targets_reject_non_finite_and_out_of_range_values() -> Result<(), ThemeTokenError> {
+        let make_val = |raw: &str| -> CValue {
+            let mut bindings = BTreeMap::new();
+            for key in REQUIRED_SEMANTIC_SPACE {
+                bindings.insert(key.to_string(), CValue::Str("{prim.space.2}".to_string()));
+            }
+            let mut targets = BTreeMap::new();
+            targets.insert("light".to_string(), CValue::Str(raw.to_string()));
+            targets.insert("dark".to_string(), CValue::Str("32px".to_string()));
+            targets.insert("hc".to_string(), CValue::Str("32px".to_string()));
+            targets.insert("floor".to_string(), CValue::Str("48px".to_string()));
+            let mut root = BTreeMap::new();
+            root.insert("format".to_string(), CValue::Str("fid-design-density@1".to_string()));
+            root.insert("density".to_string(), CValue::Str("comfortable".to_string()));
+            root.insert("bindings".to_string(), CValue::Obj(bindings));
+            root.insert("target_min".to_string(), CValue::Obj(targets));
+            CValue::Obj(root)
+        };
+
+        let ok = parse_density(&make_val("44px"), DensityMode::Comfortable)?;
+        assert_eq!(ok.target_min.get(&ThemeId::Light), Some(&44.0));
+        let ok_max = parse_density(&make_val("512px"), DensityMode::Comfortable)?;
+        assert_eq!(ok_max.target_min.get(&ThemeId::Light), Some(&512.0));
+
+        for bad in ["NaNpx", "infpx", "-infpx", "-5px", "0px", "512.5px", "44", "3.4e38pt"] {
+            assert!(
+                parse_density(&make_val(bad), DensityMode::Comfortable).is_err(),
+                "expected density parse error for {bad:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parse_dimension_px_checks_post_scale_finiteness_and_sign_bounds() -> Result<(), ThemeTokenError> {
+        for bounds in [DimensionBounds::Signed, DimensionBounds::NonNegative, DimensionBounds::Positive] {
+            for overflow in ["3.4e38pt", "3.0e38pt", "-3.4e38pt", "NaNpt", "infpt", "-infpt"] {
+                assert!(
+                    parse_dimension_px(overflow, "test", "dim", bounds).is_err(),
+                    "expected post-scale non-finite error for {overflow:?}"
+                );
+            }
+        }
+        assert_eq!(parse_dimension_px("12pt", "test", "dim", DimensionBounds::Positive)?, 16.0);
+        assert_eq!(parse_dimension_px("-2px", "test", "dim", DimensionBounds::Signed)?, -2.0);
+        assert_eq!(parse_dimension_px("0px", "test", "dim", DimensionBounds::Signed)?, 0.0);
+        assert_eq!(parse_dimension_px("0px", "test", "dim", DimensionBounds::NonNegative)?, 0.0);
+        assert!(parse_dimension_px("-0.5px", "test", "dim", DimensionBounds::NonNegative).is_err());
+        assert!(parse_dimension_px("0px", "test", "dim", DimensionBounds::Positive).is_err());
+        assert!(parse_dimension_px("-1px", "test", "dim", DimensionBounds::Positive).is_err());
+        assert_eq!(parse_dimension_px("1px", "test", "dim", DimensionBounds::Positive)?, 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn parse_brand_tier_enforces_req_ux_tokens_color_005_bounds_and_allowlist() -> Result<(), ThemeTokenError> {
+        let make_doc = |names: &[&str]| -> CValue {
+            let mut root = BTreeMap::new();
+            root.insert("format".to_string(), CValue::Str("fid-design-brand-tier@1".to_string()));
+            root.insert(
+                "tokens".to_string(),
+                CValue::Arr(names.iter().map(|s| CValue::Str((*s).to_string())).collect()),
+            );
+            CValue::Obj(root)
+        };
+
+        let twelve = [
+            "sem.brand.t0",
+            "sem.brand.t1",
+            "sem.brand.t2",
+            "sem.brand.t3",
+            "sem.brand.t4",
+            "sem.brand.t5",
+            "sem.brand.t6",
+            "sem.brand.t7",
+            "sem.brand.t8",
+            "sem.brand.t9",
+            "sem.brand.t10",
+            "type.family.display",
+        ];
+        let parsed = parse_brand_tier(&make_doc(&twelve))?;
+        assert_eq!(parsed.len(), MAX_BRAND_TIER_TOKENS);
+
+        let thirteen = [
+            "sem.brand.t0",
+            "sem.brand.t1",
+            "sem.brand.t2",
+            "sem.brand.t3",
+            "sem.brand.t4",
+            "sem.brand.t5",
+            "sem.brand.t6",
+            "sem.brand.t7",
+            "sem.brand.t8",
+            "sem.brand.t9",
+            "sem.brand.t10",
+            "sem.brand.t11",
+            "sem.brand.t12",
+        ];
+        assert!(parse_brand_tier(&make_doc(&thirteen)).is_err());
+        assert!(parse_brand_tier(&make_doc(&["sem.brand.accent", "sem.brand.accent"])).is_err());
+
+        for non_brand in ["sem.surface.base", "sem.focus.ring", "sem.text.value.claimed", "type.body"] {
+            assert!(
+                parse_brand_tier(&make_doc(&[non_brand])).is_err(),
+                "expected non-brand token {non_brand:?} to be rejected"
+            );
+        }
+        for protected in ["sem.status.nonconforms", "pal.step.cvd", "sem.data.series.0", "under-tolerance"] {
+            let err = parse_brand_tier(&make_doc(&[protected]));
+            assert!(err.is_err(), "expected protected token {protected:?} to be rejected");
+            if let Err(ThemeTokenError::PackageInvalid { detail, .. }) = err {
+                assert!(detail.contains("protected"), "expected protected diagnostic for {protected:?}, got {detail}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn apply_single_brand_override_keeps_typed_fields_and_display_font_synced() -> Result<(), ThemeTokenError> {
+        let pkg = TokenPackage::try_bundled()?;
+        let Some(base) = pkg.resolve_theme(ThemeId::Light, DensityMode::Comfortable) else {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: "bundled".to_string(),
+                detail: "missing bundled light theme".to_string(),
+            });
+        };
+        let mut tokens = base.clone();
+        let body_before = tokens.type_scale.get("type.body").cloned();
+
+        let parse_c = |hex: &str| -> Result<Rgba, ThemeTokenError> {
+            Rgba::parse_hex(hex)
+                .map_err(|e| ThemeTokenError::PackageInvalid { path: "test".to_string(), detail: e.to_string() })
+        };
+        let c_accent = parse_c("#112233")?;
+        let c_hover = parse_c("#223344")?;
+        let c_on = parse_c("#eeffee")?;
+        let c_subtle = parse_c("#ddeeff")?;
+
+        apply_single_brand_override(&mut tokens, "sem.brand.accent", &SkinValue::Color(c_accent));
+        apply_single_brand_override(&mut tokens, "sem.brand.accent-hover", &SkinValue::Color(c_hover));
+        apply_single_brand_override(&mut tokens, "sem.brand.on-accent", &SkinValue::Color(c_on));
+        apply_single_brand_override(&mut tokens, "sem.brand.subtle", &SkinValue::Color(c_subtle));
+
+        for (key, expected, field) in [
+            ("sem.brand.accent", c_accent, tokens.brand_accent),
+            ("sem.brand.accent-hover", c_hover, tokens.brand_accent_hover),
+            ("sem.brand.on-accent", c_on, tokens.brand_on_accent),
+            ("sem.brand.subtle", c_subtle, tokens.brand_subtle),
+        ] {
+            assert_eq!(field, expected.to_rgb8());
+            assert_eq!(tokens.color.get(key), Some(&expected));
+            assert_eq!(tokens.all_bindings.get(key), Some(&expected.to_rgb8()));
+        }
+
+        // Defense-in-depth: non-brand tokens are ignored even if passed directly.
+        let surface_before = tokens.surface_base;
+        let surface_color_before = tokens.color.get("sem.surface.base").copied();
+        apply_single_brand_override(&mut tokens, "sem.surface.base", &SkinValue::Color(c_accent));
+        assert_eq!(tokens.surface_base, surface_before);
+        assert_eq!(tokens.color.get("sem.surface.base").copied(), surface_color_before);
+
+        // Display font family override updates only `type.family.display` and leaves `type.body` intact.
+        apply_single_brand_override(
+            &mut tokens,
+            BRAND_TIER_DISPLAY_FONT_TOKEN,
+            &SkinValue::FontFamily("Acme Display".to_string()),
+        );
+        assert_eq!(
+            tokens.type_scale.get(BRAND_TIER_DISPLAY_FONT_TOKEN).map(|t| t.font_family.as_str()),
+            Some("Acme Display")
+        );
+        assert_eq!(tokens.type_scale.get("type.body"), body_before.as_ref());
+
+        // Non-display type override is ignored.
+        apply_single_brand_override(&mut tokens, "type.body", &SkinValue::FontFamily("Bad Body".to_string()));
+        assert_eq!(tokens.type_scale.get("type.body"), body_before.as_ref());
+        Ok(())
+    }
+
+    #[test]
+    fn raw_skin_rejects_empty_or_invalid_status_skin_and_normalizes_bare_parent() -> Result<(), ThemeTokenError> {
+        let invalid_docs: [&[u8]; 5] = [
+            br#"{"format":"status-skin@1"}"#,
+            br#"{"format":"status-skin@1","themes":{}}"#,
+            br#"{"format":"status-skin@1","themes":{"light":{}}}"#,
+            br#"{"format":"status-skin@1","themes":"bad"}"#,
+            br##"{"format":"status-skin@1","themes":{"light":{"sem.brand.accent":"#6a1b9a"}}}"##,
+        ];
+        for doc in invalid_docs {
+            assert!(
+                matches!(
+                    RawSkin::parse_json(doc, None, "bad-status-skin"),
+                    Err(ThemeTokenError::PackageInvalid { .. })
+                ),
+                "expected PackageInvalid for status-skin@1 payload"
+            );
+        }
+
+        assert_eq!(skin_file_base_dir(Path::new("skin.json")), Path::new("."));
+        assert_eq!(skin_file_base_dir(Path::new("./skin.json")), Path::new("."));
+        assert_eq!(skin_file_base_dir(Path::new("dir/skin.json")), Path::new("dir"));
+        assert_eq!(skin_file_base_dir(Path::new("/abs/skin.json")), Path::new("/abs"));
+
+        // Passing an empty base_dir directly resolves relative to "." without ENOENT.
+        let resolved = resolve_contained_asset_path(Path::new(""), "Cargo.toml", "mark")?;
+        assert!(resolved.ends_with("Cargo.toml"));
         Ok(())
     }
 }

@@ -14,7 +14,7 @@ use fid_bus::handler::{EntityId, EntityRef, HandlerSet, SettingKey, StateView};
 use fid_bus::pipeline::{AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, RecordJournal};
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, LocalBus, LocalPort, SessionHost};
-use fid_bus::principal::{Channel, OsUser, SessionId, UpgradeClock};
+use fid_bus::principal::{Channel, ChannelKind, OsUser, SessionId, UpgradeClock};
 use fid_bus::route::SessionRouter;
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_bus_api::PortKind;
@@ -151,10 +151,14 @@ impl StateView for TestStateView {
 
 struct LiveCallParts {
     store: Arc<MemStore>,
+    router: Arc<SessionRouter>,
 }
 
 impl CallParts for LiveCallParts {
-    fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+    fn inputs(&self, channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
+        if channel.kind() == ChannelKind::Mcp {
+            self.router.set_agent_client(channel.session(), "mcp-agent")?;
+        }
         let head = self.store.head("main").unwrap_or(GENESIS_PREV);
         Ok((Box::new(TestStateView { head }), Box::new(NoRoots)))
     }
@@ -218,6 +222,7 @@ struct BusHarness {
     manifest_bytes: Vec<u8>,
     settings_commits: Arc<Mutex<Vec<(JournalTarget, ChangeEntry)>>>,
     user_settings_path: PathBuf,
+    machine_settings_path: PathBuf,
 }
 
 impl BusHarness {
@@ -227,10 +232,17 @@ impl BusHarness {
         let machine_path = tmp.path().join("machine").join("settings.json");
         fs::create_dir_all(user_path.parent().unwrap()).unwrap();
         fs::create_dir_all(machine_path.parent().unwrap()).unwrap();
+        Self::with_registry_and_paths(tmp, merged_workspace_settings_registry(), user_path, machine_path)
+    }
 
+    fn with_registry_and_paths(
+        tmp: TempDirGuard,
+        registry: SettingsRegistry,
+        user_path: PathBuf,
+        machine_path: PathBuf,
+    ) -> Self {
         let user_store = FileStore::new(Scope::User, user_path.clone()).unwrap();
-        let machine_store = FileStore::new(Scope::Machine, machine_path).unwrap();
-        let registry = merged_workspace_settings_registry();
+        let machine_store = FileStore::new(Scope::Machine, machine_path.clone()).unwrap();
         let settings_commits = Arc::new(Mutex::new(Vec::new()));
         let backend = Arc::new(FileSettingsBackend::new(
             registry,
@@ -257,17 +269,18 @@ impl BusHarness {
         let store = Arc::new(MemStore::default());
         let activity =
             Arc::new(JournalActivityLog::new(tmp.path().join("alog"), ActivityLogConfig::default(), test_manifests()));
+        let router = Arc::new(SessionRouter::new(BranchName::parse("main").unwrap()));
         let bus = Bus::new(BusParts {
             table: Arc::new(table),
             handlers,
-            router: Arc::new(SessionRouter::new(BranchName::parse("main").unwrap())),
+            router: router.clone(),
             journal: Arc::new(MemRecord(Arc::clone(&store))),
             streams: Streams::new(activity),
             env: Arc::new(TestBusEnv { mono: AtomicU64::new(1) }),
             stream: "record".to_string(),
             manifests: test_manifests(),
         });
-        let local_bus = Arc::new(LocalBus::new(bus, Arc::new(LiveCallParts { store }), None));
+        let local_bus = Arc::new(LocalBus::new(bus, Arc::new(LiveCallParts { store, router }), None));
         let session_host = Arc::new(
             SessionHost::new(OsUser::new("theme-tester").unwrap(), None, Box::new(TestClock(1_000_000))).unwrap(),
         );
@@ -279,6 +292,7 @@ impl BusHarness {
             manifest_bytes: exported.bytes,
             settings_commits,
             user_settings_path: user_path,
+            machine_settings_path: machine_path,
         }
     }
 
@@ -448,4 +462,336 @@ fn ac2_ac3_ac4_end_to_end_with_live_overlay_status_palette_guard() {
     assert!(
         fid_shell::theme::tokens::StatusPaletteGuard::validate_merged_palette(&guard, rt_fb.status_snapshot()).is_ok()
     );
+}
+
+#[test]
+fn set_theme_via_bus_respects_user_over_machine_scope_precedence() {
+    let harness = BusHarness::new("scope-precedence");
+    let mut shell_bus = harness.open_shell_bus(PortKind::Cli, "cli-precedence");
+    let fx = theme_fixtures_dir();
+
+    let mut rt = ThemeRuntime::load_or_fallback(Some(&fx.join("pkg-ok")), ThemeSetting::System, ThemeId::Light);
+    assert!(!rt.sync_from_bus(&mut shell_bus).expect("initial sync"));
+    assert_eq!(rt.setting(), ThemeSetting::System);
+    assert_eq!(rt.active_theme(), ThemeId::Light);
+
+    // 1. Writing machine scope while user scope is unset activates machine value.
+    let e0 = rt.theme_epoch();
+    let env_m1 = rt.set_theme_via_bus(&mut shell_bus, "machine", ThemeSetting::HighContrast).expect("machine set");
+    assert_eq!(env_m1.outcome, Outcome::Committed);
+    assert_eq!(rt.setting(), ThemeSetting::HighContrast);
+    assert_eq!(rt.active_theme(), ThemeId::Hc);
+    assert_eq!(rt.theme_epoch(), e0 + 1);
+
+    // 2. Writing user scope overrides machine scope.
+    let e1 = rt.theme_epoch();
+    let env_u1 = rt.set_theme_via_bus(&mut shell_bus, "user", ThemeSetting::Dark).expect("user set");
+    assert_eq!(env_u1.outcome, Outcome::Committed);
+    assert_eq!(rt.setting(), ThemeSetting::Dark);
+    assert_eq!(rt.active_theme(), ThemeId::Dark);
+    assert_eq!(rt.theme_epoch(), e1 + 1);
+
+    // 3. Writing shadowed machine scope commits to machine/settings.json without changing active theme or theme_epoch.
+    let e2 = rt.theme_epoch();
+    let env_m2 = rt.set_theme_via_bus(&mut shell_bus, "machine", ThemeSetting::Light).expect("shadowed machine set");
+    assert_eq!(env_m2.outcome, Outcome::Committed);
+    let machine_json = fs::read_to_string(&harness.machine_settings_path).unwrap();
+    assert!(machine_json.contains("\"viz.shell.theme\":\"light\""), "got: {machine_json}");
+    assert_eq!(rt.setting(), ThemeSetting::Dark);
+    assert_eq!(rt.active_theme(), ThemeId::Dark);
+    assert_eq!(rt.theme_epoch(), e2, "shadowed machine write must not bump theme_epoch");
+    assert!(!rt.sync_from_bus(&mut shell_bus).expect("post-shadow sync"));
+
+    // 4. Resetting user scope reveals the persisted machine value ("light") on next sync.
+    let mut reset_params = BTreeMap::new();
+    reset_params.insert("key".to_string(), CValue::Str(THEME_SETTING_KEY.to_string()));
+    reset_params.insert("scope".to_string(), CValue::Str("user".to_string()));
+    let reset_env = shell_bus.submit(CommandId::parse("settings.reset_value@1").unwrap(), CValue::Obj(reset_params));
+    assert_eq!(reset_env.outcome, Outcome::Committed, "reset failed: {reset_env:?}");
+    assert!(rt.sync_from_bus(&mut shell_bus).expect("sync after user reset"));
+    assert_eq!(rt.setting(), ThemeSetting::Light);
+    assert_eq!(rt.active_theme(), ThemeId::Light);
+    assert_eq!(rt.theme_epoch(), e2 + 1);
+
+    // 5. Re-writing the already-active machine value commits without a spurious epoch bump.
+    let e3 = rt.theme_epoch();
+    let env_m3 = rt.set_theme_via_bus(&mut shell_bus, "machine", ThemeSetting::Light).expect("repeat machine set");
+    assert_eq!(env_m3.outcome, Outcome::Committed);
+    assert_eq!(rt.theme_epoch(), e3);
+}
+
+fid_store::fid_settings! {
+    fn test_project_note_settings;
+    {
+        key: "test.project_note",
+        owner: "test",
+        schema: r#"{"type": "string"}"#,
+        default: r#""""#,
+        scopes: [Project, User],
+        admin: false,
+    }
+}
+
+fn registry_with_project_note() -> SettingsRegistry {
+    let mut sources: Vec<SettingsSource> = SETTINGS_SOURCES.to_vec();
+    sources.push(SettingsSource { krate: "fid-view-cmd", settings: shell_theme_settings });
+    sources.push(SettingsSource { krate: "fid-view-cmd-test", settings: test_project_note_settings });
+    let cat = workspace_catalogue().expect("workspace quantity catalogue");
+    build_settings(&sources, &cat).expect("merge test.project_note into settings registry")
+}
+
+fn set_params(key: &str, scope: &str, value: CValue) -> CValue {
+    let mut m = BTreeMap::new();
+    m.insert("key".to_string(), CValue::Str(key.to_string()));
+    m.insert("scope".to_string(), CValue::Str(scope.to_string()));
+    m.insert("value".to_string(), value);
+    CValue::Obj(m)
+}
+
+fn reset_params(key: &str, scope: &str) -> CValue {
+    let mut m = BTreeMap::new();
+    m.insert("key".to_string(), CValue::Str(key.to_string()));
+    m.insert("scope".to_string(), CValue::Str(scope.to_string()));
+    CValue::Obj(m)
+}
+
+fn assert_dry_run_and_live_fail_with_parity(
+    bus: &mut ShellBus,
+    cmd_str: &str,
+    params: CValue,
+    expected_code: ErrorCode,
+    expected_substr: &str,
+) {
+    let cmd = CommandId::parse(cmd_str).unwrap();
+    let dry = bus.submit_dry_run(cmd.clone(), params.clone());
+    let live = bus.submit(cmd, params);
+    assert_eq!(dry.outcome, Outcome::Failed, "dry-run unexpectedly succeeded for {cmd_str}: {dry:?}");
+    assert_eq!(live.outcome, Outcome::Failed, "live call unexpectedly succeeded for {cmd_str}: {live:?}");
+    let dry_err = dry.error.as_ref().expect("dry-run error");
+    let live_err = live.error.as_ref().expect("live error");
+    assert_eq!(dry_err.code, expected_code, "dry-run code mismatch: {dry_err:?}");
+    assert_eq!(live_err.code, expected_code, "live code mismatch: {live_err:?}");
+    assert!(
+        dry_err.message.contains(expected_substr),
+        "dry-run message {:?} missing {:?}",
+        dry_err.message,
+        expected_substr
+    );
+    assert!(
+        live_err.message.contains(expected_substr),
+        "live message {:?} missing {:?}",
+        live_err.message,
+        expected_substr
+    );
+}
+
+#[cfg(unix)]
+struct DirPermRestoreGuard(PathBuf);
+
+#[cfg(unix)]
+impl Drop for DirPermRestoreGuard {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_root_fsuid() -> bool {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|line| {
+                let rest = line.strip_prefix("Uid:")?;
+                let mut fields = rest.split_whitespace();
+                let _real = fields.next();
+                let eff = fields.next().and_then(|x| x.parse::<u32>().ok());
+                let _saved = fields.next();
+                let fsuid = fields.next().and_then(|x| x.parse::<u32>().ok());
+                fsuid.or(eff)
+            })
+        })
+        .is_some_and(|uid| uid == 0)
+}
+
+#[test]
+fn dry_run_matches_live_policy_limits_and_writability_without_side_effects() {
+    // Part A: Policy, admin, agent-branch, scope, and MAX_VALUE_BYTES parity over real BusHarness.
+    let tmp = TempDirGuard::new("dryrun-parity");
+    let user_path = tmp.path().join("user").join("settings.json");
+    let machine_path = tmp.path().join("machine").join("settings.json");
+    fs::create_dir_all(user_path.parent().unwrap()).unwrap();
+    fs::create_dir_all(machine_path.parent().unwrap()).unwrap();
+
+    let harness = BusHarness::with_registry_and_paths(tmp, registry_with_project_note(), user_path, machine_path);
+    let mut cli = harness.open_shell_bus(PortKind::Cli, "cli-dryrun");
+    let mut mcp = harness.open_shell_bus(PortKind::Mcp, "mcp-dryrun");
+
+    // 1. privacy.telemetry_consent (set & reset, Cli & Mcp).
+    for bus in [&mut cli, &mut mcp] {
+        assert_dry_run_and_live_fail_with_parity(
+            bus,
+            "settings.set_value@1",
+            set_params("privacy.telemetry_consent", "user", CValue::Bool(true)),
+            ErrorCode::PolicyRefused,
+            "settings.set_telemetry_consent@1",
+        );
+        assert_dry_run_and_live_fail_with_parity(
+            bus,
+            "settings.reset_value@1",
+            reset_params("privacy.telemetry_consent", "user"),
+            ErrorCode::PolicyRefused,
+            "settings.set_telemetry_consent@1",
+        );
+    }
+
+    // 2. bus.fs_roots (admin setting, set & reset, Cli & Mcp).
+    for bus in [&mut cli, &mut mcp] {
+        assert_dry_run_and_live_fail_with_parity(
+            bus,
+            "settings.set_value@1",
+            set_params("bus.fs_roots", "machine", CValue::Arr(Vec::new())),
+            ErrorCode::PolicyRefused,
+            "admin_setting",
+        );
+        assert_dry_run_and_live_fail_with_parity(
+            bus,
+            "settings.reset_value@1",
+            reset_params("bus.fs_roots", "machine"),
+            ErrorCode::PolicyRefused,
+            "admin_setting",
+        );
+    }
+
+    // 3. test.project_note on scope: "project" -> Cli: PreconditionFailed (no project open), Mcp: PolicyRefused (agent branch).
+    assert_dry_run_and_live_fail_with_parity(
+        &mut cli,
+        "settings.set_value@1",
+        set_params("test.project_note", "project", CValue::Str("note".into())),
+        ErrorCode::PreconditionFailed,
+        "no project is open",
+    );
+    assert_dry_run_and_live_fail_with_parity(
+        &mut mcp,
+        "settings.set_value@1",
+        set_params("test.project_note", "project", CValue::Str("note".into())),
+        ErrorCode::PolicyRefused,
+        "agent branch",
+    );
+
+    // 4. viz.shell.theme on scope: "project" as Mcp -> PolicyRefused (agent guard precedes ScopeNotAllowed).
+    assert_dry_run_and_live_fail_with_parity(
+        &mut mcp,
+        "settings.set_value@1",
+        set_params(THEME_SETTING_KEY, "project", CValue::Str("dark".into())),
+        ErrorCode::PolicyRefused,
+        "agent branch",
+    );
+
+    // 5. MAX_VALUE_BYTES exact boundary (65_534 chars -> 65_536 canonical bytes ok; 65_535 -> 65_537 bytes fails).
+    let at_cap = cli.submit_dry_run(
+        CommandId::parse("settings.set_value@1").unwrap(),
+        set_params("test.project_note", "user", CValue::Str("a".repeat(65_534))),
+    );
+    assert_eq!(at_cap.outcome, Outcome::DryRun, "exact MAX_VALUE_BYTES dry-run failed: {at_cap:?}");
+    assert!(!harness.user_settings_path.exists(), "dry-run must not write settings file");
+    assert_dry_run_and_live_fail_with_parity(
+        &mut cli,
+        "settings.set_value@1",
+        set_params("test.project_note", "user", CValue::Str("a".repeat(65_535))),
+        ErrorCode::ValidationError,
+        "65536 bytes",
+    );
+
+    // 6. Corrupt user/settings.json -> both dry-run and live fail with PreconditionFailed; bytes unchanged.
+    fs::write(&harness.user_settings_path, b"{not json").unwrap();
+    assert_dry_run_and_live_fail_with_parity(
+        &mut cli,
+        "settings.set_value@1",
+        set_params(THEME_SETTING_KEY, "user", CValue::Str("dark".into())),
+        ErrorCode::PreconditionFailed,
+        "scope_not_writable",
+    );
+    assert_eq!(fs::read(&harness.user_settings_path).unwrap(), b"{not json");
+
+    // 7. Read-only 0o555 machine dir (Unix non-root): absent file & existing valid file both fail closed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let machine_dir = harness.machine_settings_path.parent().unwrap().to_path_buf();
+        let skip_root = {
+            #[cfg(target_os = "linux")]
+            {
+                is_root_fsuid()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                false
+            }
+        };
+        if !skip_root {
+            let _restore = DirPermRestoreGuard(machine_dir.clone());
+            // 7a. Target absent.
+            fs::set_permissions(&machine_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            assert_dry_run_and_live_fail_with_parity(
+                &mut cli,
+                "settings.set_value@1",
+                set_params(THEME_SETTING_KEY, "machine", CValue::Str("dark".into())),
+                ErrorCode::PreconditionFailed,
+                "scope_not_writable",
+            );
+            assert!(!harness.machine_settings_path.exists());
+            assert_eq!(fs::read_dir(&machine_dir).unwrap().count(), 0);
+
+            // 7b. Target exists (0o644 valid JSON) in 0o555 dir.
+            fs::set_permissions(&machine_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            let valid_json = br#"{"format":"fid-settings/1","values":{}}"#;
+            fs::write(&harness.machine_settings_path, valid_json).unwrap();
+            fs::set_permissions(&machine_dir, fs::Permissions::from_mode(0o555)).unwrap();
+            assert_dry_run_and_live_fail_with_parity(
+                &mut cli,
+                "settings.set_value@1",
+                set_params(THEME_SETTING_KEY, "machine", CValue::Str("dark".into())),
+                ErrorCode::PreconditionFailed,
+                "scope_not_writable",
+            );
+            assert_eq!(fs::read(&harness.machine_settings_path).unwrap(), valid_json);
+        }
+    }
+
+    assert!(harness.settings_commits.lock().unwrap().is_empty(), "zero commits allowed across dry-run parity suite");
+
+    // Part B: Regular-file parent blocker + missing nested writable parent subdir without mkdir side effects.
+    let tmp_b = TempDirGuard::new("dryrun-fs");
+    let missing_a = tmp_b.path().join("missing_a");
+    let nested_user_path = missing_a.join("missing_b").join("settings.json");
+    let blocker = tmp_b.path().join("machine_blocker");
+    fs::write(&blocker, b"file-not-dir").unwrap();
+    let blocked_machine_path = blocker.join("settings.json");
+
+    let harness_b = BusHarness::with_registry_and_paths(
+        tmp_b,
+        registry_with_project_note(),
+        nested_user_path,
+        blocked_machine_path,
+    );
+    let mut cli_b = harness_b.open_shell_bus(PortKind::Cli, "cli-dryrun-b");
+
+    // 8. Regular file blocker at machine parent path -> both dry-run and live fail with PreconditionFailed.
+    assert_dry_run_and_live_fail_with_parity(
+        &mut cli_b,
+        "settings.set_value@1",
+        set_params(THEME_SETTING_KEY, "machine", CValue::Str("dark".into())),
+        ErrorCode::PreconditionFailed,
+        "scope_not_writable",
+    );
+
+    // 9. Missing nested writable parent subdir -> Outcome::DryRun with ZERO directory creation.
+    let nested_dry = cli_b.submit_dry_run(
+        CommandId::parse("settings.set_value@1").unwrap(),
+        set_params(THEME_SETTING_KEY, "user", CValue::Str("dark".into())),
+    );
+    assert_eq!(nested_dry.outcome, Outcome::DryRun, "nested writable dry-run failed: {nested_dry:?}");
+    assert!(!missing_a.exists(), "dry-run must NOT create missing parent directories");
+    assert!(harness_b.settings_commits.lock().unwrap().is_empty());
 }
