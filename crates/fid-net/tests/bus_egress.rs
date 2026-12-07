@@ -689,7 +689,8 @@ fn bus_execute_issues_r0_device_handshake_permit_enforced_by_fid_net() {
     });
 
     let allowed = HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), port).unwrap();
-    let denied = HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), port.saturating_add(1).max(1)).unwrap();
+    let denied_port = if port == u16::MAX { 1 } else { port + 1 };
+    let denied = HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), denied_port).unwrap();
 
     let def = CommandDef::from_value(json(
         r#"{"id":"driver.probe","major":1,"title":"Probe driver host","description":"R0 device handshake.",

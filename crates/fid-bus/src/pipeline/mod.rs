@@ -1383,16 +1383,18 @@ impl BusHandle {
         // strictly under `commit_lock` against authoritative `self.branches` so a concurrent
         // `journal.protect_branch@1` on another branch cannot race into a duplicate event.
         if let DraftBody::Command(ref mut cmd) = draft.body {
-            if let Some(ref state) = self.branches {
-                let table = state.branches()?;
-                if let Some(be) = release_protection(&table, branch, cmd.class, &cmd.id) {
-                    let ev = Event::new(EventType::new(be.type_id())?, be.body());
-                    if cmd.event_sources.is_empty() && !cmd.events.is_empty() {
-                        cmd.event_sources = vec![EventSource::Handler; cmd.events.len()];
+            if cmd.class == SideEffect::W3 && branch == MAIN {
+                if let Some(ref state) = self.branches {
+                    let table = state.branches()?;
+                    if let Some(be) = release_protection(&table, branch, cmd.class, &cmd.id) {
+                        let ev = Event::new(EventType::new(be.type_id())?, be.body());
+                        if cmd.event_sources.is_empty() && !cmd.events.is_empty() {
+                            cmd.event_sources = vec![EventSource::Handler; cmd.events.len()];
+                        }
+                        cmd.events.push(ev.to_value());
+                        cmd.event_sources.push(EventSource::BusRelease);
+                        events.push(ev);
                     }
-                    cmd.events.push(ev.to_value());
-                    cmd.event_sources.push(EventSource::BusRelease);
-                    events.push(ev);
                 }
             }
         }
@@ -1938,10 +1940,12 @@ impl Bus {
         if inv.dry_run {
             if let Some(ref t) = target {
                 self.handle.refuse_if_poisoned()?;
-                if let Some(ref state) = self.handle.branches {
-                    let table = state.branches()?;
-                    if let Some(be) = release_protection(&table, &t.branch, def.side_effect, &def.id) {
-                        events.push(Event::new(EventType::new(be.type_id())?, be.body()));
+                if def.side_effect == SideEffect::W3 && t.branch.as_str() == MAIN {
+                    if let Some(ref state) = self.handle.branches {
+                        let table = state.branches()?;
+                        if let Some(be) = release_protection(&table, &t.branch, def.side_effect, &def.id) {
+                            events.push(Event::new(EventType::new(be.type_id())?, be.body()));
+                        }
                     }
                 }
             }

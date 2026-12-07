@@ -298,7 +298,11 @@ impl StagedFold for BranchStage<'_> {
         // Defence-in-depth under the commit lock: verify `agent_coedited` and agent-on-non-agent
         // branch authority against the staged branch table before folding.
         if let Ok(bname) = BranchName::parse(&hdr.branch) {
-            if hdr.principal.kind == PrincipalKind::Agent {
+            if matches!(hdr.body, fid_journal::HeaderBody::SessionHeader(_)) {
+                if hdr.agent_coedited {
+                    return Err(invariant("session_header entry cannot carry agent_coedited"));
+                }
+            } else if hdr.principal.kind == PrincipalKind::Agent {
                 if bname.owner() != Owner::Agent {
                     let has_opt_in = self.copy.coediting(bname.as_str()).is_some_and(|set| !set.is_empty());
                     if !hdr.agent_coedited || !has_opt_in {

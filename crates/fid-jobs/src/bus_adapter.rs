@@ -2,13 +2,14 @@
 //! (`CORE.BUS.PIPE.STAGE` REQ-004, REQ-005, AC-4, AC-5).
 //!
 //! Runs Stage 6 ([`SubmittedJob::work`]) inside a [`Jobs`] worker thread with a zero-polling
-//! [`fid_bus::CancelToken`] bridge, then runs Stage 7+8 ([`SubmittedJob::commit`]) on a
+//! [`fid_bus::CancelToken`] bridge, transferring [`JobWorkOutput`] through an adapter-owned slot
+//! (immune to [`Jobs`] retention pruning), then runs Stage 7+8 ([`SubmittedJob::commit`]) on a
 //! dedicated committer thread strictly AFTER [`Jobs`] atomically transitions the job to
-//! [`JobState::Succeeded`] and [`Jobs::take_result`] returns `Some(JobWorkOutput)`.
+//! [`JobState::Succeeded`].
 //!
-//! Cancellation, timeout, or handler failure drops both the [`JobWorkOutput`] (inside [`Jobs`])
-//! and the pending [`JobCommit`] closure without ever invoking Stage 7+8 — discarding any
-//! staged prepared files and releasing any tentative `agent/<client>/<n>` branch reservation.
+//! Cancellation, timeout, or handler failure drops both the [`JobWorkOutput`] and the pending
+//! [`JobCommit`] closure without ever invoking Stage 7+8 — discarding any staged prepared files
+//! and releasing any tentative `agent/<client>/<n>` branch reservation.
 
 use crate::sched::{
     Execution, HandlerError, JobClass, JobErrorCode, JobId, JobOpts, JobRecord, JobState, Jobs, JobsConfig,
@@ -36,13 +37,16 @@ enum AdapterMsg {
 
 struct PendingEntry {
     commit: JobCommit,
+    work_out: Arc<Mutex<Option<JobWorkOutput>>>,
     work_err: Arc<Mutex<Option<BusError>>>,
 }
 
 #[derive(Default)]
 struct AdapterState {
     pending: BTreeMap<JobId, PendingEntry>,
+    committing: Option<JobId>,
     early_terminal: BTreeMap<JobId, (JobState, Option<JobErrorCode>)>,
+    early_terminal_order: VecDeque<JobId>,
     outcomes: BTreeMap<JobId, Result<CommandResult, BusError>>,
     ended_order: VecDeque<JobId>,
 }
@@ -51,6 +55,7 @@ struct AdapterShared {
     state: Mutex<AdapterState>,
     cv: Condvar,
     retain_ended: usize,
+    early_terminal_cap: usize,
 }
 
 struct ForwardSink {
@@ -94,55 +99,80 @@ fn map_submit_err(err: JobErrorCode) -> BusError {
     }
 }
 
-fn run_committer(jobs: Arc<Jobs<JobWorkOutput>>, shared: Arc<AdapterShared>, rx: Receiver<AdapterMsg>) {
+fn run_committer(shared: Arc<AdapterShared>, rx: Receiver<AdapterMsg>) {
     while let Ok(msg) = rx.recv() {
         let (id, state, error) = match msg {
             AdapterMsg::Shutdown => break,
             AdapterMsg::Terminal { id, state, error } => (id, state, error),
         };
+        if !state.is_terminal() {
+            continue;
+        }
         let pending = {
             let mut st = lock(&shared.state);
             match st.pending.remove(&id) {
-                Some(entry) => entry,
+                Some(entry) => {
+                    st.committing = Some(id);
+                    entry
+                }
                 None => {
-                    if !st.outcomes.contains_key(&id) {
+                    if !st.outcomes.contains_key(&id) && st.committing != Some(id) {
+                        if !st.early_terminal.contains_key(&id) {
+                            st.early_terminal_order.push_back(id);
+                        }
                         st.early_terminal.insert(id, (state, error));
+                        while st.early_terminal_order.len() > shared.early_terminal_cap {
+                            if let Some(old) = st.early_terminal_order.pop_front() {
+                                st.early_terminal.remove(&old);
+                            }
+                        }
                     }
                     continue;
                 }
             }
         };
+        let PendingEntry { commit, work_out, work_err } = pending;
         let outcome = match state {
-            JobState::Succeeded => match jobs.take_result(id) {
-                Some(output) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (pending.commit)(output)))
+            JobState::Succeeded => match lock(&work_out).take() {
+                Some(output) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| commit(output)))
                     .unwrap_or_else(|_| {
                         Err(BusError::Internal(
                             InternalReason::InvariantViolated,
                             Detail::new("deferred job commit panicked; bus may be poisoned"),
                         ))
                     }),
-                None => Err(BusError::Internal(
-                    InternalReason::InvariantViolated,
-                    Detail::new("succeeded job had no takeable work output"),
-                )),
+                None => {
+                    drop(commit);
+                    Err(BusError::Internal(
+                        InternalReason::InvariantViolated,
+                        Detail::new("succeeded job had no takeable work output"),
+                    ))
+                }
             },
             JobState::Cancelled => {
-                drop(pending.commit);
+                drop(lock(&work_out).take());
+                drop(commit);
                 Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("long-running job was cancelled")))
             }
             JobState::Failed => {
-                drop(pending.commit);
+                drop(lock(&work_out).take());
+                drop(commit);
                 if error == Some(JobErrorCode::Timeout) {
                     Err(BusError::Cancelled(CancelledReason::Timeout, Detail::new("long-running job timed out")))
-                } else if let Some(saved) = lock(&pending.work_err).take() {
+                } else if let Some(saved) = lock(&work_err).take() {
                     Err(saved)
                 } else {
                     Err(BusError::Internal(InternalReason::HandlerFailed, Detail::new("long-running job failed")))
                 }
             }
-            JobState::Queued | JobState::Running => continue,
+            JobState::Queued | JobState::Running => {
+                drop(lock(&work_out).take());
+                drop(commit);
+                continue;
+            }
         };
         let mut st = lock(&shared.state);
+        st.committing = None;
         st.outcomes.insert(id, outcome);
         st.ended_order.push_back(id);
         while st.ended_order.len() > shared.retain_ended {
@@ -158,7 +188,7 @@ fn run_committer(jobs: Arc<Jobs<JobWorkOutput>>, shared: Arc<AdapterShared>, rx:
 /// Bridges [`fid_bus::pipeline::JobScheduler`] to [`Jobs`] (`CORE.BUS.PIPE.STAGE` REQ-004,
 /// REQ-005).
 pub struct BusJobScheduler {
-    jobs: Arc<Jobs<JobWorkOutput>>,
+    jobs: Arc<Jobs<()>>,
     shared: Arc<AdapterShared>,
     tx: Mutex<Option<Sender<AdapterMsg>>>,
     committer: Mutex<Option<JoinHandle<()>>>,
@@ -180,21 +210,25 @@ impl BusJobScheduler {
     /// deferred commits on terminal transitions.
     pub fn with_sink(config: JobsConfig, sink: Arc<dyn LifecycleSink>) -> std::io::Result<Self> {
         let retain_ended = config.retain_ended.max(1);
+        let early_terminal_cap = config.max_running.saturating_add(config.queue_cap).max(retain_ended).max(64);
         let (tx, rx) = mpsc::channel();
         let forward = Arc::new(ForwardSink { downstream: sink, tx: Mutex::new(tx.clone()) });
         let jobs = Arc::new(Jobs::new(config, forward)?);
-        let shared =
-            Arc::new(AdapterShared { state: Mutex::new(AdapterState::default()), cv: Condvar::new(), retain_ended });
-        let jobs_bg = Arc::clone(&jobs);
+        let shared = Arc::new(AdapterShared {
+            state: Mutex::new(AdapterState::default()),
+            cv: Condvar::new(),
+            retain_ended,
+            early_terminal_cap,
+        });
         let shared_bg = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
             .name("fid-jobs-bus-commit".to_string())
-            .spawn(move || run_committer(jobs_bg, shared_bg, rx))?;
+            .spawn(move || run_committer(shared_bg, rx))?;
         Ok(BusJobScheduler { jobs, shared, tx: Mutex::new(Some(tx)), committer: Mutex::new(Some(handle)) })
     }
 
     /// Underlying [`Jobs`] scheduler (for status queries, timeout checks, or `JobService`).
-    pub fn jobs(&self) -> &Arc<Jobs<JobWorkOutput>> {
+    pub fn jobs(&self) -> &Arc<Jobs<()>> {
         &self.jobs
     }
 
@@ -215,12 +249,19 @@ impl BusJobScheduler {
 
     /// Takes and removes the finished commit outcome for `job_id`, if available.
     pub fn take_outcome(&self, job_id: Uuid) -> Option<Result<CommandResult, BusError>> {
-        lock(&self.shared.state).outcomes.remove(&JobId::from_uuid(job_id))
+        let jid = JobId::from_uuid(job_id);
+        let mut st = lock(&self.shared.state);
+        let out = st.outcomes.remove(&jid);
+        if out.is_some() {
+            st.ended_order.retain(|x| *x != jid);
+        }
+        out
     }
 
     /// Waits up to `timeout` for the deferred commit outcome of `job_id`.
     /// Returns `Ok(Some(outcome))` once finished, `Ok(None)` if still running when `timeout`
-    /// elapses, or `Err(JobErrorCode::NotFound)` if `job_id` is unknown.
+    /// elapses, or `Err(JobErrorCode::NotFound)` if `job_id` is unknown (or its outcome was
+    /// already taken or evicted).
     pub fn wait_outcome(
         &self,
         job_id: Uuid,
@@ -228,22 +269,16 @@ impl BusJobScheduler {
     ) -> Result<Option<Result<CommandResult, BusError>>, JobErrorCode> {
         let jid = JobId::from_uuid(job_id);
         let deadline = Instant::now().checked_add(timeout);
+        let mut st = lock(&self.shared.state);
         loop {
-            let mut st = lock(&self.shared.state);
             if let Some(outcome) = st.outcomes.get(&jid) {
                 return Ok(Some(outcome.clone()));
             }
-            let is_pending = st.pending.contains_key(&jid);
-            if !is_pending {
-                drop(st);
-                let _ = self.jobs.status(jid)?;
-                st = lock(&self.shared.state);
-                if let Some(outcome) = st.outcomes.get(&jid) {
-                    return Ok(Some(outcome.clone()));
-                }
+            if !st.pending.contains_key(&jid) && st.committing != Some(jid) {
+                return Err(JobErrorCode::NotFound);
             }
             let Some(dl) = deadline else {
-                drop(self.shared.cv.wait(st).unwrap_or_else(PoisonError::into_inner));
+                st = self.shared.cv.wait(st).unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
             let now = Instant::now();
@@ -255,7 +290,7 @@ impl BusJobScheduler {
                 .cv
                 .wait_timeout(st, dl.saturating_duration_since(now))
                 .unwrap_or_else(PoisonError::into_inner);
-            drop(guard);
+            st = guard;
         }
     }
 }
@@ -268,12 +303,25 @@ impl JobScheduler for BusJobScheduler {
             timeout: meta.timeout,
             principal: map_principal(meta.principal_kind),
         };
+        let work_out: Arc<Mutex<Option<JobWorkOutput>>> = Arc::new(Mutex::new(None));
         let work_err: Arc<Mutex<Option<BusError>>> = Arc::new(Mutex::new(None));
+        let work_out_worker = Arc::clone(&work_out);
         let work_err_worker = Arc::clone(&work_err);
         let exec = Execution::new(meta.command, move |_sink, j_cancel| {
             let bus_cancel = j_cancel.to_bus_token();
             match work(&bus_cancel) {
-                Ok(out) => Ok(out),
+                Ok(out) => {
+                    if j_cancel.is_cancelled() {
+                        drop(out);
+                        return Err(HandlerError::Cancelled);
+                    }
+                    *lock(&work_out_worker) = Some(out);
+                    if j_cancel.is_cancelled() {
+                        drop(lock(&work_out_worker).take());
+                        return Err(HandlerError::Cancelled);
+                    }
+                    Ok(())
+                }
                 Err(e) => {
                     let detail = e.to_string();
                     *lock(&work_err_worker) = Some(e);
@@ -288,8 +336,12 @@ impl JobScheduler for BusJobScheduler {
         let job_id = self.jobs.submit(exec, opts).map_err(map_submit_err)?;
         let early = {
             let mut st = lock(&self.shared.state);
-            st.pending.insert(job_id, PendingEntry { commit, work_err });
-            st.early_terminal.remove(&job_id)
+            st.pending.insert(job_id, PendingEntry { commit, work_out, work_err });
+            let early = st.early_terminal.remove(&job_id);
+            if early.is_some() {
+                st.early_terminal_order.retain(|x| *x != job_id);
+            }
+            early
         };
         if let Some((state, error)) = early {
             if let Some(ref tx) = *lock(&self.tx) {
@@ -308,8 +360,72 @@ impl Drop for BusJobScheduler {
         if let Some(handle) = lock(&self.committer).take() {
             let _ = handle.join();
         }
-        // Deterministically drop any still-pending `JobCommit` closures so tentative
-        // agent-branch reservations are released promptly even if another Arc<Jobs> exists.
-        lock(&self.shared.state).pending.clear();
+        // Deterministically drop any still-pending `JobCommit` closures and staged work outputs
+        // so tentative agent-branch reservations and temp files are released promptly even if
+        // another Arc<Jobs> or detached worker thread still exists.
+        let pending = {
+            let mut st = lock(&self.shared.state);
+            st.committing = None;
+            std::mem::take(&mut st.pending)
+        };
+        for entry in pending.into_values() {
+            drop(lock(&entry.work_out).take());
+            drop(entry.commit);
+        }
+        self.shared.cv.notify_all();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use fid_types::CommandId;
+
+    #[test]
+    fn early_terminal_map_stays_bounded_under_direct_jobs_storm() {
+        let cfg = JobsConfig { max_running: 4, queue_cap: 16, retain_ended: 4, ..JobsConfig::default() };
+        let sched = BusJobScheduler::new(cfg).unwrap();
+        let cap = sched.shared.early_terminal_cap;
+        assert_eq!(cap, 64);
+
+        let total = cap + 40;
+        let mut last_id = None;
+        for _ in 0..total {
+            let id = loop {
+                let exec = Execution::new(CommandId::parse("test.direct@1").unwrap(), |_sink, _cancel| Ok(()));
+                match sched.jobs().submit(exec, JobOpts::default()) {
+                    Ok(id) => break id,
+                    Err(JobErrorCode::QueueFull) => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(e) => panic!("unexpected submit err: {e}"),
+                }
+            };
+            let _ = sched.jobs().wait(id, Duration::from_secs(5));
+            last_id = Some(id);
+        }
+
+        // Wait until the committer has processed the final direct job's terminal message.
+        let last = last_id.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let st = lock(&sched.shared.state);
+            assert!(
+                st.early_terminal.len() <= cap,
+                "early_terminal grew beyond cap: {} > {cap}",
+                st.early_terminal.len()
+            );
+            assert_eq!(st.early_terminal.len(), st.early_terminal_order.len());
+            if st.early_terminal.contains_key(&last) {
+                assert_eq!(st.early_terminal.len(), cap);
+                break;
+            }
+            drop(st);
+            assert!(Instant::now() < deadline, "committer did not drain direct jobs within 5s");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert_eq!(sched.wait_outcome(last.as_uuid(), Duration::from_secs(2)), Err(JobErrorCode::NotFound));
     }
 }

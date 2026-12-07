@@ -2713,7 +2713,25 @@ fn prepared_file_path_validation_and_post_commit_place_failure_keeps_bus_unpoiso
     let export_dir = dir.p("export");
     std::fs::create_dir_all(&export_dir).unwrap();
 
-    for bad in ["", ".", "..", "../escape.txt", "sub/file.txt", "sub\\file.txt", "bad\0name"] {
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../escape.txt",
+        "sub/file.txt",
+        "sub\\file.txt",
+        "bad\0name",
+        "C:escape.txt",
+        "C:",
+        "out.txt:ads",
+        "report.txt.",
+        "report.txt ",
+        "...",
+        "CON",
+        "NUL.txt",
+        "bad\nname",
+        "a*b.txt",
+    ] {
         assert_err(fid_bus::StagedTempFile::prepare(&export_dir, bad, b"x"), "validation", "schema");
     }
     assert!(dir_names(&export_dir).is_empty());
@@ -2848,4 +2866,206 @@ fn rebuild_hooks_missing_payload_blob_fails_closed_and_preserves_live_hooks() {
     bus2.register_hook(Arc::clone(&counting) as Arc<dyn CommitHook>);
     assert_err(bus2.rebuild_hooks(), "internal", "journal_unavailable");
     assert!(counting.folds.lock().unwrap().is_empty(), "failed rebuild must not install partial folds");
+}
+
+/// Regression test for `BranchHook::precommit` parity on `Bus::rebuild_hooks()`:
+/// - A legitimate `Agent` `SessionHeader` on `main` (`agent_coedited: false`, as written by
+///   `open_project`) rebuilds cleanly with exact `BranchHook::branches() == journal.replay_branches()`.
+/// - A forged `SessionHeader` carrying `agent_coedited: true` fails closed (`internal/invariant_violated`)
+///   without modifying live hook state or poisoning the bus.
+#[test]
+fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedited() {
+    use fid_bus::route::{BranchHook, BranchState};
+    use fid_journal::branch::Branches;
+    use fid_types::Digest as TypesDigest;
+
+    let dir = TempDir::new("rebuild-agent-session");
+    let proj_path = dir.p("project");
+    let (loc, lock) = ProjectLocation::create(&proj_path).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+    let mut handlers = HandlerSet::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    for d in defs() {
+        let emits = !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1);
+        handlers.register(d, Box::new(ProbeHandler { calls: Arc::clone(&calls), emits })).unwrap();
+    }
+    let env = Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) });
+    let bus = Bus::new(BusParts {
+        table: table(),
+        handlers,
+        router: Arc::new(Harnessed { open: router(MAIN) }),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::clone(&env) as Arc<dyn BusEnv>,
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let v0 = View { head: fid_journal::GENESIS_PREV };
+    let CommandResult::Done { entry: Some(_h1), .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots }, &write("a", 1)).unwrap()
+    else {
+        panic!()
+    };
+
+    // Append a legitimate Agent SessionHeader on `main` (`agent_coedited: false`), mirroring
+    // `fid_project_cmd::lifecycle::open_project(&agent, ...)`.
+    let agent_sess = fid_journal::session_start(
+        STREAM,
+        MAIN,
+        env.now(),
+        PrincipalDraft {
+            kind: fid_journal::PrincipalKind::Agent,
+            identity: CValue::Str("bot-1".into()),
+            on_behalf_of: None,
+        },
+        AiAssistance::None,
+        manifests(),
+        fid_journal::SessionInfo { session_id: "sess-agent-1".into(), app_version: "0.1.0".into() },
+    );
+    journal.append(AppendRequest::new(agent_sess)).unwrap();
+
+    let branch_hook =
+        Arc::new(BranchHook::new(Branches::genesis(TypesDigest::from_bytes(fid_journal::GENESIS_PREV.0))));
+    let activity2 = Arc::new(ActivityLog::new(dir.p("alog2"), ActivityLogConfig::default(), manifests()));
+    let mut bus2 = Bus::new(BusParts {
+        table: table(),
+        handlers: HandlerSet::new(),
+        router: Arc::new(Harnessed { open: router(MAIN) }),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity2),
+        env: Arc::clone(&env) as Arc<dyn BusEnv>,
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus2.register_hook(Arc::clone(&branch_hook) as Arc<dyn CommitHook>);
+    assert_eq!(bus2.rebuild_hooks().unwrap(), 2);
+    let rebuilt = branch_hook.branches().unwrap();
+    let replayed = journal.replay_branches().unwrap();
+    assert_eq!(rebuilt, replayed, "BranchHook rebuild must match Journal::replay_branches() on Agent SessionHeader");
+
+    // Append a forged SessionHeader carrying `agent_coedited: true` and verify fail-closed rollback.
+    let mut forged = fid_journal::session_start(
+        STREAM,
+        MAIN,
+        env.now(),
+        PrincipalDraft {
+            kind: fid_journal::PrincipalKind::Agent,
+            identity: CValue::Str("bot-forged".into()),
+            on_behalf_of: None,
+        },
+        AiAssistance::None,
+        manifests(),
+        fid_journal::SessionInfo { session_id: "sess-forged".into(), app_version: "0.1.0".into() },
+    );
+    forged.agent_coedited = true;
+    journal.append(AppendRequest::new(forged)).unwrap();
+
+    let live_before = branch_hook.branches().unwrap();
+    assert_err(bus2.rebuild_hooks(), "internal", "invariant_violated");
+    assert!(!bus2.is_poisoned(), "precommit refusal during rebuild_hooks must not poison the bus");
+    assert_eq!(branch_hook.branches().unwrap(), live_before, "failed rebuild must leave live BranchHook untouched");
+}
+
+struct CancellingTransport(Arc<AtomicUsize>);
+
+impl fid_bus::Transport for CancellingTransport {
+    fn send(
+        &self,
+        permit: &fid_bus::NetPermit<'_>,
+        _destination: &fid_bus::Destination,
+        _artifact: &fid_types::Digest,
+        _bytes: &[u8],
+        _response_limit: fid_bus::ResponseLimit,
+        _cancel: &fid_bus::CancelToken,
+    ) -> fid_bus::SendOutcome {
+        assert_eq!(permit.class(), SideEffect::X1);
+        self.0.fetch_add(1, Ordering::SeqCst);
+        fid_bus::SendOutcome::Cancelled
+    }
+}
+
+/// End-to-end `Bus::execute_with_egress` test verifying a transport returning `SendOutcome::Cancelled`
+/// commits `EgressSend` (`outcome: "cancelled"`) as `CommandResult::Done` (`REQ-CORE.BUS.POL.EGRESS-006`).
+#[test]
+fn egress_send_cancelled_outcome_commits_as_done() {
+    struct StaticDests(fid_bus::Destinations);
+    impl fid_bus::DestinationsSource for StaticDests {
+        fn load(&self) -> Result<fid_bus::Destinations, fid_bus::DestinationsError> {
+            Ok(self.0.clone())
+        }
+    }
+    struct OneClock;
+    impl fid_bus::UpgradeClock for OneClock {
+        fn now(&mut self) -> EntryTime {
+            EntryTime { utc: "2026-11-21T00:00:00Z".into(), mono_ns: 1, sync: "ntp".into() }
+        }
+    }
+
+    let dir = TempDir::new("egress-cancelled");
+    let net_root = dir.p("netroot");
+    std::fs::create_dir_all(&net_root).unwrap();
+    let store = Arc::new(fid_store::cas::BlobStore::open(&dir.p("cas")).unwrap());
+    let art_digest = store.put(&b"cancel-payload"[..], fid_store::cas::PutOpts::default()).unwrap().digest();
+    let dests = network_root_dests("share", &net_root);
+
+    let (loc, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+    let all_defs = fid_bus::policy::egress::command_defs().unwrap();
+    let table = Arc::new(
+        CommandTable::build(MANIFEST, all_defs, Catalogue::geo_frame().unwrap(), &ContextTypes::new()).unwrap(),
+    );
+    let transport_calls = Arc::new(AtomicUsize::new(0));
+    let mut bus = Bus::new(BusParts {
+        table,
+        handlers: HandlerSet::new(),
+        router: Arc::new(SessionRouter::new(BranchName::parse(MAIN).unwrap())),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.set_egress(fid_bus::EgressConfig {
+        store: Arc::clone(&store),
+        destinations: Arc::new(StaticDests(dests.clone())),
+        transports: fid_bus::OwnedTransports {
+            network_root: Some(Arc::new(CancellingTransport(Arc::clone(&transport_calls)))),
+            https: None,
+        },
+        approval_dialog: None,
+    });
+
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let dlg = CountingDialog { prompts: Arc::new(AtomicUsize::new(0)), os_user: OsUser::new("alice").unwrap() };
+    let approval =
+        fid_bus::EgressApproval::ask(&sessions, &gui, &dlg, &mut OneClock, art_digest, dests.lookup("share").unwrap())
+            .unwrap();
+
+    let v0 = View { head: fid_journal::GENESIS_PREV };
+    let send_inv = Invocation::new(
+        cid("egress.send@1"),
+        json(&format!(r#"{{"artifact":"{}","destination":"share"}}"#, art_digest.as_str())),
+    );
+    let CommandResult::Done { result: Some(res), events, entry: Some(hash), .. } = bus
+        .execute_with_egress(
+            &Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots },
+            &send_inv,
+            Some(approval),
+        )
+        .unwrap()
+    else {
+        panic!("expected Done on SendOutcome::Cancelled")
+    };
+    assert_eq!(transport_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].type_id().as_str(), "EgressSend");
+    assert_eq!(st(obj(events[0].body()), "outcome"), "cancelled");
+    assert_eq!(st(obj(&res), "outcome"), "cancelled");
+    let tail = journal.tail().unwrap().expect("journal entry committed");
+    assert_eq!((tail.seq, tail.hash), (1, hash));
 }

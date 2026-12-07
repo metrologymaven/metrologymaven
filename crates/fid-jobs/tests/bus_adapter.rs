@@ -1064,3 +1064,542 @@ fn bus_job_scheduler_panicking_commit_hook_keeps_committer_alive_and_drop_does_n
         release.wait();
     }
 }
+
+/// Sync W2 handler that holds `BranchTicket("main")` between two barriers, then refuses cleanly
+/// so `main` stays unmoved when released.
+struct HoldTicketHandler {
+    entered: Arc<Barrier>,
+    release: Arc<Barrier>,
+}
+
+impl Handler for HoldTicketHandler {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.entered.wait();
+        self.release.wait();
+        Err(HandlerError::Refused(BusError::Precondition(
+            fid_bus::error::PreconditionReason::False,
+            fid_bus::Detail::new("intentional ticket release"),
+        )))
+    }
+}
+
+/// Long-running W2 handler that stages a file and optionally blocks on barriers, intentionally
+/// ignoring `ctx.cancel()` on exit to test adapter/scheduler cancel-at-exit-boundary cleanup.
+struct GatedStageHandler {
+    export_dir: PathBuf,
+    gate_label: Option<String>,
+    entered: Option<Arc<Barrier>>,
+    release: Option<Arc<Barrier>>,
+}
+
+impl Handler for GatedStageHandler {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        unreachable!("run_extended overrides run")
+    }
+
+    fn run_extended(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        _ctx: &HandlerCtx,
+        caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        let mut prepared: Vec<Box<dyn fid_bus::PreparedFile>> = Vec::new();
+        let mut label = String::new();
+        if let CValue::Obj(o) = params.value() {
+            if let Some(CValue::Str(l)) = o.get("label") {
+                label = l.clone();
+            }
+            if !caps.dry_run() {
+                if let Some(CValue::Str(fname)) = o.get("file") {
+                    let staged = StagedTempFile::prepare(&self.export_dir, fname, format!("bytes:{fname}").as_bytes())
+                        .map_err(HandlerError::Refused)?;
+                    prepared.push(Box::new(staged));
+                }
+            }
+        }
+        if self.gate_label.as_deref() == Some(label.as_str()) {
+            if let Some(ref b) = self.entered {
+                b.wait();
+            }
+            if let Some(ref b) = self.release {
+                b.wait();
+            }
+        }
+        Ok(HandlerOutcome {
+            events: vec![Event::new(EventType::new("SlowWritten").unwrap(), params.value().clone())],
+            result: Some(CValue::Obj(BTreeMap::from([("done".into(), CValue::Bool(true))]))),
+            prepared,
+        })
+    }
+}
+
+/// Regression test for Wave-1 Findings 1 & 2 (`Jobs::prune` vs `JobWorkOutput` & active-commit
+/// `wait_outcome` false `NotFound`):
+/// - Part A (zero-fake-hook burst): `retain_ended: 2`, `max_running: 4`; hold real
+///   `BranchTicket("main")` via a sync W2 call while `j0` on `main` waits in `run_committer`,
+///   and 3 conflict-free jobs `j1`/`j2`/`j3` on disjoint branches `b1`/`b2`/`b3` staging
+///   `b1.txt`/`b2.txt`/`b3.txt` finish Stage 6 (pruning `j0` & `j1` from `Jobs`). Asserts
+///   `wait_outcome(j0)` while actively committing returns `Ok(None)` (NOT `NotFound`), and once
+///   unblocked ALL 4 jobs (`main`, `b1`, `b2`, `b3`) commit AND place `j0.txt`, `b1.txt`,
+///   `b2.txt`, `b3.txt` with zero `.tmp` leftovers.
+/// - Part B: `wait_outcome(j0, 5s)` invoked while `j0` is actively committing AFTER `Jobs::prune`
+///   evicted `j0` blocks cleanly and returns `Ok(Some(Ok(Done { .. })))` once unblocked.
+#[test]
+fn bus_job_scheduler_prune_preserves_work_output_and_active_commit_wait_outcome() {
+    // Part A: zero-fake-hook burst across main + b1/b2/b3 with retain_ended=2, max_running=4.
+    {
+        let dir = TempDir::new("prune-burst");
+        let export_dir = dir.p("export");
+        std::fs::create_dir_all(&export_dir).unwrap();
+        let journal = Arc::new(MemJournal::default());
+        let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+        let mut branches = Branches::genesis(TypesDigest::from_bytes(GENESIS_PREV.0));
+        let origin = fid_journal::branch::EntryOrigin {
+            kind: fid_journal::PrincipalKind::Human,
+            command: fid_journal::branch::CREATE_BRANCH.into(),
+            major: 1,
+            class: fid_types::SideEffect::W2,
+            branch: MAIN.into(),
+            source: fid_journal::branch::EventSource::Handler,
+            human_assertion: None,
+        };
+        for b in ["b1", "b2", "b3"] {
+            let ev = fid_journal::branch::BranchEvent::Created {
+                name: BranchName::parse(b).unwrap(),
+                from: TypesDigest::from_bytes(GENESIS_PREV.0),
+            };
+            branches.apply(&origin, &ev).unwrap();
+        }
+        let branch_hook = Arc::new(BranchHook::new(branches));
+        let router = Arc::new(SessionRouter::with_branches(
+            BranchName::parse(MAIN).unwrap(),
+            Arc::clone(&branch_hook) as Arc<dyn BranchState>,
+        ));
+
+        let mut sessions = SessionTable::new();
+        let s_main = sessions.open_session(SessionId::new("s-main").unwrap()).unwrap();
+        let s_b1 = sessions.open_session(SessionId::new("s-b1").unwrap()).unwrap();
+        let s_b2 = sessions.open_session(SessionId::new("s-b2").unwrap()).unwrap();
+        let s_b3 = sessions.open_session(SessionId::new("s-b3").unwrap()).unwrap();
+        router.open_branch(&s_b1, BranchName::parse("b1").unwrap()).unwrap();
+        router.open_branch(&s_b2, BranchName::parse("b2").unwrap()).unwrap();
+        router.open_branch(&s_b3, BranchName::parse("b3").unwrap()).unwrap();
+
+        let j0_entered = Arc::new(Barrier::new(2));
+        let j0_release = Arc::new(Barrier::new(2));
+        let hold_entered = Arc::new(Barrier::new(2));
+        let hold_release = Arc::new(Barrier::new(2));
+
+        let slow_def = make_def("test.slow", "W2", "write_root", &["SlowWritten"]);
+        let hold_def = make_def("test.hold_main", "W2", "none", &["SlowWritten"]);
+        let table = Arc::new(
+            CommandTable::build(
+                MANIFEST,
+                vec![slow_def.clone(), hold_def.clone()],
+                Catalogue::geo_frame().unwrap(),
+                &ContextTypes::new(),
+            )
+            .unwrap(),
+        );
+        let mut handlers = HandlerSet::new();
+        handlers
+            .register(
+                slow_def,
+                Box::new(GatedStageHandler {
+                    export_dir: export_dir.clone(),
+                    gate_label: Some("j0".to_string()),
+                    entered: Some(Arc::clone(&j0_entered)),
+                    release: Some(Arc::clone(&j0_release)),
+                }),
+            )
+            .unwrap();
+        handlers
+            .register(
+                hold_def,
+                Box::new(HoldTicketHandler { entered: Arc::clone(&hold_entered), release: Arc::clone(&hold_release) }),
+            )
+            .unwrap();
+
+        let cfg = JobsConfig { max_running: 4, retain_ended: 2, ..JobsConfig::default() };
+        let sched = Arc::new(BusJobScheduler::new(cfg).unwrap());
+        let mut bus = Bus::new(BusParts {
+            table,
+            handlers,
+            router: Arc::clone(&router) as Arc<dyn Router>,
+            journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            streams: Streams::new(activity),
+            env: Arc::new(TestEnv(AtomicU64::new(1))),
+            stream: STREAM.to_string(),
+            manifests: manifests(),
+        });
+        bus.register_hook(Arc::clone(&branch_hook) as Arc<dyn CommitHook>);
+        bus.set_branch_state(Arc::clone(&branch_hook) as Arc<dyn BranchState>);
+        bus.set_job_scheduler(Arc::clone(&sched) as Arc<dyn JobScheduler>);
+        bus.mark_long_running(cid("test.slow@1")).unwrap();
+        let bus = Arc::new(bus);
+
+        let mut id = Identity::new(PrincipalId::new("alice").unwrap());
+        id.os_user = Some(OsUser::new("alice").unwrap());
+        let ch_main = TestChannel { kind: ChannelKind::Gui, identity: id.clone(), session: s_main };
+        let ch_b1 = TestChannel { kind: ChannelKind::Gui, identity: id.clone(), session: s_b1 };
+        let ch_b2 = TestChannel { kind: ChannelKind::Gui, identity: id.clone(), session: s_b2 };
+        let ch_b3 = TestChannel { kind: ChannelKind::Gui, identity: id.clone(), session: s_b3 };
+
+        let view0 = SnapshotView { head: GENESIS_PREV };
+        let CommandResult::Job { job_id: j0 } = bus
+            .execute(
+                &Call { sessions: &sessions, channel: &ch_main, view: &view0, roots: &NoRoots },
+                &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j0","file":"j0.txt"}"#)),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        j0_entered.wait();
+
+        // Hold real BranchTicket("main") on a background thread via sync W2 call.
+        let s_hold = sessions.open_session(SessionId::new("s-hold").unwrap()).unwrap();
+        let bus_hold = Arc::clone(&bus);
+        let ch_hold = TestChannel { kind: ChannelKind::Gui, identity: id, session: s_hold };
+        std::thread::scope(|scope| {
+            let h = scope.spawn(|| {
+                let res = bus_hold.execute(
+                    &Call { sessions: &sessions, channel: &ch_hold, view: &view0, roots: &NoRoots },
+                    &Invocation::new(cid("test.hold_main@1"), json("{}")),
+                );
+                assert!(res.is_err());
+            });
+            hold_entered.wait();
+
+            // Release j0 so Stage 6 ends Succeeded and run_committer blocks on BranchTicket("main").
+            j0_release.wait();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while bus.branch_writers(MAIN) < 2 {
+                assert!(Instant::now() < deadline, "j0 did not enter BranchTicket wait in run_committer");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+
+            // Submit 3 conflict-free jobs on b1, b2, b3 so Jobs::prune (retain_ended=2) evicts j0 & j1!
+            let CommandResult::Job { job_id: j1 } = bus
+                .execute(
+                    &Call { sessions: &sessions, channel: &ch_b1, view: &view0, roots: &NoRoots },
+                    &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j1","file":"b1.txt"}"#)),
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            let CommandResult::Job { job_id: j2 } = bus
+                .execute(
+                    &Call { sessions: &sessions, channel: &ch_b2, view: &view0, roots: &NoRoots },
+                    &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j2","file":"b2.txt"}"#)),
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            let CommandResult::Job { job_id: j3 } = bus
+                .execute(
+                    &Call { sessions: &sessions, channel: &ch_b3, view: &view0, roots: &NoRoots },
+                    &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j3","file":"b3.txt"}"#)),
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+
+            // Wait until j1, j2, j3 all finish Stage 6 in Jobs -> Jobs::prune evicts j0 and j1.
+            let prune_dl = Instant::now() + Duration::from_secs(5);
+            while sched.status(j0).is_ok() || sched.status(j1).is_ok() {
+                assert!(Instant::now() < prune_dl, "expected Jobs::prune to evict j0 and j1");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(sched.status(j0).unwrap_err(), JobErrorCode::NotFound);
+            assert_eq!(sched.status(j1).unwrap_err(), JobErrorCode::NotFound);
+
+            // While j0 is actively committing AFTER Jobs::prune evicted it, wait_outcome MUST return Ok(None), NOT NotFound!
+            assert!(
+                matches!(sched.wait_outcome(j0, Duration::from_millis(20)), Ok(None)),
+                "wait_outcome on actively committing job must NOT return Err(NotFound) after Jobs::prune"
+            );
+
+            // Release BranchTicket("main") and wait for j3 (FIFO tail) to finish committing.
+            hold_release.wait();
+            h.join().unwrap();
+
+            let o2 = sched.wait_outcome(j2, Duration::from_secs(5)).unwrap().expect("j2 outcome");
+            let o3 = sched.wait_outcome(j3, Duration::from_secs(5)).unwrap().expect("j3 outcome");
+            assert!(matches!(o2, Ok(CommandResult::Done { entry: Some(_), .. })), "j2={o2:?}");
+            assert!(matches!(o3, Ok(CommandResult::Done { entry: Some(_), .. })), "j3={o3:?}");
+        });
+
+        // Every single branch MUST have committed AND placed its staged file with zero .tmp leftovers!
+        for b in [MAIN, "b1", "b2", "b3"] {
+            assert!(journal.branch_head(b).unwrap().is_some(), "branch {b} lost its commit under Jobs::prune");
+        }
+        assert_eq!(dir_entries(&export_dir), vec!["b1.txt", "b2.txt", "b3.txt", "j0.txt"]);
+        for fname in ["j0.txt", "b1.txt", "b2.txt", "b3.txt"] {
+            assert_eq!(std::fs::read_to_string(export_dir.join(fname)).unwrap(), format!("bytes:{fname}"));
+        }
+    }
+
+    // Part B: wait_outcome(j0, 5s) started while j0 is actively committing AFTER Jobs::prune
+    // evicted j0 wakes up and returns Ok(Some(Ok(Done { .. }))) once unblocked.
+    {
+        let dir = TempDir::new("active-commit-wait");
+        let export_dir = dir.p("export");
+        std::fs::create_dir_all(&export_dir).unwrap();
+        let journal = Arc::new(MemJournal::default());
+        let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+        let j0_entered = Arc::new(Barrier::new(2));
+        let j0_release = Arc::new(Barrier::new(2));
+        let hold_entered = Arc::new(Barrier::new(2));
+        let hold_release = Arc::new(Barrier::new(2));
+
+        let slow_def = make_def("test.slow", "W2", "write_root", &["SlowWritten"]);
+        let hold_def = make_def("test.hold_main", "W2", "none", &["SlowWritten"]);
+        let table = Arc::new(
+            CommandTable::build(
+                MANIFEST,
+                vec![slow_def.clone(), hold_def.clone()],
+                Catalogue::geo_frame().unwrap(),
+                &ContextTypes::new(),
+            )
+            .unwrap(),
+        );
+        let mut handlers = HandlerSet::new();
+        handlers
+            .register(
+                slow_def,
+                Box::new(GatedStageHandler {
+                    export_dir: export_dir.clone(),
+                    gate_label: Some("j0".to_string()),
+                    entered: Some(Arc::clone(&j0_entered)),
+                    release: Some(Arc::clone(&j0_release)),
+                }),
+            )
+            .unwrap();
+        handlers
+            .register(
+                hold_def,
+                Box::new(HoldTicketHandler { entered: Arc::clone(&hold_entered), release: Arc::clone(&hold_release) }),
+            )
+            .unwrap();
+
+        let cfg = JobsConfig { max_running: 4, retain_ended: 2, ..JobsConfig::default() };
+        let sched = Arc::new(BusJobScheduler::new(cfg).unwrap());
+        let mut bus = Bus::new(BusParts {
+            table,
+            handlers,
+            router: Arc::new(SessionRouter::new(BranchName::parse(MAIN).unwrap())),
+            journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            streams: Streams::new(activity),
+            env: Arc::new(TestEnv(AtomicU64::new(1))),
+            stream: STREAM.to_string(),
+            manifests: manifests(),
+        });
+        bus.set_job_scheduler(Arc::clone(&sched) as Arc<dyn JobScheduler>);
+        bus.mark_long_running(cid("test.slow@1")).unwrap();
+        let bus = Arc::new(bus);
+
+        let mut sessions = SessionTable::new();
+        let mut id = Identity::new(PrincipalId::new("alice").unwrap());
+        id.os_user = Some(OsUser::new("alice").unwrap());
+        let ch = TestChannel {
+            kind: ChannelKind::Gui,
+            identity: id.clone(),
+            session: sessions.open_session(SessionId::new("gui-1").unwrap()).unwrap(),
+        };
+        let ch_hold = TestChannel {
+            kind: ChannelKind::Gui,
+            identity: id,
+            session: sessions.open_session(SessionId::new("gui-hold").unwrap()).unwrap(),
+        };
+        let view0 = SnapshotView { head: GENESIS_PREV };
+
+        let CommandResult::Job { job_id: j0 } = bus
+            .execute(
+                &Call { sessions: &sessions, channel: &ch, view: &view0, roots: &NoRoots },
+                &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j0","file":"active.txt"}"#)),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        j0_entered.wait();
+
+        std::thread::scope(|scope| {
+            let hold_h = scope.spawn(|| {
+                let _ = bus.execute(
+                    &Call { sessions: &sessions, channel: &ch_hold, view: &view0, roots: &NoRoots },
+                    &Invocation::new(cid("test.hold_main@1"), json("{}")),
+                );
+            });
+            hold_entered.wait();
+            j0_release.wait();
+            let dl = Instant::now() + Duration::from_secs(5);
+            while bus.branch_writers(MAIN) < 2 {
+                assert!(Instant::now() < dl);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+
+            // Run 2 direct Jobs tasks to trigger Jobs::prune eviction of j0 while j0 is committing.
+            for _ in 0..2 {
+                let exec = fid_jobs::Execution::new(cid("test.nop@1"), |_s, _c| Ok(()));
+                let did = sched.jobs().submit(exec, fid_jobs::JobOpts::default()).unwrap();
+                sched.jobs().wait(did, Duration::from_secs(5)).unwrap();
+            }
+            assert_eq!(sched.status(j0).unwrap_err(), JobErrorCode::NotFound);
+
+            // Start blocking wait_outcome(j0, 5s) while j0 is still committing, then unblock.
+            let wait_h = scope.spawn(|| sched.wait_outcome(j0, Duration::from_secs(5)));
+            std::thread::sleep(Duration::from_millis(15));
+            hold_release.wait();
+            hold_h.join().unwrap();
+
+            let out = wait_h.join().unwrap().unwrap().expect("j0 outcome");
+            assert!(matches!(out, Ok(CommandResult::Done { entry: Some(_), .. })), "got {out:?}");
+            assert_eq!(dir_entries(&export_dir), vec!["active.txt"]);
+        });
+    }
+}
+
+/// Regression tests for Wave-1 Finding 2 (`wait_outcome` after `take_outcome` must fail fast with
+/// `NotFound` even on `Duration::MAX`, `take_outcome` must clean `ended_order` so `retain_ended`
+/// capacity is preserved) AND cancel-at-exit-boundary prepared-file cleanup over the `work_out` slot.
+#[test]
+fn bus_job_scheduler_wait_outcome_after_take_outcome_ended_order_and_cancel_boundary() {
+    let dir = TempDir::new("wait-take-cancel");
+    let export_dir = dir.p("export");
+    std::fs::create_dir_all(&export_dir).unwrap();
+    let journal = Arc::new(MemJournal::default());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+
+    let slow_def = make_def("test.slow", "W2", "write_root", &["SlowWritten"]);
+    let table = Arc::new(
+        CommandTable::build(MANIFEST, vec![slow_def.clone()], Catalogue::geo_frame().unwrap(), &ContextTypes::new())
+            .unwrap(),
+    );
+    let mut handlers = HandlerSet::new();
+    handlers
+        .register(
+            slow_def,
+            Box::new(GatedStageHandler {
+                export_dir: export_dir.clone(),
+                gate_label: Some("boundary".to_string()),
+                entered: Some(Arc::clone(&entered)),
+                release: Some(Arc::clone(&release)),
+            }),
+        )
+        .unwrap();
+
+    let cfg = JobsConfig { max_running: 2, retain_ended: 2, ..JobsConfig::default() };
+    let sched = Arc::new(BusJobScheduler::new(cfg).unwrap());
+    let mut bus = Bus::new(BusParts {
+        table,
+        handlers,
+        router: Arc::new(SessionRouter::new(BranchName::parse(MAIN).unwrap())),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::new(TestEnv(AtomicU64::new(1))),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.set_job_scheduler(Arc::clone(&sched) as Arc<dyn JobScheduler>);
+    bus.mark_long_running(cid("test.slow@1")).unwrap();
+
+    let mut sessions = SessionTable::new();
+    let mut id = Identity::new(PrincipalId::new("alice").unwrap());
+    id.os_user = Some(OsUser::new("alice").unwrap());
+    let ch = TestChannel {
+        kind: ChannelKind::Gui,
+        identity: id,
+        session: sessions.open_session(SessionId::new("gui-alice").unwrap()).unwrap(),
+    };
+
+    // 1. Run j1 and j2 to completion with retain_ended = 2.
+    let v0 = SnapshotView { head: GENESIS_PREV };
+    let CommandResult::Job { job_id: j1 } = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &ch, view: &v0, roots: &NoRoots },
+            &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j1","file":"f1.txt"}"#)),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let CommandResult::Done { entry: Some(h1), .. } =
+        sched.wait_outcome(j1, Duration::from_secs(5)).unwrap().unwrap().unwrap()
+    else {
+        panic!()
+    };
+
+    let v1 = SnapshotView { head: h1 };
+    let CommandResult::Job { job_id: j2 } = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &ch, view: &v1, roots: &NoRoots },
+            &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j2","file":"f2.txt"}"#)),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let CommandResult::Done { entry: Some(h2), .. } =
+        sched.wait_outcome(j2, Duration::from_secs(5)).unwrap().unwrap().unwrap()
+    else {
+        panic!()
+    };
+
+    // 2. Take j2 -> wait_outcome(j2, Duration::MAX) & wait_outcome(j2, 2s) MUST return NotFound in < 50 ms!
+    assert!(sched.take_outcome(j2).is_some());
+    let t0 = Instant::now();
+    assert_eq!(sched.wait_outcome(j2, Duration::MAX), Err(JobErrorCode::NotFound));
+    assert_eq!(sched.wait_outcome(j2, Duration::from_secs(2)), Err(JobErrorCode::NotFound));
+    assert!(
+        t0.elapsed() < Duration::from_millis(50),
+        "wait_outcome after take_outcome must fail immediately, took {:?}",
+        t0.elapsed()
+    );
+
+    // 3. Run j3 -> because take_outcome(j2) cleaned ended_order, retain_ended=2 MUST keep BOTH j1 and j3!
+    let v2 = SnapshotView { head: h2 };
+    let CommandResult::Job { job_id: j3 } = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &ch, view: &v2, roots: &NoRoots },
+            &Invocation::new(cid("test.slow@1"), json(r#"{"label":"j3","file":"f3.txt"}"#)),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let CommandResult::Done { entry: Some(h3), .. } =
+        sched.wait_outcome(j3, Duration::from_secs(5)).unwrap().unwrap().unwrap()
+    else {
+        panic!()
+    };
+    assert!(sched.outcome(j1).is_some(), "take_outcome(j2) must clean ended_order so j1 is not prematurely evicted");
+    assert!(sched.outcome(j3).is_some());
+
+    // 4. Cancel-at-exit-boundary: handler ignores CancelToken and returns Ok(prepared="boundary.txt")
+    //    right after cancel -> adapter MUST drop JobWorkOutput, unlink temp file, and commit nothing.
+    let v3 = SnapshotView { head: h3 };
+    let CommandResult::Job { job_id: jb } = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &ch, view: &v3, roots: &NoRoots },
+            &Invocation::new(cid("test.slow@1"), json(r#"{"label":"boundary","file":"boundary.txt"}"#)),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    entered.wait();
+    sched.cancel(jb).unwrap();
+    release.wait();
+    let err = sched.wait_outcome(jb, Duration::from_secs(5)).unwrap().expect("cancel outcome").unwrap_err();
+    assert_eq!((err.code().as_str(), err.reason()), ("cancelled", "requested"));
+    assert_eq!(journal.tail().unwrap(), Some((3, h3)));
+    assert_eq!(dir_entries(&export_dir), vec!["f1.txt", "f2.txt", "f3.txt"]);
+}

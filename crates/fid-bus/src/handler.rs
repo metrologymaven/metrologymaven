@@ -560,7 +560,7 @@ fn storage_io_err(what: &str, err: std::io::Error) -> BusError {
 }
 
 fn is_single_normal_file_name(name: &str) -> bool {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+    if !crate::policy::fs::plain_segment(name) {
         return false;
     }
     let mut comps = Path::new(name).components();
