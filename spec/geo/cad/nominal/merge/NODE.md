@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-geo-cad]
+built_pr: 715
 satisfies: [REQ-GEO.CAD.NOMINAL-004, REQ-GEO.CAD.NOMINAL-006]
 covers: []
 depends_on: [GEO.CAD.NOMINAL.RECOG]
