@@ -226,6 +226,15 @@ impl<'s> JournalRef<'s> {
         self.core().replay_branches()
     }
 
+    /// Streams every committed entry in append order with full header, link, and payload
+    /// commitment verification ([`Journal::for_each_verified_entry`]).
+    pub fn for_each_verified_entry<E>(
+        &self,
+        visit: impl FnMut(super::VerifiedEntry) -> Result<(), E>,
+    ) -> Result<Result<(), E>, JournalError> {
+        self.core().for_each_verified_entry(visit)
+    }
+
     /// The current chain tail, verified; `None` for an empty chain ([`Journal::tail`]).
     pub fn tail(&self) -> Result<Option<Tail>, JournalError> {
         self.core().tail()

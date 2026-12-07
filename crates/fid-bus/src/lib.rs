@@ -22,12 +22,14 @@ pub use error::{
 };
 pub use handler::{
     canonical_len, effects_check, run_handler, CancelSource, CancelToken, CheckedEvents, EntityId, EntityRef, Event,
-    EventType, Handler, HandlerCtx, HandlerError, HandlerSet, SettingKey, StateView, ValidParams, MAX_EVENTS,
-    MAX_EVENT_BODY_BYTES,
+    EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile, SettingKey,
+    StagedTempFile, StateView, ValidParams, MAX_EVENTS, MAX_EVENT_BODY_BYTES,
 };
 pub use pipeline::{
-    append_outcome, journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, CommandResult,
-    CommitHook, CommitRecord, Invocation, RecordJournal, Router, Stage, StageProbe, StagedFold, SystemCall, Watch,
+    append_outcome, journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusJobClass, BusJobOpts, BusParts, Call,
+    CommandResult, CommitHook, CommitRecord, EgressConfig, ExecuteExtras, HandshakeHostsSource, Invocation, JobCommit,
+    JobMeta, JobScheduler, JobWork, JobWorkOutput, RecordJournal, Router, Stage, StageProbe, StagedFold,
+    StateSnapshotProvider, SubmittedJob, SystemCall, Watch,
 };
 pub use policy::class::{
     authorise_cancel, authorise_class, class_rule, policy_matrix_json, policy_matrix_value, ClassRule,
@@ -58,7 +60,7 @@ pub use principal::{
 pub use route::{
     args_digest, branch_session_id, check_expected_head, next_agent_branch_number, reduce_client_name,
     validate_idempotency_key, BranchHook, BranchLocks, BranchState, BranchTicket, HeadConflict, IdempotencyDecision,
-    RouteTarget, SessionRouter, MAX_CLIENT_BYTES, MAX_IDEMPOTENCY_KEY_BYTES,
+    RouteTarget, SessionHandle, SessionRouter, MAX_CLIENT_BYTES, MAX_IDEMPOTENCY_KEY_BYTES,
 };
 pub use unit::{
     algorithm_id, normalise, normalise_value, AuthoredLiteral, DecimalString, Normalised, UnitSymbol, ALGORITHM,

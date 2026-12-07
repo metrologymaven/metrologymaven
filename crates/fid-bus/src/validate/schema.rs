@@ -773,7 +773,24 @@ impl Compiled {
 
     /// Validates `instance`. On success, returns the normalised literals in document order.
     pub fn evaluate(&self, instance: &CValue, hooks: &dyn Hooks) -> Result<Vec<(JsonPointer, Normalised)>, Fail> {
-        let mut e = Eval { s: self, hooks, steps: 0, depth: 0, regex_formats: 0 };
+        self.evaluate_inner(instance, hooks, true)
+    }
+
+    /// Validates a handler's return value against a command's `result_schema` (`CORE.BUS.PIPE.STAGE`).
+    /// Identical to [`Compiled::evaluate`] except `x-ref` and `x-selector` validate entity-ID syntax
+    /// without requiring pre-commit existence in [`crate::handler::StateView`] (since Stage 7 runs
+    /// before newly created entities are committed).
+    pub fn evaluate_result(&self, instance: &CValue, hooks: &dyn Hooks) -> Result<(), Fail> {
+        self.evaluate_inner(instance, hooks, false).map(|_| ())
+    }
+
+    fn evaluate_inner(
+        &self,
+        instance: &CValue,
+        hooks: &dyn Hooks,
+        check_refs_exist: bool,
+    ) -> Result<Vec<(JsonPointer, Normalised)>, Fail> {
+        let mut e = Eval { s: self, hooks, steps: 0, depth: 0, regex_formats: 0, check_refs_exist };
         let out = match e.node(self.root, instance, &JsonPointer::root(), "false") {
             Err(Abort(f)) => return Err(*f),
             Ok(Err(f)) => return Err(f),
@@ -822,6 +839,7 @@ struct Eval<'a> {
     steps: u64,
     depth: usize,
     regex_formats: usize,
+    check_refs_exist: bool,
 }
 
 fn limit(ptr: &JsonPointer, message: &str) -> Abort {
@@ -1065,6 +1083,7 @@ impl Eval<'_> {
             let bad = |m: &str| Some(Fail::new(at, kw, ValidationReason::BadReference, m));
             Ok(match e.hooks.entity(id) {
                 RefLookup::BadId => bad("value is not a valid entity ID"),
+                RefLookup::Missing if !e.check_refs_exist => None,
                 RefLookup::Missing => bad("no entity with this ID exists"),
                 RefLookup::Kind(k) => match want {
                     Some(t) if !(k == t || k.strip_prefix(t).is_some_and(|r| r.starts_with('.'))) => {

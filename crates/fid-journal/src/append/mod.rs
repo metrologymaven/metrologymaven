@@ -91,7 +91,7 @@ use crate::branch::{
 use crate::checkpoint::MAX_BRANCHES;
 use crate::entry::{
     build, parse_digest, verify_commitment, verify_header_value, CommandHeader, DraftBody, EntryDraft, EntryError,
-    EntryHeader, EventSource, Field, HeaderBody, OsSalts, RecordedSalts, Salt, FIRST_SEQ, GENESIS_PREV,
+    EntryHeader, EntryPayload, EventSource, Field, HeaderBody, OsSalts, RecordedSalts, Salt, FIRST_SEQ, GENESIS_PREV,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_store::cas::{address_of, Address, BlobStore, CasError, CHUNK_SIZE};
@@ -109,6 +109,18 @@ pub use borrowed::JournalRef;
 
 /// The hash of an appended entry.
 pub type EntryHash = Digest;
+
+/// One cryptographically verified journal entry streamed by
+/// [`Journal::for_each_verified_entry`] (used by `Bus::rebuild_hooks` on reopen).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifiedEntry {
+    /// The verified entry header (monotonic `seq`, linked `prev`, columns, and canonical hash).
+    pub header: EntryHeader,
+    /// The verified payload openings reproducing every commitment in `header`.
+    pub payload: EntryPayload,
+    /// The branch head this entry was decided against (`header.logical_parent.unwrap_or(GENESIS_PREV)`).
+    pub decided_at: Digest,
+}
 
 /// Most requests waiting for a commit; a caller beyond it waits for room.
 pub const MAX_QUEUE: usize = 1024;
@@ -720,6 +732,17 @@ impl Journal {
         self.core().replay_branches()
     }
 
+    /// Streams every committed entry in append order, verifying monotonic `seq`, `prev` chain
+    /// linkage, canonical header bytes, and every payload field commitment against its header
+    /// (`CORE.BUS.PIPE.STAGE` hook rebuild on reopen). Fails closed on any missing or tampered
+    /// payload blob.
+    pub fn for_each_verified_entry<E>(
+        &self,
+        visit: impl FnMut(VerifiedEntry) -> Result<(), E>,
+    ) -> Result<Result<(), E>, JournalError> {
+        self.core().for_each_verified_entry(visit)
+    }
+
     fn append_inner(&self, req: AppendRequest, idem: Option<IdempotencyWrite>) -> Result<EntryHash, JournalError> {
         self.core().precheck(&req, idem.as_ref())?;
         self.core().at(CrashPoint::Prechecked)?;
@@ -1199,6 +1222,83 @@ impl Core<'_> {
             .map_err(|e| failed("replay branches", e))?
     }
 
+    /// Streams every committed entry in append order in constant memory, checking monotonic
+    /// `seq` from [`FIRST_SEQ`], `prev` chain linkage from [`GENESIS_PREV`], exact canonical
+    /// header verification, and full payload commitment verification for every committed field.
+    pub(crate) fn for_each_verified_entry<E>(
+        &self,
+        mut visit: impl FnMut(VerifiedEntry) -> Result<(), E>,
+    ) -> Result<Result<(), E>, JournalError> {
+        self.check_poison()?;
+        let _gate = guard(self.gate);
+        self.check_poison()?;
+        let max_hdr = i64::try_from(MAX_HEADER_BYTES).unwrap_or(i64::MAX);
+        type GuardedRow = (i64, String, String, String, String, Option<String>, String, Option<Vec<u8>>);
+        self.store
+            .read(|conn| {
+                let mut st = conn.prepare(
+                    "SELECT seq, hash, stream, branch, kind, prev_hash, \
+                            typeof(header), \
+                            CASE WHEN typeof(header) = 'blob' AND octet_length(header) <= ?1 \
+                                 THEN header ELSE NULL END \
+                     FROM entries ORDER BY seq",
+                )?;
+                let mut ref_st = conn.prepare(
+                    "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = ?2 ORDER BY digest LIMIT 2",
+                )?;
+                let mut expected_seq: u64 = FIRST_SEQ;
+                let mut expected_prev = GENESIS_PREV;
+                let mut iter = st.query_map([max_hdr], |r| -> Result<GuardedRow, _> {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+                })?;
+                while let Some((seq, hash, row_stream, row_branch, row_kind, prev, hdr_type, maybe_hdr)) =
+                    iter.next().transpose()?
+                {
+                    if hdr_type != "blob" {
+                        return Ok(Err(JournalError::ChainInvalid(format!("entry {seq}: header is not a BLOB"))));
+                    }
+                    let Some(header_bytes) = maybe_hdr else {
+                        return Ok(Err(JournalError::ChainInvalid(format!("entry {seq}: header over the size bound"))));
+                    };
+                    let row: TailRow = (seq, hash, row_stream, row_branch, row_kind, prev, header_bytes);
+                    let header = match verify_stored_header(&row, self.stream) {
+                        Ok(h) => h,
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    if header.seq != expected_seq {
+                        return Ok(Err(JournalError::ChainInvalid(format!(
+                            "entry {}: expected sequence {expected_seq}",
+                            header.seq
+                        ))));
+                    }
+                    if header.prev != expected_prev {
+                        return Ok(Err(JournalError::ChainInvalid(format!(
+                            "entry {}: prev does not link to expected hash",
+                            header.seq
+                        ))));
+                    }
+                    expected_prev = header.hash;
+                    expected_seq = match expected_seq.checked_add(1) {
+                        Some(n) => n,
+                        None => return Ok(Err(JournalError::ChainInvalid("sequence numbers exhausted".into()))),
+                    };
+                    let payload_refs: Vec<String> = ref_st
+                        .query_map([row.1.as_str(), ROLE_PAYLOAD], |r| r.get::<_, String>(0))?
+                        .collect::<Result<_, _>>()?;
+                    let payload = match load_verified_payload(self.store.blobs(), &header, &payload_refs) {
+                        Ok(p) => p,
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    let decided_at = header.logical_parent.unwrap_or(GENESIS_PREV);
+                    if let Err(err) = visit(VerifiedEntry { header, payload, decided_at }) {
+                        return Ok(Ok(Err(err)));
+                    }
+                }
+                Ok(Ok(Ok(())))
+            })
+            .map_err(|e| failed("read verified entries", e))?
+    }
+
     /// Calls the hook at `p`: `false` means the hook refused.
     fn hook_refuses(&self, p: CrashPoint) -> bool {
         #[cfg(feature = "test-hooks")]
@@ -1632,6 +1732,73 @@ fn load_verified_events(
         .event_sources(events.len())
         .map_err(|_| bad("header.command.event_sources count disagrees with payload.events"))?;
     Ok(Some(events))
+}
+
+/// Loads an entry's payload blob from `blobs`, verifies canonical RFC 8785 bytes, exact key
+/// sets, and every detachable commitment declared in `header` (fail closed on missing blob or
+/// any mismatch), returning the verified [`EntryPayload`].
+fn load_verified_payload(
+    blobs: &BlobStore,
+    header: &EntryHeader,
+    payload_refs: &[String],
+) -> Result<EntryPayload, JournalError> {
+    const ALL_FIELDS: [Field; 6] =
+        [Field::Identity, Field::OnBehalfOf, Field::Reason, Field::Args, Field::Events, Field::UpgradeIdentity];
+    let bad = |why: &str| JournalError::ChainInvalid(format!("entry {} payload: {why}", header.seq));
+    let [ref digest_s] = payload_refs else {
+        return Err(bad("expected exactly one payload blob reference"));
+    };
+    let payload_digest = parse_digest(digest_s).ok_or_else(|| bad("payload reference is not a digest"))?;
+    let bytes = match blobs.read_object(&to_store(&payload_digest), CHUNK_SIZE) {
+        Ok(b) => b,
+        Err(CasError::NotFound(_)) => return Err(JournalError::MissingBlob(payload_digest)),
+        Err(CasError::Integrity(_)) => return Err(bad("payload blob failed integrity check")),
+        Err(e) => return Err(failed("read payload blob", e)),
+    };
+    let max_payload = usize::try_from(CHUNK_SIZE).unwrap_or(usize::MAX);
+    let value = parse_with_limits(&bytes, max_payload, MAX_DEPTH).map_err(|_| bad("malformed payload JSON"))?;
+    if to_canonical_bytes(&value).ok().as_deref() != Some(bytes.as_slice()) {
+        return Err(bad("payload bytes are not canonical RFC 8785"));
+    }
+    let CValue::Obj(mut obj) = value else {
+        return Err(bad("payload is not an object"));
+    };
+    let Some(CValue::Obj(mut salts_obj)) = obj.remove("salts") else {
+        return Err(bad("payload.salts is not an object"));
+    };
+    let expected: Vec<Field> = ALL_FIELDS.into_iter().filter(|&f| header.commitment(f).is_some()).collect();
+    if obj.len() != expected.len() || salts_obj.len() != expected.len() {
+        return Err(bad("payload fields differ from the header's committed fields"));
+    }
+    let mut salts = BTreeMap::new();
+    let mut values = BTreeMap::new();
+    for field in expected {
+        let key = field.as_str();
+        let salt_hex = match salts_obj.remove(key) {
+            Some(CValue::Str(s)) => s,
+            _ => return Err(bad("payload salt is missing or not a string")),
+        };
+        let salt = Salt::from_hex(&salt_hex).map_err(|_| bad("payload salt is not a valid 32-hex salt"))?;
+        let val = obj.remove(key).ok_or_else(|| bad("payload committed field is missing"))?;
+        verify_commitment(header, field, Some(&salt), Some(&val))
+            .map_err(|_| bad("payload field does not reproduce its header commitment"))?;
+        salts.insert(field, salt);
+        values.insert(field, val);
+    }
+    if !obj.is_empty() || !salts_obj.is_empty() {
+        return Err(bad("payload contains unexpected fields"));
+    }
+    if matches!(header.body, HeaderBody::Command(_)) {
+        match values.get(&Field::Events) {
+            Some(CValue::Arr(events)) => {
+                header
+                    .event_sources(events.len())
+                    .map_err(|_| bad("header.command.event_sources count disagrees with payload.events"))?;
+            }
+            _ => return Err(bad("command payload.events is not an array")),
+        }
+    }
+    Ok(EntryPayload { salts, values })
 }
 
 /// Refuses a stream name that is not a lowercase identifier (`schema`).

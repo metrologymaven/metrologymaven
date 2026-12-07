@@ -522,6 +522,12 @@ impl RecordJournal for TestJournal {
     fn read_entry_events_on_branch(&self, branch: &str, hash: &Digest) -> Result<Option<Vec<CValue>>, BusError> {
         RecordJournal::read_entry_events_on_branch(self.inner.as_ref(), branch, hash)
     }
+    fn for_each_verified_entry(
+        &self,
+        visit: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>,
+    ) -> Result<(), BusError> {
+        RecordJournal::for_each_verified_entry(self.inner.as_ref(), visit)
+    }
 }
 
 // ------------------------------------------------------------------ the harness
@@ -1346,4 +1352,1500 @@ fn an_agent_never_writes_outside_an_agent_branch_whatever_the_router() {
         );
         assert_eq!(h.tail(), None, "{name}");
     }
+}
+
+// ------------------------------------------------------------------ M13c: AC-11 prepared files
+
+fn synthetic_def(
+    id: &str,
+    class: &str,
+    fs_effect: &str,
+    network: &str,
+    effects: &[&str],
+    params_schema: CValue,
+    result_schema: CValue,
+) -> CommandDef {
+    let effs: Vec<CValue> = effects.iter().map(|s| CValue::Str((*s).to_string())).collect();
+    let proj = match class {
+        "W3" | "X1" => "request_only",
+        "M1" | "S1" | "A0" => "never",
+        _ => "exposed",
+    };
+    let undo = if class == "W2" { "head_move" } else { "not_undoable" };
+    CommandDef::from_value(CValue::Obj(BTreeMap::from([
+        ("id".into(), CValue::Str(id.into())),
+        ("major".into(), CValue::Num(1.0)),
+        ("title".into(), CValue::Str(format!("Test {id}"))),
+        ("description".into(), CValue::Str("M13c test command.".into())),
+        ("params_schema".into(), params_schema),
+        ("result_schema".into(), result_schema),
+        ("side_effect".into(), CValue::Str(class.into())),
+        ("mcp_projection".into(), CValue::Str(proj.into())),
+        ("determinism".into(), CValue::Str("D0".into())),
+        ("idempotency".into(), CValue::Str("none".into())),
+        ("fs_effect".into(), CValue::Str(fs_effect.into())),
+        ("undo".into(), CValue::Str(undo.into())),
+        ("preconditions".into(), CValue::Arr(Vec::new())),
+        ("effects".into(), CValue::Arr(effs)),
+        ("algorithms".into(), CValue::Arr(Vec::new())),
+        ("exposure".into(), json(r#"["cli","gui","mcp"]"#)),
+        ("lifecycle".into(), json(r#"{"state":"active","since":"2026-11-21"}"#)),
+        ("human_only".into(), CValue::Bool(false)),
+        ("network".into(), CValue::Str(network.into())),
+        ("web".into(), CValue::Str("available".into())),
+        ("cli_bare".into(), CValue::Bool(false)),
+    ])))
+    .unwrap()
+}
+
+fn dir_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    names.sort();
+    names
+}
+
+struct ExportPreparedHandler {
+    root: PathBuf,
+    ignore_dry_run: bool,
+    emits: Option<&'static str>,
+    payload: Vec<u8>,
+}
+
+impl Handler for ExportPreparedHandler {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        unreachable!("run_extended overrides run")
+    }
+
+    fn run_extended(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        _ctx: &HandlerCtx,
+        caps: &fid_bus::ExecCaps<'_, '_>,
+    ) -> Result<fid_bus::HandlerOutcome, HandlerError> {
+        let fname = match params.value() {
+            CValue::Obj(o) => match o.get("file") {
+                Some(CValue::Str(s)) => s.clone(),
+                _ => "out.txt".to_string(),
+            },
+            _ => "out.txt".to_string(),
+        };
+        let mut prepared: Vec<Box<dyn fid_bus::PreparedFile>> = Vec::new();
+        if !caps.dry_run() || self.ignore_dry_run {
+            let staged =
+                fid_bus::StagedTempFile::prepare(&self.root, &fname, &self.payload).map_err(HandlerError::Refused)?;
+            prepared.push(Box::new(staged));
+        }
+        let events = match self.emits {
+            Some(ev) => vec![event(ev, json(&format!(r#"{{"file":"{fname}"}}"#)))],
+            None => Vec::new(),
+        };
+        Ok(fid_bus::HandlerOutcome { events, result: Some(json(r#"{"ok":true}"#)), prepared })
+    }
+}
+
+/// Commit hook verifying that `target_path` does NOT exist before commit finishes (`precommit` and `install`).
+struct TargetAbsentDuringCommitHook {
+    target: PathBuf,
+    checked_precommit: AtomicBool,
+    checked_install: AtomicBool,
+}
+
+struct TargetAbsentStage<'a>(&'a TargetAbsentDuringCommitHook);
+
+impl CommitHook for TargetAbsentDuringCommitHook {
+    fn name(&self) -> &str {
+        "target_absent_during_commit"
+    }
+    fn watch(&self) -> Watch {
+        Watch::All
+    }
+    fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
+        Ok(Box::new(TargetAbsentStage(self)))
+    }
+}
+
+impl StagedFold for TargetAbsentStage<'_> {
+    fn precommit(&mut self, _r: &CommitRecord<'_>, _events: &[Event]) -> Result<(), BusError> {
+        assert!(!self.0.target.exists(), "prepared target must NOT exist during precommit");
+        self.0.checked_precommit.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    fn install(self: Box<Self>) -> Result<(), BusError> {
+        assert!(!self.0.target.exists(), "prepared target must NOT exist before install finishes");
+        self.0.checked_install.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// AC-11 (`REQ-011`): prepared-file protocol stages temp file, places atomically strictly AFTER
+/// journal commit returns `Ok(hash)`, discards on every failure/refusal, leaves directory empty
+/// on `dry_run`, refuses overwrites, and rejects illicit prepared files from non-`write_root`
+/// or `dry_run` or read handlers.
+#[test]
+fn ac11_prepared_file_protocol_places_after_commit_and_discards_on_failure_and_dry_run() {
+    let dir = TempDir::new("ac11");
+    let export_dir = dir.p("export");
+    std::fs::create_dir_all(&export_dir).unwrap();
+    let (loc, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let env = Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) });
+    let tj = Arc::new(TestJournal {
+        inner: Arc::clone(&journal),
+        fail_append: AtomicU8::new(APPEND_OK),
+        env: Arc::clone(&env),
+        mono_at_tail: AtomicU64::new(0),
+    });
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+    let p_schema = json(r#"{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}"#);
+    let r_schema = json(r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}"#);
+    let write_root_def =
+        synthetic_def("test.export", "W2", "write_root", "none", &["Exported"], p_schema.clone(), r_schema.clone());
+    let rogue_none_def =
+        synthetic_def("test.rogue_none", "W2", "none", "none", &["Exported"], p_schema.clone(), r_schema.clone());
+    let rogue_read_def =
+        synthetic_def("test.rogue_read", "R0", "write_root", "none", &[], p_schema.clone(), r_schema.clone());
+    let rogue_dry_def = synthetic_def("test.rogue_dry", "W2", "write_root", "none", &["Exported"], p_schema, r_schema);
+    let table = Arc::new(
+        CommandTable::build(
+            MANIFEST,
+            vec![write_root_def.clone(), rogue_none_def.clone(), rogue_read_def.clone(), rogue_dry_def.clone()],
+            Catalogue::geo_frame().unwrap(),
+            &ContextTypes::new(),
+        )
+        .unwrap(),
+    );
+    let mut handlers = HandlerSet::new();
+    handlers
+        .register(
+            write_root_def,
+            Box::new(ExportPreparedHandler {
+                root: export_dir.clone(),
+                ignore_dry_run: false,
+                emits: Some("Exported"),
+                payload: b"hello-export".to_vec(),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            rogue_none_def,
+            Box::new(ExportPreparedHandler {
+                root: export_dir.clone(),
+                ignore_dry_run: false,
+                emits: Some("Exported"),
+                payload: b"rogue".to_vec(),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            rogue_read_def,
+            Box::new(ExportPreparedHandler {
+                root: export_dir.clone(),
+                ignore_dry_run: false,
+                emits: None,
+                payload: b"rogue".to_vec(),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            rogue_dry_def,
+            Box::new(ExportPreparedHandler {
+                root: export_dir.clone(),
+                ignore_dry_run: true,
+                emits: Some("Exported"),
+                payload: b"rogue".to_vec(),
+            }),
+        )
+        .unwrap();
+
+    let hook = Arc::new(TargetAbsentDuringCommitHook {
+        target: export_dir.join("report.txt"),
+        checked_precommit: AtomicBool::new(false),
+        checked_install: AtomicBool::new(false),
+    });
+    let mut bus = Bus::new(BusParts {
+        table,
+        handlers,
+        router: Arc::new(SessionRouter::new(BranchName::parse(MAIN).unwrap())),
+        journal: Arc::clone(&tj) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env,
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.register_hook(Arc::clone(&hook) as Arc<dyn CommitHook>);
+
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+
+    // 1. Dry run returns DryRun { events } matching real run and leaves export_dir completely empty.
+    let mut dry_inv = Invocation::new(cid("test.export@1"), json(r#"{"file":"report.txt"}"#));
+    dry_inv.dry_run = true;
+    let view0 = View { head: fid_journal::GENESIS_PREV };
+    let CommandResult::DryRun { events: dry_ev } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &dry_inv).unwrap()
+    else {
+        panic!("expected DryRun")
+    };
+    assert!(dir_names(&export_dir).is_empty(), "dry_run must write neither temp nor final files");
+
+    // 2. Forced commit refusal (`APPEND_REFUSED`) discards staged temp file and leaves nothing behind.
+    tj.fail_append.store(APPEND_REFUSED, Ordering::SeqCst);
+    let live_inv = Invocation::new(cid("test.export@1"), json(r#"{"file":"report.txt"}"#));
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &live_inv),
+        "conflict",
+        "head_moved",
+    );
+    assert!(dir_names(&export_dir).is_empty(), "failed commit must leave zero temp or target files");
+    tj.fail_append.store(APPEND_OK, Ordering::SeqCst);
+
+    // 3. Illicit prepared files from `fs_effect: none`, `R0`, or `dry_run` handler are discarded and refused.
+    assert_err(
+        bus.execute(
+            &Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots },
+            &Invocation::new(cid("test.rogue_none@1"), json(r#"{"file":"bad1.txt"}"#)),
+        ),
+        "internal",
+        "invariant_violated",
+    );
+    assert_err(
+        bus.execute(
+            &Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots },
+            &Invocation::new(cid("test.rogue_read@1"), json(r#"{"file":"bad2.txt"}"#)),
+        ),
+        "internal",
+        "invariant_violated",
+    );
+    let mut bad_dry = Invocation::new(cid("test.rogue_dry@1"), json(r#"{"file":"bad3.txt"}"#));
+    bad_dry.dry_run = true;
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &bad_dry),
+        "internal",
+        "invariant_violated",
+    );
+    assert!(dir_names(&export_dir).is_empty(), "illicit prepared files must be discarded cleanly");
+
+    // 4. Successful commit: hook verifies file did NOT exist before commit finished; after Ok(Done),
+    //    exact bytes are at target path and zero `.tmp` files remain.
+    let CommandResult::Done { events: live_ev, entry: Some(h1), .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &live_inv).unwrap()
+    else {
+        panic!("expected Done")
+    };
+    assert_eq!(live_ev, dry_ev);
+    assert!(hook.checked_precommit.load(Ordering::SeqCst));
+    assert!(hook.checked_install.load(Ordering::SeqCst));
+    assert_eq!(std::fs::read(export_dir.join("report.txt")).unwrap(), b"hello-export");
+    assert_eq!(dir_names(&export_dir), vec!["report.txt"]);
+
+    // 5. Attempting to overwrite existing target refuses with `policy/would_overwrite` and preserves bytes.
+    let view1 = View { head: h1 };
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view1, roots: &NoRoots }, &live_inv),
+        "policy",
+        "would_overwrite",
+    );
+    assert_eq!(std::fs::read(export_dir.join("report.txt")).unwrap(), b"hello-export");
+    assert_eq!(dir_names(&export_dir), vec!["report.txt"]);
+}
+
+// ------------------------------------------------------------------ M13c: Stage 7 result_schema
+
+struct ResultReturnHandler {
+    result: CValue,
+    export_dir: PathBuf,
+}
+
+impl Handler for ResultReturnHandler {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        unreachable!()
+    }
+    fn run_extended(
+        &self,
+        _view: &dyn StateView,
+        _params: &ValidParams,
+        _ctx: &HandlerCtx,
+        _caps: &fid_bus::ExecCaps<'_, '_>,
+    ) -> Result<fid_bus::HandlerOutcome, HandlerError> {
+        let staged = fid_bus::StagedTempFile::prepare(&self.export_dir, "result_check.txt", b"data")
+            .map_err(HandlerError::Refused)?;
+        Ok(fid_bus::HandlerOutcome {
+            events: vec![event("Created", json("{}"))],
+            result: Some(self.result.clone()),
+            prepared: vec![Box::new(staged)],
+        })
+    }
+}
+
+/// Stage 7 `result_schema` enforcement: valid results (including `x-ref` naming a newly created
+/// entity not yet in pre-commit `StateView`) pass; invalid results or bad `x-ref` IDs fail closed
+/// with `internal/invariant_violated` BEFORE commit and discard prepared files.
+#[test]
+fn stage7_result_schema_enforced_including_newly_created_xref_and_rejects_bad_results() {
+    let dir = TempDir::new("res-schema");
+    let export_dir = dir.p("export");
+    std::fs::create_dir_all(&export_dir).unwrap();
+    let (loc, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+    let p_schema = json(r#"{"type":"object","additionalProperties":false,"properties":{}}"#);
+    let strict_r_schema = json(
+        r#"{"type":"object","additionalProperties":false,"required":["entity_id","count"],
+            "properties":{"entity_id":{"type":"string","x-ref":"feature"},"count":{"type":"integer"}}}"#,
+    );
+    let uncompilable_r_schema = json(r#"{"type":"object","unknownKeyword":true}"#);
+
+    let ok_def = synthetic_def(
+        "test.res_ok",
+        "W2",
+        "write_root",
+        "none",
+        &["Created"],
+        p_schema.clone(),
+        strict_r_schema.clone(),
+    );
+    let bad_type_def = synthetic_def(
+        "test.res_bad_type",
+        "W2",
+        "write_root",
+        "none",
+        &["Created"],
+        p_schema.clone(),
+        strict_r_schema.clone(),
+    );
+    let bad_ref_def =
+        synthetic_def("test.res_bad_ref", "W2", "write_root", "none", &["Created"], p_schema.clone(), strict_r_schema);
+    let broken_schema_def =
+        synthetic_def("test.res_broken", "W2", "write_root", "none", &["Created"], p_schema, uncompilable_r_schema);
+
+    let table = Arc::new(
+        CommandTable::build(
+            MANIFEST,
+            vec![ok_def.clone(), bad_type_def.clone(), bad_ref_def.clone(), broken_schema_def.clone()],
+            Catalogue::geo_frame().unwrap(),
+            &ContextTypes::new(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(table.compile_errors().len(), 1);
+    assert!(table.compile_errors()[0].1.starts_with("result_schema "));
+
+    let mut handlers = HandlerSet::new();
+    // Newly created entity ID "plane-new-1" is NOT in View (View returns None for all entities),
+    // yet must pass Stage 7 `evaluate_result`!
+    handlers
+        .register(
+            ok_def,
+            Box::new(ResultReturnHandler {
+                result: json(r#"{"entity_id":"plane-new-1","count":3}"#),
+                export_dir: export_dir.clone(),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            bad_type_def,
+            Box::new(ResultReturnHandler {
+                result: json(r#"{"entity_id":"plane-new-1","count":"not-an-int"}"#),
+                export_dir: export_dir.clone(),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            bad_ref_def,
+            Box::new(ResultReturnHandler {
+                result: json(r#"{"entity_id":"","count":1}"#),
+                export_dir: export_dir.clone(),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            broken_schema_def,
+            Box::new(ResultReturnHandler { result: json(r#"{}"#), export_dir: export_dir.clone() }),
+        )
+        .unwrap();
+
+    let bus = Bus::new(BusParts {
+        table,
+        handlers,
+        router: Arc::new(SessionRouter::new(BranchName::parse(MAIN).unwrap())),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let view0 = View { head: fid_journal::GENESIS_PREV };
+    let call0 = Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots };
+
+    // Bad type, bad x-ref syntax, and uncompilable result_schema ALL fail closed with
+    // `internal/invariant_violated`, commit NOTHING, and discard staged prepared files!
+    for cmd_id in ["test.res_bad_type@1", "test.res_bad_ref@1", "test.res_broken@1"] {
+        assert_err(bus.execute(&call0, &Invocation::new(cid(cmd_id), json("{}"))), "internal", "invariant_violated");
+        assert_eq!(journal.tail().unwrap(), None, "{cmd_id} must not commit");
+        assert!(dir_names(&export_dir).is_empty(), "{cmd_id} must discard prepared files");
+    }
+
+    // Valid result with newly created x-ref entity ID commits and places file cleanly!
+    let CommandResult::Done { result: Some(res), entry: Some(_), .. } =
+        bus.execute(&call0, &Invocation::new(cid("test.res_ok@1"), json("{}"))).unwrap()
+    else {
+        panic!("expected Done")
+    };
+    assert_eq!(res, json(r#"{"entity_id":"plane-new-1","count":3}"#));
+    assert_eq!(dir_names(&export_dir), vec!["result_check.txt"]);
+}
+
+// ------------------------------------------------------------------ M13c: W3 release protection + rebuild_hooks
+
+struct ProtectMainHandler {
+    branches: Arc<fid_bus::BranchHook>,
+}
+
+impl Handler for ProtectMainHandler {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        use fid_bus::BranchState;
+        let table = self.branches.branches().map_err(HandlerError::Refused)?;
+        let Some(ev) = fid_journal::branch::plan_protect(&table, fid_journal::branch::Actor::Human, MAIN)
+            .map_err(|e| HandlerError::Failed(Detail::new(&e.detail())))?
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![Event::new(EventType::new(ev.type_id()).unwrap(), ev.body())])
+    }
+}
+
+/// `CORE.JRN.BR.NAME` REQ-006 / AC-4: First W3 release on unprotected `main` emits
+/// `BranchProtected { cause: Release }` in the same commit with `EventSource::BusRelease`
+/// (and `dry_run` matches it); second W3 on `main` emits zero duplicates; W3 on another branch
+/// does not protect `main`; `journal.protect_branch@1` emits exactly one `BranchProtected`.
+#[test]
+fn w3_release_on_main_protects_main_once_with_bus_release_and_matches_dry_run() {
+    use fid_bus::BranchState;
+    use fid_journal::branch::{Branches, EventSource, BRANCH_PROTECTED, PROTECT_BRANCH};
+    use fid_types::Digest as TypesDigest;
+
+    // 1. W3 on unprotected `main`: dry_run matches real commit; real commit appends BranchProtected
+    //    with EventSource::BusRelease; second W3 emits no duplicate.
+    {
+        let dir = TempDir::new("w3-main");
+        let (loc, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+        let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+        let branch_hook =
+            Arc::new(fid_bus::BranchHook::new(Branches::genesis(TypesDigest::from_bytes(fid_journal::GENESIS_PREV.0))));
+        let router = Arc::new(SessionRouter::with_branches(
+            BranchName::parse(MAIN).unwrap(),
+            Arc::clone(&branch_hook) as Arc<dyn BranchState>,
+        ));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut handlers = HandlerSet::new();
+        for d in defs() {
+            let emits = !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1);
+            handlers.register(d, Box::new(ProbeHandler { calls: Arc::clone(&calls), emits })).unwrap();
+        }
+        let mut bus = Bus::new(BusParts {
+            table: table(),
+            handlers,
+            router: Arc::clone(&router) as Arc<dyn Router>,
+            journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            streams: Streams::new(activity),
+            env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+            stream: STREAM.to_string(),
+            manifests: manifests(),
+        });
+        bus.register_hook(Arc::clone(&branch_hook) as Arc<dyn CommitHook>);
+        bus.set_branch_state(Arc::clone(&branch_hook) as Arc<dyn BranchState>);
+
+        let mut sessions = SessionTable::new();
+        let gui = channel(&mut sessions, "gui", "alice");
+        let rel_inv =
+            Invocation::new(cid("test.release@1"), json(r#"{"target":"a","count":1,"reason":"first release"}"#));
+        let mut dry_rel = rel_inv.clone();
+        dry_rel.dry_run = true;
+        let view0 = View { head: fid_journal::GENESIS_PREV };
+
+        // Dry run predicts exact same events including BranchProtected without mutating state.
+        let CommandResult::DryRun { events: dry_events } =
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &dry_rel).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(dry_events.len(), 2);
+        assert_eq!(dry_events[1].type_id().as_str(), BRANCH_PROTECTED);
+        assert!(!branch_hook.branches().unwrap().get(MAIN).unwrap().protected);
+
+        // First real W3 commit on `main` protects `main` atomically with EventSource::BusRelease.
+        let CommandResult::Done { events: ev1, entry: Some(h1), .. } =
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &rel_inv).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ev1, dry_events);
+        assert!(branch_hook.branches().unwrap().get(MAIN).unwrap().protected);
+
+        let mut verified_sources = Vec::new();
+        journal
+            .for_each_verified_entry::<()>(|ve| {
+                verified_sources.push(ve.header.event_source(0).unwrap());
+                verified_sources.push(ve.header.event_source(1).unwrap());
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(verified_sources, vec![EventSource::Handler, EventSource::BusRelease]);
+
+        // Second W3 commit on already-protected `main` emits ZERO duplicate BranchProtected.
+        let view1 = View { head: h1 };
+        let CommandResult::Done { events: ev2, .. } =
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view1, roots: &NoRoots }, &rel_inv).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ev2.len(), 1);
+        assert_eq!(ev2[0].type_id().as_str(), "TestWritten");
+
+        // W3 on a non-main branch (`work/1`) does not emit release protection.
+        router.open_branch(gui.session(), BranchName::parse("work/1").unwrap()).unwrap();
+        let CommandResult::Done { events: ev_other, .. } =
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &rel_inv).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(ev_other.len(), 1);
+    }
+
+    // 2. `journal.protect_branch@1` on unprotected `main` produces exactly ONE BranchProtected.
+    {
+        let dir = TempDir::new("w3-protect-cmd");
+        let (loc, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+        let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+        let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+        let branch_hook =
+            Arc::new(fid_bus::BranchHook::new(Branches::genesis(TypesDigest::from_bytes(fid_journal::GENESIS_PREV.0))));
+        let prot_def =
+            fid_journal::branch::command_defs().unwrap().into_iter().find(|d| d.id == PROTECT_BRANCH).unwrap();
+        let table = Arc::new(
+            CommandTable::build(
+                MANIFEST,
+                vec![prot_def.clone()],
+                Catalogue::geo_frame().unwrap(),
+                &ContextTypes::new(),
+            )
+            .unwrap(),
+        );
+        let mut handlers = HandlerSet::new();
+        handlers.register(prot_def, Box::new(ProtectMainHandler { branches: Arc::clone(&branch_hook) })).unwrap();
+        let mut bus = Bus::new(BusParts {
+            table,
+            handlers,
+            router: Arc::new(SessionRouter::with_branches(
+                BranchName::parse(MAIN).unwrap(),
+                Arc::clone(&branch_hook) as Arc<dyn BranchState>,
+            )),
+            journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+            streams: Streams::new(activity),
+            env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+            stream: STREAM.to_string(),
+            manifests: manifests(),
+        });
+        bus.register_hook(Arc::clone(&branch_hook) as Arc<dyn CommitHook>);
+        bus.set_branch_state(Arc::clone(&branch_hook) as Arc<dyn BranchState>);
+
+        let mut sessions = SessionTable::new();
+        let gui = channel(&mut sessions, "gui", "alice");
+        let view0 = View { head: fid_journal::GENESIS_PREV };
+        let inv = Invocation::new(cid("journal.protect_branch@1"), json(r#"{"branch":"main"}"#));
+        let CommandResult::Done { events, .. } =
+            bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &inv).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(events.len(), 1, "journal.protect_branch@1 must not duplicate BranchProtected");
+        assert_eq!(events[0].type_id().as_str(), BRANCH_PROTECTED);
+        assert!(branch_hook.branches().unwrap().get(MAIN).unwrap().protected);
+    }
+}
+
+/// Atomic `Bus::rebuild_hooks`: reopens a populated journal on fresh hooks (`BranchHook`,
+/// `BookHook`, `Counting`), rebuilds exact pre-reopen state; on a mid-rebuild hook refusal or
+/// missing payload blob, rolls back atomically leaving live hook states untouched.
+#[test]
+fn rebuild_hooks_rebuilds_atomically_on_reopen_and_rolls_back_on_refusal() {
+    use fid_bus::BranchState;
+    use fid_journal::branch::Branches;
+    use fid_types::Digest as TypesDigest;
+
+    let dir = TempDir::new("rebuild");
+    let proj_path = dir.p("project");
+    let (loc, lock) = ProjectLocation::create(&proj_path).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+
+    let live_branches =
+        Arc::new(fid_bus::BranchHook::new(Branches::genesis(TypesDigest::from_bytes(fid_journal::GENESIS_PREV.0))));
+    let live_book = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
+    let live_counting = Counting::new(Watch::All);
+
+    let mut handlers = HandlerSet::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    for d in defs() {
+        let emits = !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1);
+        handlers.register(d, Box::new(ProbeHandler { calls: Arc::clone(&calls), emits })).unwrap();
+    }
+    let mut bus = Bus::new(BusParts {
+        table: table(),
+        handlers,
+        router: Arc::new(Harnessed { open: router(MAIN) }),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.register_hook(Arc::clone(&live_branches) as Arc<dyn CommitHook>);
+    bus.set_branch_state(Arc::clone(&live_branches) as Arc<dyn BranchState>);
+    bus.register_hook(Arc::clone(&live_book) as Arc<dyn CommitHook>);
+    bus.register_hook(Arc::clone(&live_counting) as Arc<dyn CommitHook>);
+
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let mcp = channel(&mut sessions, "mcp", "claude");
+
+    // 1. W2 commit on main.
+    let v0 = View { head: fid_journal::GENESIS_PREV };
+    let CommandResult::Done { entry: Some(h1), .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots }, &write("a", 1)).unwrap()
+    else {
+        panic!()
+    };
+    // 2. Agent files a pending request on agent/claude.
+    let req_inv = Invocation::new(cid("test.request@1"), json(r#"{"target":"b","count":2}"#));
+    let CommandResult::Pending { request_id, .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &mcp, view: &v0, roots: &NoRoots }, &req_inv).unwrap()
+    else {
+        panic!()
+    };
+    // 3. Human approves the pending request on main.
+    let mut app_inv = req_inv;
+    app_inv.approval_of = Some(request_id);
+    let book_snap = live_book.book.lock().unwrap().clone();
+    let bv1 = book_snap.view(h1);
+    let CommandResult::Done { entry: Some(h3), .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &bv1, roots: &NoRoots }, &app_inv).unwrap()
+    else {
+        panic!()
+    };
+    // 4. First W3 release on main (triggers BusRelease protection).
+    let rel_inv = Invocation::new(cid("test.release@1"), json(r#"{"target":"c","count":3,"reason":"rel"}"#));
+    let v3 = View { head: h3 };
+    let CommandResult::Done { entry: Some(h4), .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v3, roots: &NoRoots }, &rel_inv).unwrap()
+    else {
+        panic!()
+    };
+
+    let expected_branches = live_branches.branches().unwrap();
+    let expected_req_state = live_book.book.lock().unwrap().get(&request_id).unwrap().state();
+    let expected_hashes: Vec<Digest> = live_counting.folds.lock().unwrap().iter().map(|s| s.header.hash).collect();
+    assert_eq!(expected_hashes.len(), 4);
+    assert_eq!(expected_req_state, RequestState::Approved);
+    assert!(expected_branches.get(MAIN).unwrap().protected);
+    drop(bus);
+    drop(journal);
+
+    // Reopen on brand-new Bus with fresh empty hooks and run `rebuild_hooks()`.
+    let (loc2, lock2) = ProjectLocation::open(&proj_path, fid_store::OpenMode::Write).unwrap();
+    let journal2 = Arc::new(Journal::open(loc2, lock2.unwrap(), STREAM).unwrap());
+    let activity2 = Arc::new(ActivityLog::new(dir.p("alog2"), ActivityLogConfig::default(), manifests()));
+    let rebuilt_branches =
+        Arc::new(fid_bus::BranchHook::new(Branches::genesis(TypesDigest::from_bytes(fid_journal::GENESIS_PREV.0))));
+    let rebuilt_book = Arc::new(BookHook { book: Mutex::new(RequestBook::new()) });
+    let rebuilt_counting = Counting::new(Watch::All);
+
+    let mut bus2 = Bus::new(BusParts {
+        table: table(),
+        handlers: HandlerSet::new(),
+        router: Arc::new(Harnessed { open: router(MAIN) }),
+        journal: Arc::clone(&journal2) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity2),
+        env: Arc::new(Env { mono: AtomicU64::new(100), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus2.register_hook(Arc::clone(&rebuilt_branches) as Arc<dyn CommitHook>);
+    bus2.set_branch_state(Arc::clone(&rebuilt_branches) as Arc<dyn BranchState>);
+    bus2.register_hook(Arc::clone(&rebuilt_book) as Arc<dyn CommitHook>);
+    bus2.register_hook(Arc::clone(&rebuilt_counting) as Arc<dyn CommitHook>);
+
+    let folded = bus2.rebuild_hooks().unwrap();
+    assert_eq!(folded, 4);
+    assert!(rebuilt_branches.branches().unwrap().get(MAIN).unwrap().protected);
+    assert_eq!(rebuilt_branches.branches().unwrap().head(MAIN).unwrap().to_bytes(), h4.0);
+    assert_eq!(rebuilt_book.book.lock().unwrap().get(&request_id).unwrap().state(), RequestState::Approved);
+    let rebuilt_hashes: Vec<Digest> = rebuilt_counting.folds.lock().unwrap().iter().map(|s| s.header.hash).collect();
+    assert_eq!(rebuilt_hashes, expected_hashes);
+
+    // Mid-rebuild hook refusal MUST roll back atomically leaving every installed hook untouched!
+    let fresh_branches =
+        Arc::new(fid_bus::BranchHook::new(Branches::genesis(TypesDigest::from_bytes(fid_journal::GENESIS_PREV.0))));
+    let refusing = Counting::new(Watch::All);
+    refusing.refuse_precommit.store(true, Ordering::SeqCst);
+    let activity3 = Arc::new(ActivityLog::new(dir.p("alog3"), ActivityLogConfig::default(), manifests()));
+    let mut bus3 = Bus::new(BusParts {
+        table: table(),
+        handlers: HandlerSet::new(),
+        router: Arc::new(Harnessed { open: router(MAIN) }),
+        journal: Arc::clone(&journal2) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity3),
+        env: Arc::new(Env { mono: AtomicU64::new(200), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus3.register_hook(Arc::clone(&fresh_branches) as Arc<dyn CommitHook>);
+    bus3.register_hook(Arc::clone(&refusing) as Arc<dyn CommitHook>);
+    assert_err(bus3.rebuild_hooks(), "conflict", "head_moved");
+    assert!(
+        !fresh_branches.branches().unwrap().get(MAIN).unwrap().protected,
+        "failed rebuild must NOT install partial state into earlier hooks"
+    );
+    assert!(refusing.folds.lock().unwrap().is_empty());
+}
+
+// ------------------------------------------------------------------ M13c: Permits, Egress, System hardening & LocalPort
+
+struct PermitObserverHandler {
+    observed_net: Arc<AtomicBool>,
+    observed_handshake: Arc<AtomicBool>,
+    observed_dry_run: Arc<AtomicBool>,
+    emits: Option<&'static str>,
+}
+
+impl Handler for PermitObserverHandler {
+    fn run(&self, _view: &dyn StateView, _params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        unreachable!()
+    }
+    fn run_extended(
+        &self,
+        _view: &dyn StateView,
+        _params: &ValidParams,
+        _ctx: &HandlerCtx,
+        caps: &fid_bus::ExecCaps<'_, '_>,
+    ) -> Result<fid_bus::HandlerOutcome, HandlerError> {
+        self.observed_net.store(caps.net_permit().is_some(), Ordering::SeqCst);
+        self.observed_handshake.store(caps.handshake_permit().is_some(), Ordering::SeqCst);
+        self.observed_dry_run.store(caps.dry_run(), Ordering::SeqCst);
+        let events = self.emits.into_iter().map(|e| event(e, json("{}"))).collect();
+        Ok(fid_bus::HandlerOutcome::events_only(events))
+    }
+}
+
+struct FixedHostsSource(Mutex<Vec<fid_bus::HostEndpoint>>);
+
+impl fid_bus::HandshakeHostsSource for FixedHostsSource {
+    fn load(&self) -> Result<Vec<fid_bus::HostEndpoint>, BusError> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+struct RotatingDestinations {
+    calls: AtomicUsize,
+    first: fid_bus::Destinations,
+    second: fid_bus::Destinations,
+}
+
+impl fid_bus::DestinationsSource for RotatingDestinations {
+    fn load(&self) -> Result<fid_bus::Destinations, fid_bus::DestinationsError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(self.first.clone())
+        } else {
+            Ok(self.second.clone())
+        }
+    }
+}
+
+struct CountingTransport(Arc<AtomicUsize>);
+
+impl fid_bus::Transport for CountingTransport {
+    fn send(
+        &self,
+        permit: &fid_bus::NetPermit<'_>,
+        _destination: &fid_bus::Destination,
+        _artifact: &fid_types::Digest,
+        _bytes: &[u8],
+        _response_limit: fid_bus::ResponseLimit,
+        _cancel: &fid_bus::CancelToken,
+    ) -> fid_bus::SendOutcome {
+        assert_eq!(permit.class(), SideEffect::X1);
+        self.0.fetch_add(1, Ordering::SeqCst);
+        fid_bus::SendOutcome::Sent { receipt: Some(fid_bus::Untrusted::new("ok".into())), response_body: None }
+    }
+}
+
+struct CountingDialog {
+    prompts: Arc<AtomicUsize>,
+    os_user: OsUser,
+}
+
+impl fid_bus::ApprovalDialog for CountingDialog {
+    fn confirm(&self, _prompt: &fid_bus::EgressPrompt, _deadline: std::time::Duration) -> fid_bus::PresenceOutcome {
+        self.prompts.fetch_add(1, Ordering::SeqCst);
+        fid_bus::PresenceOutcome::Confirmed { os_user: self.os_user.clone(), method: fid_bus::ConfirmMethod::GuiPrompt }
+    }
+}
+
+fn network_root_dests(id: &str, path: &Path) -> fid_bus::Destinations {
+    let mut item = Obj::new();
+    item.insert("id".into(), CValue::Str(id.into()));
+    item.insert("kind".into(), CValue::Str("network_root".into()));
+    item.insert("path".into(), CValue::Str(path.to_string_lossy().into_owned()));
+    fid_bus::Destinations::from_value(&CValue::Arr(vec![CValue::Obj(item)])).unwrap()
+}
+
+/// Verifies Stage 6 permit scoping (`I1`/`D1` `NetPermit`, `R0+device` `HandshakePermit`, zero
+/// permits on `dry_run` and non-network classes), `egress.send@1` destination re-read & pre-prompt
+/// gating & `mark_long_running` rejection, and `run_handlers_as_system` network/prepared hardening.
+#[test]
+fn network_permits_egress_invariants_and_system_hardening() {
+    let dir = TempDir::new("permits-egress");
+    let export_dir = dir.p("export");
+    std::fs::create_dir_all(&export_dir).unwrap();
+    let net_root1 = dir.p("netroot1");
+    let net_root2 = dir.p("netroot2");
+    std::fs::create_dir_all(&net_root1).unwrap();
+    std::fs::create_dir_all(&net_root2).unwrap();
+    let store = Arc::new(fid_store::cas::BlobStore::open(&dir.p("cas")).unwrap());
+    let art_digest = store.put(&b"payload-bytes"[..], fid_store::cas::PutOpts::default()).unwrap().digest();
+
+    let (loc, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+
+    let empty_p = json(r#"{"type":"object","additionalProperties":false,"properties":{}}"#);
+    let empty_r = json(r#"{"type":"object"}"#);
+    let i1_def = synthetic_def("test.io_i1", "I1", "none", "device", &["IoEvent"], empty_p.clone(), empty_r.clone());
+    let r0_dev_def = synthetic_def("test.dev_probe", "R0", "none", "device", &[], empty_p.clone(), empty_r.clone());
+    let w2_def =
+        synthetic_def("test.plain_w2", "W2", "none", "none", &["PlainEvent"], empty_p.clone(), empty_r.clone());
+    let rogue_x1_def =
+        synthetic_def("test.rogue_x1", "X1", "none", "egress", &["RogueX1"], empty_p.clone(), empty_r.clone());
+    let prep_w2_def = synthetic_def("test.prep_w2", "W2", "write_root", "none", &["Exported"], empty_p, empty_r);
+    let mut all_defs = fid_bus::policy::egress::command_defs().unwrap();
+    all_defs.extend([i1_def.clone(), r0_dev_def.clone(), w2_def.clone(), rogue_x1_def.clone(), prep_w2_def.clone()]);
+
+    let table = Arc::new(
+        CommandTable::build(MANIFEST, all_defs, Catalogue::geo_frame().unwrap(), &ContextTypes::new()).unwrap(),
+    );
+
+    let i1_net = Arc::new(AtomicBool::new(false));
+    let i1_hs = Arc::new(AtomicBool::new(false));
+    let i1_dry = Arc::new(AtomicBool::new(false));
+    let r0_net = Arc::new(AtomicBool::new(false));
+    let r0_hs = Arc::new(AtomicBool::new(false));
+    let r0_dry = Arc::new(AtomicBool::new(false));
+    let w2_net = Arc::new(AtomicBool::new(false));
+    let w2_hs = Arc::new(AtomicBool::new(false));
+    let w2_dry = Arc::new(AtomicBool::new(false));
+
+    let mut handlers = HandlerSet::new();
+    handlers
+        .register(
+            i1_def,
+            Box::new(PermitObserverHandler {
+                observed_net: Arc::clone(&i1_net),
+                observed_handshake: Arc::clone(&i1_hs),
+                observed_dry_run: Arc::clone(&i1_dry),
+                emits: Some("IoEvent"),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            r0_dev_def,
+            Box::new(PermitObserverHandler {
+                observed_net: Arc::clone(&r0_net),
+                observed_handshake: Arc::clone(&r0_hs),
+                observed_dry_run: Arc::clone(&r0_dry),
+                emits: None,
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            w2_def,
+            Box::new(PermitObserverHandler {
+                observed_net: Arc::clone(&w2_net),
+                observed_handshake: Arc::clone(&w2_hs),
+                observed_dry_run: Arc::clone(&w2_dry),
+                emits: Some("PlainEvent"),
+            }),
+        )
+        .unwrap();
+    handlers
+        .register(
+            prep_w2_def,
+            Box::new(ExportPreparedHandler {
+                root: export_dir.clone(),
+                ignore_dry_run: true,
+                emits: Some("Exported"),
+                payload: b"sys".to_vec(),
+            }),
+        )
+        .unwrap();
+
+    let hosts_src = Arc::new(FixedHostsSource(Mutex::new(vec![fid_bus::HostEndpoint::new(
+        fid_bus::HostIp::V4([127, 0, 0, 1]),
+        9001,
+    )
+    .unwrap()])));
+    let transport_calls = Arc::new(AtomicUsize::new(0));
+    let dialog_prompts = Arc::new(AtomicUsize::new(0));
+
+    let d1 = network_root_dests("share", &net_root1);
+    let d2 = network_root_dests("share", &net_root2);
+
+    let mut bus = Bus::new(BusParts {
+        table,
+        handlers,
+        router: Arc::new(SessionRouter::new(BranchName::parse(MAIN).unwrap())),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.set_handshake_hosts(Arc::clone(&hosts_src) as Arc<dyn fid_bus::HandshakeHostsSource>);
+    bus.set_egress(fid_bus::EgressConfig {
+        store: Arc::clone(&store),
+        destinations: Arc::new(RotatingDestinations { calls: AtomicUsize::new(0), first: d1.clone(), second: d2 }),
+        transports: fid_bus::OwnedTransports {
+            network_root: Some(Arc::new(CountingTransport(Arc::clone(&transport_calls)))),
+            https: None,
+        },
+        approval_dialog: Some(Arc::new(CountingDialog {
+            prompts: Arc::clone(&dialog_prompts),
+            os_user: OsUser::new("alice").unwrap(),
+        })),
+    });
+
+    // Marking egress.send@1 or any X1 command as long-running MUST fail closed!
+    assert_err(bus.mark_long_running(cid("egress.send@1")), "policy", "class_forbidden");
+    assert_err(bus.mark_long_running(cid("test.rogue_x1@1")), "policy", "class_forbidden");
+
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let internal = channel(&mut sessions, "internal", "replay");
+    let v0 = View { head: fid_journal::GENESIS_PREV };
+
+    // 1. I1 live gets NetPermit; dry_run gets None.
+    let mut i1_dry_inv = Invocation::new(cid("test.io_i1@1"), json("{}"));
+    i1_dry_inv.dry_run = true;
+    bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots }, &i1_dry_inv).unwrap();
+    assert_eq!(
+        (i1_net.load(Ordering::SeqCst), i1_hs.load(Ordering::SeqCst), i1_dry.load(Ordering::SeqCst)),
+        (false, false, true)
+    );
+
+    let CommandResult::Done { entry: Some(h1), .. } = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots },
+            &Invocation::new(cid("test.io_i1@1"), json("{}")),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (i1_net.load(Ordering::SeqCst), i1_hs.load(Ordering::SeqCst), i1_dry.load(Ordering::SeqCst)),
+        (true, false, false)
+    );
+
+    // 2. R0+device live gets HandshakePermit; dry_run and empty host list get None.
+    bus.execute(
+        &Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots },
+        &Invocation::new(cid("test.dev_probe@1"), json("{}")),
+    )
+    .unwrap();
+    assert_eq!((r0_net.load(Ordering::SeqCst), r0_hs.load(Ordering::SeqCst)), (false, true));
+    let mut r0_dry_inv = Invocation::new(cid("test.dev_probe@1"), json("{}"));
+    r0_dry_inv.dry_run = true;
+    bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots }, &r0_dry_inv).unwrap();
+    assert_eq!((r0_net.load(Ordering::SeqCst), r0_hs.load(Ordering::SeqCst)), (false, false));
+    hosts_src.0.lock().unwrap().clear();
+    bus.execute(
+        &Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots },
+        &Invocation::new(cid("test.dev_probe@1"), json("{}")),
+    )
+    .unwrap();
+    assert_eq!((r0_net.load(Ordering::SeqCst), r0_hs.load(Ordering::SeqCst)), (false, false));
+
+    // 3. Plain W2 gets zero permits.
+    let v1 = View { head: h1 };
+    let CommandResult::Done { entry: Some(h2), .. } = bus
+        .execute(
+            &Call { sessions: &sessions, channel: &gui, view: &v1, roots: &NoRoots },
+            &Invocation::new(cid("test.plain_w2@1"), json("{}")),
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((w2_net.load(Ordering::SeqCst), w2_hs.load(Ordering::SeqCst)), (false, false));
+
+    // 4. Non-egress X1 command fails closed with `policy/no_approval` without prompting dialog.
+    let v2 = View { head: h2 };
+    assert_err(
+        bus.execute(
+            &Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots },
+            &Invocation::new(cid("test.rogue_x1@1"), json("{}")),
+        ),
+        "policy",
+        "no_approval",
+    );
+    assert_eq!(dialog_prompts.load(Ordering::SeqCst), 0);
+
+    // 5. Rotating DestinationsSource mutating destination between authorise and send fails closed
+    //    with `policy/no_approval` and invokes transport ZERO times!
+    let send_inv = Invocation::new(
+        cid("egress.send@1"),
+        json(&format!(r#"{{"artifact":"{}","destination":"share"}}"#, art_digest.as_str())),
+    );
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots }, &send_inv),
+        "policy",
+        "no_approval",
+    );
+    assert_eq!(dialog_prompts.load(Ordering::SeqCst), 1);
+    assert_eq!(transport_calls.load(Ordering::SeqCst), 0);
+
+    // 6. Unconfigured destination fails BEFORE prompting dialog (`bad_destination`).
+    let bad_dest = Invocation::new(
+        cid("egress.send@1"),
+        json(&format!(r#"{{"artifact":"{}","destination":"missing"}}"#, art_digest.as_str())),
+    );
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots }, &bad_dest),
+        "policy",
+        "bad_destination",
+    );
+    assert_eq!(dialog_prompts.load(Ordering::SeqCst), 1, "bad destination must refuse before prompting");
+
+    // 7. Pre-supplied EgressApproval via `execute_with_egress` works on dry_run (0 transport calls)
+    //    and real send (1 transport call), and passing EgressApproval to a non-X1 command refuses.
+    struct StaticDests(fid_bus::Destinations);
+    impl fid_bus::DestinationsSource for StaticDests {
+        fn load(&self) -> Result<fid_bus::Destinations, fid_bus::DestinationsError> {
+            Ok(self.0.clone())
+        }
+    }
+    bus.set_egress(fid_bus::EgressConfig {
+        store: Arc::clone(&store),
+        destinations: Arc::new(StaticDests(d1.clone())),
+        transports: fid_bus::OwnedTransports {
+            network_root: Some(Arc::new(CountingTransport(Arc::clone(&transport_calls)))),
+            https: None,
+        },
+        approval_dialog: None,
+    });
+    struct OneClock;
+    impl fid_bus::UpgradeClock for OneClock {
+        fn now(&mut self) -> EntryTime {
+            EntryTime { utc: "2026-11-21T00:00:00Z".into(), mono_ns: 1, sync: "ntp".into() }
+        }
+    }
+    let ask_approval = || {
+        let dlg = CountingDialog { prompts: Arc::new(AtomicUsize::new(0)), os_user: OsUser::new("alice").unwrap() };
+        fid_bus::EgressApproval::ask(&sessions, &gui, &dlg, &mut OneClock, art_digest, d1.lookup("share").unwrap())
+            .unwrap()
+    };
+    // Passing egress_approval to a non-X1 command refuses cleanly.
+    assert_err(
+        bus.execute_with_egress(
+            &Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots },
+            &Invocation::new(cid("test.plain_w2@1"), json("{}")),
+            Some(ask_approval()),
+        ),
+        "policy",
+        "no_approval",
+    );
+    // Dry run with pre-supplied EgressApproval returns DryRun { events: [EgressSend] } and 0 sends.
+    let mut dry_send = send_inv.clone();
+    dry_send.dry_run = true;
+    let CommandResult::DryRun { events: dry_ev } = bus
+        .execute_with_egress(
+            &Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots },
+            &dry_send,
+            Some(ask_approval()),
+        )
+        .unwrap()
+    else {
+        panic!("expected DryRun")
+    };
+    assert_eq!(dry_ev.len(), 1);
+    assert_eq!(dry_ev[0].type_id().as_str(), "EgressSend");
+    assert_eq!(transport_calls.load(Ordering::SeqCst), 0);
+
+    // Real send with pre-supplied EgressApproval sends exactly once and commits.
+    let CommandResult::Done { entry: Some(_), .. } = bus
+        .execute_with_egress(
+            &Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots },
+            &send_inv,
+            Some(ask_approval()),
+        )
+        .unwrap()
+    else {
+        panic!("expected Done")
+    };
+    assert_eq!(transport_calls.load(Ordering::SeqCst), 1);
+
+    // 8. `run_handlers_as_system` hardening: refuses I1/X1, passes dry_run=true + 0 permits,
+    //    and discards/refuses any prepared files.
+    assert_err(
+        bus.run_handlers_as_system(
+            &sessions,
+            &internal,
+            &[SystemCall { command: cid("test.io_i1@1"), params: json("{}") }],
+            &v0,
+            &NoRoots,
+        ),
+        "policy",
+        "class_forbidden",
+    );
+    assert_err(
+        bus.run_handlers_as_system(
+            &sessions,
+            &internal,
+            &[SystemCall { command: cid("egress.send@1"), params: send_inv.params }],
+            &v0,
+            &NoRoots,
+        ),
+        "policy",
+        "class_forbidden",
+    );
+    assert_err(
+        bus.run_handlers_as_system(
+            &sessions,
+            &internal,
+            &[SystemCall { command: cid("test.prep_w2@1"), params: json("{}") }],
+            &v0,
+            &NoRoots,
+        ),
+        "internal",
+        "invariant_violated",
+    );
+    assert!(dir_names(&export_dir).is_empty(), "run_handlers_as_system must discard prepared files");
+    bus.run_handlers_as_system(
+        &sessions,
+        &internal,
+        &[SystemCall { command: cid("test.plain_w2@1"), params: json("{}") }],
+        &v0,
+        &NoRoots,
+    )
+    .unwrap();
+    assert!(w2_dry.load(Ordering::SeqCst), "run_handlers_as_system must pass dry_run=true");
+}
+
+struct CountingScheduler(Arc<AtomicUsize>);
+
+impl fid_bus::JobScheduler for CountingScheduler {
+    fn submit(&self, _job: fid_bus::SubmittedJob) -> Result<Uuid, BusError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001))
+    }
+}
+
+struct SimpleCallParts(Digest);
+
+impl fid_bus::CallParts for SimpleCallParts {
+    fn inputs(
+        &self,
+        _channel: &dyn Channel,
+    ) -> Result<(Box<dyn StateView>, Box<dyn fid_registry::PredContext>), BusError> {
+        Ok((Box::new(View { head: self.0 }), Box::new(NoRoots)))
+    }
+}
+
+struct PortClock;
+
+impl fid_bus::UpgradeClock for PortClock {
+    fn now(&mut self) -> EntryTime {
+        EntryTime { utc: "2026-11-21T00:00:00Z".into(), mono_ns: 1, sync: "ntp".into() }
+    }
+}
+
+/// `LocalPort` (synchronous `BusPort`) fails closed BEFORE `JobScheduler::submit` for any live
+/// long-running command (`precondition/capability_missing`, stage `route`, 0 jobs submitted),
+/// while `dry_run: true` still runs synchronously.
+#[test]
+fn local_port_fails_closed_for_long_running_commands_without_spawning_jobs() {
+    use fid_bus_api::{ApiReply, ApiStage, BusCall, BusPort, PortKind};
+
+    let mut h = harness("local-port-async");
+    let submits = Arc::new(AtomicUsize::new(0));
+    h.bus.set_job_scheduler(Arc::new(CountingScheduler(Arc::clone(&submits))));
+    h.bus.mark_long_running(cid("test.write@1")).unwrap();
+
+    let host = Arc::new(fid_bus::SessionHost::new(OsUser::new("alice").unwrap(), None, Box::new(PortClock)).unwrap());
+    let local_bus = Arc::new(fid_bus::LocalBus::new(h.bus, Arc::new(SimpleCallParts(fid_journal::GENESIS_PREV)), None));
+    let mut port = host.open(PortKind::Cli, SessionId::new("cli-alice").unwrap(), local_bus).unwrap();
+
+    // Live long-running call on synchronous LocalPort MUST fail closed before submit!
+    let live_reply = port.call(&BusCall {
+        command: cid("test.write@1"),
+        params: json(r#"{"target":"a","count":1}"#),
+        dry_run: false,
+    });
+    match live_reply {
+        ApiReply::Failed(err) => {
+            assert_eq!(err.code(), "precondition");
+            assert_eq!(err.reason(), "capability_missing");
+            assert_eq!(err.stage(), ApiStage::Route);
+        }
+        other => panic!("expected Failed(precondition/capability_missing at route), got {other:?}"),
+    }
+    assert_eq!(submits.load(Ordering::SeqCst), 0, "LocalPort must NEVER spawn a background job");
+
+    // Dry run on the same long-running command still runs synchronously.
+    let dry_reply = port.call(&BusCall {
+        command: cid("test.write@1"),
+        params: json(r#"{"target":"a","count":1}"#),
+        dry_run: true,
+    });
+    assert!(matches!(dry_reply, ApiReply::DryRun { .. }), "got {dry_reply:?}");
+    assert_eq!(submits.load(Ordering::SeqCst), 0);
+}
+
+struct FixedSnapshotProvider(Digest);
+
+impl fid_bus::StateSnapshotProvider for FixedSnapshotProvider {
+    fn snapshot(&self, _branch: &str, _expected_head: Digest) -> Result<Arc<dyn StateView + Send + Sync>, BusError> {
+        Ok(Arc::new(View { head: self.0 }))
+    }
+}
+
+/// Verifies fail-closed long-running preconditions (missing scheduler, missing owned snapshot,
+/// mismatched snapshot head), `Bus::set_snapshot_provider`, and synchronous `dry_run` bypass.
+#[test]
+fn long_running_fail_closed_and_snapshot_provider() {
+    let mut h = harness("lr-fail-closed");
+    h.bus.mark_long_running(cid("test.write@1")).unwrap();
+    let v0 = View { head: fid_journal::GENESIS_PREV };
+    let call = Call { sessions: &h.sessions, channel: &h.gui, view: &v0, roots: &NoRoots };
+    let inv = write("a", 1);
+
+    // 1. Missing JobScheduler -> precondition/capability_missing.
+    assert_err(h.bus.execute(&call, &inv), "precondition", "capability_missing");
+
+    // 2. Dry run still runs synchronously even with no scheduler attached!
+    let mut dry_inv = inv.clone();
+    dry_inv.dry_run = true;
+    assert!(matches!(h.bus.execute(&call, &dry_inv).unwrap(), CommandResult::DryRun { .. }));
+
+    // 3. With scheduler but no owned snapshot / snapshot provider -> precondition/capability_missing.
+    let submits = Arc::new(AtomicUsize::new(0));
+    h.bus.set_job_scheduler(Arc::new(CountingScheduler(Arc::clone(&submits))));
+    assert_err(h.bus.execute(&call, &inv), "precondition", "capability_missing");
+    assert_eq!(submits.load(Ordering::SeqCst), 0);
+
+    // 4. Snapshot head mismatch via ExecuteExtras::owned_view -> conflict/head_moved.
+    let wrong_extras = fid_bus::ExecuteExtras {
+        owned_view: Some(Arc::new(View { head: Digest([0xee; 32]) })),
+        ..fid_bus::ExecuteExtras::default()
+    };
+    assert_err(h.bus.execute_with(&call, &inv, wrong_extras), "conflict", "head_moved");
+    assert_eq!(submits.load(Ordering::SeqCst), 0);
+
+    // 5. StateSnapshotProvider returning mismatched head -> conflict/head_moved.
+    h.bus.set_snapshot_provider(Arc::new(FixedSnapshotProvider(Digest([0xdd; 32]))));
+    assert_err(h.bus.execute(&call, &inv), "conflict", "head_moved");
+    assert_eq!(submits.load(Ordering::SeqCst), 0);
+
+    // 6. StateSnapshotProvider returning matching head -> submits cleanly and releases BranchTicket.
+    h.bus.set_snapshot_provider(Arc::new(FixedSnapshotProvider(fid_journal::GENESIS_PREV)));
+    assert!(matches!(h.bus.execute(&call, &inv).unwrap(), CommandResult::Job { .. }));
+    assert_eq!(submits.load(Ordering::SeqCst), 1);
+    assert_eq!(h.bus.branch_writers(MAIN), 0);
+}
+
+/// Hook that creates `race_target` during `install()` to simulate a concurrent external file
+/// appearing AFTER the journal entry committed and BEFORE `PreparedFile::place()` executes.
+struct RacingPlaceHook(PathBuf);
+
+struct RacingPlaceStage<'a>(&'a Path);
+
+impl CommitHook for RacingPlaceHook {
+    fn name(&self) -> &str {
+        "racing_place"
+    }
+    fn watch(&self) -> Watch {
+        Watch::All
+    }
+    fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
+        Ok(Box::new(RacingPlaceStage(&self.0)))
+    }
+}
+
+impl StagedFold for RacingPlaceStage<'_> {
+    fn precommit(&mut self, _r: &CommitRecord<'_>, _events: &[Event]) -> Result<(), BusError> {
+        Ok(())
+    }
+    fn install(self: Box<Self>) -> Result<(), BusError> {
+        std::fs::write(self.0, b"external-race").unwrap();
+        Ok(())
+    }
+}
+
+/// Verifies `StagedTempFile::prepare` rejects traversal/malformed file names (`validation/schema`)
+/// and that a post-commit `place()` `policy/would_overwrite` failure unlinks the temp file, keeps
+/// the committed journal entry durable, and does NOT poison the bus.
+#[test]
+fn prepared_file_path_validation_and_post_commit_place_failure_keeps_bus_unpoisoned() {
+    let dir = TempDir::new("ac11-edge");
+    let export_dir = dir.p("export");
+    std::fs::create_dir_all(&export_dir).unwrap();
+
+    for bad in ["", ".", "..", "../escape.txt", "sub/file.txt", "sub\\file.txt", "bad\0name"] {
+        assert_err(fid_bus::StagedTempFile::prepare(&export_dir, bad, b"x"), "validation", "schema");
+    }
+    assert!(dir_names(&export_dir).is_empty());
+
+    let (loc, lock) = ProjectLocation::create(&dir.p("project")).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+    let p_schema = json(r#"{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}"#);
+    let r_schema = json(r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}"#);
+    let def = synthetic_def("test.export", "W2", "write_root", "none", &["Exported"], p_schema, r_schema);
+    let table = Arc::new(
+        CommandTable::build(MANIFEST, vec![def.clone()], Catalogue::geo_frame().unwrap(), &ContextTypes::new())
+            .unwrap(),
+    );
+    let mut handlers = HandlerSet::new();
+    handlers
+        .register(
+            def,
+            Box::new(ExportPreparedHandler {
+                root: export_dir.clone(),
+                ignore_dry_run: false,
+                emits: Some("Exported"),
+                payload: b"from-bus".to_vec(),
+            }),
+        )
+        .unwrap();
+    let mut bus = Bus::new(BusParts {
+        table,
+        handlers,
+        router: Arc::new(SessionRouter::new(BranchName::parse(MAIN).unwrap())),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus.register_hook(Arc::new(RacingPlaceHook(export_dir.join("raced.txt"))));
+
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let v0 = View { head: fid_journal::GENESIS_PREV };
+    let inv = Invocation::new(cid("test.export@1"), json(r#"{"file":"raced.txt"}"#));
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots }, &inv),
+        "policy",
+        "would_overwrite",
+    );
+    // Journal entry committed (append-only C2), temp file unlinked, external file untouched, bus NOT poisoned!
+    assert_eq!(journal.tail().unwrap().unwrap().seq, 1);
+    assert!(!bus.is_poisoned(), "post-commit place() failure must NOT poison the bus");
+    assert_eq!(dir_names(&export_dir), vec!["raced.txt"]);
+    assert_eq!(std::fs::read(export_dir.join("raced.txt")).unwrap(), b"external-race");
+}
+
+/// Verifies `Bus::rebuild_hooks` fails closed (`internal/journal_unavailable`) when a payload
+/// blob is missing from CAS on reopen and leaves all installed hook states untouched.
+#[test]
+fn rebuild_hooks_missing_payload_blob_fails_closed_and_preserves_live_hooks() {
+    let dir = TempDir::new("rebuild-missing-blob");
+    let proj_path = dir.p("project");
+    let (loc, lock) = ProjectLocation::create(&proj_path).unwrap();
+    let journal = Arc::new(Journal::open(loc, lock, STREAM).unwrap());
+    let activity = Arc::new(ActivityLog::new(dir.p("alog"), ActivityLogConfig::default(), manifests()));
+    let mut handlers = HandlerSet::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    for d in defs() {
+        let emits = !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1);
+        handlers.register(d, Box::new(ProbeHandler { calls: Arc::clone(&calls), emits })).unwrap();
+    }
+    let bus = Bus::new(BusParts {
+        table: table(),
+        handlers,
+        router: Arc::new(Harnessed { open: router(MAIN) }),
+        journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity),
+        env: Arc::new(Env { mono: AtomicU64::new(1), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    let mut sessions = SessionTable::new();
+    let gui = channel(&mut sessions, "gui", "alice");
+    let v0 = View { head: fid_journal::GENESIS_PREV };
+    let CommandResult::Done { entry: Some(h1), .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots }, &write("a", 1)).unwrap()
+    else {
+        panic!()
+    };
+    let v1 = View { head: h1 };
+    let CommandResult::Done { entry: Some(_h2), .. } =
+        bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v1, roots: &NoRoots }, &write("b", 2)).unwrap()
+    else {
+        panic!()
+    };
+    drop(bus);
+    drop(journal);
+
+    // Delete every payload blob file under `<project>/blobs/sha256` to simulate missing CAS blob.
+    let mut deleted = 0usize;
+    let blobs_root = proj_path.join("blobs").join("sha256");
+    for d1 in std::fs::read_dir(&blobs_root).unwrap() {
+        let p1 = d1.unwrap().path();
+        if !p1.is_dir() {
+            continue;
+        }
+        for d2 in std::fs::read_dir(&p1).unwrap() {
+            let p2 = d2.unwrap().path();
+            if !p2.is_dir() {
+                continue;
+            }
+            for f in std::fs::read_dir(&p2).unwrap() {
+                std::fs::remove_file(f.unwrap().path()).unwrap();
+                deleted += 1;
+            }
+        }
+    }
+    assert!(deleted >= 2);
+
+    let (loc2, lock2) = ProjectLocation::open(&proj_path, fid_store::OpenMode::Write).unwrap();
+    let journal2 = Arc::new(Journal::open(loc2, lock2.unwrap(), STREAM).unwrap());
+    let activity2 = Arc::new(ActivityLog::new(dir.p("alog2"), ActivityLogConfig::default(), manifests()));
+    let counting = Counting::new(Watch::All);
+    let mut bus2 = Bus::new(BusParts {
+        table: table(),
+        handlers: HandlerSet::new(),
+        router: Arc::new(Harnessed { open: router(MAIN) }),
+        journal: Arc::clone(&journal2) as Arc<dyn RecordJournal>,
+        streams: Streams::new(activity2),
+        env: Arc::new(Env { mono: AtomicU64::new(100), stepped_back: AtomicBool::new(false) }),
+        stream: STREAM.to_string(),
+        manifests: manifests(),
+    });
+    bus2.register_hook(Arc::clone(&counting) as Arc<dyn CommitHook>);
+    assert_err(bus2.rebuild_hooks(), "internal", "journal_unavailable");
+    assert!(counting.folds.lock().unwrap().is_empty(), "failed rebuild must not install partial folds");
 }

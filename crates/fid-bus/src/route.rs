@@ -645,7 +645,10 @@ impl SessionRouter {
     }
 
     fn release_tentative(&self, session: &SessionKey, branch: &BranchName) {
-        let key = session_id(session);
+        self.release_tentative_key(session_id(session), branch);
+    }
+
+    fn release_tentative_key(&self, key: (u64, u64), branch: &BranchName) {
         let mut state = self.agent_branches.lock().unwrap_or_else(PoisonError::into_inner);
         let idx = state
             .tentative
@@ -667,7 +670,10 @@ impl SessionRouter {
     }
 
     fn confirm_tentative(&self, session: &SessionKey, branch: &BranchName) {
-        let key = session_id(session);
+        self.confirm_tentative_key(session_id(session), branch);
+    }
+
+    fn confirm_tentative_key(&self, key: (u64, u64), branch: &BranchName) {
         let mut state = self.agent_branches.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(i) = state.tentative.iter().position(|r| r.session == Some(key) && r.branch == *branch) {
             let remove = match state.tentative.get_mut(i) {
@@ -695,6 +701,26 @@ impl SessionRouter {
                 state.tentative.remove(i);
             }
         }
+    }
+}
+
+/// Opaque, copyable identifier of a bus session `(table_id, session_number)` used to release
+/// or confirm a tentative `agent/<client>/<n>` branch reservation across thread boundaries
+/// for long-running commands (`CORE.BUS.PIPE.STAGE` REQ-004). Constructed only inside
+/// `fid-bus` from a bus-issued [`SessionKey`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SessionHandle {
+    table_id: u64,
+    number: u64,
+}
+
+impl SessionHandle {
+    pub(crate) fn from_session(session: &SessionKey) -> Self {
+        SessionHandle { table_id: session.table_id(), number: session.number() }
+    }
+
+    pub(crate) fn key(self) -> (u64, u64) {
+        (self.table_id, self.number)
     }
 }
 
@@ -748,6 +774,14 @@ impl Router for SessionRouter {
 
     fn confirm_agent_branch(&self, channel: &dyn Channel, branch: &BranchName) {
         self.confirm_tentative(channel.session(), branch);
+    }
+
+    fn release_tentative_branch_by_handle(&self, session: SessionHandle, branch: &BranchName) {
+        self.release_tentative_key(session.key(), branch);
+    }
+
+    fn confirm_agent_branch_by_handle(&self, session: SessionHandle, branch: &BranchName) {
+        self.confirm_tentative_key(session.key(), branch);
     }
 }
 
