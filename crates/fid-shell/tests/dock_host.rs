@@ -1001,7 +1001,7 @@ fn ac6_focus_mode_action_strip_and_readonly_dep_graph_lens_via_real_local_port()
     let mut lens = DepGraphLens::default();
     assert!(!lens.is_visible());
     assert!(lens.toggle());
-    lens.refresh_from_bus(&mut shell_bus, &scene, &entities, false).expect("refresh DepGraphLens");
+    lens.refresh_from_bus(&mut shell_bus, &scene, &entities).expect("refresh DepGraphLens");
 
     assert_eq!(lens.nodes().len(), 4);
     assert_eq!(lens.stale_count(), 2);

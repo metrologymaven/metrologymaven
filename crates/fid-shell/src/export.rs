@@ -26,14 +26,17 @@ const MIN_FONT_SIZE_PX: f32 = 8.0;
 const MAX_FONT_SIZE_PX: f32 = 256.0;
 const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
 
-/// Deterministic fixed tabular advance width in pixels for a given font size.
-pub fn tabular_advance_px(font_size_px: f32) -> f32 {
-    let fs = if font_size_px.is_finite() {
-        font_size_px.clamp(MIN_FONT_SIZE_PX, MAX_FONT_SIZE_PX)
+fn sanitize_font_size(font_px: f32) -> f32 {
+    if font_px.is_finite() {
+        font_px.clamp(MIN_FONT_SIZE_PX, MAX_FONT_SIZE_PX)
     } else {
         DEFAULT_FONT_SIZE_PX
-    };
-    (fs * ADVANCE_RATIO).round().max(6.0)
+    }
+}
+
+/// Deterministic fixed tabular advance width in pixels for a given font size.
+pub fn tabular_advance_px(font_size_px: f32) -> f32 {
+    (sanitize_font_size(font_size_px) * ADVANCE_RATIO).round().max(6.0)
 }
 
 /// 2D axis-aligned rectangle in physical pixels.
@@ -176,7 +179,14 @@ impl RgbaCanvas {
 
     /// Blits a source RGBA8 buffer (`src_w × src_h`) into `dst` using nearest-neighbor sampling.
     pub fn blit_rgba(&mut self, dst: Rect2d, src: &[u8], src_w: u32, src_h: u32) {
-        if src_w == 0 || src_h == 0 || src.len() < (src_w as usize).saturating_mul(src_h as usize).saturating_mul(4) {
+        let Some(required_len) = u64::from(src_w)
+            .checked_mul(u64::from(src_h))
+            .and_then(|p| p.checked_mul(4))
+            .and_then(|b| usize::try_from(b).ok())
+        else {
+            return;
+        };
+        if src_w == 0 || src_h == 0 || src.len() < required_len {
             return;
         }
         let x0 = clamp_coord(dst.x, self.width);
@@ -189,14 +199,26 @@ impl RgbaCanvas {
             return;
         }
         let stride = self.width as usize;
-        let sw = src_w as usize;
-        let sh = src_h as usize;
+        let sw_u64 = u64::from(src_w);
+        let sh_u64 = u64::from(src_h);
+        let dw_u64 = dw as u64;
+        let dh_u64 = dh as u64;
         for py in 0..dh {
-            let sy = (py * sh) / dh;
+            let sy = (py as u64).saturating_mul(sh_u64) / dh_u64;
             for px in 0..dw {
-                let sx = (px * sw) / dw;
-                let sidx = (sy * sw + sx) * 4;
-                if let Some(chunk) = src.get(sidx..sidx + 3) {
+                let sx = (px as u64).saturating_mul(sw_u64) / dw_u64;
+                let Some(sidx) = sy
+                    .checked_mul(sw_u64)
+                    .and_then(|o| o.checked_add(sx))
+                    .and_then(|p| p.checked_mul(4))
+                    .and_then(|b| usize::try_from(b).ok())
+                else {
+                    continue;
+                };
+                let Some(send) = sidx.checked_add(3) else {
+                    continue;
+                };
+                if let Some(chunk) = src.get(sidx..send) {
                     self.put_px(stride, x0 + px, y0 + py, [chunk[0], chunk[1], chunk[2]]);
                 }
             }
@@ -205,36 +227,71 @@ impl RgbaCanvas {
 
     /// Draws an ASCII string using the embedded 8×8 monochrome bitmap font at tabular `adv` pitch.
     pub fn draw_text(&mut self, x: f64, y: f64, text: &str, font_px: f32, color: Rgb8) -> Rect2d {
-        let adv = f64::from(tabular_advance_px(font_px));
+        if !x.is_finite() || !y.is_finite() {
+            return Rect2d { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+        }
+        let fs = sanitize_font_size(font_px);
+        let adv = f64::from(tabular_advance_px(fs));
         let glyph_w = (adv.round() as usize).max(6);
-        let glyph_h = (f64::from(font_px).round() as usize).max(8);
+        let glyph_h = (f64::from(fs).round() as usize).max(8);
         let draw_w = if glyph_w >= 7 { glyph_w - 1 } else { glyph_w };
         let top_pad = glyph_h / 10;
         let draw_h = glyph_h.saturating_sub(top_pad * 2).max(1);
+        let total_w = (text.chars().count() as f64) * adv;
+        let bounds = Rect2d { x, y, w: total_w, h: glyph_h as f64 };
+        if self.width == 0 || self.height == 0 {
+            return bounds;
+        }
+        let w_i64 = i64::from(self.width);
+        let h_i64 = i64::from(self.height);
+        let y_r = y.round();
+        if y_r >= (h_i64 as f64) || y_r + (glyph_h as f64) <= 0.0 {
+            return bounds;
+        }
+        if x >= (w_i64 as f64) || (total_w.is_finite() && x + total_w <= 0.0) {
+            return bounds;
+        }
+        let base_y = y_r as i64;
+        let top_pad_i64 = top_pad as i64;
         let rgb = color.to_array();
         let stride = self.width as usize;
-        let base_y = y.round().max(0.0) as usize;
         let mut cursor_x = x;
 
         for ch in text.chars() {
+            if !cursor_x.is_finite() {
+                break;
+            }
+            let gx_r = cursor_x.round();
+            if gx_r >= (w_i64 as f64) {
+                break;
+            }
             let code = ch as u32;
-            if code != 0x20 {
+            if code != 0x20 && gx_r + (draw_w as f64) > 0.0 {
+                let gx0 = gx_r as i64;
                 let bitmap = glyph_bitmap_8x8(code);
-                let gx0 = cursor_x.round().max(0.0) as usize;
                 for py in 0..draw_h {
-                    let src_y = (py * 8) / draw_h;
-                    let row_bits = bitmap[src_y.min(7)];
-                    let dst_y = base_y + top_pad + py;
-                    if dst_y >= self.height as usize {
+                    let Some(dst_y_i64) = base_y.checked_add(top_pad_i64).and_then(|v| v.checked_add(py as i64)) else {
+                        continue;
+                    };
+                    if dst_y_i64 < 0 || dst_y_i64 >= h_i64 {
                         continue;
                     }
+                    let Ok(dst_y) = usize::try_from(dst_y_i64) else {
+                        continue;
+                    };
+                    let src_y = (py * 8) / draw_h;
+                    let row_bits = bitmap[src_y.min(7)];
                     for px_x in 0..draw_w {
                         let src_x = (px_x * 8) / draw_w;
                         let mask = 0x80u8 >> src_x.min(7);
                         if (row_bits & mask) != 0 {
-                            let dst_x = gx0 + px_x;
-                            if dst_x < self.width as usize {
-                                self.put_px(stride, dst_x, dst_y, rgb);
+                            let Some(dst_x_i64) = gx0.checked_add(px_x as i64) else {
+                                continue;
+                            };
+                            if dst_x_i64 >= 0 && dst_x_i64 < w_i64 {
+                                if let Ok(dst_x) = usize::try_from(dst_x_i64) {
+                                    self.put_px(stride, dst_x, dst_y, rgb);
+                                }
                             }
                         }
                     }
@@ -243,17 +300,18 @@ impl RgbaCanvas {
             cursor_x += adv;
         }
 
-        let total_w = (text.chars().count() as f64) * adv;
-        Rect2d { x, y, w: total_w, h: glyph_h as f64 }
+        bounds
     }
 
     fn put_px(&mut self, stride: usize, x: usize, y: usize, rgb: [u8; 3]) {
         if let Some(idx) = y.checked_mul(stride).and_then(|o| o.checked_add(x)).and_then(|p| p.checked_mul(4)) {
-            if let Some(dst) = self.pixels.get_mut(idx..idx + 4) {
-                dst[0] = rgb[0];
-                dst[1] = rgb[1];
-                dst[2] = rgb[2];
-                dst[3] = 255;
+            if let Some(end) = idx.checked_add(4) {
+                if let Some(dst) = self.pixels.get_mut(idx..end) {
+                    dst[0] = rgb[0];
+                    dst[1] = rgb[1];
+                    dst[2] = rgb[2];
+                    dst[3] = 255;
+                }
             }
         }
     }
@@ -996,7 +1054,7 @@ fn render_shell_frame(
     }
 
     // Exact decimal-point X coordinate shared across all measured value cells (0.0 px jitter!).
-    let max_int_chars = cells.iter().map(|c| c.label.find('.').unwrap_or(c.label.len())).max().unwrap_or(2);
+    let max_int_chars = cells.iter().map(|c| decimal_prefix_chars(&c.label)).max().unwrap_or(2);
     let decimal_x = col1_x + 12.0 + (max_int_chars as f64) * adv;
 
     let mut ry = hdr_y + row_h + gap;
@@ -1026,7 +1084,7 @@ fn render_shell_frame(
             state_summary: rh.state_summary.clone(),
         });
 
-        let dot_idx = cell.label.find('.').unwrap_or(cell.label.len());
+        let dot_idx = decimal_prefix_chars(&cell.label);
         let aligned_tx = decimal_x - (dot_idx as f64) * adv;
         let cell_rect = Rect2d { x: col1_x, y: ry, w: col1_w, h: row_h };
         draw_labeled_box(
@@ -1295,5 +1353,107 @@ fn glyph_bitmap_8x8(code: u32) -> [u8; 8] {
         0x7D => [0x70, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x70, 0x00],
         0x7E => [0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
         _ => [0x7E, 0x42, 0x5A, 0x5A, 0x5A, 0x42, 0x7E, 0x00],
+    }
+}
+
+fn decimal_prefix_chars(label: &str) -> usize {
+    label.chars().position(|ch| ch == '.').unwrap_or_else(|| label.chars().count())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_colors() -> Result<(Rgb8, Rgb8), ShellError> {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| ShellError::Io("repo root".into()))?;
+        let bundle = TokenBundle::load_from_dir(&repo_root.join("design/tokens"))?;
+        let light = bundle.theme(ThemeId::Light)?;
+        Ok((light.surface_base, light.text_primary))
+    }
+
+    #[test]
+    fn draw_text_handles_extreme_coords_and_font_sizes_without_panic_or_hang() -> Result<(), ShellError> {
+        let (bg, fg) = test_colors()?;
+        let mut canvas = RgbaCanvas::new(128, 64, bg)?;
+
+        let r_max_x = canvas.draw_text(f64::MAX, 0.0, "A", 14.0, fg);
+        assert_eq!(r_max_x.h, 14.0);
+
+        let r_inf_y = canvas.draw_text(0.0, f64::INFINITY, "A", 14.0, fg);
+        assert_eq!(r_inf_y, Rect2d { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+
+        let r_nan_x = canvas.draw_text(f64::NAN, 10.0, "A", 14.0, fg);
+        assert_eq!(r_nan_x, Rect2d { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
+
+        let r_inf_font = canvas.draw_text(4.0, 4.0, "A", f32::INFINITY, fg);
+        assert_eq!(r_inf_font.h, f64::from(DEFAULT_FONT_SIZE_PX));
+
+        let r_max_font = canvas.draw_text(4.0, 4.0, "A", f32::MAX, fg);
+        assert_eq!(r_max_font.h, f64::from(MAX_FONT_SIZE_PX));
+
+        let r_nan_font = canvas.draw_text(4.0, 4.0, "A", f32::NAN, fg);
+        assert_eq!(r_nan_font.h, f64::from(DEFAULT_FONT_SIZE_PX));
+
+        let r_neg = canvas.draw_text(-50.0, 8.0, "HELLO WORLD 12345", 14.0, fg);
+        assert_eq!(r_neg.x, -50.0);
+        assert_eq!(r_neg.h, 14.0);
+
+        // Verify empty 0x0 canvas and blit_rgba remain non-panicking.
+        let mut empty = RgbaCanvas::new(0, 0, bg)?;
+        let _ = empty.draw_text(0.0, 0.0, "A", 14.0, fg);
+        empty.blit_rgba(Rect2d { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, &[0u8; 16], 2, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn unicode_decimal_prefix_chars_aligns_minus_and_plus_minus_prefixes() -> Result<(), ShellError> {
+        let (bg, fg) = test_colors()?;
+        assert_eq!(decimal_prefix_chars("12.0000"), 2);
+        assert_eq!(decimal_prefix_chars("0.0500"), 1);
+        assert_eq!(decimal_prefix_chars("-0.0120"), 2);
+        assert_eq!(decimal_prefix_chars("−0.0120"), 2);
+        assert_eq!(decimal_prefix_chars("±0.0500"), 2);
+        assert_eq!(decimal_prefix_chars("Ø12.0000"), 3);
+        assert_eq!(decimal_prefix_chars("−42"), 3);
+
+        // Verify actual rendered decimal-point column X matches across ASCII and Unicode prefixes.
+        let font_px = 14.0_f32;
+        let adv = f64::from(tabular_advance_px(font_px));
+        let labels = ["12.0000", "−0.0120", "±0.0500"];
+        let max_int_chars = labels.iter().map(|s| decimal_prefix_chars(s)).max().unwrap_or(2);
+        let decimal_x = 16.0 + (max_int_chars as f64) * adv;
+
+        let mut dot_pixel_xs = Vec::new();
+        for label in labels {
+            let mut canvas = RgbaCanvas::new(200, 32, bg)?;
+            let dot_idx = decimal_prefix_chars(label);
+            let aligned_tx = decimal_x - (dot_idx as f64) * adv;
+            let _ = canvas.draw_text(aligned_tx, 6.0, label, font_px, fg);
+
+            // Inspect the glyph cell at `decimal_x` where `.` (rows 5..=6 in 8x8 bitmap) lands.
+            let cell_x0 = decimal_x.round() as usize;
+            let cell_x1 = cell_x0 + (adv.round() as usize);
+            let mut first_fg_x = None;
+            for x in cell_x0..cell_x1 {
+                for y in 6..20 {
+                    let idx = (y * 200 + x) * 4;
+                    if canvas.as_bytes()[idx..idx + 3] == fg.to_array() {
+                        first_fg_x = Some(x);
+                        break;
+                    }
+                }
+                if first_fg_x.is_some() {
+                    break;
+                }
+            }
+            assert!(first_fg_x.is_some(), "expected rendered '.' glyph pixels for {label:?}");
+            dot_pixel_xs.push(first_fg_x);
+        }
+        assert_eq!(dot_pixel_xs[0], dot_pixel_xs[1]);
+        assert_eq!(dot_pixel_xs[0], dot_pixel_xs[2]);
+        Ok(())
     }
 }

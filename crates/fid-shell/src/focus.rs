@@ -125,22 +125,28 @@ pub struct ContextActionStrip {
 impl ContextActionStrip {
     /// Builds up to 5 GUI-exposed active actions from a verified [`fid_surface::Projection`].
     ///
-    /// Commands absent from `projection`, missing `"gui"` exposure, or marked `"hidden"` /
-    /// `"removed"` in lifecycle are excluded.
+    /// Commands absent from `projection`, missing `"gui"` exposure, lacking
+    /// `lifecycle == Some("active")` (excluding `"deprecated"`, `"hidden"`, `"removed"`, `None`,
+    /// or unknown lifecycle states), or duplicating an already-bound [`CommandId`] are excluded.
     pub fn from_projection(selection_kind: &str, projection: &Projection, preferred: &[(CommandId, CValue)]) -> Self {
         let mut actions = Vec::new();
+        let mut bound = BTreeSet::new();
         for (cmd_id, params) in preferred {
             if actions.len() >= 5 {
                 break;
+            }
+            if bound.contains(cmd_id) {
+                continue;
             }
             let Some(spec) = projection.commands.iter().find(|c| &c.command_id == cmd_id) else {
                 continue;
             };
             let gui_exposed = spec.exposure.iter().any(|e| e == "gui");
-            let suppressed = matches!(spec.lifecycle.as_deref(), Some("hidden" | "removed"));
-            if !gui_exposed || suppressed {
+            let is_active = spec.lifecycle.as_deref() == Some("active");
+            if !gui_exposed || !is_active {
                 continue;
             }
+            bound.insert(spec.command_id.clone());
             let slot = (actions.len() + 1) as u8;
             actions.push(ContextAction {
                 slot,
@@ -242,14 +248,14 @@ impl DepGraphLens {
         self.visible
     }
 
-    /// Populates nodes and directed edges strictly via R0 `project.show_dependencies@1` queries
-    /// through [`ShellBus::query`] plus read-only [`SceneGraph`] stale flags.
+    /// Populates nodes and direct causal edges strictly via R0 `project.show_dependencies@1`
+    /// queries (`"transitive": false`) through [`ShellBus::query`] plus read-only [`SceneGraph`]
+    /// stale flags.
     pub fn refresh_from_bus(
         &mut self,
         bus: &mut ShellBus,
         scene: &SceneGraph,
         entities: &[(EntityId, String, DepStage)],
-        transitive: bool,
     ) -> Result<(), ShellError> {
         let query_cmd = CommandId::parse(SHOW_DEPENDENCIES_CMD)
             .map_err(|e| ShellError::Data(format!("invalid command ID: {e}")))?;
@@ -268,7 +274,7 @@ impl DepGraphLens {
         for (entity_id, _, _) in entities {
             let mut params = BTreeMap::new();
             params.insert("element".to_string(), CValue::Str(entity_id.to_string()));
-            params.insert("transitive".to_string(), CValue::Bool(transitive));
+            params.insert("transitive".to_string(), CValue::Bool(false));
             let env = bus.query(query_cmd.clone(), CValue::Obj(params))?;
             if env.outcome != Outcome::Computed {
                 return Err(ShellError::Data(format!(
@@ -405,5 +411,152 @@ mod tests {
         // Tab with viewport focused toggles back on.
         assert!(focus.handle_key("Tab", true));
         assert!(focus.chrome_visible());
+    }
+
+    fn test_surface_projection(
+        id: &str,
+        title: &str,
+        exposure: &[&str],
+        lifecycle: Option<&str>,
+    ) -> Result<fid_surface::SurfaceProjection, ShellError> {
+        let command_id = CommandId::parse(id).map_err(|e| ShellError::Data(e.to_string()))?;
+        Ok(fid_surface::SurfaceProjection {
+            command_id,
+            major: 1,
+            cli_path: vec!["probe".to_string(), "cmd".to_string()],
+            mcp_name: "probe_cmd".to_string(),
+            py_module: "probe".to_string(),
+            py_name: "cmd".to_string(),
+            mcp_projection: fid_surface::McpProjection::Exposed,
+            side_effect: fid_types::SideEffect::R0,
+            determinism: fid_types::Determinism::D0,
+            human_only: false,
+            params: Vec::new(),
+            result: "object".to_string(),
+            long_running: false,
+            dry_run: false,
+            help: fid_surface::DocText { title: title.to_string(), description: title.to_string() },
+            effects: Vec::new(),
+            exposure: exposure.iter().map(|s| (*s).to_string()).collect(),
+            lifecycle: lifecycle.map(str::to_string),
+            nested_path_like: false,
+            command_digest: fid_types::Digest::from_bytes([0x33; 32]),
+        })
+    }
+
+    #[test]
+    fn context_action_strip_requires_active_lifecycle_and_deduplicates_commands() -> Result<(), ShellError> {
+        let projection = Projection {
+            manifest_digest: fid_types::Digest::from_bytes([0x10; 32]),
+            commands: vec![
+                test_surface_projection("probe.deprecated@1", "Deprecated", &["gui"], Some("deprecated"))?,
+                test_surface_projection("probe.hidden@1", "Hidden", &["gui"], Some("hidden"))?,
+                test_surface_projection("probe.removed@1", "Removed", &["gui"], Some("removed"))?,
+                test_surface_projection("probe.none@1", "NoLifecycle", &["gui"], None)?,
+                test_surface_projection("probe.unknown@1", "Unknown", &["gui"], Some("experimental"))?,
+                test_surface_projection("probe.cli_only@1", "CliOnly", &["cli"], Some("active"))?,
+                test_surface_projection("probe.act1@1", "Action One", &["cli", "gui"], Some("active"))?,
+                test_surface_projection("probe.act2@1", "Action Two", &["gui"], Some("active"))?,
+            ],
+        };
+        let empty = CValue::Obj(BTreeMap::new());
+        let preferred = vec![
+            (CommandId::parse("probe.deprecated@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.hidden@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.removed@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.none@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.unknown@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.cli_only@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.act1@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.act1@1").map_err(|e| ShellError::Data(e.to_string()))?, empty.clone()),
+            (CommandId::parse("probe.act2@1").map_err(|e| ShellError::Data(e.to_string()))?, empty),
+        ];
+
+        let strip = ContextActionStrip::from_projection("bore", &projection, &preferred);
+        let bound: Vec<(u8, &str)> = strip.actions().iter().map(|a| (a.slot, a.command_id.as_str())).collect();
+        assert_eq!(bound, vec![(1, "probe.act1@1"), (2, "probe.act2@1")]);
+        Ok(())
+    }
+
+    #[test]
+    fn dep_graph_lens_queries_direct_edges_only_without_transitive_shortcuts() -> Result<(), ShellError> {
+        use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let a = Uuid::parse("01936f00-0000-7000-8000-000000000201").map_err(|e| ShellError::Data(e.to_string()))?;
+        let b = Uuid::parse("01936f00-0000-7000-8000-000000000202").map_err(|e| ShellError::Data(e.to_string()))?;
+        let c = Uuid::parse("01936f00-0000-7000-8000-000000000203").map_err(|e| ShellError::Data(e.to_string()))?;
+
+        struct ChainDepPort {
+            a: Uuid,
+            b: Uuid,
+            c: Uuid,
+            saw_transitive_true: Arc<AtomicBool>,
+        }
+
+        impl BusPort for ChainDepPort {
+            fn channel(&self) -> ChannelInfo {
+                ChannelInfo { kind: PortKind::Cli, identity: "user:test".to_string(), session: "test".to_string() }
+            }
+            fn principal_kind(&self) -> PrincipalKind {
+                PrincipalKind::Human
+            }
+            fn confirm_human(&mut self) -> Result<(), ApiError> {
+                Ok(())
+            }
+            fn call(&mut self, call: &BusCall) -> ApiReply {
+                let CValue::Obj(map) = &call.params else {
+                    return ApiReply::Computed { result: None };
+                };
+                let transitive = matches!(map.get("transitive"), Some(CValue::Bool(true)));
+                if transitive {
+                    self.saw_transitive_true.store(true, Ordering::SeqCst);
+                }
+                let elem = match map.get("element") {
+                    Some(CValue::Str(s)) => s.as_str(),
+                    _ => "",
+                };
+                let (deps, dependents): (Vec<Uuid>, Vec<Uuid>) = if elem == self.a.to_string() {
+                    (vec![], if transitive { vec![self.b, self.c] } else { vec![self.b] })
+                } else if elem == self.b.to_string() {
+                    (vec![self.a], vec![self.c])
+                } else if elem == self.c.to_string() {
+                    (if transitive { vec![self.b, self.a] } else { vec![self.b] }, vec![])
+                } else {
+                    (vec![], vec![])
+                };
+                let mut res = BTreeMap::new();
+                res.insert(
+                    "dependencies".to_string(),
+                    CValue::Arr(deps.into_iter().map(|u| CValue::Str(u.to_string())).collect()),
+                );
+                res.insert(
+                    "dependents".to_string(),
+                    CValue::Arr(dependents.into_iter().map(|u| CValue::Str(u.to_string())).collect()),
+                );
+                ApiReply::Computed { result: Some(CValue::Obj(res)) }
+            }
+        }
+
+        let saw_transitive_true = Arc::new(AtomicBool::new(false));
+        let mut bus =
+            ShellBus::new(Box::new(ChainDepPort { a, b, c, saw_transitive_true: Arc::clone(&saw_transitive_true) }));
+        let scene = SceneGraph::new();
+        let entities = vec![
+            (a, "CAD".to_string(), DepStage::Cad),
+            (b, "Scan".to_string(), DepStage::Scan),
+            (c, "Feature".to_string(), DepStage::Feature),
+        ];
+
+        let mut lens = DepGraphLens::default();
+        lens.refresh_from_bus(&mut bus, &scene, &entities)?;
+
+        assert!(!saw_transitive_true.load(Ordering::SeqCst));
+        let expected: BTreeSet<DepLensEdge> =
+            [DepLensEdge { from: a, to: b }, DepLensEdge { from: b, to: c }].into_iter().collect();
+        assert_eq!(lens.edges(), &expected);
+        assert!(!lens.edges().contains(&DepLensEdge { from: a, to: c }));
+        Ok(())
     }
 }

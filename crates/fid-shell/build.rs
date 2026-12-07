@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Built-in demo panel entries sorted strictly ascending by `id`.
-/// Kept in exact lockstep with `fid_shell::dock::host::DEMO_PANELS`.
+/// Kept in exact lockstep with `fid_shell::dock::host::DEMO_PANEL_*` and
+/// `DockHost::register_demo_panels`.
 const BUILT_IN_PANELS: &[(&str, &str, &str)] = &[
     ("fid-shell", "viz.results", "panel.viz.results.title"),
     ("fid-shell", "viz.tree", "panel.viz.tree.title"),

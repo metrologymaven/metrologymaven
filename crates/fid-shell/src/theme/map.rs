@@ -344,7 +344,11 @@ fn collect_dtcg_colors(val: &CValue, prefix: &str, out: &mut BTreeMap<String, Rg
 
 fn load_density_targets(path: &Path) -> Result<BTreeMap<String, f32>, ShellError> {
     let root = parse_json_file(path)?;
-    let obj = as_obj(&root, "density root")?;
+    parse_density_targets_value(&root)
+}
+
+fn parse_density_targets_value(root: &CValue) -> Result<BTreeMap<String, f32>, ShellError> {
+    let obj = as_obj(root, "density root")?;
     let targets = obj.get("target_min").ok_or_else(|| ShellError::Data("density file missing target_min".into()))?;
     let tmap = as_obj(targets, "density target_min")?;
     let mut out = BTreeMap::new();
@@ -355,6 +359,9 @@ fn load_density_targets(path: &Path) -> Result<BTreeMap<String, f32>, ShellError
             .ok_or_else(|| ShellError::Data(format!("expected '<n>px' for target_min.{k}, got {raw:?}")))?;
         let px_val: f32 =
             stripped.parse().map_err(|_| ShellError::Data(format!("invalid numeric target_min.{k}: {raw:?}")))?;
+        if !px_val.is_finite() || px_val <= 0.0 || px_val > 512.0 {
+            return Err(ShellError::Data(format!("target_min.{k} must be finite and in (0, 512] px, got {raw:?}")));
+        }
         out.insert(k.clone(), px_val);
     }
     Ok(out)
@@ -530,6 +537,27 @@ mod tests {
         assert!(light.effective_target_min_px(75) >= 24.0);
         let vp_pal = light.viewport_palette();
         assert_ne!(vp_pal.clear_srgb, vp_pal.accent_srgb);
+        Ok(())
+    }
+
+    #[test]
+    fn density_targets_reject_non_finite_and_out_of_range_values() -> Result<(), ShellError> {
+        let make_val = |raw: &str| -> CValue {
+            let mut inner = BTreeMap::new();
+            inner.insert("light".to_string(), CValue::Str(raw.to_string()));
+            let mut root = BTreeMap::new();
+            root.insert("target_min".to_string(), CValue::Obj(inner));
+            CValue::Obj(root)
+        };
+
+        let ok = parse_density_targets_value(&make_val("44px"))?;
+        assert_eq!(ok.get("light"), Some(&44.0));
+        let ok_max = parse_density_targets_value(&make_val("512px"))?;
+        assert_eq!(ok_max.get("light"), Some(&512.0));
+
+        for bad in ["NaNpx", "infpx", "-infpx", "-5px", "0px", "512.5px", "44"] {
+            assert!(parse_density_targets_value(&make_val(bad)).is_err(), "expected density parse error for {bad:?}");
+        }
         Ok(())
     }
 }

@@ -32,7 +32,8 @@ pub const MAX_VIEWPORT_PIXELS: u64 = fid_render::frame::graph::MAX_READBACK_PIXE
 
 static NEXT_GPU_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Logical panel size paired with display scale percentage (`75..=400`).
+/// Logical panel size paired with display scale percentage (`scale_pct >= 1`, typical `75..=400`;
+/// computed physical dimensions are bounded by [`MAX_VIEWPORT_DIM`] and [`MAX_VIEWPORT_PIXELS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogicalViewportSize {
     pub width: u32,
@@ -354,19 +355,6 @@ impl SharedGpuContext {
             metrics: ViewportMetrics::default(),
         }
     }
-
-    #[cfg(test)]
-    fn new_software_for_test() -> Self {
-        let context_id = NEXT_GPU_CONTEXT_ID.fetch_add(1, Ordering::Relaxed);
-        Self {
-            inner: Rc::new(RefCell::new(GpuContextInner {
-                context_id,
-                probe: ProbeOutcome::NoAdapter { tried: Vec::new() },
-                graph: None,
-                vram_cache_epoch: 1,
-            })),
-        }
-    }
 }
 
 /// Production-contract [`ExternalViewportSurface`] backed by a [`SharedGpuContext`].
@@ -613,6 +601,20 @@ pub fn sample_scene_digest(revision: u64) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::theme::{ThemeId, TokenBundle};
+
+    impl SharedGpuContext {
+        fn new_software_for_test() -> Self {
+            let context_id = NEXT_GPU_CONTEXT_ID.fetch_add(1, Ordering::Relaxed);
+            Self {
+                inner: Rc::new(RefCell::new(GpuContextInner {
+                    context_id,
+                    probe: ProbeOutcome::NoAdapter { tried: Vec::new() },
+                    graph: None,
+                    vram_cache_epoch: 1,
+                })),
+            }
+        }
+    }
 
     fn test_palette() -> Result<ViewportPalette, ShellError> {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -15,6 +15,8 @@ pub const DEMO_PANEL_VIEWPORT: &str = "viz.viewport";
 pub const DEMO_PANEL_TREE: &str = "viz.tree";
 /// Built-in demo panel ID for the characteristic results table (`AC-1`, `AC-4`).
 pub const DEMO_PANEL_RESULTS: &str = "viz.results";
+/// Maximum binary split nesting depth permitted in a [`DockTree`] (`CONSTITUTION §8` bounded parsing).
+pub const MAX_DOCK_DEPTH: usize = 64;
 
 /// Orientation of a binary split node inside [`DockTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -197,9 +199,10 @@ impl DockTree {
                 if tabs.is_empty() {
                     (None, true)
                 } else {
-                    if active >= tabs.len() {
-                        active = tabs.len().saturating_sub(1);
+                    if pos < active {
+                        active = active.saturating_sub(1);
                     }
+                    active = active.min(tabs.len().saturating_sub(1));
                     (Some(Self::Leaf { tabs, active }), true)
                 }
             }
@@ -216,6 +219,63 @@ impl DockTree {
                 };
                 (tree, removed)
             }
+        }
+    }
+
+    /// Validates structural invariants recursively: nesting `depth <= MAX_DOCK_DEPTH`, non-empty
+    /// `tabs`, `active < tabs.len()`, `ratio_bps` in `1..=9999`, and globally unique `PanelId`s
+    /// across `seen`.
+    pub fn validate_invariants(&self, depth: usize, seen: &mut BTreeSet<PanelId>) -> Result<(), DockError> {
+        if depth > MAX_DOCK_DEPTH {
+            return Err(DockError::InvalidDockOperation(format!(
+                "dock tree nesting depth {depth} exceeds max {MAX_DOCK_DEPTH}"
+            )));
+        }
+        match self {
+            Self::Leaf { tabs, active } => {
+                if tabs.is_empty() {
+                    return Err(DockError::InvalidDockOperation("leaf tabs must be non-empty".into()));
+                }
+                if *active >= tabs.len() {
+                    return Err(DockError::InvalidDockOperation(format!(
+                        "active tab index {active} out of bounds for {} tabs",
+                        tabs.len()
+                    )));
+                }
+                for id in tabs {
+                    if !seen.insert(id.clone()) {
+                        return Err(DockError::InvalidDockOperation(format!("duplicate panel id {id} in dock tree")));
+                    }
+                }
+                Ok(())
+            }
+            Self::Split { ratio_bps, first, second, .. } => {
+                if !(1..=9999).contains(ratio_bps) {
+                    return Err(DockError::InvalidDockOperation(format!(
+                        "invalid ratio_bps {ratio_bps}; must be in 1..=9999"
+                    )));
+                }
+                first.validate_invariants(depth.saturating_add(1), seen)?;
+                second.validate_invariants(depth.saturating_add(1), seen)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn max_depth(&self) -> usize {
+        match self {
+            Self::Leaf { .. } => 0,
+            Self::Split { first, second, .. } => 1 + first.max_depth().max(second.max_depth()),
+        }
+    }
+
+    fn append_to_first_leaf(&mut self, id: PanelId) {
+        match self {
+            Self::Leaf { tabs, active } => {
+                tabs.push(id);
+                *active = tabs.len().saturating_sub(1);
+            }
+            Self::Split { first, .. } => first.append_to_first_leaf(id),
         }
     }
 
@@ -276,8 +336,19 @@ impl DockTree {
         CValue::Obj(m)
     }
 
-    /// Parses a [`DockTree`] from RFC 8785 [`CValue`].
+    /// Parses a [`DockTree`] from RFC 8785 [`CValue`], enforcing [`MAX_DOCK_DEPTH`] and unique
+    /// [`PanelId`]s across the entire tree.
     pub fn from_cvalue(v: &CValue) -> Result<Self, DockError> {
+        let mut seen = BTreeSet::new();
+        Self::from_cvalue_depth(v, 0, &mut seen)
+    }
+
+    fn from_cvalue_depth(v: &CValue, depth: usize, seen: &mut BTreeSet<PanelId>) -> Result<Self, DockError> {
+        if depth > MAX_DOCK_DEPTH {
+            return Err(DockError::InvalidDockOperation(format!(
+                "dock tree nesting depth {depth} exceeds max {MAX_DOCK_DEPTH}"
+            )));
+        }
         let obj = as_obj(v, "dock tree")?;
         let kind = req_str(obj, "kind")?;
         match kind {
@@ -294,7 +365,11 @@ impl DockTree {
                     let CValue::Str(raw) = item else {
                         return Err(DockError::InvalidDockOperation("leaf tab must be string".into()));
                     };
-                    tabs.push(PanelId::parse(raw)?);
+                    let id = PanelId::parse(raw)?;
+                    if !seen.insert(id.clone()) {
+                        return Err(DockError::InvalidDockOperation(format!("duplicate panel id {id} in dock tree")));
+                    }
+                    tabs.push(id);
                 }
                 let active_u32 = req_u32(obj, "active")?;
                 let active = usize::try_from(active_u32)
@@ -319,11 +394,12 @@ impl DockTree {
                 let second_v = obj
                     .get("second")
                     .ok_or_else(|| DockError::InvalidDockOperation("split missing second child".into()))?;
+                let next_depth = depth.saturating_add(1);
                 Ok(Self::Split {
                     axis,
                     ratio_bps,
-                    first: Box::new(Self::from_cvalue(first_v)?),
-                    second: Box::new(Self::from_cvalue(second_v)?),
+                    first: Box::new(Self::from_cvalue_depth(first_v, next_depth, seen)?),
+                    second: Box::new(Self::from_cvalue_depth(second_v, next_depth, seen)?),
                 })
             }
             other => Err(DockError::InvalidDockOperation(format!("unknown dock node kind {other:?}"))),
@@ -590,12 +666,11 @@ impl DockHost {
     pub fn float_panel(&mut self, id: &PanelId, monitor_index: u32, rect: WindowRect) -> Result<WindowId, DockError> {
         self.require_registered(id)?;
         let rect = rect.validate()?;
+        let wid = self.allocate_window_id()?;
 
         self.detach_anywhere(id);
         self.hidden.remove(id);
 
-        let wid = WindowId(self.next_window_id);
-        self.next_window_id = self.next_window_id.saturating_add(1);
         self.floating.insert(
             wid,
             FloatingWindow {
@@ -608,6 +683,23 @@ impl DockHost {
         );
         self.focused = Some(id.clone());
         Ok(wid)
+    }
+
+    fn allocate_window_id(&mut self) -> Result<WindowId, DockError> {
+        if (self.floating.len() as u64) >= u64::from(u32::MAX) {
+            return Err(DockError::InvalidDockOperation("floating window ID space exhausted".into()));
+        }
+        let mut cand = self.next_window_id.max(1);
+        let max_probes = self.floating.len().saturating_add(1);
+        for _ in 0..max_probes {
+            let wid = WindowId(cand);
+            if !self.floating.contains_key(&wid) {
+                self.next_window_id = if cand == u32::MAX { 1 } else { cand + 1 };
+                return Ok(wid);
+            }
+            cand = if cand == u32::MAX { 1 } else { cand + 1 };
+        }
+        Err(DockError::InvalidDockOperation("failed to allocate unused floating window ID".into()))
     }
 
     /// Re-docks a floating or docked panel `id` back into the primary window alongside or tabbed
@@ -651,13 +743,58 @@ impl DockHost {
         Ok(())
     }
 
+    /// Re-docks a floated (or hidden) panel directly as the root of an empty primary window
+    /// (`self.primary_tree.is_none()`), pruning its now-empty floating window.
+    ///
+    /// Returns [`DockError::InvalidDockOperation`] if the primary dock tree is already non-empty
+    /// (use [`Self::redock_panel`] to target an existing primary panel).
+    pub fn redock_to_primary_root(&mut self, id: &PanelId) -> Result<(), DockError> {
+        self.require_registered(id)?;
+        if self.primary_tree.is_some() {
+            return Err(DockError::InvalidDockOperation(
+                "primary dock tree is not empty; use redock_panel with a target".into(),
+            ));
+        }
+        self.detach_anywhere(id);
+        self.hidden.remove(id);
+        self.primary_tree = Some(DockTree::single(id.clone()));
+        self.focused = Some(id.clone());
+        Ok(())
+    }
+
     /// Applies a persisted dock snapshot (Wave 1 `VIZ.SHELL.DOCK.LAYOUT` AC-3 hook), skipping any
     /// unregistered panel IDs and returning them in ascending order.
+    ///
+    /// Fails closed and atomically (leaving `self` untouched) if any tree violates
+    /// [`DockTree::validate_invariants`], if any `PanelId` appears more than once across primary
+    /// and floating windows, if any floating window uses reserved `WindowId(0)`, if floating
+    /// window IDs collide, or if any floating [`WindowRect`] has zero width/height.
     pub fn apply_dock_snapshot(
         &mut self,
         primary: Option<DockTree>,
         floating: Vec<FloatingWindow>,
     ) -> Result<Vec<PanelId>, DockError> {
+        let mut seen_panels = BTreeSet::new();
+        if let Some(tree) = &primary {
+            tree.validate_invariants(0, &mut seen_panels)?;
+        }
+        let mut seen_wids = BTreeSet::new();
+        for win in &floating {
+            if win.window_id == WindowId(0) {
+                return Err(DockError::InvalidDockOperation(
+                    "floating window cannot use reserved primary WindowId(0)".into(),
+                ));
+            }
+            if !seen_wids.insert(win.window_id) {
+                return Err(DockError::InvalidDockOperation(format!(
+                    "duplicate floating window_id {}",
+                    win.window_id.0
+                )));
+            }
+            let _ = win.rect.validate()?;
+            win.tree.validate_invariants(0, &mut seen_panels)?;
+        }
+
         let registered: BTreeSet<PanelId> = self.panels.keys().cloned().collect();
         let mut skipped = BTreeSet::new();
 
@@ -665,7 +802,6 @@ impl DockHost {
         let mut filtered_floating = BTreeMap::new();
         let mut max_wid = 0u32;
         for win in floating {
-            let rect = win.rect.validate()?;
             if let Some(tree) = win.tree.filter_registered(&registered, &mut skipped) {
                 max_wid = max_wid.max(win.window_id.0);
                 filtered_floating.insert(
@@ -673,7 +809,7 @@ impl DockHost {
                     FloatingWindow {
                         window_id: win.window_id,
                         monitor_index: win.monitor_index,
-                        rect,
+                        rect: win.rect,
                         tree,
                         shared_gpu_context_id: self.shared_gpu_context_id,
                     },
@@ -701,6 +837,10 @@ impl DockHost {
                 open.insert(vp_id.clone());
                 final_primary = match final_primary {
                     None => Some(DockTree::single(vp_id)),
+                    Some(mut existing) if existing.max_depth() >= MAX_DOCK_DEPTH => {
+                        existing.append_to_first_leaf(vp_id);
+                        Some(existing)
+                    }
                     Some(existing) => Some(DockTree::Split {
                         axis: SplitAxis::Horizontal,
                         ratio_bps: 5000,
@@ -711,9 +851,11 @@ impl DockHost {
             }
         }
 
+        let next_wid = if max_wid == u32::MAX { 1 } else { max_wid + 1 };
+
         self.primary_tree = final_primary;
         self.floating = filtered_floating;
-        self.next_window_id = max_wid.saturating_add(1).max(1);
+        self.next_window_id = next_wid;
         self.hidden = registered.difference(&open).cloned().collect();
         if !self.focused.as_ref().is_some_and(|f| open.contains(f)) {
             self.focused = open.iter().next().cloned();
@@ -1094,6 +1236,244 @@ mod tests {
         assert_eq!(skipped, vec![ghost]);
         let vp_id = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
         assert!(!host.hidden_panels().contains(&vp_id), "viewport must stay open");
+        Ok(())
+    }
+
+    #[test]
+    fn from_cvalue_rejects_duplicate_panel_ids_and_excessive_depth() -> Result<(), ShellError> {
+        let same_leaf = fid_canon::parse(br#"{"active":0,"kind":"leaf","tabs":["viz.tree","viz.tree"]}"#)?;
+        assert!(matches!(DockTree::from_cvalue(&same_leaf), Err(DockError::InvalidDockOperation(_))));
+
+        let across_split = fid_canon::parse(
+            br#"{"axis":"horizontal","first":{"active":0,"kind":"leaf","tabs":["viz.tree"]},"kind":"split","ratio_bps":5000,"second":{"active":0,"kind":"leaf","tabs":["viz.tree"]}}"#,
+        )?;
+        assert!(matches!(DockTree::from_cvalue(&across_split), Err(DockError::InvalidDockOperation(_))));
+
+        // Build nested CValue trees at exact MAX_DOCK_DEPTH (accepted) and MAX_DOCK_DEPTH + 1 (rejected).
+        let build_nested = |depth: usize| -> Result<CValue, DockError> {
+            let mut node = DockTree::single(PanelId::parse("p.leaf_base")?).to_cvalue();
+            for level in 0..depth {
+                let sibling = DockTree::single(PanelId::parse(&format!("p.sib_{level}"))?).to_cvalue();
+                let mut m = BTreeMap::new();
+                m.insert("axis".to_string(), CValue::Str("horizontal".to_string()));
+                m.insert("first".to_string(), node);
+                m.insert("kind".to_string(), CValue::Str("split".to_string()));
+                m.insert("ratio_bps".to_string(), CValue::Num(5000.0));
+                m.insert("second".to_string(), sibling);
+                node = CValue::Obj(m);
+            }
+            Ok(node)
+        };
+
+        let at_limit = build_nested(MAX_DOCK_DEPTH)?;
+        assert!(DockTree::from_cvalue(&at_limit).is_ok(), "depth == MAX_DOCK_DEPTH must succeed");
+
+        let over_limit = build_nested(MAX_DOCK_DEPTH + 1)?;
+        assert!(
+            matches!(DockTree::from_cvalue(&over_limit), Err(DockError::InvalidDockOperation(_))),
+            "depth > MAX_DOCK_DEPTH must fail closed"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn apply_dock_snapshot_is_atomic_and_rejects_invalid_inputs() -> Result<(), ShellError> {
+        let mut host = DockHost::new(9);
+        host.register_demo_panels()?;
+        let before = host.snapshot_canonical_json()?;
+
+        let vp = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
+        let tree = PanelId::parse(DEMO_PANEL_TREE)?;
+        let res = PanelId::parse(DEMO_PANEL_RESULTS)?;
+        let rect = WindowRect { x: 100, y: 100, width: 640, height: 480 };
+
+        let make_win = |wid: u32, r: WindowRect, t: DockTree| FloatingWindow {
+            window_id: WindowId(wid),
+            monitor_index: 1,
+            rect: r,
+            tree: t,
+            shared_gpu_context_id: 9,
+        };
+
+        // 1. Duplicate PanelId across primary & floating.
+        assert!(matches!(
+            host.apply_dock_snapshot(
+                Some(DockTree::single(tree.clone())),
+                vec![make_win(1, rect, DockTree::single(tree.clone()))],
+            ),
+            Err(DockError::InvalidDockOperation(_))
+        ));
+        assert_eq!(host.snapshot_canonical_json()?, before);
+
+        // 2. Duplicate PanelId across two floating windows.
+        assert!(matches!(
+            host.apply_dock_snapshot(
+                Some(DockTree::single(vp.clone())),
+                vec![
+                    make_win(1, rect, DockTree::single(res.clone())),
+                    make_win(2, rect, DockTree::single(res.clone())),
+                ],
+            ),
+            Err(DockError::InvalidDockOperation(_))
+        ));
+        assert_eq!(host.snapshot_canonical_json()?, before);
+
+        // 3. Reserved WindowId(0).
+        assert!(matches!(
+            host.apply_dock_snapshot(
+                Some(DockTree::single(vp.clone())),
+                vec![make_win(0, rect, DockTree::single(tree.clone()))],
+            ),
+            Err(DockError::InvalidDockOperation(_))
+        ));
+        assert_eq!(host.snapshot_canonical_json()?, before);
+
+        // 4. Duplicate WindowId(1).
+        assert!(matches!(
+            host.apply_dock_snapshot(
+                Some(DockTree::single(vp.clone())),
+                vec![
+                    make_win(1, rect, DockTree::single(tree.clone())),
+                    make_win(1, rect, DockTree::single(res.clone())),
+                ],
+            ),
+            Err(DockError::InvalidDockOperation(_))
+        ));
+        assert_eq!(host.snapshot_canonical_json()?, before);
+
+        // 5. Out-of-range ratio_bps (0 and 10000).
+        for bad_ratio in [0u16, 10000u16] {
+            let bad_split = DockTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_bps: bad_ratio,
+                first: Box::new(DockTree::single(vp.clone())),
+                second: Box::new(DockTree::single(tree.clone())),
+            };
+            assert!(matches!(
+                host.apply_dock_snapshot(Some(bad_split), Vec::new()),
+                Err(DockError::InvalidDockOperation(_))
+            ));
+            assert_eq!(host.snapshot_canonical_json()?, before);
+        }
+
+        // 6. Empty tabs & out-of-bounds active index.
+        assert!(matches!(
+            host.apply_dock_snapshot(Some(DockTree::Leaf { tabs: Vec::new(), active: 0 }), Vec::new()),
+            Err(DockError::InvalidDockOperation(_))
+        ));
+        assert!(matches!(
+            host.apply_dock_snapshot(Some(DockTree::Leaf { tabs: vec![vp.clone()], active: 1 }), Vec::new()),
+            Err(DockError::InvalidDockOperation(_))
+        ));
+        assert_eq!(host.snapshot_canonical_json()?, before);
+
+        // 7. Zero-dimension WindowRect.
+        let bad_rect = WindowRect { x: 0, y: 0, width: 0, height: 0 };
+        assert!(matches!(
+            host.apply_dock_snapshot(Some(DockTree::single(vp)), vec![make_win(1, bad_rect, DockTree::single(tree))],),
+            Err(DockError::InvalidWindowGeometry(_))
+        ));
+        assert_eq!(host.snapshot_canonical_json()?, before);
+
+        // 8. Nesting depth > MAX_DOCK_DEPTH.
+        let mut deep = DockTree::single(PanelId::parse("p.deep_base")?);
+        for level in 0..=MAX_DOCK_DEPTH {
+            let sib = DockTree::single(PanelId::parse(&format!("p.deep_{level}"))?);
+            deep = DockTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_bps: 5000,
+                first: Box::new(deep),
+                second: Box::new(sib),
+            };
+        }
+        assert!(matches!(host.apply_dock_snapshot(Some(deep), Vec::new()), Err(DockError::InvalidDockOperation(_))));
+        assert_eq!(host.snapshot_canonical_json()?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn float_panel_wraps_u32_max_window_id_without_overwriting_or_orphaning_viewport() -> Result<(), DockError> {
+        let mut host = DockHost::new(3);
+        host.register_demo_panels()?;
+        let vp = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
+        let tree = PanelId::parse(DEMO_PANEL_TREE)?;
+        let res = PanelId::parse(DEMO_PANEL_RESULTS)?;
+        let rect = WindowRect { x: 1920, y: 0, width: 800, height: 600 };
+
+        // Load snapshot placing the lone viewport in WindowId(u32::MAX).
+        let _ = host.apply_dock_snapshot(
+            Some(DockTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_bps: 5000,
+                first: Box::new(DockTree::single(tree.clone())),
+                second: Box::new(DockTree::single(res.clone())),
+            }),
+            vec![FloatingWindow {
+                window_id: WindowId(u32::MAX),
+                monitor_index: 1,
+                rect,
+                tree: DockTree::single(vp.clone()),
+                shared_gpu_context_id: 3,
+            }],
+        )?;
+
+        // Floating `res` must wrap cleanly to WindowId(1) without overwriting WindowId(u32::MAX).
+        let wid1 = host.float_panel(&res, 1, rect)?;
+        assert_eq!(wid1, WindowId(1));
+        assert!(host.floating_windows().get(&WindowId(u32::MAX)).is_some_and(|w| w.tree.contains(&vp)));
+        assert!(host.floating_windows().get(&WindowId(1)).is_some_and(|w| w.tree.contains(&res)));
+        assert_eq!(host.close(&vp), Err(DockError::LastViewport));
+
+        // Even if WindowId(1) and WindowId(u32::MAX) are both occupied and next_window_id points at u32::MAX,
+        // float_panel skips occupied IDs and allocates WindowId(2).
+        host.next_window_id = u32::MAX;
+        let wid2 = host.float_panel(&tree, 1, rect)?;
+        assert_eq!(wid2, WindowId(2));
+        assert_eq!(host.floating_windows().len(), 3);
+        assert!(host.floating_windows().get(&WindowId(u32::MAX)).is_some_and(|w| w.tree.contains(&vp)));
+        Ok(())
+    }
+
+    #[test]
+    fn detach_preserves_active_tab_and_redock_to_primary_root_restores_lone_floated_viewport() -> Result<(), DockError>
+    {
+        let a = PanelId::parse("viz.alpha")?;
+        let b = PanelId::parse("viz.beta")?;
+        let c = PanelId::parse("viz.gamma")?;
+
+        // Removing tab before `active` decrements `active` so the same tab stays active.
+        let leaf = DockTree::Leaf { tabs: vec![a.clone(), b.clone(), c.clone()], active: 2 };
+        let (rem, removed) = leaf.detach(&a);
+        assert!(removed);
+        assert_eq!(rem, Some(DockTree::Leaf { tabs: vec![b.clone(), c.clone()], active: 1 }));
+
+        // Removing tab after `active` keeps `active` unchanged.
+        let leaf2 = DockTree::Leaf { tabs: vec![a.clone(), b.clone(), c.clone()], active: 0 };
+        let (rem2, removed2) = leaf2.detach(&c);
+        assert!(removed2);
+        assert_eq!(rem2, Some(DockTree::Leaf { tabs: vec![a, b], active: 0 }));
+
+        // Float all panels (including lone viewport) so primary_tree becomes None, then redock viewport to primary root.
+        let mut host = DockHost::new(5);
+        host.register_demo_panels()?;
+        let vp = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
+        let tree = PanelId::parse(DEMO_PANEL_TREE)?;
+        let res = PanelId::parse(DEMO_PANEL_RESULTS)?;
+        let rect = WindowRect { x: 100, y: 100, width: 640, height: 480 };
+
+        let _ = host.float_panel(&tree, 1, rect)?;
+        let _ = host.float_panel(&res, 1, rect)?;
+        let vp_wid = host.float_panel(&vp, 1, rect)?;
+        assert!(host.primary_tree().is_none());
+        assert!(host.floating_windows().contains_key(&vp_wid));
+
+        host.redock_to_primary_root(&vp)?;
+        assert_eq!(host.primary_tree(), Some(&DockTree::single(vp.clone())));
+        assert!(!host.floating_windows().contains_key(&vp_wid), "empty floating window must be pruned");
+        assert_eq!(host.focused(), Some(&vp));
+
+        // Once primary_tree is non-empty, redock_to_primary_root fails closed.
+        assert!(matches!(host.redock_to_primary_root(&tree), Err(DockError::InvalidDockOperation(_))));
         Ok(())
     }
 }
