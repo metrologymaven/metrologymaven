@@ -1125,7 +1125,6 @@ impl NetPermit<'_> {
 /// `policy/class_forbidden` and the scope is unchanged. Crate-private: the pipeline
 /// (CORE.BUS.PIPE.STAGE) calls it for the handler it is about to run, so no other crate can
 /// mint a permit.
-#[allow(dead_code)] // first production caller: CORE.BUS.PIPE.STAGE
 pub(crate) fn issue_permit<'s>(def: &CommandDef, scope: &'s mut PermitScope) -> Result<NetPermit<'s>, BusError> {
     if scope.issued || !permits_network(def.side_effect) {
         return Err(policy(
@@ -1224,7 +1223,6 @@ impl HandshakePermit<'_> {
 /// with `policy/class_forbidden`, and refuses empty, oversize (`> MAX_HANDSHAKE_ENDPOINTS`)
 /// or port-0 endpoint lists with `validation/schema`, always leaving `scope` unchanged on
 /// refusal. Crate-private: called by `CORE.BUS.PIPE.STAGE`.
-#[allow(dead_code)] // first production caller: CORE.BUS.PIPE.STAGE
 pub(crate) fn issue_handshake_permit<'s>(
     def: &CommandDef,
     endpoints: Vec<HostEndpoint>,
@@ -1253,7 +1251,7 @@ pub(crate) fn issue_handshake_permit<'s>(
 }
 
 /// Single-endpoint convenience constructor delegating to [`issue_handshake_permit`].
-#[allow(dead_code)] // first production caller: CORE.BUS.PIPE.STAGE
+#[allow(dead_code)] // convenience helper used by unit tests and permit-test-hooks
 pub(crate) fn issue_single_handshake_permit<'s>(
     def: &CommandDef,
     endpoint: HostEndpoint,

@@ -63,7 +63,7 @@ pub use append::FaultHook;
 pub use append::{
     idempotency_no_result_digest, utc_instant, utc_order, Append, AppendRequest, Clock, CrashPoint, Durability,
     EntryHash, IdempotencyRecord, IdempotencyWrite, Journal, JournalError, JournalRef, SystemClock, Tail,
-    MAX_AHEAD_SECS, MAX_BATCH, MAX_BATCH_BYTES, MAX_BLOBS, MAX_HEADER_BYTES, MAX_IDEMPOTENCY_KEY_BYTES,
+    VerifiedEntry, MAX_AHEAD_SECS, MAX_BATCH, MAX_BATCH_BYTES, MAX_BLOBS, MAX_HEADER_BYTES, MAX_IDEMPOTENCY_KEY_BYTES,
     MAX_IDEMPOTENCY_RESULT_BYTES, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
 };
 

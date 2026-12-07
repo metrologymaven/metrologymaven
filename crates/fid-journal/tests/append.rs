@@ -1639,3 +1639,154 @@ fn idempotency_rejects_cross_branch_tamper_non_canonical_result_non_command_and_
     j2.append(w2("main", "2026-11-19T10:00:02Z", 4, 0)).unwrap();
     assert_eq!(verify_chain(&root2).len(), 3);
 }
+
+#[test]
+fn for_each_verified_entry_streams_all_kinds_and_fails_closed_on_tamper_and_missing_blob() {
+    use fid_journal::{ConfirmMethod, Field, HeadMove, HeaderBody, SessionInfo, UpgradeDraft, VerifiedEntry};
+    use fid_store::Store;
+
+    // 1. Happy path across Command (with reason & logical_parent), SessionHeader,
+    //    PrincipalUpgrade, and HeadMove on BOTH `Journal` and `JournalRef`.
+    let (_t, root, j) = new_journal("verified-entries");
+
+    let mut req1 = w2("main", "2026-11-19T10:00:00Z", 1, 0);
+    req1.draft.reason = Some("initial release".into());
+    let h1 = j.append(req1).unwrap();
+
+    let mut req2 = w2("main", "2026-11-19T10:00:01Z", 2, 0);
+    req2.draft.logical_parent = Some(h1);
+    req2.draft.body =
+        DraftBody::SessionHeader(SessionInfo { app_version: "0.1.0".into(), session_id: "sess-1".into() });
+    let h2 = j.append(req2).unwrap();
+
+    let mut req3 = w2("main", "2026-11-19T10:00:02Z", 3, 0);
+    req3.draft.logical_parent = Some(h2);
+    req3.draft.body = DraftBody::PrincipalUpgrade(UpgradeDraft {
+        session_id: "sess-1".into(),
+        method: ConfirmMethod::OsPresence,
+        identity: CValue::Str("alice".into()),
+        confirmed_at: "2026-11-19T10:00:02Z".into(),
+    });
+    let h3 = j.append(req3).unwrap();
+
+    let mut req4 = w2("main", "2026-11-19T10:00:03Z", 4, 0);
+    req4.draft.logical_parent = Some(h3);
+    req4.draft.body = DraftBody::HeadMove(HeadMove { from: h3, to: h1 });
+    let h4 = j.append(req4).unwrap();
+
+    let mut seen: Vec<VerifiedEntry> = Vec::new();
+    j.for_each_verified_entry::<()>(|entry| {
+        seen.push(entry);
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(seen.len(), 4);
+    assert_eq!((seen[0].header.seq, seen[0].header.hash, seen[0].decided_at), (1, h1, GENESIS_PREV));
+    assert_eq!(seen[0].payload.values.get(&Field::Reason), Some(&CValue::Str("initial release".into())));
+    assert!(matches!(seen[0].header.body, HeaderBody::Command(_)));
+    assert_eq!((seen[1].header.seq, seen[1].header.hash, seen[1].decided_at), (2, h2, h1));
+    assert!(matches!(seen[1].header.body, HeaderBody::SessionHeader(_)));
+    assert_eq!((seen[2].header.seq, seen[2].header.hash, seen[2].decided_at), (3, h3, h2));
+    assert!(matches!(seen[2].header.body, HeaderBody::PrincipalUpgrade(_)));
+    assert_eq!(seen[2].payload.values.get(&Field::UpgradeIdentity), Some(&CValue::Str("alice".into())));
+    assert_eq!((seen[3].header.seq, seen[3].header.hash, seen[3].decided_at), (4, h4, h3));
+    assert!(matches!(seen[3].header.body, HeaderBody::HeadMove(_)));
+
+    // Visitor early abort stops immediately and propagates the visitor's error cleanly.
+    let mut visited = 0u64;
+    let res: Result<Result<(), &'static str>, _> = j.for_each_verified_entry(|entry| {
+        visited += 1;
+        if entry.header.seq == 2 {
+            return Err("stop-at-2");
+        }
+        Ok(())
+    });
+    assert_eq!(res.unwrap(), Err("stop-at-2"));
+    assert_eq!(visited, 2);
+    drop(j);
+
+    // JournalRef (borrowed store) produces identical VerifiedEntry sequence.
+    {
+        let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+        let store = Store::open_locked(loc, lock.unwrap()).unwrap();
+        let jr = Journal::on_store_with_clock(&store, STREAM, Arc::new(FixedClock(TEST_NOW))).unwrap();
+        let mut ref_seen = Vec::new();
+        jr.for_each_verified_entry::<()>(|entry| {
+            ref_seen.push(entry);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(ref_seen, seen);
+    }
+
+    // 2. Missing payload blob fails closed with `missing_blob`.
+    {
+        let (_t_miss, root_miss, jm) = new_journal("verified-missing-blob");
+        let hm = jm.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+        drop(jm);
+        delete_payload_blob_for_entry(&root_miss, &hm);
+        let jm = reopen(&root_miss);
+        let err = jm.for_each_verified_entry::<()>(|_| Ok(())).unwrap_err();
+        assert_eq!(err.code(), "missing_blob", "missing payload blob must fail closed: {err}");
+    }
+
+    // 3. Tampered payload blob content fails closed with `chain_invalid`.
+    {
+        let (_t_tamp, root_tamp, jt) = new_journal("verified-tampered-payload");
+        let ht = jt.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+        drop(jt);
+        let digest_s: String = {
+            let (loc, lock) = ProjectLocation::open(&root_tamp, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            db.connection()
+                .query_row(
+                    "SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'",
+                    [ht.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let hex = digest_s.strip_prefix("sha256:").unwrap();
+        let path = root_tamp.join("blobs").join("sha256").join(&hex[..2]).join(&hex[2..4]).join(hex);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
+        let jt = reopen(&root_tamp);
+        let err = jt.for_each_verified_entry::<()>(|_| Ok(())).unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "corrupted payload blob must fail closed: {err}");
+    }
+
+    // 4. Tampered commitment (valid CAS blob with wrong payload contents substituted in entry_blobs)
+    //    fails closed with `chain_invalid`.
+    {
+        let (_t_sub, root_sub, js) = new_journal("verified-sub-payload");
+        let hs = js.append(w2("main", "2026-11-19T10:00:00Z", 1, 0)).unwrap();
+        let forged_blob = js.blobs().put(&b"{\"salts\":{}}"[..], fid_store::cas::PutOpts::default()).unwrap();
+        drop(js);
+        {
+            let (loc, lock) = ProjectLocation::open(&root_sub, OpenMode::Write).unwrap();
+            let db = open_write(&loc, &lock.unwrap()).unwrap();
+            let trig_sql: String = db
+                .connection()
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'entry_blobs_no_update'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            db.connection().execute_batch("DROP TRIGGER entry_blobs_no_update;").unwrap();
+            db.connection()
+                .execute(
+                    "UPDATE entry_blobs SET digest = ?1 WHERE entry_hash = ?2 AND role = 'payload'",
+                    [forged_blob.digest().as_str(), hs.to_string().as_str()],
+                )
+                .unwrap();
+            db.connection().execute_batch(&trig_sql).unwrap();
+        }
+        let js = reopen(&root_sub);
+        let err = js.for_each_verified_entry::<()>(|_| Ok(())).unwrap_err();
+        assert_eq!(err.code(), "chain_invalid", "substituted payload blob must fail closed: {err}");
+    }
+}

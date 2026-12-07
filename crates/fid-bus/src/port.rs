@@ -362,12 +362,16 @@ impl fmt::Debug for LocalPort {
 
 /// The reply of a call's result. A dry run is always [`ApiReply::DryRun`], never a committed
 /// or computed reply, so what a call would do never looks like what it did (D-045).
-fn reply(result: CommandResult) -> ApiReply {
+fn reply(result: CommandResult, host: &SessionHost) -> ApiReply {
     match result {
         CommandResult::Done { result, entry: Some(hash), .. } => {
             ApiReply::Committed { entry: fid_types::Digest::from_bytes(hash.0), result }
         }
         CommandResult::Done { result, entry: None, .. } => ApiReply::Computed { result },
+        CommandResult::Job { job_id } => ApiReply::Failed(host.api_error(
+            &invariant(&format!("synchronous port received unexpected CommandResult::Job({job_id})")),
+            ApiStage::Route,
+        )),
         CommandResult::Pending { request_id, .. } => ApiReply::RequestFiled { request_id: request_id.to_string() },
         CommandResult::DryRun { events } => {
             let events = CValue::Arr(events.iter().map(Event::to_value).collect());
@@ -466,7 +470,7 @@ impl LocalPort {
         let table = self.host.read().map_err(session)?;
         let call = Call { sessions: &table, channel, view: &*view, roots: &*roots };
         let result = self.bus.bus.execute_staged(&call, &inv).map_err(|(stage, e)| (api_stage(stage), e))?;
-        Ok(reply(result))
+        Ok(reply(result, &self.host))
     }
 }
 

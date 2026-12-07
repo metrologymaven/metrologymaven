@@ -166,6 +166,12 @@ pub(crate) struct Staged<'h> {
     hash: Digest,
 }
 
+/// Every registered hook staged once for an atomic multi-entry fold (`Bus::rebuild_hooks`).
+/// Dropping without [`StagedAll::install`] leaves every installed hook state untouched.
+pub(crate) struct StagedAll<'h> {
+    list: Vec<(&'h dyn CommitHook, Watch, Box<dyn StagedFold + 'h>)>,
+}
+
 impl Hooks {
     /// Stages every hook that watches at least one of `records` and runs its precommit on
     /// each watched record, in order; the first refusal is returned and nothing is staged.
@@ -185,6 +191,18 @@ impl Hooks {
         }
         Ok(Staged { list, hash })
     }
+
+    /// Opens a staged copy of every registered hook in registration order (used by
+    /// `Bus::rebuild_hooks`).
+    pub(crate) fn stage_all(&self) -> Result<StagedAll<'_>, BusError> {
+        let mut list = Vec::with_capacity(self.list.len());
+        for h in &self.list {
+            let watch = h.watch();
+            let staged = h.stage()?;
+            list.push((h.as_ref(), watch, staged));
+        }
+        Ok(StagedAll { list })
+    }
 }
 
 impl Staged<'_> {
@@ -198,6 +216,34 @@ impl Staged<'_> {
                     InternalReason::InvariantViolated,
                     Detail::new(&format!(
                         "hook {} refused to install committed entry {hash} after its precommit accepted it: {e}",
+                        h.name()
+                    )),
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl StagedAll<'_> {
+    /// Feeds one verified record and its events to every staged hook whose `watch` matches.
+    pub(crate) fn precommit_entry(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
+        for (_, watch, staged) in &mut self.list {
+            if watch.matches(events) {
+                staged.precommit(record, events)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Installs every staged hook in registration order.
+    pub(crate) fn install(self, last_hash: Digest) -> Result<(), BusError> {
+        for (h, _, staged) in self.list {
+            staged.install().map_err(|e| {
+                BusError::Internal(
+                    InternalReason::InvariantViolated,
+                    Detail::new(&format!(
+                        "hook {} refused to install rebuilt state through {last_hash} after its precommit accepted it: {e}",
                         h.name()
                     )),
                 )

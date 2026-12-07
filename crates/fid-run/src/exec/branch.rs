@@ -321,6 +321,7 @@ fn committed(result: CommandResult) -> Result<EntryHash, &'static str> {
     match result {
         CommandResult::Done { entry: Some(hash), .. } => Ok(hash),
         CommandResult::Done { entry: None, .. } => Err("the call committed no entry"),
+        CommandResult::Job { .. } => Err("the call started a background job instead of committing"),
         CommandResult::Pending { .. } | CommandResult::WouldFile { .. } => {
             Err("the call filed a pending request instead of committing")
         }

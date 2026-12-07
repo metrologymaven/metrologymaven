@@ -60,7 +60,9 @@ pub use schema::{
     MAX_SCHEMA_NODES, RANK,
 };
 
-use crate::error::{BusError, Detail, HiddenCommandReason, NotFoundReason, PreconditionReason, ValidationReason};
+use crate::error::{
+    BusError, Detail, HiddenCommandReason, InternalReason, NotFoundReason, PreconditionReason, ValidationReason,
+};
 use crate::handler::{canonical_len, EntityId, StateView, ValidParams};
 use crate::principal::{Principal, PrincipalKind};
 use crate::unit::{algorithm_id, normalise_value, Normalised};
@@ -172,6 +174,7 @@ struct Command {
     def: CommandDef,
     lifecycle: Lifecycle,
     schema: Result<Compiled, CompileError>,
+    result_schema: Result<Compiled, CompileError>,
     preds: Result<Vec<Predicate>, String>,
     param_types: ParamSchema,
 }
@@ -210,11 +213,12 @@ impl CommandTable {
             let lifecycle = Lifecycle::from_map(&def.lifecycle)
                 .map_err(|e| TableError::Lifecycle { command: name.clone(), message: e.to_string() })?;
             let schema = Compiled::compile(&def.params_schema);
+            let result_schema = Compiled::compile(&def.result_schema);
             let preds = compile_command(&def, context).map_err(|e| e.to_string());
             let param_types = ParamSchema::from_json_schema(&def.params_schema);
             let key = (def.id.clone(), def.major);
             names.insert(def.id.clone());
-            let cmd = Command { def, lifecycle, schema, preds, param_types };
+            let cmd = Command { def, lifecycle, schema, result_schema, preds, param_types };
             if commands.insert(key, cmd).is_some() {
                 return Err(TableError::Duplicate(name));
             }
@@ -233,6 +237,9 @@ impl CommandTable {
         for ((id, major), c) in &self.commands {
             if let Err(e) = &c.schema {
                 out.push((format!("{id}@{major}"), format!("params_schema {e}")));
+            }
+            if let Err(e) = &c.result_schema {
+                out.push((format!("{id}@{major}"), format!("result_schema {e}")));
             }
             if let Err(e) = &c.preds {
                 out.push((format!("{id}@{major}"), e.clone()));
@@ -284,6 +291,51 @@ impl CommandTable {
     /// [`CommandTable::resolve`] for a typed command ID.
     pub fn resolve_id(&self, id: &CommandId, principal: &Principal) -> Result<Resolved<'_>, BusError> {
         self.resolve(id.name(), id.major(), principal)
+    }
+
+    /// Looks up a command definition by exact `CommandId` (ignoring lifecycle/visibility)
+    /// for bus configuration checks such as `Bus::mark_long_running`.
+    pub(crate) fn def_by_id(&self, id: &CommandId) -> Option<&CommandDef> {
+        self.commands.get(&(id.name().to_string(), id.major())).map(|c| &c.def)
+    }
+
+    /// Validates a handler's result value against `id`'s compiled `result_schema`
+    /// (`CORE.BUS.PIPE.STAGE` Stage 7). Maps any violation to `internal/invariant_violated`.
+    pub(crate) fn validate_result_for_id(&self, id: &CommandId, result: &CValue) -> Result<(), BusError> {
+        let Some(cmd) = self.commands.get(&(id.name().to_string(), id.major())) else {
+            return Err(BusError::Internal(
+                InternalReason::InvariantViolated,
+                Detail::new(&format!("cannot validate result of unknown command {id}")),
+            ));
+        };
+        self.validate_command_result(cmd, result)
+    }
+
+    fn validate_command_result(&self, cmd: &Command, result: &CValue) -> Result<(), BusError> {
+        let id = format!("{}@{}", cmd.def.id, cmd.def.major);
+        if let Err(e) = prescan(result) {
+            return Err(BusError::Internal(
+                InternalReason::InvariantViolated,
+                Detail::new(&format!("result of {id} failed canonical/size prescan: {e}")),
+            ));
+        }
+        let schema = cmd.result_schema.as_ref().map_err(|e| {
+            BusError::Internal(
+                InternalReason::InvariantViolated,
+                Detail::new(&format!("the result_schema of {id} does not compile: {e}")),
+            )
+        })?;
+        let hooks = ResultHooks { catalogue: &self.catalogue };
+        schema.evaluate_result(result, &hooks).map_err(|f| {
+            let ptr: String = f.pointer.to_string().chars().take(256).collect();
+            BusError::Internal(
+                InternalReason::InvariantViolated,
+                Detail::new(&format!(
+                    "result of {id} violates result_schema ({} at {ptr:?}: {})",
+                    f.keyword, f.message
+                )),
+            )
+        })
     }
 }
 
@@ -465,6 +517,13 @@ impl<'a> Resolved<'a> {
         Ok(Validated { params: ValidParams::from_validated(normalised), entry_params: value, literals })
     }
 
+    /// Validates a handler's result value against the command's compiled `result_schema`
+    /// (`CORE.BUS.PIPE.STAGE` Stage 7). Any violation is returned as `internal/invariant_violated`
+    /// (a handler contract violation, never a caller validation mistake).
+    pub fn validate_result(&self, result: &CValue) -> Result<(), BusError> {
+        self.table.validate_command_result(self.cmd, result)
+    }
+
     /// Evaluates the command's preconditions in declared order against the validated
     /// parameters (root `params`) and `roots` (every other context root) (REQ-006, REQ-007).
     pub fn check_preconditions(&self, params: &ValidParams, roots: &dyn PredContext) -> Result<(), BusError> {
@@ -593,6 +652,24 @@ impl Hooks for BusHooks<'_> {
         match self.view.entity(&id) {
             None => RefLookup::Missing,
             Some(e) => RefLookup::Kind(e.kind.to_string()),
+        }
+    }
+}
+
+struct ResultHooks<'a> {
+    catalogue: &'a Catalogue,
+}
+
+impl Hooks for ResultHooks<'_> {
+    fn literal(&self, kind: &str, value: &CValue) -> Result<Normalised, BusError> {
+        normalise_value(value, kind, self.catalogue)
+    }
+
+    fn entity(&self, id: &str) -> RefLookup {
+        if EntityId::new(id).is_ok() {
+            RefLookup::Missing
+        } else {
+            RefLookup::BadId
         }
     }
 }

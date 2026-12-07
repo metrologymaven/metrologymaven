@@ -6,9 +6,12 @@
 //! - [`activity`]: the [`LifecycleSink`] of the Activity Log (`CORE.JRN.STREAM.ALOG`).
 
 pub mod activity;
+pub mod bus_adapter;
 pub mod commands;
 pub mod progress;
 pub mod sched;
+
+pub use bus_adapter::BusJobScheduler;
 
 pub use commands::{
     command_defs, context_types, format_rfc3339, job_status_schema, parse_job_id, parse_job_state, quantity_catalogue,

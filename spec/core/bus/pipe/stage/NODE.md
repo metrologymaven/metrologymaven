@@ -17,6 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
+built_in: [fid-bus, fid-jobs, fid-journal]
+built_pr: 740
 updated: 2026-11-21
 ---
 
