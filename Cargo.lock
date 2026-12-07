@@ -2580,6 +2580,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-shell"
+version = "0.0.1"
+dependencies = [
+ "fid-app-manifest",
+ "fid-bus",
+ "fid-bus-api",
+ "fid-canon",
+ "fid-dep",
+ "fid-journal",
+ "fid-project-cmd",
+ "fid-registry",
+ "fid-registry-build",
+ "fid-render",
+ "fid-store",
+ "fid-surface",
+ "fid-types",
+ "fid-uuid",
+ "wgpu",
+]
+
+[[package]]
 name = "fid-shlint"
 version = "0.0.1"
 dependencies = [

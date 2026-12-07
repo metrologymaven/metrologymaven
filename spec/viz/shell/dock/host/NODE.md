@@ -18,7 +18,9 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-30
+built_in: [fid-shell]
+built_pr: 741
+updated: 2026-12-07
 ---
 
 # VIZ.SHELL.DOCK.HOST: Window frame, docking, panel host and viewport host

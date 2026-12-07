@@ -246,3 +246,7 @@ fixtures/qual/vap/tpl/golden/** -text
 # ALN.DATUM.SYS.FIXT corpus: point files and canonical JSON digested byte for byte (truths.txt,
 # corpus.json, make_datum_fixtures.py --check); never convert line endings.
 fixtures/aln/datum/sys/fixt/** -text
+# VIZ.SHELL.DOCK.HOST fixtures: binary project database, CAS blobs and canonical dock snapshots
+# compared byte for byte; never convert line endings.
+fixtures/projects/min.fid/** -text
+fixtures/viz/dock-host/** -text
