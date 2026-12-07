@@ -1,11 +1,13 @@
 //! Nominal element types (spec node `GEO.CAD.NOMINAL.DIRECT`, Scope).
 //!
-//! A [`NominalElement`] is built only inside this crate (by [`super::direct`] and by the NURBS
-//! recognition of [`super::recog`], `GEO.CAD.NOMINAL.RECOG`), so an element that says
-//! [`Method::Direct`] always carries parameters copied from an analytic CAD definition and
-//! `max_deviation_m == 0`; it is never a fit (REQ-GEO.CAD.NOMINAL-001). An element that says
-//! [`Method::Recognised`] carries the largest computed sample deviation of a NURBS face or edge
-//! that passed recognition.
+//! A [`NominalElement`] is built only inside this crate (by [`super::direct`], by the NURBS
+//! recognition of [`super::recog`], `GEO.CAD.NOMINAL.RECOG`, and by the merge proposals of
+//! [`super::merge`], `GEO.CAD.NOMINAL.MERGE`), so an element that says [`Method::Direct`] always
+//! carries parameters copied from an analytic CAD definition and `max_deviation_m == 0`; it is
+//! never a fit (REQ-GEO.CAD.NOMINAL-001). An element that says [`Method::Recognised`] carries the
+//! largest computed sample deviation of a NURBS face or edge that passed recognition. An element
+//! that says [`Method::Merged`] takes one member's parameters and carries an upper bound on the
+//! distance from every source to them (see [`super::merge`]).
 
 use crate::topo::{Frame, TopologyId};
 
@@ -158,6 +160,9 @@ pub enum Method {
     Direct,
     /// Recognised from NURBS within a tolerance (`GEO.CAD.NOMINAL.RECOG`, [`super::recog`]).
     Recognised,
+    /// Proposed by [`super::merge`] (`GEO.CAD.NOMINAL.MERGE`) for several sources: one member's
+    /// parameters, and a deviation that bounds the distance from every source to them.
+    Merged,
 }
 
 /// A typed nominal element derived from one or more CAD entities.
@@ -200,6 +205,19 @@ impl NominalElement {
         }
     }
 
+    /// A merged element (`GEO.CAD.NOMINAL.MERGE`): one member's parameters and material, the
+    /// hull of the members' extents, every member's sources (ascending), `method = Merged` and the
+    /// deviation bound.
+    pub(crate) fn merged(
+        params: NominalParams,
+        extent: Extent,
+        material: Option<Material>,
+        sources: Vec<TopologyId>,
+        max_deviation_m: f64,
+    ) -> NominalElement {
+        NominalElement { params, extent, material, sources, method: Method::Merged, max_deviation_m }
+    }
+
     /// The element kind.
     pub fn kind(&self) -> NominalKind {
         self.params.kind()
@@ -220,7 +238,8 @@ impl NominalElement {
         self.material
     }
 
-    /// Stable topology IDs of the CAD entities the element comes from.
+    /// Stable topology IDs of the CAD entities the element comes from (ascending for a merged
+    /// element).
     pub fn sources(&self) -> &[TopologyId] {
         &self.sources
     }
@@ -232,7 +251,10 @@ impl NominalElement {
     /// Largest distance between the element's parameters and its source geometry; `0` for
     /// `Direct` (the parameters are copied); for `Recognised` the largest computed distance at
     /// the recognition samples (the source may deviate more between samples). It says nothing
-    /// about the extent, which is computed and rounded (see [`Extent`]).
+    /// about the extent, which is computed and rounded (see [`Extent`]). For `Merged` it is an
+    /// upper bound on the distance from every source to these parameters (each member's own
+    /// deviation plus how far its parameters are from these, [`super::merge::MemberCheck::dev_bound_m`]),
+    /// infinite when no finite bound is known.
     pub fn max_deviation_m(&self) -> f64 {
         self.max_deviation_m
     }
