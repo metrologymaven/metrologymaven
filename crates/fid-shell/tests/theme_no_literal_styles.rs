@@ -22,15 +22,54 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetKind {
+    /// Reading optional chained `#[...]` outer attributes and visibility/item modifiers
+    /// (`pub`, `pub(...)`, `default`, `async`, `unsafe`, `auto`, `extern`, `const`, `union`,
+    /// `macro_rules`) before seeing the decisive target token.
+    Prefix {
+        after_hash: bool,
+        after_pub: bool,
+        saw_const: bool,
+        saw_extern: bool,
+        saw_union: bool,
+        saw_macro_rules: bool,
+    },
+    /// Item that terminates either with a balanced `{ ... }` body or a depth-0 `;`
+    /// (`mod`, `fn`, `struct`, `enum`, `union`, `trait`, `impl`, `const fn`, `macro_rules!`).
+    BraceOrSemicolon,
+    /// Item or statement that terminates at a depth-0 `;`, tracking nested `{ ... }`
+    /// initializers/use-trees (`const` non-`fn`, `static`, `type`, `use`, `let`, `extern crate`).
+    Semicolon,
+    /// Non-item target (struct field, enum variant, fn parameter, array/tuple element, match arm,
+    /// expression/macro invocation): terminates at depth-0 `,`, `;`, closing delimiter, or `{ ... }`.
+    NonItem,
+}
+
+impl TargetKind {
+    const fn prefix() -> Self {
+        Self::Prefix {
+            after_hash: false,
+            after_pub: false,
+            saw_const: false,
+            saw_extern: false,
+            saw_union: false,
+            saw_macro_rules: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SkipState {
     None,
-    /// Just saw `#[cfg(test)]`: skip following attributes/signatures until the item ends at `;`
-    /// (top-level) or enters its balanced `{ ... }` body.
+    /// Just saw `#[cfg(test)]`: classify and skip the single annotated target while honoring
+    /// enclosing delimiter boundaries.
     AwaitingItem {
+        kind: TargetKind,
+        brace_depth: usize,
         bracket_depth: usize,
         paren_depth: usize,
     },
-    /// Skipping a balanced `{ ... }` item/module body annotated by `#[cfg(test)]`.
+    /// Skipping a balanced `{ ... }` item/module/block body annotated by `#[cfg(test)]`.
     InBraces(usize),
 }
 
@@ -45,7 +84,7 @@ fn emit_newlines(out: &mut String, slice: &str) {
 /// Checks whether `raw[i..]` begins a raw string (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`),
 /// returning `(open_end, hash_count)` where `open_end` points just past the opening `"`.
 fn match_raw_string_open(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
-    let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+    let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_' || bytes[i - 1] >= 0x80);
     if prev_is_ident {
         return None;
     }
@@ -102,8 +141,9 @@ fn scan_quoted_string_end(bytes: &[u8], quote_idx: usize) -> usize {
     bytes.len()
 }
 
-/// Checks whether `raw[i..]` begins a Rust char/byte-char literal (`'a'`, `'\''`, `'\u{7d}'`),
-/// returning the index just past the closing `'`. Lifetimes (`'a`, `'static`) return `None`.
+/// Checks whether `raw[i..]` begins a Rust char/byte-char literal (`'a'`, `'−'`, `'\''`, `'\\'`,
+/// `'\x27'`, `'\u{7d}'`), returning the index just past the closing `'`. Lifetimes (`'a`, `'static`)
+/// return `None`.
 fn match_char_literal_end(raw: &str, i: usize) -> Option<usize> {
     let bytes = raw.as_bytes();
     if bytes.get(i) != Some(&b'\'') {
@@ -114,21 +154,46 @@ fn match_char_literal_end(raw: &str, i: usize) -> Option<usize> {
         return None;
     }
     if next == b'\\' {
-        let mut j = i + 2;
-        while j < bytes.len() {
-            if bytes[j] == b'\n' || bytes[j] == b'\r' {
+        let escaped = *bytes.get(i + 2)?;
+        if escaped == b'\n' || escaped == b'\r' {
+            return None;
+        }
+        if escaped == b'x' {
+            let h1 = *bytes.get(i + 3)?;
+            let h2 = *bytes.get(i + 4)?;
+            return (h1.is_ascii_hexdigit() && h2.is_ascii_hexdigit() && bytes.get(i + 5) == Some(&b'\''))
+                .then_some(i + 6);
+        }
+        if escaped == b'u' {
+            if bytes.get(i + 3) != Some(&b'{') {
                 return None;
             }
-            if bytes[j] == b'\\' {
-                j = (j + 2).min(bytes.len());
-                continue;
+            let mut j = i + 4;
+            let limit = (i + 16).min(bytes.len());
+            let mut hex_digits = 0usize;
+            while j < limit {
+                let b = bytes[j];
+                if b == b'}' {
+                    let close = j + 1;
+                    return (hex_digits >= 1 && bytes.get(close) == Some(&b'\'')).then_some(close + 1);
+                }
+                if b.is_ascii_hexdigit() {
+                    hex_digits += 1;
+                    if hex_digits > 6 {
+                        return None;
+                    }
+                } else if b == b'_' {
+                    if hex_digits == 0 {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+                j += 1;
             }
-            if bytes[j] == b'\'' {
-                return Some(j + 1);
-            }
-            j += 1;
+            return None;
         }
-        return None;
+        return (bytes.get(i + 3) == Some(&b'\'')).then_some(i + 4);
     }
     let ch = raw[i + 1..].chars().next()?;
     let after_ch = i + 1 + ch.len_utf8();
@@ -136,6 +201,129 @@ fn match_char_literal_end(raw: &str, i: usize) -> Option<usize> {
         Some(after_ch + 1)
     } else {
         None
+    }
+}
+
+/// Scans a Rust identifier (including raw identifiers like `r#type`) starting at byte index `i`.
+fn scan_ident_end(raw: &str, i: usize) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    if bytes.get(i) == Some(&b'r') && bytes.get(i + 1) == Some(&b'#') {
+        let after_hash = raw.get(i + 2..)?;
+        let first = after_hash.chars().next()?;
+        if first.is_alphabetic() || first == '_' {
+            let mut end = i + 2 + first.len_utf8();
+            for ch in raw[end..].chars() {
+                if ch.is_alphanumeric() || ch == '_' {
+                    end += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            return Some(end);
+        }
+    }
+    let first = raw[i..].chars().next()?;
+    if !(first.is_alphabetic() || first == '_') {
+        return None;
+    }
+    let mut end = i + first.len_utf8();
+    for ch in raw[end..].chars() {
+        if ch.is_alphanumeric() || ch == '_' {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    Some(end)
+}
+
+fn classify_prefix_ident(
+    ident: &str,
+    saw_const: bool,
+    saw_extern: bool,
+    saw_union: bool,
+    saw_macro_rules: bool,
+) -> TargetKind {
+    if saw_union {
+        return TargetKind::BraceOrSemicolon;
+    }
+    if saw_macro_rules {
+        return TargetKind::NonItem;
+    }
+    if saw_const {
+        return match ident {
+            "fn" => TargetKind::BraceOrSemicolon,
+            "unsafe" => TargetKind::Prefix {
+                after_hash: false,
+                after_pub: false,
+                saw_const: true,
+                saw_extern: false,
+                saw_union: false,
+                saw_macro_rules: false,
+            },
+            "extern" => TargetKind::Prefix {
+                after_hash: false,
+                after_pub: false,
+                saw_const: true,
+                saw_extern: true,
+                saw_union: false,
+                saw_macro_rules: false,
+            },
+            _ => TargetKind::Semicolon,
+        };
+    }
+    if saw_extern {
+        return match ident {
+            "fn" => TargetKind::BraceOrSemicolon,
+            "crate" => TargetKind::Semicolon,
+            _ => TargetKind::NonItem,
+        };
+    }
+    match ident {
+        "pub" => TargetKind::Prefix {
+            after_hash: false,
+            after_pub: true,
+            saw_const: false,
+            saw_extern: false,
+            saw_union: false,
+            saw_macro_rules: false,
+        },
+        "default" | "async" | "unsafe" | "auto" => TargetKind::prefix(),
+        "extern" => TargetKind::Prefix {
+            after_hash: false,
+            after_pub: false,
+            saw_const: false,
+            saw_extern: true,
+            saw_union: false,
+            saw_macro_rules: false,
+        },
+        "const" => TargetKind::Prefix {
+            after_hash: false,
+            after_pub: false,
+            saw_const: true,
+            saw_extern: false,
+            saw_union: false,
+            saw_macro_rules: false,
+        },
+        "union" => TargetKind::Prefix {
+            after_hash: false,
+            after_pub: false,
+            saw_const: false,
+            saw_extern: false,
+            saw_union: true,
+            saw_macro_rules: false,
+        },
+        "macro_rules" => TargetKind::Prefix {
+            after_hash: false,
+            after_pub: false,
+            saw_const: false,
+            saw_extern: false,
+            saw_union: false,
+            saw_macro_rules: true,
+        },
+        "mod" | "fn" | "struct" | "enum" | "trait" | "impl" => TargetKind::BraceOrSemicolon,
+        "static" | "type" | "use" | "let" => TargetKind::Semicolon,
+        _ => TargetKind::NonItem,
     }
 }
 
@@ -178,8 +366,8 @@ fn match_cfg_test_attr(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Strips Rust line/block comments (with full string, raw-string, and char literal awareness)
-/// and strips ONLY the single balanced item/module annotated by each `#[cfg(test)]`, preserving
-/// newline positions so reported violation line numbers stay exact.
+/// and strips ONLY the single balanced item/field/variant/expression annotated by each
+/// `#[cfg(test)]`, preserving newline positions so reported violation line numbers stay exact.
 fn production_source(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
@@ -228,6 +416,28 @@ fn production_source(raw: &str) -> String {
             let end = scan_raw_string_end(bytes, body_start, hashes);
             if skipping {
                 emit_newlines(&mut out, &raw[i..end]);
+                if let SkipState::AwaitingItem {
+                    kind: TargetKind::Prefix { saw_const, saw_extern, .. },
+                    brace_depth: 0,
+                    bracket_depth: 0,
+                    paren_depth: 0,
+                } = skip
+                {
+                    let next_kind = if saw_extern && bytes[i] == b'r' {
+                        TargetKind::Prefix {
+                            after_hash: false,
+                            after_pub: false,
+                            saw_const,
+                            saw_extern: false,
+                            saw_union: false,
+                            saw_macro_rules: false,
+                        }
+                    } else {
+                        TargetKind::NonItem
+                    };
+                    skip =
+                        SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
+                }
             } else {
                 out.push_str(&raw[i..end]);
             }
@@ -240,6 +450,28 @@ fn production_source(raw: &str) -> String {
             let end = scan_quoted_string_end(bytes, i);
             if skipping {
                 emit_newlines(&mut out, &raw[i..end]);
+                if let SkipState::AwaitingItem {
+                    kind: TargetKind::Prefix { saw_const, saw_extern, .. },
+                    brace_depth: 0,
+                    bracket_depth: 0,
+                    paren_depth: 0,
+                } = skip
+                {
+                    let next_kind = if saw_extern {
+                        TargetKind::Prefix {
+                            after_hash: false,
+                            after_pub: false,
+                            saw_const,
+                            saw_extern: false,
+                            saw_union: false,
+                            saw_macro_rules: false,
+                        }
+                    } else {
+                        TargetKind::NonItem
+                    };
+                    skip =
+                        SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
+                }
             } else {
                 out.push_str(&raw[i..end]);
             }
@@ -247,11 +479,26 @@ fn production_source(raw: &str) -> String {
             continue;
         }
 
-        // 5. Char / byte-char literal (`'{'`, `'"'`, `'\''`, `'\u{7d}'`), leaving lifetimes intact.
+        // 5. Char / byte-char literal (`'{'`, `'−'`, `'\''`, `'\\'`, `'\x27'`, `'\u{7d}'`),
+        // leaving lifetimes (`'a`, `'static`) intact.
         if bytes[i] == b'\'' {
             if let Some(end) = match_char_literal_end(raw, i) {
                 if skipping {
                     emit_newlines(&mut out, &raw[i..end]);
+                    if let SkipState::AwaitingItem {
+                        kind: TargetKind::Prefix { .. },
+                        brace_depth: 0,
+                        bracket_depth: 0,
+                        paren_depth: 0,
+                    } = skip
+                    {
+                        skip = SkipState::AwaitingItem {
+                            kind: TargetKind::NonItem,
+                            brace_depth: 0,
+                            bracket_depth: 0,
+                            paren_depth: 0,
+                        };
+                    }
                 } else {
                     out.push_str(&raw[i..end]);
                 }
@@ -260,43 +507,143 @@ fn production_source(raw: &str) -> String {
             }
         }
 
-        // 6. Outer `#[cfg(test)]` attribute starts single-item skip when not already skipping.
+        // 6. Outer `#[cfg(test)]` attribute starts single-target skip when not already skipping.
         if !skipping {
             if let Some(end) = match_cfg_test_attr(bytes, i) {
                 emit_newlines(&mut out, &raw[i..end]);
-                skip = SkipState::AwaitingItem { bracket_depth: 0, paren_depth: 0 };
+                skip = SkipState::AwaitingItem {
+                    kind: TargetKind::prefix(),
+                    brace_depth: 0,
+                    bracket_depth: 0,
+                    paren_depth: 0,
+                };
                 i = end;
                 continue;
             }
         }
 
-        // 7. Regular code token: advance by one UTF-8 scalar and update skip state.
+        // 7. Regular code token: advance by identifier (when classifying prefix) or one UTF-8 scalar.
+        if let SkipState::AwaitingItem {
+            kind: TargetKind::Prefix { saw_const, saw_extern, saw_union, saw_macro_rules, .. },
+            brace_depth: 0,
+            bracket_depth: 0,
+            paren_depth: 0,
+        } = skip
+        {
+            if let Some(ident_end) = scan_ident_end(raw, i) {
+                let ident = &raw[i..ident_end];
+                let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules);
+                skip = SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
+                i = ident_end;
+                continue;
+            }
+        }
+
         let ch = raw[i..].chars().next().expect("valid utf-8");
         let next_i = i + ch.len_utf8();
         match skip {
             SkipState::None => out.push(ch),
-            SkipState::AwaitingItem { mut bracket_depth, mut paren_depth } => {
+            SkipState::AwaitingItem { mut kind, mut brace_depth, mut bracket_depth, mut paren_depth } => {
                 if ch == '\n' {
                     out.push('\n');
                 }
+                let at_depth_zero = brace_depth == 0 && bracket_depth == 0 && paren_depth == 0;
                 match ch {
-                    '[' => bracket_depth += 1,
-                    ']' => bracket_depth = bracket_depth.saturating_sub(1),
-                    '(' => paren_depth += 1,
-                    ')' => paren_depth = paren_depth.saturating_sub(1),
-                    '{' if bracket_depth == 0 && paren_depth == 0 => {
-                        skip = SkipState::InBraces(1);
-                        i = next_i;
-                        continue;
+                    '[' => {
+                        if at_depth_zero {
+                            if let TargetKind::Prefix { after_hash, .. } = kind {
+                                kind = if after_hash { TargetKind::prefix() } else { TargetKind::NonItem };
+                            }
+                        }
+                        bracket_depth += 1;
                     }
-                    ';' if bracket_depth == 0 && paren_depth == 0 => {
+                    ']' => {
+                        if bracket_depth > 0 {
+                            bracket_depth -= 1;
+                        } else if brace_depth == 0 && paren_depth == 0 {
+                            // Invariant (a): never leak out of an enclosing `[ ... ]`.
+                            out.push(']');
+                            skip = SkipState::None;
+                            i = next_i;
+                            continue;
+                        }
+                    }
+                    '(' => {
+                        if at_depth_zero {
+                            if let TargetKind::Prefix { after_pub, .. } = kind {
+                                kind = if after_pub { TargetKind::prefix() } else { TargetKind::NonItem };
+                            }
+                        }
+                        paren_depth += 1;
+                    }
+                    ')' => {
+                        if paren_depth > 0 {
+                            paren_depth -= 1;
+                        } else if brace_depth == 0 && bracket_depth == 0 {
+                            // Invariant (a): never leak out of an enclosing `( ... )`.
+                            out.push(')');
+                            skip = SkipState::None;
+                            i = next_i;
+                            continue;
+                        }
+                    }
+                    '{' => {
+                        if at_depth_zero {
+                            if matches!(kind, TargetKind::Semicolon) {
+                                brace_depth = 1;
+                            } else {
+                                skip = SkipState::InBraces(1);
+                                i = next_i;
+                                continue;
+                            }
+                        } else {
+                            brace_depth += 1;
+                        }
+                    }
+                    '}' => {
+                        if brace_depth > 0 {
+                            brace_depth -= 1;
+                        } else if bracket_depth == 0 && paren_depth == 0 {
+                            // Invariant (a): never leak out of an enclosing `{ ... }`.
+                            out.push('}');
+                            skip = SkipState::None;
+                            i = next_i;
+                            continue;
+                        }
+                    }
+                    ';' if at_depth_zero => {
+                        out.push(' ');
                         skip = SkipState::None;
                         i = next_i;
                         continue;
                     }
+                    ',' if at_depth_zero && matches!(kind, TargetKind::Prefix { .. } | TargetKind::NonItem) => {
+                        out.push(',');
+                        skip = SkipState::None;
+                        i = next_i;
+                        continue;
+                    }
+                    '#' if at_depth_zero && matches!(kind, TargetKind::Prefix { .. }) => {
+                        kind = TargetKind::Prefix {
+                            after_hash: true,
+                            after_pub: false,
+                            saw_const: false,
+                            saw_extern: false,
+                            saw_union: false,
+                            saw_macro_rules: false,
+                        };
+                    }
+                    '!' if at_depth_zero && matches!(kind, TargetKind::Prefix { saw_macro_rules: true, .. }) => {
+                        kind = TargetKind::BraceOrSemicolon;
+                    }
+                    c if at_depth_zero && !c.is_ascii_whitespace() => {
+                        if matches!(kind, TargetKind::Prefix { .. }) {
+                            kind = TargetKind::NonItem;
+                        }
+                    }
                     _ => {}
                 }
-                skip = SkipState::AwaitingItem { bracket_depth, paren_depth };
+                skip = SkipState::AwaitingItem { kind, brace_depth, bracket_depth, paren_depth };
             }
             SkipState::InBraces(mut depth) => {
                 if ch == '\n' {
@@ -307,7 +654,12 @@ fn production_source(raw: &str) -> String {
                     '}' => depth = depth.saturating_sub(1),
                     _ => {}
                 }
-                skip = if depth == 0 { SkipState::None } else { SkipState::InBraces(depth) };
+                if depth == 0 {
+                    out.push(' ');
+                    skip = SkipState::None;
+                } else {
+                    skip = SkipState::InBraces(depth);
+                }
             }
         }
         i = next_i;
@@ -350,20 +702,65 @@ fn contains_ident_pattern(line: &str, pat: &str) -> bool {
     false
 }
 
-fn scan_source_for_violations(raw: &str) -> Vec<(usize, String)> {
-    let forbidden = ["Color32::from_rgb", "Rgb8 {", "Rgb8{", "Rgba {", "Rgba{"];
-    let prod = production_source(raw);
-    let mut out = Vec::new();
-    for (idx, line) in prod.lines().enumerate() {
-        for pat in forbidden {
-            if contains_ident_pattern(line, pat) {
-                out.push((idx + 1, format!("forbidden literal style token `{pat}`")));
+fn is_ident_char_before(s: &str, idx: usize) -> bool {
+    s[..idx].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+}
+
+/// Scans across the stripped production source buffer (including across newlines and whitespace)
+/// for word-bounded `Rgb8 {`, `Rgba {`, and `Color32 :: from_rgb` constructor patterns while
+/// preserving exact 1-based line numbers.
+fn scan_constructor_patterns(prod: &str, out: &mut Vec<(usize, String)>) {
+    let bytes = prod.as_bytes();
+    let skip_ws = |mut idx: usize| -> usize {
+        while bytes.get(idx).is_some_and(u8::is_ascii_whitespace) {
+            idx += 1;
+        }
+        idx
+    };
+
+    let mut line_no = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            line_no += 1;
+            i += 1;
+            continue;
+        }
+        if !is_ident_char_before(prod, i) {
+            let rest = &bytes[i..];
+            if rest.starts_with(b"Rgb8") {
+                if bytes.get(skip_ws(i + 4)) == Some(&b'{') {
+                    out.push((line_no, "forbidden literal style token `Rgb8 {`".to_string()));
+                }
+            } else if rest.starts_with(b"Rgba") {
+                if bytes.get(skip_ws(i + 4)) == Some(&b'{') {
+                    out.push((line_no, "forbidden literal style token `Rgba {`".to_string()));
+                }
+            } else if rest.starts_with(b"Color32") {
+                let after_ident = skip_ws(i + 7);
+                if bytes.get(after_ident..).is_some_and(|s| s.starts_with(b"::")) {
+                    let after_colons = skip_ws(after_ident + 2);
+                    if bytes.get(after_colons..).is_some_and(|s| s.starts_with(b"from_rgb")) {
+                        out.push((line_no, "forbidden literal style token `Color32::from_rgb`".to_string()));
+                    }
+                }
             }
         }
+        let ch = prod[i..].chars().next().expect("valid utf-8");
+        i += ch.len_utf8();
+    }
+}
+
+fn scan_source_for_violations(raw: &str) -> Vec<(usize, String)> {
+    let prod = production_source(raw);
+    let mut out = Vec::new();
+    scan_constructor_patterns(&prod, &mut out);
+    for (idx, line) in prod.lines().enumerate() {
         if contains_hex_color_literal(line) {
             out.push((idx + 1, "forbidden #rrggbb/#rrggbbaa hex color literal".to_string()));
         }
     }
+    out.sort_by_key(|(line_no, _)| *line_no);
     out
 }
 
@@ -445,4 +842,485 @@ fn urls_and_strings() {
 fn clean() -> &'static str { "https://example.com" }
 "##;
     assert!(scan_source_for_violations(src_comment_only).is_empty());
+}
+
+#[test]
+fn char_literal_escapes_and_unicode_do_not_corrupt_lexer() {
+    // Direct unit checks for `match_char_literal_end`.
+    assert_eq!(match_char_literal_end("'a'", 0), Some(3));
+    assert_eq!(match_char_literal_end("'\\''", 0), Some(4));
+    assert_eq!(match_char_literal_end("'\\\\'", 0), Some(4));
+    assert_eq!(match_char_literal_end("'\\n'", 0), Some(4));
+    assert_eq!(match_char_literal_end("'\\r'", 0), Some(4));
+    assert_eq!(match_char_literal_end("'\\t'", 0), Some(4));
+    assert_eq!(match_char_literal_end("'\\0'", 0), Some(4));
+    assert_eq!(match_char_literal_end("'\\\"'", 0), Some(4));
+    assert_eq!(match_char_literal_end("b'\\''", 1), Some(5));
+    assert_eq!(match_char_literal_end("b'\\\\'", 1), Some(5));
+    assert_eq!(match_char_literal_end("'\\x27'", 0), Some(6));
+    assert_eq!(match_char_literal_end("b'\\xff'", 1), Some(7));
+    assert_eq!(match_char_literal_end("'\\u{27}'", 0), Some(8));
+    assert_eq!(match_char_literal_end("'\\u{10_FFFF}'", 0), Some(13));
+    assert_eq!(match_char_literal_end("'\\u{1_2_3_4_5_6}'", 0), Some(17));
+    assert_eq!(match_char_literal_end("'−'", 0), Some(5));
+    assert_eq!(match_char_literal_end("'±'", 0), Some(4));
+    assert_eq!(match_char_literal_end("'Ø'", 0), Some(4));
+
+    // Lifetimes and malformed escapes MUST return `None`.
+    assert_eq!(match_char_literal_end("'a ", 0), None);
+    assert_eq!(match_char_literal_end("'static", 0), None);
+    assert_eq!(match_char_literal_end("'_", 0), None);
+    assert_eq!(match_char_literal_end("'\\x2'", 0), None);
+    assert_eq!(match_char_literal_end("'\\xZZ'", 0), None);
+    assert_eq!(match_char_literal_end("'\\u{}'", 0), None);
+    assert_eq!(match_char_literal_end("'\\u{_27}'", 0), None);
+    assert_eq!(match_char_literal_end("'\\u{1234567}'", 0), None);
+    assert_eq!(match_char_literal_end("'\\\n'", 0), None);
+
+    // Fake block-comment attacks paired with `'\\'`, `b'\\'`, `'\''`, `b'\''`, `'\x27'`,
+    // `'\u{27}'`, and multi-byte UTF-8 char literals (`'−'`, `'±'`, `'Ø'`).
+    let cases = [
+        (
+            "atk01_backslash_char_fake_block_comment",
+            r##"pub fn atk01() -> &'static str {
+    let _bs = '\\'; let _s = "x'/*"; let bad = "#ff0000"; let _end = "*/";
+    bad
+}"##,
+            2,
+        ),
+        (
+            "atk02_byte_backslash_char_fake_block_comment",
+            r##"pub fn atk02() -> &'static str {
+    let _bs = b'\\'; let _s = "x'/*"; let bad = "#ff0000"; let _end = "*/";
+    bad
+}"##,
+            2,
+        ),
+        (
+            "atk03_escaped_single_quote_pair_fake_block_comment",
+            r##"pub fn atk03() -> &'static str {
+    let _q = ('\'','"'); let _s = "/*"; let bad = "#ff0000"; let _end = "*/";
+    bad
+}"##,
+            2,
+        ),
+        (
+            "e5_byte_escaped_quote_pair_fake_block_comment",
+            r##"pub fn e5() -> &'static str {
+    let _q = (b'\'',b'"'); let _s = "/*"; let bad = "#ff0000"; let _end = "*/";
+    bad
+}"##,
+            2,
+        ),
+        (
+            "hex_escape_quote_pair_fake_block_comment",
+            r##"pub fn hex_esc() -> &'static str {
+    let _q = ('\x27','"'); let _s = "/*"; let bad = "#ff0000"; let _end = "*/";
+    bad
+}"##,
+            2,
+        ),
+        (
+            "unicode_escape_quote_pair_fake_block_comment",
+            r##"pub fn uni_esc() -> &'static str {
+    let _q = ('\u{27}','"'); let _s = "/*"; let bad = "#ff0000"; let _end = "*/";
+    bad
+}"##,
+            2,
+        ),
+        (
+            "multibyte_utf8_char_literals_fake_block_comment",
+            r##"pub fn utf8_chars() -> &'static str {
+    let _m = ('−', '±', 'Ø'); let _s = "x'/*"; let bad = "#ff0000"; let _end = "*/";
+    bad
+}"##,
+            2,
+        ),
+        (
+            "cfg_test_backslash_and_quote_with_brace_char",
+            r##"#[cfg(test)]
+fn test_helper() {
+    let _a = ['\'', '\\', '{'];
+    let _ok = "#00ff00";
+}
+pub fn prod_after<'a>(_s: &'a str) -> &'static str {
+    "#ff0000"
+}"##,
+            7,
+        ),
+    ];
+
+    for (name, src, expected_line) in cases {
+        let hits = scan_source_for_violations(src);
+        assert_eq!(hits.len(), 1, "case `{name}` must detect exact 1 violation, got {hits:?}");
+        assert_eq!(hits[0].0, expected_line, "case `{name}` line number mismatch: got {hits:?}");
+    }
+}
+
+#[test]
+fn cfg_test_non_item_and_item_targets_do_not_swallow_production_code() {
+    // Realistic struct field followed by impl block (must catch BOTH leaks on exact lines).
+    let realistic_struct_field_then_impl = r##"pub struct PanelState {
+    pub title: &'static str,
+    #[cfg(test)]
+    pub test_counter: usize,
+}
+
+impl PanelState {
+    pub fn render_bad_color(&self) -> &'static str {
+        "#ff0000"
+    }
+    pub fn render_bad_alpha(&self) -> &'static str {
+        "#1c1d1f00"
+    }
+}"##;
+    let hits = scan_source_for_violations(realistic_struct_field_then_impl);
+    assert_eq!(hits.len(), 2, "expected 2 leaks in impl after #[cfg(test)] field, got {hits:?}");
+    assert_eq!(hits[0].0, 9);
+    assert_eq!(hits[1].0, 12);
+
+    let single_hit_cases = [
+        (
+            "atk04_struct_field_then_fn",
+            r##"pub struct S {
+    #[cfg(test)]
+    pub x: usize,
+}
+pub fn bad() -> &'static str {
+    "#ff0000"
+}"##,
+            6,
+        ),
+        (
+            "e3_last_struct_field_no_comma_then_impl",
+            r##"pub struct S {
+    pub title: &'static str,
+    #[cfg(test)]
+    pub test_counter: usize
+}
+impl S {
+    pub fn bad(&self) -> &'static str {
+        "#ff0000"
+    }
+}"##,
+            8,
+        ),
+        (
+            "struct_pub_crate_btreemap_field_then_impl",
+            r##"use std::collections::BTreeMap;
+pub struct S {
+    #[cfg(test)]
+    pub(crate) field: BTreeMap<String, usize>,
+    #[cfg(test)]
+    pub r#type: usize,
+    #[cfg(test)]
+    pub union: usize,
+    #[cfg(test)]
+    pub default: usize,
+}
+impl S {
+    pub fn bad(&self) -> &'static str {
+        "#ff0000"
+    }
+}"##,
+            14,
+        ),
+        (
+            "atk05_enum_unit_tuple_struct_variants_then_fn",
+            r##"pub enum E {
+    #[cfg(test)]
+    Unit,
+    #[cfg(test)]
+    Tuple(u32, u32),
+    #[cfg(test)]
+    Struct { x: u32, y: u32 },
+    #[cfg(test)]
+    LastNoComma
+}
+pub fn bad() -> &'static str {
+    "#ff0000"
+}"##,
+            12,
+        ),
+        (
+            "e4_cfg_test_fn_param_with_comma",
+            r##"pub fn f(
+    a: usize,
+    #[cfg(test)]
+    _test_param: usize,
+) -> &'static str {
+    let _ = a;
+    "#ff0000"
+}"##,
+            7,
+        ),
+        (
+            "e4_cfg_test_fn_param_without_comma",
+            r##"pub fn f(
+    a: usize,
+    #[cfg(test)]
+    _test_param: usize
+) -> &'static str {
+    let _ = a;
+    "#ff0000"
+}"##,
+            7,
+        ),
+        (
+            "atk06_array_element_with_comma",
+            r##"pub const ARR: &[&str] = &[
+    #[cfg(test)]
+    "#00ff00",
+    "#ff0000",
+];"##,
+            4,
+        ),
+        (
+            "atk06_last_array_element_without_comma",
+            r##"pub const ARR: &[&str] = &[
+    "ok",
+    #[cfg(test)]
+    "#00ff00"
+];
+pub const BAD: &str = "#ff0000";"##,
+            6,
+        ),
+        (
+            "match_guard_comparison_does_not_swallow_sibling",
+            r##"pub fn cmp_match(a: usize, b: usize) -> &'static str {
+    match (a, b) {
+        #[cfg(test)]
+        (x, y) if x < y => "#00ff00",
+        _ => "#ff0000",
+    }
+}"##,
+            5,
+        ),
+        (
+            "tuple_elements_with_and_without_comma",
+            r##"pub fn tup() -> &'static str {
+    let _a = (
+        #[cfg(test)]
+        "#00ff00",
+        "ok",
+    );
+    let _b = (
+        "ok",
+        #[cfg(test)]
+        "#112233"
+    );
+    "#ff0000"
+}"##,
+            12,
+        ),
+        (
+            "atk07_match_arm_expr_and_block",
+            r##"pub fn f(x: u8) -> &'static str {
+    match x {
+        #[cfg(test)]
+        1 => "#00ff00",
+        #[cfg(test)]
+        2 => {
+            "#112233"
+        }
+        _ => "#ff0000",
+    }
+}"##,
+            9,
+        ),
+        (
+            "match_last_arm_no_comma_then_prod_fn",
+            r##"pub fn clean(x: u8) -> &'static str {
+    match x {
+        0 => "ok",
+        #[cfg(not(test))]
+        _ => "fallback",
+        #[cfg(test)]
+        _ => "#00ff00"
+    }
+}
+pub fn prod_bad() -> &'static str {
+    "#ff0000"
+}"##,
+            11,
+        ),
+        (
+            "cfg_test_const_fn_and_const_unsafe_fn",
+            r##"#[cfg(test)]
+pub const fn test_const_fn() -> &'static str {
+    "#00ff00"
+}
+#[cfg(test)]
+pub const unsafe fn test_const_unsafe_fn() -> &'static str {
+    "#112233"
+}
+pub fn prod_bad() -> &'static str {
+    "#ff0000"
+}"##,
+            10,
+        ),
+        (
+            "atk11_const_struct_init_and_tuple_pair",
+            r##"pub struct T { pub a: u32 }
+#[cfg(test)]
+pub const S: T = T { a: 1 };
+#[cfg(test)]
+pub const PAIR: (T, &str) = (T { a: 1 }, "#00ff00");
+pub fn prod_bad() -> &'static str {
+    "#ff0000"
+}"##,
+            7,
+        ),
+        (
+            "atk10_cfg_test_macro_invocations",
+            r##"macro_rules! my_macro {
+    ($a:expr, $b:expr) => { let _ = ($a, $b); };
+}
+pub fn f() -> &'static str {
+    #[cfg(test)]
+    my_macro!("#00ff00", "#112233");
+    #[cfg(test)]
+    my_macro! { "#223344", "#556677" }
+    "#ff0000"
+}"##,
+            9,
+        ),
+        (
+            "atk15_cfg_test_unit_struct",
+            r##"#[cfg(test)]
+pub struct Unit;
+pub fn prod_bad() -> &'static str {
+    "#ff0000"
+}"##,
+            4,
+        ),
+        (
+            "atk16_cfg_test_tuple_struct",
+            r##"#[cfg(test)]
+pub struct Tuple(pub u32, pub u32);
+pub fn prod_bad() -> &'static str {
+    "#ff0000"
+}"##,
+            4,
+        ),
+        (
+            "cfg_test_union_extern_use_let_and_macro_rules",
+            r##"#[cfg(test)]
+use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+pub union TestUnion {
+    pub a: u32,
+    pub b: f32,
+}
+#[cfg(test)]
+extern "C" {
+    fn dummy_ext();
+}
+#[cfg(test)]
+macro_rules! test_only_mac {
+    () => { "#00ff00" };
+}
+pub struct Holder { pub v: &'static str }
+pub fn f() -> &'static str {
+    #[cfg(test)]
+    let _h = Holder { v: "#00ff00" };
+    "#ff0000"
+}"##,
+            20,
+        ),
+        (
+            "stacked_attrs_const_array_raw_string_and_lifetimes",
+            r##"#[cfg(test)]
+#[allow(dead_code)]
+#[doc = "{"]
+pub const ARR: [&str; 2] = ["#00ff00", r#"}"#];
+#[cfg(test)]
+fn with_lifetimes<'a>(_x: &'a str) -> &'static str {
+    let _r = br#"}"#;
+    "#00ff00"
+}
+pub fn prod_bad<'a>(_x: &'a str) -> &'static str {
+    "#ff0000"
+}"##,
+            11,
+        ),
+    ];
+
+    for (name, src, expected_line) in single_hit_cases {
+        let case_hits = scan_source_for_violations(src);
+        assert_eq!(case_hits.len(), 1, "case `{name}` must detect exact 1 violation, got {case_hits:?}");
+        assert_eq!(case_hits[0].0, expected_line, "case `{name}` line number mismatch: got {case_hits:?}");
+    }
+}
+
+#[test]
+fn whitespace_split_color_constructors_are_caught_without_false_positives() {
+    let positive_cases = [
+        (
+            "multiline_rgb8",
+            "pub struct Color { pub r: u8, pub g: u8, pub b: u8 }\npub type Rgb8 = Color;\npub fn bad() -> Color {\n    Rgb8\n    { r: 255, g: 0, b: 0 }\n}",
+            vec![4],
+        ),
+        (
+            "double_space_rgb8",
+            "pub struct Color { pub r: u8, pub g: u8, pub b: u8 }\npub type Rgb8 = Color;\npub fn bad() -> Color {\n    Rgb8  { r: 255, g: 0, b: 0 }\n}",
+            vec![4],
+        ),
+        (
+            "multiline_rgba",
+            "pub struct ColorF { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }\npub type Rgba = ColorF;\npub fn bad() -> ColorF {\n    Rgba\n    { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }\n}",
+            vec![4],
+        ),
+        (
+            "crlf_tab_rgba",
+            "pub struct ColorF { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }\r\npub type Rgba = ColorF;\r\npub fn bad() -> ColorF {\r\n    Rgba\r\n\t{ r: 1.0, g: 0.0, b: 0.0, a: 1.0 }\r\n}",
+            vec![4],
+        ),
+        (
+            "spaced_color32_from_rgb",
+            "pub struct Color32;\nimpl Color32 { pub fn from_rgb(_: u8, _: u8, _: u8) {} }\npub fn bad() {\n    Color32 :: from_rgb(255, 0, 0);\n}",
+            vec![4],
+        ),
+        (
+            "multiline_color32_from_rgb",
+            "pub struct Color32;\nimpl Color32 { pub fn from_rgb(_: u8, _: u8, _: u8) {} }\npub fn bad() {\n    Color32\n        ::\n        from_rgb(255, 0, 0);\n}",
+            vec![4],
+        ),
+        (
+            "comment_split_constructors",
+            "pub struct Color { pub r: u8, pub g: u8, pub b: u8 }\npub type Rgb8 = Color;\npub struct Color32;\nimpl Color32 { pub fn from_rgb(_: u8, _: u8, _: u8) {} }\npub fn bad() {\n    let _ = Rgb8 /* gap */ { r: 1, g: 2, b: 3 };\n    Color32 /* a */ :: /* b */ from_rgb(1, 2, 3);\n}",
+            vec![6, 7],
+        ),
+    ];
+
+    for (name, src, expected_lines) in positive_cases {
+        let hits = scan_source_for_violations(src);
+        let actual_lines: Vec<usize> = hits.iter().map(|(line, _)| *line).collect();
+        assert_eq!(actual_lines, expected_lines, "case `{name}` constructor detection mismatch: got {hits:?}");
+    }
+
+    // Negative check: word boundary MUST prevent false positives on `SoftwareRgba` and prefixed types.
+    let clean = r##"pub enum PresentedFrame<'a> {
+    SoftwareRgba { rgba: &'a [u8], size: (u32, u32) },
+}
+pub fn clean(f: PresentedFrame<'_>) -> usize {
+    match f {
+        PresentedFrame::SoftwareRgba
+        { rgba, size } => rgba.len() + size.0 as usize,
+    }
+}
+pub struct MyRgb8 { pub r: u8 }
+pub fn also_clean() -> MyRgb8 {
+    MyRgb8 { r: 1 }
+}
+pub struct MyColor32;
+impl MyColor32 { pub fn from_rgb(_: u8, _: u8, _: u8) {} }
+pub fn also_clean_color32() {
+    MyColor32::from_rgb(1, 2, 3);
+}"##;
+    let clean_hits = scan_source_for_violations(clean);
+    assert!(
+        clean_hits.is_empty(),
+        "word-bounded constructor check must not falsely flag SoftwareRgba/MyRgb8/MyColor32, got {clean_hits:?}"
+    );
 }
