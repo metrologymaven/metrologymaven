@@ -34,7 +34,8 @@
 //! side is its out-of-material normal ([`NominalElement::plane_normal_out_of_material`]), which
 //! the [`Material`] value states relative to the placement axis: a plane with axis `+Z` and
 //! `Outside` and one with axis `-Z` and `Inside` have the same side and are compared by that
-//! normal; coplanar planes whose out-of-material normals are opposite are never merged.
+//! normal. Planes whose out-of-material normals make an angle of `pi / 2` or more
+//! (`n1 . n2 <= 0`) have opposite sides and are never merged, whatever the angle tolerance.
 //!
 //! Directions are the orthonormalised placement directions (GEO.NURBS.ANALYTIC `Placement`): the
 //! axis `Z` (for a line its reference direction `X`, along which it runs); for a plane the unit
@@ -117,7 +118,9 @@
 //!
 //! Binary64 `+ - * /` one operation at a time (no FMA), `hypot`, `atan2` and `tan` from
 //! `fid_num`, total-order comparisons, no hash containers. Memory is linear in the input (one
-//! entry per element and source, one per tie), the work `O(n log n)` plus the counted tests.
+//! entry per element and source) plus the tie lists, whose total length is at most the test
+//! count; the work is `O(n log n)` (sorting, 27 ordered-map lookups per element) plus the
+//! counted tests.
 
 use core::cmp::Ordering;
 use core::f64::consts::TAU;
@@ -659,7 +662,9 @@ fn measure(p: &Geo, e: &Geo) -> Result<(f64, f64), NumError> {
     Ok(match p.kind {
         NominalKind::Plane => {
             let len = tmax(dot(sub(e.o, p.o), p.d).abs(), dot(sub(p.o, e.o), e.d).abs());
-            (len, signed_angle(p.d, e.d)?)
+            // Opposite material sides whatever the angle tolerance (REQ-003).
+            let ang = if dot(p.d, e.d) > 0.0 { signed_angle(p.d, e.d)? } else { f64::INFINITY };
+            (len, ang)
         }
         NominalKind::Cylinder => {
             let len = tmax(tmax(line_dist(e.o, p)?, line_dist(p.o, e)?), (p.a - e.a).abs());

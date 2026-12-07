@@ -276,27 +276,6 @@ def band(b, label, centre, r, z_lo, z_hi, flip, sense):
 # ---------------------------------------------------------------- NURBS self-check
 
 
-def basis(knots, p, t):
-    n = len(knots) - p - 1
-    nb = []
-    for i in range(n):
-        lo, hi = knots[i], knots[i + 1]
-        last = (i == n - 1 and t == knots[-1])
-        nb.append(Q(1) if (lo <= t < hi) or (last and lo < hi) else Q(0))
-    # Fix the end: the last non-empty span owns t = end.
-    for k in range(1, p + 1):
-        nxt = []
-        for i in range(len(nb) - 1 if k else len(nb)):
-            a = Q(0)
-            if knots[i + k] != knots[i]:
-                a += (t - knots[i]) / (knots[i + k] - knots[i]) * nb[i]
-            if knots[i + k + 1] != knots[i + 1]:
-                a += (knots[i + k + 1] - t) / (knots[i + k + 1] - knots[i + 1]) * nb[i + 1]
-            nxt.append(a)
-        nb = nxt
-    return nb
-
-
 def full_basis(knots, p, t):
     # Degree-0 basis over every span, then Cox-de Boor up to degree p.
     m = len(knots) - 1
@@ -436,10 +415,6 @@ def merged_extent(members):
         assert all(e[0] == "angular" and e[1] == 0.0 and e[2] == TAU for e in ext)
         return {"type": "angular", "a": [0.0, TAU]}
     raise SystemExit("unexpected merged kind")
-
-
-def method_of(g):
-    return "recognised" if g.get("nurbs") else "direct"
 
 
 def oracle(gens, tol):
