@@ -17,7 +17,9 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell, fid-view-cmd]
+built_pr: 743
+updated: 2026-12-07
 ---
 
 # VIZ.SHELL.THEME.SCALE: UI scale, target sizes and reduced motion

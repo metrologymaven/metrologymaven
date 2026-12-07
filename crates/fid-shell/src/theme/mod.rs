@@ -8,6 +8,7 @@
 
 pub mod logo;
 pub mod map;
+pub mod scale;
 pub mod tokens;
 
 pub use logo::{
@@ -18,6 +19,13 @@ pub use map::{
     to_toolkit_visuals, DensityMode, ElevationToken, MotionToken, PanelStyle, Rgb8, Rgba, StatusCue, StatusCvdPairSpec,
     ThemeId, ThemeTokens, TokenBundle, TokenName, ToolkitVisuals, TypeToken, ViewportPalette, DESKTOP_MIN_TARGET_PX,
     FLOOR_MIN_TARGET_PX,
+};
+pub use scale::{
+    sanitize_non_negative_px, theme_min_target_logical_px, CameraFitTransition, EffectiveScale, FixedDisplayProbe,
+    HeadlessDisplayProbe, LogicalSize, MotionPolicy, OsScaleFactor, PanelScaleContext, PanelTransition, PhysicalSize,
+    ReducedMotionSetting, SystemDisplayPrefs, SystemDisplayProbe, TargetSizeViolation, UiScale,
+    MAX_CAMERA_FIT_DURATION_MS, MAX_LOGICAL_DIM_PX, MAX_OS_SCALE_FACTOR, MAX_PHYSICAL_DIM_PX, MIN_OS_SCALE_FACTOR,
+    MOTION_FEEDBACK_PRESS, MOTION_FEEDBACK_TOAST, MOTION_PANEL_CLOSE, MOTION_PANEL_OPEN,
 };
 pub use tokens::{
     PackageLockedStatusGuard, RawSkin, Skin, SkinValue, StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot,

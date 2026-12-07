@@ -7,14 +7,17 @@
 
 use crate::dock::host::{DockHost, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT};
 use crate::error::ShellError;
-use crate::panel::{PanelId, UiNode, UiRole, UiStyleToken};
+use crate::panel::{verify_interactive_targets, PanelId, UiNode, UiRole, UiStyleToken};
+use crate::theme::scale::{
+    EffectiveScale, LogicalSize, MotionPolicy, OsScaleFactor, PanelScaleContext, UiScale, MATRIX_SCALES,
+};
 use crate::theme::{Rgb8, StatusCvdPairSpec, ThemeId, ThemeTokens, TokenBundle};
 use crate::viewport::{
     sample_scene_digest, CameraState, ExternalViewportSurface as _, PresentedFrame, ProbeOutcome, SharedGpuContext,
     ViewportCacheState,
 };
 use fid_canon::CValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -325,9 +328,32 @@ fn clamp_coord(v: f64, limit: u32) -> usize {
     }
 }
 
-/// Exports all 16 `(theme, scale_pct)` RGBA8 frames, 16 layout JSONs, 16 canonical AccessKit
-/// JSONs, `status_pairs.json`, and `manifest.json` (`suite: "fid-shell"`) into `out_dir`.
+/// Exports all 16 `(theme, scale_pct)` RGBA8 frames (`MATRIX_SCALES_PCT = [75, 100, 150, 200]`
+/// at `os_scale = 1.0`), 16 layout JSONs, 16 canonical AccessKit JSONs, `status_pairs.json`, and
+/// `manifest.json` (`suite: "fid-shell"`) into `out_dir`.
 pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSummary, ShellError> {
+    export_audit_matrix_for_scales(repo_root, out_dir, &MATRIX_SCALES, OsScaleFactor::ONE)
+}
+
+/// Exports `(theme, ui_scale)` RGBA8 frames, 2D layout JSONs, canonical AccessKit JSONs,
+/// `status_pairs.json`, and `manifest.json` for every unique scale in `scales` under `os_scale`,
+/// enforcing [`verify_interactive_targets`] across all registered demo panels (`VIZ.SHELL.THEME.SCALE`).
+pub fn export_audit_matrix_for_scales(
+    repo_root: &Path,
+    out_dir: &Path,
+    scales: &[UiScale],
+    os_scale: OsScaleFactor,
+) -> Result<ExportSummary, ShellError> {
+    if scales.is_empty() {
+        return Err(ShellError::Data("scales slice must be non-empty".to_string()));
+    }
+    let mut seen_scales = BTreeSet::new();
+    for &scale in scales {
+        if !seen_scales.insert(scale) {
+            return Err(ShellError::Data(format!("duplicate UI scale {scale} in audit-ui export")));
+        }
+    }
+
     let tokens_dir = repo_root.join("design/tokens");
     let bundle = TokenBundle::load_from_dir(&tokens_dir)?;
     let policy_path = repo_root.join("platform/gpu-policy.toml");
@@ -340,9 +366,9 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
     let mut host = DockHost::from_shared_context(&gpu_ctx);
     host.register_demo_panels()?;
 
-    let tree_nodes = host.render_panel(&PanelId::parse(DEMO_PANEL_TREE)?)?;
-    let viewport_nodes = host.render_panel(&PanelId::parse(DEMO_PANEL_VIEWPORT)?)?;
-    let results_nodes = host.render_panel(&PanelId::parse(DEMO_PANEL_RESULTS)?)?;
+    let tree_id = PanelId::parse(DEMO_PANEL_TREE)?;
+    let viewport_id = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
+    let results_id = PanelId::parse(DEMO_PANEL_RESULTS)?;
 
     fs::create_dir_all(out_dir.join("frames"))?;
     fs::create_dir_all(out_dir.join("layouts"))?;
@@ -350,14 +376,40 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
 
     let scene_digest = sample_scene_digest(1);
     let camera_hash = CameraState::default().hash();
-    let mut frame_entries = Vec::with_capacity(16);
+    let mut frame_entries = Vec::with_capacity(ThemeId::ALL.len().saturating_mul(scales.len()));
 
     for theme_id in ThemeId::ALL {
         let tokens = bundle.theme(theme_id)?;
-        for scale_pct in MATRIX_SCALES_PCT {
+        for &ui_scale in scales {
+            let effective_scale = EffectiveScale::new(os_scale, ui_scale);
+            let scale_ctx = PanelScaleContext::from_tokens(tokens, effective_scale, MotionPolicy::STANDARD);
+
+            let tree_nodes = host.render_panel_with_scale(&tree_id, scale_ctx)?;
+            let viewport_nodes = host.render_panel_with_scale(&viewport_id, scale_ctx)?;
+            let results_nodes = host.render_panel_with_scale(&results_id, scale_ctx)?;
+
+            for (panel_name, nodes) in [
+                (DEMO_PANEL_TREE, &tree_nodes),
+                (DEMO_PANEL_VIEWPORT, &viewport_nodes),
+                (DEMO_PANEL_RESULTS, &results_nodes),
+            ] {
+                let violations = verify_interactive_targets(nodes, scale_ctx.min_target_logical_px);
+                if let Some(first) = violations.first() {
+                    return Err(ShellError::Data(format!(
+                        "panel {panel_name} widget {} failed minimum target size ({}x{} < {} px) for theme {} @ {}",
+                        first.widget_id,
+                        first.logical_size.width(),
+                        first.logical_size.height(),
+                        first.min_target_logical_px,
+                        theme_id.as_str(),
+                        ui_scale
+                    )));
+                }
+            }
+
             let (canvas, captured) = render_shell_frame(
                 tokens,
-                scale_pct,
+                scale_ctx,
                 &tree_nodes,
                 &viewport_nodes,
                 &results_nodes,
@@ -366,6 +418,7 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
                 camera_hash,
             )?;
 
+            let scale_pct = ui_scale.percent_u16();
             let frame_id = format!("{}-{scale_pct}", theme_id.as_str());
             let rgba_rel = format!("frames/{frame_id}.rgba");
             let layout_rel = format!("layouts/{frame_id}.json");
@@ -393,6 +446,7 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
     let status_pairs_rel = "status_pairs.json";
     write_canonical_json(&out_dir.join(status_pairs_rel), &status_pairs_to_cvalue(&bundle.status_pairs))?;
 
+    let frames_exported = frame_entries.len();
     let mut manifest = BTreeMap::new();
     manifest.insert("schema".to_string(), CValue::Num(1.0));
     manifest.insert("suite".to_string(), CValue::Str("fid-shell".to_string()));
@@ -403,7 +457,7 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
     fs::write(out_dir.join("manifest.json"), &manifest_bytes)?;
 
     Ok(ExportSummary {
-        frames_exported: 16,
+        frames_exported,
         status_pairs_exported: bundle.status_pairs.len(),
         probe_outcome,
         manifest_digest,
@@ -413,7 +467,7 @@ pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSum
 #[allow(clippy::too_many_arguments)]
 fn render_shell_frame(
     tokens: &ThemeTokens,
-    scale_pct: u16,
+    scale_ctx: PanelScaleContext,
     tree_nodes: &[UiNode],
     viewport_nodes: &[UiNode],
     results_nodes: &[UiNode],
@@ -421,14 +475,17 @@ fn render_shell_frame(
     scene_digest: [u8; 32],
     camera_hash: u64,
 ) -> Result<(RgbaCanvas, CapturedFrame), ShellError> {
-    let scale = f32::from(scale_pct) / 100.0;
+    let eff_scale = scale_ctx.effective_scale.factor();
+    let scale_pct = scale_ctx.effective_scale.user_scale().percent_u16();
     let kiosk = tokens.id.is_kiosk();
-    let font_px = (tokens.body_font_size_px() * scale).round().max(10.0);
+    let font_px = ((scale_ctx.body_font_size_px * eff_scale).round() as f32).max(10.0);
     let adv = f64::from(tabular_advance_px(font_px));
     let glyph_h = f64::from(font_px).round().max(10.0);
-    let btn_h = f64::from(tokens.effective_target_min_px(scale_pct)).max(glyph_h + 14.0).ceil();
-    let pad = f64::from((tokens.space_inset_md_px() * scale).round().max(8.0));
-    let gap = f64::from((tokens.space_gap_sm_px() * scale).round().max(6.0));
+    let (_btn_log, btn_phys) = scale_ctx
+        .enforce_interactive_size(LogicalSize::new(scale_ctx.min_target_logical_px, scale_ctx.min_target_logical_px));
+    let btn_h = f64::from(btn_phys.height).max(glyph_h + 14.0).ceil();
+    let pad = (scale_ctx.space_inset_md_px * eff_scale).round().max(8.0);
+    let gap = (scale_ctx.space_gap_sm_px * eff_scale).round().max(6.0);
     let row_h = (glyph_h + 12.0).ceil().max(26.0);
     let hdr_h = (glyph_h + 12.0).ceil().max(26.0);
 
@@ -507,7 +564,7 @@ fn render_shell_frame(
     let body_y = tb_rect.y + tb_rect.h + gap;
 
     // Viewport pane height: heading + button + 3D canvas + HUD chip row + action strip.
-    let vp_canvas_h = (220.0 * f64::from(scale)).round().max(160.0);
+    let vp_canvas_h = (220.0 * eff_scale).round().max(160.0);
     let vp_pane_h = pad + hdr_h + gap + btn_h + gap + vp_canvas_h + gap + btn_h + pad;
 
     // Results pane height: heading + table header + N rows.

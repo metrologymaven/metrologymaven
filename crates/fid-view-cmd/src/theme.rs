@@ -47,6 +47,40 @@ fid_store::fid_settings! {
     }
 }
 
+/// Registered setting key for user UI scale percentage (`REQ-VIZ.SHELL.THEME.SCALE-001`).
+pub const UI_SCALE_SETTING_KEY: &str = "viz.shell.ui_scale";
+/// Registered setting key for reduced-motion preference (`REQ-VIZ.SHELL.THEME.SCALE-003`).
+pub const REDUCED_MOTION_SETTING_KEY: &str = "viz.shell.reduced_motion";
+
+fid_store::fid_settings! {
+    pub fn shell_scale_settings;
+    {
+        key: "viz.shell.ui_scale",
+        owner: "viz",
+        schema: r#"{"type": "integer", "enum": [75, 100, 125, 150, 175, 200], "description": "User UI scale percentage applied on top of OS display scale (75, 100, 125, 150, 175, or 200)."}"#,
+        default: "100",
+        scopes: [User, Machine],
+        admin: false,
+    }
+    {
+        key: "viz.shell.reduced_motion",
+        owner: "viz",
+        schema: r#"{"type": "string", "enum": ["on", "off", "system"], "description": "Reduced-motion preference for camera and panel animations (on, off, or system)."}"#,
+        default: r#""system""#,
+        scopes: [User, Machine],
+        admin: false,
+    }
+}
+
+/// Returns all `VIZ.SHELL.THEME.*` setting declarations (`viz.shell.reduced_motion`,
+/// `viz.shell.theme`, `viz.shell.ui_scale`), sorted deterministically by key.
+pub fn all_shell_theme_settings() -> Vec<fid_store::settings::SettingSource> {
+    let mut out = shell_theme_settings();
+    out.extend(shell_scale_settings());
+    out.sort_by_key(|s| s.key);
+    out
+}
+
 // ------------------------------------------------------------------ VIZ.OVERLAY.STATUS guard adapter
 
 fn to_overlay_theme(theme: ThemeId) -> OverlayTheme {
@@ -735,6 +769,16 @@ pub fn theme_setting_cvalue(value: &str) -> SettingValue {
     SettingValue(CValue::Str(value.to_string()))
 }
 
+/// Constructs a wire-form [`SettingValue`] (`CValue::Num`, never `U64`/`I64`) for `viz.shell.ui_scale`.
+pub fn ui_scale_setting_cvalue(percent: u8) -> SettingValue {
+    SettingValue(CValue::Num(f64::from(percent)))
+}
+
+/// Constructs a wire-form [`SettingValue`] for `viz.shell.reduced_motion`.
+pub fn reduced_motion_setting_cvalue(value: &str) -> SettingValue {
+    SettingValue(CValue::Str(value.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1014,6 +1058,169 @@ mod tests {
             ),
             Err(SettingsError::ScopeNotWritable(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn shell_scale_settings_declares_exact_keys_defaults_scopes_and_merges_cleanly() -> Result<(), String> {
+        let decls = shell_scale_settings();
+        assert_eq!(decls.len(), 2);
+        assert_eq!(decls[0].key, UI_SCALE_SETTING_KEY);
+        assert_eq!(decls[0].owner, "viz");
+        assert_eq!(decls[0].default, "100");
+        assert_eq!(decls[0].scopes, &[Scope::User, Scope::Machine]);
+        assert!(!decls[0].admin);
+
+        assert_eq!(decls[1].key, REDUCED_MOTION_SETTING_KEY);
+        assert_eq!(decls[1].owner, "viz");
+        assert_eq!(decls[1].default, r#""system""#);
+        assert_eq!(decls[1].scopes, &[Scope::User, Scope::Machine]);
+        assert!(!decls[1].admin);
+
+        let all = all_shell_theme_settings();
+        let keys: Vec<&str> = all.iter().map(|s| s.key).collect();
+        assert_eq!(keys, vec![REDUCED_MOTION_SETTING_KEY, THEME_SETTING_KEY, UI_SCALE_SETTING_KEY]);
+
+        assert_eq!(ui_scale_setting_cvalue(150).0, CValue::Num(150.0));
+        assert_eq!(reduced_motion_setting_cvalue("on").0, CValue::Str("on".to_string()));
+
+        // Merge with full workspace settings catalogue and verify zero collisions and schema checks.
+        let mut sources: Vec<fid_registry_build::SettingsSource> = fid_registry_build::SETTINGS_SOURCES.to_vec();
+        sources.push(fid_registry_build::SettingsSource { krate: "fid-view-cmd", settings: all_shell_theme_settings });
+        let cat = fid_registry_build::workspace_catalogue().map_err(|e| format!("catalogue: {e}"))?;
+        let reg = fid_registry_build::settings(&sources, &cat).map_err(|e| format!("registry: {e}"))?;
+        let scale_decl = reg.get(UI_SCALE_SETTING_KEY).ok_or_else(|| "missing viz.shell.ui_scale".to_string())?;
+        assert_eq!(scale_decl.default_value(), &CValue::Num(100.0));
+        let motion_decl =
+            reg.get(REDUCED_MOTION_SETTING_KEY).ok_or_else(|| "missing viz.shell.reduced_motion".to_string())?;
+        assert_eq!(motion_decl.default_value(), &CValue::Str("system".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn validate_dry_run_change_enforces_scale_and_reduced_motion_schemas_and_scopes() -> Result<(), String> {
+        let mut sources: Vec<fid_registry_build::SettingsSource> = fid_registry_build::SETTINGS_SOURCES.to_vec();
+        sources.push(fid_registry_build::SettingsSource { krate: "fid-view-cmd", settings: all_shell_theme_settings });
+        let cat = fid_registry_build::workspace_catalogue().map_err(|e| format!("catalogue: {e}"))?;
+        let registry = fid_registry_build::settings(&sources, &cat).map_err(|e| format!("registry: {e}"))?;
+
+        let base = std::env::temp_dir().join(format!("fid-view-cmd-scale-dryrun-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("user")).map_err(|e| format!("mkdir user: {e}"))?;
+        fs::create_dir_all(base.join("machine")).map_err(|e| format!("mkdir machine: {e}"))?;
+        let _guard = UnitTempDir(base.clone());
+
+        let user_path = base.join("user").join("settings.json");
+        let machine_path = base.join("machine").join("settings.json");
+        let user_store = FileStore::new(Scope::User, user_path.clone()).map_err(|e| e.to_string())?;
+        let machine_store = FileStore::new(Scope::Machine, machine_path.clone()).map_err(|e| e.to_string())?;
+        let backend =
+            FileSettingsBackend::new(registry, user_store, machine_store, Box::new(DummyJournal), Box::new(DummyLog));
+
+        let human = Caller { kind: SettingsPrincipalKind::Human, surface: Surface::Gui };
+        let agent = Caller { kind: SettingsPrincipalKind::Agent, surface: Surface::Mcp };
+
+        // All 6 valid UI scale percentages succeed in dry-run without touching disk.
+        for pct in [75u8, 100, 125, 150, 175, 200] {
+            backend
+                .dry_run_set_value(
+                    human,
+                    &SetValueParams {
+                        key: UI_SCALE_SETTING_KEY.into(),
+                        scope: Scope::User,
+                        value: ui_scale_setting_cvalue(pct),
+                    },
+                )
+                .map_err(|e| format!("valid scale {pct} failed: {e}"))?;
+        }
+        // Invalid scales (110, fractional, U64/I64 stringified wire-form, string, bool) fail with Validation.
+        for bad_val in [
+            CValue::Num(110.0),
+            CValue::Num(100.5),
+            CValue::Num(-75.0),
+            CValue::U64(100),
+            CValue::I64(100),
+            CValue::Str("100".into()),
+            CValue::Bool(true),
+            CValue::Null,
+        ] {
+            assert!(matches!(
+                backend.dry_run_set_value(
+                    human,
+                    &SetValueParams {
+                        key: UI_SCALE_SETTING_KEY.into(),
+                        scope: Scope::User,
+                        value: SettingValue(bad_val),
+                    },
+                ),
+                Err(SettingsError::Validation(_))
+            ));
+        }
+
+        // All 3 reduced-motion strings succeed; invalid strings/types fail with Validation.
+        for valid in ["on", "off", "system"] {
+            backend
+                .dry_run_set_value(
+                    human,
+                    &SetValueParams {
+                        key: REDUCED_MOTION_SETTING_KEY.into(),
+                        scope: Scope::Machine,
+                        value: reduced_motion_setting_cvalue(valid),
+                    },
+                )
+                .map_err(|e| format!("valid reduced_motion {valid} failed: {e}"))?;
+        }
+        for bad_val in [CValue::Str("auto".into()), CValue::Bool(true), CValue::Num(1.0)] {
+            assert!(matches!(
+                backend.dry_run_set_value(
+                    human,
+                    &SetValueParams {
+                        key: REDUCED_MOTION_SETTING_KEY.into(),
+                        scope: Scope::User,
+                        value: SettingValue(bad_val),
+                    },
+                ),
+                Err(SettingsError::Validation(_))
+            ));
+        }
+
+        // Project scope disallowed for human; agent refused with Policy on user & machine.
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: UI_SCALE_SETTING_KEY.into(),
+                    scope: Scope::Project,
+                    value: ui_scale_setting_cvalue(125),
+                },
+            ),
+            Err(SettingsError::ScopeNotAllowed(_))
+        ));
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: REDUCED_MOTION_SETTING_KEY.into(),
+                    scope: Scope::Project,
+                    value: reduced_motion_setting_cvalue("on"),
+                },
+            ),
+            Err(SettingsError::ScopeNotAllowed(_))
+        ));
+        for key in [UI_SCALE_SETTING_KEY, REDUCED_MOTION_SETTING_KEY] {
+            let val = if key == UI_SCALE_SETTING_KEY {
+                ui_scale_setting_cvalue(150)
+            } else {
+                reduced_motion_setting_cvalue("on")
+            };
+            assert!(matches!(
+                backend.dry_run_set_value(agent, &SetValueParams { key: key.into(), scope: Scope::User, value: val }),
+                Err(SettingsError::Policy(_))
+            ));
+        }
+
+        assert!(!user_path.exists());
+        assert!(!machine_path.exists());
         Ok(())
     }
 }

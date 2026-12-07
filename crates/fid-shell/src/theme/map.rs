@@ -337,11 +337,33 @@ pub struct MotionToken {
 
 impl MotionToken {
     /// Effective duration in milliseconds honoring reduced-motion preference (`VIZ.SHELL.THEME.SCALE`).
+    ///
+    /// Per `REQ-VIZ.SHELL.THEME.SCALE-003`, when `reduced` is `true`, every animation duration
+    /// from motion tokens is unconditionally `0` ms.
     pub const fn effective_duration_ms(&self, reduced: bool) -> u32 {
         if reduced {
-            self.reduced_duration_ms
+            0
         } else {
             self.duration_ms
+        }
+    }
+
+    /// Standard (non-reduced) animation duration as [`std::time::Duration`].
+    ///
+    /// Constructed strictly inside `theme::map` so all other `fid-shell` modules stay free of
+    /// literal duration constructors (`VIZ.SHELL.THEME.TOKENS` AC-5).
+    pub fn normal_duration(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(u64::from(self.duration_ms))
+    }
+
+    /// Effective animation duration as [`std::time::Duration`], returning
+    /// [`std::time::Duration::ZERO`] unconditionally when `reduced` is `true`
+    /// (`REQ-VIZ.SHELL.THEME.SCALE-003`).
+    pub fn effective_duration(&self, reduced: bool) -> std::time::Duration {
+        if reduced {
+            std::time::Duration::ZERO
+        } else {
+            self.normal_duration()
         }
     }
 }
@@ -686,12 +708,14 @@ impl ThemeTokens {
     }
 
     /// Effective minimum interactive hit target at `scale_pct` (`75..=200`), honoring both
-    /// `density/*.json` and `fid-northstar audit-ui`'s kiosk 44 px / desktop 24 px floors.
+    /// the active theme's `target_min_px` (`REQ-VIZ.SHELL.THEME.SCALE-002`) and
+    /// `fid-northstar audit-ui`'s kiosk 44 px / desktop 24 px floors.
     pub fn effective_target_min_px(&self, scale_pct: u16) -> f32 {
         let scale = f32::from(scale_pct) / 100.0;
         let scaled = (self.target_min_px * scale).round();
         let floor = if self.id.is_kiosk() { FLOOR_MIN_TARGET_PX } else { DESKTOP_MIN_TARGET_PX };
-        scaled.max(floor)
+        let min_logical = self.target_min_px.max(floor);
+        scaled.max(min_logical)
     }
 
     /// Minimum WCAG contrast ratio required by `fid-northstar audit-ui` for text probes on this theme.

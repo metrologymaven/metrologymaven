@@ -280,6 +280,10 @@ pub struct UiNode {
     pub border: Option<UiStyleToken>,
     pub decimal_column: Option<String>,
     pub is_viewport_slot: bool,
+    /// Enforced logical dimensions in logical pixels (`REQ-VIZ.SHELL.THEME.SCALE-002`).
+    pub logical_size: crate::theme::LogicalSize,
+    /// Physical dimensions derived from `logical_size` × OS display scale (`AC-1`).
+    pub physical_size: crate::theme::PhysicalSize,
     pub ax: AxMeta,
     pub children: Vec<UiNode>,
 }
@@ -287,18 +291,37 @@ pub struct UiNode {
 /// Toolkit-neutral declarative UI builder passed to [`PanelDecl::render`] (`NODE.md` Design).
 ///
 /// Panel crates build their chrome and data trees solely through this facade and never reference
-/// toolkit widget types or literal RGB colors.
+/// toolkit widget types or literal RGB colors. Every interactive widget created through `PanelUi`
+/// helpers enforces the active [`crate::theme::PanelScaleContext`]'s minimum logical target size
+/// (`REQ-VIZ.SHELL.THEME.SCALE-002`).
 pub struct PanelUi {
     panel_id: PanelId,
+    scale_ctx: crate::theme::PanelScaleContext,
     scopes: Vec<String>,
     stack: Vec<UiNode>,
     roots: Vec<UiNode>,
 }
 
 impl PanelUi {
-    /// Starts a fresh declarative render pass for `panel_id`.
+    /// Starts a fresh declarative render pass for `panel_id` with default scale context.
     pub fn new(panel_id: PanelId) -> Self {
-        Self { panel_id, scopes: Vec::new(), stack: Vec::new(), roots: Vec::new() }
+        Self::with_scale_context(panel_id, crate::theme::PanelScaleContext::default())
+    }
+
+    /// Starts a fresh declarative render pass for `panel_id` using an explicit
+    /// [`crate::theme::PanelScaleContext`] (`REQ-VIZ.SHELL.THEME.SCALE-002`, `AC-1`, `AC-4`).
+    pub fn with_scale_context(panel_id: PanelId, scale_ctx: crate::theme::PanelScaleContext) -> Self {
+        Self { panel_id, scale_ctx, scopes: Vec::new(), stack: Vec::new(), roots: Vec::new() }
+    }
+
+    /// Active [`crate::theme::PanelScaleContext`] governing target floors, scaling, and motion.
+    pub const fn scale_context(&self) -> crate::theme::PanelScaleContext {
+        self.scale_ctx
+    }
+
+    /// Active [`crate::theme::MotionPolicy`] propagated to animation consumers (`REQ-003`).
+    pub const fn motion_policy(&self) -> crate::theme::MotionPolicy {
+        self.scale_ctx.motion
     }
 
     /// The owning panel's stable [`PanelId`].
@@ -347,15 +370,33 @@ impl PanelUi {
         }
     }
 
+    fn text_intrinsic_width(&self, text: &str) -> f64 {
+        let char_adv = (self.scale_ctx.body_font_size_px * 0.6).max(6.0);
+        (text.chars().count() as f64) * char_adv + self.scale_ctx.space_inset_md_px * 2.0
+    }
+
+    fn nominal_interactive_row_size(&self, label: &str) -> crate::theme::LogicalSize {
+        let min_t = self.scale_ctx.min_target_logical_px;
+        let w = self.text_intrinsic_width(label).max(min_t);
+        let h = (self.scale_ctx.body_font_size_px + self.scale_ctx.space_gap_sm_px * 2.0).max(min_t);
+        crate::theme::LogicalSize::new(w, h)
+    }
+
     /// Emits a panel heading.
     pub fn heading(&mut self, key: &str, text: &str, message_id: Option<MessageId>) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let clean = sanitize_untrusted_text(text);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean),
+            (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
             role: UiRole::Heading,
-            label: sanitize_untrusted_text(text),
+            label: clean,
             interactive: false,
             keyboard_focusable: false,
             state_summary: "heading".to_string(),
@@ -364,6 +405,8 @@ impl PanelUi {
             border: None,
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta { message_id, ..AxMeta::default() },
             children: Vec::new(),
         });
@@ -373,11 +416,17 @@ impl PanelUi {
     pub fn text(&mut self, key: &str, text: &str, fg: UiStyleToken, bg: UiStyleToken) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let clean = sanitize_untrusted_text(text);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean),
+            (self.scale_ctx.body_font_size_px + 4.0).max(12.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
             role: UiRole::StaticText,
-            label: sanitize_untrusted_text(text),
+            label: clean,
             interactive: false,
             keyboard_focusable: false,
             state_summary: "text".to_string(),
@@ -386,6 +435,8 @@ impl PanelUi {
             border: None,
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         });
@@ -396,6 +447,11 @@ impl PanelUi {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
         let combined = format!("{} {}", sanitize_untrusted_text(glyph), sanitize_untrusted_text(text));
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&combined),
+            (self.scale_ctx.body_font_size_px + 6.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
@@ -409,16 +465,34 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         });
     }
 
-    /// Emits a keyboard-focusable action button optionally bound to a registry [`CommandId`].
+    /// Emits a keyboard-focusable action button optionally bound to a registry [`CommandId`],
+    /// enforcing the active theme's minimum interactive target size (`REQ-002`).
     pub fn button(&mut self, key: &str, label: &str, command: Option<CommandId>, state: &str) {
+        let nominal = self.nominal_interactive_row_size(label);
+        self.button_sized(key, label, command, state, nominal);
+    }
+
+    /// Emits a keyboard-focusable action button with explicit nominal `requested` dimensions,
+    /// enforcing the active theme's minimum interactive target size at every scale (`REQ-002`, `AC-1`, `AC-4`).
+    pub fn button_sized(
+        &mut self,
+        key: &str,
+        label: &str,
+        command: Option<CommandId>,
+        state: &str,
+        requested: crate::theme::LogicalSize,
+    ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
         let state_summary = non_empty_state(state, "enabled");
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(requested);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
@@ -432,16 +506,26 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta { command, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
-    /// Emits an external 3D viewport canvas slot (`ExternalViewportSurface`).
+    /// Emits an external 3D viewport canvas slot (`ExternalViewportSurface`), enforcing the active
+    /// theme's minimum interactive target size (`REQ-002`).
     pub fn viewport_slot(&mut self, key: &str, label: &str, state: &str) {
+        self.viewport_slot_sized(key, label, state, crate::theme::LogicalSize::new(320.0, 220.0));
+    }
+
+    /// Emits an external 3D viewport canvas slot with explicit nominal `requested` dimensions,
+    /// enforcing the active theme's minimum interactive target size (`REQ-002`).
+    pub fn viewport_slot_sized(&mut self, key: &str, label: &str, state: &str, requested: crate::theme::LogicalSize) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
         let state_summary = non_empty_state(state, "ready");
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(requested);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
@@ -455,6 +539,8 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderStrong),
             decimal_column: None,
             is_viewport_slot: true,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         });
@@ -464,6 +550,8 @@ impl PanelUi {
     pub fn tree(&mut self, key: &str, name: &str, state: &str, body: impl FnOnce(&mut PanelUi)) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let (logical_size, physical_size) =
+            self.scale_ctx.scale_non_interactive_size(crate::theme::LogicalSize::new(240.0, 160.0));
         let container = UiNode {
             widget_id,
             parent_id,
@@ -477,17 +565,35 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         };
         self.with_container(container, body);
     }
 
-    /// Emits one selectable `TreeItem` row inside a [`Self::tree`] container.
+    /// Emits one selectable `TreeItem` row inside a [`Self::tree`] container, enforcing the active
+    /// theme's minimum interactive target size (`REQ-002`, `AC-4`).
     pub fn tree_item(&mut self, key: &str, name: &str, state: &str, selected: bool) {
+        let nominal = self.nominal_interactive_row_size(name);
+        self.tree_item_sized(key, name, state, selected, nominal);
+    }
+
+    /// Emits one selectable `TreeItem` row with explicit nominal `requested` dimensions,
+    /// enforcing the active theme's minimum interactive target size (`REQ-002`, `AC-4`).
+    pub fn tree_item_sized(
+        &mut self,
+        key: &str,
+        name: &str,
+        state: &str,
+        selected: bool,
+        requested: crate::theme::LogicalSize,
+    ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
         let fallback = if selected { "selected" } else { "unselected" };
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(requested);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
@@ -501,6 +607,8 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         });
@@ -510,6 +618,8 @@ impl PanelUi {
     pub fn table(&mut self, key: &str, name: &str, state: &str, body: impl FnOnce(&mut PanelUi)) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let (logical_size, physical_size) =
+            self.scale_ctx.scale_non_interactive_size(crate::theme::LogicalSize::new(360.0, 160.0));
         let container = UiNode {
             widget_id,
             parent_id,
@@ -523,6 +633,8 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         };
@@ -533,11 +645,17 @@ impl PanelUi {
     pub fn column_header(&mut self, key: &str, name: &str, state: &str) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let clean = sanitize_untrusted_text(name);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean),
+            (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
             role: UiRole::ColumnHeader,
-            label: sanitize_untrusted_text(name),
+            label: clean,
             interactive: false,
             keyboard_focusable: false,
             state_summary: non_empty_state(state, "column-header"),
@@ -546,6 +664,8 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         });
@@ -555,11 +675,17 @@ impl PanelUi {
     pub fn row_header(&mut self, key: &str, name: &str, state: &str) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let clean = sanitize_untrusted_text(name);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean),
+            (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
             role: UiRole::RowHeader,
-            label: sanitize_untrusted_text(name),
+            label: clean,
             interactive: false,
             keyboard_focusable: false,
             state_summary: non_empty_state(state, "row-header"),
@@ -568,6 +694,8 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: None,
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         });
@@ -578,11 +706,17 @@ impl PanelUi {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
         let fg = if decimal_column.is_some() { UiStyleToken::TextValueMeasured } else { UiStyleToken::TextPrimary };
+        let clean = sanitize_untrusted_text(text);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean),
+            (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
             role: UiRole::Cell,
-            label: sanitize_untrusted_text(text),
+            label: clean,
             interactive: false,
             keyboard_focusable: false,
             state_summary: non_empty_state(state, "cell"),
@@ -591,6 +725,8 @@ impl PanelUi {
             border: Some(UiStyleToken::BorderSubtle),
             decimal_column: decimal_column.map(str::to_string),
             is_viewport_slot: false,
+            logical_size,
+            physical_size,
             ax: AxMeta::default(),
             children: Vec::new(),
         });
@@ -600,6 +736,39 @@ impl PanelUi {
     pub fn finish(self) -> Vec<UiNode> {
         self.roots
     }
+}
+
+/// Collects every interactive [`UiNode`] in deterministic pre-order traversal across `roots`
+/// and all nested children (`AC-4`, `VIZ.SHELL.THEME.CHECK`).
+pub fn collect_interactive_nodes(roots: &[UiNode]) -> Vec<&UiNode> {
+    fn walk<'a>(nodes: &'a [UiNode], out: &mut Vec<&'a UiNode>) {
+        for node in nodes {
+            if node.interactive {
+                out.push(node);
+            }
+            walk(&node.children, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(roots, &mut out);
+    out
+}
+
+/// Verifies that every interactive node in `roots` meets `min_target_logical_px` in both width
+/// and height, returning all violating nodes in deterministic pre-order (`REQ-002`, `AC-4`).
+pub fn verify_interactive_targets(
+    roots: &[UiNode],
+    min_target_logical_px: f64,
+) -> Vec<crate::theme::TargetSizeViolation> {
+    collect_interactive_nodes(roots)
+        .into_iter()
+        .filter(|node| !node.logical_size.is_at_least(min_target_logical_px))
+        .map(|node| crate::theme::TargetSizeViolation {
+            widget_id: node.widget_id.clone(),
+            logical_size: node.logical_size,
+            min_target_logical_px,
+        })
+        .collect()
 }
 
 fn sanitize_key(raw: &str) -> String {
