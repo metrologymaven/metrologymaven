@@ -51,21 +51,26 @@ pub use dock::{
     WindowId, WindowRect, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT,
 };
 pub use error::{DockError, ShellError, ThemeTokenError};
-pub use export::{export_audit_matrix, ExportSummary, MATRIX_SCALES_PCT};
+pub use export::{export_audit_matrix, export_audit_matrix_for_scales, ExportSummary, MATRIX_SCALES_PCT};
 pub use focus::{
     ContextAction, ContextActionStrip, DepGraphLens, DepLensEdge, DepLensNode, DepStage, FocusModeState, HudChip,
     SHOW_DEPENDENCIES_CMD,
 };
 pub use panel::{
-    sanitize_untrusted_text, AxMeta, DockArea, MessageId, PanelDecl, PanelId, PanelMeta, PanelUi, UiNode, UiRole,
-    UiStyleToken,
+    collect_interactive_nodes, sanitize_untrusted_text, verify_interactive_targets, AxMeta, DockArea, MessageId,
+    PanelDecl, PanelId, PanelMeta, PanelUi, UiNode, UiRole, UiStyleToken,
 };
 pub use theme::{
-    decode_logo_bytes, decode_logo_file, to_toolkit_visuals, DecodedLogo, DensityMode, ElevationToken, LogoAsset,
-    LogoFormat, MotionToken, PackageLockedStatusGuard, PanelStyle, RawSkin, Rgb8, Rgba, Skin, SkinValue, StatusCue,
-    StatusCvdPairSpec, StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot,
-    ThemeDiagnostic, ThemeId, ThemeRuntime, ThemeSetting, ThemeTokens, TokenBundle, TokenName, TokenPackage,
-    ToolkitVisuals, TypeToken, ViewportPalette, MAX_LOGO_BYTES,
+    decode_logo_bytes, decode_logo_file, sanitize_non_negative_px, theme_min_target_logical_px, to_toolkit_visuals,
+    CameraFitTransition, DecodedLogo, DensityMode, EffectiveScale, ElevationToken, FixedDisplayProbe,
+    HeadlessDisplayProbe, LogicalSize, LogoAsset, LogoFormat, MotionPolicy, MotionToken, OsScaleFactor,
+    PackageLockedStatusGuard, PanelScaleContext, PanelStyle, PanelTransition, PhysicalSize, RawSkin,
+    ReducedMotionSetting, Rgb8, Rgba, Skin, SkinValue, StatusCue, StatusCvdPairSpec, StatusGuardViolation,
+    StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot, SystemDisplayPrefs, SystemDisplayProbe,
+    TargetSizeViolation, ThemeDiagnostic, ThemeId, ThemeRuntime, ThemeSetting, ThemeTokens, TokenBundle, TokenName,
+    TokenPackage, ToolkitVisuals, TypeToken, UiScale, ViewportPalette, MAX_CAMERA_FIT_DURATION_MS, MAX_LOGICAL_DIM_PX,
+    MAX_LOGO_BYTES, MAX_OS_SCALE_FACTOR, MAX_PHYSICAL_DIM_PX, MIN_OS_SCALE_FACTOR, MOTION_FEEDBACK_PRESS,
+    MOTION_FEEDBACK_TOAST, MOTION_PANEL_CLOSE, MOTION_PANEL_OPEN,
 };
 pub use viewport::{
     sample_scene_digest, CameraInputTarget, CameraState, ExternalViewportSurface, FidRenderViewport,

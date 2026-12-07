@@ -568,6 +568,43 @@ impl DockHost {
         Ok(ui.finish())
     }
 
+    /// Invokes a registered panel's toolkit-neutral [`PanelUi`] render callback under an explicit
+    /// [`crate::theme::PanelScaleContext`] (`REQ-VIZ.SHELL.THEME.SCALE-002`, `AC-1`, `AC-4`).
+    pub fn render_panel_with_scale(
+        &mut self,
+        id: &PanelId,
+        ctx: crate::theme::PanelScaleContext,
+    ) -> Result<Vec<UiNode>, DockError> {
+        let Some(panel) = self.panels.get_mut(id) else {
+            return Err(DockError::UnknownPanel(id.clone()));
+        };
+        let mut ui = PanelUi::with_scale_context(id.clone(), ctx);
+        (panel.render)(&mut ui);
+        Ok(ui.finish())
+    }
+
+    /// Shows and focuses a registered panel while constructing its deterministic
+    /// [`crate::theme::PanelTransition`] under `policy` (`REQ-VIZ.SHELL.THEME.SCALE-003`, `AC-3`).
+    ///
+    /// Fails atomically if `id` is unregistered or `tokens` lacks `motion.panel.open`.
+    pub fn show_with_motion(
+        &mut self,
+        id: &PanelId,
+        tokens: &crate::theme::ThemeTokens,
+        policy: crate::theme::MotionPolicy,
+    ) -> Result<crate::theme::PanelTransition, DockError> {
+        self.require_registered(id)?;
+        let transition = crate::theme::PanelTransition::panel_open(tokens, policy).ok_or_else(|| {
+            DockError::InvalidDockOperation(format!(
+                "theme {} missing required motion token {}",
+                tokens.id.as_str(),
+                crate::theme::MOTION_PANEL_OPEN
+            ))
+        })?;
+        self.show(id)?;
+        Ok(transition)
+    }
+
     /// Sets hosted menu-bar entries.
     pub fn set_menu_bar(&mut self, entries: Vec<MenuEntry>) {
         self.menu_bar = entries;

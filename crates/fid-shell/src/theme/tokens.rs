@@ -12,6 +12,10 @@ use crate::theme::map::{
     to_toolkit_visuals, DensityMode, ElevationToken, MotionToken, Rgb8, Rgba, StatusCue, StatusCvdPairSpec, ThemeId,
     ThemeTokens, TokenBundle, TokenName, ToolkitVisuals, TypeToken, ViewportPalette, BUNDLED_TOKEN_FILES,
 };
+use crate::theme::scale::{
+    EffectiveScale, MotionPolicy, OsScaleFactor, PanelScaleContext, PanelTransition, ReducedMotionSetting,
+    SystemDisplayProbe, UiScale,
+};
 use fid_canon::CValue;
 use fid_design_pkg::{
     tokens as dtcg, Code, Package, FORMAT_ID, MAX_ALIAS_DEPTH, MAX_FILE_BYTES, MAX_JSON_DEPTH, TOKEN_FORMAT_ID,
@@ -908,11 +912,14 @@ pub struct Skin {
 
 // ------------------------------------------------------------------ ThemeRuntime
 
-/// Live runtime theme & skin state machine driven strictly through `viz.shell.theme` and
-/// `ShellBus` (`REQ-002`, `REQ-003`, `REQ-004`, `AC-1`..`AC-4`).
+/// Live runtime theme, UI scale, reduced-motion, and skin state machine driven strictly through
+/// `viz.shell.theme`, `viz.shell.ui_scale`, `viz.shell.reduced_motion`, and `ShellBus`
+/// (`VIZ.SHELL.THEME.TOKENS` `REQ-002`..`REQ-004`, `VIZ.SHELL.THEME.SCALE` `REQ-001`..`REQ-004`).
 ///
-/// Theme switches update `resolved_themes` and `theme_epoch` immediately (within 1 frame) without
-/// mutating `DockHost`, camera state, or `ViewportCacheState`.
+/// Setting commits update active state and monotonic epochs immediately (within 1 frame) without
+/// mutating `DockHost`, camera state, or `ViewportCacheState`. Changes to `viz.shell.theme`,
+/// `viz.shell.ui_scale`, and `viz.shell.reduced_motion` go **exclusively** through
+/// `settings.set_value@1` (zero direct bypass setters).
 #[derive(Debug, Clone)]
 pub struct ThemeRuntime {
     package: TokenPackage,
@@ -924,6 +931,13 @@ pub struct ThemeRuntime {
     active_skin: Option<Skin>,
     resolved_themes: BTreeMap<ThemeId, ThemeTokens>,
     theme_epoch: u64,
+    ui_scale: UiScale,
+    os_scale_factor: OsScaleFactor,
+    reduced_motion_setting: ReducedMotionSetting,
+    os_reduced_motion: bool,
+    scale_epoch: u64,
+    motion_epoch: u64,
+    render_epoch: u64,
 }
 
 impl ThemeRuntime {
@@ -974,16 +988,21 @@ impl ThemeRuntime {
             active_skin: None,
             resolved_themes,
             theme_epoch: 1,
+            ui_scale: UiScale::default(),
+            os_scale_factor: OsScaleFactor::default(),
+            reduced_motion_setting: ReducedMotionSetting::default(),
+            os_reduced_motion: false,
+            scale_epoch: 1,
+            motion_epoch: 1,
+            render_epoch: 1,
         }
     }
 
-    /// Reads `viz.shell.theme` strictly via `ShellBus::query("settings.list_values@1", ...)` (`R0`),
-    /// updating the active theme within 1 frame if the effective setting changed (`REQ-003`).
-    pub fn sync_from_bus(&mut self, bus: &mut ShellBus) -> Result<bool, ThemeTokenError> {
+    fn query_settings_rows(bus: &mut ShellBus, prefix: &str) -> Result<Vec<CValue>, ThemeTokenError> {
         let cmd = CommandId::parse(SETTINGS_LIST_VALUES_CMD)
             .map_err(|e| ThemeTokenError::SettingError(format!("invalid command id: {e}")))?;
         let mut params = BTreeMap::new();
-        params.insert("prefix".to_string(), CValue::Str(ThemeSetting::KEY.to_string()));
+        params.insert("prefix".to_string(), CValue::Str(prefix.to_string()));
         let env = bus
             .query(cmd, CValue::Obj(params))
             .map_err(|e| ThemeTokenError::SettingError(format!("bus query failed: {e}")))?;
@@ -998,22 +1017,140 @@ impl ThemeRuntime {
                 "settings.list_values@1 did not return an array result".to_string(),
             ));
         };
+        Ok(rows)
+    }
+
+    fn query_single_setting_value(bus: &mut ShellBus, key: &str) -> Result<CValue, ThemeTokenError> {
+        let rows = Self::query_settings_rows(bus, key)?;
         for row in rows {
             if let CValue::Obj(obj) = row {
-                if obj.get("key") == Some(&CValue::Str(ThemeSetting::KEY.to_string())) {
+                if obj.get("key") == Some(&CValue::Str(key.to_string())) {
                     let Some(val) = obj.get("value") else {
                         return Err(ThemeTokenError::SettingError(
                             "settings.list_values@1 row missing `value`".to_string(),
                         ));
                     };
-                    return self.apply_committed_setting(ThemeSetting::KEY, val);
+                    return Ok(val.clone());
                 }
             }
         }
-        Err(ThemeTokenError::SettingError(format!(
-            "setting {} not found in settings.list_values@1 result",
-            ThemeSetting::KEY
-        )))
+        Err(ThemeTokenError::SettingError(format!("setting {key} not found in settings.list_values@1 result")))
+    }
+
+    /// Reads `viz.shell.theme` strictly via `ShellBus::query("settings.list_values@1", ...)` (`R0`),
+    /// updating the active theme within 1 frame if the effective setting changed (`REQ-003`).
+    pub fn sync_from_bus(&mut self, bus: &mut ShellBus) -> Result<bool, ThemeTokenError> {
+        let val = Self::query_single_setting_value(bus, ThemeSetting::KEY)?;
+        self.apply_committed_setting(ThemeSetting::KEY, &val)
+    }
+
+    /// Reads `viz.shell.ui_scale` strictly via `ShellBus::query("settings.list_values@1", ...)` (`R0`),
+    /// updating [`Self::ui_scale`] and [`Self::scale_epoch`] within 1 frame if changed
+    /// (`REQ-VIZ.SHELL.THEME.SCALE-001`).
+    pub fn sync_scale_from_bus(&mut self, bus: &mut ShellBus) -> Result<bool, ThemeTokenError> {
+        let val = Self::query_single_setting_value(bus, UiScale::KEY)?;
+        self.apply_committed_setting(UiScale::KEY, &val)
+    }
+
+    /// Reads `viz.shell.reduced_motion` strictly via `ShellBus::query("settings.list_values@1", ...)` (`R0`),
+    /// updating [`Self::reduced_motion_setting`] and [`Self::motion_epoch`] within 1 frame if changed
+    /// (`REQ-VIZ.SHELL.THEME.SCALE-003`).
+    pub fn sync_reduced_motion_from_bus(&mut self, bus: &mut ShellBus) -> Result<bool, ThemeTokenError> {
+        let val = Self::query_single_setting_value(bus, ReducedMotionSetting::KEY)?;
+        self.apply_committed_setting(ReducedMotionSetting::KEY, &val)
+    }
+
+    /// Transactionally reads all present `viz.shell.*` settings (`viz.shell.theme`,
+    /// `viz.shell.ui_scale`, `viz.shell.reduced_motion`) via `settings.list_values@1` (`R0`).
+    ///
+    /// Parses and validates every present setting **before** mutating `self`; on any malformed
+    /// row or bus error, all active settings and epochs remain 100% unchanged. Bumps each changed
+    /// domain epoch and `render_epoch` at most once per call.
+    pub fn sync_all_settings_from_bus(&mut self, bus: &mut ShellBus) -> Result<bool, ThemeTokenError> {
+        let rows = Self::query_settings_rows(bus, "viz.shell.")?;
+        let mut next_theme: Option<ThemeSetting> = None;
+        let mut next_scale: Option<UiScale> = None;
+        let mut next_motion: Option<ReducedMotionSetting> = None;
+
+        for row in rows {
+            if let CValue::Obj(obj) = row {
+                let Some(CValue::Str(key)) = obj.get("key") else {
+                    continue;
+                };
+                match key.as_str() {
+                    ThemeSetting::KEY => {
+                        let Some(val) = obj.get("value") else {
+                            return Err(ThemeTokenError::SettingError(format!(
+                                "settings.list_values@1 row for {} missing `value`",
+                                ThemeSetting::KEY
+                            )));
+                        };
+                        let CValue::Str(raw) = val else {
+                            return Err(ThemeTokenError::SettingError(format!(
+                                "setting {} value must be a JSON string",
+                                ThemeSetting::KEY
+                            )));
+                        };
+                        next_theme = Some(ThemeSetting::parse(raw)?);
+                    }
+                    UiScale::KEY => {
+                        let Some(val) = obj.get("value") else {
+                            return Err(ThemeTokenError::SettingError(format!(
+                                "settings.list_values@1 row for {} missing `value`",
+                                UiScale::KEY
+                            )));
+                        };
+                        next_scale = Some(UiScale::from_cvalue(val)?);
+                    }
+                    ReducedMotionSetting::KEY => {
+                        let Some(val) = obj.get("value") else {
+                            return Err(ThemeTokenError::SettingError(format!(
+                                "settings.list_values@1 row for {} missing `value`",
+                                ReducedMotionSetting::KEY
+                            )));
+                        };
+                        next_motion = Some(ReducedMotionSetting::from_cvalue(val)?);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut theme_changed = false;
+        let mut scale_changed = false;
+        let mut motion_changed = false;
+
+        if let Some(parsed) = next_theme {
+            let prev_theme = self.active_theme();
+            let setting_changed = self.setting != parsed;
+            self.setting = parsed;
+            if setting_changed || self.active_theme() != prev_theme {
+                self.theme_epoch = self.theme_epoch.saturating_add(1);
+                theme_changed = true;
+            }
+        }
+        if let Some(parsed) = next_scale {
+            if self.ui_scale != parsed {
+                self.ui_scale = parsed;
+                self.scale_epoch = self.scale_epoch.saturating_add(1);
+                scale_changed = true;
+            }
+        }
+        if let Some(parsed) = next_motion {
+            let prev_policy = self.motion_policy();
+            let setting_changed = self.reduced_motion_setting != parsed;
+            self.reduced_motion_setting = parsed;
+            if setting_changed || self.motion_policy() != prev_policy {
+                self.motion_epoch = self.motion_epoch.saturating_add(1);
+                motion_changed = true;
+            }
+        }
+
+        let any_changed = theme_changed || scale_changed || motion_changed;
+        if any_changed {
+            self.render_epoch = self.render_epoch.saturating_add(1);
+        }
+        Ok(any_changed)
     }
 
     /// Changes `viz.shell.theme` **exclusively** through `ShellBus::submit("settings.set_value@1", ...)`
@@ -1046,26 +1183,106 @@ impl ThemeRuntime {
         Ok(env)
     }
 
-    /// Applies an already-committed setting event (`settings.set_value@1`) within 1 frame (`REQ-003`).
-    pub fn apply_committed_setting(&mut self, key: &str, value: &CValue) -> Result<bool, ThemeTokenError> {
-        if key != ThemeSetting::KEY {
-            return Ok(false);
+    /// Changes `viz.shell.ui_scale` **exclusively** through `ShellBus::submit("settings.set_value@1", ...)`
+    /// (`W2`, `REQ-VIZ.SHELL.THEME.SCALE-001`, `REQ-VIZ.SHELL.THEME.SCALE-004`).
+    ///
+    /// Encodes `scale` as wire-form JSON integer [`CValue::Num`] and reconciles via
+    /// [`Self::sync_scale_from_bus`] on `Outcome::Committed` so `User > Machine` scope precedence
+    /// never drifts or bumps `scale_epoch` spuriously on shadowed writes.
+    pub fn set_ui_scale_via_bus(
+        &mut self,
+        bus: &mut ShellBus,
+        scope: &str,
+        scale: UiScale,
+    ) -> Result<Envelope, ThemeTokenError> {
+        let cmd = CommandId::parse(SETTINGS_SET_VALUE_CMD)
+            .map_err(|e| ThemeTokenError::SettingError(format!("invalid command id: {e}")))?;
+        let mut params = BTreeMap::new();
+        params.insert("key".to_string(), CValue::Str(UiScale::KEY.to_string()));
+        params.insert("scope".to_string(), CValue::Str(scope.to_string()));
+        params.insert("value".to_string(), scale.to_cvalue());
+
+        let env = bus.submit(cmd, CValue::Obj(params));
+        if env.outcome == Outcome::Committed {
+            let _ = self.sync_scale_from_bus(bus)?;
         }
-        let CValue::Str(raw) = value else {
-            return Err(ThemeTokenError::SettingError(format!(
-                "setting {} value must be a JSON string",
-                ThemeSetting::KEY
-            )));
-        };
-        let parsed = ThemeSetting::parse(raw)?;
-        let prev_theme = self.active_theme();
-        let changed = self.setting != parsed;
-        self.setting = parsed;
-        if changed || self.active_theme() != prev_theme {
-            self.theme_epoch = self.theme_epoch.saturating_add(1);
-            Ok(true)
-        } else {
-            Ok(false)
+        Ok(env)
+    }
+
+    /// Changes `viz.shell.reduced_motion` **exclusively** through
+    /// `ShellBus::submit("settings.set_value@1", ...)` (`W2`, `REQ-VIZ.SHELL.THEME.SCALE-003`,
+    /// `REQ-VIZ.SHELL.THEME.SCALE-004`).
+    ///
+    /// Reconciles via [`Self::sync_reduced_motion_from_bus`] on `Outcome::Committed` so
+    /// `User > Machine` scope precedence is always respected without spurious epoch bumps.
+    pub fn set_reduced_motion_via_bus(
+        &mut self,
+        bus: &mut ShellBus,
+        scope: &str,
+        setting: ReducedMotionSetting,
+    ) -> Result<Envelope, ThemeTokenError> {
+        let cmd = CommandId::parse(SETTINGS_SET_VALUE_CMD)
+            .map_err(|e| ThemeTokenError::SettingError(format!("invalid command id: {e}")))?;
+        let mut params = BTreeMap::new();
+        params.insert("key".to_string(), CValue::Str(ReducedMotionSetting::KEY.to_string()));
+        params.insert("scope".to_string(), CValue::Str(scope.to_string()));
+        params.insert("value".to_string(), setting.to_cvalue());
+
+        let env = bus.submit(cmd, CValue::Obj(params));
+        if env.outcome == Outcome::Committed {
+            let _ = self.sync_reduced_motion_from_bus(bus)?;
+        }
+        Ok(env)
+    }
+
+    /// Applies an already-committed setting event (`settings.set_value@1`) for `viz.shell.theme`,
+    /// `viz.shell.ui_scale`, or `viz.shell.reduced_motion` within 1 frame.
+    pub fn apply_committed_setting(&mut self, key: &str, value: &CValue) -> Result<bool, ThemeTokenError> {
+        match key {
+            ThemeSetting::KEY => {
+                let CValue::Str(raw) = value else {
+                    return Err(ThemeTokenError::SettingError(format!(
+                        "setting {} value must be a JSON string",
+                        ThemeSetting::KEY
+                    )));
+                };
+                let parsed = ThemeSetting::parse(raw)?;
+                let prev_theme = self.active_theme();
+                let changed = self.setting != parsed;
+                self.setting = parsed;
+                if changed || self.active_theme() != prev_theme {
+                    self.theme_epoch = self.theme_epoch.saturating_add(1);
+                    self.render_epoch = self.render_epoch.saturating_add(1);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            UiScale::KEY => {
+                let parsed = UiScale::from_cvalue(value)?;
+                if self.ui_scale != parsed {
+                    self.ui_scale = parsed;
+                    self.scale_epoch = self.scale_epoch.saturating_add(1);
+                    self.render_epoch = self.render_epoch.saturating_add(1);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            ReducedMotionSetting::KEY => {
+                let parsed = ReducedMotionSetting::from_cvalue(value)?;
+                let prev_policy = self.motion_policy();
+                let changed = self.reduced_motion_setting != parsed;
+                self.reduced_motion_setting = parsed;
+                if changed || self.motion_policy() != prev_policy {
+                    self.motion_epoch = self.motion_epoch.saturating_add(1);
+                    self.render_epoch = self.render_epoch.saturating_add(1);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            _ => Ok(false),
         }
     }
 
@@ -1075,6 +1292,55 @@ impl ThemeRuntime {
         self.os_preference = os_preference;
         if self.active_theme() != prev {
             self.theme_epoch = self.theme_epoch.saturating_add(1);
+            self.render_epoch = self.render_epoch.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates the injected OS display scale factor (e.g. from window DPI change events).
+    pub fn set_os_scale_factor(&mut self, os_scale_factor: OsScaleFactor) -> bool {
+        if self.os_scale_factor != os_scale_factor {
+            self.os_scale_factor = os_scale_factor;
+            self.scale_epoch = self.scale_epoch.saturating_add(1);
+            self.render_epoch = self.render_epoch.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates the injected OS reduced-motion preference used when
+    /// `viz.shell.reduced_motion == "system"`.
+    pub fn set_os_reduced_motion(&mut self, os_reduced_motion: bool) -> bool {
+        let prev = self.motion_policy();
+        self.os_reduced_motion = os_reduced_motion;
+        if self.motion_policy() != prev {
+            self.motion_epoch = self.motion_epoch.saturating_add(1);
+            self.render_epoch = self.render_epoch.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Refreshes OS display scale factor and OS reduced-motion preference atomically from `probe`.
+    pub fn refresh_display_prefs_from_probe(&mut self, probe: &dyn SystemDisplayProbe) -> bool {
+        let prefs = probe.display_prefs();
+        let scale_changed = self.os_scale_factor != prefs.os_scale_factor;
+        let prev_motion = self.motion_policy();
+        self.os_scale_factor = prefs.os_scale_factor;
+        self.os_reduced_motion = prefs.os_reduced_motion;
+        let motion_changed = self.motion_policy() != prev_motion;
+        if scale_changed {
+            self.scale_epoch = self.scale_epoch.saturating_add(1);
+        }
+        if motion_changed {
+            self.motion_epoch = self.motion_epoch.saturating_add(1);
+        }
+        if scale_changed || motion_changed {
+            self.render_epoch = self.render_epoch.saturating_add(1);
             true
         } else {
             false
@@ -1093,6 +1359,7 @@ impl ThemeRuntime {
         }
         self.resolved_themes = next;
         self.theme_epoch = self.theme_epoch.saturating_add(1);
+        self.render_epoch = self.render_epoch.saturating_add(1);
     }
 
     /// Transactionally validates and applies a white-label skin limited strictly to brand-tier
@@ -1265,6 +1532,7 @@ impl ThemeRuntime {
         self.resolved_themes = next_themes;
         self.active_skin = Some(validated_skin);
         self.theme_epoch = self.theme_epoch.saturating_add(1);
+        self.render_epoch = self.render_epoch.saturating_add(1);
         Ok(())
     }
 
@@ -1274,6 +1542,7 @@ impl ThemeRuntime {
             self.active_skin = None;
             self.resolved_themes = self.package.themes_for_density(self.density);
             self.theme_epoch = self.theme_epoch.saturating_add(1);
+            self.render_epoch = self.render_epoch.saturating_add(1);
         }
     }
 
@@ -1320,6 +1589,73 @@ impl ThemeRuntime {
     /// Monotonically increasing epoch bumped on every committed theme, density, or skin change.
     pub const fn theme_epoch(&self) -> u64 {
         self.theme_epoch
+    }
+
+    /// Current `viz.shell.ui_scale` setting (`REQ-VIZ.SHELL.THEME.SCALE-001`).
+    pub const fn ui_scale(&self) -> UiScale {
+        self.ui_scale
+    }
+
+    /// Current OS display scale factor (`AC-1`).
+    pub const fn os_scale_factor(&self) -> OsScaleFactor {
+        self.os_scale_factor
+    }
+
+    /// Effective combined display scale (`os_scale_factor × ui_scale`, `AC-1`).
+    pub const fn effective_scale(&self) -> EffectiveScale {
+        EffectiveScale::new(self.os_scale_factor, self.ui_scale)
+    }
+
+    /// Current `viz.shell.reduced_motion` setting (`REQ-VIZ.SHELL.THEME.SCALE-003`).
+    pub const fn reduced_motion_setting(&self) -> ReducedMotionSetting {
+        self.reduced_motion_setting
+    }
+
+    /// Current OS reduced-motion preference (`REQ-VIZ.SHELL.THEME.SCALE-003`).
+    pub const fn os_reduced_motion(&self) -> bool {
+        self.os_reduced_motion
+    }
+
+    /// Effective [`MotionPolicy`] published to animation consumers (`REQ-003`, `AC-3`).
+    pub const fn motion_policy(&self) -> MotionPolicy {
+        self.reduced_motion_setting.resolve(self.os_reduced_motion)
+    }
+
+    /// Monotonically increasing epoch bumped on every committed UI scale or OS scale change.
+    pub const fn scale_epoch(&self) -> u64 {
+        self.scale_epoch
+    }
+
+    /// Monotonically increasing epoch bumped on every effective reduced-motion change.
+    pub const fn motion_epoch(&self) -> u64 {
+        self.motion_epoch
+    }
+
+    /// Unified monotonically increasing render epoch bumped on any theme, scale, or motion change.
+    pub const fn render_epoch(&self) -> u64 {
+        self.render_epoch
+    }
+
+    /// Constructs the active [`PanelScaleContext`] for [`crate::panel::PanelUi`] rendering.
+    pub fn panel_scale_context(&self) -> Option<PanelScaleContext> {
+        self.active_tokens()
+            .map(|tok| PanelScaleContext::from_tokens(tok, self.effective_scale(), self.motion_policy()))
+    }
+
+    /// Resolves the effective animation duration in milliseconds for `token_name` under the active
+    /// theme and [`MotionPolicy`] (`0` whenever reduced motion is effectively on).
+    pub fn motion_duration_ms(&self, token_name: &str) -> Option<u32> {
+        self.active_tokens().and_then(|tok| self.motion_policy().token_duration_ms(tok, token_name))
+    }
+
+    /// Creates a panel-open [`PanelTransition`] using the active theme and [`MotionPolicy`] (`AC-3`).
+    pub fn open_panel_transition(&self) -> Option<PanelTransition> {
+        self.active_tokens().and_then(|tok| PanelTransition::panel_open(tok, self.motion_policy()))
+    }
+
+    /// Creates a panel-close [`PanelTransition`] using the active theme and [`MotionPolicy`].
+    pub fn close_panel_transition(&self) -> Option<PanelTransition> {
+        self.active_tokens().and_then(|tok| PanelTransition::panel_close(tok, self.motion_policy()))
     }
 
     /// Whether the runtime fell back to the bundled UX token package (`REQ-002`, `AC-4`).

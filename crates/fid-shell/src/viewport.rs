@@ -13,7 +13,7 @@
 //! surface colored exclusively from [`ViewportPalette`] (zero hardcoded RGB literals).
 
 use crate::error::ShellError;
-use crate::theme::ViewportPalette;
+use crate::theme::{EffectiveScale, ViewportPalette};
 use fid_render::frame::graph::{
     order_or_software, policy_order_from_file, Attempt, Backend, FrameGraph, FrameTargets, GraphError, Host, Pass,
     PassContext, PassDecl, PassId, WgpuSource, COLOUR, DEPTH, ID,
@@ -60,6 +60,34 @@ impl LogicalViewportSize {
             .map_err(|_| ShellError::SurfaceMismatch(format!("physical width overflow: {w_u64}")))?;
         let h = u32::try_from(h_u64)
             .map_err(|_| ShellError::SurfaceMismatch(format!("physical height overflow: {h_u64}")))?;
+        validate_physical_size((w, h))?;
+        Ok((w, h))
+    }
+
+    /// Converts logical viewport dimensions into validated physical pixels under an
+    /// [`EffectiveScale`] (`os_factor × user_factor`, `VIZ.SHELL.THEME.SCALE` `AC-1`).
+    pub fn physical_size_for_scale(width: u32, height: u32, scale: EffectiveScale) -> Result<(u32, u32), ShellError> {
+        if width == 0 || height == 0 {
+            return Err(ShellError::SurfaceMismatch(format!(
+                "logical viewport size {width}x{height} must be non-zero"
+            )));
+        }
+        let w_f = (f64::from(width) * scale.factor()).round();
+        let h_f = (f64::from(height) * scale.factor()).round();
+        if !w_f.is_finite()
+            || !h_f.is_finite()
+            || w_f < 1.0
+            || h_f < 1.0
+            || w_f > f64::from(MAX_VIEWPORT_DIM)
+            || h_f > f64::from(MAX_VIEWPORT_DIM)
+        {
+            return Err(ShellError::SurfaceMismatch(format!(
+                "scaled physical viewport size for {width}x{height} @ {:.4}x exceeds bounds",
+                scale.factor()
+            )));
+        }
+        let w = w_f as u32;
+        let h = h_f as u32;
         validate_physical_size((w, h))?;
         Ok((w, h))
     }
