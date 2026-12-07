@@ -4,8 +4,13 @@
 //! Panel crates interact exclusively through [`PanelId`], [`MessageId`], [`PanelDecl`],
 //! [`UiStyleToken`], and [`PanelUi`] without ever depending on a UI toolkit or literal colors.
 
+use crate::a11y::{
+    AxAction, AxPositionMeta, AxRole, CheckedState, EvaluationBasis, LiveRegion, ReasonCode, StandardsRef,
+    MAX_KEY_SEGMENT_BYTES,
+};
 use crate::error::DockError;
 use fid_types::CommandId;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// Stable dotted lowercase panel identifier matching `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`
@@ -261,6 +266,24 @@ pub struct AxMeta {
     pub reason_code: Option<String>,
     pub entity_id: Option<String>,
     pub message_id: Option<MessageId>,
+    pub standards_ref: Option<StandardsRef>,
+    pub basis: Option<EvaluationBasis>,
+    pub secret: bool,
+    pub role_override: Option<AxRole>,
+    pub value: Option<String>,
+    /// Stored as `disabled` so `AxMeta::default()` keeps widgets enabled (`enabled = !disabled`).
+    pub disabled: bool,
+    pub selected: Option<bool>,
+    pub expanded: Option<bool>,
+    pub checked: Option<CheckedState>,
+    pub read_only: bool,
+    pub hidden: bool,
+    pub busy: bool,
+    pub required: bool,
+    pub modal: bool,
+    pub live: LiveRegion,
+    pub actions: BTreeSet<AxAction>,
+    pub position: Option<AxPositionMeta>,
 }
 
 /// One declarative display-list + semantic-tree node emitted through [`PanelUi`].
@@ -609,7 +632,7 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { selected: Some(selected), ..AxMeta::default() },
             children: Vec::new(),
         });
     }
@@ -732,6 +755,598 @@ impl PanelUi {
         });
     }
 
+    /// Runs `body` with `segment` pushed as a stable widget-ID prefix scope (`<panel_id>/<scope...>/<key>`).
+    pub fn with_scope(&mut self, segment: &str, body: impl FnOnce(&mut PanelUi)) {
+        self.push_scope(segment);
+        body(self);
+        self.pop_scope();
+    }
+
+    /// Emits a keyboard-focusable action button guaranteed to carry a registry [`CommandId`]
+    /// (`REQ-VIZ.SHELL.A11Y.AXTREE-004`), enforcing the active theme's minimum target size.
+    pub fn ax_action(&mut self, key: &str, label: &str, command: CommandId, state: &str) {
+        let nominal = self.nominal_interactive_row_size(label);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Click);
+        actions.insert(AxAction::Focus);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: sanitize_untrusted_text(label),
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: non_empty_state(state, "enabled"),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta { command: Some(command), role_override: Some(AxRole::Button), actions, ..AxMeta::default() },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a disabled action button carrying its registry [`CommandId`] and non-empty reason state.
+    pub fn ax_action_disabled(&mut self, key: &str, label: &str, command: CommandId, state: &str) {
+        let nominal = self.nominal_interactive_row_size(label);
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(nominal);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: sanitize_untrusted_text(label),
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: non_empty_state(state, "disabled"),
+            fg: UiStyleToken::TextMuted,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                command: Some(command),
+                role_override: Some(AxRole::Button),
+                disabled: true,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a read-only `value_of_record` node carrying mandatory `basis` and `entity_id`
+    /// (`REQ-VIZ.SHELL.A11Y.AXTREE-005`), preserving exact decimal digits verbatim.
+    pub fn ax_value_of_record(
+        &mut self,
+        key: &str,
+        name: &str,
+        value: &str,
+        basis: EvaluationBasis,
+        entity_id: &str,
+        message_id: Option<MessageId>,
+    ) {
+        let clean_name = sanitize_untrusted_text(name);
+        let clean_value = sanitize_untrusted_text(value);
+        let clean_entity = sanitize_untrusted_text(entity_id);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_value).max(self.text_intrinsic_width(&clean_name)),
+            (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Cell,
+            label: clean_name,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("readonly, basis={}", basis.as_str()),
+            fg: UiStyleToken::TextValueMeasured,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                basis: Some(basis),
+                entity_id: Some(clean_entity),
+                message_id,
+                role_override: Some(AxRole::ValueOfRecord),
+                value: Some(clean_value),
+                read_only: true,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a `not_decidable` container carrying mandatory `reason_code`, `basis`, and `entity_id`
+    /// (`REQ-VIZ.SHELL.A11Y.AXTREE-005`, `AC-2`), scoping child widgets (e.g. `"Why?"` action) under `key`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_not_decidable(
+        &mut self,
+        key: &str,
+        name: &str,
+        reason_code: ReasonCode,
+        basis: EvaluationBasis,
+        entity_id: &str,
+        message_id: Option<MessageId>,
+        body: impl FnOnce(&mut PanelUi),
+    ) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let clean_name = sanitize_untrusted_text(name);
+        let clean_entity = sanitize_untrusted_text(entity_id);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_name),
+            (self.scale_ctx.body_font_size_px + 10.0).max(20.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        let container = UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Status,
+            label: clean_name,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("not_decidable, reason={}, basis={}", reason_code.as_str(), basis.as_str()),
+            fg: UiStyleToken::StatusNotDecidable,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                reason_code: Some(reason_code.as_str().to_string()),
+                basis: Some(basis),
+                entity_id: Some(clean_entity),
+                message_id,
+                role_override: Some(AxRole::NotDecidable),
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        };
+        self.push_scope(key);
+        self.with_container(container, body);
+        self.pop_scope();
+    }
+
+    /// Emits a `catalogued_state` container carrying mandatory `reason_code` (`REQ-005`,
+    /// `VIZ.SHELL.TREE.PROBLEMS`), scoping child fix actions under `key`.
+    pub fn ax_catalogued_state(
+        &mut self,
+        key: &str,
+        name: &str,
+        reason_code: ReasonCode,
+        entity_id: Option<&str>,
+        message_id: Option<MessageId>,
+        body: impl FnOnce(&mut PanelUi),
+    ) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let clean_name = sanitize_untrusted_text(name);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_name),
+            (self.scale_ctx.body_font_size_px + 10.0).max(20.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        let container = UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Status,
+            label: clean_name,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("catalogued_state, reason={}", reason_code.as_str()),
+            fg: UiStyleToken::StatusIndeterminate,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                reason_code: Some(reason_code.as_str().to_string()),
+                entity_id: entity_id.map(sanitize_untrusted_text),
+                message_id,
+                role_override: Some(AxRole::CataloguedState),
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        };
+        self.push_scope(key);
+        self.with_container(container, body);
+        self.pop_scope();
+    }
+
+    /// Emits an `explanation` widget carrying a validated non-prose [`StandardsRef`] and catalog
+    /// [`MessageId`] (`REQ-VIZ.SHELL.A11Y.AXTREE-006`, `CONSTITUTION §5`).
+    pub fn ax_explanation(
+        &mut self,
+        key: &str,
+        name: &str,
+        standards_ref: StandardsRef,
+        message_id: MessageId,
+        entity_id: Option<&str>,
+    ) {
+        let clean_name = sanitize_untrusted_text(name);
+        let citation = standards_ref.citation_label();
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_name),
+            (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::StaticText,
+            label: clean_name,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("explanation, ref={citation}"),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                standards_ref: Some(standards_ref),
+                message_id: Some(message_id),
+                entity_id: entity_id.map(sanitize_untrusted_text),
+                role_override: Some(AxRole::Explanation),
+                read_only: true,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a metrology `status_chip` with non-color glyph + label and optional catalog metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_status_chip(
+        &mut self,
+        key: &str,
+        glyph: &str,
+        text: &str,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+        message_id: Option<MessageId>,
+        reason_code: Option<ReasonCode>,
+    ) {
+        let combined = format!("{} {}", sanitize_untrusted_text(glyph), sanitize_untrusted_text(text));
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&combined),
+            (self.scale_ctx.body_font_size_px + 6.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Status,
+            label: combined,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("status={}", sanitize_untrusted_text(text)),
+            fg,
+            bg,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                message_id,
+                reason_code: reason_code.map(String::from),
+                role_override: Some(AxRole::StatusChip),
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits an interactive keyboard-focusable text field (redacted & projected as `PasswordInput`
+    /// when `secret == true`), enforcing the active theme's minimum interactive target size.
+    pub fn ax_text_field(
+        &mut self,
+        key: &str,
+        label: &str,
+        value: &str,
+        secret: bool,
+        read_only: bool,
+        message_id: Option<MessageId>,
+    ) {
+        let clean_label = sanitize_untrusted_text(label);
+        let clean_val = sanitize_untrusted_text(value);
+        let nominal = self.nominal_interactive_row_size(&clean_label);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Focus);
+        if !read_only {
+            actions.insert(AxAction::SetValue);
+        }
+        let state_str = if read_only { "readonly" } else { "editable" };
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::StaticText,
+            label: clean_label,
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: state_str.to_string(),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceBase,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                message_id,
+                secret,
+                read_only,
+                role_override: Some(AxRole::TextField),
+                value: Some(clean_val),
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits an interactive keyboard-focusable tri-state checkbox, enforcing the active minimum target size.
+    pub fn ax_checkbox(
+        &mut self,
+        key: &str,
+        label: &str,
+        checked: CheckedState,
+        command: Option<CommandId>,
+        message_id: Option<MessageId>,
+    ) {
+        let clean_label = sanitize_untrusted_text(label);
+        let nominal = self.nominal_interactive_row_size(&clean_label);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Click);
+        actions.insert(AxAction::Focus);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: clean_label,
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: format!("checked={}", checked.as_str()),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                command,
+                message_id,
+                checked: Some(checked),
+                role_override: Some(AxRole::CheckBox),
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits an interactive keyboard-focusable combo box, enforcing the active minimum target size.
+    pub fn ax_combobox(
+        &mut self,
+        key: &str,
+        label: &str,
+        value: &str,
+        expanded: bool,
+        command: Option<CommandId>,
+        message_id: Option<MessageId>,
+    ) {
+        let clean_label = sanitize_untrusted_text(label);
+        let clean_value = sanitize_untrusted_text(value);
+        let nominal = self.nominal_interactive_row_size(&clean_label);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Click);
+        actions.insert(AxAction::Focus);
+        actions.insert(if expanded { AxAction::Collapse } else { AxAction::Expand });
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: clean_label,
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: if expanded { "expanded" } else { "collapsed" }.to_string(),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceBase,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                command,
+                message_id,
+                value: Some(clean_value),
+                expanded: Some(expanded),
+                role_override: Some(AxRole::ComboBox),
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a `List` container (`VIZ.SHELL.PALETTE.SEARCH`).
+    pub fn ax_list(&mut self, key: &str, name: &str, state: &str, body: impl FnOnce(&mut PanelUi)) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let (logical_size, physical_size) =
+            self.scale_ctx.scale_non_interactive_size(crate::theme::LogicalSize::new(280.0, 160.0));
+        let container = UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Region,
+            label: sanitize_untrusted_text(name),
+            interactive: false,
+            keyboard_focusable: true,
+            state_summary: non_empty_state(state, "list"),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta { role_override: Some(AxRole::List), ..AxMeta::default() },
+            children: Vec::new(),
+        };
+        self.with_container(container, body);
+    }
+
+    /// Emits a `ListItem` optionally bound to a registry [`CommandId`] (`VIZ.SHELL.PALETTE.SEARCH`).
+    pub fn ax_list_item(
+        &mut self,
+        key: &str,
+        name: &str,
+        command: Option<CommandId>,
+        enabled: bool,
+        selected: Option<bool>,
+        state: &str,
+    ) {
+        let clean_name = sanitize_untrusted_text(name);
+        let nominal = self.nominal_interactive_row_size(&clean_name);
+        let (logical_size, physical_size) = if enabled {
+            self.scale_ctx.enforce_interactive_size(nominal)
+        } else {
+            self.scale_ctx.scale_non_interactive_size(nominal)
+        };
+        let mut actions = BTreeSet::new();
+        if enabled {
+            actions.insert(AxAction::Click);
+            actions.insert(AxAction::Focus);
+        }
+        let fallback = if enabled { "enabled" } else { "disabled" };
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: clean_name,
+            interactive: enabled,
+            keyboard_focusable: enabled,
+            state_summary: non_empty_state(state, fallback),
+            fg: if enabled { UiStyleToken::TextPrimary } else { UiStyleToken::TextMuted },
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                command,
+                disabled: !enabled,
+                selected,
+                role_override: Some(AxRole::ListItem),
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a `TreeItem` with explicit `selected`, `expanded`, and optional `entity_id` metadata,
+    /// enforcing the active theme's minimum interactive target size.
+    pub fn ax_tree_item(
+        &mut self,
+        key: &str,
+        name: &str,
+        selected: bool,
+        expanded: Option<bool>,
+        entity_id: Option<&str>,
+        state: &str,
+    ) {
+        let clean_name = sanitize_untrusted_text(name);
+        let nominal = self.nominal_interactive_row_size(&clean_name);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Click);
+        actions.insert(AxAction::Focus);
+        if let Some(exp) = expanded {
+            actions.insert(if exp { AxAction::Collapse } else { AxAction::Expand });
+        }
+        let fallback = if selected { "selected" } else { "unselected" };
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::TreeItem,
+            label: clean_name,
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: non_empty_state(state, fallback),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                selected: Some(selected),
+                expanded,
+                entity_id: entity_id.map(sanitize_untrusted_text),
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a `Row` container inside a [`Self::table`], scoping child cells under `key`.
+    pub fn ax_table_row(&mut self, key: &str, name: &str, entity_id: Option<&str>, body: impl FnOnce(&mut PanelUi)) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let clean_name = sanitize_untrusted_text(name);
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_name),
+            (self.scale_ctx.body_font_size_px + 8.0).max(18.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        let container = UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Row,
+            label: clean_name,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: "row".to_string(),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta { entity_id: entity_id.map(sanitize_untrusted_text), ..AxMeta::default() },
+            children: Vec::new(),
+        };
+        self.push_scope(key);
+        self.with_container(container, body);
+        self.pop_scope();
+    }
+
     /// Finalizes and returns the root [`UiNode`] display list.
     pub fn finish(self) -> Vec<UiNode> {
         self.roots
@@ -772,9 +1387,12 @@ pub fn verify_interactive_targets(
 }
 
 fn sanitize_key(raw: &str) -> String {
-    let cleaned: String =
-        raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' }).collect();
-    if cleaned.is_empty() {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '@') { c } else { '_' })
+        .take(MAX_KEY_SEGMENT_BYTES)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
         "node".to_string()
     } else {
         cleaned

@@ -17,7 +17,8 @@ determinism: D1
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell]
+updated: 2026-12-07
 ---
 
 # VIZ.SHELL.A11Y.AXTREE: Widget tree, stable widget IDs, roles and platform exposure
