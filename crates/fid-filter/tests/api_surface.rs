@@ -91,6 +91,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/ls_cone.rs::fit_cone_from", "LS cone fit from given start values"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder", "LS cylinder fit"),
     ("fid-fit/src/ls_cyl.rs::fit_cylinder_from", "LS cylinder fit from given start values"),
+    (
+        "fid-fit/src/ls_ell.rs::fit_ellipse",
+        "LS ellipse fit (KRN.LSQ.PLAN2D.ELL): projects every point onto the plane, count and order kept, uniform weights only; one residual per point in input order",
+    ),
     ("fid-fit/src/ls_rnd.rs::sphere_coverage", "sphere coverage of a Centred set, returns a fraction"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder", "MCC cylinder fit"),
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder_from", "MCC cylinder fit from a given axis"),

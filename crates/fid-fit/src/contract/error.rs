@@ -89,6 +89,11 @@ pub enum FitError {
     /// uncertainty is above the cone's limit. `cond` is `None` beyond the `f64` range. Code
     /// `ill_conditioned`, like [`FitError::IllConditioned`].
     IllPosedCone { half_angle: f64, cond: Option<f64> },
+    /// A fit refused because a named shape measure is too close to a degenerate value
+    /// (`ls_ell`, KRN.LSQ.PLAN2D.ELL: `measure` `axis_ratio` with `value = b / a` within the
+    /// configured `ratio_tol` of 1, a near-circle whose orientation is undefined). Code
+    /// `ill_conditioned`, like [`FitError::IllConditioned`].
+    IllConditionedMeasure { measure: &'static str, value: f64 },
     /// A converged least-squares fit whose residual RMS `rms` is not below `bound` (by a
     /// relative margin), the RMS of the best plane its feature family tends to as the radius
     /// grows (both metres). The family's least-squares infimum is at most the bound's, so the fit
@@ -126,7 +131,9 @@ impl FitError {
             FitError::Collinear { .. } => "collinear",
             FitError::Coplanar { .. } => "coplanar",
             FitError::InsufficientCoverage { .. } => "insufficient_coverage",
-            FitError::IllConditioned { .. } | FitError::IllPosedCone { .. } => "ill_conditioned",
+            FitError::IllConditioned { .. }
+            | FitError::IllPosedCone { .. }
+            | FitError::IllConditionedMeasure { .. } => "ill_conditioned",
             FitError::NotConverged { .. } => "not_converged",
             FitError::MethodUndefined { .. } | FitError::TanMethodUndefined { .. } => "method_undefined",
             FitError::AmbiguousCandidate { .. } => "ambiguous_candidate",
@@ -174,6 +181,9 @@ impl fmt::Display for FitError {
             }
             FitError::IllPosedCone { half_angle, cond: None } => {
                 write!(f, "fit: ill-posed cone (half-angle {half_angle:e} rad, cond beyond range)")
+            }
+            FitError::IllConditionedMeasure { measure, value } => {
+                write!(f, "fit: ill-conditioned ({measure} {value:e})")
             }
             FitError::NotConverged { iterations, reason, .. } => {
                 write!(f, "fit: not converged after {iterations} iterations ({})", reason.as_str())
