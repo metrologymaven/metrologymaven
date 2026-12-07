@@ -50,7 +50,7 @@ pub use dock::{
     demo_panel_metas, DialogSpec, DockHost, DockTree, FloatingWindow, MenuEntry, PanelHost, RedockMode, SplitAxis,
     WindowId, WindowRect, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT,
 };
-pub use error::{DockError, ShellError};
+pub use error::{DockError, ShellError, ThemeTokenError};
 pub use export::{export_audit_matrix, ExportSummary, MATRIX_SCALES_PCT};
 pub use focus::{
     ContextAction, ContextActionStrip, DepGraphLens, DepLensEdge, DepLensNode, DepStage, FocusModeState, HudChip,
@@ -60,7 +60,13 @@ pub use panel::{
     sanitize_untrusted_text, AxMeta, DockArea, MessageId, PanelDecl, PanelId, PanelMeta, PanelUi, UiNode, UiRole,
     UiStyleToken,
 };
-pub use theme::{PanelStyle, Rgb8, StatusCue, StatusCvdPairSpec, ThemeId, ThemeTokens, TokenBundle, ViewportPalette};
+pub use theme::{
+    decode_logo_bytes, decode_logo_file, to_toolkit_visuals, DecodedLogo, DensityMode, ElevationToken, LogoAsset,
+    LogoFormat, MotionToken, PackageLockedStatusGuard, PanelStyle, RawSkin, Rgb8, Rgba, Skin, SkinValue, StatusCue,
+    StatusCvdPairSpec, StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot,
+    ThemeDiagnostic, ThemeId, ThemeRuntime, ThemeSetting, ThemeTokens, TokenBundle, TokenName, TokenPackage,
+    ToolkitVisuals, TypeToken, ViewportPalette, MAX_LOGO_BYTES,
+};
 pub use viewport::{
     sample_scene_digest, CameraInputTarget, CameraState, ExternalViewportSurface, FidRenderViewport,
     LogicalViewportSize, PickInputTarget, PresentedFrame, ProbeOutcome, SharedGpuContext, ViewportCacheState,

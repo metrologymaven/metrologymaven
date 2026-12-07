@@ -1,0 +1,28 @@
+{
+  "comp": {
+    "$type": "color",
+    "button": {
+      "bg": {
+        "primary": {
+          "$value": "{sem.brand.accent}"
+        },
+        "primary-hover": {
+          "$value": "{sem.brand.accent-hover}"
+        }
+      },
+      "border": {
+        "secondary": {
+          "$value": "{sem.border.strong}"
+        }
+      },
+      "fg": {
+        "primary": {
+          "$value": "{sem.brand.on-accent}"
+        },
+        "secondary": {
+          "$value": "{sem.text.primary}"
+        }
+      }
+    }
+  }
+}

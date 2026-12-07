@@ -1,0 +1,25 @@
+{
+  "comp": {
+    "$type": "color",
+    "value": {
+      "bg": {
+        "claimed": {
+          "$value": "{sem.surface.value.claimed}"
+        }
+      },
+      "border": {
+        "claimed": {
+          "$value": "{sem.border.value.claimed}"
+        }
+      },
+      "fg": {
+        "claimed": {
+          "$value": "{sem.text.value.claimed}"
+        },
+        "measured": {
+          "$value": "{sem.text.value.measured}"
+        }
+      }
+    }
+  }
+}

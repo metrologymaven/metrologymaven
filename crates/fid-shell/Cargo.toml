@@ -1,6 +1,6 @@
 [package]
 name = "fid-shell"
-description = "Metrology Maven toolkit-neutral application shell: window/dock tree, PanelHost, PanelUi facade, ExternalViewportSurface, ShellBus, focus mode, contextual action strip, read-only dependency-graph lens, and panels.json + audit-ui artifact exporters (spec node VIZ.SHELL.DOCK.HOST)"
+description = "Metrology Maven toolkit-neutral application shell: window/dock tree, PanelHost, PanelUi facade, ExternalViewportSurface, ShellBus, focus mode, contextual action strip, read-only dependency-graph lens, runtime design-token model/theme switching/brand skins/bounded logos, and panels.json + audit-ui artifact exporters (spec nodes VIZ.SHELL.DOCK.HOST, VIZ.SHELL.THEME.TOKENS)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,11 +11,13 @@ publish = false
 # Viewer layer (layers.toml) and [surfaces] crate (lint-allowlist.toml):
 # - Zero [core] dependencies other than fid-bus-api (REQ-VIZ.SHELL.DOCK.HOST-001, AC-3).
 # - Zero gpui-fast / ttf-parser / fid-spike-gpui dependencies (D-057, MSRV 1.89).
-# - Zero fid-overlay / fid-view dependencies (both link [core] crates).
+# - Zero fid-overlay / fid-view / fid-store shipped dependencies (all reach [core]).
 # - Zero fid-northstar / fid-xtask dependencies (LAYER-TOOL; invoked out-of-process).
 [dependencies]
 fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
+# UX.SYSTEM.PKG read-only design-system package reader (model layer; zero [core] deps).
+fid-design-pkg = { path = "../fid-design-pkg" }
 fid-render = { path = "../fid-render" }
 fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
@@ -28,12 +30,13 @@ wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan",
 fid-app-manifest = { path = "../fid-app-manifest" }
 
 # Integration tests wire a real fid-bus LocalPort, CORE.DEP EdgeIndex, CORE.REG.MAN manifest,
-# and CORE.STO / CORE.JRN / CORE.PRJ verifiers against fixtures/projects/min.fid.
+# VIZ.OVERLAY.STATUS parity guard, and CORE.STO / CORE.JRN / CORE.PRJ verifiers.
 # Dev-only (ignored by lint-crate-graph; all <= viewer layer for layers.toml).
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 fid-bus = { path = "../fid-bus" }
 fid-dep = { path = "../fid-dep" }
 fid-journal = { path = "../fid-journal", features = ["store"] }
+fid-overlay = { path = "../fid-overlay" }
 fid-project-cmd = { path = "../fid-project-cmd" }
 fid-registry = { path = "../fid-registry" }
 fid-registry-build = { path = "../fid-registry-build" }

@@ -11,7 +11,10 @@
 //! while a recording session is active; outside a recording session both the journal and
 //! Activity Log remain untouched.
 
+#![forbid(unsafe_code)]
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
+
+pub mod theme;
 
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
