@@ -46,7 +46,10 @@ struct AdapterState {
     pending: BTreeMap<JobId, PendingEntry>,
     committing: Option<JobId>,
     early_terminal: BTreeMap<JobId, (JobState, Option<JobErrorCode>)>,
-    early_terminal_order: VecDeque<JobId>,
+    early_terminal_order: VecDeque<(JobId, u64)>,
+    early_seq: u64,
+    next_submit_token: u64,
+    active_submits: BTreeMap<u64, u64>,
     outcomes: BTreeMap<JobId, Result<CommandResult, BusError>>,
     ended_order: VecDeque<JobId>,
 }
@@ -56,6 +59,54 @@ struct AdapterShared {
     cv: Condvar,
     retain_ended: usize,
     early_terminal_cap: usize,
+}
+
+fn prune_early_terminal(st: &mut AdapterState, cap: usize) {
+    let min_active = st.active_submits.values().copied().min();
+    while st.early_terminal_order.len() > cap {
+        let Some(&(old_id, old_seq)) = st.early_terminal_order.front() else {
+            break;
+        };
+        if min_active.is_some_and(|m| old_seq >= m) {
+            // Protected: emitted at or after an in-flight `BusJobScheduler::submit` started.
+            break;
+        }
+        st.early_terminal_order.pop_front();
+        st.early_terminal.remove(&old_id);
+    }
+}
+
+struct SubmitGuard<'a> {
+    shared: &'a AdapterShared,
+    token: Option<u64>,
+}
+
+impl<'a> SubmitGuard<'a> {
+    fn enter(shared: &'a AdapterShared) -> Self {
+        let mut st = lock(&shared.state);
+        let mut token = st.next_submit_token;
+        while st.active_submits.contains_key(&token) {
+            token = token.wrapping_add(1);
+        }
+        st.next_submit_token = token.wrapping_add(1);
+        let watermark = st.early_seq;
+        st.active_submits.insert(token, watermark);
+        SubmitGuard { shared, token: Some(token) }
+    }
+
+    fn take_token(&mut self) -> Option<u64> {
+        self.token.take()
+    }
+}
+
+impl Drop for SubmitGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            let mut st = lock(&self.shared.state);
+            st.active_submits.remove(&token);
+            prune_early_terminal(&mut st, self.shared.early_terminal_cap);
+        }
+    }
 }
 
 struct ForwardSink {
@@ -117,15 +168,13 @@ fn run_committer(shared: Arc<AdapterShared>, rx: Receiver<AdapterMsg>) {
                 }
                 None => {
                     if !st.outcomes.contains_key(&id) && st.committing != Some(id) {
-                        if !st.early_terminal.contains_key(&id) {
-                            st.early_terminal_order.push_back(id);
+                        let seq = st.early_seq;
+                        st.early_seq = st.early_seq.saturating_add(1);
+                        if st.early_terminal.insert(id, (state, error)).is_some() {
+                            st.early_terminal_order.retain(|(x, _)| *x != id);
                         }
-                        st.early_terminal.insert(id, (state, error));
-                        while st.early_terminal_order.len() > shared.early_terminal_cap {
-                            if let Some(old) = st.early_terminal_order.pop_front() {
-                                st.early_terminal.remove(&old);
-                            }
-                        }
+                        st.early_terminal_order.push_back((id, seq));
+                        prune_early_terminal(&mut st, shared.early_terminal_cap);
                     }
                     continue;
                 }
@@ -333,14 +382,19 @@ impl JobScheduler for BusJobScheduler {
                 }
             }
         });
+        let mut submit_guard = SubmitGuard::enter(&self.shared);
         let job_id = self.jobs.submit(exec, opts).map_err(map_submit_err)?;
         let early = {
             let mut st = lock(&self.shared.state);
             st.pending.insert(job_id, PendingEntry { commit, work_out, work_err });
             let early = st.early_terminal.remove(&job_id);
             if early.is_some() {
-                st.early_terminal_order.retain(|x| *x != job_id);
+                st.early_terminal_order.retain(|(x, _)| *x != job_id);
             }
+            if let Some(token) = submit_guard.take_token() {
+                st.active_submits.remove(&token);
+            }
+            prune_early_terminal(&mut st, self.shared.early_terminal_cap);
             early
         };
         if let Some((state, error)) = early {
@@ -427,5 +481,320 @@ mod tests {
         }
 
         assert_eq!(sched.wait_outcome(last.as_uuid(), Duration::from_secs(2)), Err(JobErrorCode::NotFound));
+    }
+
+    #[test]
+    fn active_submit_watermark_protects_paused_submit_and_prunes_on_guard_drop() {
+        use std::collections::BTreeSet;
+
+        let cfg = JobsConfig { max_running: 4, queue_cap: 16, retain_ended: 1, ..JobsConfig::default() };
+        let sched = BusJobScheduler::new(cfg).unwrap();
+        let cap = sched.shared.early_terminal_cap;
+        assert_eq!(cap, 64);
+
+        let submit_direct = || -> JobId {
+            let id = loop {
+                let exec = Execution::new(CommandId::parse("test.direct@1").unwrap(), |_sink, _cancel| Ok(()));
+                match sched.jobs().submit(exec, JobOpts::default()) {
+                    Ok(id) => break id,
+                    Err(JobErrorCode::QueueFull) => std::thread::sleep(Duration::from_millis(1)),
+                    Err(e) => panic!("unexpected direct submit err: {e}"),
+                }
+            };
+            let _ = sched.jobs().wait(id, Duration::from_secs(5));
+            id
+        };
+        let wait_early = |target: JobId| {
+            let dl = Instant::now() + Duration::from_secs(5);
+            loop {
+                if lock(&sched.shared.state).early_terminal.contains_key(&target) {
+                    return;
+                }
+                assert!(Instant::now() < dl, "committer did not record early_terminal for {target}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        // 1. Active guard1 (watermark 0) protects protected_id across > cap direct jobs.
+        let guard1 = SubmitGuard::enter(&sched.shared);
+        let protected_id = submit_direct();
+        let mut last1 = protected_id;
+        for _ in 0..(cap + 40) {
+            last1 = submit_direct();
+        }
+        wait_early(last1);
+        {
+            let st = lock(&sched.shared.state);
+            assert!(st.early_terminal.contains_key(&protected_id));
+            assert_eq!(st.early_terminal.len(), cap + 41);
+            assert_eq!(st.early_terminal.len(), st.early_terminal_order.len());
+        }
+
+        // 2. Overlapping guard2 (watermark = cap + 41) protects its own suffix while guard1 still lives.
+        let guard2 = SubmitGuard::enter(&sched.shared);
+        let guard2_protected_id = submit_direct();
+        let mut last2 = guard2_protected_id;
+        for _ in 1..(cap + 10) {
+            last2 = submit_direct();
+        }
+        wait_early(last2);
+        {
+            let st = lock(&sched.shared.state);
+            assert_eq!(st.early_terminal.len(), (cap + 41) + (cap + 10));
+            assert_eq!(st.early_terminal.len(), st.early_terminal_order.len());
+            assert!(st.early_terminal.contains_key(&guard2_protected_id));
+        }
+
+        // 3. Dropping guard1 without disarming (simulating Err(QueueFull) or panic unwind)
+        //    immediately advances min_active to guard2's watermark -> zero overlapping starvation!
+        drop(guard1);
+        {
+            let st = lock(&sched.shared.state);
+            assert_eq!(st.active_submits.len(), 1);
+            assert!(!st.early_terminal.contains_key(&protected_id));
+            assert!(st.early_terminal.contains_key(&guard2_protected_id));
+            assert_eq!(st.early_terminal.len(), cap + 10);
+            assert_eq!(st.early_terminal.len(), st.early_terminal_order.len());
+        }
+
+        // 4. Dropping guard2 empties active_submits and prunes early_terminal to exact cap.
+        drop(guard2);
+        {
+            let st = lock(&sched.shared.state);
+            assert!(st.active_submits.is_empty());
+            assert_eq!(st.early_terminal.len(), cap);
+            assert_eq!(st.early_terminal_order.len(), cap);
+        }
+
+        // 5. Boundary checks: u64::MAX early_seq saturation, next_submit_token wrap + occupied-key
+        //    skip, and duplicate JobId bijection.
+        {
+            let mut st = lock(&sched.shared.state);
+            st.early_seq = u64::MAX - 1;
+            st.next_submit_token = u64::MAX;
+            st.active_submits.insert(0, u64::MAX - 1);
+        }
+        let g_wrap = SubmitGuard::enter(&sched.shared);
+        assert_eq!(g_wrap.token, Some(u64::MAX));
+        let g_skip = SubmitGuard::enter(&sched.shared);
+        assert_eq!(g_skip.token, Some(1));
+
+        let id_a = JobId::from_uuid(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_a001));
+        let id_b = JobId::from_uuid(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_a002));
+        let id_c = JobId::from_uuid(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_a003));
+        {
+            let mut st = lock(&sched.shared.state);
+            st.active_submits.remove(&0);
+            let push_early = |st: &mut AdapterState, id: JobId| {
+                let seq = st.early_seq;
+                st.early_seq = st.early_seq.saturating_add(1);
+                if st.early_terminal.insert(id, (JobState::Succeeded, None)).is_some() {
+                    st.early_terminal_order.retain(|(x, _)| *x != id);
+                }
+                st.early_terminal_order.push_back((id, seq));
+                prune_early_terminal(st, cap);
+            };
+            push_early(&mut st, id_a); // seq = u64::MAX - 1
+            push_early(&mut st, id_b); // seq = u64::MAX
+            push_early(&mut st, id_a); // duplicate JobId at saturated u64::MAX
+            push_early(&mut st, id_c); // seq = u64::MAX
+            for i in 0..cap {
+                let extra = JobId::from_uuid(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0001_0000 + i as u128));
+                push_early(&mut st, extra);
+            }
+            assert_eq!(st.early_seq, u64::MAX);
+            assert!(st.early_terminal.contains_key(&id_a));
+            assert!(st.early_terminal.contains_key(&id_b));
+            assert!(st.early_terminal.contains_key(&id_c));
+            assert_eq!(st.early_terminal.len(), cap + 3);
+            assert_eq!(st.early_terminal.len(), st.early_terminal_order.len());
+            let unique_ids: BTreeSet<JobId> = st.early_terminal_order.iter().map(|(id, _)| *id).collect();
+            assert_eq!(unique_ids.len(), st.early_terminal_order.len());
+        }
+
+        drop(g_wrap);
+        drop(g_skip);
+        {
+            let st = lock(&sched.shared.state);
+            assert!(st.active_submits.is_empty());
+            assert_eq!(st.early_terminal.len(), cap);
+            assert_eq!(st.early_terminal_order.len(), cap);
+        }
+    }
+
+    #[test]
+    fn mixed_direct_storm_and_bus_submits_keep_early_terminal_bounded_after_drain() {
+        use fid_bus::pipeline::JobMeta;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct StopOnDrop(Arc<AtomicBool>);
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        struct DropFlag(Arc<AtomicBool>);
+        impl Drop for DropFlag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let cfg = JobsConfig { max_running: 4, queue_cap: 16, retain_ended: 1, ..JobsConfig::default() };
+        let sched = Arc::new(BusJobScheduler::new(cfg).unwrap());
+        let cap = sched.shared.early_terminal_cap;
+        assert_eq!(cap, 64);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut submitted: Vec<(Uuid, Arc<AtomicBool>)> = Vec::with_capacity(320);
+
+        std::thread::scope(|scope| {
+            let _stop_guard = StopOnDrop(Arc::clone(&stop));
+
+            let mut storm_handles = Vec::new();
+            for _ in 0..8 {
+                let sched_ref = Arc::clone(&sched);
+                let stop_ref = Arc::clone(&stop);
+                storm_handles.push(scope.spawn(move || {
+                    let cmd = CommandId::parse("test.direct@1").unwrap();
+                    while !stop_ref.load(Ordering::Acquire) {
+                        let exec = Execution::new(cmd.clone(), |_sink, _cancel| Ok(()));
+                        match sched_ref.jobs().submit(exec, JobOpts::default()) {
+                            Ok(_) => {}
+                            Err(JobErrorCode::QueueFull) => std::thread::yield_now(),
+                            Err(e) => panic!("unexpected direct submit err: {e}"),
+                        }
+                    }
+                }));
+            }
+
+            let mut contender_handles = Vec::new();
+            for t in 0..4u128 {
+                let sched_ref = Arc::clone(&sched);
+                let stop_ref = Arc::clone(&stop);
+                contender_handles.push(scope.spawn(move || {
+                    let mut i = t.wrapping_mul(1_000_000);
+                    while !stop_ref.load(Ordering::Acquire) {
+                        let _ = sched_ref.outcome(Uuid::from_u128(i));
+                        i = i.wrapping_add(1);
+                    }
+                }));
+            }
+
+            let mut bus_handles = Vec::new();
+            for _ in 0..4 {
+                let sched_ref = Arc::clone(&sched);
+                let stop_ref = Arc::clone(&stop);
+                bus_handles.push(scope.spawn(move || {
+                    let cmd = CommandId::parse("test.bus_storm@1").unwrap();
+                    let mut local = Vec::with_capacity(80);
+                    for _ in 0..80 {
+                        let retry_dl = Instant::now() + Duration::from_secs(20);
+                        loop {
+                            assert!(
+                                !stop_ref.load(Ordering::Acquire),
+                                "storm stopped unexpectedly during bus submitter run"
+                            );
+                            let dropped = Arc::new(AtomicBool::new(false));
+                            let flag = DropFlag(Arc::clone(&dropped));
+                            let job = SubmittedJob {
+                                meta: JobMeta {
+                                    command: cmd.clone(),
+                                    principal_kind: BusPrincipalKind::Human,
+                                    class: BusJobClass::Interactive,
+                                    timeout: None,
+                                },
+                                work: Box::new(|_cancel| {
+                                    Err(BusError::Internal(InternalReason::HandlerFailed, Detail::new("fast work err")))
+                                }),
+                                commit: Box::new(move |_out| {
+                                    let _keep = flag;
+                                    unreachable!("work returned Err so commit must drop without running")
+                                }),
+                            };
+                            match sched_ref.submit(job) {
+                                Ok(jid) => {
+                                    local.push((jid, dropped));
+                                    break;
+                                }
+                                Err(e) if (e.code().as_str(), e.reason()) == ("precondition", "false") => {
+                                    assert!(Instant::now() < retry_dl, "bus submit timed out retrying QueueFull");
+                                    std::thread::yield_now();
+                                }
+                                Err(e) => panic!("unexpected bus submit err: {e}"),
+                            }
+                        }
+                    }
+                    local
+                }));
+            }
+
+            for h in bus_handles {
+                submitted.extend(h.join().unwrap());
+            }
+            stop.store(true, Ordering::Release);
+            for h in storm_handles {
+                h.join().unwrap();
+            }
+            for h in contender_handles {
+                h.join().unwrap();
+            }
+        });
+
+        // Drain all Jobs workers to terminal state.
+        let drain_dl = Instant::now() + Duration::from_secs(10);
+        while sched.jobs().list().iter().any(|r| !r.state.is_terminal()) {
+            assert!(Instant::now() < drain_dl, "Jobs workers did not drain within 10s");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        // Post-storm FIFO sentinel Bus job guarantees run_committer has drained every prior message.
+        let sentinel_dropped = Arc::new(AtomicBool::new(false));
+        let sentinel_flag = DropFlag(Arc::clone(&sentinel_dropped));
+        let sentinel_id = sched
+            .submit(SubmittedJob {
+                meta: JobMeta {
+                    command: CommandId::parse("test.sentinel@1").unwrap(),
+                    principal_kind: BusPrincipalKind::Human,
+                    class: BusJobClass::Interactive,
+                    timeout: None,
+                },
+                work: Box::new(|_cancel| {
+                    Err(BusError::Internal(InternalReason::HandlerFailed, Detail::new("sentinel err")))
+                }),
+                commit: Box::new(move |_out| {
+                    let _keep = sentinel_flag;
+                    unreachable!("sentinel work returned Err")
+                }),
+            })
+            .unwrap();
+        let sentinel_out = sched.wait_outcome(sentinel_id, Duration::from_secs(10)).unwrap().expect("sentinel outcome");
+        assert!(sentinel_out.is_err());
+        assert!(sentinel_dropped.load(Ordering::Acquire));
+
+        // White-box invariants strictly BEFORE drop(sched).
+        {
+            let st = lock(&sched.shared.state);
+            assert!(st.active_submits.is_empty(), "active_submits leaked: {:?}", st.active_submits);
+            assert!(st.pending.is_empty(), "Bus jobs permanently wedged in pending: {}", st.pending.len());
+            assert!(st.committing.is_none());
+            assert!(
+                st.early_terminal.len() <= cap,
+                "early_terminal remained above cap after drain: {} > {cap}",
+                st.early_terminal.len()
+            );
+            assert_eq!(st.early_terminal.len(), st.early_terminal_order.len());
+        }
+
+        assert_eq!(submitted.len(), 320);
+        for (jid, dropped) in &submitted {
+            assert!(dropped.load(Ordering::Acquire), "Bus job {jid} commit closure never dropped");
+            assert!(
+                !matches!(sched.wait_outcome(*jid, Duration::from_millis(50)), Ok(None)),
+                "Bus job {jid} permanently wedged in wait_outcome"
+            );
+        }
+        drop(sched);
     }
 }
