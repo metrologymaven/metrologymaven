@@ -111,13 +111,101 @@ impl fmt::Display for ThemeTokenError {
 
 impl std::error::Error for ThemeTokenError {}
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, bus queries, and artifact export.
+/// Typed errors returned by [`crate::a11y::tree`] (`VIZ.SHELL.A11Y.AXTREE`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AxTreeError {
+    /// Widget identifier violated `<panel_id>[/<key>...]` grammar or byte/segment bounds.
+    InvalidWidgetId(String),
+    /// Structured standards reference violated non-prose `{ designator, edition, clause }` grammar (`CONSTITUTION §5`).
+    InvalidStandardsRef(String),
+    /// Reason code violated `^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$` (`FLOW.DEADEND.CATALOG`).
+    InvalidReasonCode(String),
+    /// Accessibility role string was unrecognized.
+    InvalidRole(String),
+    /// Bounds contained non-finite, negative, or out-of-range coordinates.
+    InvalidBounds(String),
+    /// `REQ-VIZ.SHELL.A11Y.AXTREE-003` / `AC-3`: duplicate widget ID recorded in frame diagnostics.
+    DuplicateWidgetId { original: String, assigned: String },
+    /// Platform projection node lacked a non-empty accessible name (`AC-4`).
+    EmptyAccessibleName { id: String },
+    /// Tree node count exceeded `MAX_AX_NODES`.
+    MaxNodesExceeded { limit: usize },
+    /// Tree nesting depth exceeded `MAX_AX_DEPTH`.
+    MaxDepthExceeded { limit: usize },
+    /// Referenced widget ID does not exist in the `AxTree`.
+    UnknownWidget(String),
+    /// Tree contained no root or zero nodes.
+    EmptyTree,
+    /// Platform projection and inspection projection node sets differed (`REQ-007`, `AC-5`).
+    ProjectionParityMismatch(String),
+    /// Platform AccessKit update violated structural or AC-4 invariants.
+    InvalidPlatformUpdate(String),
+    /// Canonical JSON serialization/deserialization failed.
+    Serialization(String),
+}
+
+impl AxTreeError {
+    /// Stable machine-readable error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidWidgetId(_) => "InvalidWidgetId",
+            Self::InvalidStandardsRef(_) => "InvalidStandardsRef",
+            Self::InvalidReasonCode(_) => "InvalidReasonCode",
+            Self::InvalidRole(_) => "InvalidRole",
+            Self::InvalidBounds(_) => "InvalidBounds",
+            Self::DuplicateWidgetId { .. } => "DuplicateWidgetId",
+            Self::EmptyAccessibleName { .. } => "EmptyAccessibleName",
+            Self::MaxNodesExceeded { .. } => "MaxNodesExceeded",
+            Self::MaxDepthExceeded { .. } => "MaxDepthExceeded",
+            Self::UnknownWidget(_) => "UnknownWidget",
+            Self::EmptyTree => "EmptyTree",
+            Self::ProjectionParityMismatch(_) => "ProjectionParityMismatch",
+            Self::InvalidPlatformUpdate(_) => "InvalidPlatformUpdate",
+            Self::Serialization(_) => "Serialization",
+        }
+    }
+}
+
+impl fmt::Display for AxTreeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidWidgetId(msg) => write!(f, "InvalidWidgetId: {msg}"),
+            Self::InvalidStandardsRef(msg) => write!(f, "InvalidStandardsRef: {msg}"),
+            Self::InvalidReasonCode(msg) => write!(f, "InvalidReasonCode: {msg}"),
+            Self::InvalidRole(msg) => write!(f, "InvalidRole: {msg}"),
+            Self::InvalidBounds(msg) => write!(f, "InvalidBounds: {msg}"),
+            Self::DuplicateWidgetId { original, assigned } => {
+                write!(f, "DuplicateWidgetId: {original:?} collided and was reassigned to {assigned:?}")
+            }
+            Self::EmptyAccessibleName { id } => {
+                write!(f, "EmptyAccessibleName: widget {id:?} has an empty accessible name")
+            }
+            Self::MaxNodesExceeded { limit } => {
+                write!(f, "MaxNodesExceeded: accessibility tree exceeded {limit} nodes")
+            }
+            Self::MaxDepthExceeded { limit } => {
+                write!(f, "MaxDepthExceeded: accessibility tree exceeded depth {limit}")
+            }
+            Self::UnknownWidget(id) => write!(f, "UnknownWidget: widget {id:?} not found in AxTree"),
+            Self::EmptyTree => f.write_str("EmptyTree: accessibility tree has no nodes"),
+            Self::ProjectionParityMismatch(msg) => write!(f, "ProjectionParityMismatch: {msg}"),
+            Self::InvalidPlatformUpdate(msg) => write!(f, "InvalidPlatformUpdate: {msg}"),
+            Self::Serialization(msg) => write!(f, "Serialization: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AxTreeError {}
+
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, accessibility, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
     Dock(DockError),
     /// Theme token package, alias resolution, skin validation, logo decoding, or setting failure.
     Theme(ThemeTokenError),
+    /// Accessibility widget tree or projection failure.
+    A11y(AxTreeError),
     /// Strict GPU initialization found no `wgpu` adapter.
     NoAdapter(String),
     /// Viewport size, `FrameGraph`, or offscreen target contract violation.
@@ -138,6 +226,7 @@ impl ShellError {
         match self {
             Self::Dock(e) => e.code(),
             Self::Theme(e) => e.code(),
+            Self::A11y(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
             Self::QueryMutated { .. } => "QueryMutated",
@@ -153,6 +242,7 @@ impl fmt::Display for ShellError {
         match self {
             Self::Dock(e) => write!(f, "{e}"),
             Self::Theme(e) => write!(f, "{e}"),
+            Self::A11y(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
             Self::QueryMutated { command, reason } => {
@@ -178,6 +268,12 @@ impl From<DockError> for ShellError {
 impl From<ThemeTokenError> for ShellError {
     fn from(value: ThemeTokenError) -> Self {
         Self::Theme(value)
+    }
+}
+
+impl From<AxTreeError> for ShellError {
+    fn from(value: AxTreeError) -> Self {
+        Self::A11y(value)
     }
 }
 

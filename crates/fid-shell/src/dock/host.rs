@@ -583,6 +583,94 @@ impl DockHost {
         Ok(ui.finish())
     }
 
+    /// Returns all currently open panel IDs in deterministic pre-order: primary dock tree first,
+    /// followed by active floating windows in ascending [`WindowId`] order.
+    pub fn open_panel_ids(&self) -> Vec<PanelId> {
+        let mut out = Vec::new();
+        if let Some(tree) = &self.primary_tree {
+            tree.collect_panels(&mut out);
+        }
+        for win in self.floating.values() {
+            win.tree.collect_panels(&mut out);
+        }
+        out
+    }
+
+    /// Builds a single-frame semantic [`crate::a11y::AxTree`] from all open panels (plus any hosted
+    /// menu bar or active dialog) in deterministic panel and declaration order (`VIZ.SHELL.A11Y.AXTREE`).
+    pub fn build_ax_tree(
+        &mut self,
+        scale_ctx: crate::theme::PanelScaleContext,
+        focus: Option<&crate::a11y::WidgetId>,
+    ) -> Result<crate::a11y::AxTree, crate::error::AxTreeError> {
+        self.build_ax_tree_with_bounds(scale_ctx, focus, &BTreeMap::new(), crate::a11y::AxBounds::ZERO)
+    }
+
+    /// Builds a single-frame semantic [`crate::a11y::AxTree`] binding explicit layout [`crate::a11y::AxBounds`]
+    /// for the window and each widget ID (`VIZ.SHELL.A11Y.AXTREE`, `REQ-001`..`REQ-007`).
+    pub fn build_ax_tree_with_bounds(
+        &mut self,
+        scale_ctx: crate::theme::PanelScaleContext,
+        focus: Option<&crate::a11y::WidgetId>,
+        bounds_by_id: &BTreeMap<String, crate::a11y::AxBounds>,
+        window_bounds: crate::a11y::AxBounds,
+    ) -> Result<crate::a11y::AxTree, crate::error::AxTreeError> {
+        let mut builder = crate::a11y::AxTreeBuilder::new("Metrology Maven Shell", window_bounds);
+        let root_id = builder.root_id().clone();
+
+        if !self.menu_bar.is_empty() {
+            let mut mb_spec = crate::a11y::AxNodeSpec::new("shell.menu_bar", crate::a11y::AxRole::MenuBar, "Menu Bar");
+            mb_spec.bounds = bounds_by_id.get("shell.menu_bar").copied().unwrap_or(crate::a11y::AxBounds::ZERO);
+            mb_spec.state.detail = Some("visible".to_string());
+            let mb_id = builder.add_node(&root_id, mb_spec)?;
+            for entry in &self.menu_bar {
+                let key = sanitize_dock_key(&entry.id);
+                let item_id = format!("shell.menu_bar/{key}");
+                let mut item_spec =
+                    crate::a11y::AxNodeSpec::new(item_id.clone(), crate::a11y::AxRole::MenuItem, entry.title.as_str());
+                item_spec.bounds = bounds_by_id.get(&item_id).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
+                item_spec.state.interactive = true;
+                item_spec.state.keyboard_focusable = true;
+                item_spec.attrs.command = Some(entry.command.clone());
+                item_spec.attrs.message_id = Some(entry.title.clone());
+                let _ = builder.add_node(&mb_id, item_spec)?;
+            }
+        }
+
+        let open_ids = self.open_panel_ids();
+        for panel_id in &open_ids {
+            let ui_nodes = self
+                .render_panel_with_scale(panel_id, scale_ctx)
+                .map_err(|e| crate::error::AxTreeError::UnknownWidget(e.to_string()))?;
+            let meta = self
+                .panels
+                .get(panel_id)
+                .map(|p| p.meta.clone())
+                .ok_or_else(|| crate::error::AxTreeError::UnknownWidget(panel_id.as_str().to_string()))?;
+            let panel_name = ui_nodes
+                .iter()
+                .find(|n| n.role == crate::panel::UiRole::Heading && !n.label.trim().is_empty())
+                .map_or_else(|| meta.title.as_str().to_string(), |n| n.label.clone());
+            let panel_bounds = bounds_by_id.get(panel_id.as_str()).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
+            let _ =
+                builder.add_panel(panel_id, &panel_name, Some(meta.title), panel_bounds, &ui_nodes, bounds_by_id)?;
+        }
+
+        if let Some(dialog) = &self.active_dialog {
+            let key = sanitize_dock_key(&dialog.id);
+            let dlg_id = format!("shell.dialog/{key}");
+            let mut dlg_spec =
+                crate::a11y::AxNodeSpec::new(dlg_id.clone(), crate::a11y::AxRole::Dialog, dialog.title.as_str());
+            dlg_spec.bounds = bounds_by_id.get(&dlg_id).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
+            dlg_spec.state.modal = dialog.modal;
+            dlg_spec.state.detail = Some(if dialog.modal { "modal" } else { "open" }.to_string());
+            dlg_spec.attrs.message_id = Some(dialog.title.clone());
+            let _ = builder.add_node(&root_id, dlg_spec)?;
+        }
+
+        builder.finish(focus, self.focused())
+    }
+
     /// Shows and focuses a registered panel while constructing its deterministic
     /// [`crate::theme::PanelTransition`] under `policy` (`REQ-VIZ.SHELL.THEME.SCALE-003`, `AC-3`).
     ///
@@ -1231,6 +1319,19 @@ fn req_i32(obj: &BTreeMap<String, CValue>, key: &str) -> Result<i32, DockError> 
             Ok(*f as i32)
         }
         _ => Err(DockError::InvalidDockOperation(format!("missing or invalid i32 field {key:?}"))),
+    }
+}
+
+fn sanitize_dock_key(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '@') { c } else { '_' })
+        .take(crate::a11y::MAX_KEY_SEGMENT_BYTES)
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        "item".to_string()
+    } else {
+        cleaned
     }
 }
 

@@ -253,3 +253,5 @@ fixtures/viz/dock-host/** -text
 # VIZ.SHELL.THEME.TOKENS fixtures: canonical JSON, synthetic packages, skins and PNG/SVG logos
 # compared byte for byte by make_fixtures.py --check; never convert line endings.
 fixtures/viz/theme/** -text
+# VIZ.SHELL.A11Y.AXTREE fixtures: canonical RFC 8785 widget-ID golden JSON compared byte for byte.
+fixtures/viz/a11y/** -text

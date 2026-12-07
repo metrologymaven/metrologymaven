@@ -5,6 +5,7 @@
 //! strictly via [`crate::theme::map`] tokens (zero literal colors here!) using an embedded
 //! clean-room 8×8 printable ASCII bitmap font (`0x20..=0x7E` + fallback box).
 
+use crate::a11y::{AxBounds, AxNodeSpec, AxPositionMeta, AxRole, AxTree, AxTreeBuilder};
 use crate::dock::host::{DockHost, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT};
 use crate::error::ShellError;
 use crate::panel::{verify_interactive_targets, PanelId, UiNode, UiRole, UiStyleToken};
@@ -17,12 +18,23 @@ use crate::viewport::{
     ViewportCacheState,
 };
 use fid_canon::CValue;
+use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 /// Required zoom scales for `fid-northstar audit-ui --require-matrix`.
 pub const MATRIX_SCALES_PCT: [u16; 4] = [75, 100, 150, 200];
+
+/// Accessibility tree wire format emitted into `a11y/<frame>.json` by `export_audit_matrix*`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum A11yExportFormat {
+    /// Canonical `schema: 1` flat node list (`fid-northstar audit-ui` default, `a11y_format == "canonical"`).
+    #[default]
+    Canonical,
+    /// Wire-exact `accesskit 0.24.1` / `0.25.2` `TreeUpdate` JSON (`a11y_format == "accesskit-tree-update"`).
+    AccessKitTreeUpdate,
+}
 
 const ADVANCE_RATIO: f32 = 0.6;
 const MIN_FONT_SIZE_PX: f32 = 8.0;
@@ -85,12 +97,13 @@ pub struct ExportedA11yNode {
     pub state_summary: String,
 }
 
-/// Complete captured layout + probes + canonical a11y tree for one exported frame.
+/// Complete captured layout + probes + single-frame semantic [`AxTree`] for one exported frame.
 #[derive(Debug, Clone, Default)]
 pub struct CapturedFrame {
     pub boxes: BTreeMap<String, ExportedLayoutBox>,
     pub probes: BTreeMap<String, ExportedProbeRegion>,
     pub a11y: Vec<ExportedA11yNode>,
+    pub ax_tree: Option<AxTree>,
 }
 
 /// Summary of an exported 4×4 `audit-ui` artifact directory.
@@ -344,6 +357,19 @@ pub fn export_audit_matrix_for_scales(
     scales: &[UiScale],
     os_scale: OsScaleFactor,
 ) -> Result<ExportSummary, ShellError> {
+    export_audit_matrix_with_a11y_format(repo_root, out_dir, scales, os_scale, A11yExportFormat::Canonical)
+}
+
+/// Exports `(theme, ui_scale)` RGBA8 frames, 2D layout JSONs, and single-frame [`AxTree`]
+/// accessibility projections in the requested [`A11yExportFormat`] (`Canonical` or
+/// `AccessKitTreeUpdate`, `REQ-VIZ.SHELL.A11Y.AXTREE-007`, `AC-4`, `AC-5`).
+pub fn export_audit_matrix_with_a11y_format(
+    repo_root: &Path,
+    out_dir: &Path,
+    scales: &[UiScale],
+    os_scale: OsScaleFactor,
+    a11y_format: A11yExportFormat,
+) -> Result<ExportSummary, ShellError> {
     if scales.is_empty() {
         return Err(ShellError::Data("scales slice must be non-empty".to_string()));
     }
@@ -424,9 +450,18 @@ pub fn export_audit_matrix_for_scales(
             let layout_rel = format!("layouts/{frame_id}.json");
             let a11y_rel = format!("a11y/{frame_id}.json");
 
+            let ax_tree = captured
+                .ax_tree
+                .as_ref()
+                .ok_or_else(|| ShellError::Data(format!("frame {frame_id} missing AxTree projection")))?;
+            let a11y_val = match a11y_format {
+                A11yExportFormat::Canonical => ax_tree.to_canonical_a11y_cvalue(),
+                A11yExportFormat::AccessKitTreeUpdate => ax_tree.to_accesskit_tree_update_cvalue(),
+            };
+
             fs::write(out_dir.join(&rgba_rel), canvas.as_bytes())?;
             write_layout_json(&out_dir.join(&layout_rel), &captured)?;
-            write_canonical_json(&out_dir.join(&a11y_rel), &a11y_to_cvalue(&captured.a11y))?;
+            write_canonical_json(&out_dir.join(&a11y_rel), &a11y_val)?;
 
             frame_entries.push(frame_spec_to_cvalue(
                 &frame_id,
@@ -462,6 +497,10 @@ pub fn export_audit_matrix_for_scales(
         probe_outcome,
         manifest_digest,
     })
+}
+
+fn rect_to_ax_bounds(r: Rect2d) -> AxBounds {
+    AxBounds::from_sanitized(r.x, r.y, r.w, r.h)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -585,16 +624,14 @@ fn render_shell_frame(
     let min_wcag = tokens.text_min_wcag();
     let min_apca_lc = tokens.text_min_apca_lc();
 
-    // Canonical AccessKit root window node.
-    cap.a11y.push(ExportedA11yNode {
-        id: "shell.window".to_string(),
-        parent_id: None,
-        role: UiRole::Window.as_str(),
-        name: "Metrology Maven Shell".to_string(),
-        interactive: false,
-        keyboard_focusable: false,
-        state_summary: format!("theme={} scale={scale_pct}%", tokens.id.as_str()),
-    });
+    // Build one single-frame semantic AxTree (`REQ-VIZ.SHELL.A11Y.AXTREE-007`) with exact layout bounds.
+    let mut ax = AxTreeBuilder::with_capacity(
+        "Metrology Maven Shell",
+        AxBounds::from_sanitized(0.0, 0.0, f64::from(win_w), f64::from(win_h)),
+        48,
+    );
+    ax.set_root_detail(&format!("theme={} scale={scale_pct}%", tokens.id.as_str()));
+    let root_id = ax.root_id().clone();
 
     // Helper: draws a bordered panel box, centered text, registers layout box + inset text probe.
     let draw_labeled_box = |canvas: &mut RgbaCanvas,
@@ -657,15 +694,10 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    cap.a11y.push(ExportedA11yNode {
-        id: "shell.toolbar".to_string(),
-        parent_id: Some("shell.window".to_string()),
-        role: UiRole::Toolbar.as_str(),
-        name: "Shell Toolbar".to_string(),
-        interactive: false,
-        keyboard_focusable: false,
-        state_summary: "visible".to_string(),
-    });
+    let mut tb_spec = AxNodeSpec::new("shell.toolbar", AxRole::Toolbar, "Shell Toolbar");
+    tb_spec.bounds = rect_to_ax_bounds(tb_rect);
+    tb_spec.state.detail = Some("visible".to_string());
+    let tb_ax_id = ax.add_node(&root_id, tb_spec)?;
 
     let mut cx = tb_rect.x + pad;
     let cy = tb_rect.y + pad;
@@ -686,15 +718,12 @@ fn render_shell_frame(
             None,
             None,
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: (*bid).to_string(),
-            parent_id: Some("shell.toolbar".to_string()),
-            role: UiRole::Button.as_str(),
-            name: (*lbl).to_string(),
-            interactive: true,
-            keyboard_focusable: true,
-            state_summary: "enabled".to_string(),
-        });
+        let mut bspec = AxNodeSpec::new(*bid, AxRole::Button, *lbl);
+        bspec.bounds = rect_to_ax_bounds(r);
+        bspec.state.interactive = true;
+        bspec.state.keyboard_focusable = true;
+        bspec.state.detail = Some("enabled".to_string());
+        let _ = ax.add_node(&tb_ax_id, bspec)?;
         cx += bw + gap;
     }
     for (cid, lbl, fg_tok) in &tb_chips {
@@ -714,15 +743,10 @@ fn render_shell_frame(
             None,
             None,
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: (*cid).to_string(),
-            parent_id: Some("shell.toolbar".to_string()),
-            role: UiRole::Status.as_str(),
-            name: (*lbl).to_string(),
-            interactive: false,
-            keyboard_focusable: false,
-            state_summary: format!("status={lbl}"),
-        });
+        let mut cspec = AxNodeSpec::new(*cid, AxRole::Status, *lbl);
+        cspec.bounds = rect_to_ax_bounds(r);
+        cspec.state.detail = Some(format!("status={lbl}"));
+        let _ = ax.add_node(&tb_ax_id, cspec)?;
         cx += cw + gap;
     }
 
@@ -744,6 +768,11 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
+    let mut tree_panel_spec = AxNodeSpec::new("viz.tree", AxRole::Panel, "Element Tree");
+    tree_panel_spec.bounds = rect_to_ax_bounds(tree_pane);
+    tree_panel_spec.state.detail = Some("open".to_string());
+    let tree_panel_ax_id = ax.add_node(&root_id, tree_panel_spec)?;
+
     let tree_hdr = Rect2d { x: tree_pane.x + pad, y: tree_pane.y + pad, w: tree_pane.w - pad * 2.0, h: hdr_h };
     draw_labeled_box(
         &mut canvas,
@@ -759,6 +788,10 @@ fn render_shell_frame(
         None,
         None,
     );
+    let mut tree_hdr_spec = AxNodeSpec::new("viz.tree/title", AxRole::Heading, "Element Tree");
+    tree_hdr_spec.bounds = rect_to_ax_bounds(tree_hdr);
+    tree_hdr_spec.state.detail = Some("heading".to_string());
+    let _ = ax.add_node(&tree_panel_ax_id, tree_hdr_spec)?;
 
     let tree_box = Rect2d {
         x: tree_pane.x + pad,
@@ -784,18 +817,19 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    cap.a11y.push(ExportedA11yNode {
-        id: "viz.tree/elements".to_string(),
-        parent_id: Some("shell.window".to_string()),
-        role: UiRole::Tree.as_str(),
-        name: "Inspection Elements".to_string(),
-        interactive: false,
-        keyboard_focusable: true,
-        state_summary: format!("{} items", tree_items.len()),
+    let mut tree_spec = AxNodeSpec::new("viz.tree/elements", AxRole::Tree, "Inspection Elements");
+    tree_spec.bounds = rect_to_ax_bounds(tree_box);
+    tree_spec.state.keyboard_focusable = true;
+    tree_spec.state.detail = Some(format!("{} items", tree_items.len()));
+    tree_spec.attrs.position = Some(AxPositionMeta {
+        orientation: Some("vertical"),
+        size_of_set: Some(tree_items.len() as u32),
+        ..AxPositionMeta::default()
     });
+    let tree_ax_id = ax.add_node(&tree_panel_ax_id, tree_spec)?;
 
     let mut item_y = tree_box.y + pad;
-    for item in &tree_items {
+    for (idx, item) in tree_items.iter().enumerate() {
         let r = Rect2d { x: tree_box.x + pad, y: item_y, w: tree_box.w - pad * 2.0, h: btn_h };
         draw_labeled_box(
             &mut canvas,
@@ -811,15 +845,19 @@ fn render_shell_frame(
             None,
             None,
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: item.widget_id.clone(),
-            parent_id: Some("viz.tree/elements".to_string()),
-            role: UiRole::TreeItem.as_str(),
-            name: item.label.clone(),
-            interactive: true,
-            keyboard_focusable: true,
-            state_summary: item.state_summary.clone(),
+        let mut ispec = AxNodeSpec::new(item.widget_id.clone(), AxRole::TreeItem, item.label.clone());
+        ispec.bounds = rect_to_ax_bounds(r);
+        ispec.state.interactive = true;
+        ispec.state.keyboard_focusable = true;
+        ispec.state.selected = item.ax.selected.or(Some(idx == 0));
+        ispec.state.detail = Some(item.state_summary.clone());
+        ispec.attrs.position = Some(AxPositionMeta {
+            level: Some(1),
+            position_in_set: Some((idx + 1) as u32),
+            size_of_set: Some(tree_items.len() as u32),
+            ..AxPositionMeta::default()
         });
+        let _ = ax.add_node(&tree_ax_id, ispec)?;
         item_y += btn_h + gap;
     }
 
@@ -842,6 +880,11 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
+    let mut vp_panel_spec = AxNodeSpec::new("viz.viewport", AxRole::Panel, "3D Viewport");
+    vp_panel_spec.bounds = rect_to_ax_bounds(vp_pane);
+    vp_panel_spec.state.detail = Some("open".to_string());
+    let vp_panel_ax_id = ax.add_node(&root_id, vp_panel_spec)?;
+
     let vp_hdr = Rect2d { x: vp_pane.x + pad, y: vp_pane.y + pad, w: vp_pane.w - pad * 2.0, h: hdr_h };
     draw_labeled_box(
         &mut canvas,
@@ -857,6 +900,10 @@ fn render_shell_frame(
         None,
         None,
     );
+    let mut vp_hdr_spec = AxNodeSpec::new("viz.viewport/title", AxRole::Heading, "3D Viewport");
+    vp_hdr_spec.bounds = rect_to_ax_bounds(vp_hdr);
+    vp_hdr_spec.state.detail = Some("heading".to_string());
+    let _ = ax.add_node(&vp_panel_ax_id, vp_hdr_spec)?;
 
     let fit_btn_w = item_width(vp_btn_label, btn_h);
     let fit_btn_rect = Rect2d { x: vp_pane.x + pad, y: vp_hdr.y + vp_hdr.h + gap, w: fit_btn_w, h: btn_h };
@@ -874,15 +921,13 @@ fn render_shell_frame(
         None,
         None,
     );
-    cap.a11y.push(ExportedA11yNode {
-        id: "viz.viewport/fit_view".to_string(),
-        parent_id: Some("shell.window".to_string()),
-        role: UiRole::Button.as_str(),
-        name: vp_btn_label.to_string(),
-        interactive: true,
-        keyboard_focusable: true,
-        state_summary: "enabled".to_string(),
-    });
+    let mut fit_spec = AxNodeSpec::new("viz.viewport/fit_view", AxRole::Button, vp_btn_label);
+    fit_spec.bounds = rect_to_ax_bounds(fit_btn_rect);
+    fit_spec.state.interactive = true;
+    fit_spec.state.keyboard_focusable = true;
+    fit_spec.state.detail = Some("enabled".to_string());
+    fit_spec.attrs.command = CommandId::parse("view.fit@1").ok();
+    let _ = ax.add_node(&vp_panel_ax_id, fit_spec)?;
 
     // HUD chip beside Fit View button (zero overlap!).
     let hud_lbl = "DRF: A|B|C";
@@ -902,6 +947,10 @@ fn render_shell_frame(
         None,
         None,
     );
+    let mut hud_spec = AxNodeSpec::new("viz.viewport/hud_drf", AxRole::Status, hud_lbl);
+    hud_spec.bounds = rect_to_ax_bounds(hud_rect);
+    hud_spec.state.detail = Some("hud=drf".to_string());
+    let _ = ax.add_node(&vp_panel_ax_id, hud_spec)?;
 
     // Real ExternalViewportSurface offscreen render composited cleanly into the viewport slot.
     let vp_slot = Rect2d {
@@ -944,15 +993,12 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    cap.a11y.push(ExportedA11yNode {
-        id: "viz.viewport/canvas".to_string(),
-        parent_id: Some("shell.window".to_string()),
-        role: UiRole::Canvas.as_str(),
-        name: "Metrology 3D Viewport".to_string(),
-        interactive: true,
-        keyboard_focusable: true,
-        state_summary: format!("{}x{}", vp_w_u32, vp_h_u32),
-    });
+    let mut canvas_spec = AxNodeSpec::new("viz.viewport/canvas", AxRole::Canvas, "Metrology 3D Viewport");
+    canvas_spec.bounds = rect_to_ax_bounds(vp_slot);
+    canvas_spec.state.interactive = true;
+    canvas_spec.state.keyboard_focusable = true;
+    canvas_spec.state.detail = Some(format!("{vp_w_u32}x{vp_h_u32}"));
+    let _ = ax.add_node(&vp_panel_ax_id, canvas_spec)?;
 
     // Contextual selection action strip buttons (1..=5).
     let mut sx = vp_pane.x + pad;
@@ -974,15 +1020,12 @@ fn render_shell_frame(
             None,
             None,
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: (*aid).to_string(),
-            parent_id: Some("shell.window".to_string()),
-            role: UiRole::Button.as_str(),
-            name: (*lbl).to_string(),
-            interactive: true,
-            keyboard_focusable: true,
-            state_summary: "enabled".to_string(),
-        });
+        let mut aspec = AxNodeSpec::new(*aid, AxRole::Button, *lbl);
+        aspec.bounds = rect_to_ax_bounds(r);
+        aspec.state.interactive = true;
+        aspec.state.keyboard_focusable = true;
+        aspec.state.detail = Some("enabled".to_string());
+        let _ = ax.add_node(&vp_panel_ax_id, aspec)?;
         sx += aw + gap;
     }
 
@@ -1005,6 +1048,11 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
+    let mut res_panel_spec = AxNodeSpec::new("viz.results", AxRole::Panel, "Results Table");
+    res_panel_spec.bounds = rect_to_ax_bounds(res_pane);
+    res_panel_spec.state.detail = Some("open".to_string());
+    let res_panel_ax_id = ax.add_node(&root_id, res_panel_spec)?;
+
     let res_hdr = Rect2d { x: res_pane.x + pad, y: res_pane.y + pad, w: res_pane.w - pad * 2.0, h: hdr_h };
     draw_labeled_box(
         &mut canvas,
@@ -1020,6 +1068,10 @@ fn render_shell_frame(
         None,
         None,
     );
+    let mut res_hdr_spec = AxNodeSpec::new("viz.results/title", AxRole::Heading, "Results Table");
+    res_hdr_spec.bounds = rect_to_ax_bounds(res_hdr);
+    res_hdr_spec.state.detail = Some("heading".to_string());
+    let _ = ax.add_node(&res_panel_ax_id, res_hdr_spec)?;
 
     let tbl_rect = Rect2d {
         x: res_pane.x + pad,
@@ -1043,15 +1095,13 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    cap.a11y.push(ExportedA11yNode {
-        id: "viz.results/characteristics".to_string(),
-        parent_id: Some("shell.window".to_string()),
-        role: UiRole::Table.as_str(),
-        name: "Characteristic Results".to_string(),
-        interactive: false,
-        keyboard_focusable: true,
-        state_summary: format!("{n_rows} rows"),
-    });
+    let mut tbl_spec = AxNodeSpec::new("viz.results/characteristics", AxRole::Table, "Characteristic Results");
+    tbl_spec.bounds = rect_to_ax_bounds(tbl_rect);
+    tbl_spec.state.keyboard_focusable = true;
+    tbl_spec.state.detail = Some(format!("{n_rows} rows"));
+    tbl_spec.attrs.position =
+        Some(AxPositionMeta { row_count: Some(n_rows as u32), column_count: Some(2), ..AxPositionMeta::default() });
+    let tbl_ax_id = ax.add_node(&res_panel_ax_id, tbl_spec)?;
 
     let col0_x = tbl_rect.x + pad;
     let col1_x = col0_x + col0_w + gap;
@@ -1073,15 +1123,11 @@ fn render_shell_frame(
             None,
             None,
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: c0.widget_id.clone(),
-            parent_id: Some("viz.results/characteristics".to_string()),
-            role: UiRole::ColumnHeader.as_str(),
-            name: c0.label.clone(),
-            interactive: false,
-            keyboard_focusable: false,
-            state_summary: c0.state_summary.clone(),
-        });
+        let mut c0_spec = AxNodeSpec::new(c0.widget_id.clone(), AxRole::ColumnHeader, c0.label.clone());
+        c0_spec.bounds = rect_to_ax_bounds(r);
+        c0_spec.state.detail = Some(c0.state_summary.clone());
+        c0_spec.attrs.position = Some(AxPositionMeta { column_index: Some(0), ..AxPositionMeta::default() });
+        let _ = ax.add_node(&tbl_ax_id, c0_spec)?;
     }
     if let Some(c1) = col_headers.get(1) {
         let r = Rect2d { x: col1_x, y: hdr_y, w: col1_w, h: row_h };
@@ -1099,15 +1145,11 @@ fn render_shell_frame(
             None,
             None,
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: c1.widget_id.clone(),
-            parent_id: Some("viz.results/characteristics".to_string()),
-            role: UiRole::ColumnHeader.as_str(),
-            name: c1.label.clone(),
-            interactive: false,
-            keyboard_focusable: false,
-            state_summary: c1.state_summary.clone(),
-        });
+        let mut c1_spec = AxNodeSpec::new(c1.widget_id.clone(), AxRole::ColumnHeader, c1.label.clone());
+        c1_spec.bounds = rect_to_ax_bounds(r);
+        c1_spec.state.detail = Some(c1.state_summary.clone());
+        c1_spec.attrs.position = Some(AxPositionMeta { column_index: Some(1), ..AxPositionMeta::default() });
+        let _ = ax.add_node(&tbl_ax_id, c1_spec)?;
     }
 
     // Exact decimal-point X coordinate shared across all measured value cells (0.0 px jitter!).
@@ -1115,7 +1157,7 @@ fn render_shell_frame(
     let decimal_x = col1_x + 12.0 + (max_int_chars as f64) * adv;
 
     let mut ry = hdr_y + row_h + gap;
-    for (rh, cell) in row_headers.iter().zip(cells.iter()) {
+    for (ridx, (rh, cell)) in row_headers.iter().zip(cells.iter()).enumerate() {
         let rh_rect = Rect2d { x: col0_x, y: ry, w: col0_w, h: row_h };
         draw_labeled_box(
             &mut canvas,
@@ -1131,15 +1173,12 @@ fn render_shell_frame(
             None,
             None,
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: rh.widget_id.clone(),
-            parent_id: Some("viz.results/characteristics".to_string()),
-            role: UiRole::RowHeader.as_str(),
-            name: rh.label.clone(),
-            interactive: false,
-            keyboard_focusable: false,
-            state_summary: rh.state_summary.clone(),
-        });
+        let mut rh_spec = AxNodeSpec::new(rh.widget_id.clone(), AxRole::RowHeader, rh.label.clone());
+        rh_spec.bounds = rect_to_ax_bounds(rh_rect);
+        rh_spec.state.detail = Some(rh.state_summary.clone());
+        rh_spec.attrs.position =
+            Some(AxPositionMeta { row_index: Some(ridx as u32), column_index: Some(0), ..AxPositionMeta::default() });
+        let _ = ax.add_node(&tbl_ax_id, rh_spec)?;
 
         let dot_idx = decimal_prefix_chars(&cell.label);
         let aligned_tx = decimal_x - (dot_idx as f64) * adv;
@@ -1158,17 +1197,34 @@ fn render_shell_frame(
             Some(aligned_tx),
             cell.decimal_column.as_ref().map(|col| (col.clone(), decimal_x)),
         );
-        cap.a11y.push(ExportedA11yNode {
-            id: cell.widget_id.clone(),
-            parent_id: Some("viz.results/characteristics".to_string()),
-            role: UiRole::Cell.as_str(),
-            name: cell.label.clone(),
-            interactive: false,
-            keyboard_focusable: false,
-            state_summary: cell.state_summary.clone(),
-        });
+        let mut cell_spec = AxNodeSpec::new(cell.widget_id.clone(), AxRole::TableCell, cell.label.clone());
+        cell_spec.bounds = rect_to_ax_bounds(cell_rect);
+        cell_spec.state.read_only = true;
+        cell_spec.state.detail = Some(cell.state_summary.clone());
+        cell_spec.value = Some(cell.label.clone());
+        cell_spec.attrs.position =
+            Some(AxPositionMeta { row_index: Some(ridx as u32), column_index: Some(1), ..AxPositionMeta::default() });
+        let _ = ax.add_node(&tbl_ax_id, cell_spec)?;
         ry += row_h + gap;
     }
+
+    let ax_tree = ax.finish(None, None)?;
+    ax_tree.assert_no_duplicates()?;
+    ax_tree.verify_projection_parity()?;
+
+    cap.a11y = ax_tree
+        .iter()
+        .map(|n| ExportedA11yNode {
+            id: n.id.as_str().to_string(),
+            parent_id: n.parent_id.as_ref().map(|p| p.as_str().to_string()),
+            role: n.role.as_str(),
+            name: n.name.clone(),
+            interactive: n.state.enabled && n.state.interactive,
+            keyboard_focusable: n.state.enabled && n.state.keyboard_focusable,
+            state_summary: n.state.state_summary(),
+        })
+        .collect();
+    cap.ax_tree = Some(ax_tree);
 
     Ok((canvas, cap))
 }
@@ -1218,29 +1274,6 @@ fn layout_to_cvalue(layout: &CapturedFrame) -> CValue {
     let boxes: Vec<CValue> = layout.boxes.values().map(layout_box_to_cvalue).collect();
     let mut root = BTreeMap::new();
     root.insert("boxes".to_string(), CValue::Arr(boxes));
-    root.insert("schema".to_string(), CValue::Num(1.0));
-    CValue::Obj(root)
-}
-
-fn a11y_to_cvalue(nodes: &[ExportedA11yNode]) -> CValue {
-    let arr: Vec<CValue> = nodes
-        .iter()
-        .map(|n| {
-            let mut m = BTreeMap::new();
-            m.insert("id".to_string(), CValue::Str(n.id.clone()));
-            m.insert("interactive".to_string(), CValue::Bool(n.interactive));
-            m.insert("keyboard_focusable".to_string(), CValue::Bool(n.keyboard_focusable));
-            m.insert("name".to_string(), CValue::Str(n.name.clone()));
-            if let Some(p) = &n.parent_id {
-                m.insert("parent_id".to_string(), CValue::Str(p.clone()));
-            }
-            m.insert("role".to_string(), CValue::Str(n.role.to_string()));
-            m.insert("state_summary".to_string(), CValue::Str(n.state_summary.clone()));
-            CValue::Obj(m)
-        })
-        .collect();
-    let mut root = BTreeMap::new();
-    root.insert("nodes".to_string(), CValue::Arr(arr));
     root.insert("schema".to_string(), CValue::Num(1.0));
     CValue::Obj(root)
 }
