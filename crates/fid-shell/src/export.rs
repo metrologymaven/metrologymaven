@@ -1,0 +1,1299 @@
+//! Pure-Rust headless 4×4 RGBA8 + 2D layout + canonical AccessKit + Machado CVD exporter for
+//! out-of-process `fid-northstar audit-ui --require-matrix --json` (`D-056`, `LAYER-TOOL`).
+//!
+//! Renders [`DockHost`]'s registered demo panels (`viz.viewport`, `viz.tree`, `viz.results`)
+//! strictly via [`crate::theme::map`] tokens (zero literal colors here!) using an embedded
+//! clean-room 8×8 printable ASCII bitmap font (`0x20..=0x7E` + fallback box).
+
+use crate::dock::host::{DockHost, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT};
+use crate::error::ShellError;
+use crate::panel::{PanelId, UiNode, UiRole, UiStyleToken};
+use crate::theme::{Rgb8, StatusCvdPairSpec, ThemeId, ThemeTokens, TokenBundle};
+use crate::viewport::{
+    sample_scene_digest, CameraState, ExternalViewportSurface as _, PresentedFrame, ProbeOutcome, SharedGpuContext,
+    ViewportCacheState,
+};
+use fid_canon::CValue;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// Required zoom scales for `fid-northstar audit-ui --require-matrix`.
+pub const MATRIX_SCALES_PCT: [u16; 4] = [75, 100, 150, 200];
+
+const ADVANCE_RATIO: f32 = 0.6;
+const MIN_FONT_SIZE_PX: f32 = 8.0;
+const MAX_FONT_SIZE_PX: f32 = 256.0;
+const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
+
+/// Deterministic fixed tabular advance width in pixels for a given font size.
+pub fn tabular_advance_px(font_size_px: f32) -> f32 {
+    let fs = if font_size_px.is_finite() {
+        font_size_px.clamp(MIN_FONT_SIZE_PX, MAX_FONT_SIZE_PX)
+    } else {
+        DEFAULT_FONT_SIZE_PX
+    };
+    (fs * ADVANCE_RATIO).round().max(6.0)
+}
+
+/// 2D axis-aligned rectangle in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect2d {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// One 2D layout box emitted into `layouts/<frame>.json` (`fid-northstar audit-ui` schema v1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportedLayoutBox {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub rect: Rect2d,
+    pub text_bounds: Option<Rect2d>,
+    pub interactive: bool,
+    pub kiosk_mode: bool,
+    pub decimal_column: Option<(String, f64)>,
+}
+
+/// One contrast probe region emitted into `manifest.json` `frames[i].regions`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportedProbeRegion {
+    pub id: String,
+    pub tag: &'static str,
+    pub rect: Rect2d,
+    pub min_wcag: f64,
+    pub min_apca_lc: f64,
+}
+
+/// One canonical AccessKit node emitted into `a11y/<frame>.json` (`schema: 1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedA11yNode {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub role: &'static str,
+    pub name: String,
+    pub interactive: bool,
+    pub keyboard_focusable: bool,
+    pub state_summary: String,
+}
+
+/// Complete captured layout + probes + canonical a11y tree for one exported frame.
+#[derive(Debug, Clone, Default)]
+pub struct CapturedFrame {
+    pub boxes: BTreeMap<String, ExportedLayoutBox>,
+    pub probes: BTreeMap<String, ExportedProbeRegion>,
+    pub a11y: Vec<ExportedA11yNode>,
+}
+
+/// Summary of an exported 4×4 `audit-ui` artifact directory.
+#[derive(Debug, Clone)]
+pub struct ExportSummary {
+    pub frames_exported: usize,
+    pub status_pairs_exported: usize,
+    pub probe_outcome: ProbeOutcome,
+    pub manifest_digest: String,
+}
+
+/// Pure-Rust opaque RGBA8 framebuffer canvas with safe clipped rect, border, image blit, and
+/// 8×8 bitmap glyph rasterization (zero external image/font crates).
+pub struct RgbaCanvas {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl RgbaCanvas {
+    /// Allocates a `width × height` RGBA8 canvas filled with `bg`.
+    pub fn new(width: u32, height: u32, bg: Rgb8) -> Result<Self, ShellError> {
+        let len = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|p| p.checked_mul(4))
+            .ok_or_else(|| ShellError::Data(format!("canvas dimensions overflow: {width}x{height}")))?;
+        let mut pixels = vec![0u8; len];
+        let rgb = bg.to_array();
+        for px in pixels.chunks_exact_mut(4) {
+            px[0] = rgb[0];
+            px[1] = rgb[1];
+            px[2] = rgb[2];
+            px[3] = 255;
+        }
+        Ok(Self { width, height, pixels })
+    }
+
+    /// Canvas width in pixels.
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Canvas height in pixels.
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Raw packed RGBA8 bytes (`width * height * 4`).
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// Fills a solid rectangle clamped strictly inside canvas bounds.
+    pub fn fill_rect(&mut self, rect: Rect2d, color: Rgb8) {
+        let rgb = color.to_array();
+        let x0 = clamp_coord(rect.x, self.width);
+        let y0 = clamp_coord(rect.y, self.height);
+        let x1 = clamp_coord(rect.x + rect.w, self.width);
+        let y1 = clamp_coord(rect.y + rect.h, self.height);
+        let stride = self.width as usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                self.put_px(stride, x, y, rgb);
+            }
+        }
+    }
+
+    /// Draws a 1 px solid border on the outer perimeter of `rect`.
+    pub fn stroke_rect(&mut self, rect: Rect2d, color: Rgb8) {
+        let rgb = color.to_array();
+        let x0 = clamp_coord(rect.x, self.width);
+        let y0 = clamp_coord(rect.y, self.height);
+        let x1 = clamp_coord(rect.x + rect.w, self.width);
+        let y1 = clamp_coord(rect.y + rect.h, self.height);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let stride = self.width as usize;
+        for x in x0..x1 {
+            self.put_px(stride, x, y0, rgb);
+            self.put_px(stride, x, y1 - 1, rgb);
+        }
+        for y in y0..y1 {
+            self.put_px(stride, x0, y, rgb);
+            self.put_px(stride, x1 - 1, y, rgb);
+        }
+    }
+
+    /// Blits a source RGBA8 buffer (`src_w × src_h`) into `dst` using nearest-neighbor sampling.
+    pub fn blit_rgba(&mut self, dst: Rect2d, src: &[u8], src_w: u32, src_h: u32) {
+        if src_w == 0 || src_h == 0 || src.len() < (src_w as usize).saturating_mul(src_h as usize).saturating_mul(4) {
+            return;
+        }
+        let x0 = clamp_coord(dst.x, self.width);
+        let y0 = clamp_coord(dst.y, self.height);
+        let x1 = clamp_coord(dst.x + dst.w, self.width);
+        let y1 = clamp_coord(dst.y + dst.h, self.height);
+        let dw = x1.saturating_sub(x0);
+        let dh = y1.saturating_sub(y0);
+        if dw == 0 || dh == 0 {
+            return;
+        }
+        let stride = self.width as usize;
+        let sw = src_w as usize;
+        let sh = src_h as usize;
+        for py in 0..dh {
+            let sy = (py * sh) / dh;
+            for px in 0..dw {
+                let sx = (px * sw) / dw;
+                let sidx = (sy * sw + sx) * 4;
+                if let Some(chunk) = src.get(sidx..sidx + 3) {
+                    self.put_px(stride, x0 + px, y0 + py, [chunk[0], chunk[1], chunk[2]]);
+                }
+            }
+        }
+    }
+
+    /// Draws an ASCII string using the embedded 8×8 monochrome bitmap font at tabular `adv` pitch.
+    pub fn draw_text(&mut self, x: f64, y: f64, text: &str, font_px: f32, color: Rgb8) -> Rect2d {
+        let adv = f64::from(tabular_advance_px(font_px));
+        let glyph_w = (adv.round() as usize).max(6);
+        let glyph_h = (f64::from(font_px).round() as usize).max(8);
+        let draw_w = if glyph_w >= 7 { glyph_w - 1 } else { glyph_w };
+        let top_pad = glyph_h / 10;
+        let draw_h = glyph_h.saturating_sub(top_pad * 2).max(1);
+        let rgb = color.to_array();
+        let stride = self.width as usize;
+        let base_y = y.round().max(0.0) as usize;
+        let mut cursor_x = x;
+
+        for ch in text.chars() {
+            let code = ch as u32;
+            if code != 0x20 {
+                let bitmap = glyph_bitmap_8x8(code);
+                let gx0 = cursor_x.round().max(0.0) as usize;
+                for py in 0..draw_h {
+                    let src_y = (py * 8) / draw_h;
+                    let row_bits = bitmap[src_y.min(7)];
+                    let dst_y = base_y + top_pad + py;
+                    if dst_y >= self.height as usize {
+                        continue;
+                    }
+                    for px_x in 0..draw_w {
+                        let src_x = (px_x * 8) / draw_w;
+                        let mask = 0x80u8 >> src_x.min(7);
+                        if (row_bits & mask) != 0 {
+                            let dst_x = gx0 + px_x;
+                            if dst_x < self.width as usize {
+                                self.put_px(stride, dst_x, dst_y, rgb);
+                            }
+                        }
+                    }
+                }
+            }
+            cursor_x += adv;
+        }
+
+        let total_w = (text.chars().count() as f64) * adv;
+        Rect2d { x, y, w: total_w, h: glyph_h as f64 }
+    }
+
+    fn put_px(&mut self, stride: usize, x: usize, y: usize, rgb: [u8; 3]) {
+        if let Some(idx) = y.checked_mul(stride).and_then(|o| o.checked_add(x)).and_then(|p| p.checked_mul(4)) {
+            if let Some(dst) = self.pixels.get_mut(idx..idx + 4) {
+                dst[0] = rgb[0];
+                dst[1] = rgb[1];
+                dst[2] = rgb[2];
+                dst[3] = 255;
+            }
+        }
+    }
+}
+
+fn clamp_coord(v: f64, limit: u32) -> usize {
+    if !v.is_finite() || v <= 0.0 {
+        0
+    } else {
+        (v.round() as usize).min(limit as usize)
+    }
+}
+
+/// Exports all 16 `(theme, scale_pct)` RGBA8 frames, 16 layout JSONs, 16 canonical AccessKit
+/// JSONs, `status_pairs.json`, and `manifest.json` (`suite: "fid-shell"`) into `out_dir`.
+pub fn export_audit_matrix(repo_root: &Path, out_dir: &Path) -> Result<ExportSummary, ShellError> {
+    let tokens_dir = repo_root.join("design/tokens");
+    let bundle = TokenBundle::load_from_dir(&tokens_dir)?;
+    let policy_path = repo_root.join("platform/gpu-policy.toml");
+    let policy_opt = policy_path.exists().then_some(policy_path.as_path());
+
+    let gpu_ctx = SharedGpuContext::new_headless(policy_opt)?;
+    let probe_outcome = gpu_ctx.probe_outcome();
+    let mut viewport = gpu_ctx.create_viewport();
+
+    let mut host = DockHost::from_shared_context(&gpu_ctx);
+    host.register_demo_panels()?;
+
+    let tree_nodes = host.render_panel(&PanelId::parse(DEMO_PANEL_TREE)?)?;
+    let viewport_nodes = host.render_panel(&PanelId::parse(DEMO_PANEL_VIEWPORT)?)?;
+    let results_nodes = host.render_panel(&PanelId::parse(DEMO_PANEL_RESULTS)?)?;
+
+    fs::create_dir_all(out_dir.join("frames"))?;
+    fs::create_dir_all(out_dir.join("layouts"))?;
+    fs::create_dir_all(out_dir.join("a11y"))?;
+
+    let scene_digest = sample_scene_digest(1);
+    let camera_hash = CameraState::default().hash();
+    let mut frame_entries = Vec::with_capacity(16);
+
+    for theme_id in ThemeId::ALL {
+        let tokens = bundle.theme(theme_id)?;
+        for scale_pct in MATRIX_SCALES_PCT {
+            let (canvas, captured) = render_shell_frame(
+                tokens,
+                scale_pct,
+                &tree_nodes,
+                &viewport_nodes,
+                &results_nodes,
+                &mut viewport,
+                scene_digest,
+                camera_hash,
+            )?;
+
+            let frame_id = format!("{}-{scale_pct}", theme_id.as_str());
+            let rgba_rel = format!("frames/{frame_id}.rgba");
+            let layout_rel = format!("layouts/{frame_id}.json");
+            let a11y_rel = format!("a11y/{frame_id}.json");
+
+            fs::write(out_dir.join(&rgba_rel), canvas.as_bytes())?;
+            write_layout_json(&out_dir.join(&layout_rel), &captured)?;
+            write_canonical_json(&out_dir.join(&a11y_rel), &a11y_to_cvalue(&captured.a11y))?;
+
+            frame_entries.push(frame_spec_to_cvalue(
+                &frame_id,
+                theme_id,
+                scale_pct,
+                canvas.width(),
+                canvas.height(),
+                &tokens.surface_base.to_hex(),
+                &rgba_rel,
+                &layout_rel,
+                &a11y_rel,
+                &captured,
+            )?);
+        }
+    }
+
+    let status_pairs_rel = "status_pairs.json";
+    write_canonical_json(&out_dir.join(status_pairs_rel), &status_pairs_to_cvalue(&bundle.status_pairs))?;
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert("schema".to_string(), CValue::Num(1.0));
+    manifest.insert("suite".to_string(), CValue::Str("fid-shell".to_string()));
+    manifest.insert("frames".to_string(), CValue::Arr(frame_entries));
+    manifest.insert("status_pairs_path".to_string(), CValue::Str(status_pairs_rel.to_string()));
+    let manifest_bytes = fid_canon::to_canonical_bytes(&CValue::Obj(manifest))?;
+    let manifest_digest = fid_canon::digest_bytes(&manifest_bytes).to_string();
+    fs::write(out_dir.join("manifest.json"), &manifest_bytes)?;
+
+    Ok(ExportSummary {
+        frames_exported: 16,
+        status_pairs_exported: bundle.status_pairs.len(),
+        probe_outcome,
+        manifest_digest,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_shell_frame(
+    tokens: &ThemeTokens,
+    scale_pct: u16,
+    tree_nodes: &[UiNode],
+    viewport_nodes: &[UiNode],
+    results_nodes: &[UiNode],
+    viewport: &mut crate::viewport::FidRenderViewport,
+    scene_digest: [u8; 32],
+    camera_hash: u64,
+) -> Result<(RgbaCanvas, CapturedFrame), ShellError> {
+    let scale = f32::from(scale_pct) / 100.0;
+    let kiosk = tokens.id.is_kiosk();
+    let font_px = (14.0 * scale).round().max(10.0);
+    let adv = f64::from(tabular_advance_px(font_px));
+    let glyph_h = f64::from(font_px).round().max(10.0);
+    let btn_h = f64::from(tokens.effective_target_min_px(scale_pct)).max(glyph_h + 14.0).ceil();
+    let pad = f64::from((12.0 * scale).round().max(8.0));
+    let gap = f64::from((8.0 * scale).round().max(6.0));
+    let row_h = (glyph_h + 12.0).ceil().max(26.0);
+    let hdr_h = (glyph_h + 12.0).ceil().max(26.0);
+
+    // Extract tree items and table rows directly from PanelUi display lists.
+    let tree_container = tree_nodes.iter().find(|n| n.role == UiRole::Tree);
+    let tree_items: Vec<&UiNode> =
+        tree_container.map(|t| t.children.iter().filter(|c| c.role == UiRole::TreeItem).collect()).unwrap_or_default();
+
+    let table_container = results_nodes.iter().find(|n| n.role == UiRole::Table);
+    let col_headers: Vec<&UiNode> = table_container
+        .map(|t| t.children.iter().filter(|c| c.role == UiRole::ColumnHeader).collect())
+        .unwrap_or_default();
+    let row_headers: Vec<&UiNode> = table_container
+        .map(|t| t.children.iter().filter(|c| c.role == UiRole::RowHeader).collect())
+        .unwrap_or_default();
+    let cells: Vec<&UiNode> =
+        table_container.map(|t| t.children.iter().filter(|c| c.role == UiRole::Cell).collect()).unwrap_or_default();
+
+    let vp_btn_label =
+        viewport_nodes.iter().find(|n| n.role == UiRole::Button).map_or("Fit View", |n| n.label.as_str());
+
+    // Toolbar items (3 interactive buttons + 3 P-NOCOLOR status chips).
+    let tb_buttons = [
+        ("shell.toolbar/focus_btn", "Focus [F11]"),
+        ("shell.toolbar/lens_btn", "Dep Lens"),
+        ("shell.toolbar/save_btn", "Save"),
+    ];
+    let tb_chips = [
+        ("shell.toolbar/chip_conforms", "[OK] CONFORMS", UiStyleToken::StatusConforms),
+        ("shell.toolbar/chip_nonconforms", "[X] NONCONFORMS", UiStyleToken::StatusNonconforms),
+        ("shell.toolbar/chip_stale", "[~] STALE", UiStyleToken::StatusStale),
+    ];
+    let item_width =
+        |label: &str, min_w: f64| -> f64 { ((label.chars().count() as f64) * adv + 20.0).ceil().max(min_w) };
+
+    let mut tb_inner_w = pad * 2.0;
+    for (idx, (_, lbl)) in tb_buttons.iter().enumerate() {
+        if idx > 0 {
+            tb_inner_w += gap;
+        }
+        tb_inner_w += item_width(lbl, btn_h);
+    }
+    for (_, lbl, _) in &tb_chips {
+        tb_inner_w += gap + item_width(lbl, 40.0);
+    }
+
+    // Contextual action strip buttons (1..=5) inside viewport pane.
+    let strip_actions = [
+        ("viz.viewport/act_1", "[1] Fit"),
+        ("viz.viewport/act_2", "[2] Pick"),
+        ("viz.viewport/act_3", "[3] Datum"),
+        ("viz.viewport/act_4", "[4] Pos"),
+        ("viz.viewport/act_5", "[5] Plan"),
+    ];
+    let mut strip_inner_w = 0.0;
+    for (idx, (_, lbl)) in strip_actions.iter().enumerate() {
+        if idx > 0 {
+            strip_inner_w += gap;
+        }
+        strip_inner_w += item_width(lbl, btn_h);
+    }
+
+    // Compute guaranteed non-overlapping, non-clipping pane sizes across 75..=200%.
+    let max_tree_chars = tree_items.iter().map(|n| n.label.chars().count()).max().unwrap_or(16).max(16);
+    let left_w = ((max_tree_chars as f64) * adv + pad * 4.0 + 24.0).ceil().max(btn_h + pad * 4.0 + 24.0).max(240.0);
+
+    let col0_w = (16.0 * adv + 28.0).ceil().max(160.0);
+    let col1_w = (14.0 * adv + 28.0).ceil().max(150.0);
+    let table_inner_w = col0_w + gap + col1_w;
+    let right_min_w = (strip_inner_w + pad * 2.0).max(table_inner_w + pad * 4.0).ceil().max(480.0);
+
+    let win_w_f = (pad + left_w + gap + right_min_w + pad).max(pad + tb_inner_w + pad).ceil();
+    let right_w = win_w_f - (pad + left_w + gap) - pad;
+
+    let tb_rect = Rect2d { x: pad, y: pad, w: win_w_f - pad * 2.0, h: btn_h + pad * 2.0 };
+    let body_y = tb_rect.y + tb_rect.h + gap;
+
+    // Viewport pane height: heading + button + 3D canvas + HUD chip row + action strip.
+    let vp_canvas_h = (220.0 * f64::from(scale)).round().max(160.0);
+    let vp_pane_h = pad + hdr_h + gap + btn_h + gap + vp_canvas_h + gap + btn_h + pad;
+
+    // Results pane height: heading + table header + N rows.
+    let n_rows = row_headers.len().min(cells.len()).max(1);
+    let table_h = pad + row_h + (n_rows as f64) * (row_h + gap) + pad;
+    let res_pane_h = pad + hdr_h + gap + table_h + pad;
+
+    // Tree pane matches combined height of right column (at least enough for tree items).
+    let min_tree_h = pad + hdr_h + gap + pad + (tree_items.len().max(1) as f64) * (btn_h + gap) + pad;
+    let right_total_h = vp_pane_h + gap + res_pane_h;
+    let body_h = right_total_h.max(min_tree_h);
+
+    let win_w = win_w_f as u32;
+    let win_h = (body_y + body_h + pad).ceil() as u32;
+
+    let mut canvas = RgbaCanvas::new(win_w, win_h, tokens.color_of(UiStyleToken::SurfaceBase))?;
+    let mut cap = CapturedFrame::default();
+    let min_wcag = tokens.text_min_wcag();
+    let min_apca_lc = tokens.text_min_apca_lc();
+
+    // Canonical AccessKit root window node.
+    cap.a11y.push(ExportedA11yNode {
+        id: "shell.window".to_string(),
+        parent_id: None,
+        role: UiRole::Window.as_str(),
+        name: "Metrology Maven Shell".to_string(),
+        interactive: false,
+        keyboard_focusable: false,
+        state_summary: format!("theme={} scale={scale_pct}%", tokens.id.as_str()),
+    });
+
+    // Helper: draws a bordered panel box, centered text, registers layout box + inset text probe.
+    let draw_labeled_box = |canvas: &mut RgbaCanvas,
+                            cap: &mut CapturedFrame,
+                            id: &str,
+                            parent_id: Option<&str>,
+                            rect: Rect2d,
+                            text: &str,
+                            fg_tok: UiStyleToken,
+                            bg_tok: UiStyleToken,
+                            border_tok: Option<UiStyleToken>,
+                            interactive: bool,
+                            text_x_override: Option<f64>,
+                            decimal_col: Option<(String, f64)>| {
+        let style = tokens.resolve_style(fg_tok, bg_tok, border_tok);
+        canvas.fill_rect(rect, style.bg);
+        if let Some(border) = style.border {
+            canvas.stroke_rect(rect, border);
+        }
+        let tx = text_x_override.unwrap_or(rect.x + 8.0);
+        let ty = rect.y + ((rect.h - glyph_h) / 2.0).floor().max(4.0);
+        let text_bounds = canvas.draw_text(tx, ty, text, font_px, style.fg);
+        // Probe region inset 2 px inside 1px borders so (x0, y0) ALWAYS samples solid `style.bg`!
+        let probe_rect =
+            Rect2d { x: rect.x + 2.0, y: rect.y + 2.0, w: (rect.w - 4.0).max(4.0), h: (rect.h - 4.0).max(4.0) };
+        cap.boxes.insert(
+            id.to_string(),
+            ExportedLayoutBox {
+                id: id.to_string(),
+                parent_id: parent_id.map(str::to_string),
+                rect,
+                text_bounds: Some(text_bounds),
+                interactive,
+                kiosk_mode: kiosk,
+                decimal_column: decimal_col,
+            },
+        );
+        cap.probes.insert(
+            format!("probe.{id}"),
+            ExportedProbeRegion { id: format!("probe.{id}"), tag: "text", rect: probe_rect, min_wcag, min_apca_lc },
+        );
+    };
+
+    // 1. Top Toolbar
+    let tb_style =
+        tokens.resolve_style(UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised, Some(UiStyleToken::BorderStrong));
+    canvas.fill_rect(tb_rect, tb_style.bg);
+    if let Some(b) = tb_style.border {
+        canvas.stroke_rect(tb_rect, b);
+    }
+    cap.boxes.insert(
+        "shell.toolbar".to_string(),
+        ExportedLayoutBox {
+            id: "shell.toolbar".to_string(),
+            parent_id: None,
+            rect: tb_rect,
+            text_bounds: None,
+            interactive: false,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    cap.a11y.push(ExportedA11yNode {
+        id: "shell.toolbar".to_string(),
+        parent_id: Some("shell.window".to_string()),
+        role: UiRole::Toolbar.as_str(),
+        name: "Shell Toolbar".to_string(),
+        interactive: false,
+        keyboard_focusable: false,
+        state_summary: "visible".to_string(),
+    });
+
+    let mut cx = tb_rect.x + pad;
+    let cy = tb_rect.y + pad;
+    for (bid, lbl) in &tb_buttons {
+        let bw = item_width(lbl, btn_h);
+        let r = Rect2d { x: cx, y: cy, w: bw, h: btn_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            bid,
+            Some("shell.toolbar"),
+            r,
+            lbl,
+            UiStyleToken::TextPrimary,
+            UiStyleToken::SurfaceBase,
+            Some(UiStyleToken::BorderStrong),
+            true,
+            None,
+            None,
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: (*bid).to_string(),
+            parent_id: Some("shell.toolbar".to_string()),
+            role: UiRole::Button.as_str(),
+            name: (*lbl).to_string(),
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: "enabled".to_string(),
+        });
+        cx += bw + gap;
+    }
+    for (cid, lbl, fg_tok) in &tb_chips {
+        let cw = item_width(lbl, 40.0);
+        let r = Rect2d { x: cx, y: cy, w: cw, h: btn_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            cid,
+            Some("shell.toolbar"),
+            r,
+            lbl,
+            *fg_tok,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+            false,
+            None,
+            None,
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: (*cid).to_string(),
+            parent_id: Some("shell.toolbar".to_string()),
+            role: UiRole::Status.as_str(),
+            name: (*lbl).to_string(),
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("status={lbl}"),
+        });
+        cx += cw + gap;
+    }
+
+    // 2. Left Dock Pane: `viz.tree` (Role::Tree + Role::TreeItem)
+    let tree_pane = Rect2d { x: pad, y: body_y, w: left_w, h: body_h };
+    canvas.fill_rect(tree_pane, tb_style.bg);
+    if let Some(b) = tb_style.border {
+        canvas.stroke_rect(tree_pane, b);
+    }
+    cap.boxes.insert(
+        "viz.tree".to_string(),
+        ExportedLayoutBox {
+            id: "viz.tree".to_string(),
+            parent_id: None,
+            rect: tree_pane,
+            text_bounds: None,
+            interactive: false,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    let tree_hdr = Rect2d { x: tree_pane.x + pad, y: tree_pane.y + pad, w: tree_pane.w - pad * 2.0, h: hdr_h };
+    draw_labeled_box(
+        &mut canvas,
+        &mut cap,
+        "viz.tree/title",
+        Some("viz.tree"),
+        tree_hdr,
+        "Element Tree",
+        UiStyleToken::TextPrimary,
+        UiStyleToken::SurfaceBase,
+        Some(UiStyleToken::BorderSubtle),
+        false,
+        None,
+        None,
+    );
+
+    let tree_box = Rect2d {
+        x: tree_pane.x + pad,
+        y: tree_hdr.y + tree_hdr.h + gap,
+        w: tree_pane.w - pad * 2.0,
+        h: tree_pane.h - (pad * 2.0 + hdr_h + gap),
+    };
+    let tree_box_style =
+        tokens.resolve_style(UiStyleToken::TextPrimary, UiStyleToken::SurfaceBase, Some(UiStyleToken::BorderSubtle));
+    canvas.fill_rect(tree_box, tree_box_style.bg);
+    if let Some(b) = tree_box_style.border {
+        canvas.stroke_rect(tree_box, b);
+    }
+    cap.boxes.insert(
+        "viz.tree/elements".to_string(),
+        ExportedLayoutBox {
+            id: "viz.tree/elements".to_string(),
+            parent_id: Some("viz.tree".to_string()),
+            rect: tree_box,
+            text_bounds: None,
+            interactive: false,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    cap.a11y.push(ExportedA11yNode {
+        id: "viz.tree/elements".to_string(),
+        parent_id: Some("shell.window".to_string()),
+        role: UiRole::Tree.as_str(),
+        name: "Inspection Elements".to_string(),
+        interactive: false,
+        keyboard_focusable: true,
+        state_summary: format!("{} items", tree_items.len()),
+    });
+
+    let mut item_y = tree_box.y + pad;
+    for item in &tree_items {
+        let r = Rect2d { x: tree_box.x + pad, y: item_y, w: tree_box.w - pad * 2.0, h: btn_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            &item.widget_id,
+            Some("viz.tree/elements"),
+            r,
+            &item.label,
+            item.fg,
+            item.bg,
+            item.border,
+            true,
+            None,
+            None,
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: item.widget_id.clone(),
+            parent_id: Some("viz.tree/elements".to_string()),
+            role: UiRole::TreeItem.as_str(),
+            name: item.label.clone(),
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: item.state_summary.clone(),
+        });
+        item_y += btn_h + gap;
+    }
+
+    // 3. Top-Right Dock Pane: `viz.viewport` (ExternalViewportSurface + ContextActionStrip)
+    let right_x = pad + left_w + gap;
+    let vp_pane = Rect2d { x: right_x, y: body_y, w: right_w, h: vp_pane_h };
+    canvas.fill_rect(vp_pane, tb_style.bg);
+    if let Some(b) = tb_style.border {
+        canvas.stroke_rect(vp_pane, b);
+    }
+    cap.boxes.insert(
+        "viz.viewport".to_string(),
+        ExportedLayoutBox {
+            id: "viz.viewport".to_string(),
+            parent_id: None,
+            rect: vp_pane,
+            text_bounds: None,
+            interactive: false,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    let vp_hdr = Rect2d { x: vp_pane.x + pad, y: vp_pane.y + pad, w: vp_pane.w - pad * 2.0, h: hdr_h };
+    draw_labeled_box(
+        &mut canvas,
+        &mut cap,
+        "viz.viewport/title",
+        Some("viz.viewport"),
+        vp_hdr,
+        "3D Viewport",
+        UiStyleToken::TextPrimary,
+        UiStyleToken::SurfaceBase,
+        Some(UiStyleToken::BorderSubtle),
+        false,
+        None,
+        None,
+    );
+
+    let fit_btn_w = item_width(vp_btn_label, btn_h);
+    let fit_btn_rect = Rect2d { x: vp_pane.x + pad, y: vp_hdr.y + vp_hdr.h + gap, w: fit_btn_w, h: btn_h };
+    draw_labeled_box(
+        &mut canvas,
+        &mut cap,
+        "viz.viewport/fit_view",
+        Some("viz.viewport"),
+        fit_btn_rect,
+        vp_btn_label,
+        UiStyleToken::TextPrimary,
+        UiStyleToken::SurfaceBase,
+        Some(UiStyleToken::BorderStrong),
+        true,
+        None,
+        None,
+    );
+    cap.a11y.push(ExportedA11yNode {
+        id: "viz.viewport/fit_view".to_string(),
+        parent_id: Some("shell.window".to_string()),
+        role: UiRole::Button.as_str(),
+        name: vp_btn_label.to_string(),
+        interactive: true,
+        keyboard_focusable: true,
+        state_summary: "enabled".to_string(),
+    });
+
+    // HUD chip beside Fit View button (zero overlap!).
+    let hud_lbl = "DRF: A|B|C";
+    let hud_w = item_width(hud_lbl, 60.0);
+    let hud_rect = Rect2d { x: fit_btn_rect.x + fit_btn_rect.w + gap, y: fit_btn_rect.y, w: hud_w, h: btn_h };
+    draw_labeled_box(
+        &mut canvas,
+        &mut cap,
+        "viz.viewport/hud_drf",
+        Some("viz.viewport"),
+        hud_rect,
+        hud_lbl,
+        UiStyleToken::TextPrimary,
+        UiStyleToken::SurfaceBase,
+        Some(UiStyleToken::BorderSubtle),
+        false,
+        None,
+        None,
+    );
+
+    // Real ExternalViewportSurface offscreen render composited cleanly into the viewport slot.
+    let vp_slot = Rect2d {
+        x: vp_pane.x + pad,
+        y: fit_btn_rect.y + fit_btn_rect.h + gap,
+        w: vp_pane.w - pad * 2.0,
+        h: vp_canvas_h,
+    };
+    let vp_w_u32 = (vp_slot.w.round() as u32).max(16);
+    let vp_h_u32 = (vp_slot.h.round() as u32).max(16);
+    let vp_palette = tokens.viewport_palette();
+    let cache_state =
+        ViewportCacheState { scene_digest, camera_hash, streaming_epoch: 1, physical_size: (vp_w_u32, vp_h_u32) };
+    match viewport.present(cache_state, vp_palette)? {
+        PresentedFrame::SoftwareRgba { rgba, size } => {
+            canvas.blit_rgba(vp_slot, rgba, size.0, size.1);
+        }
+        PresentedFrame::GpuTextureView { .. } => {
+            // Zero GPU-to-CPU readback on interactive path: draw token-derived viewport surface preview.
+            canvas.fill_rect(vp_slot, tokens.color_of(UiStyleToken::SurfaceSunken));
+            let ring_rect = Rect2d {
+                x: vp_slot.x + vp_slot.w * 0.35,
+                y: vp_slot.y + vp_slot.h * 0.25,
+                w: vp_slot.w * 0.30,
+                h: vp_slot.h * 0.50,
+            };
+            canvas.fill_rect(ring_rect, tokens.color_of(UiStyleToken::BrandAccent));
+        }
+    }
+    canvas.stroke_rect(vp_slot, tokens.color_of(UiStyleToken::BorderStrong));
+    cap.boxes.insert(
+        "viz.viewport/canvas".to_string(),
+        ExportedLayoutBox {
+            id: "viz.viewport/canvas".to_string(),
+            parent_id: Some("viz.viewport".to_string()),
+            rect: vp_slot,
+            text_bounds: None,
+            interactive: true,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    cap.a11y.push(ExportedA11yNode {
+        id: "viz.viewport/canvas".to_string(),
+        parent_id: Some("shell.window".to_string()),
+        role: UiRole::Canvas.as_str(),
+        name: "Metrology 3D Viewport".to_string(),
+        interactive: true,
+        keyboard_focusable: true,
+        state_summary: format!("{}x{}", vp_w_u32, vp_h_u32),
+    });
+
+    // Contextual selection action strip buttons (1..=5).
+    let mut sx = vp_pane.x + pad;
+    let sy = vp_slot.y + vp_slot.h + gap;
+    for (aid, lbl) in &strip_actions {
+        let aw = item_width(lbl, btn_h);
+        let r = Rect2d { x: sx, y: sy, w: aw, h: btn_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            aid,
+            Some("viz.viewport"),
+            r,
+            lbl,
+            UiStyleToken::TextPrimary,
+            UiStyleToken::SurfaceBase,
+            Some(UiStyleToken::BorderStrong),
+            true,
+            None,
+            None,
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: (*aid).to_string(),
+            parent_id: Some("shell.window".to_string()),
+            role: UiRole::Button.as_str(),
+            name: (*lbl).to_string(),
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: "enabled".to_string(),
+        });
+        sx += aw + gap;
+    }
+
+    // 4. Bottom-Right Dock Pane: `viz.results` (Role::Table + ColumnHeader + RowHeader + Cell)
+    let res_y = vp_pane.y + vp_pane.h + gap;
+    let res_pane = Rect2d { x: right_x, y: res_y, w: right_w, h: body_h - (vp_pane.h + gap) };
+    canvas.fill_rect(res_pane, tb_style.bg);
+    if let Some(b) = tb_style.border {
+        canvas.stroke_rect(res_pane, b);
+    }
+    cap.boxes.insert(
+        "viz.results".to_string(),
+        ExportedLayoutBox {
+            id: "viz.results".to_string(),
+            parent_id: None,
+            rect: res_pane,
+            text_bounds: None,
+            interactive: false,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    let res_hdr = Rect2d { x: res_pane.x + pad, y: res_pane.y + pad, w: res_pane.w - pad * 2.0, h: hdr_h };
+    draw_labeled_box(
+        &mut canvas,
+        &mut cap,
+        "viz.results/title",
+        Some("viz.results"),
+        res_hdr,
+        "Results Table",
+        UiStyleToken::TextPrimary,
+        UiStyleToken::SurfaceBase,
+        Some(UiStyleToken::BorderSubtle),
+        false,
+        None,
+        None,
+    );
+
+    let tbl_rect = Rect2d {
+        x: res_pane.x + pad,
+        y: res_hdr.y + res_hdr.h + gap,
+        w: res_pane.w - pad * 2.0,
+        h: res_pane.h - (pad * 2.0 + hdr_h + gap),
+    };
+    canvas.fill_rect(tbl_rect, tree_box_style.bg);
+    if let Some(b) = tree_box_style.border {
+        canvas.stroke_rect(tbl_rect, b);
+    }
+    cap.boxes.insert(
+        "viz.results/characteristics".to_string(),
+        ExportedLayoutBox {
+            id: "viz.results/characteristics".to_string(),
+            parent_id: Some("viz.results".to_string()),
+            rect: tbl_rect,
+            text_bounds: None,
+            interactive: false,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    cap.a11y.push(ExportedA11yNode {
+        id: "viz.results/characteristics".to_string(),
+        parent_id: Some("shell.window".to_string()),
+        role: UiRole::Table.as_str(),
+        name: "Characteristic Results".to_string(),
+        interactive: false,
+        keyboard_focusable: true,
+        state_summary: format!("{n_rows} rows"),
+    });
+
+    let col0_x = tbl_rect.x + pad;
+    let col1_x = col0_x + col0_w + gap;
+    let hdr_y = tbl_rect.y + pad;
+
+    if let Some(c0) = col_headers.first() {
+        let r = Rect2d { x: col0_x, y: hdr_y, w: col0_w, h: row_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            &c0.widget_id,
+            Some("viz.results/characteristics"),
+            r,
+            &c0.label,
+            c0.fg,
+            c0.bg,
+            c0.border,
+            false,
+            None,
+            None,
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: c0.widget_id.clone(),
+            parent_id: Some("viz.results/characteristics".to_string()),
+            role: UiRole::ColumnHeader.as_str(),
+            name: c0.label.clone(),
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: c0.state_summary.clone(),
+        });
+    }
+    if let Some(c1) = col_headers.get(1) {
+        let r = Rect2d { x: col1_x, y: hdr_y, w: col1_w, h: row_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            &c1.widget_id,
+            Some("viz.results/characteristics"),
+            r,
+            &c1.label,
+            c1.fg,
+            c1.bg,
+            c1.border,
+            false,
+            None,
+            None,
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: c1.widget_id.clone(),
+            parent_id: Some("viz.results/characteristics".to_string()),
+            role: UiRole::ColumnHeader.as_str(),
+            name: c1.label.clone(),
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: c1.state_summary.clone(),
+        });
+    }
+
+    // Exact decimal-point X coordinate shared across all measured value cells (0.0 px jitter!).
+    let max_int_chars = cells.iter().map(|c| c.label.find('.').unwrap_or(c.label.len())).max().unwrap_or(2);
+    let decimal_x = col1_x + 12.0 + (max_int_chars as f64) * adv;
+
+    let mut ry = hdr_y + row_h + gap;
+    for (rh, cell) in row_headers.iter().zip(cells.iter()) {
+        let rh_rect = Rect2d { x: col0_x, y: ry, w: col0_w, h: row_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            &rh.widget_id,
+            Some("viz.results/characteristics"),
+            rh_rect,
+            &rh.label,
+            rh.fg,
+            rh.bg,
+            rh.border,
+            false,
+            None,
+            None,
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: rh.widget_id.clone(),
+            parent_id: Some("viz.results/characteristics".to_string()),
+            role: UiRole::RowHeader.as_str(),
+            name: rh.label.clone(),
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: rh.state_summary.clone(),
+        });
+
+        let dot_idx = cell.label.find('.').unwrap_or(cell.label.len());
+        let aligned_tx = decimal_x - (dot_idx as f64) * adv;
+        let cell_rect = Rect2d { x: col1_x, y: ry, w: col1_w, h: row_h };
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            &cell.widget_id,
+            Some("viz.results/characteristics"),
+            cell_rect,
+            &cell.label,
+            cell.fg,
+            cell.bg,
+            cell.border,
+            false,
+            Some(aligned_tx),
+            cell.decimal_column.as_ref().map(|col| (col.clone(), decimal_x)),
+        );
+        cap.a11y.push(ExportedA11yNode {
+            id: cell.widget_id.clone(),
+            parent_id: Some("viz.results/characteristics".to_string()),
+            role: UiRole::Cell.as_str(),
+            name: cell.label.clone(),
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: cell.state_summary.clone(),
+        });
+        ry += row_h + gap;
+    }
+
+    Ok((canvas, cap))
+}
+
+/// Writes a captured frame layout as canonical RFC 8785 schema-v1 JSON (`fid-northstar audit-ui`).
+pub fn write_layout_json(path: &Path, layout: &CapturedFrame) -> Result<(), ShellError> {
+    write_canonical_json(path, &layout_to_cvalue(layout))
+}
+
+fn write_canonical_json(path: &Path, val: &CValue) -> Result<(), ShellError> {
+    let bytes = fid_canon::to_canonical_bytes(val)?;
+    fs::write(path, bytes)?;
+    Ok(())
+}
+
+fn rect_to_cvalue(r: Rect2d) -> CValue {
+    let mut m = BTreeMap::new();
+    m.insert("h".to_string(), CValue::Num(r.h));
+    m.insert("w".to_string(), CValue::Num(r.w));
+    m.insert("x".to_string(), CValue::Num(r.x));
+    m.insert("y".to_string(), CValue::Num(r.y));
+    CValue::Obj(m)
+}
+
+fn layout_box_to_cvalue(b: &ExportedLayoutBox) -> CValue {
+    let mut m = BTreeMap::new();
+    if let Some((col, x)) = &b.decimal_column {
+        let mut dm = BTreeMap::new();
+        dm.insert("column".to_string(), CValue::Str(col.clone()));
+        dm.insert("x".to_string(), CValue::Num(*x));
+        m.insert("decimal_column".to_string(), CValue::Obj(dm));
+    }
+    m.insert("id".to_string(), CValue::Str(b.id.clone()));
+    m.insert("interactive".to_string(), CValue::Bool(b.interactive));
+    m.insert("kiosk_mode".to_string(), CValue::Bool(b.kiosk_mode));
+    if let Some(parent) = &b.parent_id {
+        m.insert("parent_id".to_string(), CValue::Str(parent.clone()));
+    }
+    m.insert("rect".to_string(), rect_to_cvalue(b.rect));
+    if let Some(tb) = b.text_bounds {
+        m.insert("text_bounds".to_string(), rect_to_cvalue(tb));
+    }
+    CValue::Obj(m)
+}
+
+fn layout_to_cvalue(layout: &CapturedFrame) -> CValue {
+    let boxes: Vec<CValue> = layout.boxes.values().map(layout_box_to_cvalue).collect();
+    let mut root = BTreeMap::new();
+    root.insert("boxes".to_string(), CValue::Arr(boxes));
+    root.insert("schema".to_string(), CValue::Num(1.0));
+    CValue::Obj(root)
+}
+
+fn a11y_to_cvalue(nodes: &[ExportedA11yNode]) -> CValue {
+    let arr: Vec<CValue> = nodes
+        .iter()
+        .map(|n| {
+            let mut m = BTreeMap::new();
+            m.insert("id".to_string(), CValue::Str(n.id.clone()));
+            m.insert("interactive".to_string(), CValue::Bool(n.interactive));
+            m.insert("keyboard_focusable".to_string(), CValue::Bool(n.keyboard_focusable));
+            m.insert("name".to_string(), CValue::Str(n.name.clone()));
+            if let Some(p) = &n.parent_id {
+                m.insert("parent_id".to_string(), CValue::Str(p.clone()));
+            }
+            m.insert("role".to_string(), CValue::Str(n.role.to_string()));
+            m.insert("state_summary".to_string(), CValue::Str(n.state_summary.clone()));
+            CValue::Obj(m)
+        })
+        .collect();
+    let mut root = BTreeMap::new();
+    root.insert("nodes".to_string(), CValue::Arr(arr));
+    root.insert("schema".to_string(), CValue::Num(1.0));
+    CValue::Obj(root)
+}
+
+fn probe_to_cvalue(p: &ExportedProbeRegion) -> CValue {
+    let mut m = BTreeMap::new();
+    m.insert("id".to_string(), CValue::Str(p.id.clone()));
+    m.insert("min_apca_lc".to_string(), CValue::Num(p.min_apca_lc));
+    m.insert("min_wcag".to_string(), CValue::Num(p.min_wcag));
+    m.insert("rect".to_string(), rect_to_cvalue(p.rect));
+    m.insert("tag".to_string(), CValue::Str(p.tag.to_string()));
+    CValue::Obj(m)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame_spec_to_cvalue(
+    frame_id: &str,
+    theme_id: ThemeId,
+    scale_pct: u16,
+    width: u32,
+    height: u32,
+    bg_hex: &str,
+    rgba_rel: &str,
+    layout_rel: &str,
+    a11y_rel: &str,
+    layout: &CapturedFrame,
+) -> Result<CValue, ShellError> {
+    if layout.probes.is_empty() {
+        return Err(ShellError::Data(format!("frame {frame_id} captured zero text probe regions")));
+    }
+    let regions: Vec<CValue> = layout.probes.values().map(probe_to_cvalue).collect();
+    let mut m = BTreeMap::new();
+    m.insert("a11y_path".to_string(), CValue::Str(a11y_rel.to_string()));
+    m.insert("bg_hex".to_string(), CValue::Str(bg_hex.to_string()));
+    m.insert("height".to_string(), CValue::Num(f64::from(height)));
+    m.insert("id".to_string(), CValue::Str(frame_id.to_string()));
+    m.insert("layout_path".to_string(), CValue::Str(layout_rel.to_string()));
+    m.insert("regions".to_string(), CValue::Arr(regions));
+    m.insert("rgba_path".to_string(), CValue::Str(rgba_rel.to_string()));
+    m.insert("scale_pct".to_string(), CValue::Num(f64::from(scale_pct)));
+    m.insert("theme".to_string(), CValue::Str(theme_id.as_str().to_string()));
+    m.insert("width".to_string(), CValue::Num(f64::from(width)));
+    Ok(CValue::Obj(m))
+}
+
+fn status_pairs_to_cvalue(pairs: &[StatusCvdPairSpec]) -> CValue {
+    let arr: Vec<CValue> = pairs
+        .iter()
+        .map(|p| {
+            let mut m = BTreeMap::new();
+            m.insert("a_glyph".to_string(), CValue::Str(p.a_glyph.clone()));
+            m.insert("a_hex".to_string(), CValue::Str(p.a_hex.clone()));
+            m.insert("a_label".to_string(), CValue::Str(p.a_label.clone()));
+            m.insert("a_text".to_string(), CValue::Str(p.a_text.clone()));
+            m.insert("b_glyph".to_string(), CValue::Str(p.b_glyph.clone()));
+            m.insert("b_hex".to_string(), CValue::Str(p.b_hex.clone()));
+            m.insert("b_label".to_string(), CValue::Str(p.b_label.clone()));
+            m.insert("b_text".to_string(), CValue::Str(p.b_text.clone()));
+            m.insert("id".to_string(), CValue::Str(p.id.clone()));
+            m.insert("min_delta_e".to_string(), CValue::Num(p.min_delta_e));
+            m.insert("theme".to_string(), CValue::Str(p.theme.as_str().to_string()));
+            CValue::Obj(m)
+        })
+        .collect();
+    let mut root = BTreeMap::new();
+    root.insert("schema".to_string(), CValue::Num(1.0));
+    root.insert("status_pairs".to_string(), CValue::Arr(arr));
+    CValue::Obj(root)
+}
+
+/// Clean-room 8×8 monochrome bitmap glyph table for printable ASCII `0x20..=0x7E` plus fallback.
+fn glyph_bitmap_8x8(code: u32) -> [u8; 8] {
+    match code {
+        0x20 => [0x00; 8],
+        0x21 => [0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00],
+        0x22 => [0x66, 0x66, 0x24, 0x00, 0x00, 0x00, 0x00, 0x00],
+        0x23 => [0x24, 0x7E, 0x24, 0x24, 0x7E, 0x24, 0x00, 0x00],
+        0x24 => [0x18, 0x3E, 0x58, 0x3C, 0x1A, 0x7C, 0x18, 0x00],
+        0x25 => [0x62, 0x64, 0x08, 0x10, 0x26, 0x46, 0x00, 0x00],
+        0x26 => [0x38, 0x44, 0x38, 0x4A, 0x44, 0x3A, 0x00, 0x00],
+        0x27 => [0x18, 0x18, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00],
+        0x28 => [0x0C, 0x18, 0x30, 0x30, 0x30, 0x18, 0x0C, 0x00],
+        0x29 => [0x30, 0x18, 0x0C, 0x0C, 0x0C, 0x18, 0x30, 0x00],
+        0x2A => [0x00, 0x44, 0x28, 0x7C, 0x28, 0x44, 0x00, 0x00],
+        0x2B => [0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00],
+        0x2C => [0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x30, 0x00],
+        0x2D => [0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00],
+        0x2E => [0x00, 0x00, 0x00, 0x00, 0x00, 0x18, 0x18, 0x00],
+        0x2F => [0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x00, 0x00],
+        0x30 => [0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00],
+        0x31 => [0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00],
+        0x32 => [0x3C, 0x66, 0x06, 0x1C, 0x30, 0x60, 0x7E, 0x00],
+        0x33 => [0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00],
+        0x34 => [0x0C, 0x1C, 0x3C, 0x6C, 0x7E, 0x0C, 0x0C, 0x00],
+        0x35 => [0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00],
+        0x36 => [0x3C, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        0x37 => [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00],
+        0x38 => [0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00],
+        0x39 => [0x3C, 0x66, 0x66, 0x3E, 0x06, 0x0C, 0x38, 0x00],
+        0x3A => [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00, 0x00],
+        0x3B => [0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x30, 0x00],
+        0x3C => [0x06, 0x0C, 0x18, 0x30, 0x18, 0x0C, 0x06, 0x00],
+        0x3D => [0x00, 0x00, 0x7E, 0x00, 0x7E, 0x00, 0x00, 0x00],
+        0x3E => [0x60, 0x30, 0x18, 0x0C, 0x18, 0x30, 0x60, 0x00],
+        0x3F => [0x3C, 0x66, 0x06, 0x1C, 0x18, 0x00, 0x18, 0x00],
+        0x40 => [0x3C, 0x66, 0x6E, 0x6A, 0x6E, 0x60, 0x3C, 0x00],
+        0x41 => [0x18, 0x3C, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x00],
+        0x42 => [0x7C, 0x66, 0x66, 0x7C, 0x66, 0x66, 0x7C, 0x00],
+        0x43 => [0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00],
+        0x44 => [0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00],
+        0x45 => [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x7E, 0x00],
+        0x46 => [0x7E, 0x60, 0x60, 0x78, 0x60, 0x60, 0x60, 0x00],
+        0x47 => [0x3C, 0x66, 0x60, 0x6E, 0x66, 0x66, 0x3E, 0x00],
+        0x48 => [0x66, 0x66, 0x66, 0x7E, 0x66, 0x66, 0x66, 0x00],
+        0x49 => [0x3C, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        0x4A => [0x1E, 0x0C, 0x0C, 0x0C, 0x6C, 0x6C, 0x38, 0x00],
+        0x4B => [0x66, 0x6C, 0x78, 0x70, 0x78, 0x6C, 0x66, 0x00],
+        0x4C => [0x60, 0x60, 0x60, 0x60, 0x60, 0x60, 0x7E, 0x00],
+        0x4D => [0x63, 0x77, 0x7F, 0x6B, 0x63, 0x63, 0x63, 0x00],
+        0x4E => [0x66, 0x76, 0x7E, 0x7E, 0x6E, 0x66, 0x66, 0x00],
+        0x4F => [0x3C, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        0x50 => [0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60, 0x60, 0x00],
+        0x51 => [0x3C, 0x66, 0x66, 0x66, 0x6A, 0x6C, 0x36, 0x00],
+        0x52 => [0x7C, 0x66, 0x66, 0x7C, 0x6C, 0x66, 0x66, 0x00],
+        0x53 => [0x3C, 0x66, 0x60, 0x3C, 0x06, 0x66, 0x3C, 0x00],
+        0x54 => [0x7E, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
+        0x55 => [0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        0x56 => [0x66, 0x66, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+        0x57 => [0x63, 0x63, 0x63, 0x6B, 0x7F, 0x77, 0x63, 0x00],
+        0x58 => [0x66, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x66, 0x00],
+        0x59 => [0x66, 0x66, 0x66, 0x3C, 0x18, 0x18, 0x18, 0x00],
+        0x5A => [0x7E, 0x06, 0x0C, 0x18, 0x30, 0x60, 0x7E, 0x00],
+        0x5B => [0x3C, 0x30, 0x30, 0x30, 0x30, 0x30, 0x3C, 0x00],
+        0x5C => [0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x00, 0x00],
+        0x5D => [0x3C, 0x0C, 0x0C, 0x0C, 0x0C, 0x0C, 0x3C, 0x00],
+        0x5E => [0x18, 0x3C, 0x66, 0x00, 0x00, 0x00, 0x00, 0x00],
+        0x5F => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00],
+        0x60 => [0x30, 0x18, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00],
+        0x61 => [0x00, 0x00, 0x3C, 0x06, 0x3E, 0x66, 0x3E, 0x00],
+        0x62 => [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x7C, 0x00],
+        0x63 => [0x00, 0x00, 0x3C, 0x60, 0x60, 0x66, 0x3C, 0x00],
+        0x64 => [0x06, 0x06, 0x3E, 0x66, 0x66, 0x66, 0x3E, 0x00],
+        0x65 => [0x00, 0x00, 0x3C, 0x66, 0x7E, 0x60, 0x3C, 0x00],
+        0x66 => [0x1C, 0x30, 0x7C, 0x30, 0x30, 0x30, 0x30, 0x00],
+        0x67 => [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x3C],
+        0x68 => [0x60, 0x60, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+        0x69 => [0x18, 0x00, 0x38, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        0x6A => [0x0C, 0x00, 0x1C, 0x0C, 0x0C, 0x6C, 0x38, 0x00],
+        0x6B => [0x60, 0x60, 0x66, 0x6C, 0x78, 0x6C, 0x66, 0x00],
+        0x6C => [0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x3C, 0x00],
+        0x6D => [0x00, 0x00, 0x76, 0x7F, 0x6B, 0x63, 0x63, 0x00],
+        0x6E => [0x00, 0x00, 0x7C, 0x66, 0x66, 0x66, 0x66, 0x00],
+        0x6F => [0x00, 0x00, 0x3C, 0x66, 0x66, 0x66, 0x3C, 0x00],
+        0x70 => [0x00, 0x00, 0x7C, 0x66, 0x66, 0x7C, 0x60, 0x60],
+        0x71 => [0x00, 0x00, 0x3E, 0x66, 0x66, 0x3E, 0x06, 0x06],
+        0x72 => [0x00, 0x00, 0x7C, 0x66, 0x60, 0x60, 0x60, 0x00],
+        0x73 => [0x00, 0x00, 0x3E, 0x60, 0x3C, 0x06, 0x7C, 0x00],
+        0x74 => [0x30, 0x30, 0x7C, 0x30, 0x30, 0x36, 0x1C, 0x00],
+        0x75 => [0x00, 0x00, 0x66, 0x66, 0x66, 0x66, 0x3E, 0x00],
+        0x76 => [0x00, 0x00, 0x66, 0x66, 0x66, 0x3C, 0x18, 0x00],
+        0x77 => [0x00, 0x00, 0x63, 0x63, 0x6B, 0x7F, 0x36, 0x00],
+        0x78 => [0x00, 0x00, 0x66, 0x3C, 0x18, 0x3C, 0x66, 0x00],
+        0x79 => [0x00, 0x00, 0x66, 0x66, 0x66, 0x3E, 0x06, 0x3C],
+        0x7A => [0x00, 0x00, 0x7E, 0x0C, 0x18, 0x30, 0x7E, 0x00],
+        0x7B => [0x0E, 0x18, 0x18, 0x70, 0x18, 0x18, 0x0E, 0x00],
+        0x7C => [0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x00],
+        0x7D => [0x70, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x70, 0x00],
+        0x7E => [0x32, 0x4C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        _ => [0x7E, 0x42, 0x5A, 0x5A, 0x5A, 0x42, 0x7E, 0x00],
+    }
+}

@@ -1,0 +1,1099 @@
+//! Window frame, binary split/tab dock tree, [`PanelHost`] trait, [`DockHost`], multi-monitor
+//! tear-off [`FloatingWindow`]s, menu-bar / dialog surfaces, and canonical `panels.json` export
+//! (`spec/viz/shell/dock/host/NODE.md`, `REQ-002`, `REQ-003`, `REQ-005`, `AC-1`, `AC-2`, `AC-4`).
+
+use crate::error::{DockError, ShellError};
+use crate::panel::{validate_crate_name, DockArea, MessageId, PanelDecl, PanelId, PanelMeta, PanelUi, UiNode};
+use crate::viewport::SharedGpuContext;
+use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
+use fid_types::CommandId;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Built-in demo panel ID for the 3D metrology viewport (`AC-1`, `AC-4`, `AC-5`).
+pub const DEMO_PANEL_VIEWPORT: &str = "viz.viewport";
+/// Built-in demo panel ID for the element tree (`AC-1`, `AC-2`, `AC-4`).
+pub const DEMO_PANEL_TREE: &str = "viz.tree";
+/// Built-in demo panel ID for the characteristic results table (`AC-1`, `AC-4`).
+pub const DEMO_PANEL_RESULTS: &str = "viz.results";
+
+/// Orientation of a binary split node inside [`DockTree`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+impl SplitAxis {
+    /// Canonical lowercase wire string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+
+    /// Parses a canonical wire string.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "horizontal" => Some(Self::Horizontal),
+            "vertical" => Some(Self::Vertical),
+            _ => None,
+        }
+    }
+}
+
+/// Stable identifier of a host OS window (`WindowId(0)` = primary window; `>= 1` = torn-off).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WindowId(pub u32);
+
+/// Logical screen rectangle for a floating / secondary window (`VIZ.SHELL.DOCK.LAYOUT` ready).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl WindowRect {
+    /// Validates non-zero dimensions.
+    pub fn validate(self) -> Result<Self, DockError> {
+        if self.width == 0 || self.height == 0 {
+            return Err(DockError::InvalidWindowGeometry(format!(
+                "window rect width={} height={} must be > 0",
+                self.width, self.height
+            )));
+        }
+        Ok(self)
+    }
+
+    /// Serializes to RFC 8785 [`CValue`].
+    pub fn to_cvalue(self) -> CValue {
+        let mut m = BTreeMap::new();
+        m.insert("height".to_string(), CValue::Num(f64::from(self.height)));
+        m.insert("width".to_string(), CValue::Num(f64::from(self.width)));
+        m.insert("x".to_string(), CValue::Num(f64::from(self.x)));
+        m.insert("y".to_string(), CValue::Num(f64::from(self.y)));
+        CValue::Obj(m)
+    }
+
+    /// Parses a [`WindowRect`] from canonical [`CValue`].
+    pub fn from_cvalue(v: &CValue) -> Result<Self, DockError> {
+        let obj = as_obj(v, "window rect")?;
+        let x = req_i32(obj, "x")?;
+        let y = req_i32(obj, "y")?;
+        let width = req_u32(obj, "width")?;
+        let height = req_u32(obj, "height")?;
+        Self { x, y, width, height }.validate()
+    }
+}
+
+/// How [`DockHost::redock_panel`] attaches a floating panel back into the primary dock tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedockMode {
+    /// Append as the active tab inside `target`'s leaf.
+    Tab,
+    /// Split `target`'s leaf with the given axis and ratio in basis points (`1..=9999`).
+    Split(SplitAxis, u16),
+}
+
+/// Canonical binary split/tab dock tree (`REQ-VIZ.SHELL.DOCK.HOST-003`, `VIZ.SHELL.DOCK.LAYOUT`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockTree {
+    /// Tabbed stack of one or more panels.
+    Leaf { tabs: Vec<PanelId>, active: usize },
+    /// Binary split between `first` and `second` at integer basis points (`1..=9999`, D0 exact).
+    Split { axis: SplitAxis, ratio_bps: u16, first: Box<DockTree>, second: Box<DockTree> },
+}
+
+impl DockTree {
+    /// Creates a single-tab leaf.
+    pub fn single(id: PanelId) -> Self {
+        Self::Leaf { tabs: vec![id], active: 0 }
+    }
+
+    /// Returns `true` if `id` appears anywhere in this tree.
+    pub fn contains(&self, id: &PanelId) -> bool {
+        match self {
+            Self::Leaf { tabs, .. } => tabs.iter().any(|t| t == id),
+            Self::Split { first, second, .. } => first.contains(id) || second.contains(id),
+        }
+    }
+
+    /// Collects all panel IDs in deterministic pre-order traversal.
+    pub fn collect_panels(&self, out: &mut Vec<PanelId>) {
+        match self {
+            Self::Leaf { tabs, .. } => out.extend(tabs.iter().cloned()),
+            Self::Split { first, second, .. } => {
+                first.collect_panels(out);
+                second.collect_panels(out);
+            }
+        }
+    }
+
+    /// Activates `id`'s tab if present in this tree, returning `true` when found.
+    pub fn activate(&mut self, id: &PanelId) -> bool {
+        match self {
+            Self::Leaf { tabs, active } => {
+                if let Some(pos) = tabs.iter().position(|t| t == id) {
+                    *active = pos;
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Split { first, second, .. } => first.activate(id) || second.activate(id),
+        }
+    }
+
+    /// Appends `moved` as the active tab inside `target`'s leaf.
+    fn insert_tab(&mut self, target: &PanelId, moved: &PanelId) -> bool {
+        match self {
+            Self::Leaf { tabs, active } => {
+                if tabs.iter().any(|t| t == target) {
+                    tabs.push(moved.clone());
+                    *active = tabs.len().saturating_sub(1);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Split { first, second, .. } => first.insert_tab(target, moved) || second.insert_tab(target, moved),
+        }
+    }
+
+    /// Splits `target`'s leaf into `Split { axis, ratio_bps, first: old_leaf, second: Leaf([moved]) }`.
+    fn split_at(&mut self, target: &PanelId, moved: &PanelId, axis: SplitAxis, ratio_bps: u16) -> bool {
+        match self {
+            Self::Leaf { tabs, .. } => {
+                if tabs.iter().any(|t| t == target) {
+                    let existing = std::mem::replace(self, Self::Leaf { tabs: Vec::new(), active: 0 });
+                    *self = Self::Split {
+                        axis,
+                        ratio_bps,
+                        first: Box::new(existing),
+                        second: Box::new(Self::single(moved.clone())),
+                    };
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Split { first, second, .. } => {
+                first.split_at(target, moved, axis, ratio_bps) || second.split_at(target, moved, axis, ratio_bps)
+            }
+        }
+    }
+
+    /// Removes `id` from the tree, collapsing any emptied leaf into its sibling.
+    /// Returns `(remaining_tree, was_removed)`.
+    fn detach(self, id: &PanelId) -> (Option<Self>, bool) {
+        match self {
+            Self::Leaf { mut tabs, mut active } => {
+                let Some(pos) = tabs.iter().position(|t| t == id) else {
+                    return (Some(Self::Leaf { tabs, active }), false);
+                };
+                tabs.remove(pos);
+                if tabs.is_empty() {
+                    (None, true)
+                } else {
+                    if active >= tabs.len() {
+                        active = tabs.len().saturating_sub(1);
+                    }
+                    (Some(Self::Leaf { tabs, active }), true)
+                }
+            }
+            Self::Split { axis, ratio_bps, first, second } => {
+                let (first_rem, removed_l) = first.detach(id);
+                let (second_rem, removed_r) = if removed_l { (Some(*second), false) } else { second.detach(id) };
+                let removed = removed_l || removed_r;
+                let tree = match (first_rem, second_rem) {
+                    (Some(a), Some(b)) => {
+                        Some(Self::Split { axis, ratio_bps, first: Box::new(a), second: Box::new(b) })
+                    }
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                };
+                (tree, removed)
+            }
+        }
+    }
+
+    /// Retains only panel IDs present in `registered`, recording any omitted IDs in `skipped`.
+    fn filter_registered(self, registered: &BTreeSet<PanelId>, skipped: &mut BTreeSet<PanelId>) -> Option<Self> {
+        match self {
+            Self::Leaf { tabs, active } => {
+                let active_id = tabs.get(active).cloned();
+                let mut kept = Vec::new();
+                for id in tabs {
+                    if registered.contains(&id) {
+                        kept.push(id);
+                    } else {
+                        skipped.insert(id);
+                    }
+                }
+                if kept.is_empty() {
+                    None
+                } else {
+                    let new_active = active_id.and_then(|aid| kept.iter().position(|t| t == &aid)).unwrap_or(0);
+                    Some(Self::Leaf { tabs: kept, active: new_active })
+                }
+            }
+            Self::Split { axis, ratio_bps, first, second } => {
+                let left = first.filter_registered(registered, skipped);
+                let right = second.filter_registered(registered, skipped);
+                match (left, right) {
+                    (Some(a), Some(b)) => {
+                        Some(Self::Split { axis, ratio_bps, first: Box::new(a), second: Box::new(b) })
+                    }
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
+            }
+        }
+    }
+
+    /// Deterministic RFC 8785 [`CValue`] representation (`VIZ.SHELL.DOCK.LAYOUT` bit-exact D0).
+    pub fn to_cvalue(&self) -> CValue {
+        let mut m = BTreeMap::new();
+        match self {
+            Self::Leaf { tabs, active } => {
+                m.insert("active".to_string(), CValue::Num(*active as f64));
+                m.insert("kind".to_string(), CValue::Str("leaf".to_string()));
+                m.insert(
+                    "tabs".to_string(),
+                    CValue::Arr(tabs.iter().map(|t| CValue::Str(t.as_str().to_string())).collect()),
+                );
+            }
+            Self::Split { axis, ratio_bps, first, second } => {
+                m.insert("axis".to_string(), CValue::Str(axis.as_str().to_string()));
+                m.insert("first".to_string(), first.to_cvalue());
+                m.insert("kind".to_string(), CValue::Str("split".to_string()));
+                m.insert("ratio_bps".to_string(), CValue::Num(f64::from(*ratio_bps)));
+                m.insert("second".to_string(), second.to_cvalue());
+            }
+        }
+        CValue::Obj(m)
+    }
+
+    /// Parses a [`DockTree`] from RFC 8785 [`CValue`].
+    pub fn from_cvalue(v: &CValue) -> Result<Self, DockError> {
+        let obj = as_obj(v, "dock tree")?;
+        let kind = req_str(obj, "kind")?;
+        match kind {
+            "leaf" => {
+                let tabs_arr = match obj.get("tabs") {
+                    Some(CValue::Arr(a)) => a,
+                    _ => return Err(DockError::InvalidDockOperation("leaf missing tabs array".into())),
+                };
+                if tabs_arr.is_empty() {
+                    return Err(DockError::InvalidDockOperation("leaf tabs must be non-empty".into()));
+                }
+                let mut tabs = Vec::with_capacity(tabs_arr.len());
+                for item in tabs_arr {
+                    let CValue::Str(raw) = item else {
+                        return Err(DockError::InvalidDockOperation("leaf tab must be string".into()));
+                    };
+                    tabs.push(PanelId::parse(raw)?);
+                }
+                let active_u32 = req_u32(obj, "active")?;
+                let active = usize::try_from(active_u32)
+                    .map_err(|_| DockError::InvalidDockOperation("active tab index overflow".into()))?;
+                if active >= tabs.len() {
+                    return Err(DockError::InvalidDockOperation("active tab index out of bounds".into()));
+                }
+                Ok(Self::Leaf { tabs, active })
+            }
+            "split" => {
+                let axis_str = req_str(obj, "axis")?;
+                let axis = SplitAxis::parse(axis_str)
+                    .ok_or_else(|| DockError::InvalidDockOperation(format!("unknown split axis {axis_str:?}")))?;
+                let ratio_u32 = req_u32(obj, "ratio_bps")?;
+                let ratio_bps = u16::try_from(ratio_u32)
+                    .ok()
+                    .filter(|&r| (1..=9999).contains(&r))
+                    .ok_or_else(|| DockError::InvalidDockOperation(format!("invalid ratio_bps {ratio_u32}")))?;
+                let first_v = obj
+                    .get("first")
+                    .ok_or_else(|| DockError::InvalidDockOperation("split missing first child".into()))?;
+                let second_v = obj
+                    .get("second")
+                    .ok_or_else(|| DockError::InvalidDockOperation("split missing second child".into()))?;
+                Ok(Self::Split {
+                    axis,
+                    ratio_bps,
+                    first: Box::new(Self::from_cvalue(first_v)?),
+                    second: Box::new(Self::from_cvalue(second_v)?),
+                })
+            }
+            other => Err(DockError::InvalidDockOperation(format!("unknown dock node kind {other:?}"))),
+        }
+    }
+
+    /// RFC 8785 canonical JSON bytes of this dock tree.
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, ShellError> {
+        Ok(to_canonical_bytes(&self.to_cvalue())?)
+    }
+
+    /// SHA-256 content digest over [`Self::canonical_bytes`].
+    pub fn digest(&self) -> Result<Digest, ShellError> {
+        Ok(digest_bytes(&self.canonical_bytes()?))
+    }
+}
+
+/// Secondary / floating OS window sharing the host's single GPU context (`REQ-VIZ.SHELL.DOCK.HOST-003`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloatingWindow {
+    pub window_id: WindowId,
+    pub monitor_index: u32,
+    pub rect: WindowRect,
+    pub tree: DockTree,
+    pub shared_gpu_context_id: u64,
+}
+
+impl FloatingWindow {
+    /// Deterministic RFC 8785 [`CValue`] snapshot of this floating window.
+    pub fn to_cvalue(&self, primary_gpu_context_id: u64) -> CValue {
+        let mut m = BTreeMap::new();
+        m.insert("monitor_index".to_string(), CValue::Num(f64::from(self.monitor_index)));
+        m.insert("rect".to_string(), self.rect.to_cvalue());
+        m.insert(
+            "shares_primary_gpu_context".to_string(),
+            CValue::Bool(self.shared_gpu_context_id == primary_gpu_context_id),
+        );
+        m.insert("tree".to_string(), self.tree.to_cvalue());
+        m.insert("window_id".to_string(), CValue::Num(f64::from(self.window_id.0)));
+        CValue::Obj(m)
+    }
+}
+
+/// Menu-bar entry hosted by the shell for command palette and focused apps (`NODE.md` Scope).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuEntry {
+    pub id: String,
+    pub title: MessageId,
+    pub command: CommandId,
+}
+
+/// Dialog descriptor hosted by the shell (`NODE.md` Scope).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogSpec {
+    pub id: String,
+    pub title: MessageId,
+    pub modal: bool,
+}
+
+/// Panel host registration and lifecycle trait (`NODE.md` Design).
+pub trait PanelHost {
+    /// Registers a new panel; duplicate [`PanelId`] returns [`DockError::DuplicatePanel`].
+    fn register(&mut self, decl: PanelDecl) -> Result<(), DockError>;
+    /// Shows and focuses a registered panel (re-docking it if previously closed).
+    fn show(&mut self, id: &PanelId) -> Result<(), DockError>;
+    /// Moves focus to an open registered panel (activating its tab if tabbed).
+    fn focus(&mut self, id: &PanelId) -> Result<(), DockError>;
+    /// Closes an open panel while keeping it registered; refuses [`DockError::LastViewport`].
+    fn close(&mut self, id: &PanelId) -> Result<(), DockError>;
+}
+
+struct RegisteredPanel {
+    meta: PanelMeta,
+    render: Box<dyn FnMut(&mut PanelUi)>,
+}
+
+/// Production-contract dock and panel host (`VIZ.SHELL.DOCK.HOST`).
+pub struct DockHost {
+    panels: BTreeMap<PanelId, RegisteredPanel>,
+    primary_tree: Option<DockTree>,
+    floating: BTreeMap<WindowId, FloatingWindow>,
+    next_window_id: u32,
+    shared_gpu_context_id: u64,
+    focused: Option<PanelId>,
+    hidden: BTreeSet<PanelId>,
+    menu_bar: Vec<MenuEntry>,
+    active_dialog: Option<DialogSpec>,
+}
+
+impl std::fmt::Debug for DockHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DockHost")
+            .field("registered_panels", &self.panels.keys().collect::<Vec<_>>())
+            .field("primary_tree", &self.primary_tree)
+            .field("floating_count", &self.floating.len())
+            .field("shared_gpu_context_id", &self.shared_gpu_context_id)
+            .field("focused", &self.focused)
+            .field("hidden", &self.hidden)
+            .finish()
+    }
+}
+
+impl DockHost {
+    /// Creates an empty [`DockHost`] bound to `shared_gpu_context_id`.
+    pub fn new(shared_gpu_context_id: u64) -> Self {
+        Self {
+            panels: BTreeMap::new(),
+            primary_tree: None,
+            floating: BTreeMap::new(),
+            next_window_id: 1,
+            shared_gpu_context_id,
+            focused: None,
+            hidden: BTreeSet::new(),
+            menu_bar: Vec::new(),
+            active_dialog: None,
+        }
+    }
+
+    /// Creates an empty [`DockHost`] bound directly to a live [`SharedGpuContext`].
+    pub fn from_shared_context(ctx: &SharedGpuContext) -> Self {
+        Self::new(ctx.context_id())
+    }
+
+    /// Shared GPU context ID inherited by every primary and torn-off floating window.
+    pub const fn shared_gpu_context_id(&self) -> u64 {
+        self.shared_gpu_context_id
+    }
+
+    /// Primary window's binary split/tab dock tree.
+    pub fn primary_tree(&self) -> Option<&DockTree> {
+        self.primary_tree.as_ref()
+    }
+
+    /// Active floating / secondary OS windows ordered by [`WindowId`].
+    pub fn floating_windows(&self) -> &BTreeMap<WindowId, FloatingWindow> {
+        &self.floating
+    }
+
+    /// Currently focused panel ID, if any.
+    pub fn focused(&self) -> Option<&PanelId> {
+        self.focused.as_ref()
+    }
+
+    /// Registered panel IDs currently hidden (closed, still registered).
+    pub fn hidden_panels(&self) -> &BTreeSet<PanelId> {
+        &self.hidden
+    }
+
+    /// Returns `true` if `id` is registered (whether docked, floating, or closed).
+    pub fn is_registered(&self, id: &PanelId) -> bool {
+        self.panels.contains_key(id)
+    }
+
+    /// Static catalogue metadata of all registered panels in ascending [`PanelId`] order.
+    pub fn panel_metas(&self) -> Vec<PanelMeta> {
+        self.panels.values().map(|p| p.meta.clone()).collect()
+    }
+
+    /// Invokes a registered panel's toolkit-neutral [`PanelUi`] render callback.
+    pub fn render_panel(&mut self, id: &PanelId) -> Result<Vec<UiNode>, DockError> {
+        let Some(panel) = self.panels.get_mut(id) else {
+            return Err(DockError::UnknownPanel(id.clone()));
+        };
+        let mut ui = PanelUi::new(id.clone());
+        (panel.render)(&mut ui);
+        Ok(ui.finish())
+    }
+
+    /// Sets hosted menu-bar entries.
+    pub fn set_menu_bar(&mut self, entries: Vec<MenuEntry>) {
+        self.menu_bar = entries;
+    }
+
+    /// Current hosted menu-bar entries.
+    pub fn menu_bar(&self) -> &[MenuEntry] {
+        &self.menu_bar
+    }
+
+    /// Opens a dialog on the host dialog surface.
+    pub fn open_dialog(&mut self, dialog: DialogSpec) {
+        self.active_dialog = Some(dialog);
+    }
+
+    /// Closes the active dialog, returning it if one was open.
+    pub fn close_dialog(&mut self) -> Option<DialogSpec> {
+        self.active_dialog.take()
+    }
+
+    /// Currently open dialog, if any.
+    pub fn active_dialog(&self) -> Option<&DialogSpec> {
+        self.active_dialog.as_ref()
+    }
+
+    /// Splits `target`'s leaf to place `moved` alongside it (`ratio_bps` in `1..=9999`).
+    pub fn split_panel(
+        &mut self,
+        target: &PanelId,
+        moved: &PanelId,
+        axis: SplitAxis,
+        ratio_bps: u16,
+    ) -> Result<(), DockError> {
+        if !(1..=9999).contains(&ratio_bps) {
+            return Err(DockError::InvalidDockOperation(format!("ratio_bps {ratio_bps} must be in 1..=9999")));
+        }
+        if target == moved {
+            return Err(DockError::InvalidDockOperation("cannot split a panel against itself".into()));
+        }
+        self.require_registered(target)?;
+        self.require_registered(moved)?;
+        if self.hidden.contains(target) {
+            return Err(DockError::InvalidDockOperation(format!("split target {target} is currently closed")));
+        }
+
+        // Snapshot before mutation so any error stays atomic.
+        let prev_primary = self.primary_tree.clone();
+        let prev_floating = self.floating.clone();
+        let prev_hidden = self.hidden.clone();
+
+        self.detach_anywhere(moved);
+        self.hidden.remove(moved);
+
+        let inserted = self.split_anywhere(target, moved, axis, ratio_bps);
+        if !inserted {
+            self.primary_tree = prev_primary;
+            self.floating = prev_floating;
+            self.hidden = prev_hidden;
+            return Err(DockError::InvalidDockOperation(format!("split target {target} not docked")));
+        }
+        self.focused = Some(moved.clone());
+        Ok(())
+    }
+
+    /// Moves `moved` into `target`'s leaf as its active tab.
+    pub fn tab_panel(&mut self, target: &PanelId, moved: &PanelId) -> Result<(), DockError> {
+        if target == moved {
+            return Err(DockError::InvalidDockOperation("cannot tab a panel into itself".into()));
+        }
+        self.require_registered(target)?;
+        self.require_registered(moved)?;
+        if self.hidden.contains(target) {
+            return Err(DockError::InvalidDockOperation(format!("tab target {target} is currently closed")));
+        }
+
+        let prev_primary = self.primary_tree.clone();
+        let prev_floating = self.floating.clone();
+        let prev_hidden = self.hidden.clone();
+
+        self.detach_anywhere(moved);
+        self.hidden.remove(moved);
+
+        let inserted = self.tab_anywhere(target, moved);
+        if !inserted {
+            self.primary_tree = prev_primary;
+            self.floating = prev_floating;
+            self.hidden = prev_hidden;
+            return Err(DockError::InvalidDockOperation(format!("tab target {target} not docked")));
+        }
+        self.focused = Some(moved.clone());
+        Ok(())
+    }
+
+    /// Tears off `id` into a new secondary / floating OS window sharing `self.shared_gpu_context_id`
+    /// (`REQ-VIZ.SHELL.DOCK.HOST-003`, `AC-1`).
+    pub fn float_panel(&mut self, id: &PanelId, monitor_index: u32, rect: WindowRect) -> Result<WindowId, DockError> {
+        self.require_registered(id)?;
+        let rect = rect.validate()?;
+
+        self.detach_anywhere(id);
+        self.hidden.remove(id);
+
+        let wid = WindowId(self.next_window_id);
+        self.next_window_id = self.next_window_id.saturating_add(1);
+        self.floating.insert(
+            wid,
+            FloatingWindow {
+                window_id: wid,
+                monitor_index,
+                rect,
+                tree: DockTree::single(id.clone()),
+                shared_gpu_context_id: self.shared_gpu_context_id,
+            },
+        );
+        self.focused = Some(id.clone());
+        Ok(wid)
+    }
+
+    /// Re-docks a floating or docked panel `id` back into the primary window alongside or tabbed
+    /// with `target`, automatically closing any floating window that becomes empty (`AC-1`).
+    pub fn redock_panel(&mut self, id: &PanelId, target: &PanelId, mode: RedockMode) -> Result<(), DockError> {
+        if id == target {
+            return Err(DockError::InvalidDockOperation("cannot redock a panel onto itself".into()));
+        }
+        self.require_registered(id)?;
+        self.require_registered(target)?;
+        if let RedockMode::Split(_, ratio_bps) = mode {
+            if !(1..=9999).contains(&ratio_bps) {
+                return Err(DockError::InvalidDockOperation(format!("ratio_bps {ratio_bps} must be in 1..=9999")));
+            }
+        }
+        if !self.primary_tree.as_ref().is_some_and(|t| t.contains(target)) {
+            return Err(DockError::InvalidDockOperation(format!(
+                "redock target {target} is not in the primary dock tree"
+            )));
+        }
+
+        let prev_primary = self.primary_tree.clone();
+        let prev_floating = self.floating.clone();
+        let prev_hidden = self.hidden.clone();
+
+        self.detach_anywhere(id);
+        self.hidden.remove(id);
+
+        let ok = match (&mut self.primary_tree, mode) {
+            (Some(tree), RedockMode::Tab) => tree.insert_tab(target, id),
+            (Some(tree), RedockMode::Split(axis, ratio_bps)) => tree.split_at(target, id, axis, ratio_bps),
+            (None, _) => false,
+        };
+        if !ok {
+            self.primary_tree = prev_primary;
+            self.floating = prev_floating;
+            self.hidden = prev_hidden;
+            return Err(DockError::InvalidDockOperation(format!("failed to redock {id} onto {target}")));
+        }
+        self.focused = Some(id.clone());
+        Ok(())
+    }
+
+    /// Applies a persisted dock snapshot (Wave 1 `VIZ.SHELL.DOCK.LAYOUT` AC-3 hook), skipping any
+    /// unregistered panel IDs and returning them in ascending order.
+    pub fn apply_dock_snapshot(
+        &mut self,
+        primary: Option<DockTree>,
+        floating: Vec<FloatingWindow>,
+    ) -> Result<Vec<PanelId>, DockError> {
+        let registered: BTreeSet<PanelId> = self.panels.keys().cloned().collect();
+        let mut skipped = BTreeSet::new();
+
+        let filtered_primary = primary.and_then(|t| t.filter_registered(&registered, &mut skipped));
+        let mut filtered_floating = BTreeMap::new();
+        let mut max_wid = 0u32;
+        for win in floating {
+            let rect = win.rect.validate()?;
+            if let Some(tree) = win.tree.filter_registered(&registered, &mut skipped) {
+                max_wid = max_wid.max(win.window_id.0);
+                filtered_floating.insert(
+                    win.window_id,
+                    FloatingWindow {
+                        window_id: win.window_id,
+                        monitor_index: win.monitor_index,
+                        rect,
+                        tree,
+                        shared_gpu_context_id: self.shared_gpu_context_id,
+                    },
+                );
+            }
+        }
+
+        let mut open = BTreeSet::new();
+        if let Some(t) = &filtered_primary {
+            let mut v = Vec::new();
+            t.collect_panels(&mut v);
+            open.extend(v);
+        }
+        for win in filtered_floating.values() {
+            let mut v = Vec::new();
+            win.tree.collect_panels(&mut v);
+            open.extend(v);
+        }
+
+        // Preserve `LastViewport` invariant if at least one viewport panel is registered.
+        let has_open_viewport = open.iter().any(|id| self.panels.get(id).is_some_and(|p| p.meta.is_viewport));
+        let mut final_primary = filtered_primary;
+        if !has_open_viewport {
+            if let Some(vp_id) = self.panels.values().find(|p| p.meta.is_viewport).map(|p| p.meta.id.clone()) {
+                open.insert(vp_id.clone());
+                final_primary = match final_primary {
+                    None => Some(DockTree::single(vp_id)),
+                    Some(existing) => Some(DockTree::Split {
+                        axis: SplitAxis::Horizontal,
+                        ratio_bps: 5000,
+                        first: Box::new(existing),
+                        second: Box::new(DockTree::single(vp_id)),
+                    }),
+                };
+            }
+        }
+
+        self.primary_tree = final_primary;
+        self.floating = filtered_floating;
+        self.next_window_id = max_wid.saturating_add(1).max(1);
+        self.hidden = registered.difference(&open).cloned().collect();
+        if !self.focused.as_ref().is_some_and(|f| open.contains(f)) {
+            self.focused = open.iter().next().cloned();
+        }
+        Ok(skipped.into_iter().collect())
+    }
+
+    /// Canonical RFC 8785 dock snapshot value for `AC-1` golden verification.
+    pub fn snapshot_cvalue(&self) -> CValue {
+        let mut m = BTreeMap::new();
+        m.insert(
+            "floating".to_string(),
+            CValue::Arr(self.floating.values().map(|w| w.to_cvalue(self.shared_gpu_context_id)).collect()),
+        );
+        m.insert(
+            "focused".to_string(),
+            match &self.focused {
+                Some(id) => CValue::Str(id.as_str().to_string()),
+                None => CValue::Null,
+            },
+        );
+        m.insert("format".to_string(), CValue::Str("fid.dock.snapshot".to_string()));
+        m.insert(
+            "hidden".to_string(),
+            CValue::Arr(self.hidden.iter().map(|id| CValue::Str(id.as_str().to_string())).collect()),
+        );
+        m.insert(
+            "primary".to_string(),
+            match &self.primary_tree {
+                Some(tree) => tree.to_cvalue(),
+                None => CValue::Null,
+            },
+        );
+        m.insert(
+            "registered".to_string(),
+            CValue::Arr(self.panels.keys().map(|id| CValue::Str(id.as_str().to_string())).collect()),
+        );
+        m.insert("version".to_string(), CValue::Num(1.0));
+        CValue::Obj(m)
+    }
+
+    /// Canonical RFC 8785 JSON bytes of [`Self::snapshot_cvalue`].
+    pub fn snapshot_canonical_json(&self) -> Result<Vec<u8>, ShellError> {
+        Ok(to_canonical_bytes(&self.snapshot_cvalue())?)
+    }
+
+    /// Exports registered panels as RFC 8785 canonical `panels.json` (`fid.panels` v1, sorted
+    /// ascending by `id`, item keys `crate`, `id`, `title`), matching `schemas/panels-1.json` and
+    /// `fid_app_manifest::read_id_list` (`REQ-VIZ.SHELL.DOCK.HOST-005`, `AC-4`).
+    pub fn export_panels_json(&self) -> Result<Vec<u8>, ShellError> {
+        let panels: Vec<CValue> = self
+            .panels
+            .values()
+            .map(|entry| {
+                let mut item = BTreeMap::new();
+                item.insert("crate".to_string(), CValue::Str(entry.meta.owning_crate.clone()));
+                item.insert("id".to_string(), CValue::Str(entry.meta.id.as_str().to_string()));
+                item.insert("title".to_string(), CValue::Str(entry.meta.title.as_str().to_string()));
+                CValue::Obj(item)
+            })
+            .collect();
+
+        let mut root = BTreeMap::new();
+        root.insert("format".to_string(), CValue::Str("fid.panels".to_string()));
+        root.insert("panels".to_string(), CValue::Arr(panels));
+        root.insert("version".to_string(), CValue::Num(1.0));
+        Ok(to_canonical_bytes(&CValue::Obj(root))?)
+    }
+
+    /// Registers the 3 built-in demo panels (`viz.viewport`, `viz.tree`, `viz.results`) matching
+    /// `build.rs` and producing all 6 `REQUIRED_A11Y_ROLES` via [`PanelUi`].
+    pub fn register_demo_panels(&mut self) -> Result<(), DockError> {
+        self.register(PanelDecl {
+            id: PanelId::parse(DEMO_PANEL_VIEWPORT)?,
+            owning_crate: "fid-shell".to_string(),
+            title: MessageId::parse("panel.viz.viewport.title")?,
+            default_area: DockArea::Center,
+            is_viewport: true,
+            render: Box::new(|ui| {
+                ui.heading("title", "3D Viewport", MessageId::parse("panel.viz.viewport.title").ok());
+                ui.viewport_slot("canvas", "Metrology 3D Viewport", "active");
+                ui.button("fit_view", "Fit View", CommandId::parse("view.fit@1").ok(), "enabled");
+            }),
+        })?;
+        self.register(PanelDecl {
+            id: PanelId::parse(DEMO_PANEL_TREE)?,
+            owning_crate: "fid-shell".to_string(),
+            title: MessageId::parse("panel.viz.tree.title")?,
+            default_area: DockArea::Left,
+            is_viewport: false,
+            render: Box::new(|ui| {
+                ui.heading("title", "Element Tree", MessageId::parse("panel.viz.tree.title").ok());
+                ui.tree("elements", "Inspection Elements", "3 items", |tree| {
+                    tree.tree_item("datum_a", "Datum A Plane", "selected, conforms", true);
+                    tree.tree_item("bore_cyl", "Bore Cylinder", "unselected, conforms", false);
+                    tree.tree_item("pos_tol", "Position 0.100", "unselected, nonconforms", false);
+                });
+            }),
+        })?;
+        self.register(PanelDecl {
+            id: PanelId::parse(DEMO_PANEL_RESULTS)?,
+            owning_crate: "fid-shell".to_string(),
+            title: MessageId::parse("panel.viz.results.title")?,
+            default_area: DockArea::Bottom,
+            is_viewport: false,
+            render: Box::new(|ui| {
+                ui.heading("title", "Results Table", MessageId::parse("panel.viz.results.title").ok());
+                ui.table("characteristics", "Characteristic Results", "3 rows", |tbl| {
+                    tbl.column_header("col_char", "Characteristic", "column 1");
+                    tbl.column_header("col_actual", "Actual (mm)", "column 2");
+                    tbl.row_header("row_1", "Bore Dia", "row 1");
+                    tbl.table_cell("val_1", "12.0000", "conforms", Some("actual_mm"));
+                    tbl.row_header("row_2", "Flatness A", "row 2");
+                    tbl.table_cell("val_2", "0.0500", "conforms", Some("actual_mm"));
+                    tbl.row_header("row_3", "Position B", "row 3");
+                    tbl.table_cell("val_3", "-0.0120", "nonconforms", Some("actual_mm"));
+                });
+            }),
+        })?;
+        Ok(())
+    }
+
+    fn require_registered(&self, id: &PanelId) -> Result<(), DockError> {
+        if self.panels.contains_key(id) {
+            Ok(())
+        } else {
+            Err(DockError::UnknownPanel(id.clone()))
+        }
+    }
+
+    fn open_viewport_count(&self) -> usize {
+        self.panels.iter().filter(|(id, p)| p.meta.is_viewport && !self.hidden.contains(*id)).count()
+    }
+
+    fn attach_default(&mut self, id: PanelId, area: DockArea) {
+        let Some(existing) = self.primary_tree.take() else {
+            self.primary_tree = Some(DockTree::single(id));
+            return;
+        };
+        let leaf = Box::new(DockTree::single(id));
+        let next = match area {
+            DockArea::Left => DockTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_bps: 2500,
+                first: leaf,
+                second: Box::new(existing),
+            },
+            DockArea::Right => DockTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_bps: 7500,
+                first: Box::new(existing),
+                second: leaf,
+            },
+            DockArea::Top => {
+                DockTree::Split { axis: SplitAxis::Vertical, ratio_bps: 2500, first: leaf, second: Box::new(existing) }
+            }
+            DockArea::Bottom => {
+                DockTree::Split { axis: SplitAxis::Vertical, ratio_bps: 7000, first: Box::new(existing), second: leaf }
+            }
+            DockArea::Center => DockTree::Split {
+                axis: SplitAxis::Horizontal,
+                ratio_bps: 5000,
+                first: Box::new(existing),
+                second: leaf,
+            },
+        };
+        self.primary_tree = Some(next);
+    }
+
+    fn detach_anywhere(&mut self, id: &PanelId) {
+        if let Some(tree) = self.primary_tree.take() {
+            let (rem, removed) = tree.detach(id);
+            self.primary_tree = rem;
+            if removed {
+                return;
+            }
+        }
+        let mut empty_wid = None;
+        for (wid, win) in &mut self.floating {
+            if win.tree.contains(id) {
+                let old = std::mem::replace(&mut win.tree, DockTree::Leaf { tabs: Vec::new(), active: 0 });
+                let (rem, _) = old.detach(id);
+                if let Some(t) = rem {
+                    win.tree = t;
+                } else {
+                    empty_wid = Some(*wid);
+                }
+                break;
+            }
+        }
+        if let Some(wid) = empty_wid {
+            self.floating.remove(&wid);
+        }
+    }
+
+    fn split_anywhere(&mut self, target: &PanelId, moved: &PanelId, axis: SplitAxis, ratio_bps: u16) -> bool {
+        if let Some(tree) = &mut self.primary_tree {
+            if tree.split_at(target, moved, axis, ratio_bps) {
+                return true;
+            }
+        }
+        for win in self.floating.values_mut() {
+            if win.tree.split_at(target, moved, axis, ratio_bps) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn tab_anywhere(&mut self, target: &PanelId, moved: &PanelId) -> bool {
+        if let Some(tree) = &mut self.primary_tree {
+            if tree.insert_tab(target, moved) {
+                return true;
+            }
+        }
+        for win in self.floating.values_mut() {
+            if win.tree.insert_tab(target, moved) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn first_open_panel(&self) -> Option<PanelId> {
+        if let Some(tree) = &self.primary_tree {
+            let mut v = Vec::new();
+            tree.collect_panels(&mut v);
+            if let Some(first) = v.into_iter().next() {
+                return Some(first);
+            }
+        }
+        for win in self.floating.values() {
+            let mut v = Vec::new();
+            win.tree.collect_panels(&mut v);
+            if let Some(first) = v.into_iter().next() {
+                return Some(first);
+            }
+        }
+        None
+    }
+}
+
+impl PanelHost for DockHost {
+    fn register(&mut self, decl: PanelDecl) -> Result<(), DockError> {
+        validate_crate_name(&decl.owning_crate)?;
+        if self.panels.contains_key(&decl.id) {
+            return Err(DockError::DuplicatePanel(decl.id));
+        }
+        let id = decl.id.clone();
+        let area = decl.default_area;
+        let meta = decl.meta();
+        self.panels.insert(id.clone(), RegisteredPanel { meta, render: decl.render });
+        self.attach_default(id.clone(), area);
+        self.focused = Some(id);
+        Ok(())
+    }
+
+    fn show(&mut self, id: &PanelId) -> Result<(), DockError> {
+        let area = self.panels.get(id).ok_or_else(|| DockError::UnknownPanel(id.clone()))?.meta.default_area;
+        if self.hidden.remove(id) {
+            self.attach_default(id.clone(), area);
+        } else {
+            let _ = self.focus(id);
+        }
+        self.focused = Some(id.clone());
+        Ok(())
+    }
+
+    fn focus(&mut self, id: &PanelId) -> Result<(), DockError> {
+        self.require_registered(id)?;
+        if self.hidden.contains(id) {
+            return Err(DockError::InvalidDockOperation(format!("cannot focus closed panel {id}")));
+        }
+        if let Some(tree) = &mut self.primary_tree {
+            let _ = tree.activate(id);
+        }
+        for win in self.floating.values_mut() {
+            let _ = win.tree.activate(id);
+        }
+        self.focused = Some(id.clone());
+        Ok(())
+    }
+
+    fn close(&mut self, id: &PanelId) -> Result<(), DockError> {
+        let is_viewport = self.panels.get(id).ok_or_else(|| DockError::UnknownPanel(id.clone()))?.meta.is_viewport;
+        if self.hidden.contains(id) {
+            return Ok(());
+        }
+        if is_viewport && self.open_viewport_count() <= 1 {
+            return Err(DockError::LastViewport);
+        }
+        self.detach_anywhere(id);
+        self.hidden.insert(id.clone());
+        if self.focused.as_ref() == Some(id) {
+            self.focused = self.first_open_panel();
+        }
+        Ok(())
+    }
+}
+
+/// Static metadata descriptors for the 3 built-in demo panels, sorted ascending by ID.
+pub fn demo_panel_metas() -> Result<Vec<PanelMeta>, DockError> {
+    let mut host = DockHost::new(1);
+    host.register_demo_panels()?;
+    Ok(host.panel_metas())
+}
+
+fn as_obj<'a>(v: &'a CValue, ctx: &str) -> Result<&'a BTreeMap<String, CValue>, DockError> {
+    match v {
+        CValue::Obj(m) => Ok(m),
+        _ => Err(DockError::InvalidDockOperation(format!("expected JSON object for {ctx}"))),
+    }
+}
+
+fn req_str<'a>(obj: &'a BTreeMap<String, CValue>, key: &str) -> Result<&'a str, DockError> {
+    match obj.get(key) {
+        Some(CValue::Str(s)) => Ok(s.as_str()),
+        _ => Err(DockError::InvalidDockOperation(format!("missing or non-string field {key:?}"))),
+    }
+}
+
+fn req_u32(obj: &BTreeMap<String, CValue>, key: &str) -> Result<u32, DockError> {
+    match obj.get(key) {
+        Some(CValue::Num(f)) if f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f <= f64::from(u32::MAX) => {
+            Ok(*f as u32)
+        }
+        _ => Err(DockError::InvalidDockOperation(format!("missing or invalid u32 field {key:?}"))),
+    }
+}
+
+fn req_i32(obj: &BTreeMap<String, CValue>, key: &str) -> Result<i32, DockError> {
+    match obj.get(key) {
+        Some(CValue::Num(f))
+            if f.is_finite() && f.fract() == 0.0 && *f >= f64::from(i32::MIN) && *f <= f64::from(i32::MAX) =>
+        {
+            Ok(*f as i32)
+        }
+        _ => Err(DockError::InvalidDockOperation(format!("missing or invalid i32 field {key:?}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_tree_round_trips_canonical_json() -> Result<(), ShellError> {
+        let a = PanelId::parse("viz.tree")?;
+        let b = PanelId::parse("viz.viewport")?;
+        let c = PanelId::parse("viz.results")?;
+        let tree = DockTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio_bps: 3000,
+            first: Box::new(DockTree::single(a)),
+            second: Box::new(DockTree::Leaf { tabs: vec![b, c], active: 1 }),
+        };
+        let bytes = tree.canonical_bytes()?;
+        let parsed = fid_canon::parse(&bytes)?;
+        let restored = DockTree::from_cvalue(&parsed)?;
+        assert_eq!(restored, tree);
+        assert_eq!(restored.canonical_bytes()?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn apply_dock_snapshot_skips_unknown_panels_and_preserves_viewport() -> Result<(), DockError> {
+        let mut host = DockHost::new(7);
+        host.register_demo_panels()?;
+        let ghost = PanelId::parse("ghost.panel")?;
+        let tree_id = PanelId::parse(DEMO_PANEL_TREE)?;
+        let snapshot_tree = DockTree::Split {
+            axis: SplitAxis::Horizontal,
+            ratio_bps: 5000,
+            first: Box::new(DockTree::single(ghost.clone())),
+            second: Box::new(DockTree::single(tree_id)),
+        };
+        let skipped = host.apply_dock_snapshot(Some(snapshot_tree), Vec::new())?;
+        assert_eq!(skipped, vec![ghost]);
+        let vp_id = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
+        assert!(!host.hidden_panels().contains(&vp_id), "viewport must stay open");
+        Ok(())
+    }
+}

@@ -290,6 +290,7 @@ python fixtures/program/expr/make_cases.py --check
 python fixtures/program/flow/make_fixtures.py --check
 python fixtures/program/retarget/make_fixtures.py --check
 python fixtures/program/types/make_fixtures.py --check
+python fixtures/projects/make_min_project.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check
 python fixtures/qual/iqoq/records/make_fixtures.py --check
 python fixtures/qual/vap/proto/make_fixtures.py --check

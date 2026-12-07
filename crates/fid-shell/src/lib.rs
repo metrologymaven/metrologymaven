@@ -1,0 +1,68 @@
+//! `fid-shell`: toolkit-neutral Metrology Maven application shell (spec node `VIZ.SHELL.DOCK.HOST`).
+//!
+//! # Architecture & MSRV `1.89` Isolation (`D-055`, `D-057`)
+//!
+//! Per `D-055` §2 (`PanelUi` + `ExternalViewportSurface`) and `D-057` (prohibiting `ttf-parser` /
+//! `RUSTSEC-2026-0192` in shipped production crates and maintaining workspace MSRV `1.89`),
+//! `crates/fid-shell` implements the complete toolkit-neutral shell host in pure safe Rust:
+//! - Window frame, binary split/tab [`dock::DockTree`], multi-monitor [`dock::FloatingWindow`]
+//!   support sharing one [`viewport::SharedGpuContext`] (`wgpu::Device`), [`dock::PanelHost`]
+//!   trait, [`dock::DockHost`], menu-bar & dialog hosting surfaces, and canonical `panels.json`
+//!   export (`fid.panels` v1, validated against `schemas/panels-1.json`).
+//! - Toolkit-neutral declarative [`panel::PanelUi`] facade so panel crates never depend on GPUI
+//!   or any other UI toolkit's widget types.
+//! - [`viewport::ExternalViewportSurface`] + [`viewport::FidRenderViewport`] driving
+//!   `fid-render` (`wgpu 27`, `NoAdapter`-safe) with dirty-keyed caching on
+//!   [`viewport::ViewportCacheState`] (`scene_digest`, `camera_hash`, `streaming_epoch`,
+//!   `physical_size`) and zero GPU-to-CPU readbacks on the interactive path.
+//! - [`bus::ShellBus`] wrapping `Box<dyn fid_bus_api::BusPort>` and [`fid_surface::Envelope`] as
+//!   the **only** engine handle held by the shell (`lint-allowlist.toml` `[surfaces]` enforced by
+//!   `cargo xtask lint-crate-graph`).
+//! - [`focus::FocusModeState`] (`F11`/`Tab` keeping HUD chips & pinned recording slot visible),
+//!   [`focus::ContextActionStrip`] (`1`–`5` strictly through [`bus::ShellBus`]), and read-only
+//!   [`focus::DepGraphLens`].
+//! - Token-isolated [`theme::map`] (the single module permitted to construct sRGB colors from
+//!   `design/tokens/`) and [`export::export_audit_matrix`] emitting 4-theme × 4-scale RGBA8, 2D
+//!   layout, canonical AccessKit, and Machado CVD artifacts audited out-of-process by
+//!   `fid-northstar audit-ui` (`LAYER-TOOL`).
+//!
+//! Native OS GPUI window binding is cleanly isolated behind [`panel::PanelUi`] and
+//! [`viewport::ExternalViewportSurface`] for a thin `fid-shell-gpui` adapter crate once
+//! `ttf-parser`-free standalone upstream `gpui` (or an explicit `D-060` decision) lands.
+
+#![forbid(unsafe_code)]
+
+pub mod bus;
+pub mod dock;
+pub mod error;
+pub mod export;
+pub mod focus;
+pub mod panel;
+pub mod theme;
+pub mod viewport;
+
+/// Build-time canonical `panels.json` (`fid.panels` v1) written by `build.rs` into `OUT_DIR`
+/// (`REQ-VIZ.SHELL.DOCK.HOST-005`, `AC-4`).
+pub const BUILD_TIME_PANELS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/panels.json"));
+
+pub use bus::ShellBus;
+pub use dock::{
+    demo_panel_metas, DialogSpec, DockHost, DockTree, FloatingWindow, MenuEntry, PanelHost, RedockMode, SplitAxis,
+    WindowId, WindowRect, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT,
+};
+pub use error::{DockError, ShellError};
+pub use export::{export_audit_matrix, ExportSummary, MATRIX_SCALES_PCT};
+pub use focus::{
+    ContextAction, ContextActionStrip, DepGraphLens, DepLensEdge, DepLensNode, DepStage, FocusModeState, HudChip,
+    SHOW_DEPENDENCIES_CMD,
+};
+pub use panel::{
+    sanitize_untrusted_text, AxMeta, DockArea, MessageId, PanelDecl, PanelId, PanelMeta, PanelUi, UiNode, UiRole,
+    UiStyleToken,
+};
+pub use theme::{PanelStyle, Rgb8, StatusCue, StatusCvdPairSpec, ThemeId, ThemeTokens, TokenBundle, ViewportPalette};
+pub use viewport::{
+    sample_scene_digest, CameraInputTarget, CameraState, ExternalViewportSurface, FidRenderViewport,
+    LogicalViewportSize, PickInputTarget, PresentedFrame, ProbeOutcome, SharedGpuContext, ViewportCacheState,
+    ViewportInputEvent, ViewportMetrics, MAX_VIEWPORT_DIM, MAX_VIEWPORT_PIXELS,
+};
