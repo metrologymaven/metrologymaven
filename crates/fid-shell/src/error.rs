@@ -197,13 +197,65 @@ impl fmt::Display for AxTreeError {
 
 impl std::error::Error for AxTreeError {}
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, accessibility, bus queries, and artifact export.
+/// Typed errors returned by [`crate::theme::l10n`] (`VIZ.SHELL.THEME.L10N`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum L10nError {
+    /// Language tag violated BCP 47 grammar or length bounds (`2..=35` ASCII bytes).
+    InvalidLocaleTag(String),
+    /// Localization catalog JSON was missing, symlinked, oversized, malformed, or exceeded limits.
+    InvalidCatalog { source: String, detail: String },
+    /// Locale number presentation rules broke injectivity or bounds (parity with `I18N.LOCALE`).
+    InvalidLocaleRules(&'static str),
+    /// Input numeric string was not a canonical kernel decimal or DMS string.
+    NotCanonical(String),
+    /// Kernel value-of-record string failed canonical format or C6 validation.
+    InvalidKernelValue(String),
+    /// Script font fallback chain JSON was missing, symlinked, oversized, or malformed.
+    InvalidScriptFonts { source: String, detail: String },
+    /// `viz.shell.language` setting validation or bus exchange failed.
+    SettingError(String),
+}
+
+impl L10nError {
+    /// Stable machine-readable error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidLocaleTag(_) => "InvalidLocaleTag",
+            Self::InvalidCatalog { .. } => "InvalidCatalog",
+            Self::InvalidLocaleRules(_) => "InvalidLocaleRules",
+            Self::NotCanonical(_) => "NotCanonical",
+            Self::InvalidKernelValue(_) => "InvalidKernelValue",
+            Self::InvalidScriptFonts { .. } => "InvalidScriptFonts",
+            Self::SettingError(_) => "SettingError",
+        }
+    }
+}
+
+impl fmt::Display for L10nError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidLocaleTag(msg) => write!(f, "InvalidLocaleTag: {msg}"),
+            Self::InvalidCatalog { source, detail } => write!(f, "InvalidCatalog ({source}): {detail}"),
+            Self::InvalidLocaleRules(field) => write!(f, "InvalidLocaleRules: {field}"),
+            Self::NotCanonical(msg) => write!(f, "NotCanonical: {msg}"),
+            Self::InvalidKernelValue(msg) => write!(f, "InvalidKernelValue: {msg}"),
+            Self::InvalidScriptFonts { source, detail } => write!(f, "InvalidScriptFonts ({source}): {detail}"),
+            Self::SettingError(msg) => write!(f, "SettingError: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for L10nError {}
+
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
     Dock(DockError),
     /// Theme token package, alias resolution, skin validation, logo decoding, or setting failure.
     Theme(ThemeTokenError),
+    /// Localization catalog, locale tag/rules, kernel value validation, or script font table failure.
+    L10n(L10nError),
     /// Accessibility widget tree or projection failure.
     A11y(AxTreeError),
     /// Strict GPU initialization found no `wgpu` adapter.
@@ -226,6 +278,7 @@ impl ShellError {
         match self {
             Self::Dock(e) => e.code(),
             Self::Theme(e) => e.code(),
+            Self::L10n(e) => e.code(),
             Self::A11y(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
@@ -242,6 +295,7 @@ impl fmt::Display for ShellError {
         match self {
             Self::Dock(e) => write!(f, "{e}"),
             Self::Theme(e) => write!(f, "{e}"),
+            Self::L10n(e) => write!(f, "{e}"),
             Self::A11y(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
@@ -268,6 +322,12 @@ impl From<DockError> for ShellError {
 impl From<ThemeTokenError> for ShellError {
     fn from(value: ThemeTokenError) -> Self {
         Self::Theme(value)
+    }
+}
+
+impl From<L10nError> for ShellError {
+    fn from(value: L10nError) -> Self {
+        Self::L10n(value)
     }
 }
 

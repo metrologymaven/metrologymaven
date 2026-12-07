@@ -4,10 +4,12 @@
 
 use crate::error::{DockError, ShellError};
 use crate::panel::{validate_crate_name, DockArea, MessageId, PanelDecl, PanelId, PanelMeta, PanelUi, UiNode};
+use crate::theme::l10n::{Args, CatalogUiText, KernelFormattedValue, UiText, UntrustedText};
 use crate::viewport::SharedGpuContext;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
 use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Built-in demo panel ID for the 3D metrology viewport (`AC-1`, `AC-4`, `AC-5`).
 pub const DEMO_PANEL_VIEWPORT: &str = "viz.viewport";
@@ -560,12 +562,7 @@ impl DockHost {
 
     /// Invokes a registered panel's toolkit-neutral [`PanelUi`] render callback.
     pub fn render_panel(&mut self, id: &PanelId) -> Result<Vec<UiNode>, DockError> {
-        let Some(panel) = self.panels.get_mut(id) else {
-            return Err(DockError::UnknownPanel(id.clone()));
-        };
-        let mut ui = PanelUi::new(id.clone());
-        (panel.render)(&mut ui);
-        Ok(ui.finish())
+        self.render_panel_with_scale(id, crate::theme::PanelScaleContext::default())
     }
 
     /// Invokes a registered panel's toolkit-neutral [`PanelUi`] render callback under an explicit
@@ -575,10 +572,22 @@ impl DockHost {
         id: &PanelId,
         ctx: crate::theme::PanelScaleContext,
     ) -> Result<Vec<UiNode>, DockError> {
+        self.render_panel_with_l10n(id, ctx, CatalogUiText::bundled_english_arc())
+    }
+
+    /// Invokes a registered panel's toolkit-neutral [`PanelUi`] render callback under an explicit
+    /// [`crate::theme::PanelScaleContext`] and [`UiText`] localization hook
+    /// (`REQ-VIZ.SHELL.THEME.L10N-001`, `REQ-004`).
+    pub fn render_panel_with_l10n(
+        &mut self,
+        id: &PanelId,
+        ctx: crate::theme::PanelScaleContext,
+        ui_text: Arc<dyn UiText>,
+    ) -> Result<Vec<UiNode>, DockError> {
         let Some(panel) = self.panels.get_mut(id) else {
             return Err(DockError::UnknownPanel(id.clone()));
         };
-        let mut ui = PanelUi::with_scale_context(id.clone(), ctx);
+        let mut ui = PanelUi::with_l10n(id.clone(), ctx, ui_text);
         (panel.render)(&mut ui);
         Ok(ui.finish())
     }
@@ -615,19 +624,48 @@ impl DockHost {
         bounds_by_id: &BTreeMap<String, crate::a11y::AxBounds>,
         window_bounds: crate::a11y::AxBounds,
     ) -> Result<crate::a11y::AxTree, crate::error::AxTreeError> {
-        let mut builder = crate::a11y::AxTreeBuilder::new("Metrology Maven Shell", window_bounds);
+        self.build_ax_tree_with_l10n(
+            scale_ctx,
+            CatalogUiText::bundled_english_arc(),
+            focus,
+            bounds_by_id,
+            window_bounds,
+        )
+    }
+
+    /// Builds a single-frame semantic [`crate::a11y::AxTree`] localized via `ui_text` with explicit
+    /// layout [`crate::a11y::AxBounds`] (`VIZ.SHELL.A11Y.AXTREE`, `VIZ.SHELL.THEME.L10N`).
+    pub fn build_ax_tree_with_l10n(
+        &mut self,
+        scale_ctx: crate::theme::PanelScaleContext,
+        ui_text: Arc<dyn UiText>,
+        focus: Option<&crate::a11y::WidgetId>,
+        bounds_by_id: &BTreeMap<String, crate::a11y::AxBounds>,
+        window_bounds: crate::a11y::AxBounds,
+    ) -> Result<crate::a11y::AxTree, crate::error::AxTreeError> {
+        let empty_args = Args::empty();
+        let win_msg = MessageId::parse("shell.window.title")
+            .map_err(|e| crate::error::AxTreeError::InvalidWidgetId(e.to_string()))?;
+        let win_title = ui_text.message(&win_msg, &empty_args);
+        let mut builder = crate::a11y::AxTreeBuilder::new(win_title.as_ref(), window_bounds);
         let root_id = builder.root_id().clone();
 
         if !self.menu_bar.is_empty() {
-            let mut mb_spec = crate::a11y::AxNodeSpec::new("shell.menu_bar", crate::a11y::AxRole::MenuBar, "Menu Bar");
+            let mb_msg = MessageId::parse("shell.menu_bar.title")
+                .map_err(|e| crate::error::AxTreeError::InvalidWidgetId(e.to_string()))?;
+            let mb_title = ui_text.message(&mb_msg, &empty_args);
+            let mut mb_spec =
+                crate::a11y::AxNodeSpec::new("shell.menu_bar", crate::a11y::AxRole::MenuBar, mb_title.as_ref());
             mb_spec.bounds = bounds_by_id.get("shell.menu_bar").copied().unwrap_or(crate::a11y::AxBounds::ZERO);
             mb_spec.state.detail = Some("visible".to_string());
+            mb_spec.attrs.message_id = Some(mb_msg);
             let mb_id = builder.add_node(&root_id, mb_spec)?;
             for entry in &self.menu_bar {
                 let key = sanitize_dock_key(&entry.id);
                 let item_id = format!("shell.menu_bar/{key}");
+                let item_label = ui_text.message(&entry.title, &empty_args);
                 let mut item_spec =
-                    crate::a11y::AxNodeSpec::new(item_id.clone(), crate::a11y::AxRole::MenuItem, entry.title.as_str());
+                    crate::a11y::AxNodeSpec::new(item_id.clone(), crate::a11y::AxRole::MenuItem, item_label.as_ref());
                 item_spec.bounds = bounds_by_id.get(&item_id).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
                 item_spec.state.interactive = true;
                 item_spec.state.keyboard_focusable = true;
@@ -640,7 +678,7 @@ impl DockHost {
         let open_ids = self.open_panel_ids();
         for panel_id in &open_ids {
             let ui_nodes = self
-                .render_panel_with_scale(panel_id, scale_ctx)
+                .render_panel_with_l10n(panel_id, scale_ctx, Arc::clone(&ui_text))
                 .map_err(|e| crate::error::AxTreeError::UnknownWidget(e.to_string()))?;
             let meta = self
                 .panels
@@ -650,7 +688,7 @@ impl DockHost {
             let panel_name = ui_nodes
                 .iter()
                 .find(|n| n.role == crate::panel::UiRole::Heading && !n.label.trim().is_empty())
-                .map_or_else(|| meta.title.as_str().to_string(), |n| n.label.clone());
+                .map_or_else(|| ui_text.message(&meta.title, &empty_args).into_owned(), |n| n.label.clone());
             let panel_bounds = bounds_by_id.get(panel_id.as_str()).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
             let _ =
                 builder.add_panel(panel_id, &panel_name, Some(meta.title), panel_bounds, &ui_nodes, bounds_by_id)?;
@@ -659,8 +697,9 @@ impl DockHost {
         if let Some(dialog) = &self.active_dialog {
             let key = sanitize_dock_key(&dialog.id);
             let dlg_id = format!("shell.dialog/{key}");
+            let dlg_label = ui_text.message(&dialog.title, &empty_args);
             let mut dlg_spec =
-                crate::a11y::AxNodeSpec::new(dlg_id.clone(), crate::a11y::AxRole::Dialog, dialog.title.as_str());
+                crate::a11y::AxNodeSpec::new(dlg_id.clone(), crate::a11y::AxRole::Dialog, dlg_label.as_ref());
             dlg_spec.bounds = bounds_by_id.get(&dlg_id).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
             dlg_spec.state.modal = dialog.modal;
             dlg_spec.state.detail = Some(if dialog.modal { "modal" } else { "open" }.to_string());
@@ -1053,50 +1092,82 @@ impl DockHost {
     /// Registers the 3 built-in demo panels (`viz.viewport`, `viz.tree`, `viz.results`) matching
     /// `build.rs` and producing all 6 `REQUIRED_A11Y_ROLES` via [`PanelUi`].
     pub fn register_demo_panels(&mut self) -> Result<(), DockError> {
+        // Document-content demo fixtures (simulated CAD/project entity names and kernel values,
+        // NOT UI chrome strings — UI chrome comes strictly from MessageId via UiText).
+        const DEMO_TREE_ENTITIES: [(&str, &str, &str, bool); 3] = [
+            ("datum_a", "Datum A Plane", "selected, conforms", true),
+            ("bore_cyl", "Bore Cylinder", "unselected, conforms", false),
+            ("pos_tol", "Position 0.100", "unselected, nonconforms", false),
+        ];
+        const DEMO_RESULT_ROWS: [(&str, &str, &str, &str, &str, &str); 3] = [
+            ("row_1", "Bore Dia", "row 1", "val_1", "12.0000", "conforms"),
+            ("row_2", "Flatness A", "row 2", "val_2", "0.0500", "conforms"),
+            ("row_3", "Position B", "row 3", "val_3", "-0.0120", "nonconforms"),
+        ];
+
+        let vp_title = MessageId::parse("panel.viz.viewport.title")?;
+        let vp_canvas = MessageId::parse("panel.viz.viewport.canvas")?;
+        let vp_fit = MessageId::parse("panel.viz.viewport.fit_view")?;
+        let fit_cmd = CommandId::parse("view.fit@1").ok();
+        let vp_title_render = vp_title.clone();
         self.register(PanelDecl {
             id: PanelId::parse(DEMO_PANEL_VIEWPORT)?,
             owning_crate: "fid-shell".to_string(),
-            title: MessageId::parse("panel.viz.viewport.title")?,
+            title: vp_title,
             default_area: DockArea::Center,
             is_viewport: true,
-            render: Box::new(|ui| {
-                ui.heading("title", "3D Viewport", MessageId::parse("panel.viz.viewport.title").ok());
-                ui.viewport_slot("canvas", "Metrology 3D Viewport", "active");
-                ui.button("fit_view", "Fit View", CommandId::parse("view.fit@1").ok(), "enabled");
+            render: Box::new(move |ui| {
+                ui.heading("title", vp_title_render.clone(), None);
+                ui.viewport_slot("canvas", vp_canvas.clone(), "active");
+                ui.button("fit_view", vp_fit.clone(), fit_cmd.clone(), "enabled");
             }),
         })?;
+
+        let tree_title = MessageId::parse("panel.viz.tree.title")?;
+        let tree_elements = MessageId::parse("panel.viz.tree.elements")?;
+        let tree_title_render = tree_title.clone();
         self.register(PanelDecl {
             id: PanelId::parse(DEMO_PANEL_TREE)?,
             owning_crate: "fid-shell".to_string(),
-            title: MessageId::parse("panel.viz.tree.title")?,
+            title: tree_title,
             default_area: DockArea::Left,
             is_viewport: false,
-            render: Box::new(|ui| {
-                ui.heading("title", "Element Tree", MessageId::parse("panel.viz.tree.title").ok());
-                ui.tree("elements", "Inspection Elements", "3 items", |tree| {
-                    tree.tree_item("datum_a", "Datum A Plane", "selected, conforms", true);
-                    tree.tree_item("bore_cyl", "Bore Cylinder", "unselected, conforms", false);
-                    tree.tree_item("pos_tol", "Position 0.100", "unselected, nonconforms", false);
+            render: Box::new(move |ui| {
+                ui.heading("title", tree_title_render.clone(), None);
+                ui.tree("elements", tree_elements.clone(), "3 items", |tree| {
+                    for &(key, entity_name, state, selected) in &DEMO_TREE_ENTITIES {
+                        tree.tree_item(key, UntrustedText::from_content(entity_name), state, selected);
+                    }
                 });
             }),
         })?;
+
+        let res_title = MessageId::parse("panel.viz.results.title")?;
+        let res_chars = MessageId::parse("panel.viz.results.characteristics")?;
+        let col_char = MessageId::parse("panel.viz.results.col_characteristic")?;
+        let col_actual = MessageId::parse("panel.viz.results.col_actual_mm")?;
+        let mut parsed_rows = Vec::with_capacity(DEMO_RESULT_ROWS.len());
+        for &(rkey, rname, rstate, ckey, kval, cstate) in &DEMO_RESULT_ROWS {
+            let kv = KernelFormattedValue::from_kernel_string(kval)
+                .map_err(|e| DockError::InvalidIdentifier(e.to_string()))?;
+            parsed_rows.push((rkey, rname, rstate, ckey, kv, cstate));
+        }
+        let res_title_render = res_title.clone();
         self.register(PanelDecl {
             id: PanelId::parse(DEMO_PANEL_RESULTS)?,
             owning_crate: "fid-shell".to_string(),
-            title: MessageId::parse("panel.viz.results.title")?,
+            title: res_title,
             default_area: DockArea::Bottom,
             is_viewport: false,
-            render: Box::new(|ui| {
-                ui.heading("title", "Results Table", MessageId::parse("panel.viz.results.title").ok());
-                ui.table("characteristics", "Characteristic Results", "3 rows", |tbl| {
-                    tbl.column_header("col_char", "Characteristic", "column 1");
-                    tbl.column_header("col_actual", "Actual (mm)", "column 2");
-                    tbl.row_header("row_1", "Bore Dia", "row 1");
-                    tbl.table_cell("val_1", "12.0000", "conforms", Some("actual_mm"));
-                    tbl.row_header("row_2", "Flatness A", "row 2");
-                    tbl.table_cell("val_2", "0.0500", "conforms", Some("actual_mm"));
-                    tbl.row_header("row_3", "Position B", "row 3");
-                    tbl.table_cell("val_3", "-0.0120", "nonconforms", Some("actual_mm"));
+            render: Box::new(move |ui| {
+                ui.heading("title", res_title_render.clone(), None);
+                ui.table("characteristics", res_chars.clone(), "3 rows", |tbl| {
+                    tbl.column_header("col_char", col_char.clone(), "column 1");
+                    tbl.column_header("col_actual", col_actual.clone(), "column 2");
+                    for &(rkey, rname, rstate, ckey, ref kv, cstate) in &parsed_rows {
+                        tbl.row_header(rkey, UntrustedText::from_content(rname), rstate);
+                        tbl.table_cell(ckey, kv.clone(), cstate, Some("actual_mm"));
+                    }
                 });
             }),
         })?;

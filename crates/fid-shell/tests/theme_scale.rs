@@ -104,7 +104,7 @@ fn ac1_reference_button_physical_size_matches_os_times_user_within_1px() {
                 let mut ui = PanelUi::with_scale_context(PanelId::parse("viz.ref_panel").unwrap(), ctx);
                 ui.button_sized(
                     "ref_btn",
-                    "Reference Action",
+                    fid_shell::UntrustedText::from_content("Reference Action"),
                     CommandId::parse("view.fit@1").ok(),
                     "enabled",
                     ref_logical,
@@ -168,17 +168,64 @@ fn req002_and_ac4_interactive_target_floors_across_all_themes_densities_and_scal
         default_area: DockArea::Right,
         is_viewport: false,
         render: Box::new(|ui| {
-            ui.heading("hdr", "Tiny Widgets", None);
-            ui.text("caption", "Non-interactive note", UiStyleToken::TextSecondary, UiStyleToken::SurfaceBase);
-            ui.status_chip("chip", "[OK]", "CONFORMS", UiStyleToken::StatusConforms, UiStyleToken::SurfaceRaised);
-            ui.button_sized("tiny_btn", "Tiny", None, "enabled", LogicalSize::new(8.0, 8.0));
-            ui.button_sized("zero_btn", "Zero", None, "enabled", LogicalSize::new(0.0, 0.0));
-            ui.button_sized("nan_btn", "NaN", None, "enabled", LogicalSize::new(f64::NAN, -5.0));
-            ui.tree("tree", "Hostile Tree", "2 items", |t| {
-                t.tree_item_sized("tiny_item", "Item A", "selected", true, LogicalSize::new(10.0, 12.0));
-                t.tree_item_sized("neg_item", "Item B", "unselected", false, LogicalSize::new(-20.0, 4.0));
+            use fid_shell::UntrustedText;
+            ui.heading("hdr", UntrustedText::from_content("Tiny Widgets"), None);
+            ui.text(
+                "caption",
+                UntrustedText::from_content("Non-interactive note"),
+                UiStyleToken::TextSecondary,
+                UiStyleToken::SurfaceBase,
+            );
+            ui.status_chip(
+                "chip",
+                "[OK]",
+                UntrustedText::from_content("CONFORMS"),
+                UiStyleToken::StatusConforms,
+                UiStyleToken::SurfaceRaised,
+            );
+            ui.button_sized(
+                "tiny_btn",
+                UntrustedText::from_content("Tiny"),
+                None,
+                "enabled",
+                LogicalSize::new(8.0, 8.0),
+            );
+            ui.button_sized(
+                "zero_btn",
+                UntrustedText::from_content("Zero"),
+                None,
+                "enabled",
+                LogicalSize::new(0.0, 0.0),
+            );
+            ui.button_sized(
+                "nan_btn",
+                UntrustedText::from_content("NaN"),
+                None,
+                "enabled",
+                LogicalSize::new(f64::NAN, -5.0),
+            );
+            ui.tree("tree", UntrustedText::from_content("Hostile Tree"), "2 items", |t| {
+                t.tree_item_sized(
+                    "tiny_item",
+                    UntrustedText::from_content("Item A"),
+                    "selected",
+                    true,
+                    LogicalSize::new(10.0, 12.0),
+                );
+                t.tree_item_sized(
+                    "neg_item",
+                    UntrustedText::from_content("Item B"),
+                    "unselected",
+                    false,
+                    LogicalSize::new(-20.0, 4.0),
+                );
             });
-            ui.viewport_slot_sized("tiny_vp", "Mini Canvas", "ready", LogicalSize::new(6.0, 6.0));
+            ui.viewport_slot_sized(
+                "tiny_vp",
+                UntrustedText::from_content("Mini Canvas"),
+                "ready",
+                LogicalSize::new(6.0, 6.0),
+            );
         }),
     })
     .expect("register hostile panel");

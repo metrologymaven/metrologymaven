@@ -423,6 +423,7 @@ python fixtures/viz/a11y/make_fixtures.py --check
 python fixtures/viz/capture/make_policy_matrix.py --check
 python fixtures/viz/char-table-100k/make_table.py --check
 python fixtures/viz/golden-cube/make_fixtures.py --check
+python fixtures/viz/l10n/make_fixtures.py --check
 python fixtures/viz/labels/make_part20.py --check
 python fixtures/viz/make_adapters.py --check
 python fixtures/viz/make_inbox_gate_matrix.py --check

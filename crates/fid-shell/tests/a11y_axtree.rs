@@ -307,31 +307,41 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
         default_area: DockArea::Bottom,
         is_viewport: false,
         render: Box::new(|ui| {
-            ui.heading("title", "Results & Metrology", MessageId::parse("panel.viz.results.title").ok());
-            ui.table("characteristics", "Characteristic Results", "2 rows", |tbl| {
-                tbl.column_header("col_char", "Characteristic", "column 1");
-                tbl.column_header("col_val", "Value", "column 2");
+            use fid_shell::{KernelFormattedValue, UntrustedText};
+            ui.heading(
+                "title",
+                UntrustedText::from_content("Results & Metrology"),
+                MessageId::parse("panel.viz.results.title").ok(),
+            );
+            ui.table("characteristics", UntrustedText::from_content("Characteristic Results"), "2 rows", |tbl| {
+                tbl.column_header("col_char", UntrustedText::from_content("Characteristic"), "column 1");
+                tbl.column_header("col_val", UntrustedText::from_content("Value"), "column 2");
 
                 // AC-2: NOT_DECIDABLE row with decide.rule_missing, basis, entity_id, and Why? action carrying command.
                 tbl.ax_not_decidable(
                     "char_pos_b",
-                    "Position B — NOT_DECIDABLE",
+                    UntrustedText::from_content("Position B — NOT_DECIDABLE"),
                     ReasonCode::parse("decide.rule_missing").unwrap(),
                     EvaluationBasis::ResultsOnly,
                     "char-pos-b-001",
                     MessageId::parse("results.status.not_decidable").ok(),
                     |row| {
-                        row.ax_action("why", "Why?", CommandId::parse("explain.result@1").unwrap(), "enabled");
+                        row.ax_action(
+                            "why",
+                            UntrustedText::from_content("Why?"),
+                            CommandId::parse("explain.result@1").unwrap(),
+                            "enabled",
+                        );
                     },
                 );
 
                 // Value of record inside Table -> AccessKit Cell + ReadOnly + roleDescription="value_of_record".
-                tbl.ax_table_row("row_bore", "Bore Dia", Some("char-bore-001"), |row| {
-                    row.row_header("hdr", "Bore Dia", "row 2");
+                tbl.ax_table_row("row_bore", UntrustedText::from_content("Bore Dia"), Some("char-bore-001"), |row| {
+                    row.row_header("hdr", UntrustedText::from_content("Bore Dia"), "row 2");
                     row.ax_value_of_record(
                         "actual",
-                        "Actual Bore Diameter",
-                        "12.0000",
+                        UntrustedText::from_content("Actual Bore Diameter"),
+                        KernelFormattedValue::from_kernel_string("12.0000").unwrap(),
                         EvaluationBasis::Points,
                         "char-bore-001",
                         MessageId::parse("results.col.actual").ok(),
@@ -342,14 +352,14 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
             // Catalogued state + fix action (VIZ.SHELL.TREE.PROBLEMS).
             ui.ax_catalogued_state(
                 "prob_unc",
-                "Uncertainty missing",
+                UntrustedText::from_content("Uncertainty missing"),
                 ReasonCode::parse("unc.u_missing").unwrap(),
                 Some("char-bore-001"),
                 MessageId::parse("problems.unc.missing").ok(),
                 |prob| {
                     prob.ax_action(
                         "propagate",
-                        "Propagate Uncertainty",
+                        UntrustedText::from_content("Propagate Uncertainty"),
                         CommandId::parse("unc.propagate_auto@1").unwrap(),
                         "enabled",
                     );
@@ -359,7 +369,7 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
             // Explanation widget with structured StandardsRef + MessageId (REQ-006, CONSTITUTION §5).
             ui.ax_explanation(
                 "why_rule",
-                "ISO decision rule citation",
+                UntrustedText::from_content("ISO decision rule citation"),
                 StandardsRef::new("ISO 14253-1", "2017", "5.2").unwrap(),
                 MessageId::parse("why.rule.iso14253").unwrap(),
                 Some("char-pos-b-001"),
@@ -369,7 +379,7 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
             ui.ax_status_chip(
                 "chip_nc",
                 "[X]",
-                "NONCONFORMS\u{202E}spoof",
+                UntrustedText::from_content("NONCONFORMS\u{202E}spoof"),
                 UiStyleToken::StatusNonconforms,
                 UiStyleToken::SurfaceRaised,
                 MessageId::parse("status.nonconforms").ok(),
@@ -386,41 +396,60 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
         default_area: DockArea::Right,
         is_viewport: false,
         render: Box::new(|ui| {
-            ui.heading("title", "Inspector", MessageId::parse("panel.viz.inspector.title").ok());
+            use fid_shell::{KernelFormattedValue, UntrustedText};
+            ui.heading(
+                "title",
+                UntrustedText::from_content("Inspector"),
+                MessageId::parse("panel.viz.inspector.title").ok(),
+            );
             // ValueOfRecord OUTSIDE Table -> MUST map to AccessKit Label (NEVER orphan Cell!).
             ui.ax_value_of_record(
                 "measured_outside",
-                "Measured Diameter",
-                "12.0000",
+                UntrustedText::from_content("Measured Diameter"),
+                KernelFormattedValue::from_kernel_string("12.0000").unwrap(),
                 EvaluationBasis::Features,
                 "char-bore-001",
                 None,
             );
             // Secret text field -> redacted in inspection, PasswordInput with omitted value in AccessKit.
-            ui.ax_text_field("api_key", "API Secret Token", "s3cr3t-live-key-9876", true, false, None);
+            ui.ax_text_field(
+                "api_key",
+                UntrustedText::from_content("API Secret Token"),
+                "s3cr3t-live-key-9876",
+                true,
+                false,
+                None,
+            );
             // CommandId key preserving `@` (`VIZ.SHELL.PALETTE.FORMS` REQ-005).
             ui.with_scope("align.run_bestfit@1", |form| {
-                form.ax_text_field("tolerance", "Tolerance (mm)", "0.0500", false, false, None);
+                form.ax_text_field(
+                    "tolerance",
+                    UntrustedText::from_content("Tolerance (mm)"),
+                    "0.0500",
+                    false,
+                    false,
+                    None,
+                );
                 form.ax_checkbox(
                     "clamp",
-                    "Clamp outliers",
+                    UntrustedText::from_content("Clamp outliers"),
                     CheckedState::Mixed,
                     Some(CommandId::parse("align.run_bestfit@1").unwrap()),
                     None,
                 );
                 form.ax_combobox(
                     "method",
-                    "Fit method",
+                    UntrustedText::from_content("Fit method"),
                     "Gaussian",
                     false,
                     Some(CommandId::parse("align.run_bestfit@1").unwrap()),
                     None,
                 );
             });
-            ui.ax_list("palette", "Commands", "2 items", |list| {
+            ui.ax_list("palette", UntrustedText::from_content("Commands"), "2 items", |list| {
                 list.ax_list_item(
                     "cmd_fit",
-                    "Fit View",
+                    UntrustedText::from_content("Fit View"),
                     Some(CommandId::parse("view.fit@1").unwrap()),
                     true,
                     Some(true),
@@ -428,15 +457,22 @@ fn ac2_not_decidable_row_metrology_roles_attrs_standards_ref_and_secret_redactio
                 );
                 list.ax_list_item(
                     "cmd_locked",
-                    "Commit Plan",
+                    UntrustedText::from_content("Commit Plan"),
                     Some(CommandId::parse("plan.commit@1").unwrap()),
                     false,
                     Some(false),
                     "disabled: read-only",
                 );
             });
-            ui.tree("mini_tree", "Elements", "1 item", |t| {
-                t.ax_tree_item("feat_1", "Cylinder 1", true, Some(true), Some("feat-cyl-01"), "expanded");
+            ui.tree("mini_tree", UntrustedText::from_content("Elements"), "1 item", |t| {
+                t.ax_tree_item(
+                    "feat_1",
+                    UntrustedText::from_content("Cylinder 1"),
+                    true,
+                    Some(true),
+                    Some("feat-cyl-01"),
+                    "expanded",
+                );
             });
         }),
     })
@@ -577,17 +613,18 @@ fn ac3_duplicate_key_ok_triple_collision_preexisting_dup_and_container_rebinding
         default_area: DockArea::Center,
         is_viewport: true,
         render: Box::new(|ui| {
-            ui.heading("title", "Dup Test", None);
+            use fid_shell::UntrustedText;
+            ui.heading("title", UntrustedText::from_content("Dup Test"), None);
             // AC-3: two (and three) widgets with key `ok`.
-            ui.button("ok", "OK First", CommandId::parse("view.fit@1").ok(), "enabled");
-            ui.button("ok", "OK Second", CommandId::parse("view.fit@1").ok(), "enabled");
-            ui.button("ok", "OK Third", CommandId::parse("view.fit@1").ok(), "enabled");
+            ui.button("ok", UntrustedText::from_content("OK First"), CommandId::parse("view.fit@1").ok(), "enabled");
+            ui.button("ok", UntrustedText::from_content("OK Second"), CommandId::parse("view.fit@1").ok(), "enabled");
+            ui.button("ok", UntrustedText::from_content("OK Third"), CommandId::parse("view.fit@1").ok(), "enabled");
             // Duplicated container with child: child must attach to `.../group#dup1`!
-            ui.table("grp", "Group 1", "1 row", |t| {
-                t.row_header("item", "Row A", "row 1");
+            ui.table("grp", UntrustedText::from_content("Group 1"), "1 row", |t| {
+                t.row_header("item", UntrustedText::from_content("Row A"), "row 1");
             });
-            ui.table("grp", "Group 2", "1 row", |t| {
-                t.row_header("item", "Row B", "row 1");
+            ui.table("grp", UntrustedText::from_content("Group 2"), "1 row", |t| {
+                t.row_header("item", UntrustedText::from_content("Row B"), "row 1");
             });
         }),
     })
@@ -928,37 +965,43 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
                 default_area: DockArea::Right,
                 is_viewport: false,
                 render: Box::new(|ui| {
-                    ui.heading("title", "Metrology Audit Panel", None);
+                    use fid_shell::{KernelFormattedValue, UntrustedText};
+                    ui.heading("title", UntrustedText::from_content("Metrology Audit Panel"), None);
                     // ValueOfRecord OUTSIDE Table -> maps to Label (0 NS-A11Y-ORPHAN-TABLECELL!).
                     ui.ax_value_of_record(
                         "outside_vor",
-                        "Summary Bore",
-                        "12.0000",
+                        UntrustedText::from_content("Summary Bore"),
+                        KernelFormattedValue::from_kernel_string("12.0000").unwrap(),
                         EvaluationBasis::Points,
                         "char-bore-1",
                         None,
                     );
                     ui.ax_not_decidable(
                         "nd_row",
-                        "Position B — NOT_DECIDABLE",
+                        UntrustedText::from_content("Position B — NOT_DECIDABLE"),
                         ReasonCode::parse("decide.rule_missing").unwrap(),
                         EvaluationBasis::ResultsOnly,
                         "char-pos-b",
                         None,
                         |r| {
-                            r.ax_action("why", "Why?", CommandId::parse("explain.result@1").unwrap(), "enabled");
+                            r.ax_action(
+                                "why",
+                                UntrustedText::from_content("Why?"),
+                                CommandId::parse("explain.result@1").unwrap(),
+                                "enabled",
+                            );
                         },
                     );
                     ui.ax_catalogued_state(
                         "cat_state",
-                        "Uncertainty missing",
+                        UntrustedText::from_content("Uncertainty missing"),
                         ReasonCode::parse("unc.u_missing").unwrap(),
                         Some("char-bore-1"),
                         None,
                         |p| {
                             p.ax_action(
                                 "fix",
-                                "Propagate",
+                                UntrustedText::from_content("Propagate"),
                                 CommandId::parse("unc.propagate_auto@1").unwrap(),
                                 "enabled",
                             );
@@ -966,7 +1009,7 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
                     );
                     ui.ax_explanation(
                         "expl",
-                        "Decision rule reference",
+                        UntrustedText::from_content("Decision rule reference"),
                         StandardsRef::new("ISO 14253-1", "2017", "5.2").unwrap(),
                         MessageId::parse("why.iso14253.cl52").unwrap(),
                         Some("char-pos-b"),
@@ -974,13 +1017,20 @@ fn ac4_and_ac5_out_of_process_fid_northstar_audit_ui_both_formats_and_falsifiabi
                     ui.ax_status_chip(
                         "chip",
                         "[OK]",
-                        "CONFORMS",
+                        UntrustedText::from_content("CONFORMS"),
                         UiStyleToken::StatusConforms,
                         UiStyleToken::SurfaceRaised,
                         None,
                         None,
                     );
-                    ui.ax_text_field("secret_tok", "Secret Token", "must-not-appear", true, false, None);
+                    ui.ax_text_field(
+                        "secret_tok",
+                        UntrustedText::from_content("Secret Token"),
+                        "must-not-appear",
+                        true,
+                        false,
+                        None,
+                    );
                 }),
             })
             .unwrap();

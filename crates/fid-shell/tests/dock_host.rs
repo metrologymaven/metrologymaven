@@ -370,7 +370,7 @@ fn ac1_split_tab_float_multi_window_redock_and_last_viewport() {
         title: MessageId::parse("panel.viz.viewport_aux.title").unwrap(),
         default_area: DockArea::Right,
         is_viewport: true,
-        render: Box::new(|ui| ui.viewport_slot("aux", "Aux Viewport", "ready")),
+        render: Box::new(|ui| ui.viewport_slot("aux", fid_shell::UntrustedText::from_content("Aux Viewport"), "ready")),
     })
     .unwrap();
     host.close(&vp2_id).expect("closing second viewport succeeds while primary remains");

@@ -255,3 +255,5 @@ fixtures/viz/dock-host/** -text
 fixtures/viz/theme/** -text
 # VIZ.SHELL.A11Y.AXTREE fixtures: canonical RFC 8785 widget-ID golden JSON compared byte for byte.
 fixtures/viz/a11y/** -text
+# VIZ.SHELL.THEME.L10N fixtures: canonical RFC 8785 l10n catalogs, script-font chains, and AC-1 session compared byte for byte by make_fixtures.py --check.
+fixtures/viz/l10n/** -text

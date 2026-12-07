@@ -8,10 +8,13 @@ use crate::a11y::{
     AxAction, AxPositionMeta, AxRole, CheckedState, EvaluationBasis, LiveRegion, ReasonCode, StandardsRef,
     MAX_KEY_SEGMENT_BYTES,
 };
-use crate::error::DockError;
+use crate::error::{DockError, L10nError};
+use crate::theme::l10n::{Args, CatalogUiText, KernelFormattedValue, LocalizedText, UiLabel, UiNumber, UiText};
+use fid_num::fmt::Reported;
 use fid_types::CommandId;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 /// Stable dotted lowercase panel identifier matching `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`
 /// (`<= 128` bytes, strictly compatible with `fid_app_manifest::is_token`).
@@ -314,27 +317,36 @@ pub struct UiNode {
 /// Toolkit-neutral declarative UI builder passed to [`PanelDecl::render`] (`NODE.md` Design).
 ///
 /// Panel crates build their chrome and data trees solely through this facade and never reference
-/// toolkit widget types or literal RGB colors. Every interactive widget created through `PanelUi`
-/// helpers enforces the active [`crate::theme::PanelScaleContext`]'s minimum logical target size
-/// (`REQ-VIZ.SHELL.THEME.SCALE-002`).
+/// toolkit widget types, literal RGB colors, or literal UI strings (`REQ-VIZ.SHELL.THEME.L10N-001`).
+/// Every interactive widget created through `PanelUi` helpers enforces the active
+/// [`crate::theme::PanelScaleContext`]'s minimum logical target size (`REQ-VIZ.SHELL.THEME.SCALE-002`).
 pub struct PanelUi {
     panel_id: PanelId,
     scale_ctx: crate::theme::PanelScaleContext,
+    ui_text: Arc<dyn UiText>,
     scopes: Vec<String>,
     stack: Vec<UiNode>,
     roots: Vec<UiNode>,
 }
 
 impl PanelUi {
-    /// Starts a fresh declarative render pass for `panel_id` with default scale context.
+    /// Starts a fresh declarative render pass for `panel_id` with default scale context and bundled English [`UiText`].
     pub fn new(panel_id: PanelId) -> Self {
         Self::with_scale_context(panel_id, crate::theme::PanelScaleContext::default())
     }
 
     /// Starts a fresh declarative render pass for `panel_id` using an explicit
-    /// [`crate::theme::PanelScaleContext`] (`REQ-VIZ.SHELL.THEME.SCALE-002`, `AC-1`, `AC-4`).
+    /// [`crate::theme::PanelScaleContext`] and bundled English [`UiText`]
+    /// (`REQ-VIZ.SHELL.THEME.SCALE-002`, `AC-1`, `AC-4`).
     pub fn with_scale_context(panel_id: PanelId, scale_ctx: crate::theme::PanelScaleContext) -> Self {
-        Self { panel_id, scale_ctx, scopes: Vec::new(), stack: Vec::new(), roots: Vec::new() }
+        Self::with_l10n(panel_id, scale_ctx, CatalogUiText::bundled_english_arc())
+    }
+
+    /// Starts a fresh declarative render pass for `panel_id` using an explicit
+    /// [`crate::theme::PanelScaleContext`] and [`UiText`] localization hook
+    /// (`REQ-VIZ.SHELL.THEME.L10N-001`, `REQ-004`).
+    pub fn with_l10n(panel_id: PanelId, scale_ctx: crate::theme::PanelScaleContext, ui_text: Arc<dyn UiText>) -> Self {
+        Self { panel_id, scale_ctx, ui_text, scopes: Vec::new(), stack: Vec::new(), roots: Vec::new() }
     }
 
     /// Active [`crate::theme::PanelScaleContext`] governing target floors, scaling, and motion.
@@ -345,6 +357,34 @@ impl PanelUi {
     /// Active [`crate::theme::MotionPolicy`] propagated to animation consumers (`REQ-003`).
     pub const fn motion_policy(&self) -> crate::theme::MotionPolicy {
         self.scale_ctx.motion
+    }
+
+    /// Active [`UiText`] localization hook (`REQ-VIZ.SHELL.THEME.L10N-001`).
+    pub fn ui_text(&self) -> &dyn UiText {
+        self.ui_text.as_ref()
+    }
+
+    /// Resolves `id` with `args` through [`UiText::message`], returning a typed [`LocalizedText`].
+    pub fn message(&self, id: &MessageId, args: &Args) -> LocalizedText {
+        let rendered = self.ui_text.message(id, args);
+        LocalizedText::new(id.clone(), rendered.as_ref())
+    }
+
+    /// Formats a UI-only [`UiNumber`] (counts, pixel counts, zoom percentages) using the active
+    /// locale's rules (`REQ-VIZ.SHELL.THEME.L10N-002`, `AC-2`).
+    pub fn format_ui_number(&self, number: UiNumber) -> String {
+        self.ui_text.format_ui_number(number)
+    }
+
+    /// Wraps a kernel [`Reported`] value of record for verbatim display without locale decimal
+    /// alteration or re-rounding (`REQ-VIZ.SHELL.THEME.L10N-002`, `AC-2`).
+    pub fn format_record(&self, reported: &Reported) -> KernelFormattedValue {
+        KernelFormattedValue::from_reported(reported)
+    }
+
+    /// Validates and wraps a canonical kernel-formatted numeric string for verbatim display.
+    pub fn format_record_str(&self, canonical: &str) -> Result<KernelFormattedValue, L10nError> {
+        KernelFormattedValue::from_kernel_string(canonical)
     }
 
     /// The owning panel's stable [`PanelId`].
@@ -360,6 +400,21 @@ impl PanelUi {
     /// Pops the most recent scope segment.
     pub fn pop_scope(&mut self) {
         let _ = self.scopes.pop();
+    }
+
+    fn resolve_label(&self, label: UiLabel) -> (String, Option<MessageId>) {
+        match label {
+            UiLabel::Message(id) => {
+                let text = self.ui_text.message(&id, &Args::empty());
+                (sanitize_untrusted_text(text.as_ref()), Some(id))
+            }
+            UiLabel::Localized(loc) => {
+                let (text, id) = loc.into_parts();
+                (text, Some(id))
+            }
+            UiLabel::Untrusted(u) => (u.into_string(), None),
+            UiLabel::KernelValue(kv) => (kv.into_string(), None),
+        }
     }
 
     fn make_widget_id(&self, key: &str) -> String {
@@ -406,10 +461,10 @@ impl PanelUi {
     }
 
     /// Emits a panel heading.
-    pub fn heading(&mut self, key: &str, text: &str, message_id: Option<MessageId>) {
+    pub fn heading(&mut self, key: &str, text: impl Into<UiLabel>, message_id: Option<MessageId>) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let clean = sanitize_untrusted_text(text);
+        let (clean, label_msg_id) = self.resolve_label(text.into());
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean),
             (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
@@ -430,16 +485,16 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta { message_id, ..AxMeta::default() },
+            ax: AxMeta { message_id: message_id.or(label_msg_id), ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits a static text label styled purely via semantic tokens.
-    pub fn text(&mut self, key: &str, text: &str, fg: UiStyleToken, bg: UiStyleToken) {
+    pub fn text(&mut self, key: &str, text: impl Into<UiLabel>, fg: UiStyleToken, bg: UiStyleToken) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let clean = sanitize_untrusted_text(text);
+        let (clean, label_msg_id) = self.resolve_label(text.into());
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean),
             (self.scale_ctx.body_font_size_px + 4.0).max(12.0),
@@ -460,16 +515,24 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits a `P-NOCOLOR` status chip carrying both non-color glyph and text label.
-    pub fn status_chip(&mut self, key: &str, glyph: &str, text: &str, fg: UiStyleToken, bg: UiStyleToken) {
+    pub fn status_chip(
+        &mut self,
+        key: &str,
+        glyph: &str,
+        text: impl Into<UiLabel>,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+    ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let combined = format!("{} {}", sanitize_untrusted_text(glyph), sanitize_untrusted_text(text));
+        let (clean_text, label_msg_id) = self.resolve_label(text.into());
+        let combined = format!("{} {}", sanitize_untrusted_text(glyph), clean_text);
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&combined),
             (self.scale_ctx.body_font_size_px + 6.0).max(16.0),
@@ -482,7 +545,7 @@ impl PanelUi {
             label: combined,
             interactive: false,
             keyboard_focusable: false,
-            state_summary: format!("status={}", sanitize_untrusted_text(text)),
+            state_summary: format!("status={clean_text}"),
             fg,
             bg,
             border: Some(UiStyleToken::BorderStrong),
@@ -490,16 +553,17 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits a keyboard-focusable action button optionally bound to a registry [`CommandId`],
     /// enforcing the active theme's minimum interactive target size (`REQ-002`).
-    pub fn button(&mut self, key: &str, label: &str, command: Option<CommandId>, state: &str) {
-        let nominal = self.nominal_interactive_row_size(label);
-        self.button_sized(key, label, command, state, nominal);
+    pub fn button(&mut self, key: &str, label: impl Into<UiLabel>, command: Option<CommandId>, state: &str) {
+        let (clean, label_msg_id) = self.resolve_label(label.into());
+        let nominal = self.nominal_interactive_row_size(&clean);
+        self.button_sized_resolved(key, clean, label_msg_id, command, state, nominal);
     }
 
     /// Emits a keyboard-focusable action button with explicit nominal `requested` dimensions,
@@ -507,7 +571,20 @@ impl PanelUi {
     pub fn button_sized(
         &mut self,
         key: &str,
-        label: &str,
+        label: impl Into<UiLabel>,
+        command: Option<CommandId>,
+        state: &str,
+        requested: crate::theme::LogicalSize,
+    ) {
+        let (clean, label_msg_id) = self.resolve_label(label.into());
+        self.button_sized_resolved(key, clean, label_msg_id, command, state, requested);
+    }
+
+    fn button_sized_resolved(
+        &mut self,
+        key: &str,
+        clean_label: String,
+        message_id: Option<MessageId>,
         command: Option<CommandId>,
         state: &str,
         requested: crate::theme::LogicalSize,
@@ -520,7 +597,7 @@ impl PanelUi {
             widget_id,
             parent_id,
             role: UiRole::Button,
-            label: sanitize_untrusted_text(label),
+            label: clean_label,
             interactive: true,
             keyboard_focusable: true,
             state_summary,
@@ -531,29 +608,36 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta { command, ..AxMeta::default() },
+            ax: AxMeta { command, message_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits an external 3D viewport canvas slot (`ExternalViewportSurface`), enforcing the active
     /// theme's minimum interactive target size (`REQ-002`).
-    pub fn viewport_slot(&mut self, key: &str, label: &str, state: &str) {
+    pub fn viewport_slot(&mut self, key: &str, label: impl Into<UiLabel>, state: &str) {
         self.viewport_slot_sized(key, label, state, crate::theme::LogicalSize::new(320.0, 220.0));
     }
 
     /// Emits an external 3D viewport canvas slot with explicit nominal `requested` dimensions,
     /// enforcing the active theme's minimum interactive target size (`REQ-002`).
-    pub fn viewport_slot_sized(&mut self, key: &str, label: &str, state: &str, requested: crate::theme::LogicalSize) {
+    pub fn viewport_slot_sized(
+        &mut self,
+        key: &str,
+        label: impl Into<UiLabel>,
+        state: &str,
+        requested: crate::theme::LogicalSize,
+    ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let (clean, label_msg_id) = self.resolve_label(label.into());
         let state_summary = non_empty_state(state, "ready");
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(requested);
         self.push_leaf(UiNode {
             widget_id,
             parent_id,
             role: UiRole::Canvas,
-            label: sanitize_untrusted_text(label),
+            label: clean,
             interactive: true,
             keyboard_focusable: true,
             state_summary,
@@ -564,22 +648,23 @@ impl PanelUi {
             is_viewport_slot: true,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits a `Tree` container node whose child closure populates `TreeItem` rows.
-    pub fn tree(&mut self, key: &str, name: &str, state: &str, body: impl FnOnce(&mut PanelUi)) {
+    pub fn tree(&mut self, key: &str, name: impl Into<UiLabel>, state: &str, body: impl FnOnce(&mut PanelUi)) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let (clean, label_msg_id) = self.resolve_label(name.into());
         let (logical_size, physical_size) =
             self.scale_ctx.scale_non_interactive_size(crate::theme::LogicalSize::new(240.0, 160.0));
         let container = UiNode {
             widget_id,
             parent_id,
             role: UiRole::Tree,
-            label: sanitize_untrusted_text(name),
+            label: clean,
             interactive: false,
             keyboard_focusable: true,
             state_summary: non_empty_state(state, "tree"),
@@ -590,7 +675,7 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         };
         self.with_container(container, body);
@@ -598,9 +683,10 @@ impl PanelUi {
 
     /// Emits one selectable `TreeItem` row inside a [`Self::tree`] container, enforcing the active
     /// theme's minimum interactive target size (`REQ-002`, `AC-4`).
-    pub fn tree_item(&mut self, key: &str, name: &str, state: &str, selected: bool) {
-        let nominal = self.nominal_interactive_row_size(name);
-        self.tree_item_sized(key, name, state, selected, nominal);
+    pub fn tree_item(&mut self, key: &str, name: impl Into<UiLabel>, state: &str, selected: bool) {
+        let (clean, label_msg_id) = self.resolve_label(name.into());
+        let nominal = self.nominal_interactive_row_size(&clean);
+        self.tree_item_sized_resolved(key, clean, label_msg_id, state, selected, nominal);
     }
 
     /// Emits one selectable `TreeItem` row with explicit nominal `requested` dimensions,
@@ -608,7 +694,20 @@ impl PanelUi {
     pub fn tree_item_sized(
         &mut self,
         key: &str,
-        name: &str,
+        name: impl Into<UiLabel>,
+        state: &str,
+        selected: bool,
+        requested: crate::theme::LogicalSize,
+    ) {
+        let (clean, label_msg_id) = self.resolve_label(name.into());
+        self.tree_item_sized_resolved(key, clean, label_msg_id, state, selected, requested);
+    }
+
+    fn tree_item_sized_resolved(
+        &mut self,
+        key: &str,
+        clean_name: String,
+        message_id: Option<MessageId>,
         state: &str,
         selected: bool,
         requested: crate::theme::LogicalSize,
@@ -621,7 +720,7 @@ impl PanelUi {
             widget_id,
             parent_id,
             role: UiRole::TreeItem,
-            label: sanitize_untrusted_text(name),
+            label: clean_name,
             interactive: true,
             keyboard_focusable: true,
             state_summary: non_empty_state(state, fallback),
@@ -632,22 +731,23 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta { selected: Some(selected), ..AxMeta::default() },
+            ax: AxMeta { selected: Some(selected), message_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits a `Table` container node whose child closure populates headers and cells.
-    pub fn table(&mut self, key: &str, name: &str, state: &str, body: impl FnOnce(&mut PanelUi)) {
+    pub fn table(&mut self, key: &str, name: impl Into<UiLabel>, state: &str, body: impl FnOnce(&mut PanelUi)) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let (clean, label_msg_id) = self.resolve_label(name.into());
         let (logical_size, physical_size) =
             self.scale_ctx.scale_non_interactive_size(crate::theme::LogicalSize::new(360.0, 160.0));
         let container = UiNode {
             widget_id,
             parent_id,
             role: UiRole::Table,
-            label: sanitize_untrusted_text(name),
+            label: clean,
             interactive: false,
             keyboard_focusable: true,
             state_summary: non_empty_state(state, "table"),
@@ -658,17 +758,17 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         };
         self.with_container(container, body);
     }
 
     /// Emits a `ColumnHeader` inside a [`Self::table`].
-    pub fn column_header(&mut self, key: &str, name: &str, state: &str) {
+    pub fn column_header(&mut self, key: &str, name: impl Into<UiLabel>, state: &str) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let clean = sanitize_untrusted_text(name);
+        let (clean, label_msg_id) = self.resolve_label(name.into());
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean),
             (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
@@ -689,16 +789,16 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits a `RowHeader` inside a [`Self::table`].
-    pub fn row_header(&mut self, key: &str, name: &str, state: &str) {
+    pub fn row_header(&mut self, key: &str, name: impl Into<UiLabel>, state: &str) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let clean = sanitize_untrusted_text(name);
+        let (clean, label_msg_id) = self.resolve_label(name.into());
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean),
             (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
@@ -719,17 +819,17 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
 
     /// Emits a `Cell` inside a [`Self::table`], optionally participating in tabular decimal alignment.
-    pub fn table_cell(&mut self, key: &str, text: &str, state: &str, decimal_column: Option<&str>) {
+    pub fn table_cell(&mut self, key: &str, text: impl Into<UiLabel>, state: &str, decimal_column: Option<&str>) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
         let fg = if decimal_column.is_some() { UiStyleToken::TextValueMeasured } else { UiStyleToken::TextPrimary };
-        let clean = sanitize_untrusted_text(text);
+        let (clean, label_msg_id) = self.resolve_label(text.into());
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean),
             (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
@@ -750,7 +850,7 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta::default(),
+            ax: AxMeta { message_id: label_msg_id, ..AxMeta::default() },
             children: Vec::new(),
         });
     }
@@ -764,8 +864,9 @@ impl PanelUi {
 
     /// Emits a keyboard-focusable action button guaranteed to carry a registry [`CommandId`]
     /// (`REQ-VIZ.SHELL.A11Y.AXTREE-004`), enforcing the active theme's minimum target size.
-    pub fn ax_action(&mut self, key: &str, label: &str, command: CommandId, state: &str) {
-        let nominal = self.nominal_interactive_row_size(label);
+    pub fn ax_action(&mut self, key: &str, label: impl Into<UiLabel>, command: CommandId, state: &str) {
+        let (clean, label_msg_id) = self.resolve_label(label.into());
+        let nominal = self.nominal_interactive_row_size(&clean);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
         let mut actions = BTreeSet::new();
         actions.insert(AxAction::Click);
@@ -774,7 +875,7 @@ impl PanelUi {
             widget_id: self.make_widget_id(key),
             parent_id: self.current_parent_id(),
             role: UiRole::Button,
-            label: sanitize_untrusted_text(label),
+            label: clean,
             interactive: true,
             keyboard_focusable: true,
             state_summary: non_empty_state(state, "enabled"),
@@ -785,20 +886,27 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta { command: Some(command), role_override: Some(AxRole::Button), actions, ..AxMeta::default() },
+            ax: AxMeta {
+                command: Some(command),
+                message_id: label_msg_id,
+                role_override: Some(AxRole::Button),
+                actions,
+                ..AxMeta::default()
+            },
             children: Vec::new(),
         });
     }
 
     /// Emits a disabled action button carrying its registry [`CommandId`] and non-empty reason state.
-    pub fn ax_action_disabled(&mut self, key: &str, label: &str, command: CommandId, state: &str) {
-        let nominal = self.nominal_interactive_row_size(label);
+    pub fn ax_action_disabled(&mut self, key: &str, label: impl Into<UiLabel>, command: CommandId, state: &str) {
+        let (clean, label_msg_id) = self.resolve_label(label.into());
+        let nominal = self.nominal_interactive_row_size(&clean);
         let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(nominal);
         self.push_leaf(UiNode {
             widget_id: self.make_widget_id(key),
             parent_id: self.current_parent_id(),
             role: UiRole::Button,
-            label: sanitize_untrusted_text(label),
+            label: clean,
             interactive: false,
             keyboard_focusable: false,
             state_summary: non_empty_state(state, "disabled"),
@@ -811,6 +919,7 @@ impl PanelUi {
             physical_size,
             ax: AxMeta {
                 command: Some(command),
+                message_id: label_msg_id,
                 role_override: Some(AxRole::Button),
                 disabled: true,
                 ..AxMeta::default()
@@ -820,18 +929,19 @@ impl PanelUi {
     }
 
     /// Emits a read-only `value_of_record` node carrying mandatory `basis` and `entity_id`
-    /// (`REQ-VIZ.SHELL.A11Y.AXTREE-005`), preserving exact decimal digits verbatim.
+    /// (`REQ-VIZ.SHELL.A11Y.AXTREE-005`, `REQ-VIZ.SHELL.THEME.L10N-002`), displaying the kernel-formatted
+    /// [`KernelFormattedValue`] verbatim without locale decimal replacement or re-rounding.
     pub fn ax_value_of_record(
         &mut self,
         key: &str,
-        name: &str,
-        value: &str,
+        name: impl Into<UiLabel>,
+        value: impl Into<KernelFormattedValue>,
         basis: EvaluationBasis,
         entity_id: &str,
         message_id: Option<MessageId>,
     ) {
-        let clean_name = sanitize_untrusted_text(name);
-        let clean_value = sanitize_untrusted_text(value);
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
+        let clean_value = value.into().into_string();
         let clean_entity = sanitize_untrusted_text(entity_id);
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean_value).max(self.text_intrinsic_width(&clean_name)),
@@ -856,7 +966,7 @@ impl PanelUi {
             ax: AxMeta {
                 basis: Some(basis),
                 entity_id: Some(clean_entity),
-                message_id,
+                message_id: message_id.or(label_msg_id),
                 role_override: Some(AxRole::ValueOfRecord),
                 value: Some(clean_value),
                 read_only: true,
@@ -872,7 +982,7 @@ impl PanelUi {
     pub fn ax_not_decidable(
         &mut self,
         key: &str,
-        name: &str,
+        name: impl Into<UiLabel>,
         reason_code: ReasonCode,
         basis: EvaluationBasis,
         entity_id: &str,
@@ -881,7 +991,7 @@ impl PanelUi {
     ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let clean_name = sanitize_untrusted_text(name);
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
         let clean_entity = sanitize_untrusted_text(entity_id);
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean_name),
@@ -907,7 +1017,7 @@ impl PanelUi {
                 reason_code: Some(reason_code.as_str().to_string()),
                 basis: Some(basis),
                 entity_id: Some(clean_entity),
-                message_id,
+                message_id: message_id.or(label_msg_id),
                 role_override: Some(AxRole::NotDecidable),
                 ..AxMeta::default()
             },
@@ -923,7 +1033,7 @@ impl PanelUi {
     pub fn ax_catalogued_state(
         &mut self,
         key: &str,
-        name: &str,
+        name: impl Into<UiLabel>,
         reason_code: ReasonCode,
         entity_id: Option<&str>,
         message_id: Option<MessageId>,
@@ -931,7 +1041,7 @@ impl PanelUi {
     ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let clean_name = sanitize_untrusted_text(name);
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean_name),
             (self.scale_ctx.body_font_size_px + 10.0).max(20.0),
@@ -955,7 +1065,7 @@ impl PanelUi {
             ax: AxMeta {
                 reason_code: Some(reason_code.as_str().to_string()),
                 entity_id: entity_id.map(sanitize_untrusted_text),
-                message_id,
+                message_id: message_id.or(label_msg_id),
                 role_override: Some(AxRole::CataloguedState),
                 ..AxMeta::default()
             },
@@ -971,12 +1081,12 @@ impl PanelUi {
     pub fn ax_explanation(
         &mut self,
         key: &str,
-        name: &str,
+        name: impl Into<UiLabel>,
         standards_ref: StandardsRef,
         message_id: MessageId,
         entity_id: Option<&str>,
     ) {
-        let clean_name = sanitize_untrusted_text(name);
+        let (clean_name, _label_msg_id) = self.resolve_label(name.into());
         let citation = standards_ref.citation_label();
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean_name),
@@ -1016,13 +1126,14 @@ impl PanelUi {
         &mut self,
         key: &str,
         glyph: &str,
-        text: &str,
+        text: impl Into<UiLabel>,
         fg: UiStyleToken,
         bg: UiStyleToken,
         message_id: Option<MessageId>,
         reason_code: Option<ReasonCode>,
     ) {
-        let combined = format!("{} {}", sanitize_untrusted_text(glyph), sanitize_untrusted_text(text));
+        let (clean_text, label_msg_id) = self.resolve_label(text.into());
+        let combined = format!("{} {}", sanitize_untrusted_text(glyph), clean_text);
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&combined),
             (self.scale_ctx.body_font_size_px + 6.0).max(16.0),
@@ -1035,7 +1146,7 @@ impl PanelUi {
             label: combined,
             interactive: false,
             keyboard_focusable: false,
-            state_summary: format!("status={}", sanitize_untrusted_text(text)),
+            state_summary: format!("status={clean_text}"),
             fg,
             bg,
             border: Some(UiStyleToken::BorderStrong),
@@ -1044,7 +1155,7 @@ impl PanelUi {
             logical_size,
             physical_size,
             ax: AxMeta {
-                message_id,
+                message_id: message_id.or(label_msg_id),
                 reason_code: reason_code.map(String::from),
                 role_override: Some(AxRole::StatusChip),
                 ..AxMeta::default()
@@ -1058,13 +1169,13 @@ impl PanelUi {
     pub fn ax_text_field(
         &mut self,
         key: &str,
-        label: &str,
+        label: impl Into<UiLabel>,
         value: &str,
         secret: bool,
         read_only: bool,
         message_id: Option<MessageId>,
     ) {
-        let clean_label = sanitize_untrusted_text(label);
+        let (clean_label, label_msg_id) = self.resolve_label(label.into());
         let clean_val = sanitize_untrusted_text(value);
         let nominal = self.nominal_interactive_row_size(&clean_label);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
@@ -1090,7 +1201,7 @@ impl PanelUi {
             logical_size,
             physical_size,
             ax: AxMeta {
-                message_id,
+                message_id: message_id.or(label_msg_id),
                 secret,
                 read_only,
                 role_override: Some(AxRole::TextField),
@@ -1106,12 +1217,12 @@ impl PanelUi {
     pub fn ax_checkbox(
         &mut self,
         key: &str,
-        label: &str,
+        label: impl Into<UiLabel>,
         checked: CheckedState,
         command: Option<CommandId>,
         message_id: Option<MessageId>,
     ) {
-        let clean_label = sanitize_untrusted_text(label);
+        let (clean_label, label_msg_id) = self.resolve_label(label.into());
         let nominal = self.nominal_interactive_row_size(&clean_label);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
         let mut actions = BTreeSet::new();
@@ -1134,7 +1245,7 @@ impl PanelUi {
             physical_size,
             ax: AxMeta {
                 command,
-                message_id,
+                message_id: message_id.or(label_msg_id),
                 checked: Some(checked),
                 role_override: Some(AxRole::CheckBox),
                 actions,
@@ -1148,13 +1259,13 @@ impl PanelUi {
     pub fn ax_combobox(
         &mut self,
         key: &str,
-        label: &str,
+        label: impl Into<UiLabel>,
         value: &str,
         expanded: bool,
         command: Option<CommandId>,
         message_id: Option<MessageId>,
     ) {
-        let clean_label = sanitize_untrusted_text(label);
+        let (clean_label, label_msg_id) = self.resolve_label(label.into());
         let clean_value = sanitize_untrusted_text(value);
         let nominal = self.nominal_interactive_row_size(&clean_label);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
@@ -1179,7 +1290,7 @@ impl PanelUi {
             physical_size,
             ax: AxMeta {
                 command,
-                message_id,
+                message_id: message_id.or(label_msg_id),
                 value: Some(clean_value),
                 expanded: Some(expanded),
                 role_override: Some(AxRole::ComboBox),
@@ -1191,16 +1302,17 @@ impl PanelUi {
     }
 
     /// Emits a `List` container (`VIZ.SHELL.PALETTE.SEARCH`).
-    pub fn ax_list(&mut self, key: &str, name: &str, state: &str, body: impl FnOnce(&mut PanelUi)) {
+    pub fn ax_list(&mut self, key: &str, name: impl Into<UiLabel>, state: &str, body: impl FnOnce(&mut PanelUi)) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
         let (logical_size, physical_size) =
             self.scale_ctx.scale_non_interactive_size(crate::theme::LogicalSize::new(280.0, 160.0));
         let container = UiNode {
             widget_id,
             parent_id,
             role: UiRole::Region,
-            label: sanitize_untrusted_text(name),
+            label: clean_name,
             interactive: false,
             keyboard_focusable: true,
             state_summary: non_empty_state(state, "list"),
@@ -1211,7 +1323,7 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta { role_override: Some(AxRole::List), ..AxMeta::default() },
+            ax: AxMeta { message_id: label_msg_id, role_override: Some(AxRole::List), ..AxMeta::default() },
             children: Vec::new(),
         };
         self.with_container(container, body);
@@ -1221,13 +1333,13 @@ impl PanelUi {
     pub fn ax_list_item(
         &mut self,
         key: &str,
-        name: &str,
+        name: impl Into<UiLabel>,
         command: Option<CommandId>,
         enabled: bool,
         selected: Option<bool>,
         state: &str,
     ) {
-        let clean_name = sanitize_untrusted_text(name);
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
         let nominal = self.nominal_interactive_row_size(&clean_name);
         let (logical_size, physical_size) = if enabled {
             self.scale_ctx.enforce_interactive_size(nominal)
@@ -1257,6 +1369,7 @@ impl PanelUi {
             physical_size,
             ax: AxMeta {
                 command,
+                message_id: label_msg_id,
                 disabled: !enabled,
                 selected,
                 role_override: Some(AxRole::ListItem),
@@ -1272,13 +1385,13 @@ impl PanelUi {
     pub fn ax_tree_item(
         &mut self,
         key: &str,
-        name: &str,
+        name: impl Into<UiLabel>,
         selected: bool,
         expanded: Option<bool>,
         entity_id: Option<&str>,
         state: &str,
     ) {
-        let clean_name = sanitize_untrusted_text(name);
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
         let nominal = self.nominal_interactive_row_size(&clean_name);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
         let mut actions = BTreeSet::new();
@@ -1304,6 +1417,7 @@ impl PanelUi {
             logical_size,
             physical_size,
             ax: AxMeta {
+                message_id: label_msg_id,
                 selected: Some(selected),
                 expanded,
                 entity_id: entity_id.map(sanitize_untrusted_text),
@@ -1315,10 +1429,16 @@ impl PanelUi {
     }
 
     /// Emits a `Row` container inside a [`Self::table`], scoping child cells under `key`.
-    pub fn ax_table_row(&mut self, key: &str, name: &str, entity_id: Option<&str>, body: impl FnOnce(&mut PanelUi)) {
+    pub fn ax_table_row(
+        &mut self,
+        key: &str,
+        name: impl Into<UiLabel>,
+        entity_id: Option<&str>,
+        body: impl FnOnce(&mut PanelUi),
+    ) {
         let widget_id = self.make_widget_id(key);
         let parent_id = self.current_parent_id();
-        let clean_name = sanitize_untrusted_text(name);
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
         let intrinsic = crate::theme::LogicalSize::new(
             self.text_intrinsic_width(&clean_name),
             (self.scale_ctx.body_font_size_px + 8.0).max(18.0),
@@ -1339,7 +1459,11 @@ impl PanelUi {
             is_viewport_slot: false,
             logical_size,
             physical_size,
-            ax: AxMeta { entity_id: entity_id.map(sanitize_untrusted_text), ..AxMeta::default() },
+            ax: AxMeta {
+                message_id: label_msg_id,
+                entity_id: entity_id.map(sanitize_untrusted_text),
+                ..AxMeta::default()
+            },
             children: Vec::new(),
         };
         self.push_scope(key);

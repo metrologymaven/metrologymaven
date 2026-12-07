@@ -10,7 +10,8 @@ use crate::a11y::{
 };
 use crate::dock::host::{DockHost, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT};
 use crate::error::ShellError;
-use crate::panel::{verify_interactive_targets, PanelId, PanelMeta, UiNode, UiRole, UiStyleToken};
+use crate::panel::{verify_interactive_targets, MessageId, PanelId, PanelMeta, UiNode, UiRole, UiStyleToken};
+use crate::theme::l10n::{Args, CatalogUiText, UiText};
 use crate::theme::scale::{
     EffectiveScale, LogicalSize, MotionPolicy, OsScaleFactor, PanelScaleContext, UiScale, MATRIX_SCALES,
 };
@@ -26,6 +27,7 @@ use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Required zoom scales for `fid-northstar audit-ui --require-matrix`.
 pub const MATRIX_SCALES_PCT: [u16; 4] = [75, 100, 150, 200];
@@ -127,9 +129,51 @@ pub struct RgbaCanvas {
     pixels: Vec<u8>,
 }
 
+fn validate_canvas_u32_dims(width: u32, height: u32, context: &str, allow_zero: bool) -> Result<(), ShellError> {
+    if !allow_zero && (width == 0 || height == 0) {
+        return Err(ShellError::Data(format!("invalid {context} dimensions: {width}x{height}")));
+    }
+    let total_pixels = u64::from(width).saturating_mul(u64::from(height));
+    if width > crate::viewport::MAX_VIEWPORT_DIM
+        || height > crate::viewport::MAX_VIEWPORT_DIM
+        || total_pixels > crate::viewport::MAX_VIEWPORT_PIXELS
+    {
+        return Err(ShellError::Data(format!(
+            "{context} {width}x{height} exceeds viewport limits ({} dim / {} px)",
+            crate::viewport::MAX_VIEWPORT_DIM,
+            crate::viewport::MAX_VIEWPORT_PIXELS
+        )));
+    }
+    Ok(())
+}
+
+/// Validates finite positive canvas dimensions against [`crate::viewport::MAX_VIEWPORT_DIM`] and
+/// [`crate::viewport::MAX_VIEWPORT_PIXELS`], preserving bit-identical conversion on all valid sizes.
+fn validate_canvas_dims(width_f: f64, height_f: f64, context: &str) -> Result<(u32, u32), ShellError> {
+    if !width_f.is_finite() || !height_f.is_finite() || width_f < 1.0 || height_f < 1.0 {
+        return Err(ShellError::Data(format!("invalid {context} dimensions: {width_f}x{height_f}")));
+    }
+    let max_dim_f = f64::from(crate::viewport::MAX_VIEWPORT_DIM);
+    if width_f > max_dim_f || height_f > max_dim_f {
+        return Err(ShellError::Data(format!(
+            "{context} {width_f}x{height_f} exceeds viewport limits ({} dim / {} px)",
+            crate::viewport::MAX_VIEWPORT_DIM,
+            crate::viewport::MAX_VIEWPORT_PIXELS
+        )));
+    }
+    let width =
+        u32::try_from(width_f as u64).map_err(|_| ShellError::Data(format!("{context} width overflow: {width_f}")))?;
+    let height = u32::try_from(height_f as u64)
+        .map_err(|_| ShellError::Data(format!("{context} height overflow: {height_f}")))?;
+    validate_canvas_u32_dims(width, height, context, false)?;
+    Ok((width, height))
+}
+
 impl RgbaCanvas {
-    /// Allocates a `width × height` RGBA8 canvas filled with `bg`.
+    /// Allocates a `width × height` RGBA8 canvas filled with `bg`, bounded by
+    /// [`crate::viewport::MAX_VIEWPORT_DIM`] and [`crate::viewport::MAX_VIEWPORT_PIXELS`].
     pub fn new(width: u32, height: u32, bg: Rgb8) -> Result<Self, ShellError> {
+        validate_canvas_u32_dims(width, height, "canvas", true)?;
         let len = usize::try_from(width)
             .ok()
             .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
@@ -489,6 +533,26 @@ pub fn export_audit_matrix_with_a11y_format(
     os_scale: OsScaleFactor,
     a11y_format: A11yExportFormat,
 ) -> Result<ExportSummary, ShellError> {
+    export_audit_matrix_with_l10n(
+        repo_root,
+        out_dir,
+        scales,
+        os_scale,
+        a11y_format,
+        CatalogUiText::bundled_english_arc(),
+    )
+}
+
+/// Exports `(theme, ui_scale)` RGBA8 frames, 2D layout JSONs, and single-frame [`AxTree`]
+/// accessibility projections localized via `ui_text` (`VIZ.SHELL.THEME.L10N`, `AC-1`..`AC-5`).
+pub fn export_audit_matrix_with_l10n(
+    repo_root: &Path,
+    out_dir: &Path,
+    scales: &[UiScale],
+    os_scale: OsScaleFactor,
+    a11y_format: A11yExportFormat,
+    ui_text: Arc<dyn UiText>,
+) -> Result<ExportSummary, ShellError> {
     if scales.is_empty() {
         return Err(ShellError::Data("scales slice must be non-empty".to_string()));
     }
@@ -501,37 +565,39 @@ pub fn export_audit_matrix_with_a11y_format(
 
     let tokens_dir = repo_root.join("design/tokens");
     let bundle = TokenBundle::load_from_dir(&tokens_dir)?;
-    let policy_path = repo_root.join("platform/gpu-policy.toml");
-    let policy_opt = policy_path.exists().then_some(policy_path.as_path());
 
-    let gpu_ctx = SharedGpuContext::new_headless(policy_opt)?;
-    let probe_outcome = gpu_ctx.probe_outcome();
-    let mut viewport = gpu_ctx.create_viewport();
-
-    let mut host = DockHost::from_shared_context(&gpu_ctx);
+    let mut host = DockHost::new(1);
     host.register_demo_panels()?;
 
     let tree_id = PanelId::parse(DEMO_PANEL_TREE)?;
     let viewport_id = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
     let results_id = PanelId::parse(DEMO_PANEL_RESULTS)?;
 
-    fs::create_dir_all(out_dir.join("frames"))?;
-    fs::create_dir_all(out_dir.join("layouts"))?;
-    fs::create_dir_all(out_dir.join("a11y"))?;
+    let chrome = ShellChromeMessages::resolve(ui_text.as_ref())?;
 
-    let scene_digest = sample_scene_digest(1);
-    let camera_hash = CameraState::default().hash();
-    let mut frame_entries = Vec::with_capacity(ThemeId::ALL.len().saturating_mul(scales.len()));
+    // Pass 1: render panel display lists, verify interactive targets, and pre-validate canvas
+    // bounds across the entire `(theme, scale)` matrix BEFORE touching the GPU, creating output
+    // directories, allocating any framebuffer, or writing partial files on disk.
+    struct PreparedMatrixFrame<'a> {
+        theme_id: ThemeId,
+        tokens: &'a ThemeTokens,
+        ui_scale: UiScale,
+        tree_nodes: Vec<UiNode>,
+        viewport_nodes: Vec<UiNode>,
+        results_nodes: Vec<UiNode>,
+        layout: ShellFrameLayout,
+    }
 
+    let mut prepared = Vec::with_capacity(ThemeId::ALL.len().saturating_mul(scales.len()));
     for theme_id in ThemeId::ALL {
         let tokens = bundle.theme(theme_id)?;
         for &ui_scale in scales {
             let effective_scale = EffectiveScale::new(os_scale, ui_scale);
             let scale_ctx = PanelScaleContext::from_tokens(tokens, effective_scale, MotionPolicy::STANDARD);
 
-            let tree_nodes = host.render_panel_with_scale(&tree_id, scale_ctx)?;
-            let viewport_nodes = host.render_panel_with_scale(&viewport_id, scale_ctx)?;
-            let results_nodes = host.render_panel_with_scale(&results_id, scale_ctx)?;
+            let tree_nodes = host.render_panel_with_l10n(&tree_id, scale_ctx, Arc::clone(&ui_text))?;
+            let viewport_nodes = host.render_panel_with_l10n(&viewport_id, scale_ctx, Arc::clone(&ui_text))?;
+            let results_nodes = host.render_panel_with_l10n(&results_id, scale_ctx, Arc::clone(&ui_text))?;
 
             for (panel_name, nodes) in [
                 (DEMO_PANEL_TREE, &tree_nodes),
@@ -552,49 +618,71 @@ pub fn export_audit_matrix_with_a11y_format(
                 }
             }
 
-            let (canvas, captured) = render_shell_frame(
-                tokens,
-                scale_ctx,
-                &tree_nodes,
-                &viewport_nodes,
-                &results_nodes,
-                &mut viewport,
-                scene_digest,
-                camera_hash,
-            )?;
-
-            let scale_pct = ui_scale.percent_u16();
-            let frame_id = format!("{}-{scale_pct}", theme_id.as_str());
-            let rgba_rel = format!("frames/{frame_id}.rgba");
-            let layout_rel = format!("layouts/{frame_id}.json");
-            let a11y_rel = format!("a11y/{frame_id}.json");
-
-            let ax_tree = captured
-                .ax_tree
-                .as_ref()
-                .ok_or_else(|| ShellError::Data(format!("frame {frame_id} missing AxTree projection")))?;
-            let a11y_val = match a11y_format {
-                A11yExportFormat::Canonical => ax_tree.to_canonical_a11y_cvalue(),
-                A11yExportFormat::AccessKitTreeUpdate => ax_tree.to_accesskit_tree_update_cvalue(),
-            };
-
-            fs::write(out_dir.join(&rgba_rel), canvas.as_bytes())?;
-            write_layout_json(&out_dir.join(&layout_rel), &captured)?;
-            write_canonical_json(&out_dir.join(&a11y_rel), &a11y_val)?;
-
-            frame_entries.push(frame_spec_to_cvalue(
-                &frame_id,
+            let views = extract_panel_views(&chrome, &tree_nodes, &viewport_nodes, &results_nodes);
+            let layout = compute_shell_frame_layout(tokens, scale_ctx, &chrome, &views)?;
+            prepared.push(PreparedMatrixFrame {
                 theme_id,
-                scale_pct,
-                canvas.width(),
-                canvas.height(),
-                &tokens.surface_base.to_hex(),
-                &rgba_rel,
-                &layout_rel,
-                &a11y_rel,
-                &captured,
-            )?);
+                tokens,
+                ui_scale,
+                tree_nodes,
+                viewport_nodes,
+                results_nodes,
+                layout,
+            });
         }
+    }
+
+    let policy_path = repo_root.join("platform/gpu-policy.toml");
+    let policy_opt = policy_path.exists().then_some(policy_path.as_path());
+
+    let gpu_ctx = SharedGpuContext::new_headless(policy_opt)?;
+    let probe_outcome = gpu_ctx.probe_outcome();
+    let mut viewport = gpu_ctx.create_viewport();
+
+    fs::create_dir_all(out_dir.join("frames"))?;
+    fs::create_dir_all(out_dir.join("layouts"))?;
+    fs::create_dir_all(out_dir.join("a11y"))?;
+
+    let scene_digest = sample_scene_digest(1);
+    let camera_hash = CameraState::default().hash();
+    let mut frame_entries = Vec::with_capacity(prepared.len());
+
+    for frame in prepared {
+        let views = extract_panel_views(&chrome, &frame.tree_nodes, &frame.viewport_nodes, &frame.results_nodes);
+        let (canvas, captured) =
+            render_shell_frame(frame.tokens, &chrome, &views, &frame.layout, &mut viewport, scene_digest, camera_hash)?;
+
+        let scale_pct = frame.ui_scale.percent_u16();
+        let frame_id = format!("{}-{scale_pct}", frame.theme_id.as_str());
+        let rgba_rel = format!("frames/{frame_id}.rgba");
+        let layout_rel = format!("layouts/{frame_id}.json");
+        let a11y_rel = format!("a11y/{frame_id}.json");
+
+        let ax_tree = captured
+            .ax_tree
+            .as_ref()
+            .ok_or_else(|| ShellError::Data(format!("frame {frame_id} missing AxTree projection")))?;
+        let a11y_val = match a11y_format {
+            A11yExportFormat::Canonical => ax_tree.to_canonical_a11y_cvalue(),
+            A11yExportFormat::AccessKitTreeUpdate => ax_tree.to_accesskit_tree_update_cvalue(),
+        };
+
+        fs::write(out_dir.join(&rgba_rel), canvas.as_bytes())?;
+        write_layout_json(&out_dir.join(&layout_rel), &captured)?;
+        write_canonical_json(&out_dir.join(&a11y_rel), &a11y_val)?;
+
+        frame_entries.push(frame_spec_to_cvalue(
+            &frame_id,
+            frame.theme_id,
+            scale_pct,
+            canvas.width(),
+            canvas.height(),
+            &frame.tokens.surface_base.to_hex(),
+            &rgba_rel,
+            &layout_rel,
+            &a11y_rel,
+            &captured,
+        )?);
     }
 
     let status_pairs_rel = "status_pairs.json";
@@ -622,17 +710,198 @@ fn rect_to_ax_bounds(r: Rect2d) -> AxBounds {
     AxBounds::from_sanitized(r.x, r.y, r.w, r.h)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_shell_frame(
+fn resolve_chrome_message(ui_text: &dyn UiText, id: &str) -> Result<(MessageId, String), ShellError> {
+    let msg_id = MessageId::parse(id)?;
+    let text = ui_text.message(&msg_id, &Args::empty()).into_owned();
+    Ok((msg_id, text))
+}
+
+fn shell_item_width(label: &str, adv: f64, min_w: f64) -> f64 {
+    ((label.chars().count() as f64) * adv + 20.0).ceil().max(min_w)
+}
+
+struct ShellChromeMessages {
+    win_title: String,
+    tb_title: (MessageId, String),
+    tb_buttons: [(&'static str, MessageId, String); 3],
+    tb_chips: [(&'static str, MessageId, String, UiStyleToken); 3],
+    strip_actions: [(&'static str, MessageId, String); 5],
+    hud: (MessageId, String),
+    tree_title: (MessageId, String),
+    tree_elements: (MessageId, String),
+    vp_title: (MessageId, String),
+    vp_canvas: (MessageId, String),
+    vp_fit: (MessageId, String),
+    res_title: (MessageId, String),
+    res_tbl: (MessageId, String),
+}
+
+impl ShellChromeMessages {
+    /// Resolves all shell chrome strings strictly via `UiText::message` (`REQ-VIZ.SHELL.THEME.L10N-001`).
+    fn resolve(ui_text: &dyn UiText) -> Result<Self, ShellError> {
+        let (_, win_title) = resolve_chrome_message(ui_text, "shell.window.title")?;
+        let tb_title = resolve_chrome_message(ui_text, "shell.toolbar.title")?;
+        let (focus_msg_id, focus_lbl) = resolve_chrome_message(ui_text, "shell.toolbar.focus")?;
+        let (lens_msg_id, lens_lbl) = resolve_chrome_message(ui_text, "shell.toolbar.dep_lens")?;
+        let (save_msg_id, save_lbl) = resolve_chrome_message(ui_text, "shell.toolbar.save")?;
+        let (c_ok_id, c_ok_lbl) = resolve_chrome_message(ui_text, "shell.status.conforms")?;
+        let (c_nc_id, c_nc_lbl) = resolve_chrome_message(ui_text, "shell.status.nonconforms")?;
+        let (c_st_id, c_st_lbl) = resolve_chrome_message(ui_text, "shell.status.stale")?;
+        let (a1_id, a1_lbl) = resolve_chrome_message(ui_text, "shell.action.fit")?;
+        let (a2_id, a2_lbl) = resolve_chrome_message(ui_text, "shell.action.pick")?;
+        let (a3_id, a3_lbl) = resolve_chrome_message(ui_text, "shell.action.datum")?;
+        let (a4_id, a4_lbl) = resolve_chrome_message(ui_text, "shell.action.position")?;
+        let (a5_id, a5_lbl) = resolve_chrome_message(ui_text, "shell.action.plan")?;
+        let hud = resolve_chrome_message(ui_text, "shell.hud.drf")?;
+        let tree_title = resolve_chrome_message(ui_text, "panel.viz.tree.title")?;
+        let tree_elements = resolve_chrome_message(ui_text, "panel.viz.tree.elements")?;
+        let vp_title = resolve_chrome_message(ui_text, "panel.viz.viewport.title")?;
+        let vp_canvas = resolve_chrome_message(ui_text, "panel.viz.viewport.canvas")?;
+        let vp_fit = resolve_chrome_message(ui_text, "panel.viz.viewport.fit_view")?;
+        let res_title = resolve_chrome_message(ui_text, "panel.viz.results.title")?;
+        let res_tbl = resolve_chrome_message(ui_text, "panel.viz.results.characteristics")?;
+
+        Ok(Self {
+            win_title,
+            tb_title,
+            tb_buttons: [
+                ("shell.toolbar/focus_btn", focus_msg_id, focus_lbl),
+                ("shell.toolbar/lens_btn", lens_msg_id, lens_lbl),
+                ("shell.toolbar/save_btn", save_msg_id, save_lbl),
+            ],
+            tb_chips: [
+                ("shell.toolbar/chip_conforms", c_ok_id, c_ok_lbl, UiStyleToken::StatusConforms),
+                ("shell.toolbar/chip_nonconforms", c_nc_id, c_nc_lbl, UiStyleToken::StatusNonconforms),
+                ("shell.toolbar/chip_stale", c_st_id, c_st_lbl, UiStyleToken::StatusStale),
+            ],
+            strip_actions: [
+                ("viz.viewport/act_1", a1_id, a1_lbl),
+                ("viz.viewport/act_2", a2_id, a2_lbl),
+                ("viz.viewport/act_3", a3_id, a3_lbl),
+                ("viz.viewport/act_4", a4_id, a4_lbl),
+                ("viz.viewport/act_5", a5_id, a5_lbl),
+            ],
+            hud,
+            tree_title,
+            tree_elements,
+            vp_title,
+            vp_canvas,
+            vp_fit,
+            res_title,
+            res_tbl,
+        })
+    }
+}
+
+struct ExtractedPanelViews<'a> {
+    tree_title: &'a str,
+    tree_elements_lbl: &'a str,
+    tree_items: Vec<&'a UiNode>,
+    vp_title: &'a str,
+    vp_canvas_lbl: &'a str,
+    vp_btn_label: &'a str,
+    res_title: &'a str,
+    tbl_label: &'a str,
+    col_headers: Vec<&'a UiNode>,
+    row_headers: Vec<&'a UiNode>,
+    cells: Vec<&'a UiNode>,
+}
+
+fn extract_panel_views<'a>(
+    chrome: &'a ShellChromeMessages,
+    tree_nodes: &'a [UiNode],
+    viewport_nodes: &'a [UiNode],
+    results_nodes: &'a [UiNode],
+) -> ExtractedPanelViews<'a> {
+    let tree_title = tree_nodes
+        .iter()
+        .find(|n| n.role == UiRole::Heading && !n.label.trim().is_empty())
+        .map_or(chrome.tree_title.1.as_str(), |n| n.label.as_str());
+    let tree_container = tree_nodes.iter().find(|n| n.role == UiRole::Tree);
+    let tree_elements_lbl = tree_container
+        .filter(|n| !n.label.trim().is_empty())
+        .map_or(chrome.tree_elements.1.as_str(), |n| n.label.as_str());
+    let tree_items: Vec<&UiNode> =
+        tree_container.map(|t| t.children.iter().filter(|c| c.role == UiRole::TreeItem).collect()).unwrap_or_default();
+
+    let vp_title = viewport_nodes
+        .iter()
+        .find(|n| n.role == UiRole::Heading && !n.label.trim().is_empty())
+        .map_or(chrome.vp_title.1.as_str(), |n| n.label.as_str());
+    let vp_canvas_lbl = viewport_nodes
+        .iter()
+        .find(|n| (n.is_viewport_slot || n.role == UiRole::Canvas) && !n.label.trim().is_empty())
+        .map_or(chrome.vp_canvas.1.as_str(), |n| n.label.as_str());
+    let vp_btn_label = viewport_nodes
+        .iter()
+        .find(|n| n.role == UiRole::Button && !n.label.trim().is_empty())
+        .map_or(chrome.vp_fit.1.as_str(), |n| n.label.as_str());
+
+    let res_title = results_nodes
+        .iter()
+        .find(|n| n.role == UiRole::Heading && !n.label.trim().is_empty())
+        .map_or(chrome.res_title.1.as_str(), |n| n.label.as_str());
+    let table_container = results_nodes.iter().find(|n| n.role == UiRole::Table);
+    let tbl_label =
+        table_container.filter(|n| !n.label.trim().is_empty()).map_or(chrome.res_tbl.1.as_str(), |n| n.label.as_str());
+    let col_headers: Vec<&UiNode> = table_container
+        .map(|t| t.children.iter().filter(|c| c.role == UiRole::ColumnHeader).collect())
+        .unwrap_or_default();
+    let row_headers: Vec<&UiNode> = table_container
+        .map(|t| t.children.iter().filter(|c| c.role == UiRole::RowHeader).collect())
+        .unwrap_or_default();
+    let cells: Vec<&UiNode> =
+        table_container.map(|t| t.children.iter().filter(|c| c.role == UiRole::Cell).collect()).unwrap_or_default();
+
+    ExtractedPanelViews {
+        tree_title,
+        tree_elements_lbl,
+        tree_items,
+        vp_title,
+        vp_canvas_lbl,
+        vp_btn_label,
+        res_title,
+        tbl_label,
+        col_headers,
+        row_headers,
+        cells,
+    }
+}
+
+struct ShellFrameLayout {
+    scale_pct: u16,
+    kiosk: bool,
+    font_px: f32,
+    adv: f64,
+    glyph_h: f64,
+    btn_h: f64,
+    pad: f64,
+    gap: f64,
+    row_h: f64,
+    hdr_h: f64,
+    left_w: f64,
+    right_w: f64,
+    col0_w: f64,
+    col1_w: f64,
+    max_int_chars: usize,
+    fit_btn_w: f64,
+    hud_w: f64,
+    tb_rect: Rect2d,
+    body_y: f64,
+    vp_canvas_h: f64,
+    vp_pane_h: f64,
+    n_rows: usize,
+    body_h: f64,
+    win_w: u32,
+    win_h: u32,
+}
+
+fn compute_shell_frame_layout(
     tokens: &ThemeTokens,
     scale_ctx: PanelScaleContext,
-    tree_nodes: &[UiNode],
-    viewport_nodes: &[UiNode],
-    results_nodes: &[UiNode],
-    viewport: &mut crate::viewport::FidRenderViewport,
-    scene_digest: [u8; 32],
-    camera_hash: u64,
-) -> Result<(RgbaCanvas, CapturedFrame), ShellError> {
+    chrome: &ShellChromeMessages,
+    views: &ExtractedPanelViews<'_>,
+) -> Result<ShellFrameLayout, ShellError> {
     let eff_scale = scale_ctx.effective_scale.factor();
     let scale_pct = scale_ctx.effective_scale.user_scale().percent_u16();
     let kiosk = tokens.id.is_kiosk();
@@ -647,73 +916,71 @@ fn render_shell_frame(
     let row_h = (glyph_h + 12.0).ceil().max(26.0);
     let hdr_h = (glyph_h + 12.0).ceil().max(26.0);
 
-    // Extract tree items and table rows directly from PanelUi display lists.
-    let tree_container = tree_nodes.iter().find(|n| n.role == UiRole::Tree);
-    let tree_items: Vec<&UiNode> =
-        tree_container.map(|t| t.children.iter().filter(|c| c.role == UiRole::TreeItem).collect()).unwrap_or_default();
-
-    let table_container = results_nodes.iter().find(|n| n.role == UiRole::Table);
-    let col_headers: Vec<&UiNode> = table_container
-        .map(|t| t.children.iter().filter(|c| c.role == UiRole::ColumnHeader).collect())
-        .unwrap_or_default();
-    let row_headers: Vec<&UiNode> = table_container
-        .map(|t| t.children.iter().filter(|c| c.role == UiRole::RowHeader).collect())
-        .unwrap_or_default();
-    let cells: Vec<&UiNode> =
-        table_container.map(|t| t.children.iter().filter(|c| c.role == UiRole::Cell).collect()).unwrap_or_default();
-
-    let vp_btn_label =
-        viewport_nodes.iter().find(|n| n.role == UiRole::Button).map_or("Fit View", |n| n.label.as_str());
-
-    // Toolbar items (3 interactive buttons + 3 P-NOCOLOR status chips).
-    let tb_buttons = [
-        ("shell.toolbar/focus_btn", "Focus [F11]"),
-        ("shell.toolbar/lens_btn", "Dep Lens"),
-        ("shell.toolbar/save_btn", "Save"),
-    ];
-    let tb_chips = [
-        ("shell.toolbar/chip_conforms", "[OK] CONFORMS", UiStyleToken::StatusConforms),
-        ("shell.toolbar/chip_nonconforms", "[X] NONCONFORMS", UiStyleToken::StatusNonconforms),
-        ("shell.toolbar/chip_stale", "[~] STALE", UiStyleToken::StatusStale),
-    ];
-    let item_width =
-        |label: &str, min_w: f64| -> f64 { ((label.chars().count() as f64) * adv + 20.0).ceil().max(min_w) };
-
     let mut tb_inner_w = pad * 2.0;
-    for (idx, (_, lbl)) in tb_buttons.iter().enumerate() {
+    for (idx, (_, _, lbl)) in chrome.tb_buttons.iter().enumerate() {
         if idx > 0 {
             tb_inner_w += gap;
         }
-        tb_inner_w += item_width(lbl, btn_h);
+        tb_inner_w += shell_item_width(lbl, adv, btn_h);
     }
-    for (_, lbl, _) in &tb_chips {
-        tb_inner_w += gap + item_width(lbl, 40.0);
+    for (_, _, lbl, _) in &chrome.tb_chips {
+        tb_inner_w += gap + shell_item_width(lbl, adv, 40.0);
     }
 
-    // Contextual action strip buttons (1..=5) inside viewport pane.
-    let strip_actions = [
-        ("viz.viewport/act_1", "[1] Fit"),
-        ("viz.viewport/act_2", "[2] Pick"),
-        ("viz.viewport/act_3", "[3] Datum"),
-        ("viz.viewport/act_4", "[4] Pos"),
-        ("viz.viewport/act_5", "[5] Plan"),
-    ];
     let mut strip_inner_w = 0.0;
-    for (idx, (_, lbl)) in strip_actions.iter().enumerate() {
+    for (idx, (_, _, lbl)) in chrome.strip_actions.iter().enumerate() {
         if idx > 0 {
             strip_inner_w += gap;
         }
-        strip_inner_w += item_width(lbl, btn_h);
+        strip_inner_w += shell_item_width(lbl, adv, btn_h);
     }
 
-    // Compute guaranteed non-overlapping, non-clipping pane sizes across 75..=200%.
-    let max_tree_chars = tree_items.iter().map(|n| n.label.chars().count()).max().unwrap_or(16).max(16);
-    let left_w = ((max_tree_chars as f64) * adv + pad * 4.0 + 24.0).ceil().max(btn_h + pad * 4.0 + 24.0).max(240.0);
+    // Dynamic localized widths across 75..=200% and +40% pseudo-locale expansion (0 clip / 0 overlap!).
+    let max_tree_item_chars = views.tree_items.iter().map(|n| n.label.chars().count()).max().unwrap_or(16).max(16);
+    let tree_title_chars = views.tree_title.chars().count();
+    let left_w = ((max_tree_item_chars as f64) * adv + pad * 4.0 + 28.0)
+        .max((tree_title_chars as f64) * adv + pad * 2.0 + 28.0)
+        .ceil()
+        .max(btn_h + pad * 4.0 + 24.0)
+        .max(240.0);
 
-    let col0_w = (16.0 * adv + 28.0).ceil().max(160.0);
-    let col1_w = (14.0 * adv + 28.0).ceil().max(150.0);
+    let max_col0_chars = views
+        .col_headers
+        .first()
+        .map_or(0, |n| n.label.chars().count())
+        .max(views.row_headers.iter().map(|n| n.label.chars().count()).max().unwrap_or(0))
+        .max(16);
+    let max_int_chars = views.cells.iter().map(|c| decimal_prefix_chars(&c.label)).max().unwrap_or(2);
+    let max_suffix_chars = views
+        .cells
+        .iter()
+        .map(|c| c.label.chars().count().saturating_sub(decimal_prefix_chars(&c.label)))
+        .max()
+        .unwrap_or(6);
+    let aligned_cell_chars = max_int_chars.saturating_add(max_suffix_chars);
+    let max_col1_chars = views
+        .col_headers
+        .get(1)
+        .map_or(0, |n| n.label.chars().count())
+        .max(views.cells.iter().map(|c| c.label.chars().count()).max().unwrap_or(0))
+        .max(aligned_cell_chars)
+        .max(14);
+    let col0_w = ((max_col0_chars as f64) * adv + 28.0).ceil().max(160.0);
+    let col1_w = ((max_col1_chars as f64) * adv + 28.0).ceil().max(150.0);
     let table_inner_w = col0_w + gap + col1_w;
-    let right_min_w = (strip_inner_w + pad * 2.0).max(table_inner_w + pad * 4.0).ceil().max(480.0);
+
+    let fit_btn_w = shell_item_width(views.vp_btn_label, adv, btn_h);
+    let hud_w = shell_item_width(&chrome.hud.1, adv, 60.0);
+    let vp_row_w = fit_btn_w + gap + hud_w;
+    let vp_hdr_min_w = (views.vp_title.chars().count() as f64) * adv + 28.0;
+    let res_hdr_min_w = (views.res_title.chars().count() as f64) * adv + 28.0;
+    let right_min_w = (strip_inner_w + pad * 2.0)
+        .max(vp_row_w + pad * 2.0)
+        .max(vp_hdr_min_w + pad * 2.0)
+        .max(res_hdr_min_w + pad * 2.0)
+        .max(table_inner_w + pad * 4.0)
+        .ceil()
+        .max(480.0);
 
     let win_w_f = (pad + left_w + gap + right_min_w + pad).max(pad + tb_inner_w + pad).ceil();
     let right_w = win_w_f - (pad + left_w + gap) - pad;
@@ -726,17 +993,112 @@ fn render_shell_frame(
     let vp_pane_h = pad + hdr_h + gap + btn_h + gap + vp_canvas_h + gap + btn_h + pad;
 
     // Results pane height: heading + table header + N rows.
-    let n_rows = row_headers.len().min(cells.len()).max(1);
+    let n_rows = views.row_headers.len().min(views.cells.len()).max(1);
     let table_h = pad + row_h + (n_rows as f64) * (row_h + gap) + pad;
     let res_pane_h = pad + hdr_h + gap + table_h + pad;
 
     // Tree pane matches combined height of right column (at least enough for tree items).
-    let min_tree_h = pad + hdr_h + gap + pad + (tree_items.len().max(1) as f64) * (btn_h + gap) + pad;
+    let min_tree_h = pad + hdr_h + gap + pad + (views.tree_items.len().max(1) as f64) * (btn_h + gap) + pad;
     let right_total_h = vp_pane_h + gap + res_pane_h;
     let body_h = right_total_h.max(min_tree_h);
 
-    let win_w = win_w_f as u32;
-    let win_h = (body_y + body_h + pad).ceil() as u32;
+    let win_h_f = (body_y + body_h + pad).ceil();
+    let (win_w, win_h) = validate_canvas_dims(win_w_f, win_h_f, "shell frame canvas")?;
+
+    Ok(ShellFrameLayout {
+        scale_pct,
+        kiosk,
+        font_px,
+        adv,
+        glyph_h,
+        btn_h,
+        pad,
+        gap,
+        row_h,
+        hdr_h,
+        left_w,
+        right_w,
+        col0_w,
+        col1_w,
+        max_int_chars,
+        fit_btn_w,
+        hud_w,
+        tb_rect,
+        body_y,
+        vp_canvas_h,
+        vp_pane_h,
+        n_rows,
+        body_h,
+        win_w,
+        win_h,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_shell_frame(
+    tokens: &ThemeTokens,
+    chrome: &ShellChromeMessages,
+    views: &ExtractedPanelViews<'_>,
+    layout: &ShellFrameLayout,
+    viewport: &mut crate::viewport::FidRenderViewport,
+    scene_digest: [u8; 32],
+    camera_hash: u64,
+) -> Result<(RgbaCanvas, CapturedFrame), ShellError> {
+    let &ShellFrameLayout {
+        scale_pct,
+        kiosk,
+        font_px,
+        adv,
+        glyph_h,
+        btn_h,
+        pad,
+        gap,
+        row_h,
+        hdr_h,
+        left_w,
+        right_w,
+        col0_w,
+        col1_w,
+        max_int_chars,
+        fit_btn_w,
+        hud_w,
+        tb_rect,
+        body_y,
+        vp_canvas_h,
+        vp_pane_h,
+        n_rows,
+        body_h,
+        win_w,
+        win_h,
+    } = layout;
+
+    validate_canvas_u32_dims(win_w, win_h, "shell frame canvas", false)?;
+
+    let item_width = |label: &str, min_w: f64| -> f64 { shell_item_width(label, adv, min_w) };
+    let win_title = chrome.win_title.as_str();
+    let tb_msg_id = chrome.tb_title.0.clone();
+    let tb_title = chrome.tb_title.1.as_str();
+    let hud_msg_id = chrome.hud.0.clone();
+    let hud_lbl = chrome.hud.1.as_str();
+    let tree_title_id = chrome.tree_title.0.clone();
+    let tree_el_id = chrome.tree_elements.0.clone();
+    let vp_title_id = chrome.vp_title.0.clone();
+    let vp_canvas_id = chrome.vp_canvas.0.clone();
+    let vp_fit_id = chrome.vp_fit.0.clone();
+    let res_title_id = chrome.res_title.0.clone();
+    let res_tbl_id = chrome.res_tbl.0.clone();
+
+    let tree_title = views.tree_title.to_string();
+    let tree_elements_lbl = views.tree_elements_lbl;
+    let tree_items = &views.tree_items;
+    let vp_title = views.vp_title.to_string();
+    let vp_canvas_lbl = views.vp_canvas_lbl;
+    let vp_btn_label = views.vp_btn_label;
+    let res_title = views.res_title.to_string();
+    let tbl_label = views.tbl_label;
+    let col_headers = &views.col_headers;
+    let row_headers = &views.row_headers;
+    let cells = &views.cells;
 
     let mut canvas = RgbaCanvas::new(win_w, win_h, tokens.color_of(UiStyleToken::SurfaceBase))?;
     let mut cap = CapturedFrame::default();
@@ -745,7 +1107,7 @@ fn render_shell_frame(
 
     // Build one single-frame semantic AxTree (`REQ-VIZ.SHELL.A11Y.AXTREE-007`) with exact layout bounds.
     let mut ax = AxTreeBuilder::with_capacity(
-        "Metrology Maven Shell",
+        win_title,
         AxBounds::from_sanitized(0.0, 0.0, f64::from(win_w), f64::from(win_h)),
         48,
     );
@@ -813,14 +1175,15 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    let mut tb_spec = AxNodeSpec::new("shell.toolbar", AxRole::Toolbar, "Shell Toolbar");
+    let mut tb_spec = AxNodeSpec::new("shell.toolbar", AxRole::Toolbar, tb_title);
     tb_spec.bounds = rect_to_ax_bounds(tb_rect);
     tb_spec.state.detail = Some("visible".to_string());
+    tb_spec.attrs.message_id = Some(tb_msg_id);
     let tb_ax_id = ax.add_node(&root_id, tb_spec)?;
 
     let mut cx = tb_rect.x + pad;
     let cy = tb_rect.y + pad;
-    for (bid, lbl) in &tb_buttons {
+    for (bid, msg_id, lbl) in &chrome.tb_buttons {
         let bw = item_width(lbl, btn_h);
         let r = Rect2d { x: cx, y: cy, w: bw, h: btn_h };
         draw_labeled_box(
@@ -837,15 +1200,16 @@ fn render_shell_frame(
             None,
             None,
         );
-        let mut bspec = AxNodeSpec::new(*bid, AxRole::Button, *lbl);
+        let mut bspec = AxNodeSpec::new(*bid, AxRole::Button, lbl.clone());
         bspec.bounds = rect_to_ax_bounds(r);
         bspec.state.interactive = true;
         bspec.state.keyboard_focusable = true;
         bspec.state.detail = Some("enabled".to_string());
+        bspec.attrs.message_id = Some(msg_id.clone());
         let _ = ax.add_node(&tb_ax_id, bspec)?;
         cx += bw + gap;
     }
-    for (cid, lbl, fg_tok) in &tb_chips {
+    for (cid, msg_id, lbl, fg_tok) in &chrome.tb_chips {
         let cw = item_width(lbl, 40.0);
         let r = Rect2d { x: cx, y: cy, w: cw, h: btn_h };
         draw_labeled_box(
@@ -862,9 +1226,10 @@ fn render_shell_frame(
             None,
             None,
         );
-        let mut cspec = AxNodeSpec::new(*cid, AxRole::Status, *lbl);
+        let mut cspec = AxNodeSpec::new(*cid, AxRole::Status, lbl.clone());
         cspec.bounds = rect_to_ax_bounds(r);
         cspec.state.detail = Some(format!("status={lbl}"));
+        cspec.attrs.message_id = Some(msg_id.clone());
         let _ = ax.add_node(&tb_ax_id, cspec)?;
         cx += cw + gap;
     }
@@ -887,9 +1252,10 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    let mut tree_panel_spec = AxNodeSpec::new("viz.tree", AxRole::Panel, "Element Tree");
+    let mut tree_panel_spec = AxNodeSpec::new("viz.tree", AxRole::Panel, tree_title.clone());
     tree_panel_spec.bounds = rect_to_ax_bounds(tree_pane);
     tree_panel_spec.state.detail = Some("open".to_string());
+    tree_panel_spec.attrs.message_id = Some(tree_title_id.clone());
     let tree_panel_ax_id = ax.add_node(&root_id, tree_panel_spec)?;
 
     let tree_hdr = Rect2d { x: tree_pane.x + pad, y: tree_pane.y + pad, w: tree_pane.w - pad * 2.0, h: hdr_h };
@@ -899,7 +1265,7 @@ fn render_shell_frame(
         "viz.tree/title",
         Some("viz.tree"),
         tree_hdr,
-        "Element Tree",
+        &tree_title,
         UiStyleToken::TextPrimary,
         UiStyleToken::SurfaceBase,
         Some(UiStyleToken::BorderSubtle),
@@ -907,9 +1273,10 @@ fn render_shell_frame(
         None,
         None,
     );
-    let mut tree_hdr_spec = AxNodeSpec::new("viz.tree/title", AxRole::Heading, "Element Tree");
+    let mut tree_hdr_spec = AxNodeSpec::new("viz.tree/title", AxRole::Heading, tree_title);
     tree_hdr_spec.bounds = rect_to_ax_bounds(tree_hdr);
     tree_hdr_spec.state.detail = Some("heading".to_string());
+    tree_hdr_spec.attrs.message_id = Some(tree_title_id);
     let _ = ax.add_node(&tree_panel_ax_id, tree_hdr_spec)?;
 
     let tree_box = Rect2d {
@@ -936,10 +1303,11 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    let mut tree_spec = AxNodeSpec::new("viz.tree/elements", AxRole::Tree, "Inspection Elements");
+    let mut tree_spec = AxNodeSpec::new("viz.tree/elements", AxRole::Tree, tree_elements_lbl);
     tree_spec.bounds = rect_to_ax_bounds(tree_box);
     tree_spec.state.keyboard_focusable = true;
     tree_spec.state.detail = Some(format!("{} items", tree_items.len()));
+    tree_spec.attrs.message_id = Some(tree_el_id);
     tree_spec.attrs.position = Some(AxPositionMeta {
         orientation: Some("vertical"),
         size_of_set: Some(tree_items.len() as u32),
@@ -999,9 +1367,10 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    let mut vp_panel_spec = AxNodeSpec::new("viz.viewport", AxRole::Panel, "3D Viewport");
+    let mut vp_panel_spec = AxNodeSpec::new("viz.viewport", AxRole::Panel, vp_title.clone());
     vp_panel_spec.bounds = rect_to_ax_bounds(vp_pane);
     vp_panel_spec.state.detail = Some("open".to_string());
+    vp_panel_spec.attrs.message_id = Some(vp_title_id.clone());
     let vp_panel_ax_id = ax.add_node(&root_id, vp_panel_spec)?;
 
     let vp_hdr = Rect2d { x: vp_pane.x + pad, y: vp_pane.y + pad, w: vp_pane.w - pad * 2.0, h: hdr_h };
@@ -1011,7 +1380,7 @@ fn render_shell_frame(
         "viz.viewport/title",
         Some("viz.viewport"),
         vp_hdr,
-        "3D Viewport",
+        &vp_title,
         UiStyleToken::TextPrimary,
         UiStyleToken::SurfaceBase,
         Some(UiStyleToken::BorderSubtle),
@@ -1019,12 +1388,12 @@ fn render_shell_frame(
         None,
         None,
     );
-    let mut vp_hdr_spec = AxNodeSpec::new("viz.viewport/title", AxRole::Heading, "3D Viewport");
+    let mut vp_hdr_spec = AxNodeSpec::new("viz.viewport/title", AxRole::Heading, vp_title);
     vp_hdr_spec.bounds = rect_to_ax_bounds(vp_hdr);
     vp_hdr_spec.state.detail = Some("heading".to_string());
+    vp_hdr_spec.attrs.message_id = Some(vp_title_id);
     let _ = ax.add_node(&vp_panel_ax_id, vp_hdr_spec)?;
 
-    let fit_btn_w = item_width(vp_btn_label, btn_h);
     let fit_btn_rect = Rect2d { x: vp_pane.x + pad, y: vp_hdr.y + vp_hdr.h + gap, w: fit_btn_w, h: btn_h };
     draw_labeled_box(
         &mut canvas,
@@ -1046,11 +1415,10 @@ fn render_shell_frame(
     fit_spec.state.keyboard_focusable = true;
     fit_spec.state.detail = Some("enabled".to_string());
     fit_spec.attrs.command = CommandId::parse("view.fit@1").ok();
+    fit_spec.attrs.message_id = Some(vp_fit_id);
     let _ = ax.add_node(&vp_panel_ax_id, fit_spec)?;
 
     // HUD chip beside Fit View button (zero overlap!).
-    let hud_lbl = "DRF: A|B|C";
-    let hud_w = item_width(hud_lbl, 60.0);
     let hud_rect = Rect2d { x: fit_btn_rect.x + fit_btn_rect.w + gap, y: fit_btn_rect.y, w: hud_w, h: btn_h };
     draw_labeled_box(
         &mut canvas,
@@ -1069,6 +1437,7 @@ fn render_shell_frame(
     let mut hud_spec = AxNodeSpec::new("viz.viewport/hud_drf", AxRole::Status, hud_lbl);
     hud_spec.bounds = rect_to_ax_bounds(hud_rect);
     hud_spec.state.detail = Some("hud=drf".to_string());
+    hud_spec.attrs.message_id = Some(hud_msg_id);
     let _ = ax.add_node(&vp_panel_ax_id, hud_spec)?;
 
     // Real ExternalViewportSurface offscreen render composited cleanly into the viewport slot.
@@ -1112,17 +1481,18 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    let mut canvas_spec = AxNodeSpec::new("viz.viewport/canvas", AxRole::Canvas, "Metrology 3D Viewport");
+    let mut canvas_spec = AxNodeSpec::new("viz.viewport/canvas", AxRole::Canvas, vp_canvas_lbl);
     canvas_spec.bounds = rect_to_ax_bounds(vp_slot);
     canvas_spec.state.interactive = true;
     canvas_spec.state.keyboard_focusable = true;
     canvas_spec.state.detail = Some(format!("{vp_w_u32}x{vp_h_u32}"));
+    canvas_spec.attrs.message_id = Some(vp_canvas_id);
     let _ = ax.add_node(&vp_panel_ax_id, canvas_spec)?;
 
     // Contextual selection action strip buttons (1..=5).
     let mut sx = vp_pane.x + pad;
     let sy = vp_slot.y + vp_slot.h + gap;
-    for (aid, lbl) in &strip_actions {
+    for (aid, msg_id, lbl) in &chrome.strip_actions {
         let aw = item_width(lbl, btn_h);
         let r = Rect2d { x: sx, y: sy, w: aw, h: btn_h };
         draw_labeled_box(
@@ -1139,11 +1509,12 @@ fn render_shell_frame(
             None,
             None,
         );
-        let mut aspec = AxNodeSpec::new(*aid, AxRole::Button, *lbl);
+        let mut aspec = AxNodeSpec::new(*aid, AxRole::Button, lbl.clone());
         aspec.bounds = rect_to_ax_bounds(r);
         aspec.state.interactive = true;
         aspec.state.keyboard_focusable = true;
         aspec.state.detail = Some("enabled".to_string());
+        aspec.attrs.message_id = Some(msg_id.clone());
         let _ = ax.add_node(&vp_panel_ax_id, aspec)?;
         sx += aw + gap;
     }
@@ -1167,9 +1538,10 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    let mut res_panel_spec = AxNodeSpec::new("viz.results", AxRole::Panel, "Results Table");
+    let mut res_panel_spec = AxNodeSpec::new("viz.results", AxRole::Panel, res_title.clone());
     res_panel_spec.bounds = rect_to_ax_bounds(res_pane);
     res_panel_spec.state.detail = Some("open".to_string());
+    res_panel_spec.attrs.message_id = Some(res_title_id.clone());
     let res_panel_ax_id = ax.add_node(&root_id, res_panel_spec)?;
 
     let res_hdr = Rect2d { x: res_pane.x + pad, y: res_pane.y + pad, w: res_pane.w - pad * 2.0, h: hdr_h };
@@ -1179,7 +1551,7 @@ fn render_shell_frame(
         "viz.results/title",
         Some("viz.results"),
         res_hdr,
-        "Results Table",
+        &res_title,
         UiStyleToken::TextPrimary,
         UiStyleToken::SurfaceBase,
         Some(UiStyleToken::BorderSubtle),
@@ -1187,9 +1559,10 @@ fn render_shell_frame(
         None,
         None,
     );
-    let mut res_hdr_spec = AxNodeSpec::new("viz.results/title", AxRole::Heading, "Results Table");
+    let mut res_hdr_spec = AxNodeSpec::new("viz.results/title", AxRole::Heading, res_title);
     res_hdr_spec.bounds = rect_to_ax_bounds(res_hdr);
     res_hdr_spec.state.detail = Some("heading".to_string());
+    res_hdr_spec.attrs.message_id = Some(res_title_id);
     let _ = ax.add_node(&res_panel_ax_id, res_hdr_spec)?;
 
     let tbl_rect = Rect2d {
@@ -1214,10 +1587,11 @@ fn render_shell_frame(
             decimal_column: None,
         },
     );
-    let mut tbl_spec = AxNodeSpec::new("viz.results/characteristics", AxRole::Table, "Characteristic Results");
+    let mut tbl_spec = AxNodeSpec::new("viz.results/characteristics", AxRole::Table, tbl_label);
     tbl_spec.bounds = rect_to_ax_bounds(tbl_rect);
     tbl_spec.state.keyboard_focusable = true;
     tbl_spec.state.detail = Some(format!("{n_rows} rows"));
+    tbl_spec.attrs.message_id = Some(res_tbl_id);
     tbl_spec.attrs.position =
         Some(AxPositionMeta { row_count: Some(n_rows as u32), column_count: Some(2), ..AxPositionMeta::default() });
     let tbl_ax_id = ax.add_node(&res_panel_ax_id, tbl_spec)?;
@@ -1245,6 +1619,7 @@ fn render_shell_frame(
         let mut c0_spec = AxNodeSpec::new(c0.widget_id.clone(), AxRole::ColumnHeader, c0.label.clone());
         c0_spec.bounds = rect_to_ax_bounds(r);
         c0_spec.state.detail = Some(c0.state_summary.clone());
+        c0_spec.attrs.message_id = c0.ax.message_id.clone();
         c0_spec.attrs.position = Some(AxPositionMeta { column_index: Some(0), ..AxPositionMeta::default() });
         let _ = ax.add_node(&tbl_ax_id, c0_spec)?;
     }
@@ -1267,12 +1642,12 @@ fn render_shell_frame(
         let mut c1_spec = AxNodeSpec::new(c1.widget_id.clone(), AxRole::ColumnHeader, c1.label.clone());
         c1_spec.bounds = rect_to_ax_bounds(r);
         c1_spec.state.detail = Some(c1.state_summary.clone());
+        c1_spec.attrs.message_id = c1.ax.message_id.clone();
         c1_spec.attrs.position = Some(AxPositionMeta { column_index: Some(1), ..AxPositionMeta::default() });
         let _ = ax.add_node(&tbl_ax_id, c1_spec)?;
     }
 
-    // Exact decimal-point X coordinate shared across all measured value cells (0.0 px jitter!).
-    let max_int_chars = cells.iter().map(|c| decimal_prefix_chars(&c.label)).max().unwrap_or(2);
+    // Exact decimal-point X coordinate shared across all kernel-formatted measured value cells (0.0 px jitter!).
     let decimal_x = col1_x + 12.0 + (max_int_chars as f64) * adv;
 
     let mut ry = hdr_y + row_h + gap;
@@ -1709,6 +2084,18 @@ pub fn render_panels_headless(
     scale_ctx: PanelScaleContext,
     opts: &PanelRenderOptions,
 ) -> Result<HeadlessRenderFrame, ShellError> {
+    render_panels_headless_with_l10n(host, tokens, scale_ctx, CatalogUiText::bundled_english_arc(), opts)
+}
+
+/// Renders every open registered panel in `host` headlessly on the deterministic CPU software
+/// adapter localized through `ui_text` (`VIZ.SHELL.THEME.CHECK`, `VIZ.SHELL.THEME.L10N`).
+pub fn render_panels_headless_with_l10n(
+    host: &mut DockHost,
+    tokens: &ThemeTokens,
+    scale_ctx: PanelScaleContext,
+    ui_text: Arc<dyn UiText>,
+    opts: &PanelRenderOptions,
+) -> Result<HeadlessRenderFrame, ShellError> {
     let mut panel_ids = host.open_panel_ids();
     if panel_ids.is_empty() {
         panel_ids = host.panel_metas().into_iter().map(|m| m.id).collect();
@@ -1721,7 +2108,7 @@ pub fn render_panels_headless(
 
     let mut panel_trees: Vec<(PanelId, Option<PanelMeta>, Vec<UiNode>)> = Vec::with_capacity(panel_ids.len());
     for pid in panel_ids {
-        let nodes = host.render_panel_with_scale(&pid, scale_ctx)?;
+        let nodes = host.render_panel_with_l10n(&pid, scale_ctx, Arc::clone(&ui_text))?;
         let meta = metas_by_id.get(&pid).cloned();
         panel_trees.push((pid, meta, nodes));
     }
@@ -1763,28 +2150,12 @@ pub fn render_panels_headless(
     }
     total_h_f = (total_h_f + ctx.pad).ceil();
 
-    if !win_w_f.is_finite() || !total_h_f.is_finite() || win_w_f < 1.0 || total_h_f < 1.0 {
-        return Err(ShellError::Data(format!("invalid headless canvas dimensions: {win_w_f}x{total_h_f}")));
-    }
-    let win_w = u32::try_from(win_w_f as u64)
-        .map_err(|_| ShellError::Data(format!("headless canvas width overflow: {win_w_f}")))?;
-    let win_h = u32::try_from(total_h_f as u64)
-        .map_err(|_| ShellError::Data(format!("headless canvas height overflow: {total_h_f}")))?;
-    let total_pixels = u64::from(win_w).saturating_mul(u64::from(win_h));
-    if win_w > crate::viewport::MAX_VIEWPORT_DIM
-        || win_h > crate::viewport::MAX_VIEWPORT_DIM
-        || total_pixels > crate::viewport::MAX_VIEWPORT_PIXELS
-    {
-        return Err(ShellError::Data(format!(
-            "headless canvas {win_w}x{win_h} exceeds viewport limits ({} dim / {} px)",
-            crate::viewport::MAX_VIEWPORT_DIM,
-            crate::viewport::MAX_VIEWPORT_PIXELS
-        )));
-    }
+    let (win_w, win_h) = validate_canvas_dims(win_w_f, total_h_f, "headless canvas")?;
 
     let mut canvas = RgbaCanvas::new(win_w, win_h, tokens.color_of(UiStyleToken::SurfaceBase))?;
+    let (_, win_title) = resolve_chrome_message(ui_text.as_ref(), "shell.window.title")?;
     let mut ax = AxTreeBuilder::with_capacity(
-        "Metrology Maven Shell",
+        &win_title,
         AxBounds::from_sanitized(0.0, 0.0, f64::from(win_w), f64::from(win_h)),
         64,
     );
@@ -1793,6 +2164,7 @@ pub fn render_panels_headless(
     let mut widgets: BTreeMap<String, RenderedWidgetMeta> = BTreeMap::new();
 
     // Pass 2: paint every panel and UiNode with exact matching AxBounds.
+    let empty_args = Args::empty();
     let panel_style =
         tokens.resolve_style(UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised, Some(UiStyleToken::BorderStrong));
     let mut panel_y = ctx.pad;
@@ -1804,7 +2176,12 @@ pub fn render_panels_headless(
         }
 
         let panel_name = nodes.iter().find(|n| n.role == UiRole::Heading && !n.label.trim().is_empty()).map_or_else(
-            || meta_opt.as_ref().map_or_else(|| panel_id.as_str().to_string(), |m| m.title.as_str().to_string()),
+            || {
+                meta_opt.as_ref().map_or_else(
+                    || panel_id.as_str().to_string(),
+                    |m| ui_text.message(&m.title, &empty_args).into_owned(),
+                )
+            },
             |n| n.label.clone(),
         );
         let mut pspec = AxNodeSpec::new(panel_id.as_str(), AxRole::Panel, panel_name);
@@ -2383,6 +2760,129 @@ mod tests {
         }
         assert_eq!(dot_pixel_xs[0], dot_pixel_xs[1]);
         assert_eq!(dot_pixel_xs[0], dot_pixel_xs[2]);
+        Ok(())
+    }
+
+    #[test]
+    fn rgba_canvas_and_validate_canvas_dims_reject_oversize_and_non_finite_dimensions() -> Result<(), ShellError> {
+        let (bg, _) = test_colors()?;
+        let max_dim = crate::viewport::MAX_VIEWPORT_DIM;
+
+        // RgbaCanvas::new must reject oversize dims/pixels without allocating.
+        for (w, h) in [
+            (max_dim + 1, 1),
+            (1, max_dim + 1),
+            (max_dim + 1, 0),
+            (0, max_dim + 1),
+            (4096, 4097),
+            (4097, 4096),
+            (max_dim, max_dim),
+            (u32::MAX, u32::MAX),
+        ] {
+            let err = match RgbaCanvas::new(w, h, bg) {
+                Err(ShellError::Data(msg)) => msg,
+                Err(other) => {
+                    return Err(ShellError::Data(format!("expected ShellError::Data for {w}x{h}, got {other:?}")));
+                }
+                Ok(_) => return Err(ShellError::Data(format!("expected RgbaCanvas::new({w}, {h}) to fail"))),
+            };
+            assert!(err.contains("exceeds viewport limits"), "unexpected error for {w}x{h}: {err}");
+        }
+
+        // Exact single-axis boundary (MAX_VIEWPORT_DIM x 1 = 16,384 px <= MAX_VIEWPORT_PIXELS) succeeds.
+        let strip = RgbaCanvas::new(max_dim, 1, bg)?;
+        assert_eq!(strip.width(), max_dim);
+        assert_eq!(strip.height(), 1);
+        assert_eq!(strip.as_bytes().len(), (max_dim as usize) * 4);
+
+        // validate_canvas_dims rejects non-finite, non-positive, fractional overflow, and pixel-cap breaches.
+        for (wf, hf) in [
+            (f64::NAN, 100.0),
+            (100.0, f64::NAN),
+            (f64::INFINITY, 100.0),
+            (100.0, f64::NEG_INFINITY),
+            (0.0, 100.0),
+            (100.0, 0.0),
+            (0.5, 100.0),
+            (-1.0, 100.0),
+            (f64::from(max_dim) + 0.5, 1.0),
+            (f64::from(max_dim) + 1.0, 1.0),
+            (1.0, f64::from(max_dim) + 1.0),
+            (1.0e30, 100.0),
+            (8192.0, 4096.0),
+            (4097.0, 4097.0),
+        ] {
+            assert!(
+                matches!(validate_canvas_dims(wf, hf, "test canvas"), Err(ShellError::Data(_))),
+                "expected validate_canvas_dims({wf}, {hf}) to fail closed"
+            );
+        }
+
+        assert_eq!(validate_canvas_dims(1280.0, 720.0, "test canvas")?, (1280, 720));
+        assert_eq!(validate_canvas_dims(4096.0, 4096.0, "test canvas")?, (4096, 4096));
+        assert_eq!(validate_canvas_dims(f64::from(max_dim), 1.0, "test canvas")?, (max_dim, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn compute_shell_frame_layout_rejects_oversize_hostile_labels() -> Result<(), ShellError> {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| ShellError::Io("repo root".into()))?;
+        let bundle = TokenBundle::load_from_dir(&repo_root.join("design/tokens"))?;
+        let light = bundle.theme(ThemeId::Light)?;
+        let scale_ctx = PanelScaleContext::from_tokens(
+            light,
+            EffectiveScale::new(OsScaleFactor::ONE, UiScale::PCT_75),
+            MotionPolicy::STANDARD,
+        );
+
+        let mut host = DockHost::new(1);
+        host.register_demo_panels()?;
+        let tree_id = PanelId::parse(DEMO_PANEL_TREE)?;
+        let viewport_id = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
+        let results_id = PanelId::parse(DEMO_PANEL_RESULTS)?;
+
+        let payload = format!("{}{{count}}", "{".repeat(65_536));
+        for hostile_key in ["panel.viz.tree.title", "shell.toolbar.save"] {
+            let mut catalogs = crate::theme::l10n::CatalogSet::load_dir(&repo_root.join("fixtures/viz/l10n"))?;
+            let json = format!(
+                r#"{{"format":"fid-i18n-catalog@1","version":1,"locale":"en","messages":{{"{hostile_key}":"{payload}"}}}}"#
+            );
+            let hostile_cat = crate::theme::l10n::Catalog::parse_json(json.as_bytes(), "hostile-en")?;
+            catalogs.insert(hostile_cat);
+            let ui_text: Arc<dyn UiText> = Arc::new(CatalogUiText::new(
+                Arc::new(catalogs),
+                crate::theme::l10n::LanguageTag::english(),
+                crate::theme::l10n::ScriptFontTable::bundled(),
+            ));
+
+            let tree_nodes = host.render_panel_with_l10n(&tree_id, scale_ctx, Arc::clone(&ui_text))?;
+            let viewport_nodes = host.render_panel_with_l10n(&viewport_id, scale_ctx, Arc::clone(&ui_text))?;
+            let results_nodes = host.render_panel_with_l10n(&results_id, scale_ctx, Arc::clone(&ui_text))?;
+            let chrome = ShellChromeMessages::resolve(ui_text.as_ref())?;
+            let views = extract_panel_views(&chrome, &tree_nodes, &viewport_nodes, &results_nodes);
+
+            let res = compute_shell_frame_layout(light, scale_ctx, &chrome, &views);
+            match res {
+                Err(ShellError::Data(msg)) => {
+                    assert!(
+                        msg.contains("exceeds viewport limits"),
+                        "hostile key {hostile_key} returned unexpected error: {msg}"
+                    );
+                }
+                Err(other) => {
+                    return Err(ShellError::Data(format!("expected Data error for {hostile_key}, got {other:?}")));
+                }
+                Ok(layout) => {
+                    return Err(ShellError::Data(format!(
+                        "expected hostile key {hostile_key} to fail closed, got {}x{}",
+                        layout.win_w, layout.win_h
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 }

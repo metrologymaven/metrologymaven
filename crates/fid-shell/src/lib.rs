@@ -60,11 +60,12 @@ pub use dock::{
     demo_panel_metas, DialogSpec, DockHost, DockTree, FloatingWindow, MenuEntry, PanelHost, RedockMode, SplitAxis,
     WindowId, WindowRect, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT,
 };
-pub use error::{AxTreeError, DockError, ShellError, ThemeTokenError};
+pub use error::{AxTreeError, DockError, L10nError, ShellError, ThemeTokenError};
 pub use export::{
-    export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format, render_panels_headless,
-    A11yExportFormat, ExportSummary, HeadlessRenderFrame, PanelRenderOptions, Rect2d, RenderedWidgetMeta, RgbaCanvas,
-    WidgetRenderState, MATRIX_SCALES_PCT,
+    export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format,
+    export_audit_matrix_with_l10n, render_panels_headless, render_panels_headless_with_l10n, A11yExportFormat,
+    ExportSummary, HeadlessRenderFrame, PanelRenderOptions, Rect2d, RenderedWidgetMeta, RgbaCanvas, WidgetRenderState,
+    MATRIX_SCALES_PCT,
 };
 pub use focus::{
     ContextAction, ContextActionStrip, DepGraphLens, DepLensEdge, DepLensNode, DepStage, FocusModeState, HudChip,
@@ -75,16 +76,22 @@ pub use panel::{
     PanelDecl, PanelId, PanelMeta, PanelUi, UiNode, UiRole, UiStyleToken,
 };
 pub use theme::{
-    decode_logo_bytes, decode_logo_file, sanitize_non_negative_px, theme_min_target_logical_px, to_toolkit_visuals,
-    CameraFitTransition, DecodedLogo, DensityMode, EffectiveScale, ElevationToken, FixedDisplayProbe,
-    HeadlessDisplayProbe, LogicalSize, LogoAsset, LogoFormat, MotionPolicy, MotionToken, OsScaleFactor,
+    bidi_isolate_for_shaping, decode_logo_bytes, decode_logo_file, sanitize_non_negative_px,
+    theme_min_target_logical_px, to_toolkit_visuals, Args, CameraFitTransition, Catalog, CatalogEntry, CatalogSet,
+    CatalogUiText, DecodedLogo, DensityMode, EffectiveScale, ElevationToken, FixedDisplayProbe, FontFallbackChain,
+    HeadlessDisplayProbe, KernelFormattedValue, L10nDiagnostic, LanguageSetting, LanguageTag, LocaleRules,
+    LocalizedText, LogicalSize, LogoAsset, LogoFormat, MotionPolicy, MotionToken, MsgArg, OsScaleFactor,
     PackageLockedStatusGuard, PanelScaleContext, PanelStyle, PanelTransition, PhysicalSize, RawSkin,
-    ReducedMotionSetting, Rgb8, Rgba, Skin, SkinValue, StatusCue, StatusCvdPairSpec, StatusGuardViolation,
-    StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot, SystemDisplayPrefs, SystemDisplayProbe,
-    TargetSizeViolation, ThemeDiagnostic, ThemeId, ThemeRuntime, ThemeSetting, ThemeTokens, TokenBundle, TokenName,
-    TokenPackage, ToolkitVisuals, TypeToken, UiScale, ViewportPalette, MAX_CAMERA_FIT_DURATION_MS, MAX_LOGICAL_DIM_PX,
-    MAX_LOGO_BYTES, MAX_OS_SCALE_FACTOR, MAX_PHYSICAL_DIM_PX, MIN_OS_SCALE_FACTOR, MOTION_FEEDBACK_PRESS,
-    MOTION_FEEDBACK_TOAST, MOTION_PANEL_CLOSE, MOTION_PANEL_OPEN,
+    ReducedMotionSetting, Rgb8, Rgba, ScriptFontTable, Skin, SkinValue, StatusCue, StatusCvdPairSpec,
+    StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot, SystemDisplayPrefs,
+    SystemDisplayProbe, TargetSizeViolation, TextDirection, ThemeDiagnostic, ThemeId, ThemeRuntime, ThemeSetting,
+    ThemeTokens, TokenBundle, TokenName, TokenPackage, ToolkitVisuals, TypeToken, UiLabel, UiNumber, UiScale, UiText,
+    UntrustedText, ViewportPalette, CATALOG_FORMAT_ID, DEFAULT_LOCALE_RELEASE, DIAG_MISSING_MESSAGE,
+    DIAG_SCRIPT_FONTS_FALLBACK, LANGUAGE_SETTING_KEY, MAX_CAMERA_FIT_DURATION_MS, MAX_CATALOG_BYTES, MAX_CATALOG_DEPTH,
+    MAX_DIAGNOSTICS, MAX_KERNEL_VALUE_BYTES, MAX_LANGUAGE_TAG_BYTES, MAX_LOCALE_ID_BYTES, MAX_LOGICAL_DIM_PX,
+    MAX_LOGO_BYTES, MAX_MESSAGES, MAX_MINUS_CHARS, MAX_OS_SCALE_FACTOR, MAX_PHYSICAL_DIM_PX, MAX_SCRIPT_FONTS_BYTES,
+    MIN_LANGUAGE_TAG_BYTES, MIN_OS_SCALE_FACTOR, MOTION_FEEDBACK_PRESS, MOTION_FEEDBACK_TOAST, MOTION_PANEL_CLOSE,
+    MOTION_PANEL_OPEN, SCRIPT_FONTS_FORMAT_ID,
 };
 pub use viewport::{
     sample_scene_digest, CameraInputTarget, CameraState, ExternalViewportSurface, FidRenderViewport,
