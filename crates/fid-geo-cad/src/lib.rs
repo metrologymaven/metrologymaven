@@ -60,6 +60,12 @@
 //! order; otherwise a typed `NotRecognised` with the best deviation, never an approximate
 //! primitive. Analytic geometry returns DIRECT's result unchanged.
 //!
+//! Implemented leaf: `GEO.CAD.NOMINAL.MERGE` (see [`nominal::merge`]): [`propose_merges`],
+//! elements of one kind and material side whose placements and sizes agree within a length and an
+//! angle tolerance grouped greedily in ascending source ID, each group of two or more proposed as
+//! one element with the lowest-ID member's parameters, the hull of the extents and every source;
+//! independent of input order, every tie and measure reported, nothing applied.
+//!
 //! The commands (`GEO.CAD.TOPO.CMD`) are another leaf.
 
 pub mod assy;
@@ -74,9 +80,10 @@ pub use assy::{
     ASSY_NAMESPACE, MAX_INSTANCE_ENTITIES, MAX_PATH_DEPTH,
 };
 pub use nominal::{
-    map_edge, map_face, map_vertex, recognise_edge, recognise_face, CandidateTrial, DirectError, DirectResult, Extent,
-    Material, Method, NominalElement, NominalKind, NominalParams, RecogError, RecogParams, RecogReport, Recogniser,
-    Recognition, SampleRef, Skip, TieNote, Trial, TubeChoice, UnsupportedKind,
+    map_edge, map_face, map_vertex, propose_merges, recognise_edge, recognise_face, CandidateTrial, DirectError,
+    DirectResult, Extent, GroupTie, Material, MemberCheck, MergeError, MergeParams, MergeProposal, MergeReport, Method,
+    NominalElement, NominalKind, NominalParams, RecogError, RecogParams, RecogReport, Recogniser, Recognition,
+    SampleRef, Skip, TieNote, Trial, TubeChoice, UnsupportedKind,
 };
 pub use tess::{
     mesh_face, sample_curve, tessellate_edges, CoedgeUv, CurveSamples, EdgeReport, EdgeSamples, EdgeTess,
