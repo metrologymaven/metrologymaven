@@ -18,6 +18,7 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-shell-ci, fid-shell]
+built_pr: 746
 updated: 2026-12-07
 ---
 
