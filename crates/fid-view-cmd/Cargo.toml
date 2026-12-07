@@ -1,6 +1,6 @@
 [package]
 name = "fid-view-cmd"
-description = "View and render registry commands (spec node VIZ.RENDER.FRAME.TIER: view.get_render_info@1)"
+description = "View, render, and shell theme registry commands, settings declarations, and status-palette guard adapters (spec nodes VIZ.RENDER.FRAME.TIER, VIZ.SHELL.THEME.TOKENS)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,18 +8,27 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# Viewer layer: declares view.* commands (fid-registry, model) and bus handlers (fid-bus, engine)
-# over fid-render (viewer). No windowing or UI-toolkit dependency (C2).
+# Viewer layer (non-surface): declares view.* commands (fid-registry, model), viz.shell.theme
+# settings (fid-store, model; storage_writers door), bus handlers (fid-bus, engine), and
+# VIZ.OVERLAY.STATUS guard adapter over fid-overlay + fid-shell (viewer, acyclic). No windowing
+# or UI-toolkit dependency (C2).
 [dependencies]
 fid-bus = { path = "../fid-bus" }
 fid-canon = { path = "../fid-canon" }
+fid-overlay = { path = "../fid-overlay" }
 fid-registry = { path = "../fid-registry" }
 fid-render = { path = "../fid-render" }
+fid-shell = { path = "../fid-shell" }
+fid-store = { path = "../fid-store" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
+fid-bus-api = { path = "../fid-bus-api" }
 fid-journal = { path = "../fid-journal" }
+fid-registry-build = { path = "../fid-registry-build" }
+fid-surface = { path = "../fid-surface" }
+fid-uuid = { path = "../fid-uuid" }
 wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
 
 [lints]

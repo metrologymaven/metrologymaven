@@ -172,31 +172,41 @@ impl DockArea {
     }
 }
 
-/// Semantic style token slots (`VIZ.SHELL.THEME.TOKENS` REQ-001).
+/// Semantic style token slots (`VIZ.SHELL.THEME.TOKENS` REQ-001, all 29 `sem.*` color roles).
 ///
 /// Panels reference these slots exclusively; concrete sRGB values are resolved strictly inside
 /// [`crate::theme::map`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UiStyleToken {
-    SurfaceBase,
-    SurfaceRaised,
-    SurfaceSunken,
-    SurfaceInverse,
-    TextPrimary,
-    TextSecondary,
-    TextMuted,
-    TextInverse,
-    TextValueMeasured,
-    StatusConforms,
-    StatusNonconforms,
-    StatusStale,
-    StatusNotEvaluated,
-    BrandAccent,
-    BrandOnAccent,
-    BrandSubtle,
+    AgentAccent,
+    AgentSurface,
+    AgentText,
     BorderStrong,
     BorderSubtle,
+    BorderValueClaimed,
+    BrandAccent,
+    BrandAccentHover,
+    BrandOnAccent,
+    BrandSubtle,
     FocusRing,
+    StatusConforms,
+    StatusIndeterminate,
+    StatusNonconforms,
+    StatusNotDecidable,
+    StatusNotEvaluated,
+    StatusStale,
+    SurfaceBase,
+    SurfaceInverse,
+    SurfaceRaised,
+    SurfaceSunken,
+    SurfaceValueClaimed,
+    TextInverse,
+    TextLink,
+    TextMuted,
+    TextPrimary,
+    TextSecondary,
+    TextValueClaimed,
+    TextValueMeasured,
 }
 
 /// AccessKit-aligned semantic UI roles, including all 6 `REQUIRED_A11Y_ROLES`

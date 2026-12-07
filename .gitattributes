@@ -250,3 +250,6 @@ fixtures/aln/datum/sys/fixt/** -text
 # compared byte for byte; never convert line endings.
 fixtures/projects/min.fid/** -text
 fixtures/viz/dock-host/** -text
+# VIZ.SHELL.THEME.TOKENS fixtures: canonical JSON, synthetic packages, skins and PNG/SVG logos
+# compared byte for byte by make_fixtures.py --check; never convert line endings.
+fixtures/viz/theme/** -text

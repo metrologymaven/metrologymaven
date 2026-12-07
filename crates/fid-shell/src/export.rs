@@ -423,12 +423,12 @@ fn render_shell_frame(
 ) -> Result<(RgbaCanvas, CapturedFrame), ShellError> {
     let scale = f32::from(scale_pct) / 100.0;
     let kiosk = tokens.id.is_kiosk();
-    let font_px = (14.0 * scale).round().max(10.0);
+    let font_px = (tokens.body_font_size_px() * scale).round().max(10.0);
     let adv = f64::from(tabular_advance_px(font_px));
     let glyph_h = f64::from(font_px).round().max(10.0);
     let btn_h = f64::from(tokens.effective_target_min_px(scale_pct)).max(glyph_h + 14.0).ceil();
-    let pad = f64::from((12.0 * scale).round().max(8.0));
-    let gap = f64::from((8.0 * scale).round().max(6.0));
+    let pad = f64::from((tokens.space_inset_md_px() * scale).round().max(8.0));
+    let gap = f64::from((tokens.space_gap_sm_px() * scale).round().max(6.0));
     let row_h = (glyph_h + 12.0).ceil().max(26.0);
     let hdr_h = (glyph_h + 12.0).ceil().max(26.0);
 

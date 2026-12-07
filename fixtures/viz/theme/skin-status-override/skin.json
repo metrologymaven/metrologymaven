@@ -1,0 +1,7 @@
+{
+  "format": "fid-shell-skin@1",
+  "name": "status-override-fixture",
+  "tokens": {
+    "sem.status.nonconforms": "#004b61"
+  }
+}

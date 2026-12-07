@@ -18,7 +18,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell, fid-view-cmd]
+updated: 2026-12-07
 ---
 
 # VIZ.SHELL.THEME.TOKENS: Runtime token model, theme switching and skin validation

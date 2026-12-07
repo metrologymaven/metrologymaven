@@ -25,7 +25,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 enum TargetKind {
     /// Reading optional chained `#[...]` outer attributes and visibility/item modifiers
     /// (`pub`, `pub(...)`, `default`, `async`, `unsafe`, `auto`, `extern`, `const`, `union`,
-    /// `macro_rules`) before seeing the decisive target token.
+    /// `macro_rules`, `fn`) before seeing the decisive target token.
     Prefix {
         after_hash: bool,
         after_pub: bool,
@@ -33,9 +33,10 @@ enum TargetKind {
         saw_extern: bool,
         saw_union: bool,
         saw_macro_rules: bool,
+        saw_fn: bool,
     },
     /// Item that terminates either with a balanced `{ ... }` body or a depth-0 `;`
-    /// (`mod`, `fn`, `struct`, `enum`, `union`, `trait`, `impl`, `const fn`, `macro_rules!`).
+    /// (`mod`, `fn <ident>`, `struct`, `enum`, `union`, `trait`, `impl`, `const fn <ident>`, `macro_rules!`).
     BraceOrSemicolon,
     /// Item or statement that terminates at a depth-0 `;`, tracking nested `{ ... }`
     /// initializers/use-trees (`const` non-`fn`, `static`, `type`, `use`, `let`, `extern crate`).
@@ -54,6 +55,7 @@ impl TargetKind {
             saw_extern: false,
             saw_union: false,
             saw_macro_rules: false,
+            saw_fn: false,
         }
     }
 }
@@ -169,9 +171,8 @@ fn match_char_literal_end(raw: &str, i: usize) -> Option<usize> {
                 return None;
             }
             let mut j = i + 4;
-            let limit = (i + 16).min(bytes.len());
             let mut hex_digits = 0usize;
-            while j < limit {
+            while j < bytes.len() {
                 let b = bytes[j];
                 if b == b'}' {
                     let close = j + 1;
@@ -237,22 +238,77 @@ fn scan_ident_end(raw: &str, i: usize) -> Option<usize> {
     Some(end)
 }
 
+fn is_strict_rust_keyword(ident: &str) -> bool {
+    matches!(
+        ident,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "Self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+    )
+}
+
 fn classify_prefix_ident(
     ident: &str,
     saw_const: bool,
     saw_extern: bool,
     saw_union: bool,
     saw_macro_rules: bool,
+    saw_fn: bool,
 ) -> TargetKind {
-    if saw_union {
+    if saw_fn {
         return TargetKind::BraceOrSemicolon;
+    }
+    if saw_union {
+        return if is_strict_rust_keyword(ident) { TargetKind::NonItem } else { TargetKind::BraceOrSemicolon };
     }
     if saw_macro_rules {
         return TargetKind::NonItem;
     }
     if saw_const {
         return match ident {
-            "fn" => TargetKind::BraceOrSemicolon,
+            "fn" => TargetKind::Prefix {
+                after_hash: false,
+                after_pub: false,
+                saw_const: false,
+                saw_extern: false,
+                saw_union: false,
+                saw_macro_rules: false,
+                saw_fn: true,
+            },
             "unsafe" => TargetKind::Prefix {
                 after_hash: false,
                 after_pub: false,
@@ -260,6 +316,7 @@ fn classify_prefix_ident(
                 saw_extern: false,
                 saw_union: false,
                 saw_macro_rules: false,
+                saw_fn: false,
             },
             "extern" => TargetKind::Prefix {
                 after_hash: false,
@@ -268,13 +325,22 @@ fn classify_prefix_ident(
                 saw_extern: true,
                 saw_union: false,
                 saw_macro_rules: false,
+                saw_fn: false,
             },
             _ => TargetKind::Semicolon,
         };
     }
     if saw_extern {
         return match ident {
-            "fn" => TargetKind::BraceOrSemicolon,
+            "fn" => TargetKind::Prefix {
+                after_hash: false,
+                after_pub: false,
+                saw_const: false,
+                saw_extern: false,
+                saw_union: false,
+                saw_macro_rules: false,
+                saw_fn: true,
+            },
             "crate" => TargetKind::Semicolon,
             _ => TargetKind::NonItem,
         };
@@ -287,6 +353,7 @@ fn classify_prefix_ident(
             saw_extern: false,
             saw_union: false,
             saw_macro_rules: false,
+            saw_fn: false,
         },
         "default" | "async" | "unsafe" | "auto" => TargetKind::prefix(),
         "extern" => TargetKind::Prefix {
@@ -296,6 +363,7 @@ fn classify_prefix_ident(
             saw_extern: true,
             saw_union: false,
             saw_macro_rules: false,
+            saw_fn: false,
         },
         "const" => TargetKind::Prefix {
             after_hash: false,
@@ -304,6 +372,7 @@ fn classify_prefix_ident(
             saw_extern: false,
             saw_union: false,
             saw_macro_rules: false,
+            saw_fn: false,
         },
         "union" => TargetKind::Prefix {
             after_hash: false,
@@ -312,6 +381,7 @@ fn classify_prefix_ident(
             saw_extern: false,
             saw_union: true,
             saw_macro_rules: false,
+            saw_fn: false,
         },
         "macro_rules" => TargetKind::Prefix {
             after_hash: false,
@@ -320,8 +390,18 @@ fn classify_prefix_ident(
             saw_extern: false,
             saw_union: false,
             saw_macro_rules: true,
+            saw_fn: false,
         },
-        "mod" | "fn" | "struct" | "enum" | "trait" | "impl" => TargetKind::BraceOrSemicolon,
+        "fn" => TargetKind::Prefix {
+            after_hash: false,
+            after_pub: false,
+            saw_const: false,
+            saw_extern: false,
+            saw_union: false,
+            saw_macro_rules: false,
+            saw_fn: true,
+        },
+        "mod" | "struct" | "enum" | "trait" | "impl" => TargetKind::BraceOrSemicolon,
         "static" | "type" | "use" | "let" => TargetKind::Semicolon,
         _ => TargetKind::NonItem,
     }
@@ -431,6 +511,7 @@ fn production_source(raw: &str) -> String {
                             saw_extern: false,
                             saw_union: false,
                             saw_macro_rules: false,
+                            saw_fn: false,
                         }
                     } else {
                         TargetKind::NonItem
@@ -465,6 +546,7 @@ fn production_source(raw: &str) -> String {
                             saw_extern: false,
                             saw_union: false,
                             saw_macro_rules: false,
+                            saw_fn: false,
                         }
                     } else {
                         TargetKind::NonItem
@@ -524,7 +606,7 @@ fn production_source(raw: &str) -> String {
 
         // 7. Regular code token: advance by identifier (when classifying prefix) or one UTF-8 scalar.
         if let SkipState::AwaitingItem {
-            kind: TargetKind::Prefix { saw_const, saw_extern, saw_union, saw_macro_rules, .. },
+            kind: TargetKind::Prefix { saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn, .. },
             brace_depth: 0,
             bracket_depth: 0,
             paren_depth: 0,
@@ -532,7 +614,7 @@ fn production_source(raw: &str) -> String {
         {
             if let Some(ident_end) = scan_ident_end(raw, i) {
                 let ident = &raw[i..ident_end];
-                let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules);
+                let next_kind = classify_prefix_ident(ident, saw_const, saw_extern, saw_union, saw_macro_rules, saw_fn);
                 skip = SkipState::AwaitingItem { kind: next_kind, brace_depth: 0, bracket_depth: 0, paren_depth: 0 };
                 i = ident_end;
                 continue;
@@ -570,8 +652,8 @@ fn production_source(raw: &str) -> String {
                     }
                     '(' => {
                         if at_depth_zero {
-                            if let TargetKind::Prefix { after_pub, .. } = kind {
-                                kind = if after_pub { TargetKind::prefix() } else { TargetKind::NonItem };
+                            if let TargetKind::Prefix { after_pub, saw_fn, .. } = kind {
+                                kind = if after_pub && !saw_fn { TargetKind::prefix() } else { TargetKind::NonItem };
                             }
                         }
                         paren_depth += 1;
@@ -631,6 +713,7 @@ fn production_source(raw: &str) -> String {
                             saw_extern: false,
                             saw_union: false,
                             saw_macro_rules: false,
+                            saw_fn: false,
                         };
                     }
                     '!' if at_depth_zero && matches!(kind, TargetKind::Prefix { saw_macro_rules: true, .. }) => {
@@ -686,18 +769,14 @@ fn contains_hex_color_literal(line: &str) -> bool {
 }
 
 fn contains_ident_pattern(line: &str, pat: &str) -> bool {
-    let bytes = line.as_bytes();
     let mut start = 0usize;
     while let Some(rel) = line[start..].find(pat) {
         let idx = start + rel;
-        let preceded_by_ident = idx > 0 && {
-            let prev = bytes[idx - 1];
-            prev.is_ascii_alphanumeric() || prev == b'_'
-        };
-        if !preceded_by_ident {
+        if !is_ident_char_before(line, idx) {
             return true;
         }
-        start = idx + 1;
+        let step = line[idx..].chars().next().map_or(1, char::len_utf8);
+        start = idx + step;
     }
     false
 }
@@ -707,7 +786,8 @@ fn is_ident_char_before(s: &str, idx: usize) -> bool {
 }
 
 /// Scans across the stripped production source buffer (including across newlines and whitespace)
-/// for word-bounded `Rgb8 {`, `Rgba {`, and `Color32 :: from_rgb` constructor patterns while
+/// for word-bounded `Rgb8 {`, `Rgba {`, `Color32 :: from_rgb*` / `from_rgba*`, and
+/// `Duration :: from_{millis,secs,secs_f32,secs_f64,micros,nanos}` constructor patterns while
 /// preserving exact 1-based line numbers.
 fn scan_constructor_patterns(prod: &str, out: &mut Vec<(usize, String)>) {
     let bytes = prod.as_bytes();
@@ -740,8 +820,31 @@ fn scan_constructor_patterns(prod: &str, out: &mut Vec<(usize, String)>) {
                 let after_ident = skip_ws(i + 7);
                 if bytes.get(after_ident..).is_some_and(|s| s.starts_with(b"::")) {
                     let after_colons = skip_ws(after_ident + 2);
-                    if bytes.get(after_colons..).is_some_and(|s| s.starts_with(b"from_rgb")) {
+                    if bytes.get(after_colons..).is_some_and(|s| s.starts_with(b"from_rgba")) {
+                        out.push((line_no, "forbidden literal style token `Color32::from_rgba*`".to_string()));
+                    } else if bytes.get(after_colons..).is_some_and(|s| s.starts_with(b"from_rgb")) {
                         out.push((line_no, "forbidden literal style token `Color32::from_rgb`".to_string()));
+                    }
+                }
+            } else if rest.starts_with(b"Duration") {
+                let after_ident = skip_ws(i + 8);
+                if bytes.get(after_ident..).is_some_and(|s| s.starts_with(b"::")) {
+                    let after_colons = skip_ws(after_ident + 2);
+                    let duration_methods: [&[u8]; 6] = [
+                        b"from_millis",
+                        b"from_secs_f32",
+                        b"from_secs_f64",
+                        b"from_secs",
+                        b"from_micros",
+                        b"from_nanos",
+                    ];
+                    if let Some(matched) = duration_methods.iter().find(|m| {
+                        bytes.get(after_colons..).is_some_and(|s| {
+                            s.starts_with(m) && !s.get(m.len()).is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_')
+                        })
+                    }) {
+                        let name = std::str::from_utf8(matched).unwrap_or("from_*");
+                        out.push((line_no, format!("forbidden literal motion token `Duration::{name}`")));
                     }
                 }
             }
@@ -1323,4 +1426,77 @@ pub fn also_clean_color32() {
         clean_hits.is_empty(),
         "word-bounded constructor check must not falsely flag SoftwareRgba/MyRgb8/MyColor32, got {clean_hits:?}"
     );
+}
+
+#[test]
+fn ac5_exact_line_reporting_duration_literals_and_wave3_hardening_nits() {
+    // Explicit VIZ.SHELL.THEME.TOKENS AC-5 negative test: `Color32::from_rgb(255,0,0)` on line 3.
+    let ac5_bad = "pub fn demo_panel() {\n    let _ok = 1;\n    let _bad = Color32::from_rgb(255,0,0);\n}\n";
+    let ac5_hits = scan_source_for_violations(ac5_bad);
+    assert_eq!(ac5_hits.len(), 1, "AC-5 must detect Color32::from_rgb(255,0,0), got {ac5_hits:?}");
+    assert_eq!(ac5_hits[0].0, 3, "AC-5 must name exact line 3, got {ac5_hits:?}");
+
+    // Extended color & motion literals (`REQ-VIZ.SHELL.THEME.TOKENS-001`): `Color32::from_rgba*` and `Duration::from_*`.
+    let ext_bad = r##"use std::time::Duration;
+pub fn bad_styles() {
+    let _c = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
+    let _d1 = Duration::from_millis(150);
+    let _d2 = Duration :: from_secs(2);
+    let _d3 = Duration::from_secs_f32(0.2);
+}
+"##;
+    let ext_hits = scan_source_for_violations(ext_bad);
+    let ext_lines: Vec<usize> = ext_hits.iter().map(|(l, _)| *l).collect();
+    assert_eq!(ext_lines, vec![3, 4, 5, 6], "expected Color32::from_rgba* & Duration::from_* hits, got {ext_hits:?}");
+
+    // Wave-3 nit 1: underscore-padded unicode char escape `'\u{27__________}'` must NOT desync lexer.
+    let nit1 = "pub fn f() -> &'static str {\n    let _c = '\\u{27__________}';\n    \"#ff0000\"\n}\n";
+    let nit1_hits = scan_source_for_violations(nit1);
+    assert_eq!(nit1_hits.len(), 1, "nit 1 failed: {nit1_hits:?}");
+    assert_eq!(nit1_hits[0].0, 3, "nit 1 line mismatch: {nit1_hits:?}");
+
+    // Wave-3 nit 2: `#[cfg(test)] union if ... => ...` match-arm guard must NOT swallow sibling arms.
+    let nit2 = r##"pub fn match_arm_union(union: bool) -> &'static str {
+    match union {
+        #[cfg(test)]
+        union if union => "#00ff00",
+        _ => "#ff0000",
+    }
+}
+"##;
+    let nit2_hits = scan_source_for_violations(nit2);
+    assert_eq!(nit2_hits.len(), 1, "nit 2 failed: {nit2_hits:?}");
+    assert_eq!(nit2_hits[0].0, 5, "nit 2 must detect sibling arm on line 5: {nit2_hits:?}");
+
+    // Wave-3 nit 3: tuple-struct `#[cfg(test)] pub fn()` pointer field must NOT swallow next field or prod fn.
+    let nit3 = r##"pub struct S(
+    #[cfg(test)] pub fn(),
+    pub &'static str,
+);
+pub fn after_tuple() -> &'static str {
+    "#ff0000"
+}
+"##;
+    let nit3_hits = scan_source_for_violations(nit3);
+    assert_eq!(nit3_hits.len(), 1, "nit 3 failed: {nit3_hits:?}");
+    assert_eq!(nit3_hits[0].0, 6, "nit 3 must detect production code on line 6: {nit3_hits:?}");
+
+    // Also verify `#[cfg(test)] pub fn real_test_fn() { "#00ff00" }` is STILL skipped cleanly!
+    let nit3_fn_item = r##"#[cfg(test)]
+pub fn helper_fn() -> &'static str {
+    "#00ff00"
+}
+pub fn prod_fn() -> &'static str {
+    "#ff0000"
+}
+"##;
+    let nit3_fn_hits = scan_source_for_violations(nit3_fn_item);
+    assert_eq!(nit3_fn_hits.len(), 1, "nit 3 fn item check failed: {nit3_fn_hits:?}");
+    assert_eq!(nit3_fn_hits[0].0, 6);
+
+    // Wave-3 nit 4: multi-byte UTF-8 before identifier pattern in `contains_ident_pattern` must not panic
+    // and must respect Unicode identifier boundaries (`αRgb8` is one identifier, `α Rgb8` is separate).
+    assert!(!contains_ident_pattern("let x = αRgb8 { r: 1 };", "Rgb8 {"));
+    assert!(contains_ident_pattern("let x = α /* */ + Rgb8 { r: 1 };", "Rgb8 {"));
+    assert!(contains_ident_pattern("let x = \"−\" ; Rgb8 { r: 1 }", "Rgb8 {"));
 }

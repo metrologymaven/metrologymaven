@@ -1,19 +1,19 @@
-//! Shipped design-token loader and style-mapping module (`design/tokens/*` via `fid-canon`).
+//! Shipped design-token mapping module and single toolkit-visuals boundary
+//! (`VIZ.SHELL.THEME.TOKENS` REQ-001, AC-5).
 //!
-//! This is the **single** module in `crates/fid-shell/src/` allowed to construct concrete `Rgb8`,
-//! [`PanelStyle`], [`ViewportPalette`], or [`StatusCvdPairSpec`] values (`VIZ.SHELL.THEME.TOKENS`
-//! AC-5 day-1 isolation). Zero hardcoded theme hexes appear here: every color, target-size
-//! minimum, status color, and `P-NOCOLOR` cue is loaded directly from `design/tokens/`.
+//! This is the **only** module in `crates/fid-shell/src/` permitted to construct concrete [`Rgb8`],
+//! [`Rgba`], [`PanelStyle`], [`ViewportPalette`], [`ToolkitVisuals`], or [`StatusCvdPairSpec`]
+//! values from loaded design tokens. Zero hardcoded theme hexes, pixel sizes, or durations appear
+//! here: every color, spacing, size, typography, motion, elevation, and status cue is loaded from
+//! a `fid-design-package@1` directory or the compile-time embedded `design/tokens/**` JSON files.
 
-use crate::error::ShellError;
+use crate::error::{ShellError, ThemeTokenError};
 use crate::panel::UiStyleToken;
+use crate::theme::tokens::TokenPackage;
 use fid_canon::CValue;
 use std::collections::BTreeMap;
-use std::fs;
+use std::fmt;
 use std::path::Path;
-
-const MAX_TOKEN_BYTES: usize = 4 * 1024 * 1024;
-const MAX_TOKEN_DEPTH: usize = 32;
 
 /// Minimum hit target enforced by `fid-northstar audit-ui` on desktop themes (`light`/`dark`/`hc`).
 pub const DESKTOP_MIN_TARGET_PX: f32 = 24.0;
@@ -21,7 +21,7 @@ pub const DESKTOP_MIN_TARGET_PX: f32 = 24.0;
 pub const FLOOR_MIN_TARGET_PX: f32 = 44.0;
 
 /// The four Metrology Maven themes (`UX.TOKENS.COLOR`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ThemeId {
     Light,
     Dark,
@@ -33,7 +33,7 @@ impl ThemeId {
     /// All four themes in canonical order.
     pub const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::Hc, Self::Floor];
 
-    /// Canonical theme string accepted by `fid-northstar audit-ui` and `design/tokens/themes/`.
+    /// Canonical short theme string accepted by `fid-northstar audit-ui` and `design/tokens/themes/`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Light => "light",
@@ -43,7 +43,17 @@ impl ThemeId {
         }
     }
 
-    /// Theme JSON filename under `design/tokens/themes/`.
+    /// Canonical setting string used by `viz.shell.theme` (`REQ-VIZ.SHELL.THEME.TOKENS-003`, `AC-1`).
+    pub const fn setting_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::Hc => "high_contrast",
+            Self::Floor => "shop_floor",
+        }
+    }
+
+    /// Theme JSON filename under `tokens/themes/`.
     pub const fn file_name(self) -> &'static str {
         match self {
             Self::Light => "light.json",
@@ -53,14 +63,83 @@ impl ThemeId {
         }
     }
 
+    /// Parses canonical short theme keys (`light`, `dark`, `hc`, `floor`).
+    pub fn parse_short(s: &str) -> Option<Self> {
+        match s {
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            "hc" => Some(Self::Hc),
+            "floor" => Some(Self::Floor),
+            _ => None,
+        }
+    }
+
+    /// Parses concrete `viz.shell.theme` setting values (`light`, `dark`, `high_contrast`, `shop_floor`).
+    pub fn parse_setting_theme(s: &str) -> Option<Self> {
+        match s {
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            "high_contrast" => Some(Self::Hc),
+            "shop_floor" => Some(Self::Floor),
+            _ => None,
+        }
+    }
+
+    /// Parses any supported theme spelling (`light`, `dark`, `hc`, `high_contrast`, `high-contrast`,
+    /// `floor`, `shop_floor`, `shop-floor`).
+    pub fn parse_any(s: &str) -> Option<Self> {
+        match s {
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            "hc" | "high_contrast" | "high-contrast" => Some(Self::Hc),
+            "floor" | "shop_floor" | "shop-floor" => Some(Self::Floor),
+            _ => None,
+        }
+    }
+
     /// Whether this theme requires shop-floor kiosk hit targets (`>= 44 px`).
     pub const fn is_kiosk(self) -> bool {
         matches!(self, Self::Floor)
     }
 }
 
-/// Opaque sRGB 8-bit color resolved strictly from `design/tokens/`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Validated design-system token name matching `fid_design_pkg::is_valid_name`
+/// (`^[a-z][a-z0-9]*(\.[a-z0-9-]+)*$`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TokenName(String);
+
+impl TokenName {
+    /// Validates and constructs a [`TokenName`].
+    pub fn parse(raw: &str) -> Result<Self, ThemeTokenError> {
+        if !fid_design_pkg::is_valid_name(raw) {
+            return Err(ThemeTokenError::PackageInvalid {
+                path: raw.to_string(),
+                detail: format!("invalid token name {raw:?}"),
+            });
+        }
+        Ok(Self(raw.to_string()))
+    }
+
+    /// Borrowed token name string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for TokenName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for TokenName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Opaque sRGB 8-bit color resolved strictly from loaded design tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rgb8 {
     r: u8,
     g: u8,
@@ -106,6 +185,88 @@ impl Rgb8 {
     }
 }
 
+/// 8-bit sRGB + alpha color (`#rrggbb` -> `a = 255`, `#rrggbbaa` -> explicit `a`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Rgba {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+impl Rgba {
+    /// Parses a `#rrggbb` (opaque, `a = 255`) or `#rrggbbaa` hex string.
+    pub fn parse_hex(s: &str) -> Result<Self, ShellError> {
+        let bytes = s.as_bytes();
+        if (bytes.len() != 7 && bytes.len() != 9) || bytes[0] != b'#' {
+            return Err(ShellError::Data(format!("expected #rrggbb or #rrggbbaa hex, got {s:?}")));
+        }
+        let r = parse_hex_byte(bytes[1], bytes[2])?;
+        let g = parse_hex_byte(bytes[3], bytes[4])?;
+        let b = parse_hex_byte(bytes[5], bytes[6])?;
+        let a = if bytes.len() == 9 { parse_hex_byte(bytes[7], bytes[8])? } else { 255 };
+        Ok(Self { r, g, b, a })
+    }
+
+    /// Promotes an opaque [`Rgb8`] to [`Rgba`] with `a = 255`.
+    pub const fn from_rgb8(c: Rgb8) -> Self {
+        Self { r: c.r, g: c.g, b: c.b, a: 255 }
+    }
+
+    /// Returns `Some(Rgb8)` when `self.a == 255`, else `None`.
+    pub const fn to_rgb8_opaque(self) -> Option<Rgb8> {
+        if self.a == 255 {
+            Some(Rgb8 { r: self.r, g: self.g, b: self.b })
+        } else {
+            None
+        }
+    }
+
+    /// Extracts the RGB channels, dropping alpha.
+    pub const fn to_rgb8(self) -> Rgb8 {
+        Rgb8 { r: self.r, g: self.g, b: self.b }
+    }
+
+    /// Red channel (`0..=255`).
+    pub const fn r(self) -> u8 {
+        self.r
+    }
+
+    /// Green channel (`0..=255`).
+    pub const fn g(self) -> u8 {
+        self.g
+    }
+
+    /// Blue channel (`0..=255`).
+    pub const fn b(self) -> u8 {
+        self.b
+    }
+
+    /// Alpha channel (`0..=255`).
+    pub const fn a(self) -> u8 {
+        self.a
+    }
+
+    /// Raw `[r, g, b]` triple.
+    pub const fn rgb_array(self) -> [u8; 3] {
+        [self.r, self.g, self.b]
+    }
+
+    /// Raw `[r, g, b, a]` quadruple.
+    pub const fn rgba_array(self) -> [u8; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+
+    /// Canonical lowercase hex (`#rrggbb` when opaque `a == 255`, else `#rrggbbaa`).
+    pub fn to_hex(self) -> String {
+        if self.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
+        }
+    }
+}
+
 fn parse_hex_nibble(b: u8) -> Result<u8, ShellError> {
     match b {
         b'0'..=b'9' => Ok(b - b'0'),
@@ -117,6 +278,84 @@ fn parse_hex_nibble(b: u8) -> Result<u8, ShellError> {
 
 fn parse_hex_byte(hi: u8, lo: u8) -> Result<u8, ShellError> {
     Ok((parse_hex_nibble(hi)? << 4) | parse_hex_nibble(lo)?)
+}
+
+/// UI spacing density mode (`tokens/density/{comfortable,compact}.json`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DensityMode {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl DensityMode {
+    /// Both density modes in canonical order.
+    pub const ALL: [Self; 2] = [Self::Comfortable, Self::Compact];
+
+    /// Canonical lowercase wire string (`"comfortable"` or `"compact"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Parses `"comfortable"` or `"compact"`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "comfortable" => Some(Self::Comfortable),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+}
+
+/// Resolved typography scale role (`tokens/type.tokens.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeToken {
+    pub font_family: String,
+    pub font_size_px: f32,
+    pub font_weight: u16,
+    pub line_height: f32,
+    pub font_feature_settings: Vec<String>,
+}
+
+impl TypeToken {
+    /// Whether tabular numerals (`"tnum"`) are enabled on this role.
+    pub fn tabular_numerals(&self) -> bool {
+        self.font_feature_settings.iter().any(|f| f == "tnum")
+    }
+}
+
+/// Resolved motion token (`tokens/motion.tokens.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MotionToken {
+    pub duration_ms: u32,
+    pub reduced_duration_ms: u32,
+    pub easing: [f64; 4],
+}
+
+impl MotionToken {
+    /// Effective duration in milliseconds honoring reduced-motion preference (`VIZ.SHELL.THEME.SCALE`).
+    pub const fn effective_duration_ms(&self, reduced: bool) -> u32 {
+        if reduced {
+            self.reduced_duration_ms
+        } else {
+            self.duration_ms
+        }
+    }
+}
+
+/// Resolved elevation level (`tokens/elevation.tokens.json`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElevationToken {
+    pub offset_x_px: f32,
+    pub offset_y_px: f32,
+    pub blur_px: f32,
+    pub spread_px: f32,
+    pub color: Rgba,
+    pub surface_role: Option<String>,
+    pub border_role: Option<String>,
 }
 
 /// Resolved foreground, background, and optional border colors for one UI element.
@@ -138,7 +377,152 @@ pub struct ViewportPalette {
     pub accent_srgb: [u8; 3],
 }
 
-/// Non-color cue loaded from `design/tokens/status.json` (`P-NOCOLOR`).
+/// Single mapped toolkit visual bundle produced from [`ThemeTokens`] (`REQ-VIZ.SHELL.THEME.TOKENS-001`).
+///
+/// Isolates every concrete style projection in `theme::map` so shell widgets, panels, and future
+/// native adapters consume pre-mapped visuals without embedding literal colors, sizes, or timings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolkitVisuals {
+    pub theme: ThemeId,
+    pub density: DensityMode,
+    pub window_surface: PanelStyle,
+    pub raised_panel: PanelStyle,
+    pub sunken_well: PanelStyle,
+    pub primary_button: PanelStyle,
+    pub primary_button_hover: PanelStyle,
+    pub secondary_button: PanelStyle,
+    pub input_default: PanelStyle,
+    pub input_focused: PanelStyle,
+    pub table_header: PanelStyle,
+    pub table_selected_row: PanelStyle,
+    pub value_measured: PanelStyle,
+    pub value_claimed: PanelStyle,
+    pub agent_proposal: PanelStyle,
+    pub status_conforms: PanelStyle,
+    pub status_nonconforms: PanelStyle,
+    pub status_indeterminate: PanelStyle,
+    pub status_not_decidable: PanelStyle,
+    pub status_not_evaluated: PanelStyle,
+    pub status_stale: PanelStyle,
+    pub focus_ring: Rgba,
+    pub link_text: Rgba,
+    pub viewport_palette: ViewportPalette,
+    pub body_font_size_px: f32,
+    pub space_inset_md_px: f32,
+    pub space_gap_sm_px: f32,
+    pub target_min_px: f32,
+}
+
+/// Maps resolved [`ThemeTokens`] into concrete toolkit-neutral [`ToolkitVisuals`] inside the single
+/// style-mapping boundary (`REQ-VIZ.SHELL.THEME.TOKENS-001`).
+pub fn to_toolkit_visuals(tokens: &ThemeTokens) -> ToolkitVisuals {
+    let comp_or =
+        |comp_key: &str, fallback: Rgb8| -> Rgb8 { tokens.color.get(comp_key).map_or(fallback, |c| c.to_rgb8()) };
+    ToolkitVisuals {
+        theme: tokens.id,
+        density: tokens.density,
+        window_surface: tokens.resolve_style(UiStyleToken::TextPrimary, UiStyleToken::SurfaceBase, None),
+        raised_panel: tokens.resolve_style(
+            UiStyleToken::TextPrimary,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        sunken_well: tokens.resolve_style(
+            UiStyleToken::TextSecondary,
+            UiStyleToken::SurfaceSunken,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        primary_button: PanelStyle {
+            fg: comp_or("comp.button.fg.primary", tokens.brand_on_accent),
+            bg: comp_or("comp.button.bg.primary", tokens.brand_accent),
+            border: Some(comp_or("comp.button.bg.primary", tokens.brand_accent)),
+        },
+        primary_button_hover: PanelStyle {
+            fg: comp_or("comp.button.fg.primary", tokens.brand_on_accent),
+            bg: comp_or("comp.button.bg.primary-hover", tokens.brand_accent_hover),
+            border: Some(comp_or("comp.button.bg.primary-hover", tokens.brand_accent_hover)),
+        },
+        secondary_button: PanelStyle {
+            fg: comp_or("comp.button.fg.secondary", tokens.text_primary),
+            bg: tokens.surface_base,
+            border: Some(comp_or("comp.button.border.secondary", tokens.border_strong)),
+        },
+        input_default: PanelStyle {
+            fg: comp_or("comp.input.fg.default", tokens.text_primary),
+            bg: comp_or("comp.input.bg.default", tokens.surface_base),
+            border: Some(comp_or("comp.input.border.default", tokens.border_strong)),
+        },
+        input_focused: PanelStyle {
+            fg: comp_or("comp.input.fg.default", tokens.text_primary),
+            bg: comp_or("comp.input.bg.default", tokens.surface_base),
+            border: Some(comp_or("comp.input.border.focus", tokens.focus_ring)),
+        },
+        table_header: PanelStyle {
+            fg: comp_or("comp.table.fg.header", tokens.text_secondary),
+            bg: comp_or("comp.table.bg.header", tokens.surface_sunken),
+            border: Some(comp_or("comp.table.border.row", tokens.border_subtle)),
+        },
+        table_selected_row: PanelStyle {
+            fg: tokens.text_primary,
+            bg: comp_or("comp.table.bg.selected", tokens.brand_subtle),
+            border: Some(comp_or("comp.table.border.row", tokens.border_subtle)),
+        },
+        value_measured: PanelStyle {
+            fg: comp_or("comp.value.fg.measured", tokens.text_value_measured),
+            bg: tokens.surface_raised,
+            border: Some(tokens.border_subtle),
+        },
+        value_claimed: PanelStyle {
+            fg: comp_or("comp.value.fg.claimed", tokens.text_value_claimed),
+            bg: comp_or("comp.value.bg.claimed", tokens.surface_value_claimed),
+            border: Some(comp_or("comp.value.border.claimed", tokens.border_value_claimed)),
+        },
+        agent_proposal: tokens.resolve_style(
+            UiStyleToken::AgentText,
+            UiStyleToken::AgentSurface,
+            Some(UiStyleToken::AgentAccent),
+        ),
+        status_conforms: tokens.resolve_style(
+            UiStyleToken::StatusConforms,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        status_nonconforms: tokens.resolve_style(
+            UiStyleToken::StatusNonconforms,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        status_indeterminate: tokens.resolve_style(
+            UiStyleToken::StatusIndeterminate,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        status_not_decidable: tokens.resolve_style(
+            UiStyleToken::StatusNotDecidable,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        status_not_evaluated: tokens.resolve_style(
+            UiStyleToken::StatusNotEvaluated,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        status_stale: tokens.resolve_style(
+            UiStyleToken::StatusStale,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        ),
+        focus_ring: Rgba::from_rgb8(tokens.focus_ring),
+        link_text: Rgba::from_rgb8(tokens.text_link),
+        viewport_palette: tokens.viewport_palette(),
+        body_font_size_px: tokens.body_font_size_px(),
+        space_inset_md_px: tokens.space_inset_md_px(),
+        space_gap_sm_px: tokens.space_gap_sm_px(),
+        target_min_px: tokens.target_min_px,
+    }
+}
+
+/// Non-color cue loaded from `tokens/status.json` (`P-NOCOLOR`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusCue {
     pub key: String,
@@ -162,57 +546,97 @@ pub struct StatusCvdPairSpec {
     pub min_delta_e: f64,
 }
 
-/// Resolved semantic color palette and ergonomics tokens for one theme.
+/// Resolved semantic color palette, component colors, spacing, sizes, typography, motion, and
+/// elevation tokens for one active theme and density (`VIZ.SHELL.THEME.TOKENS`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThemeTokens {
     pub id: ThemeId,
+    pub density: DensityMode,
+    pub agent_accent: Rgb8,
+    pub agent_surface: Rgb8,
+    pub agent_text: Rgb8,
     pub surface_base: Rgb8,
     pub surface_raised: Rgb8,
     pub surface_sunken: Rgb8,
     pub surface_inverse: Rgb8,
+    pub surface_value_claimed: Rgb8,
     pub text_primary: Rgb8,
     pub text_secondary: Rgb8,
     pub text_muted: Rgb8,
     pub text_inverse: Rgb8,
+    pub text_link: Rgb8,
+    pub text_value_claimed: Rgb8,
     pub text_value_measured: Rgb8,
     pub status_conforms: Rgb8,
+    pub status_indeterminate: Rgb8,
     pub status_nonconforms: Rgb8,
+    pub status_not_decidable: Rgb8,
     pub status_stale: Rgb8,
     pub status_not_evaluated: Rgb8,
     pub brand_accent: Rgb8,
+    pub brand_accent_hover: Rgb8,
     pub brand_on_accent: Rgb8,
     pub brand_subtle: Rgb8,
     pub focus_ring: Rgb8,
     pub border_strong: Rgb8,
     pub border_subtle: Rgb8,
+    pub border_value_claimed: Rgb8,
     pub target_min_px: f32,
+    /// Legacy opaque semantic color map retained for M14a compatibility.
     pub all_bindings: BTreeMap<String, Rgb8>,
+    /// All resolved semantic (`sem.*`) and component (`comp.*`) color tokens.
+    pub color: BTreeMap<String, Rgba>,
+    /// All resolved spacing tokens (`prim.space.*` and `sem.space.*` for active density) in logical px.
+    pub space: BTreeMap<String, f32>,
+    /// All resolved size tokens (`size.target.min`, etc.) in logical px for active theme & density.
+    pub size: BTreeMap<String, f32>,
+    /// All resolved typography roles (`type.<role>`, stripped of trailing `.<theme>`).
+    pub type_scale: BTreeMap<String, TypeToken>,
+    /// All resolved motion groups (`motion.<group>.<name>`).
+    pub motion: BTreeMap<String, MotionToken>,
+    /// All resolved elevation levels (`elev.<n>`).
+    pub elevation: BTreeMap<String, ElevationToken>,
 }
 
 impl ThemeTokens {
-    /// Resolves a semantic [`UiStyleToken`] slot to its loaded sRGB color.
+    /// Resolves any of the 29 semantic [`UiStyleToken`] slots to its loaded sRGB color.
     pub const fn color_of(&self, token: UiStyleToken) -> Rgb8 {
         match token {
-            UiStyleToken::SurfaceBase => self.surface_base,
-            UiStyleToken::SurfaceRaised => self.surface_raised,
-            UiStyleToken::SurfaceSunken => self.surface_sunken,
-            UiStyleToken::SurfaceInverse => self.surface_inverse,
-            UiStyleToken::TextPrimary => self.text_primary,
-            UiStyleToken::TextSecondary => self.text_secondary,
-            UiStyleToken::TextMuted => self.text_muted,
-            UiStyleToken::TextInverse => self.text_inverse,
-            UiStyleToken::TextValueMeasured => self.text_value_measured,
-            UiStyleToken::StatusConforms => self.status_conforms,
-            UiStyleToken::StatusNonconforms => self.status_nonconforms,
-            UiStyleToken::StatusStale => self.status_stale,
-            UiStyleToken::StatusNotEvaluated => self.status_not_evaluated,
-            UiStyleToken::BrandAccent => self.brand_accent,
-            UiStyleToken::BrandOnAccent => self.brand_on_accent,
-            UiStyleToken::BrandSubtle => self.brand_subtle,
+            UiStyleToken::AgentAccent => self.agent_accent,
+            UiStyleToken::AgentSurface => self.agent_surface,
+            UiStyleToken::AgentText => self.agent_text,
             UiStyleToken::BorderStrong => self.border_strong,
             UiStyleToken::BorderSubtle => self.border_subtle,
+            UiStyleToken::BorderValueClaimed => self.border_value_claimed,
+            UiStyleToken::BrandAccent => self.brand_accent,
+            UiStyleToken::BrandAccentHover => self.brand_accent_hover,
+            UiStyleToken::BrandOnAccent => self.brand_on_accent,
+            UiStyleToken::BrandSubtle => self.brand_subtle,
             UiStyleToken::FocusRing => self.focus_ring,
+            UiStyleToken::StatusConforms => self.status_conforms,
+            UiStyleToken::StatusIndeterminate => self.status_indeterminate,
+            UiStyleToken::StatusNonconforms => self.status_nonconforms,
+            UiStyleToken::StatusNotDecidable => self.status_not_decidable,
+            UiStyleToken::StatusNotEvaluated => self.status_not_evaluated,
+            UiStyleToken::StatusStale => self.status_stale,
+            UiStyleToken::SurfaceBase => self.surface_base,
+            UiStyleToken::SurfaceInverse => self.surface_inverse,
+            UiStyleToken::SurfaceRaised => self.surface_raised,
+            UiStyleToken::SurfaceSunken => self.surface_sunken,
+            UiStyleToken::SurfaceValueClaimed => self.surface_value_claimed,
+            UiStyleToken::TextInverse => self.text_inverse,
+            UiStyleToken::TextLink => self.text_link,
+            UiStyleToken::TextMuted => self.text_muted,
+            UiStyleToken::TextPrimary => self.text_primary,
+            UiStyleToken::TextSecondary => self.text_secondary,
+            UiStyleToken::TextValueClaimed => self.text_value_claimed,
+            UiStyleToken::TextValueMeasured => self.text_value_measured,
         }
+    }
+
+    /// Looks up any resolved semantic or component color token by dotted name.
+    pub fn rgba_of(&self, name: &str) -> Option<Rgba> {
+        self.color.get(name).copied()
     }
 
     /// Resolves a foreground/background/border token triple into a concrete [`PanelStyle`].
@@ -236,8 +660,33 @@ impl ThemeTokens {
         }
     }
 
+    /// Produces the single mapped [`ToolkitVisuals`] bundle for this theme (`REQ-001`).
+    pub fn to_toolkit_visuals(&self) -> ToolkitVisuals {
+        to_toolkit_visuals(self)
+    }
+
+    /// Body font size in logical pixels loaded from `type.body.<theme>` (`REQ-001`).
+    pub fn body_font_size_px(&self) -> f32 {
+        self.type_scale.get("type.body").or_else(|| self.type_scale.values().next()).map_or(0.0, |t| t.font_size_px)
+    }
+
+    /// Medium inset padding in logical pixels loaded from `sem.space.inset.md` (`REQ-001`).
+    pub fn space_inset_md_px(&self) -> f32 {
+        self.space.get("sem.space.inset.md").copied().unwrap_or(0.0)
+    }
+
+    /// Small control gap in logical pixels loaded from `sem.space.gap.sm` (`REQ-001`).
+    pub fn space_gap_sm_px(&self) -> f32 {
+        self.space.get("sem.space.gap.sm").copied().unwrap_or(0.0)
+    }
+
+    /// Resolved motion duration in milliseconds for `name`, honoring `reduced` motion preference.
+    pub fn motion_duration_ms(&self, name: &str, reduced: bool) -> Option<u32> {
+        self.motion.get(name).map(|m| m.effective_duration_ms(reduced))
+    }
+
     /// Effective minimum interactive hit target at `scale_pct` (`75..=200`), honoring both
-    /// `density/comfortable.json` and `fid-northstar audit-ui`'s kiosk 44 px / desktop 24 px floors.
+    /// `density/*.json` and `fid-northstar audit-ui`'s kiosk 44 px / desktop 24 px floors.
     pub fn effective_target_min_px(&self, scale_pct: u16) -> f32 {
         let scale = f32::from(scale_pct) / 100.0;
         let scaled = (self.target_min_px * scale).round();
@@ -257,6 +706,99 @@ impl ThemeTokens {
     pub const fn text_min_apca_lc(&self) -> f64 {
         75.0
     }
+
+    /// Serializes resolved tokens into deterministic D0 canonical JSON [`CValue`] (`AC-1`).
+    pub fn to_cvalue(&self) -> CValue {
+        let mut color_obj = BTreeMap::new();
+        for (k, v) in &self.color {
+            color_obj.insert(k.clone(), CValue::Str(v.to_hex()));
+        }
+
+        let mut space_obj = BTreeMap::new();
+        for (k, v) in &self.space {
+            space_obj.insert(k.clone(), CValue::Num(f32_to_clean_f64(*v)));
+        }
+
+        let mut size_obj = BTreeMap::new();
+        for (k, v) in &self.size {
+            size_obj.insert(k.clone(), CValue::Num(f32_to_clean_f64(*v)));
+        }
+
+        let mut type_obj = BTreeMap::new();
+        for (k, t) in &self.type_scale {
+            let mut m = BTreeMap::new();
+            m.insert("font_family".to_string(), CValue::Str(t.font_family.clone()));
+            m.insert(
+                "font_feature_settings".to_string(),
+                CValue::Arr(t.font_feature_settings.iter().cloned().map(CValue::Str).collect()),
+            );
+            m.insert("font_size_px".to_string(), CValue::Num(f32_to_clean_f64(t.font_size_px)));
+            m.insert("font_weight".to_string(), CValue::Num(f64::from(t.font_weight)));
+            m.insert("line_height".to_string(), CValue::Num(f32_to_clean_f64(t.line_height)));
+            type_obj.insert(k.clone(), CValue::Obj(m));
+        }
+
+        let mut motion_obj = BTreeMap::new();
+        for (k, mt) in &self.motion {
+            let mut m = BTreeMap::new();
+            m.insert("duration_ms".to_string(), CValue::Num(f64::from(mt.duration_ms)));
+            m.insert(
+                "easing".to_string(),
+                CValue::Arr(mt.easing.iter().map(|&e| CValue::Num(normalize_f64(e))).collect()),
+            );
+            m.insert("reduced_duration_ms".to_string(), CValue::Num(f64::from(mt.reduced_duration_ms)));
+            motion_obj.insert(k.clone(), CValue::Obj(m));
+        }
+
+        let mut elev_obj = BTreeMap::new();
+        for (k, el) in &self.elevation {
+            let mut m = BTreeMap::new();
+            m.insert("blur_px".to_string(), CValue::Num(f32_to_clean_f64(el.blur_px)));
+            if let Some(border) = &el.border_role {
+                m.insert("border_role".to_string(), CValue::Str(border.clone()));
+            }
+            m.insert("color".to_string(), CValue::Str(el.color.to_hex()));
+            m.insert("offset_x_px".to_string(), CValue::Num(f32_to_clean_f64(el.offset_x_px)));
+            m.insert("offset_y_px".to_string(), CValue::Num(f32_to_clean_f64(el.offset_y_px)));
+            m.insert("spread_px".to_string(), CValue::Num(f32_to_clean_f64(el.spread_px)));
+            if let Some(surface) = &el.surface_role {
+                m.insert("surface_role".to_string(), CValue::Str(surface.clone()));
+            }
+            elev_obj.insert(k.clone(), CValue::Obj(m));
+        }
+
+        let mut root = BTreeMap::new();
+        root.insert("color".to_string(), CValue::Obj(color_obj));
+        root.insert("density".to_string(), CValue::Str(self.density.as_str().to_string()));
+        root.insert("elevation".to_string(), CValue::Obj(elev_obj));
+        root.insert("motion".to_string(), CValue::Obj(motion_obj));
+        root.insert("size".to_string(), CValue::Obj(size_obj));
+        root.insert("space".to_string(), CValue::Obj(space_obj));
+        root.insert("theme".to_string(), CValue::Str(self.id.setting_str().to_string()));
+        root.insert("theme_short".to_string(), CValue::Str(self.id.as_str().to_string()));
+        root.insert("type_scale".to_string(), CValue::Obj(type_obj));
+        CValue::Obj(root)
+    }
+
+    /// Serializes resolved tokens as RFC 8785 canonical JSON bytes (`D0`, `AC-1`).
+    pub fn canonical_bytes(&self) -> Result<Vec<u8>, ShellError> {
+        Ok(fid_canon::to_canonical_bytes(&self.to_cvalue())?)
+    }
+}
+
+pub(crate) fn f32_to_clean_f64(v: f32) -> f64 {
+    if v == 0.0 {
+        return 0.0;
+    }
+    format!("{v}").parse::<f64>().unwrap_or_else(|_| f64::from(v))
+}
+
+fn normalize_f64(v: f64) -> f64 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
 }
 
 /// Complete resolved token bundle across all four themes plus status cues and CVD pairs.
@@ -268,23 +810,10 @@ pub struct TokenBundle {
 }
 
 impl TokenBundle {
-    /// Loads and resolves all tokens from `<repo_root>/design/tokens`.
+    /// Loads and resolves all tokens from `<repo_root>/design/tokens` (or any tokens directory).
     pub fn load_from_dir(tokens_dir: &Path) -> Result<Self, ShellError> {
-        let primitives = load_primitive_colors(&tokens_dir.join("primitive/color.tokens.json"))?;
-        let target_mins = load_density_targets(&tokens_dir.join("density/comfortable.json"))?;
-        let (status_cues, status_pairs) = load_status_tokens(&tokens_dir.join("status.json"))?;
-
-        let mut themes = BTreeMap::new();
-        for theme_id in ThemeId::ALL {
-            let path = tokens_dir.join("themes").join(theme_id.file_name());
-            let target_min_px = target_mins.get(theme_id.as_str()).copied().ok_or_else(|| {
-                ShellError::Data(format!("missing density target_min for theme {}", theme_id.as_str()))
-            })?;
-            let resolved = load_theme_file(&path, theme_id, &primitives, target_min_px)?;
-            themes.insert(theme_id, resolved);
-        }
-
-        Ok(Self { themes, status_cues, status_pairs })
+        let pkg = TokenPackage::load_tokens_dir(tokens_dir)?;
+        Ok(pkg.to_bundle(DensityMode::Comfortable))
     }
 
     /// Retrieves resolved tokens for `theme`.
@@ -293,238 +822,139 @@ impl TokenBundle {
     }
 }
 
-fn parse_json_file(path: &Path) -> Result<CValue, ShellError> {
-    let bytes = fs::read(path).map_err(|e| ShellError::Io(format!("failed reading {}: {e}", path.display())))?;
-    fid_canon::parse_with_limits(&bytes, MAX_TOKEN_BYTES, MAX_TOKEN_DEPTH)
-        .map_err(|e| ShellError::Data(format!("failed parsing {}: {e}", path.display())))
+/// Compile-time embedded UX token files from `design/tokens/**` used strictly for
+/// [`TokenPackage::bundled`] fallback (`REQ-VIZ.SHELL.THEME.TOKENS-002`, `AC-4`).
+///
+/// Zero hardcoded color, spacing, size, type, or motion literals exist in Rust source.
+pub(crate) struct BundledTokenFiles {
+    pub dtcg_files: &'static [(&'static str, &'static str)],
+    pub themes: &'static [(ThemeId, &'static str)],
+    pub density_comfortable: &'static str,
+    pub density_compact: &'static str,
+    pub brand_tier: &'static str,
+    pub status: &'static str,
+    pub fonts: &'static str,
+    pub palette_catalogue: &'static str,
+    pub palette_default: (&'static str, &'static str),
+    pub elevation_raw: &'static str,
 }
 
-fn as_obj<'a>(val: &'a CValue, ctx: &str) -> Result<&'a BTreeMap<String, CValue>, ShellError> {
-    match val {
-        CValue::Obj(map) => Ok(map),
-        _ => Err(ShellError::Data(format!("expected JSON object for {ctx}"))),
-    }
-}
-
-fn as_str<'a>(val: &'a CValue, ctx: &str) -> Result<&'a str, ShellError> {
-    match val {
-        CValue::Str(s) => Ok(s.as_str()),
-        _ => Err(ShellError::Data(format!("expected JSON string for {ctx}"))),
-    }
-}
-
-fn load_primitive_colors(path: &Path) -> Result<BTreeMap<String, Rgb8>, ShellError> {
-    let root = parse_json_file(path)?;
-    let mut out = BTreeMap::new();
-    collect_dtcg_colors(&root, "", &mut out)?;
-    if out.is_empty() {
-        return Err(ShellError::Data(format!("no primitive colors found in {}", path.display())));
-    }
-    Ok(out)
-}
-
-fn collect_dtcg_colors(val: &CValue, prefix: &str, out: &mut BTreeMap<String, Rgb8>) -> Result<(), ShellError> {
-    let CValue::Obj(map) = val else {
-        return Ok(());
-    };
-    if let Some(raw) = map.get("$value") {
-        let hex = as_str(raw, prefix)?;
-        out.insert(prefix.to_string(), Rgb8::parse_hex(hex)?);
-        return Ok(());
-    }
-    for (k, v) in map {
-        if k.starts_with('$') {
-            continue;
-        }
-        let next = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
-        collect_dtcg_colors(v, &next, out)?;
-    }
-    Ok(())
-}
-
-fn load_density_targets(path: &Path) -> Result<BTreeMap<String, f32>, ShellError> {
-    let root = parse_json_file(path)?;
-    parse_density_targets_value(&root)
-}
-
-fn parse_density_targets_value(root: &CValue) -> Result<BTreeMap<String, f32>, ShellError> {
-    let obj = as_obj(root, "density root")?;
-    let targets = obj.get("target_min").ok_or_else(|| ShellError::Data("density file missing target_min".into()))?;
-    let tmap = as_obj(targets, "density target_min")?;
-    let mut out = BTreeMap::new();
-    for (k, v) in tmap {
-        let raw = as_str(v, k)?;
-        let stripped = raw
-            .strip_suffix("px")
-            .ok_or_else(|| ShellError::Data(format!("expected '<n>px' for target_min.{k}, got {raw:?}")))?;
-        let px_val: f32 =
-            stripped.parse().map_err(|_| ShellError::Data(format!("invalid numeric target_min.{k}: {raw:?}")))?;
-        if !px_val.is_finite() || px_val <= 0.0 || px_val > 512.0 {
-            return Err(ShellError::Data(format!("target_min.{k} must be finite and in (0, 512] px, got {raw:?}")));
-        }
-        out.insert(k.clone(), px_val);
-    }
-    Ok(out)
-}
-
-fn load_status_tokens(path: &Path) -> Result<(BTreeMap<String, StatusCue>, Vec<StatusCvdPairSpec>), ShellError> {
-    let root = parse_json_file(path)?;
-    let obj = as_obj(&root, "status.json")?;
-
-    let cues_obj = as_obj(
-        obj.get("cues").ok_or_else(|| ShellError::Data("status.json missing cues".into()))?,
-        "status.json cues",
-    )?;
-    let mut cues = BTreeMap::new();
-    for (key, val) in cues_obj {
-        let cobj = as_obj(val, key)?;
-        let glyph =
-            as_str(cobj.get("glyph").ok_or_else(|| ShellError::Data(format!("cue {key} missing glyph")))?, "glyph")?
-                .to_string();
-        let text =
-            as_str(cobj.get("text").ok_or_else(|| ShellError::Data(format!("cue {key} missing text")))?, "text")?
-                .to_string();
-        cues.insert(key.clone(), StatusCue { key: key.clone(), glyph, text });
-    }
-
-    let themes_obj = as_obj(
-        obj.get("themes").ok_or_else(|| ShellError::Data("status.json missing themes".into()))?,
-        "status.json themes",
-    )?;
-
-    let conforms_cue =
-        cues.get("conforms").ok_or_else(|| ShellError::Data("status.json missing conforms cue".into()))?;
-    let nonconforms_cue =
-        cues.get("nonconforms").ok_or_else(|| ShellError::Data("status.json missing nonconforms cue".into()))?;
-    let stale_cue = cues.get("stale").ok_or_else(|| ShellError::Data("status.json missing stale cue".into()))?;
-
-    let mut pairs = Vec::new();
-    for theme_id in ThemeId::ALL {
-        let tname = theme_id.as_str();
-        let tmap = as_obj(
-            themes_obj.get(tname).ok_or_else(|| ShellError::Data(format!("status.json missing theme {tname}")))?,
-            tname,
-        )?;
-        let conforms_hex = Rgb8::parse_hex(as_str(
-            tmap.get("conforms").ok_or_else(|| ShellError::Data(format!("{tname} missing conforms")))?,
-            "conforms",
-        )?)?
-        .to_hex();
-        let nonconforms_hex = Rgb8::parse_hex(as_str(
-            tmap.get("nonconforms").ok_or_else(|| ShellError::Data(format!("{tname} missing nonconforms")))?,
-            "nonconforms",
-        )?)?
-        .to_hex();
-        let stale_hex = Rgb8::parse_hex(as_str(
-            tmap.get("stale").ok_or_else(|| ShellError::Data(format!("{tname} missing stale")))?,
-            "stale",
-        )?)?
-        .to_hex();
-
-        pairs.push(StatusCvdPairSpec {
-            id: format!("{tname}-conforms-vs-nonconforms"),
-            theme: theme_id,
-            a_label: "conforms".to_string(),
-            a_hex: conforms_hex.clone(),
-            a_glyph: conforms_cue.glyph.clone(),
-            a_text: conforms_cue.text.clone(),
-            b_label: "nonconforms".to_string(),
-            b_hex: nonconforms_hex,
-            b_glyph: nonconforms_cue.glyph.clone(),
-            b_text: nonconforms_cue.text.clone(),
-            min_delta_e: 35.0,
-        });
-        pairs.push(StatusCvdPairSpec {
-            id: format!("{tname}-conforms-vs-stale"),
-            theme: theme_id,
-            a_label: "conforms".to_string(),
-            a_hex: conforms_hex,
-            a_glyph: conforms_cue.glyph.clone(),
-            a_text: conforms_cue.text.clone(),
-            b_label: "stale".to_string(),
-            b_hex: stale_hex,
-            b_glyph: stale_cue.glyph.clone(),
-            b_text: stale_cue.text.clone(),
-            min_delta_e: 35.0,
-        });
-    }
-
-    Ok((cues, pairs))
-}
-
-fn load_theme_file(
-    path: &Path,
-    theme_id: ThemeId,
-    primitives: &BTreeMap<String, Rgb8>,
-    target_min_px: f32,
-) -> Result<ThemeTokens, ShellError> {
-    let root = parse_json_file(path)?;
-    let obj = as_obj(&root, "theme root")?;
-    let bindings_obj = as_obj(
-        obj.get("bindings").ok_or_else(|| ShellError::Data(format!("{} missing bindings", path.display())))?,
-        "bindings",
-    )?;
-
-    let mut all_bindings = BTreeMap::new();
-    for (sem_key, raw_ref) in bindings_obj {
-        let alias = as_str(raw_ref, sem_key)?;
-        let resolved = if let Some(inner) = alias.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            primitives.get(inner).copied().ok_or_else(|| {
-                ShellError::Data(format!("unresolved primitive reference {alias} for {sem_key} in {}", path.display()))
-            })?
-        } else {
-            Rgb8::parse_hex(alias)?
-        };
-        all_bindings.insert(sem_key.clone(), resolved);
-    }
-
-    let get = |k: &str| -> Result<Rgb8, ShellError> {
-        all_bindings.get(k).copied().ok_or_else(|| ShellError::Data(format!("missing token {k} in {}", path.display())))
-    };
-
-    Ok(ThemeTokens {
-        id: theme_id,
-        surface_base: get("sem.surface.base")?,
-        surface_raised: get("sem.surface.raised")?,
-        surface_sunken: get("sem.surface.sunken")?,
-        surface_inverse: get("sem.surface.inverse")?,
-        text_primary: get("sem.text.primary")?,
-        text_secondary: get("sem.text.secondary")?,
-        text_muted: get("sem.text.muted")?,
-        text_inverse: get("sem.text.inverse")?,
-        text_value_measured: get("sem.text.value.measured")?,
-        status_conforms: get("sem.status.conforms")?,
-        status_nonconforms: get("sem.status.nonconforms")?,
-        status_stale: get("sem.status.stale")?,
-        status_not_evaluated: get("sem.status.not-evaluated")?,
-        brand_accent: get("sem.brand.accent")?,
-        brand_on_accent: get("sem.brand.on-accent")?,
-        brand_subtle: get("sem.brand.subtle")?,
-        focus_ring: get("sem.focus.ring")?,
-        border_strong: get("sem.border.strong")?,
-        border_subtle: get("sem.border.subtle")?,
-        target_min_px,
-        all_bindings,
-    })
-}
+pub(crate) const BUNDLED_TOKEN_FILES: BundledTokenFiles = BundledTokenFiles {
+    dtcg_files: &[
+        (
+            "tokens/primitive/color.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/primitive/color.tokens.json")),
+        ),
+        (
+            "tokens/semantic/color.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/semantic/color.tokens.json")),
+        ),
+        (
+            "tokens/component/button.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/component/button.tokens.json")),
+        ),
+        (
+            "tokens/component/input.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/component/input.tokens.json")),
+        ),
+        (
+            "tokens/component/table.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/component/table.tokens.json")),
+        ),
+        (
+            "tokens/component/value.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/component/value.tokens.json")),
+        ),
+        (
+            "tokens/space.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/space.tokens.json")),
+        ),
+        (
+            "tokens/size.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/size.tokens.json")),
+        ),
+        (
+            "tokens/type.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/type.tokens.json")),
+        ),
+        (
+            "tokens/motion.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/motion.tokens.json")),
+        ),
+        (
+            "tokens/elevation.tokens.json",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/elevation.tokens.json")),
+        ),
+    ],
+    themes: &[
+        (ThemeId::Light, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/themes/light.json"))),
+        (ThemeId::Dark, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/themes/dark.json"))),
+        (ThemeId::Hc, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/themes/hc.json"))),
+        (ThemeId::Floor, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/themes/floor.json"))),
+    ],
+    density_comfortable: include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../design/tokens/density/comfortable.json"
+    )),
+    density_compact: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/density/compact.json")),
+    brand_tier: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/brand-tier.json")),
+    status: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/status.json")),
+    fonts: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/fonts.json")),
+    palette_catalogue: include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../design/tokens/palettes/catalogue.json"
+    )),
+    palette_default: (
+        "pal.step.cvd@1",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/palettes/pal.step.cvd@1.json")),
+    ),
+    elevation_raw: include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens/elevation.tokens.json")),
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rgb8_parse_hex_validates_strictly() -> Result<(), ShellError> {
+    fn rgb8_and_rgba_parse_hex_validate_strictly() -> Result<(), ShellError> {
         let c = Rgb8::parse_hex("#1c1d1f")?;
         assert_eq!(c.to_hex(), "#1c1d1f");
         assert_eq!(c.to_array(), [0x1c, 0x1d, 0x1f]);
         for bad in ["#1c1d1fff", "1c1d1f", "#fff", "#gggggg", ""] {
             assert!(Rgb8::parse_hex(bad).is_err(), "expected error for {bad:?}");
         }
+
+        let opaque = Rgba::parse_hex("#1c1d1f")?;
+        assert_eq!(opaque.a(), 255);
+        assert_eq!(opaque.to_hex(), "#1c1d1f");
+        assert_eq!(opaque.to_rgb8_opaque(), Some(c));
+
+        let semi = Rgba::parse_hex("#0000001f")?;
+        assert_eq!(semi.rgba_array(), [0, 0, 0, 0x1f]);
+        assert_eq!(semi.to_hex(), "#0000001f");
+        assert_eq!(semi.to_rgb8_opaque(), None);
+        for bad in ["#12345", "#1234567", "#123456789", "000000", ""] {
+            assert!(Rgba::parse_hex(bad).is_err(), "expected Rgba error for {bad:?}");
+        }
         Ok(())
     }
 
     #[test]
-    fn loads_repo_tokens_and_derives_viewport_palette() -> Result<(), ShellError> {
+    fn theme_id_setting_round_trip_and_aliases() {
+        for id in ThemeId::ALL {
+            assert_eq!(ThemeId::parse_short(id.as_str()), Some(id));
+            assert_eq!(ThemeId::parse_setting_theme(id.setting_str()), Some(id));
+            assert_eq!(ThemeId::parse_any(id.as_str()), Some(id));
+            assert_eq!(ThemeId::parse_any(id.setting_str()), Some(id));
+        }
+        assert_eq!(ThemeId::parse_any("high-contrast"), Some(ThemeId::Hc));
+        assert_eq!(ThemeId::parse_any("shop-floor"), Some(ThemeId::Floor));
+        assert_eq!(ThemeId::parse_setting_theme("hc"), None);
+        assert_eq!(ThemeId::parse_setting_theme("system"), None);
+    }
+
+    #[test]
+    fn loads_repo_tokens_and_derives_viewport_palette_and_visuals() -> Result<(), ShellError> {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
@@ -533,31 +963,20 @@ mod tests {
         assert_eq!(bundle.status_pairs.len(), 8);
         let floor = bundle.theme(ThemeId::Floor)?;
         assert!(floor.effective_target_min_px(75) >= 44.0);
+        assert_eq!(floor.body_font_size_px(), 18.0);
         let light = bundle.theme(ThemeId::Light)?;
         assert!(light.effective_target_min_px(75) >= 24.0);
-        let vp_pal = light.viewport_palette();
-        assert_ne!(vp_pal.clear_srgb, vp_pal.accent_srgb);
-        Ok(())
-    }
-
-    #[test]
-    fn density_targets_reject_non_finite_and_out_of_range_values() -> Result<(), ShellError> {
-        let make_val = |raw: &str| -> CValue {
-            let mut inner = BTreeMap::new();
-            inner.insert("light".to_string(), CValue::Str(raw.to_string()));
-            let mut root = BTreeMap::new();
-            root.insert("target_min".to_string(), CValue::Obj(inner));
-            CValue::Obj(root)
-        };
-
-        let ok = parse_density_targets_value(&make_val("44px"))?;
-        assert_eq!(ok.get("light"), Some(&44.0));
-        let ok_max = parse_density_targets_value(&make_val("512px"))?;
-        assert_eq!(ok_max.get("light"), Some(&512.0));
-
-        for bad in ["NaNpx", "infpx", "-infpx", "-5px", "0px", "512.5px", "44"] {
-            assert!(parse_density_targets_value(&make_val(bad)).is_err(), "expected density parse error for {bad:?}");
-        }
+        assert_eq!(light.body_font_size_px(), 14.0);
+        assert_eq!(light.space_inset_md_px(), 12.0);
+        assert_eq!(light.space_gap_sm_px(), 8.0);
+        assert_eq!(light.motion_duration_ms("motion.panel.open", false), Some(200));
+        assert_eq!(light.motion_duration_ms("motion.panel.open", true), Some(0));
+        assert_eq!(light.color.len(), 47); // 29 semantic + 18 component
+        assert_eq!(light.type_scale.len(), 10);
+        assert_eq!(light.elevation.len(), 3);
+        let visuals = to_toolkit_visuals(light);
+        assert_eq!(visuals.viewport_palette, light.viewport_palette());
+        assert_ne!(visuals.viewport_palette.clear_srgb, visuals.viewport_palette.accent_srgb);
         Ok(())
     }
 }

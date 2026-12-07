@@ -2588,7 +2588,9 @@ dependencies = [
  "fid-bus-api",
  "fid-canon",
  "fid-dep",
+ "fid-design-pkg",
  "fid-journal",
+ "fid-overlay",
  "fid-project-cmd",
  "fid-registry",
  "fid-registry-build",
@@ -2813,11 +2815,18 @@ name = "fid-view-cmd"
 version = "0.0.1"
 dependencies = [
  "fid-bus",
+ "fid-bus-api",
  "fid-canon",
  "fid-journal",
+ "fid-overlay",
  "fid-registry",
+ "fid-registry-build",
  "fid-render",
+ "fid-shell",
+ "fid-store",
+ "fid-surface",
  "fid-types",
+ "fid-uuid",
  "wgpu",
 ]
 
