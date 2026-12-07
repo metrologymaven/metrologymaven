@@ -1,0 +1,194 @@
+{
+  "prim": {
+    "color": {
+      "$type": "color",
+      "cobalt": {
+        "200": {
+          "$value": "#bddaff"
+        },
+        "250": {
+          "$value": "#a6ceff"
+        },
+        "300": {
+          "$value": "#8ec0ff"
+        },
+        "50": {
+          "$value": "#e8f1fb"
+        },
+        "600": {
+          "$value": "#1f5fa8"
+        },
+        "700": {
+          "$value": "#15457a"
+        },
+        "800": {
+          "$value": "#103661"
+        },
+        "900": {
+          "$value": "#0b2442"
+        },
+        "950": {
+          "$value": "#16263b"
+        }
+      },
+      "jade": {
+        "200": {
+          "$value": "#b8efe9"
+        },
+        "400": {
+          "$value": "#48c9c0"
+        },
+        "50": {
+          "$value": "#e6faf8"
+        },
+        "600": {
+          "$value": "#00756e"
+        },
+        "700": {
+          "$value": "#005e58"
+        },
+        "800": {
+          "$value": "#004c47"
+        },
+        "900": {
+          "$value": "#003632"
+        },
+        "950": {
+          "$value": "#0f2624"
+        }
+      },
+      "plum": {
+        "200": {
+          "$value": "#f9d2ee"
+        },
+        "250": {
+          "$value": "#ffd1f6"
+        },
+        "400": {
+          "$value": "#ec84d4"
+        },
+        "600": {
+          "$value": "#9c2b82"
+        },
+        "700": {
+          "$value": "#801f69"
+        },
+        "800": {
+          "$value": "#6b1457"
+        },
+        "900": {
+          "$value": "#4f1341"
+        },
+        "950": {
+          "$value": "#3e0b32"
+        }
+      },
+      "slate": {
+        "0": {
+          "$value": "#fcfdff"
+        },
+        "100": {
+          "$value": "#e4e9f0"
+        },
+        "1000": {
+          "$value": "#0b0d10"
+        },
+        "200": {
+          "$value": "#cdd4de"
+        },
+        "300": {
+          "$value": "#b4bec9"
+        },
+        "400": {
+          "$value": "#96a1ad"
+        },
+        "50": {
+          "$value": "#f1f4f8"
+        },
+        "600": {
+          "$value": "#525b66"
+        },
+        "700": {
+          "$value": "#4b545f"
+        },
+        "800": {
+          "$value": "#3d4550"
+        },
+        "850": {
+          "$value": "#3b424d"
+        },
+        "900": {
+          "$value": "#262b33"
+        },
+        "925": {
+          "$value": "#22262c"
+        },
+        "950": {
+          "$value": "#15181d"
+        },
+        "975": {
+          "$value": "#14171c"
+        },
+        "dark-muted": {
+          "$value": "#c6cfd9"
+        },
+        "dark-raised": {
+          "$value": "#232830"
+        },
+        "dark-sec": {
+          "$value": "#dce2ea"
+        },
+        "hc-sunken": {
+          "$value": "#eff2f6"
+        },
+        "low-contrast-grey": {
+          "$value": "#939393"
+        }
+      },
+      "status": {
+        "conforms-dark": {
+          "$value": "#3ceeff"
+        },
+        "conforms-light": {
+          "$value": "#004b61"
+        },
+        "indeterminate-dark": {
+          "$value": "#fef7db"
+        },
+        "indeterminate-light": {
+          "$value": "#221d06"
+        },
+        "nonconforms-dark": {
+          "$value": "#ffcb93"
+        },
+        "nonconforms-hc": {
+          "$value": "#a90617"
+        },
+        "nonconforms-light": {
+          "$value": "#a00013"
+        },
+        "not-decidable-dark": {
+          "$value": "#f6fae1"
+        },
+        "not-decidable-light": {
+          "$value": "#1c1f0c"
+        },
+        "not-evaluated-dark": {
+          "$value": "#ebf1d1"
+        },
+        "not-evaluated-light": {
+          "$value": "#000000"
+        },
+        "stale-dark": {
+          "$value": "#f8d700"
+        },
+        "stale-hc": {
+          "$value": "#6b3100"
+        },
+        "stale-light": {
+          "$value": "#5b3d00"
+        }
+      }
+    }
+  }
+}

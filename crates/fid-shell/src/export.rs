@@ -5,14 +5,18 @@
 //! strictly via [`crate::theme::map`] tokens (zero literal colors here!) using an embedded
 //! clean-room 8×8 printable ASCII bitmap font (`0x20..=0x7E` + fallback box).
 
-use crate::a11y::{AxBounds, AxNodeSpec, AxPositionMeta, AxRole, AxTree, AxTreeBuilder};
+use crate::a11y::{
+    AxBounds, AxNodeSpec, AxPositionMeta, AxRole, AxTree, AxTreeBuilder, InspectionOptions, InspectionTree, WidgetId,
+};
 use crate::dock::host::{DockHost, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT};
 use crate::error::ShellError;
-use crate::panel::{verify_interactive_targets, PanelId, UiNode, UiRole, UiStyleToken};
+use crate::panel::{verify_interactive_targets, PanelId, PanelMeta, UiNode, UiRole, UiStyleToken};
 use crate::theme::scale::{
     EffectiveScale, LogicalSize, MotionPolicy, OsScaleFactor, PanelScaleContext, UiScale, MATRIX_SCALES,
 };
-use crate::theme::{Rgb8, StatusCvdPairSpec, ThemeId, ThemeTokens, TokenBundle};
+use crate::theme::{
+    to_toolkit_visuals, PanelStyle, Rgb8, StatusCvdPairSpec, ThemeId, ThemeTokens, TokenBundle, ToolkitVisuals,
+};
 use crate::viewport::{
     sample_scene_digest, CameraState, ExternalViewportSurface as _, PresentedFrame, ProbeOutcome, SharedGpuContext,
     ViewportCacheState,
@@ -317,6 +321,121 @@ impl RgbaCanvas {
         }
 
         bounds
+    }
+
+    /// Draws an ASCII string using the embedded 8×8 bitmap font, strictly clipped to `clip`.
+    pub fn draw_text_clipped(&mut self, x: f64, y: f64, text: &str, font_px: f32, color: Rgb8, clip: Rect2d) -> Rect2d {
+        if !x.is_finite() || !y.is_finite() {
+            return Rect2d { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+        }
+        let fs = sanitize_font_size(font_px);
+        let adv = f64::from(tabular_advance_px(fs));
+        let glyph_w = (adv.round() as usize).max(6);
+        let glyph_h = (f64::from(fs).round() as usize).max(8);
+        let draw_w = if glyph_w >= 7 { glyph_w - 1 } else { glyph_w };
+        let top_pad = glyph_h / 10;
+        let draw_h = glyph_h.saturating_sub(top_pad * 2).max(1);
+        let total_w = (text.chars().count() as f64) * adv;
+        let bounds = Rect2d { x, y, w: total_w, h: glyph_h as f64 };
+        if self.width == 0 || self.height == 0 {
+            return bounds;
+        }
+        let clip_x0 = clamp_coord(clip.x, self.width);
+        let clip_y0 = clamp_coord(clip.y, self.height);
+        let clip_x1 = clamp_coord(clip.x + clip.w, self.width);
+        let clip_y1 = clamp_coord(clip.y + clip.h, self.height);
+        if clip_x1 <= clip_x0 || clip_y1 <= clip_y0 {
+            return bounds;
+        }
+        let cx0 = clip_x0 as i64;
+        let cy0 = clip_y0 as i64;
+        let cx1 = clip_x1 as i64;
+        let cy1 = clip_y1 as i64;
+
+        let y_r = y.round();
+        if y_r >= (cy1 as f64) || y_r + (glyph_h as f64) <= (cy0 as f64) {
+            return bounds;
+        }
+        if x >= (cx1 as f64) || (total_w.is_finite() && x + total_w <= (cx0 as f64)) {
+            return bounds;
+        }
+        let base_y = y_r as i64;
+        let top_pad_i64 = top_pad as i64;
+        let rgb = color.to_array();
+        let stride = self.width as usize;
+        let mut cursor_x = x;
+
+        for ch in text.chars() {
+            if !cursor_x.is_finite() {
+                break;
+            }
+            let gx_r = cursor_x.round();
+            if gx_r >= (cx1 as f64) {
+                break;
+            }
+            let code = ch as u32;
+            if code != 0x20 && gx_r + (draw_w as f64) > (cx0 as f64) {
+                let gx0 = gx_r as i64;
+                let bitmap = glyph_bitmap_8x8(code);
+                for py in 0..draw_h {
+                    let Some(dst_y_i64) = base_y.checked_add(top_pad_i64).and_then(|v| v.checked_add(py as i64)) else {
+                        continue;
+                    };
+                    if dst_y_i64 < cy0 || dst_y_i64 >= cy1 {
+                        continue;
+                    }
+                    let Ok(dst_y) = usize::try_from(dst_y_i64) else {
+                        continue;
+                    };
+                    let src_y = (py * 8) / draw_h;
+                    let row_bits = bitmap[src_y.min(7)];
+                    for px_x in 0..draw_w {
+                        let src_x = (px_x * 8) / draw_w;
+                        let mask = 0x80u8 >> src_x.min(7);
+                        if (row_bits & mask) != 0 {
+                            let Some(dst_x_i64) = gx0.checked_add(px_x as i64) else {
+                                continue;
+                            };
+                            if dst_x_i64 >= cx0 && dst_x_i64 < cx1 {
+                                if let Ok(dst_x) = usize::try_from(dst_x_i64) {
+                                    self.put_px(stride, dst_x, dst_y, rgb);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cursor_x += adv;
+        }
+
+        bounds
+    }
+
+    /// Draws a crisp 2 px outer focus ring immediately outside `rect` without overlapping `rect`.
+    pub fn draw_focus_ring_2px(&mut self, rect: Rect2d, color: Rgb8) {
+        let outer1 = Rect2d { x: rect.x - 1.0, y: rect.y - 1.0, w: rect.w + 2.0, h: rect.h + 2.0 };
+        let outer2 = Rect2d { x: rect.x - 2.0, y: rect.y - 2.0, w: rect.w + 4.0, h: rect.h + 4.0 };
+        self.stroke_rect(outer1, color);
+        self.stroke_rect(outer2, color);
+    }
+
+    /// Reads the opaque `[r, g, b]` pixel at `(x, y)`, returning `None` if out of bounds.
+    pub fn pixel_rgb(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let idx = usize::try_from(y)
+            .ok()?
+            .checked_mul(usize::try_from(self.width).ok()?)?
+            .checked_add(usize::try_from(x).ok()?)?
+            .checked_mul(4)?;
+        let chunk = self.pixels.get(idx..idx.checked_add(3)?)?;
+        Some([chunk[0], chunk[1], chunk[2]])
+    }
+
+    /// Consumes the canvas and returns its packed RGBA8 framebuffer (`width * height * 4`).
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.pixels
     }
 
     fn put_px(&mut self, stride: usize, x: usize, y: usize, rgb: [u8; 3]) {
@@ -1448,6 +1567,726 @@ fn glyph_bitmap_8x8(code: u32) -> [u8; 8] {
 
 fn decimal_prefix_chars(label: &str) -> usize {
     label.chars().position(|ch| ch == '.').unwrap_or_else(|| label.chars().count())
+}
+
+// ------------------------------------------------------------------ Multi-State Headless Renderer (VIZ.SHELL.THEME.CHECK)
+
+/// Interaction visual state rendered by [`render_panels_headless`] (`VIZ.SHELL.THEME.CHECK`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WidgetRenderState {
+    #[default]
+    Normal,
+    Hover,
+    Focus,
+    Disabled,
+}
+
+impl WidgetRenderState {
+    /// All four rendered interaction states in canonical order.
+    pub const ALL: [Self; 4] = [Self::Normal, Self::Hover, Self::Focus, Self::Disabled];
+
+    /// Canonical lowercase wire string (`"normal"`, `"hover"`, `"focus"`, `"disabled"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Hover => "hover",
+            Self::Focus => "focus",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+/// Configuration for deterministic software-adapter multi-state rendering via
+/// [`render_panels_headless`] (`VIZ.SHELL.THEME.CHECK`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PanelRenderOptions {
+    /// Interaction state applied during rendering.
+    pub state: WidgetRenderState,
+    /// Explicit widget ID to receive keyboard focus when `state == WidgetRenderState::Focus`.
+    /// When `None`, the first enabled keyboard-focusable widget receives focus.
+    pub focused_widget: Option<String>,
+    /// Global focus-ring suppression switch strictly for `AC-3` (`SC 2.4.7`) negative testing.
+    pub suppress_focus_ring: bool,
+    /// Per-widget focus-ring suppression set for targeted `AC-3` (`SC 2.4.7`) negative testing.
+    pub suppress_focus_widgets: BTreeSet<String>,
+    /// Optional explicit `(width_px, height_px)` override per widget ID strictly for `SC 2.5.8`
+    /// negative testing of undersized interactive controls without relaxing `PanelUi` clamping.
+    pub unclamped_widget_sizes: BTreeMap<String, (f32, f32)>,
+    /// Optional explicit `(font_size_px, font_weight)` typography override per widget ID
+    /// (e.g. verifying large-text WCAG thresholds).
+    pub widget_typography_overrides: BTreeMap<String, (f32, u16)>,
+}
+
+/// Rendered geometry, typography, and token-resolved foreground metadata for one widget in a
+/// [`HeadlessRenderFrame`] (`VIZ.SHELL.THEME.CHECK`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedWidgetMeta {
+    pub widget_id: String,
+    pub panel_id: String,
+    pub role: AxRole,
+    pub has_text: bool,
+    pub font_size_px: f32,
+    pub font_weight: u16,
+    pub fg_rgb: [u8; 3],
+    pub interactive: bool,
+    pub keyboard_focusable: bool,
+    /// Rendered pixel rectangle matching the corresponding [`crate::a11y::InspectionNode::bounds`].
+    pub bounds: Rect2d,
+}
+
+/// Complete software-rendered RGBA8 framebuffer paired with its single-frame [`AxTree`],
+/// [`InspectionTree`], and per-widget rendering metadata (`VIZ.SHELL.THEME.CHECK`).
+#[derive(Debug, Clone)]
+pub struct HeadlessRenderFrame {
+    pub theme: ThemeId,
+    pub state: WidgetRenderState,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub ax_tree: AxTree,
+    pub inspection: InspectionTree,
+    pub widgets: BTreeMap<String, RenderedWidgetMeta>,
+}
+
+impl HeadlessRenderFrame {
+    /// Reads the opaque `[r, g, b]` pixel at `(x, y)`, returning `None` if out of bounds.
+    pub fn pixel_rgb(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let idx = usize::try_from(y)
+            .ok()?
+            .checked_mul(usize::try_from(self.width).ok()?)?
+            .checked_add(usize::try_from(x).ok()?)?
+            .checked_mul(4)?;
+        let chunk = self.rgba.get(idx..idx.checked_add(3)?)?;
+        Some([chunk[0], chunk[1], chunk[2]])
+    }
+}
+
+struct MeasuredNode {
+    width: f64,
+    height: f64,
+    font_px: f32,
+    font_weight: u16,
+    display_text: Option<String>,
+    table_grid: Option<TableGridMetrics>,
+    children: Vec<MeasuredNode>,
+}
+
+struct TableGridMetrics {
+    col0_w: f64,
+    col1_w: f64,
+    hdr_h: f64,
+    row_hs: Vec<f64>,
+    col_header_indices: [usize; 2],
+    row_header_indices: Vec<usize>,
+    cell_indices: Vec<usize>,
+}
+
+struct HeadlessLayoutCtx<'a> {
+    tokens: &'a ThemeTokens,
+    visuals: ToolkitVisuals,
+    scale_ctx: PanelScaleContext,
+    opts: &'a PanelRenderOptions,
+    eff_scale: f64,
+    pad: f64,
+    gap: f64,
+}
+
+/// Renders every open registered panel in `host` headlessly on the deterministic CPU software
+/// adapter using `tokens`, `scale_ctx`, and `opts` (`VIZ.SHELL.THEME.CHECK`).
+///
+/// Guarantees:
+/// - Zero GPU/Vulkan/DX12 hardware dependency (never fails with `NoAdapter`).
+/// - Zero literal colors: every fill, border, glyph, viewport preview, hover state, disabled
+///   state, and `2 px` focus ring derives strictly from `tokens` / [`to_toolkit_visuals`].
+/// - Exact 1:1 parity between rendered RGBA pixel rectangles, [`RenderedWidgetMeta::bounds`],
+///   and [`InspectionTree`] node bounds (`AxBounds`).
+pub fn render_panels_headless(
+    host: &mut DockHost,
+    tokens: &ThemeTokens,
+    scale_ctx: PanelScaleContext,
+    opts: &PanelRenderOptions,
+) -> Result<HeadlessRenderFrame, ShellError> {
+    let mut panel_ids = host.open_panel_ids();
+    if panel_ids.is_empty() {
+        panel_ids = host.panel_metas().into_iter().map(|m| m.id).collect();
+    }
+    if panel_ids.is_empty() {
+        return Err(ShellError::Data("DockHost has no registered panels to render".to_string()));
+    }
+
+    let metas_by_id: BTreeMap<PanelId, PanelMeta> = host.panel_metas().into_iter().map(|m| (m.id.clone(), m)).collect();
+
+    let mut panel_trees: Vec<(PanelId, Option<PanelMeta>, Vec<UiNode>)> = Vec::with_capacity(panel_ids.len());
+    for pid in panel_ids {
+        let nodes = host.render_panel_with_scale(&pid, scale_ctx)?;
+        let meta = metas_by_id.get(&pid).cloned();
+        panel_trees.push((pid, meta, nodes));
+    }
+
+    let eff_scale = scale_ctx.effective_scale.factor();
+    let pad = (scale_ctx.space_inset_md_px * eff_scale).round().max(10.0);
+    let gap = (scale_ctx.space_gap_sm_px * eff_scale).round().max(8.0);
+    let ctx = HeadlessLayoutCtx { tokens, visuals: to_toolkit_visuals(tokens), scale_ctx, opts, eff_scale, pad, gap };
+
+    // Pass 1: measure every panel and child UiNode deterministically.
+    let mut measured_panels: Vec<(f64, f64, Vec<MeasuredNode>)> = Vec::with_capacity(panel_trees.len());
+    let mut max_panel_w = 320.0_f64;
+    for (_, _, nodes) in &panel_trees {
+        let mut children_m = Vec::with_capacity(nodes.len());
+        let mut inner_w = 0.0_f64;
+        let mut inner_h = 0.0_f64;
+        for (idx, node) in nodes.iter().enumerate() {
+            let m = measure_ui_node(node, &ctx);
+            inner_w = inner_w.max(m.width);
+            if idx > 0 {
+                inner_h += ctx.gap;
+            }
+            inner_h += m.height;
+            children_m.push(m);
+        }
+        let panel_w = (inner_w + ctx.pad * 2.0).ceil().max(240.0);
+        let panel_h = (inner_h + ctx.pad * 2.0).ceil().max(64.0);
+        max_panel_w = max_panel_w.max(panel_w);
+        measured_panels.push((panel_w, panel_h, children_m));
+    }
+
+    let win_w_f = (max_panel_w + ctx.pad * 2.0).ceil();
+    let mut total_h_f = ctx.pad;
+    for (idx, (_, ph, _)) in measured_panels.iter().enumerate() {
+        if idx > 0 {
+            total_h_f += ctx.gap;
+        }
+        total_h_f += *ph;
+    }
+    total_h_f = (total_h_f + ctx.pad).ceil();
+
+    if !win_w_f.is_finite() || !total_h_f.is_finite() || win_w_f < 1.0 || total_h_f < 1.0 {
+        return Err(ShellError::Data(format!("invalid headless canvas dimensions: {win_w_f}x{total_h_f}")));
+    }
+    let win_w = u32::try_from(win_w_f as u64)
+        .map_err(|_| ShellError::Data(format!("headless canvas width overflow: {win_w_f}")))?;
+    let win_h = u32::try_from(total_h_f as u64)
+        .map_err(|_| ShellError::Data(format!("headless canvas height overflow: {total_h_f}")))?;
+    let total_pixels = u64::from(win_w).saturating_mul(u64::from(win_h));
+    if win_w > crate::viewport::MAX_VIEWPORT_DIM
+        || win_h > crate::viewport::MAX_VIEWPORT_DIM
+        || total_pixels > crate::viewport::MAX_VIEWPORT_PIXELS
+    {
+        return Err(ShellError::Data(format!(
+            "headless canvas {win_w}x{win_h} exceeds viewport limits ({} dim / {} px)",
+            crate::viewport::MAX_VIEWPORT_DIM,
+            crate::viewport::MAX_VIEWPORT_PIXELS
+        )));
+    }
+
+    let mut canvas = RgbaCanvas::new(win_w, win_h, tokens.color_of(UiStyleToken::SurfaceBase))?;
+    let mut ax = AxTreeBuilder::with_capacity(
+        "Metrology Maven Shell",
+        AxBounds::from_sanitized(0.0, 0.0, f64::from(win_w), f64::from(win_h)),
+        64,
+    );
+    ax.set_root_detail(&format!("theme={} state={}", tokens.id.setting_str(), opts.state.as_str()));
+    let root_id = ax.root_id().clone();
+    let mut widgets: BTreeMap<String, RenderedWidgetMeta> = BTreeMap::new();
+
+    // Pass 2: paint every panel and UiNode with exact matching AxBounds.
+    let panel_style =
+        tokens.resolve_style(UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised, Some(UiStyleToken::BorderStrong));
+    let mut panel_y = ctx.pad;
+    for ((panel_id, meta_opt, nodes), (_, panel_h, measured_nodes)) in panel_trees.iter().zip(measured_panels.iter()) {
+        let panel_rect = Rect2d { x: ctx.pad, y: panel_y, w: max_panel_w, h: *panel_h };
+        canvas.fill_rect(panel_rect, panel_style.bg);
+        if let Some(border) = panel_style.border {
+            canvas.stroke_rect(panel_rect, border);
+        }
+
+        let panel_name = nodes.iter().find(|n| n.role == UiRole::Heading && !n.label.trim().is_empty()).map_or_else(
+            || meta_opt.as_ref().map_or_else(|| panel_id.as_str().to_string(), |m| m.title.as_str().to_string()),
+            |n| n.label.clone(),
+        );
+        let mut pspec = AxNodeSpec::new(panel_id.as_str(), AxRole::Panel, panel_name);
+        pspec.bounds = rect_to_ax_bounds(panel_rect);
+        pspec.state.detail = Some("open".to_string());
+        if let Some(meta) = meta_opt {
+            pspec.attrs.message_id = Some(meta.title.clone());
+        }
+        let panel_ax_id = ax.add_node(&root_id, pspec)?;
+
+        let inner_x = panel_rect.x + ctx.pad;
+        let inner_w = (panel_rect.w - ctx.pad * 2.0).max(16.0);
+        let mut cursor_y = panel_rect.y + ctx.pad;
+
+        for (node, measured) in nodes.iter().zip(measured_nodes.iter()) {
+            let stretch = should_stretch_node(node, opts);
+            let node_w = if stretch { inner_w.max(measured.width) } else { measured.width };
+            let rect = Rect2d { x: inner_x, y: cursor_y, w: node_w, h: measured.height };
+            paint_ui_node(
+                &mut canvas,
+                &mut ax,
+                &mut widgets,
+                &panel_ax_id,
+                panel_id.as_str(),
+                node,
+                measured,
+                rect,
+                &ctx,
+            )?;
+            cursor_y += measured.height + ctx.gap;
+        }
+
+        panel_y += *panel_h + ctx.gap;
+    }
+
+    let focused_hint = match (opts.state, &opts.focused_widget) {
+        (WidgetRenderState::Focus, Some(raw)) => Some(WidgetId::parse(raw)?),
+        _ => None,
+    };
+
+    let ax_tree = ax.finish(focused_hint.as_ref(), None)?;
+    ax_tree.assert_no_duplicates()?;
+    ax_tree.verify_projection_parity()?;
+
+    if opts.state == WidgetRenderState::Focus {
+        if let Some(requested) = &opts.focused_widget {
+            if ax_tree.get_str(requested).is_none() {
+                return Err(ShellError::Data(format!(
+                    "focused_widget {requested:?} does not exist in rendered panels"
+                )));
+            }
+        }
+        let target_id = opts.focused_widget.as_deref().unwrap_or_else(|| ax_tree.focus_id().as_str());
+        let suppressed = opts.suppress_focus_ring || opts.suppress_focus_widgets.contains(target_id);
+        if !suppressed {
+            if let Some(ax_node) = ax_tree.get_str(target_id) {
+                if ax_node.state.enabled && ax_node.state.keyboard_focusable {
+                    if let Some(meta) = widgets.get(target_id) {
+                        canvas.draw_focus_ring_2px(meta.bounds, tokens.color_of(UiStyleToken::FocusRing));
+                    }
+                }
+            }
+        }
+    }
+
+    let inspection = ax_tree.to_inspection_tree(InspectionOptions::default());
+
+    Ok(HeadlessRenderFrame {
+        theme: tokens.id,
+        state: opts.state,
+        width: win_w,
+        height: win_h,
+        rgba: canvas.into_bytes(),
+        ax_tree,
+        inspection,
+        widgets,
+    })
+}
+
+fn should_stretch_node(node: &UiNode, opts: &PanelRenderOptions) -> bool {
+    if opts.unclamped_widget_sizes.contains_key(&node.widget_id) {
+        return false;
+    }
+    matches!(node.role, UiRole::Heading | UiRole::Tree | UiRole::TreeItem | UiRole::Table | UiRole::Row)
+        || (node.role == UiRole::Region && !node.children.is_empty())
+}
+
+fn resolve_node_typography(
+    node: &UiNode,
+    tokens: &ThemeTokens,
+    eff_scale: f64,
+    opts: &PanelRenderOptions,
+) -> (f32, u16) {
+    if let Some(&(fs, fw)) = opts.widget_typography_overrides.get(&node.widget_id) {
+        return (sanitize_font_size(fs), fw);
+    }
+    let role_key = match node.role {
+        UiRole::Heading => "type.heading.3",
+        UiRole::Cell => "type.numeric",
+        UiRole::ColumnHeader | UiRole::RowHeader | UiRole::Status => "type.label",
+        _ => "type.body",
+    };
+    let tok = tokens
+        .type_scale
+        .get(role_key)
+        .or_else(|| tokens.type_scale.get("type.body"))
+        .or_else(|| tokens.type_scale.values().next());
+    match tok {
+        Some(t) => {
+            let scaled = (f64::from(t.font_size_px) * eff_scale).round() as f32;
+            (sanitize_font_size(scaled), t.font_weight)
+        }
+        None => {
+            let scaled = (f64::from(DEFAULT_FONT_SIZE_PX) * eff_scale).round() as f32;
+            (sanitize_font_size(scaled), 400)
+        }
+    }
+}
+
+fn leaf_display_text(node: &UiNode) -> Option<String> {
+    if !node.children.is_empty() || node.is_viewport_slot || matches!(node.role, UiRole::Canvas) {
+        return None;
+    }
+    if node.ax.role_override == Some(AxRole::ValueOfRecord) {
+        if let Some(val) = node.ax.value.as_deref().filter(|s| !s.trim().is_empty()) {
+            return Some(val.to_string());
+        }
+    }
+    if node.label.trim().is_empty() {
+        None
+    } else {
+        Some(node.label.clone())
+    }
+}
+
+fn resolve_node_style(
+    node: &UiNode,
+    tokens: &ThemeTokens,
+    visuals: &ToolkitVisuals,
+    state: WidgetRenderState,
+) -> (PanelStyle, bool) {
+    if node.ax.disabled || (state == WidgetRenderState::Disabled && node.interactive) {
+        let style = tokens.resolve_style(
+            UiStyleToken::TextMuted,
+            UiStyleToken::SurfaceRaised,
+            Some(UiStyleToken::BorderSubtle),
+        );
+        return (style, false);
+    }
+    match state {
+        WidgetRenderState::Hover if node.interactive && !node.is_viewport_slot => (visuals.primary_button_hover, true),
+        _ => {
+            let bg_tok =
+                if !node.children.is_empty() && matches!(node.role, UiRole::Tree | UiRole::Table | UiRole::Region) {
+                    UiStyleToken::SurfaceBase
+                } else {
+                    node.bg
+                };
+            (tokens.resolve_style(node.fg, bg_tok, node.border), true)
+        }
+    }
+}
+
+fn measure_ui_node(node: &UiNode, ctx: &HeadlessLayoutCtx<'_>) -> MeasuredNode {
+    let (font_px, font_weight) = resolve_node_typography(node, ctx.tokens, ctx.eff_scale, ctx.opts);
+    let display_text = leaf_display_text(node);
+
+    if let Some(&(ow, oh)) = ctx.opts.unclamped_widget_sizes.get(&node.widget_id) {
+        let w = if ow.is_finite() { f64::from(ow).max(4.0).round() } else { 16.0 };
+        let h = if oh.is_finite() { f64::from(oh).max(4.0).round() } else { 16.0 };
+        let children: Vec<MeasuredNode> = node.children.iter().map(|c| measure_ui_node(c, ctx)).collect();
+        return MeasuredNode { width: w, height: h, font_px, font_weight, display_text, table_grid: None, children };
+    }
+
+    if node.is_viewport_slot || matches!(node.role, UiRole::Canvas) {
+        let w = f64::from(node.physical_size.width.max(240)).ceil();
+        let h = f64::from(node.physical_size.height.max(160)).ceil();
+        return MeasuredNode {
+            width: w,
+            height: h,
+            font_px,
+            font_weight,
+            display_text: None,
+            table_grid: None,
+            children: Vec::new(),
+        };
+    }
+
+    if node.children.is_empty() {
+        let adv = f64::from(tabular_advance_px(font_px));
+        let glyph_h = f64::from(font_px).round().max(8.0);
+        let text_w = display_text.as_deref().map_or(0.0, |t| (t.chars().count() as f64) * adv);
+        let mut w = (text_w + 16.0).ceil().max(f64::from(node.physical_size.width)).max(24.0);
+        let mut h = (glyph_h + 12.0).ceil().max(f64::from(node.physical_size.height)).max(24.0);
+        if node.interactive {
+            let min_t = (ctx.scale_ctx.min_target_logical_px * ctx.eff_scale).round();
+            w = w.max(min_t);
+            h = h.max(min_t);
+        }
+        return MeasuredNode {
+            width: w,
+            height: h,
+            font_px,
+            font_weight,
+            display_text,
+            table_grid: None,
+            children: Vec::new(),
+        };
+    }
+
+    let children: Vec<MeasuredNode> = node.children.iter().map(|c| measure_ui_node(c, ctx)).collect();
+
+    // Two-column grid layout for declarative tables carrying ColumnHeader + RowHeader + Cell children.
+    if node.role == UiRole::Table
+        && node.children.iter().all(|c| matches!(c.role, UiRole::ColumnHeader | UiRole::RowHeader | UiRole::Cell))
+    {
+        let mut col_hdrs = Vec::new();
+        let mut row_hdrs = Vec::new();
+        let mut cells = Vec::new();
+        for (idx, c) in node.children.iter().enumerate() {
+            match c.role {
+                UiRole::ColumnHeader => col_hdrs.push(idx),
+                UiRole::RowHeader => row_hdrs.push(idx),
+                UiRole::Cell => cells.push(idx),
+                _ => {}
+            }
+        }
+        if col_hdrs.len() == 2 && row_hdrs.len() == cells.len() && !row_hdrs.is_empty() {
+            let c0_idx = col_hdrs[0];
+            let c1_idx = col_hdrs[1];
+            let mut col0_w = children[c0_idx].width;
+            let mut col1_w = children[c1_idx].width;
+            let hdr_h = children[c0_idx].height.max(children[c1_idx].height);
+            let mut row_hs = Vec::with_capacity(row_hdrs.len());
+            let mut body_h = hdr_h;
+            for (&ri, &ci) in row_hdrs.iter().zip(cells.iter()) {
+                col0_w = col0_w.max(children[ri].width);
+                col1_w = col1_w.max(children[ci].width);
+                let rh = children[ri].height.max(children[ci].height);
+                row_hs.push(rh);
+                body_h += ctx.gap + rh;
+            }
+            let w = (ctx.pad + col0_w + ctx.gap + col1_w + ctx.pad).ceil();
+            let h = (ctx.pad + body_h + ctx.pad).ceil();
+            return MeasuredNode {
+                width: w,
+                height: h,
+                font_px,
+                font_weight,
+                display_text: None,
+                table_grid: Some(TableGridMetrics {
+                    col0_w,
+                    col1_w,
+                    hdr_h,
+                    row_hs,
+                    col_header_indices: [c0_idx, c1_idx],
+                    row_header_indices: row_hdrs,
+                    cell_indices: cells,
+                }),
+                children,
+            };
+        }
+    }
+
+    // General vertical stack for Tree, List, Row, and other containers.
+    let mut inner_w = 0.0_f64;
+    let mut inner_h = 0.0_f64;
+    for (idx, cm) in children.iter().enumerate() {
+        inner_w = inner_w.max(cm.width);
+        if idx > 0 {
+            inner_h += ctx.gap;
+        }
+        inner_h += cm.height;
+    }
+    let w = (inner_w + ctx.pad * 2.0).ceil().max(120.0);
+    let h = (inner_h + ctx.pad * 2.0).ceil().max(48.0);
+    MeasuredNode { width: w, height: h, font_px, font_weight, display_text: None, table_grid: None, children }
+}
+
+fn paint_software_viewport_slot(canvas: &mut RgbaCanvas, slot: Rect2d, tokens: &ThemeTokens) {
+    let clear = tokens.color_of(UiStyleToken::SurfaceSunken);
+    let grid = tokens.color_of(UiStyleToken::BorderSubtle);
+    let accent = tokens.color_of(UiStyleToken::BrandAccent);
+    let border = tokens.color_of(UiStyleToken::BorderStrong);
+
+    canvas.fill_rect(slot, clear);
+
+    let x0 = clamp_coord(slot.x, canvas.width());
+    let y0 = clamp_coord(slot.y, canvas.height());
+    let x1 = clamp_coord(slot.x + slot.w, canvas.width());
+    let y1 = clamp_coord(slot.y + slot.h, canvas.height());
+    let w = x1.saturating_sub(x0);
+    let h = y1.saturating_sub(y0);
+    if w > 0 && h > 0 {
+        let stride = canvas.width() as usize;
+        let grid_rgb = grid.to_array();
+        let accent_rgb = accent.to_array();
+        let step = 32usize;
+        for dy in (0..h).step_by(step) {
+            for dx in 0..w {
+                canvas.put_px(stride, x0 + dx, y0 + dy, grid_rgb);
+            }
+        }
+        for dx in (0..w).step_by(step) {
+            for dy in 0..h {
+                canvas.put_px(stride, x0 + dx, y0 + dy, grid_rgb);
+            }
+        }
+        let cx = (w / 2) as i64;
+        let cy = (h / 2) as i64;
+        let radius = (cx.min(cy) * 2 / 3).max(8);
+        let r_outer = radius.saturating_mul(radius);
+        let inner_r = radius.saturating_mul(6) / 10;
+        let r_inner = inner_r.saturating_mul(inner_r);
+        for dy in 0..h {
+            let oy = (dy as i64).saturating_sub(cy);
+            let oy2 = oy.saturating_mul(oy);
+            for dx in 0..w {
+                let ox = (dx as i64).saturating_sub(cx);
+                let d2 = ox.saturating_mul(ox).saturating_add(oy2);
+                if d2 <= r_outer && d2 >= r_inner {
+                    canvas.put_px(stride, x0 + dx, y0 + dy, accent_rgb);
+                }
+            }
+        }
+    }
+
+    canvas.stroke_rect(slot, border);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_ui_node(
+    canvas: &mut RgbaCanvas,
+    ax: &mut AxTreeBuilder,
+    widgets: &mut BTreeMap<String, RenderedWidgetMeta>,
+    parent_ax_id: &WidgetId,
+    panel_id: &str,
+    node: &UiNode,
+    measured: &MeasuredNode,
+    rect: Rect2d,
+    ctx: &HeadlessLayoutCtx<'_>,
+) -> Result<(), ShellError> {
+    let (style, enabled) = resolve_node_style(node, ctx.tokens, &ctx.visuals, ctx.opts.state);
+    let role = node.ax.role_override.unwrap_or_else(|| AxRole::from_ui_role(node.role));
+
+    if node.is_viewport_slot || matches!(node.role, UiRole::Canvas) {
+        paint_software_viewport_slot(canvas, rect, ctx.tokens);
+    } else {
+        canvas.fill_rect(rect, style.bg);
+        if let Some(border) = style.border {
+            canvas.stroke_rect(rect, border);
+        }
+        if let Some(text) = &measured.display_text {
+            let glyph_h = f64::from(measured.font_px).round().max(8.0);
+            let adv = f64::from(tabular_advance_px(measured.font_px));
+            let text_w = (text.chars().count() as f64) * adv;
+            let tx = if rect.w >= text_w + 16.0 { rect.x + 8.0 } else { rect.x + 3.0 };
+            let ty = rect.y + ((rect.h - glyph_h) / 2.0).floor().max(2.0);
+            let clip =
+                Rect2d { x: rect.x + 2.0, y: rect.y + 2.0, w: (rect.w - 4.0).max(0.0), h: (rect.h - 4.0).max(0.0) };
+            let _ = canvas.draw_text_clipped(tx, ty, text, measured.font_px, style.fg, clip);
+        }
+    }
+
+    let mut spec = AxNodeSpec::new(node.widget_id.clone(), role, node.label.clone());
+    spec.bounds = rect_to_ax_bounds(rect);
+    spec.value = node.ax.value.clone();
+    spec.state.enabled = enabled;
+    spec.state.interactive = node.interactive;
+    spec.state.keyboard_focusable = node.keyboard_focusable && enabled;
+    spec.state.selected = node.ax.selected;
+    spec.state.expanded = node.ax.expanded;
+    spec.state.checked = node.ax.checked;
+    spec.state.read_only = node.ax.read_only || matches!(role, AxRole::ValueOfRecord);
+    spec.state.hidden = node.ax.hidden;
+    spec.state.busy = node.ax.busy;
+    spec.state.required = node.ax.required;
+    spec.state.modal = node.ax.modal;
+    spec.state.live = node.ax.live;
+    if !node.state_summary.trim().is_empty() {
+        spec.state.detail = Some(node.state_summary.clone());
+    }
+    spec.actions = node.ax.actions.clone();
+    spec.attrs.command = node.ax.command.clone();
+    spec.attrs.reason_code = node.ax.reason_code.clone();
+    spec.attrs.standards_ref = node.ax.standards_ref.clone();
+    spec.attrs.basis = node.ax.basis;
+    spec.attrs.entity_id = node.ax.entity_id.clone();
+    spec.attrs.message_id = node.ax.message_id.clone();
+    spec.attrs.secret = node.ax.secret;
+    spec.attrs.description = node.ax.description.clone();
+    spec.attrs.position = node.ax.position.clone();
+
+    let node_ax_id = ax.add_node(parent_ax_id, spec)?;
+
+    widgets.insert(
+        node_ax_id.as_str().to_string(),
+        RenderedWidgetMeta {
+            widget_id: node_ax_id.as_str().to_string(),
+            panel_id: panel_id.to_string(),
+            role,
+            has_text: measured.display_text.is_some(),
+            font_size_px: measured.font_px,
+            font_weight: measured.font_weight,
+            fg_rgb: style.fg.to_array(),
+            interactive: node.interactive,
+            keyboard_focusable: node.keyboard_focusable && enabled,
+            bounds: rect,
+        },
+    );
+
+    if let Some(grid) = &measured.table_grid {
+        let extra = (rect.w - (ctx.pad * 2.0 + grid.col0_w + ctx.gap + grid.col1_w)).max(0.0);
+        let col0_w = (grid.col0_w + (extra / 2.0).floor()).ceil();
+        let col1_w = (grid.col1_w + (extra - (extra / 2.0).floor())).ceil();
+        let col0_x = rect.x + ctx.pad;
+        let col1_x = col0_x + col0_w + ctx.gap;
+        let hdr_y = rect.y + ctx.pad;
+
+        let [c0_idx, c1_idx] = grid.col_header_indices;
+        paint_ui_node(
+            canvas,
+            ax,
+            widgets,
+            &node_ax_id,
+            panel_id,
+            &node.children[c0_idx],
+            &measured.children[c0_idx],
+            Rect2d { x: col0_x, y: hdr_y, w: col0_w, h: grid.hdr_h },
+            ctx,
+        )?;
+        paint_ui_node(
+            canvas,
+            ax,
+            widgets,
+            &node_ax_id,
+            panel_id,
+            &node.children[c1_idx],
+            &measured.children[c1_idx],
+            Rect2d { x: col1_x, y: hdr_y, w: col1_w, h: grid.hdr_h },
+            ctx,
+        )?;
+
+        let mut ry = hdr_y + grid.hdr_h + ctx.gap;
+        for ((&ri, &ci), &rh) in grid.row_header_indices.iter().zip(grid.cell_indices.iter()).zip(grid.row_hs.iter()) {
+            paint_ui_node(
+                canvas,
+                ax,
+                widgets,
+                &node_ax_id,
+                panel_id,
+                &node.children[ri],
+                &measured.children[ri],
+                Rect2d { x: col0_x, y: ry, w: col0_w, h: rh },
+                ctx,
+            )?;
+            paint_ui_node(
+                canvas,
+                ax,
+                widgets,
+                &node_ax_id,
+                panel_id,
+                &node.children[ci],
+                &measured.children[ci],
+                Rect2d { x: col1_x, y: ry, w: col1_w, h: rh },
+                ctx,
+            )?;
+            ry += rh + ctx.gap;
+        }
+    } else if !node.children.is_empty() {
+        let child_x = rect.x + ctx.pad;
+        let inner_w = (rect.w - ctx.pad * 2.0).max(16.0);
+        let mut cy = rect.y + ctx.pad;
+        for (child, cm) in node.children.iter().zip(measured.children.iter()) {
+            let cw = if should_stretch_node(child, ctx.opts) { inner_w.max(cm.width) } else { cm.width };
+            let cr = Rect2d { x: child_x, y: cy, w: cw, h: cm.height };
+            paint_ui_node(canvas, ax, widgets, &node_ax_id, panel_id, child, cm, cr, ctx)?;
+            cy += cm.height + ctx.gap;
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

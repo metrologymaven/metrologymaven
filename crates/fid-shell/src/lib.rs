@@ -62,8 +62,9 @@ pub use dock::{
 };
 pub use error::{AxTreeError, DockError, ShellError, ThemeTokenError};
 pub use export::{
-    export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format, A11yExportFormat,
-    ExportSummary, MATRIX_SCALES_PCT,
+    export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format, render_panels_headless,
+    A11yExportFormat, ExportSummary, HeadlessRenderFrame, PanelRenderOptions, Rect2d, RenderedWidgetMeta, RgbaCanvas,
+    WidgetRenderState, MATRIX_SCALES_PCT,
 };
 pub use focus::{
     ContextAction, ContextActionStrip, DepGraphLens, DepLensEdge, DepLensNode, DepStage, FocusModeState, HudChip,

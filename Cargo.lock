@@ -2603,6 +2603,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-shell-ci"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-design-pkg",
+ "fid-shell",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-shlint"
 version = "0.0.1"
 dependencies = [

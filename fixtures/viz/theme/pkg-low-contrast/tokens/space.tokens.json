@@ -1,0 +1,84 @@
+{
+  "prim": {
+    "space": {
+      "$type": "dimension",
+      "0": {
+        "$value": "0px"
+      },
+      "1": {
+        "$value": "4px"
+      },
+      "10": {
+        "$value": "38px"
+      },
+      "12": {
+        "$value": "46px"
+      },
+      "16": {
+        "$value": "60px"
+      },
+      "2": {
+        "$value": "6px"
+      },
+      "3": {
+        "$value": "10px"
+      },
+      "4": {
+        "$value": "14px"
+      },
+      "5": {
+        "$value": "18px"
+      },
+      "6": {
+        "$value": "22px"
+      },
+      "8": {
+        "$value": "30px"
+      }
+    }
+  },
+  "sem": {
+    "space": {
+      "$type": "dimension",
+      "gap": {
+        "lg": {
+          "$value": "{prim.space.6}"
+        },
+        "md": {
+          "$value": "{prim.space.4}"
+        },
+        "sm": {
+          "$value": "{prim.space.2}"
+        },
+        "xs": {
+          "$value": "{prim.space.1}"
+        }
+      },
+      "inset": {
+        "lg": {
+          "$value": "{prim.space.4}"
+        },
+        "md": {
+          "$value": "{prim.space.3}"
+        },
+        "sm": {
+          "$value": "{prim.space.2}"
+        },
+        "xs": {
+          "$value": "{prim.space.1}"
+        }
+      },
+      "stack": {
+        "lg": {
+          "$value": "{prim.space.8}"
+        },
+        "md": {
+          "$value": "{prim.space.4}"
+        },
+        "sm": {
+          "$value": "{prim.space.2}"
+        }
+      }
+    }
+  }
+}

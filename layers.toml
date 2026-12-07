@@ -243,6 +243,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # VIZ.SHELL.DOCK.HOST (D-055): toolkit-neutral application shell (window/dock tree, PanelHost,
 # PanelUi, ExternalViewportSurface, ShellBus, panels.json catalogue); [surfaces] crate.
 "fid-shell" = "viewer"
+# VIZ.SHELL.THEME.CHECK: headless rendered WCAG 2.2 contrast, focus-visible, and target-size CI checks.
+"fid-shell-ci" = "tool"
 # VIZ.SHELL.SPKGPUI (D-055/D-057) GPUI toolkit gate spike; never a dependency of product crates.
 "fid-spike-gpui" = "viewer"
 # VIZ.SHELL.SPKTREE throwaway toolkit spike; never a dependency of product crates.
