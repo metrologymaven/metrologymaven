@@ -17,7 +17,9 @@ determinism: D1
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell-ci, fid-shell]
+built_pr: 746
+updated: 2026-12-07
 ---
 
 # VIZ.SHELL.THEME.CHECK: Rendered contrast, focus-visible and target-size checks per theme

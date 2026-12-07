@@ -9,7 +9,8 @@ Generates project-authored test tokens (intentionally distinct from UX release v
 - exact `VIZ.OVERLAY.STATUS` locked status & out-of-tolerance parity (`fid-overlay::LOCKED`),
 - byte-exact RFC 8785 canonical expected theme resolution JSONs for AC-1,
 - AC-2 `skin-status-override`, AC-3 `skin-brand-ok` (with deterministic stdlib PNG & SVG),
-- AC-4 `pkg-bad-alias`.
+- AC-4 `pkg-bad-alias`,
+- `VIZ.SHELL.THEME.CHECK` AC-2 `pkg-low-contrast` (light theme grey text at ~3.0:1).
 
 Usage:
   python3 fixtures/viz/theme/make_fixtures.py          # write/refresh fixtures
@@ -514,6 +515,25 @@ def verify_wcag_and_locked_status() -> None:
             assert ratio >= 3.0, f"WCAG non-text failure in {theme}: {fg} ({resolved[fg]}) on {bg} ({resolved[bg]}) = {ratio:.2f} < 3.0"
 
 
+LOW_CONTRAST_LIGHT_GREY = "#939393"  # ~3.02:1 against #fcfdff (strictly < 4.5:1, within [2.95, 3.05])
+LOW_CONTRAST_LIGHT_OVERRIDES = {
+    "sem.surface.raised": "{prim.color.slate.0}",
+    "sem.text.muted": "{prim.color.slate.low-contrast-grey}",
+    "sem.text.primary": "{prim.color.slate.low-contrast-grey}",
+    "sem.text.secondary": "{prim.color.slate.low-contrast-grey}",
+    "sem.text.value.measured": "{prim.color.slate.low-contrast-grey}",
+}
+
+
+def verify_low_contrast_fixture() -> None:
+    base_hex = PRIMITIVE_COLORS["slate"]["0"]
+    ratio = wcag_contrast(LOW_CONTRAST_LIGHT_GREY, base_hex)
+    assert 2.95 <= ratio <= 3.05, (
+        f"pkg-low-contrast grey {LOW_CONTRAST_LIGHT_GREY} on {base_hex} = {ratio:.4f}, expected [2.95, 3.05]"
+    )
+    assert ratio < 4.5, f"pkg-low-contrast grey must fail 4.5:1 threshold, got {ratio:.4f}"
+
+
 def canonical_json_bytes(obj: object) -> bytes:
     """RFC 8785 canonical JSON matching fid_canon::to_canonical_bytes (no trailing newline)."""
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -530,7 +550,7 @@ def insert_nested(root: dict, parts: list[str], leaf: dict) -> None:
     cur[parts[-1]] = leaf
 
 
-def build_package_files(bad_alias: bool) -> dict[str, bytes]:
+def build_package_files(bad_alias: bool, low_contrast: bool = False) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     all_token_names: set[str] = set()
 
@@ -553,7 +573,10 @@ def build_package_files(bad_alias: bool) -> dict[str, bytes]:
     prim_doc: dict = {"prim": {"color": {"$type": "color"}}}
     for ramp, steps in sorted(PRIMITIVE_COLORS.items()):
         prim_doc["prim"]["color"][ramp] = {}
-        for step, hex_val in sorted(steps.items()):
+        ramp_steps = dict(steps)
+        if low_contrast and ramp == "slate":
+            ramp_steps["low-contrast-grey"] = LOW_CONTRAST_LIGHT_GREY
+        for step, hex_val in sorted(ramp_steps.items()):
             prim_doc["prim"]["color"][ramp][step] = {"$value": hex_val}
             all_token_names.add(f"prim.color.{ramp}.{step}")
     files["tokens/primitive/color.tokens.json"] = pretty_json_bytes(prim_doc)
@@ -561,7 +584,12 @@ def build_package_files(bad_alias: bool) -> dict[str, bytes]:
     # 3. tokens/semantic/color.tokens.json (defaults = light bindings; broken alias in pkg-bad-alias)
     sem_doc: dict = {"sem": {"$type": "color"}}
     for sem_name, alias in sorted(THEME_BINDINGS["light"].items()):
-        val = "{prim.color.nonexistent.999}" if (bad_alias and sem_name == "sem.text.link") else alias
+        if bad_alias and sem_name == "sem.text.link":
+            val = "{prim.color.nonexistent.999}"
+        elif low_contrast and sem_name in LOW_CONTRAST_LIGHT_OVERRIDES:
+            val = LOW_CONTRAST_LIGHT_OVERRIDES[sem_name]
+        else:
+            val = alias
         insert_nested(sem_doc, sem_name.split("."), {"$value": val})
         all_token_names.add(sem_name)
     files["tokens/semantic/color.tokens.json"] = pretty_json_bytes(sem_doc)
@@ -657,6 +685,8 @@ def build_package_files(bad_alias: bool) -> dict[str, bytes]:
         theme_bindings = dict(bindings)
         if bad_alias and theme == "light":
             theme_bindings["sem.text.link"] = "{prim.color.nonexistent.999}"
+        if low_contrast and theme == "light":
+            theme_bindings.update(LOW_CONTRAST_LIGHT_OVERRIDES)
         files[f"tokens/themes/{theme}.json"] = pretty_json_bytes(
             {"bindings": theme_bindings, "format": "fid-design-theme@1", "theme": theme}
         )
@@ -840,6 +870,7 @@ def make_deterministic_png(width: int, height: int) -> bytes:
 
 def build_all_fixtures() -> dict[str, bytes]:
     verify_wcag_and_locked_status()
+    verify_low_contrast_fixture()
     out: dict[str, bytes] = {}
 
     for rel, data in build_package_files(bad_alias=False).items():
@@ -847,6 +878,9 @@ def build_all_fixtures() -> dict[str, bytes]:
 
     for rel, data in build_package_files(bad_alias=True).items():
         out[f"pkg-bad-alias/{rel}"] = data
+
+    for rel, data in build_package_files(bad_alias=False, low_contrast=True).items():
+        out[f"pkg-low-contrast/{rel}"] = data
 
     for theme, setting_name in sorted(THEME_SETTING_NAMES.items()):
         out[f"expected-{setting_name}.json"] = build_expected_theme_json(theme)
