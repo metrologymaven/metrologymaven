@@ -244,3 +244,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-spike-ui" = "viewer"
 # OUTR.DOCS.GUIDE.WASM: safe-Rust WASM/CLI Field Guide runner linking pure L0/model crates only.
 "fid-guide-wasm" = "tool"
+# PLAT.HW.SUITE.NSTAR (D-056): holistic zero-human North Star benchmark, perceptual readability oracle
+# and Floor-vs-Moonshot ratchet harness; links only non-tool crates, never imported by other crates.
+"fid-northstar" = "tool"
