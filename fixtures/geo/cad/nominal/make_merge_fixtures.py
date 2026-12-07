@@ -38,6 +38,9 @@ How the expected values are made (never by running the Rust code; shares no code
   primitives whose direction does not matter), which the script asserts is the only case used.
   The floors 2^-47 M and 2^-1000 are computed and asserted to lie below the tolerances, so the
   tolerances given are the ones applied.
+- The true deviation of each merged group is the largest exact distance from a member's
+  generating geometry to the representative's (here a radius difference, or 0); the Rust bound
+  must be at least that (and not much more for these well-aligned members).
 - Merged extents are the hull of the members' extents in the representative's placement:
   plane boxes from the patch corners mapped exactly, axial ranges from the band heights and seam
   ranges, the touching full circles one full turn.
@@ -417,6 +420,40 @@ def merged_extent(members):
     raise SystemExit("unexpected merged kind")
 
 
+def true_deviation(members):
+    """The largest distance from a member's generating geometry (over its extent) to the
+    representative's, exactly. These fixtures only merge coaxial cylinders, coplanar planes,
+    collinear lines, concentric coplanar circles and coincident points; anything else fails."""
+    rep = members[0]
+    worst = Q(0)
+    for m in members[1:]:
+        k = m["kind"]
+        if k == "cylinder":
+            assert dist2_to_line(m["o"], rep["o"], rep["d"]) == 0 and cross(m["d"], rep["d"]) == (0, 0, 0)
+            d = abs(m["r"] - rep["r"])
+        elif k == "plane":
+            _, a0, a1, b0, b1 = m["extent"]
+            y_m = cross(m["z"], m["x"])
+            d = Q(0)
+            for xx in (a0, a1):
+                for yy in (b0, b1):
+                    q = add(add(m["o"], mul(xx, m["x"])), mul(yy, y_m))
+                    d = max(d, abs(dot(sub(q, rep["o"]), rep["d"])))
+        elif k == "line":
+            assert dist2_to_line(m["o"], rep["o"], rep["d"]) == 0 and cross(m["d"], rep["d"]) == (0, 0, 0)
+            d = Q(0)
+        elif k == "circle":
+            assert m["o"] == rep["o"] and cross(m["d"], rep["d"]) == (0, 0, 0)
+            d = abs(m["r"] - rep["r"])
+        elif k == "point":
+            assert m["o"] == rep["o"]
+            d = Q(0)
+        else:
+            raise SystemExit(f"no exact deviation for {k}")
+        worst = max(worst, d)
+    return float(worst)
+
+
 def oracle(gens, tol):
     floor = max(Q(2) ** -47 * magnitude(gens), Q(2) ** -1000)
     assert floor < tol and Q(2) ** -47 < ANG_TOL, "the floors must not be what is applied here"
@@ -439,7 +476,9 @@ def oracle(gens, tol):
             "members": [m["label"] for m in grp],
             "kind": rep["kind"],
             "material": rep["material"],
-            "method": "recognised" if any(m.get("nurbs") for m in grp) else "direct",
+            "method": "merged",
+            "recognised_members": any(m.get("nurbs") for m in grp),
+            "true_deviation_m": true_deviation(grp),
             "extent": merged_extent(grp),
         })
     return {"proposals": proposals, "singles": singles, "len_tol_m": float(tol)}

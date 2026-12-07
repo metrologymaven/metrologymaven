@@ -17,7 +17,9 @@
      "e.band.1.seam",
      "e.band.2.seam"
     ],
-    "method": "direct"
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
    },
    {
     "extent": {
@@ -33,7 +35,9 @@
      "e.band.1.top",
      "e.band.2.bottom"
     ],
-    "method": "direct"
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
    },
    {
     "extent": {
@@ -49,7 +53,9 @@
      "f.band.1",
      "f.band.2"
     ],
-    "method": "direct"
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
    },
    {
     "extent": {
@@ -61,7 +67,9 @@
      "v.band.1.top",
      "v.band.2.bottom"
     ],
-    "method": "direct"
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
    }
   ],
   "singles": [
@@ -96,7 +104,9 @@
      "f.half.a",
      "f.half.b"
     ],
-    "method": "recognised"
+    "method": "merged",
+    "recognised_members": true,
+    "true_deviation_m": 1.999999999996796e-07
    }
   ],
   "singles": []
@@ -122,7 +132,9 @@
      "f.hole.a",
      "f.hole.b"
     ],
-    "method": "recognised"
+    "method": "merged",
+    "recognised_members": true,
+    "true_deviation_m": 0.0
    },
    {
     "extent": {
@@ -143,7 +155,9 @@
      "f.top.2",
      "f.top.3"
     ],
-    "method": "direct"
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
    }
   ],
   "singles": [

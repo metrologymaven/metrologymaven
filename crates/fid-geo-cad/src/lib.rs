@@ -63,7 +63,8 @@
 //! Implemented leaf: `GEO.CAD.NOMINAL.MERGE` (see [`nominal::merge`]): [`propose_merges`],
 //! elements of one kind and material side whose placements and sizes agree within a length and an
 //! angle tolerance grouped greedily in ascending source ID, each group of two or more proposed as
-//! one element with the lowest-ID member's parameters, the hull of the extents and every source;
+//! one element with the lowest-ID member's parameters, the hull of the extents, every source and an
+//! upper bound on the distance from every source to those parameters;
 //! independent of input order, every tie and measure reported, nothing applied.
 //!
 //! The commands (`GEO.CAD.TOPO.CMD`) are another leaf.

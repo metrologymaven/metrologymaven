@@ -108,8 +108,22 @@ fn check_against(r: &MergeReport, exp: &J, members_by_label: &[(String, NominalE
         let method = match p.element().method() {
             Method::Direct => "direct",
             Method::Recognised => "recognised",
+            Method::Merged => "merged",
         };
         assert_eq!(method, e.get("method").str());
+        // The deviation bounds the oracle's exact distance from every member to the
+        // representative, and for these aligned members exceeds it only by rounding and the
+        // members' own (sample) deviations.
+        let truth = e.get("true_deviation_m").f();
+        let dev = p.element().max_deviation_m();
+        assert!(dev >= truth && dev <= truth + 1e-14, "deviation {dev} vs exact {truth}");
+        let mut worst = members_by_label.iter().find(|(l, _)| id(l) == want[0]).unwrap().1.max_deviation_m();
+        for c in p.checks() {
+            if c.dev_bound_m() > worst {
+                worst = c.dev_bound_m();
+            }
+        }
+        assert_eq!(dev.to_bits(), worst.to_bits(), "the element's deviation is the largest bound");
         // The representative's parameters, bit for bit.
         let rep = &members_by_label.iter().find(|(l, _)| id(l) == want[0]).unwrap().1;
         assert_eq!(p.element().params(), rep.params());
@@ -164,18 +178,18 @@ fn ac1_split_hole_and_plane_merge_boss_single() {
     assert_eq!(r.proposals()[1].members(), &ids(&["f.top.1", "f.top.2", "f.top.3"])[..]);
     assert_eq!(r.singles(), &ids(&["f.boss"])[..]);
     assert!(r.ties().is_empty());
-    // Recognised halves: the merged deviation is the larger member deviation, nonzero.
+    // Recognised halves: the merged deviation is at least each member's own deviation.
     let hole = r.proposals()[0].element();
-    assert_eq!(hole.method(), Method::Recognised);
+    assert_eq!(hole.method(), Method::Merged);
     assert_eq!(hole.kind(), NominalKind::Cylinder);
     let els = elements_of(&body, &labels);
-    let mut want = 0.0_f64;
     for (e, l) in els.iter().zip(&labels) {
-        if l.starts_with("f.hole") && e.max_deviation_m() > want {
-            want = e.max_deviation_m();
+        if l.starts_with("f.hole") {
+            assert_eq!(e.method(), Method::Recognised);
+            assert!(hole.max_deviation_m() >= e.max_deviation_m());
         }
     }
-    assert_eq!(hole.max_deviation_m().to_bits(), want.to_bits());
+    assert!(hole.max_deviation_m() > 0.0);
     // f.top.3 (axis -Z, Inside) joined f.top.1 (axis +Z, Outside): same out-of-material normal.
     assert_eq!(r.proposals()[1].element().plane_normal_out_of_material(), Some([0.0, 0.0, 1.0]));
 }
@@ -362,7 +376,11 @@ fn plane_rules() {
     s.face(SurfaceParams::Plane { frame: fr([0.0; 3], [t, 0.0, c], [c, 0.0, -t]) }, Sense::Same, "b");
     let els = s.elements();
     assert!(merged(&els, lp()).is_empty());
-    assert_eq!(merged(&els, MergeParams { ang_tol_rad: 3e-6, ..lp() }), vec![ids(&["a", "b"])]);
+    let r = propose_merges(&els, MergeParams { ang_tol_rad: 3e-6, ..lp() }).unwrap();
+    assert_eq!(groups(&r), vec![ids(&["a", "b"])]);
+    // Unbounded planes 2e-6 rad apart are arbitrarily far apart somewhere: no finite bound.
+    assert_eq!(r.proposals()[0].element().max_deviation_m(), f64::INFINITY);
+    assert_eq!(r.proposals()[0].checks()[0].dev_bound_m(), f64::INFINITY);
 }
 
 #[test]
@@ -405,13 +423,17 @@ fn cylinder_cone_sphere_torus_rules() {
         vec![ids(&["c.a", "c.b"]), ids(&["k.a", "k.b"]), ids(&["s.a", "s.b"]), ids(&["t.a", "t.b"])]
     );
     assert_eq!(r.singles(), &ids(&["c.c", "c.d", "c.e", "k.c", "k.d", "k.e", "s.c", "t.c", "t.d"])[..]);
-    for p in r.proposals() {
+    // Each group's exact distance from the member to the representative: s.b is 0.5 L off, the
+    // others describe the same primitive (0). Never `Direct` with deviation 0.
+    for (p, truth) in r.proposals().iter().zip([0.0, 0.0, 0.5 * L, 0.0]) {
         // Loop-less analytic faces: Unbounded (planes, cylinders, cones) or NotDefined.
         assert!(matches!(p.element().extent(), Extent::Unbounded | Extent::NotDefined));
-        assert_eq!(p.element().method(), Method::Direct);
-        assert_eq!(p.element().max_deviation_m(), 0.0);
+        assert_eq!(p.element().method(), Method::Merged);
+        let dev = p.element().max_deviation_m();
+        assert!(dev > 0.0 && dev >= truth && dev <= truth + 1e-13, "{dev} vs {truth}");
+        assert_eq!(dev, p.checks()[0].dev_bound_m());
     }
-    // Antiparallel cylinder axes measure angle 0.
+    // Antiparallel cylinder axes measure angle 0, so the unbounded cylinder's bound is finite.
     assert_eq!(r.proposals()[0].checks()[0].ang_dev_rad(), 0.0);
 }
 
@@ -692,8 +714,8 @@ fn mixed_methods_and_extents() {
     let copy = s.elements().remove(0);
     let r = propose_merges(&[copy, rec.clone()], MergeParams::default()).unwrap();
     let e = r.proposals()[0].element();
-    assert_eq!(e.method(), Method::Recognised);
-    assert_eq!(e.max_deviation_m(), rec.max_deviation_m());
+    assert_eq!(e.method(), Method::Merged);
+    assert!(e.max_deviation_m() >= rec.max_deviation_m() && e.max_deviation_m().is_finite());
     assert_eq!(e.extent(), &Extent::Unbounded); // the copy has no boundary
 }
 
@@ -769,4 +791,95 @@ fn many_split_holes_take_one_test_each() {
     assert_eq!(r.tests(), 5000);
     assert_eq!(r.proposals().len(), 5000);
     assert!(r.singles().is_empty());
+}
+
+#[test]
+fn tilted_bounded_members_bound_by_angle_times_reach() {
+    // A circle of radius 2 and the same circle tilted by 1e-7 rad about its x axis: every point of
+    // the tilted one is within 2 sin(1e-7) of the first, which the bound must cover with little
+    // more than rounding.
+    let t = 1e-7;
+    let (c, s) = (fid_num::f::cos(t).unwrap(), fid_num::f::sin(t).unwrap());
+    let mut syn = Synth::new();
+    syn.arc(fr([0.0; 3], Z, X), 2.0, 0.0, PI, "a");
+    syn.arc(fr([0.0; 3], [0.0, 0.0 - s, c], X), 2.0, 0.0, PI, "b");
+    let r = propose_merges(&syn.elements(), lp()).unwrap();
+    let dev = r.proposals()[0].element().max_deviation_m();
+    let truth = 2.0 * s;
+    assert!(dev >= truth && dev <= truth * (1.0 + 1e-6) + 1e-14, "{dev} vs {truth}");
+}
+
+impl Synth {
+    /// A cone band between wrapping circles at heights `z0 < z1` of the cone `(frame, r0, a)`.
+    fn cone_band(&mut self, frame: Frame, r0: f64, a: f64, z0: f64, z1: f64, label: &str) -> &mut Synth {
+        let t = fid_num::f::tan(a).unwrap();
+        let at = |z: f64| {
+            let r = r0 + z * t;
+            ([frame.origin[0] + r, frame.origin[1], frame.origin[2] + z], r)
+        };
+        let ((p0, r_lo), (p1, r_hi)) = (at(z0), at(z1));
+        let v0 = self.b.add_vertex(p0, Some(&format!("{label}.v0")));
+        let v1 = self.b.add_vertex(p1, Some(&format!("{label}.v1")));
+        let circle = |z: f64, r: f64| {
+            let f = fr([frame.origin[0], frame.origin[1], frame.origin[2] + z], Z, X);
+            CurveDef::analytic(CurveParams::Circle { frame: f, radius: r }).unwrap()
+        };
+        let lo = self.b.add_edge(Some(circle(z0, r_lo)), v0, v0, [0.0, TAU], None);
+        let hi = self.b.add_edge(Some(circle(z1, r_hi)), v1, v1, [0.0, TAU], None);
+        let d = [p1[0] - p0[0], 0.0, p1[2] - p0[2]];
+        let n = fid_num::f::hypot(d[0], d[2]).unwrap();
+        let seam = CurveParams::Line { frame: fr(p0, Y, [d[0] / n, 0.0, d[2] / n]) };
+        let se = self.b.add_edge(Some(CurveDef::analytic(seam).unwrap()), v0, v1, [0.0, n], None);
+        let cs = vec![
+            self.b.add_coedge(lo, Sense::Same, None, None),
+            self.b.add_coedge(se, Sense::Same, None, None),
+            self.b.add_coedge(hi, Sense::Reversed, None, None),
+            self.b.add_coedge(se, Sense::Reversed, None, None),
+        ];
+        let lp = self.b.add_loop(cs, true, None);
+        let s = SurfaceParams::Cone { frame, radius: r0, half_angle: a };
+        let f = self.b.add_face(SurfaceDef::analytic(s).unwrap(), Sense::Same, vec![lp], Some(label));
+        self.faces.push(f);
+        self.labels.push(label.to_string());
+        self
+    }
+}
+
+#[test]
+fn cone_bands_bound_the_half_angle_difference() {
+    // Two cone bands on one axis, radius 1 at the origin, half-angles pi/4 and pi/4 + 5e-7, over
+    // heights 0 to 2: at height z the radii differ by z (tan a_b - tan a_a), about 2e-6 at the rim.
+    let q = core::f64::consts::FRAC_PI_4;
+    let o = fr([0.0; 3], Z, X);
+    let mut s = Synth::new();
+    s.cone_band(o, 1.0, q, 0.0, 2.0, "a").cone_band(o, 1.0, q + 5e-7, 0.0, 2.0, "b");
+    let els = s.elements();
+    assert!(matches!(els[1].extent(), Extent::Axial { .. }));
+    let r = propose_merges(&els, lp()).unwrap();
+    assert_eq!(groups(&r), vec![ids(&["a", "b"])]);
+    let dev = r.proposals()[0].element().max_deviation_m();
+    let dtan = fid_num::f::tan(q + 5e-7).unwrap() - fid_num::f::tan(q).unwrap();
+    // The rim's radial difference, times cos a, is a distance the bound must cover.
+    let truth = 2.0 * dtan * fid_num::f::cos(q + 5e-7).unwrap();
+    assert!(dev.is_finite() && dev >= truth, "{dev} vs {truth}");
+    assert_eq!(r.proposals()[0].element().extent(), &Extent::Axial { h_min: 0.0, h_max: 2.0 });
+}
+
+#[test]
+fn many_coaxial_steps_stay_in_separate_cells() {
+    // 3000 coaxial cylinders of distinct radii and 3000 coaxial cones of distinct half-angles:
+    // the radius and half-angle key coordinates keep every representative in its own cell.
+    let mut s = Synth::new();
+    for k in 0..3000 {
+        s.face(cyl([0.0; 3], Z, 1.0 + (k as f64) * 1e-3), Sense::Same, &format!("c{k:04}"));
+        let a = 0.1 + (k as f64) * 1e-4;
+        s.face(
+            SurfaceParams::Cone { frame: fr([0.0; 3], Z, X), radius: 1.0, half_angle: a },
+            Sense::Same,
+            &format!("k{k:04}"),
+        );
+    }
+    let r = propose_merges(&s.elements(), MergeParams::default()).unwrap();
+    assert_eq!(r.tests(), 0);
+    assert_eq!(r.singles().len(), 6000);
 }

@@ -74,27 +74,61 @@
 //! be up to about `2 L` (or `2 A`) apart.
 //!
 //! Representatives are pairwise incompatible, so few of them lie close together; they are found
-//! through an ordered grid of cells (a `BTreeMap`, no hashing) over a three-number key per kind:
-//! the normal's `x`, `y` and the offset `n . O` for a plane, the point of the axis nearest the
-//! world origin for a cylinder, cone or line, the centre or point otherwise. Each cell size is
-//! larger than the most a compatible pair's key coordinates can differ (`2 A` for a normal
-//! component, `2 L + 2 A M s` for the offset, `2 L + 4 A M s` for the axis point, `2 L` for a
-//! centre, against at most about `1.07 A`, `L + 1.9 A M s` for offset and axis point alike, and
-//! `L`, plus rounding), so a compatible representative is always in the 27 cells around the
-//! element's key. Every compatibility test is counted
-//! ([`MergeReport::tests`]); more than [`MAX_PAIR_TESTS`] (only reachable by crowding many
-//! mutually incompatible representatives into one cell, for example thousands of lines through
-//! one point) is refused with [`MergeError::WorkLimit`] rather than run quadratically.
+//! through an ordered grid of cells (a `BTreeMap`, no hashing) over a four-number key per kind:
+//!
+//! | kind | key |
+//! |---|---|
+//! | plane | the normal's `x`, `y`, `z` and the offset `n . O` |
+//! | cylinder | the point of the axis nearest the world origin, and the radius |
+//! | cone | the point of the axis nearest the world origin, and the half-angle |
+//! | line | the point of the line nearest the world origin, and `0` |
+//! | sphere, circle | the centre and the radius |
+//! | torus | the centre and the major radius |
+//! | point | the point and `0` |
+//!
+//! Each cell size is larger than the most a compatible pair's key coordinates can differ (`2 A`
+//! for a normal component or a half-angle, `2 L + 2 A M s` for the offset, `2 L + 4 A M s` for
+//! the axis point, `2 L` for a centre or a radius, against at most about `1.07 A` and `A`,
+//! `L + 1.9 A M s` for offset and axis point alike, and `L`, plus rounding), so a compatible
+//! representative is always in the 81 cells around the element's key. Every compatibility test is
+//! counted ([`MergeReport::tests`]); more than [`MAX_PAIR_TESTS`] is refused with
+//! [`MergeError::WorkLimit`] rather than run quadratically. That needs thousands of mutually
+//! incompatible representatives crowded into one cell, which the key still allows for lines
+//! through one point, coaxial cones of one half-angle at different axial positions, and tori that
+//! differ only in the minor radius.
 //!
 //! # Merged element (REQ-002)
 //!
 //! A [`MergeProposal`] for each group of two or more, in creation order: the representative's
-//! parameters and material, every member's sources in ascending order, `max_deviation_m` the
-//! largest member deviation (total order), `method = Recognised` when any member was recognised
-//! (else `Direct`). Members that stay alone are listed in [`MergeReport::singles`]. Each other
-//! member's measured length and angle against the representative is reported
-//! ([`MemberCheck`]); `max_deviation_m` does not include them (the members' parameters differ
-//! from the representative's by up to those measures).
+//! parameters and material, every member's sources in ascending order and `method =`
+//! [`Method::Merged`](super::types::Method::Merged). Members that stay alone are listed in [`MergeReport::singles`]. Each other
+//! member's measures against the representative are reported ([`MemberCheck`]).
+//!
+//! `max_deviation_m` is an upper bound on the distance from every source to the merged element's
+//! parameters (REQ-002's "maximum of member deviations", extended so that it never understates):
+//! the largest of the representative's own deviation and each other member's
+//! [`MemberCheck::dev_bound_m`], which is
+//!
+//! `(own + T + A_m rho + |tan a_m - tan a_r| rho) (1 + 2^-50) + 2^-47 M`
+//!
+//! - `own`: the member's own `max_deviation_m` (for a recognised member a value at its samples).
+//! - `T`: how far the member's placement is from the representative's surface or curve, one-sided:
+//!   `|(O_m - O_r) . n_r|` (plane); `dist(O_m, axis r) + |r_m - r_r|` (cylinder);
+//!   `dist(O_m, axis r)` plus the radius difference at `O_m`'s height (cone); `dist(O_m, line r)`
+//!   (line); `|C_m - C_r| + |r_m - r_r|` (sphere, circle); `|C_m - C_r| + |R_m - R_r| + |r_m - r_r|`
+//!   (torus); `|P_m - P_r|` (point).
+//! - `A_m rho`: turning the member about its own origin onto the representative's direction moves
+//!   each of its points by at most the angle times its distance from that origin; `rho` is the
+//!   largest such distance over the member's extent (a box corner, a band's rim, the radius of a
+//!   circle, `R + r` of a torus), infinite for an `Unbounded` or recognised (`NotDefined`) plane,
+//!   cylinder, cone or line. The term is `0` when the angle is `0`, and the bound is infinite
+//!   when the angle is not `0` and `rho` is infinite: no finite bound is known then.
+//! - the `tan` term (cones only): the change of the radial difference along the axis.
+//! - `(1 + 2^-50)` and `2^-47 M`: the rounding of the measures and of this sum.
+//!
+//! Translating, turning and resizing a primitive moves each point by at most the sum of these
+//! amounts, and the radial difference of two coaxial cones bounds their distance, so the sum is
+//! an upper bound; it is not the smallest one.
 //!
 //! The extent is the smallest one of its shape that contains every member's extent, expressed
 //! in the representative's placement (computed and rounded, like every face extent): any member
@@ -130,7 +164,7 @@ use std::collections::BTreeMap;
 use fid_geo_nurbs::Placement;
 use fid_num::NumError;
 
-use super::types::{Extent, Material, Method, NominalElement, NominalKind, NominalParams};
+use super::types::{Extent, Material, NominalElement, NominalKind, NominalParams};
 use crate::topo::{Frame, TopologyId};
 
 /// Default length tolerance, metres [unverified].
@@ -217,6 +251,7 @@ pub struct MemberCheck {
     member: TopologyId,
     len_dev_m: f64,
     ang_dev_rad: f64,
+    dev_bound_m: f64,
 }
 
 impl MemberCheck {
@@ -233,6 +268,12 @@ impl MemberCheck {
     /// The angle measure, radians (computed; `0` for spheres and points).
     pub fn ang_dev_rad(&self) -> f64 {
         self.ang_dev_rad
+    }
+
+    /// Upper bound on the distance from this member's sources to the representative's parameters,
+    /// metres (module documentation, "Merged element"); infinite when no finite bound is known.
+    pub fn dev_bound_m(&self) -> f64 {
+        self.dev_bound_m
     }
 }
 
@@ -386,38 +427,42 @@ pub fn propose_merges(elements: &[NominalElement], params: MergeParams) -> Resul
     let mut tests: u64 = 0;
     for &i in &order {
         let g = &geos[i];
-        let mut best: Option<(usize, f64, f64)> = None;
+        let mut best: Option<(usize, Meas)> = None;
         let mut others: Vec<usize> = Vec::new();
-        for dx in -1..=1_i64 {
-            for dy in -1..=1_i64 {
-                for dz in -1..=1_i64 {
-                    let key = [g.key[0].saturating_add(dx), g.key[1].saturating_add(dy), g.key[2].saturating_add(dz)];
-                    let Some(cell) = index.get(&(g.class, key)) else { continue };
-                    for &gi in cell {
-                        tests += 1;
-                        if tests > MAX_PAIR_TESTS {
-                            return Err(MergeError::WorkLimit { limit: MAX_PAIR_TESTS });
+        for n in 0..81_i64 {
+            let off = [n % 3 - 1, (n / 3) % 3 - 1, (n / 9) % 3 - 1, n / 27 - 1];
+            let key: [i64; 4] = core::array::from_fn(|k| g.key[k].saturating_add(off[k]));
+            let Some(cell) = index.get(&(g.class, key)) else { continue };
+            for &gi in cell {
+                tests += 1;
+                if tests > MAX_PAIR_TESTS {
+                    return Err(MergeError::WorkLimit { limit: MAX_PAIR_TESTS });
+                }
+                let rep = groups[gi][0];
+                let mm = measure(&geos[rep], g).map_err(|_| non_finite(lows[i]))?;
+                if mm.len <= len_s && mm.ang <= ang {
+                    match best {
+                        Some((b, _)) if b < gi => others.push(gi),
+                        Some((b, _)) => {
+                            others.push(b);
+                            best = Some((gi, mm));
                         }
-                        let rep = groups[gi][0];
-                        let (len, an) = measure(&geos[rep], g).map_err(|_| non_finite(lows[i]))?;
-                        if len <= len_s && an <= ang {
-                            match best {
-                                Some((b, _, _)) if b < gi => others.push(gi),
-                                Some((b, _, _)) => {
-                                    others.push(b);
-                                    best = Some((gi, len, an));
-                                }
-                                None => best = Some((gi, len, an)),
-                            }
-                        }
+                        None => best = Some((gi, mm)),
                     }
                 }
             }
         }
         match best {
-            Some((gi, len, an)) => {
+            Some((gi, mm)) => {
+                let rep = groups[gi][0];
+                let bound = dev_bound(&elements[i], &geos[rep], g, mm, s, m).map_err(|_| non_finite(lows[i]))?;
                 groups[gi].push(i);
-                checks[gi].push(MemberCheck { member: lows[i].clone(), len_dev_m: len / s, ang_dev_rad: an });
+                checks[gi].push(MemberCheck {
+                    member: lows[i].clone(),
+                    len_dev_m: mm.len / s,
+                    ang_dev_rad: mm.ang,
+                    dev_bound_m: bound,
+                });
                 if !others.is_empty() {
                     others.sort_unstable();
                     ties.push(GroupTie {
@@ -448,15 +493,11 @@ pub fn propose_merges(elements: &[NominalElement], params: MergeParams) -> Resul
         let rep = mems[0];
         let mut sources: Vec<TopologyId> = mems.iter().flat_map(|e| e.sources().iter().cloned()).collect();
         sources.sort_unstable();
-        let mut dev = 0.0_f64;
-        let mut method = Method::Direct;
-        for e in &mems {
-            dev = tmax(dev, e.max_deviation_m());
-            if e.method() == Method::Recognised {
-                method = Method::Recognised;
-            }
+        let mut dev = rep.max_deviation_m();
+        for c in &checks {
+            dev = tmax(dev, c.dev_bound_m);
         }
-        let element = NominalElement::merged(*rep.params(), extent, rep.material(), sources, method, dev);
+        let element = NominalElement::merged(*rep.params(), extent, rep.material(), sources, dev);
         proposals.push(MergeProposal {
             element,
             members: members.iter().map(|&k| lows[k].clone()).collect(),
@@ -535,7 +576,7 @@ fn scale_for(m: f64) -> f64 {
 }
 
 /// `(class, cell)`: representatives are looked up within their own kind and side.
-type CellKey = ([u8; 2], [i64; 3]);
+type CellKey = ([u8; 2], [i64; 4]);
 
 struct Cells {
     normal: f64,
@@ -556,7 +597,7 @@ struct Geo {
     b: f64,
     half: f64,
     tan: f64,
-    key: [i64; 3],
+    key: [i64; 4],
 }
 
 fn placement(frame: &Frame) -> Result<Placement, ()> {
@@ -579,7 +620,7 @@ fn geo(e: &NominalElement, s: f64, cells: &Cells) -> Result<Geo, ()> {
         b: 0.0,
         half: 0.0,
         tan: 0.0,
-        key: [0; 3],
+        key: [0; 4],
     };
     match *e.params() {
         NominalParams::Plane { frame } => {
@@ -587,13 +628,18 @@ fn geo(e: &NominalElement, s: f64, cells: &Cells) -> Result<Geo, ()> {
             g.d = if e.material() == Some(Material::Inside) { neg(z) } else { z };
             g.class[1] = u8::from(e.material().is_some());
             g.o = scale3(frame.origin, s);
-            g.key = [q(g.d[0], cells.normal), q(g.d[1], cells.normal), q(dot(g.d, g.o), cells.offset)];
+            g.key = [
+                q(g.d[0], cells.normal),
+                q(g.d[1], cells.normal),
+                q(g.d[2], cells.normal),
+                q(dot(g.d, g.o), cells.offset),
+            ];
         }
         NominalParams::Cylinder { frame, radius } => {
             g.d = placement(&frame)?.axis();
             g.o = scale3(frame.origin, s);
             g.a = radius * s;
-            g.key = axis_key(g.o, g.d, cells.axis);
+            g.key = axis_key(g.o, g.d, cells.axis, q(g.a, cells.centre));
         }
         NominalParams::Cone { frame, radius, half_angle } => {
             g.d = placement(&frame)?.axis();
@@ -601,34 +647,34 @@ fn geo(e: &NominalElement, s: f64, cells: &Cells) -> Result<Geo, ()> {
             g.a = radius * s;
             g.half = half_angle;
             g.tan = fid_num::f::tan(half_angle).map_err(|_| ())?;
-            g.key = axis_key(g.o, g.d, cells.axis);
+            g.key = axis_key(g.o, g.d, cells.axis, q(half_angle, cells.normal));
         }
         NominalParams::Sphere { frame, radius } => {
             g.o = scale3(frame.origin, s);
             g.a = radius * s;
-            g.key = centre_key(g.o, cells.centre);
+            g.key = centre_key(g.o, cells.centre, q(g.a, cells.centre));
         }
         NominalParams::Torus { frame, major_radius, minor_radius } => {
             g.d = placement(&frame)?.axis();
             g.o = scale3(frame.origin, s);
             g.a = major_radius * s;
             g.b = minor_radius * s;
-            g.key = centre_key(g.o, cells.centre);
+            g.key = centre_key(g.o, cells.centre, q(g.a, cells.centre));
         }
         NominalParams::Line { frame } => {
             g.d = placement(&frame)?.ref_dir();
             g.o = scale3(frame.origin, s);
-            g.key = axis_key(g.o, g.d, cells.axis);
+            g.key = axis_key(g.o, g.d, cells.axis, 0);
         }
         NominalParams::Circle { frame, radius } => {
             g.d = placement(&frame)?.axis();
             g.o = scale3(frame.origin, s);
             g.a = radius * s;
-            g.key = centre_key(g.o, cells.centre);
+            g.key = centre_key(g.o, cells.centre, q(g.a, cells.centre));
         }
         NominalParams::Point { point } => {
             g.o = scale3(point, s);
-            g.key = centre_key(g.o, cells.centre);
+            g.key = centre_key(g.o, cells.centre, 0);
         }
     }
     let all = [g.o[0], g.o[1], g.o[2], g.d[0], g.d[1], g.d[2], g.a, g.b, g.tan];
@@ -644,46 +690,111 @@ fn q(x: f64, h: f64) -> i64 {
     (x / h) as i64
 }
 
-/// The point of the line nearest the world origin, `O - (O . d) d`, quantised.
-fn axis_key(o: [f64; 3], d: [f64; 3], h: f64) -> [i64; 3] {
+/// The point of the line nearest the world origin, `O - (O . d) d`, quantised, then `last`.
+fn axis_key(o: [f64; 3], d: [f64; 3], h: f64, last: i64) -> [i64; 4] {
     let t = dot(o, d);
     let p = [o[0] - t * d[0], o[1] - t * d[1], o[2] - t * d[2]];
-    [q(p[0], h), q(p[1], h), q(p[2], h)]
+    [q(p[0], h), q(p[1], h), q(p[2], h), last]
 }
 
-fn centre_key(c: [f64; 3], h: f64) -> [i64; 3] {
-    [q(c[0], h), q(c[1], h), q(c[2], h)]
+fn centre_key(c: [f64; 3], h: f64, last: i64) -> [i64; 4] {
+    [q(c[0], h), q(c[1], h), q(c[2], h), last]
 }
 
 // ---------------------------------------------------------------- measures
 
-/// `(length measure, angle measure)` of the module documentation's table, scaled units.
-fn measure(p: &Geo, e: &Geo) -> Result<(f64, f64), NumError> {
-    Ok(match p.kind {
+/// The measures of a representative `p` and an element `e`, scaled units.
+#[derive(Clone, Copy)]
+struct Meas {
+    /// The length measure of the module documentation's table.
+    len: f64,
+    /// The angle measure.
+    ang: f64,
+    /// `T` of the deviation bound: how far `e`'s placement is from `p`'s surface or curve.
+    trans: f64,
+}
+
+fn measure(p: &Geo, e: &Geo) -> Result<Meas, NumError> {
+    let (len, ang, trans) = match p.kind {
         NominalKind::Plane => {
-            let len = tmax(dot(sub(e.o, p.o), p.d).abs(), dot(sub(p.o, e.o), e.d).abs());
+            let to_p = dot(sub(e.o, p.o), p.d).abs();
+            let len = tmax(to_p, dot(sub(p.o, e.o), e.d).abs());
             // Opposite material sides whatever the angle tolerance (REQ-003).
             let ang = if dot(p.d, e.d) > 0.0 { signed_angle(p.d, e.d)? } else { f64::INFINITY };
-            (len, ang)
+            (len, ang, to_p)
         }
         NominalKind::Cylinder => {
-            let len = tmax(tmax(line_dist(e.o, p)?, line_dist(p.o, e)?), (p.a - e.a).abs());
-            (len, unsigned_angle(p.d, e.d)?)
+            let (de, dr) = (line_dist(e.o, p)?, (p.a - e.a).abs());
+            (tmax(tmax(de, line_dist(p.o, e)?), dr), unsigned_angle(p.d, e.d)?, de + dr)
         }
         NominalKind::Cone => {
             let r_e = e.a + dot(sub(p.o, e.o), e.d) * e.tan;
             let r_p = p.a + dot(sub(e.o, p.o), p.d) * p.tan;
-            let len = tmax(tmax(line_dist(e.o, p)?, line_dist(p.o, e)?), tmax((r_e - p.a).abs(), (r_p - e.a).abs()));
-            (len, tmax(signed_angle(p.d, e.d)?, (p.half - e.half).abs()))
+            let de = line_dist(e.o, p)?;
+            let len = tmax(tmax(de, line_dist(p.o, e)?), tmax((r_e - p.a).abs(), (r_p - e.a).abs()));
+            (len, tmax(signed_angle(p.d, e.d)?, (p.half - e.half).abs()), de + (r_p - e.a).abs())
         }
-        NominalKind::Sphere => (tmax(norm(sub(p.o, e.o))?, (p.a - e.a).abs()), 0.0),
+        NominalKind::Sphere => {
+            let (dc, dr) = (norm(sub(p.o, e.o))?, (p.a - e.a).abs());
+            (tmax(dc, dr), 0.0, dc + dr)
+        }
         NominalKind::Torus => {
-            let len = tmax(tmax(norm(sub(p.o, e.o))?, (p.a - e.a).abs()), (p.b - e.b).abs());
-            (len, unsigned_angle(p.d, e.d)?)
+            let (dc, da, db) = (norm(sub(p.o, e.o))?, (p.a - e.a).abs(), (p.b - e.b).abs());
+            (tmax(tmax(dc, da), db), unsigned_angle(p.d, e.d)?, (dc + da) + db)
         }
-        NominalKind::Line => (tmax(line_dist(e.o, p)?, line_dist(p.o, e)?), unsigned_angle(p.d, e.d)?),
-        NominalKind::Circle => (tmax(norm(sub(p.o, e.o))?, (p.a - e.a).abs()), unsigned_angle(p.d, e.d)?),
-        NominalKind::Point => (norm(sub(p.o, e.o))?, 0.0),
+        NominalKind::Line => {
+            let de = line_dist(e.o, p)?;
+            (tmax(de, line_dist(p.o, e)?), unsigned_angle(p.d, e.d)?, de)
+        }
+        NominalKind::Circle => {
+            let (dc, dr) = (norm(sub(p.o, e.o))?, (p.a - e.a).abs());
+            (tmax(dc, dr), unsigned_angle(p.d, e.d)?, dc + dr)
+        }
+        NominalKind::Point => {
+            let d = norm(sub(p.o, e.o))?;
+            (d, 0.0, d)
+        }
+    };
+    Ok(Meas { len, ang, trans })
+}
+
+/// `1 + 2^-50`.
+const BOUND_UP: f64 = 1.0 + 1.0 / 1_125_899_906_842_624.0;
+
+/// [`MemberCheck::dev_bound_m`] of member `e` (geometry `g`) against representative `p`, metres.
+fn dev_bound(e: &NominalElement, p: &Geo, g: &Geo, mm: Meas, s: f64, m: f64) -> Result<f64, NumError> {
+    let rho = reach(e)?;
+    let mut sum = e.max_deviation_m() + mm.trans / s;
+    if mm.ang > 0.0 {
+        sum += mm.ang * rho;
+    }
+    let dtan = (g.tan - p.tan).abs();
+    if dtan > 0.0 {
+        sum += dtan * rho;
+    }
+    Ok(sum * BOUND_UP + REL_FLOOR * m)
+}
+
+/// The largest distance of a point of `e`'s extent from its own placement origin (centre),
+/// metres; infinite when the extent does not bound it.
+fn reach(e: &NominalElement) -> Result<f64, NumError> {
+    let far = |a: f64, b: f64| tmax(a.abs(), b.abs());
+    Ok(match (*e.params(), *e.extent()) {
+        (_, Extent::Unbounded) => f64::INFINITY,
+        (NominalParams::Plane { .. }, Extent::Planar { u, v }) => fid_num::f::hypot(far(u[0], u[1]), far(v[0], v[1]))?,
+        (NominalParams::Cylinder { radius, .. }, Extent::Axial { h_min, h_max }) => {
+            fid_num::f::hypot(far(h_min, h_max), radius)?
+        }
+        (NominalParams::Cone { radius, half_angle, .. }, Extent::Axial { h_min, h_max }) => {
+            // |q - O|^2 = z^2 + (r0 + z tan a)^2 is convex in z: largest at an end.
+            let t = fid_num::f::tan(half_angle)?;
+            tmax(fid_num::f::hypot(h_min, radius + h_min * t)?, fid_num::f::hypot(h_max, radius + h_max * t)?)
+        }
+        (NominalParams::Line { .. }, Extent::Axial { h_min, h_max }) => far(h_min, h_max),
+        (NominalParams::Circle { radius, .. } | NominalParams::Sphere { radius, .. }, _) => radius,
+        (NominalParams::Torus { major_radius, minor_radius, .. }, _) => major_radius + minor_radius,
+        (NominalParams::Point { .. }, _) => 0.0,
+        _ => f64::INFINITY,
     })
 }
 

@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-06
 ---
 
 # GEO.CAD.NOMINAL.MERGE: Merging faces of one primitive
@@ -76,7 +76,8 @@ CAD kernels often split one cylinder into two half faces or one plane into sever
 
 - Built in `fid-geo-cad` (`nominal::merge`, `propose_merges`). Choices the text leaves open, made in the build (proposed for the spec): a plane's material side is its out-of-material normal (axis `+Z` `Outside` equals axis `-Z` `Inside`; normals `>= pi/2` apart never merge, whatever the tolerance); plane offset is measured at each other's placement origins; a cone's radius is compared at a common height and its axis is signed; points merge when coincident ("line and circle analogously" did not name points).
 - "Union of extents" is built as the hull (the smallest `Extent` of the same shape containing every member's), because `Extent` cannot hold disjoint pieces; it can cover gaps between members (two coaxial bores). A circle's hull is the circle minus its largest uncovered gap; equal gaps are a reported tie. Should the spec say "hull"?
-- `max_deviation_m` of a merged element is the members' largest (as written); it does not include how far the members' parameters are from the representative's. The proposal reports those per member (`MemberCheck`). Should REQ-002 say so, or add them?
+- `max_deviation_m` of a merged element is an upper bound on the distance from every source to the representative's parameters, not just the members' largest own deviation (which would understate it, D-045): per member its own deviation, plus how far its placement is from the representative's surface, plus the angle times the member's reach over its extent (and the half-angle term for cones), plus rounding; infinite when an unbounded member is tilted against the representative. Merged elements say `Method::Merged` (a variant added to DIRECT's `Method`). Proposed: REQ-002 should say "an upper bound on the distance from every source" instead of "maximum of member deviations".
+- The grid key has a fourth coordinate (radius for cylinders, spheres and circles, half-angle for cones, major radius for tori, `n_z` for planes). Lines through one point, coaxial cones of one half-angle at different axial positions and tori differing only in minor radius can still crowd one cell and end in `WorkLimit`.
 - Added beyond `BadParameter`: `EmptyInput`, `DuplicateSource` (the sort key needs unique lowest source IDs), `WorkLimit` (more than 2^22 compatibility tests, only by crowding mutually incompatible representatives into one grid cell), `NonFinite` (a merged extent bound beyond binary64), and an unreachable `NoSources`. The output is a `MergeReport` (proposals, singles, ties, applied tolerances, test count) rather than a bare `Vec<MergeProposal>`.
 - Tolerance floors: `L = max(len_tol_m, 2^-47 M, 2^-1000)`, `A = max(ang_tol_rad, 2^-47)` with `M` the largest length magnitude in the input; lengths are scaled by an exact power of two when `M >= 2^256`.
 - GEO.CAD.NOMINAL.DIRECT refuses an analytic half-cylinder face bounded by partial arcs (`NotABand`), so the AC-1 hole halves are NURBS faces recognised by RECOG; a DIRECT follow-up would let split analytic holes reach this leaf.
