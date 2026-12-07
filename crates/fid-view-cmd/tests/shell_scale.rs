@@ -402,7 +402,7 @@ fn ac1_all_six_scales_times_three_fake_os_factors_via_live_settings_set_value() 
             let _ = rt.refresh_display_prefs_from_probe(&probe);
             let ctx = rt.panel_scale_context().expect("scale context");
             let mut ui = PanelUi::with_scale_context(PanelId::parse("viz.ac1_ref").unwrap(), ctx);
-            ui.button_sized("ref", "Measure", None, "enabled", ref_button);
+            ui.button_sized("ref", fid_shell::UntrustedText::from_content("Measure"), None, "enabled", ref_button);
             let nodes = ui.finish();
             let btn = &nodes[0];
 
@@ -557,10 +557,29 @@ fn ac4_shop_floor_theme_via_bus_enforces_floor_target_size_across_all_scales() {
         default_area: DockArea::Right,
         is_viewport: false,
         render: Box::new(|ui| {
-            ui.button_sized("ok_btn", "Accept", None, "enabled", LogicalSize::new(12.0, 12.0));
-            ui.tree("insp", "Inspection Tree", "2 items", |t| {
-                t.tree_item_sized("feat_1", "Bore 1", "selected", true, LogicalSize::new(20.0, 18.0));
-                t.tree_item_sized("feat_2", "Plane A", "unselected", false, LogicalSize::new(10.0, 10.0));
+            use fid_shell::UntrustedText;
+            ui.button_sized(
+                "ok_btn",
+                UntrustedText::from_content("Accept"),
+                None,
+                "enabled",
+                LogicalSize::new(12.0, 12.0),
+            );
+            ui.tree("insp", UntrustedText::from_content("Inspection Tree"), "2 items", |t| {
+                t.tree_item_sized(
+                    "feat_1",
+                    UntrustedText::from_content("Bore 1"),
+                    "selected",
+                    true,
+                    LogicalSize::new(20.0, 18.0),
+                );
+                t.tree_item_sized(
+                    "feat_2",
+                    UntrustedText::from_content("Plane A"),
+                    "unselected",
+                    false,
+                    LogicalSize::new(10.0, 10.0),
+                );
             });
         }),
     })

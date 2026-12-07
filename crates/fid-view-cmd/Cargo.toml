@@ -26,6 +26,7 @@ fid-types = { path = "../fid-types" }
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 fid-bus-api = { path = "../fid-bus-api" }
 fid-journal = { path = "../fid-journal" }
+fid-num = { path = "../fid-num" }
 fid-registry-build = { path = "../fid-registry-build" }
 fid-surface = { path = "../fid-surface" }
 fid-uuid = { path = "../fid-uuid" }

@@ -207,9 +207,15 @@ fn ac3_suppressed_focus_ring_fails_citing_sc_2_4_7() {
 
     // Targeted per-widget suppression on a custom test widget.
     let mut host = make_single_panel_host("test.focus_panel", "panel.test.focus_panel", |ui| {
-        ui.heading("title", "Focus Panel", None);
-        ui.button("ring_ok", "Has Ring", CommandId::parse("view.fit@1").ok(), "enabled");
-        ui.button("ring_disabled", "No Ring", CommandId::parse("view.fit@1").ok(), "enabled");
+        use fid_shell::UntrustedText;
+        ui.heading("title", UntrustedText::from_content("Focus Panel"), None);
+        ui.button("ring_ok", UntrustedText::from_content("Has Ring"), CommandId::parse("view.fit@1").ok(), "enabled");
+        ui.button(
+            "ring_disabled",
+            UntrustedText::from_content("No Ring"),
+            CommandId::parse("view.fit@1").ok(),
+            "enabled",
+        );
     });
 
     let mut suppress = BTreeSet::new();
@@ -250,7 +256,12 @@ fn ac3_suppressed_focus_ring_fails_citing_sc_2_4_7() {
 fn body_text_3_8_to_1_and_unrounded_4_499_boundary_fail_1_4_3() {
     let mut themes = load_pkg_ok_themes(DensityMode::Comfortable);
     let mut host = make_single_panel_host("test.contrast", "panel.test.contrast", |ui| {
-        ui.text("body", "Measured Deviation", UiStyleToken::TextPrimary, UiStyleToken::SurfaceBase);
+        ui.text(
+            "body",
+            fid_shell::UntrustedText::from_content("Measured Deviation"),
+            UiStyleToken::TextPrimary,
+            UiStyleToken::SurfaceBase,
+        );
     });
 
     // 1. ~3.8:1 body text (#828282 on #fcfdff = 3.7758:1)
@@ -304,7 +315,7 @@ fn high_contrast_5_5_to_1_fails_1_4_6_even_for_large_text() {
     }
 
     let mut host = make_single_panel_host("test.hc_large", "panel.test.hc_large", |ui| {
-        ui.heading("big_hdr", "Large High Contrast Heading", None);
+        ui.heading("big_hdr", fid_shell::UntrustedText::from_content("Large High Contrast Heading"), None);
     });
     let mut typo = BTreeMap::new();
     typo.insert("test.hc_large/big_hdr".to_string(), (28.0, 700));
@@ -330,8 +341,19 @@ fn large_text_threshold_passes_3_2_and_fails_2_8_in_light() {
     let grey_28 = Rgb8::parse_hex("#999999").expect("hex"); // ~2.80:1 on #fcfdff
 
     let mut host = make_single_panel_host("test.large", "panel.test.large", |ui| {
-        ui.text("large_reg", "Large Regular 24px", UiStyleToken::TextPrimary, UiStyleToken::SurfaceBase);
-        ui.text("large_bold", "Large Bold 19px", UiStyleToken::TextPrimary, UiStyleToken::SurfaceBase);
+        use fid_shell::UntrustedText;
+        ui.text(
+            "large_reg",
+            UntrustedText::from_content("Large Regular 24px"),
+            UiStyleToken::TextPrimary,
+            UiStyleToken::SurfaceBase,
+        );
+        ui.text(
+            "large_bold",
+            UntrustedText::from_content("Large Bold 19px"),
+            UiStyleToken::TextPrimary,
+            UiStyleToken::SurfaceBase,
+        );
     });
 
     let mut typo = BTreeMap::new();
@@ -378,7 +400,12 @@ fn large_text_threshold_passes_3_2_and_fails_2_8_in_light() {
 fn low_contrast_focus_ring_fails_1_4_11_and_invisible_ring_fails_2_4_7() {
     let mut themes = load_pkg_ok_themes(DensityMode::Comfortable);
     let mut host = make_single_panel_host("test.ring_contrast", "panel.test.ring_contrast", |ui| {
-        ui.button("action", "Inspect", CommandId::parse("view.fit@1").ok(), "enabled");
+        ui.button(
+            "action",
+            fid_shell::UntrustedText::from_content("Inspect"),
+            CommandId::parse("view.fit@1").ok(),
+            "enabled",
+        );
     });
 
     // 1. Visible ring at ~1.8:1 against SurfaceRaised (#f1f4f8 -> #c2c5ca ~ 1.65..1.85:1).
@@ -411,7 +438,12 @@ fn low_contrast_focus_ring_fails_1_4_11_and_invisible_ring_fails_2_4_7() {
 fn undersized_interactive_targets_fail_2_5_8_desktop_and_shop_floor() {
     let themes = load_pkg_ok_themes(DensityMode::Comfortable);
     let mut host = make_single_panel_host("test.target", "panel.test.target", |ui| {
-        ui.button("tiny_btn", "OK", CommandId::parse("view.fit@1").ok(), "enabled");
+        ui.button(
+            "tiny_btn",
+            fid_shell::UntrustedText::from_content("OK"),
+            CommandId::parse("view.fit@1").ok(),
+            "enabled",
+        );
     });
 
     // 1. Desktop 16x16 fails light (pkg-ok min = 36 px) citing 2.5.8.
@@ -451,13 +483,42 @@ fn undersized_interactive_targets_fail_2_5_8_desktop_and_shop_floor() {
 fn custom_panel_status_chips_and_hover_disabled_states_render_token_pixels() {
     let themes = load_pkg_ok_themes(DensityMode::Comfortable);
     let mut host = make_single_panel_host("test.controls", "panel.test.controls", |ui| {
-        ui.heading("hdr", "Controls", None);
-        ui.status_chip("st_ok", "[OK]", "CONFORMS", UiStyleToken::StatusConforms, UiStyleToken::SurfaceRaised);
-        ui.status_chip("st_bad", "[X]", "NONCONFORMS", UiStyleToken::StatusNonconforms, UiStyleToken::SurfaceRaised);
-        ui.status_chip("st_stale", "[~]", "STALE", UiStyleToken::StatusStale, UiStyleToken::SurfaceRaised);
-        ui.ax_action("act_go", "Run", CommandId::parse("view.fit@1").expect("cmd"), "enabled");
-        ui.ax_action_disabled("act_off", "Locked", CommandId::parse("view.fit@1").expect("cmd"), "disabled");
-        ui.ax_checkbox("chk_grid", "Show Grid", CheckedState::True, None, None);
+        use fid_shell::UntrustedText;
+        ui.heading("hdr", UntrustedText::from_content("Controls"), None);
+        ui.status_chip(
+            "st_ok",
+            "[OK]",
+            UntrustedText::from_content("CONFORMS"),
+            UiStyleToken::StatusConforms,
+            UiStyleToken::SurfaceRaised,
+        );
+        ui.status_chip(
+            "st_bad",
+            "[X]",
+            UntrustedText::from_content("NONCONFORMS"),
+            UiStyleToken::StatusNonconforms,
+            UiStyleToken::SurfaceRaised,
+        );
+        ui.status_chip(
+            "st_stale",
+            "[~]",
+            UntrustedText::from_content("STALE"),
+            UiStyleToken::StatusStale,
+            UiStyleToken::SurfaceRaised,
+        );
+        ui.ax_action(
+            "act_go",
+            UntrustedText::from_content("Run"),
+            CommandId::parse("view.fit@1").expect("cmd"),
+            "enabled",
+        );
+        ui.ax_action_disabled(
+            "act_off",
+            UntrustedText::from_content("Locked"),
+            CommandId::parse("view.fit@1").expect("cmd"),
+            "disabled",
+        );
+        ui.ax_checkbox("chk_grid", UntrustedText::from_content("Show Grid"), CheckedState::True, None, None);
     });
 
     let rep = run_theme_check_with_host(&mut host, &themes, "test-controls", &ThemeCheckConfig::default())

@@ -16,19 +16,21 @@ use fid_overlay::status::{
     Theme as OverlayTheme,
 };
 use fid_registry::{CommandDef, Surface};
+use fid_shell::theme::l10n::LanguageSetting;
 use fid_shell::theme::tokens::{StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot};
 use fid_shell::theme::ThemeId;
 use fid_store::privacy::{SET_TELEMETRY_CONSENT, TELEMETRY_CONSENT_KEY};
 use fid_store::settings::{
     self, list_to_value, ActivityLog, Caller, FileStore, ListValuesParams, ListedValue,
     PrincipalKind as SettingsPrincipalKind, ResetValueParams, ResetValueResult, Scope, SetValueParams, SetValueResult,
-    SettingValue, SettingsCtx, SettingsError, SettingsJournal, SettingsRegistry, Sources, WarningReason, LIST_VALUES,
-    MAX_VALUE_BYTES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
+    SettingDecl, SettingValue, SettingWarning, SettingsCtx, SettingsError, SettingsJournal, SettingsRegistry, Source,
+    Sources, WarningReason, FILE_FORMAT, LIST_VALUES, MAX_FILE_BYTES, MAX_SETTINGS, MAX_VALUE_BYTES, RESET_VALUE,
+    SET_ADMIN_VALUE, SET_VALUE,
 };
 use fid_types::PrincipalKind as BusPrincipalKind;
 use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -72,11 +74,27 @@ fid_store::fid_settings! {
     }
 }
 
-/// Returns all `VIZ.SHELL.THEME.*` setting declarations (`viz.shell.reduced_motion`,
-/// `viz.shell.theme`, `viz.shell.ui_scale`), sorted deterministically by key.
+/// Registered setting key for active application shell UI language (`REQ-VIZ.SHELL.THEME.L10N-004`).
+pub const LANGUAGE_SETTING_KEY: &str = "viz.shell.language";
+
+fid_store::fid_settings! {
+    pub fn shell_l10n_settings;
+    {
+        key: "viz.shell.language",
+        owner: "viz",
+        schema: r#"{"type": "string", "minLength": 2, "maxLength": 35, "description": "Active application shell UI language as a BCP 47 tag (for example en, de, ja, zh-Hans, qps-ploc) or system."}"#,
+        default: r#""system""#,
+        scopes: [User, Machine],
+        admin: false,
+    }
+}
+
+/// Returns all `VIZ.SHELL.THEME.*` setting declarations (`viz.shell.language`,
+/// `viz.shell.reduced_motion`, `viz.shell.theme`, `viz.shell.ui_scale`), sorted deterministically by key.
 pub fn all_shell_theme_settings() -> Vec<fid_store::settings::SettingSource> {
     let mut out = shell_theme_settings();
     out.extend(shell_scale_settings());
+    out.extend(shell_l10n_settings());
     out.sort_by_key(|s| s.key);
     out
 }
@@ -367,10 +385,73 @@ impl FileSettingsBackend {
 
 impl SettingsBackend for FileSettingsBackend {
     fn list_values(&self, caller: Caller, params: ListValuesParams) -> Result<Vec<ListedValue>, SettingsError> {
-        self.with_ctx(caller, |ctx| settings::list_values(ctx, params))
+        let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let ctx = SettingsCtx {
+            registry: &guard.registry,
+            caller,
+            project: None,
+            user: &guard.user,
+            machine: &guard.machine,
+            journal: guard.journal.as_ref(),
+            log: guard.log.as_ref(),
+        };
+        let mut rows = settings::list_values(&ctx, params)?;
+        for row in &mut rows {
+            if row.key == LANGUAGE_SETTING_KEY
+                && row.source_scope != Source::Default
+                && LanguageSetting::from_cvalue(&row.value.0).is_err()
+            {
+                let bad_scope = match row.source_scope {
+                    Source::User => Scope::User,
+                    Source::Machine => Scope::Machine,
+                    Source::Project => Scope::Project,
+                    Source::Default => Scope::User,
+                };
+                guard.log.warn(&SettingWarning {
+                    key: Some(LANGUAGE_SETTING_KEY.to_string()),
+                    scope: bad_scope,
+                    reason: WarningReason::InvalidValue,
+                });
+                if row.source_scope == Source::User {
+                    let decl = guard.registry.get(LANGUAGE_SETTING_KEY);
+                    match read_valid_language_from_store(&guard.machine, decl) {
+                        StoreLanguageLookup::Valid(val) => {
+                            row.value = SettingValue(val);
+                            row.source_scope = Source::Machine;
+                            continue;
+                        }
+                        StoreLanguageLookup::Bcp47Invalid => {
+                            guard.log.warn(&SettingWarning {
+                                key: Some(LANGUAGE_SETTING_KEY.to_string()),
+                                scope: Scope::Machine,
+                                reason: WarningReason::InvalidValue,
+                            });
+                        }
+                        StoreLanguageLookup::SchemaInvalid | StoreLanguageLookup::Absent => {}
+                    }
+                }
+                row.value = row.default.clone();
+                row.source_scope = Source::Default;
+            }
+        }
+        Ok(rows)
     }
 
     fn set_value(&self, caller: Caller, params: SetValueParams) -> Result<SetValueResult, SettingsError> {
+        if params.key == LANGUAGE_SETTING_KEY {
+            let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = validate_change_prechecks(&guard, caller, &params.key, params.scope, Some(&params.value.0))?;
+            let ctx = SettingsCtx {
+                registry: &guard.registry,
+                caller,
+                project: None,
+                user: &guard.user,
+                machine: &guard.machine,
+                journal: guard.journal.as_ref(),
+                log: guard.log.as_ref(),
+            };
+            return settings::set_value(&ctx, params);
+        }
         self.with_ctx(caller, |ctx| settings::set_value(ctx, params))
     }
 
@@ -396,10 +477,61 @@ impl SettingsBackend for FileSettingsBackend {
     }
 }
 
-/// Mirrors the exact pinned pre-commit guard order of `fid_store::settings::commands::change`
-/// (steps 1–6) without creating any files/directories, writing to `ActivityLog`, or committing
-/// to `SettingsJournal`.
-fn validate_dry_run_change(
+enum StoreLanguageLookup {
+    Valid(CValue),
+    /// Value failed the JSON schema or value-byte cap and was already warned by
+    /// `fid-store::settings::resolve_one`.
+    SchemaInvalid,
+    /// Value passed the JSON schema (`string`, `2..=35` chars) but failed BCP 47 parsing, so
+    /// `fid-store::settings::resolve_one` did not warn on it.
+    Bcp47Invalid,
+    Absent,
+}
+
+fn read_valid_language_from_store(store: &FileStore, decl: Option<&SettingDecl>) -> StoreLanguageLookup {
+    let Ok(file) = fs::File::open(store.path()) else {
+        return StoreLanguageLookup::Absent;
+    };
+    let mut bytes = Vec::new();
+    let max_file_bytes = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX);
+    let cap = MAX_FILE_BYTES.saturating_add(1);
+    if file.take(cap).read_to_end(&mut bytes).is_err() || bytes.len() > max_file_bytes {
+        return StoreLanguageLookup::Absent;
+    }
+    let Ok(CValue::Obj(mut root)) = fid_canon::parse_with_limits(&bytes, max_file_bytes, 64) else {
+        return StoreLanguageLookup::Absent;
+    };
+    if root.len() != 2 || root.get("format") != Some(&CValue::Str(FILE_FORMAT.to_string())) {
+        return StoreLanguageLookup::Absent;
+    }
+    let Some(CValue::Obj(values)) = root.remove("values") else {
+        return StoreLanguageLookup::Absent;
+    };
+    if values.len() > MAX_SETTINGS {
+        return StoreLanguageLookup::Absent;
+    }
+    let Some(val) = values.get(LANGUAGE_SETTING_KEY) else {
+        return StoreLanguageLookup::Absent;
+    };
+    let schema_ok = match decl {
+        Some(d) => {
+            to_canonical_bytes(val).is_ok_and(|b| b.len() <= MAX_VALUE_BYTES)
+                && settings::validate_value(d.schema(), val).is_ok()
+        }
+        None => matches!(val, CValue::Str(s) if (2..=35).contains(&s.chars().count())),
+    };
+    if !schema_ok {
+        return StoreLanguageLookup::SchemaInvalid;
+    }
+    match LanguageSetting::from_cvalue(val) {
+        Ok(_) => StoreLanguageLookup::Valid(val.clone()),
+        Err(_) => StoreLanguageLookup::Bcp47Invalid,
+    }
+}
+
+/// Validates steps 1–5 of `fid_store::settings::commands::change` (including BCP 47 tag validation
+/// for `viz.shell.language`) without touching disk or journal.
+fn validate_change_prechecks(
     state: &FileBackendState,
     caller: Caller,
     key: &str,
@@ -448,9 +580,28 @@ fn validate_dry_run_change(
             let wire = settings::wire_form(v).map_err(|e| SettingsError::Validation(e.message))?;
             settings::validate_value(decl.schema(), &wire)
                 .map_err(|e| SettingsError::Validation(format!("value fails the schema of {key} {e}")))?;
+            if key == LANGUAGE_SETTING_KEY {
+                let _ = LanguageSetting::from_cvalue(&wire)
+                    .map_err(|e| SettingsError::Validation(format!("value fails BCP 47 grammar of {key}: {e}")))?;
+            }
             Some(wire)
         }
     };
+
+    Ok(canonical_value)
+}
+
+/// Mirrors the exact pinned pre-commit guard order of `fid_store::settings::commands::change`
+/// (steps 1–6) without creating any files/directories, writing to `ActivityLog`, or committing
+/// to `SettingsJournal`.
+fn validate_dry_run_change(
+    state: &FileBackendState,
+    caller: Caller,
+    key: &str,
+    scope: Scope,
+    value: Option<&CValue>,
+) -> Result<Option<CValue>, SettingsError> {
+    let canonical_value = validate_change_prechecks(state, caller, key, scope, value)?;
 
     // 6. Writable store check without mutating disk or journal (`commands.rs:588-602`).
     match scope {
@@ -779,6 +930,11 @@ pub fn reduced_motion_setting_cvalue(value: &str) -> SettingValue {
     SettingValue(CValue::Str(value.to_string()))
 }
 
+/// Constructs a wire-form [`SettingValue`] for `viz.shell.language`.
+pub fn language_setting_cvalue(value: &str) -> SettingValue {
+    SettingValue(CValue::Str(value.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,10 +1235,14 @@ mod tests {
 
         let all = all_shell_theme_settings();
         let keys: Vec<&str> = all.iter().map(|s| s.key).collect();
-        assert_eq!(keys, vec![REDUCED_MOTION_SETTING_KEY, THEME_SETTING_KEY, UI_SCALE_SETTING_KEY]);
+        assert_eq!(
+            keys,
+            vec![LANGUAGE_SETTING_KEY, REDUCED_MOTION_SETTING_KEY, THEME_SETTING_KEY, UI_SCALE_SETTING_KEY]
+        );
 
         assert_eq!(ui_scale_setting_cvalue(150).0, CValue::Num(150.0));
         assert_eq!(reduced_motion_setting_cvalue("on").0, CValue::Str("on".to_string()));
+        assert_eq!(language_setting_cvalue("ja").0, CValue::Str("ja".to_string()));
 
         // Merge with full workspace settings catalogue and verify zero collisions and schema checks.
         let mut sources: Vec<fid_registry_build::SettingsSource> = fid_registry_build::SETTINGS_SOURCES.to_vec();
@@ -1094,6 +1254,102 @@ mod tests {
         let motion_decl =
             reg.get(REDUCED_MOTION_SETTING_KEY).ok_or_else(|| "missing viz.shell.reduced_motion".to_string())?;
         assert_eq!(motion_decl.default_value(), &CValue::Str("system".to_string()));
+        let lang_decl = reg.get(LANGUAGE_SETTING_KEY).ok_or_else(|| "missing viz.shell.language".to_string())?;
+        assert_eq!(lang_decl.default_value(), &CValue::Str("system".to_string()));
+        Ok(())
+    }
+
+    #[test]
+    fn shell_l10n_settings_declares_exact_key_scopes_and_enforces_bcp47_dry_run() -> Result<(), String> {
+        let decls = shell_l10n_settings();
+        assert_eq!(decls.len(), 1);
+        assert_eq!(decls[0].key, LANGUAGE_SETTING_KEY);
+        assert_eq!(decls[0].owner, "viz");
+        assert_eq!(decls[0].default, r#""system""#);
+        assert_eq!(decls[0].scopes, &[Scope::User, Scope::Machine]);
+        assert!(!decls[0].admin);
+        assert!(!decls[0].schema.contains("\"pattern\""), "fid-store schema forbids pattern keyword");
+
+        let mut sources: Vec<fid_registry_build::SettingsSource> = fid_registry_build::SETTINGS_SOURCES.to_vec();
+        sources.push(fid_registry_build::SettingsSource { krate: "fid-view-cmd", settings: all_shell_theme_settings });
+        let cat = fid_registry_build::workspace_catalogue().map_err(|e| format!("catalogue: {e}"))?;
+        let registry = fid_registry_build::settings(&sources, &cat).map_err(|e| format!("registry: {e}"))?;
+
+        let base = std::env::temp_dir().join(format!("fid-view-cmd-l10n-dryrun-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("user")).map_err(|e| format!("mkdir user: {e}"))?;
+        fs::create_dir_all(base.join("machine")).map_err(|e| format!("mkdir machine: {e}"))?;
+        let _guard = UnitTempDir(base.clone());
+
+        let user_path = base.join("user").join("settings.json");
+        let machine_path = base.join("machine").join("settings.json");
+        let user_store = FileStore::new(Scope::User, user_path.clone()).map_err(|e| e.to_string())?;
+        let machine_store = FileStore::new(Scope::Machine, machine_path).map_err(|e| e.to_string())?;
+        let backend =
+            FileSettingsBackend::new(registry, user_store, machine_store, Box::new(DummyJournal), Box::new(DummyLog));
+
+        let human = Caller { kind: SettingsPrincipalKind::Human, surface: Surface::Gui };
+        let agent = Caller { kind: SettingsPrincipalKind::Agent, surface: Surface::Mcp };
+
+        for ok_tag in ["system", "en", "de", "de-DE", "ja", "zh-Hans", "qps-ploc", "pseudo", "en-x-pseudo"] {
+            backend
+                .dry_run_set_value(
+                    human,
+                    &SetValueParams {
+                        key: LANGUAGE_SETTING_KEY.into(),
+                        scope: Scope::User,
+                        value: language_setting_cvalue(ok_tag),
+                    },
+                )
+                .map_err(|e| format!("valid language {ok_tag:?} failed: {e}"))?;
+        }
+        for bad_val in [
+            CValue::Str(String::new()),
+            CValue::Str("e".into()),
+            CValue::Str("en_US".into()),
+            CValue::Str("!!!".into()),
+            CValue::Str("en--us".into()),
+            CValue::Num(42.0),
+            CValue::Bool(true),
+        ] {
+            assert!(
+                matches!(
+                    backend.dry_run_set_value(
+                        human,
+                        &SetValueParams {
+                            key: LANGUAGE_SETTING_KEY.into(),
+                            scope: Scope::User,
+                            value: SettingValue(bad_val.clone()),
+                        },
+                    ),
+                    Err(SettingsError::Validation(_))
+                ),
+                "expected Validation error for {bad_val:?}"
+            );
+        }
+        assert!(matches!(
+            backend.dry_run_set_value(
+                human,
+                &SetValueParams {
+                    key: LANGUAGE_SETTING_KEY.into(),
+                    scope: Scope::Project,
+                    value: language_setting_cvalue("de"),
+                },
+            ),
+            Err(SettingsError::ScopeNotAllowed(_))
+        ));
+        assert!(matches!(
+            backend.dry_run_set_value(
+                agent,
+                &SetValueParams {
+                    key: LANGUAGE_SETTING_KEY.into(),
+                    scope: Scope::User,
+                    value: language_setting_cvalue("de"),
+                },
+            ),
+            Err(SettingsError::Policy(_))
+        ));
+        assert!(!user_path.exists());
         Ok(())
     }
 

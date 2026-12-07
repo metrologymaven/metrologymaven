@@ -7,6 +7,7 @@
 
 use crate::bus::ShellBus;
 use crate::error::ThemeTokenError;
+use crate::theme::l10n::{CatalogSet, CatalogUiText, FontFallbackChain, LanguageSetting, LanguageTag, ScriptFontTable};
 use crate::theme::logo::{decode_logo_bytes, decode_logo_file, LogoAsset, MAX_LOGO_BYTES};
 use crate::theme::map::{
     to_toolkit_visuals, DensityMode, ElevationToken, MotionToken, Rgb8, Rgba, StatusCue, StatusCvdPairSpec, ThemeId,
@@ -27,7 +28,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Maximum JSON size accepted for a skin manifest (`256 KiB`).
 pub const MAX_SKIN_BYTES: usize = 256 * 1024;
@@ -912,14 +913,15 @@ pub struct Skin {
 
 // ------------------------------------------------------------------ ThemeRuntime
 
-/// Live runtime theme, UI scale, reduced-motion, and skin state machine driven strictly through
-/// `viz.shell.theme`, `viz.shell.ui_scale`, `viz.shell.reduced_motion`, and `ShellBus`
-/// (`VIZ.SHELL.THEME.TOKENS` `REQ-002`..`REQ-004`, `VIZ.SHELL.THEME.SCALE` `REQ-001`..`REQ-004`).
+/// Live runtime theme, UI scale, reduced-motion, language, and skin state machine driven strictly
+/// through `viz.shell.theme`, `viz.shell.ui_scale`, `viz.shell.reduced_motion`,
+/// `viz.shell.language`, and `ShellBus` (`VIZ.SHELL.THEME.TOKENS` `REQ-002`..`REQ-004`,
+/// `VIZ.SHELL.THEME.SCALE` `REQ-001`..`REQ-004`, `VIZ.SHELL.THEME.L10N` `REQ-004`).
 ///
 /// Setting commits update active state and monotonic epochs immediately (within 1 frame) without
 /// mutating `DockHost`, camera state, or `ViewportCacheState`. Changes to `viz.shell.theme`,
-/// `viz.shell.ui_scale`, and `viz.shell.reduced_motion` go **exclusively** through
-/// `settings.set_value@1` (zero direct bypass setters).
+/// `viz.shell.ui_scale`, `viz.shell.reduced_motion`, and `viz.shell.language` go **exclusively**
+/// through `settings.set_value@1` (zero direct bypass setters).
 #[derive(Debug, Clone)]
 pub struct ThemeRuntime {
     package: TokenPackage,
@@ -937,6 +939,9 @@ pub struct ThemeRuntime {
     os_reduced_motion: bool,
     scale_epoch: u64,
     motion_epoch: u64,
+    language_setting: LanguageSetting,
+    os_language: LanguageTag,
+    l10n_epoch: u64,
     render_epoch: u64,
 }
 
@@ -994,6 +999,9 @@ impl ThemeRuntime {
             os_reduced_motion: false,
             scale_epoch: 1,
             motion_epoch: 1,
+            language_setting: LanguageSetting::default(),
+            os_language: LanguageTag::english(),
+            l10n_epoch: 1,
             render_epoch: 1,
         }
     }
@@ -1060,8 +1068,17 @@ impl ThemeRuntime {
         self.apply_committed_setting(ReducedMotionSetting::KEY, &val)
     }
 
+    /// Reads `viz.shell.language` strictly via `ShellBus::query("settings.list_values@1", ...)` (`R0`),
+    /// updating [`Self::language_setting`] and [`Self::l10n_epoch`] within 1 frame if changed
+    /// (`REQ-VIZ.SHELL.THEME.L10N-004`).
+    pub fn sync_language_from_bus(&mut self, bus: &mut ShellBus) -> Result<bool, ThemeTokenError> {
+        let val = Self::query_single_setting_value(bus, LanguageSetting::KEY)?;
+        self.apply_committed_setting(LanguageSetting::KEY, &val)
+    }
+
     /// Transactionally reads all present `viz.shell.*` settings (`viz.shell.theme`,
-    /// `viz.shell.ui_scale`, `viz.shell.reduced_motion`) via `settings.list_values@1` (`R0`).
+    /// `viz.shell.ui_scale`, `viz.shell.reduced_motion`, `viz.shell.language`) via
+    /// `settings.list_values@1` (`R0`).
     ///
     /// Parses and validates every present setting **before** mutating `self`; on any malformed
     /// row or bus error, all active settings and epochs remain 100% unchanged. Bumps each changed
@@ -1071,6 +1088,7 @@ impl ThemeRuntime {
         let mut next_theme: Option<ThemeSetting> = None;
         let mut next_scale: Option<UiScale> = None;
         let mut next_motion: Option<ReducedMotionSetting> = None;
+        let mut next_language: Option<LanguageSetting> = None;
 
         for row in rows {
             if let CValue::Obj(obj) = row {
@@ -1111,6 +1129,17 @@ impl ThemeRuntime {
                         };
                         next_motion = Some(ReducedMotionSetting::from_cvalue(val)?);
                     }
+                    LanguageSetting::KEY => {
+                        let Some(val) = obj.get("value") else {
+                            return Err(ThemeTokenError::SettingError(format!(
+                                "settings.list_values@1 row for {} missing `value`",
+                                LanguageSetting::KEY
+                            )));
+                        };
+                        let parsed = LanguageSetting::from_cvalue(val)
+                            .map_err(|e| ThemeTokenError::SettingError(e.to_string()))?;
+                        next_language = Some(parsed);
+                    }
                     _ => {}
                 }
             }
@@ -1119,6 +1148,7 @@ impl ThemeRuntime {
         let mut theme_changed = false;
         let mut scale_changed = false;
         let mut motion_changed = false;
+        let mut l10n_changed = false;
 
         if let Some(parsed) = next_theme {
             let prev_theme = self.active_theme();
@@ -1145,8 +1175,17 @@ impl ThemeRuntime {
                 motion_changed = true;
             }
         }
+        if let Some(parsed) = next_language {
+            let prev_lang = self.active_language();
+            let setting_changed = self.language_setting != parsed;
+            self.language_setting = parsed;
+            if setting_changed || self.active_language() != prev_lang {
+                self.l10n_epoch = self.l10n_epoch.saturating_add(1);
+                l10n_changed = true;
+            }
+        }
 
-        let any_changed = theme_changed || scale_changed || motion_changed;
+        let any_changed = theme_changed || scale_changed || motion_changed || l10n_changed;
         if any_changed {
             self.render_epoch = self.render_epoch.saturating_add(1);
         }
@@ -1235,8 +1274,33 @@ impl ThemeRuntime {
         Ok(env)
     }
 
+    /// Changes `viz.shell.language` **exclusively** through
+    /// `ShellBus::submit("settings.set_value@1", ...)` (`W2`, `REQ-VIZ.SHELL.THEME.L10N-004`, `AC-5`).
+    ///
+    /// Reconciles via [`Self::sync_language_from_bus`] on `Outcome::Committed` so `User > Machine`
+    /// scope precedence is respected without bumping `l10n_epoch` or `render_epoch` on shadowed writes.
+    pub fn set_language_via_bus(
+        &mut self,
+        bus: &mut ShellBus,
+        scope: &str,
+        setting: LanguageSetting,
+    ) -> Result<Envelope, ThemeTokenError> {
+        let cmd = CommandId::parse(SETTINGS_SET_VALUE_CMD)
+            .map_err(|e| ThemeTokenError::SettingError(format!("invalid command id: {e}")))?;
+        let mut params = BTreeMap::new();
+        params.insert("key".to_string(), CValue::Str(LanguageSetting::KEY.to_string()));
+        params.insert("scope".to_string(), CValue::Str(scope.to_string()));
+        params.insert("value".to_string(), setting.to_cvalue());
+
+        let env = bus.submit(cmd, CValue::Obj(params));
+        if env.outcome == Outcome::Committed {
+            let _ = self.sync_language_from_bus(bus)?;
+        }
+        Ok(env)
+    }
+
     /// Applies an already-committed setting event (`settings.set_value@1`) for `viz.shell.theme`,
-    /// `viz.shell.ui_scale`, or `viz.shell.reduced_motion` within 1 frame.
+    /// `viz.shell.ui_scale`, `viz.shell.reduced_motion`, or `viz.shell.language` within 1 frame.
     pub fn apply_committed_setting(&mut self, key: &str, value: &CValue) -> Result<bool, ThemeTokenError> {
         match key {
             ThemeSetting::KEY => {
@@ -1282,6 +1346,20 @@ impl ThemeRuntime {
                     Ok(false)
                 }
             }
+            LanguageSetting::KEY => {
+                let parsed =
+                    LanguageSetting::from_cvalue(value).map_err(|e| ThemeTokenError::SettingError(e.to_string()))?;
+                let prev_lang = self.active_language();
+                let changed = self.language_setting != parsed;
+                self.language_setting = parsed;
+                if changed || self.active_language() != prev_lang {
+                    self.l10n_epoch = self.l10n_epoch.saturating_add(1);
+                    self.render_epoch = self.render_epoch.saturating_add(1);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
             _ => Ok(false),
         }
     }
@@ -1292,6 +1370,19 @@ impl ThemeRuntime {
         self.os_preference = os_preference;
         if self.active_theme() != prev {
             self.theme_epoch = self.theme_epoch.saturating_add(1);
+            self.render_epoch = self.render_epoch.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates the injected OS language tag used when `viz.shell.language == "system"`.
+    pub fn set_os_language(&mut self, os_language: LanguageTag) -> bool {
+        let prev = self.active_language();
+        self.os_language = os_language;
+        if self.active_language() != prev {
+            self.l10n_epoch = self.l10n_epoch.saturating_add(1);
             self.render_epoch = self.render_epoch.saturating_add(1);
             true
         } else {
@@ -1631,7 +1722,38 @@ impl ThemeRuntime {
         self.motion_epoch
     }
 
-    /// Unified monotonically increasing render epoch bumped on any theme, scale, or motion change.
+    /// Current `viz.shell.language` setting (`REQ-VIZ.SHELL.THEME.L10N-004`).
+    pub fn language_setting(&self) -> &LanguageSetting {
+        &self.language_setting
+    }
+
+    /// Current injected OS language tag (used when `viz.shell.language == "system"`).
+    pub fn os_language(&self) -> &LanguageTag {
+        &self.os_language
+    }
+
+    /// Effective resolved BCP 47 [`LanguageTag`] for the active frame (`REQ-004`, `AC-5`).
+    pub fn active_language(&self) -> LanguageTag {
+        self.language_setting.resolve(&self.os_language)
+    }
+
+    /// Monotonically increasing epoch bumped on every effective UI language change.
+    pub const fn l10n_epoch(&self) -> u64 {
+        self.l10n_epoch
+    }
+
+    /// Builds a fresh cached [`CatalogUiText`] for the active language and script font table
+    /// (`REQ-VIZ.SHELL.THEME.L10N-004`, `AC-5`).
+    pub fn ui_text(&self, catalogs: Arc<CatalogSet>, fonts: ScriptFontTable) -> Arc<CatalogUiText> {
+        Arc::new(CatalogUiText::new(catalogs, self.active_language(), fonts))
+    }
+
+    /// Resolves the active per-language [`FontFallbackChain`] from `fonts` (`REQ-004`, `AC-5`).
+    pub fn font_fallback_chain(&self, fonts: &ScriptFontTable) -> FontFallbackChain {
+        fonts.resolve(&self.active_language()).0
+    }
+
+    /// Unified monotonically increasing render epoch bumped on any theme, scale, motion, or language change.
     pub const fn render_epoch(&self) -> u64 {
         self.render_epoch
     }

@@ -6,11 +6,20 @@
 //! [`StatusCvdPairSpec`] values from loaded design tokens. All other shell modules refer strictly
 //! to semantic [`crate::panel::UiStyleToken`] slots and never embed literal colors or durations.
 
+pub mod l10n;
 pub mod logo;
 pub mod map;
 pub mod scale;
 pub mod tokens;
 
+pub use l10n::{
+    bidi_isolate_for_shaping, Args, Catalog, CatalogEntry, CatalogSet, CatalogUiText, FontFallbackChain,
+    KernelFormattedValue, L10nDiagnostic, LanguageSetting, LanguageTag, LocaleRules, LocalizedText, MsgArg,
+    ScriptFontTable, TextDirection, UiLabel, UiNumber, UiText, UntrustedText, CATALOG_FORMAT_ID,
+    DEFAULT_LOCALE_RELEASE, DIAG_MISSING_MESSAGE, DIAG_SCRIPT_FONTS_FALLBACK, LANGUAGE_SETTING_KEY, MAX_CATALOG_BYTES,
+    MAX_CATALOG_DEPTH, MAX_DIAGNOSTICS, MAX_KERNEL_VALUE_BYTES, MAX_LANGUAGE_TAG_BYTES, MAX_LOCALE_ID_BYTES,
+    MAX_MESSAGES, MAX_MINUS_CHARS, MAX_SCRIPT_FONTS_BYTES, MIN_LANGUAGE_TAG_BYTES, SCRIPT_FONTS_FORMAT_ID,
+};
 pub use logo::{
     decode_logo_bytes, decode_logo_file, DecodedLogo, LogoAsset, LogoFormat, MAX_DECOMPRESSED_BYTES, MAX_LOGO_BYTES,
     MAX_LOGO_DIM, MAX_LOGO_PIXELS, MAX_SVG_ATTRS, MAX_SVG_DEPTH, MAX_SVG_ELEMENTS,
