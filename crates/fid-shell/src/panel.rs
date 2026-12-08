@@ -1380,6 +1380,95 @@ impl PanelUi {
         });
     }
 
+    /// Emits a `ListItem` with optional accessible `description`, validated 2-segment
+    /// [`ReasonCode`], and [`AxPositionMeta`] (`VIZ.SHELL.PALETTE.SEARCH`, `REQ-002`, `REQ-006`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_list_item_described(
+        &mut self,
+        key: &str,
+        name: impl Into<UiLabel>,
+        command: Option<CommandId>,
+        enabled: bool,
+        selected: Option<bool>,
+        description: Option<&str>,
+        reason_code: Option<ReasonCode>,
+        position: Option<AxPositionMeta>,
+        state: &str,
+    ) {
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let nominal = self.nominal_interactive_row_size(&clean_name);
+        let (logical_size, physical_size) = if enabled {
+            self.scale_ctx.enforce_interactive_size(nominal)
+        } else {
+            self.scale_ctx.scale_non_interactive_size(nominal)
+        };
+        let mut actions = BTreeSet::new();
+        if enabled {
+            actions.insert(AxAction::Click);
+            actions.insert(AxAction::Focus);
+        }
+        let fallback = if enabled { "enabled" } else { "disabled" };
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: clean_name,
+            interactive: enabled,
+            keyboard_focusable: enabled,
+            state_summary: non_empty_state(state, fallback),
+            fg: if enabled { UiStyleToken::TextPrimary } else { UiStyleToken::TextMuted },
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                command,
+                description: clean_description,
+                reason_code: reason_code.map(String::from),
+                message_id: label_msg_id,
+                disabled: !enabled,
+                selected,
+                role_override: Some(AxRole::ListItem),
+                actions,
+                position,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a non-interactive accessible status node carrying an explicit [`LiveRegion`]
+    /// announcement policy (`VIZ.SHELL.PALETTE.SEARCH`).
+    pub fn ax_live_status(&mut self, key: &str, text: impl Into<UiLabel>, live: LiveRegion) {
+        let (clean_text, label_msg_id) = self.resolve_label(text.into());
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_text),
+            (self.scale_ctx.body_font_size_px + 6.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Status,
+            label: clean_text,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("live={}", live.as_str()),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: None,
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta { message_id: label_msg_id, live, ..AxMeta::default() },
+            children: Vec::new(),
+        });
+    }
+
     /// Emits a `TreeItem` with explicit `selected`, `expanded`, and optional `entity_id` metadata,
     /// enforcing the active theme's minimum interactive target size.
     pub fn ax_tree_item(

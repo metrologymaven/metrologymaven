@@ -38,6 +38,7 @@ pub mod dock;
 pub mod error;
 pub mod export;
 pub mod focus;
+pub mod palette;
 pub mod panel;
 pub mod theme;
 pub mod viewport;
@@ -60,7 +61,7 @@ pub use dock::{
     demo_panel_metas, DialogSpec, DockHost, DockTree, FloatingWindow, MenuEntry, PanelHost, RedockMode, SplitAxis,
     WindowId, WindowRect, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT,
 };
-pub use error::{AxTreeError, DockError, L10nError, ShellError, ThemeTokenError};
+pub use error::{AxTreeError, DockError, L10nError, PaletteError, ShellError, ThemeTokenError};
 pub use export::{
     export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format,
     export_audit_matrix_with_l10n, render_panels_headless, render_panels_headless_with_l10n, A11yExportFormat,
@@ -70,6 +71,15 @@ pub use export::{
 pub use focus::{
     ContextAction, ContextActionStrip, DepGraphLens, DepLensEdge, DepLensNode, DepStage, FocusModeState, HudChip,
     SHOW_DEPENDENCIES_CMD,
+};
+pub use palette::{
+    command_title_message_id, normalize_precondition_message_id, AlwaysEnabledEvaluator, CommandPalette,
+    ContextGeneration, PaletteCommandDef, PaletteEntry, PaletteExecution, PaletteIndex, PaletteScope, PreconditionDecl,
+    PreconditionError, PreconditionEvaluator, PreconditionFailure, ReasonMessage, RecencyList, RecencyLoadReport,
+    StaticPreconditionEvaluator, DEFAULT_MAX_VISIBLE_ROWS, MAX_CANDIDATE_TEXT_CHARS, MAX_MANIFEST_BYTES,
+    MAX_MANIFEST_COMMANDS, MAX_MANIFEST_DEPTH, MAX_PRECONDITIONS_PER_COMMAND, MAX_QUERY_BYTES, MAX_QUERY_CHARS,
+    MAX_QUERY_TOKENS, MAX_RECENCY_DEPTH, MAX_RECENCY_ENTRIES, MAX_RECENCY_FILE_BYTES, MAX_SYNONYMS_PER_COMMAND,
+    MAX_VISIBLE_ROWS_CAP, PALETTE_PANEL_ID, RECENCY_FORMAT_ID, RECENCY_FORMAT_VERSION,
 };
 pub use panel::{
     collect_interactive_nodes, sanitize_untrusted_text, verify_interactive_targets, AxMeta, DockArea, MessageId,

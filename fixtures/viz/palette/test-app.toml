@@ -1,0 +1,16 @@
+# VIZ.SHELL.PALETTE.SEARCH AC-1 test application manifest (ECO.APPS.MANIFEST.SCHEMA v1).
+schema = 1
+id = "inspect"
+status = "alpha"
+status_scope = "Palette search test app covering scan-to-CAD inspection namespaces"
+known_gaps = []
+namespaces = ["align", "datum", "feature", "project", "view"]
+forbidden_classes = ["M1"]
+panels = ["viz.results", "viz.tree", "viz.viewport"]
+layout = "inspect.default"
+
+[branding]
+name = "placeholder-inspect"
+icon = "placeholder-inspect-icon"
+colours = ["placeholder-accent"]
+internal = true

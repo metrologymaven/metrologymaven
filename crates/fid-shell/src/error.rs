@@ -247,7 +247,55 @@ impl fmt::Display for L10nError {
 
 impl std::error::Error for L10nError {}
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, bus queries, and artifact export.
+/// Typed errors returned by [`crate::palette::search`] (`VIZ.SHELL.PALETTE.SEARCH`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteError {
+    /// Registry manifest failed canonical RFC 8785, digest, schema, or structural validation.
+    ManifestInvalid(String),
+    /// Registry manifest or command set exceeded `MAX_MANIFEST_COMMANDS`.
+    TooManyCommands { count: usize, limit: usize },
+    /// Local recency profile file failed format, size, depth, or CommandId validation.
+    InvalidRecency(String),
+    /// Requested command ID is not present in the palette's visible command index.
+    UnknownCommand(String),
+    /// Filesystem I/O failure while reading or saving local palette state (e.g. symlink refusal).
+    Io(String),
+    /// Canonical JSON serialization failure.
+    Serialization(String),
+}
+
+impl PaletteError {
+    /// Stable machine-readable error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::ManifestInvalid(_) => "ManifestInvalid",
+            Self::TooManyCommands { .. } => "TooManyCommands",
+            Self::InvalidRecency(_) => "InvalidRecency",
+            Self::UnknownCommand(_) => "UnknownCommand",
+            Self::Io(_) => "Io",
+            Self::Serialization(_) => "Serialization",
+        }
+    }
+}
+
+impl fmt::Display for PaletteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ManifestInvalid(msg) => write!(f, "ManifestInvalid: {msg}"),
+            Self::TooManyCommands { count, limit } => {
+                write!(f, "TooManyCommands: {count} commands exceeds limit {limit}")
+            }
+            Self::InvalidRecency(msg) => write!(f, "InvalidRecency: {msg}"),
+            Self::UnknownCommand(cmd) => write!(f, "UnknownCommand: {cmd:?} is not visible in the palette"),
+            Self::Io(msg) => write!(f, "Io: {msg}"),
+            Self::Serialization(msg) => write!(f, "Serialization: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for PaletteError {}
+
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
@@ -258,6 +306,8 @@ pub enum ShellError {
     L10n(L10nError),
     /// Accessibility widget tree or projection failure.
     A11y(AxTreeError),
+    /// Command palette manifest, recency, or execution failure.
+    Palette(PaletteError),
     /// Strict GPU initialization found no `wgpu` adapter.
     NoAdapter(String),
     /// Viewport size, `FrameGraph`, or offscreen target contract violation.
@@ -280,6 +330,7 @@ impl ShellError {
             Self::Theme(e) => e.code(),
             Self::L10n(e) => e.code(),
             Self::A11y(e) => e.code(),
+            Self::Palette(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
             Self::QueryMutated { .. } => "QueryMutated",
@@ -297,6 +348,7 @@ impl fmt::Display for ShellError {
             Self::Theme(e) => write!(f, "{e}"),
             Self::L10n(e) => write!(f, "{e}"),
             Self::A11y(e) => write!(f, "{e}"),
+            Self::Palette(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
             Self::QueryMutated { command, reason } => {
@@ -334,6 +386,12 @@ impl From<L10nError> for ShellError {
 impl From<AxTreeError> for ShellError {
     fn from(value: AxTreeError) -> Self {
         Self::A11y(value)
+    }
+}
+
+impl From<PaletteError> for ShellError {
+    fn from(value: PaletteError) -> Self {
+        Self::Palette(value)
     }
 }
 

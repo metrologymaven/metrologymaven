@@ -689,6 +689,8 @@ const PANEL_UI_LABEL_METHODS: &[(&str, usize)] = &[
     ("ax_combobox", 1),
     ("ax_list", 1),
     ("ax_list_item", 1),
+    ("ax_list_item_described", 1),
+    ("ax_live_status", 1),
     ("ax_tree_item", 1),
     ("ax_table_row", 1),
 ];
