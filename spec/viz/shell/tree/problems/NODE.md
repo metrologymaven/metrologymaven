@@ -18,7 +18,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell]
+updated: 2026-12-08
 ---
 
 # VIZ.SHELL.TREE.PROBLEMS: Problems panel with catalogued fix actions

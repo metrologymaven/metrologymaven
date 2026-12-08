@@ -2593,6 +2593,7 @@ dependencies = [
  "fid-canon",
  "fid-dep",
  "fid-design-pkg",
+ "fid-fixes",
  "fid-journal",
  "fid-num",
  "fid-overlay",

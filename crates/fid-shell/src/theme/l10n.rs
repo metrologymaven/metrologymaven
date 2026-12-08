@@ -1230,6 +1230,11 @@ impl Args {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Iterates over named arguments in deterministic ascending key order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &MsgArg)> {
+        self.entries.iter().map(|(k, v)| (k.as_str(), v))
+    }
 }
 
 // ------------------------------------------------------------------ Diagnostics
@@ -1557,6 +1562,16 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("action.view.nav.zoom_out", "Zoom Out"),
     ("action.view.nav.zoom_selection", "Zoom to Selection"),
     ("dialog.confirm.title", "Confirm"),
+    ("fix.decide.rule_missing.bind_rule", "Bind Decision Rule"),
+    ("fix.decide.rule_missing.set_default_rule", "Set Default Decision Rule"),
+    ("fix.gdt.no_rule_bound.bind_rule", "Bind Decision Rule"),
+    ("fix.gdt.no_rule_bound.set_default_rule", "Set Default Decision Rule"),
+    ("fix.gdt.unc_no_decision.propagate_auto", "Propagate Uncertainty"),
+    ("fix.unc.instrument_missing.bind_instrument_model", "Bind Instrument Model"),
+    ("fix.unc.instrument_missing.list_profile", "List Instrument Profiles"),
+    ("fix.unc.model_missing.bind_model", "Bind Uncertainty Model"),
+    ("fix.unc.u_missing.declare_uncertainty", "Declare Uncertainty"),
+    ("fix.unc.u_missing.propagate_auto", "Propagate Uncertainty"),
     ("form.action.add_item", "Add item"),
     ("form.action.cancel", "Cancel"),
     ("form.action.clear", "Clear"),
@@ -1614,6 +1629,9 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("panel.viz.palette.no_matches", "No matching commands"),
     ("panel.viz.palette.search_label", "Search commands"),
     ("panel.viz.palette.title", "Command Palette"),
+    ("panel.viz.problems.empty", "No problems"),
+    ("panel.viz.problems.list", "Problems List"),
+    ("panel.viz.problems.title", "Problems"),
     ("panel.viz.results.characteristics", "Characteristic Results"),
     ("panel.viz.results.col_actual_mm", "Actual (mm)"),
     ("panel.viz.results.col_characteristic", "Characteristic"),
@@ -1624,6 +1642,21 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("panel.viz.viewport.canvas", "Metrology 3D Viewport"),
     ("panel.viz.viewport.fit_view", "Fit View"),
     ("panel.viz.viewport.title", "3D Viewport"),
+    ("problems.catalogue.load_error", "Fix catalogue failed to load ({code}): {detail}"),
+    ("problems.fix.none_available", "No fix available"),
+    ("problems.fix.run_command", "Run fix command"),
+    ("problems.msg.bus_error", "Command {command} failed ({code}): {detail}"),
+    ("problems.msg.catalogued_state", "Action required ({reason})"),
+    ("problems.msg.diagnostic", "Diagnostic ({code}): {detail}"),
+    ("problems.msg.kernel_error", "Kernel evaluation error ({code})"),
+    ("problems.msg.stale_entity", "Result is stale for {entity}"),
+    ("problems.msg.stale_summary", "{count} stale results"),
+    ("problems.row.entity", "Entity: {entity}"),
+    ("problems.severity.error", "Error"),
+    ("problems.severity.info", "Info"),
+    ("problems.severity.stale", "Stale"),
+    ("problems.severity.warning", "Warning"),
+    ("problems.status.summary", "{count} problems"),
     ("shell.action.datum", "[3] Datum"),
     ("shell.action.fit", "[1] Fit"),
     ("shell.action.pick", "[2] Pick"),

@@ -817,3 +817,96 @@ fn layouts_builtin_pass_theme_check_all_themes_states_and_densities() {
         }
     }
 }
+
+#[test]
+fn problems_panel_passes_theme_check_all_themes_states_and_densities() {
+    use fid_shell::{
+        Args, FixContext, FixService, Problem, ProblemDiagnostic, ProblemEntityId, ProblemSeverity, ProblemSource,
+        ProblemsPanel, ReasonCode, StateKind,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let cat_path = repo_root().join("fixtures/flow/fixes/catalogue-valid.json");
+    let valid_service = Arc::new(FixService::from_file(&cat_path).expect("load catalogue-valid.json"));
+
+    // 1. Populated panel covering all 4 severities (Error bus failure, Warning catalogued NOT_DECIDABLE
+    // with 1-activation fix buttons, Stale summary, Info diagnostic).
+    let mut populated = ProblemsPanel::new(Arc::clone(&valid_service));
+    let _ = populated
+        .push_problem(Problem::new(
+            ProblemSeverity::Error,
+            Some(ProblemEntityId::parse("datum-a").expect("entity")),
+            ReasonCode::parse("bus.validation_error").expect("reason"),
+            MessageId::parse("problems.msg.bus_error").expect("msg"),
+            Args::new()
+                .with_text("command", "align.run_321@1")
+                .with_text("code", "validation_error")
+                .with_text("detail", "insufficient datum points"),
+            ProblemSource::BusError,
+            FixContext::new().with_entity_id("datum-a"),
+            None,
+            false,
+        ))
+        .expect("push bus error");
+    let _ = populated
+        .push_catalogued_state(
+            ProblemSeverity::Warning,
+            Some(ProblemEntityId::parse("char-pos-001").expect("entity")),
+            ReasonCode::parse("decide.rule_missing").expect("reason"),
+            StateKind::NotDecidable,
+            None,
+            FixContext::new().with_characteristic_id("char-pos-001"),
+        )
+        .expect("push not_decidable");
+    populated.set_stale_count(3);
+    let _ = populated
+        .push_diagnostic(
+            ProblemSeverity::Info,
+            None,
+            ProblemDiagnostic::new("diag.hint", "inspector", "review tolerance table"),
+        )
+        .expect("push info diagnostic");
+
+    // 2. Degraded catalogue state (REQ-002 / AC-2): corrupt JSON still lists problems + "No fix available"
+    // + catalogue load error banner.
+    let mut degraded = ProblemsPanel::from_catalogue_bytes_or_degraded("corrupt-catalogue.json", b"{not valid json");
+    let _ = degraded
+        .push_catalogued_state(
+            ProblemSeverity::Warning,
+            Some(ProblemEntityId::parse("char-pos-002").expect("entity")),
+            ReasonCode::parse("decide.rule_missing").expect("reason"),
+            StateKind::NotDecidable,
+            None,
+            FixContext::new().with_characteristic_id("char-pos-002"),
+        )
+        .expect("push degraded not_decidable");
+
+    // 3. Empty state ("No problems").
+    let empty = ProblemsPanel::new(valid_service);
+
+    for density in [DensityMode::Comfortable, DensityMode::Compact] {
+        let themes = load_pkg_ok_themes(density);
+        let config = ThemeCheckConfig { density, ..ThemeCheckConfig::default() };
+
+        for (label, panel) in [
+            ("problems-populated", populated.clone()),
+            ("problems-degraded-catalogue", degraded.clone()),
+            ("problems-empty", empty.clone()),
+        ] {
+            let mut host = DockHost::new(1);
+            host.register(ProblemsPanel::panel_decl(Arc::new(Mutex::new(panel))).expect("problems panel_decl"))
+                .expect("register problems panel");
+            let report = run_theme_check_with_host(&mut host, &themes, label, &config)
+                .expect("run theme_check on ProblemsPanel");
+            assert!(
+                report.passed,
+                "expected ProblemsPanel ({label}, {density:?}) to pass all 4 themes x 4 states with 0 findings:\n{}",
+                report.format_human()
+            );
+            assert_eq!(report.summary.themes_checked, 4);
+            assert_eq!(report.summary.states_checked, 4);
+            assert_eq!(report.summary.panels_checked, 1);
+            assert!(report.findings.is_empty());
+        }
+    }
+}

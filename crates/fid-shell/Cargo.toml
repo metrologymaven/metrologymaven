@@ -1,6 +1,6 @@
 [package]
 name = "fid-shell"
-description = "Metrology Maven toolkit-neutral application shell: window/dock tree, PanelHost, PanelUi facade, ExternalViewportSurface, ShellBus, focus mode, contextual action strip, read-only dependency-graph lens, runtime design-token model/theme switching/brand skins/bounded logos, UI text l10n hook/locale numbers/script font chains, and panels.json + audit-ui artifact exporters (spec nodes VIZ.SHELL.DOCK.HOST, VIZ.SHELL.THEME.TOKENS, VIZ.SHELL.THEME.SCALE, VIZ.SHELL.THEME.L10N, VIZ.SHELL.A11Y.AXTREE)"
+description = "Metrology Maven toolkit-neutral application shell: window/dock tree, PanelHost, PanelUi facade, ExternalViewportSurface, ShellBus, focus mode, contextual action strip, read-only dependency-graph lens, runtime design-token model/theme switching/brand skins/bounded logos, UI text l10n hook/locale numbers/script font chains, problems panel with catalogued FixService, and panels.json + audit-ui artifact exporters (spec nodes VIZ.SHELL.DOCK.HOST, VIZ.SHELL.THEME.TOKENS, VIZ.SHELL.THEME.SCALE, VIZ.SHELL.THEME.L10N, VIZ.SHELL.A11Y.AXTREE, VIZ.SHELL.TREE.PROBLEMS)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,6 +18,9 @@ fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # UX.SYSTEM.PKG read-only design-system package reader (model layer; zero [core] deps).
 fid-design-pkg = { path = "../fid-design-pkg" }
+# FLOW.DEADEND.CATALOG read-only fix-catalogue@1 loader (services layer < viewer; depends
+# strictly on fid-canon + fid-types; zero [core]/[sqlite]/[mutable_state] edges).
+fid-fixes = { path = "../fid-fixes" }
 # KRN.NUM.FMT Reported value-of-record type (num layer; zero deps; KNP-1).
 fid-num = { path = "../fid-num" }
 fid-render = { path = "../fid-render" }
