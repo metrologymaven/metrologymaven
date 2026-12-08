@@ -51,6 +51,10 @@ pub const BUILD_TIME_PANELS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "
 /// (`REQ-VIZ.SHELL.PALETTE.KEYMAP-005`, `AC-5`).
 pub const BUILD_TIME_KEYMAP_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/keymap.json"));
 
+/// Build-time canonical `layouts.json` (`fid.layouts` v1) written by `build.rs` into `OUT_DIR`
+/// (`REQ-VIZ.SHELL.DOCK.LAYOUT-007`, `AC-5`).
+pub const BUILD_TIME_LAYOUTS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/layouts.json"));
+
 pub use a11y::{
     validate_key_segment, validate_reason_code, AccessKitNode, AccessKitRect, AccessKitRole, AccessKitTree,
     AccessKitTreeUpdate, AxAction, AxAttrs, AxBounds, AxDiagnostic, AxFocusTracker, AxNode, AxNodeId, AxNodeSpec,
@@ -62,16 +66,26 @@ pub use a11y::{
 };
 pub use bus::ShellBus;
 pub use dock::{
-    clipboard_digest, demo_panel_metas, is_unattested_kernel_digest, short_digest, wire_digest, AngleStyle,
-    CapabilityTier, ClipboardSink, DialogSpec, DisplayUnits, DockHost, DockTree, FloatingWindow, JournalHeadEvent,
-    MemoryClipboard, MenuEntry, PanelHost, PointRasterPath, PrimitiveCountSnapshot, PrimitiveCounts, RecIndicator,
-    RecordingAnnouncement, RedockMode, RenderBackend, RenderInfo, RenderSourceDetail, SplitAxis, StatbarField,
-    StatusBar, StatusBarLayoutMode, StatusBarVisibility, StatusModel, TransparencyPath, WindowId, WindowRect,
-    COUNTS_REFRESH_INTERVAL_MS, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT, MAX_CLIPBOARD_HISTORY,
-    NO_KERNEL_MANIFEST_HEX, RECORDING_CHIP_MIN_LOGICAL_PX, REGISTRY_SHOW_MANIFEST_CMD, SHORT_DIGEST_HEX_LEN,
-    STATBAR_CHROME_ID, STATBAR_PANEL_ID, VIEW_GET_RENDER_INFO_CMD,
+    adapt_dock_state, built_in_layouts, clipboard_digest, demo_panel_metas, export_layouts_json,
+    is_unattested_kernel_digest, short_digest, wire_digest, AngleStyle, ApplyLayoutResult, CapabilityTier,
+    ClipboardSink, DialogSpec, DisplayUnits, DockHost, DockSnapshotPlan, DockState, DockTree, FloatingWindow,
+    JournalHeadEvent, LayoutCatalog, LayoutId, LayoutName, LayoutOrigin, LayoutRecord, LayoutRuntime, LayoutSummary,
+    ListLayoutsResult, MemoryClipboard, MenuEntry, MonitorSpec, PanelHost, PlannedApply, PlannedSave, PointRasterPath,
+    PrimaryWindowGeometry, PrimitiveCountSnapshot, PrimitiveCounts, RecIndicator, RecordingAnnouncement, RedockMode,
+    RenderBackend, RenderInfo, RenderSourceDetail, SaveLayoutResult, SavedFloatingWindow, ScreenConfig,
+    ScreenFingerprint, SplitAxis, StatbarField, StatusBar, StatusBarLayoutMode, StatusBarVisibility, StatusModel,
+    TransparencyPath, WindowId, WindowRect, BUILTIN_LAYOUT_INSPECTOR, BUILTIN_LAYOUT_PROGRAMMER,
+    BUILTIN_LAYOUT_REVIEWER, COUNTS_REFRESH_INTERVAL_MS, DEFAULT_MONITOR_SCALE_BPS, DEMO_PANEL_RESULTS,
+    DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT, LAYOUTS_FORMAT_ID, LAYOUTS_FORMAT_VERSION, MAX_CLIPBOARD_HISTORY,
+    MAX_FLOATING_WINDOWS, MAX_LAYOUT_ID_BYTES, MAX_LAYOUT_JSON_BYTES, MAX_LAYOUT_JSON_DEPTH, MAX_LAYOUT_NAME_BYTES,
+    MAX_LAYOUT_NAME_CHARS, MAX_LAYOUT_PANELS, MAX_MONITORS, MAX_MONITOR_DIM, MAX_MONITOR_SCALE_BPS, MAX_USER_LAYOUTS,
+    MIN_FLOATING_FIT_HEIGHT, MIN_FLOATING_FIT_WIDTH, MIN_MONITOR_SCALE_BPS, NO_KERNEL_MANIFEST_HEX,
+    RECORDING_CHIP_MIN_LOGICAL_PX, REGISTRY_SHOW_MANIFEST_CMD, SHORT_DIGEST_HEX_LEN, STATBAR_CHROME_ID,
+    STATBAR_PANEL_ID, VIEW_APPLY_LAYOUT_CMD, VIEW_GET_RENDER_INFO_CMD, VIEW_LIST_LAYOUTS_CMD, VIEW_SAVE_LAYOUT_CMD,
 };
-pub use error::{AxTreeError, DockError, FormError, KeymapError, L10nError, PaletteError, ShellError, ThemeTokenError};
+pub use error::{
+    AxTreeError, DockError, FormError, KeymapError, L10nError, LayoutError, PaletteError, ShellError, ThemeTokenError,
+};
 pub use export::{
     export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format,
     export_audit_matrix_with_l10n, render_panels_headless, render_panels_headless_with_l10n, A11yExportFormat,

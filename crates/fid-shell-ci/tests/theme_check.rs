@@ -780,3 +780,40 @@ fn status_bar_passes_theme_check_all_themes_states_and_densities() {
         }
     }
 }
+
+#[test]
+fn layouts_builtin_pass_theme_check_all_themes_states_and_densities() {
+    use fid_shell::{built_in_layouts, LayoutCatalog, ScreenConfig};
+
+    let builtins = built_in_layouts().expect("built_in_layouts");
+    assert_eq!(builtins.len(), 3);
+    let catalog = LayoutCatalog::new_with_builtins().expect("LayoutCatalog");
+    let screen = ScreenConfig::default_reference();
+
+    for density in [DensityMode::Comfortable, DensityMode::Compact] {
+        let themes = load_pkg_ok_themes(density);
+        let config = ThemeCheckConfig { density, ..ThemeCheckConfig::default() };
+
+        for layout in &builtins {
+            let mut host = DockHost::new(1);
+            host.register_demo_panels().expect("register demo panels");
+            let plan = catalog.plan_apply(&host, &screen, &layout.id).expect("plan built-in layout");
+            let applied = LayoutCatalog::apply_to_host(&mut host, &plan).expect("apply built-in layout");
+            assert!(applied.skipped.is_empty(), "built-in layout {} skipped panels: {:?}", layout.id, applied.skipped);
+            assert_eq!(host.open_panel_ids().len(), 3);
+
+            let report = run_theme_check_with_host(&mut host, &themes, layout.id.as_str(), &config)
+                .expect("run theme_check on built-in role layout");
+            assert!(
+                report.passed,
+                "expected built-in layout {} ({density:?}) to pass all 4 themes x 4 states with 0 findings:\n{}",
+                layout.id,
+                report.format_human()
+            );
+            assert_eq!(report.summary.themes_checked, 4);
+            assert_eq!(report.summary.states_checked, 4);
+            assert_eq!(report.summary.panels_checked, 3);
+            assert!(report.findings.is_empty());
+        }
+    }
+}
