@@ -7,7 +7,7 @@
 //! - Live `ShowManifestHandler::run_with_result` (`registry.show_manifest@1`) enforcing `D-035`
 //!   (`Audience::Person` on GUI vs `Audience::Agent` on MCP excluding `mcp_projection == never`).
 //! - Proves `R0` status-bar queries append `0` Record Journal entries (`D-031`), while committing
-//!   a real `W0` command updates `StatusBar` journal head within 1 frame (`AC-1`).
+//!   a real `W1` command updates `StatusBar` journal head within 1 frame (`AC-1`).
 
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -459,7 +459,7 @@ fn live_bus_statbar_r0_handlers_min_fid_d035_and_lod_recovery() {
         assert_eq!(g.model().counts, None, "must clear stale counts on live RendererNotReady");
     }
 
-    // Verify R0 queries alone wrote ZERO entries to min.fid Record Journal, then commit a W0 command
+    // Verify R0 queries alone wrote ZERO entries to min.fid Record Journal, then commit a W1 command
     // and verify next-frame StatusBar head refresh + 3 verified entries on disk!
     let mut note_params = BTreeMap::new();
     note_params.insert("note".to_string(), CValue::Str("live-statbar-commit".to_string()));
@@ -495,5 +495,5 @@ fn live_bus_statbar_r0_handlers_min_fid_d035_and_lod_recovery() {
     let store = Store::open(&project_dir, OpenMode::Read).expect("reopen min.fid");
     let report = verify_store(&store, "record", &VerifyOptions::default()).expect("verify_store");
     assert!(report.ok(), "{:?}", report.failure);
-    assert_eq!(report.checked.entries, 3, "2 initial + 1 W0 commit + 0 from R0 queries");
+    assert_eq!(report.checked.entries, 3, "2 initial + 1 W1 commit + 0 from R0 queries");
 }

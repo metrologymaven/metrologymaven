@@ -34,7 +34,7 @@ use fid_shell::{
     InspectionOptions, JournalHeadEvent, LanguageTag, LiveRegion, MemoryClipboard, MotionPolicy, OsScaleFactor,
     PanelScaleContext, RecIndicator, RecordingAnnouncement, ScriptFontTable, ShellBus, StatbarField, StatusBar,
     StatusBarVisibility, ThemeId, TokenBundle, UiScale, UiText, NO_KERNEL_MANIFEST_HEX, REGISTRY_SHOW_MANIFEST_CMD,
-    SHORT_DIGEST_HEX_LEN, STATBAR_CHROME_ID, VIEW_GET_RENDER_INFO_CMD,
+    SETTINGS_LIST_VALUES_CMD, SHORT_DIGEST_HEX_LEN, STATBAR_CHROME_ID, VIEW_GET_RENDER_INFO_CMD,
 };
 use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_surface::Outcome;
@@ -184,7 +184,7 @@ fn ac1_min_fid_commit_updates_journal_head_next_frame() {
     let (initial_head, kernel_digest, registry_digest) = read_min_fid_provenance(&project_dir);
     assert!(!is_unattested_kernel_digest(&kernel_digest));
 
-    // Define a real W0 command (`demo.annotate@1`) and wire a real fid-bus LocalPort over copied min.fid's Journal!
+    // Define a real W1 command (`demo.annotate@1`) and wire a real fid-bus LocalPort over copied min.fid's Journal!
     fn txt(s: &str) -> CValue {
         CValue::Str(s.to_string())
     }
@@ -629,11 +629,32 @@ fn ac3_active_recording_persists_as_floating_chip_when_bar_hidden_and_focus_mode
         assert!(!focus.recording_chip_visible());
         assert_eq!(g.visibility(), StatusBarVisibility::Hidden);
         assert!(!g.is_visible());
+        // No visual chrome widgets (no floating chip) are rendered while hidden!
+        let hidden_nodes = g.render_chrome_nodes(desktop_ctx, Arc::clone(&ui_text)).expect("hidden chrome nodes");
+        assert!(hidden_nodes.is_empty(), "hidden bar must render zero visual nodes, got {hidden_nodes:?}");
     }
+    // Single transient AxTree frame emits ONLY the assertive stop announcement under `shell.status_bar`.
     let ax_stopped = dock
         .build_ax_tree_with_l10n(desktop_ctx, Arc::clone(&ui_text), None, &BTreeMap::new(), AxBounds::ZERO)
         .expect("build AxTree after stop");
-    assert!(ax_stopped.get_str(STATBAR_CHROME_ID).is_none(), "bar fully hidden once recording stops");
+    ax_stopped.verify_projection_parity().expect("parity on transient hidden stop announcement");
+    assert!(ax_stopped.get_str("shell.status_bar/recording_indicator").is_none(), "floating chip must be gone");
+    let live_stop =
+        ax_stopped.get_str("shell.status_bar/recording_announcement").expect("transient stop announcement expected");
+    assert_eq!(live_stop.state.live, LiveRegion::Assertive);
+    assert!(live_stop.name.to_lowercase().contains("stopped"), "got {}", live_stop.name);
+
+    // Once acknowledged, `shell.status_bar` disappears completely from AxTree!
+    {
+        let mut g = bar.lock().unwrap();
+        let epoch_before = g.render_epoch();
+        assert_eq!(g.acknowledge_recording_announcement(), Some(RecordingAnnouncement::Stopped));
+        assert_eq!(g.render_epoch(), epoch_before + 1);
+    }
+    let ax_after_ack = dock
+        .build_ax_tree_with_l10n(desktop_ctx, Arc::clone(&ui_text), None, &BTreeMap::new(), AxBounds::ZERO)
+        .expect("build AxTree after stop acknowledgement");
+    assert!(ax_after_ack.get_str(STATBAR_CHROME_ID).is_none(), "bar fully hidden once stop announcement acknowledged");
 }
 
 // ------------------------------------------------------------------ AC-4: Clipboard copy exact 64-hex + full wire desc
@@ -734,12 +755,14 @@ fn ac4_copy_kernel_registry_and_head_digests_writes_exact_64_hex_and_fails_close
 struct ScriptedStatbarPort {
     render_calls: Arc<AtomicUsize>,
     manifest_calls: Arc<AtomicUsize>,
+    settings_calls: Arc<AtomicUsize>,
     reply_mode: Arc<Mutex<PortMode>>,
 }
 
 #[derive(Clone)]
 enum PortMode {
     Ready(RenderInfo, Digest),
+    SettingsRows(CValue),
     RendererNotReady,
     MutatingR0Violation(Digest),
     MalformedJson,
@@ -762,7 +785,7 @@ impl BusPort for ScriptedStatbarPort {
                 self.render_calls.fetch_add(1, Ordering::SeqCst);
                 match mode {
                     PortMode::Ready(info, _) => ApiReply::Computed { result: Some(info.to_cvalue().unwrap()) },
-                    PortMode::RendererNotReady => ApiReply::Failed(
+                    PortMode::RendererNotReady | PortMode::SettingsRows(_) => ApiReply::Failed(
                         ApiError::new("precondition", "false", "RendererNotReady", ApiStage::Handler).unwrap(),
                     ),
                     PortMode::MutatingR0Violation(d) => ApiReply::Committed { entry: d, result: None },
@@ -783,6 +806,17 @@ impl BusPort for ScriptedStatbarPort {
                     ),
                 }
             }
+            SETTINGS_LIST_VALUES_CMD => {
+                self.settings_calls.fetch_add(1, Ordering::SeqCst);
+                match mode {
+                    PortMode::SettingsRows(val) => ApiReply::Computed { result: Some(val) },
+                    PortMode::MutatingR0Violation(d) => ApiReply::Committed { entry: d, result: None },
+                    PortMode::MalformedJson => ApiReply::Computed { result: Some(CValue::Str("bogus".to_string())) },
+                    _ => ApiReply::Failed(
+                        ApiError::new("internal", "handler_failed", "settings unavailable", ApiStage::Handler).unwrap(),
+                    ),
+                }
+            }
             "demo.commit@1" => ApiReply::Committed { entry: make_digest(0xee), result: Some(CValue::Null) },
             _ => ApiReply::Computed { result: Some(CValue::Null) },
         }
@@ -800,10 +834,12 @@ fn req004_counts_throttled_at_250ms_and_error_paths_never_retain_stale_values() 
     let man_d = make_digest(0x44);
     let render_calls = Arc::new(AtomicUsize::new(0));
     let manifest_calls = Arc::new(AtomicUsize::new(0));
+    let settings_calls = Arc::new(AtomicUsize::new(0));
     let mode = Arc::new(Mutex::new(PortMode::Ready(info_t0.clone(), man_d)));
     let mut bus = ShellBus::new(Box::new(ScriptedStatbarPort {
         render_calls: Arc::clone(&render_calls),
         manifest_calls: Arc::clone(&manifest_calls),
+        settings_calls: Arc::clone(&settings_calls),
         reply_mode: Arc::clone(&mode),
     }));
 
@@ -893,6 +929,298 @@ fn req004_counts_throttled_at_250ms_and_error_paths_never_retain_stale_values() 
     assert_eq!(bar.model().counts, None);
 }
 
+#[test]
+fn req004_corrupt_displayed_gt_total_over_bus_clears_stale_counts_and_enforces_250ms_throttle() {
+    let valid_info = make_render_info(
+        PrimitiveCounts { displayed: 50, total: 100 },
+        PrimitiveCounts { displayed: 12, total: 12 },
+        CapabilityTier::T0,
+        Backend::Vulkan,
+    );
+    let corrupt_pts = make_render_info(
+        PrimitiveCounts { displayed: 500, total: 100 },
+        PrimitiveCounts { displayed: 12, total: 12 },
+        CapabilityTier::T0,
+        Backend::Vulkan,
+    );
+    let corrupt_tris = make_render_info(
+        PrimitiveCounts { displayed: 50, total: 100 },
+        PrimitiveCounts { displayed: 500, total: 100 },
+        CapabilityTier::T0,
+        Backend::Vulkan,
+    );
+    let man_d = make_digest(0x55);
+
+    // Scenario A: fresh StatusBar receiving corrupt `displayed > total` at t = 0 ms stays strictly <= 4 Hz!
+    let render_calls = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(Mutex::new(PortMode::Ready(corrupt_pts.clone(), man_d)));
+    let mut bus = ShellBus::new(Box::new(ScriptedStatbarPort {
+        render_calls: Arc::clone(&render_calls),
+        manifest_calls: Arc::new(AtomicUsize::new(0)),
+        settings_calls: Arc::new(AtomicUsize::new(0)),
+        reply_mode: Arc::clone(&mode),
+    }));
+
+    let mut bar = StatusBar::new();
+    assert!(bar.refresh_render_info_from_bus(&mut bus, None, 0));
+    assert_eq!(render_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(bar.model().counts, None, "corrupt displayed > total must fail closed to None");
+    assert_eq!(bar.model().tier, Some(CapabilityTier::T0));
+
+    // Every frame in [1..=249 ms] MUST issue ZERO extra bus queries!
+    for t in 1..=249u64 {
+        assert!(!bar.refresh_render_info_from_bus(&mut bus, None, t), "frame t={t} ms bypassed 250 ms throttle");
+    }
+    assert_eq!(render_calls.load(Ordering::SeqCst), 1, "must strictly stay <= 4 Hz on corrupt counts");
+
+    // At t = 250 ms, exactly one second poll fires and recovers to valid counts.
+    *mode.lock().unwrap() = PortMode::Ready(valid_info.clone(), man_d);
+    assert!(bar.refresh_render_info_from_bus(&mut bus, None, 250));
+    assert_eq!(render_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(bar.model().counts.expect("recovered valid counts").points.displayed, 50);
+
+    // Scenario B: populated StatusBar receives corrupt `displayed > total` at t = 500 ms ->
+    // MUST immediately clear stale counts to None AND throttle [501..=749 ms]!
+    *mode.lock().unwrap() = PortMode::Ready(corrupt_pts, man_d);
+    assert!(bar.refresh_render_info_from_bus(&mut bus, None, 500));
+    assert_eq!(render_calls.load(Ordering::SeqCst), 3);
+    assert_eq!(bar.model().counts, None, "corrupt displayed > total must immediately clear stale counts");
+    for t in 501..=749u64 {
+        assert!(!bar.refresh_render_info_from_bus(&mut bus, None, t));
+    }
+    assert_eq!(render_calls.load(Ordering::SeqCst), 3, "zero extra bus queries inside [501..=749 ms]");
+
+    // Scenario C: corrupt triangles (`500 > 100`) at t = 750 ms also fails closed & throttles [751..=999 ms]!
+    *mode.lock().unwrap() = PortMode::Ready(corrupt_tris, man_d);
+    let _ = bar.refresh_render_info_from_bus(&mut bus, None, 750);
+    assert_eq!(render_calls.load(Ordering::SeqCst), 4);
+    assert_eq!(bar.model().counts, None);
+    for t in 751..=999u64 {
+        assert!(!bar.refresh_render_info_from_bus(&mut bus, None, t));
+    }
+    assert_eq!(render_calls.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn display_units_source_scope_precedence_control_only_rejection_and_bus_refresh() {
+    fn setting_row(key: &str, value: &str, scope_field: &str, scope: &str) -> CValue {
+        let mut m = BTreeMap::new();
+        m.insert("key".to_string(), CValue::Str(key.to_string()));
+        m.insert("value".to_string(), CValue::Str(value.to_string()));
+        m.insert(scope_field.to_string(), CValue::Str(scope.to_string()));
+        CValue::Obj(m)
+    }
+
+    // 1. Live `fid-store` `"source_scope"` precedence (`project > user > machine > default`)
+    //    even when lower-precedence rows appear AFTER higher-precedence rows!
+    let project_wins = CValue::Arr(vec![
+        setting_row("units.length", "in", "source_scope", "project"),
+        setting_row("units.length", "mm", "source_scope", "user"),
+        setting_row("units.length", "cm", "source_scope", "machine"),
+        setting_row("units.length", "m", "source_scope", "default"),
+        setting_row("units.small_length", "thou", "source_scope", "project"),
+        setting_row("units.small_length", "um", "source_scope", "default"),
+        setting_row("units.angle", "deg", "source_scope", "machine"),
+        setting_row("units.angle", "rad", "source_scope", "default"),
+        setting_row("units.angle_style", "dms", "source_scope", "user"),
+        setting_row("units.angle_style", "decimal", "source_scope", "machine"),
+        setting_row("units.angle_style", "decimal", "source_scope", "default"),
+    ]);
+    let parsed_project = DisplayUnits::from_settings_rows(&project_wins).expect("project_wins parsed");
+    assert_eq!(parsed_project.length, "in");
+    assert_eq!(parsed_project.small_length, "thou");
+    assert_eq!(parsed_project.angle, "deg");
+    assert_eq!(parsed_project.angle_style, AngleStyle::Dms);
+    assert_eq!(parsed_project.compact_label(), "in / dms");
+
+    // Verify `user > machine > default` in wrapped `{"values": [...]}` envelope too.
+    let mut wrapped = BTreeMap::new();
+    wrapped.insert(
+        "values".to_string(),
+        CValue::Arr(vec![
+            setting_row("units.length", "in", "source_scope", "user"),
+            setting_row("units.length", "mm", "source_scope", "machine"),
+            setting_row("units.length", "m", "source_scope", "default"),
+            setting_row("units.angle", "rad", "source_scope", "machine"),
+            setting_row("units.angle", "deg", "source_scope", "default"),
+        ]),
+    );
+    let parsed_user = DisplayUnits::from_settings_rows(&CValue::Obj(wrapped)).expect("user_wins parsed");
+    assert_eq!(parsed_user.compact_label(), "in / rad");
+
+    // 2. Hostile whitespace-only and C6 control/bidi-only strings MUST fail closed to `None`
+    //    in BOTH `from_prefs` and `from_settings_rows` (never fabricating defaulted sibling fields!).
+    for hostile in ["   ", "\u{202e}\n", "\u{202e} \u{2066}\x00\r\n"] {
+        let prefs_len = DisplayUnitPrefs::new().with_unit("length", hostile);
+        assert_eq!(DisplayUnits::from_prefs(&prefs_len), None, "from_prefs(length={hostile:?}) must be None");
+        let prefs_all = DisplayUnitPrefs::new()
+            .with_unit("length", hostile)
+            .with_unit("small_length", hostile)
+            .with_unit("angle", hostile);
+        assert_eq!(DisplayUnits::from_prefs(&prefs_all), None, "from_prefs(all={hostile:?}) must be None");
+
+        let rows_hostile = CValue::Arr(vec![
+            setting_row("units.length", hostile, "source_scope", "user"),
+            setting_row("units.small_length", hostile, "source_scope", "user"),
+            setting_row("units.angle", hostile, "source_scope", "user"),
+            setting_row("units.angle_style", hostile, "source_scope", "user"),
+        ]);
+        assert_eq!(
+            DisplayUnits::from_settings_rows(&rows_hostile),
+            None,
+            "from_settings_rows({hostile:?}) must be None"
+        );
+    }
+
+    // 3. `StatusBar::refresh_display_units_from_bus` over `ShellBus::query("settings.list_values@1", ...)`:
+    let settings_calls = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(Mutex::new(PortMode::SettingsRows(project_wins)));
+    let mut bus = ShellBus::new(Box::new(ScriptedStatbarPort {
+        render_calls: Arc::new(AtomicUsize::new(0)),
+        manifest_calls: Arc::new(AtomicUsize::new(0)),
+        settings_calls: Arc::clone(&settings_calls),
+        reply_mode: Arc::clone(&mode),
+    }));
+
+    let mut bar = StatusBar::new();
+    let ui_text = load_l10n_ui_text("en");
+
+    // Valid `"source_scope"` rows -> populates units (`in / dms`).
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert_eq!(settings_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(bar.model().units.as_ref().map(DisplayUnits::compact_label).as_deref(), Some("in / dms"));
+    let nodes = bar.render_chrome_nodes(PanelScaleContext::default(), Arc::clone(&ui_text)).unwrap();
+    let units_node = nodes.iter().find(|n| n.widget_id == "shell.status_bar/display_units").unwrap();
+    assert!(units_node.label.contains("in / dms"), "got {}", units_node.label);
+
+    // Control-only rows -> immediately clears stale units to `None` -> `"unavailable"`.
+    *mode.lock().unwrap() =
+        PortMode::SettingsRows(CValue::Arr(vec![setting_row("units.length", "\u{202e}\n", "source_scope", "user")]));
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert_eq!(bar.model().units, None);
+    let nodes_unavail = bar.render_chrome_nodes(PanelScaleContext::default(), Arc::clone(&ui_text)).unwrap();
+    let units_unavail = nodes_unavail.iter().find(|n| n.widget_id == "shell.status_bar/display_units").unwrap();
+    assert!(units_unavail.label.to_lowercase().contains("unavailable"), "got {}", units_unavail.label);
+
+    // Repopulate, then empty rows `[]` -> clears stale units to `None`.
+    *mode.lock().unwrap() =
+        PortMode::SettingsRows(CValue::Arr(vec![setting_row("units.length", "mm", "source_scope", "machine")]));
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert_eq!(bar.model().units.as_ref().map(DisplayUnits::compact_label).as_deref(), Some("mm / deg"));
+
+    *mode.lock().unwrap() = PortMode::SettingsRows(CValue::Arr(Vec::new()));
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert_eq!(bar.model().units, None, "empty settings rows must clear stale units");
+
+    // Repopulate, then bus error (`ApiReply::Failed`) -> clears stale units to `None`.
+    *mode.lock().unwrap() =
+        PortMode::SettingsRows(CValue::Arr(vec![setting_row("units.length", "in", "source_scope", "user")]));
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert!(bar.model().units.is_some());
+
+    *mode.lock().unwrap() = PortMode::RendererNotReady;
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert_eq!(bar.model().units, None, "bus error must clear stale units");
+
+    // Repopulate, then mutating R0 violation (`ApiReply::Committed`) -> clears stale units to `None`.
+    *mode.lock().unwrap() =
+        PortMode::SettingsRows(CValue::Arr(vec![setting_row("units.length", "mm", "source_scope", "user")]));
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert!(bar.model().units.is_some());
+
+    *mode.lock().unwrap() = PortMode::MutatingR0Violation(make_digest(0xaa));
+    assert!(bar.refresh_display_units_from_bus(&mut bus));
+    assert_eq!(bar.model().units, None, "QueryMutated must fail closed and clear stale units");
+}
+
+#[test]
+fn recording_announcement_epoch_and_hidden_stop_live_region() {
+    let ui_text = load_l10n_ui_text("en");
+    let scale_ctx = PanelScaleContext::default();
+
+    // 1. Duplicate steady-state active/idle ticks clearing a pending announcement bump render_epoch & return true.
+    let mut bar_raw = StatusBar::new();
+    let e0 = bar_raw.render_epoch();
+    assert!(bar_raw.apply_recording(RecIndicator::active("rec-epoch", 5, false)));
+    assert_eq!(bar_raw.pending_recording_announcement(), Some(RecordingAnnouncement::Started));
+    assert_eq!(bar_raw.render_epoch(), e0 + 1);
+
+    // Same `RecIndicator` (elapsed_secs unchanged) clears pending Started -> MUST bump epoch & return true!
+    assert!(bar_raw.apply_recording(RecIndicator::active("rec-epoch", 5, false)));
+    assert_eq!(bar_raw.pending_recording_announcement(), None);
+    assert_eq!(bar_raw.render_epoch(), e0 + 2);
+
+    // Third identical call with pending already None -> returns false, epoch unchanged.
+    assert!(!bar_raw.apply_recording(RecIndicator::active("rec-epoch", 5, false)));
+    assert_eq!(bar_raw.render_epoch(), e0 + 2);
+
+    // 2. Stopping recording while status bar is user-hidden (`request_hide()`) emits a single
+    //    transient `LiveRegion::Assertive` stop-announcement AxNode with ZERO visual floating chip,
+    //    keeping `is_visible() == false`, then disappears completely once acknowledged!
+    let bar = Arc::new(Mutex::new(StatusBar::new()));
+    {
+        let mut g = bar.lock().unwrap();
+        assert!(g.apply_recording(RecIndicator::active("rec-hidden-stop", 12, false)));
+        let _ = g.acknowledge_recording_announcement();
+        assert!(!g.request_hide(), "cannot fully hide while recording active");
+        assert_eq!(g.visibility(), StatusBarVisibility::FloatingRecordingChip);
+
+        // Stop recording while still user-hidden.
+        let e_pre_stop = g.render_epoch();
+        assert!(g.apply_recording(RecIndicator::idle()));
+        assert_eq!(g.render_epoch(), e_pre_stop + 1);
+        assert_eq!(g.visibility(), StatusBarVisibility::Hidden);
+        assert!(!g.is_visible(), "is_visible() must be false once recording stops while hidden");
+        assert_eq!(g.pending_recording_announcement(), Some(RecordingAnnouncement::Stopped));
+        assert!(
+            g.render_chrome_nodes(scale_ctx, Arc::clone(&ui_text)).unwrap().is_empty(),
+            "zero visual chrome nodes when hidden"
+        );
+    }
+
+    let mut dock = DockHost::new(1);
+    dock.set_status_bar(Arc::clone(&bar));
+
+    let ax_stop = dock
+        .build_ax_tree_with_l10n(scale_ctx, Arc::clone(&ui_text), None, &BTreeMap::new(), AxBounds::ZERO)
+        .expect("AxTree with transient stop announcement");
+    ax_stop.verify_projection_parity().expect("projection parity");
+    assert!(ax_stop.get_str(STATBAR_CHROME_ID).is_some());
+    assert!(ax_stop.get_str("shell.status_bar/recording_indicator").is_none(), "no visual floating chip");
+    assert!(ax_stop.get_str("shell.status_bar/kernel_digest").is_none(), "no bar provenance fields");
+    let stop_node =
+        ax_stop.get_str("shell.status_bar/recording_announcement").expect("assertive stop announcement node");
+    assert_eq!(stop_node.state.live, LiveRegion::Assertive);
+    assert!(stop_node.name.to_lowercase().contains("stopped"), "got {}", stop_node.name);
+
+    // AccessKit projection also contains the transient stop announcement (and zero floating chip).
+    let ak_stop = ax_stop.to_accesskit_update();
+    let (_, ak_ann) = ak_stop
+        .nodes
+        .iter()
+        .find(|(_, n)| n.author_id == "shell.status_bar/recording_announcement")
+        .expect("accesskit stop announcement");
+    assert!(ak_ann.label.to_lowercase().contains("stopped"), "got {}", ak_ann.label);
+    assert!(
+        !ak_stop.nodes.iter().any(|(_, n)| n.author_id == "shell.status_bar/recording_indicator"),
+        "accesskit must not expose a floating recording chip after stop"
+    );
+
+    // Acknowledge announcement -> bumps render_epoch and removes `shell.status_bar` from AxTree completely.
+    {
+        let mut g = bar.lock().unwrap();
+        let e_before_ack = g.render_epoch();
+        assert_eq!(g.acknowledge_recording_announcement(), Some(RecordingAnnouncement::Stopped));
+        assert_eq!(g.render_epoch(), e_before_ack + 1);
+        assert_eq!(g.acknowledge_recording_announcement(), None);
+        assert_eq!(g.render_epoch(), e_before_ack + 1);
+    }
+    let ax_gone = dock
+        .build_ax_tree_with_l10n(scale_ctx, Arc::clone(&ui_text), None, &BTreeMap::new(), AxBounds::ZERO)
+        .expect("AxTree after acknowledgement");
+    assert!(ax_gone.get_str(STATBAR_CHROME_ID).is_none(), "project_into_ax_tree must return Ok(None) after ack");
+}
+
 // ------------------------------------------------------------------ Hostile inputs, C6, units, golden preservation, perf budget
 
 #[test]
@@ -932,7 +1260,7 @@ fn hostile_c6_inputs_units_and_u64_max_sanitize_and_serialize_cleanly() {
     let bytes = to_canonical_bytes(&cval).expect("canonical JSON for u64::MAX status bar");
     assert!(!bytes.is_empty());
 
-    // DisplayUnitPrefs adaptation & settings rows precedence (user > machine > default).
+    // DisplayUnitPrefs adaptation (settings rows precedence & bus refresh tested in dedicated test above).
     let empty_prefs = DisplayUnitPrefs::new();
     assert_eq!(DisplayUnits::from_prefs(&empty_prefs), None);
     let inch_prefs = DisplayUnitPrefs::new().with_unit("length", "in").with_unit("angle", "dms");

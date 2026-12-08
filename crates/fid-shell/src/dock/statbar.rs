@@ -191,26 +191,28 @@ impl DisplayUnits {
 
     /// Adapts [`crate::palette::DisplayUnitPrefs`] into [`DisplayUnits`].
     ///
-    /// Returns `None` if `prefs` defines neither length nor angle preferences (so missing unit
-    /// sources render `"unavailable"` rather than guessing).
+    /// Returns `None` if `prefs` defines no valid, non-empty, C6-safe length or angle preferences
+    /// (so missing or control/bidi-only unit sources render `"unavailable"` rather than guessing).
     pub fn from_prefs(prefs: &crate::palette::DisplayUnitPrefs) -> Option<Self> {
-        let len = prefs.get("length").map(str::trim).filter(|s| !s.is_empty());
-        let small = prefs.get("small_length").map(str::trim).filter(|s| !s.is_empty());
-        let ang = prefs.get("angle").map(str::trim).filter(|s| !s.is_empty());
+        let len = prefs.get("length").and_then(sanitize_unit_value);
+        let small = prefs.get("small_length").and_then(sanitize_unit_value);
+        let ang = prefs.get("angle").and_then(sanitize_unit_value);
         if len.is_none() && small.is_none() && ang.is_none() {
             return None;
         }
-        let length = len.unwrap_or("mm");
-        let small_length = small.unwrap_or(if length == "in" { "thou" } else { "um" });
-        let angle = ang.unwrap_or("deg");
-        let angle_style = if angle == "dms" { AngleStyle::Dms } else { AngleStyle::Decimal };
+        let length = len.as_deref().unwrap_or("mm");
+        let small_length = small.as_deref().unwrap_or(if length == "in" { "thou" } else { "um" });
+        let angle = ang.as_deref().unwrap_or("deg");
+        let angle_style = AngleStyle::parse(angle).unwrap_or(AngleStyle::Decimal);
         Some(Self::new(length, small_length, angle, angle_style))
     }
 
     /// Parses `I18N.UNITS` settings (`units.length`, `units.small_length`, `units.angle`,
     /// `units.angle_style`) from a `settings.list_values@1` canonical [`CValue`] reply.
     ///
-    /// Returns `None` when no `units.*` settings are present.
+    /// Honors `fid-store`'s `"source_scope"` (with fallback to `"scope"` / `"source"`) precedence
+    /// (`project > user > machine > default`), rejects whitespace or C6-forbidden-only values, and
+    /// returns `None` when no valid `units.*` settings are present.
     pub fn from_settings_rows(result: &CValue) -> Option<Self> {
         let rows = match result {
             CValue::Arr(items) => items.as_slice(),
@@ -221,7 +223,7 @@ impl DisplayUnits {
             _ => return None,
         };
 
-        // Rank scopes so `user` overrides `machine` overrides `default` if multiple rows exist.
+        // Rank scopes so `project > user > machine > default` if multiple rows exist.
         let scope_rank = |scope: Option<&str>| -> u8 {
             match scope {
                 Some("project") => 4,
@@ -244,18 +246,17 @@ impl DisplayUnits {
                 _ => continue,
             };
             let Some(CValue::Str(val)) = obj.get("value") else { continue };
-            let clean = val.trim();
-            if clean.is_empty() {
+            let Some(clean) = sanitize_unit_value(val) else {
                 continue;
-            }
-            let scope = match obj.get("scope").or_else(|| obj.get("source")) {
+            };
+            let scope = match obj.get("source_scope").or_else(|| obj.get("scope")).or_else(|| obj.get("source")) {
                 Some(CValue::Str(s)) => Some(s.as_str()),
                 _ => None,
             };
             let rank = scope_rank(scope);
             let replace = best.get(target_key).is_none_or(|(prev_rank, _)| rank >= *prev_rank);
             if replace {
-                best.insert(target_key, (rank, clean.to_string()));
+                best.insert(target_key, (rank, clean));
             }
         }
 
@@ -270,7 +271,7 @@ impl DisplayUnits {
         let length = len.unwrap_or("mm");
         let small_length = small.unwrap_or(if length == "in" { "thou" } else { "um" });
         let angle = ang.unwrap_or("deg");
-        let angle_style = style.unwrap_or(if angle == "dms" { AngleStyle::Dms } else { AngleStyle::Decimal });
+        let angle_style = style.unwrap_or_else(|| AngleStyle::parse(angle).unwrap_or(AngleStyle::Decimal));
         Some(Self::new(length, small_length, angle, angle_style))
     }
 
@@ -660,7 +661,11 @@ impl StatusBar {
 
     /// Consumes the pending one-shot recording live announcement after a frame has projected it.
     pub fn acknowledge_recording_announcement(&mut self) -> Option<RecordingAnnouncement> {
-        self.pending_recording_announcement.take()
+        let taken = self.pending_recording_announcement.take();
+        if taken.is_some() {
+            self.bump_epoch();
+        }
+        taken
     }
 
     /// Returns whether a counts refresh is permitted at monotonic timestamp `now_ms`.
@@ -893,7 +898,9 @@ impl StatusBar {
     /// - `tier` and sanitized [`RenderSourceDetail`] update immediately.
     /// - Valid primitive counts update at most once per `counts_refresh_interval_ms` (`250 ms`,
     ///   `REQ-004`); updates arriving within the throttle window are stashed and flushed once due.
-    /// - Corrupt counts (`displayed > total`) immediately clear `counts` to `None` (never stale!).
+    /// - Corrupt counts (`displayed > total`) immediately clear `counts` to `None` (never stale!)
+    ///   and, when due, stamp `last_counts_refresh_ms = Some(now_ms)` so bus polling never exceeds
+    ///   `<= 4 Hz`.
     pub fn apply_render_info(&mut self, info: &RenderInfo, now_ms: u64) -> bool {
         let mut changed = false;
         let next_tier = Some(info.tier);
@@ -906,11 +913,15 @@ impl StatusBar {
 
         match PrimitiveCountSnapshot::try_from_render_info(info) {
             None => {
-                // Corrupt `displayed > total` fails closed immediately (no stale counts!).
+                // Corrupt `displayed > total` fails closed immediately (no stale counts!) and
+                // stamps the throttle timestamp when due so bus queries stay strictly <= 4 Hz.
                 if self.model.counts.take().is_some() {
                     changed = true;
                 }
                 self.pending_counts = None;
+                if self.is_counts_refresh_due(now_ms) {
+                    self.last_counts_refresh_ms = Some(now_ms);
+                }
             }
             Some(snap) => {
                 if self.is_counts_refresh_due(now_ms) {
@@ -1031,12 +1042,14 @@ impl StatusBar {
     ///
     /// Emits strictly one [`RecordingAnnouncement::Started`] on `false -> true` and one
     /// [`RecordingAnnouncement::Stopped`] on `true -> false`, and clears any pending announcement
-    /// on steady elapsed-time ticks (`true -> true`) to prevent screen-reader spam.
+    /// on steady elapsed-time ticks (`true -> true`) to prevent screen-reader spam. Bumps
+    /// `render_epoch` whenever either `model.recording` or `pending_recording_announcement` changes.
     pub fn apply_recording(&mut self, mut recording: RecIndicator) -> bool {
         recording.recording_id =
             recording.recording_id.map(|id| sanitize_untrusted_text(id.trim())).filter(|id| !id.is_empty());
         let prev_active = self.last_recording_active;
         let next_active = recording.active;
+        let prev_ann = self.pending_recording_announcement;
         if !prev_active && next_active {
             self.pending_recording_announcement = Some(RecordingAnnouncement::Started);
             self.recording_start_announcements = self.recording_start_announcements.saturating_add(1);
@@ -1048,7 +1061,8 @@ impl StatusBar {
         }
         self.last_recording_active = next_active;
 
-        if self.model.recording == recording {
+        let changed = self.model.recording != recording || self.pending_recording_announcement != prev_ann;
+        if !changed {
             return false;
         }
         self.model.recording = recording;
@@ -1234,7 +1248,11 @@ impl StatusBar {
     }
 
     /// Projects this status bar into a single-frame [`AxTreeBuilder`] as `shell.status_bar`
-    /// (`DockHost::build_ax_tree_with_l10n`). Returns `Ok(None)` when hidden and not recording.
+    /// (`DockHost::build_ax_tree_with_l10n`).
+    ///
+    /// Returns `Ok(None)` when hidden and not recording, except for the single transient
+    /// [`RecordingAnnouncement::Stopped`] frame (`LiveRegion::Assertive`) so screen readers still
+    /// receive the stop announcement when recording ends while the status bar is hidden.
     pub(crate) fn project_into_ax_tree(
         &self,
         builder: &mut AxTreeBuilder,
@@ -1244,7 +1262,9 @@ impl StatusBar {
         bounds_by_id: &BTreeMap<String, AxBounds>,
     ) -> Result<Option<WidgetId>, AxTreeError> {
         let vis = self.visibility();
-        if vis == StatusBarVisibility::Hidden {
+        let transient_stop_only = vis == StatusBarVisibility::Hidden
+            && self.pending_recording_announcement == Some(RecordingAnnouncement::Stopped);
+        if vis == StatusBarVisibility::Hidden && !transient_stop_only {
             return Ok(None);
         }
 
@@ -1256,8 +1276,17 @@ impl StatusBar {
         container.attrs.message_id = Some(title_msg);
 
         let sb_id = builder.add_node(parent_id, container)?;
-        let nodes =
-            self.render_chrome_nodes(scale_ctx, ui_text).map_err(|e| AxTreeError::InvalidWidgetId(e.to_string()))?;
+        let nodes = if transient_stop_only {
+            let mut ui = PanelUi::with_l10n(
+                PanelId::parse(STATBAR_CHROME_ID).map_err(|e| AxTreeError::InvalidWidgetId(e.to_string()))?,
+                scale_ctx,
+                ui_text,
+            );
+            self.render_recording_announcement(&mut ui);
+            ui.finish()
+        } else {
+            self.render_chrome_nodes(scale_ctx, ui_text).map_err(|e| AxTreeError::InvalidWidgetId(e.to_string()))?
+        };
         builder.add_ui_nodes(&sb_id, &nodes, bounds_by_id)?;
         Ok(Some(sb_id))
     }
@@ -1655,6 +1684,19 @@ fn resolve_ui_text(ui_text: &dyn UiText, raw_id: &str, args: &Args) -> String {
     }
 }
 
+fn sanitize_unit_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if !trimmed.chars().any(|ch| !ch.is_whitespace() && !fid_types::text::is_forbidden_char(ch)) {
+        return None;
+    }
+    let sanitized = sanitize_untrusted_text(trimmed);
+    if sanitized.trim().is_empty() {
+        None
+    } else {
+        Some(sanitized)
+    }
+}
+
 fn saturating_u64_to_i64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
@@ -1735,9 +1777,23 @@ mod tests {
         assert_eq!(bar.recording_stop_announcements(), 0);
 
         // Start -> 1 Started announcement.
+        let epoch_0 = bar.render_epoch();
         assert!(bar.apply_recording(RecIndicator::active("rec-1", 0, false)));
         assert_eq!(bar.pending_recording_announcement(), Some(RecordingAnnouncement::Started));
         assert_eq!(bar.recording_start_announcements(), 1);
+        assert_eq!(bar.render_epoch(), epoch_0 + 1);
+
+        // Identical sub-second tick clears pending Started -> MUST return true and bump render_epoch!
+        let epoch_after_start = bar.render_epoch();
+        assert!(bar.apply_recording(RecIndicator::active("rec-1", 0, false)));
+        assert_eq!(bar.pending_recording_announcement(), None);
+        assert_eq!(bar.recording_start_announcements(), 1);
+        assert_eq!(bar.render_epoch(), epoch_after_start + 1);
+
+        // Another identical tick when pending is already None -> returns false, zero epoch bump.
+        let epoch_steady = bar.render_epoch();
+        assert!(!bar.apply_recording(RecIndicator::active("rec-1", 0, false)));
+        assert_eq!(bar.render_epoch(), epoch_steady);
 
         // Steady ticks -> 0 extra announcements.
         for secs in 1..=10 {
@@ -1748,14 +1804,72 @@ mod tests {
         assert_eq!(bar.recording_stop_announcements(), 0);
 
         // Stop -> 1 Stopped announcement.
+        let epoch_pre_stop = bar.render_epoch();
         assert!(bar.apply_recording(RecIndicator::idle()));
         assert_eq!(bar.pending_recording_announcement(), Some(RecordingAnnouncement::Stopped));
         assert_eq!(bar.recording_stop_announcements(), 1);
+        assert_eq!(bar.render_epoch(), epoch_pre_stop + 1);
 
-        // Repeated idle -> cleared, still 1.
-        assert!(!bar.apply_recording(RecIndicator::idle()));
+        // First repeated idle clears pending Stopped -> returns true and bumps render_epoch.
+        let epoch_after_stop = bar.render_epoch();
+        assert!(bar.apply_recording(RecIndicator::idle()));
         assert_eq!(bar.pending_recording_announcement(), None);
         assert_eq!(bar.recording_stop_announcements(), 1);
+        assert_eq!(bar.render_epoch(), epoch_after_stop + 1);
+
+        // Subsequent repeated idle with no pending announcement -> returns false, no epoch bump.
+        let epoch_idle = bar.render_epoch();
+        assert!(!bar.apply_recording(RecIndicator::idle()));
+        assert_eq!(bar.render_epoch(), epoch_idle);
+        assert_eq!(bar.recording_stop_announcements(), 1);
+    }
+
+    #[test]
+    fn display_units_source_scope_precedence_and_control_only_rejection() {
+        fn row(key: &str, value: &str, scope_field: &str, scope: &str) -> CValue {
+            let mut m = BTreeMap::new();
+            m.insert("key".to_string(), CValue::Str(key.to_string()));
+            m.insert("value".to_string(), CValue::Str(value.to_string()));
+            m.insert(scope_field.to_string(), CValue::Str(scope.to_string()));
+            CValue::Obj(m)
+        }
+
+        // Lower-precedence rows appearing AFTER higher-precedence `source_scope` rows must NOT overwrite.
+        let rows = CValue::Arr(vec![
+            row("units.length", "in", "source_scope", "project"),
+            row("units.length", "mm", "source_scope", "user"),
+            row("units.length", "cm", "source_scope", "machine"),
+            row("units.length", "m", "source_scope", "default"),
+            row("units.angle_style", "dms", "source_scope", "user"),
+            row("units.angle_style", "decimal", "source_scope", "machine"),
+            row("units.angle_style", "decimal", "source_scope", "default"),
+        ]);
+        let parsed = DisplayUnits::from_settings_rows(&rows);
+        assert_eq!(parsed, Some(DisplayUnits::new("in", "thou", "deg", AngleStyle::Dms)));
+
+        // Control/bidi-only and whitespace-only values fail closed to None in both paths.
+        for hostile in ["   ", "\u{202e}\n", "\u{202e}\u{2066}\x00\t\r\n", "\u{feff}"] {
+            let prefs = crate::palette::DisplayUnitPrefs::new()
+                .with_unit("length", hostile)
+                .with_unit("small_length", hostile)
+                .with_unit("angle", hostile);
+            assert_eq!(DisplayUnits::from_prefs(&prefs), None, "from_prefs must reject {hostile:?}");
+
+            let setting_rows = CValue::Arr(vec![
+                row("units.length", hostile, "source_scope", "user"),
+                row("units.angle", hostile, "source_scope", "user"),
+                row("units.angle_style", hostile, "source_scope", "user"),
+            ]);
+            assert_eq!(
+                DisplayUnits::from_settings_rows(&setting_rows),
+                None,
+                "from_settings_rows must reject {hostile:?}"
+            );
+        }
+
+        // Control-tainted angle_style value fails closed to None rather than fabricating defaulted siblings.
+        let bad_style_only = CValue::Arr(vec![row("units.angle_style", "dms\u{202e}", "source_scope", "user")]);
+        assert_eq!(DisplayUnits::from_settings_rows(&bad_style_only), None);
     }
 
     #[test]

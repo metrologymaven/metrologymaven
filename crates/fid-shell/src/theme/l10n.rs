@@ -1663,7 +1663,6 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("shell.status_bar.tier_desc", "Renderer tier {tier}: {backend} / {adapter} ({driver})"),
     ("shell.status_bar.tier_unavailable", "Tier: unavailable"),
     ("shell.status_bar.title", "Status Bar"),
-    ("shell.status_bar.unavailable", "Unavailable"),
     ("shell.status_bar.units", "Units: {units}"),
     ("shell.status_bar.units_unavailable", "Units: unavailable"),
     ("shell.toolbar.dep_lens", "Dep Lens"),
