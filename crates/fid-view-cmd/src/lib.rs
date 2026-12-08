@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
+pub mod palette;
 pub mod theme;
 
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason};

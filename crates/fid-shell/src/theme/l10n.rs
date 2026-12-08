@@ -1228,6 +1228,13 @@ pub struct Catalog {
 const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("dialog.confirm.title", "Confirm"),
     ("menu.file.save", "Save"),
+    ("palette.error.precondition", "Precondition check failed ({code})"),
+    ("palette.status.disabled", "Disabled: {reason}"),
+    ("palette.status.matches", "{count} matching commands"),
+    ("panel.viz.palette.commands", "Commands"),
+    ("panel.viz.palette.no_matches", "No matching commands"),
+    ("panel.viz.palette.search_label", "Search commands"),
+    ("panel.viz.palette.title", "Command Palette"),
     ("panel.viz.results.characteristics", "Characteristic Results"),
     ("panel.viz.results.col_actual_mm", "Actual (mm)"),
     ("panel.viz.results.col_characteristic", "Characteristic"),

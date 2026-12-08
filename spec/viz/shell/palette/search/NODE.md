@@ -17,7 +17,9 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell, fid-view-cmd]
+built_pr: 748
+updated: 2026-12-07
 ---
 
 # VIZ.SHELL.PALETTE.SEARCH: Command palette search, enabled state and execution
