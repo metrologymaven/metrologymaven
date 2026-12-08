@@ -16,6 +16,7 @@ path = "src/main.rs"
 # and repository documents as artifacts. Zero new third-party dependencies.
 [dependencies]
 fid-align-solve = { path = "../fid-align-solve" }
+fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 fid-fit = { path = "../fid-fit" }
 fid-geo-dist = { path = "../fid-geo-dist" }
@@ -24,8 +25,11 @@ fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-gps = { path = "../fid-gps" }
 fid-kdec = { path = "../fid-kdec" }
+fid-pkg = { path = "../fid-pkg" }
 fid-render = { path = "../fid-render" }
+fid-shell = { path = "../fid-shell" }
 fid-slice = { path = "../fid-slice" }
+fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
 fid-view = { path = "../fid-view" }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
