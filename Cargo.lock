@@ -2095,6 +2095,7 @@ name = "fid-northstar"
 version = "0.0.1"
 dependencies = [
  "fid-align-solve",
+ "fid-bus-api",
  "fid-canon",
  "fid-fit",
  "fid-geo-dist",
@@ -2103,8 +2104,11 @@ dependencies = [
  "fid-geo-types",
  "fid-gps",
  "fid-kdec",
+ "fid-pkg",
  "fid-render",
+ "fid-shell",
  "fid-slice",
+ "fid-surface",
  "fid-types",
  "fid-view",
  "toml",

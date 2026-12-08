@@ -279,7 +279,7 @@ direction = "lower"
 floor = 15.0
 moonshot = 8.0
 ci_gated = true
-anti_gaming = "Every workflow has non-empty steps, reaches verified package release state, and has zero dead-ends"
+anti_gaming = "Live fid-shell (manifest-200.json + Keymap Platform::ALL + CommandPalette + CommandForm + ContextActionStrip + ShellBus) + fid-slice/fid-pkg 6-member & tamper verification across JOB.ACC.01/02, 1:1 bus bijection, standalone one-shot human_only H2 gate, 0 dead-ends, and 2-run D0 RFC 8785 digest"
 
 # --- P5: Metrology Truth & Cross-Platform Determinism ---
 

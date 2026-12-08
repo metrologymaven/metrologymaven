@@ -57,6 +57,7 @@ fn ac1_full_northstar_suite_runs_and_passes_all_ci_floors() {
     assert!(md.contains("Ranked Moonshot Gaps"));
     for required_id in [
         "p2.tokens.min_apca_lc_text",
+        "p4.workflow.max_klm_actions",
         "p5.oracle.cylinder_exact_err_pm",
         "p1.render.scene_proj_kelem_s",
         "p1.render.viewport_frame_ms",
@@ -72,6 +73,15 @@ fn ac1_full_northstar_suite_runs_and_passes_all_ci_floors() {
     ] {
         assert!(md.contains(required_id), "SCOREBOARD.md missing metric '{required_id}'");
     }
+
+    let klm = board
+        .metrics
+        .iter()
+        .find(|m| m.id == "p4.workflow.max_klm_actions")
+        .expect("p4.workflow.max_klm_actions present in evaluated scoreboard");
+    assert!(klm.value <= 8.0, "expected p4.workflow.max_klm_actions <= 8.0, got {}", klm.value);
+    assert!((klm.effective_floor - 8.0).abs() < 1e-9, "expected ratcheted floor 8.0, got {}", klm.effective_floor);
+    assert_eq!(klm.status, MetricStatus::MoonshotMet);
 
     let _ = std::fs::remove_dir_all(&out);
 }

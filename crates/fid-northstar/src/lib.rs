@@ -36,7 +36,7 @@ pub fn run_all_pillars(repo_root: &Path) -> Result<Vec<RawMetric>, NorthStarErro
         raw.extend(r3d.p2_metrics);
     }
     raw.extend(p3_readability::run_p3_readability(repo_root)?);
-    raw.extend(p4_ergonomics::run_p4_ergonomics()?);
+    raw.extend(p4_ergonomics::run_p4_ergonomics(repo_root)?);
     raw.extend(p5_truth::run_p5_truth()?);
     raw.extend(p6_hygiene::run_p6_hygiene(repo_root)?);
     Ok(raw)
