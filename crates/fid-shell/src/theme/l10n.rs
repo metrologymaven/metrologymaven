@@ -59,6 +59,14 @@ pub const MAX_LANGUAGE_TAG_BYTES: usize = 35;
 pub const MIN_LANGUAGE_TAG_BYTES: usize = 2;
 /// Maximum byte length of a validated kernel value-of-record string.
 pub const MAX_KERNEL_VALUE_BYTES: usize = 128;
+/// Maximum byte length of a normalized canonical decimal literal (parity with `CORE.BUS.UNIT`).
+pub const MAX_DECIMAL_LITERAL_BYTES: usize = 1024;
+/// Maximum significant digits in a normalized canonical decimal literal (`CORE.BUS.UNIT` REQ-004).
+pub const MAX_DECIMAL_SIG_DIGITS: usize = 64;
+/// Smallest accepted decimal exponent (`CORE.BUS.UNIT` REQ-004).
+pub const MIN_DECIMAL_EXPONENT: i64 = -400;
+/// Largest accepted decimal exponent (`CORE.BUS.UNIT` REQ-004).
+pub const MAX_DECIMAL_EXPONENT: i64 = 400;
 
 // ------------------------------------------------------------------ TextDirection & LanguageTag
 
@@ -576,6 +584,273 @@ impl LocaleRules {
         Ok(out)
     }
 
+    /// Parses a locale-formatted decimal string into a canonical locale-invariant ASCII decimal
+    /// string matching `CORE.BUS.UNIT` with **zero** binary floating-point conversion
+    /// (`REQ-VIZ.SHELL.PALETTE.FORMS-002`, `REQ-004`, `I18N.LOCALE` `REQ-002`/`005`/`006`).
+    ///
+    /// Guarantees:
+    /// - Full-width digits/signs/decimal/comma/exponent (`U+FF10..=U+FF19`, `U+FF0B`, `U+FF0D`,
+    ///   `U+FF0E`, `U+FF0C`, `U+FF25`, `U+FF45`) and Unicode minus (`U+2212`) normalize to ASCII.
+    /// - Exact round-trip bijection for every [`Self::render_canonical`] output across all locales.
+    /// - Preserves every written digit including trailing zeros (`"12,3450"` in `de` -> `"12.3450"`).
+    /// - Rejects ambiguous/foreign separators or malformed grouping with
+    ///   [`L10nError::AmbiguousNumber`] (`"locale.ambiguous_number"`) — never guesses.
+    /// - Enforces `CORE.BUS.UNIT` byte (`<= 1024`), significant-digit (`<= 64`), and exponent
+    ///   (`-400..=400`) bounds.
+    pub fn parse_decimal(&self, raw: &str) -> Result<String, L10nError> {
+        if raw.is_empty() {
+            return Err(L10nError::InvalidNumber("empty decimal input".to_string()));
+        }
+        // Bound input bytes before walking UTF-8 (a valid grouped Unicode string is well under 4x).
+        if raw.len() > MAX_DECIMAL_LITERAL_BYTES.saturating_mul(4) {
+            return Err(L10nError::NumberOutOfRange(format!(
+                "numeric input exceeds {} byte bound",
+                MAX_DECIMAL_LITERAL_BYTES
+            )));
+        }
+
+        // Check locale-specific multi-character/non-ASCII minus prefix before character folding.
+        let (explicit_locale_minus, after_locale_minus) = if !self.minus.is_empty() && self.minus != "-" {
+            match raw.strip_prefix(self.minus.as_str()) {
+                Some(rest) => (true, rest),
+                None => (false, raw),
+            }
+        } else {
+            (false, raw)
+        };
+
+        // Normalize full-width digits/signs/decimal/comma/exponent and Unicode minus to ASCII.
+        // Narrow NBSP (`U+202F`) and NBSP (`U+00A0`) are grouping separators in locales like `fr`,
+        // so let mantissa scanning classify them as `AmbiguousNumber` (`REQ-I18N.LOCALE-005`) while
+        // exponent scanning still rejects them as `InvalidNumber`.
+        let mut normalized = String::with_capacity(after_locale_minus.len());
+        for ch in after_locale_minus.chars() {
+            let mapped = normalize_locale_numeric_char(ch);
+            if mapped.is_whitespace() && Some(mapped) != self.group && !matches!(mapped, '\u{202f}' | '\u{00a0}') {
+                return Err(L10nError::InvalidNumber("whitespace is not allowed in decimal input".to_string()));
+            }
+            normalized.push(mapped);
+        }
+
+        let (sign, rest) = if explicit_locale_minus {
+            (Some('-'), normalized.as_str())
+        } else if let Some(r) = normalized.strip_prefix('-') {
+            (Some('-'), r)
+        } else if let Some(r) = normalized.strip_prefix('+') {
+            (Some('+'), r)
+        } else {
+            (None, normalized.as_str())
+        };
+
+        if rest.is_empty() {
+            return Err(L10nError::InvalidNumber("sign without digits".to_string()));
+        }
+
+        // Optional scientific exponent (`e` / `E`).
+        let mut exp_split: Option<(&str, char, &str)> = None;
+        for (idx, ch) in rest.char_indices() {
+            if ch == 'e' || ch == 'E' {
+                if exp_split.is_some() {
+                    return Err(L10nError::InvalidNumber("multiple exponent markers".to_string()));
+                }
+                exp_split = Some((&rest[..idx], ch, &rest[idx + ch.len_utf8()..]));
+            }
+        }
+
+        let (mantissa, exp_opt) = match exp_split {
+            Some((m, marker, e)) => (m, Some((marker, e))),
+            None => (rest, None),
+        };
+
+        // Parse and validate exponent if present.
+        let mut written_exp: i64 = 0;
+        let mut exp_canonical: Option<(char, Option<char>, &str)> = None;
+        if let Some((marker, raw_exp)) = exp_opt {
+            let (exp_sign, exp_digits) = if let Some(d) = raw_exp.strip_prefix('-') {
+                (Some('-'), d)
+            } else if let Some(d) = raw_exp.strip_prefix('+') {
+                (Some('+'), d)
+            } else {
+                (None, raw_exp)
+            };
+            if exp_digits.is_empty() || !exp_digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(L10nError::InvalidNumber("invalid exponent digits".to_string()));
+            }
+            let mut v: i64 = 0;
+            for b in exp_digits.bytes() {
+                v = (v.saturating_mul(10).saturating_add(i64::from(b - b'0'))).min(1_000_000_000);
+            }
+            written_exp = if exp_sign == Some('-') { -v } else { v };
+            exp_canonical = Some((marker, exp_sign, exp_digits));
+        }
+
+        // Reject any foreign separator or unexpected character in mantissa before splitting.
+        let mut decimal_count = 0usize;
+        let mut group_count = 0usize;
+        for ch in mantissa.chars() {
+            if ch.is_ascii_digit() {
+                continue;
+            }
+            if ch == self.decimal {
+                decimal_count = decimal_count.saturating_add(1);
+                continue;
+            }
+            if Some(ch) == self.group {
+                group_count = group_count.saturating_add(1);
+                continue;
+            }
+            if is_separator_like_char(ch) {
+                return Err(L10nError::AmbiguousNumber(format!(
+                    "separator {:?} is ambiguous or invalid for locale {}",
+                    ch, self.id
+                )));
+            }
+            return Err(L10nError::InvalidNumber("non-decimal character in numeric input".to_string()));
+        }
+
+        if decimal_count > 1 {
+            return Err(L10nError::AmbiguousNumber("multiple decimal separators".to_string()));
+        }
+        if group_count > 0 && exp_canonical.is_some() {
+            return Err(L10nError::AmbiguousNumber(
+                "grouping separators cannot be combined with scientific exponent notation".to_string(),
+            ));
+        }
+
+        let (raw_int, raw_frac_opt) = if decimal_count == 1 {
+            match mantissa.split_once(self.decimal) {
+                Some((i, f)) => (i, Some(f)),
+                None => return Err(L10nError::InvalidNumber("malformed decimal separator".to_string())),
+            }
+        } else {
+            (mantissa, None)
+        };
+
+        if raw_int.is_empty() {
+            return Err(L10nError::InvalidNumber("missing integer digits before decimal separator".to_string()));
+        }
+
+        if let Some(raw_frac) = raw_frac_opt {
+            if raw_frac.is_empty() {
+                return Err(L10nError::InvalidNumber("missing fractional digits after decimal separator".to_string()));
+            }
+            if self.group.is_some_and(|g| raw_frac.contains(g)) {
+                return Err(L10nError::AmbiguousNumber(
+                    "grouping separator is not permitted after decimal separator".to_string(),
+                ));
+            }
+            if !raw_frac.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(L10nError::InvalidNumber("non-digit in fractional part".to_string()));
+            }
+        }
+
+        // Validate integer grouping widths (bijective with `LocaleRules::push_grouped`).
+        let mut int_digits = String::with_capacity(raw_int.len());
+        if let Some(g) = self.group {
+            if raw_int.contains(g) {
+                let parts: Vec<&str> = raw_int.split(g).collect();
+                let last_idx = parts.len().saturating_sub(1);
+                let primary_len = usize::from(self.primary);
+                let secondary_len = usize::from(self.secondary);
+                for (idx, part) in parts.iter().enumerate() {
+                    if part.is_empty() {
+                        return Err(L10nError::AmbiguousNumber("empty digit group".to_string()));
+                    }
+                    if !part.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(L10nError::InvalidNumber("non-digit in integer group".to_string()));
+                    }
+                    if idx == last_idx {
+                        if part.len() != primary_len {
+                            return Err(L10nError::AmbiguousNumber(format!(
+                                "final group width {} does not match locale {} grouping ({})",
+                                part.len(),
+                                self.id,
+                                primary_len
+                            )));
+                        }
+                    } else if idx == 0 {
+                        if part.is_empty() || part.len() > secondary_len {
+                            return Err(L10nError::AmbiguousNumber(format!(
+                                "leading group width {} exceeds locale {} secondary grouping ({})",
+                                part.len(),
+                                self.id,
+                                secondary_len
+                            )));
+                        }
+                    } else if part.len() != secondary_len {
+                        return Err(L10nError::AmbiguousNumber(format!(
+                            "interior group width {} does not match locale {} grouping ({})",
+                            part.len(),
+                            self.id,
+                            secondary_len
+                        )));
+                    }
+                    int_digits.push_str(part);
+                }
+            } else {
+                if !raw_int.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(L10nError::InvalidNumber("non-digit in integer part".to_string()));
+                }
+                int_digits.push_str(raw_int);
+            }
+        } else {
+            if !raw_int.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(L10nError::InvalidNumber("non-digit in integer part".to_string()));
+            }
+            int_digits.push_str(raw_int);
+        }
+
+        // Assemble canonical ASCII decimal string preserving all written digits and trailing zeros.
+        let frac_digits = raw_frac_opt.unwrap_or("");
+        let mut canonical = String::with_capacity(
+            usize::from(sign.is_some())
+                + int_digits.len()
+                + usize::from(raw_frac_opt.is_some())
+                + frac_digits.len()
+                + exp_canonical.map_or(0, |(_, s, d)| 1 + usize::from(s.is_some()) + d.len()),
+        );
+        if let Some(s) = sign {
+            canonical.push(s);
+        }
+        canonical.push_str(&int_digits);
+        if raw_frac_opt.is_some() {
+            canonical.push('.');
+            canonical.push_str(frac_digits);
+        }
+        if let Some((marker, exp_sign, exp_digits)) = exp_canonical {
+            canonical.push(marker);
+            if let Some(es) = exp_sign {
+                canonical.push(es);
+            }
+            canonical.push_str(exp_digits);
+        }
+
+        // Enforce exact `CORE.BUS.UNIT` bounds (`fid-bus::unit::DecimalString::new`).
+        if canonical.len() > MAX_DECIMAL_LITERAL_BYTES {
+            return Err(L10nError::NumberOutOfRange(format!(
+                "decimal literal exceeds {} byte limit",
+                MAX_DECIMAL_LITERAL_BYTES
+            )));
+        }
+        let leading_zeros = int_digits.bytes().chain(frac_digits.bytes()).take_while(|&b| b == b'0').count();
+        let total_digits = int_digits.len().saturating_add(frac_digits.len());
+        let sig_digits = total_digits.saturating_sub(leading_zeros);
+        if sig_digits > MAX_DECIMAL_SIG_DIGITS {
+            return Err(L10nError::NumberOutOfRange(format!(
+                "decimal literal has {sig_digits} significant digits, exceeding limit {MAX_DECIMAL_SIG_DIGITS}"
+            )));
+        }
+        let exp10 = written_exp - (frac_digits.len() as i64);
+        let lead = if sig_digits == 0 { written_exp } else { exp10 + (sig_digits as i64) - 1 };
+        if !(MIN_DECIMAL_EXPONENT..=MAX_DECIMAL_EXPONENT).contains(&lead) {
+            return Err(L10nError::NumberOutOfRange(format!(
+                "decimal exponent {lead} outside {MIN_DECIMAL_EXPONENT}..={MAX_DECIMAL_EXPONENT}"
+            )));
+        }
+
+        Ok(canonical)
+    }
+
     /// Formats a UI-only [`UiNumber`] (counts, pixel counts, percentages, UI decimals) under these
     /// locale rules (`REQ-VIZ.SHELL.THEME.L10N-002`, `AC-2`).
     ///
@@ -633,6 +908,30 @@ impl LocaleRules {
             out.push(c);
         }
     }
+}
+
+/// Folds full-width ASCII numeric characters (`REQ-I18N.LOCALE-006`) and Unicode minus (`U+2212`)
+/// into their ASCII counterparts before locale decimal parsing.
+fn normalize_locale_numeric_char(ch: char) -> char {
+    match ch {
+        '\u{FF10}'..='\u{FF19}' => {
+            let offset = (u32::from(ch) - 0xFF10) as u8;
+            char::from(b'0' + offset)
+        }
+        '\u{FF0B}' => '+',
+        '\u{FF0D}' | '\u{2212}' => '-',
+        '\u{FF0E}' => '.',
+        '\u{FF0C}' => ',',
+        '\u{FF25}' => 'E',
+        '\u{FF45}' => 'e',
+        other => other,
+    }
+}
+
+/// Returns `true` for characters commonly used as decimal or grouping separators across locales,
+/// used to emit `L10nError::AmbiguousNumber` (`locale.ambiguous_number`) instead of guessing.
+fn is_separator_like_char(ch: char) -> bool {
+    matches!(ch, '.' | ',' | '\u{202f}' | '\u{00a0}' | '\u{066b}' | '\u{066c}' | '\'' | '_')
 }
 
 /// Wraps a formatted numeric or identifier span in Unicode bidi isolate controls (`LRI`/`RLI`..`PDI`)
@@ -1227,11 +1526,44 @@ pub struct Catalog {
 /// Complete bundled English UI catalog covering every built-in `fid-shell` UI chrome string.
 const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("dialog.confirm.title", "Confirm"),
+    ("form.action.add_item", "Add item"),
+    ("form.action.cancel", "Cancel"),
+    ("form.action.clear", "Clear"),
+    ("form.action.pick_selection", "Use Current Selection"),
+    ("form.action.remove_item", "Remove item"),
+    ("form.action.submit", "Run Command"),
+    ("form.error.ambiguous_number", "Number format is ambiguous for the active locale"),
+    ("form.error.bad_entity_ref", "Selected entity does not match required kind ({kind})"),
+    ("form.error.bad_file_handle", "Use an approved root file handle (root:<id>/<path>)"),
+    ("form.error.bus_rejected", "Command rejected ({code}): {detail}"),
+    ("form.error.decimal_out_of_range", "Decimal exceeds numeric precision or exponent limits"),
+    ("form.error.invalid_decimal", "Enter a valid decimal number"),
+    ("form.error.invalid_enum", "Choose one of the allowed values"),
+    ("form.error.invalid_format", "Value does not match format {format}"),
+    ("form.error.invalid_integer", "Enter an exact integer"),
+    ("form.error.invalid_json", "Enter valid JSON"),
+    ("form.error.out_of_bounds", "Value is outside the allowed range"),
+    ("form.error.precondition", "Precondition not satisfied: {reason}"),
+    ("form.error.required", "This field is required"),
+    ("form.error.string_length", "Text length is outside allowed bounds"),
+    ("form.error.unit_kind_mismatch", "Unit \"{unit}\" is not valid for {kind} (allowed: {allowed})"),
+    ("form.error.unsupported", "Unsupported schema construct: {construct}"),
+    ("form.field.item_label", "Item {index}"),
+    ("form.field.key_label", "Key"),
+    ("form.field.null_toggle", "Include optional value"),
+    ("form.field.readonly_badge", "Read-only"),
+    ("form.field.si_unit_hint", "Unit: {unit} (SI: {si})"),
+    ("form.field.unit_label", "Unit ({kind})"),
+    ("form.field.unit_only_hint", "Unit: {unit}"),
+    ("form.field.variant_label", "Variant"),
+    ("form.status.invalid", "{count} validation errors"),
+    ("form.status.ready", "Ready to submit"),
     ("menu.file.save", "Save"),
     ("palette.error.precondition", "Precondition check failed ({code})"),
     ("palette.status.disabled", "Disabled: {reason}"),
     ("palette.status.matches", "{count} matching commands"),
     ("panel.viz.palette.commands", "Commands"),
+    ("panel.viz.palette.form.title", "Command Arguments"),
     ("panel.viz.palette.no_matches", "No matching commands"),
     ("panel.viz.palette.search_label", "Search commands"),
     ("panel.viz.palette.title", "Command Palette"),
@@ -1498,6 +1830,13 @@ pub trait UiText: Send + Sync {
     /// Formats a UI-only number using the active locale's rules (`REQ-002`, `AC-2`).
     fn format_ui_number(&self, number: UiNumber) -> String;
 
+    /// Normalizes a locale-formatted decimal input string into a canonical locale-invariant ASCII
+    /// decimal string matching `CORE.BUS.UNIT`, with **zero** binary floating-point conversion
+    /// (`REQ-VIZ.SHELL.PALETTE.FORMS-004`, `I18N.LOCALE` `REQ-002`/`005`/`006`).
+    fn parse_locale_decimal(&self, raw: &str) -> Result<String, L10nError> {
+        LocaleRules::for_language(self.locale()).parse_decimal(raw)
+    }
+
     /// Active per-language script font fallback chain (`REQ-004`, `AC-5`).
     fn font_fallback_chain(&self) -> FontFallbackChain;
 
@@ -1733,6 +2072,10 @@ impl UiText for CatalogUiText {
         self.rules.format_ui_number(number)
     }
 
+    fn parse_locale_decimal(&self, raw: &str) -> Result<String, L10nError> {
+        self.rules.parse_decimal(raw)
+    }
+
     fn font_fallback_chain(&self) -> FontFallbackChain {
         (*self.active_font_chain).clone()
     }
@@ -1943,5 +2286,59 @@ mod tests {
             "interpolate took unexpectedly long on 64 KiB brace flood: {:?}",
             start.elapsed()
         );
+    }
+
+    #[test]
+    fn parse_decimal_classifies_nbsp_separators_and_out_of_range_bounds() {
+        let en = LocaleRules::for_language(&LanguageTag::english());
+        let de = LocaleRules::for_language(&LanguageTag::parse("de").ok().unwrap_or_else(LanguageTag::english));
+        let fr = LocaleRules::for_language(&LanguageTag::parse("fr").ok().unwrap_or_else(LanguageTag::english));
+
+        // French narrow NBSP (`U+202F`) is valid in `fr` and ambiguous (`locale.ambiguous_number`) in `en`/`de`.
+        assert_eq!(fr.parse_decimal("1\u{202f}234,5").ok().as_deref(), Some("1234.5"));
+        for (name, rules) in [("en", &en), ("de", &de)] {
+            let err = rules.parse_decimal("1\u{202f}234,5").err();
+            assert!(
+                matches!(err, Some(L10nError::AmbiguousNumber(_))),
+                "{name} must classify U+202F in mantissa as AmbiguousNumber, got {err:?}"
+            );
+            assert_eq!(err.as_ref().map(L10nError::code), Some("locale.ambiguous_number"));
+        }
+
+        // Regular NBSP (`U+00A0`) in mantissa is ambiguous (`locale.ambiguous_number`) across `fr`/`en`/`de`.
+        for (name, rules) in [("fr", &fr), ("en", &en), ("de", &de)] {
+            let err = rules.parse_decimal("1\u{00a0}234,5").err();
+            assert!(
+                matches!(err, Some(L10nError::AmbiguousNumber(_))),
+                "{name} must classify U+00A0 in mantissa as AmbiguousNumber, got {err:?}"
+            );
+            assert_eq!(err.as_ref().map(L10nError::code), Some("locale.ambiguous_number"));
+        }
+
+        // NBSP / narrow NBSP inside exponent is syntax-invalid (`InvalidNumber`), never ambiguous.
+        for (name, rules) in [("fr", &fr), ("en", &en), ("de", &de)] {
+            for bad_exp in ["1e\u{202f}2", "1e\u{00a0}2", "1e+\u{202f}2"] {
+                let err = rules.parse_decimal(bad_exp).err();
+                assert!(
+                    matches!(err, Some(L10nError::InvalidNumber(_))),
+                    "{name} must classify {bad_exp:?} as InvalidNumber, got {err:?}"
+                );
+            }
+        }
+
+        // ASCII whitespace remains syntax-invalid (`InvalidNumber`).
+        assert!(matches!(en.parse_decimal("1 234.5"), Err(L10nError::InvalidNumber(_))));
+
+        // CORE.BUS.UNIT byte, significant-digit, and exponent limits return `NumberOutOfRange`.
+        let sixty_five_digits = format!("1{}", "0".repeat(64));
+        let too_many_bytes = format!("0.{}1", "0".repeat(MAX_DECIMAL_LITERAL_BYTES));
+        for raw in ["1e401", "1e-401", sixty_five_digits.as_str(), too_many_bytes.as_str()] {
+            let err = en.parse_decimal(raw).err();
+            assert!(
+                matches!(err, Some(L10nError::NumberOutOfRange(_))),
+                "expected NumberOutOfRange for {raw:?}, got {err:?}"
+            );
+            assert_eq!(err.as_ref().map(L10nError::code), Some("locale.number_out_of_range"));
+        }
     }
 }

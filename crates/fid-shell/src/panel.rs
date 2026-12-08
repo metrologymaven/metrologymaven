@@ -80,6 +80,11 @@ impl MessageId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Crate-internal statically valid fallback ID (`"form.error.required"`).
+    pub(crate) fn fallback_form_error() -> Self {
+        Self("form.error.required".to_string())
+    }
 }
 
 impl AsRef<str> for MessageId {
@@ -1213,6 +1218,68 @@ impl PanelUi {
         });
     }
 
+    /// Emits an interactive keyboard-focusable text field with explicit `required`, accessible
+    /// `description`, and optional validated [`ReasonCode`] (`VIZ.SHELL.PALETTE.FORMS`, `REQ-005`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_text_field_described(
+        &mut self,
+        key: &str,
+        label: impl Into<UiLabel>,
+        value: &str,
+        secret: bool,
+        read_only: bool,
+        required: bool,
+        description: Option<&str>,
+        reason_code: Option<ReasonCode>,
+        message_id: Option<MessageId>,
+    ) {
+        let (clean_label, label_msg_id) = self.resolve_label(label.into());
+        let clean_val = sanitize_untrusted_text(value);
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let nominal = self.nominal_interactive_row_size(&clean_label);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Focus);
+        if !read_only {
+            actions.insert(AxAction::SetValue);
+        }
+        let state_str = match (read_only, required) {
+            (true, true) => "readonly, required",
+            (true, false) => "readonly",
+            (false, true) => "editable, required",
+            (false, false) => "editable",
+        };
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::StaticText,
+            label: clean_label,
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: state_str.to_string(),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceBase,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                description: clean_description,
+                reason_code: reason_code.map(String::from),
+                message_id: message_id.or(label_msg_id),
+                secret,
+                read_only,
+                required,
+                role_override: Some(AxRole::TextField),
+                value: Some(clean_val),
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
     /// Emits an interactive keyboard-focusable tri-state checkbox, enforcing the active minimum target size.
     pub fn ax_checkbox(
         &mut self,
@@ -1222,11 +1289,31 @@ impl PanelUi {
         command: Option<CommandId>,
         message_id: Option<MessageId>,
     ) {
+        self.ax_checkbox_described(key, label, checked, false, false, None, command, message_id);
+    }
+
+    /// Emits an interactive keyboard-focusable tri-state checkbox with explicit `required`,
+    /// `read_only`, and accessible `description` (`VIZ.SHELL.PALETTE.FORMS`, `REQ-005`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_checkbox_described(
+        &mut self,
+        key: &str,
+        label: impl Into<UiLabel>,
+        checked: CheckedState,
+        required: bool,
+        read_only: bool,
+        description: Option<&str>,
+        command: Option<CommandId>,
+        message_id: Option<MessageId>,
+    ) {
         let (clean_label, label_msg_id) = self.resolve_label(label.into());
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
         let nominal = self.nominal_interactive_row_size(&clean_label);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
         let mut actions = BTreeSet::new();
-        actions.insert(AxAction::Click);
+        if !read_only {
+            actions.insert(AxAction::Click);
+        }
         actions.insert(AxAction::Focus);
         self.push_leaf(UiNode {
             widget_id: self.make_widget_id(key),
@@ -1245,8 +1332,11 @@ impl PanelUi {
             physical_size,
             ax: AxMeta {
                 command,
+                description: clean_description,
                 message_id: message_id.or(label_msg_id),
                 checked: Some(checked),
+                read_only,
+                required,
                 role_override: Some(AxRole::CheckBox),
                 actions,
                 ..AxMeta::default()
@@ -1265,14 +1355,35 @@ impl PanelUi {
         command: Option<CommandId>,
         message_id: Option<MessageId>,
     ) {
+        self.ax_combobox_described(key, label, value, expanded, false, false, None, command, message_id);
+    }
+
+    /// Emits an interactive keyboard-focusable combo box with explicit `required`, `read_only`,
+    /// and accessible `description` (`VIZ.SHELL.PALETTE.FORMS`, `REQ-005`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_combobox_described(
+        &mut self,
+        key: &str,
+        label: impl Into<UiLabel>,
+        value: &str,
+        expanded: bool,
+        required: bool,
+        read_only: bool,
+        description: Option<&str>,
+        command: Option<CommandId>,
+        message_id: Option<MessageId>,
+    ) {
         let (clean_label, label_msg_id) = self.resolve_label(label.into());
         let clean_value = sanitize_untrusted_text(value);
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
         let nominal = self.nominal_interactive_row_size(&clean_label);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
         let mut actions = BTreeSet::new();
-        actions.insert(AxAction::Click);
+        if !read_only {
+            actions.insert(AxAction::Click);
+            actions.insert(if expanded { AxAction::Collapse } else { AxAction::Expand });
+        }
         actions.insert(AxAction::Focus);
-        actions.insert(if expanded { AxAction::Collapse } else { AxAction::Expand });
         self.push_leaf(UiNode {
             widget_id: self.make_widget_id(key),
             parent_id: self.current_parent_id(),
@@ -1290,15 +1401,50 @@ impl PanelUi {
             physical_size,
             ax: AxMeta {
                 command,
+                description: clean_description,
                 message_id: message_id.or(label_msg_id),
                 value: Some(clean_value),
                 expanded: Some(expanded),
+                read_only,
+                required,
                 role_override: Some(AxRole::ComboBox),
                 actions,
                 ..AxMeta::default()
             },
             children: Vec::new(),
         });
+    }
+
+    /// Emits a semantic `Group` container for fieldsets, nested objects, arrays, and form sections
+    /// (`VIZ.SHELL.PALETTE.FORMS`, `REQ-005`).
+    pub fn ax_group(&mut self, key: &str, name: impl Into<UiLabel>, state: &str, body: impl FnOnce(&mut PanelUi)) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_name).max(160.0),
+            (self.scale_ctx.body_font_size_px + 12.0).max(24.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        let container = UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Region,
+            label: clean_name,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: non_empty_state(state, "group"),
+            fg: UiStyleToken::TextPrimary,
+            bg: UiStyleToken::SurfaceRaised,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta { message_id: label_msg_id, role_override: Some(AxRole::Group), ..AxMeta::default() },
+            children: Vec::new(),
+        };
+        self.with_container(container, body);
     }
 
     /// Emits a `List` container (`VIZ.SHELL.PALETTE.SEARCH`).

@@ -17,7 +17,9 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell, fid-view-cmd, fid-shell-ci]
+built_pr: 749
+updated: 2026-12-08
 ---
 
 # VIZ.SHELL.PALETTE.FORMS: Schema-generated argument forms with units and exact decimals

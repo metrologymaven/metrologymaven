@@ -664,3 +664,53 @@ fn palette_panel_passes_theme_check_all_themes_and_states() {
     assert_eq!(report.summary.states_checked, 4);
     assert_eq!(report.summary.panels_checked, 1);
 }
+
+#[test]
+fn command_form_passes_theme_check_all_themes_states_and_densities() {
+    use fid_shell::{CatalogUiText, CommandForm, PaletteIndex, PaletteScope, QuantityCatalog};
+    use std::sync::{Arc, Mutex};
+
+    let manifest_bytes = std::fs::read(repo_root().join("fixtures/viz/palette/manifest-200.json")).expect("manifest");
+    let scope = PaletteScope::for_namespaces(["align", "datum"]);
+    let index = PaletteIndex::from_manifest_bytes(&manifest_bytes, &scope).expect("palette index");
+    let cat = QuantityCatalog::geo_frame();
+    let ui_text = CatalogUiText::bundled_english();
+
+    // Form 1: align.run_rps@1 with nested repeatable array items + valid quantity/entity inputs.
+    let rps_def = index.get(&CommandId::parse("align.run_rps@1").expect("cmd")).expect("align.run_rps");
+    let mut rps_form = CommandForm::from_command_def(rps_def, cat.clone()).expect("rps form");
+    for i in 0..3 {
+        let idx = rps_form.add_array_item("points").expect("add item");
+        rps_form.set_entity_ref(&format!("points/{idx}/id"), format!("el-{i}"), Some("element")).expect("set id");
+        rps_form.set_text(&format!("points/{idx}/limit"), "0.250").expect("set limit");
+    }
+    let _ = rps_form.validate(&ui_text, None, None).expect("valid rps form");
+
+    // Form 2: align.run_bestfit@1 in invalid inline-error state (UnitKindMismatch).
+    let bf_def = index.get(&CommandId::parse("align.run_bestfit@1").expect("cmd")).expect("align.run_bestfit");
+    let mut bf_form = CommandForm::from_command_def(bf_def, cat).expect("bestfit form");
+    bf_form.set_text("tolerance", "12.3450").expect("set tol");
+    bf_form.set_unit("tolerance", "deg").expect("set deg");
+    assert!(bf_form.validate(&ui_text, None, None).is_err());
+
+    for density in [DensityMode::Comfortable, DensityMode::Compact] {
+        let themes = load_pkg_ok_themes(density);
+        let config = ThemeCheckConfig { density, ..ThemeCheckConfig::default() };
+
+        for (label, form) in [("rps-valid", rps_form.clone()), ("bestfit-error", bf_form.clone())] {
+            let mut host = DockHost::new(1);
+            host.register(CommandForm::panel_decl(Arc::new(Mutex::new(form))).expect("decl"))
+                .expect("register form panel");
+            let report =
+                run_theme_check_with_host(&mut host, &themes, label, &config).expect("run theme_check on CommandForm");
+            assert!(
+                report.passed,
+                "expected CommandForm ({label}, {density:?}) to pass all 4 themes x 4 states with 0 findings:\n{}",
+                report.format_human()
+            );
+            assert_eq!(report.summary.themes_checked, 4);
+            assert_eq!(report.summary.states_checked, 4);
+            assert_eq!(report.summary.panels_checked, 1);
+        }
+    }
+}

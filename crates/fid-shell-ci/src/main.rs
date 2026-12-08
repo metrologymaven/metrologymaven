@@ -1,33 +1,35 @@
-//! CLI binary for `fid-shell-ci` (`VIZ.SHELL.THEME.CHECK`).
+//! CLI binary for `fid-shell-ci` (`VIZ.SHELL.THEME.CHECK`, `VIZ.SHELL.PALETTE.FORMS`).
 //!
 //! Usage:
 //!   `fid-shell-ci theme-check [--package <dir> | --bundled] [--density comfortable|compact] [--json]`
+//!   `fid-shell-ci forms-check --manifest <path> [--catalogue <path>] [--json]`
 //!
 //! Exit codes:
 //!   - `0`: all checks passed (`0` findings)
-//!   - `1`: one or more contrast, focus-visible, or target-size findings detected
-//!   - `2`: invalid arguments, I/O error, or corrupt/missing token package
+//!   - `1`: one or more check findings detected (contrast/focus/target-size or unsupported schema constructs)
+//!   - `2`: invalid arguments, I/O error, or corrupt/missing token package or manifest
 
 #![forbid(unsafe_code)]
 
 use fid_shell::DensityMode;
+use fid_shell_ci::forms_check::run_forms_check_on_file;
 use fid_shell_ci::theme_check::{run_theme_check_bundled, run_theme_check_on_dir, ThemeCheckConfig, ThemeCheckError};
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "Usage: fid-shell-ci theme-check [--package <dir> | --bundled] [--density comfortable|compact] [--json]";
+const USAGE: &str = "Usage:\n  \
+    fid-shell-ci theme-check [--package <dir> | --bundled] [--density comfortable|compact] [--json]\n  \
+    fid-shell-ci forms-check --manifest <path> [--catalogue <path>] [--json]";
 
 enum SourceMode {
     Bundled,
     Package(PathBuf),
 }
 
-struct CliArgs {
-    source: SourceMode,
-    density: DensityMode,
-    json: bool,
+enum Subcommand {
+    ThemeCheck { source: SourceMode, density: DensityMode, json: bool },
+    FormsCheck { manifest: PathBuf, catalogue: Option<PathBuf>, json: bool },
 }
 
 fn main() -> ExitCode {
@@ -42,7 +44,7 @@ fn main() -> ExitCode {
     }
 
     match parse_args(&raw) {
-        Ok(Some(args)) => run_cli(args),
+        Ok(Some(cmd)) => run_cli(cmd),
         Ok(None) => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -54,20 +56,24 @@ fn main() -> ExitCode {
     }
 }
 
-fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
+fn parse_args(args: &[String]) -> Result<Option<Subcommand>, String> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err("missing subcommand".to_string());
     };
-    if sub != "theme-check" {
-        return Err(format!("unknown subcommand {sub:?}; expected \"theme-check\""));
+    match sub {
+        "theme-check" => parse_theme_check(&args[1..]),
+        "forms-check" => parse_forms_check(&args[1..]),
+        other => Err(format!("unknown subcommand {other:?}; expected \"theme-check\" or \"forms-check\"")),
     }
+}
 
+fn parse_theme_check(args: &[String]) -> Result<Option<Subcommand>, String> {
     let mut package_dir: Option<PathBuf> = None;
     let mut bundled = false;
     let mut density = DensityMode::Comfortable;
     let mut json = false;
 
-    let mut idx = 1usize;
+    let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "-h" | "--help" => return Ok(None),
@@ -112,42 +118,117 @@ fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         None => SourceMode::Bundled,
     };
 
-    Ok(Some(CliArgs { source, density, json }))
+    Ok(Some(Subcommand::ThemeCheck { source, density, json }))
 }
 
-fn run_cli(args: CliArgs) -> ExitCode {
-    let config = ThemeCheckConfig { density: args.density, ..ThemeCheckConfig::default() };
-    let res = match &args.source {
-        SourceMode::Bundled => run_theme_check_bundled(&config),
-        SourceMode::Package(dir) => run_theme_check_on_dir(dir, &config),
-    };
+fn parse_forms_check(args: &[String]) -> Result<Option<Subcommand>, String> {
+    let mut manifest: Option<PathBuf> = None;
+    let mut catalogue: Option<PathBuf> = None;
+    let mut json = false;
 
-    match res {
-        Ok(report) => {
-            if args.json {
-                match report.to_canonical_json() {
-                    Ok(text) => println!("{text}"),
-                    Err(e) => {
-                        eprintln!("error: {e}");
-                        return ExitCode::from(2);
-                    }
-                }
-            } else {
-                print!("{}", report.format_human());
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--json" => {
+                json = true;
+                idx += 1;
             }
-            if report.passed {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
+            "--manifest" => {
+                let Some(val) = args.get(idx + 1) else {
+                    return Err("--manifest requires a file path".to_string());
+                };
+                if manifest.is_some() {
+                    return Err("--manifest specified more than once".to_string());
+                }
+                manifest = Some(PathBuf::from(val));
+                idx += 2;
+            }
+            "--catalogue" => {
+                let Some(val) = args.get(idx + 1) else {
+                    return Err("--catalogue requires a file path".to_string());
+                };
+                if catalogue.is_some() {
+                    return Err("--catalogue specified more than once".to_string());
+                }
+                catalogue = Some(PathBuf::from(val));
+                idx += 2;
+            }
+            other => {
+                return Err(format!("unrecognized argument {other:?}"));
             }
         }
-        Err(e) => {
-            print_error(&e);
-            ExitCode::from(2)
+    }
+
+    let Some(manifest_path) = manifest else {
+        return Err("--manifest <path> is required for forms-check".to_string());
+    };
+
+    Ok(Some(Subcommand::FormsCheck { manifest: manifest_path, catalogue, json }))
+}
+
+fn run_cli(cmd: Subcommand) -> ExitCode {
+    match cmd {
+        Subcommand::ThemeCheck { source, density, json } => {
+            let config = ThemeCheckConfig { density, ..ThemeCheckConfig::default() };
+            let res = match &source {
+                SourceMode::Bundled => run_theme_check_bundled(&config),
+                SourceMode::Package(dir) => run_theme_check_on_dir(dir, &config),
+            };
+            match res {
+                Ok(report) => {
+                    if json {
+                        match report.to_canonical_json() {
+                            Ok(text) => println!("{text}"),
+                            Err(e) => {
+                                eprintln!("error: {e}");
+                                return ExitCode::from(2);
+                            }
+                        }
+                    } else {
+                        print!("{}", report.format_human());
+                    }
+                    if report.passed {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
+                }
+                Err(e) => {
+                    print_theme_error(&e);
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Subcommand::FormsCheck { manifest, catalogue, json } => {
+            match run_forms_check_on_file(&manifest, catalogue.as_deref()) {
+                Ok(audit) => {
+                    if json {
+                        match audit.to_canonical_json() {
+                            Ok(text) => println!("{text}"),
+                            Err(e) => {
+                                eprintln!("error: {e}");
+                                return ExitCode::from(2);
+                            }
+                        }
+                    } else {
+                        print!("{}", audit.format_human());
+                    }
+                    if audit.passed {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::from(2)
+                }
+            }
         }
     }
 }
 
-fn print_error(err: &ThemeCheckError) {
+fn print_theme_error(err: &ThemeCheckError) {
     eprintln!("error: {err}");
 }
