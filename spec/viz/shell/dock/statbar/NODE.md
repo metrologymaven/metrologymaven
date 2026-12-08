@@ -17,7 +17,8 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell, fid-view-cmd]
+updated: 2026-12-08
 ---
 
 # VIZ.SHELL.DOCK.STATBAR: Status bar as provenance strip

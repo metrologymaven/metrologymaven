@@ -9,7 +9,7 @@ use crate::viewport::SharedGpuContext;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
 use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Built-in demo panel ID for the 3D metrology viewport (`AC-1`, `AC-4`, `AC-5`).
 pub const DEMO_PANEL_VIEWPORT: &str = "viz.viewport";
@@ -489,6 +489,7 @@ pub struct DockHost {
     hidden: BTreeSet<PanelId>,
     menu_bar: Vec<MenuEntry>,
     generated_menu_bar: Option<crate::palette::keymap::MenuBar>,
+    status_bar: Option<Arc<Mutex<crate::dock::statbar::StatusBar>>>,
     active_dialog: Option<DialogSpec>,
 }
 
@@ -501,6 +502,7 @@ impl std::fmt::Debug for DockHost {
             .field("shared_gpu_context_id", &self.shared_gpu_context_id)
             .field("focused", &self.focused)
             .field("hidden", &self.hidden)
+            .field("has_status_bar", &self.status_bar.is_some())
             .finish()
     }
 }
@@ -518,6 +520,7 @@ impl DockHost {
             hidden: BTreeSet::new(),
             menu_bar: Vec::new(),
             generated_menu_bar: None,
+            status_bar: None,
             active_dialog: None,
         }
     }
@@ -717,6 +720,11 @@ impl DockHost {
                 builder.add_panel(panel_id, &panel_name, Some(meta.title), panel_bounds, &ui_nodes, bounds_by_id)?;
         }
 
+        if let Some(bar_arc) = &self.status_bar {
+            let bar = bar_arc.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = bar.project_into_ax_tree(&mut builder, &root_id, scale_ctx, Arc::clone(&ui_text), bounds_by_id)?;
+        }
+
         if let Some(dialog) = &self.active_dialog {
             let key = sanitize_dock_key(&dialog.id);
             let dlg_id = format!("shell.dialog/{key}");
@@ -773,6 +781,23 @@ impl DockHost {
     /// Currently attached single-source generated menu bar, if set.
     pub fn generated_menu_bar(&self) -> Option<&crate::palette::keymap::MenuBar> {
         self.generated_menu_bar.as_ref()
+    }
+
+    /// Attaches an optional provenance [`crate::dock::statbar::StatusBar`] to shell chrome
+    /// (`VIZ.SHELL.DOCK.STATBAR`). Leaving it unset keeps default `DockHost` accessibility trees
+    /// unchanged.
+    pub fn set_status_bar(&mut self, bar: Arc<Mutex<crate::dock::statbar::StatusBar>>) {
+        self.status_bar = Some(bar);
+    }
+
+    /// Detaches and returns the hosted provenance status bar, if any.
+    pub fn clear_status_bar(&mut self) -> Option<Arc<Mutex<crate::dock::statbar::StatusBar>>> {
+        self.status_bar.take()
+    }
+
+    /// Currently attached provenance status bar, if set.
+    pub fn status_bar(&self) -> Option<&Arc<Mutex<crate::dock::statbar::StatusBar>>> {
+        self.status_bar.as_ref()
     }
 
     /// Opens a dialog on the host dialog surface.
