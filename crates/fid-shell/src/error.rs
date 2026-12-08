@@ -393,7 +393,108 @@ impl fmt::Display for FormError {
 
 impl std::error::Error for FormError {}
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, bus queries, and artifact export.
+/// Typed errors returned by [`crate::palette::keymap`] (`VIZ.SHELL.PALETTE.KEYMAP`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeymapError {
+    /// `REQ-VIZ.SHELL.PALETTE.KEYMAP-004` / `AC-3`: two actions bound to the same chord in the same scope.
+    KeyConflict {
+        scope: String,
+        chord: String,
+        platform: &'static str,
+        existing_action: String,
+        incoming_action: String,
+    },
+    /// `REQ-VIZ.SHELL.PALETTE.KEYMAP-004` / Design §Errors: binding collides with a reserved OS shortcut.
+    ReservedKey { scope: String, chord: String, platform: &'static str, action: String, reason: &'static str },
+    /// Override or lookup referenced an action ID not registered in the manifest or GUI-action registry.
+    UnknownAction { action: String },
+    /// Duplicate GUI action registered in [`crate::palette::keymap::GuiActionRegistry`].
+    DuplicateAction { action: String },
+    /// Two actions declared the exact same menu path.
+    DuplicateMenuPath { path: Vec<String>, existing_action: String, incoming_action: String },
+    /// Unbinding would leave a `palette: false` action with zero keyboard bindings (`REQ-VIZ.SHELL-003`).
+    UnreachableAfterUnbind { action: String },
+    /// Key chord string could not be parsed or violated modifier/key normalization rules.
+    InvalidKeyChord(String),
+    /// Keymap dispatch scope string was invalid.
+    InvalidScope(String),
+    /// Action identifier violated dotted lowercase `GuiActionId` or `CommandId` grammar.
+    InvalidActionId(String),
+    /// Menu path violated segment count, length, or C6 hygiene rules.
+    InvalidMenuPath(String),
+    /// `viz.shell.keymap` override payload violated version, schema, or structural rules.
+    InvalidOverride(String),
+    /// Manifest `x-ui` menu/shortcut/scope/palette metadata was malformed.
+    InvalidManifestMetadata(String),
+    /// `viz.shell.keymap` setting query or mutation via `ShellBus` failed.
+    SettingError(String),
+    /// Canonical JSON serialization failed.
+    Serialization(String),
+}
+
+impl KeymapError {
+    /// Stable machine-readable error code (`VIZ.SHELL.PALETTE.KEYMAP`).
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::KeyConflict { .. } => "KeyConflict",
+            Self::ReservedKey { .. } => "ReservedKey",
+            Self::UnknownAction { .. } => "UnknownAction",
+            Self::DuplicateAction { .. } => "DuplicateAction",
+            Self::DuplicateMenuPath { .. } => "DuplicateMenuPath",
+            Self::UnreachableAfterUnbind { .. } => "UnreachableAfterUnbind",
+            Self::InvalidKeyChord(_) => "InvalidKeyChord",
+            Self::InvalidScope(_) => "InvalidScope",
+            Self::InvalidActionId(_) => "InvalidActionId",
+            Self::InvalidMenuPath(_) => "InvalidMenuPath",
+            Self::InvalidOverride(_) => "InvalidOverride",
+            Self::InvalidManifestMetadata(_) => "InvalidManifestMetadata",
+            Self::SettingError(_) => "SettingError",
+            Self::Serialization(_) => "Serialization",
+        }
+    }
+}
+
+impl fmt::Display for KeymapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyConflict { scope, chord, platform, existing_action, incoming_action } => write!(
+                f,
+                "KeyConflict: chord {chord} in scope {scope} ({platform}) is already bound to {existing_action}; cannot bind to {incoming_action}"
+            ),
+            Self::ReservedKey { scope, chord, platform, action, reason } => write!(
+                f,
+                "ReservedKey: chord {chord} in scope {scope} is reserved by {platform} ({reason}); cannot bind to {action}"
+            ),
+            Self::UnknownAction { action } => {
+                write!(f, "UnknownAction: action {action:?} is not registered in manifest or GUI-action registry")
+            }
+            Self::DuplicateAction { action } => {
+                write!(f, "DuplicateAction: GUI action {action:?} is already registered")
+            }
+            Self::DuplicateMenuPath { path, existing_action, incoming_action } => write!(
+                f,
+                "DuplicateMenuPath: menu path {:?} is already claimed by {existing_action}; cannot assign to {incoming_action}",
+                path.join(" > ")
+            ),
+            Self::UnreachableAfterUnbind { action } => write!(
+                f,
+                "UnreachableAfterUnbind: unbinding {action:?} leaves a non-palette action with no keyboard binding"
+            ),
+            Self::InvalidKeyChord(msg) => write!(f, "InvalidKeyChord: {msg}"),
+            Self::InvalidScope(msg) => write!(f, "InvalidScope: {msg}"),
+            Self::InvalidActionId(msg) => write!(f, "InvalidActionId: {msg}"),
+            Self::InvalidMenuPath(msg) => write!(f, "InvalidMenuPath: {msg}"),
+            Self::InvalidOverride(msg) => write!(f, "InvalidOverride: {msg}"),
+            Self::InvalidManifestMetadata(msg) => write!(f, "InvalidManifestMetadata: {msg}"),
+            Self::SettingError(msg) => write!(f, "SettingError: {msg}"),
+            Self::Serialization(msg) => write!(f, "Serialization: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for KeymapError {}
+
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
@@ -408,6 +509,8 @@ pub enum ShellError {
     Palette(PaletteError),
     /// Schema-generated command argument form failure.
     Form(FormError),
+    /// Generated menu, keymap, override, or completeness failure.
+    Keymap(KeymapError),
     /// Strict GPU initialization found no `wgpu` adapter.
     NoAdapter(String),
     /// Viewport size, `FrameGraph`, or offscreen target contract violation.
@@ -432,6 +535,7 @@ impl ShellError {
             Self::A11y(e) => e.code(),
             Self::Palette(e) => e.code(),
             Self::Form(e) => e.code(),
+            Self::Keymap(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
             Self::QueryMutated { .. } => "QueryMutated",
@@ -451,6 +555,7 @@ impl fmt::Display for ShellError {
             Self::A11y(e) => write!(f, "{e}"),
             Self::Palette(e) => write!(f, "{e}"),
             Self::Form(e) => write!(f, "{e}"),
+            Self::Keymap(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
             Self::QueryMutated { command, reason } => {
@@ -500,6 +605,12 @@ impl From<PaletteError> for ShellError {
 impl From<FormError> for ShellError {
     fn from(value: FormError) -> Self {
         Self::Form(value)
+    }
+}
+
+impl From<KeymapError> for ShellError {
+    fn from(value: KeymapError) -> Self {
+        Self::Keymap(value)
     }
 }
 

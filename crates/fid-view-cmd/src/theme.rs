@@ -16,6 +16,8 @@ use fid_overlay::status::{
     Theme as OverlayTheme,
 };
 use fid_registry::{CommandDef, Surface};
+use fid_shell::error::KeymapError;
+use fid_shell::palette::keymap::{Keymap, KeymapOverrides};
 use fid_shell::theme::l10n::LanguageSetting;
 use fid_shell::theme::tokens::{StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot, StatusPaletteSnapshot};
 use fid_shell::theme::ThemeId;
@@ -89,12 +91,36 @@ fid_store::fid_settings! {
     }
 }
 
+/// Registered setting key for user keymap overrides (`REQ-VIZ.SHELL.PALETTE.KEYMAP-003`).
+pub const KEYMAP_SETTING_KEY: &str = "viz.shell.keymap";
+
+fid_store::fid_settings! {
+    pub fn shell_keymap_settings;
+    {
+        key: "viz.shell.keymap",
+        owner: "viz",
+        schema: r#"{"type":"object","additionalProperties":false,"required":["overrides","version"],"properties":{"version":{"type":"integer","const":1,"description":"Keymap overrides format version (always 1)."},"overrides":{"type":"array","maxItems":512,"uniqueItems":true,"description":"Ordered user keymap overrides applied over the generated default keymap.","items":{"type":"object","additionalProperties":false,"required":["action","op","scope"],"properties":{"action":{"type":"string","minLength":1,"maxLength":140,"description":"Target registry command ID (name@major) or GUI action ID."},"op":{"type":"string","enum":["add","rebind","unbind"],"description":"Override operation: add binding, replace action binding in scope, or unbind."},"scope":{"type":"string","minLength":1,"maxLength":140,"description":"Keymap dispatch scope (global, panel, viewport, or panel:<panel_id>)."},"chord":{"type":["string","null"],"minLength":1,"maxLength":64,"description":"Canonical key chord string (e.g. Ctrl+Shift+F); required non-null for add/rebind, optional or null for unbind."}}}}},"description":"User keymap overrides applied on top of the manifest- and GUI-action-generated default keymap."}"#,
+        default: r#"{"overrides":[],"version":1}"#,
+        scopes: [User, Machine],
+        admin: false,
+    }
+}
+
 /// Returns all `VIZ.SHELL.THEME.*` setting declarations (`viz.shell.language`,
 /// `viz.shell.reduced_motion`, `viz.shell.theme`, `viz.shell.ui_scale`), sorted deterministically by key.
 pub fn all_shell_theme_settings() -> Vec<fid_store::settings::SettingSource> {
     let mut out = shell_theme_settings();
     out.extend(shell_scale_settings());
     out.extend(shell_l10n_settings());
+    out.sort_by_key(|s| s.key);
+    out
+}
+
+/// Returns all `VIZ.SHELL.*` setting declarations (`viz.shell.keymap`, `viz.shell.language`,
+/// `viz.shell.reduced_motion`, `viz.shell.theme`, `viz.shell.ui_scale`), sorted deterministically by key.
+pub fn all_shell_settings() -> Vec<fid_store::settings::SettingSource> {
+    let mut out = all_shell_theme_settings();
+    out.extend(shell_keymap_settings());
     out.sort_by_key(|s| s.key);
     out
 }
@@ -342,12 +368,19 @@ pub trait SettingsBackend: Send + Sync {
         -> Result<ResetValueResult, SettingsError>;
 }
 
+type KeymapValidatorRef = dyn Fn(&KeymapOverrides) -> Result<(), KeymapError> + Send + Sync;
+
+/// Optional semantic validator hook for `viz.shell.keymap` overrides (verifies conflicts against
+/// defaults, unknown actions, unbind reachability, and per-OS reserved shortcuts on direct CLI writes).
+pub type KeymapValidatorFn = Box<KeymapValidatorRef>;
+
 struct FileBackendState {
     registry: SettingsRegistry,
     user: FileStore,
     machine: FileStore,
     journal: Box<dyn SettingsJournal + Send>,
     log: Box<dyn ActivityLog + Send>,
+    keymap_validator: Option<KeymapValidatorFn>,
 }
 
 /// Concrete [`SettingsBackend`] backed by real `fid-store::settings` (`SettingsRegistry` +
@@ -365,7 +398,26 @@ impl FileSettingsBackend {
         journal: Box<dyn SettingsJournal + Send>,
         log: Box<dyn ActivityLog + Send>,
     ) -> Self {
-        Self { state: Mutex::new(FileBackendState { registry, user, machine, journal, log }) }
+        Self { state: Mutex::new(FileBackendState { registry, user, machine, journal, log, keymap_validator: None }) }
+    }
+
+    /// Attaches a semantic validator hook for `viz.shell.keymap` (`set_value`, `dry_run_set_value`,
+    /// and `list_values` fallback).
+    pub fn with_keymap_validator(
+        self,
+        validator: impl Fn(&KeymapOverrides) -> Result<(), KeymapError> + Send + Sync + 'static,
+    ) -> Self {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.keymap_validator = Some(Box::new(validator));
+        }
+        self
+    }
+
+    /// Attaches full default-keymap validation (same-scope conflict, unknown action, unbind
+    /// reachability, and OS-reserved shortcut rejection) for `viz.shell.keymap` writes and loads.
+    pub fn with_default_keymap(self, default_keymap: Keymap) -> Self {
+        self.with_keymap_validator(move |overrides| default_keymap.with_overrides(overrides).map(|_| ()))
     }
 
     fn with_ctx<T>(&self, caller: Caller, f: impl FnOnce(&SettingsCtx<'_>) -> T) -> T {
@@ -432,13 +484,48 @@ impl SettingsBackend for FileSettingsBackend {
                 }
                 row.value = row.default.clone();
                 row.source_scope = Source::Default;
+            } else if row.key == KEYMAP_SETTING_KEY
+                && row.source_scope != Source::Default
+                && validate_keymap_value_semantic(&row.value.0, guard.keymap_validator.as_deref()).is_err()
+            {
+                let bad_scope = match row.source_scope {
+                    Source::User => Scope::User,
+                    Source::Machine => Scope::Machine,
+                    Source::Project => Scope::Project,
+                    Source::Default => Scope::User,
+                };
+                guard.log.warn(&SettingWarning {
+                    key: Some(KEYMAP_SETTING_KEY.to_string()),
+                    scope: bad_scope,
+                    reason: WarningReason::InvalidValue,
+                });
+                if row.source_scope == Source::User {
+                    let decl = guard.registry.get(KEYMAP_SETTING_KEY);
+                    match read_valid_keymap_from_store(&guard.machine, decl, guard.keymap_validator.as_deref()) {
+                        StoreKeymapLookup::Valid(val) => {
+                            row.value = SettingValue(val);
+                            row.source_scope = Source::Machine;
+                            continue;
+                        }
+                        StoreKeymapLookup::SemanticInvalid => {
+                            guard.log.warn(&SettingWarning {
+                                key: Some(KEYMAP_SETTING_KEY.to_string()),
+                                scope: Scope::Machine,
+                                reason: WarningReason::InvalidValue,
+                            });
+                        }
+                        StoreKeymapLookup::SchemaInvalid | StoreKeymapLookup::Absent => {}
+                    }
+                }
+                row.value = row.default.clone();
+                row.source_scope = Source::Default;
             }
         }
         Ok(rows)
     }
 
     fn set_value(&self, caller: Caller, params: SetValueParams) -> Result<SetValueResult, SettingsError> {
-        if params.key == LANGUAGE_SETTING_KEY {
+        if matches!(params.key.as_str(), LANGUAGE_SETTING_KEY | KEYMAP_SETTING_KEY) {
             let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = validate_change_prechecks(&guard, caller, &params.key, params.scope, Some(&params.value.0))?;
             let ctx = SettingsCtx {
@@ -529,8 +616,71 @@ fn read_valid_language_from_store(store: &FileStore, decl: Option<&SettingDecl>)
     }
 }
 
+enum StoreKeymapLookup {
+    Valid(CValue),
+    /// Value failed the JSON schema or value-byte cap and was already warned by `resolve_one`.
+    SchemaInvalid,
+    /// Value passed JSON Schema but failed `KeymapOverrides` parsing or default-keymap validation.
+    SemanticInvalid,
+    Absent,
+}
+
+fn validate_keymap_value_semantic(val: &CValue, validator: Option<&KeymapValidatorRef>) -> Result<(), KeymapError> {
+    let parsed = KeymapOverrides::from_cvalue(val)?;
+    if let Some(check) = validator {
+        check(&parsed)?;
+    }
+    Ok(())
+}
+
+fn read_valid_keymap_from_store(
+    store: &FileStore,
+    decl: Option<&SettingDecl>,
+    validator: Option<&KeymapValidatorRef>,
+) -> StoreKeymapLookup {
+    let Ok(file) = fs::File::open(store.path()) else {
+        return StoreKeymapLookup::Absent;
+    };
+    let mut bytes = Vec::new();
+    let max_file_bytes = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX);
+    let cap = MAX_FILE_BYTES.saturating_add(1);
+    if file.take(cap).read_to_end(&mut bytes).is_err() || bytes.len() > max_file_bytes {
+        return StoreKeymapLookup::Absent;
+    }
+    let Ok(CValue::Obj(mut root)) = fid_canon::parse_with_limits(&bytes, max_file_bytes, 64) else {
+        return StoreKeymapLookup::Absent;
+    };
+    if root.len() != 2 || root.get("format") != Some(&CValue::Str(FILE_FORMAT.to_string())) {
+        return StoreKeymapLookup::Absent;
+    }
+    let Some(CValue::Obj(values)) = root.remove("values") else {
+        return StoreKeymapLookup::Absent;
+    };
+    if values.len() > MAX_SETTINGS {
+        return StoreKeymapLookup::Absent;
+    }
+    let Some(val) = values.get(KEYMAP_SETTING_KEY) else {
+        return StoreKeymapLookup::Absent;
+    };
+    let schema_ok = match decl {
+        Some(d) => {
+            to_canonical_bytes(val).is_ok_and(|b| b.len() <= MAX_VALUE_BYTES)
+                && settings::validate_value(d.schema(), val).is_ok()
+        }
+        None => matches!(val, CValue::Obj(_)),
+    };
+    if !schema_ok {
+        return StoreKeymapLookup::SchemaInvalid;
+    }
+    match validate_keymap_value_semantic(val, validator) {
+        Ok(()) => StoreKeymapLookup::Valid(val.clone()),
+        Err(_) => StoreKeymapLookup::SemanticInvalid,
+    }
+}
+
 /// Validates steps 1–5 of `fid_store::settings::commands::change` (including BCP 47 tag validation
-/// for `viz.shell.language`) without touching disk or journal.
+/// for `viz.shell.language` and semantic override validation for `viz.shell.keymap`) without
+/// touching disk or journal.
 fn validate_change_prechecks(
     state: &FileBackendState,
     caller: Caller,
@@ -583,6 +733,9 @@ fn validate_change_prechecks(
             if key == LANGUAGE_SETTING_KEY {
                 let _ = LanguageSetting::from_cvalue(&wire)
                     .map_err(|e| SettingsError::Validation(format!("value fails BCP 47 grammar of {key}: {e}")))?;
+            } else if key == KEYMAP_SETTING_KEY {
+                validate_keymap_value_semantic(&wire, state.keymap_validator.as_deref())
+                    .map_err(|e| SettingsError::Validation(format!("value fails keymap validation for {key}: {e}")))?;
             }
             Some(wire)
         }
@@ -933,6 +1086,11 @@ pub fn reduced_motion_setting_cvalue(value: &str) -> SettingValue {
 /// Constructs a wire-form [`SettingValue`] for `viz.shell.language`.
 pub fn language_setting_cvalue(value: &str) -> SettingValue {
     SettingValue(CValue::Str(value.to_string()))
+}
+
+/// Constructs a wire-form [`SettingValue`] (`version` encoded as `CValue::Num(1.0)`) for `viz.shell.keymap`.
+pub fn keymap_setting_cvalue(overrides: &KeymapOverrides) -> SettingValue {
+    SettingValue(overrides.to_cvalue())
 }
 
 #[cfg(test)]

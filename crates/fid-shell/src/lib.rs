@@ -47,6 +47,10 @@ pub mod viewport;
 /// (`REQ-VIZ.SHELL.DOCK.HOST-005`, `AC-4`).
 pub const BUILD_TIME_PANELS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/panels.json"));
 
+/// Build-time canonical `keymap.json` (`fid.keymap` v1) written by `build.rs` into `OUT_DIR`
+/// (`REQ-VIZ.SHELL.PALETTE.KEYMAP-005`, `AC-5`).
+pub const BUILD_TIME_KEYMAP_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/keymap.json"));
+
 pub use a11y::{
     validate_key_segment, validate_reason_code, AccessKitNode, AccessKitRect, AccessKitRole, AccessKitTree,
     AccessKitTreeUpdate, AxAction, AxAttrs, AxBounds, AxDiagnostic, AxFocusTracker, AxNode, AxNodeId, AxNodeSpec,
@@ -61,7 +65,7 @@ pub use dock::{
     demo_panel_metas, DialogSpec, DockHost, DockTree, FloatingWindow, MenuEntry, PanelHost, RedockMode, SplitAxis,
     WindowId, WindowRect, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT,
 };
-pub use error::{AxTreeError, DockError, FormError, L10nError, PaletteError, ShellError, ThemeTokenError};
+pub use error::{AxTreeError, DockError, FormError, KeymapError, L10nError, PaletteError, ShellError, ThemeTokenError};
 pub use export::{
     export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format,
     export_audit_matrix_with_l10n, render_panels_headless, render_panels_headless_with_l10n, A11yExportFormat,
@@ -73,22 +77,27 @@ pub use focus::{
     SHOW_DEPENDENCIES_CMD,
 };
 pub use palette::{
-    check_manifest_forms, command_title_message_id, is_valid_entity_id, is_valid_root_handle,
-    normalize_precondition_message_id, param_label_message_id, AlwaysEnabledEvaluator, AlwaysEnabledFormEvaluator,
-    CommandForm, CommandPalette, ConditionalConstraint, ContextGeneration, DisplayUnitPrefs, EmptySelectionSource,
-    EntityRef, EntityType, FieldKind, FieldValue, FormFieldSpec, FormPreconditionEvaluator, FormPrincipalPolicy,
-    FormSpec, FormSubmitOutcome, FormValidationError, FormValidationKind, ManifestFormAudit, ManifestFormFinding,
-    NumericBounds, PaletteCommandDef, PaletteEntry, PaletteExecution, PaletteIndex, PaletteScope, PreconditionDecl,
-    PreconditionError, PreconditionEvaluator, PreconditionFailure, QuantityCatalog, QuantityKindSpec, QuantityUnitSpec,
-    ReasonMessage, RecencyList, RecencyLoadReport, SelectionSource, StaticPreconditionEvaluator, StaticSelectionSource,
-    StringConstraints, StringFormat, UnionKind, UnionVariantSpec, UnitFactor, UnsupportedConstruct,
-    DEFAULT_MAX_VISIBLE_ROWS, GEO_FRAME_PI_HEX, MAX_ARRAY_ITEMS_UI, MAX_CANDIDATE_TEXT_CHARS, MAX_ENTITY_ID_BYTES,
-    MAX_FORM_FIELDS, MAX_MANIFEST_BYTES, MAX_MANIFEST_COMMANDS, MAX_MANIFEST_DEPTH, MAX_PRECONDITIONS_PER_COMMAND,
-    MAX_QUANTITY_CATALOGUE_BYTES, MAX_QUANTITY_KINDS, MAX_QUERY_BYTES, MAX_QUERY_CHARS, MAX_QUERY_TOKENS,
-    MAX_RECENCY_DEPTH, MAX_RECENCY_ENTRIES, MAX_RECENCY_FILE_BYTES, MAX_SAFE_JSON_INT, MAX_SCHEMA_BYTES,
-    MAX_SCHEMA_DEPTH, MAX_SYNONYMS_PER_COMMAND, MAX_TEXT_INPUT_BYTES, MAX_UNITS_PER_KIND, MAX_VISIBLE_ROWS_CAP,
-    PALETTE_FORM_PANEL_ID, PALETTE_PANEL_ID, QUANTITY_CATALOGUE_FORMAT, QUANTITY_KINDS_FORMAT, RECENCY_FORMAT_ID,
-    RECENCY_FORMAT_VERSION,
+    check_keymap_completeness, check_manifest_forms, command_title_message_id, export_keymap_json, is_valid_entity_id,
+    is_valid_root_handle, normalize_precondition_message_id, param_label_message_id, reserved_os_shortcut,
+    AlwaysEnabledEvaluator, AlwaysEnabledFormEvaluator, CommandForm, CommandPalette, ConditionalConstraint,
+    ContextGeneration, DisplayUnitPrefs, EmptySelectionSource, EntityRef, EntityType, FieldKind, FieldValue,
+    FormFieldSpec, FormPreconditionEvaluator, FormPrincipalPolicy, FormSpec, FormSubmitOutcome, FormValidationError,
+    FormValidationKind, GuiAction, GuiActionId, GuiActionRegistry, KeyAction, KeyChord, KeyCode, KeyModifier,
+    KeyModifiers, KeyOverrideOp, KeyScope, Keymap, KeymapActionMeta, KeymapAuditFinding, KeymapCompletenessAudit,
+    KeymapOverride, KeymapOverrides, KeymapRuntime, ManifestFormAudit, ManifestFormFinding, MenuBar, MenuGroup,
+    MenuItem, MenuPath, NumericBounds, PaletteCommandDef, PaletteEntry, PaletteExecution, PaletteIndex, PaletteScope,
+    Platform, PreconditionDecl, PreconditionError, PreconditionEvaluator, PreconditionFailure, QuantityCatalog,
+    QuantityKindSpec, QuantityUnitSpec, ReasonMessage, RecencyList, RecencyLoadReport, SelectionSource,
+    StaticPreconditionEvaluator, StaticSelectionSource, StringConstraints, StringFormat, UnionKind, UnionVariantSpec,
+    UnitFactor, UnsupportedConstruct, DEFAULT_MAX_VISIBLE_ROWS, GEO_FRAME_PI_HEX, KEYMAP_CHECK_FORMAT_ID,
+    KEYMAP_FORMAT_ID, KEYMAP_FORMAT_VERSION, KEYMAP_OVERRIDES_VERSION, KEYMAP_SETTING_KEY, MAX_ACTION_ID_BYTES,
+    MAX_ARRAY_ITEMS_UI, MAX_CANDIDATE_TEXT_CHARS, MAX_ENTITY_ID_BYTES, MAX_FORM_FIELDS, MAX_GUI_ACTIONS,
+    MAX_KEYMAP_OVERRIDES, MAX_KEY_CHORD_BYTES, MAX_MANIFEST_BYTES, MAX_MANIFEST_COMMANDS, MAX_MANIFEST_DEPTH,
+    MAX_MENU_PATH_DEPTH, MAX_MENU_SEGMENT_CHARS, MAX_PRECONDITIONS_PER_COMMAND, MAX_QUANTITY_CATALOGUE_BYTES,
+    MAX_QUANTITY_KINDS, MAX_QUERY_BYTES, MAX_QUERY_CHARS, MAX_QUERY_TOKENS, MAX_RECENCY_DEPTH, MAX_RECENCY_ENTRIES,
+    MAX_RECENCY_FILE_BYTES, MAX_SAFE_JSON_INT, MAX_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, MAX_SCOPE_BYTES,
+    MAX_SYNONYMS_PER_COMMAND, MAX_TEXT_INPUT_BYTES, MAX_UNITS_PER_KIND, MAX_VISIBLE_ROWS_CAP, PALETTE_FORM_PANEL_ID,
+    PALETTE_PANEL_ID, QUANTITY_CATALOGUE_FORMAT, QUANTITY_KINDS_FORMAT, RECENCY_FORMAT_ID, RECENCY_FORMAT_VERSION,
 };
 pub use panel::{
     collect_interactive_nodes, sanitize_untrusted_text, verify_interactive_targets, AxMeta, DockArea, MessageId,
@@ -111,7 +120,7 @@ pub use theme::{
     MAX_LANGUAGE_TAG_BYTES, MAX_LOCALE_ID_BYTES, MAX_LOGICAL_DIM_PX, MAX_LOGO_BYTES, MAX_MESSAGES, MAX_MINUS_CHARS,
     MAX_OS_SCALE_FACTOR, MAX_PHYSICAL_DIM_PX, MAX_SCRIPT_FONTS_BYTES, MIN_DECIMAL_EXPONENT, MIN_LANGUAGE_TAG_BYTES,
     MIN_OS_SCALE_FACTOR, MOTION_FEEDBACK_PRESS, MOTION_FEEDBACK_TOAST, MOTION_PANEL_CLOSE, MOTION_PANEL_OPEN,
-    SCRIPT_FONTS_FORMAT_ID,
+    SCRIPT_FONTS_FORMAT_ID, SETTINGS_LIST_VALUES_CMD, SETTINGS_RESET_VALUE_CMD, SETTINGS_SET_VALUE_CMD,
 };
 pub use viewport::{
     sample_scene_digest, CameraInputTarget, CameraState, ExternalViewportSurface, FidRenderViewport,

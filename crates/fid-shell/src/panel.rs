@@ -292,6 +292,7 @@ pub struct AxMeta {
     pub live: LiveRegion,
     pub actions: BTreeSet<AxAction>,
     pub position: Option<AxPositionMeta>,
+    pub keyboard_shortcut: Option<String>,
 }
 
 /// One declarative display-list + semantic-tree node emitted through [`PanelUi`].

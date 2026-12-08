@@ -17,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell, fid-view-cmd, fid-shell-ci]
+updated: 2026-12-08
 ---
 
 # VIZ.SHELL.PALETTE.KEYMAP: Generated menus, keymap, overrides and keyboard-completeness check

@@ -488,6 +488,7 @@ pub struct DockHost {
     focused: Option<PanelId>,
     hidden: BTreeSet<PanelId>,
     menu_bar: Vec<MenuEntry>,
+    generated_menu_bar: Option<crate::palette::keymap::MenuBar>,
     active_dialog: Option<DialogSpec>,
 }
 
@@ -516,6 +517,7 @@ impl DockHost {
             focused: None,
             hidden: BTreeSet::new(),
             menu_bar: Vec::new(),
+            generated_menu_bar: None,
             active_dialog: None,
         }
     }
@@ -650,7 +652,28 @@ impl DockHost {
         let mut builder = crate::a11y::AxTreeBuilder::new(win_title.as_ref(), window_bounds);
         let root_id = builder.root_id().clone();
 
-        if !self.menu_bar.is_empty() {
+        if let Some(gen_bar) = self.generated_menu_bar.as_ref().filter(|b| !b.groups().is_empty()) {
+            let mb_msg = MessageId::parse("shell.menu_bar.title")
+                .map_err(|e| crate::error::AxTreeError::InvalidWidgetId(e.to_string()))?;
+            let mb_title = ui_text.message(&mb_msg, &empty_args);
+            let mut mb_spec =
+                crate::a11y::AxNodeSpec::new("shell.menu_bar", crate::a11y::AxRole::MenuBar, mb_title.as_ref());
+            mb_spec.bounds = bounds_by_id.get("shell.menu_bar").copied().unwrap_or(crate::a11y::AxBounds::ZERO);
+            mb_spec.state.detail = Some("visible".to_string());
+            mb_spec.attrs.message_id = Some(mb_msg);
+            let mb_id = builder.add_node(&root_id, mb_spec)?;
+            for group in gen_bar.groups() {
+                project_generated_menu_group(
+                    &mut builder,
+                    &mb_id,
+                    "shell.menu_bar",
+                    group,
+                    ui_text.as_ref(),
+                    &empty_args,
+                    bounds_by_id,
+                )?;
+            }
+        } else if !self.menu_bar.is_empty() {
             let mb_msg = MessageId::parse("shell.menu_bar.title")
                 .map_err(|e| crate::error::AxTreeError::InvalidWidgetId(e.to_string()))?;
             let mb_title = ui_text.message(&mb_msg, &empty_args);
@@ -740,6 +763,16 @@ impl DockHost {
     /// Current hosted menu-bar entries.
     pub fn menu_bar(&self) -> &[MenuEntry] {
         &self.menu_bar
+    }
+
+    /// Attaches the single-source generated [`crate::palette::keymap::MenuBar`] (`REQ-VIZ.SHELL.PALETTE.KEYMAP-001`).
+    pub fn set_generated_menu_bar(&mut self, bar: crate::palette::keymap::MenuBar) {
+        self.generated_menu_bar = Some(bar);
+    }
+
+    /// Currently attached single-source generated menu bar, if set.
+    pub fn generated_menu_bar(&self) -> Option<&crate::palette::keymap::MenuBar> {
+        self.generated_menu_bar.as_ref()
     }
 
     /// Opens a dialog on the host dialog surface.
@@ -1404,6 +1437,100 @@ fn sanitize_dock_key(raw: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn resolve_menu_label(title_id: Option<&MessageId>, fallback: &str, ui_text: &dyn UiText, empty_args: &Args) -> String {
+    if let Some(id) = title_id {
+        let rendered = ui_text.message(id, empty_args);
+        let sentinel = format!("[{}]", id.as_str());
+        if rendered.as_ref() != sentinel.as_str() {
+            return crate::panel::sanitize_untrusted_text(rendered.as_ref());
+        }
+    }
+    crate::panel::sanitize_untrusted_text(fallback)
+}
+
+fn menu_item_widget_path(group_path: &str, action: &crate::palette::keymap::KeyAction) -> String {
+    let raw = action.as_str();
+    if raw.len() <= crate::a11y::MAX_KEY_SEGMENT_BYTES {
+        return format!("{group_path}/{}", sanitize_dock_key(raw));
+    }
+    match action {
+        crate::palette::keymap::KeyAction::Command(cid) => {
+            let name = cid.name();
+            let name_seg = if name.len() <= crate::a11y::MAX_KEY_SEGMENT_BYTES {
+                sanitize_dock_key(name)
+            } else {
+                let h = fid_canon::digest_bytes(name.as_bytes()).0;
+                let suffix = format!("_{:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]);
+                let max_prefix = crate::a11y::MAX_KEY_SEGMENT_BYTES.saturating_sub(suffix.len());
+                let prefix: String = name
+                    .chars()
+                    .map(
+                        |c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '@') { c } else { '_' },
+                    )
+                    .take(max_prefix)
+                    .collect();
+                format!("{prefix}{suffix}")
+            };
+            format!("{group_path}/{name_seg}/{}", cid.major())
+        }
+        crate::palette::keymap::KeyAction::GuiAction(_) => {
+            let h = fid_canon::digest_bytes(raw.as_bytes()).0;
+            let suffix = format!("_{:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3]);
+            let max_prefix = crate::a11y::MAX_KEY_SEGMENT_BYTES.saturating_sub(suffix.len());
+            let prefix: String = raw
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '@') { c } else { '_' })
+                .take(max_prefix)
+                .collect();
+            format!("{group_path}/{prefix}{suffix}")
+        }
+    }
+}
+
+fn project_generated_menu_group(
+    builder: &mut crate::a11y::AxTreeBuilder,
+    parent_ax_id: &crate::a11y::WidgetId,
+    parent_path: &str,
+    group: &crate::palette::keymap::MenuGroup,
+    ui_text: &dyn UiText,
+    empty_args: &Args,
+    bounds_by_id: &BTreeMap<String, crate::a11y::AxBounds>,
+) -> Result<(), crate::error::AxTreeError> {
+    let group_key = sanitize_dock_key(group.slug());
+    let group_path = format!("{parent_path}/{group_key}");
+    let group_label = resolve_menu_label(group.title_id(), group.label(), ui_text, empty_args);
+    let mut group_spec =
+        crate::a11y::AxNodeSpec::new(group_path.clone(), crate::a11y::AxRole::Menu, group_label.as_str());
+    group_spec.bounds = bounds_by_id.get(&group_path).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
+    group_spec.attrs.message_id = group.title_id().cloned();
+    let group_ax_id = builder.add_node(parent_ax_id, group_spec)?;
+
+    for sub in group.subgroups() {
+        project_generated_menu_group(builder, &group_ax_id, &group_path, sub, ui_text, empty_args, bounds_by_id)?;
+    }
+
+    for item in group.items() {
+        let item_path = menu_item_widget_path(&group_path, item.action());
+        let item_label = resolve_menu_label(item.title_id(), item.label(), ui_text, empty_args);
+        let mut item_spec =
+            crate::a11y::AxNodeSpec::new(item_path.clone(), crate::a11y::AxRole::MenuItem, item_label.as_str());
+        item_spec.bounds = bounds_by_id.get(&item_path).copied().unwrap_or(crate::a11y::AxBounds::ZERO);
+        item_spec.state.interactive = true;
+        item_spec.state.enabled = item.enabled();
+        item_spec.state.keyboard_focusable = item.enabled();
+        if !item.enabled() {
+            item_spec.state.detail = Some("disabled".to_string());
+        }
+        item_spec.attrs.command = item.command_id().cloned();
+        item_spec.attrs.message_id = item.title_id().cloned();
+        item_spec.attrs.keyboard_shortcut = item.shortcut().map(str::to_string);
+        item_spec.attrs.description = item.disabled_reason().map(str::to_string);
+        let _ = builder.add_node(&group_ax_id, item_spec)?;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

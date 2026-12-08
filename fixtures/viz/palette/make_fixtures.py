@@ -893,6 +893,43 @@ internal = true
 """
 
 
+KEYMAP_OVERRIDES_VALID = {
+    "overrides": [
+        {
+            "action": "view.fit_all@1",
+            "chord": "Ctrl+Shift+F",
+            "op": "rebind",
+            "scope": "global",
+        }
+    ],
+    "version": 1,
+}
+
+KEYMAP_OVERRIDES_CONFLICT = {
+    "overrides": [
+        {
+            "action": "view.fit_all@1",
+            "chord": "Ctrl+K",
+            "op": "rebind",
+            "scope": "global",
+        }
+    ],
+    "version": 1,
+}
+
+KEYMAP_OVERRIDES_RESERVED = {
+    "overrides": [
+        {
+            "action": "view.fit_all@1",
+            "chord": "Alt+F4",
+            "op": "rebind",
+            "scope": "global",
+        }
+    ],
+    "version": 1,
+}
+
+
 def build_outputs() -> dict[str, bytes]:
     catalogue_digest = CATALOGUE_DIGEST_PATH.read_text(encoding="utf-8").strip()
     manifest_bytes = build_manifest_bytes(catalogue_digest)
@@ -900,6 +937,9 @@ def build_outputs() -> dict[str, bytes]:
     return {
         "catalog-de.json": jcs(CATALOG_DE).encode("utf-8"),
         "catalog-en.json": jcs(CATALOG_EN).encode("utf-8"),
+        "keymap-overrides-conflict.json": jcs(KEYMAP_OVERRIDES_CONFLICT).encode("utf-8"),
+        "keymap-overrides-reserved.json": jcs(KEYMAP_OVERRIDES_RESERVED).encode("utf-8"),
+        "keymap-overrides-valid.json": jcs(KEYMAP_OVERRIDES_VALID).encode("utf-8"),
         "manifest-200.digest": manifest_digest,
         "manifest-200.json": manifest_bytes,
         "test-app.toml": TEST_APP_TOML.encode("utf-8"),

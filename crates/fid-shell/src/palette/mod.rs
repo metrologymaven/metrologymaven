@@ -11,10 +11,14 @@
 //!   (`REQ-004`), entity selection seam (`forms::SelectionSource`), live form preconditions,
 //!   accessible `<command id>/<parameter path>` widget IDs (`REQ-005`), and manifest-wide CI
 //!   completeness checking (`forms::check_manifest_forms`, `REQ-003`).
-//! - Sibling submodule `keymap` (`VIZ.SHELL.PALETTE.KEYMAP`) attaches cleanly beside `search` and
-//!   `forms` without breaking exports.
+//! - [`keymap`] (`VIZ.SHELL.PALETTE.KEYMAP`): single-source generated menus ([`keymap::MenuBar`],
+//!   [`keymap::MenuGroup`], [`keymap::MenuItem`]), scoped default keymap ([`keymap::Keymap`]),
+//!   UI-only [`keymap::GuiActionRegistry`], transactional `viz.shell.keymap` overrides &
+//!   per-OS reserved shortcut guards, bus-only [`keymap::KeymapRuntime`], keyboard-completeness
+//!   auditing, and canonical `keymap.json` (`fid.keymap` v1) export.
 
 pub mod forms;
+pub mod keymap;
 pub mod search;
 
 pub use forms::{
@@ -27,6 +31,14 @@ pub use forms::{
     MAX_ENTITY_ID_BYTES, MAX_FORM_FIELDS, MAX_QUANTITY_CATALOGUE_BYTES, MAX_QUANTITY_KINDS, MAX_SAFE_JSON_INT,
     MAX_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, MAX_TEXT_INPUT_BYTES, MAX_UNITS_PER_KIND, PALETTE_FORM_PANEL_ID,
     QUANTITY_CATALOGUE_FORMAT, QUANTITY_KINDS_FORMAT,
+};
+pub use keymap::{
+    check_keymap_completeness, export_keymap_json, reserved_os_shortcut, GuiAction, GuiActionId, GuiActionRegistry,
+    KeyAction, KeyChord, KeyCode, KeyModifier, KeyModifiers, KeyOverrideOp, KeyScope, Keymap, KeymapActionMeta,
+    KeymapAuditFinding, KeymapCompletenessAudit, KeymapOverride, KeymapOverrides, KeymapRuntime, MenuBar, MenuGroup,
+    MenuItem, MenuPath, Platform, KEYMAP_CHECK_FORMAT_ID, KEYMAP_FORMAT_ID, KEYMAP_FORMAT_VERSION,
+    KEYMAP_OVERRIDES_VERSION, KEYMAP_SETTING_KEY, MAX_ACTION_ID_BYTES, MAX_GUI_ACTIONS, MAX_KEYMAP_OVERRIDES,
+    MAX_KEY_CHORD_BYTES, MAX_MENU_PATH_DEPTH, MAX_MENU_SEGMENT_CHARS, MAX_SCOPE_BYTES,
 };
 pub use search::{
     command_title_message_id, normalize_precondition_message_id, AlwaysEnabledEvaluator, CommandPalette,
