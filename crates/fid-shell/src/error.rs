@@ -581,6 +581,8 @@ pub enum ProblemsError {
     TooManyProblems { count: usize, limit: usize },
     /// Caller addressed a problem index outside the current sorted problems list.
     UnknownProblem(usize),
+    /// Caller addressed a problem stable key not present in the current problems list.
+    UnknownProblemKey(String),
     /// Caller addressed a fix index outside the problem's resolved fix list.
     UnknownFix { problem_index: usize, fix_index: usize },
     /// Pre-filling a [`crate::palette::forms::CommandForm`] failed.
@@ -599,6 +601,7 @@ impl ProblemsError {
             Self::InvalidMessageId(_) => "InvalidMessageId",
             Self::TooManyProblems { .. } => "TooManyProblems",
             Self::UnknownProblem(_) => "UnknownProblem",
+            Self::UnknownProblemKey(_) => "problems.unknown_problem",
             Self::UnknownFix { .. } => "UnknownFix",
             Self::FormPrefill(e) => e.code(),
             Self::Dock(e) => e.code(),
@@ -619,6 +622,9 @@ impl fmt::Display for ProblemsError {
                 write!(f, "TooManyProblems: {count} problems exceeds limit {limit}")
             }
             Self::UnknownProblem(idx) => write!(f, "UnknownProblem: problem index {idx} out of bounds"),
+            Self::UnknownProblemKey(key) => {
+                write!(f, "problems.unknown_problem: problem key {key:?} not found")
+            }
             Self::UnknownFix { problem_index, fix_index } => {
                 write!(f, "UnknownFix: fix index {fix_index} out of bounds for problem {problem_index}")
             }

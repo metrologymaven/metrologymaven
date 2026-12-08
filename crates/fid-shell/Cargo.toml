@@ -40,6 +40,7 @@ fid-app-manifest = { path = "../fid-app-manifest" }
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 fid-bus = { path = "../fid-bus" }
 fid-dep = { path = "../fid-dep" }
+fid-geo-frame = { path = "../fid-geo-frame" }
 fid-journal = { path = "../fid-journal", features = ["store"] }
 fid-overlay = { path = "../fid-overlay" }
 fid-project-cmd = { path = "../fid-project-cmd" }

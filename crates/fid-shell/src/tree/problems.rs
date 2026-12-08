@@ -812,12 +812,19 @@ impl FixService {
         }
 
         let mut missing_required = Vec::new();
+        let mut needs_form_for_min_props = false;
         let params_schema = palette_def.map(|d| d.params_schema.clone());
         if let Some(def) = palette_def {
             for req in &def.required_params {
                 if !resolved.args.contains_key(req) {
                     missing_required.push(req.clone());
                 }
+            }
+            let min_props = extract_min_properties(&def.params_schema);
+            if resolved.args.len() < min_props
+                || (def.requires_form && def.required_params.is_empty() && resolved.args.is_empty())
+            {
+                needs_form_for_min_props = true;
             }
         } else if let Some(proj) = bus.manifest() {
             if let Some(sp) = proj.commands.iter().find(|c| c.command_id == resolved.command) {
@@ -829,7 +836,7 @@ impl FixService {
             }
         }
 
-        if resolved.incomplete_args || !missing_required.is_empty() {
+        if resolved.incomplete_args || !missing_required.is_empty() || needs_form_for_min_props {
             return FixActivation::OpenForm {
                 command: resolved.command.clone(),
                 prefilled_args: resolved.args.clone(),
@@ -873,7 +880,8 @@ impl FixService {
 /// Pre-fills matching fields in a [`CommandForm`] (`VIZ.SHELL.PALETTE.FORMS`) from resolved fix
 /// arguments, returning the deterministically sorted list of field paths that were populated.
 ///
-/// Unknown or type-incompatible arguments are skipped cleanly without panicking.
+/// Unknown, empty-array, or type-incompatible arguments are skipped atomically without mutating
+/// `form` or panicking.
 pub fn prefill_command_form(form: &mut CommandForm, args: &BTreeMap<String, CValue>) -> Vec<String> {
     let mut applied = Vec::new();
     for (key, value) in args {
@@ -882,73 +890,258 @@ pub fn prefill_command_form(form: &mut CommandForm, args: &BTreeMap<String, CVal
         };
         let active_spec = unwrap_nullable_spec_local(&field_spec);
         let ok = match value {
-            CValue::Str(text) => match &active_spec.kind {
-                FieldKind::EntityRef { target } => {
-                    form.set_entity_ref(key, text.clone(), target.map(EntityType::as_str)).is_ok()
-                }
-                FieldKind::Enum { options, .. } => options
-                    .iter()
-                    .position(|opt| matches!(opt, CValue::Str(s) if s == text))
-                    .is_some_and(|idx| form.set_enum_index(key, idx).is_ok()),
-                _ => form.set_text(key, text.clone()).is_ok(),
-            },
             CValue::Arr(items) => match &active_spec.kind {
                 FieldKind::EntityRefList { target, .. } => {
-                    let kind_str = target.map_or("entity", EntityType::as_str);
-                    let mut refs = Vec::with_capacity(items.len());
-                    let mut all_strs = true;
-                    for item in items {
-                        if let CValue::Str(id) = item {
-                            refs.push(EntityRef::new(id.clone(), kind_str));
-                        } else {
-                            all_strs = false;
-                            break;
-                        }
-                    }
-                    all_strs && form.set_entity_ref_list(key, refs).is_ok()
-                }
-                FieldKind::Array { .. } => {
-                    let mut any_ok = true;
-                    for item in items {
-                        let CValue::Str(s) = item else {
-                            any_ok = false;
-                            break;
-                        };
-                        match form.add_array_item(key) {
-                            Ok(idx) => {
-                                let item_path = format!("{key}/{idx}");
-                                let set_ok = match form.value_at(&item_path) {
-                                    Some(FieldValue::EntityRef { .. }) => {
-                                        form.set_entity_ref(&item_path, s.clone(), None).is_ok()
-                                    }
-                                    _ => form.set_text(&item_path, s.clone()).is_ok(),
-                                };
-                                if !set_ok {
-                                    any_ok = false;
-                                    break;
-                                }
-                            }
-                            Err(_) => {
-                                any_ok = false;
+                    if items.is_empty() {
+                        false
+                    } else {
+                        let kind_str = target.map_or("entity", EntityType::as_str);
+                        let mut refs = Vec::with_capacity(items.len());
+                        let mut all_strs = true;
+                        for item in items {
+                            if let CValue::Str(id) = item {
+                                refs.push(EntityRef::new(id.clone(), kind_str));
+                            } else {
+                                all_strs = false;
                                 break;
                             }
                         }
+                        if all_strs {
+                            let mut staged = form.clone();
+                            clear_nullable_explicit_null_if_set(&mut staged, key);
+                            if staged.set_entity_ref_list(key, refs).is_ok() {
+                                *form = staged;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
                     }
-                    any_ok
+                }
+                FieldKind::Array { item_spec, prefix_items, .. } => {
+                    prefill_array_field(form, key, item_spec.as_deref(), prefix_items, items)
                 }
                 _ => false,
             },
-            CValue::Bool(b) => form.set_bool(key, *b).is_ok(),
-            CValue::I64(i) => form.set_text(key, i.to_string()).is_ok(),
-            CValue::U64(u) => form.set_text(key, u.to_string()).is_ok(),
-            CValue::Num(n) if n.is_finite() => form.set_text(key, n.to_string()).is_ok(),
-            _ => false,
+            _ => prefill_scalar_field(form, key, &field_spec, value),
         };
         if ok {
             applied.push(key.clone());
         }
     }
     applied
+}
+
+fn clear_nullable_explicit_null_if_set(form: &mut CommandForm, path: &str) {
+    if matches!(form.value_at(path), Some(FieldValue::Nullable { explicit_null: true, .. })) {
+        let _ = form.set_nullable_explicit_null(path, false);
+    }
+}
+
+fn prefill_scalar_field(
+    form: &mut CommandForm,
+    path: &str,
+    field_spec: &crate::palette::FormFieldSpec,
+    value: &CValue,
+) -> bool {
+    const MAX_EXACT_F64_INT: i64 = 9_007_199_254_740_992;
+    const MAX_EXACT_F64_UINT: u64 = 9_007_199_254_740_992;
+
+    let active_spec = unwrap_nullable_spec_local(field_spec);
+    let ok = match value {
+        CValue::Str(text) => match &active_spec.kind {
+            FieldKind::EntityRef { target } => {
+                form.set_entity_ref(path, text.clone(), target.map(EntityType::as_str)).is_ok()
+            }
+            FieldKind::Enum { options, .. } => options
+                .iter()
+                .position(|opt| matches!(opt, CValue::Str(s) if s == text))
+                .is_some_and(|idx| form.set_enum_index(path, idx).is_ok()),
+            FieldKind::Text { .. }
+            | FieldKind::FileHandle { .. }
+            | FieldKind::Quantity { .. }
+            | FieldKind::Number { .. }
+            | FieldKind::Integer { .. }
+            | FieldKind::JsonValue => form.set_text(path, text.clone()).is_ok(),
+            _ => false,
+        },
+        CValue::Bool(b) => match &active_spec.kind {
+            FieldKind::Boolean => form.set_bool(path, *b).is_ok(),
+            FieldKind::Enum { options, .. } => options
+                .iter()
+                .position(|opt| matches!(opt, CValue::Bool(ob) if ob == b))
+                .is_some_and(|idx| form.set_enum_index(path, idx).is_ok()),
+            _ => false,
+        },
+        CValue::I64(i) => match &active_spec.kind {
+            FieldKind::Integer { .. }
+            | FieldKind::Number { .. }
+            | FieldKind::Quantity { .. }
+            | FieldKind::JsonValue => form.set_text(path, i.to_string()).is_ok(),
+            FieldKind::Enum { options, .. } => options
+                .iter()
+                .position(|opt| match opt {
+                    CValue::I64(oi) => oi == i,
+                    CValue::Num(on) => {
+                        on.is_finite()
+                            && on.fract() == 0.0
+                            && (-MAX_EXACT_F64_INT..=MAX_EXACT_F64_INT).contains(i)
+                            && *on == (*i as f64)
+                    }
+                    _ => false,
+                })
+                .is_some_and(|idx| form.set_enum_index(path, idx).is_ok()),
+            _ => false,
+        },
+        CValue::U64(u) => match &active_spec.kind {
+            FieldKind::Integer { .. }
+            | FieldKind::Number { .. }
+            | FieldKind::Quantity { .. }
+            | FieldKind::JsonValue => form.set_text(path, u.to_string()).is_ok(),
+            FieldKind::Enum { options, .. } => options
+                .iter()
+                .position(|opt| match opt {
+                    CValue::U64(ou) => ou == u,
+                    CValue::Num(on) => {
+                        on.is_finite() && on.fract() == 0.0 && *u <= MAX_EXACT_F64_UINT && *on == (*u as f64)
+                    }
+                    _ => false,
+                })
+                .is_some_and(|idx| form.set_enum_index(path, idx).is_ok()),
+            _ => false,
+        },
+        CValue::Num(n) if n.is_finite() => match &active_spec.kind {
+            FieldKind::Number { .. } | FieldKind::Quantity { .. } | FieldKind::JsonValue => {
+                let text = if *n == 0.0 { "0".to_string() } else { n.to_string() };
+                form.set_text(path, text).is_ok()
+            }
+            FieldKind::Integer { .. }
+                if n.fract() == 0.0 && *n >= -(MAX_EXACT_F64_INT as f64) && *n <= (MAX_EXACT_F64_INT as f64) =>
+            {
+                let text = if *n == 0.0 { "0".to_string() } else { (*n as i64).to_string() };
+                form.set_text(path, text).is_ok()
+            }
+            FieldKind::Enum { options, .. } => options
+                .iter()
+                .position(|opt| {
+                    matches!(
+                        opt,
+                        CValue::Num(on)
+                            if on.is_finite() && ((*on == 0.0 && *n == 0.0) || on.to_bits() == n.to_bits())
+                    )
+                })
+                .is_some_and(|idx| form.set_enum_index(path, idx).is_ok()),
+            _ => false,
+        },
+        _ => false,
+    };
+    if ok {
+        clear_nullable_explicit_null_if_set(form, path);
+    }
+    ok
+}
+
+fn prefill_array_field(
+    form: &mut CommandForm,
+    key: &str,
+    item_spec: Option<&crate::palette::FormFieldSpec>,
+    prefix_items: &[crate::palette::FormFieldSpec],
+    items: &[CValue],
+) -> bool {
+    if items.is_empty() {
+        return false;
+    }
+    if prefix_items.is_empty() && item_spec.is_none() {
+        return false;
+    }
+    if !prefix_items.is_empty()
+        && (items.len() < prefix_items.len() || (items.len() > prefix_items.len() && item_spec.is_none()))
+    {
+        return false;
+    }
+
+    // Stage all array mutations on a transactional clone so any item failure leaves `form`
+    // (including `values`, `explicitly_set`, and validation state) 100% unchanged.
+    let mut staged = form.clone();
+    clear_nullable_explicit_null_if_set(&mut staged, key);
+
+    let existing_len = match staged.value_at(key) {
+        Some(FieldValue::Array(cur)) => cur.len(),
+        Some(FieldValue::Nullable { inner, .. }) => match inner.as_ref() {
+            FieldValue::Array(cur) => cur.len(),
+            _ => return false,
+        },
+        _ => return false,
+    };
+
+    if prefix_items.is_empty() {
+        for idx in (0..existing_len).rev() {
+            if staged.remove_array_item(key, idx).is_err() {
+                return false;
+            }
+        }
+        for item in items {
+            let Ok(idx) = staged.add_array_item(key) else {
+                return false;
+            };
+            let item_path = format!("{key}/{idx}");
+            let Some(elem_spec) = staged.spec().field_at(&item_path).cloned() else {
+                return false;
+            };
+            if !prefill_scalar_field(&mut staged, &item_path, &elem_spec, item) {
+                return false;
+            }
+        }
+    } else {
+        if existing_len < prefix_items.len() {
+            return false;
+        }
+        for idx in (prefix_items.len()..existing_len).rev() {
+            if staged.remove_array_item(key, idx).is_err() {
+                return false;
+            }
+        }
+        for (idx, item) in items.iter().enumerate() {
+            if idx >= prefix_items.len() {
+                let Ok(added_idx) = staged.add_array_item(key) else {
+                    return false;
+                };
+                if added_idx != idx {
+                    return false;
+                }
+            }
+            let item_path = format!("{key}/{idx}");
+            let Some(elem_spec) = staged.spec().field_at(&item_path).cloned() else {
+                return false;
+            };
+            if !prefill_scalar_field(&mut staged, &item_path, &elem_spec, item) {
+                return false;
+            }
+        }
+    }
+
+    *form = staged;
+    true
+}
+
+fn extract_min_properties(params_schema: &CValue) -> usize {
+    let CValue::Obj(obj) = params_schema else {
+        return 0;
+    };
+    match obj.get("minProperties") {
+        Some(CValue::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+        Some(CValue::I64(n)) if *n > 0 => usize::try_from(*n).unwrap_or(usize::MAX),
+        Some(CValue::Num(n)) if n.is_finite() && n.fract() == 0.0 && *n >= 1.0 => {
+            if *n >= (usize::MAX as f64) {
+                usize::MAX
+            } else {
+                *n as usize
+            }
+        }
+        _ => 0,
+    }
 }
 
 fn unwrap_nullable_spec_local(mut spec: &crate::palette::FormFieldSpec) -> &crate::palette::FormFieldSpec {
@@ -1048,12 +1241,15 @@ fn command_requires_human(
         if def.human_only || is_human_required_class(def.class) {
             high_risk_or_human_only = true;
         }
+        let derived = McpProjection::for_command(def.class, def.human_only);
+        mcp_proj = Some(mcp_proj.map_or(derived, |m| m.max(derived)));
     }
     if let Some(sp) = manifest.and_then(|m| m.commands.iter().find(|c| &c.command_id == command)) {
         if sp.human_only || is_human_required_class(sp.side_effect) {
             high_risk_or_human_only = true;
         }
-        mcp_proj = Some(sp.mcp_projection);
+        let sp_proj = sp.mcp_projection.max(McpProjection::for_command(sp.side_effect, sp.human_only));
+        mcp_proj = Some(mcp_proj.map_or(sp_proj, |m| m.max(sp_proj)));
     }
 
     if high_risk_or_human_only {
@@ -1270,15 +1466,7 @@ fn compute_stable_key(
                     }
                     UiNumber::Decimal { value, decimals } => {
                         push_len_prefixed(&mut payload, b"d");
-                        let bits = if value.is_finite() {
-                            if value == 0.0 {
-                                0.0_f64.to_bits()
-                            } else {
-                                value.to_bits()
-                            }
-                        } else {
-                            0.0_f64.to_bits()
-                        };
+                        let bits = canonical_ui_decimal_bits(value);
                         payload.extend_from_slice(&bits.to_le_bytes());
                         payload.push(decimals);
                     }
@@ -1310,6 +1498,51 @@ fn compute_stable_key(
     }
     let prefix = truncate_utf8_bytes(reason_code.as_str(), MAX_STABLE_KEY_PREFIX_BYTES);
     format!("p_{prefix}:{hex}")
+}
+
+fn canonical_ui_decimal_bits(value: f64) -> u64 {
+    if value.is_finite() {
+        if value == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            value.to_bits()
+        }
+    } else {
+        0.0_f64.to_bits()
+    }
+}
+
+fn args_canonical_eq(a: &Args, b: &Args) -> bool {
+    let mut ai = a.iter();
+    let mut bi = b.iter();
+    loop {
+        match (ai.next(), bi.next()) {
+            (None, None) => return true,
+            (Some((ak, av)), Some((bk, bv))) => {
+                if ak != bk || !msg_arg_canonical_eq(av, bv) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn msg_arg_canonical_eq(a: &MsgArg, b: &MsgArg) -> bool {
+    match (a, b) {
+        (MsgArg::Text(x), MsgArg::Text(y)) => x == y,
+        (MsgArg::KernelValue(x), MsgArg::KernelValue(y)) => x == y,
+        (MsgArg::UiNumber(x), MsgArg::UiNumber(y)) => match (*x, *y) {
+            (UiNumber::Count(c1), UiNumber::Count(c2)) => c1 == c2,
+            (UiNumber::Pixels(p1), UiNumber::Pixels(p2)) => p1 == p2,
+            (UiNumber::Percent(p1), UiNumber::Percent(p2)) => p1 == p2,
+            (UiNumber::Decimal { value: v1, decimals: d1 }, UiNumber::Decimal { value: v2, decimals: d2 }) => {
+                d1 == d2 && canonical_ui_decimal_bits(v1) == canonical_ui_decimal_bits(v2)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn push_len_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) {
@@ -1357,6 +1590,7 @@ pub struct ProblemsPanel {
     entries: BTreeMap<ProblemOrderKey, Problem>,
     by_stable_key: BTreeMap<String, ProblemOrderKey>,
     diagnostics: Vec<ProblemDiagnostic>,
+    diagnostic_origins: Vec<ProblemOrigin>,
     stale_count: usize,
     scroll_offset: usize,
     max_visible_rows: usize,
@@ -1373,6 +1607,7 @@ impl ProblemsPanel {
             entries: BTreeMap::new(),
             by_stable_key: BTreeMap::new(),
             diagnostics: Vec::new(),
+            diagnostic_origins: Vec::new(),
             stale_count: 0,
             scroll_offset: 0,
             max_visible_rows: DEFAULT_MAX_VISIBLE_PROBLEMS,
@@ -1621,6 +1856,9 @@ impl ProblemsPanel {
             return Ok(None);
         };
         let key = self.insert_problem_inner(problem)?;
+        if matches!(status, DisplayStatus::Stale { .. }) {
+            self.remove_by_origin(ProblemOrigin::AggregateStale);
+        }
         Ok(Some(key))
     }
 
@@ -1629,7 +1867,16 @@ impl ProblemsPanel {
     pub fn sync_scene_graph_with_diagnostics(&mut self, graph: &SceneGraph, diagnostics: &[SceneDiagnostic]) {
         self.remove_by_origin(ProblemOrigin::SceneGraph);
         self.remove_by_origin(ProblemOrigin::AggregateStale);
+        self.remove_diagnostics_by_origin(ProblemOrigin::SceneGraph);
         self.stale_count = graph.stale_count();
+
+        let mut seen_proj_err: BTreeSet<(SceneEntityId, &'static str)> = BTreeSet::new();
+        for diag in diagnostics {
+            if let SceneDiagnostic::ProjectorFailed { entity, error, .. } = diag {
+                seen_proj_err.insert((*entity, error.code()));
+            }
+            let _ = self.push_scene_diagnostic_with_origin(diag, ProblemOrigin::SceneGraph);
+        }
 
         let mut seen_stale: BTreeSet<SceneEntityId> = BTreeSet::new();
         for &entity_uuid in graph.outdated() {
@@ -1654,7 +1901,6 @@ impl ProblemsPanel {
 
         let mut seen_not_decidable: BTreeSet<(SceneEntityId, String)> = BTreeSet::new();
         let mut seen_kernel_err: BTreeSet<(SceneEntityId, String)> = BTreeSet::new();
-        let mut seen_proj_err: BTreeSet<(SceneEntityId, &'static str)> = BTreeSet::new();
 
         for node in graph.nodes() {
             let entity_uuid = node.identity.entity();
@@ -1693,10 +1939,6 @@ impl ProblemsPanel {
                     let _ = self.insert_problem_inner(problem);
                 }
             }
-        }
-
-        for diag in diagnostics {
-            let _ = self.push_scene_diagnostic_with_origin(diag, ProblemOrigin::SceneGraph);
         }
     }
 
@@ -1745,7 +1987,10 @@ impl ProblemsPanel {
         };
         let ent = ProblemEntityId::from(entity_uuid);
         let ent_str = ent.as_str().to_string();
-        self.record_diagnostic(ProblemDiagnostic::new(diag.code(), "scene.proj", &detail));
+        let pd = ProblemDiagnostic::new(diag.code(), "scene.proj", &detail);
+        if origin != ProblemOrigin::SceneGraph || !self.diagnostics.contains(&pd) {
+            self.record_diagnostic_with_origin(pd, origin);
+        }
         let problem = Problem::new(
             severity,
             Some(ent),
@@ -1932,7 +2177,12 @@ impl ProblemsPanel {
         ui_text: &dyn UiText,
         bus: &mut ShellBus,
     ) -> Result<FixActivation, ProblemsError> {
-        let problem = self.problem_by_key(stable_key).ok_or(ProblemsError::UnknownProblem(usize::MAX))?;
+        let Some(order_key) = self.by_stable_key.get(stable_key) else {
+            return Err(ProblemsError::UnknownProblemKey(sanitize_untrusted_text(stable_key)));
+        };
+        let Some(problem) = self.entries.get(order_key) else {
+            return Err(ProblemsError::UnknownProblemKey(sanitize_untrusted_text(stable_key)));
+        };
         let resolution = self.fix_service.resolve_fixes_for_principal(
             problem.reason_code.as_str(),
             &problem.context,
@@ -1940,10 +2190,10 @@ impl ProblemsPanel {
             bus.manifest(),
             bus.principal_kind(),
         );
-        let resolved = resolution
-            .actions
-            .get(fix_index)
-            .ok_or(ProblemsError::UnknownFix { problem_index: usize::MAX, fix_index })?;
+        let Some(resolved) = resolution.actions.get(fix_index) else {
+            let problem_index = self.entries.keys().position(|k| k == order_key).unwrap_or(0);
+            return Err(ProblemsError::UnknownFix { problem_index, fix_index });
+        };
         Ok(FixService::execute_fix(resolved, palette_index, precond_eval, ui_text, bus))
     }
 
@@ -2008,7 +2258,7 @@ impl ProblemsPanel {
                                 problem.severity.style_token(),
                                 UiStyleToken::SurfaceRaised,
                                 Some(sev_msg),
-                                Some(problem.reason_code.clone()),
+                                None,
                             );
                             if let Some(entity) = &problem.entity {
                                 let ent_args = Args::new().with_text("entity", entity.as_str());
@@ -2041,7 +2291,7 @@ impl ProblemsPanel {
                                 problem.severity.style_token(),
                                 UiStyleToken::SurfaceRaised,
                                 Some(sev_msg),
-                                Some(problem.reason_code.clone()),
+                                None,
                             );
                             if let Some(entity) = &problem.entity {
                                 let ent_args = Args::new().with_text("entity", entity.as_str());
@@ -2116,7 +2366,9 @@ impl ProblemsPanel {
 
     fn sync_catalogue_diagnostic(&mut self) {
         if let Some(diag) = self.fix_service.load_diagnostic().cloned() {
-            self.record_diagnostic(diag.clone());
+            if !self.diagnostics.contains(&diag) {
+                self.record_diagnostic_with_origin(diag.clone(), ProblemOrigin::CatalogueLoad);
+            }
             let rc = reason_code_for_fix_code_str(&diag.code);
             let problem = Problem::new(
                 ProblemSeverity::Error,
@@ -2135,11 +2387,31 @@ impl ProblemsPanel {
     }
 
     fn record_diagnostic(&mut self, diag: ProblemDiagnostic) {
+        self.record_diagnostic_with_origin(diag, ProblemOrigin::Explicit);
+    }
+
+    fn record_diagnostic_with_origin(&mut self, diag: ProblemDiagnostic, origin: ProblemOrigin) {
         if self.diagnostics.len() >= MAX_PROBLEM_DIAGNOSTICS {
             let excess = self.diagnostics.len() + 1 - MAX_PROBLEM_DIAGNOSTICS;
             self.diagnostics.drain(0..excess);
+            let origin_excess = excess.min(self.diagnostic_origins.len());
+            self.diagnostic_origins.drain(0..origin_excess);
         }
         self.diagnostics.push(diag);
+        self.diagnostic_origins.push(origin);
+    }
+
+    fn remove_diagnostics_by_origin(&mut self, origin: ProblemOrigin) {
+        let mut kept_diags = Vec::with_capacity(self.diagnostics.len());
+        let mut kept_origins = Vec::with_capacity(self.diagnostic_origins.len());
+        for (diag, orig) in self.diagnostics.drain(..).zip(self.diagnostic_origins.drain(..)) {
+            if orig != origin {
+                kept_diags.push(diag);
+                kept_origins.push(orig);
+            }
+        }
+        self.diagnostics = kept_diags;
+        self.diagnostic_origins = kept_origins;
     }
 
     fn remove_by_origin(&mut self, origin: ProblemOrigin) {
@@ -2159,7 +2431,7 @@ impl ProblemsPanel {
                     && existing.entity == problem.entity
                     && existing.reason_code == problem.reason_code
                     && existing.message == problem.message
-                    && existing.args == problem.args
+                    && args_canonical_eq(&existing.args, &problem.args)
                     && existing.source == problem.source
                     && existing.context == problem.context
                     && existing.state_kind == problem.state_kind;

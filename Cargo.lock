@@ -2594,6 +2594,7 @@ dependencies = [
  "fid-dep",
  "fid-design-pkg",
  "fid-fixes",
+ "fid-geo-frame",
  "fid-journal",
  "fid-num",
  "fid-overlay",

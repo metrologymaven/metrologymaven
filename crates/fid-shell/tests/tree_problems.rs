@@ -9,7 +9,8 @@ use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort, ChannelInfo, PortKind, P
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_render::scene::idtab::EntityId as SceneEntityId;
 use fid_render::scene::proj::{
-    Diagnostic as SceneDiagnostic, DisplayStatus, Document, ElementKind, ProjError, ProjectorRegistry, SceneGraph,
+    Aabb64, Diagnostic as SceneDiagnostic, DisplayStatus, Document, ElementKind, ElementView, NodeSink, ProjError,
+    Projector, ProjectorRegistry, SceneGraph,
 };
 use fid_shell::{
     prefill_command_form, render_panels_headless_with_l10n, verify_interactive_targets, AxDiagnostic, AxRole, Catalog,
@@ -1139,4 +1140,717 @@ fn lifecycle_clear_service_swap_and_error_bounds() {
     assert!(uncat.actions.is_empty());
     assert!(uncat.not_catalogued);
     assert!(!uncat.degraded);
+}
+
+// ------------------------------------------------------------------ Wave 1 Remediation Regressions (Findings #1-#8)
+
+#[test]
+fn finding1_sync_scene_graph_with_diagnostics_deduplicates_projector_failed_and_diagnostics() {
+    struct FailingPlaneProjector;
+
+    impl Projector for FailingPlaneProjector {
+        fn kind(&self) -> ElementKind {
+            ElementKind::new("plane").expect("valid kind")
+        }
+
+        fn project(&self, _el: &ElementView, _out: &mut NodeSink<'_>) -> Result<(), ProjError> {
+            Err(ProjError::NonFiniteOrigin)
+        }
+    }
+
+    let e1 = SceneEntityId::parse("00000000-0000-0000-0000-0000000000a1").expect("uuid");
+    let el = ElementView {
+        entity: e1,
+        kind: ElementKind::new("plane").expect("kind"),
+        frame: fid_geo_frame::FrameId::WORLD,
+        origin_m: [0.0, 0.0, 0.0],
+        bounds_m: Aabb64::new([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).expect("aabb"),
+        status: DisplayStatus::parse("not_evaluated").expect("status"),
+        data_digest: Digest::from_bytes([0xab; 32]),
+    };
+    let doc = Document::new(vec![el]).expect("doc");
+    let mut reg = ProjectorRegistry::new();
+    reg.register(Box::new(FailingPlaneProjector)).expect("register failing projector");
+
+    let (graph, out) = SceneGraph::project(&reg, &doc).expect("project with failing projector");
+    // Confirm real fid-render invariant: BOTH node.proj_error AND out.diagnostics carry the same failure.
+    assert_eq!(graph.nodes().count(), 1);
+    assert_eq!(graph.nodes().next().expect("node").proj_error, Some(ProjError::NonFiniteOrigin));
+    assert_eq!(out.diagnostics.len(), 1);
+    assert!(matches!(
+        &out.diagnostics[0],
+        SceneDiagnostic::ProjectorFailed { entity, error: ProjError::NonFiniteOrigin, .. } if *entity == e1
+    ));
+
+    // 1. Fresh panel: sync_scene_graph_with_diagnostics twice -> MUST produce 1 Error row & 1 diagnostic (never 2!).
+    let mut panel = ProblemsPanel::with_shipped_fixes();
+    panel.sync_scene_graph_with_diagnostics(&graph, &out.diagnostics);
+    assert_eq!(panel.len(), 1, "ProjectorFailed must not be double-reported from node.proj_error + diagnostics");
+    assert_eq!(panel.counts_by_severity(), (1, 0, 0, 0));
+    assert_eq!(panel.diagnostics().len(), 1);
+    assert_eq!(panel.diagnostics()[0].code, "ProjectorFailed");
+    assert_eq!(panel.diagnostics()[0].source, "scene.proj");
+    assert!(
+        panel.diagnostics()[0].detail.contains("kind=plane"),
+        "expected richer kind=plane context from diagnostics: {:?}",
+        panel.diagnostics()[0]
+    );
+    let p = panel.problem_at(0).expect("single error problem");
+    assert_eq!(p.reason_code.as_str(), "scene.projector_failed");
+    assert_eq!(p.entity.as_ref().map(ProblemEntityId::as_str), Some(e1.to_string().as_str()));
+
+    // Repeat sync_scene_graph_with_diagnostics -> still 1 problem and 1 diagnostic (zero accumulation!).
+    panel.sync_scene_graph_with_diagnostics(&graph, &out.diagnostics);
+    assert_eq!(panel.len(), 1);
+    assert_eq!(panel.counts_by_severity(), (1, 0, 0, 0));
+    assert_eq!(panel.diagnostics().len(), 1, "repeated sync must not duplicate scene diagnostics");
+
+    // 2. Calling sync_scene_graph(&graph) (with &[] diagnostics) STILL falls back to node.proj_error cleanly!
+    panel.sync_scene_graph(&graph);
+    assert_eq!(panel.len(), 1, "sync_scene_graph(&graph) must still report node.proj_error");
+    assert_eq!(panel.counts_by_severity(), (1, 0, 0, 0));
+    assert_eq!(panel.problem_at(0).expect("fallback error").reason_code.as_str(), "scene.projector_failed");
+    assert!(panel.diagnostics().is_empty(), "prior scene-sync diagnostics clear when diagnostics slice is empty");
+
+    // 3. Preserves catalogue-load & non-scene diagnostics across repeated scene syncs and recovery!
+    let mut degraded = ProblemsPanel::from_catalogue_bytes_or_degraded("broken.json", b"{not json");
+    let _ = degraded
+        .push_l10n_diagnostic(&L10nDiagnostic::missing_message(
+            &LanguageTag::english(),
+            &MessageId::parse("test.keep_me").expect("m"),
+            "missing",
+        ))
+        .expect("push l10n");
+    assert_eq!(degraded.diagnostics().len(), 2);
+
+    degraded.sync_scene_graph_with_diagnostics(&graph, &out.diagnostics);
+    degraded.sync_scene_graph_with_diagnostics(&graph, &out.diagnostics);
+    assert_eq!(degraded.diagnostics().len(), 3, "catalogue + l10n + 1 deduplicated scene diagnostic");
+    assert!(degraded.diagnostics().iter().any(|d| d.code == "FIX-SCHEMA"));
+    assert!(degraded.diagnostics().iter().any(|d| d.source == "l10n"));
+    assert_eq!(degraded.diagnostics().iter().filter(|d| d.source == "scene.proj").count(), 1);
+
+    // Clearing scene failures preserves non-scene diagnostics intact!
+    degraded.sync_scene_graph_with_diagnostics(&SceneGraph::new(), &[]);
+    assert_eq!(degraded.diagnostics().len(), 2);
+    assert!(degraded.diagnostics().iter().any(|d| d.code == "FIX-SCHEMA"));
+    assert!(degraded.diagnostics().iter().any(|d| d.source == "l10n"));
+    assert_eq!(degraded.diagnostics().iter().filter(|d| d.source == "scene.proj").count(), 0);
+}
+
+#[test]
+fn finding2_command_requires_human_enforces_x1_and_d1_for_agents_without_manifest() {
+    let custom_cat = br#"{
+      "version": "fix-catalogue@1",
+      "entries": [{
+        "reason_code": "decide.rule_missing",
+        "state_kind": "not_decidable",
+        "owner": "UNC.DEC.DEFAULT",
+        "fixes": [
+          {"command": "decide.egress_sync@1", "args": {}, "label_key": "fix.decide.rule_missing.bind_rule"},
+          {"command": "decide.probe_move@1", "args": {}, "label_key": "fix.decide.rule_missing.set_default_rule"},
+          {"command": "decide.local_write@1", "args": {}, "label_key": "fix.decide.rule_missing.set_default_rule"}
+        ]
+      }]
+    }"#;
+    let service = FixService::from_bytes(custom_cat).expect("valid custom catalogue");
+
+    let mk_def = |id: &str, class: SideEffect| PaletteCommandDef {
+        command: CommandId::parse(id).expect("cmd"),
+        namespace: "decide".to_string(),
+        title_id: MessageId::parse("fix.decide.rule_missing.set_default_rule").expect("msg"),
+        fallback_title: id.to_string(),
+        description: id.to_string(),
+        class,
+        human_only: false,
+        undo: "none".to_string(),
+        exposure: vec!["gui".to_string()],
+        lifecycle_state: "active".to_string(),
+        replaced_by: None,
+        preconditions: Vec::new(),
+        params_schema: CValue::Obj(BTreeMap::from([
+            ("type".to_string(), CValue::Str("object".to_string())),
+            ("properties".to_string(), CValue::Obj(BTreeMap::new())),
+        ])),
+        required_params: Vec::new(),
+        requires_form: false,
+        synonyms: Vec::new(),
+        aliases: Vec::new(),
+        definition_digest: Digest::from_bytes([0x55; 32]),
+    };
+
+    let scope = PaletteScope::for_namespaces(["decide"]);
+    let palette_index = PaletteIndex::from_commands(
+        Digest::from_bytes([0x56; 32]),
+        vec![
+            mk_def("decide.egress_sync@1", SideEffect::X1),
+            mk_def("decide.probe_move@1", SideEffect::D1),
+            mk_def("decide.local_write@1", SideEffect::W1),
+        ],
+        &scope,
+    )
+    .expect("palette index");
+
+    // manifest: None + Some(&palette_index) under PrincipalKind::Agent MUST mark X1 & D1 requires_human = true.
+    let agent_res = service.resolve_fixes_for_principal(
+        "decide.rule_missing",
+        &FixContext::new(),
+        Some(&palette_index),
+        None,
+        PrincipalKind::Agent,
+    );
+    assert_eq!(agent_res.actions.len(), 3);
+    assert!(agent_res.actions[0].requires_human, "X1 must require human for Agent even when manifest is None");
+    assert!(agent_res.actions[1].requires_human, "D1 must require human for Agent even when manifest is None");
+    assert!(!agent_res.actions[2].requires_human, "W1 without human_only remains agent-callable");
+
+    // Agent ShellBus WITHOUT .with_projection(...) MUST return FixActivation::RequiresHuman with 0 bus calls!
+    let (agent_port, _, agent_calls) = RecordingBusPort::new(PrincipalKind::Agent);
+    let mut agent_bus = ShellBus::new(Box::new(agent_port));
+    let ui_text = CatalogUiText::bundled_english();
+
+    for idx in [0usize, 1usize] {
+        let act =
+            FixService::execute_fix(&agent_res.actions[idx], Some(&palette_index), None, &ui_text, &mut agent_bus);
+        assert!(
+            matches!(act, FixActivation::RequiresHuman { .. }),
+            "expected RequiresHuman for action {idx} without manifest, got {act:?}"
+        );
+    }
+    assert_eq!(agent_calls.load(Ordering::SeqCst), 0, "X1/D1 must not reach ShellBus under Agent principal");
+
+    // Even if resolved under Human principal first, executing on an Agent ShellBus without manifest MUST still gate!
+    let human_res = service.resolve_fixes_for_principal(
+        "decide.rule_missing",
+        &FixContext::new(),
+        Some(&palette_index),
+        None,
+        PrincipalKind::Human,
+    );
+    assert!(!human_res.actions[0].requires_human, "Human principal can invoke X1 directly");
+    assert!(!human_res.actions[1].requires_human, "Human principal can invoke D1 directly");
+    let act_x1 = FixService::execute_fix(&human_res.actions[0], Some(&palette_index), None, &ui_text, &mut agent_bus);
+    let act_d1 = FixService::execute_fix(&human_res.actions[1], Some(&palette_index), None, &ui_text, &mut agent_bus);
+    assert!(matches!(act_x1, FixActivation::RequiresHuman { .. }));
+    assert!(matches!(act_d1, FixActivation::RequiresHuman { .. }));
+    assert_eq!(agent_calls.load(Ordering::SeqCst), 0);
+
+    // Human principal CAN execute X1 and D1 cleanly.
+    let (human_port, _, human_calls) = RecordingBusPort::new(PrincipalKind::Human);
+    let mut human_bus = ShellBus::new(Box::new(human_port));
+    let h_x1 = FixService::execute_fix(&human_res.actions[0], Some(&palette_index), None, &ui_text, &mut human_bus);
+    let h_d1 = FixService::execute_fix(&human_res.actions[1], Some(&palette_index), None, &ui_text, &mut human_bus);
+    assert!(matches!(h_x1, FixActivation::Submitted(_)));
+    assert!(matches!(h_d1, FixActivation::Submitted(_)));
+    assert_eq!(human_calls.load(Ordering::SeqCst), 2);
+
+    // Manifest ceiling .max(...) combines strictly: W1 tightened to RequestOnly in manifest still blocks Agent.
+    let stricter_manifest = Projection {
+        manifest_digest: Digest::from_bytes([0x57; 32]),
+        commands: vec![make_surface_projection(
+            "decide.local_write@1",
+            SideEffect::W1,
+            false,
+            McpProjection::RequestOnly,
+            &[],
+        )],
+    };
+    let tightened = service.resolve_fixes_for_principal(
+        "decide.rule_missing",
+        &FixContext::new(),
+        Some(&palette_index),
+        Some(&stricter_manifest),
+        PrincipalKind::Agent,
+    );
+    assert!(tightened.actions[2].requires_human, "stricter manifest projection must win via .max()");
+}
+
+#[test]
+fn finding3_prefill_command_form_arrays_are_atomic_handle_enums_and_skip_empty_arrays() {
+    let schema = CValue::Obj(BTreeMap::from([
+        ("type".to_string(), CValue::Str("object".to_string())),
+        (
+            "properties".to_string(),
+            CValue::Obj(BTreeMap::from([
+                (
+                    "labels".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        (
+                            "items".to_string(),
+                            CValue::Obj(BTreeMap::from([("type".to_string(), CValue::Str("string".to_string()))])),
+                        ),
+                    ])),
+                ),
+                (
+                    "tags".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        (
+                            "items".to_string(),
+                            CValue::Obj(BTreeMap::from([
+                                ("type".to_string(), CValue::Str("string".to_string())),
+                                (
+                                    "enum".to_string(),
+                                    CValue::Arr(vec![CValue::Str("a".to_string()), CValue::Str("b".to_string())]),
+                                ),
+                            ])),
+                        ),
+                    ])),
+                ),
+                (
+                    "flags".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        (
+                            "items".to_string(),
+                            CValue::Obj(BTreeMap::from([("type".to_string(), CValue::Str("boolean".to_string()))])),
+                        ),
+                    ])),
+                ),
+                (
+                    "counts".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        (
+                            "items".to_string(),
+                            CValue::Obj(BTreeMap::from([("type".to_string(), CValue::Str("integer".to_string()))])),
+                        ),
+                    ])),
+                ),
+                (
+                    "pair".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        (
+                            "prefixItems".to_string(),
+                            CValue::Arr(vec![
+                                CValue::Obj(BTreeMap::from([
+                                    ("type".to_string(), CValue::Str("string".to_string())),
+                                    ("x-ref".to_string(), CValue::Str("characteristic".to_string())),
+                                ])),
+                                CValue::Obj(BTreeMap::from([
+                                    ("type".to_string(), CValue::Str("string".to_string())),
+                                    (
+                                        "enum".to_string(),
+                                        CValue::Arr(vec![
+                                            CValue::Str("iso".to_string()),
+                                            CValue::Str("asme".to_string()),
+                                        ]),
+                                    ),
+                                ])),
+                            ]),
+                        ),
+                    ])),
+                ),
+                (
+                    "objs".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        (
+                            "items".to_string(),
+                            CValue::Obj(BTreeMap::from([
+                                ("type".to_string(), CValue::Str("object".to_string())),
+                                (
+                                    "properties".to_string(),
+                                    CValue::Obj(BTreeMap::from([(
+                                        "k".to_string(),
+                                        CValue::Obj(BTreeMap::from([(
+                                            "type".to_string(),
+                                            CValue::Str("string".to_string()),
+                                        )])),
+                                    )])),
+                                ),
+                            ])),
+                        ),
+                    ])),
+                ),
+            ])),
+        ),
+    ]));
+
+    let def = PaletteCommandDef {
+        command: CommandId::parse("decide.array_test@1").expect("cmd"),
+        namespace: "decide".to_string(),
+        title_id: MessageId::parse("fix.decide.rule_missing.bind_rule").expect("msg"),
+        fallback_title: "Array Test".to_string(),
+        description: "Array prefill test".to_string(),
+        class: SideEffect::W1,
+        human_only: false,
+        undo: "journal".to_string(),
+        exposure: vec!["gui".to_string()],
+        lifecycle_state: "active".to_string(),
+        replaced_by: None,
+        preconditions: Vec::new(),
+        params_schema: schema,
+        required_params: Vec::new(),
+        requires_form: false,
+        synonyms: Vec::new(),
+        aliases: Vec::new(),
+        definition_digest: Digest::from_bytes([0x61; 32]),
+    };
+
+    let spec = FormSpec::from_command_def(&def, &QuantityCatalog::geo_frame()).expect("compile FormSpec");
+    let ui_text = CatalogUiText::bundled_english();
+
+    // 1. Empty array CValue::Arr([]) MUST NOT appear in `applied` and MUST leave form untouched.
+    let mut form_empty = CommandForm::new(spec.clone(), QuantityCatalog::geo_frame());
+    let applied_empty = prefill_command_form(
+        &mut form_empty,
+        &BTreeMap::from([
+            ("labels".to_string(), CValue::Arr(Vec::new())),
+            ("tags".to_string(), CValue::Arr(Vec::new())),
+        ]),
+    );
+    assert!(applied_empty.is_empty(), "empty arrays must not be reported as applied: {applied_empty:?}");
+    assert_eq!(form_empty.value_at("labels"), Some(&fid_shell::FieldValue::Array(Vec::new())));
+    assert_eq!(form_empty.value_at("tags"), Some(&fid_shell::FieldValue::Array(Vec::new())));
+
+    // 2. Valid string, enum, boolean, integer, and tuple (EntityRef + Enum) arrays prefill cleanly and validate!
+    let mut form_ok = CommandForm::new(spec.clone(), QuantityCatalog::geo_frame());
+    let applied_ok = prefill_command_form(
+        &mut form_ok,
+        &BTreeMap::from([
+            ("counts".to_string(), CValue::Arr(vec![CValue::I64(1), CValue::I64(2)])),
+            ("flags".to_string(), CValue::Arr(vec![CValue::Bool(true), CValue::Bool(false)])),
+            ("labels".to_string(), CValue::Arr(vec![CValue::Str("x".to_string()), CValue::Str("y".to_string())])),
+            ("pair".to_string(), CValue::Arr(vec![CValue::Str("char-1".to_string()), CValue::Str("asme".to_string())])),
+            ("tags".to_string(), CValue::Arr(vec![CValue::Str("a".to_string()), CValue::Str("b".to_string())])),
+        ]),
+    );
+    assert_eq!(applied_ok, vec!["counts", "flags", "labels", "pair", "tags"]);
+    assert_eq!(form_ok.value_at("tags/0"), Some(&fid_shell::FieldValue::Enum(Some(0))));
+    assert_eq!(form_ok.value_at("tags/1"), Some(&fid_shell::FieldValue::Enum(Some(1))));
+    assert_eq!(
+        form_ok.value_at("pair/0"),
+        Some(&fid_shell::FieldValue::EntityRef {
+            id: Some("char-1".to_string()),
+            kind: Some("characteristic".to_string()),
+        })
+    );
+    assert_eq!(form_ok.value_at("pair/1"), Some(&fid_shell::FieldValue::Enum(Some(1))));
+    let validated = form_ok.validate(&ui_text, None, None).expect("populated arrays must validate cleanly");
+    let CValue::Obj(obj) = validated else {
+        panic!("expected object payload");
+    };
+    assert_eq!(obj.get("tags"), Some(&CValue::Arr(vec![CValue::Str("a".to_string()), CValue::Str("b".to_string())])));
+    assert_eq!(obj.get("flags"), Some(&CValue::Arr(vec![CValue::Bool(true), CValue::Bool(false)])));
+    assert_eq!(obj.get("counts"), Some(&CValue::Arr(vec![CValue::Num(1.0), CValue::Num(2.0)])));
+
+    // 3. Re-prefilling replaces pre-existing array items cleanly (no duplicate append).
+    let applied_replace = prefill_command_form(
+        &mut form_ok,
+        &BTreeMap::from([("tags".to_string(), CValue::Arr(vec![CValue::Str("b".to_string())]))]),
+    );
+    assert_eq!(applied_replace, vec!["tags"]);
+    assert_eq!(
+        form_ok.value_at("tags"),
+        Some(&fid_shell::FieldValue::Array(vec![fid_shell::FieldValue::Enum(Some(1))]))
+    );
+
+    // 4. Atomic rollback on invalid enum variant, mixed-type array, and unsupported object array!
+    let mut form_bad = CommandForm::new(spec, QuantityCatalog::geo_frame());
+    // Seed `labels` with a valid item so we prove rollback preserves pre-existing items intact.
+    assert_eq!(
+        prefill_command_form(
+            &mut form_bad,
+            &BTreeMap::from([("labels".to_string(), CValue::Arr(vec![CValue::Str("keep".to_string())]))]),
+        ),
+        vec!["labels"]
+    );
+    let before_labels = form_bad.value_at("labels").cloned();
+    let before_tags = form_bad.value_at("tags").cloned();
+    let before_objs = form_bad.value_at("objs").cloned();
+
+    let applied_bad = prefill_command_form(
+        &mut form_bad,
+        &BTreeMap::from([
+            ("labels".to_string(), CValue::Arr(vec![CValue::Str("new".to_string()), CValue::I64(42)])),
+            ("tags".to_string(), CValue::Arr(vec![CValue::Str("a".to_string()), CValue::Str("not_valid".to_string())])),
+            (
+                "objs".to_string(),
+                CValue::Arr(vec![CValue::Obj(BTreeMap::from([("k".to_string(), CValue::Str("v".to_string()))]))]),
+            ),
+        ]),
+    );
+    assert!(applied_bad.is_empty(), "all incompatible arrays must be rejected atomically: {applied_bad:?}");
+    assert_eq!(form_bad.value_at("labels"), before_labels.as_ref(), "pre-existing labels must survive rollback");
+    assert_eq!(form_bad.value_at("tags"), before_tags.as_ref(), "tags must have zero orphan Enum(None) items");
+    assert!(form_bad.value_at("tags/0").is_none(), "tags/0 must not exist after atomic rollback");
+    assert_eq!(form_bad.value_at("objs"), before_objs.as_ref(), "objs must stay empty after rollback");
+
+    // Verify `form_bad` still validates cleanly and omits `tags` & `objs` (proving `explicitly_set` was untouched!).
+    // Set `pair` first since prefixItems are required when present.
+    assert_eq!(
+        prefill_command_form(
+            &mut form_bad,
+            &BTreeMap::from([(
+                "pair".to_string(),
+                CValue::Arr(vec![CValue::Str("c-2".to_string()), CValue::Str("iso".to_string())]),
+            )]),
+        ),
+        vec!["pair"]
+    );
+    let valid_after_rollback = form_bad.validate(&ui_text, None, None).expect("form must stay valid after rollback");
+    let CValue::Obj(after_obj) = valid_after_rollback else {
+        panic!("expected object payload");
+    };
+    assert_eq!(after_obj.get("labels"), Some(&CValue::Arr(vec![CValue::Str("keep".to_string())])));
+    assert!(!after_obj.contains_key("tags"), "optional tags must stay omitted (explicitly_set untouched)");
+    assert!(!after_obj.contains_key("objs"), "optional objs must stay omitted (explicitly_set untouched)");
+}
+
+#[test]
+fn finding4_execute_fix_honors_requires_form_and_min_properties_when_required_params_empty() {
+    let min_props_schema = |min_p: u64| {
+        CValue::Obj(BTreeMap::from([
+            ("type".to_string(), CValue::Str("object".to_string())),
+            ("minProperties".to_string(), CValue::Num(min_p as f64)),
+            (
+                "properties".to_string(),
+                CValue::Obj(BTreeMap::from([
+                    (
+                        "a".to_string(),
+                        CValue::Obj(BTreeMap::from([("type".to_string(), CValue::Str("string".to_string()))])),
+                    ),
+                    (
+                        "b".to_string(),
+                        CValue::Obj(BTreeMap::from([("type".to_string(), CValue::Str("string".to_string()))])),
+                    ),
+                ])),
+            ),
+        ]))
+    };
+
+    let def_min1 = PaletteCommandDef {
+        command: CommandId::parse("decide.min_one@1").expect("cmd"),
+        namespace: "decide".to_string(),
+        title_id: MessageId::parse("fix.decide.rule_missing.set_default_rule").expect("msg"),
+        fallback_title: "Min One".to_string(),
+        description: "Requires minProperties=1".to_string(),
+        class: SideEffect::W1,
+        human_only: false,
+        undo: "journal".to_string(),
+        exposure: vec!["gui".to_string()],
+        lifecycle_state: "active".to_string(),
+        replaced_by: None,
+        preconditions: Vec::new(),
+        params_schema: min_props_schema(1),
+        required_params: Vec::new(),
+        requires_form: true,
+        synonyms: Vec::new(),
+        aliases: Vec::new(),
+        definition_digest: Digest::from_bytes([0x71; 32]),
+    };
+    let def_min2 = PaletteCommandDef {
+        command: CommandId::parse("decide.min_two@1").expect("cmd"),
+        params_schema: min_props_schema(2),
+        definition_digest: Digest::from_bytes([0x72; 32]),
+        ..def_min1.clone()
+    };
+
+    let scope = PaletteScope::for_namespaces(["decide"]);
+    let palette_index = PaletteIndex::from_commands(Digest::from_bytes([0x73; 32]), vec![def_min1, def_min2], &scope)
+        .expect("palette index");
+
+    let (port, _, calls) = RecordingBusPort::new(PrincipalKind::Human);
+    let mut bus = ShellBus::new(Box::new(port));
+    let ui_text = CatalogUiText::bundled_english();
+
+    // 1. minProperties=1 with empty args -> MUST return OpenForm with 0 bus calls!
+    let empty_fix = fid_shell::ResolvedFixAction {
+        command: CommandId::parse("decide.min_one@1").expect("cmd"),
+        args: BTreeMap::new(),
+        label_key: MessageId::parse("fix.decide.rule_missing.set_default_rule").expect("msg"),
+        raw_label_key: "fix.decide.rule_missing.set_default_rule".to_string(),
+        state_kind: StateKind::NotDecidable,
+        owner: "UNC.DEC.DEFAULT".to_string(),
+        incomplete_args: false,
+        omitted_args: Vec::new(),
+        requires_human: false,
+    };
+    let act_empty = FixService::execute_fix(&empty_fix, Some(&palette_index), None, &ui_text, &mut bus);
+    assert!(matches!(act_empty, FixActivation::OpenForm { .. }), "expected OpenForm for minProperties=1 with {{}}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 2. minProperties=2 with only 1 arg -> MUST return OpenForm with 0 bus calls!
+    let one_arg_min2 = fid_shell::ResolvedFixAction {
+        command: CommandId::parse("decide.min_two@1").expect("cmd"),
+        args: BTreeMap::from([("a".to_string(), CValue::Str("v1".to_string()))]),
+        ..empty_fix.clone()
+    };
+    let act_under = FixService::execute_fix(&one_arg_min2, Some(&palette_index), None, &ui_text, &mut bus);
+    assert!(matches!(act_under, FixActivation::OpenForm { .. }), "expected OpenForm for minProperties=2 with 1 arg");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 3. minProperties=1 with 1 arg -> satisfies minProperties and submits cleanly!
+    let one_arg_min1 = fid_shell::ResolvedFixAction {
+        args: BTreeMap::from([("a".to_string(), CValue::Str("v1".to_string()))]),
+        ..empty_fix
+    };
+    let act_ok = FixService::execute_fix(&one_arg_min1, Some(&palette_index), None, &ui_text, &mut bus);
+    assert!(matches!(act_ok, FixActivation::Submitted(_)));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn finding5_activate_fix_by_key_returns_unknown_problem_key_and_real_problem_index() {
+    let mut panel = ProblemsPanel::with_shipped_fixes();
+    // Insert 3 problems across Error (index 0), Warning (index 1), Info (index 2).
+    let err_env = Envelope::failed("align.run@1", ErrorCode::ValidationError, "bad", None);
+    let _k0 = panel.push_bus_envelope(&err_env, None, FixContext::new()).expect("push err").expect("key");
+    let k1 = panel
+        .push_catalogued_state(
+            ProblemSeverity::Warning,
+            Some(ProblemEntityId::parse("char-mid").expect("e")),
+            ReasonCode::parse("decide.rule_missing").expect("rc"),
+            StateKind::NotDecidable,
+            None,
+            FixContext::new().with_characteristic_id("char-mid"),
+        )
+        .expect("push warn");
+    let _k2 = panel
+        .push_diagnostic(ProblemSeverity::Info, None, ProblemDiagnostic::new("info.note", "ui", "tip"))
+        .expect("push info");
+
+    let (port, _, calls) = RecordingBusPort::new(PrincipalKind::Human);
+    let mut bus = ShellBus::new(Box::new(port));
+    let ui_text = CatalogUiText::bundled_english();
+
+    // Missing key returns ProblemsError::UnknownProblemKey with code "problems.unknown_problem" (never usize::MAX!).
+    let missing_err =
+        panel.activate_fix_by_key("missing-stable-key", 0, None, None, &ui_text, &mut bus).expect_err("missing key");
+    assert_eq!(missing_err.code(), "problems.unknown_problem");
+    assert_eq!(missing_err, fid_shell::ProblemsError::UnknownProblemKey("missing-stable-key".to_string()));
+    assert!(!missing_err.to_string().contains(&usize::MAX.to_string()));
+
+    // Out-of-bounds fix index on k1 (sorted index 1) returns real problem_index == 1 (never usize::MAX!).
+    let bad_fix = panel.activate_fix_by_key(&k1, 42, None, None, &ui_text, &mut bus).expect_err("bad fix");
+    assert_eq!(bad_fix.code(), "UnknownFix");
+    assert_eq!(bad_fix, fid_shell::ProblemsError::UnknownFix { problem_index: 1, fix_index: 42 });
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn finding6_push_scene_status_stale_clears_prior_aggregate_stale_row() {
+    let mut panel = ProblemsPanel::with_shipped_fixes();
+    let e1 = SceneEntityId::parse("00000000-0000-0000-0000-000000000091").expect("u1");
+    let e2 = SceneEntityId::parse("00000000-0000-0000-0000-000000000092").expect("u2");
+
+    panel.set_stale_count(5);
+    assert_eq!(panel.len(), 1);
+    assert_eq!(panel.problem_at(0).expect("agg").entity, None);
+
+    // Non-stale status MUST NOT clear AggregateStale.
+    let err_status = DisplayStatus::parse("error:fit_failed").expect("err");
+    assert!(panel.push_scene_status(e2, &err_status).expect("push err").is_some());
+    assert_eq!(panel.counts_by_severity(), (1, 0, 1, 0));
+
+    // Per-entity DisplayStatus::Stale MUST clear AggregateStale so aggregate and per-entity stale rows never coexist.
+    let stale_status =
+        DisplayStatus::parse("stale:c--:sha256:0000000000000000000000000000000000000000000000000000000000000001")
+            .expect("stale");
+    assert!(panel.push_scene_status(e1, &stale_status).expect("push stale").is_some());
+    assert_eq!(panel.counts_by_severity(), (1, 0, 1, 0));
+    let stale_rows: Vec<&Problem> = panel.iter().filter(|p| p.severity == ProblemSeverity::Stale).collect();
+    assert_eq!(stale_rows.len(), 1, "aggregate stale row must be cleared when per-entity stale is pushed");
+    assert_eq!(stale_rows[0].entity.as_ref().map(ProblemEntityId::as_str), Some(e1.to_string().as_str()));
+}
+
+#[test]
+fn finding7_severity_status_chip_does_not_repeat_catalogued_reason_code() {
+    let mut panel = ProblemsPanel::with_shipped_fixes();
+    let cat_key = panel
+        .push_catalogued_state(
+            ProblemSeverity::Warning,
+            Some(ProblemEntityId::parse("char-chip").expect("e")),
+            ReasonCode::parse("decide.rule_missing").expect("rc"),
+            StateKind::NotDecidable,
+            None,
+            FixContext::new().with_characteristic_id("char-chip"),
+        )
+        .expect("push cat");
+    let bus_env = Envelope::failed("align.run@1", ErrorCode::ValidationError, "bad", None);
+    let bus_key = panel.push_bus_envelope(&bus_env, None, FixContext::new()).expect("push bus").expect("key");
+
+    let mut host = DockHost::new(1);
+    host.register(ProblemsPanel::panel_decl(Arc::new(Mutex::new(panel))).expect("decl")).expect("reg");
+    let ax = host.build_ax_tree(PanelScaleContext::default(), None).expect("ax");
+    ax.assert_no_duplicates().expect("0 dups");
+    ax.verify_projection_parity().expect("parity");
+
+    let insp = ax.to_inspection_tree(InspectionOptions::default());
+    let cat_node = insp.get_str(&format!("{PROBLEMS_PANEL_ID}/{cat_key}")).expect("cat node");
+    assert_eq!(cat_node.role, AxRole::CataloguedState);
+    assert_eq!(cat_node.attrs.reason_code.as_deref(), Some("decide.rule_missing"));
+
+    let cat_sev_chip = insp.get_str(&format!("{PROBLEMS_PANEL_ID}/{cat_key}/severity")).expect("cat severity chip");
+    assert_eq!(cat_sev_chip.role, AxRole::StatusChip);
+    assert!(
+        cat_sev_chip.attrs.reason_code.is_none(),
+        "child severity chip inside CataloguedState must not repeat reason_code: {:?}",
+        cat_sev_chip.attrs.reason_code
+    );
+
+    let bus_sev_chip = insp.get_str(&format!("{PROBLEMS_PANEL_ID}/{bus_key}/severity")).expect("bus severity chip");
+    assert_eq!(bus_sev_chip.role, AxRole::StatusChip);
+    assert!(bus_sev_chip.attrs.reason_code.is_none(), "non-catalogued severity chip must not carry reason_code");
+
+    // Generic tree query: EVERY node with reason_code set in viz.problems has role == CataloguedState!
+    for node in &insp.nodes {
+        if node.attrs.reason_code.is_some() {
+            assert_eq!(
+                node.role,
+                AxRole::CataloguedState,
+                "unexpected non-CataloguedState node {} carrying reason_code {:?}",
+                node.id.as_str(),
+                node.attrs.reason_code
+            );
+        }
+    }
+}
+
+#[test]
+fn finding8_nan_and_signed_zero_ui_decimal_args_deduplicate_idempotently() {
+    let mut panel = ProblemsPanel::with_shipped_fixes();
+    let mk_decimal_problem = |val: f64, decimals: u8| {
+        Problem::new(
+            ProblemSeverity::Info,
+            Some(ProblemEntityId::parse("fps-probe").expect("e")),
+            ReasonCode::parse("diag.fps").expect("rc"),
+            MessageId::parse("problems.msg.diagnostic").expect("m"),
+            fid_shell::Args::new()
+                .with_text("code", "fps")
+                .with_ui_number("detail", fid_shell::UiNumber::Decimal { value: val, decimals }),
+            ProblemSource::Diagnostic,
+            FixContext::new(),
+            None,
+            false,
+        )
+    };
+
+    // Repeated NaN problem MUST deduplicate to 1 entry with identical 64-bit stable key (no 64/128-bit split!).
+    let k_nan_1 = panel.push_problem(mk_decimal_problem(f64::NAN, 2)).expect("nan 1");
+    let k_nan_2 = panel.push_problem(mk_decimal_problem(f64::NAN, 2)).expect("nan 2");
+    assert_eq!(k_nan_1, k_nan_2);
+    assert_eq!(panel.len(), 1);
+    let (_, hex) = k_nan_1.split_once(':').expect("hex suffix");
+    assert_eq!(hex.len(), 16, "deduplicated NaN key must stay 64-bit hex, not extend to 128-bit: {k_nan_1}");
+
+    // +0.0, -0.0, and +Inf canonicalize identically to 0.0 bits (matching l10n rendering) -> stay deduplicated!
+    let k_pos_zero = panel.push_problem(mk_decimal_problem(0.0, 2)).expect("+0.0");
+    let k_neg_zero = panel.push_problem(mk_decimal_problem(-0.0, 2)).expect("-0.0");
+    let k_inf = panel.push_problem(mk_decimal_problem(f64::INFINITY, 2)).expect("inf");
+    assert_eq!(k_pos_zero, k_nan_1);
+    assert_eq!(k_neg_zero, k_nan_1);
+    assert_eq!(k_inf, k_nan_1);
+    assert_eq!(panel.len(), 1);
+
+    // Distinct finite decimals or distinct precision remain distinct entries!
+    let k_a = panel.push_problem(mk_decimal_problem(1.25, 2)).expect("1.25");
+    let k_b = panel.push_problem(mk_decimal_problem(2.50, 2)).expect("2.50");
+    let k_c = panel.push_problem(mk_decimal_problem(1.25, 3)).expect("1.25 prec 3");
+    assert_ne!(k_a, k_b);
+    assert_ne!(k_a, k_c);
+    assert_eq!(panel.len(), 4);
 }
