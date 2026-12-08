@@ -264,14 +264,14 @@ impl DockTree {
         }
     }
 
-    fn max_depth(&self) -> usize {
+    pub(crate) fn max_depth(&self) -> usize {
         match self {
             Self::Leaf { .. } => 0,
             Self::Split { first, second, .. } => 1 + first.max_depth().max(second.max_depth()),
         }
     }
 
-    fn append_to_first_leaf(&mut self, id: PanelId) {
+    pub(crate) fn append_to_first_leaf(&mut self, id: PanelId) {
         match self {
             Self::Leaf { tabs, active } => {
                 tabs.push(id);
@@ -478,10 +478,147 @@ struct RegisteredPanel {
     render: Box<dyn FnMut(&mut PanelUi)>,
 }
 
+/// Validated, pure plan produced by [`DockHost::preview_apply_dock_snapshot`] and
+/// [`DockHost::preview_apply_dock_snapshot_with_focus`] (`VIZ.SHELL.DOCK.LAYOUT` Stage-6 /
+/// `dry_run` planning without mutating [`DockHost`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockSnapshotPlan {
+    pub primary_tree: Option<DockTree>,
+    pub floating: BTreeMap<WindowId, FloatingWindow>,
+    pub hidden: BTreeSet<PanelId>,
+    pub focused: Option<PanelId>,
+    pub skipped: Vec<PanelId>,
+    pub next_window_id: u32,
+}
+
+/// Registered/viewport panel sets and GPU context ID passed to [`plan_dock_snapshot_for_panels`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SnapshotPanelTarget<'a> {
+    pub registered: &'a BTreeSet<PanelId>,
+    pub viewports: &'a BTreeSet<PanelId>,
+    pub shared_gpu_context_id: u64,
+}
+
+/// Pure, `Send + Sync` dock snapshot planner shared by [`DockHost`] and
+/// [`crate::dock::layout::LayoutCatalog`].
+///
+/// Validates `primary` and `floating`, skips panel IDs absent from `target.registered`, preserves
+/// the `LastViewport` invariant using `target.viewports`, and resolves `focused` either
+/// deterministically (`preferred_focus` -> first open panel) or while preserving `existing_focus`
+/// when `preserve_existing_focus` is true.
+pub(crate) fn plan_dock_snapshot_for_panels(
+    target: SnapshotPanelTarget<'_>,
+    primary: Option<DockTree>,
+    floating: Vec<FloatingWindow>,
+    preferred_focus: Option<&PanelId>,
+    existing_focus: Option<&PanelId>,
+    preserve_existing_focus: bool,
+) -> Result<DockSnapshotPlan, DockError> {
+    let registered = target.registered;
+    let viewports = target.viewports;
+    let shared_gpu_context_id = target.shared_gpu_context_id;
+    let mut seen_panels = BTreeSet::new();
+    if let Some(tree) = &primary {
+        tree.validate_invariants(0, &mut seen_panels)?;
+    }
+    let mut seen_wids = BTreeSet::new();
+    for win in &floating {
+        if win.window_id == WindowId(0) {
+            return Err(DockError::InvalidDockOperation(
+                "floating window cannot use reserved primary WindowId(0)".into(),
+            ));
+        }
+        if !seen_wids.insert(win.window_id) {
+            return Err(DockError::InvalidDockOperation(format!("duplicate floating window_id {}", win.window_id.0)));
+        }
+        let _ = win.rect.validate()?;
+        win.tree.validate_invariants(0, &mut seen_panels)?;
+    }
+
+    let mut skipped = BTreeSet::new();
+    let filtered_primary = primary.and_then(|t| t.filter_registered(registered, &mut skipped));
+    let mut filtered_floating = BTreeMap::new();
+    let mut max_wid = 0u32;
+    for win in floating {
+        if let Some(tree) = win.tree.filter_registered(registered, &mut skipped) {
+            max_wid = max_wid.max(win.window_id.0);
+            filtered_floating.insert(
+                win.window_id,
+                FloatingWindow {
+                    window_id: win.window_id,
+                    monitor_index: win.monitor_index,
+                    rect: win.rect,
+                    tree,
+                    shared_gpu_context_id,
+                },
+            );
+        }
+    }
+
+    let mut open = BTreeSet::new();
+    if let Some(t) = &filtered_primary {
+        let mut v = Vec::new();
+        t.collect_panels(&mut v);
+        open.extend(v);
+    }
+    for win in filtered_floating.values() {
+        let mut v = Vec::new();
+        win.tree.collect_panels(&mut v);
+        open.extend(v);
+    }
+
+    // Preserve `LastViewport` invariant if at least one viewport panel is registered.
+    let has_open_viewport = open.iter().any(|id| viewports.contains(id));
+    let mut final_primary = filtered_primary;
+    if !has_open_viewport {
+        if let Some(vp_id) = viewports.iter().next().cloned() {
+            open.insert(vp_id.clone());
+            final_primary = match final_primary {
+                None => Some(DockTree::single(vp_id)),
+                Some(mut existing) if existing.max_depth() >= MAX_DOCK_DEPTH => {
+                    existing.append_to_first_leaf(vp_id);
+                    Some(existing)
+                }
+                Some(existing) => Some(DockTree::Split {
+                    axis: SplitAxis::Horizontal,
+                    ratio_bps: 5000,
+                    first: Box::new(existing),
+                    second: Box::new(DockTree::single(vp_id)),
+                }),
+            };
+        }
+    }
+
+    let next_window_id = if max_wid == u32::MAX { 1 } else { max_wid + 1 };
+    let hidden: BTreeSet<PanelId> = registered.difference(&open).cloned().collect();
+    let focused = if let Some(pref) = preferred_focus.filter(|p| open.contains(*p)) {
+        Some(pref.clone())
+    } else if preserve_existing_focus {
+        if let Some(cur) = existing_focus.filter(|f| open.contains(*f)) {
+            Some(cur.clone())
+        } else {
+            open.iter().next().cloned()
+        }
+    } else {
+        open.iter().next().cloned()
+    };
+
+    Ok(DockSnapshotPlan {
+        primary_tree: final_primary,
+        floating: filtered_floating,
+        hidden,
+        focused,
+        skipped: skipped.into_iter().collect(),
+        next_window_id,
+    })
+}
+
 /// Production-contract dock and panel host (`VIZ.SHELL.DOCK.HOST`).
 pub struct DockHost {
     panels: BTreeMap<PanelId, RegisteredPanel>,
     primary_tree: Option<DockTree>,
+    primary_monitor_index: u32,
+    primary_rect: Option<WindowRect>,
     floating: BTreeMap<WindowId, FloatingWindow>,
     next_window_id: u32,
     shared_gpu_context_id: u64,
@@ -498,6 +635,8 @@ impl std::fmt::Debug for DockHost {
         f.debug_struct("DockHost")
             .field("registered_panels", &self.panels.keys().collect::<Vec<_>>())
             .field("primary_tree", &self.primary_tree)
+            .field("primary_monitor_index", &self.primary_monitor_index)
+            .field("primary_rect", &self.primary_rect)
             .field("floating_count", &self.floating.len())
             .field("shared_gpu_context_id", &self.shared_gpu_context_id)
             .field("focused", &self.focused)
@@ -513,6 +652,8 @@ impl DockHost {
         Self {
             panels: BTreeMap::new(),
             primary_tree: None,
+            primary_monitor_index: 0,
+            primary_rect: None,
             floating: BTreeMap::new(),
             next_window_id: 1,
             shared_gpu_context_id,
@@ -538,6 +679,24 @@ impl DockHost {
     /// Primary window's binary split/tab dock tree.
     pub fn primary_tree(&self) -> Option<&DockTree> {
         self.primary_tree.as_ref()
+    }
+
+    /// Primary OS window monitor index (default `0`).
+    pub const fn primary_monitor_index(&self) -> u32 {
+        self.primary_monitor_index
+    }
+
+    /// Primary OS window logical screen rectangle, if explicitly set or restored from a layout.
+    pub const fn primary_rect(&self) -> Option<WindowRect> {
+        self.primary_rect
+    }
+
+    /// Sets the primary OS window monitor index and logical rectangle (validated non-zero).
+    pub fn set_primary_window_geometry(&mut self, monitor_index: u32, rect: WindowRect) -> Result<(), DockError> {
+        let rect = rect.validate()?;
+        self.primary_monitor_index = monitor_index;
+        self.primary_rect = Some(rect);
+        Ok(())
     }
 
     /// Active floating / secondary OS windows ordered by [`WindowId`].
@@ -984,6 +1143,55 @@ impl DockHost {
         Ok(())
     }
 
+    /// Pure, zero-mutation preview of [`Self::apply_dock_snapshot`], preserving `self.focused`
+    /// when it remains open (`VIZ.SHELL.DOCK.LAYOUT` Stage-6 / `dry_run` planning).
+    pub fn preview_apply_dock_snapshot(
+        &self,
+        primary: Option<DockTree>,
+        floating: Vec<FloatingWindow>,
+    ) -> Result<DockSnapshotPlan, DockError> {
+        let registered: BTreeSet<PanelId> = self.panels.keys().cloned().collect();
+        let viewports: BTreeSet<PanelId> =
+            self.panels.iter().filter(|(_, p)| p.meta.is_viewport).map(|(id, _)| id.clone()).collect();
+        plan_dock_snapshot_for_panels(
+            SnapshotPanelTarget {
+                registered: &registered,
+                viewports: &viewports,
+                shared_gpu_context_id: self.shared_gpu_context_id,
+            },
+            primary,
+            floating,
+            None,
+            self.focused.as_ref(),
+            true,
+        )
+    }
+
+    /// Pure, zero-mutation preview of [`Self::apply_dock_snapshot_with_focus`]: restores
+    /// `preferred_focus` when present and open, otherwise picks deterministically from open panels.
+    pub fn preview_apply_dock_snapshot_with_focus(
+        &self,
+        primary: Option<DockTree>,
+        floating: Vec<FloatingWindow>,
+        preferred_focus: Option<&PanelId>,
+    ) -> Result<DockSnapshotPlan, DockError> {
+        let registered: BTreeSet<PanelId> = self.panels.keys().cloned().collect();
+        let viewports: BTreeSet<PanelId> =
+            self.panels.iter().filter(|(_, p)| p.meta.is_viewport).map(|(id, _)| id.clone()).collect();
+        plan_dock_snapshot_for_panels(
+            SnapshotPanelTarget {
+                registered: &registered,
+                viewports: &viewports,
+                shared_gpu_context_id: self.shared_gpu_context_id,
+            },
+            primary,
+            floating,
+            preferred_focus,
+            None,
+            false,
+        )
+    }
+
     /// Applies a persisted dock snapshot (Wave 1 `VIZ.SHELL.DOCK.LAYOUT` AC-3 hook), skipping any
     /// unregistered panel IDs and returning them in ascending order.
     ///
@@ -996,93 +1204,31 @@ impl DockHost {
         primary: Option<DockTree>,
         floating: Vec<FloatingWindow>,
     ) -> Result<Vec<PanelId>, DockError> {
-        let mut seen_panels = BTreeSet::new();
-        if let Some(tree) = &primary {
-            tree.validate_invariants(0, &mut seen_panels)?;
-        }
-        let mut seen_wids = BTreeSet::new();
-        for win in &floating {
-            if win.window_id == WindowId(0) {
-                return Err(DockError::InvalidDockOperation(
-                    "floating window cannot use reserved primary WindowId(0)".into(),
-                ));
-            }
-            if !seen_wids.insert(win.window_id) {
-                return Err(DockError::InvalidDockOperation(format!(
-                    "duplicate floating window_id {}",
-                    win.window_id.0
-                )));
-            }
-            let _ = win.rect.validate()?;
-            win.tree.validate_invariants(0, &mut seen_panels)?;
-        }
+        let plan = self.preview_apply_dock_snapshot(primary, floating)?;
+        self.primary_tree = plan.primary_tree;
+        self.floating = plan.floating;
+        self.next_window_id = plan.next_window_id;
+        self.hidden = plan.hidden;
+        self.focused = plan.focused;
+        Ok(plan.skipped)
+    }
 
-        let registered: BTreeSet<PanelId> = self.panels.keys().cloned().collect();
-        let mut skipped = BTreeSet::new();
-
-        let filtered_primary = primary.and_then(|t| t.filter_registered(&registered, &mut skipped));
-        let mut filtered_floating = BTreeMap::new();
-        let mut max_wid = 0u32;
-        for win in floating {
-            if let Some(tree) = win.tree.filter_registered(&registered, &mut skipped) {
-                max_wid = max_wid.max(win.window_id.0);
-                filtered_floating.insert(
-                    win.window_id,
-                    FloatingWindow {
-                        window_id: win.window_id,
-                        monitor_index: win.monitor_index,
-                        rect: win.rect,
-                        tree,
-                        shared_gpu_context_id: self.shared_gpu_context_id,
-                    },
-                );
-            }
-        }
-
-        let mut open = BTreeSet::new();
-        if let Some(t) = &filtered_primary {
-            let mut v = Vec::new();
-            t.collect_panels(&mut v);
-            open.extend(v);
-        }
-        for win in filtered_floating.values() {
-            let mut v = Vec::new();
-            win.tree.collect_panels(&mut v);
-            open.extend(v);
-        }
-
-        // Preserve `LastViewport` invariant if at least one viewport panel is registered.
-        let has_open_viewport = open.iter().any(|id| self.panels.get(id).is_some_and(|p| p.meta.is_viewport));
-        let mut final_primary = filtered_primary;
-        if !has_open_viewport {
-            if let Some(vp_id) = self.panels.values().find(|p| p.meta.is_viewport).map(|p| p.meta.id.clone()) {
-                open.insert(vp_id.clone());
-                final_primary = match final_primary {
-                    None => Some(DockTree::single(vp_id)),
-                    Some(mut existing) if existing.max_depth() >= MAX_DOCK_DEPTH => {
-                        existing.append_to_first_leaf(vp_id);
-                        Some(existing)
-                    }
-                    Some(existing) => Some(DockTree::Split {
-                        axis: SplitAxis::Horizontal,
-                        ratio_bps: 5000,
-                        first: Box::new(existing),
-                        second: Box::new(DockTree::single(vp_id)),
-                    }),
-                };
-            }
-        }
-
-        let next_wid = if max_wid == u32::MAX { 1 } else { max_wid + 1 };
-
-        self.primary_tree = final_primary;
-        self.floating = filtered_floating;
-        self.next_window_id = next_wid;
-        self.hidden = registered.difference(&open).cloned().collect();
-        if !self.focused.as_ref().is_some_and(|f| open.contains(f)) {
-            self.focused = open.iter().next().cloned();
-        }
-        Ok(skipped.into_iter().collect())
+    /// Applies a persisted dock snapshot and restores `focused` to `preferred_focus` when still
+    /// open (otherwise falling back deterministically to the first open panel), returning any
+    /// skipped unregistered panel IDs sorted ascending (`REQ-VIZ.SHELL.DOCK.LAYOUT-002`, `AC-1`).
+    pub fn apply_dock_snapshot_with_focus(
+        &mut self,
+        primary: Option<DockTree>,
+        floating: Vec<FloatingWindow>,
+        preferred_focus: Option<&PanelId>,
+    ) -> Result<Vec<PanelId>, DockError> {
+        let plan = self.preview_apply_dock_snapshot_with_focus(primary, floating, preferred_focus)?;
+        self.primary_tree = plan.primary_tree;
+        self.floating = plan.floating;
+        self.next_window_id = plan.next_window_id;
+        self.hidden = plan.hidden;
+        self.focused = plan.focused;
+        Ok(plan.skipped)
     }
 
     /// Canonical RFC 8785 dock snapshot value for `AC-1` golden verification.

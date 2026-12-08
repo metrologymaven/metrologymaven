@@ -17,7 +17,8 @@ determinism: D1
 cli: [fid view save-layout, fid view apply-layout, fid view list-layouts]
 mcp: [view_save_layout, view_apply_layout, view_list_layouts]
 journal: [view.save_layout@1, view.apply_layout@1, view.list_layouts@1]
-updated: 2026-11-17
+built_in: [fid-shell, fid-view-cmd]
+updated: 2026-12-08
 ---
 
 # VIZ.SHELL.DOCK.LAYOUT: Role layouts saved and applied as commands

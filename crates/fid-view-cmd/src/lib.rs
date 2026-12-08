@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
+pub mod layout;
 pub mod palette;
 pub mod theme;
 
@@ -475,18 +476,31 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     Ok(vec![def])
 }
 
+/// All `view.*` command declarations exported by `fid-view-cmd` (`view.apply_layout@1`,
+/// `view.get_render_info@1`, `view.list_layouts@1`, `view.save_layout@1`), sorted ascending by ID.
+///
+/// [`command_defs`] remains strictly `[view.get_render_info@1]` for backward compatibility.
+pub fn all_command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let mut out = command_defs()?;
+    out.extend(layout::layout_command_defs()?);
+    out.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.major.cmp(&b.major)));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn command_def_parses_and_exposes_expected_surfaces() {
-        let defs = command_defs();
-        assert!(defs.is_ok(), "{defs:?}");
-        if let Ok(defs) = defs {
-            assert_eq!(defs.len(), 1);
-            assert_eq!(defs[0].id, "view.get_render_info");
-            assert_eq!(defs[0].major, 1);
-        }
+    fn command_def_parses_and_exposes_expected_surfaces() -> Result<(), DefError> {
+        let defs = command_defs()?;
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].id, "view.get_render_info");
+        assert_eq!(defs[0].major, 1);
+
+        let all = all_command_defs()?;
+        let ids: Vec<&str> = all.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, vec!["view.apply_layout", "view.get_render_info", "view.list_layouts", "view.save_layout"]);
+        Ok(())
     }
 }

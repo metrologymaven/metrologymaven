@@ -346,6 +346,37 @@ fn canonical_keymap_json() -> String {
     out
 }
 
+/// Built-in role layout catalogue entries sorted strictly ascending by `id`.
+/// Kept in exact lockstep with `fid_shell::dock::layout::built_in_layouts` (`REQ-VIZ.SHELL.DOCK.LAYOUT-007`).
+const BUILT_IN_LAYOUTS: &[(&str, &str, &[&str])] = &[
+    ("inspect.default", "Inspector", &["viz.results", "viz.tree", "viz.viewport"]),
+    ("probe.default", "Programmer", &["viz.results", "viz.tree", "viz.viewport"]),
+    ("report.default", "Reviewer", &["viz.results", "viz.tree", "viz.viewport"]),
+];
+
+fn canonical_layouts_json() -> String {
+    let mut out = String::from(r#"{"format":"fid.layouts","layouts":["#);
+    for (idx, (id, name, panels)) in BUILT_IN_LAYOUTS.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(r#"{"id":"#);
+        push_json_str(&mut out, id);
+        out.push_str(r#","name":"#);
+        push_json_str(&mut out, name);
+        out.push_str(r#","panels":["#);
+        for (pi, panel) in panels.iter().enumerate() {
+            if pi > 0 {
+                out.push(',');
+            }
+            push_json_str(&mut out, panel);
+        }
+        out.push_str("]}");
+    }
+    out.push_str(r#"],"version":1}"#);
+    out
+}
+
 fn main() -> ExitCode {
     println!("cargo:rerun-if-changed=build.rs");
     let Some(out_dir) = env::var_os("OUT_DIR") else {
@@ -365,6 +396,13 @@ fn main() -> ExitCode {
     let keymap_payload = canonical_keymap_json();
     if let Err(err) = fs::write(&keymap_dest, keymap_payload.as_bytes()) {
         eprintln!("fid-shell build.rs: failed writing {}: {err}", keymap_dest.display());
+        return ExitCode::FAILURE;
+    }
+
+    let layouts_dest = out_dir.join("layouts.json");
+    let layouts_payload = canonical_layouts_json();
+    if let Err(err) = fs::write(&layouts_dest, layouts_payload.as_bytes()) {
+        eprintln!("fid-shell build.rs: failed writing {}: {err}", layouts_dest.display());
         return ExitCode::FAILURE;
     }
 

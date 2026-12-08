@@ -494,11 +494,85 @@ impl fmt::Display for KeymapError {
 
 impl std::error::Error for KeymapError {}
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, bus queries, and artifact export.
+/// Typed errors returned by [`crate::dock::layout`] (`VIZ.SHELL.DOCK.LAYOUT` Design §Errors).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutError {
+    /// Requested layout ID does not exist in built-in or user layouts (`NODE.md` Errors).
+    UnknownLayout(String),
+    /// Layout name was empty, whitespace-only, oversized, or held a C6-forbidden character (`NODE.md` Errors).
+    InvalidName(String),
+    /// Policy refused layout mutation (for example an agent principal, `REQ-VIZ.SHELL.DOCK.LAYOUT-006`).
+    PolicyError(String),
+    /// Layout identifier violated `^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*$` or exceeded `128` bytes.
+    InvalidLayoutId(String),
+    /// Layout record, dock state, or catalogue payload failed structural or invariant validation.
+    InvalidLayout(String),
+    /// Monitor specification or screen configuration was empty, duplicate, out of bounds, or tampered.
+    InvalidScreenConfig(String),
+    /// Caller attempted to overwrite an immutable built-in role layout ID.
+    ReservedBuiltInId(String),
+    /// Underlying dock host or dock tree error.
+    Dock(DockError),
+    /// Canonical JSON serialization or deserialization failed.
+    Serialization(String),
+}
+
+impl LayoutError {
+    /// Stable machine-readable error code (`VIZ.SHELL.DOCK.LAYOUT` Design §Errors).
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownLayout(_) => "UnknownLayout",
+            Self::InvalidName(_) => "InvalidName",
+            Self::PolicyError(_) => "policy",
+            Self::InvalidLayoutId(_) => "InvalidLayoutId",
+            Self::InvalidLayout(_) => "InvalidLayout",
+            Self::InvalidScreenConfig(_) => "InvalidScreenConfig",
+            Self::ReservedBuiltInId(_) => "ReservedBuiltInId",
+            Self::Dock(e) => e.code(),
+            Self::Serialization(_) => "Serialization",
+        }
+    }
+}
+
+impl fmt::Display for LayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownLayout(id) => write!(f, "UnknownLayout: layout {id:?} does not exist"),
+            Self::InvalidName(msg) => write!(f, "InvalidName: {msg}"),
+            Self::PolicyError(msg) => write!(f, "policy: {msg}"),
+            Self::InvalidLayoutId(msg) => write!(f, "InvalidLayoutId: {msg}"),
+            Self::InvalidLayout(msg) => write!(f, "InvalidLayout: {msg}"),
+            Self::InvalidScreenConfig(msg) => write!(f, "InvalidScreenConfig: {msg}"),
+            Self::ReservedBuiltInId(id) => {
+                write!(f, "ReservedBuiltInId: built-in layout {id:?} cannot be overwritten")
+            }
+            Self::Dock(e) => write!(f, "{e}"),
+            Self::Serialization(msg) => write!(f, "Serialization: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for LayoutError {}
+
+impl From<DockError> for LayoutError {
+    fn from(value: DockError) -> Self {
+        Self::Dock(value)
+    }
+}
+
+impl From<fid_canon::CanonError> for LayoutError {
+    fn from(value: fid_canon::CanonError) -> Self {
+        Self::Serialization(value.to_string())
+    }
+}
+
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, role layouts, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
     Dock(DockError),
+    /// Role layout persistence, adaptation, validation, or command failure.
+    Layout(LayoutError),
     /// Theme token package, alias resolution, skin validation, logo decoding, or setting failure.
     Theme(ThemeTokenError),
     /// Localization catalog, locale tag/rules, kernel value validation, or script font table failure.
@@ -530,6 +604,7 @@ impl ShellError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Dock(e) => e.code(),
+            Self::Layout(e) => e.code(),
             Self::Theme(e) => e.code(),
             Self::L10n(e) => e.code(),
             Self::A11y(e) => e.code(),
@@ -550,6 +625,7 @@ impl fmt::Display for ShellError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Dock(e) => write!(f, "{e}"),
+            Self::Layout(e) => write!(f, "{e}"),
             Self::Theme(e) => write!(f, "{e}"),
             Self::L10n(e) => write!(f, "{e}"),
             Self::A11y(e) => write!(f, "{e}"),
@@ -575,6 +651,12 @@ impl std::error::Error for ShellError {}
 impl From<DockError> for ShellError {
     fn from(value: DockError) -> Self {
         Self::Dock(value)
+    }
+}
+
+impl From<LayoutError> for ShellError {
+    fn from(value: LayoutError) -> Self {
+        Self::Layout(value)
     }
 }
 

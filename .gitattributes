@@ -259,3 +259,5 @@ fixtures/viz/a11y/** -text
 fixtures/viz/l10n/** -text
 # VIZ.SHELL.PALETTE.SEARCH fixtures: canonical RFC 8785 200-command manifest, digest, l10n catalogs, and test-app.toml compared byte for byte by make_fixtures.py --check.
 fixtures/viz/palette/** -text
+# VIZ.SHELL.DOCK.LAYOUT fixtures: canonical RFC 8785 fake monitor configs and layout fixtures compared byte for byte by make_fixtures.py --check.
+fixtures/viz/layout/** -text

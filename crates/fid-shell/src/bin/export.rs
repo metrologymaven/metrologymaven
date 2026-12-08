@@ -1,12 +1,13 @@
-//! `fid-shell-export` CLI: exports canonical `panels.json`, `keymap.json` (`fid.keymap` v1), or
-//! the 4×4 `audit-ui` artifact matrix for out-of-process `fid-northstar audit-ui --require-matrix --json`.
+//! `fid-shell-export` CLI: exports canonical `panels.json`, `keymap.json` (`fid.keymap` v1),
+//! `layouts.json` (`fid.layouts` v1), or the 4×4 `audit-ui` artifact matrix for out-of-process
+//! `fid-northstar audit-ui --require-matrix --json`.
 
 #![forbid(unsafe_code)]
 
 use fid_shell::{
-    export_audit_matrix_with_l10n, export_keymap_json, theme::scale::MATRIX_SCALES, A11yExportFormat, CatalogSet,
-    CatalogUiText, DockHost, GuiActionRegistry, LanguageSetting, LanguageTag, OsScaleFactor, PaletteIndex,
-    PaletteScope, ScriptFontTable, ShellError, UiText, MAX_MANIFEST_BYTES,
+    export_audit_matrix_with_l10n, export_keymap_json, export_layouts_json, theme::scale::MATRIX_SCALES,
+    A11yExportFormat, CatalogSet, CatalogUiText, DockHost, GuiActionRegistry, LanguageSetting, LanguageTag,
+    OsScaleFactor, PaletteIndex, PaletteScope, ScriptFontTable, ShellError, UiText, MAX_MANIFEST_BYTES,
 };
 use std::env;
 use std::fs::{self, File};
@@ -19,6 +20,7 @@ const USAGE: &str = "\
 usage:
   fid-shell-export panels <out-file>
   fid-shell-export keymap <out-file> [--manifest <path>] [--scope-namespaces <csv>]
+  fid-shell-export layouts <out-file>
   fid-shell-export audit-ui <out-dir> [--repo-root <dir>] [--locale <tag>] [--l10n-dir <dir>]";
 
 fn default_repo_root() -> Result<PathBuf, ShellError> {
@@ -81,6 +83,25 @@ fn run(args: &[String]) -> Result<(), ShellError> {
             }
             fs::write(dest, &bytes)?;
             println!("exported panels.json ({} bytes) to {}", bytes.len(), dest.display());
+            Ok(())
+        }
+        Some("layouts") => {
+            let Some(out_file) = args.get(1) else {
+                return Err(ShellError::Data(USAGE.to_string()));
+            };
+            if args.len() != 2 {
+                return Err(ShellError::Data(USAGE.to_string()));
+            }
+            let bytes = export_layouts_json()?;
+            let dest = Path::new(out_file);
+            ensure_not_symlink_output(dest)?;
+            if let Some(parent) = dest.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(dest, &bytes)?;
+            println!("exported layouts.json ({} bytes) to {}", bytes.len(), dest.display());
             Ok(())
         }
         Some("keymap") => {

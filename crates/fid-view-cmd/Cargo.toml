@@ -15,6 +15,7 @@ publish = false
 [dependencies]
 fid-bus = { path = "../fid-bus" }
 fid-canon = { path = "../fid-canon" }
+fid-journal = { path = "../fid-journal", features = ["store"] }
 fid-overlay = { path = "../fid-overlay" }
 fid-registry = { path = "../fid-registry" }
 fid-render = { path = "../fid-render" }
@@ -25,7 +26,6 @@ fid-types = { path = "../fid-types" }
 [dev-dependencies]
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 fid-bus-api = { path = "../fid-bus-api" }
-fid-journal = { path = "../fid-journal" }
 fid-num = { path = "../fid-num" }
 fid-registry-build = { path = "../fid-registry-build" }
 fid-surface = { path = "../fid-surface" }

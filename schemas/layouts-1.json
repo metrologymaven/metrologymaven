@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/metrologymaven/metrologymaven/schemas/layouts-1.json",
+  "title": "Metrology Maven role layout catalogue, schema version 1 (VIZ.SHELL.DOCK.LAYOUT, fid.layouts v1)",
+  "description": "Build-time catalogue of built-in role layouts exported by fid-shell and read by app manifests (REQ-VIZ.SHELL.DOCK.LAYOUT-007, AC-5, ECO.APPS.MANIFEST.SCHEMA). Serialised as RFC 8785 canonical JSON with layouts sorted ascending by id and distinct layout IDs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "layouts", "version"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "fid.layouts"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "layouts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/layout_entry"
+      }
+    }
+  },
+  "$defs": {
+    "layout_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "panels"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)*$",
+          "description": "Stable lowercase role layout identifier compatible with fid-app-manifest tokens."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Human-readable role layout display name (for example Inspector, Programmer, Reviewer)."
+        },
+        "panels": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 128,
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+          },
+          "description": "Sorted distinct dotted lowercase panel identifiers referenced by this layout."
+        }
+      }
+    }
+  }
+}
