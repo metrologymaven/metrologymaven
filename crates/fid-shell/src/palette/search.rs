@@ -24,7 +24,7 @@ use crate::theme::{
     UiText,
 };
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_surface::{project, Envelope, Outcome, SurfaceProjection};
+use fid_surface::{project, Envelope, Outcome, Projection, SurfaceProjection};
 use fid_types::{CommandId, CommandName, Digest, SideEffect};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1040,7 +1040,14 @@ impl PaletteIndex {
         // surface projection validation without linking fid-registry.
         let projection =
             project(manifest_bytes).map_err(|e| PaletteError::ManifestInvalid(format!("surface projection: {e}")))?;
+        Self::from_manifest_bytes_projected(manifest_bytes, &projection, scope)
+    }
 
+    fn from_manifest_bytes_projected(
+        manifest_bytes: &[u8],
+        projection: &Projection,
+        scope: &PaletteScope,
+    ) -> Result<Self, PaletteError> {
         let root = parse_with_limits(manifest_bytes, MAX_MANIFEST_BYTES, MAX_MANIFEST_DEPTH)
             .map_err(|e| PaletteError::ManifestInvalid(format!("canonical JSON parse: {e}")))?;
         let CValue::Obj(top) = root else {
@@ -1079,6 +1086,29 @@ impl PaletteIndex {
         }
 
         Self::from_commands(projection.manifest_digest, parsed_defs, scope)
+    }
+
+    /// Convenience loader that validates canonical `CORE.REG.MAN` `manifest_bytes` and retains
+    /// every GUI-exposed active/deprecated command across all namespaces declared in the manifest
+    /// (still excluding hidden/removed and non-GUI commands via [`PaletteScope::allows`]).
+    pub fn from_manifest_bytes_all_namespaces(manifest_bytes: &[u8]) -> Result<Self, PaletteError> {
+        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(PaletteError::ManifestInvalid(format!(
+                "manifest {} bytes exceeds {} byte limit",
+                manifest_bytes.len(),
+                MAX_MANIFEST_BYTES
+            )));
+        }
+        let projection =
+            project(manifest_bytes).map_err(|e| PaletteError::ManifestInvalid(format!("surface projection: {e}")))?;
+        let mut namespaces = BTreeSet::new();
+        for sp in &projection.commands {
+            if let Some((ns, _)) = sp.command_id.name().split_once('.') {
+                namespaces.insert(ns.to_string());
+            }
+        }
+        let scope = PaletteScope::for_namespaces(namespaces);
+        Self::from_manifest_bytes_projected(manifest_bytes, &projection, &scope)
     }
 
     /// Builds a [`PaletteIndex`] from pre-parsed [`PaletteCommandDef`] records, enforcing

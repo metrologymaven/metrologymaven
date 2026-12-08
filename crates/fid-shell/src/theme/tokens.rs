@@ -42,6 +42,8 @@ pub const OVERLAY_STATUS_SKIN_FORMAT: &str = "status-skin@1";
 pub const SETTINGS_LIST_VALUES_CMD: &str = "settings.list_values@1";
 /// Settings mutation command ID (`CORE.STO.SET`, `W2`).
 pub const SETTINGS_SET_VALUE_CMD: &str = "settings.set_value@1";
+/// Settings reset command ID (`CORE.STO.SET`, `W2`).
+pub const SETTINGS_RESET_VALUE_CMD: &str = "settings.reset_value@1";
 /// Maximum number of token names allowed in `tokens/brand-tier.json` (`REQ-UX.TOKENS.COLOR-005`).
 pub const MAX_BRAND_TIER_TOKENS: usize = 12;
 /// The sole non-`sem.brand.*` token allowed in `tokens/brand-tier.json` (`REQ-UX.TOKENS.COLOR-005`).

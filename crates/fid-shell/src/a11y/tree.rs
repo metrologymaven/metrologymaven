@@ -659,6 +659,7 @@ pub enum AccessKitRole {
     Region,
     Toolbar,
     MenuBar,
+    Menu,
     MenuItem,
     Dialog,
     Group,
@@ -695,6 +696,7 @@ impl AccessKitRole {
             Self::Region => "region",
             Self::Toolbar => "toolbar",
             Self::MenuBar => "menuBar",
+            Self::Menu => "menu",
             Self::MenuItem => "menuItem",
             Self::Dialog => "dialog",
             Self::Group => "group",
@@ -731,6 +733,7 @@ impl AccessKitRole {
             Self::Region => "Region",
             Self::Toolbar => "Toolbar",
             Self::MenuBar => "MenuBar",
+            Self::Menu => "Menu",
             Self::MenuItem => "MenuItem",
             Self::Dialog => "Dialog",
             Self::Group => "Group",
@@ -785,6 +788,7 @@ pub enum AxRole {
     Region,
     Toolbar,
     MenuBar,
+    Menu,
     MenuItem,
     Dialog,
     Group,
@@ -830,6 +834,7 @@ impl AxRole {
             Self::Region => "Region",
             Self::Toolbar => "Toolbar",
             Self::MenuBar => "MenuBar",
+            Self::Menu => "Menu",
             Self::MenuItem => "MenuItem",
             Self::Dialog => "Dialog",
             Self::Group => "Group",
@@ -869,6 +874,7 @@ impl AxRole {
             "Region" | "region" => Ok(Self::Region),
             "Toolbar" | "toolbar" => Ok(Self::Toolbar),
             "MenuBar" | "menuBar" => Ok(Self::MenuBar),
+            "Menu" | "menu" => Ok(Self::Menu),
             "MenuItem" | "menuItem" => Ok(Self::MenuItem),
             "Dialog" | "dialog" => Ok(Self::Dialog),
             "Group" | "group" => Ok(Self::Group),
@@ -925,6 +931,7 @@ impl AxRole {
             Self::Region => AccessKitRole::Region,
             Self::Toolbar => AccessKitRole::Toolbar,
             Self::MenuBar => AccessKitRole::MenuBar,
+            Self::Menu => AccessKitRole::Menu,
             Self::MenuItem => AccessKitRole::MenuItem,
             Self::Dialog => AccessKitRole::Dialog,
             Self::Group => AccessKitRole::Group,
@@ -1402,6 +1409,7 @@ pub struct AxAttrs {
     pub secret: bool,
     pub description: Option<String>,
     pub position: Option<AxPositionMeta>,
+    pub keyboard_shortcut: Option<String>,
 }
 
 impl AxAttrs {
@@ -1422,6 +1430,11 @@ impl AxAttrs {
         if let Some(eid) = &self.entity_id {
             if !eid.is_empty() {
                 m.insert("entity_id".to_string(), CValue::Str(eid.clone()));
+            }
+        }
+        if let Some(ks) = &self.keyboard_shortcut {
+            if !ks.is_empty() && !(self.secret && redact_secrets) {
+                m.insert("keyboard_shortcut".to_string(), CValue::Str(ks.clone()));
             }
         }
         if let Some(mid) = &self.message_id {
@@ -1565,6 +1578,7 @@ pub struct AccessKitNode {
     pub toggled: Option<&'static str>,
     pub live: Option<&'static str>,
     pub position: Option<AxPositionMeta>,
+    pub keyboard_shortcut: Option<String>,
 }
 
 impl AccessKitNode {
@@ -1583,6 +1597,11 @@ impl AccessKitNode {
         }
         if let Some(exp) = self.expanded {
             props.insert("expanded".to_string(), CValue::Bool(exp));
+        }
+        if let Some(ks) = &self.keyboard_shortcut {
+            if !ks.is_empty() {
+                props.insert("keyboardShortcut".to_string(), CValue::Str(ks.clone()));
+            }
         }
         props.insert("label".to_string(), CValue::Str(self.label.clone()));
         if let Some(live) = self.live {
@@ -2097,6 +2116,7 @@ impl AxTreeBuilder {
                 secret: ui.ax.secret,
                 description: ui.ax.description.clone(),
                 position: ui.ax.position.clone(),
+                keyboard_shortcut: ui.ax.keyboard_shortcut.clone(),
             };
 
             let spec = AxNodeSpec {
@@ -2177,6 +2197,7 @@ impl AxTreeBuilder {
         let clean_value = spec.value.map(sanitize_bounded_owned);
         spec.attrs.description = spec.attrs.description.map(sanitize_bounded_owned);
         spec.attrs.entity_id = spec.attrs.entity_id.map(sanitize_bounded_owned);
+        spec.attrs.keyboard_shortcut = spec.attrs.keyboard_shortcut.map(sanitize_bounded_owned);
         spec.state.detail = spec.state.detail.and_then(|d| {
             let c = sanitize_bounded_owned(d);
             if c.trim().is_empty() {
@@ -2587,6 +2608,7 @@ impl AxTree {
             toggled: node.state.checked.map(CheckedState::as_str),
             live: if node.state.live == LiveRegion::Off { None } else { Some(node.state.live.as_str()) },
             position: node.attrs.position.clone(),
+            keyboard_shortcut: if node.attrs.secret { None } else { node.attrs.keyboard_shortcut.clone() },
         };
 
         (node.accesskit_id, ak_node)
@@ -2813,8 +2835,11 @@ fn project_inspection_node(node: &AxNode, opts: InspectionOptions) -> Inspection
         (other, _) => other.clone(),
     };
     let mut attrs = node.attrs.clone();
-    if attrs.secret && opts.redact_secrets && attrs.description.is_some() {
-        attrs.description = Some(REDACTED_VALUE.to_string());
+    if attrs.secret && opts.redact_secrets {
+        if attrs.description.is_some() {
+            attrs.description = Some(REDACTED_VALUE.to_string());
+        }
+        attrs.keyboard_shortcut = None;
     }
     InspectionNode {
         id: node.id.clone(),

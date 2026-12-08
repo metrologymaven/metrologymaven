@@ -1,14 +1,16 @@
-//! `fid-shell-export` CLI: exports canonical `panels.json` or the 4×4 `audit-ui` artifact matrix
-//! for out-of-process `fid-northstar audit-ui --require-matrix --json`.
+//! `fid-shell-export` CLI: exports canonical `panels.json`, `keymap.json` (`fid.keymap` v1), or
+//! the 4×4 `audit-ui` artifact matrix for out-of-process `fid-northstar audit-ui --require-matrix --json`.
 
 #![forbid(unsafe_code)]
 
 use fid_shell::{
-    export_audit_matrix_with_l10n, theme::scale::MATRIX_SCALES, A11yExportFormat, CatalogSet, CatalogUiText, DockHost,
-    LanguageSetting, LanguageTag, OsScaleFactor, ScriptFontTable, ShellError, UiText,
+    export_audit_matrix_with_l10n, export_keymap_json, theme::scale::MATRIX_SCALES, A11yExportFormat, CatalogSet,
+    CatalogUiText, DockHost, GuiActionRegistry, LanguageSetting, LanguageTag, OsScaleFactor, PaletteIndex,
+    PaletteScope, ScriptFontTable, ShellError, UiText, MAX_MANIFEST_BYTES,
 };
 use std::env;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -16,6 +18,7 @@ use std::sync::Arc;
 const USAGE: &str = "\
 usage:
   fid-shell-export panels <out-file>
+  fid-shell-export keymap <out-file> [--manifest <path>] [--scope-namespaces <csv>]
   fid-shell-export audit-ui <out-dir> [--repo-root <dir>] [--locale <tag>] [--l10n-dir <dir>]";
 
 fn default_repo_root() -> Result<PathBuf, ShellError> {
@@ -25,6 +28,36 @@ fn default_repo_root() -> Result<PathBuf, ShellError> {
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .ok_or_else(|| ShellError::Io("unable to resolve workspace root".into()))
+}
+
+fn read_regular_file_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, ShellError> {
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| ShellError::Io(format!("cannot inspect {}: {e}", path.display())))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(ShellError::Io(format!("{} must be a regular file (symlinks refused)", path.display())));
+    }
+    if meta.len() > limit as u64 {
+        return Err(ShellError::Io(format!("{} ({} bytes) exceeds {} byte limit", path.display(), meta.len(), limit)));
+    }
+    let file = File::open(path).map_err(|e| ShellError::Io(format!("cannot open {}: {e}", path.display())))?;
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0).min(limit));
+    let mut reader = file.take((limit as u64).saturating_add(1));
+    reader.read_to_end(&mut buf).map_err(|e| ShellError::Io(format!("cannot read {}: {e}", path.display())))?;
+    if buf.len() > limit {
+        return Err(ShellError::Io(format!("{} exceeded {} byte limit while reading", path.display(), limit)));
+    }
+    Ok(buf)
+}
+
+fn ensure_not_symlink_output(dest: &Path) -> Result<(), ShellError> {
+    match fs::symlink_metadata(dest) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            Err(ShellError::Io(format!("refusing to write non-regular/symlink target {}", dest.display())))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ShellError::Io(format!("cannot inspect output {}: {e}", dest.display()))),
+    }
 }
 
 fn run(args: &[String]) -> Result<(), ShellError> {
@@ -40,6 +73,7 @@ fn run(args: &[String]) -> Result<(), ShellError> {
             host.register_demo_panels()?;
             let bytes = host.export_panels_json()?;
             let dest = Path::new(out_file);
+            ensure_not_symlink_output(dest)?;
             if let Some(parent) = dest.parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent)?;
@@ -47,6 +81,75 @@ fn run(args: &[String]) -> Result<(), ShellError> {
             }
             fs::write(dest, &bytes)?;
             println!("exported panels.json ({} bytes) to {}", bytes.len(), dest.display());
+            Ok(())
+        }
+        Some("keymap") => {
+            let Some(out_file) = args.get(1) else {
+                return Err(ShellError::Data(USAGE.to_string()));
+            };
+            let mut manifest_path: Option<PathBuf> = None;
+            let mut scope_namespaces: Option<Vec<String>> = None;
+
+            let mut idx = 2usize;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--manifest" => {
+                        let Some(val) = args.get(idx + 1) else {
+                            return Err(ShellError::Data(USAGE.to_string()));
+                        };
+                        if manifest_path.is_some() {
+                            return Err(ShellError::Data("--manifest specified more than once".to_string()));
+                        }
+                        manifest_path = Some(PathBuf::from(val));
+                        idx += 2;
+                    }
+                    "--scope-namespaces" => {
+                        let Some(val) = args.get(idx + 1) else {
+                            return Err(ShellError::Data(USAGE.to_string()));
+                        };
+                        if scope_namespaces.is_some() {
+                            return Err(ShellError::Data("--scope-namespaces specified more than once".to_string()));
+                        }
+                        let parsed: Vec<String> =
+                            val.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                        if parsed.is_empty() {
+                            return Err(ShellError::Data("--scope-namespaces must not be empty".to_string()));
+                        }
+                        scope_namespaces = Some(parsed);
+                        idx += 2;
+                    }
+                    _ => return Err(ShellError::Data(USAGE.to_string())),
+                }
+            }
+
+            let palette_index = match manifest_path {
+                Some(path) => {
+                    let raw = read_regular_file_bounded(&path, MAX_MANIFEST_BYTES)?;
+                    let loaded = match scope_namespaces {
+                        Some(ns) => PaletteIndex::from_manifest_bytes(&raw, &PaletteScope::for_namespaces(ns))?,
+                        None => PaletteIndex::from_manifest_bytes_all_namespaces(&raw)?,
+                    };
+                    Some(loaded)
+                }
+                None => {
+                    if scope_namespaces.is_some() {
+                        return Err(ShellError::Data("--scope-namespaces requires --manifest".to_string()));
+                    }
+                    None
+                }
+            };
+
+            let gui_actions = GuiActionRegistry::built_in_shell();
+            let bytes = export_keymap_json(palette_index.as_ref(), &gui_actions)?;
+            let dest = Path::new(out_file);
+            ensure_not_symlink_output(dest)?;
+            if let Some(parent) = dest.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(dest, &bytes)?;
+            println!("exported keymap.json ({} bytes) to {}", bytes.len(), dest.display());
             Ok(())
         }
         Some("audit-ui") => {

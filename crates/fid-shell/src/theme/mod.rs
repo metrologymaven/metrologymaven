@@ -40,5 +40,5 @@ pub use scale::{
 pub use tokens::{
     PackageLockedStatusGuard, RawSkin, Skin, SkinValue, StatusGuardViolation, StatusPaletteGuard, StatusPaletteSlot,
     StatusPaletteSnapshot, ThemeDiagnostic, ThemeRuntime, ThemeSetting, TokenPackage, OVERLAY_STATUS_SKIN_FORMAT,
-    SETTINGS_LIST_VALUES_CMD, SETTINGS_SET_VALUE_CMD, SHELL_SKIN_FORMAT,
+    SETTINGS_LIST_VALUES_CMD, SETTINGS_RESET_VALUE_CMD, SETTINGS_SET_VALUE_CMD, SHELL_SKIN_FORMAT,
 };
