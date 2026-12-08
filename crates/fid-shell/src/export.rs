@@ -9,6 +9,7 @@ use crate::a11y::{
     AxBounds, AxNodeSpec, AxPositionMeta, AxRole, AxTree, AxTreeBuilder, InspectionOptions, InspectionTree, WidgetId,
 };
 use crate::dock::host::{DockHost, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT};
+use crate::dock::statbar::{StatusBar, STATBAR_CHROME_ID};
 use crate::error::ShellError;
 use crate::panel::{verify_interactive_targets, MessageId, PanelId, PanelMeta, UiNode, UiRole, UiStyleToken};
 use crate::theme::l10n::{Args, CatalogUiText, UiText};
@@ -574,6 +575,7 @@ pub fn export_audit_matrix_with_l10n(
     let results_id = PanelId::parse(DEMO_PANEL_RESULTS)?;
 
     let chrome = ShellChromeMessages::resolve(ui_text.as_ref())?;
+    let audit_status_bar = StatusBar::sample_audit_bar();
 
     // Pass 1: render panel display lists, verify interactive targets, and pre-validate canvas
     // bounds across the entire `(theme, scale)` matrix BEFORE touching the GPU, creating output
@@ -585,6 +587,7 @@ pub fn export_audit_matrix_with_l10n(
         tree_nodes: Vec<UiNode>,
         viewport_nodes: Vec<UiNode>,
         results_nodes: Vec<UiNode>,
+        status_bar_nodes: Vec<UiNode>,
         layout: ShellFrameLayout,
     }
 
@@ -598,11 +601,13 @@ pub fn export_audit_matrix_with_l10n(
             let tree_nodes = host.render_panel_with_l10n(&tree_id, scale_ctx, Arc::clone(&ui_text))?;
             let viewport_nodes = host.render_panel_with_l10n(&viewport_id, scale_ctx, Arc::clone(&ui_text))?;
             let results_nodes = host.render_panel_with_l10n(&results_id, scale_ctx, Arc::clone(&ui_text))?;
+            let status_bar_nodes = audit_status_bar.render_chrome_nodes(scale_ctx, Arc::clone(&ui_text))?;
 
             for (panel_name, nodes) in [
                 (DEMO_PANEL_TREE, &tree_nodes),
                 (DEMO_PANEL_VIEWPORT, &viewport_nodes),
                 (DEMO_PANEL_RESULTS, &results_nodes),
+                (STATBAR_CHROME_ID, &status_bar_nodes),
             ] {
                 let violations = verify_interactive_targets(nodes, scale_ctx.min_target_logical_px);
                 if let Some(first) = violations.first() {
@@ -619,7 +624,7 @@ pub fn export_audit_matrix_with_l10n(
             }
 
             let views = extract_panel_views(&chrome, &tree_nodes, &viewport_nodes, &results_nodes);
-            let layout = compute_shell_frame_layout(tokens, scale_ctx, &chrome, &views)?;
+            let layout = compute_shell_frame_layout(tokens, scale_ctx, &chrome, &views, &status_bar_nodes)?;
             prepared.push(PreparedMatrixFrame {
                 theme_id,
                 tokens,
@@ -627,6 +632,7 @@ pub fn export_audit_matrix_with_l10n(
                 tree_nodes,
                 viewport_nodes,
                 results_nodes,
+                status_bar_nodes,
                 layout,
             });
         }
@@ -649,8 +655,16 @@ pub fn export_audit_matrix_with_l10n(
 
     for frame in prepared {
         let views = extract_panel_views(&chrome, &frame.tree_nodes, &frame.viewport_nodes, &frame.results_nodes);
-        let (canvas, captured) =
-            render_shell_frame(frame.tokens, &chrome, &views, &frame.layout, &mut viewport, scene_digest, camera_hash)?;
+        let (canvas, captured) = render_shell_frame(
+            frame.tokens,
+            &chrome,
+            &views,
+            &frame.status_bar_nodes,
+            &frame.layout,
+            &mut viewport,
+            scene_digest,
+            camera_hash,
+        )?;
 
         let scale_pct = frame.ui_scale.percent_u16();
         let frame_id = format!("{}-{scale_pct}", frame.theme_id.as_str());
@@ -723,6 +737,7 @@ fn shell_item_width(label: &str, adv: f64, min_w: f64) -> f64 {
 struct ShellChromeMessages {
     win_title: String,
     tb_title: (MessageId, String),
+    sb_title: (MessageId, String),
     tb_buttons: [(&'static str, MessageId, String); 3],
     tb_chips: [(&'static str, MessageId, String, UiStyleToken); 3],
     strip_actions: [(&'static str, MessageId, String); 5],
@@ -741,6 +756,7 @@ impl ShellChromeMessages {
     fn resolve(ui_text: &dyn UiText) -> Result<Self, ShellError> {
         let (_, win_title) = resolve_chrome_message(ui_text, "shell.window.title")?;
         let tb_title = resolve_chrome_message(ui_text, "shell.toolbar.title")?;
+        let sb_title = resolve_chrome_message(ui_text, "shell.status_bar.title")?;
         let (focus_msg_id, focus_lbl) = resolve_chrome_message(ui_text, "shell.toolbar.focus")?;
         let (lens_msg_id, lens_lbl) = resolve_chrome_message(ui_text, "shell.toolbar.dep_lens")?;
         let (save_msg_id, save_lbl) = resolve_chrome_message(ui_text, "shell.toolbar.save")?;
@@ -764,6 +780,7 @@ impl ShellChromeMessages {
         Ok(Self {
             win_title,
             tb_title,
+            sb_title,
             tb_buttons: [
                 ("shell.toolbar/focus_btn", focus_msg_id, focus_lbl),
                 ("shell.toolbar/lens_btn", lens_msg_id, lens_lbl),
@@ -892,6 +909,8 @@ struct ShellFrameLayout {
     vp_pane_h: f64,
     n_rows: usize,
     body_h: f64,
+    sb_rect: Rect2d,
+    sb_item_rects: Vec<Rect2d>,
     win_w: u32,
     win_h: u32,
 }
@@ -901,6 +920,7 @@ fn compute_shell_frame_layout(
     scale_ctx: PanelScaleContext,
     chrome: &ShellChromeMessages,
     views: &ExtractedPanelViews<'_>,
+    status_bar_nodes: &[UiNode],
 ) -> Result<ShellFrameLayout, ShellError> {
     let eff_scale = scale_ctx.effective_scale.factor();
     let scale_pct = scale_ctx.effective_scale.user_scale().percent_u16();
@@ -982,7 +1002,17 @@ fn compute_shell_frame_layout(
         .ceil()
         .max(480.0);
 
-    let win_w_f = (pad + left_w + gap + right_min_w + pad).max(pad + tb_inner_w + pad).ceil();
+    // Status-bar items flow-wrap inside the window width so floor-200 + qps-ploc stays well below
+    // the 16,777,216-pixel / 64 MiB `audit-ui` cap while rejecting hostile oversized catalogs in Pass 1.
+    let sb_widths: Vec<f64> = status_bar_nodes
+        .iter()
+        .map(|n| shell_item_width(&n.label, adv, if n.interactive { btn_h } else { 40.0 }))
+        .collect();
+    let sb_title_w = shell_item_width(&chrome.sb_title.1, adv, 40.0);
+    let max_sb_item_w = sb_widths.iter().copied().fold(sb_title_w, f64::max);
+
+    let base_win_w = (pad + left_w + gap + right_min_w + pad).max(pad + tb_inner_w + pad).ceil();
+    let win_w_f = base_win_w.max((pad * 4.0 + max_sb_item_w).ceil()).ceil();
     let right_w = win_w_f - (pad + left_w + gap) - pad;
 
     let tb_rect = Rect2d { x: pad, y: pad, w: win_w_f - pad * 2.0, h: btn_h + pad * 2.0 };
@@ -1002,7 +1032,27 @@ fn compute_shell_frame_layout(
     let right_total_h = vp_pane_h + gap + res_pane_h;
     let body_h = right_total_h.max(min_tree_h);
 
-    let win_h_f = (body_y + body_h + pad).ceil();
+    // Bottom provenance status bar (`shell.status_bar`) flow-wrapped across rows inside `win_w_f`.
+    let sb_y = body_y + body_h + gap;
+    let sb_x0 = pad * 2.0;
+    let sb_inner_w = (win_w_f - pad * 4.0).max(max_sb_item_w);
+    let mut sb_cx = sb_x0;
+    let mut sb_row = 0usize;
+    let mut sb_item_rects = Vec::with_capacity(sb_widths.len());
+    for &w in &sb_widths {
+        if sb_cx > sb_x0 && sb_cx + w > sb_x0 + sb_inner_w {
+            sb_row += 1;
+            sb_cx = sb_x0;
+        }
+        let y = sb_y + pad + (sb_row as f64) * (btn_h + gap);
+        sb_item_rects.push(Rect2d { x: sb_cx, y, w, h: btn_h });
+        sb_cx += w + gap;
+    }
+    let sb_rows = if sb_item_rects.is_empty() { 1 } else { sb_row + 1 };
+    let sb_rows_h = (sb_rows as f64) * btn_h + ((sb_rows.saturating_sub(1)) as f64) * gap;
+    let sb_rect = Rect2d { x: pad, y: sb_y, w: win_w_f - pad * 2.0, h: pad * 2.0 + sb_rows_h };
+
+    let win_h_f = (sb_rect.y + sb_rect.h + pad).ceil();
     let (win_w, win_h) = validate_canvas_dims(win_w_f, win_h_f, "shell frame canvas")?;
 
     Ok(ShellFrameLayout {
@@ -1029,6 +1079,8 @@ fn compute_shell_frame_layout(
         vp_pane_h,
         n_rows,
         body_h,
+        sb_rect,
+        sb_item_rects,
         win_w,
         win_h,
     })
@@ -1039,12 +1091,13 @@ fn render_shell_frame(
     tokens: &ThemeTokens,
     chrome: &ShellChromeMessages,
     views: &ExtractedPanelViews<'_>,
+    status_bar_nodes: &[UiNode],
     layout: &ShellFrameLayout,
     viewport: &mut crate::viewport::FidRenderViewport,
     scene_digest: [u8; 32],
     camera_hash: u64,
 ) -> Result<(RgbaCanvas, CapturedFrame), ShellError> {
-    let &ShellFrameLayout {
+    let ShellFrameLayout {
         scale_pct,
         kiosk,
         font_px,
@@ -1068,9 +1121,66 @@ fn render_shell_frame(
         vp_pane_h,
         n_rows,
         body_h,
+        sb_rect,
+        sb_item_rects,
         win_w,
         win_h,
     } = layout;
+    let (
+        scale_pct,
+        kiosk,
+        font_px,
+        adv,
+        glyph_h,
+        btn_h,
+        pad,
+        gap,
+        row_h,
+        hdr_h,
+        left_w,
+        right_w,
+        col0_w,
+        col1_w,
+        max_int_chars,
+        fit_btn_w,
+        hud_w,
+        tb_rect,
+        body_y,
+        vp_canvas_h,
+        vp_pane_h,
+        n_rows,
+        body_h,
+        sb_rect,
+        win_w,
+        win_h,
+    ) = (
+        *scale_pct,
+        *kiosk,
+        *font_px,
+        *adv,
+        *glyph_h,
+        *btn_h,
+        *pad,
+        *gap,
+        *row_h,
+        *hdr_h,
+        *left_w,
+        *right_w,
+        *col0_w,
+        *col1_w,
+        *max_int_chars,
+        *fit_btn_w,
+        *hud_w,
+        *tb_rect,
+        *body_y,
+        *vp_canvas_h,
+        *vp_pane_h,
+        *n_rows,
+        *body_h,
+        *sb_rect,
+        *win_w,
+        *win_h,
+    );
 
     validate_canvas_u32_dims(win_w, win_h, "shell frame canvas", false)?;
 
@@ -1078,6 +1188,8 @@ fn render_shell_frame(
     let win_title = chrome.win_title.as_str();
     let tb_msg_id = chrome.tb_title.0.clone();
     let tb_title = chrome.tb_title.1.as_str();
+    let sb_msg_id = chrome.sb_title.0.clone();
+    let sb_title = chrome.sb_title.1.as_str();
     let hud_msg_id = chrome.hud.0.clone();
     let hud_lbl = chrome.hud.1.as_str();
     let tree_title_id = chrome.tree_title.0.clone();
@@ -1109,7 +1221,7 @@ fn render_shell_frame(
     let mut ax = AxTreeBuilder::with_capacity(
         win_title,
         AxBounds::from_sanitized(0.0, 0.0, f64::from(win_w), f64::from(win_h)),
-        48,
+        64,
     );
     ax.set_root_detail(&format!("theme={} scale={scale_pct}%", tokens.id.as_str()));
     let root_id = ax.root_id().clone();
@@ -1700,6 +1812,59 @@ fn render_shell_frame(
             Some(AxPositionMeta { row_index: Some(ridx as u32), column_index: Some(1), ..AxPositionMeta::default() });
         let _ = ax.add_node(&tbl_ax_id, cell_spec)?;
         ry += row_h + gap;
+    }
+
+    // 5. Bottom Provenance Status Bar (`shell.status_bar`, `VIZ.SHELL.DOCK.STATBAR`)
+    canvas.fill_rect(sb_rect, tb_style.bg);
+    if let Some(b) = tb_style.border {
+        canvas.stroke_rect(sb_rect, b);
+    }
+    cap.boxes.insert(
+        STATBAR_CHROME_ID.to_string(),
+        ExportedLayoutBox {
+            id: STATBAR_CHROME_ID.to_string(),
+            parent_id: None,
+            rect: sb_rect,
+            text_bounds: None,
+            interactive: false,
+            kiosk_mode: kiosk,
+            decimal_column: None,
+        },
+    );
+    let mut sb_spec = AxNodeSpec::new(STATBAR_CHROME_ID, AxRole::Region, sb_title);
+    sb_spec.bounds = rect_to_ax_bounds(sb_rect);
+    sb_spec.state.detail = Some("visible".to_string());
+    sb_spec.attrs.message_id = Some(sb_msg_id);
+    let sb_ax_id = ax.add_node(&root_id, sb_spec)?;
+
+    for (node, &rect) in status_bar_nodes.iter().zip(sb_item_rects.iter()) {
+        draw_labeled_box(
+            &mut canvas,
+            &mut cap,
+            &node.widget_id,
+            Some(STATBAR_CHROME_ID),
+            rect,
+            &node.label,
+            node.fg,
+            node.bg,
+            node.border,
+            node.interactive,
+            None,
+            None,
+        );
+        let role = node.ax.role_override.unwrap_or_else(|| AxRole::from_ui_role(node.role));
+        let mut nspec = AxNodeSpec::new(node.widget_id.clone(), role, node.label.clone());
+        nspec.bounds = rect_to_ax_bounds(rect);
+        nspec.value = node.ax.value.clone();
+        nspec.state.interactive = node.interactive;
+        nspec.state.keyboard_focusable = node.keyboard_focusable;
+        nspec.state.live = node.ax.live;
+        nspec.state.detail = Some(node.state_summary.clone());
+        nspec.actions = node.ax.actions.clone();
+        nspec.attrs.command = node.ax.command.clone();
+        nspec.attrs.description = node.ax.description.clone();
+        nspec.attrs.message_id = node.ax.message_id.clone();
+        let _ = ax.add_node(&sb_ax_id, nspec)?;
     }
 
     let ax_tree = ax.finish(None, None)?;
@@ -2844,8 +3009,11 @@ mod tests {
         let viewport_id = PanelId::parse(DEMO_PANEL_VIEWPORT)?;
         let results_id = PanelId::parse(DEMO_PANEL_RESULTS)?;
 
+        let audit_bar = StatusBar::sample_audit_bar();
         let payload = format!("{}{{count}}", "{".repeat(65_536));
-        for hostile_key in ["panel.viz.tree.title", "shell.toolbar.save"] {
+        for hostile_key in
+            ["panel.viz.tree.title", "shell.toolbar.save", "shell.status_bar.title", "shell.status_bar.kernel"]
+        {
             let mut catalogs = crate::theme::l10n::CatalogSet::load_dir(&repo_root.join("fixtures/viz/l10n"))?;
             let json = format!(
                 r#"{{"format":"fid-i18n-catalog@1","version":1,"locale":"en","messages":{{"{hostile_key}":"{payload}"}}}}"#
@@ -2861,10 +3029,11 @@ mod tests {
             let tree_nodes = host.render_panel_with_l10n(&tree_id, scale_ctx, Arc::clone(&ui_text))?;
             let viewport_nodes = host.render_panel_with_l10n(&viewport_id, scale_ctx, Arc::clone(&ui_text))?;
             let results_nodes = host.render_panel_with_l10n(&results_id, scale_ctx, Arc::clone(&ui_text))?;
+            let status_bar_nodes = audit_bar.render_chrome_nodes(scale_ctx, Arc::clone(&ui_text))?;
             let chrome = ShellChromeMessages::resolve(ui_text.as_ref())?;
             let views = extract_panel_views(&chrome, &tree_nodes, &viewport_nodes, &results_nodes);
 
-            let res = compute_shell_frame_layout(light, scale_ctx, &chrome, &views);
+            let res = compute_shell_frame_layout(light, scale_ctx, &chrome, &views, &status_bar_nodes);
             match res {
                 Err(ShellError::Data(msg)) => {
                     assert!(

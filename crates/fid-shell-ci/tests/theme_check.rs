@@ -714,3 +714,69 @@ fn command_form_passes_theme_check_all_themes_states_and_densities() {
         }
     }
 }
+
+#[test]
+fn status_bar_passes_theme_check_all_themes_states_and_densities() {
+    use fid_shell::{
+        CapabilityTier, DisplayUnits, PointRasterPath, PrimitiveCounts, RecIndicator, RenderBackend, RenderInfo,
+        StatusBar, TransparencyPath,
+    };
+    use fid_types::Digest;
+    use std::sync::{Arc, Mutex};
+
+    // 1. Populated status bar with all 3 interactive digest-copy buttons, reduced LOD marker, and active recording.
+    let mut populated = StatusBar::new();
+    let _ = populated.apply_kernel_digest(Some(Digest::from_bytes([0x1a; 32])));
+    let _ = populated.apply_manifest_digest(Some(Digest::from_bytes([0x2b; 32])));
+    let _ = populated.apply_journal_head(Some(Digest::from_bytes([0x3c; 32])));
+    let _ = populated.apply_display_units(Some(DisplayUnits::metric_default()));
+    let info = RenderInfo {
+        tier: CapabilityTier::T0,
+        backend: RenderBackend::Vulkan,
+        adapter: "Reference Vulkan GPU".to_string(),
+        driver: "Mesa 25.0".to_string(),
+        point_raster: PointRasterPath::Compute64,
+        transparency: TransparencyPath::Wboit,
+        frame_budget_ms: 16,
+        mem_budget_bytes: 512 * 1024 * 1024,
+        points: PrimitiveCounts { displayed: 96_000, total: 1_000_000 },
+        triangles: PrimitiveCounts { displayed: 12, total: 12 },
+    };
+    let _ = populated.apply_render_info(&info, 0);
+    let _ = populated.apply_recording(RecIndicator::active("rec-theme-01", 83, false));
+    let _ = populated.acknowledge_recording_announcement();
+
+    // 2. Unavailable sources state (`RendererNotReady` / unset sources).
+    let unavailable = StatusBar::new();
+
+    // 3. Hidden bar while recording active -> floating recording chip only (`AC-3`).
+    let mut floating_rec = StatusBar::new();
+    let _ = floating_rec.apply_recording(RecIndicator::active("rec-float-01", 42, true));
+    let _ = floating_rec.acknowledge_recording_announcement();
+    assert!(!floating_rec.request_hide());
+
+    for density in [DensityMode::Comfortable, DensityMode::Compact] {
+        let themes = load_pkg_ok_themes(density);
+        let config = ThemeCheckConfig { density, ..ThemeCheckConfig::default() };
+
+        for (label, bar) in [
+            ("statbar-populated", populated.clone()),
+            ("statbar-unavailable", unavailable.clone()),
+            ("statbar-floating-rec", floating_rec.clone()),
+        ] {
+            let mut host = DockHost::new(1);
+            host.register(StatusBar::panel_decl(Arc::new(Mutex::new(bar))).expect("statbar panel_decl"))
+                .expect("register status bar panel");
+            let report =
+                run_theme_check_with_host(&mut host, &themes, label, &config).expect("run theme_check on StatusBar");
+            assert!(
+                report.passed,
+                "expected StatusBar ({label}, {density:?}) to pass all 4 themes x 4 states with 0 findings:\n{}",
+                report.format_human()
+            );
+            assert_eq!(report.summary.themes_checked, 4);
+            assert_eq!(report.summary.states_checked, 4);
+            assert_eq!(report.summary.panels_checked, 1);
+        }
+    }
+}

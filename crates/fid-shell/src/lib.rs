@@ -62,8 +62,14 @@ pub use a11y::{
 };
 pub use bus::ShellBus;
 pub use dock::{
-    demo_panel_metas, DialogSpec, DockHost, DockTree, FloatingWindow, MenuEntry, PanelHost, RedockMode, SplitAxis,
-    WindowId, WindowRect, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT,
+    clipboard_digest, demo_panel_metas, is_unattested_kernel_digest, short_digest, wire_digest, AngleStyle,
+    CapabilityTier, ClipboardSink, DialogSpec, DisplayUnits, DockHost, DockTree, FloatingWindow, JournalHeadEvent,
+    MemoryClipboard, MenuEntry, PanelHost, PointRasterPath, PrimitiveCountSnapshot, PrimitiveCounts, RecIndicator,
+    RecordingAnnouncement, RedockMode, RenderBackend, RenderInfo, RenderSourceDetail, SplitAxis, StatbarField,
+    StatusBar, StatusBarLayoutMode, StatusBarVisibility, StatusModel, TransparencyPath, WindowId, WindowRect,
+    COUNTS_REFRESH_INTERVAL_MS, DEMO_PANEL_RESULTS, DEMO_PANEL_TREE, DEMO_PANEL_VIEWPORT, MAX_CLIPBOARD_HISTORY,
+    NO_KERNEL_MANIFEST_HEX, RECORDING_CHIP_MIN_LOGICAL_PX, REGISTRY_SHOW_MANIFEST_CMD, SHORT_DIGEST_HEX_LEN,
+    STATBAR_CHROME_ID, STATBAR_PANEL_ID, VIEW_GET_RENDER_INFO_CMD,
 };
 pub use error::{AxTreeError, DockError, FormError, KeymapError, L10nError, PaletteError, ShellError, ThemeTokenError};
 pub use export::{

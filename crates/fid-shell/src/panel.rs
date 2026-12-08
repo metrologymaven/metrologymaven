@@ -934,6 +934,57 @@ impl PanelUi {
         });
     }
 
+    /// Emits a keyboard-focusable described action button carrying optional registry [`CommandId`],
+    /// `value`, and accessible `description` (`REQ-VIZ.SHELL.DOCK.STATBAR-003`), enforcing the
+    /// active theme's minimum interactive target size (`REQ-VIZ.SHELL.THEME.SCALE-002`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_button_described(
+        &mut self,
+        key: &str,
+        label: impl Into<UiLabel>,
+        command: Option<CommandId>,
+        value: Option<&str>,
+        description: Option<&str>,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+        state: &str,
+    ) {
+        let (clean, label_msg_id) = self.resolve_label(label.into());
+        let clean_value = value.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let nominal = self.nominal_interactive_row_size(&clean);
+        let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
+        let mut actions = BTreeSet::new();
+        actions.insert(AxAction::Click);
+        actions.insert(AxAction::Focus);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Button,
+            label: clean,
+            interactive: true,
+            keyboard_focusable: true,
+            state_summary: non_empty_state(state, "enabled"),
+            fg,
+            bg,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                command,
+                description: clean_description,
+                message_id: label_msg_id,
+                role_override: Some(AxRole::Button),
+                value: clean_value,
+                actions,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
     /// Emits a read-only `value_of_record` node carrying mandatory `basis` and `entity_id`
     /// (`REQ-VIZ.SHELL.A11Y.AXTREE-005`, `REQ-VIZ.SHELL.THEME.L10N-002`), displaying the kernel-formatted
     /// [`KernelFormattedValue`] verbatim without locale decimal replacement or re-rounding.
@@ -1164,6 +1215,68 @@ impl PanelUi {
                 message_id: message_id.or(label_msg_id),
                 reason_code: reason_code.map(String::from),
                 role_override: Some(AxRole::StatusChip),
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a metrology `status_chip` with optional non-color glyph prefix, localized label,
+    /// `value`, accessible `description`, [`LiveRegion`] policy, and optional minimum logical
+    /// height floor (scaling up with UI scale and never shrinking below the floor or active theme
+    /// target floor, `REQ-VIZ.SHELL.DOCK.STATBAR-002`, `REQ-003`, `REQ-005`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_status_chip_described(
+        &mut self,
+        key: &str,
+        glyph: &str,
+        text: impl Into<UiLabel>,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+        value: Option<&str>,
+        description: Option<&str>,
+        live: LiveRegion,
+        min_logical_height_px: Option<f64>,
+        state: &str,
+    ) {
+        let (clean_text, label_msg_id) = self.resolve_label(text.into());
+        let clean_glyph = sanitize_untrusted_text(glyph);
+        let combined =
+            if clean_glyph.trim().is_empty() { clean_text.clone() } else { format!("{clean_glyph} {clean_text}") };
+        let clean_value = value.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let clean_description = description.map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty());
+        let base_h = (self.scale_ctx.body_font_size_px + 6.0).max(16.0);
+        let intrinsic = crate::theme::LogicalSize::new(self.text_intrinsic_width(&combined), base_h);
+        let (logical_size, physical_size) = match min_logical_height_px {
+            Some(floor_h) => {
+                let floor = crate::theme::sanitize_non_negative_px(floor_h).max(self.scale_ctx.min_target_logical_px);
+                self.scale_ctx.effective_scale.enforce_interactive_physical_size(intrinsic, floor)
+            }
+            None => self.scale_ctx.scale_non_interactive_size(intrinsic),
+        };
+        let state_summary =
+            if state.trim().is_empty() { format!("status={clean_text}") } else { non_empty_state(state, "status") };
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Status,
+            label: combined,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary,
+            fg,
+            bg,
+            border: Some(UiStyleToken::BorderStrong),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                description: clean_description,
+                message_id: label_msg_id,
+                role_override: Some(AxRole::StatusChip),
+                value: clean_value,
+                live,
                 ..AxMeta::default()
             },
             children: Vec::new(),

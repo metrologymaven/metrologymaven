@@ -19,10 +19,13 @@ pub mod theme;
 
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
+use fid_bus::principal::Principal;
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_registry::manifest::{show_manifest, Audience, ManifestError, ManifestInForce, ShowParams};
 use fid_registry::{CommandDef, DefError};
 use fid_render::frame::graph::{Backend, FrameGraph};
 use fid_render::frame::tier::{CapabilityTier, PointRasterPath, RenderInfo, TierError, TransparencyPath};
+use fid_types::PrincipalKind;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -257,6 +260,94 @@ impl Handler for GetRenderInfoHandler {
     fn run(&self, _state: &dyn StateView, params: &ValidParams, _ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         let _ = run_get_render_info(self.source.as_ref(), params.value()).map_err(HandlerError::from)?;
         Ok(Vec::new())
+    }
+
+    fn run_with_result(
+        &self,
+        _state: &dyn StateView,
+        params: &ValidParams,
+        _ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        let result = run_get_render_info(self.source.as_ref(), params.value()).map_err(HandlerError::from)?;
+        Ok((Vec::new(), Some(result)))
+    }
+}
+
+/// Derives `CORE.REG.MAN` / `D-035` [`Audience`] strictly from the bus-derived [`Principal`].
+///
+/// Any `agent` principal (directly or via `on_behalf_of`) receives [`Audience::Agent`] so commands
+/// with `mcp_projection == never` never leak; all non-agent principals receive [`Audience::Person`].
+pub fn audience_for_principal(principal: &Principal) -> Audience {
+    let is_agent = |kind: PrincipalKind| match kind {
+        PrincipalKind::Agent => true,
+        PrincipalKind::Human
+        | PrincipalKind::Script
+        | PrincipalKind::Service
+        | PrincipalKind::Device
+        | PrincipalKind::System => false,
+    };
+    if is_agent(principal.kind()) || principal.on_behalf_of().is_some_and(|p| is_agent(p.kind)) {
+        Audience::Agent
+    } else {
+        Audience::Person
+    }
+}
+
+fn manifest_error_to_bus(err: &ManifestError) -> BusError {
+    match err {
+        ManifestError::BadParams(_)
+        | ManifestError::Invalid(_)
+        | ManifestError::TooLarge(_)
+        | ManifestError::TooManyCommands(_)
+        | ManifestError::DeclarationsInvalid(_) => {
+            BusError::Validation(ValidationReason::Schema, Detail::new(&err.to_string()))
+        }
+        ManifestError::UnknownCommand => {
+            BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("unknown_command"))
+        }
+        ManifestError::Catalogue(_) | ManifestError::Canonical(_) => {
+            BusError::Internal(InternalReason::HandlerFailed, Detail::new(&err.to_string()))
+        }
+    }
+}
+
+/// Bus [`Handler`] for `registry.show_manifest@1` (`CORE.REG.MAN`, `VIZ.SHELL.DOCK.STATBAR`, `R0`).
+///
+/// Wraps [`fid_registry::manifest::show_manifest`], deriving [`Audience::Person`] vs
+/// [`Audience::Agent`] strictly from [`HandlerCtx::principal`] (`D-035`) and emitting zero events.
+pub struct ShowManifestHandler {
+    manifest: Arc<ManifestInForce>,
+}
+
+impl ShowManifestHandler {
+    /// Creates a [`ShowManifestHandler`] backed by `manifest`.
+    pub fn new(manifest: Arc<ManifestInForce>) -> ShowManifestHandler {
+        ShowManifestHandler { manifest }
+    }
+
+    fn execute(&self, params: &ValidParams, ctx: &HandlerCtx) -> Result<CValue, HandlerError> {
+        let show_params =
+            ShowParams::from_value(params.value()).map_err(|e| HandlerError::from(manifest_error_to_bus(&e)))?;
+        let audience = audience_for_principal(ctx.principal());
+        show_manifest(self.manifest.as_ref(), audience, &show_params)
+            .map_err(|e| HandlerError::from(manifest_error_to_bus(&e)))
+    }
+}
+
+impl Handler for ShowManifestHandler {
+    fn run(&self, _state: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        let _ = self.execute(params, ctx)?;
+        Ok(Vec::new())
+    }
+
+    fn run_with_result(
+        &self,
+        _state: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        let result = self.execute(params, ctx)?;
+        Ok((Vec::new(), Some(result)))
     }
 }
 
