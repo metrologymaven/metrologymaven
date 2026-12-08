@@ -210,6 +210,12 @@ pub enum L10nError {
     NotCanonical(String),
     /// Kernel value-of-record string failed canonical format or C6 validation.
     InvalidKernelValue(String),
+    /// Input numeric string was ambiguous for the active locale (`REQ-I18N.LOCALE-005`).
+    AmbiguousNumber(String),
+    /// Input numeric string violated decimal syntax.
+    InvalidNumber(String),
+    /// Input numeric string exceeded `CORE.BUS.UNIT` byte, significant-digit, or exponent bounds.
+    NumberOutOfRange(String),
     /// Script font fallback chain JSON was missing, symlinked, oversized, or malformed.
     InvalidScriptFonts { source: String, detail: String },
     /// `viz.shell.language` setting validation or bus exchange failed.
@@ -225,6 +231,9 @@ impl L10nError {
             Self::InvalidLocaleRules(_) => "InvalidLocaleRules",
             Self::NotCanonical(_) => "NotCanonical",
             Self::InvalidKernelValue(_) => "InvalidKernelValue",
+            Self::AmbiguousNumber(_) => "locale.ambiguous_number",
+            Self::InvalidNumber(_) => "locale.invalid_number",
+            Self::NumberOutOfRange(_) => "locale.number_out_of_range",
             Self::InvalidScriptFonts { .. } => "InvalidScriptFonts",
             Self::SettingError(_) => "SettingError",
         }
@@ -239,6 +248,9 @@ impl fmt::Display for L10nError {
             Self::InvalidLocaleRules(field) => write!(f, "InvalidLocaleRules: {field}"),
             Self::NotCanonical(msg) => write!(f, "NotCanonical: {msg}"),
             Self::InvalidKernelValue(msg) => write!(f, "InvalidKernelValue: {msg}"),
+            Self::AmbiguousNumber(msg) => write!(f, "locale.ambiguous_number: {msg}"),
+            Self::InvalidNumber(msg) => write!(f, "locale.invalid_number: {msg}"),
+            Self::NumberOutOfRange(msg) => write!(f, "locale.number_out_of_range: {msg}"),
             Self::InvalidScriptFonts { source, detail } => write!(f, "InvalidScriptFonts ({source}): {detail}"),
             Self::SettingError(msg) => write!(f, "SettingError: {msg}"),
         }
@@ -295,6 +307,92 @@ impl fmt::Display for PaletteError {
 
 impl std::error::Error for PaletteError {}
 
+/// Typed errors returned by [`crate::palette::forms`] (`VIZ.SHELL.PALETTE.FORMS`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormError {
+    /// Command parameter schema was malformed or violated JSON Schema 2020-12 / `CORE.REG.DEF.SCHEMA` structure.
+    InvalidSchema(String),
+    /// Schema used a construct unsupported by the form generator (`REQ-VIZ.SHELL.PALETTE.FORMS-003`).
+    UnsupportedConstruct { pointer: String, construct: String, reason: String },
+    /// Submitted or selected unit did not belong to the field's declared `x-quantity` kind (`REQ-001`, `AC-4`).
+    UnitKindMismatch { path: String, quantity_kind: String, unit: String, allowed_units: Vec<String> },
+    /// Schema exceeded `MAX_SCHEMA_BYTES` (`1 MiB`).
+    SchemaTooLarge { bytes: usize, limit: usize },
+    /// Schema nesting exceeded `MAX_SCHEMA_DEPTH` (`64`).
+    DepthExceeded { limit: usize },
+    /// Compiled form exceeded `MAX_FORM_FIELDS` (`4_096`).
+    MaxFieldsExceeded { limit: usize },
+    /// Local `$ref` cycle detected while walking schema.
+    CyclicRef { pointer: String },
+    /// Local `$ref` could not be resolved inside the schema document.
+    UnresolvedRef { pointer: String },
+    /// Quantity catalogue (`fid-quantity-catalogue/1` or `fid-quantity-kinds/1`) failed validation.
+    InvalidCatalogue(String),
+    /// Caller addressed a parameter path that does not exist in the form.
+    UnknownField(String),
+    /// Form mutation or array/map operation was invalid for the target field kind.
+    InvalidOperation(String),
+    /// Registry manifest failed canonical validation during form completeness auditing.
+    ManifestInvalid(String),
+    /// Canonical JSON serialization failed.
+    Serialization(String),
+}
+
+impl FormError {
+    /// Stable machine-readable error code (`VIZ.SHELL.PALETTE.FORMS`).
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidSchema(_) => "InvalidSchema",
+            Self::UnsupportedConstruct { .. } => "UnsupportedConstruct",
+            Self::UnitKindMismatch { .. } => "UnitKindMismatch",
+            Self::SchemaTooLarge { .. } => "SchemaTooLarge",
+            Self::DepthExceeded { .. } => "DepthExceeded",
+            Self::MaxFieldsExceeded { .. } => "MaxFieldsExceeded",
+            Self::CyclicRef { .. } => "CyclicRef",
+            Self::UnresolvedRef { .. } => "UnresolvedRef",
+            Self::InvalidCatalogue(_) => "InvalidCatalogue",
+            Self::UnknownField(_) => "UnknownField",
+            Self::InvalidOperation(_) => "InvalidOperation",
+            Self::ManifestInvalid(_) => "ManifestInvalid",
+            Self::Serialization(_) => "Serialization",
+        }
+    }
+}
+
+impl fmt::Display for FormError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSchema(msg) => write!(f, "InvalidSchema: {msg}"),
+            Self::UnsupportedConstruct { pointer, construct, reason } => {
+                write!(f, "UnsupportedConstruct at {pointer:?} ({construct}): {reason}")
+            }
+            Self::UnitKindMismatch { path, quantity_kind, unit, allowed_units } => write!(
+                f,
+                "UnitKindMismatch at {path:?}: unit {unit:?} is not valid for {quantity_kind} (allowed: {})",
+                allowed_units.join(", ")
+            ),
+            Self::SchemaTooLarge { bytes, limit } => {
+                write!(f, "SchemaTooLarge: schema {bytes} bytes exceeds limit {limit}")
+            }
+            Self::DepthExceeded { limit } => {
+                write!(f, "DepthExceeded: schema nesting exceeded depth limit {limit}")
+            }
+            Self::MaxFieldsExceeded { limit } => {
+                write!(f, "MaxFieldsExceeded: form field count exceeded limit {limit}")
+            }
+            Self::CyclicRef { pointer } => write!(f, "CyclicRef: cyclic $ref at {pointer:?}"),
+            Self::UnresolvedRef { pointer } => write!(f, "UnresolvedRef: unresolved $ref {pointer:?}"),
+            Self::InvalidCatalogue(msg) => write!(f, "InvalidCatalogue: {msg}"),
+            Self::UnknownField(path) => write!(f, "UnknownField: parameter path {path:?} does not exist"),
+            Self::InvalidOperation(msg) => write!(f, "InvalidOperation: {msg}"),
+            Self::ManifestInvalid(msg) => write!(f, "ManifestInvalid: {msg}"),
+            Self::Serialization(msg) => write!(f, "Serialization: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for FormError {}
+
 /// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
@@ -308,6 +406,8 @@ pub enum ShellError {
     A11y(AxTreeError),
     /// Command palette manifest, recency, or execution failure.
     Palette(PaletteError),
+    /// Schema-generated command argument form failure.
+    Form(FormError),
     /// Strict GPU initialization found no `wgpu` adapter.
     NoAdapter(String),
     /// Viewport size, `FrameGraph`, or offscreen target contract violation.
@@ -331,6 +431,7 @@ impl ShellError {
             Self::L10n(e) => e.code(),
             Self::A11y(e) => e.code(),
             Self::Palette(e) => e.code(),
+            Self::Form(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
             Self::QueryMutated { .. } => "QueryMutated",
@@ -349,6 +450,7 @@ impl fmt::Display for ShellError {
             Self::L10n(e) => write!(f, "{e}"),
             Self::A11y(e) => write!(f, "{e}"),
             Self::Palette(e) => write!(f, "{e}"),
+            Self::Form(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
             Self::QueryMutated { command, reason } => {
@@ -392,6 +494,12 @@ impl From<AxTreeError> for ShellError {
 impl From<PaletteError> for ShellError {
     fn from(value: PaletteError) -> Self {
         Self::Palette(value)
+    }
+}
+
+impl From<FormError> for ShellError {
+    fn from(value: FormError) -> Self {
+        Self::Form(value)
     }
 }
 
