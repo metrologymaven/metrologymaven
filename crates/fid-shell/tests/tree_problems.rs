@@ -1108,6 +1108,7 @@ fn lifecycle_clear_service_swap_and_error_bounds() {
     let shipped = Arc::new(FixService::shipped().expect("shipped"));
     panel.set_fix_service(shipped);
     assert!(panel.is_empty(), "swapping to valid FixService clears catalogue-load error");
+    assert!(panel.diagnostics().is_empty(), "swapping to valid FixService clears CatalogueLoad diagnostic");
 
     // Out-of-bounds activation returns typed UnknownProblem / UnknownFix errors (zero bus calls).
     let (port, _, calls) = RecordingBusPort::new(PrincipalKind::Human);
@@ -1853,4 +1854,457 @@ fn finding8_nan_and_signed_zero_ui_decimal_args_deduplicate_idempotently() {
     assert_ne!(k_a, k_b);
     assert_ne!(k_a, k_c);
     assert_eq!(panel.len(), 4);
+}
+
+// ------------------------------------------------------------------ Wave 2 Remediation Regressions
+
+fn make_wave2_numeric_form_spec() -> FormSpec {
+    let qty_mm = || {
+        CValue::Obj(BTreeMap::from([
+            ("type".to_string(), CValue::Str("number".to_string())),
+            ("x-quantity".to_string(), CValue::Str("length".to_string())),
+            ("x-unit".to_string(), CValue::Str("mm".to_string())),
+        ]))
+    };
+    let num_schema = || CValue::Obj(BTreeMap::from([("type".to_string(), CValue::Str("number".to_string()))]));
+    let int_schema = || CValue::Obj(BTreeMap::from([("type".to_string(), CValue::Str("integer".to_string()))]));
+
+    let schema = CValue::Obj(BTreeMap::from([
+        ("type".to_string(), CValue::Str("object".to_string())),
+        (
+            "properties".to_string(),
+            CValue::Obj(BTreeMap::from([
+                ("q_len".to_string(), qty_mm()),
+                ("n_val".to_string(), num_schema()),
+                ("n_big".to_string(), num_schema()),
+                ("s_int".to_string(), int_schema()),
+                (
+                    "q_arr".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        ("items".to_string(), qty_mm()),
+                    ])),
+                ),
+                (
+                    "n_arr".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        ("items".to_string(), num_schema()),
+                    ])),
+                ),
+                (
+                    "a_int".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        ("items".to_string(), int_schema()),
+                    ])),
+                ),
+                (
+                    "tup".to_string(),
+                    CValue::Obj(BTreeMap::from([
+                        ("type".to_string(), CValue::Str("array".to_string())),
+                        ("prefixItems".to_string(), CValue::Arr(vec![qty_mm(), int_schema()])),
+                    ])),
+                ),
+            ])),
+        ),
+    ]));
+
+    let def = PaletteCommandDef {
+        command: CommandId::parse("decide.wave2_numeric@1").expect("cmd"),
+        namespace: "decide".to_string(),
+        title_id: MessageId::parse("fix.decide.rule_missing.bind_rule").expect("msg"),
+        fallback_title: "Wave 2 Numeric".to_string(),
+        description: "Wave 2 locale and integer rollback test".to_string(),
+        class: SideEffect::W1,
+        human_only: false,
+        undo: "journal".to_string(),
+        exposure: vec!["gui".to_string()],
+        lifecycle_state: "active".to_string(),
+        replaced_by: None,
+        preconditions: Vec::new(),
+        params_schema: schema,
+        required_params: Vec::new(),
+        requires_form: false,
+        synonyms: Vec::new(),
+        aliases: Vec::new(),
+        definition_digest: Digest::from_bytes([0x71; 32]),
+    };
+    FormSpec::from_command_def(&def, &QuantityCatalog::geo_frame()).expect("compile wave2 numeric FormSpec")
+}
+
+#[test]
+fn wave2_bug1_prefill_command_form_locale_safe_across_all_four_locales_and_arrays() {
+    let spec = make_wave2_numeric_form_spec();
+
+    // 1. Scalar Quantity + Number values (including 3-decimal `.005` / `.000` / `.345` German
+    //    thousands-separator hazard and `.5` / `.25` AmbiguousNumber hazard) via BOTH CValue::Num
+    //    and CValue::Str across ALL 4 shipped locales (`en`, `de`, `ja`, `qps-ploc`) MUST submit
+    //    byte-identical canonical payloads onto ShellBus (ZERO 1,000x corruption!).
+    let scalar_cases: Vec<(&str, CValue, &str, CValue, f64)> = vec![
+        ("num_0.005", CValue::Num(0.005), "0.005", CValue::Num(0.005), 0.005),
+        ("str_0.005", CValue::Str("0.005".to_string()), "0.005", CValue::Str("0.005".to_string()), 0.005),
+        ("str_1.000", CValue::Str("1.000".to_string()), "1.000", CValue::Str("1.000".to_string()), 1.0),
+        ("num_12.345", CValue::Num(12.345), "12.345", CValue::Num(12.345), 12.345),
+        ("str_12.345", CValue::Str("12.345".to_string()), "12.345", CValue::Str("12.345".to_string()), 12.345),
+        ("num_12.5", CValue::Num(12.5), "12.5", CValue::Num(12.5), 12.5),
+        ("str_12.5", CValue::Str("12.5".to_string()), "12.5", CValue::Str("12.5".to_string()), 12.5),
+        ("num_1.25", CValue::Num(1.25), "1.25", CValue::Num(1.25), 1.25),
+        ("str_1.25", CValue::Str("1.25".to_string()), "1.25", CValue::Str("1.25".to_string()), 1.25),
+        ("neg_zero", CValue::Num(-0.0), "0", CValue::Num(-0.0), 0.0),
+        ("sci_1e-5_num", CValue::Num(1e-5), "0.00001", CValue::Num(1e-5), 1e-5),
+        ("sci_1e-5_str", CValue::Str("1e-5".to_string()), "1e-5", CValue::Str("1e-5".to_string()), 1e-5),
+        ("sci_1e-7_num", CValue::Num(1e-7), "1e-7", CValue::Num(1e-7), 1e-7),
+    ];
+
+    for (label, q_in, expected_q_str, n_in, expected_n_f64) in scalar_cases {
+        let mut baseline_bytes: Option<Vec<u8>> = None;
+        for locale in ["en", "de", "ja", "qps-ploc"] {
+            let ui_text = load_locale_ui_text(locale);
+            let mut form = CommandForm::new(spec.clone(), QuantityCatalog::geo_frame());
+            let args = BTreeMap::from([
+                ("q_len".to_string(), q_in.clone()),
+                ("n_val".to_string(), n_in.clone()),
+                ("n_big".to_string(), CValue::Num(f64::MAX)),
+                (
+                    "q_arr".to_string(),
+                    CValue::Arr(vec![CValue::Num(0.005), CValue::Str("1.000".to_string()), CValue::Num(12.345)]),
+                ),
+                (
+                    "n_arr".to_string(),
+                    CValue::Arr(vec![CValue::Num(12.5), CValue::Str("1.25".to_string()), CValue::Num(f64::MAX)]),
+                ),
+                ("tup".to_string(), CValue::Arr(vec![CValue::Num(0.005), CValue::I64(12_345)])),
+            ]);
+            let applied = prefill_command_form(&mut form, &args);
+            assert_eq!(applied, vec!["n_arr", "n_big", "n_val", "q_arr", "q_len", "tup"], "{label}/{locale}");
+
+            let (port, recorded, calls) = RecordingBusPort::new(PrincipalKind::Human);
+            let mut bus = ShellBus::new(Box::new(port));
+            let outcome = form.submit(&mut bus, ui_text.as_ref(), None, None);
+            assert!(
+                matches!(outcome, fid_shell::FormSubmitOutcome::Submitted(_)),
+                "{label}/{locale}: expected Submitted, got {outcome:?}"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "{label}/{locale}: must submit once");
+            let submitted = recorded.lock().expect("lock")[0].1.clone();
+            let CValue::Obj(ref obj) = submitted else {
+                panic!("{label}/{locale}: expected object payload");
+            };
+            assert_eq!(
+                obj.get("q_len"),
+                Some(&CValue::Obj(BTreeMap::from([
+                    ("unit".to_string(), CValue::Str("mm".to_string())),
+                    ("value".to_string(), CValue::Str(expected_q_str.to_string())),
+                ]))),
+                "{label}/{locale}: q_len magnitude corrupted"
+            );
+            assert_eq!(obj.get("n_val"), Some(&CValue::Num(expected_n_f64)), "{label}/{locale}: n_val mismatch");
+            assert_eq!(obj.get("n_big"), Some(&CValue::Num(f64::MAX)), "{label}/{locale}: f64::MAX mismatch");
+            assert_eq!(
+                obj.get("q_arr"),
+                Some(&CValue::Arr(vec![
+                    CValue::Obj(BTreeMap::from([
+                        ("unit".to_string(), CValue::Str("mm".to_string())),
+                        ("value".to_string(), CValue::Str("0.005".to_string())),
+                    ])),
+                    CValue::Obj(BTreeMap::from([
+                        ("unit".to_string(), CValue::Str("mm".to_string())),
+                        ("value".to_string(), CValue::Str("1.000".to_string())),
+                    ])),
+                    CValue::Obj(BTreeMap::from([
+                        ("unit".to_string(), CValue::Str("mm".to_string())),
+                        ("value".to_string(), CValue::Str("12.345".to_string())),
+                    ])),
+                ])),
+                "{label}/{locale}: q_arr corrupted"
+            );
+            assert_eq!(
+                obj.get("n_arr"),
+                Some(&CValue::Arr(vec![CValue::Num(12.5), CValue::Num(1.25), CValue::Num(f64::MAX)])),
+                "{label}/{locale}: n_arr corrupted"
+            );
+            assert_eq!(
+                obj.get("tup"),
+                Some(&CValue::Arr(vec![
+                    CValue::Obj(BTreeMap::from([
+                        ("unit".to_string(), CValue::Str("mm".to_string())),
+                        ("value".to_string(), CValue::Str("0.005".to_string())),
+                    ])),
+                    CValue::Num(12_345.0),
+                ])),
+                "{label}/{locale}: tuple corrupted"
+            );
+
+            let bytes = to_canonical_bytes(&submitted).expect("canonical bytes");
+            if let Some(ref base) = baseline_bytes {
+                assert_eq!(&bytes, base, "{label}/{locale}: cross-locale payload bytes diverged");
+            } else {
+                baseline_bytes = Some(bytes);
+            }
+        }
+    }
+
+    // 2. Structured `CValue::Obj({"unit", "value"})` Quantity prefill submits exact unit & canonical
+    //    value under German (`de`) locale.
+    let ui_de = load_locale_ui_text("de");
+    let mut form_obj = CommandForm::new(spec.clone(), QuantityCatalog::geo_frame());
+    let applied_obj = prefill_command_form(
+        &mut form_obj,
+        &BTreeMap::from([
+            (
+                "q_len".to_string(),
+                CValue::Obj(BTreeMap::from([
+                    ("unit".to_string(), CValue::Str("um".to_string())),
+                    ("value".to_string(), CValue::Str("0.005".to_string())),
+                ])),
+            ),
+            ("n_val".to_string(), CValue::Num(12.345)),
+            ("n_big".to_string(), CValue::Num(f64::MAX)),
+            ("q_arr".to_string(), CValue::Arr(vec![CValue::Num(0.005), CValue::Num(12.345)])),
+            ("tup".to_string(), CValue::Arr(vec![CValue::Num(1.25), CValue::I64(42)])),
+        ]),
+    );
+    assert_eq!(applied_obj, vec!["n_big", "n_val", "q_arr", "q_len", "tup"]);
+
+    // 3. German (`de`) UI / AxTree renders localized German comma strings while preserving exact
+    //    canonical values on submit!
+    let shared = Arc::new(Mutex::new(form_obj.clone()));
+    let mut host = DockHost::new(1);
+    host.register(CommandForm::panel_decl(Arc::clone(&shared)).expect("form decl")).expect("register form");
+    let ui_de_arc: Arc<dyn UiText> = Arc::clone(&ui_de) as Arc<dyn UiText>;
+    let ax = host
+        .build_ax_tree_with_l10n(
+            PanelScaleContext::default(),
+            ui_de_arc,
+            None,
+            &BTreeMap::new(),
+            fid_shell::AxBounds::new(0.0, 0.0, 1280.0, 800.0).expect("window bounds"),
+        )
+        .expect("build de ax tree");
+    let insp = ax.to_inspection_tree(InspectionOptions::default());
+    let q_node = insp.get_str("viz.palette.form/decide.wave2_numeric@1/q_len").expect("q_len ax");
+    assert_eq!(q_node.value.as_deref(), Some("0,005"), "de UI must display German decimal comma for q_len");
+    let n_node = insp.get_str("viz.palette.form/decide.wave2_numeric@1/n_val").expect("n_val ax");
+    assert_eq!(n_node.value.as_deref(), Some("12,345"), "de UI must display German decimal comma for n_val");
+    let big_node = insp.get_str("viz.palette.form/decide.wave2_numeric@1/n_big").expect("n_big ax");
+    assert_eq!(
+        big_node.value.as_deref(),
+        Some("1,7976931348623157e+308"),
+        "de UI must localize scientific notation mantissa without grouping"
+    );
+    let arr0_node = insp.get_str("viz.palette.form/decide.wave2_numeric@1/q_arr/0").expect("q_arr/0 ax");
+    assert_eq!(arr0_node.value.as_deref(), Some("0,005"), "de UI must display German decimal comma for q_arr/0");
+    let arr1_node = insp.get_str("viz.palette.form/decide.wave2_numeric@1/q_arr/1").expect("q_arr/1 ax");
+    assert_eq!(arr1_node.value.as_deref(), Some("12,345"), "de UI must display German decimal comma for q_arr/1");
+
+    // 4. Removing array item 0 shifts canonical status of item 1 -> 0 cleanly under German locale!
+    form_obj.remove_array_item("q_arr", 0).expect("remove q_arr/0");
+    let validated_shifted = form_obj.validate(ui_de.as_ref(), None, None).expect("validate shifted de array");
+    let CValue::Obj(shifted_obj) = validated_shifted else {
+        panic!("expected object");
+    };
+    assert_eq!(
+        shifted_obj.get("q_len"),
+        Some(&CValue::Obj(BTreeMap::from([
+            ("unit".to_string(), CValue::Str("um".to_string())),
+            ("value".to_string(), CValue::Str("0.005".to_string())),
+        ])))
+    );
+    assert_eq!(
+        shifted_obj.get("q_arr"),
+        Some(&CValue::Arr(vec![CValue::Obj(BTreeMap::from([
+            ("unit".to_string(), CValue::Str("mm".to_string())),
+            ("value".to_string(), CValue::Str("12.345".to_string())),
+        ]))]))
+    );
+
+    // 5. Subsequent public `set_text` restores German locale parsing (comma accepted, ambiguous dot rejected).
+    form_obj.set_text("q_len", "12,5").expect("user de typing");
+    let validated_typed = form_obj.validate(ui_de.as_ref(), None, None).expect("validate user de typing");
+    let CValue::Obj(typed_obj) = validated_typed else {
+        panic!("expected object");
+    };
+    assert_eq!(
+        typed_obj.get("q_len"),
+        Some(&CValue::Obj(BTreeMap::from([
+            ("unit".to_string(), CValue::Str("um".to_string())),
+            ("value".to_string(), CValue::Str("12.5".to_string())),
+        ])))
+    );
+    form_obj.set_text("q_len", "12.5").expect("ambiguous user de typing");
+    let errs = form_obj.validate(ui_de.as_ref(), None, None).expect_err("ambiguous dot in de user typing must fail");
+    assert!(
+        errs.iter().any(|e| e.path == "q_len" && e.kind == fid_shell::FormValidationKind::AmbiguousNumber),
+        "expected AmbiguousNumber after user set_text in de, got {errs:?}"
+    );
+}
+
+#[test]
+fn wave2_bug2_prefill_out_of_range_integers_and_malformed_numeric_strings_roll_back_atomically() {
+    let spec = make_wave2_numeric_form_spec();
+    let ui_de = load_locale_ui_text("de");
+    let mut form = CommandForm::new(spec, QuantityCatalog::geo_frame());
+
+    // Pre-seed a completely valid form across scalar, repeatable array, and tuple fields.
+    let seeded = prefill_command_form(
+        &mut form,
+        &BTreeMap::from([
+            ("s_int".to_string(), CValue::I64(77)),
+            ("n_val".to_string(), CValue::Num(1.5)),
+            ("q_len".to_string(), CValue::Num(0.005)),
+            ("a_int".to_string(), CValue::Arr(vec![CValue::I64(1), CValue::I64(2)])),
+            ("q_arr".to_string(), CValue::Arr(vec![CValue::Num(0.005), CValue::Num(1.25)])),
+            ("tup".to_string(), CValue::Arr(vec![CValue::Num(0.005), CValue::I64(10)])),
+        ]),
+    );
+    assert_eq!(seeded, vec!["a_int", "n_val", "q_arr", "q_len", "s_int", "tup"]);
+    let valid_before = form.validate(ui_de.as_ref(), None, None).expect("seeded form must validate cleanly");
+    let snap_s_int = form.value_at("s_int").cloned();
+    let snap_n_val = form.value_at("n_val").cloned();
+    let snap_q_len = form.value_at("q_len").cloned();
+    let snap_a_int = form.value_at("a_int").cloned();
+    let snap_q_arr = form.value_at("q_arr").cloned();
+    let snap_tup = form.value_at("tup").cloned();
+
+    // All 5 out-of-range I64/U64 attacks (> 2^53 / < -2^53), plus tuple mid-item, malformed numeric
+    // strings, and invalid Quantity objects MUST roll back atomically (`applied == []`)!
+    let attacks: Vec<(&str, &str, CValue)> = vec![
+        ("i64_gt_2p53_scalar", "s_int", CValue::I64(9_007_199_254_740_993)),
+        ("i64_lt_neg_2p53_scalar", "s_int", CValue::I64(-9_007_199_254_740_993)),
+        ("i64_min_arr", "a_int", CValue::Arr(vec![CValue::I64(1), CValue::I64(i64::MIN)])),
+        ("u64_gt_2p53_arr", "a_int", CValue::Arr(vec![CValue::U64(1), CValue::U64(9_007_199_254_740_993)])),
+        ("u64_max_scalar", "s_int", CValue::U64(u64::MAX)),
+        ("tuple_i64_gt_2p53", "tup", CValue::Arr(vec![CValue::Num(0.005), CValue::I64(9_007_199_254_740_993)])),
+        ("str_int_gt_2p53", "s_int", CValue::Str("9007199254740993".to_string())),
+        ("str_int_lt_neg_2p53", "s_int", CValue::Str("-9007199254740993".to_string())),
+        ("str_int_float", "s_int", CValue::Str("42.0".to_string())),
+        ("str_int_exp", "s_int", CValue::Str("1e2".to_string())),
+        ("str_int_comma", "s_int", CValue::Str("12,345".to_string())),
+        ("str_int_ws", "s_int", CValue::Str(" 42".to_string())),
+        ("str_int_empty", "s_int", CValue::Str(String::new())),
+        ("str_num_abc", "n_val", CValue::Str("abc".to_string())),
+        ("str_num_comma", "n_val", CValue::Str("12,345".to_string())),
+        ("str_num_nan", "n_val", CValue::Str("NaN".to_string())),
+        ("str_num_inf", "n_val", CValue::Str("Inf".to_string())),
+        ("str_num_overflow_f64", "n_val", CValue::Str("1e309".to_string())),
+        ("str_qty_empty", "q_len", CValue::Str(String::new())),
+        ("str_qty_comma", "q_len", CValue::Str("12,345".to_string())),
+        ("str_qty_exp_oob", "q_len", CValue::Str("1e500".to_string())),
+        (
+            "str_qty_arr_mid_bad",
+            "q_arr",
+            CValue::Arr(vec![CValue::Str("0.005".to_string()), CValue::Str("abc".to_string())]),
+        ),
+        (
+            "qty_obj_wrong_unit",
+            "q_len",
+            CValue::Obj(BTreeMap::from([
+                ("unit".to_string(), CValue::Str("deg".to_string())),
+                ("value".to_string(), CValue::Str("0.005".to_string())),
+            ])),
+        ),
+        (
+            "qty_obj_extra_key",
+            "q_len",
+            CValue::Obj(BTreeMap::from([
+                ("unit".to_string(), CValue::Str("mm".to_string())),
+                ("value".to_string(), CValue::Str("0.005".to_string())),
+                ("extra".to_string(), CValue::Bool(true)),
+            ])),
+        ),
+        (
+            "qty_obj_bad_value",
+            "q_len",
+            CValue::Obj(BTreeMap::from([
+                ("unit".to_string(), CValue::Str("mm".to_string())),
+                ("value".to_string(), CValue::Str("12,345".to_string())),
+            ])),
+        ),
+    ];
+
+    for (label, field, bad_val) in attacks {
+        let applied = prefill_command_form(&mut form, &BTreeMap::from([(field.to_string(), bad_val)]));
+        assert!(applied.is_empty(), "{label}: attack must roll back with applied == [], got {applied:?}");
+        assert_eq!(form.value_at("s_int"), snap_s_int.as_ref(), "{label}: s_int mutated");
+        assert_eq!(form.value_at("n_val"), snap_n_val.as_ref(), "{label}: n_val mutated");
+        assert_eq!(form.value_at("q_len"), snap_q_len.as_ref(), "{label}: q_len mutated");
+        assert_eq!(form.value_at("a_int"), snap_a_int.as_ref(), "{label}: a_int mutated");
+        assert_eq!(form.value_at("q_arr"), snap_q_arr.as_ref(), "{label}: q_arr mutated");
+        assert_eq!(form.value_at("tup"), snap_tup.as_ref(), "{label}: tup mutated");
+        let after = form.validate(ui_de.as_ref(), None, None).expect("form must remain valid after rollback");
+        assert_eq!(after, valid_before, "{label}: validated payload changed after rollback");
+    }
+
+    // Exact boundary values `±2^53` MUST still be accepted cleanly across I64, U64, and Str!
+    let boundary_cases = [
+        (CValue::I64(9_007_199_254_740_992), 9_007_199_254_740_992.0),
+        (CValue::I64(-9_007_199_254_740_992), -9_007_199_254_740_992.0),
+        (CValue::U64(9_007_199_254_740_992), 9_007_199_254_740_992.0),
+        (CValue::Str("9007199254740992".to_string()), 9_007_199_254_740_992.0),
+        (CValue::Str("-9007199254740992".to_string()), -9_007_199_254_740_992.0),
+    ];
+    for (val, expected) in boundary_cases {
+        let applied = prefill_command_form(&mut form, &BTreeMap::from([("s_int".to_string(), val)]));
+        assert_eq!(applied, vec!["s_int"]);
+        let CValue::Obj(obj) = form.validate(ui_de.as_ref(), None, None).expect("exact ±2^53 boundary must validate")
+        else {
+            panic!("expected object");
+        };
+        assert_eq!(obj.get("s_int"), Some(&CValue::Num(expected)));
+    }
+}
+
+#[test]
+fn wave2_minor3_and_4_set_fix_service_clears_catalogue_diagnostic_and_explicit_origin_survives_sync() {
+    // Minor #3: `set_fix_service` clears prior `CatalogueLoad` diagnostics while preserving
+    // non-catalogue diagnostics (and replaces cleanly when swapping between degraded services).
+    let mut panel = ProblemsPanel::from_catalogue_bytes_or_degraded("bad1.json", b"{broken");
+    let _ = panel
+        .push_l10n_diagnostic(&L10nDiagnostic::missing_message(
+            &LanguageTag::english(),
+            &MessageId::parse("test.survive_swap").expect("m"),
+            "missing",
+        ))
+        .expect("push l10n");
+    assert_eq!(panel.len(), 2);
+    assert_eq!(panel.diagnostics().len(), 2);
+    assert!(panel.diagnostics().iter().any(|d| d.code == "FIX-SCHEMA"));
+
+    // Swap to a different degraded service -> replaces old CatalogueLoad diagnostic (no accumulation!).
+    let other_bad = Arc::new(FixService::from_bytes_or_degraded(
+        "bad2.json",
+        br#"{"version":"fix-catalogue@1","entries":[{"reason_code":"decide.rule_missing","state_kind":"not_decidable","owner":"A","fixes":[{"command":"decide.bind_rule@1","args":{"x":"${bogus}"},"label_key":"fix.decide.rule_missing.bind_rule"}]}]}"#,
+    ));
+    panel.set_fix_service(other_bad);
+    assert_eq!(panel.len(), 2);
+    assert_eq!(panel.diagnostics().len(), 2);
+    assert!(panel.diagnostics().iter().any(|d| d.code == "FIX-PLACEHOLDER"));
+    assert!(!panel.diagnostics().iter().any(|d| d.code == "FIX-SCHEMA"));
+
+    // Swap to healthy shipped FixService -> clears CatalogueLoad problem AND diagnostic, preserves l10n!
+    let shipped = Arc::new(FixService::shipped().expect("shipped"));
+    panel.set_fix_service(shipped);
+    assert_eq!(panel.len(), 1);
+    assert_eq!(panel.diagnostics().len(), 1);
+    assert_eq!(panel.diagnostics()[0].source, "l10n");
+
+    // Minor #4: Explicitly pushed `SceneDiagnostic` (`ProblemOrigin::Explicit`) survives an
+    // identical `sync_scene_graph_with_diagnostics` followed by an empty sync!
+    let mut explicit_panel = ProblemsPanel::with_shipped_fixes();
+    let e_np = SceneEntityId::parse("00000000-0000-0000-0000-0000000000e4").expect("uuid");
+    let d_np = SceneDiagnostic::NoProjector { entity: e_np, kind: ElementKind::new("sphere").expect("kind") };
+
+    let key_before = explicit_panel.push_scene_diagnostic(&d_np).expect("explicit push");
+    assert_eq!(explicit_panel.len(), 1);
+    assert_eq!(explicit_panel.diagnostics().len(), 1);
+
+    explicit_panel.sync_scene_graph_with_diagnostics(&SceneGraph::new(), std::slice::from_ref(&d_np));
+    assert_eq!(explicit_panel.len(), 1, "idempotent dedup must keep single row");
+    assert_eq!(explicit_panel.diagnostics().len(), 1, "idempotent dedup must keep single diagnostic");
+
+    explicit_panel.sync_scene_graph_with_diagnostics(&SceneGraph::new(), &[]);
+    assert_eq!(explicit_panel.len(), 1, "Explicit problem must survive empty SceneGraph sync");
+    assert_eq!(explicit_panel.diagnostics().len(), 1, "Explicit diagnostic must survive empty SceneGraph sync");
+    assert_eq!(explicit_panel.problem_at(0).expect("surviving problem").stable_key(), key_before);
 }

@@ -946,8 +946,8 @@ fn prefill_scalar_field(
     field_spec: &crate::palette::FormFieldSpec,
     value: &CValue,
 ) -> bool {
-    const MAX_EXACT_F64_INT: i64 = 9_007_199_254_740_992;
-    const MAX_EXACT_F64_UINT: u64 = 9_007_199_254_740_992;
+    const MAX_EXACT_F64_INT: i64 = crate::palette::MAX_SAFE_JSON_INT;
+    const MAX_EXACT_F64_UINT: u64 = crate::palette::MAX_SAFE_JSON_INT as u64;
 
     let active_spec = unwrap_nullable_spec_local(field_spec);
     let ok = match value {
@@ -959,12 +959,22 @@ fn prefill_scalar_field(
                 .iter()
                 .position(|opt| matches!(opt, CValue::Str(s) if s == text))
                 .is_some_and(|idx| form.set_enum_index(path, idx).is_ok()),
-            FieldKind::Text { .. }
-            | FieldKind::FileHandle { .. }
-            | FieldKind::Quantity { .. }
-            | FieldKind::Number { .. }
-            | FieldKind::Integer { .. }
-            | FieldKind::JsonValue => form.set_text(path, text.clone()).is_ok(),
+            FieldKind::Quantity { .. } => {
+                crate::palette::forms::is_valid_canonical_decimal(text)
+                    && form.set_canonical_numeric_text(path, text.clone()).is_ok()
+            }
+            FieldKind::Number { .. } => {
+                crate::palette::forms::is_valid_canonical_decimal(text)
+                    && text.parse::<f64>().is_ok_and(f64::is_finite)
+                    && form.set_canonical_numeric_text(path, text.clone()).is_ok()
+            }
+            FieldKind::Integer { .. } => {
+                is_valid_canonical_integer(text, MAX_EXACT_F64_INT)
+                    && form.set_canonical_numeric_text(path, text.clone()).is_ok()
+            }
+            FieldKind::Text { .. } | FieldKind::FileHandle { .. } | FieldKind::JsonValue => {
+                form.set_text(path, text.clone()).is_ok()
+            }
             _ => false,
         },
         CValue::Bool(b) => match &active_spec.kind {
@@ -976,10 +986,13 @@ fn prefill_scalar_field(
             _ => false,
         },
         CValue::I64(i) => match &active_spec.kind {
-            FieldKind::Integer { .. }
-            | FieldKind::Number { .. }
-            | FieldKind::Quantity { .. }
-            | FieldKind::JsonValue => form.set_text(path, i.to_string()).is_ok(),
+            FieldKind::Integer { .. } if (-MAX_EXACT_F64_INT..=MAX_EXACT_F64_INT).contains(i) => {
+                form.set_canonical_numeric_text(path, i.to_string()).is_ok()
+            }
+            FieldKind::Number { .. } | FieldKind::Quantity { .. } => {
+                form.set_canonical_numeric_text(path, i.to_string()).is_ok()
+            }
+            FieldKind::JsonValue => form.set_text(path, i.to_string()).is_ok(),
             FieldKind::Enum { options, .. } => options
                 .iter()
                 .position(|opt| match opt {
@@ -996,10 +1009,13 @@ fn prefill_scalar_field(
             _ => false,
         },
         CValue::U64(u) => match &active_spec.kind {
-            FieldKind::Integer { .. }
-            | FieldKind::Number { .. }
-            | FieldKind::Quantity { .. }
-            | FieldKind::JsonValue => form.set_text(path, u.to_string()).is_ok(),
+            FieldKind::Integer { .. } if *u <= MAX_EXACT_F64_UINT => {
+                form.set_canonical_numeric_text(path, u.to_string()).is_ok()
+            }
+            FieldKind::Number { .. } | FieldKind::Quantity { .. } => {
+                form.set_canonical_numeric_text(path, u.to_string()).is_ok()
+            }
+            FieldKind::JsonValue => form.set_text(path, u.to_string()).is_ok(),
             FieldKind::Enum { options, .. } => options
                 .iter()
                 .position(|opt| match opt {
@@ -1013,15 +1029,19 @@ fn prefill_scalar_field(
             _ => false,
         },
         CValue::Num(n) if n.is_finite() => match &active_spec.kind {
-            FieldKind::Number { .. } | FieldKind::Quantity { .. } | FieldKind::JsonValue => {
-                let text = if *n == 0.0 { "0".to_string() } else { n.to_string() };
+            FieldKind::Number { .. } | FieldKind::Quantity { .. } => {
+                let text = crate::palette::forms::format_default_f64(*n);
+                form.set_canonical_numeric_text(path, text).is_ok()
+            }
+            FieldKind::JsonValue => {
+                let text = crate::palette::forms::format_default_f64(*n);
                 form.set_text(path, text).is_ok()
             }
             FieldKind::Integer { .. }
                 if n.fract() == 0.0 && *n >= -(MAX_EXACT_F64_INT as f64) && *n <= (MAX_EXACT_F64_INT as f64) =>
             {
                 let text = if *n == 0.0 { "0".to_string() } else { (*n as i64).to_string() };
-                form.set_text(path, text).is_ok()
+                form.set_canonical_numeric_text(path, text).is_ok()
             }
             FieldKind::Enum { options, .. } => options
                 .iter()
@@ -1035,12 +1055,61 @@ fn prefill_scalar_field(
                 .is_some_and(|idx| form.set_enum_index(path, idx).is_ok()),
             _ => false,
         },
+        CValue::Obj(map) => match &active_spec.kind {
+            FieldKind::Quantity { quantity_kind, .. } => prefill_quantity_object_field(form, path, quantity_kind, map),
+            _ => false,
+        },
         _ => false,
     };
     if ok {
         clear_nullable_explicit_null_if_set(form, path);
     }
     ok
+}
+
+fn is_valid_canonical_integer(text: &str, max_abs: i64) -> bool {
+    if text.is_empty() || text.len() > crate::theme::MAX_DECIMAL_LITERAL_BYTES {
+        return false;
+    }
+    let digits = text.strip_prefix('-').or_else(|| text.strip_prefix('+')).unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    text.parse::<i64>().is_ok_and(|v| (-max_abs..=max_abs).contains(&v))
+}
+
+fn prefill_quantity_object_field(
+    form: &mut CommandForm,
+    path: &str,
+    quantity_kind: &str,
+    map: &BTreeMap<String, CValue>,
+) -> bool {
+    if map.len() != 2 {
+        return false;
+    }
+    let Some(CValue::Str(unit)) = map.get("unit") else {
+        return false;
+    };
+    if !form.catalogue().accepts(quantity_kind, unit) {
+        return false;
+    }
+    let val_text = match map.get("value") {
+        Some(CValue::Str(s)) if crate::palette::forms::is_valid_canonical_decimal(s) => s.clone(),
+        Some(CValue::Num(n)) if n.is_finite() => crate::palette::forms::format_default_f64(*n),
+        Some(CValue::I64(i)) => i.to_string(),
+        Some(CValue::U64(u)) => u.to_string(),
+        _ => return false,
+    };
+    let mut staged = form.clone();
+    if staged.set_unit(path, unit.clone()).is_err() {
+        return false;
+    }
+    if staged.set_canonical_numeric_text(path, val_text).is_err() {
+        return false;
+    }
+    clear_nullable_explicit_null_if_set(&mut staged, path);
+    *form = staged;
+    true
 }
 
 fn prefill_array_field(
@@ -1638,6 +1707,7 @@ impl ProblemsPanel {
     pub fn set_fix_service(&mut self, fix_service: Arc<FixService>) {
         self.fix_service = fix_service;
         self.remove_by_origin(ProblemOrigin::CatalogueLoad);
+        self.remove_diagnostics_by_origin(ProblemOrigin::CatalogueLoad);
         self.sync_catalogue_diagnostic();
     }
 
@@ -2436,7 +2506,12 @@ impl ProblemsPanel {
                     && existing.context == problem.context
                     && existing.state_kind == problem.state_kind;
                 if same_content {
-                    // Idempotent update in place (prevents duplicate widget IDs).
+                    // Idempotent update in place (prevents duplicate widget IDs), preserving
+                    // Explicit origin so explicitly pushed diagnostics survive subsequent scene
+                    // graph sync cycles.
+                    if existing.origin == ProblemOrigin::Explicit {
+                        problem.origin = ProblemOrigin::Explicit;
+                    }
                     let key = problem.stable_key.clone();
                     self.entries.insert(existing_order_key, problem);
                     return Ok(key);
