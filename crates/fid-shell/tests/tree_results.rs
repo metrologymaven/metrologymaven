@@ -6,7 +6,10 @@
 
 use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
-use fid_kdec::{Catalog as KdecCatalog, Decision, EvidenceBasis as KdecEvidenceBasis, Outcome as KdecOutcome};
+use fid_geo_frame::FrameId;
+use fid_kdec::{
+    Catalog as KdecCatalog, Decision, EvidenceBasis as KdecEvidenceBasis, NotDecidableReason, Outcome as KdecOutcome,
+};
 use fid_kunc::{
     EvidenceClass, Expanded, Method, ModelRef, PrincipalKind as KuncPrincipalKind, Provenance as KuncProvenance,
     SourceKind, SourceRef, StatementParts, UncertaintyStatement,
@@ -17,8 +20,11 @@ use fid_overlay::status::{
     from_display_status, DisplayState, Evidence as OverlayEvidence, GdtResultItem, Interpretation, Palette, Provenance,
     Theme as OverlayTheme, CLAIMED_ROLE, MEASURED_ROLE, PROVISIONAL_LABEL_TEXT,
 };
-use fid_render::scene::idtab::EntityId as SceneEntityId;
-use fid_render::scene::proj::{DisplayStatus, Document, ProjectorRegistry, SceneGraph};
+use fid_render::scene::idtab::{EntityId as SceneEntityId, ViewOp};
+use fid_render::scene::proj::{
+    Aabb64, DisplayStatus, Document, ElementKind, ElementView, NodeDraw, NodeSink, ProjError, Projector,
+    ProjectorRegistry, SceneGraph, StatusCode, StyleToken,
+};
 use fid_shell::{
     prefill_command_form, reason_code_for_result_not_decidable, render_panels_headless_with_l10n, AxBounds, AxRole,
     CatalogSet, CatalogUiText, CharacteristicId, CommandForm, DockHost, EvaluationBasis, FixActivation, FixService,
@@ -264,6 +270,7 @@ fn ac2_evaluation_basis_badge_and_attribute_match_record_across_all_four_bases()
     panel.set_rows(rows).expect("set rows");
 
     // Basis filter for RESULTS_ONLY matches independent oracle.
+    assert_eq!(expected.get("ac2_results_only_id"), Some(&CValue::Str("char.004".to_string())));
     panel.set_basis_filter(Some(EvaluationBasis::ResultsOnly));
     let ro_ids: Vec<String> = panel.visible_rows().map(|r| r.characteristic_id().as_str().to_string()).collect();
     assert_eq!(ro_ids, cvalue_str_list(&expected, "results_only_ids"));
@@ -415,6 +422,7 @@ fn ac4_numeric_sort_uses_kernel_values_not_display_strings_and_is_d0_shuffle_inv
     assert_eq!(dev_asc, cvalue_str_list(&expected, "sort_deviation_asc_ids"));
 
     // AC-4 tie pair: both format to "0.01", kernel 0.0101 (char.006) MUST precede 0.0104 (char.005) in Asc!
+    assert_eq!(cvalue_str_list(&expected, "ac4_tie_pair_ids"), vec!["char.006".to_string(), "char.005".to_string()]);
     let pos_006 = dev_asc.iter().position(|id| id == "char.006").expect("char.006");
     let pos_005 = dev_asc.iter().position(|id| id == "char.005").expect("char.005");
     assert!(pos_006 < pos_005, "0.0101 must sort before 0.0104 when both format to \"0.01\"");
@@ -1311,4 +1319,496 @@ fn perf_10k_filter_sort_render_under_5ms_and_100k_under_33ms_with_frozen_columns
     if !cfg!(debug_assertions) {
         assert!(elapsed_100k_ms < 33.0, "10^5 filter+sort+render took {elapsed_100k_ms:.3} ms (budget < 33.0 ms)");
     }
+}
+
+// ------------------------------------------------------------------ Wave 1 Regression & Exhaustive Invariant Tests
+
+struct MultiNodeCharProjector;
+
+impl Projector for MultiNodeCharProjector {
+    fn kind(&self) -> ElementKind {
+        ElementKind::new("char").expect("element kind")
+    }
+
+    fn project(&self, el: &ElementView, out: &mut NodeSink<'_>) -> Result<(), ProjError> {
+        let draw = NodeDraw {
+            origin_m: el.origin_m,
+            bounds_m: el.bounds_m,
+            style: StyleToken::new("char.primary").expect("style"),
+        };
+        out.primary(draw.clone())?;
+        out.derived(ViewOp::Label, draw)?;
+        Ok(())
+    }
+}
+
+fn make_scene_graph_with_status(entity_uuid: SceneEntityId, status: DisplayStatus, digest_byte: u8) -> SceneGraph {
+    let mut reg = ProjectorRegistry::new();
+    reg.register(Box::new(MultiNodeCharProjector)).expect("register projector");
+    let el = ElementView {
+        entity: entity_uuid,
+        kind: ElementKind::new("char").expect("kind"),
+        frame: FrameId::parse("5c0e0000000000000000000000000001").expect("frame"),
+        origin_m: [0.0, 0.0, 0.0],
+        bounds_m: Aabb64::new([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).expect("aabb"),
+        status,
+        data_digest: Digest::from_bytes([digest_byte; 32]),
+    };
+    let doc = Document::new(vec![el]).expect("doc");
+    let (graph, _) = SceneGraph::project(&reg, &doc).expect("project scene");
+    graph
+}
+
+fn make_base_row_spec(id: &str, entity_n: u32) -> ResultRowSpec {
+    ResultRowSpec {
+        balloon: entity_n,
+        characteristic_id: CharacteristicId::parse(id).expect("char id"),
+        entity_id: make_uuid(entity_n),
+        name: format!("Characteristic {id}"),
+        feature_name: None,
+        note: None,
+        unit: "mm".to_string(),
+        nominal: Some(KernelNumericCell::from_kernel_str(0.0, "0.0000").expect("nom")),
+        lsl: Some(KernelNumericCell::from_kernel_str(-0.05, "-0.0500").expect("lsl")),
+        usl: Some(KernelNumericCell::from_kernel_str(0.05, "0.0500").expect("usl")),
+        actual: Some(KernelNumericCell::from_kernel_str(0.01, "0.0100").expect("act")),
+        deviation: Some(KernelNumericCell::from_kernel_str(0.01, "0.0100").expect("dev")),
+        expanded_u: Some(KernelNumericCell::from_kernel_str(0.004, "0.0040").expect("u")),
+        uec: EvidenceClass::Uec2,
+        evaluation_basis: EvaluationBasis::Points,
+        outcome: ResultOutcome::Conforms,
+        stale: false,
+        stale_since_digest: None,
+        reason_code: None,
+        claimed: false,
+        provisional: false,
+        declared_input: false,
+        uncharacterized_input: false,
+        provenance: None,
+    }
+}
+
+#[test]
+fn finding1_sync_scene_graph_fail_closed_stale_honesty_and_not_decidable_invariants() {
+    // 1. ResultRow::new unconditionally rejects NotDecidable without reason_code even when stale: true!
+    let mut bad_nd = make_base_row_spec("char.bad_nd_stale", 101);
+    bad_nd.outcome = ResultOutcome::NotDecidable;
+    bad_nd.stale = true;
+    bad_nd.reason_code = None;
+    assert_eq!(ResultRow::new(bad_nd).unwrap_err(), ResultsError::MissingReasonCode);
+
+    // 2. Fixture/pre-stale row synced against DisplayStatus::Error or DisplayStatus::NotEvaluated
+    //    MUST stay Stale and never revive prior CONFORMS/NONCONFORMS outcome!
+    let mut pre_stale_err = make_base_row_spec("char.stale_err", 102);
+    pre_stale_err.outcome = ResultOutcome::Conforms;
+    pre_stale_err.stale = true;
+    let err_uuid = SceneEntityId::parse(pre_stale_err.entity_id.as_str()).expect("uuid");
+
+    let mut pre_stale_ne = make_base_row_spec("char.stale_ne", 103);
+    pre_stale_ne.outcome = ResultOutcome::Nonconforms;
+    pre_stale_ne.stale = true;
+    let ne_uuid = SceneEntityId::parse(pre_stale_ne.entity_id.as_str()).expect("uuid");
+
+    let mut panel = ResultsPanel::with_shipped_fixes();
+    panel
+        .set_rows(vec![ResultRow::new(pre_stale_err).expect("row"), ResultRow::new(pre_stale_ne).expect("row")])
+        .expect("set rows");
+
+    let err_graph =
+        make_scene_graph_with_status(err_uuid, DisplayStatus::Error(StatusCode::new("kernel.fail").expect("sc")), 0x31);
+    panel.sync_scene_graph(&err_graph);
+    let r_err = panel.row_by_id("char.stale_err").expect("row");
+    assert!(r_err.is_stale());
+    assert_eq!(r_err.effective_outcome(), ResultOutcome::Stale);
+    assert!(r_err.sparkbar().is_none());
+
+    let ne_graph = make_scene_graph_with_status(ne_uuid, DisplayStatus::NotEvaluated, 0x32);
+    panel.sync_scene_graph(&ne_graph);
+    let r_ne = panel.row_by_id("char.stale_ne").expect("row");
+    assert!(r_ne.is_stale());
+    assert_eq!(r_ne.effective_outcome(), ResultOutcome::Stale);
+    assert!(r_ne.sparkbar().is_none());
+    assert_eq!(panel.counts().stale, 2);
+    assert_eq!(panel.counts().conforms, 0);
+    assert_eq!(panel.counts().nonconforms, 0);
+
+    // 3. scene_managed_stale row (Conforms -> mark_outdated -> DisplayStatus::Error) MUST stay
+    //    Stale on Error/NotEvaluated and ONLY revive once DisplayStatus::Kernel arrives!
+    let fresh_spec = make_base_row_spec("char.managed_stale", 104);
+    let m_uuid = SceneEntityId::parse(fresh_spec.entity_id.as_str()).expect("uuid");
+    let mut m_panel = ResultsPanel::with_shipped_fixes();
+    m_panel.push_row(ResultRow::new(fresh_spec).expect("row")).expect("push");
+
+    let mut m_graph =
+        make_scene_graph_with_status(m_uuid, DisplayStatus::parse("kernel:CONFORMS:cd-").expect("ds"), 0x41);
+    let _ = m_graph.mark_outdated(&[m_uuid]).expect("mark outdated");
+    m_panel.sync_scene_graph(&m_graph);
+    {
+        let r = m_panel.row_by_id("char.managed_stale").expect("row");
+        assert!(r.is_stale());
+        assert_eq!(r.effective_outcome(), ResultOutcome::Stale);
+        assert!(r.is_claimed() && r.rests_on_declared_input());
+        assert!(r.sparkbar().is_none());
+    }
+
+    // Scene transitions to Error -> MUST NOT clear scene_managed_stale!
+    let m_err_graph =
+        make_scene_graph_with_status(m_uuid, DisplayStatus::Error(StatusCode::new("kernel.err").expect("sc")), 0x42);
+    m_panel.sync_scene_graph(&m_err_graph);
+    assert!(m_panel.row_by_id("char.managed_stale").expect("row").is_stale());
+    assert_eq!(m_panel.counts().stale, 1);
+
+    // Scene transitions to NotEvaluated -> MUST NOT clear scene_managed_stale!
+    let m_ne_graph = make_scene_graph_with_status(m_uuid, DisplayStatus::NotEvaluated, 0x43);
+    m_panel.sync_scene_graph(&m_ne_graph);
+    assert!(m_panel.row_by_id("char.managed_stale").expect("row").is_stale());
+
+    // Scene finally delivers Kernel -> cleanly clears scene_managed_stale!
+    let m_ok_graph =
+        make_scene_graph_with_status(m_uuid, DisplayStatus::parse("kernel:CONFORMS:---").expect("ds"), 0x44);
+    m_panel.sync_scene_graph(&m_ok_graph);
+    let revived = m_panel.row_by_id("char.managed_stale").expect("row");
+    assert!(!revived.is_stale());
+    assert_eq!(revived.effective_outcome(), ResultOutcome::Conforms);
+    assert!(revived.sparkbar().is_some());
+    assert_eq!(m_panel.counts().conforms, 1);
+    assert_eq!(m_panel.counts().stale, 0);
+
+    // 4. Row constructed with outcome: ResultOutcome::Stale, stale: false synced against Kernel
+    //    MUST NEVER clear stale, leak sparkbar, or leak effective_reason_code!
+    let mut k_stale = make_base_row_spec("char.kernel_stale", 105);
+    k_stale.outcome = ResultOutcome::Stale;
+    k_stale.stale = false;
+    k_stale.reason_code = Some(ReasonCode::parse("decide.rule_missing").expect("rc"));
+    let ks_uuid = SceneEntityId::parse(k_stale.entity_id.as_str()).expect("uuid");
+
+    let mut ks_panel = ResultsPanel::with_shipped_fixes();
+    ks_panel.push_row(ResultRow::new(k_stale).expect("row")).expect("push");
+    let ks_kernel_graph =
+        make_scene_graph_with_status(ks_uuid, DisplayStatus::parse("kernel:CONFORMS:---").expect("ds"), 0x51);
+    ks_panel.sync_scene_graph(&ks_kernel_graph);
+
+    let ks_row = ks_panel.row_by_id("char.kernel_stale").expect("row");
+    assert!(ks_row.is_stale(), "kernel_outcome == Stale must remain stale across Kernel sync");
+    assert_eq!(ks_row.effective_outcome(), ResultOutcome::Stale);
+    assert!(ks_row.sparkbar().is_none(), "STALE row must never leak a sparkbar");
+    assert!(ks_row.effective_reason_code().is_none(), "STALE row must never leak a reason_code");
+}
+
+fn assert_sparkbar_bar_invariants(geom: &SparkbarGeometry, has_lsl: bool, has_usl: bool, has_u: bool, ctx: &str) {
+    let bar = geom.render_non_color_bar();
+    assert_eq!(bar.len(), fid_shell::SPARKBAR_SLOTS + 2, "{ctx}: len mismatch in {bar:?}");
+    assert!(bar.starts_with('[') && bar.ends_with(']'), "{ctx}: missing brackets in {bar:?}");
+    assert!(bar.bytes().all(|b| (0x20..=0x7E).contains(&b)), "{ctx}: non-printable ASCII in {bar:?}");
+
+    let bytes = bar.as_bytes();
+    let expected_ticks = usize::from(has_lsl) + usize::from(has_usl);
+    assert_eq!(bar.matches('|').count(), expected_ticks, "{ctx}: tick count mismatch in {bar:?}");
+    if has_lsl {
+        assert_eq!(bytes[4], b'|', "{ctx}: LSL tick overwritten in {bar:?}");
+    }
+    if has_usl {
+        assert_eq!(bytes[18], b'|', "{ctx}: USL tick overwritten in {bar:?}");
+    }
+
+    assert_eq!(bar.matches('*').count(), 1, "{ctx}: expected exactly one '*' in {bar:?}");
+    let star = bar.find('*').expect("star");
+    if has_lsl {
+        if geom.overflow_low {
+            assert!(star < 4, "{ctx}: overflow_low must place '*' left of LSL tick in {bar:?}");
+        } else {
+            assert!(star > 4, "{ctx}: !overflow_low must place '*' right of LSL tick in {bar:?}");
+        }
+    }
+    if has_usl {
+        if geom.overflow_high {
+            assert!(star > 18, "{ctx}: overflow_high must place '*' right of USL tick in {bar:?}");
+        } else {
+            assert!(star < 18, "{ctx}: !overflow_high must place '*' left of USL tick in {bar:?}");
+        }
+    }
+
+    if has_u {
+        assert_eq!(bar.matches('(').count(), 1, "{ctx}: missing/duplicate '(' whisker in {bar:?}");
+        assert_eq!(bar.matches(')').count(), 1, "{ctx}: missing/duplicate ')' whisker in {bar:?}");
+        let lo = bar.find('(').expect("lo");
+        let hi = bar.find(')').expect("hi");
+        assert!(lo < star && star < hi, "{ctx}: expected pos('(') < pos('*') < pos(')') in {bar:?}");
+
+        if has_lsl {
+            if geom.straddles_lsl {
+                assert!(lo < 4 && 4 < hi, "{ctx}: straddles_lsl must bracket LSL tick in {bar:?}");
+            } else if geom.overflow_low {
+                assert!(hi < 4, "{ctx}: non-straddling overflow_low must keep ')' left of LSL tick in {bar:?}");
+            } else {
+                assert!(lo > 4, "{ctx}: non-straddling in-zone must keep '(' right of LSL tick in {bar:?}");
+            }
+        }
+        if has_usl {
+            if geom.straddles_usl {
+                assert!(lo < 18 && 18 < hi, "{ctx}: straddles_usl must bracket USL tick in {bar:?}");
+            } else if geom.overflow_high {
+                assert!(lo > 18, "{ctx}: non-straddling overflow_high must keep '(' right of USL tick in {bar:?}");
+            } else {
+                assert!(hi < 18, "{ctx}: non-straddling in-zone must keep ')' left of USL tick in {bar:?}");
+            }
+        }
+    } else {
+        assert_eq!(bar.matches('(').count(), 0, "{ctx}: UEC-0 must emit zero '(' in {bar:?}");
+        assert_eq!(bar.matches(')').count(), 0, "{ctx}: UEC-0 must emit zero ')' in {bar:?}");
+    }
+}
+
+#[test]
+fn finding2_and_finding6_exhaustive_sparkbar_invariants_across_all_500_fixture_rows_and_boundaries() {
+    // 1. Exhaustive audit of ALL 500 records in fixtures/viz/results-500/results-500.json!
+    let rows = ResultsPanel::load_fixture_file(&fixture_dir().join("results-500.json")).expect("load fixture");
+    assert_eq!(rows.len(), 500);
+    let mut audited_with_u = 0usize;
+    let mut audited_no_u = 0usize;
+    for row in &rows {
+        let id = row.characteristic_id().as_str();
+        if row.is_stale() {
+            assert!(row.sparkbar().is_none(), "{id}: stale row must never produce a sparkbar");
+            continue;
+        }
+        let has_limits = row.lsl().is_some() || row.usl().is_some();
+        if row.actual().is_some() && has_limits {
+            let geom = row.sparkbar().unwrap_or_else(|| panic!("{id}: expected sparkbar"));
+            let has_u = row.uec() != EvidenceClass::Uec0 && row.expanded_u().is_some();
+            assert_sparkbar_bar_invariants(&geom, row.lsl().is_some(), row.usl().is_some(), has_u, id);
+            if has_u {
+                audited_with_u += 1;
+            } else {
+                audited_no_u += 1;
+            }
+        }
+    }
+    assert!(audited_with_u >= 400, "expected >= 400 non-stale fixture rows with U, got {audited_with_u}");
+    assert!(audited_no_u > 0, "expected non-stale UEC-0 fixture rows");
+
+    // 2. Boundary & adversarial cases:
+    type SparkbarCase = (&'static str, Option<f64>, Option<f64>, Option<f64>, f64, Option<f64>);
+    let cases: &[SparkbarCase] = &[
+        ("near_usl_no_straddle", Some(0.0), Some(-0.05), Some(0.05), 0.048, Some(0.001)),
+        ("near_lsl_no_straddle", Some(0.0), Some(-0.05), Some(0.05), -0.048, Some(0.001)),
+        ("straddle_usl_from_above", Some(0.0), Some(-0.05), Some(0.05), 0.055, Some(0.012)),
+        ("straddle_lsl_from_below", Some(0.0), Some(-0.05), Some(0.05), -0.055, Some(0.012)),
+        ("exact_lsl_with_u", Some(0.0), Some(-0.05), Some(0.05), -0.05, Some(0.012)),
+        ("exact_usl_with_u", Some(0.0), Some(-0.05), Some(0.05), 0.05, Some(0.012)),
+        ("exact_lsl_sub_ulp_u", Some(0.0), Some(-0.05), Some(0.05), -0.05, Some(1e-25)),
+        ("exact_usl_sub_ulp_u", Some(0.0), Some(-0.05), Some(0.05), 0.05, Some(1e-25)),
+        ("exact_lsl_no_u", Some(0.0), Some(-0.05), Some(0.05), -0.05, None),
+        ("exact_usl_no_u", Some(0.0), Some(-0.05), Some(0.05), 0.05, None),
+        ("huge_u_both_in_zone", Some(0.0), Some(-0.05), Some(0.05), 0.0, Some(0.10)),
+        ("huge_u_both_overflow_low", Some(0.0), Some(-0.05), Some(0.05), -0.055, Some(0.20)),
+        ("huge_u_both_overflow_high", Some(0.0), Some(-0.05), Some(0.05), 0.055, Some(0.20)),
+        ("extreme_outlier_high_u", Some(0.0), Some(-0.05), Some(0.05), 1e6, Some(0.01)),
+        ("extreme_outlier_low_u", Some(0.0), Some(-0.05), Some(0.05), -1e6, Some(0.01)),
+        ("extreme_outlier_high_no_u", Some(0.0), Some(-0.05), Some(0.05), 1e6, None),
+        ("extreme_outlier_low_no_u", Some(0.0), Some(-0.05), Some(0.05), -1e6, None),
+        ("huge_finite_limits", None, Some(1e308), Some(1.5e308), 1.25e308, Some(1e306)),
+        ("unilateral_usl_zero_nom_zero", Some(0.0), None, Some(0.0), -0.02, Some(0.005)),
+        ("unilateral_usl_zero_nom_none", None, None, Some(0.0), -0.02, Some(0.005)),
+        ("unilateral_usl_zero_straddle", None, None, Some(0.0), -0.002, Some(0.005)),
+        ("unilateral_usl_zero_overflow", None, None, Some(0.0), 0.05, Some(0.005)),
+        ("unilateral_usl_neg", None, None, Some(-0.05), -0.10, Some(0.01)),
+        ("unilateral_lsl_zero_in", None, Some(0.0), None, 0.25, Some(0.05)),
+        ("unilateral_lsl_zero_straddle", None, Some(0.0), None, 0.02, Some(0.05)),
+        ("unilateral_lsl_ten_overflow", None, Some(10.0), None, 9.8, Some(0.05)),
+        ("unilateral_lsl_ten_no_u", Some(10.5), Some(10.0), None, 10.2, None),
+    ];
+
+    for &(label, nom, lsl, usl, actual, u) in cases {
+        let geom = SparkbarGeometry::compute(nom, lsl, usl, actual, u)
+            .unwrap_or_else(|| panic!("{label}: expected valid SparkbarGeometry"));
+        assert!(geom.utilization_ratio.is_finite(), "{label}: utilization_ratio must be finite");
+        assert_sparkbar_bar_invariants(&geom, lsl.is_some(), usl.is_some(), u.is_some(), label);
+    }
+
+    // Extreme span overflow (-1e308..1e308) fails closed to None.
+    assert!(SparkbarGeometry::compute(Some(0.0), Some(-1e308), Some(1e308), 0.0, Some(1.0)).is_none());
+
+    // Finding 6a: large finite limits center does not overflow to inf -> exact utilization_ratio == 0.0 at midpoint!
+    let huge = SparkbarGeometry::compute(None, Some(1e308), Some(1.5e308), 1.25e308, Some(1e306)).expect("huge");
+    assert_eq!(huge.utilization_ratio, 0.0);
+
+    // Finding 6b: guard_band_straddles_both state summary when straddling both LSL and USL.
+    let both = SparkbarGeometry::compute(Some(0.0), Some(-0.05), Some(0.05), 0.0, Some(0.10)).expect("both");
+    assert!(both.straddles_lsl && both.straddles_usl);
+    assert_eq!(both.state_summary(), "guard_band_straddles_both");
+
+    // Finding 6c: UncertaintyU decimal_column_key matches header_key ("col_u_expanded"), like all other numeric cols.
+    assert_eq!(ResultColumn::UncertaintyU.decimal_column_key(), Some("col_u_expanded"));
+    for col in [
+        ResultColumn::Nominal,
+        ResultColumn::Lsl,
+        ResultColumn::Usl,
+        ResultColumn::Actual,
+        ResultColumn::Deviation,
+        ResultColumn::UncertaintyU,
+    ] {
+        assert_eq!(col.decimal_column_key(), Some(col.header_key()));
+    }
+}
+
+#[test]
+fn finding3_from_kdec_decision_enforces_uec0_strictness() {
+    let catalog = KdecCatalog::builtin().expect("builtin dr-catalog@1");
+    let rule =
+        catalog.rules().iter().find(|r| r.id().to_string() == "dr:simple-acceptance").expect("simple acceptance rule");
+    let dec_u_missing = Decision::new(Some(rule), KdecOutcome::NotDecidable(NotDecidableReason::UMissing), None)
+        .expect("UEC-0 UMissing decision");
+    let dec_rule_missing = Decision::new(None, KdecOutcome::NotDecidable(NotDecidableReason::RuleMissing), None)
+        .expect("UEC-0 RuleMissing decision");
+
+    let fabricated_u = KernelNumericCell::from_kernel_str(0.005, "0.0050").expect("u");
+    for (idx, dec) in [dec_u_missing, dec_rule_missing].iter().enumerate() {
+        let err = ResultRow::from_kdec_decision(
+            200 + idx as u32,
+            CharacteristicId::parse(&format!("char.uec0_bad_{idx}")).expect("id"),
+            make_uuid(200 + idx as u32),
+            "UEC-0 Illegal U",
+            "mm",
+            None,
+            None,
+            None,
+            Some(KernelNumericCell::from_kernel_str(1.0, "1.0000").expect("a")),
+            None,
+            Some(fabricated_u.clone()),
+            EvaluationBasis::Points,
+            dec,
+            false,
+            None,
+        )
+        .expect_err("from_kdec_decision must reject UEC-0 with expanded_u");
+        assert_eq!(err, ResultsError::Uec0WithUncertainty);
+
+        let ok = ResultRow::from_kdec_decision(
+            210 + idx as u32,
+            CharacteristicId::parse(&format!("char.uec0_ok_{idx}")).expect("id"),
+            make_uuid(210 + idx as u32),
+            "UEC-0 Valid",
+            "mm",
+            None,
+            None,
+            None,
+            Some(KernelNumericCell::from_kernel_str(1.0, "1.0000").expect("a")),
+            None,
+            None,
+            EvaluationBasis::Points,
+            dec,
+            false,
+            None,
+        )
+        .expect("from_kdec_decision with expanded_u: None must succeed");
+        assert_eq!(ok.uec(), EvidenceClass::Uec0);
+        assert!(ok.expanded_u().is_none());
+    }
+}
+
+#[test]
+fn finding4_horizontal_scroll_focused_row_and_selected_row_state_wiring() {
+    let rows = ResultsPanel::load_fixture_file(&fixture_dir().join("results-500.json")).expect("load fixture");
+    let mut panel = ResultsPanel::with_shipped_fixes();
+    panel.set_rows(rows.into_iter().take(5).collect()).expect("set 5 rows");
+
+    assert!(panel.focused_row().is_none());
+    assert_eq!(panel.horizontal_scroll(), 0);
+
+    // Select row 0 (`char.001`) -> selected & focused; then activate row 1 (`char.002`) -> row 0 selected, row 1 focused!
+    panel.select_visible_row(0).expect("select 0");
+    assert_eq!(panel.focused_row().map(CharacteristicId::as_str), Some("char.001"));
+
+    let (port, _, _) = RecordingBusPort::new(PrincipalKind::Human);
+    let mut bus = ShellBus::new(Box::new(port));
+    let _ = panel.activate_row(1, None, &mut bus).expect("activate row 1");
+    assert_eq!(panel.focused_row().map(CharacteristicId::as_str), Some("char.002"));
+
+    // Select row 2 (`char.003`) -> row 2 is BOTH selected AND focused; row 0 is selected only!
+    panel.select_visible_row(2).expect("select 2");
+    assert_eq!(panel.focused_row().map(CharacteristicId::as_str), Some("char.003"));
+
+    // Set horizontal scroll and verify set_frozen_columns re-clamps horizontal_scroll cleanly.
+    panel.set_horizontal_scroll(5);
+    assert_eq!(panel.horizontal_scroll(), 5);
+    panel.set_frozen_columns(10);
+    assert_eq!(panel.horizontal_scroll(), 2);
+    panel.set_frozen_columns(DEFAULT_FROZEN_COLUMNS);
+    panel.set_horizontal_scroll(3);
+    assert_eq!(panel.horizontal_scroll(), 3);
+
+    let key0 = panel.row_by_id("char.001").expect("r0").stable_key().to_string();
+    let key1 = panel.row_by_id("char.002").expect("r1").stable_key().to_string();
+    let key2 = panel.row_by_id("char.003").expect("r2").stable_key().to_string();
+
+    let shared = Arc::new(Mutex::new(panel));
+    let mut host = DockHost::new(1);
+    host.register(ResultsPanel::panel_decl_capped(Arc::clone(&shared), 5).expect("decl")).expect("reg");
+    let ax = host.build_ax_tree(PanelScaleContext::default(), None).expect("build ax");
+    ax.assert_no_duplicates().expect("no dups");
+    ax.verify_projection_parity().expect("parity");
+    let insp = ax.to_inspection_tree(InspectionOptions::default());
+
+    let table = insp.get_str(&format!("{RESULTS_PANEL_ID}/table")).expect("table node");
+    assert!(table.state_summary.contains("hscroll=3"), "expected hscroll=3 in table state: {}", table.state_summary);
+
+    // Row 0 (`char.001`): selected only.
+    let hdr0 = insp.get_str(&format!("{RESULTS_PANEL_ID}/{key0}/hdr")).expect("hdr0");
+    let fly0 = insp.get_str(&format!("{RESULTS_PANEL_ID}/{key0}/fly_to")).expect("fly0");
+    assert!(
+        hdr0.state_summary.contains("selected") && !hdr0.state_summary.contains("focused"),
+        "hdr0={}",
+        hdr0.state_summary
+    );
+    assert!(
+        fly0.state_summary.contains("selected") && !fly0.state_summary.contains("focused"),
+        "fly0={}",
+        fly0.state_summary
+    );
+
+    // Row 1 (`char.002`): neither selected nor focused.
+    let hdr1 = insp.get_str(&format!("{RESULTS_PANEL_ID}/{key1}/hdr")).expect("hdr1");
+    assert!(
+        !hdr1.state_summary.contains("selected") && !hdr1.state_summary.contains("focused"),
+        "hdr1={}",
+        hdr1.state_summary
+    );
+
+    // Row 2 (`char.003`): BOTH selected AND focused.
+    let hdr2 = insp.get_str(&format!("{RESULTS_PANEL_ID}/{key2}/hdr")).expect("hdr2");
+    let fly2 = insp.get_str(&format!("{RESULTS_PANEL_ID}/{key2}/fly_to")).expect("fly2");
+    assert!(
+        hdr2.state_summary.contains("selected") && hdr2.state_summary.contains("focused"),
+        "hdr2={}",
+        hdr2.state_summary
+    );
+    assert!(
+        fly2.state_summary.contains("selected") && fly2.state_summary.contains("focused"),
+        "fly2={}",
+        fly2.state_summary
+    );
+
+    // Activate row 3 (`char.004`) without selecting it -> focused-only state reflected cleanly!
+    let key3 = {
+        let mut guard = shared.lock().expect("lock");
+        let _ = guard.activate_row(3, None, &mut bus).expect("activate row 3");
+        assert_eq!(guard.focused_row().map(CharacteristicId::as_str), Some("char.004"));
+        assert!(!guard.selected_rows().contains(&CharacteristicId::parse("char.004").expect("id")));
+        guard.row_by_id("char.004").expect("r3").stable_key().to_string()
+    };
+    let ax2 = host.build_ax_tree(PanelScaleContext::default(), None).expect("build ax2");
+    let insp2 = ax2.to_inspection_tree(InspectionOptions::default());
+    let hdr3 = insp2.get_str(&format!("{RESULTS_PANEL_ID}/{key3}/hdr")).expect("hdr3");
+    let fly3 = insp2.get_str(&format!("{RESULTS_PANEL_ID}/{key3}/fly_to")).expect("fly3");
+    assert!(
+        !hdr3.state_summary.contains("selected") && hdr3.state_summary.contains("focused"),
+        "hdr3={}",
+        hdr3.state_summary
+    );
+    assert!(
+        !fly3.state_summary.contains("selected") && fly3.state_summary.contains("focused"),
+        "fly3={}",
+        fly3.state_summary
+    );
 }

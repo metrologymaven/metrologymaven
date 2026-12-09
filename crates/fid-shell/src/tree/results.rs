@@ -15,7 +15,7 @@
 //!   `CONFORMS`, `NONCONFORMS`, `INDETERMINATE`, `NOT_DECIDABLE`, `STALE`, and
 //!   `NOT_EVALUATED`, plus evaluation-basis filter and bounded C6-sanitized search.
 //! - **Stale & UEC-0 honesty (`C2`, `D-045`, `VIZ.OVERLAY.STATUS` REQ-003/007):**
-//!   when `row.stale == true`, [`ResultRow::effective_outcome`] is unconditionally
+//!   when [`ResultRow::is_stale`] is `true`, [`ResultRow::effective_outcome`] is unconditionally
 //!   [`ResultOutcome::Stale`] — never leaking a prior `CONFORMS`/`NONCONFORMS` outcome,
 //!   glyph, token, sparkbar verdict, or filter count. `UEC-0` rows reject any numeric
 //!   `expanded_u` (`ResultsError::Uec0WithUncertainty`) and render `"Not evaluated"` with
@@ -690,7 +690,7 @@ impl ResultRow {
                 )));
             }
         }
-        if !spec.stale && spec.outcome == ResultOutcome::NotDecidable && spec.reason_code.is_none() {
+        if spec.outcome == ResultOutcome::NotDecidable && spec.reason_code.is_none() {
             return Err(ResultsError::MissingReasonCode);
         }
         let stale = spec.stale || spec.outcome == ResultOutcome::Stale;
@@ -740,6 +740,9 @@ impl ResultRow {
     /// Builds a [`ResultRow`] directly from a checked [`fid_kdec::Decision`], preserving
     /// `claimed`, `declared_input`, `uncharacterized_input`, `UEC` class, and normalized
     /// `NOT_DECIDABLE` reason code (`UNC.DEC.TYPE`).
+    ///
+    /// Fails closed with [`ResultsError::Uec0WithUncertainty`] if the decision resolves to `UEC-0`
+    /// while `expanded_u` is `Some(_)`, matching [`Self::new`].
     #[allow(clippy::too_many_arguments)]
     pub fn from_kdec_decision(
         balloon: u32,
@@ -777,7 +780,7 @@ impl ResultRow {
             usl,
             actual,
             deviation,
-            expanded_u: if uec == EvidenceClass::Uec0 { None } else { expanded_u },
+            expanded_u,
             uec,
             evaluation_basis,
             outcome,
@@ -867,10 +870,11 @@ impl ResultRow {
         self.evaluation_basis
     }
 
-    /// Effective display outcome: unconditionally [`ResultOutcome::Stale`] whenever `self.stale`
-    /// is `true`, never leaking a prior `CONFORMS`/`NONCONFORMS` outcome (`C2`, `VIZ.OVERLAY.STATUS`).
+    /// Effective display outcome: unconditionally [`ResultOutcome::Stale`] whenever
+    /// [`Self::is_stale`] is `true`, never leaking a prior `CONFORMS`/`NONCONFORMS` outcome
+    /// (`C2`, `VIZ.OVERLAY.STATUS`).
     pub const fn effective_outcome(&self) -> ResultOutcome {
-        if self.stale {
+        if self.is_stale() {
             ResultOutcome::Stale
         } else {
             self.kernel_outcome
@@ -879,7 +883,7 @@ impl ResultRow {
 
     /// Whether this row is currently stale (`VIZ.RENDER.SCENE.STALE`).
     pub const fn is_stale(&self) -> bool {
-        self.stale
+        self.stale || matches!(self.kernel_outcome, ResultOutcome::Stale)
     }
 
     /// Digest at which this row became stale, if reported.
@@ -890,7 +894,7 @@ impl ResultRow {
     /// Effective reason code exposed to accessibility and fix resolution (`None` when stale so
     /// stale rows never surface stale decision reasons as current).
     pub const fn effective_reason_code(&self) -> Option<&ReasonCode> {
-        if self.stale {
+        if self.is_stale() {
             None
         } else {
             self.reason_code.as_ref()
@@ -1035,8 +1039,8 @@ impl SparkbarGeometry {
                 if !hi.is_finite() {
                     return None;
                 }
-                let lo = nominal.filter(|&n| n < hi).unwrap_or(0.0);
-                if lo >= hi {
+                let lo = nominal.filter(|&n| n < hi).unwrap_or(if hi > 0.0 { 0.0 } else { hi - 1.0 });
+                if !lo.is_finite() || lo >= hi {
                     return None;
                 }
                 (lo, hi, None, Some(0.85))
@@ -1046,7 +1050,7 @@ impl SparkbarGeometry {
                     return None;
                 }
                 let hi = nominal.filter(|&n| n > lo).unwrap_or(lo + 1.0);
-                if lo >= hi {
+                if !hi.is_finite() || lo >= hi {
                     return None;
                 }
                 (lo, hi, Some(0.15), None)
@@ -1088,7 +1092,7 @@ impl SparkbarGeometry {
         };
 
         let center = match (lsl, usl) {
-            (Some(lo), Some(hi)) => 0.5 * (lo + hi),
+            (Some(lo), Some(hi)) => lo + 0.5 * (hi - lo),
             _ => nominal.unwrap_or(lo_ref),
         };
         let half_span = match (lsl, usl) {
@@ -1137,87 +1141,89 @@ impl SparkbarGeometry {
     /// using native 8×8 bitmap glyphs (`-` track, `|` limit ticks at cols 3 & 17, `*` actual
     /// marker, `(` / `)` expanded uncertainty `±U` whiskers when present).
     ///
-    /// Guarantees unambiguous visual straddling when `straddles_usl` or `straddles_lsl` is `true`
-    /// (`AC-6`: actual `*` inside zone while `)` crosses strictly past the USL `|` tick).
+    /// Guarantees:
+    /// - Present `|` limit ticks at `SPARKBAR_LSL_COL` (3) and `SPARKBAR_USL_COL` (17) are never
+    ///   overwritten.
+    /// - Whenever `whisker_low.is_some() && whisker_high.is_some()`, `'('`, `'*'`, and `')'` are
+    ///   always emitted in strict order `pos('(') < pos('*') < pos(')')` with exact visual
+    ///   limit-crossing semantics for `overflow_low`, `overflow_high`, `straddles_lsl`, and
+    ///   `straddles_usl` relative to both `|` ticks (`AC-6`, `P-NOCOLOR`).
+    /// - Whenever whiskers are absent (`UEC-0`), zero `'('` or `')'` markers are emitted.
     pub fn render_non_color_bar(&self) -> String {
         let mut slots = ['-'; SPARKBAR_SLOTS];
         let max_slot = SPARKBAR_SLOTS - 1;
-        let max_f = max_slot as f64;
+        let has_lsl = self.lsl_tick.is_some();
+        let has_usl = self.usl_tick.is_some();
 
-        if self.lsl_tick.is_some() {
+        if has_lsl {
             slots[SPARKBAR_LSL_COL] = '|';
         }
-        if self.usl_tick.is_some() {
+        if has_usl {
             slots[SPARKBAR_USL_COL] = '|';
         }
 
-        let mut actual_col = (self.marker_pos * max_f).round().clamp(0.0, max_f) as usize;
-        if self.lsl_tick.is_some() {
-            if !self.overflow_low && actual_col <= SPARKBAR_LSL_COL {
-                actual_col = SPARKBAR_LSL_COL + 1;
-            } else if self.overflow_low && actual_col >= SPARKBAR_LSL_COL {
-                actual_col = SPARKBAR_LSL_COL - 1;
-            }
-        }
-        if self.usl_tick.is_some() {
-            if !self.overflow_high && actual_col >= SPARKBAR_USL_COL {
-                actual_col = SPARKBAR_USL_COL - 1;
-            } else if self.overflow_high && actual_col <= SPARKBAR_USL_COL {
-                actual_col = SPARKBAR_USL_COL + 1;
-            }
-        }
+        let zone_min = if has_lsl { SPARKBAR_LSL_COL + 1 } else { 0 };
+        let zone_max = if has_usl { SPARKBAR_USL_COL - 1 } else { max_slot };
+        let ov_lo = has_lsl && self.overflow_low;
+        let ov_hi = has_usl && self.overflow_high && !ov_lo;
+        let st_lo = has_lsl && self.straddles_lsl;
+        let st_hi = has_usl && self.straddles_usl;
+        let raw_act = norm_to_slot(self.marker_pos, max_slot);
 
-        if let (Some(wl), Some(wh)) = (self.whisker_low, self.whisker_high) {
-            let mut lo_col = (wl * max_f).round().clamp(0.0, max_f) as usize;
-            let mut hi_col = (wh * max_f).round().clamp(0.0, max_f) as usize;
+        let actual_col = if let (Some(wl), Some(wh)) = (self.whisker_low, self.whisker_high) {
+            let raw_lo = norm_to_slot(wl, max_slot);
+            let raw_hi = norm_to_slot(wh, max_slot);
 
-            if self.straddles_usl && self.usl_tick.is_some() {
-                hi_col = hi_col.max(SPARKBAR_USL_COL + 1).min(max_slot);
-                lo_col = lo_col.min(actual_col.saturating_sub(1));
-                if lo_col >= SPARKBAR_USL_COL {
-                    lo_col = SPARKBAR_USL_COL - 1;
-                }
-            }
-            if self.straddles_lsl && self.lsl_tick.is_some() {
-                lo_col = lo_col.min(SPARKBAR_LSL_COL - 1);
-                hi_col = hi_col.max(actual_col.saturating_add(1)).min(max_slot);
-                if hi_col <= SPARKBAR_LSL_COL {
-                    hi_col = SPARKBAR_LSL_COL + 1;
-                }
-            }
-
-            if lo_col == actual_col && lo_col > 0 {
-                lo_col -= 1;
-            }
-            if hi_col == actual_col && hi_col < max_slot {
-                hi_col += 1;
-            }
-            if self.lsl_tick.is_some() && lo_col == SPARKBAR_LSL_COL {
-                lo_col = if self.straddles_lsl || self.overflow_low {
-                    SPARKBAR_LSL_COL - 1
+            let (lo_col, act_col, hi_col) = if ov_lo {
+                if st_hi {
+                    let act = raw_act.clamp(1, SPARKBAR_LSL_COL - 1);
+                    let lo = raw_lo.clamp(0, act - 1);
+                    let hi = raw_hi.clamp(SPARKBAR_USL_COL + 1, max_slot);
+                    (lo, act, hi)
+                } else if st_lo {
+                    let act = raw_act.clamp(1, SPARKBAR_LSL_COL - 1);
+                    let lo = raw_lo.clamp(0, act - 1);
+                    let hi = raw_hi.clamp(SPARKBAR_LSL_COL + 1, zone_max);
+                    (lo, act, hi)
                 } else {
-                    (SPARKBAR_LSL_COL + 1).min(actual_col)
-                };
-            }
-            if self.usl_tick.is_some() && hi_col == SPARKBAR_USL_COL {
-                hi_col = if self.straddles_usl || self.overflow_high {
-                    SPARKBAR_USL_COL + 1
+                    (0, 1, SPARKBAR_LSL_COL - 1)
+                }
+            } else if ov_hi {
+                if st_lo {
+                    let act = raw_act.clamp(SPARKBAR_USL_COL + 1, max_slot - 1);
+                    let lo = raw_lo.clamp(0, SPARKBAR_LSL_COL - 1);
+                    let hi = raw_hi.clamp(act + 1, max_slot);
+                    (lo, act, hi)
+                } else if st_hi {
+                    let act = raw_act.clamp(SPARKBAR_USL_COL + 1, max_slot - 1);
+                    let lo = raw_lo.clamp(zone_min, SPARKBAR_USL_COL - 1);
+                    let hi = raw_hi.clamp(act + 1, max_slot);
+                    (lo, act, hi)
                 } else {
-                    (SPARKBAR_USL_COL - 1).max(actual_col)
-                };
-            }
+                    (SPARKBAR_USL_COL + 1, SPARKBAR_USL_COL + 2, max_slot)
+                }
+            } else {
+                let act_min = if st_lo { zone_min } else { zone_min + 1 };
+                let act_max = if st_hi { zone_max } else { zone_max - 1 };
+                let act = raw_act.clamp(act_min, act_max);
+                let lo = if st_lo { raw_lo.clamp(0, SPARKBAR_LSL_COL - 1) } else { raw_lo.clamp(zone_min, act - 1) };
+                let hi =
+                    if st_hi { raw_hi.clamp(SPARKBAR_USL_COL + 1, max_slot) } else { raw_hi.clamp(act + 1, zone_max) };
+                (lo, act, hi)
+            };
 
-            if lo_col != actual_col && slots[lo_col] != '|' {
-                slots[lo_col] = '(';
-            }
-            if hi_col != actual_col && slots[hi_col] != '|' {
-                slots[hi_col] = ')';
-            }
-        }
+            slots[lo_col] = '(';
+            slots[hi_col] = ')';
+            act_col
+        } else if ov_lo {
+            raw_act.clamp(0, SPARKBAR_LSL_COL - 1)
+        } else if ov_hi {
+            raw_act.clamp(SPARKBAR_USL_COL + 1, max_slot)
+        } else {
+            raw_act.clamp(zone_min, zone_max)
+        };
 
-        if slots[actual_col] != '|' {
-            slots[actual_col] = '*';
-        }
+        slots[actual_col] = '*';
 
         let mut out = String::with_capacity(SPARKBAR_SLOTS + 2);
         out.push('[');
@@ -1230,7 +1236,9 @@ impl SparkbarGeometry {
 
     /// Non-empty accessible state descriptor for the sparkbar cell.
     pub const fn state_summary(&self) -> &'static str {
-        if self.straddles_usl {
+        if self.straddles_lsl && self.straddles_usl {
+            "guard_band_straddles_both"
+        } else if self.straddles_usl {
             "guard_band_straddles_usl"
         } else if self.straddles_lsl {
             "guard_band_straddles_lsl"
@@ -1244,6 +1252,14 @@ impl SparkbarGeometry {
             "within_limits_no_u"
         }
     }
+}
+
+fn norm_to_slot(pos: f64, max_slot: usize) -> usize {
+    if !pos.is_finite() {
+        return 0;
+    }
+    let max_f = max_slot as f64;
+    (pos * max_f).round().clamp(0.0, max_f) as usize
 }
 
 // ------------------------------------------------------------------ Columns, Sorting & Filtering
@@ -1326,7 +1342,7 @@ impl ResultColumn {
             Self::Usl => Some("col_usl"),
             Self::Actual => Some("col_actual"),
             Self::Deviation => Some("col_deviation"),
-            Self::UncertaintyU => Some("col_u"),
+            Self::UncertaintyU => Some("col_u_expanded"),
             _ => None,
         }
     }
@@ -1591,29 +1607,57 @@ impl ResultsPanel {
     /// preserving `claimed`, `provisional`, `declared_input`, `uncharacterized_input`, and
     /// `evaluation_basis` while ensuring stale rows never leak prior `CONFORMS`/`NONCONFORMS`
     /// outcomes or filter counts.
+    ///
+    /// Enforces conservative fail-closed precedence `Stale > Error/NotEvaluated > Kernel` across
+    /// multiple scene nodes sharing an entity UUID, OR-merges evidence flags across `Stale` nodes,
+    /// and never clears a row whose `kernel_outcome` is [`ResultOutcome::Stale`] until fresh rows
+    /// are supplied via [`Self::set_rows`].
     pub fn sync_scene_graph(&mut self, graph: &SceneGraph) {
+        self.sync_scene_statuses(
+            graph.outdated().map(|uuid| uuid.to_string()),
+            graph.nodes().map(|node| (node.identity.entity().to_string(), &node.status)),
+        );
+    }
+
+    fn sync_scene_statuses<'a>(
+        &mut self,
+        outdated_entities: impl IntoIterator<Item = String>,
+        node_statuses: impl IntoIterator<Item = (String, &'a DisplayStatus)>,
+    ) {
         let mut stale_entities: BTreeMap<String, (Option<Digest>, bool, bool, bool)> = BTreeMap::new();
+        let mut non_fresh_entities: BTreeSet<String> = BTreeSet::new();
         let mut fresh_entities: BTreeSet<String> = BTreeSet::new();
 
-        for &entity_uuid in graph.outdated() {
-            stale_entities.insert(entity_uuid.to_string(), (None, false, false, false));
+        for entity_key in outdated_entities {
+            stale_entities.entry(entity_key).or_insert((None, false, false, false));
         }
-        for node in graph.nodes() {
-            let key = node.identity.entity().to_string();
-            match &node.status {
+        for (key, status) in node_statuses {
+            match status {
                 DisplayStatus::Stale { since_digest, evidence } => {
-                    stale_entities.insert(
-                        key,
-                        (
+                    fresh_entities.remove(&key);
+                    stale_entities
+                        .entry(key)
+                        .and_modify(|entry| {
+                            if entry.0.is_none() {
+                                entry.0 = Some(*since_digest);
+                            }
+                            entry.1 |= evidence.claimed;
+                            entry.2 |= evidence.declared_input;
+                            entry.3 |= evidence.uncharacterized_input;
+                        })
+                        .or_insert((
                             Some(*since_digest),
                             evidence.claimed,
                             evidence.declared_input,
                             evidence.uncharacterized_input,
-                        ),
-                    );
+                        ));
                 }
-                DisplayStatus::Kernel(_) | DisplayStatus::NotEvaluated | DisplayStatus::Error(_) => {
-                    if !stale_entities.contains_key(&key) {
+                DisplayStatus::Error(_) | DisplayStatus::NotEvaluated => {
+                    fresh_entities.remove(&key);
+                    non_fresh_entities.insert(key);
+                }
+                DisplayStatus::Kernel(_) => {
+                    if !stale_entities.contains_key(&key) && !non_fresh_entities.contains(&key) {
                         fresh_entities.insert(key);
                     }
                 }
@@ -1622,7 +1666,8 @@ impl ResultsPanel {
 
         let mut changed = false;
         for row in &mut self.records {
-            if let Some(&(since, claimed, declared, unchar)) = stale_entities.get(row.entity_id.as_str()) {
+            let entity_key = row.entity_id.as_str();
+            if let Some(&(since, claimed, declared, unchar)) = stale_entities.get(entity_key) {
                 if !row.stale {
                     row.stale = true;
                     self.scene_managed_stale.insert(row.characteristic_id.clone());
@@ -1644,13 +1689,19 @@ impl ResultsPanel {
                     row.uncharacterized_input = true;
                     changed = true;
                 }
-            } else if row.stale
-                && (fresh_entities.contains(row.entity_id.as_str())
-                    || self.scene_managed_stale.remove(&row.characteristic_id))
-            {
-                row.stale = false;
-                row.stale_since_digest = None;
-                changed = true;
+            } else if row.stale && row.kernel_outcome != ResultOutcome::Stale {
+                if fresh_entities.contains(entity_key) {
+                    self.scene_managed_stale.remove(&row.characteristic_id);
+                    row.stale = false;
+                    row.stale_since_digest = None;
+                    changed = true;
+                } else if !non_fresh_entities.contains(entity_key)
+                    && self.scene_managed_stale.remove(&row.characteristic_id)
+                {
+                    row.stale = false;
+                    row.stale_since_digest = None;
+                    changed = true;
+                }
             }
         }
 
@@ -1791,9 +1842,12 @@ impl ResultsPanel {
         self.frozen_columns.min(self.columns.len())
     }
 
-    /// Sets the number of frozen leading columns (clamped to `0..=columns.len()`).
+    /// Sets the number of frozen leading columns (clamped to `0..=columns.len()`), re-clamping
+    /// `horizontal_scroll` against the remaining scrollable column count.
     pub fn set_frozen_columns(&mut self, count: usize) {
         self.frozen_columns = count.min(self.columns.len());
+        let max_off = self.columns.len().saturating_sub(self.frozen_columns);
+        self.horizontal_scroll = self.horizontal_scroll.min(max_off);
     }
 
     /// Slice of leading frozen columns.
@@ -1803,11 +1857,20 @@ impl ResultsPanel {
     }
 
     /// Slice of horizontally scrollable non-frozen columns starting from `horizontal_scroll`.
+    ///
+    /// Toolkit renderers use [`Self::frozen_columns`] and [`Self::scrollable_columns`] for
+    /// horizontal viewport culling while [`Self::render_ui_capped`] emits the full semantic
+    /// column set for complete accessibility and control-channel inspection.
     pub fn scrollable_columns(&self) -> &[ResultColumn] {
         let frozen = self.frozen_column_count();
         let rest = &self.columns[frozen..];
         let offset = self.horizontal_scroll.min(rest.len());
         &rest[offset..]
+    }
+
+    /// Current horizontal scroll offset over non-frozen columns.
+    pub const fn horizontal_scroll(&self) -> usize {
+        self.horizontal_scroll
     }
 
     /// Sets the horizontal scroll offset over non-frozen columns.
@@ -1836,9 +1899,16 @@ impl ResultsPanel {
         self.max_visible_rows = max_rows.clamp(1, MAX_VISIBLE_RESULTS_CAP);
     }
 
-    /// Selected characteristic IDs (used by TSV copy when `selected_only == true`).
+    /// Selected characteristic IDs (used by TSV copy when `selected_only == true` and reflected in
+    /// rendered row state summaries).
     pub const fn selected_rows(&self) -> &BTreeSet<CharacteristicId> {
         &self.selected_rows
+    }
+
+    /// Currently focused characteristic ID (updated by row selection and activation and reflected
+    /// in rendered row state summaries).
+    pub const fn focused_row(&self) -> Option<&CharacteristicId> {
+        self.focused_row.as_ref()
     }
 
     /// Selects a visible row by index.
@@ -2098,6 +2168,11 @@ impl ResultsPanel {
 
     /// Renders the results panel through [`PanelUi`], virtualised to
     /// `max_visible_rows.clamp(1, MAX_VISIBLE_RESULTS_CAP)` rows (`O(visible_rows)`).
+    ///
+    /// Semantic [`PanelUi`] output always retains the complete column set for accessibility and
+    /// control-channel inspection, while toolkit renderers perform horizontal viewport culling via
+    /// [`Self::frozen_columns`] and [`Self::scrollable_columns`] (and the current horizontal scroll
+    /// offset is exposed in the table state summary as `hscroll=<offset>`).
     pub fn render_ui_capped(&self, ui: &mut PanelUi, max_visible_rows: usize) {
         let title_msg = parse_msg_id_const(MSG_RESULTS_TITLE);
         let summary_msg = parse_msg_id_const(MSG_RESULTS_SUMMARY);
@@ -2207,7 +2282,10 @@ impl ResultsPanel {
 
         let (start, count) = self.visible_window(max_visible_rows);
         let frozen_n = self.frozen_column_count();
-        let table_state = format!("rows={filtered}, total={total}, offset={start}, visible={count}, frozen={frozen_n}");
+        let hscroll = self.columns.len().saturating_sub(frozen_n).saturating_sub(self.scrollable_columns().len());
+        let table_state = format!(
+            "rows={filtered}, total={total}, offset={start}, visible={count}, frozen={frozen_n}, hscroll={hscroll}"
+        );
 
         ui.table("table", table_msg, &table_state, |tbl| {
             for (col_idx, &col) in self.columns.iter().enumerate() {
@@ -2227,6 +2305,20 @@ impl ResultsPanel {
                 let row = &self.records[rec_idx];
                 let eff_outcome = row.effective_outcome();
                 let claimed = row.uses_claimed_styling();
+                let is_selected = self.selected_rows.contains(&row.characteristic_id);
+                let is_focused = self.focused_row.as_ref() == Some(&row.characteristic_id);
+                let hdr_state = match (is_selected, is_focused) {
+                    (true, true) => format!("{}, selected, focused", eff_outcome.as_str()),
+                    (true, false) => format!("{}, selected", eff_outcome.as_str()),
+                    (false, true) => format!("{}, focused", eff_outcome.as_str()),
+                    (false, false) => eff_outcome.as_str().to_string(),
+                };
+                let fly_to_state = match (is_selected, is_focused) {
+                    (true, true) => "selected, focused",
+                    (true, false) => "selected",
+                    (false, true) => "focused",
+                    (false, false) => "enabled",
+                };
                 let balloon_str = row.balloon.to_string();
                 let row_args = Args::new().with_text("balloon", &balloon_str).with_text("name", &row.name);
                 let row_summary = tbl.message(&row_summary_msg, &row_args);
@@ -2248,8 +2340,8 @@ impl ResultsPanel {
                 };
 
                 tbl.ax_table_row(row.stable_key(), row_summary.clone(), Some(row.entity_id.as_str()), |tr| {
-                    tr.row_header("hdr", row_summary.clone(), eff_outcome.as_str());
-                    tr.ax_action("fly_to", fly_to_msg.clone(), fly_to_cmd.clone(), "enabled");
+                    tr.row_header("hdr", row_summary.clone(), &hdr_state);
+                    tr.ax_action("fly_to", fly_to_msg.clone(), fly_to_cmd.clone(), fly_to_state);
 
                     if eff_outcome == ResultOutcome::NotDecidable {
                         let rc = row
@@ -3311,6 +3403,91 @@ mod tests {
         let z_pos = KernelNumericCell::from_kernel_str(0.0, "0.0000")?;
         assert_eq!(z_neg.kernel_value().to_bits(), z_pos.kernel_value().to_bits());
         assert_eq!(z_neg.cmp_kernel(&z_pos), Ordering::Equal);
+        Ok(())
+    }
+
+    #[test]
+    fn sync_scene_statuses_enforces_precedence_and_merges_stale_evidence() -> Result<(), Box<dyn std::error::Error>> {
+        let entity = ResultEntityId::parse("10000000-0000-4000-8000-0000000000aa")?;
+        let row = ResultRow::new(ResultRowSpec {
+            balloon: 1,
+            characteristic_id: CharacteristicId::parse("char.multi_node")?,
+            entity_id: entity.clone(),
+            name: "Multi-Node Bore".to_string(),
+            feature_name: None,
+            note: None,
+            unit: "mm".to_string(),
+            nominal: Some(KernelNumericCell::from_kernel_str(10.0, "10.0000")?),
+            lsl: Some(KernelNumericCell::from_kernel_str(9.95, "9.9500")?),
+            usl: Some(KernelNumericCell::from_kernel_str(10.05, "10.0500")?),
+            actual: Some(KernelNumericCell::from_kernel_str(10.01, "10.0100")?),
+            deviation: Some(KernelNumericCell::from_kernel_str(0.01, "0.0100")?),
+            expanded_u: Some(KernelNumericCell::from_kernel_str(0.004, "0.0040")?),
+            uec: EvidenceClass::Uec2,
+            evaluation_basis: EvaluationBasis::Points,
+            outcome: ResultOutcome::Conforms,
+            stale: false,
+            stale_since_digest: None,
+            reason_code: None,
+            claimed: false,
+            provisional: false,
+            declared_input: false,
+            uncharacterized_input: false,
+            provenance: None,
+        })?;
+
+        let d1 = Digest::from_bytes([0x11; 32]);
+        let d2 = Digest::from_bytes([0x22; 32]);
+        let st_kernel = DisplayStatus::parse("kernel:CONFORMS:---")?;
+        let st_error = DisplayStatus::parse("error:kernel.fail")?;
+        let st_not_eval = DisplayStatus::parse("not_evaluated")?;
+        let st_stale_claimed = DisplayStatus::parse(&format!("stale:c--:{d1}"))?;
+        let st_stale_decl_unchar = DisplayStatus::parse(&format!("stale:-du:{d2}"))?;
+        let key = entity.as_str().to_string();
+
+        // 1. Multi-node Stale OR-merges evidence flags & retains first non-None since_digest,
+        //    and overrides Kernel regardless of node order (Kernel before Stale).
+        let mut panel = ResultsPanel::with_shipped_fixes();
+        panel.push_row(row)?;
+        panel.sync_scene_statuses(
+            std::iter::empty(),
+            [
+                (key.clone(), &st_kernel),
+                (key.clone(), &st_stale_claimed),
+                (key.clone(), &st_stale_decl_unchar),
+                (key.clone(), &st_kernel),
+            ],
+        );
+        let r = panel.row_by_id("char.multi_node").ok_or("missing row")?;
+        assert!(r.is_stale());
+        assert_eq!(r.effective_outcome(), ResultOutcome::Stale);
+        assert_eq!(r.stale_since_digest(), Some(d1));
+        assert!(r.is_claimed());
+        assert!(r.rests_on_declared_input());
+        assert!(r.rests_on_uncharacterized_input());
+        assert!(r.sparkbar().is_none());
+
+        // 2. Kernel + Error (in both orders) must NOT clear scene-managed staleness!
+        panel.sync_scene_statuses(std::iter::empty(), [(key.clone(), &st_kernel), (key.clone(), &st_error)]);
+        assert!(panel.row_by_id("char.multi_node").ok_or("row")?.is_stale());
+        panel.sync_scene_statuses(std::iter::empty(), [(key.clone(), &st_error), (key.clone(), &st_kernel)]);
+        assert!(panel.row_by_id("char.multi_node").ok_or("row")?.is_stale());
+
+        // 3. Kernel + NotEvaluated (in both orders) must NOT clear scene-managed staleness!
+        panel.sync_scene_statuses(std::iter::empty(), [(key.clone(), &st_kernel), (key.clone(), &st_not_eval)]);
+        assert!(panel.row_by_id("char.multi_node").ok_or("row")?.is_stale());
+        panel.sync_scene_statuses(std::iter::empty(), [(key.clone(), &st_not_eval), (key.clone(), &st_kernel)]);
+        assert!(panel.row_by_id("char.multi_node").ok_or("row")?.is_stale());
+
+        // 4. Pure Kernel across all nodes clears scene-managed staleness while keeping merged evidence!
+        panel.sync_scene_statuses(std::iter::empty(), [(key.clone(), &st_kernel)]);
+        let fresh = panel.row_by_id("char.multi_node").ok_or("row")?;
+        assert!(!fresh.is_stale());
+        assert_eq!(fresh.effective_outcome(), ResultOutcome::Conforms);
+        assert!(fresh.is_claimed());
+        assert!(fresh.rests_on_declared_input());
+        assert!(fresh.rests_on_uncharacterized_input());
+        assert!(fresh.sparkbar().is_some());
         Ok(())
     }
 }

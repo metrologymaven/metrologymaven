@@ -304,7 +304,7 @@ def build_records() -> list[dict[str, Any]]:
         )
     )
 
-    # 4. AC-2 / AC-4 RESULTS_ONLY evaluation basis row (claimed UEC-1).
+    # 4. AC-2 RESULTS_ONLY evaluation basis row (claimed UEC-1).
     records.append(
         make_record(
             rng,
@@ -335,7 +335,7 @@ def build_records() -> list[dict[str, Any]]:
         )
     )
 
-    # 5 & 6. AC-2 / AC-4 sort-trap pair: both format to "0.01", intentionally out of order
+    # 5 & 6. AC-4 sort-trap pair: both format to "0.01", intentionally out of order
     # (0.0104 at balloon 5 BEFORE 0.0101 at balloon 6 so ascending sort MUST swap them!).
     records.append(
         make_record(
@@ -1030,9 +1030,9 @@ def build_payloads() -> tuple[bytes, bytes, bytes]:
             raise AssertionError(f"uec {k} has 0 records")
 
     expected_doc = {
-        "ac2_tie_pair_ids": ["char.006", "char.005"],
+        "ac2_results_only_id": "char.004",
         "ac3_rule_missing_id": "char.003",
-        "ac4_results_only_id": "char.004",
+        "ac4_tie_pair_ids": ["char.006", "char.005"],
         "ac6_guard_band_id": "char.002",
         "basis_counts": basis_counts,
         "counts": counts,
