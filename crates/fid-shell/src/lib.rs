@@ -85,8 +85,8 @@ pub use dock::{
     STATBAR_PANEL_ID, VIEW_APPLY_LAYOUT_CMD, VIEW_GET_RENDER_INFO_CMD, VIEW_LIST_LAYOUTS_CMD, VIEW_SAVE_LAYOUT_CMD,
 };
 pub use error::{
-    AxTreeError, DockError, FormError, KeymapError, L10nError, LayoutError, PaletteError, ProblemsError, ShellError,
-    ThemeTokenError,
+    AxTreeError, DockError, FormError, KeymapError, L10nError, LayoutError, PaletteError, ProblemsError, ResultsError,
+    ShellError, ThemeTokenError,
 };
 pub use export::{
     export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format,
@@ -146,11 +146,17 @@ pub use theme::{
 };
 pub use tree::{
     normalize_domain_reason_code, prefill_command_form, reason_code_for_bus_error, reason_code_for_fix_error,
-    reason_code_for_not_decidable, reason_code_for_scene_diagnostic, reason_code_for_scene_status_error, ArgTemplate,
-    FixAction, FixActivation, FixCatalogue, FixContext, FixError, FixResolution, FixService, Problem,
-    ProblemDiagnostic, ProblemEntityId, ProblemSeverity, ProblemSource, ProblemsPanel, ResolvedFixAction, StateKind,
-    DEFAULT_MAX_VISIBLE_PROBLEMS, MAX_FIX_ACTIONS_PER_REASON, MAX_PROBLEMS, MAX_PROBLEM_DIAGNOSTICS,
-    MAX_PROBLEM_ENTITY_ID_BYTES, MAX_VISIBLE_PROBLEMS_CAP, PROBLEMS_PANEL_ID,
+    reason_code_for_not_decidable, reason_code_for_result_not_decidable, reason_code_for_scene_diagnostic,
+    reason_code_for_scene_status_error, ArgTemplate, CharacteristicId, FixAction, FixActivation, FixCatalogue,
+    FixContext, FixError, FixResolution, FixService, FlyToActivation, KernelNumericCell, OutcomeCounts, Problem,
+    ProblemDiagnostic, ProblemEntityId, ProblemSeverity, ProblemSource, ProblemsPanel, ResolvedFixAction, ResultColumn,
+    ResultEntityId, ResultFilter, ResultOutcome, ResultProvenance, ResultRow, ResultRowSpec, ResultsPanel,
+    SortDirection, SortSpec, SparkbarGeometry, SpecContextRef, StateKind, WhyRequest, DEFAULT_FROZEN_COLUMNS,
+    DEFAULT_MAX_VISIBLE_PROBLEMS, DEFAULT_MAX_VISIBLE_RESULTS, DEFAULT_VIEWPORT_ID, EXPLAIN_RESULT_CMD,
+    MAX_CHAR_ID_BYTES, MAX_FIX_ACTIONS_PER_REASON, MAX_PROBLEMS, MAX_PROBLEM_DIAGNOSTICS, MAX_PROBLEM_ENTITY_ID_BYTES,
+    MAX_RESULTS_FIXTURE_BYTES, MAX_RESULTS_FIXTURE_DEPTH, MAX_RESULT_ROWS, MAX_SEARCH_QUERY_BYTES, MAX_TSV_COPY_ROWS,
+    MAX_VISIBLE_PROBLEMS_CAP, MAX_VISIBLE_RESULTS_CAP, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID, SPARKBAR_SLOTS,
+    VIEW_FLY_TO_CMD,
 };
 pub use viewport::{
     sample_scene_digest, CameraInputTarget, CameraState, ExternalViewportSurface, FidRenderViewport,

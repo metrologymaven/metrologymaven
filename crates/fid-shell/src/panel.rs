@@ -861,6 +861,49 @@ impl PanelUi {
         });
     }
 
+    /// Emits a styled `Cell` inside a [`Self::table`] with explicit token colors, read-only flag,
+    /// optional tabular `decimal_column`, and optional [`AxPositionMeta`] (`VIZ.SHELL.TREE.RESULTS`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn table_cell_styled(
+        &mut self,
+        key: &str,
+        text: impl Into<UiLabel>,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+        border: Option<UiStyleToken>,
+        state: &str,
+        decimal_column: Option<&str>,
+        read_only: bool,
+        position: Option<AxPositionMeta>,
+    ) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let (clean, label_msg_id) = self.resolve_label(text.into());
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean),
+            (self.scale_ctx.body_font_size_px + 8.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        self.push_leaf(UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Cell,
+            label: clean,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: non_empty_state(state, if read_only { "readonly" } else { "cell" }),
+            fg,
+            bg,
+            border,
+            decimal_column: decimal_column.map(str::to_string),
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta { message_id: label_msg_id, read_only, position, ..AxMeta::default() },
+            children: Vec::new(),
+        });
+    }
+
     /// Runs `body` with `segment` pushed as a stable widget-ID prefix scope (`<panel_id>/<scope...>/<key>`).
     pub fn with_scope(&mut self, segment: &str, body: impl FnOnce(&mut PanelUi)) {
         self.push_scope(segment);
@@ -1031,6 +1074,78 @@ impl PanelUi {
             },
             children: Vec::new(),
         });
+    }
+
+    /// Emits a read-only `value_of_record` container carrying mandatory `basis` and `entity_id`
+    /// plus optional verbatim [`KernelFormattedValue`] and [`ReasonCode`], scoping child widgets
+    /// (such as the leaf numeric `val` cell, `"Why?"` action, and optional 1-activation fix actions)
+    /// under `key` (`REQ-VIZ.SHELL.TREE.RESULTS-004`, `VIZ.OVERLAY.STATUS` REQ-007).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ax_value_of_record_group(
+        &mut self,
+        key: &str,
+        name: impl Into<UiLabel>,
+        value: Option<KernelFormattedValue>,
+        basis: EvaluationBasis,
+        entity_id: &str,
+        reason_code: Option<ReasonCode>,
+        claimed: bool,
+        message_id: Option<MessageId>,
+        body: impl FnOnce(&mut PanelUi),
+    ) {
+        let widget_id = self.make_widget_id(key);
+        let parent_id = self.current_parent_id();
+        let (clean_name, label_msg_id) = self.resolve_label(name.into());
+        let clean_value = value.map(KernelFormattedValue::into_string);
+        let clean_entity = sanitize_untrusted_text(entity_id);
+        let width_basis = clean_value.as_deref().map_or_else(
+            || self.text_intrinsic_width(&clean_name),
+            |v| self.text_intrinsic_width(v).max(self.text_intrinsic_width(&clean_name)),
+        );
+        let intrinsic =
+            crate::theme::LogicalSize::new(width_basis, (self.scale_ctx.body_font_size_px + 10.0).max(20.0));
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        let (fg, bg, border) = if claimed {
+            (UiStyleToken::TextValueClaimed, UiStyleToken::SurfaceValueClaimed, Some(UiStyleToken::BorderValueClaimed))
+        } else {
+            (UiStyleToken::TextValueMeasured, UiStyleToken::SurfaceRaised, Some(UiStyleToken::BorderSubtle))
+        };
+        let state_summary = match (&reason_code, claimed) {
+            (Some(rc), true) => format!("readonly, claimed, basis={}, reason={}", basis.as_str(), rc.as_str()),
+            (Some(rc), false) => format!("readonly, basis={}, reason={}", basis.as_str(), rc.as_str()),
+            (None, true) => format!("readonly, claimed, basis={}", basis.as_str()),
+            (None, false) => format!("readonly, basis={}", basis.as_str()),
+        };
+        let container = UiNode {
+            widget_id,
+            parent_id,
+            role: UiRole::Cell,
+            label: clean_name,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary,
+            fg,
+            bg,
+            border,
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                reason_code: reason_code.map(String::from),
+                basis: Some(basis),
+                entity_id: Some(clean_entity),
+                message_id: message_id.or(label_msg_id),
+                role_override: Some(AxRole::ValueOfRecord),
+                value: clean_value,
+                read_only: true,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        };
+        self.push_scope(key);
+        self.with_container(container, body);
+        self.pop_scope();
     }
 
     /// Emits a `not_decidable` container carrying mandatory `reason_code`, `basis`, and `entity_id`
@@ -1277,6 +1392,50 @@ impl PanelUi {
                 role_override: Some(AxRole::StatusChip),
                 value: clean_value,
                 live,
+                ..AxMeta::default()
+            },
+            children: Vec::new(),
+        });
+    }
+
+    /// Emits a read-only evaluation-basis badge (`POINTS`, `FEATURES`, `RESULTS_ONLY`,
+    /// `DIRECT_READING`) exposing `attrs.basis = Some(basis)` and `attrs.reason_code = None`
+    /// (`REQ-VIZ.SHELL.TREE.RESULTS-003`, `AC-2`, `FLOW.RUNNER.CHKUI` `basis_label`).
+    pub fn ax_basis_chip(
+        &mut self,
+        key: &str,
+        text: impl Into<UiLabel>,
+        basis: EvaluationBasis,
+        fg: UiStyleToken,
+        bg: UiStyleToken,
+        message_id: Option<MessageId>,
+    ) {
+        let (clean_text, label_msg_id) = self.resolve_label(text.into());
+        let intrinsic = crate::theme::LogicalSize::new(
+            self.text_intrinsic_width(&clean_text),
+            (self.scale_ctx.body_font_size_px + 6.0).max(16.0),
+        );
+        let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(intrinsic);
+        self.push_leaf(UiNode {
+            widget_id: self.make_widget_id(key),
+            parent_id: self.current_parent_id(),
+            role: UiRole::Status,
+            label: clean_text,
+            interactive: false,
+            keyboard_focusable: false,
+            state_summary: format!("basis={}", basis.as_str()),
+            fg,
+            bg,
+            border: Some(UiStyleToken::BorderSubtle),
+            decimal_column: None,
+            is_viewport_slot: false,
+            logical_size,
+            physical_size,
+            ax: AxMeta {
+                basis: Some(basis),
+                message_id: message_id.or(label_msg_id),
+                role_override: Some(AxRole::StatusChip),
+                read_only: true,
                 ..AxMeta::default()
             },
             children: Vec::new(),
