@@ -910,3 +910,59 @@ fn problems_panel_passes_theme_check_all_themes_states_and_densities() {
         }
     }
 }
+
+#[test]
+fn results_panel_passes_theme_check_all_themes_states_and_densities() {
+    use fid_shell::{ResultOutcome, ResultsPanel};
+    use std::sync::{Arc, Mutex};
+
+    let all_rows = ResultsPanel::load_fixture_file(&repo_root().join("fixtures/viz/results-500/results-500.json"))
+        .expect("load results-500.json");
+    let pick = |balloons: &[u32]| -> Vec<_> {
+        balloons.iter().map(|b| all_rows.iter().find(|r| r.balloon() == *b).expect("curated row").clone()).collect()
+    };
+
+    // 1. CONFORMS ASME + AC-6 INDETERMINATE guard-band sparkbar + AC-3 NOT_DECIDABLE (1-activation fixes).
+    let mut outcomes_a = ResultsPanel::with_shipped_fixes();
+    outcomes_a.set_rows(pick(&[1, 2, 3])).expect("set outcomes_a");
+
+    // 2. AC-2 RESULTS_ONLY claimed + NONCONFORMS provisional + STALE (zero outcome leak).
+    let mut outcomes_b = ResultsPanel::with_shipped_fixes();
+    outcomes_b.set_rows(pick(&[4, 11, 18])).expect("set outcomes_b");
+
+    // 3. UEC-0 + NOT_EVALUATED + declared/uncharacterized input + degraded fix catalogue.
+    let mut degraded = ResultsPanel::from_catalogue_bytes_or_degraded("corrupt-results-cat.json", b"{not valid json");
+    degraded.set_rows(pick(&[13, 20, 22])).expect("set edge rows");
+
+    // 4. Empty filtered state ("No results match the current filter" + active filter toggle + Clear Filters).
+    let mut empty_filtered = outcomes_a.clone();
+    empty_filtered.set_outcome_filter(Some(ResultOutcome::NotEvaluated));
+    assert_eq!(empty_filtered.filtered_len(), 0);
+
+    for density in [DensityMode::Comfortable, DensityMode::Compact] {
+        let themes = load_pkg_ok_themes(density);
+        let config = ThemeCheckConfig { density, ..ThemeCheckConfig::default() };
+
+        for (label, panel) in [
+            ("results-outcomes-a", outcomes_a.clone()),
+            ("results-outcomes-b", outcomes_b.clone()),
+            ("results-uec0-and-degraded", degraded.clone()),
+            ("results-empty-filtered", empty_filtered.clone()),
+        ] {
+            let mut host = DockHost::new(1);
+            host.register(ResultsPanel::panel_decl_capped(Arc::new(Mutex::new(panel)), 3).expect("results panel_decl"))
+                .expect("register results panel");
+            let report =
+                run_theme_check_with_host(&mut host, &themes, label, &config).expect("run theme_check on ResultsPanel");
+            assert!(
+                report.passed,
+                "expected ResultsPanel ({label}, {density:?}) to pass all 4 themes x 4 states with 0 findings:\n{}",
+                report.format_human()
+            );
+            assert_eq!(report.summary.themes_checked, 4);
+            assert_eq!(report.summary.states_checked, 4);
+            assert_eq!(report.summary.panels_checked, 1);
+            assert!(report.findings.is_empty());
+        }
+    }
+}

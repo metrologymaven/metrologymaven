@@ -430,6 +430,7 @@ python fixtures/viz/make_adapters.py --check
 python fixtures/viz/make_inbox_gate_matrix.py --check
 python fixtures/viz/palette/make_fixtures.py --check
 python fixtures/viz/report-canvas-200/make_canvas.py --check
+python fixtures/viz/results-500/make_fixtures.py --check
 python fixtures/viz/scene-doc-small/make_stale.py --check
 python fixtures/viz/status-matrix/make_fixtures.py --check
 python fixtures/viz/theme/make_fixtures.py --check

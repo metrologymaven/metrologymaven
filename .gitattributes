@@ -261,3 +261,5 @@ fixtures/viz/l10n/** -text
 fixtures/viz/palette/** -text
 # VIZ.SHELL.DOCK.LAYOUT fixtures: canonical RFC 8785 fake monitor configs and layout fixtures compared byte for byte by make_fixtures.py --check.
 fixtures/viz/layout/** -text
+# VIZ.SHELL.TREE.RESULTS fixtures: canonical RFC 8785 500-record results table fixture, expected oracle, and SHA-256 digest compared byte for byte by make_fixtures.py --check.
+fixtures/viz/results-500/** -text

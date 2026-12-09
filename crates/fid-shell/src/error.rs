@@ -648,7 +648,125 @@ impl From<DockError> for ProblemsError {
     }
 }
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, role layouts, problems panel, bus queries, and artifact export.
+/// Typed errors returned by [`crate::tree::results`] (`VIZ.SHELL.TREE.RESULTS`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResultsError {
+    /// Characteristic identifier violated `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`.
+    InvalidCharacteristicId(String),
+    /// Entity identifier was not a canonical lowercase RFC 4122 UUID.
+    InvalidEntityId(String),
+    /// Duplicate characteristic identifier in a results table.
+    DuplicateCharacteristic(String),
+    /// Kernel numeric sort/sparkbar value was NaN or infinite.
+    NonFiniteKernelValue { field: &'static str },
+    /// Kernel-formatted numeric string failed canonical `KRN.NUM.FMT` validation.
+    InvalidKernelValue(String),
+    /// Tolerance limits violated `lsl < usl`.
+    InvalidToleranceRange { lsl: String, usl: String },
+    /// Expanded uncertainty was non-positive or invalid.
+    InvalidUncertainty(String),
+    /// `UEC-0` result illegally carried a numeric expanded uncertainty (`REQ-UNC.UEC-002`).
+    Uec0WithUncertainty,
+    /// `NOT_DECIDABLE` row lacked a validated `reason_code`.
+    MissingReasonCode,
+    /// Reason code violated `^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$`.
+    InvalidReasonCode(String),
+    /// Structured standards citation violated non-prose `CONSTITUTION §5` grammar.
+    InvalidStandardsRef(String),
+    /// Results table exceeded its hard `MAX_RESULT_ROWS` bound.
+    TooManyRows { count: usize, limit: usize },
+    /// Caller addressed a visible row index outside the current filtered/sorted view.
+    UnknownRow(usize),
+    /// Caller addressed a characteristic identifier not present in the results table.
+    UnknownCharacteristic(String),
+    /// Caller addressed a fix index outside the row's resolved fix list.
+    UnknownFix { row_index: usize, fix_index: usize },
+    /// Viewport identifier violated `^[A-Za-z0-9._-]{1,64}$`.
+    InvalidViewportId(String),
+    /// Results fixture JSON was missing, symlinked, oversized, malformed, or violated schema invariants.
+    FixtureLoad { source: String, detail: String },
+    /// Search query exceeded `MAX_SEARCH_QUERY_BYTES`.
+    QueryTooLong { bytes: usize, limit: usize },
+    /// Writing TSV text to [`crate::dock::ClipboardSink`] failed.
+    ClipboardFailed(String),
+    /// Underlying dock host or panel registration error.
+    Dock(DockError),
+}
+
+impl ResultsError {
+    /// Stable machine-readable error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidCharacteristicId(_) => "InvalidCharacteristicId",
+            Self::InvalidEntityId(_) => "InvalidEntityId",
+            Self::DuplicateCharacteristic(_) => "DuplicateCharacteristic",
+            Self::NonFiniteKernelValue { .. } => "NonFiniteKernelValue",
+            Self::InvalidKernelValue(_) => "InvalidKernelValue",
+            Self::InvalidToleranceRange { .. } => "InvalidToleranceRange",
+            Self::InvalidUncertainty(_) => "InvalidUncertainty",
+            Self::Uec0WithUncertainty => "Uec0WithUncertainty",
+            Self::MissingReasonCode => "MissingReasonCode",
+            Self::InvalidReasonCode(_) => "InvalidReasonCode",
+            Self::InvalidStandardsRef(_) => "InvalidStandardsRef",
+            Self::TooManyRows { .. } => "TooManyRows",
+            Self::UnknownRow(_) => "UnknownRow",
+            Self::UnknownCharacteristic(_) => "UnknownCharacteristic",
+            Self::UnknownFix { .. } => "UnknownFix",
+            Self::InvalidViewportId(_) => "InvalidViewportId",
+            Self::FixtureLoad { .. } => "FixtureLoad",
+            Self::QueryTooLong { .. } => "QueryTooLong",
+            Self::ClipboardFailed(_) => "ClipboardFailed",
+            Self::Dock(e) => e.code(),
+        }
+    }
+}
+
+impl fmt::Display for ResultsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCharacteristicId(msg) => write!(f, "InvalidCharacteristicId: {msg}"),
+            Self::InvalidEntityId(msg) => write!(f, "InvalidEntityId: {msg}"),
+            Self::DuplicateCharacteristic(id) => write!(f, "DuplicateCharacteristic: {id:?} already exists"),
+            Self::NonFiniteKernelValue { field } => {
+                write!(f, "NonFiniteKernelValue: field {field:?} must be finite")
+            }
+            Self::InvalidKernelValue(msg) => write!(f, "InvalidKernelValue: {msg}"),
+            Self::InvalidToleranceRange { lsl, usl } => {
+                write!(f, "InvalidToleranceRange: lsl ({lsl}) must be strictly less than usl ({usl})")
+            }
+            Self::InvalidUncertainty(msg) => write!(f, "InvalidUncertainty: {msg}"),
+            Self::Uec0WithUncertainty => {
+                f.write_str("Uec0WithUncertainty: UEC-0 results must not carry numeric uncertainty")
+            }
+            Self::MissingReasonCode => f.write_str("MissingReasonCode: NOT_DECIDABLE row requires a reason_code"),
+            Self::InvalidReasonCode(msg) => write!(f, "InvalidReasonCode: {msg}"),
+            Self::InvalidStandardsRef(msg) => write!(f, "InvalidStandardsRef: {msg}"),
+            Self::TooManyRows { count, limit } => write!(f, "TooManyRows: {count} rows exceeds limit {limit}"),
+            Self::UnknownRow(idx) => write!(f, "UnknownRow: visible row index {idx} out of bounds"),
+            Self::UnknownCharacteristic(id) => write!(f, "UnknownCharacteristic: {id:?} not found"),
+            Self::UnknownFix { row_index, fix_index } => {
+                write!(f, "UnknownFix: fix index {fix_index} out of bounds for row {row_index}")
+            }
+            Self::InvalidViewportId(msg) => write!(f, "InvalidViewportId: {msg}"),
+            Self::FixtureLoad { source, detail } => write!(f, "FixtureLoad ({source}): {detail}"),
+            Self::QueryTooLong { bytes, limit } => {
+                write!(f, "QueryTooLong: search query {bytes} bytes exceeds limit {limit}")
+            }
+            Self::ClipboardFailed(msg) => write!(f, "ClipboardFailed: {msg}"),
+            Self::Dock(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ResultsError {}
+
+impl From<DockError> for ResultsError {
+    fn from(value: DockError) -> Self {
+        Self::Dock(value)
+    }
+}
+
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, role layouts, problems panel, results table, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
@@ -669,6 +787,8 @@ pub enum ShellError {
     Keymap(KeymapError),
     /// Problems panel or fix-catalogue service failure.
     Problems(ProblemsError),
+    /// Results table panel or results fixture failure.
+    Results(ResultsError),
     /// Strict GPU initialization found no `wgpu` adapter.
     NoAdapter(String),
     /// Viewport size, `FrameGraph`, or offscreen target contract violation.
@@ -696,6 +816,7 @@ impl ShellError {
             Self::Form(e) => e.code(),
             Self::Keymap(e) => e.code(),
             Self::Problems(e) => e.code(),
+            Self::Results(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
             Self::QueryMutated { .. } => "QueryMutated",
@@ -718,6 +839,7 @@ impl fmt::Display for ShellError {
             Self::Form(e) => write!(f, "{e}"),
             Self::Keymap(e) => write!(f, "{e}"),
             Self::Problems(e) => write!(f, "{e}"),
+            Self::Results(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
             Self::QueryMutated { command, reason } => {
@@ -785,6 +907,12 @@ impl From<KeymapError> for ShellError {
 impl From<ProblemsError> for ShellError {
     fn from(value: ProblemsError) -> Self {
         Self::Problems(value)
+    }
+}
+
+impl From<ResultsError> for ShellError {
+    fn from(value: ResultsError) -> Self {
+        Self::Results(value)
     }
 }
 

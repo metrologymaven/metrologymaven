@@ -2596,6 +2596,8 @@ dependencies = [
  "fid-fixes",
  "fid-geo-frame",
  "fid-journal",
+ "fid-kdec",
+ "fid-kunc",
  "fid-num",
  "fid-overlay",
  "fid-project-cmd",

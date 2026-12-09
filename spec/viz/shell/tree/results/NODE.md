@@ -17,7 +17,9 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-30
+built_in: [fid-shell]
+built_pr: 755
+updated: 2026-12-09
 ---
 
 # VIZ.SHELL.TREE.RESULTS: Results table with outcome filters and fly-to
