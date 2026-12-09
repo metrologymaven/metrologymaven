@@ -1065,7 +1065,7 @@ fn no_literal_ui_text_in_fid_shell_production_sources() {
             continue;
         }
         let rel = path.strip_prefix(&src_dir).unwrap_or(&path);
-        let check_ax = rel.starts_with("dock") || rel == Path::new("export.rs");
+        let check_ax = rel.starts_with("dock") || rel.starts_with("tree") || rel == Path::new("export.rs");
         let raw = fs::read_to_string(&path).expect("read rust source");
         for (line_no, msg) in scan_source_for_literal_ui_text(&raw, check_ax) {
             violations.push(format!("{}:{}: {msg}", path.display(), line_no));

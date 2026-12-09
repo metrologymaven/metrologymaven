@@ -566,7 +566,89 @@ impl From<fid_canon::CanonError> for LayoutError {
     }
 }
 
-/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, role layouts, bus queries, and artifact export.
+/// Typed errors returned by [`crate::tree::problems`] (`VIZ.SHELL.TREE.PROBLEMS`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProblemsError {
+    /// Fix catalogue (`fix-catalogue@1`) failed to load, parse, or validate.
+    CatalogueLoad { code: String, source: String, detail: String },
+    /// Entity identifier was empty, whitespace-only, oversized, or contained a C6-forbidden character.
+    InvalidEntityId(String),
+    /// Reason code violated `^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$` (`FLOW.DEADEND.CATALOG`).
+    InvalidReasonCode(String),
+    /// Message identifier violated `MessageId` grammar.
+    InvalidMessageId(String),
+    /// Problems panel reached its hard `MAX_PROBLEMS` entry bound.
+    TooManyProblems { count: usize, limit: usize },
+    /// Caller addressed a problem index outside the current sorted problems list.
+    UnknownProblem(usize),
+    /// Caller addressed a problem stable key not present in the current problems list.
+    UnknownProblemKey(String),
+    /// Caller addressed a fix index outside the problem's resolved fix list.
+    UnknownFix { problem_index: usize, fix_index: usize },
+    /// Pre-filling a [`crate::palette::forms::CommandForm`] failed.
+    FormPrefill(FormError),
+    /// Underlying dock host or panel registration error.
+    Dock(DockError),
+}
+
+impl ProblemsError {
+    /// Stable machine-readable error code.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::CatalogueLoad { .. } => "CatalogueLoad",
+            Self::InvalidEntityId(_) => "InvalidEntityId",
+            Self::InvalidReasonCode(_) => "InvalidReasonCode",
+            Self::InvalidMessageId(_) => "InvalidMessageId",
+            Self::TooManyProblems { .. } => "TooManyProblems",
+            Self::UnknownProblem(_) => "UnknownProblem",
+            Self::UnknownProblemKey(_) => "problems.unknown_problem",
+            Self::UnknownFix { .. } => "UnknownFix",
+            Self::FormPrefill(e) => e.code(),
+            Self::Dock(e) => e.code(),
+        }
+    }
+}
+
+impl fmt::Display for ProblemsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CatalogueLoad { code, source, detail } => {
+                write!(f, "CatalogueLoad ({code}, {source}): {detail}")
+            }
+            Self::InvalidEntityId(msg) => write!(f, "InvalidEntityId: {msg}"),
+            Self::InvalidReasonCode(msg) => write!(f, "InvalidReasonCode: {msg}"),
+            Self::InvalidMessageId(msg) => write!(f, "InvalidMessageId: {msg}"),
+            Self::TooManyProblems { count, limit } => {
+                write!(f, "TooManyProblems: {count} problems exceeds limit {limit}")
+            }
+            Self::UnknownProblem(idx) => write!(f, "UnknownProblem: problem index {idx} out of bounds"),
+            Self::UnknownProblemKey(key) => {
+                write!(f, "problems.unknown_problem: problem key {key:?} not found")
+            }
+            Self::UnknownFix { problem_index, fix_index } => {
+                write!(f, "UnknownFix: fix index {fix_index} out of bounds for problem {problem_index}")
+            }
+            Self::FormPrefill(e) => write!(f, "{e}"),
+            Self::Dock(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ProblemsError {}
+
+impl From<FormError> for ProblemsError {
+    fn from(value: FormError) -> Self {
+        Self::FormPrefill(value)
+    }
+}
+
+impl From<DockError> for ProblemsError {
+    fn from(value: DockError) -> Self {
+        Self::Dock(value)
+    }
+}
+
+/// Top-level typed error for shell operations, viewport hosting, theme tokens, localization, accessibility, command palette, keymap, role layouts, problems panel, bus queries, and artifact export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellError {
     /// Dock or panel registration failure.
@@ -585,6 +667,8 @@ pub enum ShellError {
     Form(FormError),
     /// Generated menu, keymap, override, or completeness failure.
     Keymap(KeymapError),
+    /// Problems panel or fix-catalogue service failure.
+    Problems(ProblemsError),
     /// Strict GPU initialization found no `wgpu` adapter.
     NoAdapter(String),
     /// Viewport size, `FrameGraph`, or offscreen target contract violation.
@@ -611,6 +695,7 @@ impl ShellError {
             Self::Palette(e) => e.code(),
             Self::Form(e) => e.code(),
             Self::Keymap(e) => e.code(),
+            Self::Problems(e) => e.code(),
             Self::NoAdapter(_) => "NoAdapter",
             Self::SurfaceMismatch(_) => "SurfaceMismatch",
             Self::QueryMutated { .. } => "QueryMutated",
@@ -632,6 +717,7 @@ impl fmt::Display for ShellError {
             Self::Palette(e) => write!(f, "{e}"),
             Self::Form(e) => write!(f, "{e}"),
             Self::Keymap(e) => write!(f, "{e}"),
+            Self::Problems(e) => write!(f, "{e}"),
             Self::NoAdapter(msg) => write!(f, "NoAdapter: {msg}"),
             Self::SurfaceMismatch(msg) => write!(f, "SurfaceMismatch: {msg}"),
             Self::QueryMutated { command, reason } => {
@@ -693,6 +779,12 @@ impl From<FormError> for ShellError {
 impl From<KeymapError> for ShellError {
     fn from(value: KeymapError) -> Self {
         Self::Keymap(value)
+    }
+}
+
+impl From<ProblemsError> for ShellError {
+    fn from(value: ProblemsError) -> Self {
+        Self::Problems(value)
     }
 }
 

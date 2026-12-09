@@ -41,6 +41,7 @@ pub mod focus;
 pub mod palette;
 pub mod panel;
 pub mod theme;
+pub mod tree;
 pub mod viewport;
 
 /// Build-time canonical `panels.json` (`fid.panels` v1) written by `build.rs` into `OUT_DIR`
@@ -84,7 +85,8 @@ pub use dock::{
     STATBAR_PANEL_ID, VIEW_APPLY_LAYOUT_CMD, VIEW_GET_RENDER_INFO_CMD, VIEW_LIST_LAYOUTS_CMD, VIEW_SAVE_LAYOUT_CMD,
 };
 pub use error::{
-    AxTreeError, DockError, FormError, KeymapError, L10nError, LayoutError, PaletteError, ShellError, ThemeTokenError,
+    AxTreeError, DockError, FormError, KeymapError, L10nError, LayoutError, PaletteError, ProblemsError, ShellError,
+    ThemeTokenError,
 };
 pub use export::{
     export_audit_matrix, export_audit_matrix_for_scales, export_audit_matrix_with_a11y_format,
@@ -141,6 +143,14 @@ pub use theme::{
     MAX_OS_SCALE_FACTOR, MAX_PHYSICAL_DIM_PX, MAX_SCRIPT_FONTS_BYTES, MIN_DECIMAL_EXPONENT, MIN_LANGUAGE_TAG_BYTES,
     MIN_OS_SCALE_FACTOR, MOTION_FEEDBACK_PRESS, MOTION_FEEDBACK_TOAST, MOTION_PANEL_CLOSE, MOTION_PANEL_OPEN,
     SCRIPT_FONTS_FORMAT_ID, SETTINGS_LIST_VALUES_CMD, SETTINGS_RESET_VALUE_CMD, SETTINGS_SET_VALUE_CMD,
+};
+pub use tree::{
+    normalize_domain_reason_code, prefill_command_form, reason_code_for_bus_error, reason_code_for_fix_error,
+    reason_code_for_not_decidable, reason_code_for_scene_diagnostic, reason_code_for_scene_status_error, ArgTemplate,
+    FixAction, FixActivation, FixCatalogue, FixContext, FixError, FixResolution, FixService, Problem,
+    ProblemDiagnostic, ProblemEntityId, ProblemSeverity, ProblemSource, ProblemsPanel, ResolvedFixAction, StateKind,
+    DEFAULT_MAX_VISIBLE_PROBLEMS, MAX_FIX_ACTIONS_PER_REASON, MAX_PROBLEMS, MAX_PROBLEM_DIAGNOSTICS,
+    MAX_PROBLEM_ENTITY_ID_BYTES, MAX_VISIBLE_PROBLEMS_CAP, PROBLEMS_PANEL_ID,
 };
 pub use viewport::{
     sample_scene_digest, CameraInputTarget, CameraState, ExternalViewportSurface, FidRenderViewport,

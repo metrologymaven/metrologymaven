@@ -897,6 +897,12 @@ fn parse_canonical_decimal(text: &str) -> Result<ParsedDecimal, DecimalParseFail
     Ok(ParsedDecimal { negative, digits, exp10 })
 }
 
+/// Returns `true` when `text` is a syntactically valid, in-range canonical ASCII decimal literal
+/// under `CORE.BUS.UNIT` rules (`<= 1024` bytes, `<= 64` significant digits, exponent `-400..=400`).
+pub(crate) fn is_valid_canonical_decimal(text: &str) -> bool {
+    parse_canonical_decimal(text).is_ok()
+}
+
 /// Exact positive rational `num / den * 2^b2` representing `|decimal * factor|`.
 struct ExactSiMag {
     num: BigUint,
@@ -4462,7 +4468,7 @@ impl FieldValue {
     }
 }
 
-fn format_default_f64(x: f64) -> String {
+pub(crate) fn format_default_f64(x: f64) -> String {
     if x == 0.0 {
         "0".to_string()
     } else if x.fract() == 0.0 && x.abs() <= (MAX_SAFE_JSON_INT as f64) {
@@ -4528,8 +4534,9 @@ pub struct CommandForm {
     principal_policy: FormPrincipalPolicy,
     values: FieldValue,
     explicitly_set: BTreeSet<String>,
-    /// Parameter paths whose numeric text still holds an untouched canonical ASCII schema `default`
-    /// so non-dot locales (`de`, `fr`, `ar`) never re-parse canonical defaults as grouped integers
+    /// Parameter paths whose numeric text holds an untouched canonical ASCII schema `default` or
+    /// programmatic canonical prefill (`set_canonical_numeric_text`) so non-dot locales (`de`,
+    /// `fr`, `ar`) never re-parse canonical ASCII values as grouped integers
     /// (`REQ-VIZ.SHELL.PALETTE.FORMS-004`). Cleared immediately on any user `set_text` edit.
     canonical_default_paths: BTreeSet<String>,
     field_errors: BTreeMap<String, FormValidationError>,
@@ -4680,6 +4687,29 @@ impl CommandForm {
         self.canonical_default_paths.remove(path);
         self.explicitly_set.insert(path.to_string());
         self.invalidate_validation_state();
+        Ok(())
+    }
+
+    /// Sets canonical locale-invariant ASCII numeric text (e.g. from deterministic fix-action
+    /// prefill) for a `Decimal`, `Number`, or `Integer` field at `path`, preserving canonical
+    /// semantics across all UI locales until the user edits the field via [`Self::set_text`].
+    pub(crate) fn set_canonical_numeric_text(&mut self, path: &str, text: impl Into<String>) -> Result<(), FormError> {
+        let raw = text.into();
+        if raw.len() > MAX_TEXT_INPUT_BYTES {
+            return Err(FormError::InvalidOperation(format!(
+                "input for {path:?} exceeds {MAX_TEXT_INPUT_BYTES} byte limit"
+            )));
+        }
+        let current = lookup_value(&self.values, path).ok_or_else(|| FormError::UnknownField(path.to_string()))?;
+        let current = unwrap_nullable_and_union(current);
+        if !matches!(current, FieldValue::Decimal { .. } | FieldValue::Number(_) | FieldValue::Integer(_)) {
+            return Err(FormError::InvalidOperation(format!("field {path:?} is not a numeric field")));
+        }
+        let is_non_empty = !raw.is_empty();
+        self.set_text(path, raw)?;
+        if !path.is_empty() && is_non_empty {
+            self.canonical_default_paths.insert(path.to_string());
+        }
         Ok(())
     }
 
@@ -6233,7 +6263,8 @@ impl CommandForm {
 
     fn display_numeric_text<'a>(&self, ui: &PanelUi, err_path: &str, text: &'a str) -> std::borrow::Cow<'a, str> {
         if !text.is_empty() && self.canonical_default_paths.contains(err_path) {
-            if let Ok(formatted) = LocaleRules::for_language(ui.ui_text().locale()).render_canonical(text) {
+            let rules = LocaleRules::for_language(ui.ui_text().locale());
+            if let Some(formatted) = render_canonical_numeric_for_display(&rules, text) {
                 return std::borrow::Cow::Owned(formatted);
             }
         }
@@ -6507,6 +6538,52 @@ fn unwrap_nullable_and_union_mut(val: &mut FieldValue) -> &mut FieldValue {
             _ => return cur,
         }
     }
+}
+
+fn unwrap_nullable_and_union(val: &FieldValue) -> &FieldValue {
+    let mut cur = val;
+    loop {
+        match cur {
+            FieldValue::Nullable { inner, .. } => cur = inner.as_ref(),
+            FieldValue::Union { value, .. } => cur = value.as_ref(),
+            _ => return cur,
+        }
+    }
+}
+
+fn render_canonical_numeric_for_display(rules: &LocaleRules, text: &str) -> Option<String> {
+    if let Ok(formatted) = rules.render_canonical(text) {
+        return Some(formatted);
+    }
+    if parse_canonical_decimal(text).is_err() {
+        return None;
+    }
+    if let Some(unsigned) = text.strip_prefix('+') {
+        if let Ok(formatted) = rules.render_canonical(unsigned) {
+            return Some(format!("+{formatted}"));
+        }
+    }
+    let exp_pos = text.find(['e', 'E'])?;
+    let (mantissa, exp_part) = text.split_at(exp_pos);
+    let (sign_prefix, unsigned_mantissa) = if let Some(rest) = mantissa.strip_prefix('-') {
+        (rules.minus(), rest)
+    } else if let Some(rest) = mantissa.strip_prefix('+') {
+        ("+", rest)
+    } else {
+        ("", mantissa)
+    };
+    let mut out = String::with_capacity(sign_prefix.len() + unsigned_mantissa.len() + exp_part.len() + 4);
+    out.push_str(sign_prefix);
+    match unsigned_mantissa.split_once('.') {
+        Some((int_part, frac_part)) => {
+            out.push_str(int_part);
+            out.push(rules.decimal());
+            out.push_str(frac_part);
+        }
+        None => out.push_str(unsigned_mantissa),
+    }
+    out.push_str(exp_part);
+    Some(out)
 }
 
 fn unwrap_nullable_spec(spec: &FormFieldSpec) -> &FormFieldSpec {
@@ -6819,4 +6896,179 @@ fn make_validation_error(path: &str, kind: FormValidationKind, ui_text: &dyn UiT
 
 fn fallback_message_id() -> MessageId {
     MessageId::fallback_form_error()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{CatalogSet, CatalogUiText, LanguageTag, LocaleRules, ScriptFontTable};
+    use fid_types::{Digest, SideEffect};
+
+    fn sample_numeric_form() -> Result<CommandForm, Box<dyn std::error::Error>> {
+        let schema = CValue::Obj(BTreeMap::from([
+            ("type".to_string(), CValue::Str("object".to_string())),
+            (
+                "properties".to_string(),
+                CValue::Obj(BTreeMap::from([
+                    (
+                        "q_len".to_string(),
+                        CValue::Obj(BTreeMap::from([
+                            ("type".to_string(), CValue::Str("number".to_string())),
+                            ("x-quantity".to_string(), CValue::Str("length".to_string())),
+                            ("x-unit".to_string(), CValue::Str("mm".to_string())),
+                        ])),
+                    ),
+                    (
+                        "q_arr".to_string(),
+                        CValue::Obj(BTreeMap::from([
+                            ("type".to_string(), CValue::Str("array".to_string())),
+                            (
+                                "items".to_string(),
+                                CValue::Obj(BTreeMap::from([
+                                    ("type".to_string(), CValue::Str("number".to_string())),
+                                    ("x-quantity".to_string(), CValue::Str("length".to_string())),
+                                    ("x-unit".to_string(), CValue::Str("mm".to_string())),
+                                ])),
+                            ),
+                        ])),
+                    ),
+                    (
+                        "nullable_txt".to_string(),
+                        CValue::Obj(BTreeMap::from([(
+                            "type".to_string(),
+                            CValue::Arr(vec![CValue::Str("string".to_string()), CValue::Str("null".to_string())]),
+                        )])),
+                    ),
+                ])),
+            ),
+        ]));
+        let def = PaletteCommandDef {
+            command: CommandId::parse("decide.num_unit@1")?,
+            namespace: "decide".to_string(),
+            title_id: MessageId::parse("form.submit")?,
+            fallback_title: "Num Unit".to_string(),
+            description: "Numeric canonical unit test".to_string(),
+            class: SideEffect::W1,
+            human_only: false,
+            undo: "journal".to_string(),
+            exposure: vec!["gui".to_string()],
+            lifecycle_state: "active".to_string(),
+            replaced_by: None,
+            preconditions: Vec::new(),
+            params_schema: schema,
+            required_params: Vec::new(),
+            requires_form: false,
+            synonyms: Vec::new(),
+            aliases: Vec::new(),
+            definition_digest: Digest::from_bytes([0x41; 32]),
+        };
+        Ok(CommandForm::from_command_def(&def, QuantityCatalog::geo_frame())?)
+    }
+
+    #[test]
+    fn set_canonical_numeric_text_rejects_non_numeric_and_preserves_array_shift_consistency(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut form = sample_numeric_form()?;
+        form.set_nullable_explicit_null("nullable_txt", true)?;
+        assert!(form.set_canonical_numeric_text("nullable_txt", "12.5").is_err());
+        assert!(matches!(form.value_at("nullable_txt"), Some(FieldValue::Nullable { explicit_null: true, .. })));
+        assert!(form.set_canonical_numeric_text("missing_field", "12.5").is_err());
+        assert!(!form.canonical_default_paths.contains("nullable_txt"));
+
+        // Populate 3 array elements: [0] canonical "0.005", [1] user-edited "12,5", [2] canonical "12.345".
+        let i0 = form.add_array_item("q_arr")?;
+        let i1 = form.add_array_item("q_arr")?;
+        let i2 = form.add_array_item("q_arr")?;
+        assert_eq!((i0, i1, i2), (0, 1, 2));
+        form.set_canonical_numeric_text("q_arr/0", "0.005")?;
+        form.set_text("q_arr/1", "12,5")?;
+        form.set_canonical_numeric_text("q_arr/2", "12.345")?;
+        assert!(form.canonical_default_paths.contains("q_arr/0"));
+        assert!(!form.canonical_default_paths.contains("q_arr/1"));
+        assert!(form.canonical_default_paths.contains("q_arr/2"));
+
+        // Removing index 0 must shift canonical index 2 -> 1 while keeping shifted user index 0 non-canonical.
+        form.remove_array_item("q_arr", 0)?;
+        assert!(!form.canonical_default_paths.contains("q_arr/0"));
+        assert!(form.canonical_default_paths.contains("q_arr/1"));
+        assert!(!form.canonical_default_paths.contains("q_arr/2"));
+
+        // Under German locale (`de`), index 0 parses user comma "12,5" -> "12.5" and index 1 preserves canonical "12.345".
+        let de_tag = LanguageTag::parse("de")?;
+        let ui_de = CatalogUiText::new(Arc::new(CatalogSet::bundled_english()), de_tag, ScriptFontTable::bundled());
+
+        let payload = form.validate(&ui_de, None, None).map_err(|e| format!("validate failed: {e:?}"))?;
+        let CValue::Obj(obj) = payload else {
+            return Err("expected object payload".into());
+        };
+        let Some(CValue::Arr(arr)) = obj.get("q_arr") else {
+            return Err("expected q_arr array".into());
+        };
+        assert_eq!(arr.len(), 2);
+        let expected_0 = CValue::Obj(BTreeMap::from([
+            ("unit".to_string(), CValue::Str("mm".to_string())),
+            ("value".to_string(), CValue::Str("12.5".to_string())),
+        ]));
+        let expected_1 = CValue::Obj(BTreeMap::from([
+            ("unit".to_string(), CValue::Str("mm".to_string())),
+            ("value".to_string(), CValue::Str("12.345".to_string())),
+        ]));
+        assert_eq!(arr[0], expected_0);
+        assert_eq!(arr[1], expected_1);
+
+        // User edit via public `set_text` clears canonical flag so German typing parses under German rules.
+        form.set_canonical_numeric_text("q_len", "0.005")?;
+        assert!(form.canonical_default_paths.contains("q_len"));
+        form.set_text("q_len", "0,005")?;
+        assert!(!form.canonical_default_paths.contains("q_len"));
+        let payload2 = form.validate(&ui_de, None, None).map_err(|e| format!("validate2 failed: {e:?}"))?;
+        let CValue::Obj(obj2) = payload2 else {
+            return Err("expected object payload".into());
+        };
+        assert_eq!(
+            obj2.get("q_len"),
+            Some(&CValue::Obj(BTreeMap::from([
+                ("unit".to_string(), CValue::Str("mm".to_string())),
+                ("value".to_string(), CValue::Str("0.005".to_string())),
+            ])))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn render_canonical_numeric_for_display_round_trips_scientific_and_signed_across_locales(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let samples = [
+            "0",
+            "0.005",
+            "1.000",
+            "12.345",
+            "-12.345",
+            "+12.345",
+            "1234.5",
+            "1e-5",
+            "1e-7",
+            "-1.5e-7",
+            "+2.5e+4",
+            "1.7976931348623157e+308",
+        ];
+        for lang in ["en", "de", "ja", "qps-ploc"] {
+            let tag = LanguageTag::parse(lang)?;
+            let rules = LocaleRules::for_language(&tag);
+            for canonical in samples {
+                let rendered = render_canonical_numeric_for_display(&rules, canonical)
+                    .ok_or_else(|| format!("render failed for {lang}:{canonical}"))?;
+                let parsed = rules.parse_decimal(&rendered)?;
+                assert_eq!(parsed, canonical, "round-trip mismatch for {lang}:{canonical} via {rendered}");
+            }
+        }
+        let de_rules = LocaleRules::for_language(&LanguageTag::parse("de")?);
+        assert_eq!(render_canonical_numeric_for_display(&de_rules, "0.005").as_deref(), Some("0,005"));
+        assert_eq!(render_canonical_numeric_for_display(&de_rules, "12.345").as_deref(), Some("12,345"));
+        assert_eq!(
+            render_canonical_numeric_for_display(&de_rules, "1.7976931348623157e+308").as_deref(),
+            Some("1,7976931348623157e+308")
+        );
+        Ok(())
+    }
 }
