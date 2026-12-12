@@ -184,7 +184,8 @@ class FieldGuideTest(unittest.TestCase):
                 self.assertEqual(
                     resp["result_digest"],
                     pr["expected_digest"],
-                    f"digest mismatch for {t['slug']}/{pr['id']}",
+                    f"digest mismatch for {t['slug']}/{pr['id']}; kernel result: "
+                    + json.dumps(resp["result"], sort_keys=True),
                 )
                 # The no-JS fallback tables render expected_result, so it must be the kernel's
                 # own result, not only carry the right digest next to it.
