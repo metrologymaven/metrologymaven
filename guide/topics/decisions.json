@@ -46,7 +46,7 @@
     "widget_kind": "decision-lab",
     "op": "dec.evaluate",
     "secondary_ops": [],
-    "instructions": "Slide the measured value y across the tolerance band [9.950 mm, 10.050 mm], adjust standard uncertainty u_std, or switch decision rules (Simple Acceptance, ISO 14253-1 Default, Guard Band r=1, UEC-0) to watch fid-kdec compute outcomes live in WebAssembly. Acceptance zones and global risks use a Normal model with an assumed process prior N(10.000 mm, 0.018 mm); the lab hides them when the outcome is NOT_DECIDABLE. Conformance probability and specific risk stay blank here: no Monte Carlo check backs the lab's uncertainty, and the lab draws no distribution.",
+    "instructions": "Slide the measured value y across the tolerance band [9.950 mm, 10.050 mm], adjust standard uncertainty u_std, or switch decision rules (Simple Acceptance, ISO 14253-1 Default, Guard Band r=1, UEC-0) to watch fid-kdec compute outcomes live in WebAssembly. Global risks use a Normal model with an assumed process prior N(10.000 mm, 0.018 mm); the lab hides acceptance zones and global risks when the outcome is NOT_DECIDABLE. Conformance probability and specific risk stay blank here: no Monte Carlo check backs the lab's uncertainty, and the lab draws no distribution.",
     "presets": [
       {
         "id": "dec-boundary-simple",

@@ -1078,8 +1078,9 @@
     const lsl = Number(r.lsl) * 1e3, usl = Number(r.usl) * 1e3, y = r.value * 1e3;
 
     layer.appendChild(sel("rect", { x: xOf(lsl), y: 26, width: xOf(usl) - xOf(lsl), height: baseY - 26, class: "svg-zone" }));
-    // The acceptance zone comes from a Normal model. It is drawn only with a decided outcome: next to
-    // NOT_DECIDABLE a green zone would read as a pass or fail region the kernel did not decide.
+    // The acceptance zone is drawn only with a decided outcome: next to NOT_DECIDABLE a green zone
+    // would read as a pass or fail region the kernel did not decide. (The p_min rule derives its zone
+    // from a Normal model; simple acceptance and guard band use the rule limits themselves.)
     const decided = typeof r.outcome === "string" && !r.outcome.startsWith("NOT_DECIDABLE");
     const zoneOk = r.acceptance_low != null && r.acceptance_high != null && r.acceptance_high > r.acceptance_low;
     const hasZone = decided && zoneOk;
@@ -1111,7 +1112,7 @@
       if (y - uMm >= lo) layer.appendChild(sel("line", { x1: x0, y1: by - 8, x2: x0, y2: by + 8, class: "svg-fit" }));
       if (y + uMm <= hi) layer.appendChild(sel("line", { x1: x1, y1: by - 8, x2: x1, y2: by + 8, class: "svg-fit" }));
       layer.appendChild(sel("text", { x: x0, y: by - 12, class: "svg-lbl" }, "y \u00b1 U"));
-      const zoneCap = hasZone ? "Green = acceptance zone (Normal model) \u00b7 " : "";
+      const zoneCap = hasZone ? "Green = acceptance zone (rule limits) \u00b7 " : "";
       const capText = zoneCap + "Red = [LSL, USL] \u00b7 Bracket = [y - U, y + U] (no PDF drawn)";
       layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, capText));
     } else if (r.evidence_class === "UEC-0") {
