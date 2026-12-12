@@ -54,7 +54,7 @@ use fid_kdec::{Decision, Outcome as KdecOutcome};
 use fid_kunc::EvidenceClass;
 use fid_num::fmt::Reported;
 use fid_num::kdec::{cmp as cmp_f64_dec, cmp_dec, Decimal};
-use fid_render::scene::proj::{DisplayStatus, SceneGraph};
+use fid_render::scene::proj::{DisplayStatus, KernelStatus, SceneGraph};
 use fid_surface::{Envelope, Projection};
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
@@ -1612,6 +1612,13 @@ impl ResultsPanel {
     /// multiple scene nodes sharing an entity UUID, OR-merges evidence flags across `Stale` nodes,
     /// and never clears a row whose `kernel_outcome` is [`ResultOutcome::Stale`] until fresh rows
     /// are supplied via [`Self::set_rows`].
+    ///
+    /// Un-staling is fail closed. A scene sync clears `stale` only on a row that an earlier sync
+    /// staled (never on a row loaded stale), and only when every [`DisplayStatus::Kernel`] status
+    /// the scene reports for the row's entity agrees with what the row recorded: the same outcome
+    /// (for `NOT_DECIDABLE`, the same reason code) and no evidence flag the row lacks. If any kernel
+    /// status differs, the entity was recomputed to something this row does not show, so the row
+    /// stays stale until [`Self::set_rows`] supplies fresh rows.
     pub fn sync_scene_graph(&mut self, graph: &SceneGraph) {
         self.sync_scene_statuses(
             graph.outdated().map(|uuid| uuid.to_string()),
@@ -1626,7 +1633,7 @@ impl ResultsPanel {
     ) {
         let mut stale_entities: BTreeMap<String, (Option<Digest>, bool, bool, bool)> = BTreeMap::new();
         let mut non_fresh_entities: BTreeSet<String> = BTreeSet::new();
-        let mut fresh_entities: BTreeSet<String> = BTreeSet::new();
+        let mut fresh_entities: BTreeMap<String, Vec<KernelStatus>> = BTreeMap::new();
 
         for entity_key in outdated_entities {
             stale_entities.entry(entity_key).or_insert((None, false, false, false));
@@ -1656,9 +1663,12 @@ impl ResultsPanel {
                     fresh_entities.remove(&key);
                     non_fresh_entities.insert(key);
                 }
-                DisplayStatus::Kernel(_) => {
+                DisplayStatus::Kernel(kernel) => {
                     if !stale_entities.contains_key(&key) && !non_fresh_entities.contains(&key) {
-                        fresh_entities.insert(key);
+                        let seen = fresh_entities.entry(key).or_default();
+                        if !seen.contains(kernel) {
+                            seen.push(*kernel);
+                        }
                     }
                 }
             }
@@ -1690,11 +1700,14 @@ impl ResultsPanel {
                     changed = true;
                 }
             } else if row.stale && row.kernel_outcome != ResultOutcome::Stale {
-                if fresh_entities.contains(entity_key) {
+                // Fail closed: only a row an earlier sync staled may be un-staled, and only when every kernel
+                // status the scene reports for its entity agrees with what the row recorded.
+                let reported = fresh_entities.get(entity_key);
+                let agrees = reported.is_none_or(|seen| seen.iter().all(|k| kernel_status_agrees(row, k)));
+                if !agrees {
+                    // The entity was recomputed to something this row does not show: the row stays stale
+                    // until `set_rows` supplies fresh rows, whatever a later sync reports.
                     self.scene_managed_stale.remove(&row.characteristic_id);
-                    row.stale = false;
-                    row.stale_since_digest = None;
-                    changed = true;
                 } else if !non_fresh_entities.contains(entity_key)
                     && self.scene_managed_stale.remove(&row.characteristic_id)
                 {
@@ -2058,6 +2071,11 @@ impl ResultsPanel {
     /// Formats the visible (or selected visible) rows as a LF-terminated TSV string preserving
     /// verbatim [`KernelFormattedValue`] strings and flattening `\t`/`\r`/`\n` inside text cells
     /// to spaces (`VIZ.SHELL.TREE.RESULTS` §Scope).
+    ///
+    /// The status cell of a row carrying an evidence flag ends with a fixed ASCII marker such as
+    /// ` [provisional; claimed]` (tokens `provisional`, `claimed`, `declared_input`,
+    /// `uncharacterized_input`, in that order), so a provisional or claimed value never copies out
+    /// looking measured or final (`D-045`). A row with no flag is unchanged.
     pub fn copy_tsv(&self, selected_only: bool, ui_text: &dyn UiText) -> String {
         let empty_args = Args::empty();
         let missing_text = ui_text.message(&parse_msg_id_const(MSG_RESULTS_VALUE_MISSING), &empty_args);
@@ -2138,6 +2156,7 @@ impl ResultsPanel {
                     ResultColumn::Status => {
                         let st_txt = ui_text.message(&parse_msg_id_const(eff_outcome.message_key()), &empty_args);
                         out.push_str(&sanitize_tsv_cell(st_txt.as_ref()));
+                        out.push_str(&tsv_evidence_suffix(row));
                     }
                 }
             }
@@ -2705,6 +2724,48 @@ const fn filter_button_tokens(active: bool) -> (UiStyleToken, UiStyleToken) {
     } else {
         (UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised)
     }
+}
+
+/// Whether a scene [`KernelStatus`] can be shown equal to what `row` recorded: the same outcome
+/// (for `NOT_DECIDABLE`, the same normalized reason code) and no evidence flag the row lacks.
+/// Anything else is a mismatch, so a stale row stays stale ([`ResultsPanel::sync_scene_graph`]).
+fn kernel_status_agrees(row: &ResultRow, status: &KernelStatus) -> bool {
+    let outcome_agrees = ResultOutcome::from_kdec(status.outcome) == row.kernel_outcome;
+    let reason_agrees = match status.outcome {
+        KdecOutcome::NotDecidable(reason) => {
+            let scene_reason = reason_code_for_result_not_decidable(reason.wire());
+            row.reason_code.as_ref() == Some(&scene_reason)
+        }
+        _ => true,
+    };
+    let claimed_ok = row.claimed || !status.claimed;
+    let declared_ok = row.declared_input || !status.declared_input;
+    let unchar_ok = row.uncharacterized_input || !status.uncharacterized_input;
+    outcome_agrees && reason_agrees && claimed_ok && declared_ok && unchar_ok
+}
+
+/// Fixed ASCII evidence marker appended to a row's TSV status cell (`D-045`): a provisional or
+/// claimed value must never copy out looking measured or final. Lists every evidence flag the
+/// on-screen row badges, in a fixed order and as fixed non-localised tokens, for example
+/// `" [provisional; claimed]"`. Empty for a row with no flag, so its TSV line is unchanged.
+fn tsv_evidence_suffix(row: &ResultRow) -> String {
+    let mut tokens: Vec<&str> = Vec::new();
+    if row.provisional {
+        tokens.push("provisional");
+    }
+    if row.claimed {
+        tokens.push("claimed");
+    }
+    if row.declared_input {
+        tokens.push("declared_input");
+    }
+    if row.uncharacterized_input {
+        tokens.push("uncharacterized_input");
+    }
+    if tokens.is_empty() {
+        return String::new();
+    }
+    format!(" [{}]", tokens.join("; "))
 }
 
 #[allow(clippy::too_many_arguments)]

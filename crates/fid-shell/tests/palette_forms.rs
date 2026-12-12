@@ -292,6 +292,14 @@ fn ac3_german_and_japanese_and_english_produce_byte_identical_payloads() {
         to_canonical_bytes(&f_en.validate(ui_en.as_ref(), None, None).unwrap()).unwrap(),
         to_canonical_bytes(&f_de.validate(ui_de.as_ref(), None, None).unwrap()).unwrap()
     );
+
+    // A typed lone grouping separator with no decimal separator is refused, never read as thousands.
+    f_en.set_text("tolerance", "1,234").unwrap();
+    let errs_en = f_en.validate(ui_en.as_ref(), None, None).expect_err("en must refuse typed 1,234");
+    assert!(errs_en.iter().any(|e| e.path == "tolerance" && e.kind == FormValidationKind::AmbiguousNumber));
+    f_de.set_text("tolerance", "1.234").unwrap();
+    let errs_de = f_de.validate(ui_de.as_ref(), None, None).expect_err("de must refuse typed 1.234");
+    assert!(errs_de.iter().any(|e| e.path == "tolerance" && e.kind == FormValidationKind::AmbiguousNumber));
 }
 
 #[test]
@@ -324,6 +332,24 @@ fn locale_decimal_round_trip_bijection_and_ambiguity_rejection() {
     let en_in = LocaleRules::for_language(&LanguageTag::parse("en-IN").unwrap());
     assert_eq!(en_in.parse_decimal("12,34,567.89").unwrap(), "1234567.89");
     assert_eq!(en_in.parse_decimal("123,456").unwrap_err().code(), "locale.ambiguous_number");
+
+    // A leading zero before a grouping separator is a mistyped decimal, never a grouped integer.
+    for (rules, bad) in [(&en, "0,005"), (&de, "0.005"), (&en, "00,123")] {
+        let err = rules.parse_decimal(bad).expect_err(&format!("must reject {bad:?}"));
+        assert_eq!(err.code(), "locale.ambiguous_number", "{bad:?} -> {err:?}");
+    }
+
+    // Typed input: a lone `.` / `,` grouping separator with no decimal separator is never guessed, while
+    // `parse_decimal` stays the exact inverse of `render_canonical`.
+    assert_eq!(en.parse_decimal("1,234").unwrap(), "1234");
+    assert_eq!(de.parse_decimal("1.234").unwrap(), "1234");
+    assert_eq!(en.parse_typed_decimal("1,234").unwrap_err().code(), "locale.ambiguous_number");
+    assert_eq!(de.parse_typed_decimal("1.234").unwrap_err().code(), "locale.ambiguous_number");
+    assert_eq!(en.parse_typed_decimal("1,234.5").unwrap(), "1234.5");
+    assert_eq!(en.parse_typed_decimal("1,234,567").unwrap(), "1234567");
+    assert_eq!(de.parse_typed_decimal("1.234,5").unwrap(), "1234.5");
+    assert_eq!(en.parse_typed_decimal("1234").unwrap(), "1234");
+    assert_eq!(de.parse_typed_decimal("1234").unwrap(), "1234");
 
     // Full-width & Unicode minus normalization (`I18N.LOCALE` REQ-006).
     assert_eq!(en.parse_decimal("－１２．３４５０").unwrap(), "-12.3450");

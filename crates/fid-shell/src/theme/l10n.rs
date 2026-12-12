@@ -749,6 +749,12 @@ impl LocaleRules {
         if let Some(g) = self.group {
             if raw_int.contains(g) {
                 let parts: Vec<&str> = raw_int.split(g).collect();
+                // `render_canonical` never puts a leading zero ahead of a grouping separator for a value of
+                // record, so `0,005` / `00,123` is a mistyped decimal, never a grouped integer
+                // (`REQ-I18N.LOCALE-005`).
+                if parts.first().is_some_and(|first| first.starts_with('0')) {
+                    return Err(L10nError::AmbiguousNumber("leading zero before a grouping separator".to_string()));
+                }
                 let last_idx = parts.len().saturating_sub(1);
                 let primary_len = usize::from(self.primary);
                 let secondary_len = usize::from(self.secondary);
@@ -848,6 +854,29 @@ impl LocaleRules {
             )));
         }
 
+        Ok(canonical)
+    }
+
+    /// Parses text a person typed into a canonical ASCII decimal string: [`Self::parse_decimal`] plus
+    /// one extra refusal, because typed input must never be guessed (`REQ-I18N.LOCALE-005`).
+    ///
+    /// When the locale groups with `.` or `,`, an input holding exactly one grouping separator and no
+    /// decimal separator (`1,234` in `en`, `1.234` in `de`) reads as a decimal to anyone used to the
+    /// other convention, so it returns [`L10nError::AmbiguousNumber`] instead of silently becoming
+    /// `1234`. Inputs such as `1,234.5` and `1,234,567` are unaffected, and so are locales whose
+    /// grouping separator is space-like or an apostrophe, which cannot be mistaken for a decimal point.
+    ///
+    /// [`Self::parse_decimal`] itself stays the exact inverse of [`Self::render_canonical`].
+    pub fn parse_typed_decimal(&self, raw: &str) -> Result<String, L10nError> {
+        let canonical = self.parse_decimal(raw)?;
+        let Some(group) = self.group.filter(|&g| matches!(g, '.' | ',')) else {
+            return Ok(canonical);
+        };
+        let groups = raw.chars().map(normalize_locale_numeric_char).filter(|&ch| ch == group).count();
+        let has_decimal = raw.chars().map(normalize_locale_numeric_char).any(|ch| ch == self.decimal);
+        if groups == 1 && !has_decimal {
+            return Err(L10nError::AmbiguousNumber("lone grouping separator may be a decimal separator".to_string()));
+        }
         Ok(canonical)
     }
 
@@ -1990,8 +2019,11 @@ pub trait UiText: Send + Sync {
     /// Normalizes a locale-formatted decimal input string into a canonical locale-invariant ASCII
     /// decimal string matching `CORE.BUS.UNIT`, with **zero** binary floating-point conversion
     /// (`REQ-VIZ.SHELL.PALETTE.FORMS-004`, `I18N.LOCALE` `REQ-002`/`005`/`006`).
+    ///
+    /// `raw` is text a person typed, so this goes through [`LocaleRules::parse_typed_decimal`]: a
+    /// lone `.` / `,` grouping separator with no decimal separator is refused, never guessed.
     fn parse_locale_decimal(&self, raw: &str) -> Result<String, L10nError> {
-        LocaleRules::for_language(self.locale()).parse_decimal(raw)
+        LocaleRules::for_language(self.locale()).parse_typed_decimal(raw)
     }
 
     /// Active per-language script font fallback chain (`REQ-004`, `AC-5`).
@@ -2229,8 +2261,9 @@ impl UiText for CatalogUiText {
         self.rules.format_ui_number(number)
     }
 
+    // Typed text: refuse a lone `.` / `,` grouping separator (`LocaleRules::parse_typed_decimal`).
     fn parse_locale_decimal(&self, raw: &str) -> Result<String, L10nError> {
-        self.rules.parse_decimal(raw)
+        self.rules.parse_typed_decimal(raw)
     }
 
     fn font_fallback_chain(&self) -> FontFallbackChain {

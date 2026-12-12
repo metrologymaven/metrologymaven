@@ -1032,6 +1032,52 @@ fn c6_hostile_strings_tsv_copy_and_fixture_security_guards() {
     ));
 }
 
+#[test]
+fn tsv_copy_status_cell_carries_evidence_markers_and_leaves_unflagged_rows_unchanged() {
+    let plain = make_base_row_spec("char.tsv_plain", 201);
+    let mut provisional = make_base_row_spec("char.tsv_provisional", 202);
+    provisional.provisional = true;
+    let mut all_flags = make_base_row_spec("char.tsv_all_flags", 203);
+    all_flags.provisional = true;
+    all_flags.claimed = true;
+    all_flags.declared_input = true;
+    all_flags.uncharacterized_input = true;
+    let mut stale_claimed = make_base_row_spec("char.tsv_stale_claimed", 204);
+    stale_claimed.stale = true;
+    stale_claimed.claimed = true;
+
+    let mut panel = ResultsPanel::with_shipped_fixes();
+    for spec in [plain, provisional, all_flags, stale_claimed] {
+        panel.push_row(ResultRow::new(spec).expect("row")).expect("push row");
+    }
+
+    let en_ui = CatalogUiText::bundled_english();
+    let tsv = panel.copy_tsv(false, &en_ui);
+    let lines: Vec<&str> = tsv.lines().collect();
+    assert_eq!(lines.len(), 5, "header + 4 rows");
+    let status_of = |balloon: &str| -> String {
+        let line = lines.iter().find(|l| l.split('\t').next() == Some(balloon)).expect("row line");
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), ResultColumn::ALL.len(), "the 12 columns must be kept: {line:?}");
+        cols[ResultColumn::ALL.len() - 1].to_string()
+    };
+
+    // A row with no flag copies exactly as before: the bare verdict.
+    assert_eq!(status_of("201"), "CONFORMS");
+    // D-045: a provisional or claimed row never copies out as a plain verdict.
+    assert_eq!(status_of("202"), "CONFORMS [provisional]");
+    let all_marker = "CONFORMS [provisional; claimed; declared_input; uncharacterized_input]";
+    assert_eq!(status_of("203"), all_marker);
+    // A stale row keeps the stale outcome in place of its verdict and still carries its markers.
+    assert_eq!(status_of("204"), "STALE [claimed]");
+
+    // The markers are fixed ASCII tokens in every locale.
+    let ui_de = load_locale_ui_text("de");
+    let tsv_de = panel.copy_tsv(false, ui_de.as_ref());
+    assert!(tsv_de.lines().any(|l| l.ends_with("\tKONFORM")), "de unflagged row: {tsv_de:?}");
+    assert!(tsv_de.lines().any(|l| l.ends_with("\tKONFORM [provisional]")), "de provisional row: {tsv_de:?}");
+}
+
 // ------------------------------------------------------------------ 4-Locale Parity & Dual-Format A11y
 
 #[test]
@@ -1493,6 +1539,93 @@ fn finding1_sync_scene_graph_fail_closed_stale_honesty_and_not_decidable_invaria
     assert_eq!(ks_row.effective_outcome(), ResultOutcome::Stale);
     assert!(ks_row.sparkbar().is_none(), "STALE row must never leak a sparkbar");
     assert!(ks_row.effective_reason_code().is_none(), "STALE row must never leak a reason_code");
+}
+
+/// One row whose entity a scene marked outdated (kernel status `before`), synced so the row is
+/// stale and scene-managed.
+fn scene_staled_panel(spec: ResultRowSpec, before: &str, digest: u8) -> (ResultsPanel, SceneEntityId) {
+    let uuid = SceneEntityId::parse(spec.entity_id.as_str()).expect("uuid");
+    let mut panel = ResultsPanel::with_shipped_fixes();
+    panel.push_row(ResultRow::new(spec).expect("row")).expect("push");
+    let mut graph = make_scene_graph_with_status(uuid, DisplayStatus::parse(before).expect("ds"), digest);
+    let _ = graph.mark_outdated(&[uuid]).expect("mark outdated");
+    panel.sync_scene_graph(&graph);
+    (panel, uuid)
+}
+
+fn sync_kernel_status(panel: &mut ResultsPanel, uuid: SceneEntityId, wire: &str, digest: u8) {
+    let graph = make_scene_graph_with_status(uuid, DisplayStatus::parse(wire).expect("ds"), digest);
+    panel.sync_scene_graph(&graph);
+}
+
+#[test]
+fn sync_scene_graph_unstales_only_scene_staled_rows_whose_kernel_status_agrees() {
+    // 1. Recorded CONFORMS, entity marked outdated, then recomputed to NONCONFORMS: the row stays stale.
+    let differs = make_base_row_spec("char.sync_differs", 301);
+    let (mut panel, uuid) = scene_staled_panel(differs, "kernel:CONFORMS:---", 0x61);
+    let stale_counts = panel.counts();
+    assert_eq!((stale_counts.stale, stale_counts.conforms, stale_counts.nonconforms), (1, 0, 0));
+
+    sync_kernel_status(&mut panel, uuid, "kernel:NONCONFORMS:---", 0x62);
+    {
+        let row = panel.row_by_id("char.sync_differs").expect("row");
+        assert!(row.is_stale(), "an entity recomputed to another outcome must leave the row stale");
+        assert_eq!(row.effective_outcome(), ResultOutcome::Stale);
+        assert!(row.sparkbar().is_none(), "the old spark bar must not come back");
+    }
+    assert_eq!(panel.counts(), stale_counts, "counts must not move while the row stays stale");
+
+    // No later sync revives it (an agreeing status, or a scene with no node for the entity).
+    sync_kernel_status(&mut panel, uuid, "kernel:CONFORMS:---", 0x63);
+    assert!(panel.row_by_id("char.sync_differs").expect("row").is_stale());
+    panel.sync_scene_graph(&SceneGraph::new());
+    assert!(panel.row_by_id("char.sync_differs").expect("row").is_stale());
+    assert_eq!(panel.counts(), stale_counts);
+
+    // Fresh rows do.
+    let mut fresh = make_base_row_spec("char.sync_differs", 301);
+    fresh.outcome = ResultOutcome::Nonconforms;
+    panel.set_rows(vec![ResultRow::new(fresh).expect("row")]).expect("set rows");
+    let refreshed = panel.row_by_id("char.sync_differs").expect("row");
+    assert_eq!(refreshed.effective_outcome(), ResultOutcome::Nonconforms);
+
+    // 2. Recomputed to the outcome the row recorded: the row un-stales with its counts.
+    let same = make_base_row_spec("char.sync_same", 302);
+    let (mut same_panel, same_uuid) = scene_staled_panel(same, "kernel:CONFORMS:---", 0x71);
+    assert!(same_panel.row_by_id("char.sync_same").expect("row").is_stale());
+    sync_kernel_status(&mut same_panel, same_uuid, "kernel:CONFORMS:---", 0x72);
+    let revived = same_panel.row_by_id("char.sync_same").expect("row");
+    assert!(!revived.is_stale());
+    assert_eq!(revived.effective_outcome(), ResultOutcome::Conforms);
+    assert!(revived.sparkbar().is_some());
+    assert_eq!((same_panel.counts().conforms, same_panel.counts().stale), (1, 0));
+
+    // 3. A row loaded stale is never un-staled by the scene, even when the kernel status agrees.
+    let mut loaded = make_base_row_spec("char.sync_loaded_stale", 303);
+    loaded.stale = true;
+    let loaded_uuid = SceneEntityId::parse(loaded.entity_id.as_str()).expect("uuid");
+    let mut loaded_panel = ResultsPanel::with_shipped_fixes();
+    loaded_panel.push_row(ResultRow::new(loaded).expect("row")).expect("push");
+    sync_kernel_status(&mut loaded_panel, loaded_uuid, "kernel:CONFORMS:---", 0x81);
+    assert!(loaded_panel.row_by_id("char.sync_loaded_stale").expect("row").is_stale());
+    assert_eq!((loaded_panel.counts().conforms, loaded_panel.counts().stale), (0, 1));
+
+    // 4. Same outcome with an evidence flag the row does not carry cannot be shown equal: it stays stale.
+    let claimed_later = make_base_row_spec("char.sync_claimed_later", 304);
+    let (mut ev_panel, ev_uuid) = scene_staled_panel(claimed_later, "kernel:CONFORMS:---", 0x91);
+    sync_kernel_status(&mut ev_panel, ev_uuid, "kernel:CONFORMS:c--", 0x92);
+    assert!(ev_panel.row_by_id("char.sync_claimed_later").expect("row").is_stale());
+
+    // 5. NOT_DECIDABLE agrees only when the reason is the one the row recorded.
+    let mut nd = make_base_row_spec("char.sync_nd", 305);
+    nd.outcome = ResultOutcome::NotDecidable;
+    nd.reason_code = Some(ReasonCode::parse("decide.rule_missing").expect("rc"));
+    let (mut nd_panel, nd_uuid) = scene_staled_panel(nd.clone(), "kernel:NOT_DECIDABLE(rule_missing):---", 0xa1);
+    sync_kernel_status(&mut nd_panel, nd_uuid, "kernel:NOT_DECIDABLE(rule_missing):---", 0xa2);
+    assert!(!nd_panel.row_by_id("char.sync_nd").expect("row").is_stale());
+    let (mut nd_other, nd_other_uuid) = scene_staled_panel(nd, "kernel:NOT_DECIDABLE(rule_missing):---", 0xa3);
+    sync_kernel_status(&mut nd_other, nd_other_uuid, "kernel:NOT_DECIDABLE(u_missing):---", 0xa4);
+    assert!(nd_other.row_by_id("char.sync_nd").expect("row").is_stale());
 }
 
 fn assert_sparkbar_bar_invariants(geom: &SparkbarGeometry, has_lsl: bool, has_usl: bool, has_u: bool, ctx: &str) {
