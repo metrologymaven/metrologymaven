@@ -111,11 +111,9 @@ fn temp_file(tag: &str, bytes: &[u8]) -> PathBuf {
     p
 }
 
-/// Runs the first of `candidates` that exists with `args` and returns its stdout.
-///
-/// A tool that runs and exits non-zero fails the test. When none of the candidates exists,
-/// the check is skipped locally but fails when the `CI` environment variable is set.
-fn run_tool(candidates: &[&str], args: &[&str]) -> Option<Vec<u8>> {
+/// Runs the first of `candidates` that exists with `args` and returns its stdout, or `None`
+/// when none of them exists. A tool that runs and exits non-zero fails the test.
+fn try_tool(candidates: &[&str], args: &[&str]) -> Option<Vec<u8>> {
     for cmd in candidates {
         match Command::new(cmd).args(args).env("PYTHONIOENCODING", "utf-8").output() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -127,13 +125,26 @@ fn run_tool(candidates: &[&str], args: &[&str]) -> Option<Vec<u8>> {
             }
         }
     }
-    assert!(std::env::var_os("CI").is_none(), "none of {candidates:?} found, and CI requires the check");
-    eprintln!("none of {candidates:?} found: check skipped");
     None
+}
+
+/// Like [`try_tool`], but a missing tool is skipped only locally: when none of the candidates
+/// exists, the test fails if the `CI` environment variable is set.
+fn run_tool(candidates: &[&str], args: &[&str]) -> Option<Vec<u8>> {
+    let out = try_tool(candidates, args);
+    if out.is_none() {
+        assert!(std::env::var_os("CI").is_none(), "none of {candidates:?} found, and CI requires the check");
+        eprintln!("none of {candidates:?} found: check skipped");
+    }
+    out
 }
 
 /// Git for Windows ships Info-ZIP `unzip` and coreutils outside the default PATH.
 const GIT_USR_BIN: &str = r"C:\Program Files\Git\usr\bin";
+
+/// bsdtar (libarchive) ships with Windows as `tar.exe` and reads ZIP containers. The full path
+/// keeps Git's GNU `tar`, which cannot, from being picked up through `PATH`.
+const WINDOWS_BSDTAR: &str = r"C:\Windows\System32\tar.exe";
 
 fn unzip_tools() -> Vec<String> {
     vec!["unzip".to_string(), format!(r"{GIT_USR_BIN}\unzip.exe")]
@@ -229,11 +240,20 @@ fn ac2_listing_is_manifest_order_plus_statement() {
 
     let file = temp_file("ac2.zip", &pkg.container);
     let path = file.to_str().unwrap();
+    // Windows runner images no longer ship Info-ZIP `unzip`. It stays required in CI on Linux and
+    // macOS; on Windows it runs when present, and bsdtar is the required independent reader.
     let unzip = unzip_tools();
-    if let Some(out) = run_tool(&names(&unzip), &["-Z1", path]) {
+    let z1 = ["-Z1", path];
+    let info_zip = if cfg!(windows) { try_tool(&names(&unzip), &z1) } else { run_tool(&names(&unzip), &z1) };
+    if let Some(out) = info_zip {
         let listed: Vec<String> = String::from_utf8(out).unwrap().lines().map(str::to_string).collect();
         assert_eq!(listed, want, "Info-ZIP unzip listing");
         run_tool(&names(&unzip), &["-tq", path]);
+    }
+    let bsdtar = if cfg!(windows) { run_tool(&[WINDOWS_BSDTAR], &["-tf", path]) } else { None };
+    if let Some(out) = bsdtar {
+        let listed: Vec<String> = String::from_utf8(out).unwrap().lines().map(str::to_string).collect();
+        assert_eq!(listed, want, "bsdtar listing");
     }
     let script = "import sys, zipfile\nz = zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n\
                   print('\\n'.join(z.namelist()))";

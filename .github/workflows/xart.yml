@@ -135,7 +135,15 @@ jobs:
           got=$(cd "$d" && $sum "$asset" | cut -d' ' -f1)
           if [ "$got" != "$SHA256" ]; then echo "::error::$asset has SHA-256 $got"; exit 1; fi
           case "$asset" in
-            *.zip) unzip -q "$d/$asset" -d "$d" ;;
+            *.zip)
+              # Windows runner images no longer ship unzip in Git Bash; PowerShell is always there.
+              if command -v unzip > /dev/null; then
+                unzip -q "$d/$asset" -d "$d"
+              else
+                src="$(cygpath -w "$d/$asset")"
+                dst="$(cygpath -w "$d")"
+                powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath '$src' -DestinationPath '$dst'"
+              fi ;;
             *) tar -xJf "$d/$asset" -C "$d" ;;
           esac
           echo "$d/wasmtime-v49.0.6-$WASMTIME" >> "$GITHUB_PATH"
