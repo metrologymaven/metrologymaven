@@ -504,6 +504,7 @@
             ["Envelope Excess (MCC - LSQ)", "+" + fmt(r.diameter_envelope_excess, 5) + " mm", "warn"],
             ["MCC Active Contacts", "[" + r.minimum_circumscribed.contacts.join(", ") + "]"],
             ["LSQ Residual RMS", fmt(r.least_squares.rms, 5) + " mm"],
+            ["Interpretation (D-045)", r.interpretation_status, "warn"],
           ],
           out.digest,
           out.live ? "WASM fid-fit" : "Verified preset"
@@ -1033,6 +1034,12 @@
       }
       const r = out.result;
       drawDecisionSvg(svgWrap, r);
+      // Global risks use a Normal model with an assumed process prior. They are shown only with a
+      // decided outcome, and the model and prior are named in the row label.
+      const decided = typeof r.outcome === "string" && !r.outcome.startsWith("NOT_DECIDABLE");
+      const globalLabel = (who) => `Global ${who} Risk (Normal model, assumed prior N(10.000 mm, 0.018 mm))`;
+      const globalRisk = (v) =>
+        !decided ? "not shown (outcome is NOT_DECIDABLE)" : v != null ? fmt(v * 100, 3) + "%" : "—";
       const cls = r.outcome === "CONFORMS" ? "ok" : r.outcome === "NONCONFORMS" ? "bad" : "warn";
       const rows = [
         ["Outcome", r.outcome, cls],
@@ -1043,13 +1050,15 @@
           r.p_conformance != null
             ? fmt(r.p_conformance * 100, 2) + "%"
             : r.mc_validation === "not_run"
-              ? "not computed (no Monte Carlo check backs this LPU statement)"
+              ? r.evidence_class === "UEC-0"
+                ? "not computed (no uncertainty statement)"
+                : "not computed (no Monte Carlo check backs this LPU statement)"
               : "—",
         ],
         ["Specific Consumer Risk", r.specific_consumer_risk != null ? fmt(r.specific_consumer_risk * 100, 2) + "%" : "—"],
         ["Specific Producer Risk", r.specific_producer_risk != null ? fmt(r.specific_producer_risk * 100, 2) + "%" : "—"],
-        ["Global Consumer Risk", r.global_consumer_risk != null ? fmt(r.global_consumer_risk * 100, 3) + "%" : "—"],
-        ["Global Producer Risk", r.global_producer_risk != null ? fmt(r.global_producer_risk * 100, 3) + "%" : "—"],
+        [globalLabel("Consumer"), globalRisk(r.global_consumer_risk)],
+        [globalLabel("Producer"), globalRisk(r.global_producer_risk)],
         ["Flags", r.flags && r.flags.length ? r.flags.join(", ") : "none"],
         ["Interpretation (D-045)", r.interpretation_status, "warn"],
       ];
@@ -1063,13 +1072,18 @@
 
   function drawDecisionSvg(wrap, r) {
     const W = 380, H = 250, padL = 22, padR = 22, baseY = 195;
-    const { layer } = ensurePersistentSvg(wrap, "dec-curve", W, H, "Tolerance band and uncertainty PDF", null);
+    const { layer } = ensurePersistentSvg(wrap, "dec-curve", W, H, "Tolerance band and expanded uncertainty interval", null);
     const lo = 9.92, hi = 10.08;
     const xOf = (mm) => padL + ((mm - lo) / (hi - lo)) * (W - padL - padR);
     const lsl = Number(r.lsl) * 1e3, usl = Number(r.usl) * 1e3, y = r.value * 1e3;
 
     layer.appendChild(sel("rect", { x: xOf(lsl), y: 26, width: xOf(usl) - xOf(lsl), height: baseY - 26, class: "svg-zone" }));
-    if (r.acceptance_low != null && r.acceptance_high != null && r.acceptance_high > r.acceptance_low) {
+    // The acceptance zone comes from a Normal model. It is drawn only with a decided outcome: next to
+    // NOT_DECIDABLE a green zone would read as a pass or fail region the kernel did not decide.
+    const decided = typeof r.outcome === "string" && !r.outcome.startsWith("NOT_DECIDABLE");
+    const zoneOk = r.acceptance_low != null && r.acceptance_high != null && r.acceptance_high > r.acceptance_low;
+    const hasZone = decided && zoneOk;
+    if (hasZone) {
       layer.appendChild(
         sel("rect", {
           x: xOf(r.acceptance_low * 1e3),
@@ -1093,10 +1107,13 @@
       const uMm = r.expanded_u * 1e3;
       const x0 = xOf(Math.max(lo, y - uMm)), x1 = xOf(Math.min(hi, y + uMm)), by = 90;
       layer.appendChild(sel("line", { x1: x0, y1: by, x2: x1, y2: by, class: "svg-fit" }));
-      layer.appendChild(sel("line", { x1: x0, y1: by - 8, x2: x0, y2: by + 8, class: "svg-fit" }));
-      layer.appendChild(sel("line", { x1: x1, y1: by - 8, x2: x1, y2: by + 8, class: "svg-fit" }));
+      // An end cap is drawn only where that end of the interval is on the axis, never at a clamped position.
+      if (y - uMm >= lo) layer.appendChild(sel("line", { x1: x0, y1: by - 8, x2: x0, y2: by + 8, class: "svg-fit" }));
+      if (y + uMm <= hi) layer.appendChild(sel("line", { x1: x1, y1: by - 8, x2: x1, y2: by + 8, class: "svg-fit" }));
       layer.appendChild(sel("text", { x: x0, y: by - 12, class: "svg-lbl" }, "y \u00b1 U"));
-      layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, "Green = acceptance zone \u00b7 Red = [LSL, USL] \u00b7 Bracket = [y - U, y + U] (no PDF assumed)"));
+      const zoneCap = hasZone ? "Green = acceptance zone (Normal model) \u00b7 " : "";
+      const capText = zoneCap + "Red = [LSL, USL] \u00b7 Bracket = [y - U, y + U] (no PDF drawn)";
+      layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, capText));
     } else if (r.evidence_class === "UEC-0") {
       layer.appendChild(sel("text", { x: 76, y: 112, class: "svg-lbl" }, "UEC-0: uncertainty missing (no PDF fabricated)"));
       layer.appendChild(sel("text", { x: 10, y: H - 10, class: "svg-cap" }, "Red = [LSL, USL] \u00b7 Vertical line = y (UEC-0 -> NOT_DECIDABLE)"));

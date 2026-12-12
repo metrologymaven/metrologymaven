@@ -46,6 +46,7 @@ p{margin:0;max-width:70ch}
 .btn.primary{background:var(--ink);color:var(--sheet)}
 .btn:hover{border-color:var(--ruby);color:var(--ruby)} .btn.primary:hover{background:var(--ruby);color:#fff}
 .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr))}
+[hidden]{display:none!important}
 .card{border:1.5px solid var(--ink);background:var(--sheet);padding:14px;display:flex;flex-direction:column;gap:6px;text-decoration:none;color:var(--ink)}
 a.card:hover{border-color:var(--ruby)}
 .card .tag{font:11.5px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-2)}

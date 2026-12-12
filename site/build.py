@@ -535,7 +535,7 @@ def _static_preset_rows(presets: list[dict]) -> str:
         res = pr.get("expected_result", {})
         highlights = []
         for k in ("outcome", "diameter", "usage_size", "lpu_check_passed", "mc_validation", "replay_verdict", "tilt_mrad",
-                  "diameter_envelope_excess"):
+                  "diameter_envelope_excess", "evidence_class", "interpretation_status"):
             if k in res:
                 highlights.append(f"{k}={res[k]}")
         summary = ", ".join(highlights) if highlights else "verified"
