@@ -373,7 +373,7 @@
         "id": "cylinder-mcc-shaft",
         "label": "Lobed Shaft (LSQ vs. Minimum Circumscribed Cylinder)",
         "op": "fit.cylinder_mcc",
-        "description": "Twenty-four points across three axial rings on a nominal D = 20 mm shaft with oval lobing. Shows why the ASME Rule #1 mating envelope diameter exceeds the Gaussian diameter.",
+        "description": "Twenty-four points across three axial rings on a nominal D = 20 mm shaft with four-lobed form error. Shows why the ASME Rule #1 mating envelope diameter exceeds the Gaussian diameter.",
         "request": {
           "op": "fit.cylinder_mcc",
           "params": {
@@ -502,35 +502,35 @@
             ]
           }
         },
-        "expected_digest": "sha256:c2874643bb518ee75664c7ea0c19104719da217c52730389d8bca54a034b8904",
+        "expected_digest": "sha256:7862985b71bbb4ce6aa09119d2a73dcea274a8a4246762f4ad5101589deb95f0",
         "expected_result": {
-          "diameter_envelope_excess": 0.030000000075927624,
+          "diameter_envelope_excess": 0.030000000075983135,
           "interpretation_status": "provisional",
           "least_squares": {
             "algorithm_id": "fit.cylinder.ls@1.0.0",
             "axis_dir": [
-              2.5202243845867708e-16,
-              -4.2616561589400145e-16,
-              1
+              1.3587502170925183e-14,
+              2.1266185791031717e-15,
+              -1
             ],
             "axis_point": [
-              -9.577422652000573e-16,
-              6.928421630910397e-16,
+              -4.298635312222619e-16,
+              -9.543152581783949e-15,
               15
             ],
-            "diameter": 20.00999999992407,
-            "rms": 0.01500000003790736
+            "diameter": 20.009999999924016,
+            "rms": 0.015000000037907437
           },
           "minimum_circumscribed": {
             "algorithm_id": "fit.cylinder.mc@1.0.0",
             "axis_dir": [
-              1.9985877677228605e-17,
-              3.550706716680556e-17,
-              1
+              2.8799238527139235e-17,
+              5.0388558344399355e-17,
+              -1
             ],
             "axis_point": [
-              7.623992025969165e-16,
-              6.695809147419408e-16,
+              1.896795859719392e-16,
+              9.952520934241298e-17,
               15
             ],
             "contacts": [
