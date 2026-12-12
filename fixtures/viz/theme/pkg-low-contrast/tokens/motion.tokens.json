@@ -1,0 +1,84 @@
+{
+  "motion": {
+    "feedback": {
+      "press": {
+        "duration": {
+          "$type": "duration",
+          "$value": "90ms"
+        },
+        "easing": {
+          "$type": "cubicBezier",
+          "$value": [
+            0.2,
+            0,
+            0,
+            1
+          ]
+        },
+        "reduced-duration": {
+          "$type": "duration",
+          "$value": "0ms"
+        }
+      },
+      "toast": {
+        "duration": {
+          "$type": "duration",
+          "$value": "180ms"
+        },
+        "easing": {
+          "$type": "cubicBezier",
+          "$value": [
+            0,
+            0,
+            0.2,
+            1
+          ]
+        },
+        "reduced-duration": {
+          "$type": "duration",
+          "$value": "0ms"
+        }
+      }
+    },
+    "panel": {
+      "close": {
+        "duration": {
+          "$type": "duration",
+          "$value": "140ms"
+        },
+        "easing": {
+          "$type": "cubicBezier",
+          "$value": [
+            0.4,
+            0,
+            1,
+            1
+          ]
+        },
+        "reduced-duration": {
+          "$type": "duration",
+          "$value": "0ms"
+        }
+      },
+      "open": {
+        "duration": {
+          "$type": "duration",
+          "$value": "190ms"
+        },
+        "easing": {
+          "$type": "cubicBezier",
+          "$value": [
+            0,
+            0,
+            0.2,
+            1
+          ]
+        },
+        "reduced-duration": {
+          "$type": "duration",
+          "$value": "0ms"
+        }
+      }
+    }
+  }
+}

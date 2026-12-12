@@ -601,6 +601,9 @@ jobs:
         with:
           shared-key: "rust-msrv-1.89"
       - name: Check on MSRV 1.89
+        # D-057: fid-spike-gpui requires Rust 1.100 (gpui-fast 0.1.20 uses std::mem::DropGuard
+        # and str::trim_prefix) and is built and tested on stable/Rust 1.100 in the test-* jobs.
+        # All other workspace crates remain strictly enforced on Rust 1.89 here.
         shell: bash
         env:
           MODE: ${{ needs.changes.outputs.mode }}
@@ -608,9 +611,34 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$MODE" = "full" ]; then
-            cargo check --workspace --all-targets
+            if [ -f crates/fid-spike-gpui/Cargo.toml ]; then
+              cargo check --workspace --exclude fid-spike-gpui --all-targets
+            else
+              cargo check --workspace --all-targets
+            fi
           else
-            cargo check $CRATES --all-targets
+            IFS=$' \t\n' read -r -d '' -a RAW_ARGS < <(printf '%s\0' "$CRATES")
+            MSRV_ARGS=()
+            skipped_gpui=0
+            i=0
+            while [ "$i" -lt "${#RAW_ARGS[@]}" ]; do
+              if [ "${RAW_ARGS[$i]}" = "-p" ] && [ $((i + 1)) -lt "${#RAW_ARGS[@]}" ] && [ "${RAW_ARGS[$((i + 1))]}" = "fid-spike-gpui" ]; then
+                skipped_gpui=1
+                i=$((i + 2))
+                continue
+              fi
+              MSRV_ARGS+=("${RAW_ARGS[$i]}")
+              i=$((i + 1))
+            done
+            if [ "${#MSRV_ARGS[@]}" -eq 0 ]; then
+              if [ "$skipped_gpui" -eq 1 ]; then
+                echo "Skipping Rust 1.89 MSRV check: only fid-spike-gpui (MSRV 1.100 per D-057) is affected"
+                exit 0
+              fi
+              echo "::error::MSRV check received empty CRATES in non-full mode (MODE=$MODE)"
+              exit 1
+            fi
+            cargo check "${MSRV_ARGS[@]}" --all-targets
           fi
 
   deny:

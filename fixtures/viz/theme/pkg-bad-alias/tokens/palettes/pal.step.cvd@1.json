@@ -1,0 +1,22 @@
+{
+  "centre_index": 4,
+  "colors": [
+    "#1b4b7a",
+    "#3c7ab5",
+    "#7aa8d6",
+    "#bcd4ee",
+    "#f1f4f8",
+    "#edd2ad",
+    "#dfa05a",
+    "#c46c19",
+    "#854108"
+  ],
+  "digest": "sha256:dd4e7f89a451b47f0762bfa71a04665ee2455264f4022ede7609c0ad55d9fe5e",
+  "id": "pal.step.cvd",
+  "kind": "stepped",
+  "licence": "CC-BY-4.0",
+  "over": "#8b5f57",
+  "source": "synthetic project-authored test palette for VIZ.SHELL.THEME.TOKENS",
+  "under": "#7c6d45",
+  "version": 1
+}

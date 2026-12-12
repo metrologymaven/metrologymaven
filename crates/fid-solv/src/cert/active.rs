@@ -57,8 +57,6 @@
 
 use core::cmp::Ordering;
 
-use fid_num::f::total_max;
-
 use super::{CertError, Undetermined};
 use crate::conic::{Cone, ConicProblem, ConicSolution};
 
@@ -151,6 +149,70 @@ impl Proposal {
     }
 }
 
+/// A validated, duplicate-free lookup index over a problem's row labels. When the caller's
+/// `labels` slice is already strictly ascending (the common case), zero allocation or sorting
+/// is needed; otherwise `(label, orig_row_index)` pairs are sorted once and reused across
+/// `certify`, `recompute`, and `kkt::check`.
+pub(crate) enum LabelIndex<'a> {
+    /// Original `labels` slice is strictly ascending: row `i` carries `labels[i]`.
+    Sorted(&'a [RowLabel]),
+    /// Original `labels` was not strictly ascending: `(label, orig_row_index)` sorted ascending.
+    Indexed(Vec<(RowLabel, usize)>),
+}
+
+impl<'a> LabelIndex<'a> {
+    /// Checks `labels` for duplicates and builds a lookup index.
+    pub(crate) fn build(labels: &'a [RowLabel]) -> Result<LabelIndex<'a>, CertError> {
+        if labels.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
+            return Ok(LabelIndex::Sorted(labels));
+        }
+        let mut idx: Vec<(RowLabel, usize)> = labels.iter().copied().zip(0..).collect();
+        idx.sort_unstable();
+        for w in idx.windows(2) {
+            if let [(a, _), (b, _)] = w {
+                if a == b {
+                    return Err(CertError::DuplicateLabel { label: *a });
+                }
+            }
+        }
+        Ok(LabelIndex::Indexed(idx))
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            LabelIndex::Sorted(s) => s.len(),
+            LabelIndex::Indexed(v) => v.len(),
+        }
+    }
+
+    /// Original row index of `target`, or `None` if absent.
+    #[inline]
+    pub(crate) fn find(&self, target: &RowLabel) -> Option<usize> {
+        match self {
+            LabelIndex::Sorted(s) => s.binary_search(target).ok(),
+            LabelIndex::Indexed(v) => {
+                v.binary_search_by(|(r, _)| r.cmp(target)).ok().and_then(|pos| v.get(pos).map(|(_, i)| *i))
+            }
+        }
+    }
+}
+
+/// Checks whether `labels` is strictly ascending and returns `(is_strictly_sorted, first_dup)`.
+/// Avoids allocating/sorting when `labels` is already strictly ascending.
+pub(crate) fn check_labels_sorted_and_unique(labels: &[RowLabel]) -> (bool, Option<RowLabel>) {
+    if labels.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
+        return (true, None);
+    }
+    let mut sorted = labels.to_vec();
+    sorted.sort_unstable();
+    let dup = sorted.windows(2).find_map(|w| match w {
+        [a, b] if a == b => Some(*a),
+        _ => None,
+    });
+    (false, dup)
+}
+
 /// Extracts the candidate active sets of `solution`, a solution of `problem`.
 ///
 /// `labels[i]` labels row `i`; `expected` is the size of an active set (for example the
@@ -175,12 +237,145 @@ pub fn extract(
     expected: usize,
     thresholds: &Thresholds,
 ) -> Result<Proposal, CertError> {
-    let pool = classify(problem, solution, labels, expected, thresholds)?;
+    let (pool, _) = classify(problem, solution, labels, expected, thresholds)?;
     if !binomial_within_cap(pool.small.len(), expected) {
         return Err(pool.undetermined(Undetermined::OverCap));
     }
     let sets = combinations(&pool.small, expected, usize::MAX);
     Ok(pool.into_proposal(sets))
+}
+
+#[inline]
+fn max_abs_finite(field: &'static str, xs: &[f64]) -> Result<f64, CertError> {
+    let mut acc = 0.0_f64;
+    for &v in xs {
+        if !v.is_finite() {
+            return Err(CertError::InvalidInput { field });
+        }
+        let av = v.abs();
+        if av > acc {
+            acc = av;
+        }
+    }
+    Ok(acc)
+}
+
+/// Computes only the sorted `strongly_active` row labels for `seq::iterate` without allocating
+/// `ambiguous`, `small`, or candidate combinations, and reusing the caller's prechecked
+/// duplicate-label result. Checks run in the exact same order as [`extract`].
+pub(crate) fn strongly_active_only(
+    problem: &ConicProblem,
+    solution: &ConicSolution,
+    labels: &[RowLabel],
+    labels_sorted: bool,
+    first_dup_label: Option<RowLabel>,
+    expected: usize,
+    thresholds: &Thresholds,
+) -> Result<Vec<RowLabel>, CertError> {
+    let th = *thresholds;
+    let valid = |t: f64| t.is_finite() && t >= 0.0;
+    if !valid(th.slack_rel) || !valid(th.mult_rel) {
+        return Err(CertError::InvalidInput { field: "thresholds" });
+    }
+    if expected == 0 {
+        return Err(CertError::InvalidInput { field: "expected" });
+    }
+    if !problem.cones().iter().all(|c| matches!(c, Cone::Nonneg(_))) {
+        return Err(CertError::InvalidInput { field: "cones" });
+    }
+    let m = problem.m();
+    for (field, got) in [("labels", labels.len()), ("y", solution.y.len()), ("s", solution.s.len())] {
+        if got != m {
+            return Err(CertError::Shape { field, expected: m, got });
+        }
+    }
+    let mut scale_y = 0.0_f64;
+    for &v in &solution.y {
+        if !v.is_finite() {
+            return Err(CertError::InvalidInput { field: "y" });
+        }
+        let av = v.abs();
+        if av > scale_y {
+            scale_y = av;
+        }
+    }
+    if !solution.s.iter().all(|v| v.is_finite()) {
+        return Err(CertError::InvalidInput { field: "s" });
+    }
+    if let Some(label) = first_dup_label {
+        return Err(CertError::DuplicateLabel { label });
+    }
+
+    let scale_b = max_abs_finite("b", problem.b())?;
+    let scale_s = if scale_b == 0.0 { 1.0 } else { scale_b };
+    let slack_bound = ScaledBound::new(th.slack_rel, scale_s);
+    let mult_bound = ScaledBound::new(th.mult_rel, scale_y);
+
+    let mut strongly_active = Vec::new();
+    for ((label, &s), &y) in labels.iter().zip(&solution.s).zip(&solution.y) {
+        if y > 0.0 && slack_bound.cmp(s)? != Ordering::Greater && mult_bound.cmp(y)? != Ordering::Less {
+            strongly_active.push(*label);
+        }
+    }
+    if !labels_sorted {
+        strongly_active.sort_unstable();
+    }
+    Ok(strongly_active)
+}
+
+/// Candidate plan for [`super::ct::certify`]: on an OverCap linear LP, defers materializing
+/// the [`MAX_CANDIDATES`] lexicographic fallback sets until the reduced basis fails
+/// recomputation or KKT checking.
+pub(crate) struct CertifyProposal {
+    pub(crate) first: Vec<Vec<RowLabel>>,
+    pub(crate) lazy_fallback: Option<(Vec<RowLabel>, usize)>,
+    pub(crate) tie_broken: bool,
+}
+
+/// Materializes the deferred OverCap fallback combinations (the first [`MAX_CANDIDATES`]
+/// lexicographic sets of `small`, excluding `basis_set`).
+pub(crate) fn fallback_combinations(small: &[RowLabel], expected: usize, basis_set: &[RowLabel]) -> Vec<Vec<RowLabel>> {
+    let mut lex = combinations(small, expected, MAX_CANDIDATES);
+    lex.retain(|s| s.as_slice() != basis_set);
+    lex
+}
+
+/// Crate-internal proposal builder for [`super::ct::certify`]. Identical candidate sequence
+/// and errors to [`propose`], except that on an OverCap linear LP the fallback combinations
+/// are deferred into `CertifyProposal::lazy_fallback`, and the validated [`LabelIndex`] is
+/// returned for reuse in `recompute` and `kkt::check`.
+pub(crate) fn propose_for_certify<'a>(
+    problem: &ConicProblem,
+    solution: &ConicSolution,
+    labels: &'a [RowLabel],
+    expected: usize,
+    thresholds: &Thresholds,
+    linear: bool,
+) -> Result<(CertifyProposal, LabelIndex<'a>), CertError> {
+    let (pool, label_index) = classify(problem, solution, labels, expected, thresholds)?;
+    if binomial_within_cap(pool.small.len(), expected) {
+        let tie_broken = pool.small.len() > expected;
+        let sets = combinations(&pool.small, expected, usize::MAX);
+        return Ok((CertifyProposal { first: sets, lazy_fallback: None, tie_broken }, label_index));
+    }
+    if linear && problem.p().is_none() && problem.n() == expected {
+        return match reduce_pool_rows(problem, &label_index, &pool.small)? {
+            Some(idx) => {
+                let set: Vec<RowLabel> = idx.iter().filter_map(|&k| pool.small.get(k).copied()).collect();
+                if set.len() != expected {
+                    return Err(pool.undetermined(Undetermined::NoBasis));
+                }
+                Ok((
+                    CertifyProposal { first: vec![set], lazy_fallback: Some((pool.small, expected)), tie_broken: true },
+                    label_index,
+                ))
+            }
+            None => Err(pool.undetermined(Undetermined::NoBasis)),
+        };
+    }
+    let tie_broken = pool.small.len() > expected;
+    let sets = combinations(&pool.small, expected, MAX_CANDIDATES);
+    Ok((CertifyProposal { first: sets, lazy_fallback: None, tie_broken }, label_index))
 }
 
 /// The proposal the certificate pipeline (`KRN.SOLV.CERT.CT`) uses (REQ-KRN.SOLV.CERT.AS-007).
@@ -200,6 +395,7 @@ pub fn extract(
 /// # Errors
 ///
 /// As [`extract`], except that `OverCap` is never returned; `NoBasis` as above.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn propose(
     problem: &ConicProblem,
     solution: &ConicSolution,
@@ -208,14 +404,13 @@ pub(crate) fn propose(
     thresholds: &Thresholds,
     linear: bool,
 ) -> Result<Proposal, CertError> {
-    let pool = classify(problem, solution, labels, expected, thresholds)?;
+    let (pool, label_index) = classify(problem, solution, labels, expected, thresholds)?;
     if binomial_within_cap(pool.small.len(), expected) {
         let sets = combinations(&pool.small, expected, usize::MAX);
         return Ok(pool.into_proposal(sets));
     }
     if linear && problem.p().is_none() && problem.n() == expected {
-        let rows = pool_rows(problem, labels, &pool.small)?;
-        return match super::basis::reduce(&rows, problem.q()) {
+        return match reduce_pool_rows(problem, &label_index, &pool.small)? {
             Some(idx) => {
                 let set: Vec<RowLabel> = idx.iter().filter_map(|&k| pool.small.get(k).copied()).collect();
                 if set.len() != expected {
@@ -277,14 +472,61 @@ impl Pool {
     }
 }
 
-/// Rows of the conic `A` for the labels `set` (sorted; dense, `n` columns each). One pass over
-/// the labels builds the row -> position map (`O(m log |set|)`), one pass over the nonzeros fills
-/// the rows (`O(nnz)`).
-fn pool_rows(problem: &ConicProblem, labels: &[RowLabel], set: &[RowLabel]) -> Result<Vec<Vec<f64>>, CertError> {
+/// Extracts the dense flat rows of `problem.a()` for `set` (using stack buffers when `m <= 128`
+/// and `set.len() * n <= 128`) and runs [`super::basis::reduce_flat`] directly.
+fn reduce_pool_rows(
+    problem: &ConicProblem,
+    label_index: &LabelIndex<'_>,
+    set: &[RowLabel],
+) -> Result<Option<Vec<usize>>, CertError> {
+    const STACK_M: usize = 128;
+    const STACK_ELEMS: usize = 128;
     let n = problem.n();
-    let position: Vec<Option<usize>> = labels.iter().map(|l| set.binary_search(l).ok()).collect();
+    let m = label_index.len();
+    let total = set.len().checked_mul(n).ok_or(CertError::InvalidInput { field: "a" })?;
     let a = problem.a();
-    let mut rows = vec![vec![0.0; n]; set.len()];
+    if m <= STACK_M && set.len() < usize::from(u8::MAX) && total <= STACK_ELEMS {
+        let mut position = [u8::MAX; STACK_M];
+        for (pos, l) in set.iter().enumerate() {
+            if let Some(r) = label_index.find(l) {
+                if let Some(slot) = position.get_mut(r) {
+                    *slot = pos as u8;
+                }
+            }
+        }
+        let mut rows = [0.0_f64; STACK_ELEMS];
+        for col in 0..n {
+            let (lo, hi) = match (a.colptr.get(col), a.colptr.get(col + 1)) {
+                (Some(&lo), Some(&hi)) => (lo, hi),
+                _ => return Err(CertError::InvalidInput { field: "a" }),
+            };
+            for k in lo..hi {
+                let (Some(&r), Some(&v)) = (a.rowval.get(k), a.nzval.get(k)) else {
+                    return Err(CertError::InvalidInput { field: "a" });
+                };
+                if r >= m {
+                    return Err(CertError::InvalidInput { field: "a" });
+                }
+                let at = position[r];
+                if at != u8::MAX {
+                    if let Some(slot) = rows.get_mut(usize::from(at) * n + col) {
+                        *slot = v;
+                    }
+                }
+            }
+        }
+        return Ok(super::basis::reduce_flat(rows.get(..total).unwrap_or(&[]), set.len(), problem.q()));
+    }
+
+    let mut position: Vec<Option<usize>> = vec![None; m];
+    for (pos, l) in set.iter().enumerate() {
+        if let Some(r) = label_index.find(l) {
+            if let Some(slot) = position.get_mut(r) {
+                *slot = Some(pos);
+            }
+        }
+    }
+    let mut rows = vec![0.0_f64; total];
     for col in 0..n {
         let (lo, hi) = match (a.colptr.get(col), a.colptr.get(col + 1)) {
             (Some(&lo), Some(&hi)) => (lo, hi),
@@ -295,22 +537,24 @@ fn pool_rows(problem: &ConicProblem, labels: &[RowLabel], set: &[RowLabel]) -> R
                 return Err(CertError::InvalidInput { field: "a" });
             };
             let at = position.get(r).copied().ok_or(CertError::InvalidInput { field: "a" })?;
-            if let Some(slot) = at.and_then(|q| rows.get_mut(q)).and_then(|row| row.get_mut(col)) {
-                *slot = v;
+            if let Some(q) = at {
+                if let Some(slot) = rows.get_mut(q * n + col) {
+                    *slot = v;
+                }
             }
         }
     }
-    Ok(rows)
+    Ok(super::basis::reduce_flat(&rows, set.len(), problem.q()))
 }
 
 /// The input checks and the classification of [`extract`]; `TooFewRows` here.
-fn classify(
+fn classify<'a>(
     problem: &ConicProblem,
     solution: &ConicSolution,
-    labels: &[RowLabel],
+    labels: &'a [RowLabel],
     expected: usize,
     thresholds: &Thresholds,
-) -> Result<Pool, CertError> {
+) -> Result<(Pool, LabelIndex<'a>), CertError> {
     let th = *thresholds;
     let valid = |t: f64| t.is_finite() && t >= 0.0;
     if !valid(th.slack_rel) || !valid(th.mult_rel) {
@@ -328,51 +572,50 @@ fn classify(
             return Err(CertError::Shape { field, expected: m, got });
         }
     }
-    if !solution.y.iter().all(|v| v.is_finite()) {
-        return Err(CertError::InvalidInput { field: "y" });
+    let mut scale_y = 0.0_f64;
+    for &v in &solution.y {
+        if !v.is_finite() {
+            return Err(CertError::InvalidInput { field: "y" });
+        }
+        let av = v.abs();
+        if av > scale_y {
+            scale_y = av;
+        }
     }
     if !solution.s.iter().all(|v| v.is_finite()) {
         return Err(CertError::InvalidInput { field: "s" });
     }
-    let mut sorted = labels.to_vec();
-    sorted.sort_unstable();
-    for w in sorted.windows(2) {
-        if let [a, b] = w {
-            if a == b {
-                return Err(CertError::DuplicateLabel { label: *a });
-            }
-        }
-    }
+    let label_index = LabelIndex::build(labels)?;
 
-    let max_abs = |field: &'static str, xs: &[f64]| -> Result<f64, CertError> {
-        xs.iter().try_fold(0.0_f64, |acc, v| total_max(acc, v.abs())).map_err(|_| CertError::InvalidInput { field })
-    };
-    let scale_b = max_abs("b", problem.b())?;
+    let scale_b = max_abs_finite("b", problem.b())?;
     let scale_s = if scale_b == 0.0 { 1.0 } else { scale_b };
-    let scale_y = max_abs("y", &solution.y)?;
+    let slack_bound = ScaledBound::new(th.slack_rel, scale_s);
+    let mult_bound = ScaledBound::new(th.mult_rel, scale_y);
 
     let mut strongly_active = Vec::new();
     let mut ambiguous = Vec::new();
     let mut small = Vec::new();
     for ((label, &s), &y) in labels.iter().zip(&solution.s).zip(&solution.y) {
-        if cmp_scaled(s, th.slack_rel, scale_s)? == Ordering::Greater {
+        if slack_bound.cmp(s)? == Ordering::Greater {
             continue;
         }
         small.push(*label);
-        if y > 0.0 && cmp_scaled(y, th.mult_rel, scale_y)? != Ordering::Less {
+        if y > 0.0 && mult_bound.cmp(y)? != Ordering::Less {
             strongly_active.push(*label);
         } else {
             ambiguous.push(*label);
         }
     }
-    strongly_active.sort_unstable();
-    ambiguous.sort_unstable();
-    small.sort_unstable();
+    if !matches!(label_index, LabelIndex::Sorted(_)) {
+        strongly_active.sort_unstable();
+        ambiguous.sort_unstable();
+        small.sort_unstable();
+    }
 
     if small.len() < expected {
         return Err(CertError::ActiveSetUndetermined { strongly_active, ambiguous, cause: Undetermined::TooFewRows });
     }
-    Ok(Pool { small, strongly_active, ambiguous, thresholds: th, scales: (scale_s, scale_y), expected })
+    Ok((Pool { small, strongly_active, ambiguous, thresholds: th, scales: (scale_s, scale_y), expected }, label_index))
 }
 
 /// Whether `n choose k` (with `k <= n`) is at most [`MAX_CANDIDATES`]. Exact: with
@@ -405,8 +648,7 @@ fn combinations(pool: &[RowLabel], k: usize, limit: usize) -> Vec<Vec<RowLabel>>
         if sets.len() >= limit {
             return sets;
         }
-        let mut set: Vec<RowLabel> = idx.iter().filter_map(|&i| pool.get(i).copied()).collect();
-        set.sort_unstable();
+        let set: Vec<RowLabel> = idx.iter().filter_map(|&i| pool.get(i).copied()).collect();
         sets.push(set);
         // Advance to the next combination: the rightmost index that can still grow grows by
         // one and every index after it follows on consecutively.
@@ -430,6 +672,7 @@ fn combinations(pool: &[RowLabel], k: usize, limit: usize) -> Vec<Vec<RowLabel>>
 
 /// A finite `x` as `(negative, significand, exponent)` with `|x| = significand * 2^exponent`
 /// exactly.
+#[inline]
 fn decompose(x: f64) -> (bool, u64, i32) {
     let bits = x.to_bits();
     let negative = bits >> 63 == 1;
@@ -442,47 +685,60 @@ fn decompose(x: f64) -> (bool, u64, i32) {
     }
 }
 
+/// Precomputed exact real product `t * w` (for finite nonnegative `t`, `w`) used to compare
+/// many row values against the same scaled threshold without repeating `u128` multiplication.
+struct ScaledBound {
+    p_m: u128,
+    p_e: i32,
+    p_top: i32,
+}
+
+impl ScaledBound {
+    #[inline]
+    fn new(t: f64, w: f64) -> ScaledBound {
+        let (_, t_m, t_e) = decompose(t);
+        let (_, w_m, w_e) = decompose(w);
+        let p_m = u128::from(t_m) * u128::from(w_m);
+        let p_e = t_e + w_e;
+        let p_top = if p_m == 0 { 0 } else { p_e + (128 - p_m.leading_zeros() as i32) };
+        ScaledBound { p_m, p_e, p_top }
+    }
+
+    #[inline]
+    fn cmp(&self, v: f64) -> Result<Ordering, CertError> {
+        let internal = CertError::InvalidInput { field: "compare" };
+        let (v_neg, v_m, v_e) = decompose(v);
+        if v_m == 0 {
+            return Ok(if self.p_m == 0 { Ordering::Equal } else { Ordering::Less });
+        }
+        if v_neg {
+            return Ok(Ordering::Less);
+        }
+        if self.p_m == 0 {
+            return Ok(Ordering::Greater);
+        }
+        let v_len = 64 - v_m.leading_zeros() as i32;
+        let v_top = v_e + v_len;
+        if v_top != self.p_top {
+            return Ok(v_top.cmp(&self.p_top));
+        }
+        let v_m = u128::from(v_m);
+        let shift = |x: u128, by: i32| u32::try_from(by).ok().and_then(|by| x.checked_shl(by));
+        if v_e >= self.p_e {
+            let v_al = shift(v_m, v_e - self.p_e).ok_or(internal)?;
+            Ok(v_al.cmp(&self.p_m))
+        } else {
+            let p_al = shift(self.p_m, self.p_e - v_e).ok_or(internal)?;
+            Ok(v_m.cmp(&p_al))
+        }
+    }
+}
+
 /// The exact order of `v` against the real product `t * w`, for finite `v` and finite,
 /// nonnegative `t` and `w` (the sign bits of `t` and `w` are ignored, so `-0.0` counts as 0).
-/// No rounding happens: the significand product has at most 106 bits and is held in a
-/// `u128`, and the two sides are aligned by shifts that the equal-magnitude case keeps below
-/// 107 bits (see the comments). The error is for a shift out of range, which these bounds
-/// rule out; it is kept so that a defect fails closed instead of misclassifying a row.
+#[cfg(test)]
 fn cmp_scaled(v: f64, t: f64, w: f64) -> Result<Ordering, CertError> {
-    let internal = CertError::InvalidInput { field: "compare" };
-    let (v_neg, v_m, v_e) = decompose(v);
-    let (_, t_m, t_e) = decompose(t);
-    let (_, w_m, w_e) = decompose(w);
-    let p_m = u128::from(t_m) * u128::from(w_m);
-    let p_e = t_e + w_e;
-    if v_m == 0 {
-        return Ok(if p_m == 0 { Ordering::Equal } else { Ordering::Less });
-    }
-    if v_neg {
-        return Ok(Ordering::Less);
-    }
-    if p_m == 0 {
-        return Ok(Ordering::Greater);
-    }
-    // Both positive. Compare the binary magnitudes (exponent of the leading bit) first.
-    let v_len = 64 - v_m.leading_zeros() as i32;
-    let p_len = 128 - p_m.leading_zeros() as i32;
-    let (v_top, p_top) = (v_e + v_len, p_e + p_len);
-    if v_top != p_top {
-        return Ok(v_top.cmp(&p_top));
-    }
-    // Same leading-bit position: align the lower exponent's side. If v_e >= p_e the shift is
-    // p_len - v_len < 106 and the shifted v has p_len <= 106 bits; otherwise the shift is
-    // v_len - p_len < 64 and the shifted product has v_len <= 64 bits.
-    let v_m = u128::from(v_m);
-    let shift = |x: u128, by: i32| u32::try_from(by).ok().and_then(|by| x.checked_shl(by));
-    if v_e >= p_e {
-        let v_al = shift(v_m, v_e - p_e).ok_or(internal)?;
-        Ok(v_al.cmp(&p_m))
-    } else {
-        let p_al = shift(p_m, p_e - v_e).ok_or(internal)?;
-        Ok(v_m.cmp(&p_al))
-    }
+    ScaledBound::new(t, w).cmp(v)
 }
 
 #[cfg(test)]

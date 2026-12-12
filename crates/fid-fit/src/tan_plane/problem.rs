@@ -198,29 +198,6 @@ impl PlaneProblem {
         Ok((self.u[i], self.v[i], self.w[i]))
     }
 
-    /// `g` of one row at `p` (fixed operation order, see [`Form`]).
-    fn g(&self, l: RowLabel, p: &[f64]) -> Result<f64, CertError> {
-        let (u, v, w) = self.row(l)?;
-        let (a, b, c) = (p[0], p[1], p[2]);
-        Ok(if l.side == 0 { ((w - c) - a * u) - b * v } else { ((p[3] + a * u) + b * v) - w })
-    }
-
-    fn g_iv(&self, l: RowLabel, b: &[Interval]) -> Result<Interval, CertError> {
-        let (u, v, w) = self.row(l)?;
-        let (ia, ib, ic) = (b[0], b[1], b[2]);
-        if l.side == 0 {
-            ip(w)?.sub(ic)?.sub(ia.mul(ip(u)?)?)?.sub(ib.mul(ip(v)?)?)
-        } else {
-            b[3].add(ia.mul(ip(u)?)?)?.add(ib.mul(ip(v)?)?)?.sub(ip(w)?)
-        }
-    }
-
-    fn grad_row(&self, l: RowLabel) -> Result<Vec<f64>, CertError> {
-        let (u, v, _) = self.row(l)?;
-        let np = n_params_of(self.form);
-        Ok((0..np).map(|j| coef(l.side, j, u, v)).collect())
-    }
-
     fn penalty(&self) -> f64 {
         match self.form {
             // Multiplier sum at a KKT point: 2 / s <= 2.
@@ -253,6 +230,15 @@ fn coef(side: u8, j: usize, u: f64, v: f64) -> f64 {
     }
 }
 
+#[inline]
+fn push_grad_row(data: &mut Vec<f64>, form: Form, side: u8, u: f64, v: f64) {
+    match (form, side) {
+        (Form::L1, _) => data.extend_from_slice(&[-u, -v, -1.0]),
+        (Form::Minimax, 0) => data.extend_from_slice(&[-u, -v, -1.0, 0.0]),
+        (Form::Minimax, _) => data.extend_from_slice(&[u, v, 0.0, 1.0]),
+    }
+}
+
 fn s2_iv(k2: f64, a: Interval, b: Interval) -> Result<Interval, CertError> {
     ip(1.0)?.add(ip(k2)?.mul(a.sqr()?.add(b.sqr()?)?)?)
 }
@@ -280,13 +266,19 @@ impl ActiveSetProblem for PlaneProblem {
 
     fn residuals_and_jacobian(&self, set: &[RowLabel], p: &[f64]) -> Result<(Vec<f64>, Mat), CertError> {
         self.check_p(p)?;
+        let np = n_params_of(self.form);
         let mut r = Vec::new();
-        let mut rows = Vec::new();
+        r.try_reserve_exact(set.len()).map_err(|_| cb("allocation failed"))?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(set.len().saturating_mul(np)).map_err(|_| cb("allocation failed"))?;
+        let (a, b, c) = (p[0], p[1], p[2]);
         for &l in set {
-            r.push(self.g(l, p)?);
-            rows.push(self.grad_row(l)?);
+            let (u, v, w) = self.row(l)?;
+            let g = if l.side == 0 { ((w - c) - a * u) - b * v } else { ((p[3] + a * u) + b * v) - w };
+            r.push(g);
+            push_grad_row(&mut data, self.form, l.side, u, v);
         }
-        Ok((r, Mat::from_rows(&rows).map_err(num)?))
+        Ok((r, Mat::new(set.len(), np, data).map_err(num)?))
     }
 
     fn value(&self, p: &[f64]) -> Result<f64, CertError> {
@@ -304,8 +296,23 @@ impl ActiveSetProblem for PlaneProblem {
         self.check_p(p)?;
         let mut out = Vec::new();
         out.try_reserve_exact(self.labels.len()).map_err(|_| cb("allocation failed"))?;
-        for &l in &self.labels {
-            out.push(self.g(l, p)?);
+        let (a, b, c) = (p[0], p[1], p[2]);
+        match self.form {
+            Form::Minimax => {
+                let e = p[3];
+                for i in 0..self.len() {
+                    let (u, v, w) = (self.u[i], self.v[i], self.w[i]);
+                    let au = a * u;
+                    let bv = b * v;
+                    out.push(((w - c) - au) - bv);
+                    out.push(((e + au) + bv) - w);
+                }
+            }
+            Form::L1 => {
+                for i in 0..self.len() {
+                    out.push(((self.w[i] - c) - a * self.u[i]) - b * self.v[i]);
+                }
+            }
         }
         Ok(out)
     }
@@ -333,11 +340,14 @@ impl ActiveSetProblem for PlaneProblem {
 
     fn constraint_gradients(&self, set: &[RowLabel], p: &[f64]) -> Result<Mat, CertError> {
         self.check_p(p)?;
-        let mut rows = Vec::new();
+        let np = n_params_of(self.form);
+        let mut data = Vec::new();
+        data.try_reserve_exact(set.len().saturating_mul(np)).map_err(|_| cb("allocation failed"))?;
         for &l in set {
-            rows.push(self.grad_row(l)?);
+            let (u, v, _) = self.row(l)?;
+            push_grad_row(&mut data, self.form, l.side, u, v);
         }
-        Mat::from_rows(&rows).map_err(num)
+        Mat::new(set.len(), np, data).map_err(num)
     }
 
     fn value_enclosure(&self, b: &[Interval]) -> Result<Option<Interval>, CertError> {
@@ -368,8 +378,26 @@ impl ActiveSetProblem for PlaneProblem {
         }
         let mut out = Vec::new();
         out.try_reserve_exact(self.labels.len()).map_err(|_| cb("allocation failed"))?;
-        for &l in &self.labels {
-            out.push(self.g_iv(l, b)?);
+        let (ia, ib, ic) = (b[0], b[1], b[2]);
+        match self.form {
+            Form::Minimax => {
+                let ie = b[3];
+                for i in 0..self.len() {
+                    let iw = ip(self.w[i])?;
+                    let au = ia.mul(ip(self.u[i])?)?;
+                    let bv = ib.mul(ip(self.v[i])?)?;
+                    out.push(iw.sub(ic)?.sub(au)?.sub(bv)?);
+                    out.push(ie.add(au)?.add(bv)?.sub(iw)?);
+                }
+            }
+            Form::L1 => {
+                for i in 0..self.len() {
+                    let iw = ip(self.w[i])?;
+                    let au = ia.mul(ip(self.u[i])?)?;
+                    let bv = ib.mul(ip(self.v[i])?)?;
+                    out.push(iw.sub(ic)?.sub(au)?.sub(bv)?);
+                }
+            }
         }
         Ok(Some(out))
     }
@@ -410,10 +438,13 @@ impl ActiveSetProblem for PlaneProblem {
         if b.len() != n_params_of(self.form) {
             return Err(CertError::Shape { field: "box", expected: n_params_of(self.form), got: b.len() });
         }
+        let np = n_params_of(self.form);
         let mut out = Vec::new();
+        out.try_reserve_exact(set.len().saturating_mul(np)).map_err(|_| cb("allocation failed"))?;
         for &l in set {
-            for x in self.grad_row(l)? {
-                out.push(ip(x)?);
+            let (u, v, _) = self.row(l)?;
+            for j in 0..np {
+                out.push(ip(coef(l.side, j, u, v))?);
             }
         }
         Ok(Some(out))
@@ -432,21 +463,73 @@ impl LinearisableProblem for PlaneProblem {
     /// The exact linearisation: the constraints are linear, so `G dp + s = -g(p)` with the
     /// constant `G`; the model is `value(p) + grad f(p)' dp`.
     fn local_problem(&self, p: &[f64]) -> Result<(ConicProblem, f64), CertError> {
-        let q = self.objective_gradient(p)?;
-        let g = self.constraint_values(p)?;
-        let rhs: Vec<f64> = g.iter().map(|x| -x).collect();
+        self.check_p(p)?;
+        let (a, b, c) = (p[0], p[1], p[2]);
+        let s2 = 1.0 + self.k2 * (a * a + b * b);
+        let s = sqrt(s2).map_err(num)?;
+        let s3 = s2 * s;
+        let (ka, kb) = (self.k2 * a, self.k2 * b);
+        let (q, val) = match self.form {
+            Form::Minimax => {
+                let wd = c - p[3];
+                (vec![-(wd * ka) / s3, -(wd * kb) / s3, 1.0 / s, -1.0 / s], wd / s)
+            }
+            Form::L1 => {
+                let nm = ((self.nf * c + a * self.su) + b * self.sv) - self.sw;
+                (vec![self.su / s - (nm * ka) / s3, self.sv / s - (nm * kb) / s3, self.nf / s], nm / s)
+            }
+        };
+        fid_num::check_finite_slice("fit.tan_plane.gradient", &q).map_err(num)?;
+
+        let mut rhs = Vec::new();
+        rhs.try_reserve_exact(self.labels.len()).map_err(|_| cb("allocation failed"))?;
+        match self.form {
+            Form::Minimax => {
+                let e = p[3];
+                for i in 0..self.len() {
+                    let (u, v, w) = (self.u[i], self.v[i], self.w[i]);
+                    let au = a * u;
+                    let bv = b * v;
+                    rhs.push(-(((w - c) - au) - bv));
+                    rhs.push(-(((e + au) + bv) - w));
+                }
+            }
+            Form::L1 => {
+                for i in 0..self.len() {
+                    rhs.push(-(((self.w[i] - c) - a * self.u[i]) - b * self.v[i]));
+                }
+            }
+        }
         let prob = ConicProblemBuilder::new(q, self.a_csc.clone(), rhs, vec![Cone::Nonneg(self.labels.len())])
             .build()
             .map_err(|_| cb("local problem"))?;
-        Ok((prob, self.value(p)?))
+        let _ = fid_num::check_finite("fit.tan_plane.slope", s).map_err(num)?;
+        let val = fid_num::check_finite("fit.tan_plane.value", val).map_err(num)?;
+        Ok((prob, val))
     }
 
     /// The merit: `value(p) + M max(0, max_i g_i(p))` with `M` above the multiplier sum
     /// (4 for minimax, `2 N` for L1).
     fn objective(&self, p: &[f64]) -> Result<f64, CertError> {
+        self.check_p(p)?;
+        let (a, b, c) = (p[0], p[1], p[2]);
         let mut viol = 0.0_f64;
-        for &l in &self.labels {
-            viol = total_max(viol, self.g(l, p)?).map_err(num)?;
+        match self.form {
+            Form::Minimax => {
+                let e = p[3];
+                for i in 0..self.len() {
+                    let (u, v, w) = (self.u[i], self.v[i], self.w[i]);
+                    let au = a * u;
+                    let bv = b * v;
+                    viol = total_max(viol, ((w - c) - au) - bv).map_err(num)?;
+                    viol = total_max(viol, ((e + au) + bv) - w).map_err(num)?;
+                }
+            }
+            Form::L1 => {
+                for i in 0..self.len() {
+                    viol = total_max(viol, ((self.w[i] - c) - a * self.u[i]) - b * self.v[i]).map_err(num)?;
+                }
+            }
         }
         let f = self.value(p)? + self.penalty() * viol;
         fid_num::check_finite("fit.tan_plane.merit", f).map_err(num)

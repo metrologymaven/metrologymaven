@@ -101,10 +101,12 @@ use fid_num::f::{self, total_max, total_min};
 use fid_num::la::qr_pivoted;
 use fid_num::red;
 
+use super::active::LabelIndex;
 use super::recomp::interval::{add_up, mul_up, next_down, next_up};
 use super::recomp::{
-    approximate_inverse, boxed, check_vec, krawczyk, la_err, not_proven, solve_factored, ActiveSetProblem, Interval,
-    Recomputed, DEFAULT_REL_TOL,
+    approximate_inverse, boxed, boxed_into, check_vec, krawczyk_const, la_err, mul_point_interval, norm2_small,
+    not_proven, solve_factored, ActiveSetProblem, Interval, Recomputed, SmallQr, DEFAULT_REL_TOL, SMALL_QR_N,
+    SMALL_QR_NN,
 };
 use super::{BoundFailure, CertError, RowLabel};
 
@@ -346,6 +348,10 @@ impl KktReport {
     pub fn pass(&self) -> bool {
         self.status == KktStatus::Certified
     }
+
+    pub(crate) fn into_parts(self) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        (self.multipliers, self.multiplier_bounds, self.dual_thresholds, self.gradient_norms_hi)
+    }
 }
 
 /// Checks the KKT conditions at the exact optimum enclosed by `rec`, recomputed for `problem`.
@@ -369,28 +375,67 @@ pub fn check<P: ActiveSetProblem + ?Sized>(
         return Err(CertError::InvalidInput { field: "data_scale" });
     }
     let n = problem.n_params();
+    if n == 0 || rec.set.len() != n {
+        return Err(not_proven(BoundFailure::NotSquare));
+    }
+    let rows = problem.row_labels();
+    let label_index = LabelIndex::build(&rows)?;
+    check_with_labels(problem, rec, tol, data_scale, &label_index)
+}
+
+/// Crate-internal [`check`] reusing `data_scale` and `label_index` already validated by
+/// `certify()`.
+pub(crate) fn check_with_labels<P: ActiveSetProblem + ?Sized>(
+    problem: &P,
+    rec: &Recomputed,
+    tol: &KktTolerances,
+    data_scale: f64,
+    label_index: &LabelIndex<'_>,
+) -> Result<KktReport, CertError> {
+    tol.check()?;
+    if !(data_scale.is_finite() && data_scale > 0.0) {
+        return Err(CertError::InvalidInput { field: "data_scale" });
+    }
+    let n = problem.n_params();
     let set = &rec.set;
     if n == 0 || set.len() != n {
         return Err(not_proven(BoundFailure::NotSquare));
     }
-    let rows = problem.row_labels();
-    let active = active_indices(&rows, set)?;
+    let mut active_stack = [0_usize; SMALL_QR_N];
+    let active_vec;
+    let active: &[usize] = if n <= SMALL_QR_N {
+        for (dst, l) in active_stack.iter_mut().zip(set) {
+            *dst = label_index.find(l).ok_or(CertError::InvalidInput { field: "set" })?;
+        }
+        active_stack.get(..n).unwrap_or(&[])
+    } else {
+        active_vec = active_indices_with_index(label_index, set)?;
+        active_vec.as_slice()
+    };
     check_vec("params", &rec.params, n)?;
     if rec.param_bounds.len() != n {
         return Err(CertError::Shape { field: "param_bounds", expected: n, got: rec.param_bounds.len() });
     }
-    let x = boxed(&rec.params, &rec.param_bounds)?;
+    let mut x_stack = [Interval::point(0.0)?; SMALL_QR_N];
+    let x_vec;
+    let x: &[Interval] = if n <= SMALL_QR_N {
+        boxed_into(&rec.params, &rec.param_bounds, x_stack.get_mut(..n).unwrap_or(&mut []))?;
+        x_stack.get(..n).unwrap_or(&[])
+    } else {
+        x_vec = boxed(&rec.params, &rec.param_bounds)?;
+        x_vec.as_slice()
+    };
 
     // 3. Enclosures (fail closed).
-    let g = problem.constraint_enclosure(&x)?.ok_or(not_proven(BoundFailure::NoEnclosure))?;
-    if g.len() != rows.len() {
-        return Err(CertError::Shape { field: "constraint_enclosure", expected: rows.len(), got: g.len() });
+    let g = problem.constraint_enclosure(x)?.ok_or(not_proven(BoundFailure::NoEnclosure))?;
+    if g.len() != label_index.len() {
+        return Err(CertError::Shape { field: "constraint_enclosure", expected: label_index.len(), got: g.len() });
     }
-    let fe = problem.objective_gradient_enclosure(&x)?.ok_or(not_proven(BoundFailure::NoEnclosure))?;
+    let fe = problem.objective_gradient_enclosure(x)?.ok_or(not_proven(BoundFailure::NoEnclosure))?;
     if fe.len() != n {
         return Err(CertError::Shape { field: "objective_gradient_enclosure", expected: n, got: fe.len() });
     }
-    let ge = problem.constraint_gradient_enclosure(set, &x)?.ok_or(not_proven(BoundFailure::NoEnclosure))?;
+    let ge = problem.constraint_gradient_enclosure(set, x)?.ok_or(not_proven(BoundFailure::NoEnclosure))?;
     if ge.len() != n * n {
         return Err(CertError::Shape { field: "constraint_gradient_enclosure", expected: n * n, got: ge.len() });
     }
@@ -407,7 +452,7 @@ pub fn check<P: ActiveSetProblem + ?Sized>(
     // 5. Complementarity over the active rows.
     let thr_c = threshold(tol.tol_c, data_scale)?;
     let (mut clo, mut chi) = (0.0_f64, 0.0_f64);
-    for &i in &active {
+    for &i in active {
         let gi = g.get(i).copied().ok_or(CertError::InvalidInput { field: "set" })?;
         clo = total_max(clo, mig(gi))?;
         chi = total_max(chi, gi.mag())?;
@@ -421,11 +466,33 @@ pub fn check<P: ActiveSetProblem + ?Sized>(
     if gm.rows() != n || gm.cols() != n {
         return Err(CertError::Shape { field: "constraint_gradients", expected: n * n, got: gm.rows() * gm.cols() });
     }
-    let gnorm = red::norm2(&grad)?;
+    let gnorm = if n <= SMALL_QR_N {
+        match norm2_small(&grad) {
+            Some(v) => v,
+            None => red::norm2(&grad)?,
+        }
+    } else {
+        red::norm2(&grad)?
+    };
     let scale_gradient = if gnorm == 0.0 { 1.0 } else { gnorm };
     let thr_s = threshold(tol.tol_s, scale_gradient)?;
-    let a = gm.transpose()?;
-    let q = qr_pivoted(&a, tol.rank_tol).map_err(la_err)?;
+
+    // Factor `G^T`: use stack-only `SmallQr` for `n <= SMALL_QR_N` (bit-identical to `qr_pivoted`,
+    // without allocating `gm.transpose()` or computing the unused condition estimate).
+    let (rank, small_qr, fallback_q) = if n <= SMALL_QR_N {
+        match SmallQr::factor_square(gm.data(), n, true, tol.rank_tol) {
+            Some(sqr) => (sqr.rank, Some(sqr), None),
+            None => {
+                let a = gm.transpose()?;
+                let q = qr_pivoted(&a, tol.rank_tol).map_err(la_err)?;
+                (q.diag().rank, None, Some(q))
+            }
+        }
+    } else {
+        let a = gm.transpose()?;
+        let q = qr_pivoted(&a, tol.rank_tol).map_err(la_err)?;
+        (q.diag().rank, None, Some(q))
+    };
 
     let mut out = KktReport {
         multipliers: Vec::new(),
@@ -443,12 +510,40 @@ pub fn check<P: ActiveSetProblem + ?Sized>(
         reason: None,
     };
     let mut special = None;
-    if q.diag().rank < n {
+    if rank < n {
         out.dual = Condition::unknown(0.0);
         special = Some(KktFail::DegenerateGradients);
     } else {
-        let neg: Vec<f64> = grad.iter().map(|v| -v).collect();
-        let lambda = solve_factored(&q, &neg, n, tol.rank_tol)?;
+        let (lambda, y_stack, y_vec) = if let Some(ref sqr) = small_qr {
+            let mut neg = [0.0_f64; SMALL_QR_N];
+            for (dst, &v) in neg.iter_mut().zip(&grad) {
+                *dst = -v;
+            }
+            if let (Some(lam_arr), Some(inv_arr)) =
+                (sqr.solve_stack(&neg, tol.rank_tol), sqr.approximate_inverse_stack(tol.rank_tol))
+            {
+                (lam_arr.get(..n).unwrap_or(&[]).to_vec(), Some(inv_arr), Vec::new())
+            } else {
+                let a = gm.transpose()?;
+                let q = qr_pivoted(&a, tol.rank_tol).map_err(la_err)?;
+                let neg_v: Vec<f64> = grad.iter().map(|v| -v).collect();
+                let lam = solve_factored(&q, &neg_v, n, tol.rank_tol)?;
+                let yv = approximate_inverse(&q, tol.rank_tol)?;
+                (lam, None, yv)
+            }
+        } else {
+            let q = match fallback_q {
+                Some(q) => q,
+                None => {
+                    let a = gm.transpose()?;
+                    qr_pivoted(&a, tol.rank_tol).map_err(la_err)?
+                }
+            };
+            let neg_v: Vec<f64> = grad.iter().map(|v| -v).collect();
+            let lam = solve_factored(&q, &neg_v, n, tol.rank_tol)?;
+            let yv = approximate_inverse(&q, tol.rank_tol)?;
+            (lam, None, yv)
+        };
         check_vec("multipliers", &lambda, n)?;
         // Per-row dual thresholds, rounded down: tol_d * lo||grad f(X)|| / hi||grad g_i(X)||.
         let (flo, _) = norm_bounds(&fe)?;
@@ -474,43 +569,76 @@ pub fn check<P: ActiveSetProblem + ?Sized>(
             thr_min = total_min(thr_min, t)?;
         }
 
-        // [A] = [G(X)]^T (row i = parameter, column j = active row), row-major n x n.
-        let mut ai = Vec::with_capacity(n * n);
-        for i in 0..n {
-            for j in 0..n {
-                ai.push(ge.get(j * n + i).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?);
+        // [A] = [G(X)]^T and r = [grad f(X)] + [A] lambda; stack-allocated for `n <= SMALL_QR_N`.
+        let (slo, shi, krawczyk_res) = if n <= SMALL_QR_N {
+            let mut ai = [Interval::point(0.0)?; SMALL_QR_NN];
+            for i in 0..n {
+                for j in 0..n {
+                    ai[i * n + j] = ge.get(j * n + i).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?;
+                }
             }
-        }
-        // r = [grad f(X)] + [A] lambda: encloses every residual of the interval system at lambda.
-        let mut r = Vec::with_capacity(n);
-        for (i, fi) in fe.iter().enumerate() {
-            let mut acc = *fi;
-            for (j, &lj) in lambda.iter().enumerate() {
-                let aij = ai.get(i * n + j).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?;
-                acc = acc.add(aij.mul(Interval::point(lj)?)?)?;
+            let mut r = [Interval::point(0.0)?; SMALL_QR_N];
+            for (i, &fi) in fe.iter().enumerate() {
+                let mut acc = fi;
+                for (j, &lj) in lambda.iter().enumerate() {
+                    acc = acc.add(mul_point_interval(lj, ai[i * n + j])?)?;
+                }
+                r[i] = acc;
             }
-            r.push(acc);
-        }
+            let r_slice = r.get(..n).unwrap_or(&[]);
+            let (slo, shi) = norm_bounds(r_slice)?;
+            let y_slice = match &y_stack {
+                Some(arr) => arr.get(..n * n).unwrap_or(&[]),
+                None => y_vec.as_slice(),
+            };
+            let kr = krawczyk_const(&lambda, r_slice, y_slice, ai.get(..n * n).unwrap_or(&[]));
+            (slo, shi, kr)
+        } else {
+            let mut ai = Vec::with_capacity(n * n);
+            for i in 0..n {
+                for j in 0..n {
+                    ai.push(ge.get(j * n + i).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?);
+                }
+            }
+            let mut r = Vec::with_capacity(n);
+            for (i, &fi) in fe.iter().enumerate() {
+                let mut acc = fi;
+                for (j, &lj) in lambda.iter().enumerate() {
+                    let aij = ai.get(i * n + j).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?;
+                    acc = acc.add(mul_point_interval(lj, aij)?)?;
+                }
+                r.push(acc);
+            }
+            let (slo, shi) = norm_bounds(&r)?;
+            let kr = krawczyk_const(&lambda, &r, &y_vec, &ai);
+            (slo, shi, kr)
+        };
 
         // 8. Stationarity: the float residual (information; the fallback verdict).
-        let (slo, shi) = norm_bounds(&r)?;
         out.stationarity_float = Condition::decide(slo, shi, thr_s);
         out.stationarity = out.stationarity_float;
 
         // 7. Proven multiplier box and dual feasibility.
-        let y = approximate_inverse(&q, tol.rank_tol)?;
-        match krawczyk(&lambda, &r, &y, |_| Ok(ai.clone())) {
+        match krawczyk_res {
             Ok(k) => {
-                let lb = boxed(&lambda, &k)?;
+                let mut lb_stack = [Interval::point(0.0)?; SMALL_QR_N];
+                let lb_vec;
+                let lb_slice: &[Interval] = if n <= SMALL_QR_N {
+                    boxed_into(&lambda, &k, lb_stack.get_mut(..n).unwrap_or(&mut []))?;
+                    lb_stack.get(..n).unwrap_or(&[])
+                } else {
+                    lb_vec = boxed(&lambda, &k)?;
+                    lb_vec.as_slice()
+                };
                 let (mut min_lo, mut min_hi) = (f64::INFINITY, f64::INFINITY);
-                for l in &lb {
+                for l in lb_slice {
                     min_lo = total_min(min_lo, l.lo())?;
                     min_hi = total_min(min_hi, l.hi())?;
                 }
                 let dlo = total_max(0.0, -min_hi)?;
                 let dhi = total_max(0.0, -min_lo)?;
                 let (mut any_violated, mut all_satisfied) = (false, true);
-                for (l, &t) in lb.iter().zip(&thr_d) {
+                for (l, &t) in lb_slice.iter().zip(&thr_d) {
                     if l.hi() < -t {
                         any_violated = true;
                     }
@@ -629,22 +757,11 @@ fn norm_bounds(r: &[Interval]) -> Result<(f64, f64), CertError> {
     Ok((if lo < 0.0 { 0.0 } else { lo }, hi))
 }
 
-/// Positions in `rows` of the labels of `set`, after checking that the row labels are unique
-/// and that the set is drawn from them.
-fn active_indices(rows: &[RowLabel], set: &[RowLabel]) -> Result<Vec<usize>, CertError> {
-    let mut sorted: Vec<(RowLabel, usize)> = rows.iter().copied().zip(0..).collect();
-    sorted.sort_unstable();
-    for w in sorted.windows(2) {
-        if let [(a, _), (b, _)] = w {
-            if a == b {
-                return Err(CertError::DuplicateLabel { label: *a });
-            }
-        }
-    }
+/// Positions in `rows` of the labels of `set`, looked up through a pre-validated [`LabelIndex`].
+fn active_indices_with_index(label_index: &LabelIndex<'_>, set: &[RowLabel]) -> Result<Vec<usize>, CertError> {
     let mut out = Vec::with_capacity(set.len());
     for l in set {
-        let pos = sorted.binary_search_by(|(r, _)| r.cmp(l)).map_err(|_| CertError::InvalidInput { field: "set" })?;
-        let idx = sorted.get(pos).map(|(_, i)| *i).ok_or(CertError::InvalidInput { field: "set" })?;
+        let idx = label_index.find(l).ok_or(CertError::InvalidInput { field: "set" })?;
         out.push(idx);
     }
     Ok(out)

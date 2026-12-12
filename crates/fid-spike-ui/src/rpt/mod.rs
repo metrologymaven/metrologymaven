@@ -12,13 +12,9 @@
 //!   schedule (AC-1, AC-2);
 //! - [`report`]: the deterministic `REPORT.md` renderer (AC-5).
 //!
-//! The example `rptcanvas` is the egui + winit + wgpu prototype over this module:
-//!
-//! ```text
-//! cargo run --release -p fid-spike-ui --example rptcanvas                    # interactive
-//! cargo run --release -p fid-spike-ui --example rptcanvas -- --bench <dir> \
-//!     --hardware "<CPU, RAM, OS>" [--h1] [--font <ttf>] [--cjk-font <ttf or ttc>]  # scripted
-//! ```
+//! The `egui` + `winit` + `wgpu` example `rptcanvas` was retired under D-055 and D-057
+//! Option 5A after `VIZ.SHELL.SPKGPUI` passed in `fid-spike-gpui`
+//! (see `crates/fid-spike-gpui/REPORT-GPUI.md`).
 
 pub mod canvas;
 pub mod edit;

@@ -560,11 +560,18 @@ fn package_errors_and_stream_verified_invariant() {
     assert_eq!(found, Some(()));
     assert_eq!(streamed, seg_body);
 
-    // Flip one byte inside the stored-block payload of journal/segment.jsonl in the ZIP.
-    let needle = b"\"session_header\"";
-    let pos = built.container.windows(needle.len()).position(|w| w == needle).expect("find needle in container");
+    // Flip one byte inside journal/segment.jsonl's compressed payload (located via its ZIP
+    // local file header) and confirm stream_verified_member fails closed with zero bytes exposed.
+    let seg_name = b"journal/segment.jsonl";
+    let lfh_pos = built
+        .container
+        .windows(30 + seg_name.len())
+        .position(|w| w.starts_with(&0x0403_4b50u32.to_le_bytes()) && &w[30..] == seg_name)
+        .expect("find local header for journal/segment.jsonl");
+    let extra_len = u16::from_le_bytes([built.container[lfh_pos + 28], built.container[lfh_pos + 29]]) as usize;
+    let payload_start = lfh_pos + 30 + seg_name.len() + extra_len;
     let mut tampered = built.container.clone();
-    tampered[pos + 1] ^= 0x01;
+    tampered[payload_start + 4] ^= 0x01;
 
     let mut reader2 = PackageReader::open(Cursor::new(tampered)).unwrap();
     let mut saw_bytes = 0usize;
@@ -573,8 +580,20 @@ fn package_errors_and_stream_verified_invariant() {
         Ok(())
     });
     assert!(res.is_err());
-    assert_eq!(res.unwrap_err().code(), "pkg.digest_mismatch");
+    assert!(matches!(res.unwrap_err().code(), "pkg.malformed" | "pkg.digest_mismatch"));
     assert_eq!(saw_bytes, 0, "stream_verified_member must never expose unverified bytes");
+
+    // Also verify a clean SHA-256 digest_mismatch (valid deflate stream, mismatched manifest digest)
+    // fails with pkg.digest_mismatch and exposes zero unverified bytes.
+    let dm_pkg = repo_root().join("fixtures/pkg/malformed/digest_mismatch/package.zip");
+    let mut reader3 = PackageReader::open(Cursor::new(fs::read(&dm_pkg).unwrap())).unwrap();
+    let mut saw_dm_bytes = 0usize;
+    let dm_res = reader3.stream_verified_member("results/records.json", &mut |chunk| {
+        saw_dm_bytes += chunk.len();
+        Ok(())
+    });
+    assert_eq!(dm_res.unwrap_err().code(), "pkg.digest_mismatch");
+    assert_eq!(saw_dm_bytes, 0, "stream_verified_member must never expose unverified bytes on digest_mismatch");
 
     // CLI text output and usage errors.
     let usage = invoke_cli(&FileOpener, &[CLI_CHECK_CHAIN]);

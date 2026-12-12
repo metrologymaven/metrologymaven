@@ -1,0 +1,41 @@
+{
+  "families": [
+    {
+      "family": "Test Mono",
+      "files": [
+        "TestMono-Regular.woff2"
+      ],
+      "licence": "OFL-1.1",
+      "scripts": [
+        "Latin"
+      ],
+      "source": "synthetic test fixture",
+      "tabular_numerals": true
+    },
+    {
+      "family": "Test Sans",
+      "files": [
+        "TestSans-Regular.woff2"
+      ],
+      "licence": "OFL-1.1",
+      "scripts": [
+        "Latin"
+      ],
+      "source": "synthetic test fixture",
+      "tabular_numerals": true
+    },
+    {
+      "family": "Test Display",
+      "files": [
+        "TestDisplay-Bold.woff2"
+      ],
+      "licence": "OFL-1.1",
+      "scripts": [
+        "Latin"
+      ],
+      "source": "synthetic test fixture",
+      "tabular_numerals": true
+    }
+  ],
+  "format": "font-list@1"
+}

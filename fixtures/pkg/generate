@@ -12,7 +12,7 @@ One entry point over the three independent stdlib generators of fixtures/pkg/:
 
 None of them runs Rust code. Every fixture is byte-reproducible: fixed 1980-01-01 ZIP
 timestamps, members sorted by path bytes, compression chosen by media type only (stored, or
-deflate made of stored blocks), RFC 8785 JSON, deterministic RFC 8032 / RFC 6979 signatures.
+pinned deterministic RFC 1951 fixed-Huffman deflate with stored-block fallback), RFC 8785 JSON, deterministic RFC 8032 / RFC 6979 signatures.
 
 Run:  python fixtures/pkg/generate              write every fixture
       python fixtures/pkg/generate --check      exit 0 and list every fixture as reproduced, or

@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/metrologymaven/metrologymaven/schemas/keymap-1.json",
+  "title": "Metrology Maven keymap export, schema version 1 (VIZ.SHELL.PALETTE.KEYMAP, fid.keymap v1)",
+  "description": "Canonical build-time and runtime keymap export generated from the registry manifest and the shell GUI-action registry (REQ-VIZ.SHELL.PALETTE.KEYMAP-005, AC-5). Serialised as RFC 8785 canonical JSON with actions sorted ascending by id and distinct action IDs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["actions", "format", "version"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "fid.keymap"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "manifest_digest": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Optional SHA-256 digest of the CORE.REG.MAN canonical manifest included in this export."
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/keymap_action"
+      }
+    }
+  },
+  "$defs": {
+    "keymap_action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["default_key", "id", "kind", "menu", "palette", "scope", "title"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140,
+          "pattern": "^([a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+|[a-z0-9]([a-z0-9_.]*[a-z0-9])?@[0-9]{1,5})$",
+          "description": "Stable registry command ID (name@major) or dotted lowercase GUI-action ID."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["command", "gui_action"],
+          "description": "Origin kind: registry command or UI-only GUI action."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "description": "Localisation message identifier for the action title."
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 140,
+          "pattern": "^(global|panel|viewport|panel:[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+)$",
+          "description": "Keymap dispatch scope (global, panel, viewport, or panel:<panel_id>)."
+        },
+        "palette": {
+          "type": "boolean",
+          "description": "Whether this action is listed in the command palette."
+        },
+        "default_key": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9]+(\\+[A-Za-z0-9]+)*$",
+          "description": "Canonical portable default key chord (e.g. Primary+K, Ctrl+Shift+B, F), or null if unbound by default."
+        },
+        "menu": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "description": "Hierarchical menu path segments (e.g. [\"View\", \"Fit All\"]), or null if not placed in the menu bar."
+        }
+      }
+    }
+  }
+}

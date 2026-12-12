@@ -1,0 +1,22 @@
+{
+  "format": "fid-shell-skin@1",
+  "logos": {
+    "mark": "logos/brand.svg",
+    "primary": "logos/brand.png"
+  },
+  "name": "acme-brand-ok",
+  "themes": {
+    "dark": {
+      "sem.brand.accent": "#ce93d8",
+      "sem.brand.accent-hover": "#e1bee7",
+      "sem.brand.on-accent": "#0b0d10",
+      "sem.brand.subtle": "#2a1236"
+    }
+  },
+  "tokens": {
+    "sem.brand.accent": "#6a1b9a",
+    "sem.brand.accent-hover": "#4a148c",
+    "sem.brand.on-accent": "#ffffff",
+    "sem.brand.subtle": "#f3e5f5"
+  }
+}

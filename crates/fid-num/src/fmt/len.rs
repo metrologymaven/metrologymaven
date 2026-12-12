@@ -197,6 +197,154 @@ pub(crate) fn initial_outcome(limits: &Limits) -> SideOutcome {
     }
 }
 
+/// Exact `u128` half-even rounding fast path for `Prec::Dec(p)` (`0 <= p <= MAX_DECIMALS`).
+/// Handles `Unit::{M, Mm, Um, One}` (`den == 1`, plus `fmt::ang`'s `Rad`) via power-of-2 shift
+/// and `Unit::In` (`den == 254 = 2 * 127`) via shifted exact integer division. Returns `None`
+/// whenever an intermediate exceeds `u128` range so the caller falls back to `BigN<80>`.
+#[inline]
+fn try_round_dec_u128(x: f64, fac: &Factor, p: i32) -> Option<(bool, u128)> {
+    let (neg, m, e) = decompose(x);
+    if m == 0 {
+        return Some((neg, 0));
+    }
+    let tz = m.trailing_zeros();
+    let m_odd = m >> tz;
+    let e_adj = e.checked_add(tz as i32)?;
+    let pu = u32::try_from(p).ok()?;
+    let pow10 = fac.num_pow10.checked_add(pu)?;
+    let p5 = *kdec::POW5_U128.get(pow10 as usize)?;
+    let n = u128::from(m_odd).checked_mul(p5)?;
+    let mut e2 = e_adj.checked_add(i32::try_from(pow10).ok()?)?;
+
+    if fac.den == 1 {
+        if e2 >= 0 {
+            let sh = e2 as u32;
+            if sh > n.leading_zeros() {
+                return None;
+            }
+            Some((neg, n << sh))
+        } else {
+            let sh = e2.unsigned_abs();
+            if sh < 128 {
+                let q0 = n >> sh;
+                let rem = n & ((1u128 << sh) - 1);
+                let half = 1u128 << (sh - 1);
+                let round_up = rem > half || (rem == half && (q0 & 1) == 1);
+                let q = if round_up { q0.checked_add(1)? } else { q0 };
+                Some((neg, q))
+            } else if sh == 128 {
+                // q0 = 0 (even): half-even rounds up strictly above 2^127.
+                Some((neg, u128::from(n > (1u128 << 127))))
+            } else {
+                // n < 2^128 and 2^sh >= 2^129 => |v| * 10^p < 0.5 strictly.
+                Some((neg, 0))
+            }
+        }
+    } else if fac.den == 254 {
+        // 254 = 2 * 127: fold factor of 2 into e2.
+        e2 = e2.checked_sub(1)?;
+        if e2 >= 0 {
+            let sh = e2 as u32;
+            if sh > n.leading_zeros() {
+                return None;
+            }
+            let num = n << sh;
+            let q0 = num / 127;
+            let rem = num - q0 * 127;
+            // 127 is odd so an exact half tie is impossible: 2*rem > 127 iff rem >= 64.
+            let q = if rem >= 64 { q0.checked_add(1)? } else { q0 };
+            Some((neg, q))
+        } else {
+            let sh = e2.unsigned_abs();
+            if sh <= 121 {
+                // 127 < 2^7, so 127 << 121 < 2^128 fits without overflow.
+                let den = 127u128 << sh;
+                let q0 = n / den;
+                let rem = n - q0 * den;
+                let round_up = match rem.cmp(&(den - rem)) {
+                    Ordering::Greater => true,
+                    Ordering::Equal => (q0 & 1) == 1,
+                    Ordering::Less => false,
+                };
+                let q = if round_up { q0.checked_add(1)? } else { q0 };
+                Some((neg, q))
+            } else if sh >= 123 {
+                // den / 2 = 127 * 2^(sh - 1) >= 127 * 2^122 > 2^128 > n => |v| * 10^p < 0.5.
+                Some((neg, 0))
+            } else {
+                // sh == 122: delegate boundary to BigN<80>.
+                None
+            }
+        }
+    } else {
+        None
+    }
+}
+
+/// Zero-intermediate-`Vec` canonical decimal renderer for non-negative `q * 10^-p` (`p >= 0`).
+fn render_u128(neg: bool, q: u128, p: i32) -> String {
+    let mut buf = [0u8; 40];
+    let mut pos = 40usize;
+    if q == 0 {
+        pos = 39;
+        buf[39] = b'0';
+    } else if q <= u64::MAX as u128 {
+        let mut v = q as u64;
+        while v > 0 {
+            pos -= 1;
+            let nq = v / 10;
+            buf[pos] = b'0' + ((v - nq * 10) as u8);
+            v = nq;
+        }
+    } else {
+        let mut v = q;
+        while v > 0 {
+            pos -= 1;
+            let nq = v / 10;
+            buf[pos] = b'0' + ((v - nq * 10) as u8);
+            v = nq;
+        }
+    }
+    let ds = &buf[pos..40];
+    let dlen = ds.len();
+    let pu = p.unsigned_abs() as usize;
+    let sign = usize::from(neg && q != 0);
+    let cap = if pu == 0 {
+        sign + dlen
+    } else if dlen > pu {
+        sign + dlen + 1
+    } else {
+        sign + 2 + pu
+    };
+    let mut s = String::with_capacity(cap);
+    if neg && q != 0 {
+        s.push('-');
+    }
+    if pu == 0 {
+        if let Ok(t) = core::str::from_utf8(ds) {
+            s.push_str(t);
+        }
+    } else if dlen > pu {
+        let split = dlen - pu;
+        if let Ok(t) = core::str::from_utf8(&ds[..split]) {
+            s.push_str(t);
+        }
+        s.push('.');
+        if let Ok(t) = core::str::from_utf8(&ds[split..]) {
+            s.push_str(t);
+        }
+    } else {
+        s.push_str("0.");
+        for _ in 0..(pu - dlen) {
+            s.push('0');
+        }
+        if let Ok(t) = core::str::from_utf8(ds) {
+            s.push_str(t);
+        }
+    }
+    s
+}
+
 /// The whole formatter after the unit check, for an exact decimal factor: `fmt.length@1`,
 /// `fmt.scalar@1` and the `rad` unit of `fmt.angle@1`.
 pub(crate) fn format_with(op: &'static str, fac: &Factor, x: f64, spec: &FormatSpec) -> Result<Reported, NumError> {
@@ -204,8 +352,6 @@ pub(crate) fn format_with(op: &'static str, fac: &Factor, x: f64, spec: &FormatS
     if !x.is_finite() {
         return Err(FmtError::NonFinite.at(op));
     }
-    let v: Exact<LIMBS> = exact(op, x, fac)?;
-    let out = round_at(op, &v, prec, Rnd::HalfEven)?;
 
     let mut outcome = initial_outcome(&limits);
     let mut side = None;
@@ -223,6 +369,28 @@ pub(crate) fn format_with(op: &'static str, fac: &Factor, x: f64, spec: &FormatS
             }
         }
     }
+
+    if side.is_none() {
+        if let Prec::Dec(p) = prec {
+            if let Some((neg, q)) = try_round_dec_u128(x, fac, p) {
+                return Ok(Reported {
+                    value: render_u128(neg, q, p),
+                    unit: spec.unit,
+                    exact_conversion: fac.conv,
+                    formatter: spec.formatter,
+                    digits_added: 0,
+                    tie_at_max_precision: false,
+                    side: outcome,
+                });
+            }
+        }
+    }
+
+    // Defer `decimal_exponent` unless `Prec::Sig` or a violated limit (`side_rule`) needs `v.k`.
+    let need_k = matches!(prec, Prec::Sig(_)) || side.is_some();
+    let v: Exact<LIMBS> = exact(op, x, fac, need_k)?;
+    let out = round_at(op, &v, prec, Rnd::HalfEven)?;
+
     let (out, digits_added, tie) = match side {
         Some((lim, want)) => side_rule(
             prec,
@@ -319,7 +487,8 @@ pub(crate) fn decompose(x: f64) -> (bool, u64, i32) {
 }
 
 /// Decomposes `x` and forms `N / D` (step 1 and 2 of the Design algorithm).
-fn exact(op: &'static str, x: f64, fac: &Factor) -> Result<Exact<LIMBS>, NumError> {
+/// Computes `k = floor(log10 |v|)` only when `need_k` is true.
+fn exact(op: &'static str, x: f64, fac: &Factor, need_k: bool) -> Result<Exact<LIMBS>, NumError> {
     let (neg, m, e) = decompose(x);
     let mut n = BigN::<LIMBS>::from_u128(u128::from(m));
     n.shl(e.max(0).unsigned_abs());
@@ -329,7 +498,7 @@ fn exact(op: &'static str, x: f64, fac: &Factor) -> Result<Exact<LIMBS>, NumErro
     d.mul_small(fac.den);
     check(op, &n)?;
     check(op, &d)?;
-    let k = if n.is_zero() { 0 } else { decimal_exponent(op, &n, &d)? };
+    let k = if !need_k || n.is_zero() { 0 } else { decimal_exponent(op, &n, &d)? };
     Ok(Exact { neg, n, d, k })
 }
 
@@ -528,4 +697,186 @@ pub(crate) fn render<const L: usize>(neg: bool, out: &Out<L>) -> String {
         s.extend(frac.iter().map(|&c| char::from(c)));
     }
     s
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn format_bign_ref(x: f64, spec: &FormatSpec) -> Result<Reported, NumError> {
+        let (op, fac) = factor(spec.formatter, spec.unit)?;
+        let (prec, limits) = check_spec(op, spec, true)?;
+        if !x.is_finite() {
+            return Err(FmtError::NonFinite.at(op));
+        }
+        let v: Exact<LIMBS> = exact(op, x, &fac, true)?;
+        let out = round_at(op, &v, prec, Rnd::HalfEven)?;
+        let mut outcome = initial_outcome(&limits);
+        let mut side = None;
+        if let Some(hi) = &limits.upper {
+            if kdec::cmp(x, hi)? == Ordering::Greater {
+                side = Some((*hi, Ordering::Greater));
+                outcome = SideOutcome::AboveUpper;
+            }
+        }
+        if side.is_none() {
+            if let Some(lo) = &limits.lower {
+                if kdec::cmp(x, lo)? == Ordering::Less {
+                    side = Some((*lo, Ordering::Less));
+                    outcome = SideOutcome::BelowLower;
+                }
+            }
+        }
+        let (out, digits_added, tie) = match side {
+            Some((lim, want)) => side_rule(
+                prec,
+                v.k,
+                v.neg,
+                want,
+                out,
+                |p, r| round_at(op, &v, p, r),
+                |o| cmp_out(op, v.neg, o, fac.back_coeff, fac.back_exp, &lim, 1),
+            )?,
+            None => (out, 0, false),
+        };
+        Ok(Reported {
+            value: render(v.neg, &out),
+            unit: spec.unit,
+            exact_conversion: fac.conv,
+            formatter: spec.formatter,
+            digits_added,
+            tie_at_max_precision: tie,
+            side: outcome,
+        })
+    }
+
+    #[test]
+    fn u128_fast_path_matches_bign80_across_units_decimals_midpoints_and_boundaries() {
+        let mut values: Vec<f64> = vec![
+            0.0,
+            -0.0,
+            5e-324,
+            -5e-324,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            -1e-100,
+            1e-100,
+            0.5,
+            1.5,
+            2.5,
+            3.5,
+            -0.5,
+            -1.5,
+            -2.5,
+            0.000_025,
+            0.019_980,
+            0.020_020,
+            0.000_050,
+            0.000_030,
+            0.000_004_4,
+            0.020_004_0,
+            0.000_014_3,
+            0.000_001_0,
+            0.000_05,
+            0.000_15,
+            0.000_25,
+            0.0254 * 0.5,
+            0.0254 * 1.5,
+            0.0254 * 2.5,
+            0.0254 * 0.0005,
+            0.0254 * 0.0015,
+            127.0 * f64::from_bits((1023u64 - 120) << 52),
+            127.0 * f64::from_bits((1023u64 - 121) << 52),
+            127.0 * f64::from_bits((1023u64 - 122) << 52),
+            127.0 * f64::from_bits((1023u64 - 123) << 52),
+            f64::from_bits((1023u64 - 127) << 52),
+            f64::from_bits((1023u64 - 128) << 52),
+            f64::from_bits((1023u64 - 129) << 52),
+            f64::from_bits(((1023u64 - 128) << 52) | 1),
+            f64::from_bits((1023u64 + 60) << 52),
+            f64::from_bits((1023u64 + 127) << 52),
+            f64::from_bits((1023u64 + 128) << 52),
+        ];
+        // Sweep binary exponents across the full [-1074, 971] range with boundary mantissas.
+        for exp in (0u64..=2046).step_by(29) {
+            for m in [0u64, 1, 3, (1u64 << 52) - 1] {
+                if exp == 0 && m == 0 {
+                    continue;
+                }
+                let b = (exp << 52) | m;
+                values.push(f64::from_bits(b));
+                values.push(f64::from_bits((1u64 << 63) | b));
+            }
+        }
+        // Exact dyadic half-even midpoints at powers of 2.
+        for sh in 1u32..=20 {
+            let half = f64::from_bits((u64::from(1023 - sh)) << 52);
+            values.push(half);
+            values.push(3.0 * half);
+            values.push(5.0 * half);
+            values.push(-half);
+            values.push(-3.0 * half);
+        }
+
+        let cases = [
+            (FormatterId::LENGTH_V1, Unit::M),
+            (FormatterId::LENGTH_V1, Unit::Mm),
+            (FormatterId::LENGTH_V1, Unit::Um),
+            (FormatterId::LENGTH_V1, Unit::In),
+            (FormatterId::SCALAR_V1, Unit::One),
+        ];
+
+        for &(formatter, unit) in &cases {
+            for p in 0u8..=20 {
+                let spec = FormatSpec { formatter, unit, precision: Precision::Decimals(p), limits: None };
+                for &x in &values {
+                    assert_eq!(
+                        format(x, &spec),
+                        format_bign_ref(x, &spec),
+                        "unit={unit:?} p={p} x={x:?} (0x{:016x})",
+                        x.to_bits()
+                    );
+                }
+            }
+            for sig in [1u8, 3, 7, 17] {
+                let spec = FormatSpec { formatter, unit, precision: Precision::SigDigits(sig), limits: None };
+                for &x in values.iter().take(45) {
+                    assert_eq!(format(x, &spec), format_bign_ref(x, &spec), "sig={sig} unit={unit:?} x={x:?}");
+                }
+            }
+        }
+
+        // Verify limit-violation cases (AboveUpper, BelowLower, side-preserving extension, tie cap)
+        // and exact error check precedence match BigN reference identically.
+        let lim_spec = FormatSpec {
+            formatter: FormatterId::LENGTH_V1,
+            unit: Unit::Mm,
+            precision: Precision::Decimals(3),
+            limits: Some(Limits {
+                lower: Some(Decimal::parse("0.019980").unwrap()),
+                upper: Some(Decimal::parse("0.020020").unwrap()),
+            }),
+        };
+        for x in [0.019_979_9, 0.019_980, 0.020_000, 0.020_020, 0.020_020_000_000_000_01, 0.020_020_1] {
+            assert_eq!(format(x, &lim_spec), format_bign_ref(x, &lim_spec), "lim x={x:?}");
+        }
+        // Error precedence: UnitNotSupported -> PrecisionOutOfRange -> LimitsInverted -> NonFinite.
+        let bad_unit = FormatSpec {
+            formatter: FormatterId::LENGTH_V1,
+            unit: Unit::One,
+            precision: Precision::Decimals(99),
+            limits: Some(Limits {
+                lower: Some(Decimal::parse("2").unwrap()),
+                upper: Some(Decimal::parse("1").unwrap()),
+            }),
+        };
+        assert_eq!(format(f64::NAN, &bad_unit), format_bign_ref(f64::NAN, &bad_unit));
+        let bad_prec = FormatSpec { unit: Unit::Mm, ..bad_unit };
+        assert_eq!(format(f64::NAN, &bad_prec), format_bign_ref(f64::NAN, &bad_prec));
+        let bad_lim = FormatSpec { precision: Precision::Decimals(4), ..bad_prec };
+        assert_eq!(format(f64::NAN, &bad_lim), format_bign_ref(f64::NAN, &bad_lim));
+    }
 }

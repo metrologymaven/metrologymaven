@@ -1,0 +1,59 @@
+[package]
+name = "fid-shell"
+description = "Metrology Maven toolkit-neutral application shell: window/dock tree, PanelHost, PanelUi facade, ExternalViewportSurface, ShellBus, focus mode, contextual action strip, read-only dependency-graph lens, runtime design-token model/theme switching/brand skins/bounded logos, UI text l10n hook/locale numbers/script font chains, problems panel with catalogued FixService, results table panel with outcome filters, inline sparkbars, and fly-to, and panels.json + audit-ui artifact exporters (spec nodes VIZ.SHELL.DOCK.HOST, VIZ.SHELL.THEME.TOKENS, VIZ.SHELL.THEME.SCALE, VIZ.SHELL.THEME.L10N, VIZ.SHELL.A11Y.AXTREE, VIZ.SHELL.TREE.PROBLEMS, VIZ.SHELL.TREE.RESULTS)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Viewer layer (layers.toml) and [surfaces] crate (lint-allowlist.toml):
+# - Zero [core] dependencies other than fid-bus-api (REQ-VIZ.SHELL.DOCK.HOST-001, AC-3).
+# - Zero gpui-fast / ttf-parser / fid-spike-gpui dependencies (D-057, MSRV 1.89).
+# - Zero fid-overlay / fid-view / fid-store shipped dependencies (all reach [core]).
+# - Zero fid-northstar / fid-xtask dependencies (LAYER-TOOL; invoked out-of-process).
+[dependencies]
+fid-bus-api = { path = "../fid-bus-api" }
+fid-canon = { path = "../fid-canon" }
+# UX.SYSTEM.PKG read-only design-system package reader (model layer; zero [core] deps).
+fid-design-pkg = { path = "../fid-design-pkg" }
+# FLOW.DEADEND.CATALOG read-only fix-catalogue@1 loader (services layer < viewer; depends
+# strictly on fid-canon + fid-types; zero [core]/[sqlite]/[mutable_state] edges).
+fid-fixes = { path = "../fid-fixes" }
+# UNC.DEC.TYPE & UNC.UEC.STMT read-only kernel decision/UEC types (kernel layer < viewer; KNP-1; already transitive via fid-render).
+fid-kdec = { path = "../fid-kdec" }
+fid-kunc = { path = "../fid-kunc" }
+# KRN.NUM.FMT Reported value-of-record type (num layer; zero deps; KNP-1).
+fid-num = { path = "../fid-num" }
+fid-render = { path = "../fid-render" }
+fid-surface = { path = "../fid-surface" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+# Exact same backend set as fid-render (no `metal`, which pulls paste RUSTSEC-2024-0436).
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
+
+[dev-dependencies]
+# Verifies exported panels.json parses cleanly through ECO.APPS.MANIFEST.SCHEMA (viewer layer).
+fid-app-manifest = { path = "../fid-app-manifest" }
+
+# Integration tests wire a real fid-bus LocalPort, CORE.DEP EdgeIndex, CORE.REG.MAN manifest,
+# VIZ.OVERLAY.STATUS parity guard, and CORE.STO / CORE.JRN / CORE.PRJ verifiers.
+# Dev-only (ignored by lint-crate-graph; all <= viewer layer for layers.toml).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+fid-bus = { path = "../fid-bus" }
+fid-dep = { path = "../fid-dep" }
+fid-geo-frame = { path = "../fid-geo-frame" }
+fid-journal = { path = "../fid-journal", features = ["store"] }
+fid-overlay = { path = "../fid-overlay" }
+fid-project-cmd = { path = "../fid-project-cmd" }
+fid-registry = { path = "../fid-registry" }
+fid-registry-build = { path = "../fid-registry-build" }
+fid-store = { path = "../fid-store" }
+
+[[bin]]
+name = "fid-shell-export"
+path = "src/bin/export.rs"
+
+[lints]
+workspace = true

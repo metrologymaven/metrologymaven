@@ -1,0 +1,25 @@
+{
+  "comp": {
+    "$type": "color",
+    "table": {
+      "bg": {
+        "header": {
+          "$value": "{sem.surface.sunken}"
+        },
+        "selected": {
+          "$value": "{sem.brand.subtle}"
+        }
+      },
+      "border": {
+        "row": {
+          "$value": "{sem.border.subtle}"
+        }
+      },
+      "fg": {
+        "header": {
+          "$value": "{sem.text.secondary}"
+        }
+      }
+    }
+  }
+}

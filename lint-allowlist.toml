@@ -23,7 +23,7 @@ allowed = ["fid-catalog"]
 drivers = ["libsqlite3-sys", "rusqlite"]
 
 [surfaces]
-crates = ["fid-cli", "fid-mcp"]
+crates = ["fid-cli", "fid-mcp", "fid-shell"]
 bus_api = "fid-bus-api"
 
 [core]

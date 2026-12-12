@@ -379,16 +379,29 @@ fn hand_labelled_cases() {
         for op in ops {
             let CValue::Obj(o) = op else { panic!("{name}: op") };
             let Some(CValue::Str(table)) = o.get("table") else { panic!("{name}: table") };
-            let values = columns(o.get("values"), &put, &stored);
-            let vals: Vec<(&str, Value)> = values.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let mut values = columns(o.get("values"), &put, &stored);
             match o.get("op") {
                 Some(CValue::Str(s)) if s == "insert" => {
+                    let vals: Vec<(&str, Value)> = values.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
                     txn.insert(table, &vals);
                 }
                 Some(CValue::Str(s)) if s == "upsert" => {
-                    let key = columns(o.get("key"), &put, &stored);
-                    let key: Vec<(&str, Value)> = key.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-                    txn.upsert(table, &key, &vals);
+                    let mut key = columns(o.get("key"), &put, &stored);
+                    // Fixture cases.json was written against v1 idempotency(key, entry_hash).
+                    // Schema v2 (CORE.BUS.ROUTE) widened idempotency to PRIMARY KEY (branch, key)
+                    // with args_digest and result_digest.
+                    if table == "idempotency" && !key.iter().any(|(k, _)| k == "branch") {
+                        key.insert(0, ("branch".to_string(), Value::from("main")));
+                        if !values.iter().any(|(k, _)| k == "args_digest") {
+                            values.push(("args_digest".to_string(), Value::from(digest_of("v1-fixture-args"))));
+                        }
+                        if !values.iter().any(|(k, _)| k == "result_digest") {
+                            values.push(("result_digest".to_string(), Value::from(digest_of("v1-fixture-result"))));
+                        }
+                    }
+                    let key_refs: Vec<(&str, Value)> = key.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                    let vals: Vec<(&str, Value)> = values.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+                    txn.upsert(table, &key_refs, &vals);
                 }
                 other => panic!("{name}: op {other:?}"),
             }

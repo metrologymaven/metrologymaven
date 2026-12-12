@@ -24,7 +24,7 @@
 //! characters (REQ-CORE.JOB.PROG-001). Nothing here panics; a poisoned lock is recovered,
 //! since every critical section leaves its data consistent.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -172,7 +172,7 @@ struct Last {
 #[derive(Debug)]
 struct Shared {
     last: Mutex<Last>,
-    cancelled: AtomicBool,
+    cancel: fid_bus::CancelSource,
     warnings: Mutex<Vec<ProgressWarning>>,
     warning_count: AtomicU64,
 }
@@ -232,7 +232,13 @@ pub struct CancelToken {
 impl CancelToken {
     /// True once cancellation has been requested for this job.
     pub fn is_cancelled(&self) -> bool {
-        self.shared.cancelled.load(Ordering::Acquire)
+        self.shared.cancel.is_cancelled()
+    }
+
+    /// Returns a [`fid_bus::CancelToken`] backed by the exact same underlying atomic flag
+    /// (zero polling, zero threads, instant cross-thread visibility).
+    pub fn to_bus_token(&self) -> fid_bus::CancelToken {
+        self.shared.cancel.token()
     }
 }
 
@@ -280,7 +286,7 @@ impl Progress {
         Progress {
             shared: Arc::new(Shared {
                 last: Mutex::new(Last { fraction: 0.0, stage: String::new(), seq: 0 }),
-                cancelled: AtomicBool::new(false),
+                cancel: fid_bus::CancelSource::new(),
                 warnings: Mutex::new(Vec::new()),
                 warning_count: AtomicU64::new(0),
             }),
@@ -306,19 +312,19 @@ impl Progress {
 
     /// Requests cancellation; the handler sees it at its next checkpoint.
     pub fn cancel(&self) {
-        self.shared.cancelled.store(true, Ordering::Release);
+        self.shared.cancel.cancel();
     }
 
     /// Requests cancellation and returns whether this call set the flag, i.e. no
     /// cancellation had been requested before. Atomic: of any number of concurrent callers,
     /// exactly one gets `true`.
     pub fn request_cancel(&self) -> bool {
-        !self.shared.cancelled.swap(true, Ordering::AcqRel)
+        self.shared.cancel.request_cancel()
     }
 
     /// True once [`Progress::cancel`] has been called.
     pub fn is_cancel_requested(&self) -> bool {
-        self.shared.cancelled.load(Ordering::Acquire)
+        self.shared.cancel.is_cancelled()
     }
 
     /// Adds a listener. Publications from now on are sent to it; a listener whose receiver
