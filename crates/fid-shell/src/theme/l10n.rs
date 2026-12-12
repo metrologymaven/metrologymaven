@@ -591,7 +591,8 @@ impl LocaleRules {
     /// Guarantees:
     /// - Full-width digits/signs/decimal/comma/exponent (`U+FF10..=U+FF19`, `U+FF0B`, `U+FF0D`,
     ///   `U+FF0E`, `U+FF0C`, `U+FF25`, `U+FF45`) and Unicode minus (`U+2212`) normalize to ASCII.
-    /// - Exact round-trip bijection for every [`Self::render_canonical`] output across all locales.
+    /// - Exact round-trip bijection for every [`Self::render_canonical`] output across all locales, for
+    ///   canonical input without redundant leading zeros (a grouped leading zero is rejected).
     /// - Preserves every written digit including trailing zeros (`"12,3450"` in `de` -> `"12.3450"`).
     /// - Rejects ambiguous/foreign separators or malformed grouping with
     ///   [`L10nError::AmbiguousNumber`] (`"locale.ambiguous_number"`) — never guesses.
@@ -866,6 +867,7 @@ impl LocaleRules {
     /// `1234`. Inputs such as `1,234.5` and `1,234,567` are unaffected, and so are locales whose
     /// grouping separator is space-like or an apostrophe, which cannot be mistaken for a decimal point.
     ///
+    /// This applies to every typed numeric field, integers included: type `1000`, not `1,000`.
     /// [`Self::parse_decimal`] itself stays the exact inverse of [`Self::render_canonical`].
     pub fn parse_typed_decimal(&self, raw: &str) -> Result<String, L10nError> {
         let canonical = self.parse_decimal(raw)?;

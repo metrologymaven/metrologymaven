@@ -76,7 +76,7 @@ The `D-055` gate spike that validates **GPUI** (`Apache-2.0`) as the primary des
 ## Open questions
 
 - Track convergence between `gpui-fast` / `gpui-pre` / `gpui-kit` (crates.io `Apache-2.0`, built-in `accesskit`) and Zed's standalone `gpui` crates.io publish + upstream `ExternalCompositor` (`zed#60572`); keep `ExternalViewportSurface` thin so switching crate pins touches only `fid-shell`.
-- **What the spike did not show.** It ran on a custom headless platform with a software renderer and a bitmap text system. The one host it ran on had no GPU adapter, so AC-1 passed on the cache counters only: no frame was composited on a GPU, and "zero-copy" is a design property of `ExternalViewportSurface`, not a measured result. `wasm32` was not built. `gpui-fast` is a community fork with a single crates.io owner, not the upstream `gpui` crate (`D-057` addendum).
+- **What the spike did not show.** It ran on a custom headless platform with a software renderer and a bitmap text system. The host of the reported run had no GPU adapter, so AC-1 passed on the cache counters only: no frame was composited on a GPU, and "zero-copy" is a design property of `ExternalViewportSurface`, not a measured result. `wasm32` was not built. `gpui-fast` is a community fork with a single crates.io owner, not the upstream `gpui` crate (`D-057` addendum).
 
 ## Children
 
