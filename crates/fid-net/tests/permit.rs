@@ -139,3 +139,77 @@ fn ac5_compile_fail_cases_are_the_intended_ones() {
         assert!(lib[..at].ends_with("#![doc = \"```compile_fail\"]\n#![doc = include_str!(\"../"), "{n}");
     }
 }
+
+/// AC-9 & REQ-008 compile_fail doctests pinned alongside AC-5: `resolve_pinned` requires
+/// `&NetPermit`, and `HandshakePermit` cannot be forged or passed to `connect_tcp` or
+/// `EgressSender::send`, while `handshake_control.rs` compiles as `no_run`.
+#[test]
+fn ac9_compile_fail_cases_are_the_intended_ones() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compile_fail");
+    let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap();
+
+    assert!(read("resolve_without_permit.rs").contains("fid_net::resolve_pinned(url, HostPinPolicy::default())"));
+    assert!(read("handshake_into_connect_tcp.rs").contains("fid_net::connect_tcp(permit, addr"));
+    assert!(read("handshake_into_egress_send.rs").contains("sender.send(cleared, current, permit, ctx)"));
+    assert!(read("handshake_forged_permit.rs").contains("fid_bus::policy::egress::issue_handshake_permit("));
+    assert!(read("handshake_control.rs").contains("connect_host_handshake(permit, target"));
+
+    let lib = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs")).unwrap();
+    for n in [
+        "resolve_without_permit.rs",
+        "handshake_into_connect_tcp.rs",
+        "handshake_into_egress_send.rs",
+        "handshake_forged_permit.rs",
+    ] {
+        let at = lib.find(&format!("tests/compile_fail/{n}")).unwrap();
+        assert!(lib[..at].ends_with("#![doc = \"```compile_fail\"]\n#![doc = include_str!(\"../"), "{n}");
+    }
+    let ctrl_at = lib.find("tests/compile_fail/handshake_control.rs").unwrap();
+    assert!(lib[..ctrl_at].ends_with("#![doc = \"```no_run\"]\n#![doc = include_str!(\"../"));
+}
+
+#[test]
+fn ac9_r0_device_handshake_permit_enforces_allowlist_in_facade() {
+    use fid_bus::policy::egress::issue_handshake_permit_for_tests;
+    use fid_net::{connect_host_handshake, HostEndpoint, HostIp};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut req = [0u8; 5];
+        s.read_exact(&mut req).unwrap();
+        s.write_all(b"READY").unwrap();
+        req
+    });
+
+    let r0_dev = {
+        let text = r#"{"id":"driver.host_probe","major":1,"title":"Host probe","description":"Synthetic.",
+        "params_schema":{"type":"object"},"result_schema":{"type":"object"},
+        "side_effect":"R0","mcp_projection":"exposed","determinism":"N","idempotency":"none",
+        "fs_effect":"none","undo":"not_undoable","preconditions":[],"effects":[],"algorithms":[],
+        "exposure":["cli"],"lifecycle":{"state":"active","since":"2026-11-20"},"human_only":false,
+        "network":"device","web":"available","cli_bare":false}"#;
+        CommandDef::from_value(fid_canon::parse(text.as_bytes()).unwrap()).unwrap()
+    };
+
+    let allowed = HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), addr.port()).unwrap();
+    let other_port = if addr.port() == u16::MAX { addr.port() - 1 } else { addr.port() + 1 };
+    let forbidden = HostEndpoint::new(HostIp::V4([127, 0, 0, 1]), other_port).unwrap();
+
+    let mut scope = PermitScope::new();
+    let permit = issue_handshake_permit_for_tests(&r0_dev, vec![allowed], &mut scope).unwrap();
+
+    let err = connect_host_handshake(&permit, forbidden, Duration::from_secs(1)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+    let err_zero = connect_host_handshake(&permit, allowed, Duration::ZERO).unwrap_err();
+    assert_eq!(err_zero.kind(), std::io::ErrorKind::InvalidInput);
+
+    let mut stream = connect_host_handshake(&permit, allowed, Duration::from_secs(2)).unwrap();
+    stream.write_all(b"HELLO").unwrap();
+    let mut reply = [0u8; 5];
+    stream.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"READY");
+    assert_eq!(&server.join().unwrap(), b"HELLO");
+}

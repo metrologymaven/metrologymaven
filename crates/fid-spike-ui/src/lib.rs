@@ -19,15 +19,10 @@
 //! - [`report`]: the deterministic `REPORT.md` renderer;
 //! - [`lock`]: exact dependency versions from `Cargo.lock`.
 //!
-//! The example `tree10k` is the egui + winit + wgpu prototype over this library:
-//!
-//! ```text
-//! cargo run --release -p fid-spike-ui --example tree10k                    # interactive
-//! cargo run --release -p fid-spike-ui --example tree10k -- --bench <dir> \
-//!     --hardware "<CPU, RAM, OS>" [--h1] [--font <ttf>]                       # scripted
-//! ```
-//!
-//! The scripted run writes `<dir>/REPORT.md` and `<dir>/timings.csv`.
+//! The `egui` + `winit` + `wgpu` examples (`tree10k`, `rptcanvas`, `chartable`) were retired
+//! under D-055 and D-057 Option 5A after `VIZ.SHELL.SPKGPUI` passed in `fid-spike-gpui`
+//! (see `crates/fid-spike-gpui/REPORT-GPUI.md`). This crate remains as a pure-Rust archive
+//! library for the toolkit-independent models and fixtures.
 //!
 //! Item names are file data (CONSTITUTION C6): they are held as
 //! [`fid_hal_idl::UntrustedText`] and shown only in escaped form.

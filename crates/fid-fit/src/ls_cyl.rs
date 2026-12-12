@@ -14,7 +14,7 @@
 //! 2. **Checks and data.** [`check_points`] for the cylinder under `params.thresholds` (so 4
 //!    points are `TooFewPoints`, coplanar data `Coplanar` with its condition number); the fit
 //!    runs on the centred, scaled data `q_i` of [`Centred`].
-//! 3. **Starts.** Without a fixed direction, [`init::cylinder_start`] with the caller's seed
+//! 3. **Starts.** Without a fixed direction, [`crate::init::cylinder_start`] with the caller's seed
 //!    (or [`DEFAULT_SEED`] when `seed` is `None`): its frame `(P0, A, E1, E2)` (the axis anchored
 //!    at the data's mid-height) and its `StartSpec` `[a, b, u, v, r]`, run by
 //!    `fid_solv::mstart::run`. With a fixed radius the `r` entry is dropped from the spec
@@ -91,17 +91,21 @@
 use core::cmp::Ordering;
 
 use fid_kci::AlgorithmId;
+use fid_num::la::{cond_triangular, rank_by_rule, Mat};
 use fid_num::{f, red, NumError};
 use fid_solv::mstart::{self, MultiStartError, StartError, StartOrigin, StartSpec, StartSummary};
-use fid_solv::nlls::{self, NllsConfig, NllsProblem, NllsResult};
+use fid_solv::nlls::{
+    self, NllsConfig, NllsProblem, NllsResult, ETA, LAMBDA_DOWN, LAMBDA_MAX, LAMBDA_MIN, LAMBDA_UP, MAX_TRIALS,
+    RHO_BAD, RHO_GOOD,
+};
 use fid_types::Determinism;
 
 use crate::contract::{
-    algorithm_id, check_points, command_row, data_shape, normalize_direction, unit_direction, Centred, CommandRow,
-    Constraint, Field, Fit, FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, PointsView,
-    Primitive, ValueType, Weights, V3,
+    algorithm_id, check, command_row, normalize_direction, unit_direction, Centred, CommandRow, Constraint, Field, Fit,
+    FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, StopReason,
+    Thresholds, ValueType, Weights, DEFAULT_RANK_TOL, V3,
 };
-use crate::init::{self, AxialStart, AxisFrame};
+use crate::init::{AxialStart, AxisFrame, PreparedCylinder};
 
 /// Algorithm version of `fit.cylinder.ls`.
 pub const VERSION: (u32, u32, u32) = (1, 0, 0);
@@ -319,14 +323,1136 @@ impl NllsProblem for Problem<'_> {
     }
 }
 
+/// Fixed block length matching `fid_num::red::BLOCK` for deterministic tree summation.
+const BLOCK: usize = red::BLOCK;
+
+/// Maximum upper-bound condition number of the scaled Jacobian `J_s` permitted on the fast
+/// `5 x 5` normal-equation Cholesky path (`cond(J_s^T J_s) <= 1e10`). Above this threshold,
+/// the solver fails closed to the full pivoted Householder QR path (`solve_rounds`).
+const FAST_COND_LIMIT: f64 = 1e5;
+
+/// Borrowed Structure-of-Arrays view of centred, scaled points.
+#[derive(Clone, Copy)]
+struct Soa<'a> {
+    x: &'a [f64],
+    y: &'a [f64],
+    z: &'a [f64],
+}
+
+/// Tangent-anchored cylinder geometry in centred, scaled coordinates.
+#[derive(Clone, Copy)]
+struct CylGeom {
+    p: V3,
+    d: V3,
+    e1: V3,
+    e2: V3,
+    rad: f64,
+}
+
+/// Normal-equation evaluation at a tangent-anchored cylinder: `cost = sum r_i^2`,
+/// `h = J^T J` (upper triangle valid for `0..np`), and `g = J^T r`.
+#[derive(Clone, Copy)]
+struct NormalEq {
+    cost: f64,
+    h: [[f64; 5]; 5],
+    g: [f64; 5],
+}
+
 /// One start's converged outcome (scaled units).
 #[derive(Debug, Clone, PartialEq)]
 struct Outcome {
     p: V3,
     d: V3,
     r: f64,
-    last: NllsResult,
+    cost: f64,
+    grad_norm: f64,
+    rank: usize,
+    cond: f64,
     iterations: usize,
+    stop: StopReason,
+    /// Upper-triangular Cholesky factor `R` of `H_s` for the fast path (exact `cond_triangular`
+    /// is computed once on the winning start only).
+    r_fac: Option<([[f64; 5]; 5], usize)>,
+    /// Scaled residuals produced by the QR fallback path; `None` for fast starts (computed once
+    /// on the winning start).
+    residuals: Option<Vec<f64>>,
+}
+
+/// Reusable scratch workspace shared across all starts of a cylinder fit (allocated once on the
+/// stack at the top of `run_prepared`, eliminating per-evaluation `memset` overhead).
+struct EvalScratch {
+    buf_g1: [f64; BLOCK],
+    buf_g2: [f64; BLOCK],
+    buf_t: [f64; BLOCK],
+    buf_ri: [f64; BLOCK],
+    tree19: BlockTree<19>,
+    tree9: BlockTree<9>,
+    tree1: BlockTree<1>,
+}
+
+impl EvalScratch {
+    fn new() -> Self {
+        EvalScratch {
+            buf_g1: [0.0; BLOCK],
+            buf_g2: [0.0; BLOCK],
+            buf_t: [0.0; BLOCK],
+            buf_ri: [0.0; BLOCK],
+            tree19: BlockTree::new(),
+            tree9: BlockTree::new(),
+            tree1: BlockTree::new(),
+        }
+    }
+}
+
+/// Fixed-order pairwise block-tree accumulator using a `u32` occupancy bitmask so `clear()` is a
+/// single integer zero write (supports up to `256 * 2^20 = 268M` points > `MAX_POINTS`).
+struct BlockTree<const N: usize> {
+    slots: [[f64; N]; 20],
+    mask: u32,
+}
+
+impl<const N: usize> BlockTree<N> {
+    #[inline]
+    fn new() -> Self {
+        BlockTree { slots: [[0.0_f64; N]; 20], mask: 0 }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.mask = 0;
+    }
+
+    #[inline]
+    fn push(&mut self, mut acc: [f64; N]) {
+        let mut bit = 1u32;
+        for slot in &mut self.slots {
+            if (self.mask & bit) != 0 {
+                for k in 0..N {
+                    acc[k] += slot[k];
+                }
+                self.mask &= !bit;
+                bit <<= 1;
+            } else {
+                *slot = acc;
+                self.mask |= bit;
+                return;
+            }
+        }
+    }
+
+    #[inline]
+    fn finish(&self) -> [f64; N] {
+        let mut out = [0.0_f64; N];
+        let mut have = false;
+        let mut i = self.slots.len();
+        while i > 0 {
+            i -= 1;
+            if (self.mask & (1u32 << i)) != 0 {
+                if have {
+                    for k in 0..N {
+                        out[k] += self.slots[i][k];
+                    }
+                } else {
+                    out = self.slots[i];
+                    have = true;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether squared radius `r2` is safely inside `[1e-250, 1e250]` (no underflow or overflow in
+/// `sqrt` or reciprocal, and strictly non-NaN).
+#[inline]
+fn in_fast_r2(r2: f64) -> bool {
+    (1e-250..=1e250).contains(&r2)
+}
+
+/// Overflow- and underflow-safe radial distance and unit normal `(rho, u/rho, v/rho)` for points
+/// outside the fast `[1e-250, 1e250]` squared-radius range or exactly on the axis.
+#[cold]
+fn radial_unit_safe(u: f64, v: f64) -> Result<(f64, f64, f64), NumError> {
+    let rho = f::hypot(u, v)?;
+    if rho > 0.0 {
+        Ok((rho, u / rho, v / rho))
+    } else {
+        Ok((0.0, 0.0, 0.0))
+    }
+}
+
+/// Overflow- and underflow-safe radial distance `hypot(u, v)`.
+#[cold]
+fn radial_safe(u: f64, v: f64) -> Result<f64, NumError> {
+    f::hypot(u, v)
+}
+
+/// Evaluates `cost = sum (rho_i - rad)^2` only (used during backtracking retries on rejected LM
+/// trials). Single fused 2-wide streaming pass (packed `sqrtpd`).
+fn eval_cost_only(soa: Soa<'_>, geom: CylGeom, sc: &mut EvalScratch) -> Result<Option<f64>, NumError> {
+    let n = soa.x.len();
+    let (px, py, pz) = (geom.p[0], geom.p[1], geom.p[2]);
+    let (e1x, e1y, e1z) = (geom.e1[0], geom.e1[1], geom.e1[2]);
+    let (e2x, e2y, e2z) = (geom.e2[0], geom.e2[1], geom.e2[2]);
+    let rad = geom.rad;
+
+    sc.tree1.clear();
+    let mut idx = 0usize;
+    while idx < n {
+        let len = if n - idx < BLOCK { n - idx } else { BLOCK };
+        let end = idx + len;
+        let bx = &soa.x[idx..end];
+        let by = &soa.y[idx..end];
+        let bz = &soa.z[idx..end];
+        let mut s = [0.0_f64; 2];
+        let (cx, rx) = (bx.chunks_exact(2), bx.chunks_exact(2).remainder());
+        let (cy, ry) = (by.chunks_exact(2), by.chunks_exact(2).remainder());
+        let (cz, rz) = (bz.chunks_exact(2), bz.chunks_exact(2).remainder());
+        for ((sx, sy), sz) in cx.zip(cy).zip(cz) {
+            let wx0 = sx[0] - px;
+            let wy0 = sy[0] - py;
+            let wz0 = sz[0] - pz;
+            let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+            let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+            let r2_0 = u0 * u0 + v0 * v0;
+
+            let wx1 = sx[1] - px;
+            let wy1 = sy[1] - py;
+            let wz1 = sz[1] - pz;
+            let u1 = wx1 * e1x + wy1 * e1y + wz1 * e1z;
+            let v1 = wx1 * e2x + wy1 * e2y + wz1 * e2z;
+            let r2_1 = u1 * u1 + v1 * v1;
+
+            let (rho0, rho1) = if in_fast_r2(r2_0) && in_fast_r2(r2_1) {
+                (f::sqrt(r2_0)?, f::sqrt(r2_1)?)
+            } else {
+                (radial_safe(u0, v0)?, radial_safe(u1, v1)?)
+            };
+            let ri0 = rho0 - rad;
+            let ri1 = rho1 - rad;
+            s[0] += ri0 * ri0;
+            s[1] += ri1 * ri1;
+        }
+        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+            let wx0 = x0 - px;
+            let wy0 = y0 - py;
+            let wz0 = z0 - pz;
+            let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+            let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+            let r2_0 = u0 * u0 + v0 * v0;
+            let rho0 = if in_fast_r2(r2_0) { f::sqrt(r2_0)? } else { radial_safe(u0, v0)? };
+            let ri0 = rho0 - rad;
+            s[0] += ri0 * ri0;
+        }
+        sc.tree1.push([s[0] + s[1]]);
+        idx = end;
+    }
+    let cost = sc.tree1.finish()[0];
+    if cost.is_finite() {
+        Ok(Some(cost))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Fused 3-pass L1-resident micro-kernel evaluating `cost = sum r_i^2`, `H = J^T J`, and
+/// `g = J^T r` at the tangent-anchored frame `geom` (where `a = b = u = v = 0` and `n = 1.0`).
+/// Stage A fuses 2-wide projection and packed `f::sqrt` + reciprocal into 4 L1 arrays, followed
+/// by two register-resident 2-wide accumulation sweeps (`<= 10` `[f64; 2]` accumulators per sweep)
+/// and pairwise block-tree reduction (D0 bit-identical across x86-64, ARM64, and wasm32).
+fn eval_normal_eq(
+    soa: Soa<'_>,
+    geom: CylGeom,
+    layout: Layout,
+    sc: &mut EvalScratch,
+) -> Result<Option<NormalEq>, NumError> {
+    if !layout.dir {
+        return eval_normal_eq_fixed_dir(soa, geom, layout, sc);
+    }
+    let n = soa.x.len();
+    let (px, py, pz) = (geom.p[0], geom.p[1], geom.p[2]);
+    let (e1x, e1y, e1z) = (geom.e1[0], geom.e1[1], geom.e1[2]);
+    let (e2x, e2y, e2z) = (geom.e2[0], geom.e2[1], geom.e2[2]);
+    let (dx, dy, dz) = (geom.d[0], geom.d[1], geom.d[2]);
+    let rad = geom.rad;
+
+    sc.tree19.clear();
+    let mut idx = 0usize;
+    while idx < n {
+        let len = if n - idx < BLOCK { n - idx } else { BLOCK };
+        let end = idx + len;
+        let bx = &soa.x[idx..end];
+        let by = &soa.y[idx..end];
+        let bz = &soa.z[idx..end];
+        let bg1 = &mut sc.buf_g1[..len];
+        let bg2 = &mut sc.buf_g2[..len];
+        let bt = &mut sc.buf_t[..len];
+        let bri = &mut sc.buf_ri[..len];
+
+        // Stage A: fused 2-wide projection + packed sqrtpd/divpd into L1 arrays.
+        let (cx, rx) = (bx.chunks_exact(2), bx.chunks_exact(2).remainder());
+        let (cy, ry) = (by.chunks_exact(2), by.chunks_exact(2).remainder());
+        let (cz, rz) = (bz.chunks_exact(2), bz.chunks_exact(2).remainder());
+        let mut og1 = bg1.chunks_exact_mut(2);
+        let mut og2 = bg2.chunks_exact_mut(2);
+        let mut ot = bt.chunks_exact_mut(2);
+        let mut ori = bri.chunks_exact_mut(2);
+        for (((((sx, sy), sz), dg1), dg2), (dt, dri)) in
+            cx.zip(cy).zip(cz).zip(&mut og1).zip(&mut og2).zip((&mut ot).zip(&mut ori))
+        {
+            let wx0 = sx[0] - px;
+            let wy0 = sy[0] - py;
+            let wz0 = sz[0] - pz;
+            let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+            let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+            let t0 = wx0 * dx + wy0 * dy + wz0 * dz;
+            let r2_0 = u0 * u0 + v0 * v0;
+
+            let wx1 = sx[1] - px;
+            let wy1 = sy[1] - py;
+            let wz1 = sz[1] - pz;
+            let u1 = wx1 * e1x + wy1 * e1y + wz1 * e1z;
+            let v1 = wx1 * e2x + wy1 * e2y + wz1 * e2z;
+            let t1 = wx1 * dx + wy1 * dy + wz1 * dz;
+            let r2_1 = u1 * u1 + v1 * v1;
+
+            let (rho0, g1_0, g2_0, rho1, g1_1, g2_1) = if in_fast_r2(r2_0) && in_fast_r2(r2_1) {
+                let r0 = f::sqrt(r2_0)?;
+                let r1 = f::sqrt(r2_1)?;
+                let ir0 = 1.0 / r0;
+                let ir1 = 1.0 / r1;
+                (r0, u0 * ir0, v0 * ir0, r1, u1 * ir1, v1 * ir1)
+            } else {
+                let (r0, a0, b0) = radial_unit_safe(u0, v0)?;
+                let (r1, a1, b1) = radial_unit_safe(u1, v1)?;
+                (r0, a0, b0, r1, a1, b1)
+            };
+            dg1[0] = g1_0;
+            dg1[1] = g1_1;
+            dg2[0] = g2_0;
+            dg2[1] = g2_1;
+            dt[0] = t0;
+            dt[1] = t1;
+            dri[0] = rho0 - rad;
+            dri[1] = rho1 - rad;
+        }
+        if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+            let wx0 = x0 - px;
+            let wy0 = y0 - py;
+            let wz0 = z0 - pz;
+            let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+            let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+            let t0 = wx0 * dx + wy0 * dy + wz0 * dz;
+            let r2_0 = u0 * u0 + v0 * v0;
+            let (rho0, g1_0, g2_0) = if in_fast_r2(r2_0) {
+                let r0 = f::sqrt(r2_0)?;
+                let ir0 = 1.0 / r0;
+                (r0, u0 * ir0, v0 * ir0)
+            } else {
+                radial_unit_safe(u0, v0)?
+            };
+            if let Some(slot) = og1.into_remainder().first_mut() {
+                *slot = g1_0;
+            }
+            if let Some(slot) = og2.into_remainder().first_mut() {
+                *slot = g2_0;
+            }
+            if let Some(slot) = ot.into_remainder().first_mut() {
+                *slot = t0;
+            }
+            if let Some(slot) = ori.into_remainder().first_mut() {
+                *slot = rho0 - rad;
+            }
+        }
+
+        // Stage B1: direction-coupled terms (10 [f64; 2] accumulators => fits in XMM registers).
+        let (mut h00, mut h01, mut h11) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+        let (mut h02, mut h03, mut h13) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+        let (mut h04, mut h14) = ([0.0_f64; 2], [0.0_f64; 2]);
+        let (mut gr0, mut gr1) = ([0.0_f64; 2], [0.0_f64; 2]);
+
+        let (cg1, rg1) = (bg1.chunks_exact(2), bg1.chunks_exact(2).remainder());
+        let (cg2, rg2) = (bg2.chunks_exact(2), bg2.chunks_exact(2).remainder());
+        let (ct, rt) = (bt.chunks_exact(2), bt.chunks_exact(2).remainder());
+        let (cri, rri) = (bri.chunks_exact(2), bri.chunks_exact(2).remainder());
+        for (((g1, g2), t), ri) in cg1.clone().zip(cg2.clone()).zip(ct).zip(cri.clone()) {
+            let tg1_0 = t[0] * g1[0];
+            let tg1_1 = t[1] * g1[1];
+            let tg2_0 = t[0] * g2[0];
+            let tg2_1 = t[1] * g2[1];
+            h00[0] += tg1_0 * tg1_0;
+            h00[1] += tg1_1 * tg1_1;
+            h01[0] += tg1_0 * tg2_0;
+            h01[1] += tg1_1 * tg2_1;
+            h11[0] += tg2_0 * tg2_0;
+            h11[1] += tg2_1 * tg2_1;
+            h02[0] += tg1_0 * g1[0];
+            h02[1] += tg1_1 * g1[1];
+            h03[0] += tg1_0 * g2[0];
+            h03[1] += tg1_1 * g2[1];
+            h13[0] += tg2_0 * g2[0];
+            h13[1] += tg2_1 * g2[1];
+            h04[0] += tg1_0;
+            h04[1] += tg1_1;
+            h14[0] += tg2_0;
+            h14[1] += tg2_1;
+            gr0[0] += ri[0] * tg1_0;
+            gr0[1] += ri[1] * tg1_1;
+            gr1[0] += ri[0] * tg2_0;
+            gr1[1] += ri[1] * tg2_1;
+        }
+        if let (Some(&g1), Some(&g2), Some(&t), Some(&ri)) = (rg1.first(), rg2.first(), rt.first(), rri.first()) {
+            let tg1 = t * g1;
+            let tg2 = t * g2;
+            h00[0] += tg1 * tg1;
+            h01[0] += tg1 * tg2;
+            h11[0] += tg2 * tg2;
+            h02[0] += tg1 * g1;
+            h03[0] += tg1 * g2;
+            h13[0] += tg2 * g2;
+            h04[0] += tg1;
+            h14[0] += tg2;
+            gr0[0] += ri * tg1;
+            gr1[0] += ri * tg2;
+        }
+
+        // Stage B2: position/radius/cost terms (9 [f64; 2] accumulators => fits in XMM registers).
+        let (mut cost, mut h22, mut h23, mut h33) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+        let (mut h24, mut h34) = ([0.0_f64; 2], [0.0_f64; 2]);
+        let (mut gr2, mut gr3, mut gr4) = ([0.0_f64; 2], [0.0_f64; 2], [0.0_f64; 2]);
+        for ((g1, g2), ri) in cg1.zip(cg2).zip(cri) {
+            cost[0] += ri[0] * ri[0];
+            cost[1] += ri[1] * ri[1];
+            h22[0] += g1[0] * g1[0];
+            h22[1] += g1[1] * g1[1];
+            h23[0] += g1[0] * g2[0];
+            h23[1] += g1[1] * g2[1];
+            h33[0] += g2[0] * g2[0];
+            h33[1] += g2[1] * g2[1];
+            h24[0] += g1[0];
+            h24[1] += g1[1];
+            h34[0] += g2[0];
+            h34[1] += g2[1];
+            gr2[0] += ri[0] * g1[0];
+            gr2[1] += ri[1] * g1[1];
+            gr3[0] += ri[0] * g2[0];
+            gr3[1] += ri[1] * g2[1];
+            gr4[0] += ri[0];
+            gr4[1] += ri[1];
+        }
+        if let (Some(&g1), Some(&g2), Some(&ri)) = (rg1.first(), rg2.first(), rri.first()) {
+            cost[0] += ri * ri;
+            h22[0] += g1 * g1;
+            h23[0] += g1 * g2;
+            h33[0] += g2 * g2;
+            h24[0] += g1;
+            h34[0] += g2;
+            gr2[0] += ri * g1;
+            gr3[0] += ri * g2;
+            gr4[0] += ri;
+        }
+
+        sc.tree19.push([
+            cost[0] + cost[1],
+            h00[0] + h00[1],
+            h01[0] + h01[1],
+            h11[0] + h11[1],
+            h02[0] + h02[1],
+            h03[0] + h03[1],
+            h13[0] + h13[1],
+            h04[0] + h04[1],
+            h14[0] + h14[1],
+            h22[0] + h22[1],
+            h23[0] + h23[1],
+            h33[0] + h33[1],
+            h24[0] + h24[1],
+            h34[0] + h34[1],
+            gr0[0] + gr0[1],
+            gr1[0] + gr1[1],
+            gr2[0] + gr2[1],
+            gr3[0] + gr3[1],
+            gr4[0] + gr4[1],
+        ]);
+        idx = end;
+    }
+    let s = sc.tree19.finish();
+    if !s.iter().all(|v| v.is_finite()) {
+        return Ok(None);
+    }
+    let mut h = [[0.0_f64; 5]; 5];
+    h[0][0] = s[1];
+    h[0][1] = s[2];
+    h[0][2] = s[4];
+    h[0][3] = s[5];
+    h[0][4] = s[7];
+    h[1][1] = s[3];
+    h[1][2] = s[5]; // H[1, 2] == H[0, 3]
+    h[1][3] = s[6];
+    h[1][4] = s[8];
+    h[2][2] = s[9];
+    h[2][3] = s[10];
+    h[2][4] = s[12];
+    h[3][3] = s[11];
+    h[3][4] = s[13];
+    h[4][4] = n as f64;
+    let g = [-s[14], -s[15], -s[16], -s[17], -s[18]];
+    Ok(Some(NormalEq { cost: s[0], h, g }))
+}
+
+/// Fused single-pass normal-equation evaluation for fixed-axis-direction layouts (`np = 2` or `3`).
+fn eval_normal_eq_fixed_dir(
+    soa: Soa<'_>,
+    geom: CylGeom,
+    layout: Layout,
+    sc: &mut EvalScratch,
+) -> Result<Option<NormalEq>, NumError> {
+    let n = soa.x.len();
+    let (px, py, pz) = (geom.p[0], geom.p[1], geom.p[2]);
+    let (e1x, e1y, e1z) = (geom.e1[0], geom.e1[1], geom.e1[2]);
+    let (e2x, e2y, e2z) = (geom.e2[0], geom.e2[1], geom.e2[2]);
+    let rad = geom.rad;
+
+    sc.tree9.clear();
+    let mut idx = 0usize;
+    while idx < n {
+        let end = if n - idx < BLOCK { n } else { idx + BLOCK };
+        let mut acc = [[0.0_f64; 2]; 9];
+        let mut i = idx;
+        while i + 1 < end {
+            let wx0 = soa.x[i] - px;
+            let wy0 = soa.y[i] - py;
+            let wz0 = soa.z[i] - pz;
+            let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+            let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+            let r2_0 = u0 * u0 + v0 * v0;
+
+            let wx1 = soa.x[i + 1] - px;
+            let wy1 = soa.y[i + 1] - py;
+            let wz1 = soa.z[i + 1] - pz;
+            let u1 = wx1 * e1x + wy1 * e1y + wz1 * e1z;
+            let v1 = wx1 * e2x + wy1 * e2y + wz1 * e2z;
+            let r2_1 = u1 * u1 + v1 * v1;
+
+            let (rho0, g1_0, g2_0, rho1, g1_1, g2_1) = if in_fast_r2(r2_0) && in_fast_r2(r2_1) {
+                let r0 = f::sqrt(r2_0)?;
+                let r1 = f::sqrt(r2_1)?;
+                let ir0 = 1.0 / r0;
+                let ir1 = 1.0 / r1;
+                (r0, u0 * ir0, v0 * ir0, r1, u1 * ir1, v1 * ir1)
+            } else {
+                let (r0, a0, b0) = radial_unit_safe(u0, v0)?;
+                let (r1, a1, b1) = radial_unit_safe(u1, v1)?;
+                (r0, a0, b0, r1, a1, b1)
+            };
+
+            let ri0 = rho0 - rad;
+            let ri1 = rho1 - rad;
+
+            acc[0][0] += ri0 * ri0;
+            acc[0][1] += ri1 * ri1;
+            acc[1][0] += g1_0 * g1_0;
+            acc[1][1] += g1_1 * g1_1;
+            acc[2][0] += g1_0 * g2_0;
+            acc[2][1] += g1_1 * g2_1;
+            acc[3][0] += g2_0 * g2_0;
+            acc[3][1] += g2_1 * g2_1;
+            acc[4][0] += g1_0;
+            acc[4][1] += g1_1;
+            acc[5][0] += g2_0;
+            acc[5][1] += g2_1;
+            acc[6][0] += ri0 * g1_0;
+            acc[6][1] += ri1 * g1_1;
+            acc[7][0] += ri0 * g2_0;
+            acc[7][1] += ri1 * g2_1;
+            acc[8][0] += ri0;
+            acc[8][1] += ri1;
+            i += 2;
+        }
+        if i < end {
+            let wx0 = soa.x[i] - px;
+            let wy0 = soa.y[i] - py;
+            let wz0 = soa.z[i] - pz;
+            let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+            let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+            let r2_0 = u0 * u0 + v0 * v0;
+            let (rho0, g1_0, g2_0) = if in_fast_r2(r2_0) {
+                let r0 = f::sqrt(r2_0)?;
+                let ir0 = 1.0 / r0;
+                (r0, u0 * ir0, v0 * ir0)
+            } else {
+                radial_unit_safe(u0, v0)?
+            };
+            let ri0 = rho0 - rad;
+            acc[0][0] += ri0 * ri0;
+            acc[1][0] += g1_0 * g1_0;
+            acc[2][0] += g1_0 * g2_0;
+            acc[3][0] += g2_0 * g2_0;
+            acc[4][0] += g1_0;
+            acc[5][0] += g2_0;
+            acc[6][0] += ri0 * g1_0;
+            acc[7][0] += ri0 * g2_0;
+            acc[8][0] += ri0;
+        }
+        let mut blk = [0.0_f64; 9];
+        for k in 0..9 {
+            blk[k] = acc[k][0] + acc[k][1];
+        }
+        sc.tree9.push(blk);
+        idx = end;
+    }
+    let s = sc.tree9.finish();
+    if !s.iter().all(|v| v.is_finite()) {
+        return Ok(None);
+    }
+    let mut h = [[0.0_f64; 5]; 5];
+    h[0][0] = s[1];
+    h[0][1] = s[2];
+    h[1][1] = s[3];
+    if layout.radius.is_none() {
+        h[0][2] = s[4];
+        h[1][2] = s[5];
+        h[2][2] = n as f64;
+    }
+    let mut g = [0.0_f64; 5];
+    g[0] = -s[6];
+    g[1] = -s[7];
+    if layout.radius.is_none() {
+        g[2] = -s[8];
+    }
+    Ok(Some(NormalEq { cost: s[0], h, g }))
+}
+
+/// Upper-triangular Cholesky `R^T R = A` on the leading `np x np` block (`np <= 5`), reading
+/// only the upper triangle of `a`. Returns `None` if non-SPD or non-finite.
+#[inline]
+fn chol_upper(a: &[[f64; 5]; 5], np: usize) -> Option<[[f64; 5]; 5]> {
+    let mut r = [[0.0_f64; 5]; 5];
+    for i in 0..np {
+        let mut diag = a[i][i];
+        for row in r.iter().take(i) {
+            diag -= row[i] * row[i];
+        }
+        if !(diag.is_finite() && diag > 0.0) {
+            return None;
+        }
+        let rii = f::sqrt(diag).ok()?;
+        r[i][i] = rii;
+        let inv = 1.0 / rii;
+        for j in (i + 1)..np {
+            let mut s = a[i][j];
+            for row in r.iter().take(i) {
+                s -= row[i] * row[j];
+            }
+            let rij = s * inv;
+            if !rij.is_finite() {
+                return None;
+            }
+            r[i][j] = rij;
+        }
+    }
+    Some(r)
+}
+
+/// Frobenius upper bound `||R||_F * ||R^-1||_F >= cond_2(R)` on an `np x np` upper-triangular
+/// factor `r` (`np <= 5`), zero allocations.
+#[inline]
+fn upper_cond_ub(r: &[[f64; 5]; 5], np: usize) -> Option<f64> {
+    let mut inv = [[0.0_f64; 5]; 5];
+    for i in (0..np).rev() {
+        let rii = r[i][i];
+        if !(rii.is_finite() && rii > 0.0) {
+            return None;
+        }
+        let di = 1.0 / rii;
+        inv[i][i] = di;
+        for j in (i + 1)..np {
+            let mut s = 0.0_f64;
+            for k in (i + 1)..=j {
+                s += r[i][k] * inv[k][j];
+            }
+            let v = -s * di;
+            if !v.is_finite() {
+                return None;
+            }
+            inv[i][j] = v;
+        }
+    }
+    let mut fro_r2 = 0.0_f64;
+    let mut fro_i2 = 0.0_f64;
+    for i in 0..np {
+        for j in i..np {
+            fro_r2 += r[i][j] * r[i][j];
+            fro_i2 += inv[i][j] * inv[i][j];
+        }
+    }
+    let prod = fro_r2 * fro_i2;
+    if prod.is_finite() && prod > 0.0 {
+        f::sqrt(prod).ok()
+    } else {
+        None
+    }
+}
+
+/// Solves `R^T R z = rhs` for `np <= 5` using upper-triangular Cholesky factor `r`.
+#[inline]
+fn chol_solve(r: &[[f64; 5]; 5], rhs: &[f64; 5], np: usize) -> Option<[f64; 5]> {
+    let mut y = [0.0_f64; 5];
+    for i in 0..np {
+        let mut s = rhs[i];
+        for k in 0..i {
+            s -= r[k][i] * y[k];
+        }
+        let yi = s / r[i][i];
+        if !yi.is_finite() {
+            return None;
+        }
+        y[i] = yi;
+    }
+    let mut z = [0.0_f64; 5];
+    for i in (0..np).rev() {
+        let mut s = y[i];
+        for k in (i + 1)..np {
+            s -= r[i][k] * z[k];
+        }
+        let zi = s / r[i][i];
+        if !zi.is_finite() {
+            return None;
+        }
+        z[i] = zi;
+    }
+    Some(z)
+}
+
+/// Returns whether two tangent-anchored cylinder states have identical IEEE-754 bit patterns.
+#[inline]
+fn geom_same_bits(a: CylGeom, b: CylGeom) -> bool {
+    a.rad.to_bits() == b.rad.to_bits()
+        && a.p[0].to_bits() == b.p[0].to_bits()
+        && a.p[1].to_bits() == b.p[1].to_bits()
+        && a.p[2].to_bits() == b.p[2].to_bits()
+        && a.d[0].to_bits() == b.d[0].to_bits()
+        && a.d[1].to_bits() == b.d[1].to_bits()
+        && a.d[2].to_bits() == b.d[2].to_bits()
+        && a.e1[0].to_bits() == b.e1[0].to_bits()
+        && a.e1[1].to_bits() == b.e1[1].to_bits()
+        && a.e1[2].to_bits() == b.e1[2].to_bits()
+        && a.e2[0].to_bits() == b.e2[0].to_bits()
+        && a.e2[1].to_bits() == b.e2[1].to_bits()
+        && a.e2[2].to_bits() == b.e2[2].to_bits()
+}
+
+/// Applies local tangent step `delta` to `geom` and re-anchors the frame onto the new axis
+/// (foot of perpendicular from the origin onto the axis + orthonormal `init::basis_fast`).
+fn step_and_reanchor(geom: CylGeom, delta: &[f64; 5], layout: Layout) -> Result<Option<(CylGeom, [f64; 5])>, FitError> {
+    let (da, db, du, dv, dr) = if layout.dir {
+        (delta[0], delta[1], delta[2], delta[3], if layout.radius.is_none() { delta[4] } else { 0.0 })
+    } else {
+        (0.0, 0.0, delta[0], delta[1], if layout.radius.is_none() { delta[2] } else { 0.0 })
+    };
+    let mut pp = [0.0_f64; 3];
+    for k in 0..3 {
+        pp[k] = (geom.p[k] + du * geom.e1[k]) + dv * geom.e2[k];
+    }
+    let (p_t, d_t, e1_t, e2_t) = if layout.dir {
+        let mut dd = [0.0_f64; 3];
+        for k in 0..3 {
+            dd[k] = (geom.d[k] + da * geom.e1[k]) + db * geom.e2[k];
+        }
+        let same_d = dd[0].to_bits() == geom.d[0].to_bits()
+            && dd[1].to_bits() == geom.d[1].to_bits()
+            && dd[2].to_bits() == geom.d[2].to_bits();
+        if same_d {
+            let same_p = pp[0].to_bits() == geom.p[0].to_bits()
+                && pp[1].to_bits() == geom.p[1].to_bits()
+                && pp[2].to_bits() == geom.p[2].to_bits();
+            let foot = if same_p {
+                geom.p
+            } else {
+                let s = pp[0] * geom.d[0] + pp[1] * geom.d[1] + pp[2] * geom.d[2];
+                [pp[0] - s * geom.d[0], pp[1] - s * geom.d[1], pp[2] - s * geom.d[2]]
+            };
+            (foot, geom.d, geom.e1, geom.e2)
+        } else {
+            let dn2 = dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2];
+            if !in_fast_r2(dn2) {
+                return Ok(None);
+            }
+            let dn = f::sqrt(dn2)?;
+            let inv_dn = 1.0 / dn;
+            let d_new = [dd[0] * inv_dn, dd[1] * inv_dn, dd[2] * inv_dn];
+            let s = pp[0] * d_new[0] + pp[1] * d_new[1] + pp[2] * d_new[2];
+            let foot = [pp[0] - s * d_new[0], pp[1] - s * d_new[1], pp[2] - s * d_new[2]];
+            let (e1_new, e2_new) = crate::init::basis_fast(d_new)?;
+            (foot, d_new, e1_new, e2_new)
+        }
+    } else {
+        (pp, geom.d, geom.e1, geom.e2)
+    };
+    let rad_t = if layout.radius.is_none() { geom.rad + dr } else { geom.rad };
+    if !p_t.iter().all(|v| v.is_finite()) || !d_t.iter().all(|v| v.is_finite()) || !rad_t.is_finite() {
+        return Ok(None);
+    }
+    let p_local = if layout.dir { [da, db, du, dv, rad_t] } else { [du, dv, rad_t, 0.0, 0.0] };
+    Ok(Some((CylGeom { p: p_t, d: d_t, e1: e1_t, e2: e2_t, rad: rad_t }, p_local)))
+}
+
+/// Fast per-step tangent-reanchored `5 x 5` Cholesky Levenberg-Marquardt solver over SoA points.
+/// Returns `Ok(Some(outcome))` on a well-conditioned converged solve (`cond_ub <= FAST_COND_LIMIT`
+/// and `<= cfg.cond_limit`); returns `Ok(None)` on any Cholesky failure, ill-conditioning,
+/// non-finite intermediate, non-LM method, or iteration/trial limit so the caller fails closed to
+/// the exact QR-based `solve_rounds`.
+fn solve_fast_lm(
+    soa: Soa<'_>,
+    fr0: Frame,
+    layout: Layout,
+    scaled_full: [f64; 5],
+    cfg: &NllsConfig,
+    sc: &mut EvalScratch,
+) -> Result<Option<Outcome>, FitError> {
+    if cfg.method != nlls::Method::LevenbergMarquardt {
+        return Ok(None);
+    }
+    let np = layout.n();
+    let (pp0, d0, _, rad0) = match axis_of(&fr0, &scaled_full) {
+        Ok(v) => v,
+        Err(_) => return Ok(None),
+    };
+    let mut geom = if layout.dir {
+        let s = pp0[0] * d0[0] + pp0[1] * d0[1] + pp0[2] * d0[2];
+        let foot = [pp0[0] - s * d0[0], pp0[1] - s * d0[1], pp0[2] - s * d0[2]];
+        let (e1, e2) = crate::init::basis_fast(d0)?;
+        CylGeom { p: foot, d: d0, e1, e2, rad: rad0 }
+    } else {
+        CylGeom { p: pp0, d: fr0.a, e1: fr0.e1, e2: fr0.e2, rad: rad0 }
+    };
+
+    let mut cur = match eval_normal_eq(soa, geom, layout, sc) {
+        Ok(Some(ne)) => ne,
+        _ => return Ok(None),
+    };
+    let sqrt_n = f::sqrt(soa.x.len() as f64)?;
+    let mut iterations = 0usize;
+    let mut lambda: Option<f64> = None;
+    let mut pending: Option<StopReason> = None;
+    let mut last_accepted = false;
+
+    loop {
+        // Column scaling d_j = ||J[:, j]||_2 = sqrt(H[j, j]).
+        let mut scale = [1.0_f64; 5];
+        let mut inv_scale = [1.0_f64; 5];
+        for j in 0..np {
+            let hjj = cur.h[j][j];
+            if !(hjj.is_finite() && hjj > 0.0) {
+                return Ok(None);
+            }
+            let dj = f::sqrt(hjj)?;
+            scale[j] = dj;
+            inv_scale[j] = 1.0 / dj;
+        }
+        let mut hs = [[0.0_f64; 5]; 5];
+        let mut gs = [0.0_f64; 5];
+        let mut gmax = 0.0_f64;
+        for i in 0..np {
+            hs[i][i] = 1.0;
+            for j in (i + 1)..np {
+                let v = cur.h[i][j] * (inv_scale[i] * inv_scale[j]);
+                if !v.is_finite() {
+                    return Ok(None);
+                }
+                hs[i][j] = v;
+            }
+            let gi = cur.g[i] * inv_scale[i];
+            if !gi.is_finite() {
+                return Ok(None);
+            }
+            gs[i] = gi;
+            let ag = gi.abs();
+            if ag > gmax {
+                gmax = ag;
+            }
+        }
+        let Some(r_fac) = chol_upper(&hs, np) else {
+            return Ok(None);
+        };
+        let Some(cond_ub) = upper_cond_ub(&r_fac, np) else {
+            return Ok(None);
+        };
+        if cond_ub > FAST_COND_LIMIT || cond_ub > cfg.cond_limit || cond_ub * cfg.rank_tol >= 0.5 {
+            return Ok(None);
+        }
+        let rnorm = f::sqrt(cur.cost)?;
+
+        // Check deferred stop from the previous step. Because `cur` is always freshly evaluated
+        // at `geom`, `r_fac`, `cond_ub`, `cfg.cond_limit`, `rank_tol`, and `gmax` are exact at
+        // the current iterate. Polish any accepted `Step` stop that is still non-stationary
+        // (`gmax > 1e-8 * rnorm`); unaccepted stops (`!last_accepted`) terminate immediately.
+        if let Some(reason) = pending {
+            let need_polish =
+                last_accepted && reason == StopReason::Step && gmax > 1e-8 * rnorm && iterations < cfg.max_iter;
+            if need_polish {
+                pending = None;
+            } else {
+                if geom.rad <= 0.0 {
+                    return Ok(None);
+                }
+                let grad_norm = red::norm2(&cur.g[..np])?;
+                return Ok(Some(Outcome {
+                    p: geom.p,
+                    d: geom.d,
+                    r: geom.rad,
+                    cost: cur.cost,
+                    grad_norm,
+                    rank: np,
+                    cond: cond_ub,
+                    iterations,
+                    stop: reason,
+                    r_fac: Some((r_fac, np)),
+                    residuals: None,
+                }));
+            }
+        }
+
+        if cur.cost == 0.0 {
+            if geom.rad <= 0.0 {
+                return Ok(None);
+            }
+            let grad_norm = red::norm2(&cur.g[..np])?;
+            return Ok(Some(Outcome {
+                p: geom.p,
+                d: geom.d,
+                r: geom.rad,
+                cost: cur.cost,
+                grad_norm,
+                rank: np,
+                cond: cond_ub,
+                iterations,
+                stop: StopReason::ZeroResidual,
+                r_fac: Some((r_fac, np)),
+                residuals: None,
+            }));
+        }
+        if gmax <= cfg.tol_grad * rnorm {
+            if geom.rad <= 0.0 {
+                return Ok(None);
+            }
+            let grad_norm = red::norm2(&cur.g[..np])?;
+            return Ok(Some(Outcome {
+                p: geom.p,
+                d: geom.d,
+                r: geom.rad,
+                cost: cur.cost,
+                grad_norm,
+                rank: np,
+                cond: cond_ub,
+                iterations,
+                stop: StopReason::Gradient,
+                r_fac: Some((r_fac, np)),
+                residuals: None,
+            }));
+        }
+        if iterations >= cfg.max_iter {
+            return Ok(None);
+        }
+
+        let neg_gs = [-gs[0], -gs[1], -gs[2], -gs[3], -gs[4]];
+        let mut accepted = false;
+        let mut nu = LAMBDA_UP;
+        for trial in 0..MAX_TRIALS {
+            let lam_t = lambda.unwrap_or(cfg.lm_tau);
+            lambda = Some(lam_t);
+            let mut hs_damped = hs;
+            for (j, row) in hs_damped.iter_mut().enumerate().take(np) {
+                row[j] = 1.0 + lam_t;
+            }
+            let Some(r_damp) = chol_upper(&hs_damped, np) else {
+                return Ok(None);
+            };
+            let Some(z) = chol_solve(&r_damp, &neg_gs, np) else {
+                return Ok(None);
+            };
+            let mut delta = [0.0_f64; 5];
+            let mut zz = 0.0_f64;
+            let mut max_delta = 0.0_f64;
+            for j in 0..np {
+                let dj = z[j] * inv_scale[j];
+                if !dj.is_finite() {
+                    return Ok(None);
+                }
+                delta[j] = dj;
+                zz += z[j] * z[j];
+                let ad = dj.abs();
+                if ad > max_delta {
+                    max_delta = ad;
+                }
+            }
+            let Some((geom_t, p_local)) = step_and_reanchor(geom, &delta, layout)? else {
+                return Ok(None);
+            };
+            let mut dp_sq = 0.0_f64;
+            for j in 0..np {
+                let v = scale[j] * p_local[j];
+                dp_sq += v * v;
+            }
+            if !(dp_sq.is_finite() && zz.is_finite()) {
+                return Ok(None);
+            }
+            let zn = f::sqrt(zz)?;
+            let dpn = f::sqrt(dp_sq)?;
+
+            // When the virtually undamped Gauss-Newton step itself is already below half an ULP
+            // (zero bit change or <= 1e-16 unscaled step, and <= both 1e-14 and cfg.tol_step), we
+            // are already at the exact stationary point; avoid a pointless trial evaluation at the
+            // floating-point noise floor.
+            let same_geom = geom_same_bits(geom, geom_t);
+            let at_step_floor = same_geom || max_delta <= 1e-16;
+            if lam_t <= 1e-6
+                && at_step_floor
+                && zn <= 1e-14 * (dpn + 1e-14)
+                && zn <= cfg.tol_step * (dpn + cfg.tol_step)
+            {
+                pending = Some(StopReason::Step);
+                break;
+            }
+
+            // Exact non-negative model reduction: ||J_s z||^2 + 2 * lam_t * ||z||^2 = ||R z||^2 + 2 * lam_t * ||z||^2.
+            let mut jz2 = 0.0_f64;
+            for (i, row) in r_fac.iter().enumerate().take(np) {
+                let mut s = 0.0_f64;
+                for j in i..np {
+                    s += row[j] * z[j];
+                }
+                jz2 += s * s;
+            }
+            let pred = jz2 + (2.0 * lam_t) * zz;
+            if !pred.is_finite() {
+                return Ok(None);
+            }
+
+            let (cost_t, trial_ne) = if same_geom {
+                (cur.cost, None)
+            } else if trial == 0 {
+                match eval_normal_eq(soa, geom_t, layout, sc) {
+                    Ok(Some(ne)) => (ne.cost, Some(ne)),
+                    _ => return Ok(None),
+                }
+            } else {
+                match eval_cost_only(soa, geom_t, sc) {
+                    Ok(Some(c)) => (c, None),
+                    _ => return Ok(None),
+                }
+            };
+
+            let act = cur.cost - cost_t;
+            let tc = cfg.tol_cost * cur.cost;
+            if pred > 0.0 {
+                let rho = act / pred;
+                accepted = rho > ETA;
+                let mut l = lam_t;
+                if rho > 0.99 {
+                    l /= 100.0;
+                    if l < LAMBDA_MIN {
+                        l = LAMBDA_MIN;
+                    }
+                } else if rho > 0.9 {
+                    l /= 10.0;
+                    if l < LAMBDA_MIN {
+                        l = LAMBDA_MIN;
+                    }
+                } else if rho > RHO_GOOD {
+                    l /= LAMBDA_DOWN;
+                    if l < LAMBDA_MIN {
+                        l = LAMBDA_MIN;
+                    }
+                } else if !accepted {
+                    // Exponential backtracking (Nielsen nu doubling) so a rejected step at tiny
+                    // lambda recovers to O(1e-6) immediately instead of spinning 30+ doublings.
+                    l = f::total_min(f::total_max(l * nu, 1e-6)?, LAMBDA_MAX)?;
+                    nu *= 2.0;
+                    if nu > 1e12 {
+                        nu = 1e12;
+                    }
+                } else if rho < RHO_BAD {
+                    l *= LAMBDA_UP;
+                    if l > LAMBDA_MAX {
+                        l = LAMBDA_MAX;
+                    }
+                }
+                lambda = Some(l);
+            } else {
+                accepted = false;
+            }
+
+            // Near-zero-residual Newton polish: when residual noise is tiny (e.g. 1 nm on a
+            // 100 mm bore), `cost = sum (rho_i - rad)^2` hits its O(eps * sqrt(n) * ||r||)
+            // rounding floor before the normal-equations gradient `g = J^T r` reaches stationarity.
+            // Accept a virtually undamped local Newton step when `cost` stays within that rounding
+            // floor and the exact scaled gradient norm strictly contracts by > 4x.
+            if !accepted && trial == 0 && lam_t <= 1e-6 && cond_ub <= 100.0 && max_delta <= 1e-6 && pred > 0.0 {
+                if let Some(ref ne) = trial_ne {
+                    let cost_noise = 1e-14 * (cur.cost + rnorm * sqrt_n * (1.0 + geom.rad));
+                    let cost_cap = 1e-6 * cur.cost;
+                    let cost_tol = if cost_noise < cost_cap { cost_noise } else { cost_cap };
+                    if cost_t <= cur.cost + cost_tol {
+                        let mut gmax_t = 0.0_f64;
+                        let mut ok_g = true;
+                        for j in 0..np {
+                            let hjj = ne.h[j][j];
+                            if !(hjj.is_finite() && hjj > 0.0) {
+                                ok_g = false;
+                                break;
+                            }
+                            let gj = (ne.g[j] / f::sqrt(hjj)?).abs();
+                            if !gj.is_finite() {
+                                ok_g = false;
+                                break;
+                            }
+                            if gj > gmax_t {
+                                gmax_t = gj;
+                            }
+                        }
+                        if ok_g && gmax_t < 0.25 * gmax {
+                            accepted = true;
+                            lambda = Some(lam_t);
+                        }
+                    }
+                }
+            }
+
+            if accepted {
+                geom = geom_t;
+                cur = if let Some(ne) = trial_ne {
+                    ne
+                } else {
+                    match eval_normal_eq(soa, geom, layout, sc) {
+                        Ok(Some(ne)) => ne,
+                        _ => return Ok(None),
+                    }
+                };
+                iterations += 1;
+                if zn <= cfg.tol_step * (dpn + cfg.tol_step) {
+                    pending = Some(StopReason::Step);
+                }
+            } else if lam_t <= 1e-6
+                && at_step_floor
+                && zn <= 1e-14 * (dpn + 1e-14)
+                && zn <= cfg.tol_step * (dpn + cfg.tol_step)
+            {
+                // Even a virtually undamped step is already at the floating-point floor and could
+                // not lower the residual norm further.
+                pending = Some(StopReason::Step);
+            }
+            if pending.is_none() && pred <= tc && act.abs() <= tc {
+                pending = Some(StopReason::Cost);
+            }
+            if accepted || pending.is_some() {
+                break;
+            }
+        }
+        last_accepted = accepted;
+        if !accepted && pending.is_none() {
+            return Ok(None);
+        }
+    }
 }
 
 /// Rule 5: whether a round's solver error `e` keeps the converged earlier round (`have_round`)
@@ -336,12 +1462,12 @@ fn keeps_earlier_round(e: &nlls::SolverError, have_round: bool) -> bool {
     have_round && !matches!(e, nlls::SolverError::Numeric { .. } | nlls::SolverError::NonFinite { .. })
 }
 
-/// Rule 5: solve, re-anchor, repeat.
+/// Rule 5: solve, re-anchor, repeat (full pivoted Householder QR fallback path).
 fn solve_rounds(q: &[f64], fr0: Frame, layout: Layout, x0: Vec<f64>, cfg: &NllsConfig) -> Result<Outcome, FitError> {
     let mut fr = fr0;
     let mut x = x0;
     let mut iterations = 0usize;
-    let mut done: Option<Outcome> = None;
+    let mut done: Option<(V3, V3, f64, NllsResult)> = None;
     for _ in 0..REPARAM_ROUNDS {
         let prob = Problem { q, fr, layout };
         let res = match nlls::solve(&prob, &x, cfg) {
@@ -358,17 +1484,87 @@ fn solve_rounds(q: &[f64], fr0: Frame, layout: Layout, x0: Vec<f64>, cfg: &NllsC
         let s = red::dot(&pp, &d)?;
         let foot = [pp[0] - s * d[0], pp[1] - s * d[1], pp[2] - s * d[2]];
         let stop = res.iterations == 0;
-        done = Some(Outcome { p: foot, d, r, last: res, iterations });
+        done = Some((foot, d, r, res));
         if stop {
             break;
         }
-        let (e1, e2) = if layout.dir { init::basis(d)? } else { (fr.e1, fr.e2) };
+        let (e1, e2) = if layout.dir { crate::init::basis(d)? } else { (fr.e1, fr.e2) };
         fr = Frame { p0: foot, a: if layout.dir { d } else { fr.a }, e1, e2 };
         x = layout.free([0.0, 0.0, 0.0, 0.0, r])?;
     }
-    let mut out = done.ok_or(FitError::InvalidParams { field: "reparam_rounds" })?;
-    out.iterations = iterations;
-    Ok(out)
+    let (p, d, r, last) = done.ok_or(FitError::InvalidParams { field: "reparam_rounds" })?;
+    Ok(Outcome {
+        p,
+        d,
+        r,
+        cost: last.cost,
+        grad_norm: last.grad_norm,
+        rank: last.rank,
+        cond: last.cond,
+        iterations,
+        stop: last.stop_reason.into(),
+        r_fac: None,
+        residuals: Some(last.residuals),
+    })
+}
+
+/// Exact condition estimate of the winning fast start from its `np x np` upper-triangular
+/// Cholesky factor `r_fac` via `fid_num::la::cond_triangular`.
+fn exact_cond_from_cholesky(r_fac: &[[f64; 5]; 5], np: usize) -> Result<f64, FitError> {
+    let mut data = alloc(np * np)?;
+    for row in r_fac.iter().take(np) {
+        data.extend_from_slice(&row[..np]);
+    }
+    let mat = Mat::new(np, np, data)?;
+    cond_triangular(&mat, 0.0).map_err(|_| FitError::IllConditioned { cond: None })
+}
+
+/// Computes exact signed residuals in SI metres for the winning cylinder fit directly from SoA.
+fn final_residuals_metres(soa: Soa<'_>, p: V3, d: V3, r: f64, c: &Centred) -> Result<Vec<f64>, FitError> {
+    let n = soa.x.len();
+    let (e1, e2) = crate::init::basis_fast(d)?;
+    let map = c.map();
+    let mut res = alloc(n)?;
+    let (px, py, pz) = (p[0], p[1], p[2]);
+    let (e1x, e1y, e1z) = (e1[0], e1[1], e1[2]);
+    let (e2x, e2y, e2z) = (e2[0], e2[1], e2[2]);
+    let (cx, rx) = (soa.x.chunks_exact(2), soa.x.chunks_exact(2).remainder());
+    let (cy, ry) = (soa.y.chunks_exact(2), soa.y.chunks_exact(2).remainder());
+    let (cz, rz) = (soa.z.chunks_exact(2), soa.z.chunks_exact(2).remainder());
+    for ((sx, sy), sz) in cx.zip(cy).zip(cz) {
+        let wx0 = sx[0] - px;
+        let wy0 = sy[0] - py;
+        let wz0 = sz[0] - pz;
+        let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+        let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+        let r2_0 = u0 * u0 + v0 * v0;
+
+        let wx1 = sx[1] - px;
+        let wy1 = sy[1] - py;
+        let wz1 = sz[1] - pz;
+        let u1 = wx1 * e1x + wy1 * e1y + wz1 * e1z;
+        let v1 = wx1 * e2x + wy1 * e2y + wz1 * e2z;
+        let r2_1 = u1 * u1 + v1 * v1;
+
+        let (rho0, rho1) = if in_fast_r2(r2_0) && in_fast_r2(r2_1) {
+            (f::sqrt(r2_0)?, f::sqrt(r2_1)?)
+        } else {
+            (radial_safe(u0, v0)?, radial_safe(u1, v1)?)
+        };
+        res.push(map.inverse_length(rho0 - r)?);
+        res.push(map.inverse_length(rho1 - r)?);
+    }
+    if let (Some(&x0), Some(&y0), Some(&z0)) = (rx.first(), ry.first(), rz.first()) {
+        let wx0 = x0 - px;
+        let wy0 = y0 - py;
+        let wz0 = z0 - pz;
+        let u0 = wx0 * e1x + wy0 * e1y + wz0 * e1z;
+        let v0 = wx0 * e2x + wy0 * e2y + wz0 * e2z;
+        let r2_0 = u0 * u0 + v0 * v0;
+        let rho0 = if in_fast_r2(r2_0) { f::sqrt(r2_0)? } else { radial_safe(u0, v0)? };
+        res.push(map.inverse_length(rho0 - r)?);
+    }
+    Ok(res)
 }
 
 /// Rule 6: the outcome as SI parameters in the start frame `fr` (scaled), `scale` the map's.
@@ -413,14 +1609,42 @@ fn constraints(pts: &PointsView<'_>, params: &FitParams) -> Result<(Option<f64>,
     Ok((params.fixed_radius(), params.fixed_axis_direction()))
 }
 
-/// Rule 8's reference: RMS distance of the scaled points to their least-squares plane.
-fn plane_rms(c: &Centred) -> Result<f64, FitError> {
-    let n = data_shape(c)?.axes[2];
-    let mut r = alloc(c.len())?;
-    for q in c.xyz().chunks_exact(3) {
-        r.push(red::dot(q, &n)?);
+/// Rule 8's reference: RMS distance of the scaled points to their least-squares plane, using the
+/// precomputed smallest principal axis `normal` and SoA buffers (falling back to `red::norm2` on
+/// extreme scales).
+fn plane_rms_soa(c: &Centred, soa: Soa<'_>, normal: V3, sc: &mut EvalScratch) -> Result<f64, FitError> {
+    let n = soa.x.len();
+    let (nx, ny, nz) = (normal[0], normal[1], normal[2]);
+    sc.tree1.clear();
+    let mut idx = 0usize;
+    while idx < n {
+        let end = if n - idx < BLOCK { n } else { idx + BLOCK };
+        let mut s0 = 0.0_f64;
+        let mut s1 = 0.0_f64;
+        let mut i = idx;
+        while i + 1 < end {
+            let d0 = soa.x[i] * nx + soa.y[i] * ny + soa.z[i] * nz;
+            let d1 = soa.x[i + 1] * nx + soa.y[i + 1] * ny + soa.z[i + 1] * nz;
+            s0 += d0 * d0;
+            s1 += d1 * d1;
+            i += 2;
+        }
+        if i < end {
+            let d0 = soa.x[i] * nx + soa.y[i] * ny + soa.z[i] * nz;
+            s0 += d0 * d0;
+        }
+        sc.tree1.push([s0 + s1]);
+        idx = end;
     }
-    Ok(red::norm2(&r)? / f::sqrt(c.len() as f64)?)
+    let sum_sq = sc.tree1.finish()[0];
+    if in_fast_r2(sum_sq) {
+        return Ok(f::sqrt(sum_sq / n as f64)?);
+    }
+    let mut r = alloc(n)?;
+    for q in c.xyz().chunks_exact(3) {
+        r.push(red::dot(q, &normal)?);
+    }
+    Ok(red::norm2(&r)? / f::sqrt(n as f64)?)
 }
 
 /// Rule 8's bound with a fixed direction: RMS of the best plane containing the axis direction
@@ -458,7 +1682,7 @@ fn ms_error(e: MultiStartError<FitError>) -> FitError {
     }
 }
 
-/// The cylinder fit with its multi-start record, starts from [`init::cylinder_start`]
+/// The cylinder fit with its multi-start record, starts from [`crate::init::cylinder_start`]
 /// (`seed`, or [`DEFAULT_SEED`]).
 ///
 /// # Errors
@@ -468,13 +1692,19 @@ fn ms_error(e: MultiStartError<FitError>) -> FitError {
 /// [`FitError::ImplausibleFit`] (rule 8). Flagged fits are returned with their flags (the
 /// trait refuses them, rule 9).
 pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<CylinderFit, FitError> {
-    let (_, dir) = constraints(pts, params)?;
+    let (radius, dir) = constraints(pts, params)?;
+    let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
     if dir.is_some() {
-        return run(pts, params, None);
+        return run_prepared(&prep, radius, dir, &params.nlls, None);
     }
-    check_points(Primitive::Cylinder, pts, &params.thresholds)?;
-    let start = init::cylinder_start(pts, seed.unwrap_or(DEFAULT_SEED))?;
-    run(pts, params, Some(&start))
+    // Preserve INIT's default rank_tol check when caller passes a looser custom rank_tol.
+    if params.thresholds.rank_tol < DEFAULT_RANK_TOL
+        && rank_by_rule(&prep.deg.shape.singular_values, DEFAULT_RANK_TOL)? < 3
+    {
+        check(Primitive::Cylinder, &prep.c, &Thresholds::default())?;
+    }
+    let start = crate::init::cylinder_start_prepared(pts, &prep, seed.unwrap_or(DEFAULT_SEED))?;
+    run_prepared(&prep, radius, None, &params.nlls, Some(&start))
 }
 
 /// The cylinder fit from a caller-supplied start (the command's `StartSpec` override; its
@@ -489,13 +1719,20 @@ pub fn fit_cylinder_from(
     params: &FitParams,
     start: &AxialStart,
 ) -> Result<CylinderFit, FitError> {
-    let (_, dir) = constraints(pts, params)?;
-    run(pts, params, if dir.is_some() { None } else { Some(start) })
+    let (radius, dir) = constraints(pts, params)?;
+    let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
+    run_prepared(&prep, radius, dir, &params.nlls, if dir.is_some() { None } else { Some(start) })
 }
 
-fn run(pts: &PointsView<'_>, params: &FitParams, start: Option<&AxialStart>) -> Result<CylinderFit, FitError> {
-    let (radius, dir) = constraints(pts, params)?;
-    let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
+fn run_prepared(
+    prep: &PreparedCylinder,
+    radius: Option<f64>,
+    dir: Option<V3>,
+    nlls_cfg: &NllsConfig,
+    start: Option<&AxialStart>,
+) -> Result<CylinderFit, FitError> {
+    let c = &prep.c;
+    let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
     let map = *c.map();
     let layout = Layout {
         dir: dir.is_none(),
@@ -505,12 +1742,14 @@ fn run(pts: &PointsView<'_>, params: &FitParams, start: Option<&AxialStart>) -> 
         },
     };
     let names = layout.names()?;
+    let mut sc = EvalScratch::new();
+    let plane_c = plane_rms_soa(c, soa, prep.deg.shape.axes[2], &mut sc)?;
     // The start frame (scaled) and the multi-start run.
     let (frame_si, outcome, bound_c) = match (dir, start) {
         (Some(fd), _) => {
             let a = normalize_direction(fd)?;
             // INIT's algebraic circle of the projections, in the basis of `a` (rule 3).
-            let (e1, e2, cu, cv, ra) = match init::kasa(&c, a)? {
+            let (e1, e2, cu, cv, ra) = match crate::init::kasa_prepared(prep, a)? {
                 Some((e1, e2, cen, r)) => (e1, e2, cen[0], cen[1], r),
                 None => return Err(FitError::IllConditioned { cond: None }),
             };
@@ -521,36 +1760,57 @@ fn run(pts: &PointsView<'_>, params: &FitParams, start: Option<&AxialStart>) -> 
             let tol = {
                 let mut t = alloc(names.len())?;
                 for _ in 0..names.len() {
-                    t.push(init::AGREEMENT_TOL * rms_len);
+                    t.push(crate::init::AGREEMENT_TOL * rms_len);
                 }
                 t
             };
             let frame_si = AxisFrame { point: map.inverse([0.0; 3])?, axis: a, e1, e2 };
-            let o = mstart::run_listed(&[s0], &tol, |s: &[f64]| solve_start(&c, fr, layout, s, &params.nlls))
+            let o = mstart::run_listed(&[s0], &tol, |s: &[f64]| solve_start(c, soa, fr, layout, s, nlls_cfg, &mut sc))
                 .map_err(ms_error)?;
-            let bound = if layout.radius.is_none() { Some(bound_with_direction(&c, e1, e2)?) } else { None };
+            let bound = if layout.radius.is_none() { Some(bound_with_direction(c, e1, e2)?) } else { None };
             (frame_si, o, bound)
         }
         (None, Some(st)) => {
-            let fr = to_frame(&c, &st.frame)?;
+            let fr = to_frame(c, &st.frame)?;
             let spec = spec_for(&st.spec, layout)?;
-            let o = mstart::run(&spec, |s: &[f64]| solve_start(&c, fr, layout, s, &params.nlls)).map_err(ms_error)?;
-            let bound = if layout.radius.is_none() { Some(plane_rms(&c)?) } else { None };
+            let o = mstart::run(&spec, |s: &[f64]| solve_start(c, soa, fr, layout, s, nlls_cfg, &mut sc))
+                .map_err(ms_error)?;
+            let bound = if layout.radius.is_none() { Some(plane_c) } else { None };
             (st.frame, o, bound)
         }
         (None, None) => return Err(FitError::InvalidParams { field: "start" }),
     };
     let best = &outcome.best;
-    let feature = FittedFeature::Cylinder { p: best.p, d: unit_direction(best.d)?, r: best.r };
+    let best_d = unit_direction(best.d)?;
+    let feature = FittedFeature::Cylinder { p: best.p, d: best_d, r: best.r };
     let feature = map.inverse_feature(&feature)?;
-    let mut res = alloc(c.len())?;
-    for &ri in &best.last.residuals {
-        res.push(map.inverse_length(ri)?);
-    }
-    let mut diag = FitDiagnostics::from_nlls(&best.last);
-    diag.iterations = best.iterations;
+    let (res, cond) = match (&best.residuals, &best.r_fac) {
+        (Some(r_scaled), _) => {
+            let mut res = alloc(c.len())?;
+            for &ri in r_scaled {
+                res.push(map.inverse_length(ri)?);
+            }
+            (res, best.cond)
+        }
+        (None, Some((r_fac, np))) => {
+            let cond = exact_cond_from_cholesky(r_fac, *np)?;
+            let res = final_residuals_metres(soa, best.p, best_d, best.r, c)?;
+            (res, cond)
+        }
+        (None, None) => {
+            let res = final_residuals_metres(soa, best.p, best_d, best.r, c)?;
+            (res, best.cond)
+        }
+    };
+    let diag = FitDiagnostics {
+        grad_norm: best.grad_norm,
+        rank: best.rank,
+        cond,
+        iterations: best.iterations,
+        stop: best.stop,
+    };
     let result = FitResult::assemble(&feature, res, diag, None, id())?;
-    let plane = map.inverse_length(plane_rms(&c)?)?;
+    let plane = map.inverse_length(plane_c)?;
     let ratio = if plane > 0.0 { result.stats.rms / plane } else { f64::INFINITY };
     let bound = match bound_c {
         Some(b) => Some(map.inverse_length(b)?),
@@ -602,18 +1862,29 @@ fn spec_for(s: &StartSpec, layout: Layout) -> Result<StartSpec, FitError> {
 /// One start (SI parameters in the start frame) through rules 5 and 6.
 fn solve_start(
     c: &Centred,
+    soa: Soa<'_>,
     fr: Frame,
     layout: Layout,
     s: &[f64],
     cfg: &NllsConfig,
+    sc: &mut EvalScratch,
 ) -> mstart::SolveResult<Outcome, FitError> {
     let full = layout.full(s).ok_or(FitError::InvalidParams { field: "start" })?;
     let m = c.map();
-    let scaled = [full[0], full[1], m.forward_length(full[2])?, m.forward_length(full[3])?, m.forward_length(full[4])?];
-    let x0 = layout.free(scaled)?;
-    let o = solve_rounds(c.xyz(), fr, layout, x0, cfg)?;
+    let rad_scaled = match layout.radius {
+        Some(r_fixed) => r_fixed,
+        None => m.forward_length(full[4])?,
+    };
+    let scaled = [full[0], full[1], m.forward_length(full[2])?, m.forward_length(full[3])?, rad_scaled];
+    let o = match solve_fast_lm(soa, fr, layout, scaled, cfg, sc)? {
+        Some(o) => o,
+        None => {
+            let x0 = layout.free(scaled)?;
+            solve_rounds(c.xyz(), fr, layout, x0, cfg)?
+        }
+    };
     let si = comparable(&o, &fr, layout, c)?;
-    let cost = o.last.cost;
+    let cost = o.cost;
     Ok((o, cost, si))
 }
 
@@ -638,7 +1909,6 @@ impl Fit for CylinderLs {
 
 #[cfg(test)]
 mod tests {
-    use super::keeps_earlier_round;
     use fid_num::NumError;
     use fid_solv::nlls::{Diagnostics, SolverError, Stage};
 
@@ -652,13 +1922,518 @@ mod tests {
         let limit = SolverError::IterationLimit { last };
         let rank = SolverError::RankDeficient { rank: 3, cond: None, last };
         for e in [&numeric, &non_finite] {
-            assert!(!keeps_earlier_round(e, true), "{e:?}");
+            assert!(!super::keeps_earlier_round(e, true), "{e:?}");
         }
         for e in [&limit, &rank] {
-            assert!(keeps_earlier_round(e, true), "{e:?}");
+            assert!(super::keeps_earlier_round(e, true), "{e:?}");
         }
         for e in [&numeric, &non_finite, &limit, &rank] {
-            assert!(!keeps_earlier_round(e, false), "{e:?}");
+            assert!(!super::keeps_earlier_round(e, false), "{e:?}");
+        }
+    }
+
+    /// Verifies that `solve_fast_lm` agrees with the full Householder-QR `solve_rounds` path on
+    /// well-conditioned cylinders across all four constraint layouts (free, fixed radius, fixed
+    /// axis direction, and both), and returns `Ok(None)` cleanly to trigger QR fallback when
+    /// Gauss-Newton or a tight condition limit is requested.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn fast_lm_matches_qr_and_fails_closed() {
+        let mut pts = Vec::with_capacity(72 * 3);
+        let radius = 0.015_f64;
+        for iz in 0..6 {
+            let z = -0.025 + (iz as f64) * 0.010;
+            for k in 0..12 {
+                let th = (k as f64) * (core::f64::consts::TAU / 12.0);
+                let ripple = if (k + iz) % 2 == 0 { 1e-6 } else { -1e-6 };
+                let r = radius + ripple;
+                pts.push(0.02 + r * fid_num::f::cos(th).unwrap());
+                pts.push(-0.01 + r * fid_num::f::sin(th).unwrap());
+                pts.push(z);
+            }
+        }
+        let view = crate::contract::PointsView::new(&pts, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&view, &crate::contract::Thresholds::default()).unwrap();
+        let start = crate::init::cylinder_start_prepared(&view, &prep, 7).unwrap();
+        let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+        let fr = super::to_frame(&prep.c, &start.frame).unwrap();
+        let m = prep.c.map();
+        let rad_scaled = m.forward_length(start.spec.primary[4]).unwrap();
+        let scaled_start = [0.08, -0.06, 0.01, -0.01, rad_scaled];
+        let cfg = fid_solv::nlls::NllsConfig::default();
+        let mut sc = super::EvalScratch::new();
+
+        for layout in [
+            super::Layout { dir: true, radius: None },
+            super::Layout { dir: true, radius: Some(rad_scaled) },
+            super::Layout { dir: false, radius: None },
+            super::Layout { dir: false, radius: Some(rad_scaled) },
+        ] {
+            let x0 = layout.free(scaled_start).unwrap();
+            let qr = super::solve_rounds(prep.c.xyz(), fr, layout, x0, &cfg).unwrap();
+            let fast_opt = super::solve_fast_lm(soa, fr, layout, scaled_start, &cfg, &mut sc).unwrap();
+            assert!(fast_opt.is_some(), "well-conditioned cylinder should converge on fast LM path");
+            let fast = fast_opt.unwrap();
+            assert!((fast.r - qr.r).abs() < 1e-11, "radius mismatch for {layout:?}");
+            let dot = (fast.d[0] * qr.d[0] + fast.d[1] * qr.d[1] + fast.d[2] * qr.d[2]).abs();
+            assert!((1.0 - dot).abs() < 1e-12, "axis mismatch for {layout:?}");
+            let dp = [fast.p[0] - qr.p[0], fast.p[1] - qr.p[1], fast.p[2] - qr.p[2]];
+            let p_err = fid_num::f::sqrt(dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]).unwrap();
+            assert!(p_err < 1e-11, "point mismatch {p_err:e} for {layout:?}");
+        }
+
+        let mut gn_cfg = cfg;
+        gn_cfg.method = fid_solv::nlls::Method::GaussNewton;
+        assert!(super::solve_fast_lm(
+            soa,
+            fr,
+            super::Layout { dir: true, radius: None },
+            scaled_start,
+            &gn_cfg,
+            &mut sc
+        )
+        .unwrap()
+        .is_none());
+
+        let mut tight_cfg = cfg;
+        tight_cfg.cond_limit = 0.5;
+        assert!(super::solve_fast_lm(
+            soa,
+            fr,
+            super::Layout { dir: true, radius: None },
+            scaled_start,
+            &tight_cfg,
+            &mut sc
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    /// Regression test: exact zero-noise tilted cylinders (where `zn <= 1e-14` while
+    /// `1e-6 < lambda <= 1e-4` and `gmax > 1e-8 * rnorm`) must terminate promptly without looping
+    /// between an unaccepted noise-floor stop and `need_polish`, and recover exact geometry.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn fast_lm_terminates_on_exact_zero_noise_cylinder() {
+        let axis_raw = [0.3_f64, -0.4, 0.8660254037844386];
+        let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
+            .unwrap();
+        let d = [axis_raw[0] / norm, axis_raw[1] / norm, axis_raw[2] / norm];
+        let (e1, e2) = crate::init::basis_fast(d).unwrap();
+        let p0 = [0.12_f64, -0.07, 0.04];
+        let radius = 0.0125_f64;
+
+        let mut pts = Vec::with_capacity(60 * 3);
+        for iz in 0..5 {
+            let t = -0.02 + (iz as f64) * 0.01;
+            for k in 0..12 {
+                let th = (k as f64) * (core::f64::consts::TAU / 12.0);
+                let ct = fid_num::f::cos(th).unwrap();
+                let st = fid_num::f::sin(th).unwrap();
+                for c in 0..3 {
+                    pts.push(p0[c] + t * d[c] + radius * (ct * e1[c] + st * e2[c]));
+                }
+            }
+        }
+        let view = crate::contract::PointsView::new(&pts, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&view, &crate::contract::Thresholds::default()).unwrap();
+        let start = crate::init::cylinder_start_prepared(&view, &prep, 0).unwrap();
+        let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+        let fr = super::to_frame(&prep.c, &start.frame).unwrap();
+        let m = prep.c.map();
+        let rad_scaled = m.forward_length(start.spec.primary[4]).unwrap();
+        let scaled_start = [0.0, 0.0, 0.0, 0.0, rad_scaled];
+        let mut sc = super::EvalScratch::new();
+
+        for tau in [1e-3, 1e-4, 1e-5, 1e-6] {
+            let cfg = fid_solv::nlls::NllsConfig { lm_tau: tau, ..fid_solv::nlls::NllsConfig::default() };
+            let fast =
+                super::solve_fast_lm(soa, fr, super::Layout { dir: true, radius: None }, scaled_start, &cfg, &mut sc)
+                    .unwrap()
+                    .unwrap();
+            let r_si = m.inverse_length(fast.r).unwrap();
+            assert!((r_si - radius).abs() < 1e-13, "tau={tau:e} r_err={:e}", (r_si - radius).abs());
+            let dot = (fast.d[0] * d[0] + fast.d[1] * d[1] + fast.d[2] * d[2]).abs();
+            assert!((1.0 - dot).abs() < 1e-13, "tau={tau:e} axis_dot={dot}");
+        }
+
+        let fit =
+            super::fit_cylinder(&view, &crate::contract::FitParams::new(crate::contract::Method::LeastSquares), None)
+                .unwrap();
+        if let crate::contract::FittedFeature::Cylinder { d: axis, r: fit_r, .. } = fit.result.feature {
+            assert!((fit_r - radius).abs() < 1e-13);
+            let dot = (axis[0] * d[0] + axis[1] * d[1] + axis[2] * d[2]).abs();
+            assert!((1.0 - dot).abs() < 1e-13);
+        } else {
+            assert!(matches!(fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+        }
+    }
+
+    /// Regression test (Defect 1): Shamanskii chord reuse must never bypass `cfg.cond_limit` or
+    /// report a stale `diagnostics.cond` from an earlier iterate.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn fast_lm_refreshes_cond_after_chord_and_enforces_cond_limit() {
+        let next_unit = |state: &mut u64| -> f64 {
+            *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let u = ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            2.0 * u - 1.0
+        };
+
+        let axis_raw = [0.3_f64, -0.4, 0.8660254037844386];
+        let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
+            .unwrap();
+        let d = [axis_raw[0] / norm, axis_raw[1] / norm, axis_raw[2] / norm];
+        let (e1, e2) = crate::init::basis_fast(d).unwrap();
+
+        // Helper: exact final-iterate scaled Cholesky condition number (sign-invariant across +-d).
+        let exact_final_cond =
+            |prep: &crate::init::PreparedCylinder, p_si: [f64; 3], d_si: [f64; 3], r_si: f64| -> (f64, f64) {
+                let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+                let layout = super::Layout { dir: true, radius: None };
+                let mut sc = super::EvalScratch::new();
+                let p_c = prep.c.map().forward(p_si).unwrap();
+                let r_c = prep.c.map().forward_length(r_si).unwrap();
+                let mut eval_for = |dir: [f64; 3]| -> f64 {
+                    let s = p_c[0] * dir[0] + p_c[1] * dir[1] + p_c[2] * dir[2];
+                    let foot = [p_c[0] - s * dir[0], p_c[1] - s * dir[1], p_c[2] - s * dir[2]];
+                    let (b1, b2) = crate::init::basis_fast(dir).unwrap();
+                    let geom = super::CylGeom { p: foot, d: dir, e1: b1, e2: b2, rad: r_c };
+                    let ne = super::eval_normal_eq(soa, geom, layout, &mut sc).unwrap().unwrap();
+                    let mut inv = [0.0_f64; 5];
+                    for j in 0..5 {
+                        inv[j] = 1.0 / fid_num::f::sqrt(ne.h[j][j]).unwrap();
+                    }
+                    let mut hs = [[0.0_f64; 5]; 5];
+                    for i in 0..5 {
+                        hs[i][i] = 1.0;
+                        for j in (i + 1)..5 {
+                            hs[i][j] = ne.h[i][j] * (inv[i] * inv[j]);
+                        }
+                    }
+                    let r_fac = super::chol_upper(&hs, 5).unwrap();
+                    super::exact_cond_from_cholesky(&r_fac, 5).unwrap()
+                };
+                (eval_for(d_si), eval_for([-d_si[0], -d_si[1], -d_si[2]]))
+            };
+
+        // Part A: 95-degree partial-arc cylinder where `cond` grows across iterations.
+        let radius = 0.025_f64;
+        let arc = 95.0 * core::f64::consts::PI / 180.0;
+        let mut rng = 42_u64;
+        let mut arc_pts = Vec::with_capacity(120 * 3);
+        for iz in 0..6 {
+            let t = -0.025 + (iz as f64) * 0.01;
+            for k in 0..20 {
+                let th = (k as f64) * (arc / 19.0);
+                let ct = fid_num::f::cos(th).unwrap();
+                let st = fid_num::f::sin(th).unwrap();
+                let r = radius + 1e-4 * next_unit(&mut rng);
+                for c in 0..3 {
+                    arc_pts.push(t * d[c] + r * (ct * e1[c] + st * e2[c]));
+                }
+            }
+        }
+        let arc_view = crate::contract::PointsView::new(&arc_pts, None).unwrap();
+        let arc_prep = crate::init::prepare_cylinder_cloud(&arc_view, &crate::contract::Thresholds::default()).unwrap();
+        let mut arc_start = crate::init::cylinder_start_prepared(&arc_view, &arc_prep, 0).unwrap();
+        arc_start.spec.primary = vec![0.0, 0.0, 0.015, 0.005, 0.017];
+        arc_start.spec.count = 1;
+
+        let mut loose_params = crate::contract::FitParams::new(crate::contract::Method::LeastSquares);
+        loose_params.nlls.tol_step = 0.5;
+        loose_params.nlls.lm_tau = 1e-5;
+        let ok_fit = super::fit_cylinder_from(&arc_view, &loose_params, &arc_start).unwrap();
+        let crate::contract::FittedFeature::Cylinder { p: p_ok, d: d_ok, r: r_ok } = ok_fit.result.feature else {
+            assert!(matches!(ok_fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            return;
+        };
+        let (c_pos, c_neg) = exact_final_cond(&arc_prep, p_ok, d_ok, r_ok);
+        let e_pos = (ok_fit.result.diagnostics.cond - c_pos).abs() / c_pos;
+        let e_neg = (ok_fit.result.diagnostics.cond - c_neg).abs() / c_neg;
+        let rel_err = if e_pos < e_neg { e_pos } else { e_neg };
+        assert!(rel_err < 1e-12, "partial-arc diagnostics.cond stale: rel_err={rel_err:e}");
+
+        // Exact challenger reproducer (`cond_limit = 13.6582` with loose `tol_step = 0.5`) must
+        // fail closed out of `solve_fast_lm` and return `Err` from `fit_cylinder_from`.
+        let true_cond = if c_pos < c_neg { c_pos } else { c_neg };
+        let mut challenger_params = loose_params.clone();
+        challenger_params.nlls.cond_limit = 13.6582;
+        assert!(
+            super::fit_cylinder_from(&arc_view, &challenger_params, &arc_start).is_err(),
+            "cfg.cond_limit=13.6582 was bypassed when true_cond={true_cond}"
+        );
+
+        // Under default `tol_step`, setting `cond_limit` 2% below true final condition must also
+        // reject both `solve_fast_lm` (`Ok(None)`) and `fit_cylinder_from` (`Err`).
+        let mut default_tight = crate::contract::FitParams::new(crate::contract::Method::LeastSquares);
+        default_tight.nlls.cond_limit = true_cond * 0.98;
+        let arc_soa = super::Soa { x: &arc_prep.qx, y: &arc_prep.qy, z: &arc_prep.qz };
+        let arc_fr = super::to_frame(&arc_prep.c, &arc_start.frame).unwrap();
+        let am = arc_prep.c.map();
+        let arc_scaled = [
+            arc_start.spec.primary[0],
+            arc_start.spec.primary[1],
+            am.forward_length(arc_start.spec.primary[2]).unwrap(),
+            am.forward_length(arc_start.spec.primary[3]).unwrap(),
+            am.forward_length(arc_start.spec.primary[4]).unwrap(),
+        ];
+        let mut arc_sc = super::EvalScratch::new();
+        assert!(
+            super::solve_fast_lm(
+                arc_soa,
+                arc_fr,
+                super::Layout { dir: true, radius: None },
+                arc_scaled,
+                &default_tight.nlls,
+                &mut arc_sc
+            )
+            .unwrap()
+            .is_none(),
+            "solve_fast_lm bypassed cond_limit={}",
+            default_tight.nlls.cond_limit
+        );
+        assert!(
+            super::fit_cylinder_from(&arc_view, &default_tight, &arc_start).is_err(),
+            "fit_cylinder_from bypassed cond_limit={} when true_cond={true_cond}",
+            default_tight.nlls.cond_limit
+        );
+
+        // Part B: default-config noisy 360-deg bore must report exact final cond within < 1e-12.
+        let mut full_pts = Vec::with_capacity(192 * 3);
+        let mut rng2 = 95_u64;
+        for iz in 0..6 {
+            let t = -0.025 + (iz as f64) * 0.01;
+            for k in 0..32 {
+                let th = (k as f64) * (core::f64::consts::TAU / 32.0);
+                let ct = fid_num::f::cos(th).unwrap();
+                let st = fid_num::f::sin(th).unwrap();
+                let r = radius + 1.7e-4 * radius * next_unit(&mut rng2);
+                for c in 0..3 {
+                    full_pts.push(t * d[c] + r * (ct * e1[c] + st * e2[c]));
+                }
+            }
+        }
+        let full_view = crate::contract::PointsView::new(&full_pts, None).unwrap();
+        let full_prep =
+            crate::init::prepare_cylinder_cloud(&full_view, &crate::contract::Thresholds::default()).unwrap();
+        let full_fit = super::fit_cylinder(
+            &full_view,
+            &crate::contract::FitParams::new(crate::contract::Method::LeastSquares),
+            Some(0),
+        )
+        .unwrap();
+        let crate::contract::FittedFeature::Cylinder { p: p_f, d: d_f, r: r_f } = full_fit.result.feature else {
+            assert!(matches!(full_fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            return;
+        };
+        let (fc_pos, fc_neg) = exact_final_cond(&full_prep, p_f, d_f, r_f);
+        let fe_pos = (full_fit.result.diagnostics.cond - fc_pos).abs() / fc_pos;
+        let fe_neg = (full_fit.result.diagnostics.cond - fc_neg).abs() / fc_neg;
+        let f_rel = if fe_pos < fe_neg { fe_pos } else { fe_neg };
+        assert!(f_rel < 1e-12, "default-config diagnostics.cond stale: rel_err={f_rel:e}");
+    }
+
+    /// Regression test (Defect 2): default-config fast LM must polish tiny-noise bores (`100 mm`
+    /// bore with `1 nm` noise) to full stationarity (`gmax / ||r|| <= 1e-8`, `|r_fast - r_qr| <=
+    /// 0.001 pm`) across every multi-start seed instead of exiting prematurely on `StopReason::Step`
+    /// or `StopReason::Cost`, and a loose caller `tol_step` must not stop on overshoot trials.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn fast_lm_polishes_tiny_noise_bore_to_stationarity() {
+        let next_unit = |state: &mut u64| -> f64 {
+            *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let u = ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            2.0 * u - 1.0
+        };
+
+        let axis_raw = [0.3_f64, -0.4, 0.8660254037844386];
+        let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
+            .unwrap();
+        let d = [axis_raw[0] / norm, axis_raw[1] / norm, axis_raw[2] / norm];
+        let (e1, e2) = crate::init::basis_fast(d).unwrap();
+        let radius = 0.1_f64;
+        let mut rng = 10100_u64;
+        let mut pts = Vec::with_capacity(192 * 3);
+        for iz in 0..6 {
+            let t = -0.05 + (iz as f64) * 0.02;
+            for k in 0..32 {
+                let th = (k as f64) * (core::f64::consts::TAU / 32.0);
+                let ct = fid_num::f::cos(th).unwrap();
+                let st = fid_num::f::sin(th).unwrap();
+                let r = radius + 1e-9 * next_unit(&mut rng);
+                for c in 0..3 {
+                    pts.push(t * d[c] + r * (ct * e1[c] + st * e2[c]));
+                }
+            }
+        }
+        let view = crate::contract::PointsView::new(&pts, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&view, &crate::contract::Thresholds::default()).unwrap();
+
+        let default_params = crate::contract::FitParams::new(crate::contract::Method::LeastSquares);
+        let fast_fit = super::fit_cylinder(&view, &default_params, Some(0)).unwrap();
+
+        let mut qr_params = default_params.clone();
+        qr_params.nlls.method = fid_solv::nlls::Method::GaussNewton;
+        let qr_fit = super::fit_cylinder(&view, &qr_params, Some(0)).unwrap();
+
+        let crate::contract::FittedFeature::Cylinder { p: p_fast, d: d_fast, r: r_fast } = fast_fit.result.feature
+        else {
+            assert!(matches!(fast_fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            return;
+        };
+        let crate::contract::FittedFeature::Cylinder { r: r_qr, .. } = qr_fit.result.feature else {
+            assert!(matches!(qr_fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            return;
+        };
+        let dr = (r_fast - r_qr).abs();
+        assert!(dr <= 1e-15, "tiny-noise bore |r_fast - r_qr| = {dr:e} m (> 0.001 pm)");
+
+        // Verify exact scaled gradient stationarity gmax / ||r|| <= 1e-8 on the returned bore
+        // AND on every individual start (including start[7] which previously stalled).
+        let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+        let mut sc = super::EvalScratch::new();
+        let eval_gmax_ratio = |p_si: [f64; 3], d_si: [f64; 3], r_si: f64, scratch: &mut super::EvalScratch| -> f64 {
+            let p_c = prep.c.map().forward(p_si).unwrap();
+            let r_c = prep.c.map().forward_length(r_si).unwrap();
+            let s = p_c[0] * d_si[0] + p_c[1] * d_si[1] + p_c[2] * d_si[2];
+            let foot = [p_c[0] - s * d_si[0], p_c[1] - s * d_si[1], p_c[2] - s * d_si[2]];
+            let (b1, b2) = crate::init::basis_fast(d_si).unwrap();
+            let geom = super::CylGeom { p: foot, d: d_si, e1: b1, e2: b2, rad: r_c };
+            let ne =
+                super::eval_normal_eq(soa, geom, super::Layout { dir: true, radius: None }, scratch).unwrap().unwrap();
+            let rnorm = fid_num::f::sqrt(ne.cost).unwrap();
+            let mut gmax = 0.0_f64;
+            for j in 0..5 {
+                let gj = (ne.g[j] / fid_num::f::sqrt(ne.h[j][j]).unwrap()).abs();
+                if gj > gmax {
+                    gmax = gj;
+                }
+            }
+            gmax / rnorm
+        };
+        let fast_ratio = eval_gmax_ratio(p_fast, d_fast, r_fast, &mut sc);
+        assert!(fast_ratio <= 1e-8, "non-stationary tiny-noise bore: fast_ratio={fast_ratio:e}");
+
+        let start = crate::init::cylinder_start_prepared(&view, &prep, 0).unwrap();
+        let fr = super::to_frame(&prep.c, &start.frame).unwrap();
+        let layout = super::Layout { dir: true, radius: None };
+        let m = prep.c.map();
+        for (idx, s) in fast_fit.starts.iter().enumerate() {
+            let scaled = [
+                s[0],
+                s[1],
+                m.forward_length(s[2]).unwrap(),
+                m.forward_length(s[3]).unwrap(),
+                m.forward_length(s[4]).unwrap(),
+            ];
+            let flm = super::solve_fast_lm(soa, fr, layout, scaled, &default_params.nlls, &mut sc).unwrap().unwrap();
+            let r_si = m.inverse_length(flm.r).unwrap();
+            assert!((r_si - r_qr).abs() <= 1e-15, "start[{idx}] |r - r_qr| = {:e}", (r_si - r_qr).abs());
+            let p_si = m.inverse(flm.p).unwrap();
+            let ratio_i = eval_gmax_ratio(p_si, flm.d, r_si, &mut sc);
+            // Half-ULP quantization floor at r = 0.1 m, sigma = 1 nm, n = 192 is ~1.26e-8.
+            assert!(ratio_i <= 2e-8, "start[{idx}] non-stationary: gmax/rnorm={ratio_i:e}");
+        }
+
+        // Also check loose tol_step = 0.5 does not halt prematurely on an unaccepted overshoot trial.
+        let mut loose_params = default_params;
+        loose_params.nlls.tol_step = 0.5;
+        let loose_fit = super::fit_cylinder(&view, &loose_params, Some(0)).unwrap();
+        let crate::contract::FittedFeature::Cylinder { r: r_loose, .. } = loose_fit.result.feature else {
+            assert!(matches!(loose_fit.result.feature, crate::contract::FittedFeature::Cylinder { .. }));
+            return;
+        };
+        assert!((r_loose - r_qr).abs() <= 1e-15, "loose tol_step degraded radius by {:e}", (r_loose - r_qr).abs());
+    }
+
+    /// Regression test (Defect 3): realistic noisy CMM bores (`seed_09` parameters) must converge
+    /// cleanly inside `solve_fast_lm` across all multi-start seeds with zero 64-trial `lam=1e200`
+    /// bailouts to Householder QR.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn fast_lm_handles_noisy_cmm_bore_without_qr_bailout() {
+        let next_unit = |state: &mut u64| -> f64 {
+            *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = *state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let u = ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            2.0 * u - 1.0
+        };
+
+        let axis_raw = [-0.548_f64, 0.532, 0.646];
+        let norm = fid_num::f::sqrt(axis_raw[0] * axis_raw[0] + axis_raw[1] * axis_raw[1] + axis_raw[2] * axis_raw[2])
+            .unwrap();
+        let d = [axis_raw[0] / norm, axis_raw[1] / norm, axis_raw[2] / norm];
+        let (e1, e2) = crate::init::basis_fast(d).unwrap();
+        let radius = 0.0891_f64;
+        let hl = 0.43_f64;
+        let noise_amp = 9.8e-6_f64;
+        let mut rng = 0xF009_u64;
+        let mut pts = Vec::with_capacity(2000 * 3);
+        for i in 0..2000 {
+            let t = -hl + (2.0 * hl) * ((i as f64) / 1999.0);
+            let th = (i as f64) * 2.399_963_229_728_653;
+            let ct = fid_num::f::cos(th).unwrap();
+            let st = fid_num::f::sin(th).unwrap();
+            let r = radius + noise_amp * next_unit(&mut rng);
+            for c in 0..3 {
+                pts.push(0.15 * e1[c] - 0.09 * e2[c] + t * d[c] + r * (ct * e1[c] + st * e2[c]));
+            }
+        }
+        let view = crate::contract::PointsView::new(&pts, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&view, &crate::contract::Thresholds::default()).unwrap();
+        let start = crate::init::cylinder_start_prepared(&view, &prep, 42).unwrap();
+        let soa = super::Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+        let fr = super::to_frame(&prep.c, &start.frame).unwrap();
+        let layout = super::Layout { dir: true, radius: None };
+        let cfg = fid_solv::nlls::NllsConfig::default();
+        let mut sc = super::EvalScratch::new();
+
+        // Direct sub-ULP identity step invariant in `step_and_reanchor`.
+        let g0 = super::CylGeom {
+            p: fr.p0,
+            d: fr.a,
+            e1: fr.e1,
+            e2: fr.e2,
+            rad: prep.c.map().forward_length(start.spec.primary[4]).unwrap(),
+        };
+        let (gt, _) =
+            super::step_and_reanchor(g0, &[1e-210, -1e-210, 1e-210, -1e-210, 1e-210], layout).unwrap().unwrap();
+        assert!(super::geom_same_bits(g0, gt), "sub-ULP step must preserve bit-identical CylGeom");
+
+        // All 8 multi-start candidates (generated via `mstart::run`) must succeed on `solve_fast_lm`.
+        let fit = super::fit_cylinder(
+            &view,
+            &crate::contract::FitParams::new(crate::contract::Method::LeastSquares),
+            Some(42),
+        )
+        .unwrap();
+        assert_eq!(fit.starts.len(), 8);
+        let m = prep.c.map();
+        for (idx, s) in fit.starts.iter().enumerate() {
+            let scaled = [
+                s[0],
+                s[1],
+                m.forward_length(s[2]).unwrap(),
+                m.forward_length(s[3]).unwrap(),
+                m.forward_length(s[4]).unwrap(),
+            ];
+            let fast = super::solve_fast_lm(soa, fr, layout, scaled, &cfg, &mut sc).unwrap();
+            assert!(fast.is_some(), "seed_09 start[{idx}] bailed out of solve_fast_lm to QR fallback");
+            let o = fast.unwrap();
+            let r_si = m.inverse_length(o.r).unwrap();
+            assert!((r_si - radius).abs() < 1e-5, "seed_09 start[{idx}] bad radius {r_si}");
         }
     }
 }

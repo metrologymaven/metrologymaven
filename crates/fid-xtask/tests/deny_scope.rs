@@ -1,4 +1,5 @@
-//! D-044: the `cargo deny` advisory exceptions for the egui UI spike stay scoped and dated.
+//! D-057: the `cargo deny` advisory exception for the GPUI spike stays scoped and dated
+//! (D-044 egui/zbus exceptions retired after `VIZ.SHELL.SPKGPUI` passed).
 //!
 //! `real_workspace_*` checks this repository's `deny.toml` against its resolved graph (all
 //! targets, all features) and today's date; the other tests pin each rule on hand-built
@@ -7,7 +8,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_xtask::deny_scope::{
-    check, effective_today, expiry, parse_ignores, Date, EXCEPTIONS, LATEST_EXPIRY, SCOPED_ROOT,
+    check, check_with, effective_today, expiry, parse_ignores, Date, Exception, ALLOWED_ROOTS, EXCEPTIONS,
+    LATEST_EXPIRY,
 };
 use fid_xtask::Graph;
 use std::path::{Path, PathBuf};
@@ -32,16 +34,18 @@ fn real_workspace_exceptions_are_scoped_and_unexpired() {
     let deny = std::fs::read_to_string(root().join("deny.toml")).unwrap();
     let g = Graph::load_all_targets(&root(), true).unwrap();
     let findings = check(&deny, &g, today()).unwrap();
-    assert!(findings.is_empty(), "deny.toml exceptions (D-044) no longer hold:\n{}", findings.join("\n"));
+    assert!(findings.is_empty(), "deny.toml exceptions (D-057) no longer hold:\n{}", findings.join("\n"));
 }
 
 #[test]
 fn real_deny_toml_ignores_exactly_the_listed_advisories() {
     let deny = std::fs::read_to_string(root().join("deny.toml")).unwrap();
-    let ids: Vec<String> = parse_ignores(&deny).unwrap().into_iter().map(|i| i.id).collect();
-    let want: Vec<String> = EXCEPTIONS.iter().map(|(id, _, _)| id.to_string()).collect();
+    let ignores = parse_ignores(&deny).unwrap();
+    let ids: Vec<String> = ignores.iter().map(|i| i.id.clone()).collect();
+    let want: Vec<String> = EXCEPTIONS.iter().map(|ex| ex.id.to_string()).collect();
+    assert_eq!(ids, ["RUSTSEC-2026-0192"]);
     assert_eq!(ids, want);
-    for ig in parse_ignores(&deny).unwrap() {
+    for ig in &ignores {
         assert_eq!(expiry(ig.reason.as_deref().unwrap()), Some(LATEST_EXPIRY), "{}", ig.id);
     }
 }
@@ -82,38 +86,38 @@ fn metadata(pkgs: &[(&str, &str)], members: &[&str], edges: &[(&str, &str, &str)
 
 const PKGS: &[(&str, &str)] = &[
     ("fid-spike-ui", "0.0.1"),
+    ("fid-spike-gpui", "0.0.1"),
     ("fid-hal-idl", "0.0.1"),
     ("fid-cli", "0.0.1"),
-    ("egui", "0.33.3"),
-    ("egui-winit", "0.33.3"),
-    ("epaint", "0.33.3"),
+    ("gpui-fast", "0.1.20"),
+    ("accesskit", "0.24.1"),
+    ("jiff", "1.1.0"),
     ("ttf-parser", "0.25.1"),
-    ("accesskit_unix", "0.17.2"),
-    ("zbus", "5.19.0"),
-    ("zbus_names", "4.3.5"),
-    ("zvariant", "5.15.1"),
-    ("zvariant_derive", "5.15.1"),
 ];
-const MEMBERS: &[&str] = &["fid-spike-ui", "fid-hal-idl", "fid-cli"];
+const MEMBERS: &[&str] = &["fid-spike-ui", "fid-spike-gpui", "fid-hal-idl", "fid-cli"];
 const EDGES: &[(&str, &str, &str)] = &[
     ("fid-spike-ui", "fid-hal-idl", "normal"),
-    ("fid-spike-ui", "egui", "dev"),
-    ("fid-spike-ui", "egui-winit", "dev"),
+    ("fid-spike-gpui", "fid-hal-idl", "normal"),
+    ("fid-spike-gpui", "gpui-fast", "normal"),
     ("fid-cli", "fid-hal-idl", "normal"),
-    ("egui", "epaint", "normal"),
-    ("epaint", "ttf-parser", "normal"),
-    ("egui-winit", "egui", "normal"),
-    ("egui-winit", "accesskit_unix", "normal"),
-    ("accesskit_unix", "zbus", "normal"),
-    ("zbus", "zbus_names", "normal"),
-    ("zbus", "zvariant", "normal"),
-    ("zbus_names", "zvariant", "normal"),
-    ("zvariant", "zvariant_derive", "build"),
+    ("gpui-fast", "ttf-parser", "normal"),
+    ("gpui-fast", "accesskit", "normal"),
+    ("gpui-fast", "jiff", "normal"),
 ];
 
 fn entry(id: &str, crate_name: &str, expires: &str) -> String {
     format!(
-        "    {{ id = \"{id}\", reason = \"{crate_name}: only via fid-spike-ui -> egui; unmaintained, not a vulnerability. D-044: expires {expires} or the egui >= 0.34 upgrade.\" }},\n"
+        "    {{ id = \"{id}\", reason = \"{crate_name}: only via fid-spike-gpui -> gpui-fast; unmaintained, not a vulnerability. D-057: expires {expires}.\" }},\n"
+    )
+}
+
+fn entry_for(ex: &Exception, expires: &str) -> String {
+    let crate_name = ex.crates[0];
+    let paths: Vec<String> = ex.scopes.iter().map(|(root, via)| format!("{root} -> {via}")).collect();
+    format!(
+        "    {{ id = \"{}\", reason = \"{crate_name}: only via {}; unmaintained, not a vulnerability. D-057: expires {expires}.\" }},\n",
+        ex.id,
+        paths.join(" or "),
     )
 }
 
@@ -121,15 +125,23 @@ fn entry(id: &str, crate_name: &str, expires: &str) -> String {
 const HEAD: &str = "[graph]\nall-features = true\n\n[advisories]\nversion = 2\nyanked = \"deny\"\n";
 
 fn deny(expires: &str) -> String {
+    deny_for(EXCEPTIONS, expires)
+}
+
+fn deny_for(exceptions: &[Exception], expires: &str) -> String {
     let mut s = format!("{HEAD}ignore = [\n");
-    for (id, crates, _) in EXCEPTIONS {
-        s += &entry(id, crates[0], expires);
+    for ex in exceptions {
+        s += &entry_for(ex, expires);
     }
     s + "]\n"
 }
 
 fn graph(pkgs: &[(&str, &str)], edges: &[(&str, &str, &str)]) -> Graph {
-    Graph::from_metadata(&metadata(pkgs, MEMBERS, edges)).unwrap()
+    graph_with(pkgs, MEMBERS, edges)
+}
+
+fn graph_with(pkgs: &[(&str, &str)], members: &[&str], edges: &[(&str, &str, &str)]) -> Graph {
+    Graph::from_metadata(&metadata(pkgs, members, edges)).unwrap()
 }
 
 const DAY: Date = Date { y: 2026, m: 11, d: 19 };
@@ -144,17 +156,15 @@ fn clean_graph_has_no_findings() {
 #[test]
 fn another_workspace_crate_reaching_an_advisory_crate_fails() {
     let mut edges = EDGES.to_vec();
-    edges.push(("fid-hal-idl", "zbus", "normal"));
+    edges.push(("fid-hal-idl", "ttf-parser", "normal"));
     let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
     assert_eq!(
         got,
         [
-            // The spike reaches fid-hal-idl too, so its path now also skips accesskit_unix.
-            "RUSTSEC-2026-0370: bypass_path fid-spike-ui -> fid-hal-idl -> zbus -> zvariant (must go through accesskit_unix)",
-            "RUSTSEC-2026-0371: bypass_path fid-spike-ui -> fid-hal-idl -> zbus -> zbus_names (must go through accesskit_unix)",
-            "RUSTSEC-2026-0372: bypass_path fid-spike-ui -> fid-hal-idl -> zbus -> zvariant -> zvariant_derive (must go through accesskit_unix)",
-            "fid-cli: escaped_scope fid-cli -> fid-hal-idl -> zbus -> zbus_names",
-            "fid-hal-idl: escaped_scope fid-hal-idl -> zbus -> zbus_names",
+            "RUSTSEC-2026-0192: bypass_path fid-spike-gpui -> fid-hal-idl -> ttf-parser (must go through gpui-fast)",
+            "fid-cli: escaped_scope fid-cli -> fid-hal-idl -> ttf-parser",
+            "fid-hal-idl: escaped_scope fid-hal-idl -> ttf-parser",
+            "fid-spike-ui: escaped_scope fid-spike-ui -> fid-hal-idl -> ttf-parser",
         ]
     );
 }
@@ -162,21 +172,44 @@ fn another_workspace_crate_reaching_an_advisory_crate_fails() {
 #[test]
 fn dev_and_build_edges_count() {
     let mut edges = EDGES.to_vec();
-    edges.push(("fid-cli", "epaint", "dev"));
+    edges.push(("fid-cli", "gpui-fast", "dev"));
     let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
-    assert_eq!(got, ["fid-cli: escaped_scope fid-cli -> epaint -> ttf-parser"]);
+    assert_eq!(got, ["fid-cli: escaped_scope fid-cli -> gpui-fast -> ttf-parser"]);
+
     let mut edges = EDGES.to_vec();
-    edges.push(("fid-cli", "zvariant_derive", "build"));
+    edges.push(("fid-cli", "ttf-parser", "build"));
     let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
-    assert_eq!(got, ["fid-cli: escaped_scope fid-cli -> zvariant_derive"]);
+    assert_eq!(got, ["fid-cli: escaped_scope fid-cli -> ttf-parser"]);
+
+    let mut edges = EDGES.to_vec();
+    edges.push(("fid-spike-ui", "ttf-parser", "dev"));
+    let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
+    assert_eq!(got, ["fid-spike-ui: escaped_scope fid-spike-ui -> ttf-parser"]);
 }
 
 #[test]
 fn depending_on_the_spike_itself_fails() {
-    let mut edges = EDGES.to_vec();
-    edges.push(("fid-cli", "fid-spike-ui", "dev"));
-    let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
-    assert_eq!(got, ["fid-cli: escaped_scope fid-cli -> fid-spike-ui -> egui -> epaint -> ttf-parser"]);
+    for kind in ["normal", "dev", "build"] {
+        let mut edges = EDGES.to_vec();
+        edges.push(("fid-cli", "fid-spike-gpui", kind));
+        let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
+        assert_eq!(
+            got,
+            ["fid-cli: escaped_scope fid-cli -> fid-spike-gpui -> gpui-fast -> ttf-parser"],
+            "fid-cli edge kind {kind}"
+        );
+    }
+
+    for kind in ["normal", "dev"] {
+        let mut edges = EDGES.to_vec();
+        edges.push(("fid-spike-ui", "fid-spike-gpui", kind));
+        let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
+        assert_eq!(
+            got,
+            ["fid-spike-ui: escaped_scope fid-spike-ui -> fid-spike-gpui -> gpui-fast -> ttf-parser"],
+            "fid-spike-ui edge kind {kind}"
+        );
+    }
 }
 
 #[test]
@@ -184,7 +217,8 @@ fn passed_expiry_fails() {
     let after = Date { y: 2027, m: 3, d: 2 };
     let got = check(&deny("2027-03-01"), &graph(PKGS, EDGES), after).unwrap();
     let want: Vec<String> =
-        EXCEPTIONS.iter().map(|(id, _, _)| format!("{id}: expired on 2027-03-01 (today 2027-03-02)")).collect();
+        EXCEPTIONS.iter().map(|ex| format!("{}: expired on 2027-03-01 (today 2027-03-02)", ex.id)).collect();
+    assert_eq!(got, ["RUSTSEC-2026-0192: expired on 2027-03-01 (today 2027-03-02)"]);
     assert_eq!(got, want);
 }
 
@@ -193,53 +227,101 @@ fn expiry_past_the_limit_fails() {
     let got = check(&deny("2027-03-02"), &graph(PKGS, EDGES), DAY).unwrap();
     let want: Vec<String> = EXCEPTIONS
         .iter()
-        .map(|(id, _, _)| format!("{id}: expired date 2027-03-02 is past the D-044 limit 2027-03-01"))
+        .map(|ex| format!("{}: expired date 2027-03-02 is past the D-044 limit 2027-03-01", ex.id))
         .collect();
+    assert_eq!(got, ["RUSTSEC-2026-0192: expired date 2027-03-02 is past the D-044 limit 2027-03-01"]);
     assert_eq!(got, want);
 }
 
 #[test]
-fn egui_034_ends_every_exception() {
-    let pkgs: Vec<(&str, &str)> = PKGS.iter().map(|&(n, v)| if n == "egui" { (n, "0.34.0") } else { (n, v) }).collect();
-    let got = check(&deny("2027-03-01"), &graph(&pkgs, EDGES), DAY).unwrap();
-    let want: Vec<String> =
-        EXCEPTIONS.iter().map(|(id, _, _)| format!("{id}: egui_upgraded egui >= 0.34 is in the graph")).collect();
-    assert_eq!(got, want);
+fn egui_034_rule_respects_ends_on_egui_upgrade_flag() {
+    let mut pkgs = PKGS.to_vec();
+    pkgs.push(("egui", "0.34.0"));
+    let g = graph(&pkgs, EDGES);
+
+    // Stage 3 `RUSTSEC-2026-0192` has `ends_on_egui_upgrade: false` (no false positive).
+    assert_eq!(check(&deny("2027-03-01"), &g, DAY).unwrap(), Vec::<String>::new());
+
+    // Exceptions opting into `ends_on_egui_upgrade: true` still fail closed on egui >= 0.34.
+    const EGUI_GATED: &[Exception] = &[Exception {
+        id: "RUSTSEC-2026-0192",
+        crates: &["ttf-parser"],
+        scopes: &[("fid-spike-gpui", "gpui-fast")],
+        ends_on_egui_upgrade: true,
+    }];
+    assert_eq!(
+        check_with(&deny_for(EGUI_GATED, "2027-03-01"), &g, DAY, EGUI_GATED).unwrap(),
+        ["RUSTSEC-2026-0192: egui_upgraded egui >= 0.34 is in the graph"]
+    );
 }
 
 #[test]
 fn unlisted_ignore_fails() {
-    let d = deny("2027-03-01").strip_suffix("]\n").unwrap().to_string()
-        + &entry("RUSTSEC-2026-9999", "wgpu", "2027-03-01")
-        + "]\n";
-    let got = check(&d, &graph(PKGS, EDGES), DAY).unwrap();
-    assert_eq!(got, ["RUSTSEC-2026-9999: unlisted_ignore not in fid_xtask::deny_scope::EXCEPTIONS"]);
+    // Unknown advisories, chrono (rejected by D-057), and retired D-044 zbus ignores all fail closed.
+    let cases = [
+        ("RUSTSEC-2026-9999", "wgpu"),
+        ("RUSTSEC-2026-0543", "chrono"),
+        ("RUSTSEC-2026-0370", "zvariant"),
+        ("RUSTSEC-2026-0371", "zbus_names"),
+        ("RUSTSEC-2026-0372", "zvariant_derive"),
+    ];
+    for (id, crate_name) in cases {
+        let d =
+            deny("2027-03-01").strip_suffix("]\n").unwrap().to_string() + &entry(id, crate_name, "2027-03-01") + "]\n";
+        let got = check(&d, &graph(PKGS, EDGES), DAY).unwrap();
+        assert_eq!(got, [format!("{id}: unlisted_ignore not in fid_xtask::deny_scope::EXCEPTIONS")], "{id}");
+    }
 }
 
 #[test]
 fn reasons_must_be_complete() {
     let base = format!("{HEAD}ignore = [\n");
-    let bare = format!("{base}\"RUSTSEC-2026-0192\"]\n");
-    assert_eq!(check(&bare, &graph(PKGS, EDGES), DAY).unwrap(), ["RUSTSEC-2026-0192: bad_reason missing"]);
+    let g = graph(PKGS, EDGES);
 
-    let vague = format!("{base}{{ id = \"RUSTSEC-2026-0192\", reason = \"egui stuff\" }}]\n");
+    let bare = format!("{base}\"RUSTSEC-2026-0192\"]\n");
+    assert_eq!(check(&bare, &g, DAY).unwrap(), ["RUSTSEC-2026-0192: bad_reason missing"]);
+
+    let vague = format!("{base}{{ id = \"RUSTSEC-2026-0192\", reason = \"gpui stuff\" }}]\n");
     assert_eq!(
-        check(&vague, &graph(PKGS, EDGES), DAY).unwrap(),
+        check(&vague, &g, DAY).unwrap(),
         [
+            "RUSTSEC-2026-0192: bad_reason does not name gpui-fast",
             "RUSTSEC-2026-0192: bad_reason does not name ttf-parser",
-            "RUSTSEC-2026-0192: bad_reason lacks \"only via fid-spike-ui\"",
+            "RUSTSEC-2026-0192: bad_reason lacks \"only via fid-spike-gpui\"",
             "RUSTSEC-2026-0192: bad_reason lacks \"unmaintained, not a vulnerability\"",
             "RUSTSEC-2026-0192: bad_reason needs exactly one \"expires YYYY-MM-DD\"",
         ]
     );
 
     let two = format!(
-        "{base}{{ id = \"RUSTSEC-2026-0192\", reason = \"ttf-parser: only via fid-spike-ui; unmaintained, not a vulnerability; expires 2027-01-01, expires 2027-02-01\" }}]\n"
+        "{base}{{ id = \"RUSTSEC-2026-0192\", reason = \"ttf-parser: only via fid-spike-gpui -> gpui-fast; unmaintained, not a vulnerability; expires 2027-01-01, expires 2027-02-01\" }}]\n"
     );
     assert_eq!(
-        check(&two, &graph(PKGS, EDGES), DAY).unwrap(),
+        check(&two, &g, DAY).unwrap(),
         ["RUSTSEC-2026-0192: bad_reason needs exactly one \"expires YYYY-MM-DD\""]
     );
+
+    // Stale Stage 2 dual-root reason must fail closed once Stage 3 narrows to fid-spike-gpui only.
+    let stale_stage2 = format!(
+        "{base}{{ id = \"RUSTSEC-2026-0192\", reason = \"ttf-parser 0.25: only via fid-spike-ui -> egui 0.33 (epaint) or fid-spike-gpui -> gpui-fast 0.1.20; unmaintained, not a vulnerability; expires 2027-03-01\" }}]\n"
+    );
+    assert_eq!(
+        check(&stale_stage2, &g, DAY).unwrap(),
+        ["RUSTSEC-2026-0192: bad_reason lacks \"only via fid-spike-gpui\""]
+    );
+
+    let wrong_root = format!(
+        "{base}{{ id = \"RUSTSEC-2026-0192\", reason = \"ttf-parser: only via fid-spike-ui -> gpui-fast; unmaintained, not a vulnerability; expires 2027-03-01\" }}]\n"
+    );
+    assert_eq!(
+        check(&wrong_root, &g, DAY).unwrap(),
+        ["RUSTSEC-2026-0192: bad_reason lacks \"only via fid-spike-gpui\""]
+    );
+
+    let missing_via = format!(
+        "{base}{{ id = \"RUSTSEC-2026-0192\", reason = \"ttf-parser: only via fid-spike-gpui; unmaintained, not a vulnerability; expires 2027-03-01\" }}]\n"
+    );
+    assert_eq!(check(&missing_via, &g, DAY).unwrap(), ["RUSTSEC-2026-0192: bad_reason does not name gpui-fast"]);
 }
 
 #[test]
@@ -257,11 +339,23 @@ fn malformed_deny_toml_is_an_error() {
     assert!(parse_ignores("[advisories]\nignore = [1]\n").is_err());
     assert!(parse_ignores("[advisories]\nignore = [{ reason = \"x\" }]\n").is_err());
     assert!(parse_ignores("[advisories\n").is_err());
+    assert!(parse_ignores("[advisories]\nignore = []\n").unwrap().is_empty());
 }
 
 #[test]
-fn scoped_root_is_the_spike() {
-    assert_eq!(SCOPED_ROOT, "fid-spike-ui");
+fn allowed_roots_is_only_gpui_spike() {
+    assert_eq!(ALLOWED_ROOTS, ["fid-spike-gpui"]);
+    for ex in EXCEPTIONS {
+        for &(root, _) in ex.scopes {
+            assert!(ALLOWED_ROOTS.contains(&root), "{} root {root} not in ALLOWED_ROOTS", ex.id);
+        }
+    }
+    for &root in ALLOWED_ROOTS {
+        assert!(
+            EXCEPTIONS.iter().any(|ex| ex.scopes.iter().any(|&(r, _)| r == root)),
+            "ALLOWED_ROOTS entry {root} unused in EXCEPTIONS"
+        );
+    }
 }
 
 #[test]
@@ -315,18 +409,212 @@ fn other_relaxations_beside_the_ignores_fail() {
 }
 
 #[test]
-fn spike_paths_must_go_through_the_granted_crate() {
+fn gpui_spike_direct_and_transitive_ttf_parser_fails_bypass_path() {
+    for kind in ["normal", "dev"] {
+        let mut edges = EDGES.to_vec();
+        edges.push(("fid-spike-gpui", "ttf-parser", kind));
+        assert_eq!(
+            check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap(),
+            ["RUSTSEC-2026-0192: bypass_path fid-spike-gpui -> ttf-parser (must go through gpui-fast)"],
+            "edge kind {kind}"
+        );
+    }
+
+    // Transitive bypass through a crate other than gpui-fast also fails.
+    let mut pkgs = PKGS.to_vec();
+    pkgs.push(("ab_glyph", "0.2.29"));
     let mut edges = EDGES.to_vec();
-    edges.push(("egui-winit", "zbus", "normal"));
-    edges.push(("fid-spike-ui", "ttf-parser", "dev"));
-    let got = check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap();
+    edges.push(("fid-spike-gpui", "ab_glyph", "dev"));
+    edges.push(("ab_glyph", "ttf-parser", "normal"));
     assert_eq!(
-        got,
+        check(&deny("2027-03-01"), &graph(&pkgs, &edges), DAY).unwrap(),
+        ["RUSTSEC-2026-0192: bypass_path fid-spike-gpui -> ab_glyph -> ttf-parser (must go through gpui-fast)"]
+    );
+}
+
+#[test]
+fn retired_egui_spike_reaching_ttf_parser_fails_escaped_scope() {
+    let mut edges = EDGES.to_vec();
+    edges.push(("fid-spike-ui", "ttf-parser", "normal"));
+    assert_eq!(
+        check(&deny("2027-03-01"), &graph(PKGS, &edges), DAY).unwrap(),
+        ["fid-spike-ui: escaped_scope fid-spike-ui -> ttf-parser"]
+    );
+
+    // Re-introducing egui dev-dependencies into fid-spike-ui fails escaped_scope.
+    let mut pkgs = PKGS.to_vec();
+    pkgs.extend([("egui", "0.33.3"), ("epaint", "0.33.3")]);
+    let mut edges = EDGES.to_vec();
+    edges.extend([("fid-spike-ui", "egui", "dev"), ("egui", "epaint", "normal"), ("epaint", "ttf-parser", "normal")]);
+    assert_eq!(
+        check(&deny("2027-03-01"), &graph(&pkgs, &edges), DAY).unwrap(),
+        ["fid-spike-ui: escaped_scope fid-spike-ui -> egui -> epaint -> ttf-parser"]
+    );
+
+    // Cross-spike dependency from fid-spike-gpui onto a regressed fid-spike-ui trips both rules.
+    edges.push(("fid-spike-gpui", "fid-spike-ui", "normal"));
+    assert_eq!(
+        check(&deny("2027-03-01"), &graph(&pkgs, &edges), DAY).unwrap(),
         [
-            "RUSTSEC-2026-0192: bypass_path fid-spike-ui -> ttf-parser (must go through epaint)",
-            "RUSTSEC-2026-0370: bypass_path fid-spike-ui -> egui-winit -> zbus -> zvariant (must go through accesskit_unix)",
-            "RUSTSEC-2026-0371: bypass_path fid-spike-ui -> egui-winit -> zbus -> zbus_names (must go through accesskit_unix)",
-            "RUSTSEC-2026-0372: bypass_path fid-spike-ui -> egui-winit -> zbus -> zvariant -> zvariant_derive (must go through accesskit_unix)",
+            "RUSTSEC-2026-0192: bypass_path fid-spike-gpui -> fid-spike-ui -> egui -> epaint -> ttf-parser (must go through gpui-fast)",
+            "fid-spike-ui: escaped_scope fid-spike-ui -> egui -> epaint -> ttf-parser",
         ]
     );
+}
+
+#[test]
+fn single_root_reason_token_boundaries_reject_spoofs() {
+    let g = graph(PKGS, EDGES);
+    let make_0192 =
+        |reason: &str| format!("{HEAD}ignore = [\n    {{ id = \"RUSTSEC-2026-0192\", reason = \"{reason}\" }},\n]\n");
+
+    let cases = [
+        (
+            "owned_ttf_parser: only via fid-spike-gpui -> gpui-fast; unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name ttf-parser",
+        ),
+        (
+            "ttf-parser-extra: only via fid-spike-gpui -> gpui-fast; unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name ttf-parser",
+        ),
+        (
+            "ttf-parser: only via fid-spike-gpui-extra -> gpui-fast; unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason lacks \"only via fid-spike-gpui\"",
+        ),
+        (
+            "ttf-parser: only via fid-spike-gpui -> gpui-fast-fork; unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name gpui-fast",
+        ),
+    ];
+    for (reason, want) in cases {
+        assert_eq!(check(&make_0192(reason), &g, DAY).unwrap(), [want], "{reason}");
+    }
+}
+
+#[test]
+fn custom_multi_exception_scope_groups_isolate_roots() {
+    const MULTI: &[Exception] = &[
+        Exception {
+            id: "RUSTSEC-2026-0192",
+            crates: &["ttf-parser"],
+            scopes: &[("fid-spike-ui", "epaint"), ("fid-spike-gpui", "gpui-fast")],
+            ends_on_egui_upgrade: false,
+        },
+        Exception {
+            id: "RUSTSEC-2026-0370",
+            crates: &["zvariant"],
+            scopes: &[("fid-spike-ui", "accesskit_unix")],
+            ends_on_egui_upgrade: false,
+        },
+    ];
+
+    let mut pkgs = PKGS.to_vec();
+    pkgs.extend([
+        ("egui", "0.33.3"),
+        ("epaint", "0.33.3"),
+        ("accesskit_unix", "0.17.2"),
+        ("oo7", "0.6.0"),
+        ("zbus", "5.19.0"),
+        ("zvariant", "5.15.1"),
+    ]);
+    let mut edges = EDGES.to_vec();
+    edges.extend([
+        ("fid-spike-ui", "egui", "dev"),
+        ("egui", "epaint", "normal"),
+        ("epaint", "ttf-parser", "normal"),
+        ("fid-spike-ui", "accesskit_unix", "dev"),
+        ("accesskit_unix", "zbus", "normal"),
+        ("zbus", "zvariant", "normal"),
+        ("fid-spike-gpui", "oo7", "normal"),
+        ("oo7", "zbus", "normal"),
+    ]);
+
+    let g = graph_with(&pkgs, MEMBERS, &edges);
+    assert_eq!(
+        check_with(&deny_for(MULTI, "2027-03-01"), &g, DAY, MULTI).unwrap(),
+        ["fid-spike-gpui: escaped_scope fid-spike-gpui -> oo7 -> zbus -> zvariant"]
+    );
+}
+
+#[test]
+fn custom_multi_root_reason_empty_tables_and_duplicates() {
+    const MULTI_ROOT: &[Exception] = &[Exception {
+        id: "RUSTSEC-2026-0192",
+        crates: &["ttf-parser"],
+        scopes: &[("fid-spike-ui", "epaint"), ("fid-spike-gpui", "gpui-fast")],
+        ends_on_egui_upgrade: false,
+    }];
+
+    let mut pkgs = PKGS.to_vec();
+    pkgs.extend([("egui", "0.33.3"), ("epaint", "0.33.3")]);
+    let mut edges = EDGES.to_vec();
+    edges.extend([("fid-spike-ui", "egui", "dev"), ("egui", "epaint", "normal"), ("epaint", "ttf-parser", "normal")]);
+    let g = graph(&pkgs, &edges);
+    let make_0192 =
+        |reason: &str| format!("{HEAD}ignore = [\n    {{ id = \"RUSTSEC-2026-0192\", reason = \"{reason}\" }},\n]\n");
+
+    let cases = [
+        (
+            "ttf-parser: only via fid-spike-ui (epaint) or gpui-fast; unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name fid-spike-gpui",
+        ),
+        (
+            "ttf-parser: only via fid-spike-ui (epaint) or fid-spike-gpui; unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name gpui-fast",
+        ),
+        (
+            "ttf-parser: only via epaint or fid-spike-gpui (gpui-fast); unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name fid-spike-ui",
+        ),
+        (
+            "ttf-parser: only via fid-spike-ui or fid-spike-gpui (gpui-fast); unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name epaint",
+        ),
+        (
+            "ttf-parser: fid-spike-ui (epaint) or fid-spike-gpui (gpui-fast); unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason lacks \"only via \"",
+        ),
+        // Substring spoofs with extra crate-identifier characters must fail closed.
+        (
+            "ttf-parser: only via fid-spike-ui (epaint) or fid-spike-gpui-extra (gpui-fast); unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name fid-spike-gpui",
+        ),
+        (
+            "ttf-parser: only via fid-spike-ui (epaint) or fid-spike-gpui (gpui-fast-fork); unmaintained, not a vulnerability; expires 2027-03-01",
+            "RUSTSEC-2026-0192: bad_reason does not name gpui-fast",
+        ),
+    ];
+    for (reason, want) in cases {
+        assert_eq!(check_with(&make_0192(reason), &g, DAY, MULTI_ROOT).unwrap(), [want], "{reason}");
+    }
+
+    // Empty scopes in a custom Exception fail closed on both bad_reason and escaped_scope.
+    const EMPTY_SCOPE: &[Exception] =
+        &[Exception { id: "RUSTSEC-2026-0192", crates: &["ttf-parser"], scopes: &[], ends_on_egui_upgrade: false }];
+    let valid_text = make_0192(
+        "ttf-parser: only via fid-spike-gpui -> gpui-fast; unmaintained, not a vulnerability; expires 2027-03-01",
+    );
+    assert_eq!(
+        check_with(&valid_text, &graph(PKGS, EDGES), DAY, EMPTY_SCOPE).unwrap(),
+        [
+            "RUSTSEC-2026-0192: bad_reason exception has no allowed scopes",
+            "fid-spike-gpui: escaped_scope fid-spike-gpui -> gpui-fast -> ttf-parser",
+        ]
+    );
+
+    // Empty crates in a custom Exception fail closed on bad_reason.
+    const EMPTY_CRATES: &[Exception] = &[Exception {
+        id: "RUSTSEC-2026-0192",
+        crates: &[],
+        scopes: &[("fid-spike-gpui", "gpui-fast")],
+        ends_on_egui_upgrade: false,
+    }];
+    assert_eq!(
+        check_with(&valid_text, &graph(PKGS, EDGES), DAY, EMPTY_CRATES).unwrap(),
+        ["RUSTSEC-2026-0192: bad_reason exception names no crates"]
+    );
+
+    // Duplicate IDs in a custom Exception table fail closed as an error.
+    const DUP_EXC: &[Exception] = &[EXCEPTIONS[0], EXCEPTIONS[0]];
+    assert!(check_with(&valid_text, &graph(PKGS, EDGES), DAY, DUP_EXC).unwrap_err().contains("duplicate"));
 }

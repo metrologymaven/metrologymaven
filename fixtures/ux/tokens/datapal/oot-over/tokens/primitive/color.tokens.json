@@ -18,30 +18,30 @@
       },
       "status-conforms": {
         "dark": {
-          "$value": "#00b5e4"
+          "$value": "#3ceeff"
         },
         "floor": {
-          "$value": "#00637e"
+          "$value": "#004b61"
         },
         "hc": {
           "$value": "#004b61"
         },
         "light": {
-          "$value": "#00637e"
+          "$value": "#004b61"
         }
       },
       "status-indeterminate": {
         "dark": {
-          "$value": "#eadba3"
+          "$value": "#fef7db"
         },
         "floor": {
-          "$value": "#392e00"
+          "$value": "#221d06"
         },
         "hc": {
           "$value": "#221d06"
         },
         "light": {
-          "$value": "#392e00"
+          "$value": "#221d06"
         }
       },
       "status-not-decidable": {
@@ -60,16 +60,16 @@
       },
       "status-not-evaluated": {
         "dark": {
-          "$value": "#f5f7f9"
+          "$value": "#ebf1d1"
         },
         "floor": {
-          "$value": "#1c1d1f"
+          "$value": "#000000"
         },
         "hc": {
           "$value": "#000000"
         },
         "light": {
-          "$value": "#1c1d1f"
+          "$value": "#000000"
         }
       },
       "surface-base": {
@@ -102,16 +102,16 @@
       },
       "text-value-claimed": {
         "dark": {
-          "$value": "#ffc7ed"
+          "$value": "#ffc1fd"
         },
         "floor": {
-          "$value": "#902679"
+          "$value": "#481c3d"
         },
         "hc": {
-          "$value": "#6b225a"
+          "$value": "#481c3d"
         },
         "light": {
-          "$value": "#902679"
+          "$value": "#481c3d"
         }
       },
       "text-value-measured": {
@@ -125,7 +125,7 @@
           "$value": "#000000"
         },
         "light": {
-          "$value": "#2d2f32"
+          "$value": "#1c1d1f"
         }
       }
     }

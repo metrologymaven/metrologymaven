@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/metrologymaven/metrologymaven/schemas/panels-1.json",
+  "title": "Metrology Maven panel catalogue, schema version 1 (VIZ.SHELL.DOCK.HOST, fid.panels v1)",
+  "description": "Build-time catalogue of registered shell and domain panels exported by fid-shell and read by app manifests (ECO.APPS.MANIFEST.SCHEMA). Serialised as RFC 8785 canonical JSON with panels sorted ascending by id and distinct panel IDs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "panels", "version"],
+  "properties": {
+    "format": {
+      "type": "string",
+      "const": "fid.panels"
+    },
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "panels": {
+      "type": "array",
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/panel_entry"
+      }
+    }
+  },
+  "$defs": {
+    "panel_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["crate", "id", "title"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "description": "Stable dotted lowercase panel identifier (REQ-VIZ.SHELL.DOCK.HOST-002)."
+        },
+        "crate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_-]*$",
+          "description": "Owning Cargo crate name."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+          "description": "Title message ID for localisation lookup."
+        }
+      }
+    }
+  }
+}

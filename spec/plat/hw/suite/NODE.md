@@ -16,7 +16,7 @@ uses_artifacts: [ECO.DATA.CAT, CORE.REG.MAN]
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 
 # PLAT.HW.SUITE: Benchmark workloads
@@ -73,3 +73,4 @@ Split by **what a workload drives**: DATA owns the manifest and dataset choice (
 | PLAT.HW.SUITE.DATA | Suite manifest content, pinned datasets and time budget | 001 002 005 | none |
 | PLAT.HW.SUITE.COMPUTE | Load, fit, compare and report workloads | 001 004 | none |
 | PLAT.HW.SUITE.RENDER | Hardware and software render workloads | 001 003 004 | none |
+| PLAT.HW.SUITE.NSTAR | Holistic zero-human North Star benchmark, perceptual readability oracle and ratchet harness (leaf) | 001 004 005 | none |

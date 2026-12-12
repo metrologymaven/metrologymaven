@@ -25,6 +25,7 @@ pub use vendor::VENDOR_VERSION;
 use crate::err::NumError;
 use core::cmp::Ordering;
 
+#[inline]
 fn arg(op: &'static str, x: f64) -> Result<f64, NumError> {
     if x.is_nan() {
         Err(NumError::NotANumber { op, index: None })
@@ -36,6 +37,7 @@ fn arg(op: &'static str, x: f64) -> Result<f64, NumError> {
 }
 
 /// Both arguments: any NaN is reported before any infinity.
+#[inline]
 fn args2(op: &'static str, a: f64, b: f64) -> Result<(f64, f64), NumError> {
     if a.is_nan() || b.is_nan() {
         return Err(NumError::NotANumber { op, index: None });
@@ -43,18 +45,30 @@ fn args2(op: &'static str, a: f64, b: f64) -> Result<(f64, f64), NumError> {
     Ok((arg(op, a)?, arg(op, b)?))
 }
 
+#[inline]
 fn result(op: &'static str, y: f64) -> Result<f64, NumError> {
     arg(op, y)
 }
 
+#[cold]
+fn sqrt_slow(op: &'static str, x: f64) -> Result<f64, NumError> {
+    let x = arg(op, x)?;
+    if x < 0.0 {
+        return Err(NumError::Domain { op, detail: "argument is negative" });
+    }
+    result(op, x.sqrt())
+}
+
 /// IEEE-754 correctly rounded square root; `Domain` for x < 0 (`sqrt(-0) = -0`).
+#[inline]
 pub fn sqrt(x: f64) -> Result<f64, NumError> {
     const OP: &str = "f.sqrt";
-    let x = arg(OP, x)?;
-    if x < 0.0 {
-        return Err(NumError::Domain { op: OP, detail: "argument is negative" });
+    // Every finite x >= 0 (including -0.0, since -0.0 >= 0.0 in IEEE-754) has a finite
+    // IEEE-754 correctly rounded square root (`sqrt(-0.0) = -0.0`).
+    if x >= 0.0 && x.is_finite() {
+        return Ok(x.sqrt());
     }
-    result(OP, x.sqrt())
+    sqrt_slow(OP, x)
 }
 
 /// Sine (radians).
@@ -132,6 +146,7 @@ pub fn cbrt(x: f64) -> Result<f64, NumError> {
     result("f.cbrt", vendor::cbrt(arg("f.cbrt", x)?))
 }
 
+#[inline]
 fn order(op: &'static str, a: f64, b: f64) -> Result<Ordering, NumError> {
     if a.is_nan() || b.is_nan() {
         return Err(NumError::NotANumber { op, index: None });
@@ -141,24 +156,28 @@ fn order(op: &'static str, a: f64, b: f64) -> Result<Ordering, NumError> {
 
 /// IEEE-754 totalOrder on non-NaN values: -inf < ... < -0.0 < +0.0 < ... < +inf.
 /// `NotANumber` if either operand is NaN.
+#[inline]
 pub fn total_cmp(a: f64, b: f64) -> Result<Ordering, NumError> {
     order("f.total_cmp", a, b)
 }
 
 /// The smaller operand in total order, so `total_min(+0.0, -0.0) = -0.0` in both argument
 /// orders (REQ-KRN.NUM.FN-004). `NotANumber` if either operand is NaN.
+#[inline]
 pub fn total_min(a: f64, b: f64) -> Result<f64, NumError> {
     Ok(if order("f.total_min", a, b)? == Ordering::Greater { b } else { a })
 }
 
 /// The larger operand in total order, so `total_max(+0.0, -0.0) = +0.0` in both argument
 /// orders (REQ-KRN.NUM.FN-004). `NotANumber` if either operand is NaN.
+#[inline]
 pub fn total_max(a: f64, b: f64) -> Result<f64, NumError> {
     Ok(if order("f.total_max", a, b)? == Ordering::Less { b } else { a })
 }
 
 /// `x` limited to `[lo, hi]` in total order. `NotANumber` if any operand is NaN, `Domain`
 /// if `lo > hi` in total order (so `lo = +0.0, hi = -0.0` is an error).
+#[inline]
 pub fn total_clamp(x: f64, lo: f64, hi: f64) -> Result<f64, NumError> {
     const OP: &str = "f.total_clamp";
     if x.is_nan() || lo.is_nan() || hi.is_nan() {

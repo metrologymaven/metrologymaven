@@ -94,13 +94,15 @@ pub(crate) mod interval;
 
 pub use interval::Interval;
 
-use fid_num::f::total_max;
+use core::cmp::Ordering;
+
+use fid_num::f::{self, total_cmp, total_max, total_min};
 use fid_num::la::{lstsq, qr_pivoted, solve_upper, LaError, Mat, Qr};
 use fid_num::{red, NumError};
 
 use interval::{add_up, mul_up, next_down, next_up};
 
-use super::active::Proposal;
+use super::active::{LabelIndex, Proposal};
 use super::{BoundFailure, CertError, RowLabel};
 
 /// The unit roundoff `u = 2^-53` of IEEE-754 binary64.
@@ -342,7 +344,100 @@ pub(crate) fn recompute_set<P: ActiveSetProblem + ?Sized>(
     if k < n {
         return Err(CertError::InvalidInput { field: "expected_active" });
     }
-    let set = checked_set(problem, set, k)?;
+    let rows = problem.row_labels();
+    let label_index = LabelIndex::build(&rows)?;
+    recompute_set_inner(problem, set, cfg, n, k, &label_index)
+}
+
+/// Crate-internal [`recompute_set`] reusing a `LabelIndex` already validated by `certify()`.
+pub(crate) fn recompute_set_checked<P: ActiveSetProblem + ?Sized>(
+    problem: &P,
+    set: &[RowLabel],
+    cfg: &RecompConfig,
+    label_index: &LabelIndex<'_>,
+) -> Result<Recomputed, CertError> {
+    cfg.check()?;
+    let n = problem.n_params();
+    let k = problem.expected_active();
+    if n == 0 {
+        return Err(CertError::InvalidInput { field: "n_params" });
+    }
+    if k < n {
+        return Err(CertError::InvalidInput { field: "expected_active" });
+    }
+    recompute_set_inner(problem, set, cfg, n, k, label_index)
+}
+
+fn recompute_set_inner<P: ActiveSetProblem + ?Sized>(
+    problem: &P,
+    set: &[RowLabel],
+    cfg: &RecompConfig,
+    n: usize,
+    k: usize,
+    label_index: &LabelIndex<'_>,
+) -> Result<Recomputed, CertError> {
+    let set = checked_set_with_index(label_index, set, k)?;
+
+    // Fast path for square linear systems with `n <= SMALL_QR_N`: zero-alloc stack pivoted QR,
+    // stack approximate inverse, and stack Krawczyk (100% bit-identical to `qr_pivoted`).
+    if problem.is_linear() && k == n && n <= SMALL_QR_N {
+        let zeros = [0.0_f64; SMALL_QR_N];
+        let (r0, j) = system(problem, &set, zeros.get(..n).unwrap_or(&[]), n)?;
+        if let Some(sqr) = SmallQr::factor_square(j.data(), n, false, cfg.rel_tol) {
+            if sqr.rank < n {
+                return Err(CertError::RankDeficient { rank: sqr.rank });
+            }
+            let mut neg = [0.0_f64; SMALL_QR_N];
+            for (dst, &v) in neg.iter_mut().zip(&r0) {
+                *dst = -v;
+            }
+            if let Some(x_arr) = sqr.solve_stack(&neg, cfg.rel_tol) {
+                let cond = sqr.cond(cfg.rel_tol).map_err(la_err)?;
+                if cond > cfg.cond_max || cond.is_nan() {
+                    return Err(CertError::IllConditioned { cond });
+                }
+                if let Some(y_arr) = sqr.approximate_inverse_stack(cfg.rel_tol) {
+                    let params = x_arr.get(..n).unwrap_or(&[]).to_vec();
+                    let mut f_arr = [Interval::point(0.0)?; SMALL_QR_N];
+                    let jd = j.data();
+                    for (i, &ri) in r0.iter().enumerate() {
+                        let (mut alo, mut ahi) = (ri, ri);
+                        let row = jd.get(i * n..i * n + n).unwrap_or(&[]);
+                        for (&a, &xv) in row.iter().zip(&params) {
+                            let p = a * xv;
+                            let (plo, phi) = (next_down(p), next_up(p));
+                            if !(plo.is_finite() && phi.is_finite()) {
+                                return Err(not_proven(BoundFailure::Overflow));
+                            }
+                            alo = next_down(alo + plo);
+                            ahi = next_up(ahi + phi);
+                            if !(alo.is_finite() && ahi.is_finite() && alo <= ahi) {
+                                return Err(not_proven(BoundFailure::Overflow));
+                            }
+                        }
+                        f_arr[i] = Interval::new(alo, ahi)?;
+                    }
+                    let param_bounds = krawczyk_const_point_jac(
+                        &params,
+                        f_arr.get(..n).unwrap_or(&[]),
+                        y_arr.get(..n * n).unwrap_or(&[]),
+                        jd,
+                    )?;
+                    let value = problem.value(&params)?;
+                    if !value.is_finite() {
+                        return Err(CertError::InvalidInput { field: "value" });
+                    }
+                    let mut bx = [Interval::point(0.0)?; SMALL_QR_N];
+                    boxed_into(&params, &param_bounds, bx.get_mut(..n).unwrap_or(&mut []))?;
+                    let enc = problem
+                        .value_enclosure(bx.get(..n).unwrap_or(&[]))?
+                        .ok_or(not_proven(BoundFailure::NoEnclosure))?;
+                    let value_bound = enc.dist_from(value)?;
+                    return Ok(Recomputed { set, params, value, cond, steps: 1, param_bounds, value_bound });
+                }
+            }
+        }
+    }
 
     let (params, qr, steps, last_step) = if problem.is_linear() {
         let zeros = vec![0.0; n];
@@ -416,7 +511,7 @@ fn proven_bounds<P: ActiveSetProblem + ?Sized>(
     if problem.is_linear() {
         let f = linear_residual_enclosure(j, r, params)?;
         let jp = points(j.data())?;
-        return krawczyk(params, &f, &y, |_| Ok(jp.clone()));
+        return krawczyk_const(params, &f, &y, &jp);
     }
     let f = problem.residual_enclosure(set, params)?.ok_or(not_proven(BoundFailure::NoEnclosure))?;
     if f.len() != k {
@@ -468,26 +563,28 @@ pub(crate) fn la_err(e: NumError) -> CertError {
     }
 }
 
-/// The set sorted ascending, after the checks of the module docs (step 1).
-fn checked_set<P: ActiveSetProblem + ?Sized>(
-    problem: &P,
+/// The set sorted ascending, after the checks of the module docs (step 1) against a validated
+/// [`LabelIndex`].
+fn checked_set_with_index(
+    label_index: &LabelIndex<'_>,
     set: &[RowLabel],
     k: usize,
 ) -> Result<Vec<RowLabel>, CertError> {
-    let mut rows = problem.row_labels();
-    rows.sort_unstable();
-    if let Some(label) = first_duplicate(&rows) {
-        return Err(CertError::DuplicateLabel { label });
-    }
-    let mut set = set.to_vec();
-    set.sort_unstable();
     if set.len() != k {
         return Err(CertError::Shape { field: "set", expected: k, got: set.len() });
     }
+    if set.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
+        if !set.iter().all(|l| label_index.find(l).is_some()) {
+            return Err(CertError::InvalidInput { field: "set" });
+        }
+        return Ok(set.to_vec());
+    }
+    let mut set = set.to_vec();
+    set.sort_unstable();
     if let Some(label) = first_duplicate(&set) {
         return Err(CertError::DuplicateLabel { label });
     }
-    if !set.iter().all(|l| rows.binary_search(l).is_ok()) {
+    if !set.iter().all(|l| label_index.find(l).is_some()) {
         return Err(CertError::InvalidInput { field: "set" });
     }
     Ok(set)
@@ -526,6 +623,679 @@ fn system<P: ActiveSetProblem + ?Sized>(
         return Err(CertError::Shape { field: "jacobian_cols", expected: n, got: j.cols() });
     }
     Ok((r, j))
+}
+
+/// Maximum square matrix dimension handled by the stack-only bit-identical QR fast path.
+pub(crate) const SMALL_QR_N: usize = 8;
+pub(crate) const SMALL_QR_NN: usize = SMALL_QR_N * SMALL_QR_N;
+
+/// Power iterations per norm estimate (matching `fid_num::la::cond_triangular`).
+const COND_ITERATIONS: usize = 8;
+
+/// `2^k` for `k` in `[-1022, 1023]` (exact normal power of two, matching `fid_num::red`).
+#[inline]
+fn pow2(k: i32) -> f64 {
+    f64::from_bits(((k + 1023) as u64) << 52)
+}
+
+/// Exponent `e` with `2^e <= m < 2^(e + 1)`, for finite `m > 0` (matching `fid_num::red`).
+#[inline]
+fn exponent_f64(m: f64) -> i32 {
+    let b = m.to_bits();
+    let biased = ((b >> 52) & 0x7FF) as i32;
+    if biased == 0 {
+        (63 - b.leading_zeros() as i32) - 1074
+    } else {
+        biased - 1023
+    }
+}
+
+/// Power-of-two scaling factors `(d1, d2)` with `d1 * d2 = 2^-e` (matching `fid_num::red`).
+#[inline]
+fn pow2_scale_factors(e: i32) -> (f64, f64) {
+    if e > 1022 {
+        (pow2(-1022), pow2(1022 - e))
+    } else if e >= -1022 {
+        (pow2(-e), 1.0)
+    } else {
+        (pow2(1022), pow2(-e - 1022))
+    }
+}
+
+#[inline]
+fn neumaier_step(s: &mut f64, c: &mut f64, x: f64) {
+    let t = *s + x;
+    let cond = s.abs() >= x.abs();
+    let hi = if cond { *s } else { x };
+    let lo = if cond { x } else { *s };
+    *c += (hi - t) + lo;
+    *s = t;
+}
+
+#[inline]
+fn finish_pair_small(s: f64, c: f64) -> Option<f64> {
+    if !s.is_finite() || !c.is_finite() {
+        return None;
+    }
+    let r = if c == 0.0 { s } else { s + c };
+    if r.is_finite() {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// Single-block Neumaier dot product (`len <= 256`), 100% bit-identical to `fid_num::red::dot`.
+#[inline]
+fn dot_small(a: &[f64], b: &[f64]) -> Option<f64> {
+    if a.len() != b.len() {
+        return None;
+    }
+    match a.len() {
+        0 => return Some(0.0),
+        1 => {
+            let x = a[0] * b[0];
+            return if x.is_finite() { Some(x) } else { None };
+        }
+        _ => {}
+    }
+    let mut s = -0.0_f64;
+    let mut c = -0.0_f64;
+    for (&ai, &bi) in a.iter().zip(b) {
+        let x = ai * bi;
+        if !x.is_finite() {
+            return None;
+        }
+        neumaier_step(&mut s, &mut c, x);
+    }
+    finish_pair_small(s, c)
+}
+
+/// Single-block scaled Neumaier 2-norm (`len <= 256`), 100% bit-identical to `fid_num::red::norm2`.
+#[inline]
+pub(crate) fn norm2_small(xs: &[f64]) -> Option<f64> {
+    let mut m = 0.0_f64;
+    for &x in xs {
+        if !x.is_finite() {
+            return None;
+        }
+        let ax = x.abs();
+        if ax > m {
+            m = ax;
+        }
+    }
+    if m == 0.0 {
+        return Some(0.0);
+    }
+    let e = exponent_f64(m);
+    let (d1, d2) = pow2_scale_factors(e);
+    let mut s = -0.0_f64;
+    let mut c = -0.0_f64;
+    if d2 == 1.0 {
+        for &x in xs {
+            let y = x * d1;
+            neumaier_step(&mut s, &mut c, y * y);
+        }
+    } else {
+        for &x in xs {
+            let y = x * d1 * d2;
+            neumaier_step(&mut s, &mut c, y * y);
+        }
+    }
+    let sum = finish_pair_small(s, c)?;
+    let r = f::sqrt(sum).ok()?;
+    let r = if e >= -1022 { r * pow2(e) } else { r * pow2(e + 1022) * pow2(-1022) };
+    if r.is_finite() {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn normalize_small(x: &[f64], out: &mut [f64; SMALL_QR_N]) -> Option<()> {
+    let nu = norm2_small(x)?;
+    if nu == 0.0 {
+        return None;
+    }
+    for (dst, &xi) in out.iter_mut().zip(x) {
+        *dst = xi / nu;
+    }
+    Some(())
+}
+
+#[inline]
+fn norm2_const<const N: usize>(xs: &[f64; N]) -> Option<f64> {
+    let mut m = 0.0_f64;
+    let mut i = 0;
+    while i < N {
+        let x = xs[i];
+        if !x.is_finite() {
+            return None;
+        }
+        let ax = x.abs();
+        if ax > m {
+            m = ax;
+        }
+        i += 1;
+    }
+    if m == 0.0 {
+        return Some(0.0);
+    }
+    let e = exponent_f64(m);
+    let (d1, d2) = pow2_scale_factors(e);
+    let mut s = -0.0_f64;
+    let mut c = -0.0_f64;
+    if d2 == 1.0 {
+        let mut j = 0;
+        while j < N {
+            let y = xs[j] * d1;
+            neumaier_step(&mut s, &mut c, y * y);
+            j += 1;
+        }
+    } else {
+        let mut j = 0;
+        while j < N {
+            let y = xs[j] * d1 * d2;
+            neumaier_step(&mut s, &mut c, y * y);
+            j += 1;
+        }
+    }
+    let sum = finish_pair_small(s, c)?;
+    let r = f::sqrt(sum).ok()?;
+    let r = if e >= -1022 { r * pow2(e) } else { r * pow2(e + 1022) * pow2(-1022) };
+    if r.is_finite() {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn normalize_const<const N: usize>(x: &[f64; N]) -> Option<[f64; N]> {
+    let nu = norm2_const(x)?;
+    if nu == 0.0 {
+        return None;
+    }
+    let mut u = [0.0_f64; N];
+    let mut i = 0;
+    while i < N {
+        u[i] = x[i] / nu;
+        i += 1;
+    }
+    Some(u)
+}
+
+#[inline]
+fn dot_const_slice(a: &[f64], b: &[f64]) -> Option<f64> {
+    dot_small(a, b)
+}
+
+fn cond_const<const N: usize>(w: &[f64; SMALL_QR_NN], dmax: f64, rel_tol: f64) -> f64 {
+    let thr = rel_tol * dmax;
+    let mut i = 0;
+    while i < N {
+        if w[i * N + i].abs() <= thr {
+            return f64::INFINITY;
+        }
+        i += 1;
+    }
+    let mut m = 0.0_f64;
+    for r in 0..N {
+        for c in r..N {
+            let av = w[c * N + r].abs();
+            if av > m {
+                m = av;
+            }
+        }
+    }
+    if m == 0.0 {
+        return f64::INFINITY;
+    }
+    let (d1, d2) = pow2_scale_factors(exponent_f64(m));
+    let mut s = [[0.0_f64; N]; N];
+    let mut st = [[0.0_f64; N]; N];
+    for r in 0..N {
+        for c in r..N {
+            let v = w[c * N + r] * d1 * d2;
+            s[r][c] = v;
+            st[c][r] = v;
+        }
+    }
+
+    // Estimate ||S||_2
+    let mut x = [1.0_f64; N];
+    for _ in 0..COND_ITERATIONS {
+        let Some(u) = normalize_const(&x) else { return f64::INFINITY };
+        let mut y = [0.0_f64; N];
+        for r in 0..N {
+            let Some(val) = dot_const_slice(&s[r][r..N], &u[r..N]) else { return f64::INFINITY };
+            y[r] = val;
+        }
+        let Some(v) = normalize_const(&y) else { return f64::INFINITY };
+        for c in 0..N {
+            let Some(val) = dot_const_slice(&st[c][..=c], &v[..=c]) else { return f64::INFINITY };
+            x[c] = val;
+        }
+    }
+    let Some(u) = normalize_const(&x) else { return f64::INFINITY };
+    let mut y = [0.0_f64; N];
+    for r in 0..N {
+        let Some(val) = dot_const_slice(&s[r][r..N], &u[r..N]) else { return f64::INFINITY };
+        y[r] = val;
+    }
+    let Some(norm_s) = norm2_const(&y) else { return f64::INFINITY };
+
+    // Estimate ||S^-1||_2
+    x = [1.0_f64; N];
+    for _ in 0..COND_ITERATIONS {
+        let Some(u) = normalize_const(&x) else { return f64::INFINITY };
+        let mut y = [0.0_f64; N];
+        for r in (0..N).rev() {
+            let Some(d) = dot_const_slice(&s[r][r + 1..N], &y[r + 1..N]) else { return f64::INFINITY };
+            let yr = (u[r] - d) / s[r][r];
+            if !yr.is_finite() {
+                return f64::INFINITY;
+            }
+            y[r] = yr;
+        }
+        let Some(v) = normalize_const(&y) else { return f64::INFINITY };
+        for r in 0..N {
+            let Some(d) = dot_const_slice(&st[r][..r], &x[..r]) else { return f64::INFINITY };
+            let xr = (v[r] - d) / st[r][r];
+            if !xr.is_finite() {
+                return f64::INFINITY;
+            }
+            x[r] = xr;
+        }
+    }
+    let Some(u) = normalize_const(&x) else { return f64::INFINITY };
+    let mut y = [0.0_f64; N];
+    for r in (0..N).rev() {
+        let Some(d) = dot_const_slice(&s[r][r + 1..N], &y[r + 1..N]) else { return f64::INFINITY };
+        let yr = (u[r] - d) / s[r][r];
+        if !yr.is_finite() {
+            return f64::INFINITY;
+        }
+        y[r] = yr;
+    }
+    let Some(norm_inv) = norm2_const(&y) else { return f64::INFINITY };
+
+    let c = norm_s * norm_inv;
+    if c.is_finite() && c > 0.0 {
+        c
+    } else {
+        f64::INFINITY
+    }
+}
+
+fn estimate_cond_norm<P, Q>(n: usize, p: P, q: Q) -> Option<f64>
+where
+    P: Fn(&[f64], &mut [f64; SMALL_QR_N]) -> Option<()>,
+    Q: Fn(&[f64], &mut [f64; SMALL_QR_N]) -> Option<()>,
+{
+    let mut x = [1.0_f64; SMALL_QR_N];
+    let mut u = [0.0_f64; SMALL_QR_N];
+    let mut y = [0.0_f64; SMALL_QR_N];
+    let mut v = [0.0_f64; SMALL_QR_N];
+    for _ in 0..COND_ITERATIONS {
+        normalize_small(x.get(..n)?, &mut u)?;
+        p(u.get(..n)?, &mut y)?;
+        normalize_small(y.get(..n)?, &mut v)?;
+        q(v.get(..n)?, &mut x)?;
+    }
+    normalize_small(x.get(..n)?, &mut u)?;
+    p(u.get(..n)?, &mut y)?;
+    norm2_small(y.get(..n)?)
+}
+
+/// Stack-allocated column-pivoted Householder QR for square `n x n` matrices (`1 <= n <= 8`),
+/// reproducing `fid_num::la::qr_pivoted`, `Qr::apply_qt`, `cond_triangular`, and `solve_upper`
+/// bit for bit without heap allocation. Returns `None` on subnormal/non-finite/overflow so the
+/// caller falls back to `fid_num::la::qr_pivoted` with identical error reporting.
+pub(crate) struct SmallQr {
+    n: usize,
+    /// Column-major packed factor: upper triangle is `R`, strictly below diagonal holds `v[1..]`.
+    w: [f64; SMALL_QR_NN],
+    tau: [f64; SMALL_QR_N],
+    perm: [usize; SMALL_QR_N],
+    pub(crate) rank: usize,
+    dmax: f64,
+}
+
+impl SmallQr {
+    /// Factors row-major `data` (`n x n`), or its transpose when `transpose == true`.
+    pub(crate) fn factor_square(data: &[f64], n: usize, transpose: bool, rel_tol: f64) -> Option<SmallQr> {
+        if n == 0 || n > SMALL_QR_N || data.len() != n * n || !rel_tol.is_finite() || rel_tol < 0.0 {
+            return None;
+        }
+        let mut amax = 0.0_f64;
+        for &x in data {
+            if !x.is_finite() {
+                return None;
+            }
+            let ax = x.abs();
+            if ax > amax {
+                amax = ax;
+            }
+        }
+        if amax != 0.0 && amax < f64::MIN_POSITIVE {
+            return None;
+        }
+        let mut w = [0.0_f64; SMALL_QR_NN];
+        if transpose {
+            // Row j of `data` is column j of `data^T`, so column-major `w` is a flat copy!
+            w.get_mut(..n * n)?.copy_from_slice(data);
+        } else {
+            for j in 0..n {
+                for i in 0..n {
+                    w[j * n + i] = data[i * n + j];
+                }
+            }
+        }
+        let mut tau = [0.0_f64; SMALL_QR_N];
+        let mut perm = [0, 1, 2, 3, 4, 5, 6, 7];
+        let mut v = [0.0_f64; SMALL_QR_N];
+
+        for k in 0..n {
+            let mut best = k;
+            let mut best_norm = norm2_small(w.get(k * n + k..(k + 1) * n)?)?;
+            for j in (k + 1)..n {
+                let c = norm2_small(w.get(j * n + k..(j + 1) * n)?)?;
+                if total_cmp(c, best_norm).ok()? == Ordering::Greater {
+                    best = j;
+                    best_norm = c;
+                }
+            }
+            if best != k {
+                for i in 0..n {
+                    w.swap(k * n + i, best * n + i);
+                }
+                perm.swap(k, best);
+            }
+            if best_norm == 0.0 {
+                tau[k] = 0.0;
+                continue;
+            }
+            let alpha = w[k * n + k];
+            let beta = if alpha > 0.0 { -best_norm } else { best_norm };
+            let u0 = alpha - beta;
+            if !u0.is_finite() {
+                return None;
+            }
+            let vlen = n - k;
+            v[0] = 1.0;
+            for i in (k + 1)..n {
+                v[i - k] = w[k * n + i] / u0;
+            }
+            let t = (beta - alpha) / beta;
+            if !t.is_finite() {
+                return None;
+            }
+            tau[k] = t;
+            w[k * n + k] = beta;
+            for off in 1..vlen {
+                w[k * n + k + off] = v[off];
+            }
+            let v_slice = v.get(..vlen)?;
+            for j in (k + 1)..n {
+                let col_slice = w.get_mut(j * n + k..(j + 1) * n)?;
+                let s = t * dot_small(v_slice, col_slice)?;
+                if !s.is_finite() {
+                    return None;
+                }
+                for (ci, &vi) in col_slice.iter_mut().zip(v_slice) {
+                    let y = *ci - s * vi;
+                    if !y.is_finite() {
+                        return None;
+                    }
+                    *ci = y;
+                }
+            }
+        }
+        let mut dmax = 0.0_f64;
+        for k in 0..n {
+            let dk = w[k * n + k].abs();
+            if dk > dmax {
+                dmax = dk;
+            }
+        }
+        let thr = rel_tol * dmax;
+        let mut rank = 0_usize;
+        for k in 0..n {
+            if w[k * n + k].abs() > thr {
+                rank += 1;
+            }
+        }
+        Some(SmallQr { n, w, tau, perm, rank, dmax })
+    }
+
+    /// Zero-allocation stack condition estimate matching `fid_num::la::qr_pivoted::diag().cond`
+    /// (`fid_num::la::cond_triangular`) bit for bit.
+    pub(crate) fn cond(&self, rel_tol: f64) -> Result<f64, NumError> {
+        let n = self.n;
+        if self.rank < n || !rel_tol.is_finite() || rel_tol < 0.0 {
+            return Ok(f64::INFINITY);
+        }
+        match n {
+            3 => return Ok(cond_const::<3>(&self.w, self.dmax, rel_tol)),
+            4 => return Ok(cond_const::<4>(&self.w, self.dmax, rel_tol)),
+            _ => {}
+        }
+        let thr = rel_tol * self.dmax;
+        for i in 0..n {
+            if self.w[i * n + i].abs() <= thr {
+                return Ok(f64::INFINITY);
+            }
+        }
+        let mut m = 0.0_f64;
+        for i in 0..n {
+            for j in i..n {
+                let av = self.w[j * n + i].abs();
+                if av > m {
+                    m = av;
+                }
+            }
+        }
+        if m == 0.0 {
+            return Ok(f64::INFINITY);
+        }
+        let (d1, d2) = pow2_scale_factors(exponent_f64(m));
+        let mut s = [0.0_f64; SMALL_QR_NN];
+        let mut st = [0.0_f64; SMALL_QR_NN];
+        for i in 0..n {
+            for j in i..n {
+                let v = self.w[j * n + i] * d1 * d2;
+                s[i * n + j] = v;
+                st[j * n + i] = v;
+            }
+        }
+
+        let norm_s = estimate_cond_norm(
+            n,
+            |u, y| {
+                for (i, yi) in y.iter_mut().enumerate().take(n) {
+                    *yi = dot_small(s.get(i * n + i..(i + 1) * n)?, u.get(i..n)?)?;
+                }
+                Some(())
+            },
+            |v, x| {
+                for (j, xj) in x.iter_mut().enumerate().take(n) {
+                    *xj = dot_small(st.get(j * n..j * n + j + 1)?, v.get(..=j)?)?;
+                }
+                Some(())
+            },
+        );
+        let Some(norm_s) = norm_s else {
+            return Ok(f64::INFINITY);
+        };
+        let norm_inv = estimate_cond_norm(
+            n,
+            |u, y| {
+                for i in (0..n).rev() {
+                    let d = dot_small(s.get(i * n + i + 1..(i + 1) * n)?, y.get(i + 1..n)?)?;
+                    let yi = (u[i] - d) / s[i * n + i];
+                    if !yi.is_finite() {
+                        return None;
+                    }
+                    y[i] = yi;
+                }
+                Some(())
+            },
+            |v, x| {
+                for i in 0..n {
+                    let d = dot_small(st.get(i * n..i * n + i)?, x.get(..i)?)?;
+                    let xi = (v[i] - d) / st[i * n + i];
+                    if !xi.is_finite() {
+                        return None;
+                    }
+                    x[i] = xi;
+                }
+                Some(())
+            },
+        );
+        let Some(norm_inv) = norm_inv else {
+            return Ok(f64::INFINITY);
+        };
+        let c = norm_s * norm_inv;
+        if c.is_finite() && c > 0.0 {
+            Ok(c)
+        } else {
+            Ok(f64::INFINITY)
+        }
+    }
+
+    fn apply_qt_inplace(&self, c: &mut [f64; SMALL_QR_N]) -> Option<()> {
+        let n = self.n;
+        let mut cmax = 0.0_f64;
+        for &v in c.iter().take(n) {
+            if !v.is_finite() {
+                return None;
+            }
+            let av = v.abs();
+            if av > cmax {
+                cmax = av;
+            }
+        }
+        if cmax != 0.0 && cmax < f64::MIN_POSITIVE {
+            return None;
+        }
+        let mut v = [0.0_f64; SMALL_QR_N];
+        for k in 0..n {
+            let t = self.tau[k];
+            if t == 0.0 {
+                continue;
+            }
+            let vlen = n - k;
+            v[0] = 1.0;
+            for off in 1..vlen {
+                v[off] = self.w[k * n + k + off];
+            }
+            let v_slice = v.get(..vlen)?;
+            let c_slice = c.get_mut(k..n)?;
+            let s = t * dot_small(v_slice, c_slice)?;
+            if !s.is_finite() {
+                return None;
+            }
+            for (ci, &vi) in c_slice.iter_mut().zip(v_slice) {
+                let y = *ci - s * vi;
+                if !y.is_finite() {
+                    return None;
+                }
+                *ci = y;
+            }
+        }
+        Some(())
+    }
+
+    /// Solves `A x = b` (`Q^T b`, upper back-substitution, un-permutation) on the stack,
+    /// bit-identical to [`solve_factored`].
+    pub(crate) fn solve_stack(&self, b: &[f64; SMALL_QR_N], rel_tol: f64) -> Option<[f64; SMALL_QR_N]> {
+        let n = self.n;
+        if self.rank < n {
+            return None;
+        }
+        let thr = rel_tol * self.dmax;
+        for i in 0..n {
+            if self.w[i * n + i].abs() <= thr {
+                return None;
+            }
+        }
+        let mut c = *b;
+        self.apply_qt_inplace(&mut c)?;
+        let mut z = [0.0_f64; SMALL_QR_N];
+        let mut row_tail = [0.0_f64; SMALL_QR_N];
+        for i in (0..n).rev() {
+            let tail_len = n - 1 - i;
+            for off in 0..tail_len {
+                row_tail[off] = self.w[(i + 1 + off) * n + i];
+            }
+            let s = dot_small(row_tail.get(..tail_len)?, z.get(i + 1..n)?)?;
+            let zi = (c[i] - s) / self.w[i * n + i];
+            if !zi.is_finite() {
+                return None;
+            }
+            z[i] = zi;
+        }
+        let mut x = [0.0_f64; SMALL_QR_N];
+        for i in 0..n {
+            x[self.perm[i]] = z[i];
+        }
+        Some(x)
+    }
+
+    /// Stack-allocated approximate inverse `Y ~ A^-1` (row-major in `y[0..n*n]`), bit-identical
+    /// to [`approximate_inverse`]. Pre-transposes `R` once so all `n` back-substitutions read
+    /// contiguous rows without per-column copying.
+    pub(crate) fn approximate_inverse_stack(&self, rel_tol: f64) -> Option<[f64; SMALL_QR_NN]> {
+        let n = self.n;
+        if self.rank < n {
+            return None;
+        }
+        let thr = rel_tol * self.dmax;
+        let mut r_row = [0.0_f64; SMALL_QR_NN];
+        for i in 0..n {
+            let diag = self.w[i * n + i];
+            if diag.abs() <= thr {
+                return None;
+            }
+            for j in i..n {
+                r_row[i * n + j] = self.w[j * n + i];
+            }
+        }
+        let mut y = [0.0_f64; SMALL_QR_NN];
+        let mut c_vec = [0.0_f64; SMALL_QR_N];
+        let mut z = [0.0_f64; SMALL_QR_N];
+        for col in 0..n {
+            for slot in c_vec.iter_mut().take(n) {
+                *slot = 0.0;
+            }
+            c_vec[col] = 1.0;
+            self.apply_qt_inplace(&mut c_vec)?;
+            for i in (0..n).rev() {
+                let s = dot_small(r_row.get(i * n + i + 1..(i + 1) * n)?, z.get(i + 1..n)?)?;
+                let zi = (c_vec[i] - s) / r_row[i * n + i];
+                if !zi.is_finite() {
+                    return None;
+                }
+                z[i] = zi;
+            }
+            for i in 0..n {
+                y[self.perm[i] * n + col] = z[i];
+            }
+        }
+        Some(y)
+    }
+}
+
+#[inline]
+fn mag_pair(lo: f64, hi: f64) -> f64 {
+    let (a, b) = (lo.abs(), hi.abs());
+    if a > b {
+        a
+    } else {
+        b
+    }
 }
 
 /// The least-squares solution of `J x = b` from the pivoted factor of `J`, with the same
@@ -570,6 +1340,63 @@ pub(crate) fn approximate_inverse(q: &Qr, rel_tol: f64) -> Result<Vec<f64>, Cert
     Ok(y)
 }
 
+/// Exact bit-identical equivalent of `Interval::point(a)?.mul(Interval::point(b)?)?`.
+#[inline]
+fn mul_point_point(a: f64, b: f64) -> Result<Interval, CertError> {
+    if !a.is_finite() || !b.is_finite() {
+        return Err(CertError::InvalidInput { field: "interval" });
+    }
+    let p = a * b;
+    let (lo, hi) = (next_down(p), next_up(p));
+    if lo.is_finite() && hi.is_finite() && lo <= hi {
+        Interval::new(lo, hi)
+    } else {
+        Err(not_proven(BoundFailure::Overflow))
+    }
+}
+
+/// Exact bit-identical equivalent of `Interval::point(y)?.mul(o)?`, computing 1 product when
+/// `o` is a point interval and 2 products otherwise.
+#[inline]
+pub(crate) fn mul_point_interval(y: f64, o: Interval) -> Result<Interval, CertError> {
+    if !y.is_finite() {
+        return Err(CertError::InvalidInput { field: "interval" });
+    }
+    let (olo, ohi) = (o.lo(), o.hi());
+    let (lo, hi) = if olo.to_bits() == ohi.to_bits() {
+        let p = y * olo;
+        (next_down(p), next_up(p))
+    } else {
+        let (p0, p1) = (y * olo, y * ohi);
+        let mn = total_min(p0, p1).map_err(|_| not_proven(BoundFailure::Overflow))?;
+        let mx = total_max(p0, p1).map_err(|_| not_proven(BoundFailure::Overflow))?;
+        (next_down(mn), next_up(mx))
+    };
+    if lo.is_finite() && hi.is_finite() && lo <= hi {
+        Interval::new(lo, hi)
+    } else {
+        Err(not_proven(BoundFailure::Overflow))
+    }
+}
+
+#[inline]
+fn mul_point_iv_raw(y: f64, olo: f64, ohi: f64) -> Result<(f64, f64), CertError> {
+    let (lo, hi) = if olo.to_bits() == ohi.to_bits() {
+        let p = y * olo;
+        (next_down(p), next_up(p))
+    } else {
+        let (p0, p1) = (y * olo, y * ohi);
+        let mn = total_min(p0, p1).map_err(|_| not_proven(BoundFailure::Overflow))?;
+        let mx = total_max(p0, p1).map_err(|_| not_proven(BoundFailure::Overflow))?;
+        (next_down(mn), next_up(mx))
+    };
+    if lo.is_finite() && hi.is_finite() && lo <= hi {
+        Ok((lo, hi))
+    } else {
+        Err(not_proven(BoundFailure::Overflow))
+    }
+}
+
 fn points(xs: &[f64]) -> Result<Vec<Interval>, CertError> {
     xs.iter().map(|&x| Interval::point(x)).collect()
 }
@@ -583,11 +1410,24 @@ fn linear_residual_enclosure(j: &Mat, r0: &[f64], p: &[f64]) -> Result<Vec<Inter
         let row = j.row(i)?;
         let mut acc = Interval::point(ri)?;
         for (&a, &x) in row.iter().zip(p).take(n) {
-            acc = acc.add(Interval::point(a)?.mul(Interval::point(x)?)?)?;
+            acc = acc.add(mul_point_point(a, x)?)?;
         }
         out.push(acc);
     }
     Ok(out)
+}
+
+/// Writes `p +- rad`, rounded outward, into `dst` (length `p.len()`).
+pub(crate) fn boxed_into(p: &[f64], rad: &[f64], dst: &mut [Interval]) -> Result<(), CertError> {
+    for ((&c, &r), slot) in p.iter().zip(rad).zip(dst.iter_mut()) {
+        let (lo, hi) = (next_down(c - r), next_up(c + r));
+        if lo.is_finite() && hi.is_finite() {
+            *slot = Interval::new(lo, hi)?;
+        } else {
+            return Err(not_proven(BoundFailure::Overflow));
+        }
+    }
+    Ok(())
 }
 
 /// The box `p +- rad`, rounded outward.
@@ -605,6 +1445,163 @@ pub(crate) fn boxed(p: &[f64], rad: &[f64]) -> Result<Vec<Interval>, CertError> 
         .collect()
 }
 
+/// Shared Krawczyk iteration loop given precomputed `zmag`, `floor`, initial `rho`, and `cmag`.
+#[inline]
+fn krawczyk_finish_small(
+    p: &[f64],
+    zmag: &[f64; SMALL_QR_N],
+    cmag: &[f64; SMALL_QR_NN],
+    floor: f64,
+    rho: &mut [f64; SMALL_QR_N],
+    n: usize,
+) -> Result<Vec<f64>, CertError> {
+    let mut d = [0.0_f64; SMALL_QR_N];
+    let mut k = [0.0_f64; SMALL_QR_N];
+    for _ in 0..KRAWCZYK_ATTEMPTS {
+        for i in 0..n {
+            let (c, r) = (p[i], rho[i]);
+            let (blo, bhi) = (next_down(c - r), next_up(c + r));
+            if !(blo.is_finite() && bhi.is_finite()) {
+                return Err(not_proven(BoundFailure::Overflow));
+            }
+            let (dlo, dhi) = (next_down(blo - c), next_up(bhi - c));
+            if !(dlo.is_finite() && dhi.is_finite() && dlo <= dhi) {
+                return Err(not_proven(BoundFailure::Overflow));
+            }
+            d[i] = mag_pair(dlo, dhi);
+        }
+        let mut contracted = true;
+        for i in 0..n {
+            let mut ki = zmag[i];
+            for col in 0..n {
+                ki = add_up(ki, mul_up(cmag[i * n + col], d[col])?)?;
+            }
+            k[i] = ki;
+            if !matches!(ki.partial_cmp(&rho[i]), Some(Ordering::Less)) {
+                contracted = false;
+            }
+        }
+        if contracted {
+            return Ok(k.get(..n).unwrap_or(&[]).to_vec());
+        }
+        for i in 0..n {
+            rho[i] = add_up(mul_up(k[i], 2.0)?, floor)?;
+        }
+    }
+    Err(not_proven(BoundFailure::NotContracting))
+}
+
+/// Krawczyk test for a point-valued constant Jacobian `j_data` (`n x n` row-major, `n <= SMALL_QR_N`),
+/// avoiding intermediate `Interval` wrappers and branchy rounding. Bit-identical to [`krawczyk`].
+fn krawczyk_const_point_jac(p: &[f64], f: &[Interval], y: &[f64], j_data: &[f64]) -> Result<Vec<f64>, CertError> {
+    let n = p.len();
+    let mut zmag = [0.0_f64; SMALL_QR_N];
+    for (i, zm) in zmag.iter_mut().enumerate().take(n) {
+        let (mut alo, mut ahi) = (0.0_f64, 0.0_f64);
+        for (jj, &fj) in f.iter().enumerate().take(n) {
+            let yij = y.get(i * n + jj).copied().unwrap_or(0.0);
+            let (plo, phi) = mul_point_iv_raw(yij, fj.lo(), fj.hi())?;
+            alo = next_down(alo + plo);
+            ahi = next_up(ahi + phi);
+            if !(alo.is_finite() && ahi.is_finite() && alo <= ahi) {
+                return Err(not_proven(BoundFailure::Overflow));
+            }
+        }
+        *zm = mag_pair(alo, ahi);
+    }
+    let mut pmax = 0.0_f64;
+    for &v in p {
+        let av = v.abs();
+        if av > pmax {
+            pmax = av;
+        }
+    }
+    let floor = add_up(mul_up(pmax, FLOOR_REL)?, f64::MIN_POSITIVE)?;
+    let mut rho = [0.0_f64; SMALL_QR_N];
+    for i in 0..n {
+        rho[i] = add_up(mul_up(zmag[i], 2.0)?, floor)?;
+    }
+    let mut cmag = [0.0_f64; SMALL_QR_NN];
+    for i in 0..n {
+        for col in 0..n {
+            let init = if i == col { 1.0 } else { 0.0 };
+            let (mut alo, mut ahi) = (init, init);
+            for l in 0..n {
+                let yil = y.get(i * n + l).copied().unwrap_or(0.0);
+                let jl = j_data.get(l * n + col).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?;
+                let prod = yil * jl;
+                let (plo, phi) = (next_down(prod), next_up(prod));
+                if !(plo.is_finite() && phi.is_finite()) {
+                    return Err(not_proven(BoundFailure::Overflow));
+                }
+                alo = next_down(alo - phi);
+                ahi = next_up(ahi - plo);
+                if !(alo.is_finite() && ahi.is_finite() && alo <= ahi) {
+                    return Err(not_proven(BoundFailure::Overflow));
+                }
+            }
+            cmag[i * n + col] = mag_pair(alo, ahi);
+        }
+    }
+    krawczyk_finish_small(p, &zmag, &cmag, floor, &mut rho, n)
+}
+
+/// Krawczyk test for a box-independent interval Jacobian `jx` (linear recomputation and KKT
+/// multiplier proof): avoids cloning `jx`, precomputes `|I - Y [J]|`, and runs stack-only for
+/// `n <= SMALL_QR_N`. Bit-identical to [`krawczyk`].
+pub(crate) fn krawczyk_const(p: &[f64], f: &[Interval], y: &[f64], jx: &[Interval]) -> Result<Vec<f64>, CertError> {
+    let n = p.len();
+    if n <= SMALL_QR_N {
+        let mut zmag = [0.0_f64; SMALL_QR_N];
+        for (i, zm) in zmag.iter_mut().enumerate().take(n) {
+            let (mut alo, mut ahi) = (0.0_f64, 0.0_f64);
+            for (jj, &fj) in f.iter().enumerate().take(n) {
+                let yij = y.get(i * n + jj).copied().unwrap_or(0.0);
+                let (plo, phi) = mul_point_iv_raw(yij, fj.lo(), fj.hi())?;
+                alo = next_down(alo + plo);
+                ahi = next_up(ahi + phi);
+                if !(alo.is_finite() && ahi.is_finite() && alo <= ahi) {
+                    return Err(not_proven(BoundFailure::Overflow));
+                }
+            }
+            *zm = mag_pair(alo, ahi);
+        }
+        let mut pmax = 0.0_f64;
+        for &v in p {
+            let av = v.abs();
+            if av > pmax {
+                pmax = av;
+            }
+        }
+        let floor = add_up(mul_up(pmax, FLOOR_REL)?, f64::MIN_POSITIVE)?;
+        let mut rho = [0.0_f64; SMALL_QR_N];
+        for i in 0..n {
+            rho[i] = add_up(mul_up(zmag[i], 2.0)?, floor)?;
+        }
+        // Precompute |C_ij| = |delta_ij - sum_l Y_il [J]_lj| once (constant across attempts).
+        let mut cmag = [0.0_f64; SMALL_QR_NN];
+        for i in 0..n {
+            for col in 0..n {
+                let init = if i == col { 1.0 } else { 0.0 };
+                let (mut alo, mut ahi) = (init, init);
+                for l in 0..n {
+                    let yil = y.get(i * n + l).copied().unwrap_or(0.0);
+                    let jl = jx.get(l * n + col).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?;
+                    let (plo, phi) = mul_point_iv_raw(yil, jl.lo(), jl.hi())?;
+                    alo = next_down(alo - phi);
+                    ahi = next_up(ahi - plo);
+                    if !(alo.is_finite() && ahi.is_finite() && alo <= ahi) {
+                        return Err(not_proven(BoundFailure::Overflow));
+                    }
+                }
+                cmag[i * n + col] = mag_pair(alo, ahi);
+            }
+        }
+        return krawczyk_finish_small(p, &zmag, &cmag, floor, &mut rho, n);
+    }
+    krawczyk(p, f, y, |_| Ok(jx.to_vec()))
+}
+
 /// The Krawczyk test of the module docs. Returns `k` (the proven per-parameter bounds).
 pub(crate) fn krawczyk<F>(p: &[f64], f: &[Interval], y: &[f64], mut jac: F) -> Result<Vec<f64>, CertError>
 where
@@ -615,9 +1612,9 @@ where
     let mut zmag = Vec::with_capacity(n);
     for i in 0..n {
         let mut acc = Interval::point(0.0)?;
-        for (jj, fj) in f.iter().enumerate().take(n) {
+        for (jj, &fj) in f.iter().enumerate().take(n) {
             let yij = y.get(i * n + jj).copied().unwrap_or(0.0);
-            acc = acc.add(Interval::point(yij)?.mul(*fj)?)?;
+            acc = acc.add(mul_point_interval(yij, fj)?)?;
         }
         zmag.push(acc.mag());
     }
@@ -646,7 +1643,7 @@ where
                 for l in 0..n {
                     let yil = y.get(i * n + l).copied().unwrap_or(0.0);
                     let jl = jx.get(l * n + col).copied().ok_or(not_proven(BoundFailure::NoEnclosure))?;
-                    acc = acc.sub(Interval::point(yil)?.mul(jl)?)?;
+                    acc = acc.sub(mul_point_interval(yil, jl)?)?;
                 }
                 ki = add_up(ki, mul_up(acc.mag(), dj)?)?;
             }
@@ -663,7 +1660,7 @@ where
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -891,5 +1888,137 @@ mod tests {
         assert_eq!(DEFAULT_REL_TOL, 2f64.powi(-50));
         assert_eq!(STEP_TOL, 2f64.powi(-51));
         assert_eq!(UNIT_ROUNDOFF, 2f64.powi(-53));
+    }
+
+    #[test]
+    fn small_qr_matches_fid_num_bit_for_bit() {
+        let mut s = 0x2545_f491_4f6c_dd1d_u64;
+        let mut draw = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            ((s >> 11) as f64 / (1_u64 << 53) as f64 - 0.5) * 8.0
+        };
+        for n in 1..=SMALL_QR_N {
+            for transpose in [false, true] {
+                let data: Vec<f64> = (0..n * n).map(|_| draw()).collect();
+                let mat = Mat::new(n, n, data.clone()).unwrap();
+                let target = if transpose { mat.transpose().unwrap() } else { mat.clone() };
+                let q = qr_pivoted(&target, DEFAULT_REL_TOL).unwrap();
+                let sqr = SmallQr::factor_square(&data, n, transpose, DEFAULT_REL_TOL).unwrap();
+                assert_eq!(sqr.rank, q.diag().rank, "n={n} tr={transpose}");
+                assert_eq!(sqr.cond(DEFAULT_REL_TOL).unwrap().to_bits(), q.diag().cond.to_bits(), "cond n={n}");
+                let mut rhs_arr = [0.0_f64; SMALL_QR_N];
+                let rhs: Vec<f64> = (0..n).map(|_| draw()).collect();
+                for (dst, &v) in rhs_arr.iter_mut().zip(&rhs) {
+                    *dst = v;
+                }
+                let x_ref = solve_factored(&q, &rhs, n, DEFAULT_REL_TOL).unwrap();
+                let x_fast = sqr.solve_stack(&rhs_arr, DEFAULT_REL_TOL).unwrap();
+                for i in 0..n {
+                    assert_eq!(x_fast[i].to_bits(), x_ref[i].to_bits(), "x[{i}] n={n} tr={transpose}");
+                }
+                let y_ref = approximate_inverse(&q, DEFAULT_REL_TOL).unwrap();
+                let y_fast = sqr.approximate_inverse_stack(DEFAULT_REL_TOL).unwrap();
+                for i in 0..n * n {
+                    assert_eq!(y_fast[i].to_bits(), y_ref[i].to_bits(), "y[{i}] n={n} tr={transpose}");
+                }
+            }
+        }
+        // Rank-deficient and tied-column cases.
+        let tied = vec![3.0, 4.0, 0.0, 4.0, 0.0, 3.0, 0.0, 3.0, 4.0];
+        let sqr = SmallQr::factor_square(&tied, 3, false, DEFAULT_REL_TOL).unwrap();
+        let q = qr_pivoted(&Mat::new(3, 3, tied).unwrap(), DEFAULT_REL_TOL).unwrap();
+        assert_eq!(sqr.rank, q.diag().rank);
+        assert_eq!(sqr.cond(DEFAULT_REL_TOL).unwrap().to_bits(), q.diag().cond.to_bits());
+        let sing = vec![1.0, 2.0, 2.0, 4.0];
+        let sqr_s = SmallQr::factor_square(&sing, 2, false, DEFAULT_REL_TOL).unwrap();
+        assert_eq!(sqr_s.rank, 1);
+        assert!(sqr_s.solve_stack(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], DEFAULT_REL_TOL).is_none());
+    }
+
+    #[test]
+    fn mul_point_interval_matches_interval_mul_bit_for_bit() {
+        let ys = [-3.5, -1.0, -0.0, 0.0, 1e-200, 1.0, 2.25, f64::MAX];
+        let ivs = [
+            Interval::point(-0.0).unwrap(),
+            Interval::point(0.0).unwrap(),
+            Interval::point(1.5).unwrap(),
+            Interval::new(-0.0, 0.0).unwrap(),
+            Interval::new(-2.0, 3.0).unwrap(),
+            Interval::new(-5.0, -1.0).unwrap(),
+            Interval::new(1.0, f64::MAX).unwrap(),
+        ];
+        for &y in &ys {
+            for &o in &ivs {
+                let want = Interval::point(y).unwrap().mul(o);
+                let got = mul_point_interval(y, o);
+                match (got, want) {
+                    (Ok(g), Ok(w)) => {
+                        assert_eq!(g.lo().to_bits(), w.lo().to_bits(), "lo y={y:?} o={o:?}");
+                        assert_eq!(g.hi().to_bits(), w.hi().to_bits(), "hi y={y:?} o={o:?}");
+                    }
+                    (Err(ge), Err(we)) => assert_eq!(ge, we),
+                    (g, w) => panic!("mismatch y={y:?} o={o:?}: {g:?} vs {w:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dot_small_norm2_small_and_krawczyk_point_jac_match_references_bit_for_bit() {
+        // dot_small vs fid_num::red::dot across lengths 0..=8 including -0.0 and cancellation.
+        let pairs: &[(&[f64], &[f64])] = &[
+            (&[], &[]),
+            (&[-0.0], &[1.0]),
+            (&[0.0], &[0.0]),
+            (&[1.5], &[-2.25]),
+            (&[1e16, 1.0, -1e16], &[1.0, 1.0, 1.0]),
+            (&[-0.75, 0.25, -1.0, 0.0], &[0.016384, 0.02048, 0.49152, -0.557056]),
+            (&[1.0, -2.0, 3.0, -4.0, 5.0, -6.0, 7.0, -8.0], &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]),
+        ];
+        for &(a, b) in pairs {
+            assert_eq!(dot_small(a, b).unwrap().to_bits(), red::dot(a, b).unwrap().to_bits());
+        }
+        // norm2_small vs fid_num::red::norm2 including subnormal and huge scaling.
+        let vecs: &[&[f64]] = &[
+            &[0.0, -0.0, 0.0],
+            &[3.0, 4.0],
+            &[1e-310, 2e-310, 3e-310],
+            &[1e300, 2e300, -1e300, 0.5e300],
+            &[1e-16, 1.0, -1e-16, 0.25],
+        ];
+        for &xs in vecs {
+            assert_eq!(norm2_small(xs).unwrap().to_bits(), red::norm2(xs).unwrap().to_bits());
+        }
+        // krawczyk_const_point_jac vs general krawczyk bit-for-bit on 3x3 and 4x4 systems.
+        for n in [3_usize, 4] {
+            let mut j_data = vec![0.0_f64; n * n];
+            for i in 0..n {
+                for c in 0..n {
+                    j_data[i * n + c] = if i == c { 2.0 + (i as f64) * 0.25 } else { 0.125 * ((i + c) as f64 - 1.5) };
+                }
+            }
+            let r0: Vec<f64> = (0..n).map(|i| -0.5 * ((i + 1) as f64)).collect();
+            let j_mat = Mat::new(n, n, j_data.clone()).unwrap();
+            let sqr = SmallQr::factor_square(&j_data, n, false, DEFAULT_REL_TOL).unwrap();
+            let mut neg_r0 = [0.0_f64; SMALL_QR_N];
+            for (dst, &v) in neg_r0.iter_mut().zip(&r0) {
+                *dst = -v;
+            }
+            let p_arr = sqr.solve_stack(&neg_r0, DEFAULT_REL_TOL).unwrap();
+            let p = p_arr[..n].to_vec();
+            let y_arr = sqr.approximate_inverse_stack(DEFAULT_REL_TOL).unwrap();
+            let y = &y_arr[..n * n];
+            let f_iv = linear_residual_enclosure(&j_mat, &r0, &p).unwrap();
+            let j_iv = points(&j_data).unwrap();
+            let got = krawczyk_const_point_jac(&p, &f_iv, y, &j_data).unwrap();
+            let got_iv = krawczyk_const(&p, &f_iv, y, &j_iv).unwrap();
+            let want = krawczyk(&p, &f_iv, y, |_| Ok(j_iv.clone())).unwrap();
+            for i in 0..n {
+                assert_eq!(got[i].to_bits(), want[i].to_bits(), "point_jac[{i}] n={n}");
+                assert_eq!(got_iv[i].to_bits(), want[i].to_bits(), "const_iv[{i}] n={n}");
+            }
+        }
     }
 }

@@ -10,8 +10,15 @@ pub use crate::casefold_table::UNICODE_VERSION;
 
 /// The full case folding of `s`. Its UTF-8 length is at most three times that of `s`.
 pub(crate) fn casefold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
+        if c.is_ascii() {
+            out.push(c.to_ascii_lowercase());
+            continue;
+        }
         match FOLD.binary_search_by(|(k, _)| k.cmp(&c)) {
             Ok(i) => out.push_str(FOLD.get(i).map_or("", |(_, f)| f)),
             Err(_) => out.push(c),
@@ -32,6 +39,15 @@ mod tests {
         for (c, f) in FOLD.iter() {
             let mut buf = [0u8; 4];
             assert!(f.len() <= 3 * c.encode_utf8(&mut buf).len(), "{c:?}");
+        }
+        // Verify the ASCII fast path matches FOLD identically for every ASCII code point.
+        for b in 0u8..128 {
+            let c = char::from(b);
+            let table_folded = match FOLD.binary_search_by(|(k, _)| k.cmp(&c)) {
+                Ok(i) => FOLD[i].1.to_string(),
+                Err(_) => c.to_string(),
+            };
+            assert_eq!(casefold(&c.to_string()), table_folded, "ascii {b:#04x}");
         }
     }
 

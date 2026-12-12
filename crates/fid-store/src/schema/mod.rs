@@ -83,10 +83,13 @@ use std::time::Duration;
 /// The v1 DDL: tables, indexes and append-only triggers (no transaction control).
 pub const V1_SQL: &str = include_str!("v1.sql");
 
-/// Newest schema version this build writes and the newest it can open.
-pub const LATEST: u32 = 1;
+/// The v1 -> v2 migration: per-branch `idempotency` table (`CORE.BUS.ROUTE` REQ-006..008).
+pub const V2_SQL: &str = include_str!("v2.sql");
 
-/// All tables of schema v1, in DDL order.
+/// Newest schema version this build writes and the newest it can open.
+pub const LATEST: u32 = 2;
+
+/// All tables of `project.db`, in DDL order.
 pub const TABLES: [&str; 9] = [
     "schema_meta",
     "entries",
@@ -132,7 +135,8 @@ pub struct Migration {
 pub struct SchemaVersion(pub u32);
 
 /// The migrations compiled into this build: migration `i` goes from version `i` to `i + 1`.
-pub static MIGRATIONS: [Migration; 1] = [Migration { from: 0, to: 1, sql: V1_SQL }];
+pub static MIGRATIONS: [Migration; 2] =
+    [Migration { from: 0, to: 1, sql: V1_SQL }, Migration { from: 1, to: 2, sql: V2_SQL }];
 
 /// The migration list an open checks against and a write open applies, ending at `latest`.
 #[derive(Clone, Copy, Debug)]

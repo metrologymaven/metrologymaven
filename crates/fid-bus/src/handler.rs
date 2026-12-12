@@ -30,15 +30,21 @@
 //! catalogue; this module adds no code or reason.
 
 use crate::error::{
-    BusError, CancelledReason, Code, Detail, InternalReason, NotFoundReason, UndeclaredEffectReason, ValidationReason,
+    BusError, CancelledReason, Code, Detail, InternalReason, NotFoundReason, PolicyReason, UndeclaredEffectReason,
+    ValidationReason,
 };
+use crate::policy::egress::{HandshakePermit, NetPermit};
 use crate::principal::{Channel, Principal, SessionTable};
 use fid_canon::{parse_with_limits, CValue, CanonError, Digest, MAX_DEPTH, MAX_INPUT_BYTES};
+use fid_journal::{Field as JournalField, OsSalts, SaltSource};
 use fid_registry::CommandDef;
 use fid_types::{CommandId, CommandName};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Most events one handler call may return (REQ-004); one more is `validation/effect_limit`.
@@ -167,6 +173,12 @@ pub trait StateView {
     fn head(&self) -> Digest;
     /// The value of a project setting, if set.
     fn setting(&self, key: &SettingKey) -> Option<CValue>;
+    /// Optional thread-safe owned snapshot of this state view for long-running background
+    /// commands (`CORE.BUS.PIPE.STAGE` REQ-004). Returns `None` by default; read-only
+    /// (`&self`), preserving `CORE.BUS.PIPE.HANDLER` REQ-002.
+    fn snapshot(&self) -> Option<Arc<dyn StateView + Send + Sync>> {
+        None
+    }
 }
 
 // ------------------------------------------------------------------ inputs
@@ -211,30 +223,41 @@ impl CancelSource {
 
     /// A read-only token for the handler.
     pub fn token(&self) -> CancelToken {
-        CancelToken { flag: Arc::clone(&self.flag) }
+        CancelToken { flag: Some(Arc::clone(&self.flag)) }
     }
 
     /// Requests cancellation.
     pub fn cancel(&self) {
         self.flag.store(true, Ordering::Release);
     }
+
+    /// Atomically requests cancellation and returns `true` iff this call flipped the flag
+    /// from uncancelled to cancelled.
+    pub fn request_cancel(&self) -> bool {
+        !self.flag.swap(true, Ordering::AcqRel)
+    }
+
+    /// True once cancellation has been requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
 }
 
 /// What a handler can learn about cancellation: one flag, read only.
 #[derive(Clone)]
 pub struct CancelToken {
-    flag: Arc<AtomicBool>,
+    flag: Option<Arc<AtomicBool>>,
 }
 
 impl CancelToken {
-    /// A token that is never cancelled.
+    /// A token that is never cancelled (zero heap allocation).
     pub fn never() -> Self {
-        CancelToken { flag: Arc::new(AtomicBool::new(false)) }
+        CancelToken { flag: None }
     }
 
     /// True once cancellation was requested.
     pub fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
+        self.flag.as_ref().is_some_and(|f| f.load(Ordering::Acquire))
     }
 }
 
@@ -266,6 +289,13 @@ impl HandlerCtx {
     ) -> Result<HandlerCtx, BusError> {
         let principal = table.derive_principal(channel)?;
         Ok(HandlerCtx { principal, seed, cancel })
+    }
+
+    /// Replaces the cancel token for a background job whose principal was already derived
+    /// synchronously from the channel (`CORE.BUS.PIPE.STAGE` REQ-004).
+    pub(crate) fn with_cancel(mut self, cancel: CancelToken) -> HandlerCtx {
+        self.cancel = cancel;
+        self
     }
 
     /// Who is acting.
@@ -447,6 +477,236 @@ impl From<BusError> for HandlerError {
     }
 }
 
+/// Scoped execution capabilities granted by the pipeline for Stage 6 (`CORE.BUS.PIPE.STAGE`
+/// REQ-011, `CORE.BUS.POL.EGRESS` REQ-004, REQ-010).
+///
+/// Private fields, neither `Clone` nor `Copy`, and constructible only inside `fid-bus`:
+/// handlers cannot forge or outlive a scoped [`NetPermit`] or [`HandshakePermit`].
+pub struct ExecCaps<'a, 's> {
+    dry_run: bool,
+    net_permit: Option<&'a NetPermit<'s>>,
+    handshake_permit: Option<&'a HandshakePermit<'s>>,
+}
+
+impl<'a, 's> ExecCaps<'a, 's> {
+    pub(crate) fn new(
+        dry_run: bool,
+        net_permit: Option<&'a NetPermit<'s>>,
+        handshake_permit: Option<&'a HandshakePermit<'s>>,
+    ) -> Self {
+        ExecCaps { dry_run, net_permit, handshake_permit }
+    }
+
+    /// True when the invocation is a dry run (`REQ-008`, `REQ-011`). Handlers with
+    /// `fs_effect != none` MUST write neither temporary nor final files when this is true.
+    pub fn dry_run(&self) -> bool {
+        self.dry_run
+    }
+
+    /// Scoped network permit for an executing X1, I1, or D1 command (`CORE.BUS.POL.EGRESS`
+    /// REQ-004). Always `None` on dry runs and on every non-network class (including R0).
+    pub fn net_permit(&self) -> Option<&'a NetPermit<'s>> {
+        self.net_permit
+    }
+
+    /// Scoped allowlist-pinned handshake permit for an executing R0 command with
+    /// `network: "device"` (`CORE.BUS.POL.EGRESS` REQ-010, `D-059` §3). Always `None` on dry
+    /// runs and on every other command class.
+    pub fn handshake_permit(&self) -> Option<&'a HandshakePermit<'s>> {
+        self.handshake_permit
+    }
+}
+
+impl fmt::Debug for ExecCaps<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecCaps")
+            .field("dry_run", &self.dry_run)
+            .field("has_net_permit", &self.net_permit.is_some())
+            .field("has_handshake_permit", &self.handshake_permit.is_some())
+            .finish()
+    }
+}
+
+/// A file staged under a temporary name by a handler whose command declares `fs_effect:
+/// write_root` (`CORE.BUS.PIPE.STAGE` REQ-011, AC-11).
+///
+/// The pipeline commits the Record Journal entry first and calls [`PreparedFile::place`] only
+/// after `Journal::append` returns `Ok(hash)`. On any Stage 7/8 refusal, cancellation,
+/// timeout, or conflict, the pipeline calls [`PreparedFile::discard`].
+///
+/// **Drop invariant:** implementors MUST unlink any unplaced temporary file in `Drop` as an
+/// unwind safety net if neither `place` nor `discard` ran.
+pub trait PreparedFile: Send {
+    /// Atomically places the staged temporary file at its target path without overwriting an
+    /// existing target, unlinking the temporary path before returning.
+    fn place(self: Box<Self>) -> Result<(), BusError>;
+    /// Unlinks the staged temporary file without touching the target path.
+    fn discard(self: Box<Self>);
+}
+
+static PREPARED_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Concrete [`PreparedFile`] backed by a sibling `.fid-prepared-*.tmp` file in the target's
+/// parent directory, placed atomically without overwriting via `std::fs::hard_link` + unlink
+/// (safe on Linux, macOS, and Windows).
+#[derive(Debug)]
+pub struct StagedTempFile {
+    temp_path: Option<PathBuf>,
+    target_path: PathBuf,
+}
+
+fn storage_io_err(what: &str, err: std::io::Error) -> BusError {
+    BusError::Internal(InternalReason::Storage, Detail::new(&format!("{what}: {err}")))
+}
+
+fn is_single_normal_file_name(name: &str) -> bool {
+    if !crate::policy::fs::plain_segment(name) {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn random_hex_suffix() -> Result<String, BusError> {
+    let salt = OsSalts.salt(JournalField::Args).map_err(|_| {
+        BusError::Internal(InternalReason::Storage, Detail::new("OS RNG unavailable while staging prepared file"))
+    })?;
+    Ok(salt.to_hex())
+}
+
+impl StagedTempFile {
+    /// Stages `bytes` into a fresh temporary file inside `parent_dir`, targeting
+    /// `parent_dir.join(file_name)`.
+    ///
+    /// Fails fast with `policy/would_overwrite` if the target already exists, `validation/schema`
+    /// if `file_name` is not a single normal file name, or `internal/storage` if `parent_dir`
+    /// is not an existing directory or writing/syncing the temporary file fails.
+    pub fn prepare(parent_dir: &Path, file_name: &str, bytes: &[u8]) -> Result<Self, BusError> {
+        if !is_single_normal_file_name(file_name) {
+            return Err(schema("prepared file_name must be a single normal path component"));
+        }
+        let meta = std::fs::metadata(parent_dir).map_err(|e| storage_io_err("inspect prepared parent dir", e))?;
+        if !meta.is_dir() {
+            return Err(BusError::Internal(
+                InternalReason::Storage,
+                Detail::new("prepared file parent path is not a directory"),
+            ));
+        }
+        let target_path = parent_dir.join(file_name);
+        match std::fs::symlink_metadata(&target_path) {
+            Ok(_) => {
+                return Err(BusError::Policy(
+                    PolicyReason::WouldOverwrite,
+                    Detail::new("target file already exists; refusing to overwrite"),
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(storage_io_err("inspect prepared target path", e)),
+        }
+        let pid = std::process::id();
+        for _ in 0..8 {
+            let seq = PREPARED_SEQ.fetch_add(1, Ordering::Relaxed);
+            let rand = random_hex_suffix()?;
+            let temp_name = format!(".fid-prepared-{pid}-{seq}-{rand}.tmp");
+            let temp_path = parent_dir.join(temp_name);
+            match OpenOptions::new().write(true).create_new(true).open(&temp_path) {
+                Ok(mut file) => {
+                    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&temp_path);
+                        return Err(storage_io_err("write prepared temp file", e));
+                    }
+                    drop(file);
+                    return Ok(StagedTempFile { temp_path: Some(temp_path), target_path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(storage_io_err("create prepared temp file", e)),
+            }
+        }
+        Err(BusError::Internal(
+            InternalReason::Storage,
+            Detail::new("could not allocate a unique prepared temporary file name"),
+        ))
+    }
+
+    /// The staged temporary file path while still staged (`None` once placed or discarded).
+    pub fn temp_path(&self) -> Option<&Path> {
+        self.temp_path.as_deref()
+    }
+
+    /// The final target path where [`PreparedFile::place`] will hard-link the staged file.
+    pub fn target_path(&self) -> &Path {
+        &self.target_path
+    }
+}
+
+impl PreparedFile for StagedTempFile {
+    fn place(mut self: Box<Self>) -> Result<(), BusError> {
+        let Some(temp) = self.temp_path.take() else {
+            return Err(invariant("prepared file was already placed or discarded"));
+        };
+        let link_res = std::fs::hard_link(&temp, &self.target_path);
+        let remove_res = std::fs::remove_file(&temp);
+        match link_res {
+            Ok(()) => {
+                if let Err(e) = remove_res {
+                    return Err(storage_io_err("unlink prepared temp file after placement", e));
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(BusError::Policy(
+                PolicyReason::WouldOverwrite,
+                Detail::new("target file already exists; refusing to overwrite"),
+            )),
+            Err(e) => Err(storage_io_err("place prepared file", e)),
+        }
+    }
+
+    fn discard(mut self: Box<Self>) {
+        if let Some(temp) = self.temp_path.take() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+}
+
+impl Drop for StagedTempFile {
+    fn drop(&mut self) {
+        if let Some(temp) = self.temp_path.take() {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+}
+
+/// Output of [`Handler::run_extended`]: events, optional result value, and optional staged
+/// temporary files for `fs_effect: write_root` commands (`CORE.BUS.PIPE.STAGE` REQ-011).
+pub struct HandlerOutcome {
+    pub events: Vec<Event>,
+    pub result: Option<CValue>,
+    pub prepared: Vec<Box<dyn PreparedFile>>,
+}
+
+impl HandlerOutcome {
+    /// Outcome carrying only events (no result value, no prepared files).
+    pub fn events_only(events: Vec<Event>) -> Self {
+        HandlerOutcome { events, result: None, prepared: Vec::new() }
+    }
+
+    /// Outcome carrying events and an optional result value (no prepared files).
+    pub fn with_result(events: Vec<Event>, result: Option<CValue>) -> Self {
+        HandlerOutcome { events, result, prepared: Vec::new() }
+    }
+}
+
+impl fmt::Debug for HandlerOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HandlerOutcome")
+            .field("events", &self.events)
+            .field("result", &self.result)
+            .field("prepared_count", &self.prepared.len())
+            .finish()
+    }
+}
+
 /// A command handler (REQ-001). It gets the state as `&dyn StateView` only, so it holds no
 /// handle through which it could write state, and it returns events or a typed error.
 ///
@@ -490,6 +750,20 @@ pub trait Handler: Send + Sync {
         ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         self.run(view, params, ctx).map(|events| (events, None))
+    }
+
+    /// Extended Stage 6 entry point carrying [`ExecCaps`] (`dry_run`, scoped [`NetPermit`],
+    /// scoped [`HandshakePermit`]) and returning [`HandlerOutcome`] (including optional
+    /// [`PreparedFile`] handles for `fs_effect: write_root` commands, `CORE.BUS.PIPE.STAGE`
+    /// REQ-011). Defaults to [`Handler::run_with_result`] with no prepared files.
+    fn run_extended(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+        _caps: &ExecCaps<'_, '_>,
+    ) -> Result<HandlerOutcome, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, result)| HandlerOutcome::with_result(events, result))
     }
 }
 
@@ -627,6 +901,18 @@ pub fn effects_check(def: &CommandDef, events: &[Event]) -> Result<(), BusError>
     check(def, events).map(|_| ())
 }
 
+/// Checks `events` against `def` and binds them to `command` and `principal` (used by
+/// deferred Stage 7 in background jobs).
+pub(crate) fn check_events_for(
+    command: CommandId,
+    def: &CommandDef,
+    events: Vec<Event>,
+    principal: &Principal,
+) -> Result<CheckedEvents, BusError> {
+    let body_bytes = check(def, &events)?;
+    Ok(CheckedEvents { command, principal: principal.clone(), events, body_bytes })
+}
+
 /// Looks up command `id` in `set`, runs its handler and checks the events against that
 /// command's own definition. On success returns [`CheckedEvents`] bound to `id` and to
 /// `ctx`'s principal; on any failure returns the error and nothing to commit. Lookup
@@ -639,7 +925,22 @@ pub fn run_handler(
     params: &ValidParams,
     ctx: &HandlerCtx,
 ) -> Result<CheckedEvents, BusError> {
-    run_stage(set, id, view, params, ctx)?.check(ctx).map(|(checked, _)| checked)
+    let CheckedOutcome { checked, prepared, .. } = run_stage(set, id, view, params, ctx)?.check(ctx)?;
+    if !prepared.is_empty() {
+        for file in prepared {
+            file.discard();
+        }
+        return Err(invariant("run_handler cannot commit or place prepared files"));
+    }
+    Ok(checked)
+}
+
+/// Output of [`Ran::check`]: effects-checked events, optional result value, and staged
+/// prepared files.
+pub(crate) struct CheckedOutcome {
+    pub(crate) checked: CheckedEvents,
+    pub(crate) result: Option<CValue>,
+    pub(crate) prepared: Vec<Box<dyn PreparedFile>>,
 }
 
 /// What one handler call returned, before the effects check. The pipeline
@@ -649,10 +950,19 @@ pub(crate) struct Ran<'s> {
     entry: &'s Entry,
     events: Vec<Event>,
     result: Option<CValue>,
+    prepared: Vec<Box<dyn PreparedFile>>,
+}
+
+impl Drop for Ran<'_> {
+    fn drop(&mut self) {
+        for file in self.prepared.drain(..) {
+            file.discard();
+        }
+    }
 }
 
 /// The handler stage of [`run_handler`]: lookup, the handler call
-/// ([`Handler::run_with_result`]) and the cancel check, same errors.
+/// ([`Handler::run_extended`] with default capabilities) and the cancel check, same errors.
 pub(crate) fn run_stage<'s>(
     set: &'s HandlerSet,
     id: &str,
@@ -660,26 +970,45 @@ pub(crate) fn run_stage<'s>(
     params: &ValidParams,
     ctx: &HandlerCtx,
 ) -> Result<Ran<'s>, BusError> {
+    run_stage_extended(set, id, view, params, ctx, &ExecCaps::new(false, None, None))
+}
+
+/// Extended handler stage passing [`ExecCaps`] into [`Handler::run_extended`] and discarding
+/// any prepared files if cancellation was requested during the handler.
+pub(crate) fn run_stage_extended<'s>(
+    set: &'s HandlerSet,
+    id: &str,
+    view: &dyn StateView,
+    params: &ValidParams,
+    ctx: &HandlerCtx,
+    caps: &ExecCaps<'_, '_>,
+) -> Result<Ran<'s>, BusError> {
     let entry = set.entry(id)?;
-    let (events, result) = entry.handler.run_with_result(view, params, ctx).map_err(HandlerError::into_bus_error)?;
+    let outcome = entry.handler.run_extended(view, params, ctx, caps).map_err(HandlerError::into_bus_error)?;
     if ctx.cancel.is_cancelled() {
+        for file in outcome.prepared {
+            file.discard();
+        }
         return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("cancel requested during handler")));
     }
-    Ok(Ran { entry, events, result })
+    Ok(Ran { entry, events: outcome.events, result: outcome.result, prepared: outcome.prepared })
 }
 
 impl Ran<'_> {
     /// The effects-check stage of [`run_handler`]: checks the events against the command's own
-    /// definition and binds them to its ID and `ctx`'s principal.
-    pub(crate) fn check(self, ctx: &HandlerCtx) -> Result<(CheckedEvents, Option<CValue>), BusError> {
+    /// definition and binds them to its ID and `ctx`'s principal. If the check fails, `Drop`
+    /// discards every prepared file automatically.
+    pub(crate) fn check(mut self, ctx: &HandlerCtx) -> Result<CheckedOutcome, BusError> {
         let body_bytes = check(&self.entry.def, &self.events)?;
         let checked = CheckedEvents {
             command: self.entry.id.clone(),
             principal: ctx.principal.clone(),
-            events: self.events,
+            events: std::mem::take(&mut self.events),
             body_bytes,
         };
-        Ok((checked, self.result))
+        let result = self.result.take();
+        let prepared = std::mem::take(&mut self.prepared);
+        Ok(CheckedOutcome { checked, result, prepared })
     }
 }
 
@@ -688,7 +1017,7 @@ impl Ran<'_> {
 struct Entry {
     id: CommandId,
     def: CommandDef,
-    handler: Box<dyn Handler>,
+    handler: Arc<dyn Handler>,
 }
 
 /// Handlers, each stored with its command definition, by command `name@major`. Keys are
@@ -744,7 +1073,7 @@ impl HandlerSet {
         if self.map.len() >= MAX_HANDLERS {
             return Err(invariant("handler set is full"));
         }
-        self.map.insert(key, Entry { id, def, handler });
+        self.map.insert(key, Entry { id, def, handler: Arc::from(handler) });
         Ok(())
     }
 
@@ -763,6 +1092,12 @@ impl HandlerSet {
         } else {
             Err(BusError::NotFound(NotFoundReason::UnknownCommand, Detail::new(&detail)))
         }
+    }
+
+    /// Clones `(id, def, Arc<dyn Handler>)` for background job execution.
+    pub(crate) fn entry_cloned(&self, id: &str) -> Result<(CommandId, CommandDef, Arc<dyn Handler>), BusError> {
+        let e = self.entry(id)?;
+        Ok((e.id.clone(), e.def.clone(), Arc::clone(&e.handler)))
     }
 
     /// The handler of `id`. A malformed ID is `validation/schema`; a name with handlers for

@@ -23,6 +23,11 @@ impl PkgPath {
         Ok(PkgPath(s.to_string()))
     }
 
+    /// Checks `s` against the path rules without allocating a `String`.
+    pub(crate) fn validate(s: &str) -> Result<(), &'static str> {
+        check(s)
+    }
+
     /// The path text.
     pub fn as_str(&self) -> &str {
         &self.0
@@ -42,19 +47,29 @@ fn check(s: &str) -> Result<(), &'static str> {
     if b.len() > MAX_PATH_BYTES {
         return Err("too_long");
     }
-    if b.contains(&0) {
-        return Err("nul");
+    let mut saw_backslash = false;
+    let mut non_ascii = false;
+    for &c in b {
+        if c == 0 {
+            return Err("nul");
+        }
+        if c == b'\\' {
+            saw_backslash = true;
+        }
+        if c >= 0x80 {
+            non_ascii = true;
+        }
     }
-    if b.contains(&b'\\') {
+    if saw_backslash {
         return Err("backslash");
     }
-    if b.first() == Some(&b'/') {
+    if b[0] == b'/' {
         return Err("absolute");
     }
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
         return Err("drive_prefix");
     }
-    if !is_nfc(s) {
+    if non_ascii && !is_nfc(s) {
         return Err("not_nfc");
     }
     for seg in s.split('/') {
@@ -102,6 +117,7 @@ mod tests {
         assert_eq!(reason(""), "empty");
         assert_eq!(reason(&"a".repeat(4097)), "too_long");
         assert_eq!(reason("a\0b"), "nul");
+        assert_eq!(reason("a\\b\0c"), "nul");
         assert_eq!(reason("a\\b"), "backslash");
         assert_eq!(reason("/a"), "absolute");
         assert_eq!(reason("C:x"), "drive_prefix");

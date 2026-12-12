@@ -1,0 +1,38 @@
+[package]
+name = "fid-spike-gpui"
+description = "Metrology Maven D-055 GPUI toolkit gate spike: ExternalViewportSurface zero-copy wgpu mount, virtualised 10k tree and 100k table, headless AccessKit verification, and fid-northstar visual audit exporter (spec node VIZ.SHELL.SPKGPUI). Throwaway spike, never linked by product crates."
+version.workspace = true
+edition.workspace = true
+# D-057: gpui-fast 0.1.20 requires Rust 1.100 (excluded from the workspace Rust 1.89 MSRV CI job).
+rust-version = "1.100"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Viewer layer (layers.toml). Never depends on fid-spike-ui (deny_scope isolation) or any tool-layer
+# crate such as fid-northstar (LAYER-TOOL). Uses fid-canon for JSON (no direct serde/serde_json).
+[dependencies]
+anyhow = "1"
+fid-canon = { path = "../fid-canon" }
+fid-hal-idl = { path = "../fid-hal-idl" }
+fid-render = { path = "../fid-render" }
+fid-types = { path = "../fid-types" }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+gpui = { package = "gpui-fast", version = "0.1.20", default-features = false, features = ["test-support"] }
+# default-features = false is mandatory: default features enable avif -> rav1e -> paste (RUSTSEC-2024-0436).
+image = { version = "0.25", default-features = false }
+raw-window-handle = "0.6"
+uuid = { version = "1", default-features = false }
+# Exact same backend set as fid-render (no `metal` feature, which pulls paste RUSTSEC-2024-0436).
+wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Needed solely for PlatformWindow::get_raw_handle() -> HWND::default() in headless_platform.rs.
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation"] }
+
+[[bin]]
+name = "fid-spike-gpui-export"
+path = "src/bin/export.rs"
+
+[lints]
+workspace = true

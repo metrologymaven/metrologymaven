@@ -647,17 +647,18 @@ pub fn plan_create(
 }
 
 /// The agent branch `agent/<client>/<n>` at `from`, for the bus routing module
-/// (`CORE.BUS.ROUTE`); the name is built here, never taken from a caller. Crate-private until
-/// ROUTE lands and fixes how the bus reaches it; its event folds only with an
-/// [`EventSource::BusRoute`] origin.
-#[allow(dead_code)]
-pub(crate) fn plan_agent_branch(
+/// (`CORE.BUS.ROUTE`); the name is built here, never taken from a caller. Its event folds
+/// only with an [`EventSource::BusRoute`] origin.
+pub fn plan_agent_branch(
     b: &Branches,
     client: &str,
     n: u64,
     from: Digest,
     is_head: &dyn Fn(&Digest) -> bool,
 ) -> Result<BranchEvent, BranchError> {
+    if n == 0 {
+        return Err(bad("agent branch number must be a positive integer (>= 1)"));
+    }
     let ok = matches_ascii(
         client,
         63,
@@ -758,6 +759,7 @@ mod tests {
         };
         let mut t = b.clone();
         t.apply(&route, &e).unwrap();
+        assert_eq!(plan_agent_branch(&b, "claude", 0, head(), &known).unwrap_err().reason(), "bad_branch_name");
         assert_eq!(plan_agent_branch(&t, "claude", 1, head(), &known).unwrap_err().reason(), "bad_branch_name");
         assert_eq!(plan_agent_branch(&t, "Claude", 2, head(), &known).unwrap_err().reason(), "bad_branch_name");
         let other = Digest::from_bytes([2; 32]);

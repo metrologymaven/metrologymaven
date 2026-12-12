@@ -45,20 +45,20 @@
   },
   "themes": {
     "dark": {
-      "conforms": "#00b5e4",
-      "indeterminate": "#eadba3",
+      "conforms": "#3ceeff",
+      "indeterminate": "#fef7db",
       "nonconforms": "#a896b4",
       "not-decidable": "#f6fae1",
-      "not-evaluated": "#f5f7f9",
-      "stale": "#f58028"
+      "not-evaluated": "#ebf1d1",
+      "stale": "#f8d700"
     },
     "floor": {
-      "conforms": "#00637e",
-      "indeterminate": "#392e00",
-      "nonconforms": "#c72d2e",
+      "conforms": "#004b61",
+      "indeterminate": "#221d06",
+      "nonconforms": "#a00013",
       "not-decidable": "#1c1f0c",
-      "not-evaluated": "#1c1d1f",
-      "stale": "#8c4200"
+      "not-evaluated": "#000000",
+      "stale": "#5b3d00"
     },
     "hc": {
       "conforms": "#004b61",
@@ -69,12 +69,12 @@
       "stale": "#6b3100"
     },
     "light": {
-      "conforms": "#00637e",
-      "indeterminate": "#392e00",
-      "nonconforms": "#c72d2e",
+      "conforms": "#004b61",
+      "indeterminate": "#221d06",
+      "nonconforms": "#a00013",
       "not-decidable": "#1c1f0c",
-      "not-evaluated": "#1c1d1f",
-      "stale": "#8c4200"
+      "not-evaluated": "#000000",
+      "stale": "#5b3d00"
     }
   }
 }

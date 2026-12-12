@@ -246,3 +246,20 @@ fixtures/qual/vap/tpl/golden/** -text
 # ALN.DATUM.SYS.FIXT corpus: point files and canonical JSON digested byte for byte (truths.txt,
 # corpus.json, make_datum_fixtures.py --check); never convert line endings.
 fixtures/aln/datum/sys/fixt/** -text
+# VIZ.SHELL.DOCK.HOST fixtures: binary project database, CAS blobs and canonical dock snapshots
+# compared byte for byte; never convert line endings.
+fixtures/projects/min.fid/** -text
+fixtures/viz/dock-host/** -text
+# VIZ.SHELL.THEME.TOKENS fixtures: canonical JSON, synthetic packages, skins and PNG/SVG logos
+# compared byte for byte by make_fixtures.py --check; never convert line endings.
+fixtures/viz/theme/** -text
+# VIZ.SHELL.A11Y.AXTREE fixtures: canonical RFC 8785 widget-ID golden JSON compared byte for byte.
+fixtures/viz/a11y/** -text
+# VIZ.SHELL.THEME.L10N fixtures: canonical RFC 8785 l10n catalogs, script-font chains, and AC-1 session compared byte for byte by make_fixtures.py --check.
+fixtures/viz/l10n/** -text
+# VIZ.SHELL.PALETTE.SEARCH fixtures: canonical RFC 8785 200-command manifest, digest, l10n catalogs, and test-app.toml compared byte for byte by make_fixtures.py --check.
+fixtures/viz/palette/** -text
+# VIZ.SHELL.DOCK.LAYOUT fixtures: canonical RFC 8785 fake monitor configs and layout fixtures compared byte for byte by make_fixtures.py --check.
+fixtures/viz/layout/** -text
+# VIZ.SHELL.TREE.RESULTS fixtures: canonical RFC 8785 500-record results table fixture, expected oracle, and SHA-256 digest compared byte for byte by make_fixtures.py --check.
+fixtures/viz/results-500/** -text

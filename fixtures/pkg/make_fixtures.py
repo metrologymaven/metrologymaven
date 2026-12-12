@@ -145,6 +145,186 @@ def stored_deflate(data):
     return bytes(out)
 
 
+LZ_WINDOW = 32768
+LZ_WINDOW_MASK = LZ_WINDOW - 1
+LZ_HASH_SIZE = 4096
+LZ_CHAIN_LIMIT = 16
+LZ_MIN_MATCH = 3
+LZ_MAX_MATCH = 258
+LZ_HASH_MULT = 0x1E35A7BD
+
+LBASE = (3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163,
+         195, 227, 258)
+LEXT = (0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0)
+DBASE = (1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073,
+         4097, 6145, 8193, 12289, 16385, 24577)
+DEXT = (0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13)
+
+
+def _reverse_bits(v, bits):
+    rev = 0
+    for _ in range(bits):
+        rev = (rev << 1) | (v & 1)
+        v >>= 1
+    return rev
+
+
+def _build_fixed_lit_codes():
+    table = []
+    for sym in range(286):
+        if sym <= 143:
+            code, length = 0x30 + sym, 8
+        elif sym <= 255:
+            code, length = 0x190 + (sym - 144), 9
+        elif sym <= 279:
+            code, length = sym - 256, 7
+        else:
+            code, length = 0xC0 + (sym - 280), 8
+        table.append((_reverse_bits(code, length), length))
+    return tuple(table)
+
+
+FIXED_LIT_CODES = _build_fixed_lit_codes()
+FIXED_DIST_CODES = tuple(_reverse_bits(dc, 5) for dc in range(30))
+
+
+def _build_len_codes():
+    table = [0] * 259
+    for length in range(3, 259):
+        if length == 258:
+            table[length] = 28
+        else:
+            i = 0
+            while i + 1 < 28 and LBASE[i + 1] <= length:
+                i += 1
+            table[length] = i
+    return tuple(table)
+
+
+LEN_CODES = _build_len_codes()
+
+
+def _dist_code(d):
+    if d <= 4:
+        return d - 1
+    x = d - 1
+    msb = x.bit_length() - 1
+    return (msb << 1) + ((x >> (msb - 1)) & 1)
+
+
+def deflate_fixed(data):
+    """Deterministic RFC 1951 BTYPE=01 Fixed-Huffman + greedy LZ77 compressor
+    (32 KiB window, 4096-entry hash table, max chain 16, match length 3..=258)
+    matching crates/fid-pkg/src/container.rs bit for bit, with stored_deflate
+    fallback when compressed output is not strictly smaller than stored blocks."""
+    n = len(data)
+    if n == 0:
+        return b"\x03\x00"
+    if n >= U32_MAX:
+        return stored_deflate(data)
+    stored_len = n + 5 * ((n + 65534) // 65535)
+
+    out = bytearray()
+    acc = 1 | (1 << 1)  # BFINAL=1 (1 bit), BTYPE=01 (2 bits)
+    nbits = 3
+
+    head = [-1] * LZ_HASH_SIZE
+    prev = [-1] * min(n, LZ_WINDOW)
+    lit_codes = FIXED_LIT_CODES
+    dist_codes = FIXED_DIST_CODES
+    len_codes = LEN_CODES
+    lbase = LBASE
+    lext = LEXT
+    dbase = DBASE
+    dext = DEXT
+
+    i = 0
+    while i < n:
+        best_len = 0
+        best_dist = 0
+        cur_hash = 0
+        if i + LZ_MIN_MATCH <= n:
+            b0 = data[i]
+            b1 = data[i + 1]
+            b2 = data[i + 2]
+            cur_hash = (((b0 | (b1 << 8) | (b2 << 16)) * LZ_HASH_MULT) & 0xFFFFFFFF) >> 20
+            cand = head[cur_hash]
+            steps = 0
+            max_len = LZ_MAX_MATCH if (n - i) > LZ_MAX_MATCH else (n - i)
+            while cand != -1 and steps < LZ_CHAIN_LIMIT:
+                dist = i - cand
+                if dist > LZ_WINDOW:
+                    break
+                if data[cand] == b0 and data[cand + 1] == b1 and data[cand + 2] == b2:
+                    length = LZ_MIN_MATCH
+                    while length < max_len and data[cand + length] == data[i + length]:
+                        length += 1
+                    if length > best_len:
+                        best_len = length
+                        best_dist = dist
+                        if best_len == max_len:
+                            break
+                cand = prev[cand & LZ_WINDOW_MASK]
+                steps += 1
+
+        if best_len >= LZ_MIN_MATCH:
+            lc = len_codes[best_len]
+            code, clen = lit_codes[257 + lc]
+            acc |= code << nbits
+            nbits += clen
+            lex = lext[lc]
+            if lex:
+                acc |= (best_len - lbase[lc]) << nbits
+                nbits += lex
+            dc = _dist_code(best_dist)
+            acc |= dist_codes[dc] << nbits
+            nbits += 5
+            dex = dext[dc]
+            if dex:
+                acc |= (best_dist - dbase[dc]) << nbits
+                nbits += dex
+            while nbits >= 8:
+                out.append(acc & 0xFF)
+                acc >>= 8
+                nbits -= 8
+            insert_end = i + best_len
+            limit = n - (LZ_MIN_MATCH - 1)
+            if insert_end > limit:
+                insert_end = limit
+            for p in range(i, insert_end):
+                ph = (((data[p] | (data[p + 1] << 8) | (data[p + 2] << 16)) * LZ_HASH_MULT) & 0xFFFFFFFF) >> 20
+                prev[p & LZ_WINDOW_MASK] = head[ph]
+                head[ph] = p
+            i += best_len
+        else:
+            code, clen = lit_codes[data[i]]
+            acc |= code << nbits
+            nbits += clen
+            while nbits >= 8:
+                out.append(acc & 0xFF)
+                acc >>= 8
+                nbits -= 8
+            if i + LZ_MIN_MATCH <= n:
+                prev[i & LZ_WINDOW_MASK] = head[cur_hash]
+                head[cur_hash] = i
+            i += 1
+
+        if len(out) >= stored_len:
+            return stored_deflate(data)
+
+    # EOB (symbol 256: 7 zero bits)
+    code, clen = lit_codes[256]
+    acc |= code << nbits
+    nbits += clen
+    while nbits >= 8:
+        out.append(acc & 0xFF)
+        acc >>= 8
+        nbits -= 8
+    if nbits:
+        out.append(acc & 0xFF)
+    return bytes(out) if len(out) < stored_len else stored_deflate(data)
+
+
 def method_for(media_type):
     return 0 if media_type in STORED_MEDIA_TYPES else 8
 
@@ -156,7 +336,7 @@ def build_zip(entries, force_zip64=False):
     for name, media_type, data in entries:
         nb = name.encode("utf-8")
         method = method_for(media_type)
-        comp = data if method == 0 else stored_deflate(data)
+        comp = data if method == 0 else deflate_fixed(data)
         crc = zlib.crc32(data) & 0xFFFFFFFF
         offset = len(out)
         sizes64 = force_zip64 or len(data) >= U32_MAX or len(comp) >= U32_MAX

@@ -338,11 +338,11 @@ def checked(comp, plain):
 
 def entry(name, data, method=8, comp=None, **kw):
     """An entry: `name` (str or bytes), plaintext `data`, `method`, compressed bytes `comp`
-    (default: stored blocks for deflate). Overrides in kw apply to both headers unless
-    prefixed `cd_` or `local_`."""
+    (default: deterministic fixed-Huffman deflate with stored fallback). Overrides in kw
+    apply to both headers unless prefixed `cd_` or `local_`."""
     nb = name.encode("utf-8") if isinstance(name, str) else name
     if comp is None:
-        comp = data if method == 0 else mf.stored_deflate(data)
+        comp = data if method == 0 else mf.deflate_fixed(data)
     e = {"name": nb, "data": data, "comp": comp, "method": method, "flags": FLAG_UTF8, "needed": 20,
          "crc": crc(data), "usize": len(data), "csize": len(comp), "time": DOS_TIME, "date": DOS_DATE,
          "made_by": MADE_BY, "ext_attr": EXTERNAL_ATTR, "comment": b"", "zip64": False}
@@ -787,7 +787,8 @@ def malformed_cases():
     add("length_mismatch_declared", build(es), "pkg.digest_mismatch", "length",
         "the directory declares one byte more than the manifest")
     flipped = body[:-2] + b"X" + body[-1:]
-    es = replace(base, rec, data=flipped, comp=mf.stored_deflate(flipped), crc=crc(flipped))
+    flipped_comp = mf.stored_deflate(flipped)
+    es = replace(base, rec, data=flipped, comp=flipped_comp, csize=len(flipped_comp), crc=crc(flipped))
     add("digest_mismatch", build(es), "pkg.digest_mismatch", "sha256",
         "one byte of results/records.json changed, CRC updated",
         inventory(rows, statuses={rec: "digest_mismatch"}))

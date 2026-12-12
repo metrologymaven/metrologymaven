@@ -1,0 +1,22 @@
+[package]
+name = "fid-shell-ci"
+description = "Metrology Maven shell CI verification checks: rendered WCAG 2.2 contrast, focus-visible, and target-size checks per theme and state (spec node VIZ.SHELL.THEME.CHECK)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Tool layer (layers.toml, LAYER-TOOL):
+# - Zero external crate dependencies (pure safe Rust over workspace crates only).
+# - Zero tool-layer dependencies (never links fid-design or fid-northstar).
+# - Zero gpui-fast / ttf-parser dependencies (MSRV 1.89, deny_scope clean).
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-design-pkg = { path = "../fid-design-pkg" }
+fid-shell = { path = "../fid-shell" }
+fid-types = { path = "../fid-types" }
+
+[lints]
+workspace = true

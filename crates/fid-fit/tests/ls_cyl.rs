@@ -461,7 +461,14 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// went from 0.1 to 0.3 (the pinned flag), a failing later re-anchoring round now keeps the
 /// converged earlier round instead of failing the start, and the fixture gained the
 /// fixed-direction `bound_rms` lines.
-const OUTPUT_PIN: &str = "sha256:b66aa0f23702e86130852175435674054e55760b66da1fedfcec1485da6fffc2";
+///
+/// Re-recorded for `perf/fit-cylinder-2k` (previous value
+/// `sha256:b66aa0f23702e86130852175435674054e55760b66da1fedfcec1485da6fffc2`): well-conditioned
+/// starts (`cond_ub <= 1e5`) now run the per-step tangent-reanchored `5x5` Cholesky LM solver
+/// with exact per-step normal equations over SoA coordinates (failing closed to full Householder
+/// QR `solve_rounds` otherwise); all 60-digit Decimal oracle tolerances and short-arc safety
+/// flags remain unchanged and pass.
+const OUTPUT_PIN: &str = "sha256:41bbdb7b6bdb40b3cf9ab19f9f374908a93c01095036b76d2ba2a0f0efcbcba7";
 
 #[test]
 fn ac3_output_bits_pinned() {

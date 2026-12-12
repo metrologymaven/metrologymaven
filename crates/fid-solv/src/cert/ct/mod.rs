@@ -83,10 +83,10 @@ mod wire;
 use fid_num::f::{total_max, total_min};
 use fid_types::Digest;
 
-use super::active::{propose, Thresholds};
-use super::kkt::{check, dual_threshold, KktReport, KktScales, KktStatus, KktTolerances, Verdict};
+use super::active::{fallback_combinations, propose_for_certify, Thresholds};
+use super::kkt::{check_with_labels, dual_threshold, KktReport, KktScales, KktStatus, KktTolerances, Verdict};
 use super::recomp::interval::{next_down, next_up};
-use super::recomp::{recompute, ActiveSetProblem, RecompConfig, Recomputed};
+use super::recomp::{recompute_set_checked, ActiveSetProblem, RecompConfig, Recomputed};
 use super::{CertError, RowLabel};
 use crate::conic::{ConicProblem, ConicSolution};
 
@@ -302,16 +302,51 @@ pub fn certify<P: ActiveSetProblem + ?Sized>(
         return Err(CertError::InvalidInput { field: "data_scale" });
     }
     let labels = problem.row_labels();
-    let proposal = propose(conic, solution, &labels, problem.expected_active(), &cfg.thresholds, problem.is_linear())?;
-    let count = proposal.sets.len();
+    certify_checked(problem, conic, solution, kind, cfg, &labels, data_scale)
+}
+
+/// Crate-internal [`certify`] reusing `labels` and `data_scale` already fetched and validated by
+/// [`crate::seq::solve`].
+pub(crate) fn certify_with_labels<P: ActiveSetProblem + ?Sized>(
+    problem: &P,
+    conic: &ConicProblem,
+    solution: &ConicSolution,
+    kind: CertKind,
+    cfg: &CertConfig,
+    labels: &[RowLabel],
+    data_scale: f64,
+) -> Result<Certified, CertError> {
+    cfg.recomp.check()?;
+    cfg.kkt.check()?;
+    if !(data_scale.is_finite() && data_scale > 0.0) {
+        return Err(CertError::InvalidInput { field: "data_scale" });
+    }
+    certify_checked(problem, conic, solution, kind, cfg, labels, data_scale)
+}
+
+fn certify_checked<P: ActiveSetProblem + ?Sized>(
+    problem: &P,
+    conic: &ConicProblem,
+    solution: &ConicSolution,
+    kind: CertKind,
+    cfg: &CertConfig,
+    labels: &[RowLabel],
+    data_scale: f64,
+) -> Result<Certified, CertError> {
+    let (plan, label_index) =
+        propose_for_certify(conic, solution, labels, problem.expected_active(), &cfg.thresholds, problem.is_linear())?;
     let (mut first_report, mut first_error) = (None, None);
-    for idx in 0..count {
-        let outcome = recompute(problem, &proposal, idx, &cfg.recomp)
-            .and_then(|rec| check(problem, &rec, &cfg.kkt).map(|rep| (rec, rep)));
+    let mut tried = 0_usize;
+    let is_linear = problem.is_linear();
+    for set in &plan.first {
+        let idx = tried;
+        tried += 1;
+        let outcome = recompute_set_checked(problem, set, &cfg.recomp, &label_index)
+            .and_then(|rec| check_with_labels(problem, &rec, &cfg.kkt, data_scale, &label_index).map(|rep| (rec, rep)));
         match outcome {
             Ok((rec, rep)) if passes(&rep) => {
-                let certificate = Certificate::build(kind, &rec, &rep, cfg, problem.is_linear())?;
-                return Ok(Certified { certificate, tie_broken: proposal.tie_broken });
+                let certificate = Certificate::build(kind, rec, rep, cfg, is_linear)?;
+                return Ok(Certified { certificate, tie_broken: plan.tie_broken });
             }
             Ok((_, rep)) => {
                 if idx == 0 {
@@ -325,7 +360,23 @@ pub fn certify<P: ActiveSetProblem + ?Sized>(
             }
         }
     }
-    Err(CertError::CertificateFailed { tried: count, first_report, first_error })
+    if let Some((small_pool, expected)) = plan.lazy_fallback {
+        let basis_set = plan.first.first().map(Vec::as_slice).unwrap_or(&[]);
+        let fallback = fallback_combinations(&small_pool, expected, basis_set);
+        for set in &fallback {
+            tried += 1;
+            let outcome = recompute_set_checked(problem, set, &cfg.recomp, &label_index).and_then(|rec| {
+                check_with_labels(problem, &rec, &cfg.kkt, data_scale, &label_index).map(|rep| (rec, rep))
+            });
+            if let Ok((rec, rep)) = outcome {
+                if passes(&rep) {
+                    let certificate = Certificate::build(kind, rec, rep, cfg, is_linear)?;
+                    return Ok(Certified { certificate, tie_broken: plan.tie_broken });
+                }
+            }
+        }
+    }
+    Err(CertError::CertificateFailed { tried, first_report, first_error })
 }
 
 /// A report passes only when it is certified and every condition is proven satisfied.
@@ -349,37 +400,45 @@ fn inconsistent(detail: &'static str) -> CertError {
 impl Certificate {
     fn build(
         kind: CertKind,
-        rec: &Recomputed,
-        rep: &KktReport,
+        rec: Recomputed,
+        rep: KktReport,
         cfg: &CertConfig,
         is_linear: bool,
     ) -> Result<Certificate, CertError> {
+        let primal = recorded(rep.primal());
+        let dual = recorded(rep.dual());
+        let stationarity = recorded(rep.stationarity());
+        let stationarity_float = recorded(rep.stationarity_float());
+        let complementarity = recorded(rep.complementarity());
+        let tolerances = rep.tolerances();
+        let scales = rep.scales();
+        let (multipliers, multiplier_bounds, dual_thresholds, gradient_norms_hi) = rep.into_parts();
         let mut c = Certificate {
             kind,
-            active_set: rec.set().to_vec(),
-            multipliers: rep.multipliers().to_vec(),
-            multiplier_bounds: rep.multiplier_bounds().to_vec(),
+            active_set: rec.set,
+            multipliers,
+            multiplier_bounds,
             kkt: KktRecord {
-                primal: recorded(rep.primal()),
-                dual: recorded(rep.dual()),
-                stationarity: recorded(rep.stationarity()),
-                stationarity_float: recorded(rep.stationarity_float()),
-                complementarity: recorded(rep.complementarity()),
-                dual_thresholds: rep.dual_thresholds().to_vec(),
-                gradient_norms_hi: rep.gradient_norms_hi().to_vec(),
-                tolerances: rep.tolerances(),
-                scales: rep.scales(),
+                primal,
+                dual,
+                stationarity,
+                stationarity_float,
+                complementarity,
+                dual_thresholds,
+                gradient_norms_hi,
+                tolerances,
+                scales,
             },
             thresholds: cfg.thresholds,
             recomp: cfg.recomp,
-            cond: rec.cond(),
-            steps: rec.steps(),
+            cond: rec.cond,
+            steps: rec.steps,
             is_linear,
             flags: CertFlags { local_optimum_only: false },
-            params: rec.params().to_vec(),
-            param_bounds: rec.param_bounds().to_vec(),
-            value: rec.value(),
-            value_bound: rec.value_bound(),
+            params: rec.params,
+            param_bounds: rec.param_bounds,
+            value: rec.value,
+            value_bound: rec.value_bound,
             digest: Digest::TOMBSTONE,
         };
         c.check_consistency()?;
@@ -476,10 +535,10 @@ impl Certificate {
     ///
     /// [`CertError::Inconsistent`] if the canonical writer fails (a defect).
     pub fn set_local_optimum_only(&mut self) -> Result<(), CertError> {
-        let mut next = self.clone();
-        next.flags.local_optimum_only = true;
-        next.digest = next.compute_digest()?;
-        *self = next;
+        if !self.flags.local_optimum_only {
+            self.flags.local_optimum_only = true;
+            self.digest = wire::compute_digest(self);
+        }
         Ok(())
     }
 
@@ -489,7 +548,7 @@ impl Certificate {
     ///
     /// [`CertError::Inconsistent`] if the canonical writer fails (a defect).
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, CertError> {
-        wire::canonical(&wire::to_json(self, true))
+        Ok(wire::write_canonical(self, true))
     }
 
     /// Parses a serialised certificate. Only the canonical bytes are accepted; the certificate
@@ -512,8 +571,7 @@ impl Certificate {
     }
 
     fn compute_digest(&self) -> Result<Digest, CertError> {
-        let body = wire::canonical(&wire::to_json(self, false))?;
-        Ok(fid_kci::kci::sha256_digest(&body))
+        Ok(wire::compute_digest(self))
     }
 
     /// Checks the certificate's recorded values against each other (see the module docs).
@@ -553,7 +611,6 @@ impl Certificate {
             self.thresholds.slack_rel,
             self.thresholds.mult_rel,
         ];
-        let cond_ends: Vec<f64> = conds.iter().flat_map(|c| [c.lo, c.hi, c.threshold]).collect();
         let finite = self
             .params
             .iter()
@@ -563,8 +620,8 @@ impl Certificate {
             .chain(&k.dual_thresholds)
             .chain(&k.gradient_norms_hi)
             .chain(&scalars)
-            .chain(&cond_ends)
-            .all(|v| v.is_finite());
+            .all(|v| v.is_finite())
+            && conds.iter().all(|c| c.lo.is_finite() && c.hi.is_finite() && c.threshold.is_finite());
         if !finite {
             return Err(inconsistent("not_finite"));
         }
