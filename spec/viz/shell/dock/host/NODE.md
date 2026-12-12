@@ -20,7 +20,7 @@ mcp: []
 journal: []
 built_in: [fid-shell]
 built_pr: 741
-updated: 2026-12-07
+updated: 2026-12-12
 ---
 
 # VIZ.SHELL.DOCK.HOST: Window frame, docking, panel host and viewport host
@@ -73,6 +73,7 @@ The application frame every focused app shares: windows, a docking area (split, 
 ## Open questions
 
 - Gated on `VIZ.SHELL.SPKGPUI` (D-055); `PanelUi` and `ExternalViewportSurface` keep all panel crates and `fid-render` decoupled from upstream GPUI crate transitions.
+- **Built in `fid-shell` as a headless, toolkit-neutral model; what is left.** The dock tree, `PanelHost`, `PanelUi`, `ShellBus`, focus mode and the action strip are built and tested (AC-2, AC-3, AC-4, AC-6). `fid-shell` has no GPUI dependency (`D-057` keeps it on the workspace MSRV), so nothing is drawn on screen yet: there is no OS window, event loop or input dispatch, and the viewport host draws no scene. The "on GPUI" part of the scope and AC-5 on a real GPU are not built; they wait for a GPUI adapter crate, which needs its own leaf and decision.
 
 ## Children
 

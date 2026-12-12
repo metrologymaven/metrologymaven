@@ -4,6 +4,7 @@
 - **Decisions:** `D-055` (GPUI Primary UI Architecture), `D-056` (North Star Holistic Quality & `audit-ui`), `D-057` (`gpui-fast 0.1.20` Pin, Scoped `RUSTSEC-2026-0192`, Scoped MSRV `1.100`)
 - **Crate:** `crates/fid-spike-gpui` (`viewer` layer in `layers.toml`, `publish = false`, throwaway gate spike, zero product-crate dependents, zero `fid-spike-ui` or `fid-northstar` Cargo dependencies)
 - **Overall Verdict:** **PASS (`AC-1` through `AC-5` satisfied)**
+- **Limits (added 2026-12-12 after independent review):** the verdict is for a headless run on a software renderer. The host had no GPU adapter (section 4), so `AC-1` passed on cache counters only and no GPU composition was measured. `wasm32` was not built. `gpui-fast` is a community fork, not the upstream `gpui` crate (`D-057` addendum).
 
 ---
 

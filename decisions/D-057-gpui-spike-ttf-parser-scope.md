@@ -6,7 +6,7 @@ raised_by: VIZ.SHELL.SPKGPUI preparation (D-055), cargo-deny and MSRV checks
 amends: [D-044, D-055]
 blocks: []
 decide_by: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-12
 ---
 
 # D-057: Scoped ttf-parser advisory exception and MSRV 1.100 allowance for the GPUI spike
@@ -79,3 +79,13 @@ Five constraints shape the decision:
 - **Hard expiry and monotonic ratchet:** on `2027-03-02`, or when upstream drops `ttf-parser`, CI fails until `RUSTSEC-2026-0192` is removed (or renewed by a new decision). Retiring `egui` after `VIZ.SHELL.SPKGPUI` cuts `p6.hygiene.deny_advisory_ignores` from `4` to `1`, moving directly toward the `0` Moonshot (`D-056`).
 - **Workspace MSRV `1.89` protected:** all existing workspace crates and `kernel-build/rust-toolchain.toml` stay on Rust `1.89` with zero MSRV clippy churn.
 - **Follow-up spec update in this PR:** `spec/viz/shell/spkgpui/NODE.md`.
+
+## Addendum 2026-12-12 (independent review of the stack)
+
+Added when this record was merged with the code that cites it. It changes no rule above.
+
+- **`gpui-fast` is a fork.** The record calls `gpui-fast` and `gpui-pre` "live crates.io GPUI packages". Both are community forks published by one crates.io owner (repository `longbridge/gpui-fast`); neither is the upstream `gpui` crate. The options table weighs forks from that one owner against each other. The pin is acceptable only because it is confined to the throwaway `fid-spike-gpui` crate.
+- **The hygiene metric steered the choice.** `gpui-pre` was rejected largely because it would add a `chrono` ignore and breach the `p6.hygiene.deny_advisory_ignores` floor. A supply-chain choice for a product crate must weigh ownership and maintenance first, not the ignore count.
+- **No product crate may depend on `gpui-fast` or `gpui-pre`** without a new decision that names the crate, its owner and the fallback. Today `deny_scope` enforces this only through the `ttf-parser` path; a `[bans]` entry in `deny.toml` is a follow-up.
+- **Open conflict with `D-055`.** `D-055` puts GPUI inside `fid-shell`; this record keeps `fid-shell` on Rust `1.89`, and GPUI needs `1.100`. `fid-shell` is therefore a headless model with no GPUI dependency. Wiring GPUI in needs a separate adapter crate and its own decision.
+- **ID.** Two unmerged branches reused `D-057` for other decisions. This record keeps the number; those must be renumbered before they merge.
