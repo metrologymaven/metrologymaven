@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-align-solve]
+built_pr: 713
 satisfies: [REQ-ALN.BFIT-006, REQ-ALN.BFIT-009]
 covers: []
 depends_on: [GEO.TYPES, KRN.NUM]
@@ -79,6 +81,11 @@ The corpus is the fixture: `fixtures/aln/bfit/bench-v1` from seed 7. Project-gen
 ## Open questions
 
 - The convergence basin bounds are proposals until measured.
+- Built as test utilities of `fid-align-solve` (`tests/bench/`, test `bfit_bench`); the corpus is regenerated from its seed and only its digests are committed (`fixtures/aln/bfit/bench-v1/manifest.json`, from the independent `make_corpus.py`), since the corpus itself is about 60 MB.
+- Interpretations made by the build (provisional): the noisy cloud displaces each noise-free sample along its face normal by N(0, (10 µm)^2); the translation error is measured at the measured cloud's centroid, so it does not depend on the frame origin; the noise-free gate passes a case only when the error plus a bound on its own rounding is at most 1e-9; rotations come from an integer quaternion with vector part uniform in a lattice ball (angle at most about 1.993 degrees) and translations are uniform in a ball of radius sqrt(0.999) times 1 % of the diagonal, which is not uniform over the whole basin.
+- The timing gate is evaluated only when the caller claims reference hardware, and is then labelled provisional until `PLAT.HW` can verify the claim; the full run passes `Unqualified`, so its gate is `not_run`. CI times the stub only; the real `bestfit` on the full corpus and the timing case is an ignored test, and CI runs the real solver on one case per family.
+- Follow-up for `ALN.BFIT.ICP.LOOP` (#686, partial ACs; not closed here): run the real `bestfit` on all 12 noise-free cases with both `point_to_plane` and `point_to_point` and assert that the gate passes, and check that the timing case is bit-identical with 1 and 8 correspondence threads.
+- The `align.run_bestfit_features` R1 entry is not wired into the harness yet (`ALN.BFIT.FEAT` is not built); the harness takes any `BenchSolver`, so it needs only an adapter.
 
 ## Children
 

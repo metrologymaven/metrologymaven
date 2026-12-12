@@ -74,8 +74,8 @@ pub use software::SoftwareSigner;
 
 #[cfg(feature = "test-signer")]
 mod software {
-    // Both ed25519-dalek 3 and p256 0.14 re-export `signature 3`'s `Signer`.
-    use ed25519_dalek::Signer as _;
+    // ed25519-dalek 3 and p256 0.14 share `signature` 3, so one trait import covers both.
+    use p256::ecdsa::signature::Signer as _;
 
     use super::{SignError, Signer};
     use crate::{key::pem_decode, p256_signature_to_der, Alg, PublicKey, SigError};

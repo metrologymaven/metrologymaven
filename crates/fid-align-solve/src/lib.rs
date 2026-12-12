@@ -68,6 +68,9 @@
 //!   tessellations), principal-component normals oriented only when the sign is certified, and
 //!   a 33-bin rigid-motion-invariant descriptor per sample (provisional, D-045), with
 //!   `insufficient_data` below 100 measured samples.
+//! - `ALN.BFIT.BENCH`: not in this library: the seeded best-fit accuracy and timing corpus, its
+//!   harness and the generated results file are test utilities (`tests/bench/`, test
+//!   `bfit_bench`), checked against the digests of the independent Python generator.
 
 pub mod cond;
 pub mod constr;

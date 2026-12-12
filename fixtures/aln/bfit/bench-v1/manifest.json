@@ -1,0 +1,101 @@
+{
+  "cases": [
+    {
+      "digest": "sha256:f0d9bb87fb5e14cc27f9d049d924aab99a431c636e5b0c632175377a60e70d6f",
+      "family": "prismatic",
+      "id": "prismatic-0",
+      "triangles": 432,
+      "vertices": 218
+    },
+    {
+      "digest": "sha256:ff9422698398084eeb1d69cbafdfdaa8ccd7ae7b5f924ddcaa91d70febd99d08",
+      "family": "prismatic",
+      "id": "prismatic-1",
+      "triangles": 432,
+      "vertices": 218
+    },
+    {
+      "digest": "sha256:a6b2c6a76c3387ce109372be9b22a529afb5025e6d5be628635c2da012dd1e59",
+      "family": "prismatic",
+      "id": "prismatic-2",
+      "triangles": 432,
+      "vertices": 218
+    },
+    {
+      "digest": "sha256:b3e1f5b79fe5edf060ce8de4aeff25ad942d523492fc145585d3e87ba9226122",
+      "family": "prismatic",
+      "id": "prismatic-3",
+      "triangles": 432,
+      "vertices": 218
+    },
+    {
+      "digest": "sha256:dbc147e371a825a6ea1c7b03c5361fb00c138af56cad08e28b3370703a58b626",
+      "family": "freeform",
+      "id": "freeform-0",
+      "triangles": 2048,
+      "vertices": 1089
+    },
+    {
+      "digest": "sha256:5404aa46802234b4359b32c7a10838fabf366a927f21e5b3f98ddc4b831c55b7",
+      "family": "freeform",
+      "id": "freeform-1",
+      "triangles": 2048,
+      "vertices": 1089
+    },
+    {
+      "digest": "sha256:6976c21f8b475c9dc5ef448c8369d8fbe05b37f93d62ea2a7ff7e5023e1b2985",
+      "family": "freeform",
+      "id": "freeform-2",
+      "triangles": 2048,
+      "vertices": 1089
+    },
+    {
+      "digest": "sha256:ac37c73814903bfa7b5ec83681d86c24d41378b27301f57ad6f59b477efbe348",
+      "family": "freeform",
+      "id": "freeform-3",
+      "triangles": 2048,
+      "vertices": 1089
+    },
+    {
+      "digest": "sha256:4b2da7980a3bb187c0077178ed4a2331cd3560561197cd313b4f7bf0c1485bb2",
+      "family": "cylinder",
+      "id": "cylinder-0",
+      "triangles": 882,
+      "vertices": 443
+    },
+    {
+      "digest": "sha256:6b51575f7a8eb077682870ca722344ef6e163339d810502f11f6e197e5166747",
+      "family": "cylinder",
+      "id": "cylinder-1",
+      "triangles": 882,
+      "vertices": 443
+    },
+    {
+      "digest": "sha256:4f6d64081037a4c59a0e99543849028676b1e2140ac46de49fdde4c1e1c8a5be",
+      "family": "cylinder",
+      "id": "cylinder-2",
+      "triangles": 882,
+      "vertices": 443
+    },
+    {
+      "digest": "sha256:4f0b67ec08d2e80f226f192dbc9f857e69867d20bd79fd1272b6b059615b56dd",
+      "family": "cylinder",
+      "id": "cylinder-3",
+      "triangles": 882,
+      "vertices": 443
+    }
+  ],
+  "cloud_points": "50000",
+  "corpus_digest": "sha256:a91fe69ca994b82cb11dba7b4eaf7452e44e8731565e79ea2e4bf079c8d5cde3",
+  "format": "fid.aln.bfit.bench/v1",
+  "generator": "fixtures/aln/bfit/bench-v1/make_corpus.py",
+  "licence": "CC-BY-4.0",
+  "noise_sigma_m": "1e-5",
+  "seed": "7",
+  "timing": {
+    "digest": "sha256:cfcb9b21ea39f1cd5492b20baa89532347fb07066099b9ea11325891a705f7fd",
+    "points": 1000000,
+    "triangles": 1000000,
+    "vertices": 501501
+  }
+}
