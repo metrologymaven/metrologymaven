@@ -22,20 +22,25 @@ pub use error::{
 };
 pub use handler::{
     canonical_len, effects_check, run_handler, CancelSource, CancelToken, CheckedEvents, EntityId, EntityRef, Event,
-    EventType, Handler, HandlerCtx, HandlerError, HandlerSet, SettingKey, StateView, ValidParams, MAX_EVENTS,
-    MAX_EVENT_BODY_BYTES,
+    EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile, SettingKey,
+    StagedTempFile, StateView, ValidParams, MAX_EVENTS, MAX_EVENT_BODY_BYTES,
 };
 pub use pipeline::{
-    append_outcome, journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, Call, CommandResult,
-    CommitHook, CommitRecord, Invocation, RecordJournal, Router, Stage, StageProbe, StagedFold, SystemCall, Watch,
+    append_outcome, journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusJobClass, BusJobOpts, BusParts, Call,
+    CommandResult, CommitHook, CommitRecord, EgressConfig, ExecuteExtras, HandshakeHostsSource, Invocation, JobCommit,
+    JobMeta, JobScheduler, JobWork, JobWorkOutput, RecordJournal, Router, Stage, StageProbe, StagedFold,
+    StateSnapshotProvider, SubmittedJob, SystemCall, Watch,
 };
 pub use policy::class::{
     authorise_cancel, authorise_class, class_rule, policy_matrix_json, policy_matrix_value, ClassRule,
 };
 pub use policy::egress::{
     permits_network, ApprovalDialog, Cleared, Destination, DestinationId, DestinationKind, Destinations,
-    EgressApproval, EgressDecision, EgressPrompt, EgressSender, HttpMethod, HttpsUrl, NetPermit, NetworkRootTransport,
-    Outcome, PermitScope, SendOutcome, SendParams, Sent, Transport, Transports,
+    DestinationsError, DestinationsSource, EgressApproval, EgressDecision, EgressPrompt, EgressSender, HandshakePermit,
+    HostEndpoint, HostIp, HttpMethod, HttpsUrl, MachineDestinations, NetPermit, NetworkRootTransport, Outcome,
+    OwnedTransports, PermitScope, ResponseLimit, SendOutcome, SendParams, Sent, Transport, Transports,
+    EMPTY_ARTIFACT_DIGEST, MAX_HANDSHAKE_ENDPOINTS, MAX_HANDSHAKE_READ_BYTES, MAX_HANDSHAKE_TIMEOUT,
+    MAX_HANDSHAKE_WRITE_BYTES, MAX_RESPONSE_B64_CHARS, MAX_RESPONSE_BYTES,
 };
 pub use policy::projection::{
     authorise, authorise_projection, list_requests, Approval, Authorised, Decision, Filing, Projected, RejectHandler,
@@ -52,7 +57,11 @@ pub use principal::{
     DEFAULT_IGNORABLE_RANGES, FORMAT_RANGES, MAX_ID_BYTES, MAX_SELF_ASSERTED_CHARS, MAX_UPGRADED_SESSIONS,
     PRIVATE_USE_RANGES, UNASSIGNED_RANGES, UPGRADE_DEADLINE,
 };
-pub use route::{check_expected_head, BranchLocks, BranchTicket, HeadConflict, RouteTarget, SessionRouter};
+pub use route::{
+    args_digest, branch_session_id, check_expected_head, next_agent_branch_number, reduce_client_name,
+    validate_idempotency_key, BranchHook, BranchLocks, BranchState, BranchTicket, HeadConflict, IdempotencyDecision,
+    RouteTarget, SessionHandle, SessionRouter, MAX_CLIENT_BYTES, MAX_IDEMPOTENCY_KEY_BYTES,
+};
 pub use unit::{
     algorithm_id, normalise, normalise_value, AuthoredLiteral, DecimalString, Normalised, UnitSymbol, ALGORITHM,
     MAX_EXPONENT, MAX_LITERAL_BYTES, MAX_SIG_DIGITS, MIN_EXPONENT,

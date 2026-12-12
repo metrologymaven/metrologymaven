@@ -553,3 +553,410 @@ fn deleted_then_undone_element_comes_back_stale() {
     g.reproject(&registry(), &doc("doc.txt"), &[alignment]).unwrap();
     assert!(g.is_outdated(alignment));
 }
+
+fn slow_stale_count(g: &SceneGraph) -> usize {
+    g.nodes().filter(|n| n.status.is_stale()).count()
+}
+
+#[test]
+fn pre_marked_empty_graph_project_into_starts_nodes_stale() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(EntityId, DisplayStatus)>::new()));
+    struct RecordStatus(std::sync::Arc<std::sync::Mutex<Vec<(EntityId, DisplayStatus)>>>);
+    impl Projector for RecordStatus {
+        fn kind(&self) -> ElementKind {
+            ElementKind::new("characteristic").unwrap()
+        }
+        fn project(&self, el: &ElementView, out: &mut NodeSink<'_>) -> Result<(), ProjError> {
+            self.0.lock().unwrap().push((el.entity, out.element().status.clone()));
+            Characteristic.project(el, out)
+        }
+    }
+
+    let mut r = ProjectorRegistry::new();
+    for k in ["part", "mesh", "point_set"] {
+        r.register(Box::new(Geom(k))).unwrap();
+    }
+    r.register(Box::new(RecordStatus(seen.clone()))).unwrap();
+
+    let els = parse_doc(&fixture("doc.txt"));
+    let e1 = els[4].entity; // characteristic
+    let e2 = els[5].entity; // characteristic
+    let e3 = els[6].entity; // characteristic (NOT marked)
+    let d = Document::new(vec![els[4].clone(), els[5].clone(), els[6].clone()]).unwrap();
+
+    let mut g = SceneGraph::new();
+    let mark = g.mark_outdated(&[e1, e2]).unwrap();
+    assert_eq!(mark.stale_count, 0);
+    assert_eq!(g.stale_count(), 0);
+    assert!(g.is_empty());
+
+    let out = g.project_into(&r, &d).unwrap();
+    assert!(out.diagnostics.is_empty());
+    assert_eq!(g.len(), 9);
+    assert_eq!(g.stale_count(), 6);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    for &id in g.render_ids(e1).iter().chain(g.render_ids(e2)) {
+        assert!(g.get(id).unwrap().status.is_stale(), "node {id} should start stale");
+    }
+    for &id in g.render_ids(e3) {
+        assert!(!g.get(id).unwrap().status.is_stale(), "node {id} should not be stale");
+    }
+    let observed = seen.lock().unwrap();
+    assert_eq!(observed.len(), 3);
+    assert!(observed[0].1.is_stale());
+    assert!(observed[1].1.is_stale());
+    assert!(!observed[2].1.is_stale());
+    assert_eq!(g.digest().unwrap(), fid_kci::kci::sha256_digest(g.serialise().unwrap().as_bytes()));
+}
+
+#[test]
+fn stale_count_transitions_add_update_retire_error_and_missing_projector() {
+    struct ExtraDerived;
+    impl Projector for ExtraDerived {
+        fn kind(&self) -> ElementKind {
+            ElementKind::new("characteristic").unwrap()
+        }
+        fn project(&self, el: &ElementView, out: &mut NodeSink<'_>) -> Result<(), ProjError> {
+            Characteristic.project(el, out)?;
+            out.derived(
+                ViewOp::Whisker,
+                NodeDraw { origin_m: el.origin_m, bounds_m: el.bounds_m, style: style("char.whisker") },
+            )
+        }
+    }
+    struct FailingChar;
+    impl Projector for FailingChar {
+        fn kind(&self) -> ElementKind {
+            ElementKind::new("characteristic").unwrap()
+        }
+        fn project(&self, _el: &ElementView, _out: &mut NodeSink<'_>) -> Result<(), ProjError> {
+            Err(ProjError::Failed { reason: "boom" })
+        }
+    }
+
+    let d = doc("doc.txt");
+    let c03 = uuid("00000000-0000-4000-8000-00000000000d"); // CONFORMS:c--
+    let unknown = uuid("00000000-0000-4000-8000-000000009999");
+    let mut g = full();
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    // (1) mark_outdated fresh: 0 -> 3.
+    let m1 = g.mark_outdated(&[c03]).unwrap();
+    assert_eq!(m1.stale_count, 3);
+    assert_eq!(g.stale_count(), 3);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+    let orig_status = g.get(g.render_ids(c03)[0]).unwrap().status.clone();
+
+    // (2) idempotent repeat mark_outdated: updated == [], 3 -> 3, since_digest unchanged.
+    let m2 = g.mark_outdated(&[c03]).unwrap();
+    assert!(m2.batch.is_empty());
+    assert_eq!(m2.stale_count, 3);
+    assert_eq!(g.get(g.render_ids(c03)[0]).unwrap().status, orig_status);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    // (3) mark_outdated unknown entity: 3 -> 3.
+    let m3 = g.mark_outdated(&[unknown]).unwrap();
+    assert!(m3.batch.is_empty());
+    assert_eq!(m3.stale_count, 3);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    // (4) reproject adding derived node on outdated entity: 3 -> 4.
+    let mut r_extra = ProjectorRegistry::new();
+    for k in ["part", "mesh", "point_set"] {
+        r_extra.register(Box::new(Geom(k))).unwrap();
+    }
+    r_extra.register(Box::new(ExtraDerived)).unwrap();
+    g.reproject(&r_extra, &d, &[c03]).unwrap();
+    assert_eq!(g.stale_count(), 4);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    // (5) reproject retiring derived node on outdated entity: 4 -> 3.
+    g.reproject(&registry(), &d, &[c03]).unwrap();
+    assert_eq!(g.stale_count(), 3);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    // (6) failing projector on outdated entity: retires derived, primary error node stays Stale w/ evidence: 3 -> 1.
+    let mut r_fail = ProjectorRegistry::new();
+    for k in ["part", "mesh", "point_set"] {
+        r_fail.register(Box::new(Geom(k))).unwrap();
+    }
+    r_fail.register(Box::new(FailingChar)).unwrap();
+    g.reproject(&r_fail, &d, &[c03]).unwrap();
+    assert_eq!(g.stale_count(), 1);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+    let err_node = g.get(g.render_ids(c03)[0]).unwrap();
+    assert!(err_node.proj_error.is_some());
+    assert!(err_node.status.is_stale());
+    assert_eq!(Evidence::of(&err_node.status), Evidence { claimed: true, ..Evidence::MEASURED });
+
+    // (7) missing projector on outdated entity: 1 -> 0, mark preserved.
+    let mut r_missing = ProjectorRegistry::new();
+    for k in ["part", "mesh", "point_set"] {
+        r_missing.register(Box::new(Geom(k))).unwrap();
+    }
+    g.reproject(&r_missing, &d, &[c03]).unwrap();
+    assert_eq!(g.stale_count(), 0);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+    assert!(g.is_outdated(c03));
+
+    // (8) projector restored on outdated entity: 0 -> 3, starts Stale.
+    g.reproject(&registry(), &d, &[c03]).unwrap();
+    assert_eq!(g.stale_count(), 3);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+}
+
+#[test]
+fn clear_outdated_partial_reproject_and_re_mark_idempotency() {
+    let d = doc("doc.txt");
+    let a = uuid("00000000-0000-4000-8000-00000000000b"); // c01
+    let b = uuid("00000000-0000-4000-8000-00000000000c"); // c02
+    let unknown = uuid("00000000-0000-4000-8000-00000000eeee");
+
+    let mut g = full();
+    assert_eq!(g.mark_outdated(&[a, b]).unwrap().stale_count, 6);
+    let b_orig_status = g.get(g.render_ids(b)[0]).unwrap().status.clone();
+
+    // clear_outdated does NOT change node status or stale_count until reproject!
+    g.clear_outdated(&[a, b, unknown]).unwrap();
+    assert_eq!(g.stale_count(), 6);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    // Reproject only A: A leaves Stale, B stays Stale with mark cleared.
+    g.reproject(&registry(), &d, &[a]).unwrap();
+    assert_eq!(g.stale_count(), 3);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+    assert!(!g.is_outdated(b));
+    assert!(g.get(g.render_ids(b)[0]).unwrap().status.is_stale());
+
+    // Re-marking B while already Stale is idempotent: updated == [], since_digest preserved.
+    let re_mark = g.mark_outdated(&[b]).unwrap();
+    assert!(re_mark.batch.is_empty());
+    assert_eq!(re_mark.stale_count, 3);
+    assert_eq!(g.get(g.render_ids(b)[0]).unwrap().status, b_orig_status);
+
+    // recomputed clears B and brings stale_count to 0.
+    let done = g.recomputed(&registry(), &d, &[], &[b]).unwrap();
+    assert_eq!(done.stale_count, 0);
+    assert_eq!(g.stale_count(), 0);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+}
+
+#[test]
+fn recomputed_overlap_deleted_entity_and_id_space_rollback() {
+    // (a) recomputed with entity in `cleared` deleted from `doc` retires stale nodes & clears mark.
+    let mut g = marked();
+    let c12 = uuid("00000000-0000-4000-8000-000000000016");
+    let mut els = parse_doc(&fixture("doc.txt"));
+    els.retain(|e| e.entity != c12);
+    let deleted = Document::new(els).unwrap();
+    let out = g.recomputed(&registry(), &deleted, &[], &[c12]).unwrap();
+    assert_eq!(out.batch.retired, vec![rid(38), rid(39), rid(40)]);
+    assert_eq!(out.stale_count, 33);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+    assert!(!g.is_outdated(c12));
+
+    // (b) recomputed with non-outdated & unknown entities in `cleared` succeeds cleanly.
+    let mesh = uuid("00000000-0000-4000-8000-000000000002");
+    let unknown = uuid("00000000-0000-4000-8000-00000000abcd");
+    let out2 = g.recomputed(&registry(), &deleted, &[], &[mesh, unknown]).unwrap();
+    assert!(out2.batch.is_empty());
+    assert_eq!(out2.stale_count, 33);
+
+    // (c) with_id_limit where `dirty` adds a new element triggering IdSpaceExhausted while
+    // `cleared` lists outdated entities -> fails closed and restores ALL outdated marks & state.
+    let mut gl = SceneGraph::with_id_limit(40);
+    gl.project_into(&registry(), &doc("doc.txt")).unwrap();
+    let outdated = entities("stale-outdated.txt");
+    gl.mark_outdated(&outdated).unwrap();
+    let before = gl.clone();
+
+    let mut els_plus = parse_doc(&fixture("doc.txt"));
+    let mut extra = els_plus[1].clone();
+    extra.entity = uuid("00000000-0000-4000-8000-00000000beef");
+    els_plus.push(extra.clone());
+    let doc_plus = Document::new(els_plus).unwrap();
+
+    let err = gl.recomputed(&registry(), &doc_plus, &[extra.entity], &outdated);
+    assert_eq!(err, Err(SceneError::Id(fid_render::scene::idtab::IdError::IdSpaceExhausted)));
+    assert_eq!(gl, before);
+    assert_eq!(gl.stale_count(), 36);
+    assert_eq!(gl.stale_count(), slow_stale_count(&gl));
+    assert!(outdated.iter().all(|e| gl.is_outdated(*e)));
+}
+
+#[test]
+fn randomized_stale_and_reproject_differential_fuzz() {
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+        fn below(&mut self, n: usize) -> usize {
+            usize::try_from(self.next()).unwrap() % n
+        }
+    }
+    struct Broken;
+    impl Projector for Broken {
+        fn kind(&self) -> ElementKind {
+            ElementKind::new("broken").unwrap()
+        }
+        fn project(&self, _el: &ElementView, _out: &mut NodeSink<'_>) -> Result<(), ProjError> {
+            Err(ProjError::Failed { reason: "fuzz-fail" })
+        }
+    }
+
+    let statuses = [
+        "not_evaluated",
+        "error:eval_failed",
+        "kernel:CONFORMS:---",
+        "kernel:CONFORMS:c--",
+        "kernel:NONCONFORMS:cdu",
+        "kernel:INDETERMINATE:-d-",
+        "kernel:NOT_DECIDABLE(u_missing):--u",
+    ];
+    let kinds = ["part", "mesh", "point_set", "characteristic", "missing_kind", "broken"];
+    let mut r = registry();
+    r.register(Box::new(Broken)).unwrap();
+    let template = parse_doc(&fixture("doc.txt"));
+
+    for seed in 0..200u64 {
+        let mut rng = Lcg(seed ^ 0x57a1_e000_0000_0001);
+        let mut els = template.clone();
+        let (mut g, _) = SceneGraph::project(&r, &Document::new(els.clone()).unwrap()).unwrap();
+        let mut fresh = 0xA000u128;
+
+        for _step in 0..25 {
+            let unknown = EntityId::from_u128(0xdead_0000 + u128::from(seed));
+            let op_kind = rng.below(4);
+            let batch = match op_kind {
+                0 => {
+                    // reproject with mixed mutations
+                    let mut dirty = Vec::new();
+                    for _ in 0..1 + rng.below(3) {
+                        let m = rng.below(7);
+                        if els.is_empty() || m == 0 {
+                            let mut e = template[rng.below(template.len())].clone();
+                            fresh += 1;
+                            e.entity = EntityId::from_u128(fresh);
+                            e.kind = ElementKind::new(kinds[rng.below(kinds.len())]).unwrap();
+                            dirty.push(e.entity);
+                            els.push(e);
+                        } else {
+                            let i = rng.below(els.len());
+                            dirty.push(els[i].entity);
+                            match m {
+                                1 => {
+                                    els.remove(i);
+                                }
+                                2 => els[i].status = DisplayStatus::parse(statuses[rng.below(statuses.len())]).unwrap(),
+                                3 => els[i].data_digest = fid_kci::kci::sha256_digest(&rng.next().to_le_bytes()),
+                                4 => els[i].origin_m[0] += 0.001,
+                                5 => els[i].kind = ElementKind::new(kinds[rng.below(kinds.len())]).unwrap(),
+                                _ => {}
+                            }
+                        }
+                    }
+                    if let Some(&first) = dirty.first() {
+                        dirty.push(first);
+                    }
+                    dirty.push(unknown);
+                    g.reproject(&r, &Document::new(els.clone()).unwrap(), &dirty).unwrap().batch
+                }
+                1 => {
+                    // mark_outdated
+                    let mut list = vec![unknown];
+                    for _ in 0..1 + rng.below(3) {
+                        if !els.is_empty() {
+                            let e = els[rng.below(els.len())].entity;
+                            list.push(e);
+                            list.push(e);
+                        }
+                    }
+                    let m = g.mark_outdated(&list).unwrap();
+                    assert_eq!(m.stale_count, slow_stale_count(&g), "seed={seed}");
+                    m.batch
+                }
+                2 => {
+                    // clear_outdated
+                    let mut list = vec![unknown];
+                    for _ in 0..1 + rng.below(3) {
+                        if !els.is_empty() {
+                            list.push(els[rng.below(els.len())].entity);
+                        }
+                    }
+                    g.clear_outdated(&list).unwrap();
+                    ChangeBatch::default()
+                }
+                _ => {
+                    // recomputed with overlapping dirty & cleared
+                    let mut dirty = vec![unknown];
+                    let mut cleared = vec![unknown];
+                    for _ in 0..1 + rng.below(3) {
+                        if !els.is_empty() {
+                            let i = rng.below(els.len());
+                            els[i].data_digest = fid_kci::kci::sha256_digest(&rng.next().to_le_bytes());
+                            dirty.push(els[i].entity);
+                            if rng.below(2) == 0 {
+                                cleared.push(els[i].entity);
+                            }
+                        }
+                    }
+                    if let Some(&o) = g.outdated().next() {
+                        cleared.push(o);
+                    }
+                    let rc = g.recomputed(&r, &Document::new(els.clone()).unwrap(), &dirty, &cleared).unwrap();
+                    assert_eq!(rc.stale_count, slow_stale_count(&g), "seed={seed}");
+                    rc.batch
+                }
+            };
+
+            assert_eq!(g.stale_count(), slow_stale_count(&g), "seed={seed}");
+            assert_eq!(g.len(), g.nodes().count(), "seed={seed}");
+            assert_eq!(g.is_empty(), g.nodes().next().is_none(), "seed={seed}");
+            assert_eq!(
+                g.digest().unwrap(),
+                fid_kci::kci::sha256_digest(g.serialise().unwrap().as_bytes()),
+                "seed={seed}"
+            );
+            for list in [&batch.added, &batch.updated, &batch.retired] {
+                assert!(list.windows(2).all(|w| w[0] < w[1]), "seed={seed}");
+            }
+            let rids: Vec<RenderId> = g.nodes().map(|n| n.id).collect();
+            assert!(rids.windows(2).all(|w| w[0] < w[1]), "seed={seed}");
+        }
+    }
+}
+
+#[test]
+fn stale_evidence_updates_while_since_digest_holds() {
+    let mut els = parse_doc(&fixture("doc.txt"));
+    let c05 = els[8].entity; // rid 17..19, CONFORMS:---
+    let d0 = els[8].data_digest;
+    assert_eq!(els[8].status, DisplayStatus::parse("kernel:CONFORMS:---").unwrap());
+
+    let mut g = full();
+    assert_eq!(g.mark_outdated(&[c05]).unwrap().stale_count, 3);
+
+    // Reproject while STILL outdated with NONCONFORMS:cdu and new digest D1.
+    let d1 = fid_kci::kci::sha256_digest(b"updated-while-outdated");
+    els[8].status = DisplayStatus::parse("kernel:NONCONFORMS:cdu").unwrap();
+    els[8].data_digest = d1;
+    let out = g.reproject(&registry(), &Document::new(els).unwrap(), &[c05]).unwrap();
+    assert_eq!(out.batch.updated, vec![rid(17), rid(18), rid(19)]);
+    assert_eq!(g.stale_count(), 3);
+    assert_eq!(g.stale_count(), slow_stale_count(&g));
+
+    let n = g.get(rid(17)).unwrap();
+    assert_eq!(
+        n.status,
+        DisplayStatus::Stale {
+            since_digest: d0,
+            evidence: Evidence { claimed: true, declared_input: true, uncharacterized_input: true },
+        }
+    );
+    assert_eq!(n.data_digest, d1);
+    let line = g.serialise().unwrap().lines().nth(16).unwrap().to_owned();
+    assert!(line.contains(&format!(" stale:cdu:{} - {}", d0.as_str(), d1.as_str())), "line={line}");
+}

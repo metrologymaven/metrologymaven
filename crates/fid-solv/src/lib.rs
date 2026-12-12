@@ -9,3 +9,4 @@ pub mod conic;
 pub mod mstart;
 pub mod nlls;
 pub mod seq;
+mod seq_lp;

@@ -27,6 +27,7 @@
 //! Render IDs are display identities only, never values of record (constitution C2).
 //! Determinism D0: the same sequence of calls gives the same IDs and the same answers.
 
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
@@ -306,23 +307,42 @@ impl IdTable {
     pub fn register(&mut self, identity: Option<Identity>) -> Result<RenderId, IdError> {
         let identity = identity.ok_or(IdError::MissingIdentity)?;
         let entity = identity.entity();
-        if let Some(id) = self.render_id_of(identity) {
-            return Err(IdError::DuplicateIdentity(id));
+        let allocated = self.allocated();
+        let limit = self.limit;
+        match self.by_entity.entry(entity) {
+            Entry::Occupied(mut occ) => {
+                let ids = occ.get_mut();
+                for &rid in ids.as_slice() {
+                    if self.by_render.get(slot_index(rid)).copied() == Some(Slot::Live(identity)) {
+                        return Err(IdError::DuplicateIdentity(rid));
+                    }
+                }
+                let id = next_render_id(allocated, limit)?;
+                if usize::from(ids.len) >= MAX_IDS_PER_ENTITY {
+                    // Unreachable while identities are unique (one entity drawable plus one per
+                    // view operation), kept so a broken invariant fails closed instead of overflowing.
+                    return Err(IdError::EntityFull(entity));
+                }
+                self.by_render.try_reserve(1).map_err(|_| IdError::AllocationFailed)?;
+                // IDs grow monotonically, so appending keeps every list ascending.
+                if !ids.push(id) {
+                    return Err(IdError::EntityFull(entity));
+                }
+                self.by_render.push(Slot::Live(identity));
+                self.live += 1;
+                Ok(id)
+            }
+            Entry::Vacant(vac) => {
+                let id = next_render_id(allocated, limit)?;
+                self.by_render.try_reserve(1).map_err(|_| IdError::AllocationFailed)?;
+                let mut ids = EntityIds::default();
+                ids.push(id);
+                vac.insert(ids);
+                self.by_render.push(Slot::Live(identity));
+                self.live += 1;
+                Ok(id)
+            }
         }
-        let id = next_render_id(self.allocated(), self.limit)?;
-        if self.render_ids(entity).len() >= MAX_IDS_PER_ENTITY {
-            // Unreachable while identities are unique (one entity drawable plus one per view
-            // operation), kept so a broken invariant fails closed instead of overflowing.
-            return Err(IdError::EntityFull(entity));
-        }
-        self.by_render.try_reserve(1).map_err(|_| IdError::AllocationFailed)?;
-        // IDs grow monotonically, so appending keeps every list ascending.
-        if !self.by_entity.entry(entity).or_default().push(id) {
-            return Err(IdError::EntityFull(entity));
-        }
-        self.by_render.push(Slot::Live(identity));
-        self.live += 1;
-        Ok(id)
     }
 
     /// Retires a live render ID: it stays allocated as a tombstone and is never handed out
@@ -337,10 +357,10 @@ impl IdTable {
         *slot = Slot::Retired(identity);
         self.live = self.live.saturating_sub(1);
         let entity = identity.entity();
-        if let Some(ids) = self.by_entity.get_mut(&entity) {
-            ids.remove(id);
-            if ids.as_slice().is_empty() {
-                self.by_entity.remove(&entity);
+        if let Entry::Occupied(mut occ) = self.by_entity.entry(entity) {
+            occ.get_mut().remove(id);
+            if occ.get().as_slice().is_empty() {
+                occ.remove();
             }
         }
         Ok(identity)
@@ -378,6 +398,76 @@ impl IdTable {
         self.render_ids(identity.entity()).iter().copied().find(|&id| self.slot(id) == Some(Slot::Live(identity)))
     }
 
+    /// Reserves capacity for `additional` forward slots before a bulk commit.
+    pub(super) fn reserve_additional(&mut self, additional: usize) -> Result<(), IdError> {
+        self.by_render.try_reserve(additional).map_err(|_| IdError::AllocationFailed)
+    }
+
+    /// The live identity bound to `id`, or `None` if retired or unallocated (O(1)).
+    #[inline]
+    pub(super) fn live_identity(&self, id: RenderId) -> Option<Identity> {
+        match self.slot(id) {
+            Some(Slot::Live(identity)) => Some(identity),
+            _ => None,
+        }
+    }
+
+    /// Registers a non-empty batch of distinct identities belonging to a fresh entity (one
+    /// with no live IDs in this table) using a single `by_entity` insertion. Fails closed
+    /// without modifying the table if the entity already has live IDs, exceeds
+    /// [`MAX_IDS_PER_ENTITY`], contains duplicates/mismatched entities, or exceeds `limit`.
+    pub(super) fn register_fresh_entity(
+        &mut self,
+        entity: EntityId,
+        identities: &[Identity],
+        out_rids: &mut Vec<RenderId>,
+    ) -> Result<(), IdError> {
+        if identities.is_empty() {
+            return Ok(());
+        }
+        if identities.len() > MAX_IDS_PER_ENTITY {
+            return Err(IdError::EntityFull(entity));
+        }
+        let allocated = self.allocated();
+        let limit = self.limit;
+        let remaining = u64::from(limit).saturating_sub(u64::from(allocated));
+        if u64::try_from(identities.len()).unwrap_or(u64::MAX) > remaining {
+            return Err(IdError::IdSpaceExhausted);
+        }
+        for (i, &id_i) in identities.iter().enumerate() {
+            if id_i.entity() != entity {
+                return Err(IdError::MissingIdentity);
+            }
+            if identities[..i].contains(&id_i) {
+                return Err(IdError::EntityFull(entity));
+            }
+        }
+        match self.by_entity.entry(entity) {
+            Entry::Occupied(occ) => match occ.get().as_slice().first().copied() {
+                Some(rid) => Err(IdError::DuplicateIdentity(rid)),
+                None => Err(IdError::EntityFull(entity)),
+            },
+            Entry::Vacant(vac) => {
+                self.by_render.try_reserve(identities.len()).map_err(|_| IdError::AllocationFailed)?;
+                out_rids.try_reserve(identities.len()).map_err(|_| IdError::AllocationFailed)?;
+                let mut eids = EntityIds::default();
+                let mut next_raw = allocated;
+                for &ident in identities {
+                    let rid = next_render_id(next_raw, limit)?;
+                    next_raw = rid.get();
+                    if !eids.push(rid) {
+                        return Err(IdError::EntityFull(entity));
+                    }
+                    self.by_render.push(Slot::Live(ident));
+                    out_rids.push(rid);
+                }
+                vac.insert(eids);
+                self.live += identities.len();
+                Ok(())
+            }
+        }
+    }
+
     fn slot(&self, id: RenderId) -> Option<Slot> {
         self.by_render.get(slot_index(id)).copied()
     }
@@ -388,7 +478,7 @@ impl IdTable {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EntityIds {
     ids: [RenderId; MAX_IDS_PER_ENTITY],
-    len: usize,
+    len: u8,
 }
 
 impl Default for EntityIds {
@@ -399,12 +489,13 @@ impl Default for EntityIds {
 
 impl EntityIds {
     fn as_slice(&self) -> &[RenderId] {
-        self.ids.get(..self.len).unwrap_or(&[])
+        self.ids.get(..usize::from(self.len)).unwrap_or(&[])
     }
 
     /// Appends `id`; false (and unchanged) when full.
     fn push(&mut self, id: RenderId) -> bool {
-        match self.ids.get_mut(self.len) {
+        let idx = usize::from(self.len);
+        match self.ids.get_mut(idx) {
             Some(slot) => {
                 *slot = id;
                 self.len += 1;
@@ -416,11 +507,16 @@ impl EntityIds {
 
     /// Removes `id` if present, keeping the order of the rest.
     fn remove(&mut self, id: RenderId) {
+        let len = usize::from(self.len);
         if let Some(pos) = self.as_slice().iter().position(|&x| x == id) {
-            if let Some(tail) = self.ids.get_mut(pos..self.len) {
+            if let Some(tail) = self.ids.get_mut(pos..len) {
                 tail.rotate_left(1);
             }
-            self.len -= 1;
+            let new_len = len - 1;
+            if let Some(vacated) = self.ids.get_mut(new_len) {
+                *vacated = RenderId(NonZeroU32::MIN);
+            }
+            self.len = new_len as u8;
         }
     }
 }
@@ -433,13 +529,253 @@ fn slot_index(id: RenderId) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    fn eid(n: u128) -> EntityId {
+        EntityId::from_u128(0x1d7a_b000_0000_0000 + n)
+    }
+
+    fn rid(n: u32) -> RenderId {
+        RenderId::new(n).unwrap()
+    }
 
     #[test]
     fn slot_is_small() {
         // One slot per allocated ID for the whole session: keep it compact.
         assert!(std::mem::size_of::<Slot>() <= 24);
         assert!(std::mem::size_of::<EntityIds>() <= 40);
+        assert_eq!(std::mem::size_of::<EntityIds>(), 32);
+    }
+
+    #[test]
+    fn register_error_precedence_and_no_empty_entry_leak_on_failure() {
+        let mut t = IdTable::with_limit(2);
+        let e1 = eid(1);
+        let e2 = eid(2);
+        let e3 = eid(3);
+        assert_eq!(t.register(Some(Identity::Entity(e1))), Ok(rid(1)));
+        assert_eq!(t.register(Some(Identity::Entity(e2))), Ok(rid(2)));
+        let before = t.clone();
+
+        // MissingIdentity precedes IdSpaceExhausted.
+        assert_eq!(t.register(None), Err(IdError::MissingIdentity));
+        // DuplicateIdentity precedes IdSpaceExhausted.
+        assert_eq!(t.register(Some(Identity::Entity(e1))), Err(IdError::DuplicateIdentity(rid(1))));
+        // Fresh entity at limit fails with IdSpaceExhausted and MUST NOT leak an empty by_entity entry.
+        assert_eq!(t.register(Some(Identity::Entity(e3))), Err(IdError::IdSpaceExhausted));
+        assert!(!t.by_entity.contains_key(&e3));
+        assert_eq!(t, before);
+
+        // Fresh derived on an already-present entity at limit also fails cleanly.
+        assert_eq!(
+            t.register(Some(Identity::Derived(DerivedId { source: e1, op: ViewOp::Label }))),
+            Err(IdError::IdSpaceExhausted)
+        );
+        assert_eq!(t, before);
+
+        // Bulk fresh registration fails closed without leaking by_entity entries.
+        let mut out = Vec::new();
+        assert_eq!(t.register_fresh_entity(e3, &[Identity::Entity(e3)], &mut out), Err(IdError::IdSpaceExhausted));
+        assert!(!t.by_entity.contains_key(&e3));
+        assert!(out.is_empty());
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn multi_node_entity_order_retire_reregister_and_cleanup() {
+        let mut t = IdTable::new();
+        let e = eid(42);
+        let label = Identity::Derived(DerivedId { source: e, op: ViewOp::Label });
+        let primary = Identity::Entity(e);
+
+        // Derived registered BEFORE primary, then all remaining ViewOps (hits MAX_IDS_PER_ENTITY == 7).
+        assert_eq!(t.register(Some(label)), Ok(rid(1)));
+        assert_eq!(t.register(Some(primary)), Ok(rid(2)));
+        for (idx, op) in
+            [ViewOp::Whisker, ViewOp::Leader, ViewOp::Ghost, ViewOp::ClipCap, ViewOp::Proxy].into_iter().enumerate()
+        {
+            let expected = rid(u32::try_from(idx + 3).unwrap());
+            assert_eq!(t.register(Some(Identity::Derived(DerivedId { source: e, op }))), Ok(expected));
+        }
+        assert_eq!(t.render_ids(e), &[rid(1), rid(2), rid(3), rid(4), rid(5), rid(6), rid(7)]);
+        assert_eq!(t.live_count(), 7);
+
+        // Retire first (1), middle (4), and last (7) in turn; remaining order stays strictly ascending.
+        assert_eq!(t.retire(rid(1)), Ok(label));
+        assert_eq!(t.render_ids(e), &[rid(2), rid(3), rid(4), rid(5), rid(6), rid(7)]);
+        assert_eq!(t.identity(rid(1)), Ok(Slot::Retired(label)));
+        assert_eq!(t.resolve(1), Ok(Some(Slot::Retired(label))));
+        assert_eq!(t.render_id_of(label), None);
+
+        let leader = Identity::Derived(DerivedId { source: e, op: ViewOp::Leader });
+        assert_eq!(t.retire(rid(4)), Ok(leader));
+        assert_eq!(t.render_ids(e), &[rid(2), rid(3), rid(5), rid(6), rid(7)]);
+        assert_eq!(t.identity(rid(4)), Ok(Slot::Retired(leader)));
+
+        let proxy = Identity::Derived(DerivedId { source: e, op: ViewOp::Proxy });
+        assert_eq!(t.retire(rid(7)), Ok(proxy));
+        assert_eq!(t.render_ids(e), &[rid(2), rid(3), rid(5), rid(6)]);
+        assert_eq!(t.identity(rid(7)), Ok(Slot::Retired(proxy)));
+
+        // Re-registering retired identities allocates fresh monotonic IDs; old tombstones remain.
+        assert_eq!(t.register(Some(label)), Ok(rid(8)));
+        assert_eq!(t.register(Some(proxy)), Ok(rid(9)));
+        assert_eq!(t.render_ids(e), &[rid(2), rid(3), rid(5), rid(6), rid(8), rid(9)]);
+        assert_eq!(t.identity(rid(1)), Ok(Slot::Retired(label)));
+        assert_eq!(t.identity(rid(8)), Ok(Slot::Live(label)));
+        assert_eq!(t.render_id_of(label), Some(rid(8)));
+
+        // Retire every remaining live ID -> entity entry MUST be removed from by_entity.
+        for &r in &[rid(2), rid(3), rid(5), rid(6), rid(8), rid(9)] {
+            assert!(t.retire(r).is_ok());
+        }
+        assert!(!t.by_entity.contains_key(&e));
+        assert!(t.render_ids(e).is_empty());
+        assert_eq!(t.live_count(), 0);
+        assert_eq!(t.allocated(), 9);
+    }
+
+    #[test]
+    fn idtab_differential_fuzz_against_reference_model() {
+        struct Lcg(u64);
+        impl Lcg {
+            fn next(&mut self) -> u64 {
+                self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                self.0 >> 33
+            }
+            fn below(&mut self, n: usize) -> usize {
+                usize::try_from(self.next()).unwrap() % n
+            }
+        }
+
+        let entities: [EntityId; 6] = [eid(10), eid(11), eid(12), eid(13), eid(14), eid(15)];
+
+        for seed in 0..500u64 {
+            let mut rng = Lcg(seed ^ 0x51a7_cafe_1234_5678);
+            let limit = if seed % 2 == 0 { 24u32 } else { RenderId::MAX };
+            let mut t = if seed % 2 == 0 { IdTable::with_limit(limit) } else { IdTable::new() };
+            // Reference model: index (rid - 1) -> (Identity, is_live).
+            let mut model: Vec<(Identity, bool)> = Vec::new();
+
+            for _step in 0..80 {
+                match rng.below(5) {
+                    0 => {
+                        // register(None)
+                        assert_eq!(t.register(None), Err(IdError::MissingIdentity), "seed={seed}");
+                    }
+                    1 | 2 => {
+                        // register(Some(Entity | Derived))
+                        let e = entities[rng.below(entities.len())];
+                        let ident = if rng.below(7) == 0 {
+                            Identity::Entity(e)
+                        } else {
+                            Identity::Derived(DerivedId { source: e, op: ViewOp::ALL[rng.below(ViewOp::ALL.len())] })
+                        };
+                        let expected = if let Some(pos) = model.iter().position(|&(id, live)| live && id == ident) {
+                            Err(IdError::DuplicateIdentity(rid(u32::try_from(pos + 1).unwrap())))
+                        } else if u32::try_from(model.len()).unwrap() >= limit {
+                            Err(IdError::IdSpaceExhausted)
+                        } else {
+                            model.push((ident, true));
+                            Ok(rid(u32::try_from(model.len()).unwrap()))
+                        };
+                        assert_eq!(t.register(Some(ident)), expected, "seed={seed}");
+                    }
+                    3 => {
+                        // retire(in-range live, retired, or out-of-range)
+                        let raw = u32::try_from(1 + rng.below(model.len() + 3)).unwrap();
+                        let id = rid(raw);
+                        let expected = match model.get_mut(usize::try_from(raw - 1).unwrap()) {
+                            None => Err(IdError::UnknownRenderId(raw)),
+                            Some((_, false)) => Err(IdError::AlreadyRetired(id)),
+                            Some((ident, live)) => {
+                                *live = false;
+                                Ok(*ident)
+                            }
+                        };
+                        assert_eq!(t.retire(id), expected, "seed={seed}");
+                    }
+                    _ => {
+                        // resolve(0, u32::MAX, in-range, out-of-range)
+                        let probe = match rng.below(4) {
+                            0 => 0u32,
+                            1 => u32::MAX,
+                            2 => u32::try_from(1 + rng.below(model.len().max(1))).unwrap(),
+                            _ => u32::try_from(model.len() + 1 + rng.below(5)).unwrap(),
+                        };
+                        let expected = if probe == 0 {
+                            Ok(None)
+                        } else if probe == u32::MAX {
+                            Err(IdError::UnknownRenderId(probe))
+                        } else {
+                            match model.get(usize::try_from(probe - 1).unwrap()) {
+                                Some(&(ident, true)) => Ok(Some(Slot::Live(ident))),
+                                Some(&(ident, false)) => Ok(Some(Slot::Retired(ident))),
+                                None => Err(IdError::UnknownRenderId(probe)),
+                            }
+                        };
+                        assert_eq!(t.resolve(probe), expected, "seed={seed} probe={probe}");
+                    }
+                }
+
+                // White-box invariants after every operation.
+                let live_model = model.iter().filter(|(_, live)| *live).count();
+                assert_eq!(t.live_count(), live_model, "seed={seed}");
+                assert_eq!(t.allocated(), u32::try_from(model.len()).unwrap(), "seed={seed}");
+                assert!(
+                    t.by_entity.values().all(|v| v.len > 0 && v.as_slice().windows(2).all(|w| w[0] < w[1])),
+                    "seed={seed}"
+                );
+                for &e in &entities {
+                    let expected_rids: Vec<RenderId> = model
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, &(id, live))| live && id.entity() == e)
+                        .map(|(idx, _)| rid(u32::try_from(idx + 1).unwrap()))
+                        .collect();
+                    assert_eq!(t.render_ids(e), expected_rids.as_slice(), "seed={seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn register_fresh_entity_matches_scalar_register() {
+        let mut a = IdTable::new();
+        let mut b = IdTable::new();
+        let e1 = eid(100);
+        let e2 = eid(101);
+        let idents1 = [
+            Identity::Entity(e1),
+            Identity::Derived(DerivedId { source: e1, op: ViewOp::Label }),
+            Identity::Derived(DerivedId { source: e1, op: ViewOp::Leader }),
+        ];
+        let idents2 = [Identity::Entity(e2)];
+        let mut out_a = Vec::new();
+        for &id in idents1.iter().chain(&idents2) {
+            out_a.push(a.register(Some(id)).unwrap());
+        }
+        let mut out_b = Vec::new();
+        b.reserve_additional(4).unwrap();
+        b.register_fresh_entity(e1, &idents1, &mut out_b).unwrap();
+        b.register_fresh_entity(e2, &idents2, &mut out_b).unwrap();
+        assert_eq!(out_a, out_b);
+        assert_eq!(a, b);
+
+        // Rejecting duplicate entity or mismatched entity leaves table unchanged.
+        let before = b.clone();
+        let mut extra = Vec::new();
+        assert_eq!(
+            b.register_fresh_entity(e1, &[Identity::Entity(e1)], &mut extra),
+            Err(IdError::DuplicateIdentity(rid(1)))
+        );
+        assert_eq!(
+            b.register_fresh_entity(eid(102), &[Identity::Entity(e1)], &mut extra),
+            Err(IdError::MissingIdentity)
+        );
+        assert_eq!(b, before);
+        assert!(extra.is_empty());
     }
 }

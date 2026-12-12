@@ -1,12 +1,21 @@
 # Metrology Maven
 
-**Open-source dimensional metrology software**, built in the open: [metrologymaven.io](https://metrologymaven.io)
+**Open-source dimensional metrology software**, built in the open at [metrologymaven.io](https://metrologymaven.io).
 
-> **Stage:** pre-alpha. The whole product is specified as a tree of small, testable work orders, and the first code (`crates/`) is being built from it. Nothing is usable for measurement yet.
+> **Stage:** pre-alpha. We define the full product as a tree of small, testable work orders. We are now building the first Rust crates (`crates/`) from it. Nothing is usable for measurement yet.
 
-Metrology Maven is an open-source, QIF-native dimensional metrology platform for independent machine shops, quality labs and engineers. It brings four focused apps onto one shared core: **Metrology Maven Report** (FAI/PPAP/SPC reporting), **Metrology Maven Inspect** (scan-to-CAD inspection), **Metrology Maven Probe** (open-standard CMM programming and execution over I++ DME and DMIS) and **Metrology Maven Network** (multi-instrument laser-tracker and portable networks). It is MCP and CLI first, records every step, renders on the GPU (`wgpu`), and is written in Rust (including the web, via WASM), with Python for user scripting. Results can be re-checked by anyone with the free verifier (`fid-verify`).
+Metrology Maven is an open-source, QIF-native dimensional metrology platform. It serves independent machine shops, quality labs and engineers. Four focused apps share one core.
 
-This one repository holds everything:
+| App | Role |
+|---|---|
+| **Metrology Maven Report** | FAI, PPAP and SPC reporting |
+| **Metrology Maven Inspect** | Scan-to-CAD inspection |
+| **Metrology Maven Probe** | Open-standard CMM programming and execution over I++ DME and DMIS |
+| **Metrology Maven Network** | Multi-instrument laser-tracker and portable networks |
+
+The platform is MCP and CLI first, and it records every step. It renders on the GPU with `wgpu`. The apps and core are written in Rust, including the web build via WASM. Users write scripts in Python. Anyone can re-check results with the free verifier (`fid-verify`).
+
+This one repository holds the whole project.
 
 | Path | What |
 |---|---|
@@ -16,9 +25,9 @@ This one repository holds everything:
 | [`fixtures/`](fixtures/) | Test data and conformance vectors |
 | [`generated/`](generated/) | Reports generated from the tree (`INDEX.md`, `BUILT.md`, `COVERAGE.md`, `DECISIONS.md`) |
 
-**Automated build pipeline ([D-052](decisions/D-052-autonomous-zero-human-bottlenecks.md)):** coding agents specify, independently review, and build the platform in parallel waves against clean-room mathematical oracles and CI gates. Unreviewed GD&T rules stay visibly labelled `interpretation: provisional` ([D-045](decisions/D-045-provisional-gdt-interpretation.md)). Self-service contributor instructions: [CONTRIBUTING.md](CONTRIBUTING.md).
+Coding agents run an automated build pipeline ([D-052](decisions/D-052-autonomous-zero-human-bottlenecks.md)). They write specs, run independent reviews and build code in parallel waves. Every change is checked against clean-room math oracles and CI gates. Unreviewed GD&T rules stay visibly labelled `interpretation: provisional` ([D-045](decisions/D-045-provisional-gdt-interpretation.md)). See [CONTRIBUTING.md](CONTRIBUTING.md) for the self-service guide.
 
-The internal command and crate prefix `fid` comes from *fiducial*, a reference mark in metrology ([D-039](decisions/D-039-metrology-maven-name-and-public-home.md)).
+The crate and CLI prefix `fid` comes from *fiducial*, a reference mark in metrology ([D-039](decisions/D-039-metrology-maven-name-and-public-home.md)).
 
 ## Build
 
@@ -37,7 +46,7 @@ spec/<domain>/<sub>/NODE.md      L2  subsystems (usually one crate each)
 ...                              L3+ modules -> features -> tasks (leaves)
 ```
 
-Every node is a single `NODE.md` with typed frontmatter and a status:
+Each node is a single `NODE.md` file with typed frontmatter and a status.
 
 | Status | Meaning |
 |---|---|
@@ -47,7 +56,7 @@ Every node is a single `NODE.md` with typed frontmatter and a status:
 | `decision` | Blocked on a human decision recorded in [`decisions/`](decisions/) |
 | `frozen` | Accepted and locked; changes go through a decision record |
 
-One rule drives everything: **pick an open node and either split it or finish it as a leaf.** The full procedure is in [prompts/expand-node.md](prompts/expand-node.md). Coding agents follow it exactly, and people can follow it too.
+One rule drives the whole tree: **pick an open node and either split it or finish it as a leaf**. The full guide is in [prompts/expand-node.md](prompts/expand-node.md). Coding agents follow it exactly, and people can follow it too.
 
 ## Quick start
 
@@ -64,15 +73,16 @@ python tools/scope.py stats          # counts by level and status
 
 ## What keeps the tree honest
 
-`tools/scope.py check` runs in CI on every PR and fails if:
+`tools/scope.py check` runs in CI on every PR. It checks six rules:
 
-- a parent's requirement is not allocated to any child (`satisfies:`);
-- a reference workflow feature from [`seeds/`](seeds/) is neither covered by a node nor listed as out of scope, or a split parent's covered feature is dropped by all of its children;
-- a leaf lacks acceptance criteria, a design or a build prompt, or is too large (larger than size M);
-- a user-facing feature leaf lacks its CLI command, MCP tool or journal event;
-- IDs, levels, parents or folder names disagree.
+- Every parent requirement must be assigned to at least one child (`satisfies:`).
+- Every reference workflow feature in [`seeds/`](seeds/) must be covered by a node or listed as out of scope.
+- When a parent splits, its children must keep every covered feature from the parent.
+- Every leaf must have acceptance criteria, a design and a build prompt. Each leaf must also fit within size M.
+- Every user-facing feature leaf must name its CLI command, MCP tool and journal event.
+- All node IDs, levels, parents and folder names must agree.
 
-The generated reports are in [`generated/`](generated/): `INDEX.md` (the tree), `BUILT.md` (leaves built in code), `COVERAGE.md` (each reference workflow feature mapped to our nodes), `DECISIONS.md`, `EXPERT-QUEUE.md` and `milestones/launch-1.md`. Per [D-042](decisions/D-042-generated-reports-refreshed-on-main.md), they are refreshed on `main` in dedicated regeneration PRs rather than on every feature PR.
+The generated reports live in [`generated/`](generated/). They list the tree (`INDEX.md`), leaves built in code (`BUILT.md`) and feature coverage (`COVERAGE.md`). The folder also holds `DECISIONS.md`, `EXPERT-QUEUE.md` and `milestones/launch-1.md`. Per [D-042](decisions/D-042-generated-reports-refreshed-on-main.md), we refresh them on `main` in separate update PRs, not on every feature PR.
 
 ## Map
 
@@ -91,8 +101,8 @@ The generated reports are in [`generated/`](generated/): `INDEX.md` (the tree), 
 
 ## Background
 
-The tree was seeded from the founder's earlier design baseline. Where the open-source direction disagrees with it, the disagreement is recorded as a decision instead of being resolved silently.
+The tree was seeded from the founder's earlier design baseline. When the open-source direction disagrees with it, we record a decision instead of resolving it silently.
 
 ## Licence
 
-Code: MIT OR Apache-2.0. Specification and documentation: CC-BY-4.0. "Metrology Maven" is a trademark of its steward company and is not covered by these licences. See [LICENSE.md](LICENSE.md).
+Code uses MIT OR Apache-2.0. Specs and docs use CC-BY-4.0. "Metrology Maven" is a trademark of its steward company and is not covered by these licences. See [LICENSE.md](LICENSE.md).

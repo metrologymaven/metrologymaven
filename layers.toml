@@ -240,7 +240,17 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Environment diagnostics (PLAT.DOCTOR.PROBE): app layer, above fid-gpu-select (viewer) and below fid-cli (app).
 "fid-doctor" = "app"
 "fid-testkit" = "test-support"
+# VIZ.SHELL.DOCK.HOST (D-055): toolkit-neutral application shell (window/dock tree, PanelHost,
+# PanelUi, ExternalViewportSurface, ShellBus, panels.json catalogue); [surfaces] crate.
+"fid-shell" = "viewer"
+# VIZ.SHELL.THEME.CHECK: headless rendered WCAG 2.2 contrast, focus-visible, and target-size CI checks.
+"fid-shell-ci" = "tool"
+# VIZ.SHELL.SPKGPUI (D-055/D-057) GPUI toolkit gate spike; never a dependency of product crates.
+"fid-spike-gpui" = "viewer"
 # VIZ.SHELL.SPKTREE throwaway toolkit spike; never a dependency of product crates.
 "fid-spike-ui" = "viewer"
 # OUTR.DOCS.GUIDE.WASM: safe-Rust WASM/CLI Field Guide runner linking pure L0/model crates only.
 "fid-guide-wasm" = "tool"
+# PLAT.HW.SUITE.NSTAR (D-056): holistic zero-human North Star benchmark, perceptual readability oracle
+# and Floor-vs-Moonshot ratchet harness; links only non-tool crates, never imported by other crates.
+"fid-northstar" = "tool"

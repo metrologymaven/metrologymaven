@@ -45,7 +45,6 @@
 //! arithmetic. Every error is a value; nothing panics (CONSTITUTION §8). A failed call leaves
 //! the graph and its marks unchanged.
 
-use std::collections::BTreeSet;
 use std::fmt;
 
 use fid_kdec::{NotDecidableReason, Outcome as KernelOutcome};
@@ -183,7 +182,11 @@ impl SceneGraph {
         if marked.len() > MAX_ELEMENTS {
             return Err(SceneError::TooManyElements);
         }
-        let set: BTreeSet<EntityId> = marked.iter().copied().collect();
+        let mut set: Vec<EntityId> = Vec::new();
+        set.try_reserve_exact(marked.len()).map_err(|_| SceneError::AllocationFailed)?;
+        set.extend_from_slice(marked);
+        set.sort_unstable();
+        set.dedup();
         let fresh = set.iter().filter(|e| !self.outdated.contains(e)).count();
         if self.outdated.len().saturating_add(fresh) > MAX_ELEMENTS {
             return Err(SceneError::TooManyElements);
@@ -192,7 +195,7 @@ impl SceneGraph {
         let mut updated: Vec<RenderId> = Vec::new();
         for &e in &set {
             for &rid in self.ids.render_ids(e) {
-                if self.nodes.get(&rid).is_some_and(|n| !n.status.is_stale()) {
+                if self.get(rid).is_some_and(|n| !n.status.is_stale()) {
                     updated.try_reserve(1).map_err(|_| SceneError::AllocationFailed)?;
                     updated.push(rid);
                 }
@@ -200,13 +203,16 @@ impl SceneGraph {
         }
         // Commit: nothing below can fail.
         for &rid in &updated {
-            if let Some(n) = self.nodes.get_mut(&rid) {
-                n.status = marked_status(n);
+            if let Some(n) = self.get_mut_node(rid) {
+                if !n.status.is_stale() {
+                    n.status = marked_status(n);
+                    self.stale_count += 1;
+                }
             }
         }
         self.outdated.extend(set);
         updated.sort_unstable();
-        Ok(MarkOutcome { batch: ChangeBatch { updated, ..ChangeBatch::default() }, stale_count: self.stale_count() })
+        Ok(MarkOutcome { batch: ChangeBatch { updated, ..ChangeBatch::default() }, stale_count: self.stale_count })
     }
 
     /// Clears CORE's `outdated` mark of the listed elements. Their nodes stay stale until the
@@ -275,7 +281,7 @@ impl SceneGraph {
 
     /// The number of stale nodes (REQ-004).
     pub fn stale_count(&self) -> usize {
-        self.nodes.values().filter(|n| n.status.is_stale()).count()
+        self.stale_count
     }
 }
 
@@ -442,6 +448,7 @@ impl<S: StatusStyles> StyleResolver<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     #[test]
     fn evidence_table() {

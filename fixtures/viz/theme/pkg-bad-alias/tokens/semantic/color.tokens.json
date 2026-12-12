@@ -1,0 +1,112 @@
+{
+  "sem": {
+    "$type": "color",
+    "agent": {
+      "accent": {
+        "$value": "{prim.color.jade.600}"
+      },
+      "surface": {
+        "$value": "{prim.color.jade.50}"
+      },
+      "text": {
+        "$value": "{prim.color.jade.800}"
+      }
+    },
+    "border": {
+      "strong": {
+        "$value": "{prim.color.slate.600}"
+      },
+      "subtle": {
+        "$value": "{prim.color.slate.200}"
+      },
+      "value": {
+        "claimed": {
+          "$value": "{prim.color.plum.600}"
+        }
+      }
+    },
+    "brand": {
+      "accent": {
+        "$value": "{prim.color.cobalt.600}"
+      },
+      "accent-hover": {
+        "$value": "{prim.color.cobalt.700}"
+      },
+      "on-accent": {
+        "$value": "{prim.color.slate.0}"
+      },
+      "subtle": {
+        "$value": "{prim.color.cobalt.50}"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$value": "{prim.color.cobalt.600}"
+      }
+    },
+    "status": {
+      "conforms": {
+        "$value": "{prim.color.status.conforms-light}"
+      },
+      "indeterminate": {
+        "$value": "{prim.color.status.indeterminate-light}"
+      },
+      "nonconforms": {
+        "$value": "{prim.color.status.nonconforms-light}"
+      },
+      "not-decidable": {
+        "$value": "{prim.color.status.not-decidable-light}"
+      },
+      "not-evaluated": {
+        "$value": "{prim.color.status.not-evaluated-light}"
+      },
+      "stale": {
+        "$value": "{prim.color.status.stale-light}"
+      }
+    },
+    "surface": {
+      "base": {
+        "$value": "{prim.color.slate.0}"
+      },
+      "inverse": {
+        "$value": "{prim.color.slate.925}"
+      },
+      "raised": {
+        "$value": "{prim.color.slate.50}"
+      },
+      "sunken": {
+        "$value": "{prim.color.slate.100}"
+      },
+      "value": {
+        "claimed": {
+          "$value": "{prim.color.plum.200}"
+        }
+      }
+    },
+    "text": {
+      "inverse": {
+        "$value": "{prim.color.slate.50}"
+      },
+      "link": {
+        "$value": "{prim.color.nonexistent.999}"
+      },
+      "muted": {
+        "$value": "{prim.color.slate.850}"
+      },
+      "primary": {
+        "$value": "{prim.color.slate.975}"
+      },
+      "secondary": {
+        "$value": "{prim.color.slate.900}"
+      },
+      "value": {
+        "claimed": {
+          "$value": "{prim.color.plum.900}"
+        },
+        "measured": {
+          "$value": "{prim.color.slate.975}"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "comp": {
+    "$type": "color",
+    "input": {
+      "bg": {
+        "default": {
+          "$value": "{sem.surface.base}"
+        }
+      },
+      "border": {
+        "default": {
+          "$value": "{sem.border.strong}"
+        },
+        "focus": {
+          "$value": "{sem.focus.ring}"
+        }
+      },
+      "fg": {
+        "default": {
+          "$value": "{sem.text.primary}"
+        },
+        "placeholder": {
+          "$value": "{sem.text.muted}"
+        }
+      }
+    }
+  }
+}

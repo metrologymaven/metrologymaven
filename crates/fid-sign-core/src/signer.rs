@@ -74,8 +74,7 @@ pub use software::SoftwareSigner;
 
 #[cfg(feature = "test-signer")]
 mod software {
-    // ed25519-dalek 2 and p256 0.14 use different `signature` major versions.
-    use ed25519_dalek::Signer as _;
+    // ed25519-dalek 3 and p256 0.14 share `signature` 3, so one trait import covers both.
     use p256::ecdsa::signature::Signer as _;
 
     use super::{SignError, Signer};

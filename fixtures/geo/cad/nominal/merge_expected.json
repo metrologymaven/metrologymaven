@@ -1,0 +1,167 @@
+{
+ "ac4_radius_difference_m": 1.999999999996796e-07,
+ "bands": {
+  "len_tol_m": 1e-07,
+  "proposals": [
+   {
+    "extent": {
+     "h": [
+      0.0,
+      0.015625
+     ],
+     "type": "axial"
+    },
+    "kind": "line",
+    "material": null,
+    "members": [
+     "e.band.1.seam",
+     "e.band.2.seam"
+    ],
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
+   },
+   {
+    "extent": {
+     "a": [
+      0.0,
+      6.283185307179586
+     ],
+     "type": "angular"
+    },
+    "kind": "circle",
+    "material": null,
+    "members": [
+     "e.band.1.top",
+     "e.band.2.bottom"
+    ],
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
+   },
+   {
+    "extent": {
+     "h": [
+      0.0,
+      0.015625
+     ],
+     "type": "axial"
+    },
+    "kind": "cylinder",
+    "material": "outside",
+    "members": [
+     "f.band.1",
+     "f.band.2"
+    ],
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
+   },
+   {
+    "extent": {
+     "type": "not_defined"
+    },
+    "kind": "point",
+    "material": null,
+    "members": [
+     "v.band.1.top",
+     "v.band.2.bottom"
+    ],
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
+   }
+  ],
+  "singles": [
+   "e.band.1.bottom",
+   "e.band.2.top",
+   "v.band.1.bottom",
+   "v.band.2.top"
+  ]
+ },
+ "description": "GEO.CAD.NOMINAL.MERGE expected proposals (make_merge_fixtures.py oracle on the generating values; faces only except for bands, which uses every face, edge and vertex)",
+ "license": "CC-BY-4.0",
+ "material": {
+  "len_tol_m": 1e-07,
+  "proposals": [],
+  "singles": [
+   "f.boss",
+   "f.hole",
+   "f.wall.1",
+   "f.wall.2"
+  ]
+ },
+ "radius_1e-6": {
+  "len_tol_m": 1e-06,
+  "proposals": [
+   {
+    "extent": {
+     "type": "not_defined"
+    },
+    "kind": "cylinder",
+    "material": "inside",
+    "members": [
+     "f.half.a",
+     "f.half.b"
+    ],
+    "method": "merged",
+    "recognised_members": true,
+    "true_deviation_m": 1.999999999996796e-07
+   }
+  ],
+  "singles": []
+ },
+ "radius_default": {
+  "len_tol_m": 1e-07,
+  "proposals": [],
+  "singles": [
+   "f.half.a",
+   "f.half.b"
+  ]
+ },
+ "split_faces": {
+  "len_tol_m": 1e-07,
+  "proposals": [
+   {
+    "extent": {
+     "type": "not_defined"
+    },
+    "kind": "cylinder",
+    "material": "inside",
+    "members": [
+     "f.hole.a",
+     "f.hole.b"
+    ],
+    "method": "merged",
+    "recognised_members": true,
+    "true_deviation_m": 0.0
+   },
+   {
+    "extent": {
+     "type": "planar",
+     "u": [
+      0.0,
+      0.09375
+     ],
+     "v": [
+      0.0,
+      0.03125
+     ]
+    },
+    "kind": "plane",
+    "material": "outside",
+    "members": [
+     "f.top.1",
+     "f.top.2",
+     "f.top.3"
+    ],
+    "method": "merged",
+    "recognised_members": false,
+    "true_deviation_m": 0.0
+   }
+  ],
+  "singles": [
+   "f.boss"
+  ]
+ }
+}

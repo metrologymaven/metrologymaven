@@ -11,11 +11,11 @@ owners: []
 claimed_by:
 satisfies: [REQ-VIZ.SHELL-001, REQ-VIZ.SHELL-008]
 covers: []
-depends_on: [VIZ.SHELL.SPKTREE, VIZ.SHELL.SPKTABLE, VIZ.SHELL.SPKRPT, CORE, VIZ.RENDER]
+depends_on: [VIZ.SHELL.SPKGPUI, CORE, VIZ.RENDER]
 cli: [fid view save-layout, fid view apply-layout, fid view list-layouts]
 mcp: [view_save_layout, view_apply_layout, view_list_layouts]
 journal: [view.save_layout@*, view.apply_layout@*]
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 
 # VIZ.SHELL.DOCK: Workspace frame, docking, status bar and role layouts
@@ -61,7 +61,7 @@ FRAME (windows and docking), HOST (panel host API), STATBAR, RAIL, LAYOUT (role 
 
 ## Open questions
 
-- Depends on the D-005 spikes passing; if a spike fails, the affected panels may move to another toolkit while the frame stays (concept doc migration triggers).
+- Gated on `VIZ.SHELL.SPKGPUI` passing (D-055); `PanelUi` and `ExternalViewportSurface` isolate panels and viewports from GPUI upstream transitions.
 - Applied: the panel catalogue (`panels.json`, HOST) and layout catalogue (`layouts.json`, LAYOUT) are the formats `ECO.APPS.MANIFEST.SCHEMA` reads; that node should declare `uses_artifacts` on them.
 
 ## Children

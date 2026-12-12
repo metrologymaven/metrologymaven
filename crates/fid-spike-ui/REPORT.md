@@ -1,5 +1,11 @@
 # VIZ.SHELL.SPKTREE results: element tree with 10k items
 
+> **Retired (D-055 / D-057 Option 5A):** The `egui`/`winit`/`wgpu` examples (`tree10k`,
+> `rptcanvas`, `chartable`) and their dev-dependencies were retired after `VIZ.SHELL.SPKGPUI`
+> passed in `crates/fid-spike-gpui` (see `crates/fid-spike-gpui/REPORT-GPUI.md`, PR #734).
+> This crate remains as a pure-Rust archive library (`fid-hal-idl` only); the historical report
+> below is preserved verbatim.
+
 Overall: **incomplete** (not yet measured)
 
 No timings have been recorded. The spike was built without access to the PLAT H1 reference

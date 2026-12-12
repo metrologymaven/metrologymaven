@@ -413,10 +413,10 @@ pub struct Palette {
 /// `under` and `over` shared by every palette of the catalogue (UX.TOKENS.DATAPAL). A test keeps
 /// these equal to the shipped files.
 pub const LOCKED: [[&str; 8]; 4] = [
-    ["#00637e", "#c72d2e", "#392e00", "#1c1f0c", "#1c1d1f", "#8c4200", "#7c6d45", "#8b5f57"],
-    ["#00b5e4", "#ff7269", "#eadba3", "#f6fae1", "#f5f7f9", "#f58028", "#7c6d45", "#8b5f57"],
+    ["#004b61", "#a00013", "#221d06", "#1c1f0c", "#000000", "#5b3d00", "#7c6d45", "#8b5f57"],
+    ["#3ceeff", "#ffcb93", "#fef7db", "#f6fae1", "#ebf1d1", "#f8d700", "#7c6d45", "#8b5f57"],
     ["#004b61", "#a90617", "#221d06", "#1c1f0c", "#000000", "#6b3100", "#7c6d45", "#8b5f57"],
-    ["#00637e", "#c72d2e", "#392e00", "#1c1f0c", "#1c1d1f", "#8c4200", "#7c6d45", "#8b5f57"],
+    ["#004b61", "#a00013", "#221d06", "#1c1f0c", "#000000", "#5b3d00", "#7c6d45", "#8b5f57"],
 ];
 
 /// The guard's threshold (`min_delta_e2000` of `tokens/status.json`) [unverified threshold].

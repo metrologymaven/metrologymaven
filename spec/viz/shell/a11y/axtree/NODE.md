@@ -17,7 +17,9 @@ determinism: D1
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-shell]
+built_pr: 744
+updated: 2026-12-12
 ---
 
 # VIZ.SHELL.A11Y.AXTREE: Widget tree, stable widget IDs, roles and platform exposure
@@ -77,6 +79,7 @@ One semantic widget tree per frame, built by the shell from what every panel dec
 ## Open questions
 
 - AccessKit coverage on Linux is weaker [unverified]; PLAT decides Linux support tier for accessibility.
+- **Built in `fid-shell` as an in-memory tree; platform exposure is not built.** The widget tree, stable IDs, roles and the inspection projection are built and tested against the demo panels (AC-1 to AC-3). AC-4 and the platform half of REQ-001 are not met, and AC-5 compares two in-memory projections: `fid-shell` has no AccessKit dependency, and the test for AC-4 runs an in-memory validator, not Windows UI Automation or macOS NSAccessibility. Real platform exposure waits for the GPUI adapter (see `VIZ.SHELL.DOCK.HOST`).
 
 ## Children
 

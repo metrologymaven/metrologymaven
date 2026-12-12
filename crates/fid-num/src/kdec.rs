@@ -336,6 +336,57 @@ fn signum(zero: bool, neg: bool) -> i8 {
     }
 }
 
+/// Exact powers `5^0 ..= 5^55` fitting in `u128` (`5^55 < u128::MAX < 5^56`).
+pub(crate) const POW5_U128: [u128; 56] = build_pow5_u128();
+
+const fn build_pow5_u128() -> [u128; 56] {
+    let mut table = [0u128; 56];
+    let mut cur = 1u128;
+    let mut i = 0usize;
+    while i < 56 {
+        table[i] = cur;
+        if i + 1 < 56 {
+            cur *= 5;
+        }
+        i += 1;
+    }
+    table
+}
+
+/// Exact magnitude comparison of `m * 2^e` vs `c * 10^k` (`m > 0`, `c > 0`) in `u128` after
+/// cancelling exact common factors of 2. Returns `None` when either scaled operand overflows
+/// `u128`, signalling the caller to fall back to [`Big`].
+#[inline]
+fn cmp_mag_u128(m: u64, e: i32, c: u128, k: i32) -> Option<Ordering> {
+    let tz = m.trailing_zeros();
+    let m_odd = m >> tz;
+    let e2 = e.checked_add(tz as i32)?;
+    let d2 = e2.checked_sub(k)?;
+    let mut lhs = u128::from(m_odd);
+    let mut rhs = c;
+    if k < 0 {
+        let p5 = *POW5_U128.get(k.unsigned_abs() as usize)?;
+        lhs = lhs.checked_mul(p5)?;
+    } else if k > 0 {
+        let p5 = *POW5_U128.get(k as usize)?;
+        rhs = rhs.checked_mul(p5)?;
+    }
+    if d2 > 0 {
+        let sh = d2 as u32;
+        if sh > lhs.leading_zeros() {
+            return None;
+        }
+        lhs <<= sh;
+    } else if d2 < 0 {
+        let sh = d2.unsigned_abs();
+        if sh > rhs.leading_zeros() {
+            return None;
+        }
+        rhs <<= sh;
+    }
+    Some(lhs.cmp(&rhs))
+}
+
 /// Exact ordering of the real numbers `x` and `d` (REQ-KRN.NUM.KDEC-002, -003).
 ///
 /// `Equal` only when both denote the same real number. `-0.0` equals zero. Non-finite `x`
@@ -355,9 +406,12 @@ pub fn cmp(x: f64, d: &Decimal) -> Result<Ordering, NumError> {
     if xs != ds || xs == 0 {
         return Ok(xs.cmp(&ds));
     }
+    let k = d.exp10();
+    if let Some(mag) = cmp_mag_u128(m, e, d.coeff, k) {
+        return Ok(if xs < 0 { mag.reverse() } else { mag });
+    }
     // Same sign, both non-zero: compare m * 2^e with c * 10^k after moving every factor to a
     // non-negative exponent: left = m * 2^max(e,0) * 10^max(-k,0), right = c * 10^max(k,0) * 2^max(-e,0).
-    let k = d.exp10();
     let mut left = Big::from_u128(u128::from(m));
     left.shl(e.max(0).unsigned_abs());
     left.mul_pow10((-k).max(0).unsigned_abs());
@@ -854,5 +908,104 @@ mod tests {
         z.mul_pow10(50);
         assert_eq!(z.len, 0);
         assert!(!z.overflow);
+    }
+
+    #[test]
+    fn cmp_u128_fast_path_matches_bign80_across_boundaries() {
+        fn cmp_ref(x: f64, d: &Decimal) -> Ordering {
+            let bits = x.to_bits();
+            let xneg = bits >> 63 == 1;
+            let bexp = ((bits >> 52) & 0x7ff) as i32;
+            let frac = bits & ((1u64 << 52) - 1);
+            let (m, e) = if bexp == 0 { (frac, -1074) } else { (frac | (1u64 << 52), bexp - 1075) };
+            let xs = signum(m == 0, xneg);
+            let ds = signum(d.is_zero(), d.neg);
+            if xs != ds || xs == 0 {
+                return xs.cmp(&ds);
+            }
+            let k = d.exp10();
+            let mut left = Big::from_u128(u128::from(m));
+            left.shl(e.max(0).unsigned_abs());
+            left.mul_pow10((-k).max(0).unsigned_abs());
+            let mut right = Big::from_u128(d.coeff);
+            right.mul_pow10(k.max(0).unsigned_abs());
+            right.shl((-e).max(0).unsigned_abs());
+            assert!(!left.overflow && !right.overflow);
+            let mag = left.cmp_mag(&right);
+            if xs < 0 {
+                mag.reverse()
+            } else {
+                mag
+            }
+        }
+
+        let decs = [
+            "0",
+            "0.000025",
+            "0.019980",
+            "0.020020",
+            "0.000050",
+            "0.000030",
+            "0.5",
+            "1",
+            "-0.5",
+            "1e-20",
+            "1e-55",
+            "1e-56",
+            "1e-308",
+            "1e-324",
+            "1e20",
+            "1e55",
+            "1e56",
+            "1e308",
+            "5e-324",
+            "340282366920938463463374607431768211455",
+        ];
+        let mut xs: Vec<f64> = vec![
+            0.0,
+            -0.0,
+            5e-324,
+            -5e-324,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            0.000025,
+            0.01998,
+            0.02002,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+        ];
+        for s in &decs {
+            let d = Decimal::parse(s).unwrap();
+            if let Ok(v) = d.to_f64() {
+                if v.is_finite() {
+                    xs.push(v);
+                    xs.push(f64::from_bits(v.to_bits().saturating_add(1)));
+                    xs.push(f64::from_bits(v.to_bits().saturating_sub(1)));
+                }
+            }
+        }
+        // Sweep exponents across the entire f64 range (-1074..=971).
+        for exp in (0u64..=2046).step_by(37) {
+            for m in [0u64, 1, (1u64 << 52) - 1] {
+                if exp == 0 && m == 0 {
+                    continue;
+                }
+                xs.push(f64::from_bits((exp << 52) | m));
+                xs.push(f64::from_bits((1u64 << 63) | (exp << 52) | m));
+            }
+        }
+        for s in &decs {
+            let d = Decimal::parse(s).unwrap();
+            for &x in &xs {
+                if !x.is_finite() {
+                    continue;
+                }
+                assert_eq!(cmp(x, &d).unwrap(), cmp_ref(x, &d), "x={x:?} (0x{:016x}) d={s}", x.to_bits());
+            }
+        }
     }
 }

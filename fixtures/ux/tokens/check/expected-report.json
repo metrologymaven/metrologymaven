@@ -214,7 +214,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 6.8,
+      "ratio": 9.64,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -223,7 +223,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 6.34,
+      "ratio": 8.97,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -232,7 +232,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 5.8,
+      "ratio": 8.22,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -241,7 +241,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 13.42,
+      "ratio": 16.85,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -250,7 +250,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 12.5,
+      "ratio": 15.69,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -259,7 +259,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 11.44,
+      "ratio": 14.36,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -268,7 +268,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 5.46,
+      "ratio": 8.39,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -277,7 +277,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 5.09,
+      "ratio": 7.81,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -286,7 +286,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 4.66,
+      "ratio": 7.15,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -322,7 +322,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 16.87,
+      "ratio": 21.0,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -331,7 +331,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 15.71,
+      "ratio": 19.55,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -340,7 +340,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 14.38,
+      "ratio": 17.9,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -349,7 +349,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 7.26,
+      "ratio": 9.94,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -358,7 +358,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 6.76,
+      "ratio": 9.26,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -367,7 +367,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 6.19,
+      "ratio": 8.48,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -385,7 +385,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 6.64,
+      "ratio": 9.22,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -394,7 +394,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 7.14,
+      "ratio": 9.92,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -403,7 +403,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 6.65,
+      "ratio": 9.23,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -412,7 +412,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 6.09,
+      "ratio": 8.45,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -420,96 +420,6 @@
     {
       "bg": "sem.surface.base",
       "fg": "sem.text.muted",
-      "pass": true,
-      "ratio": 6.97,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.surface.raised",
-      "fg": "sem.text.muted",
-      "pass": true,
-      "ratio": 6.49,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.surface.sunken",
-      "fg": "sem.text.muted",
-      "pass": true,
-      "ratio": 5.94,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.agent.surface",
-      "fg": "sem.text.primary",
-      "pass": true,
-      "ratio": 12.62,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.brand.subtle",
-      "fg": "sem.text.primary",
-      "pass": true,
-      "ratio": 12.48,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.surface.base",
-      "fg": "sem.text.primary",
-      "pass": true,
-      "ratio": 13.43,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.surface.raised",
-      "fg": "sem.text.primary",
-      "pass": true,
-      "ratio": 12.5,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.surface.sunken",
-      "fg": "sem.text.primary",
-      "pass": true,
-      "ratio": 11.45,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.surface.value.claimed",
-      "fg": "sem.text.primary",
-      "pass": true,
-      "ratio": 9.36,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.brand.subtle",
-      "fg": "sem.text.secondary",
-      "pass": true,
-      "ratio": 9.12,
-      "required": 4.5,
-      "tag": "text",
-      "theme": "light"
-    },
-    {
-      "bg": "sem.surface.base",
-      "fg": "sem.text.secondary",
       "pass": true,
       "ratio": 9.81,
       "required": 4.5,
@@ -518,7 +428,7 @@
     },
     {
       "bg": "sem.surface.raised",
-      "fg": "sem.text.secondary",
+      "fg": "sem.text.muted",
       "pass": true,
       "ratio": 9.13,
       "required": 4.5,
@@ -527,7 +437,7 @@
     },
     {
       "bg": "sem.surface.sunken",
-      "fg": "sem.text.secondary",
+      "fg": "sem.text.muted",
       "pass": true,
       "ratio": 8.36,
       "required": 4.5,
@@ -535,62 +445,71 @@
       "theme": "light"
     },
     {
-      "bg": "sem.surface.value.claimed",
-      "fg": "sem.text.secondary",
+      "bg": "sem.agent.surface",
+      "fg": "sem.text.primary",
       "pass": true,
-      "ratio": 6.84,
+      "ratio": 15.86,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
     },
     {
       "bg": "sem.brand.subtle",
-      "fg": "sem.text.value.claimed",
+      "fg": "sem.text.primary",
       "pass": true,
-      "ratio": 7.13,
+      "ratio": 15.68,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
     },
     {
       "bg": "sem.surface.base",
-      "fg": "sem.text.value.claimed",
+      "fg": "sem.text.primary",
       "pass": true,
-      "ratio": 7.67,
+      "ratio": 16.87,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
     },
     {
       "bg": "sem.surface.raised",
-      "fg": "sem.text.value.claimed",
+      "fg": "sem.text.primary",
       "pass": true,
-      "ratio": 7.14,
+      "ratio": 15.71,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
     },
     {
       "bg": "sem.surface.sunken",
-      "fg": "sem.text.value.claimed",
+      "fg": "sem.text.primary",
       "pass": true,
-      "ratio": 6.54,
+      "ratio": 14.38,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
     },
     {
       "bg": "sem.surface.value.claimed",
-      "fg": "sem.text.value.claimed",
+      "fg": "sem.text.primary",
       "pass": true,
-      "ratio": 5.35,
+      "ratio": 11.76,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.brand.subtle",
+      "fg": "sem.text.secondary",
+      "pass": true,
+      "ratio": 12.48,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
     },
     {
       "bg": "sem.surface.base",
-      "fg": "sem.text.value.measured",
+      "fg": "sem.text.secondary",
       "pass": true,
       "ratio": 13.43,
       "required": 4.5,
@@ -599,7 +518,7 @@
     },
     {
       "bg": "sem.surface.raised",
-      "fg": "sem.text.value.measured",
+      "fg": "sem.text.secondary",
       "pass": true,
       "ratio": 12.5,
       "required": 4.5,
@@ -608,9 +527,90 @@
     },
     {
       "bg": "sem.surface.sunken",
-      "fg": "sem.text.value.measured",
+      "fg": "sem.text.secondary",
       "pass": true,
       "ratio": 11.45,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.value.claimed",
+      "fg": "sem.text.secondary",
+      "pass": true,
+      "ratio": 9.36,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.brand.subtle",
+      "fg": "sem.text.value.claimed",
+      "pass": true,
+      "ratio": 12.94,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.base",
+      "fg": "sem.text.value.claimed",
+      "pass": true,
+      "ratio": 13.92,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.raised",
+      "fg": "sem.text.value.claimed",
+      "pass": true,
+      "ratio": 12.96,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.sunken",
+      "fg": "sem.text.value.claimed",
+      "pass": true,
+      "ratio": 11.86,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.value.claimed",
+      "fg": "sem.text.value.claimed",
+      "pass": true,
+      "ratio": 9.7,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.base",
+      "fg": "sem.text.value.measured",
+      "pass": true,
+      "ratio": 16.87,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.raised",
+      "fg": "sem.text.value.measured",
+      "pass": true,
+      "ratio": 15.71,
+      "required": 4.5,
+      "tag": "text",
+      "theme": "light"
+    },
+    {
+      "bg": "sem.surface.sunken",
+      "fg": "sem.text.value.measured",
+      "pass": true,
+      "ratio": 14.38,
       "required": 4.5,
       "tag": "text",
       "theme": "light"
@@ -709,7 +709,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.brand.accent",
       "pass": true,
-      "ratio": 9.37,
+      "ratio": 10.71,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -718,7 +718,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.brand.accent",
       "pass": true,
-      "ratio": 7.46,
+      "ratio": 8.53,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -727,7 +727,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.brand.accent",
       "pass": true,
-      "ratio": 11.66,
+      "ratio": 13.34,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -736,7 +736,7 @@
       "bg": "sem.brand.accent",
       "fg": "sem.brand.on-accent",
       "pass": true,
-      "ratio": 9.37,
+      "ratio": 13.34,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -745,7 +745,7 @@
       "bg": "sem.brand.accent-hover",
       "fg": "sem.brand.on-accent",
       "pass": true,
-      "ratio": 6.72,
+      "ratio": 17.4,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -754,7 +754,7 @@
       "bg": "sem.agent.surface",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 9.29,
+      "ratio": 10.62,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -763,7 +763,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 9.39,
+      "ratio": 10.74,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -772,7 +772,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 9.37,
+      "ratio": 10.71,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -781,7 +781,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 7.46,
+      "ratio": 8.53,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -790,7 +790,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 11.66,
+      "ratio": 13.34,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -799,7 +799,7 @@
       "bg": "sem.surface.value.claimed",
       "fg": "sem.focus.ring",
       "pass": true,
-      "ratio": 7.73,
+      "ratio": 8.84,
       "required": 3.0,
       "tag": "non-text",
       "theme": "dark"
@@ -808,7 +808,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 7.01,
+      "ratio": 11.94,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -817,7 +817,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 5.58,
+      "ratio": 9.5,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -826,7 +826,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 8.73,
+      "ratio": 14.87,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -835,7 +835,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 12.18,
+      "ratio": 15.7,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -844,7 +844,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 9.69,
+      "ratio": 12.49,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -853,7 +853,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 15.16,
+      "ratio": 19.54,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -862,7 +862,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 6.32,
+      "ratio": 11.42,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -871,7 +871,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 5.03,
+      "ratio": 9.09,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -880,7 +880,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 7.86,
+      "ratio": 14.22,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -916,7 +916,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 15.71,
+      "ratio": 14.49,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -925,7 +925,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 12.5,
+      "ratio": 11.53,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -934,7 +934,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 19.55,
+      "ratio": 18.04,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -943,7 +943,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 6.43,
+      "ratio": 11.82,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -952,7 +952,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 5.11,
+      "ratio": 9.4,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -961,7 +961,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 8.0,
+      "ratio": 14.71,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -979,7 +979,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 9.39,
+      "ratio": 12.14,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -988,7 +988,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 9.37,
+      "ratio": 12.12,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -997,7 +997,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 7.46,
+      "ratio": 9.64,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1006,7 +1006,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.link",
       "pass": true,
-      "ratio": 11.66,
+      "ratio": 15.08,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1015,7 +1015,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.muted",
       "pass": true,
-      "ratio": 9.32,
+      "ratio": 12.14,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1024,7 +1024,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.muted",
       "pass": true,
-      "ratio": 7.42,
+      "ratio": 9.66,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1033,7 +1033,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.muted",
       "pass": true,
-      "ratio": 11.6,
+      "ratio": 15.12,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1096,7 +1096,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 12.17,
+      "ratio": 14.41,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1105,7 +1105,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 12.14,
+      "ratio": 14.38,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1114,7 +1114,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 9.66,
+      "ratio": 11.45,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1123,7 +1123,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 15.12,
+      "ratio": 17.9,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1132,7 +1132,7 @@
       "bg": "sem.surface.value.claimed",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 10.02,
+      "ratio": 11.86,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1141,7 +1141,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 11.79,
+      "ratio": 11.51,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1150,7 +1150,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 11.76,
+      "ratio": 11.49,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1159,7 +1159,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 9.36,
+      "ratio": 9.14,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1168,7 +1168,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 14.64,
+      "ratio": 14.3,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1177,7 +1177,7 @@
       "bg": "sem.surface.value.claimed",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 9.7,
+      "ratio": 9.48,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -1339,7 +1339,7 @@
       "bg": "sem.brand.accent-hover",
       "fg": "sem.brand.on-accent",
       "pass": true,
-      "ratio": 13.51,
+      "ratio": 16.9,
       "required": 7.0,
       "tag": "text",
       "theme": "hc"
@@ -1735,7 +1735,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 9.75,
+      "ratio": 12.94,
       "required": 7.0,
       "tag": "text",
       "theme": "hc"
@@ -1744,7 +1744,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 10.49,
+      "ratio": 13.92,
       "required": 7.0,
       "tag": "text",
       "theme": "hc"
@@ -1753,7 +1753,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 10.49,
+      "ratio": 13.92,
       "required": 7.0,
       "tag": "text",
       "theme": "hc"
@@ -1762,7 +1762,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 9.77,
+      "ratio": 12.96,
       "required": 7.0,
       "tag": "text",
       "theme": "hc"
@@ -1771,7 +1771,7 @@
       "bg": "sem.surface.value.claimed",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 7.32,
+      "ratio": 9.7,
       "required": 7.0,
       "tag": "text",
       "theme": "hc"
@@ -1996,7 +1996,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 6.8,
+      "ratio": 9.64,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2005,7 +2005,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 6.34,
+      "ratio": 8.97,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2014,7 +2014,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 5.8,
+      "ratio": 8.22,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2023,7 +2023,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 13.42,
+      "ratio": 16.85,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2032,7 +2032,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 12.5,
+      "ratio": 15.69,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2041,7 +2041,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.indeterminate",
       "pass": true,
-      "ratio": 11.44,
+      "ratio": 14.36,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2050,7 +2050,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 5.46,
+      "ratio": 8.39,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2059,7 +2059,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 5.09,
+      "ratio": 7.81,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2068,7 +2068,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 4.66,
+      "ratio": 7.15,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2104,7 +2104,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 16.87,
+      "ratio": 21.0,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2113,7 +2113,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 15.71,
+      "ratio": 19.55,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2122,7 +2122,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.not-evaluated",
       "pass": true,
-      "ratio": 14.38,
+      "ratio": 17.9,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2131,7 +2131,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 7.26,
+      "ratio": 9.94,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2140,7 +2140,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 6.76,
+      "ratio": 9.26,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2149,7 +2149,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 6.19,
+      "ratio": 8.48,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2203,7 +2203,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.muted",
       "pass": true,
-      "ratio": 6.97,
+      "ratio": 9.81,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2212,7 +2212,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.muted",
       "pass": true,
-      "ratio": 6.49,
+      "ratio": 9.13,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2221,7 +2221,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.muted",
       "pass": true,
-      "ratio": 5.94,
+      "ratio": 8.36,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2284,7 +2284,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 9.12,
+      "ratio": 12.48,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2293,7 +2293,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 9.81,
+      "ratio": 13.43,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2302,7 +2302,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 9.13,
+      "ratio": 12.5,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2311,7 +2311,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 8.36,
+      "ratio": 11.45,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2320,7 +2320,7 @@
       "bg": "sem.surface.value.claimed",
       "fg": "sem.text.secondary",
       "pass": true,
-      "ratio": 6.84,
+      "ratio": 9.36,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2329,7 +2329,7 @@
       "bg": "sem.brand.subtle",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 7.13,
+      "ratio": 12.94,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2338,7 +2338,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 7.67,
+      "ratio": 13.92,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2347,7 +2347,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 7.14,
+      "ratio": 12.96,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2356,7 +2356,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 6.54,
+      "ratio": 11.86,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2365,7 +2365,7 @@
       "bg": "sem.surface.value.claimed",
       "fg": "sem.text.value.claimed",
       "pass": true,
-      "ratio": 5.35,
+      "ratio": 9.7,
       "required": 4.5,
       "tag": "text",
       "theme": "floor"
@@ -2874,7 +2874,7 @@
   ],
   "status": [
     {
-      "de2000": 53.17,
+      "de2000": 48.91,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2883,7 +2883,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 31.94,
+      "de2000": 30.77,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2892,7 +2892,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 43.09,
+      "de2000": 40.18,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2901,7 +2901,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 54.95,
+      "de2000": 48.94,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2910,7 +2910,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 42.52,
+      "de2000": 36.87,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2919,7 +2919,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 38.13,
+      "de2000": 34.15,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2928,7 +2928,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 42.58,
+      "de2000": 37.66,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2937,7 +2937,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 48.58,
+      "de2000": 39.64,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2946,7 +2946,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 59.7,
+      "de2000": 40.69,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2955,7 +2955,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 36.72,
+      "de2000": 32.56,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2964,7 +2964,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 45.56,
+      "de2000": 39.52,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2973,7 +2973,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 63.12,
+      "de2000": 48.81,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2982,7 +2982,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 51.1,
+      "de2000": 45.78,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2991,7 +2991,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 48.8,
+      "de2000": 42.75,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3000,7 +3000,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 52.92,
+      "de2000": 49.35,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3009,7 +3009,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 60.66,
+      "de2000": 44.95,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3090,7 +3090,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 53.17,
+      "de2000": 48.91,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3099,7 +3099,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 31.94,
+      "de2000": 30.77,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3108,7 +3108,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 43.09,
+      "de2000": 40.18,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3117,7 +3117,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 54.95,
+      "de2000": 48.94,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3126,7 +3126,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 42.52,
+      "de2000": 36.87,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3135,7 +3135,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 38.13,
+      "de2000": 34.15,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3144,7 +3144,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 42.58,
+      "de2000": 37.66,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3153,7 +3153,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 48.58,
+      "de2000": 39.64,
       "other": "conforms",
       "pass": true,
       "required": 20,

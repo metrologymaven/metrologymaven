@@ -1,0 +1,32 @@
+{
+  "branch": "main",
+  "entries": [
+    {
+      "hash": "sha256:e71dc9a53d39e150910d9bd7043504b60f54a11c761190293e0d3a57e84e2e48",
+      "logical_parent": null,
+      "payload_digest": "sha256:35fa81a87b207f040b014c7be218264c590fd25f81ef3edf75f045388b3c450b",
+      "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "seq": 1
+    },
+    {
+      "hash": "sha256:8ee3ded50d1681f16e7baba6d9b3e010282db1f85f2f2d829caf5bc7c5edda78",
+      "logical_parent": "sha256:e71dc9a53d39e150910d9bd7043504b60f54a11c761190293e0d3a57e84e2e48",
+      "payload_digest": "sha256:8f5ced47f0c11a93e3860cfb2b9fcba0449596cbe9998dc833e54ebe9b0f389f",
+      "prev": "sha256:e71dc9a53d39e150910d9bd7043504b60f54a11c761190293e0d3a57e84e2e48",
+      "seq": 2
+    },
+    {
+      "hash": "sha256:a5dcb01e889a0ad80087fc92f55b5989c8a0d7e24213cfe642d517e23d8371eb",
+      "logical_parent": "sha256:8ee3ded50d1681f16e7baba6d9b3e010282db1f85f2f2d829caf5bc7c5edda78",
+      "payload_digest": "sha256:c0b1097249d8835f10ce56a1020896d9c00320ceae736afc8cf9261da05fcb13",
+      "prev": "sha256:8ee3ded50d1681f16e7baba6d9b3e010282db1f85f2f2d829caf5bc7c5edda78",
+      "seq": 3
+    }
+  ],
+  "entry_count": 3,
+  "head": "sha256:a5dcb01e889a0ad80087fc92f55b5989c8a0d7e24213cfe642d517e23d8371eb",
+  "licence": "CC-BY-4.0",
+  "project_uuid": "01900000-0000-7000-8000-000000000001",
+  "schema_version": 2,
+  "stream": "record"
+}
