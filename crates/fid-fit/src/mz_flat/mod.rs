@@ -29,8 +29,8 @@
 //!      Plane: the frame is built about the least-squares normal. Compute local coordinates
 //!      `(u, w)` (or `(u, v, w)`) and the exact power-of-two form scale `k` from
 //!      `max(w) - min(w)`.
-//!    - If `max(w) - min(w) == 0` (exact collinear 2D points or exact coplanar 3D points),
-//!      return the exact zero-width closed-form mid-zone feature (`width = 0.0`,
+//!    - If `max(w) - min(w) == 0` (exact collinear 2D points or exact coplanar 3D points), or for a
+//!      2D line is at most 2^-52 of `max |u|` (the rounding of the coordinates), return the exact zero-width closed-form mid-zone feature (`width = 0.0`,
 //!      `local_optimum_only = false`).
 //!    - Otherwise form [`MzLine2Problem`] (3 parameters) or [`MzPlaneProblem`] (4 parameters)
 //!      in form-scaled units and run [`fid_solv::seq::solve`] (`CertKind::Zone`, sequential LP
@@ -120,6 +120,9 @@ pub const GLOBAL_TOL: f64 = 1e-11;
 pub const PLANE_DIRECT_MAX: usize = 2048;
 /// Most points that go to the 2D line solver at once. Larger sets are solved on a growing subset.
 pub const LINE_DIRECT_MAX: usize = 2048;
+/// Points whose distances from a line differ by no more than this part of their distance along it are
+/// on that line: the coordinates are rounded by as much.
+const ZERO_WIDTH: f64 = f64::EPSILON;
 /// Most times the subset of one start is enlarged.
 const MAX_SUBSET_ROUNDS: u32 = 64;
 /// Most points the sequential solver can take at once (its factorisation orders 20,000 rows).
@@ -589,6 +592,28 @@ fn flag_certificate(certified: Certified, flag: bool, op: &'static str) -> Resul
     Ok((cert, flag))
 }
 
+/// The closed form for points on one line.
+fn straight_line2(prep: &PreparedLine2, n: usize) -> Result<(MzFlatResult, Normalisation), FitError> {
+    let mut residuals = alloc::<f64>(OP_LINE2, n)?;
+    residuals.resize(n, 0.0);
+    let stats = ResidualStats::of(&residuals)?;
+    Ok((
+        MzFlatResult {
+            algorithm: id(Primitive::Line2),
+            feature: prep.ls_feature.canonical()?,
+            width: 0.0,
+            residuals,
+            stats,
+            critical_points: Vec::new(),
+            certificate: None,
+            local_optimum_only: false,
+            form_scale: 1.0,
+            iterations: 0,
+        },
+        prep.map,
+    ))
+}
+
 fn fit_mz_line2_inner(
     pts: &PointsView<'_>,
     params: &FitParams,
@@ -599,30 +624,17 @@ fn fit_mz_line2_inner(
         return fit_mz_line2_fixed(pts, params, f);
     }
     let prep = prepare_line2(pts, params)?;
-    if !(prep.range.is_normal() && prep.range > 0.0) {
-        let residuals = vec![0.0_f64; pts.len()];
-        let stats = ResidualStats::of(&residuals)?;
-        return Ok((
-            MzFlatResult {
-                algorithm: id(Primitive::Line2),
-                feature: prep.ls_feature.canonical()?,
-                width: 0.0,
-                residuals,
-                stats,
-                critical_points: Vec::new(),
-                certificate: None,
-                local_optimum_only: false,
-                form_scale: 1.0,
-                iterations: 0,
-            },
-            prep.map,
-        ));
+    if !(prep.range.is_normal() && prep.range > ZERO_WIDTH * prep.max_abs_u) {
+        return straight_line2(&prep, pts.len());
     }
     let prob = build_line2_problem(&prep)?;
     let default_cfg = seq_config();
     let cfg = cfg.unwrap_or(&default_cfg);
     let tilt = if prep.max_abs_u > 0.0 { (prep.range / prep.k) / prep.max_abs_u } else { 0.0 };
     let Solved { certified, iterations, global } = solve_line2_starts(&prep, &prob, tilt, cfg)?;
+    if certified.value() <= 0.0 {
+        return straight_line2(&prep, pts.len());
+    }
     let p_cert = certified.params();
     let (a, c, e) = (p_cert[0], p_cert[1], p_cert[2]);
     let (viol_scaled, worst) = prob.max_scaled_violation(p_cert)?;

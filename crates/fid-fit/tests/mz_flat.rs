@@ -734,3 +734,30 @@ fn small_lines_with_nearly_all_points_tied_are_fitted() {
         assert!(res.width <= 1e-5 + 1e-12 && !res.local_optimum_only, "{k}: {:e}", res.width);
     }
 }
+
+/// Points exactly on a line have no width. Their distances from the line come out near 1e-32, which the
+/// solver refused or turned into a negative width (review of #785).
+#[test]
+fn points_on_a_line_have_no_width() {
+    let params = FitParams::new(Method::MinimumZone);
+    let fit = |p: &[f64]| fit_mz_line2(&PointsView::new(p, None).unwrap(), &params, None);
+    for n in 3..=40_u32 {
+        for height in [0.025, 0.05, 0.1, 0.2, 1.0 / 3.0, 123.456, 1e-4] {
+            let flat: Vec<f64> = (0..n).flat_map(|i| [f64::from(i) * 0.01, height, 0.0]).collect();
+            let upright: Vec<f64> = (0..n).flat_map(|i| [height, f64::from(i) * 0.01, 0.0]).collect();
+            for p in [flat, upright] {
+                let m = fit(&p).unwrap_or_else(|e| panic!("{n} {height}: {e}"));
+                assert!(m.width == 0.0 && !m.local_optimum_only && m.residuals.iter().all(|r| *r == 0.0));
+            }
+            // Turned, the points are on the line but for the rounding of their coordinates.
+            let turned: Vec<f64> =
+                (0..n).flat_map(|i| [f64::from(i) * 0.01, height + f64::from(i) * 0.003, 0.0]).collect();
+            let m = fit(&turned).unwrap_or_else(|e| panic!("{n} {height}: {e}"));
+            assert!((0.0..=4.0 * f64::EPSILON * (1.0 + height)).contains(&m.width), "{n} {height}: {:e}", m.width);
+        }
+    }
+    // A width above the rounding is kept.
+    let mut p: Vec<f64> = (0..11).flat_map(|i| [f64::from(i) * 0.01, 0.0, 0.0]).collect();
+    p[16] = 1e-15;
+    assert!((fit(&p).unwrap().width - 1e-15).abs() <= 1e-18);
+}
