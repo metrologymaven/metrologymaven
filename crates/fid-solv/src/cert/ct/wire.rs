@@ -968,10 +968,8 @@ mod tests {
 
     #[test]
     fn sha256_digest_matches_fid_kci() {
-        let lens = [
-            0_usize, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 255, 256, 257, 511, 512, 513, 1750, 1941,
-            2048, 4096,
-        ];
+        // Every length through four blocks (all padding boundaries, D-062), then larger inputs.
+        let lens: Vec<usize> = (0..=260).chain([511, 512, 513, 1750, 1941, 2048, 4096]).collect();
         for &len in &lens {
             let data: Vec<u8> = (0..len).map(|i| ((i * 131 + 17) & 0xff) as u8).collect();
             let expected = fid_kci::kci::sha256_digest(&data);
