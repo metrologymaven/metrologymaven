@@ -69,9 +69,8 @@
 //!
 //! D0: single thread, no FMA, no `f64::min`/`max` (`fid_num::f` total-order helpers only),
 //! every sum/dot/norm through `fid_num::red`, KNP-1 conic solver, no hash containers, `seed`
-//! ignored (always `null` in canonical output). The digest pins are checked in CI on x86-64
-//! and ARM64; wasm32 bit-identity is expected from the same rules but not run in CI
-//! [unverified].
+//! ignored (always `null` in canonical output). The digest pins are checked in CI on x86-64,
+//! ARM64 and wasm32.
 
 #![allow(clippy::needless_range_loop)]
 

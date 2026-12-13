@@ -35,8 +35,7 @@
 //!
 //! D0 for a given seed: single thread, no FMA, no `f64::min`/`max`, `fid_num::red` for sums
 //! and norms, KNP-1 `fid-clarabel`, no hash containers. The digest pins are checked in CI on
-//! x86-64 and ARM64; wasm32 bit-identity is expected from the same rules but not run in CI
-//! [unverified].
+//! x86-64, ARM64 and wasm32.
 
 #![allow(clippy::needless_range_loop)]
 

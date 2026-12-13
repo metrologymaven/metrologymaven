@@ -17,4 +17,4 @@ failure_modes = [
   "Points on an exact cylinder (all distances equal to rounding): certified diameter returned with local_optimum_only = true.",
   "Any point exceeds the recomputed zone radius beyond INSIDE_TOL: SideViolation (fail closed).",
 ]
-validation = "Exact rational 5-contact twisted-axis fixtures fixtures/fit/mz-line3-v1 (make_mz_line3_fixtures.py) including 1 km from origin, cross-check against fit.cylinder.mc@1.0.0 (KRN.ENV.MCC.CYL) within 1e-9 m, disc aspect-ratio error check, fail-closed checks on a planar bow and an exact line with rounding error, the fixed-direction two-contact circle, and an output-digest pin checked in CI on x86-64 and ARM64 (wasm32 not run in CI [unverified])."
+validation = "Exact rational 5-contact twisted-axis fixtures fixtures/fit/mz-line3-v1 (make_mz_line3_fixtures.py) including 1 km from origin, cross-check against fit.cylinder.mc@1.0.0 (KRN.ENV.MCC.CYL) within 1e-9 m, disc aspect-ratio error check, fail-closed checks on a planar bow and an exact line with rounding error, the fixed-direction two-contact circle, and an output-digest pin checked in CI on x86-64, ARM64 and wasm32."

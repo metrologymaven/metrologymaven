@@ -100,6 +100,18 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder_from", "MCC cylinder fit from a given axis"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_circle2d", "MIC circle fit: every point is a row or checked"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_sphere", "MIC sphere fit: every point is a row or checked"),
+    ("fid-fit/src/mz_circ/mod.rs::fit_mz_circle2", "MZ circle fit: every point is a row, and all are checked"),
+    ("fid-fit/src/mz_flat/mod.rs::fit_mz_line2", "MZ 2D line fit: every point is a row, and all are checked"),
+    ("fid-fit/src/mz_flat/mod.rs::fit_mz_plane", "MZ plane fit: every point is a row, and all are checked"),
+    (
+        "fid-fit/src/mz_flat/mod.rs::recompute_mz_line2_width",
+        "reads the critical points the fit named, returns the zone width only",
+    ),
+    (
+        "fid-fit/src/mz_flat/mod.rs::recompute_mz_plane_width",
+        "reads the critical points the fit named, returns the zone width only",
+    ),
+    ("fid-fit/src/mz_line3/mod.rs::fit_mz_line3", "MZ 3D line fit: every point is a row, and all are checked"),
     ("fid-fit/src/tan_plane/mod.rs::fit_tan_plane", "tangent plane fit"),
     (
         "fid-fit/src/tan_plane/mod.rs::fit_tan_plane_fixed_best",

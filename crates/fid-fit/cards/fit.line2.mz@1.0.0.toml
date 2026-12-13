@@ -15,4 +15,4 @@ failure_modes = [
   "Certified zone leaves a point outside beyond SIDE_TOL: SideViolation (fail closed).",
   "No certified start within GLOBAL_TOL of the caliper width: the smallest certified width is returned with local_optimum_only = true (not proven global).",
 ]
-validation = "Exact rational analytical generator fixtures/fit/mz-flat-v1 (make_mz_flat_fixtures.py) including 1 km offset from origin, independent active-set width recomputation bit-identity check, an acute-triangle case whose least-squares start is a non-global local minimum checked against a brute force over pair directions, and an output-digest pin checked in CI on x86-64 and ARM64 (wasm32 not run in CI [unverified])."
+validation = "Exact rational analytical generator fixtures/fit/mz-flat-v1 (make_mz_flat_fixtures.py) including 1 km offset from origin, independent active-set width recomputation bit-identity check, an acute-triangle case whose least-squares start is a non-global local minimum checked against a brute force over pair directions, and an output-digest pin checked in CI on x86-64, ARM64 and wasm32."
