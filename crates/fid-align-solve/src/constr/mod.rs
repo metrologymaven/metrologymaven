@@ -344,6 +344,12 @@ pub struct ConstraintSet {
 }
 
 impl ConstraintSet {
+    /// The maps into lock-frame coordinates: the start pose for measured points, and the inverse
+    /// lock frame for reference points. The pose relative to the start then acts between them.
+    pub(crate) fn lock_coordinates(&self) -> (Rigid, Rigid) {
+        (self.m, self.lock_inv)
+    }
+
     /// The locks.
     pub fn locks(&self) -> DofLocks {
         self.locks

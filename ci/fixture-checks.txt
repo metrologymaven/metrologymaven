@@ -43,6 +43,7 @@ python fixtures/aln/qa/hist-manifest/make_expected.py --check
 python fixtures/aln/qa/make_report_fixtures.py --check
 python fixtures/aln/rps/vector/make_panel_mesh.py --check
 python fixtures/aln/rps/vector/make_vector_fixtures.py --check
+python fixtures/aln/xfm/make_pairs_fixtures.py --check
 python fixtures/auto/cli/out/make_cases.py --check
 python fixtures/auto/run/bind/make_cases.py --check
 python fixtures/auto/surf/gen/make_fixtures.py --check
@@ -144,6 +145,7 @@ python fixtures/gdt/drf/cyl/make_cases.py --check
 python fixtures/gdt/drf/make_targets_plate.py --check
 python fixtures/gdt/drf/measured/make_cases.py --check
 python fixtures/gdt/form/make_flat_fixture.py --check
+python fixtures/gdt/form/make_round_fixtures.py --check
 python fixtures/gdt/ident/make_fixtures.py --check
 python fixtures/gdt/interp/make_cases.py --check
 python fixtures/gdt/lint/make_cases.py --check
