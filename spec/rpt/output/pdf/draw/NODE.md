@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # RPT.OUTPUT.PDF.DRAW: Block painters for tables, text, images, views, drawings and form fields
@@ -61,6 +61,13 @@ Paints each laid-out block into PDF content-stream operators: tables (cells, rul
 ## Test fixtures
 
 Resolved fixtures from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/draw/ballooned_sheet` (synthetic drawing and register). CC-BY-4.0.
+
+## Partial build (not marked built)
+
+Texts, tables, headers and footers are drawn (module `draw`). A laid-out page is a list of text lines and filled rectangles, so one function draws all of these kinds; there is no painter for each of them and no registry yet. The check that every block can be shown (REQ-002) is done by the layout, which reads all blocks before it places the first one. Open before this node counts as built:
+
+- Images, views, drawings with balloons and form fields (REQ-003, REQ-004, AC-3, AC-4). They need bytes from the content-addressed store and a kind of item in the layout. Form fields are refused as well.
+- Colours for outcomes.
 
 ## Build prompt
 
