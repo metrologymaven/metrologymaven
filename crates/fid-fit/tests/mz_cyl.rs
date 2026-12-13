@@ -5,7 +5,7 @@
 //! contacts whose multipliers are found in exact rational arithmetic, and oval sections whose least
 //! width follows from symmetry. `OUTPUT_PIN` is a regression pin of this crate's own output (not an
 //! oracle); CI checks it on x86-64 Linux and Windows, ARM64 macOS and wasm32.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::result_large_err)]
 
 use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, StopReason, Weights};
 use fid_fit::mz_cyl::{
