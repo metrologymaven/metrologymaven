@@ -1,17 +1,19 @@
-//! The 3-2-1 and matrix commands store an alignment, its edges and its report together or not at
-//! all, on a run and on a replay (`ALN.RPS.CLASSIC` AC-6, `ALN.XFM.MATRIX` AC-7).
+//! The 3-2-1, matrix and point-pair commands store an alignment, its edges and its report together
+//! or not at all, on a run and on a replay (`ALN.RPS.CLASSIC` AC-6, `ALN.XFM.MATRIX` AC-7,
+//! `ALN.XFM.PAIRS` AC-6).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_align::hier::MAX_HIERARCHY_DEPTH;
 use fid_align::matrix::{SetMatrixForm, SetMatrixParams};
 use fid_align::model::MAX_ALIGNMENTS;
 use fid_align::{
-    replay_321, replay_set_matrix, run_321, set_matrix, AlignmentModel, PrincipalKind, ResidualStore, Rps321Elements,
-    Run321Mode, Run321Params,
+    replay_321, replay_point_pairs, replay_set_matrix, run_321, run_point_pairs, set_matrix, AlignmentModel,
+    PointPairInput, PrincipalKind, ResidualStore, Rps321Elements, Run321Mode, Run321Params, RunPointPairsParams,
 };
 use fid_align_solve::matrix::{MatrixOrder, TransformDirection};
 use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport, SignedAxis};
 use fid_dep::EdgeIndex;
+use fid_geo_frame::FrameTree;
 use fid_project::{Bits, IdService, Observation, ReplaySource};
 use fid_uuid::Uuid;
 use std::collections::BTreeSet;
@@ -27,7 +29,10 @@ struct Stores {
 enum Command {
     Classic,
     Matrix,
+    Pairs,
 }
+
+const COMMANDS: [Command; 3] = [Command::Classic, Command::Matrix, Command::Pairs];
 
 struct Outcome {
     id: Uuid,
@@ -90,6 +95,26 @@ fn run(command: Command, s: &mut Stores, ids: &mut IdService<'_>, parent: Option
                 })
                 .map_err(|e| e.code().to_owned())
         }
+        Command::Pairs => {
+            let pair = |p: [f64; 3]| PointPairInput { measured: p, reference: [p[0] + 0.5, p[1], p[2]], weight: None };
+            let params = RunPointPairsParams {
+                pairs: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(pair).to_vec(),
+                dof_locks: Vec::new(),
+                lock_frame: None,
+                start_pose: None,
+                parent,
+                principal,
+                principal_kind,
+            };
+            run_point_pairs(&mut s.model, &mut s.edges, &mut s.reports, &FrameTree::new(), ids, &params)
+                .map(|c| Outcome {
+                    id: c.alignment.id(),
+                    report_id: c.alignment.report().id,
+                    event: c.event.to_canonical_bytes().unwrap(),
+                    alignment_digest: c.alignment.digest().as_str().to_owned(),
+                })
+                .map_err(|e| e.code().to_owned())
+        }
     }
 }
 
@@ -99,6 +124,9 @@ fn replay(command: Command, s: &mut Stores, event: &[u8]) -> Result<Uuid, String
             .map(|c| c.alignment.id())
             .map_err(|e| e.to_string()),
         Command::Matrix => replay_set_matrix(&mut s.model, &mut s.edges, &mut s.reports, event)
+            .map(|c| c.alignment.id())
+            .map_err(|e| e.to_string()),
+        Command::Pairs => replay_point_pairs(&mut s.model, &mut s.edges, &mut s.reports, &FrameTree::new(), event)
             .map(|c| c.alignment.id())
             .map_err(|e| e.to_string()),
     }
@@ -127,7 +155,7 @@ fn report_of(residual_m: f64) -> ResidualReport {
 
 #[test]
 fn a_divergent_replay_stores_nothing() {
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(1), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let done = run(command, &mut Stores::default(), &mut ids, None).unwrap();
@@ -151,7 +179,7 @@ fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
     for i in 0..MAX_ALIGNMENTS {
         full.insert(Uuid::from_u128(i as u128 + 1), report.clone()).unwrap();
     }
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(1), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let mut s = Stores { reports: full.clone(), ..Stores::default() };
@@ -171,7 +199,7 @@ fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
 /// report is accepted, even when the store is full; another one under its ID is refused.
 #[test]
 fn a_replay_accepts_its_own_report_and_refuses_another_one() {
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(1), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let mut first = Stores::default();
@@ -195,7 +223,7 @@ fn a_replay_accepts_its_own_report_and_refuses_another_one() {
 
 #[test]
 fn a_parent_at_the_depth_limit_is_refused() {
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(MAX_HIERARCHY_DEPTH as u128), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let mut s = Stores::default();

@@ -6,8 +6,9 @@ use crate::element::{
     id_value, obj, parse_id, Alignment, AlignmentStatus, ElementRef, ParamSet, ParentRef, PrincipalKind, Provenance,
 };
 use crate::error::AlignError;
-use crate::model::{AlignmentModel, MAX_ALIGNMENTS};
+use crate::model::AlignmentModel;
 use crate::residuals::ResidualStore;
+use crate::store::{ensure_room, store_new, usable_parent};
 use fid_align_solve::constr::{
     validate as validate_constraints, ConstrError, Dof, DofLocks, FrameContext, LockFrameRef, WeightSpec,
 };
@@ -301,8 +302,7 @@ impl RunPointPairsCommit {
 }
 
 /// Executes `align.run_point_pairs@1` atomically against `model`, `edges`, `reports`, and `tree`.
-/// A refused run draws no UUID and stores nothing. The one exception is a store that is full, which is
-/// found out after the dependency edges are recorded.
+/// A refused run draws no UUID and stores nothing.
 pub fn run_point_pairs(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -311,10 +311,11 @@ pub fn run_point_pairs(
     ids: &mut IdService<'_>,
     params: &RunPointPairsParams,
 ) -> Result<RunPointPairsCommit, RunPointPairsError> {
+    ensure_room(model, reports)?;
     let prep = prepare(model, edges, tree, params)?;
     let id = ids.new_v7().map_err(|e| RunPointPairsError::Align(AlignError::Id(e)))?;
     let commit = build_commit(model, edges, id, params, prep)?;
-    apply_commit(model, edges, reports, &commit)?;
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &commit.solution.report)?;
     Ok(commit)
 }
 
@@ -342,7 +343,7 @@ pub fn replay_point_pairs(
     if commit.event.to_canonical_bytes()? != raw_event {
         return Err(RunPointPairsError::BadParams("replay_divergent"));
     }
-    apply_commit(model, edges, reports, &commit)?;
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &commit.solution.report)?;
     Ok(commit)
 }
 
@@ -359,9 +360,6 @@ fn prepare(
     tree: &FrameTree,
     params: &RunPointPairsParams,
 ) -> Result<Prepared, RunPointPairsError> {
-    if model.len() >= MAX_ALIGNMENTS {
-        return Err(RunPointPairsError::Align(AlignError::InputLimit("alignments")));
-    }
     if params.pairs.len() > MAX_PAIRS {
         return Err(RunPointPairsError::BadParams("too many pairs"));
     }
@@ -373,25 +371,7 @@ fn prepare(
     }
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
 
-    let parent_ref = match params.parent {
-        None => None,
-        Some(pid) => {
-            let p = model.get(&pid).ok_or(RunPointPairsError::Align(AlignError::NotFound(pid)))?;
-            if !edges.contains(&pid) {
-                return Err(RunPointPairsError::Align(AlignError::NotFound(pid)));
-            }
-            if p.status() != AlignmentStatus::Ok {
-                return Err(RunPointPairsError::Align(AlignError::ParentUnusable(pid)));
-            }
-            let next_depth = crate::hier::chain_depth(model, pid)
-                .map_err(|_| RunPointPairsError::Align(AlignError::Internal("parent hierarchy invalid")))?
-                + 1;
-            if next_depth > crate::hier::MAX_HIERARCHY_DEPTH {
-                return Err(RunPointPairsError::Align(AlignError::HierarchyTooDeep(next_depth)));
-            }
-            Some(ParentRef { id: pid, digest: p.digest() })
-        }
-    };
+    let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
 
     let mut measured = Vec::with_capacity(params.pairs.len());
     let mut reference = Vec::with_capacity(params.pairs.len());
@@ -487,18 +467,6 @@ fn build_commit(
         return Err(RunPointPairsError::BadParams("event too large"));
     }
     Ok(RunPointPairsCommit { alignment, edges: set, event, solution: prep.solution })
-}
-
-fn apply_commit(
-    model: &mut AlignmentModel,
-    edges: &mut EdgeIndex,
-    reports: &mut ResidualStore,
-    commit: &RunPointPairsCommit,
-) -> Result<(), RunPointPairsError> {
-    edges.apply(std::slice::from_ref(&commit.edges)).map_err(RunPointPairsError::Edge)?;
-    reports.insert(report_id_of(&commit.alignment.id()), commit.solution.report.clone())?;
-    model.insert_stored(commit.alignment.clone())?;
-    Ok(())
 }
 
 fn report_id_of(id: &Uuid) -> Uuid {
