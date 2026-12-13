@@ -2475,6 +2475,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-io-reg",
+ "fid-num",
  "fid-report",
  "fid-store",
  "fid-types",
