@@ -1,10 +1,11 @@
-//! The journal event of a form check and its exact replay (`AC-5`).
+//! The journal event of a form check and its exact replay (`AC-5` of flatness, `AC-4` of
+//! roundness).
 //!
 //! Replay reads the request out of a recorded event, evaluates it again against the pinned
 //! register, and compares the bytes of the rebuilt event with the recorded ones. Anything else
 //! in the event, known or not, is therefore checked by that comparison.
 
-use super::{canonical, commit, eval_for, EvalError, EvalInputs, Evaluated, FormRequest, EVAL_FLATNESS_COMMAND};
+use super::{canonical, commit, eval_for, Check, EvalError, EvalInputs, Evaluated, FormInput, FormRequest};
 use crate::chars::dprof::store::parse_principal;
 use crate::chars::interp::{InterpretationPin, RegisterView};
 use crate::chars::record::ResultStore;
@@ -27,6 +28,7 @@ impl Evaluated {
         }
         let mut fields = self.shared();
         fields.extend([
+            ("form", self.event_form.clone()),
             ("interpretation_pin", self.trial.interpretation_pin().to_cvalue()),
             ("principal", CValue::Str(self.principal.as_str().to_owned())),
             ("variant", self.variant.clone().map_or(CValue::Null, CValue::Str)),
@@ -65,7 +67,7 @@ fn replay_one(
     let Ok(CValue::Obj(event)) = fid_canon::parse_with_limits(raw, MAX_EVENT_BYTES, MAX_EVENT_DEPTH) else {
         return ReplayOutcome::NotReplayable;
     };
-    let Some((recorded_principal, pin, req)) = read_request(&event) else {
+    let Some((check, recorded_principal, pin, req)) = read_request(&event) else {
         return ReplayOutcome::NotReplayable;
     };
     if recorded_principal != principal {
@@ -75,7 +77,7 @@ fn replay_one(
         return ReplayOutcome::NotReplayable;
     };
     let inputs = EvalInputs { register: &register, ..*inp };
-    let Ok(ev) = eval_for(results, &inputs, principal, &req, false, Purpose::Replay) else {
+    let Ok(ev) = eval_for(check, results, &inputs, principal, &req, false, Purpose::Replay) else {
         return ReplayOutcome::Divergent;
     };
     if !matches!(ev.event(), Ok(Some(rebuilt)) if rebuilt == raw) {
@@ -87,14 +89,12 @@ fn replay_one(
     }
 }
 
-fn read_request(event: &BTreeMap<String, CValue>) -> Option<(Principal, InterpretationPin, FormRequest<'_>)> {
+fn read_request(event: &BTreeMap<String, CValue>) -> Option<(Check, Principal, InterpretationPin, FormRequest<'_>)> {
     let text = |k: &str| match event.get(k) {
         Some(CValue::Str(s)) => Some(s.as_str()),
         _ => None,
     };
-    if text("command")? != EVAL_FLATNESS_COMMAND {
-        return None;
-    }
+    let check = Check::of_command(text("command")?)?;
     let principal = parse_principal(text("principal")?)?;
     let pin = fid_canon::to_canonical_bytes(event.get("interpretation_pin")?).ok()?;
     let pin = InterpretationPin::from_canonical_bytes(&pin)?;
@@ -103,5 +103,15 @@ fn read_request(event: &BTreeMap<String, CValue>) -> Option<(Principal, Interpre
         CValue::Str(v) => Some(v.as_str()),
         _ => return None,
     };
-    Some((principal, pin, FormRequest { run: text("run")?, char: text("char")?, points: text("points")?, variant }))
+    let input = match event.get("sections") {
+        None => FormInput::Points(text("points")?),
+        Some(v) => FormInput::Sections(section_names(v)?),
+    };
+    Some((check, principal, pin, FormRequest { run: text("run")?, char: text("char")?, input, variant }))
+}
+
+/// The names in a `sections` field.
+pub(super) fn section_names(v: &CValue) -> Option<Vec<&str>> {
+    let CValue::Arr(items) = v else { return None };
+    items.iter().map(|i| if let CValue::Str(s) = i { Some(s.as_str()) } else { None }).collect()
 }

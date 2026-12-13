@@ -8,6 +8,8 @@
 //! - [`flat`] (`GDT.FORM.FLAT`): flatness.
 
 pub mod flat;
+pub mod round;
+mod steps;
 
 use crate::dmt::{OperatorChain, OperatorKind, Param};
 use core::cmp::Ordering;
