@@ -45,6 +45,9 @@ const MERIT_PENALTY: f64 = 4.0;
 const GLOBAL_REL_MARGIN: f64 = 1.0 / 1_048_576.0;
 /// Absolute rounding margin of the plane's global test, times the largest subgradient (`2^-40`).
 const GLOBAL_ABS_MARGIN: f64 = 1.0 / 1_099_511_627_776.0;
+/// Excess over the zone, in units of `f64::EPSILON` times the data scale, that is put down to
+/// rounding when looking for points outside it.
+const EXCESS_ULPS: f64 = 16.0;
 
 fn cb(reason: &'static str) -> CertError {
     CertError::Callback { reason }
@@ -516,6 +519,87 @@ impl MzPlaneProblem {
             out.push(r);
         }
         fid_num::check_finite_slice("fit.mz_plane.residuals", &out)?;
+        Ok(out)
+    }
+
+    /// The problem restricted to the points `subset`, in the same units.
+    pub(crate) fn restrict(&self, subset: &[u32]) -> Result<MzPlaneProblem, FitError> {
+        let mut u = alloc::<f64>(OP_PLANE, subset.len())?;
+        let mut v = alloc::<f64>(OP_PLANE, subset.len())?;
+        let mut w = alloc::<f64>(OP_PLANE, subset.len())?;
+        for &point in subset {
+            let row = self.row(RowLabel { point, side: 0 });
+            let (ui, vi, wi) = row.map_err(|_| FitError::InvalidParams { field: "subset" })?;
+            u.push(ui);
+            v.push(vi);
+            w.push(wi);
+        }
+        MzPlaneProblem::new(u, v, w, self.k)
+    }
+
+    /// Points outside the zone `p`, or, where `outside_only` is false, the ones nearest to
+    /// leaving it: for each side, the worst of every octant of the `(u, v)` plane, so that they
+    /// are spread over the surface. Excess at rounding level does not count as outside.
+    pub(crate) fn extremes(&self, p: &[f64], outside_only: bool) -> Result<Vec<u32>, FitError> {
+        let (a, b, c, e) = (p[0], p[1], p[2], p[3]);
+        let floor = if outside_only { EXCESS_ULPS * f64::EPSILON * self.data_scale } else { f64::NEG_INFINITY };
+        let mut worst = [(floor, None::<u32>); 16];
+        for i in 0..self.len() {
+            let (u, v) = (self.u[i], self.v[i]);
+            let t = (self.w[i] - a * u) - b * v;
+            let octant = usize::from(u < 0.0) + 2 * usize::from(v < 0.0) + 4 * usize::from(u.abs() < v.abs());
+            for (side, excess) in [(0, t - c), (8, e - t)] {
+                let slot = &mut worst[side + octant];
+                if excess > slot.0 {
+                    *slot = (excess, Some(i as u32));
+                }
+            }
+        }
+        let mut out = alloc::<u32>(OP_PLANE, worst.len())?;
+        out.extend(worst.iter().filter_map(|w| w.1));
+        Ok(out)
+    }
+
+    /// The points furthest out in eight directions of the `(u, v)` plane, and on each side of the
+    /// line through the widest pair of them: where most points lie on a line, the few beside it
+    /// are what fixes the tilt across it.
+    pub(crate) fn outline(&self) -> Result<Vec<u32>, FitError> {
+        let directions = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, -1.0]];
+        let mut best = [(f64::NEG_INFINITY, None::<u32>); 8];
+        for i in 0..self.len() {
+            for (d, direction) in directions.iter().enumerate() {
+                let t = direction[0] * self.u[i] + direction[1] * self.v[i];
+                for (slot, x) in [(2 * d, t), (2 * d + 1, -t)] {
+                    if x > best[slot].0 {
+                        best[slot] = (x, Some(i as u32));
+                    }
+                }
+            }
+        }
+        let mut ends = (0, 0);
+        let mut widest = 0.0;
+        for pair in best.chunks_exact(2) {
+            if let [(_, Some(i)), (_, Some(j))] = *pair {
+                let (du, dv) = (self.u[j as usize] - self.u[i as usize], self.v[j as usize] - self.v[i as usize]);
+                let length2 = du * du + dv * dv;
+                if length2 > widest {
+                    (widest, ends) = (length2, (i as usize, j as usize));
+                }
+            }
+        }
+        let (u0, v0) = (self.u[ends.0], self.v[ends.0]);
+        let (du, dv) = (self.u[ends.1] - u0, self.v[ends.1] - v0);
+        let mut beside = [(0.0, None::<u32>); 2];
+        for i in 0..self.len() {
+            let t = du * (self.v[i] - v0) - dv * (self.u[i] - u0);
+            for (slot, x) in [(0, t), (1, -t)] {
+                if x > beside[slot].0 {
+                    beside[slot] = (x, Some(i as u32));
+                }
+            }
+        }
+        let mut out = alloc::<u32>(OP_PLANE, best.len() + beside.len())?;
+        out.extend(best.iter().chain(&beside).filter_map(|b| b.1));
         Ok(out)
     }
 
