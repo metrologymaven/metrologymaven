@@ -8,7 +8,8 @@
 //! - [`flat`] (`GDT.FORM.FLAT`): flatness.
 //! - [`round`] (`GDT.FORM.ROUND`): roundness of cross-sections.
 //! - [`cyl`] (`GDT.FORM.CYL`): cylindricity.
-//! - [`straightness`] (`GDT.FORM.STRAIGHT`): straightness of line elements.
+//! - [`straightness`] (`GDT.FORM.STRAIGHT`): straightness of line elements and of
+//!   a derived median line.
 
 pub mod cyl;
 pub mod flat;
@@ -21,6 +22,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
+use fid_fit::mz_line3::{self, MzLine3Params};
 use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_cyl, mz_flat, vor};
 use fid_num::f as numf;
 use fid_types::Digest;
@@ -330,7 +332,8 @@ pub fn evaluate_form(
         }
     }
 
-    let range = canonical_zero(max_val - min_val);
+    // Distances from a line in space have no sign: the zone is the cylinder out to the largest.
+    let range = if element == FormElement::Line3d { 2.0 * max_val } else { canonical_zero(max_val - min_val) };
     if !range.is_finite() || range < 0.0 {
         return Err(FormError::NanInput);
     }
@@ -424,14 +427,14 @@ fn of_mz_cylinder(mz: mz_cyl::MzCylinder) -> FitOutcome {
 }
 
 /// Real KRN [`FitProvider`] backed by `fid-fit` (`KRN.LSQ.LIN`, `KRN.LSQ.RND`, `KRN.LSQ.AXIS.CYL`,
-/// `KRN.MZ.LIN.FLAT` for `Plane` and `Line2d`, `KRN.MZ.VOR` for `Circle2d` and `KRN.MZ.RND.CYL` for
-/// `Cylinder`).
+/// `KRN.MZ.LIN.FLAT` for `Plane` and `Line2d`, `KRN.MZ.LIN.LINE3` for `Line3d`, `KRN.MZ.VOR` for
+/// `Circle2d` and `KRN.MZ.RND.CYL` for `Cylinder`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KrnFitProvider;
 
 impl FitProvider for KrnFitProvider {
-    fn mz_available(&self, element: FormElement) -> bool {
-        matches!(element, FormElement::Plane | FormElement::Line2d | FormElement::Circle2d | FormElement::Cylinder)
+    fn mz_available(&self, _element: FormElement) -> bool {
+        true
     }
 
     fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
@@ -462,12 +465,22 @@ impl FitProvider for KrnFitProvider {
                     local_optimum_only: false,
                 })
             }
+            FormElement::Line3d => {
+                let mz = mz_line3::fit_mz_line3(&view, &FitParams::new(Method::MinimumZone), &MzLine3Params::default())
+                    .map_err(|e| FormError::FitRefused { code: e.code() })?;
+                Ok(FitOutcome {
+                    reference: mz.feature,
+                    signed_residuals: mz.residuals,
+                    active_zone_width: Some(mz.diameter),
+                    algorithm_id: mz.algorithm.to_string(),
+                    local_optimum_only: mz.local_optimum_only,
+                })
+            }
             FormElement::Cylinder => {
                 mz_cyl::fit_mz_cylinder(&view, &FitParams::new(Method::MinimumZone), Some(0), None)
                     .map(of_mz_cylinder)
                     .map_err(|e| FormError::FitRefused { code: e.code() })
             }
-            _ => Err(FormError::FitRefused { code: "mz_unavailable" }),
         }
     }
 

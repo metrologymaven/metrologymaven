@@ -17,7 +17,9 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-report-out]
+built_pr: 790
+updated: 2026-12-13
 ---
 
 # RPT.OUTPUT.SHEET.CELL: Table-to-cell model, unit headers and formula-injection neutralisation
@@ -28,26 +30,29 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 
 ## Scope
 
-**In:** `SheetTable { name, header: Vec<HeaderCell>, rows: Vec<Vec<Cell>> }` and `Cell { Number { canonical, decimals } | Text(Untrusted) | Empty }`; header text with unit (`Measured [mm]`); unit-system check against the resolved report's unit override; formula-injection neutralisation; refusal of reports with no table block or with cells that cannot be represented.
+**In:** `SheetTable { name, header: Vec<HeaderCell>, rows: Vec<Vec<Cell>> }` and `Cell { Number { canonical, decimals } | Text(SafeText) | Empty }`; header text with unit (`Measured [mm]`); unit-system check against the resolved report's unit override; formula-injection neutralisation; refusal of reports with no table block or with cells that cannot be represented.
 
 **Out:** CSV bytes (`RPT.OUTPUT.SHEET.CSV`); workbook bytes (`RPT.OUTPUT.SHEET.XLSX`); value text (`RPT.MODEL.FMT`).
 
 ## Requirements
 
-- **REQ-RPT.OUTPUT.SHEET.CELL-001** For each `ValueText` in a table, the cell model shall produce a numeric cell whose value is the `ValueText.canonical` string and whose decimals equal the digits after its decimal point, and shall put the unit symbol in the column header, not in the cell.
+- **REQ-RPT.OUTPUT.SHEET.CELL-001** For each decimal `ValueText` in a table, the cell model shall produce a numeric cell whose value is the `ValueText.canonical` string and whose decimals equal the digits after its decimal point, and shall put the unit symbol in the column header, not in the cell.
 - **REQ-RPT.OUTPUT.SHEET.CELL-002** If a column holds values in more than one unit, then the cell model shall split it into one column per unit, each with its unit in the header, in order of first appearance.
 - **REQ-RPT.OUTPUT.SHEET.CELL-003** When SI output is requested and the resolved report's unit override is not SI, the cell model shall fail with error `report.units_mismatch` telling the caller to regenerate with SI units; it shall never convert values itself.
-- **REQ-RPT.OUTPUT.SHEET.CELL-004** If a text cell begins with `=`, `+`, `-`, `@`, tab (U+0009), carriage return (U+000D) or a full-width variant of `=`, `+`, `-` or `@`, then the cell model shall prefix it with an apostrophe so no spreadsheet application evaluates it, and shall keep the original text in the cell's untrusted source field.
+- **REQ-RPT.OUTPUT.SHEET.CELL-004** If a text starts with a tab (U+0009), line feed (U+000A) or carriage return (U+000D), or its first visible character (after spaces, controls and the forbidden characters of `fid-types`, such as U+FEFF) is `=`, `+`, `-`, `@` or the full-width form of one of them, then the cell model shall put an apostrophe in front, so that a spreadsheet takes the cell for a text; the original stays in the cell's untrusted source field.
 - **REQ-RPT.OUTPUT.SHEET.CELL-005** If the resolved report has no `table` block, or a table cell is of a kind the cell model cannot represent, then it shall fail with error `report.unsupported_block` naming the block.
 - **REQ-RPT.OUTPUT.SHEET.CELL-006** Values with a nonconformance marker shall become text cells holding the display string with the marker, so the marker is never lost.
+- **REQ-RPT.OUTPUT.SHEET.CELL-007** The labels that the resolved report has with a value, outcome or uncertainty shall be in a notes column of the same row.
+- **REQ-RPT.OUTPUT.SHEET.CELL-008** An angle in degrees, minutes and seconds (unit `dms`) shall become a text cell with the display string and the unit, because it is no decimal number.
+- **REQ-RPT.OUTPUT.SHEET.CELL-009** If a stage's cell has a status beside a result, a cell names another stage than its column, or a value has a unit that the formatter does not know, then the conversion shall fail with error `report.unsupported_block`.
 
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/rpt/model/golden/bracket_3stage.resolved.json`, when converted, then every numeric cell's canonical string equals the corresponding `ValueText.canonical`, decimals match, and headers carry units.
 - **AC-2** Given a table mixing mm and deg values in one column, then two columns `... [mm]` and `... [deg]` are produced.
-- **AC-3** (C6) Given fixture `fixtures/rpt/output/sheet/injection.json` (`=HYPERLINK(...)`, `+1`, `-2+3`, `@SUM`, tab-prefixed, full-width `＝1+1`), when converted, then each text cell starts with an apostrophe and keeps its original in the source field.
+- **AC-3** (C6) Given fixture `fixtures/rpt/output/sheet/injection.json` (`=HYPERLINK(...)`, `+1`, `-2+3`, `@SUM`, tab-prefixed, full-width `＝1+1`), when converted, then each text marked `true` there starts with an apostrophe, the others do not, and every one keeps its original in the source field.
 - **AC-4** (error path) Given a report with only text blocks, then conversion fails with `report.unsupported_block`; given SI requested on a non-SI resolved report, it fails with `report.units_mismatch`.
-- **AC-5** Given a value with a tie marker, then its cell is text with the marker.
+- **AC-5** Given a value with a tie marker, then its cell is text with the marker; given labels (`claimed`), then they are in the notes of the row.
 
 ## Design
 
@@ -63,10 +68,17 @@ Golden resolved reports from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/sheet/in
 
 ## Build prompt
 
-> In crate `fid-report-out`, add module `sheet::cell`: convert each resolved `table` block into a `SheetTable` of typed cells. Numeric cells hold `ValueText.canonical` and its decimal count; units go into headers (split multi-unit columns); SI output requires a resolved report generated with SI units (`report.units_mismatch`, never convert); text starting with `= + - @`, tab, CR or their full-width forms gets an apostrophe prefix, original kept as untrusted source; marked values become text cells with the marker; no table or unrepresentable cells -> `report.unsupported_block`. Acceptance: AC-1..AC-5 in `spec/rpt/output/sheet/cell/NODE.md`. Constraints: CONSTITUTION C1, C6, §8.
+> In crate `fid-report-out`, add module `sheet::cell`: convert each resolved `table` block into a `SheetTable` of typed cells. Numeric cells hold `ValueText.canonical` and its decimal count; units go into headers (split multi-unit columns); SI output requires a resolved report generated with SI units (`report.units_mismatch`, never convert); text starting with a tab, LF or CR, or whose first visible character is `= + - @` or a full-width form, gets an apostrophe prefix, original kept as untrusted source; marked values become text cells with the marker; no table or unrepresentable cells -> `report.unsupported_block`. Acceptance: AC-1..AC-5 in `spec/rpt/output/sheet/cell/NODE.md`. Constraints: CONSTITUTION C1, C6, §8.
 
 ## Open questions
 
+- **Notes (maintainer decision, 2026-12-13).** A value comes with labels such as `claimed`, `transcribed: ...` or `interpretation: provisional`, which the PDF shows beside it. A bare number in a spreadsheet would lose them, so they go into a notes column: one for each stage, or one for the row. A column without any note is left out.
+- **Hostile documents.** A resolved report can be read from a file. A value is a number only if its text is a plain decimal (`-?digits[.digits]`); otherwise a formula could pass as one.
+- **Values without a unit** (the formatter writes `1`) have a column of their own beside those with one, and no unit in the header.
+- **Units** are the eight of `fid_num::fmt::Unit`. A document with another one is refused. This also limits how many columns a small hostile file can ask for.
+- **Stage tables** have fixed titles, not those of the template's `columns`. The stages are numbered, and each has a column with its ID. The table of a column group does not say which stage a number stands for: a group with many columns is split into several tables, and each counts from 1.
+- **Not supported yet:** tables with a row for each stage, run or element, and tables without a repeated row. A report with one of them is refused as a whole.
+- A formatted value can have up to 17 digits, and some spreadsheets keep 15. The XLSX writer has to deal with that.
 - The numeric cell carries the formatted decimal, not the full-precision f64, as the parent assumed; full precision belongs to QIF and `IO.RES` exports.
 
 ## Children

@@ -1,10 +1,13 @@
-//! What every report export shares (spec node `RPT.OUTPUT.META`).
+//! Report exports (spec node `RPT.OUTPUT`). What all of them share is `RPT.OUTPUT.META`:
 //!
 //! - [`meta`]: the metadata record of an export, in canonical JSON.
 //! - [`sink`]: writing a finished file into a local export root.
+//!
+//! [`sheet`] holds the spreadsheet and CSV exports.
 
 pub mod meta;
+pub mod sheet;
 pub mod sink;
 
 pub use meta::{ExportMeta, RendererVersion, EXPORT_META_SCHEMA};
-pub use sink::{ExportError, ExportName, ExportReceipt, ExportRoot, ExportSink, MAX_EXPORT_NAME_BYTES};
+pub use sink::{ExportError, ExportName, ExportReceipt, ExportRoot, ExportSink, PreparedFile, MAX_EXPORT_NAME_BYTES};

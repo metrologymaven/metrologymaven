@@ -9,7 +9,7 @@ use super::{FormAssociation, FormError, FormFlag, FormPayload};
 use crate::dmt::{Operator, OperatorChain, OperatorKind, Param};
 
 /// One step a characteristic carries out: its kind and ID, and the fit it asks for.
-pub(super) type Step = (OperatorKind, &'static str, Option<FormAssociation>);
+pub(super) type Step<'a> = (OperatorKind, &'a str, Option<FormAssociation>);
 
 pub(super) fn unsupported(step: &Operator) -> FormError {
     FormError::UnsupportedStep { alg: step.alg().as_str().to_owned() }
@@ -17,10 +17,11 @@ pub(super) fn unsupported(step: &Operator) -> FormError {
 
 /// Checks `chain` against `steps`, which lists the steps in the only order accepted; each kind may
 /// occur once. `own` says whether a step parameter that is not one of the common ones is carried
-/// out. The chain needs an association step. Returns the least number of points the chain asks for, at least `least`.
+/// out. The common ones that belong to the association are left to it on the other steps. The chain needs an association step. Returns the least number of points the chain asks for, at
+/// least `least`.
 pub(super) fn check_steps(
     chain: &OperatorChain,
-    steps: &[Step],
+    steps: &[Step<'_>],
     least: usize,
     own: impl Fn(&Operator, &str, &Param) -> bool,
 ) -> Result<usize, FormError> {
@@ -44,10 +45,10 @@ pub(super) fn check_steps(
                     n > 0
                 })
             }
-            ("criterion", Param::Token(t)) => association.is_some_and(|a| a.as_str() == t),
+            ("criterion", Param::Token(t)) if association.is_some() => association.is_some_and(|a| a.as_str() == t),
             // These describe the free fit that is run.
-            ("constrained", Param::Bool(constrained)) => association.is_some() && !constrained,
-            ("scale", Param::F64Bits(bits)) => association.is_some() && *bits == 1.0_f64.to_bits(),
+            ("constrained", Param::Bool(constrained)) if association.is_some() => !constrained,
+            ("scale", Param::F64Bits(bits)) if association.is_some() => *bits == 1.0_f64.to_bits(),
             _ => own(step, name, value),
         });
         if !in_order || !params_carried_out {
