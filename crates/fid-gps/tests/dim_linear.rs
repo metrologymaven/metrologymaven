@@ -130,6 +130,17 @@ fn ac4_caliper_box_and_lowest_index_ties() {
     assert_eq!(res.max_index, num(&o["expected_max_index"]) as u64);
 }
 
+/// Projections of 0 and -0 tie, so the lowest index wins at both ends (REQ-003).
+#[test]
+fn caliper_zero_projections_of_either_sign_tie() {
+    // Along -X, a point at x = 0 projects to -0 or 0 depending on the signs of its coordinates.
+    for pts in [[[0.0, 1.0, 1.0], [0.0, -1.0, -1.0]], [[0.0, -1.0, -1.0], [0.0, 1.0, 1.0]]] {
+        let r = evaluate_caliper(&pts, [-1.0, 0.0, 0.0], LengthUnit::Millimetre).unwrap();
+        assert_eq!((r.min_index, r.max_index), (0, 0), "{pts:?}");
+        assert_eq!([r.value_si, r.min_proj_si, r.max_proj_si].map(f64::to_bits), [0; 3]);
+    }
+}
+
 #[test]
 fn ac5_non_parallel_planes_flag_and_parallel_lines() {
     let alpha = 0.01_f64;
