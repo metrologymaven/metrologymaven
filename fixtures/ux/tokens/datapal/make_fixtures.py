@@ -674,7 +674,7 @@ LABELS = {
         1,
         ["PAL-DELTA " + TOL + " 10 over", "PAL-OOT " + TOL + " over", "PAL-CONTRAST " + TOL + " dark over"],
     ),
-    # Over-side PAL-OOT: over drawn in a bright azure, near dark CONFORMS (#3ceeff, dE=18.45 < 20)
+    # Over-side PAL-OOT: over drawn in a bright azure, near dark CONFORMS (#66d0f7, under the 20 dE limit)
     # and near the blue arm's in-range steps, while light/hc/floor CONFORMS are covered by
     # oot-blue, claimed and delta-under.
     "oot-over": (

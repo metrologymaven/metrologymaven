@@ -125,7 +125,7 @@ def derive_ramps():
 # `azure.250`, `yellow.250`) chosen outside derive_ramps() for APCA >= 75 Lc text readability
 # across all four themes while preserving strict lightness monotonicity (OKLab L, CIELAB L*, WCAG Y)
 # on every ramp. Dark status uses `red.300` NONCONFORMS (#ffa69c), `amber.300` STALE (#e9b869) and
-# cyan `conforms` (#3ceeff): on the dark surfaces no saturated red reaches APCA 75 Lc, so status
+# azure `conforms` (#66d0f7): on the dark surfaces no saturated red reaches APCA 75 Lc, so status
 # labels are held to their own 60 Lc floor (D-061) and keep their hue families, with the
 # mandatory `P-NOCOLOR` glyphs, text and patterns. The hex values are the source of truth, so a last-bit difference in a platform's pow()
 # cannot change the shipped files.
@@ -235,7 +235,7 @@ SEM = {
     # focus
     "sem.focus.ring": ("Keyboard focus indicator.", dict(light="blue.600", dark="blue.250", hc="blue.800", floor="blue.700")),
     # status: the locked status palette of UX.TOKENS.STATUS (also written to tokens/status.json)
-    "sem.status.conforms": ("Display state CONFORMS." + NOCOLOR + STATUS_NOTE % ("conforms", "conforms"), dict(light="azure.800", dark="azure.250", hc="azure.800", floor="azure.800")),
+    "sem.status.conforms": ("Display state CONFORMS." + NOCOLOR + STATUS_NOTE % ("conforms", "conforms"), dict(light="azure.800", dark="azure.300", hc="azure.800", floor="azure.800")),
     "sem.status.nonconforms": ("Display state NONCONFORMS." + NOCOLOR + STATUS_NOTE % ("nonconforms", "nonconforms"), dict(light="red.750", dark="red.300", hc="red.700", floor="red.750")),
     "sem.status.indeterminate": ("Display state INDETERMINATE." + NOCOLOR + STATUS_NOTE % ("indeterminate", "indeterminate"), dict(light="yellow.950", dark="yellow.50", hc="yellow.950", floor="yellow.950")),
     "sem.status.not-decidable": ("Display state NOT_DECIDABLE." + NOCOLOR + STATUS_NOTE % ("not-decidable", "not-decidable"), dict(light="olive.950", dark="olive.50", hc="olive.950", floor="olive.950")),

@@ -11,7 +11,7 @@
     "sem.brand.on-accent": "{prim.color.neutral.1000}",
     "sem.brand.subtle": "{prim.color.blue.950}",
     "sem.focus.ring": "{prim.color.blue.250}",
-    "sem.status.conforms": "{prim.color.azure.250}",
+    "sem.status.conforms": "{prim.color.azure.300}",
     "sem.status.indeterminate": "{prim.color.yellow.50}",
     "sem.status.nonconforms": "{prim.color.lavender.400}",
     "sem.status.not-decidable": "{prim.color.olive.50}",

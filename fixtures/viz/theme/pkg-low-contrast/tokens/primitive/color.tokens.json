@@ -147,7 +147,7 @@
       },
       "status": {
         "conforms-dark": {
-          "$value": "#3ceeff"
+          "$value": "#66d0f7"
         },
         "conforms-light": {
           "$value": "#004b61"

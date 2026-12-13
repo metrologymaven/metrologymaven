@@ -45,7 +45,7 @@
   },
   "themes": {
     "dark": {
-      "conforms": "#3ceeff",
+      "conforms": "#66d0f7",
       "indeterminate": "#fef7db",
       "nonconforms": "#a896b4",
       "not-decidable": "#f6fae1",

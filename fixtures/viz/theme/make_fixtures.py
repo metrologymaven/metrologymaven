@@ -40,7 +40,7 @@ LOCKED_STATUS = {
         "stale": "#5b3d00",
     },
     "dark": {
-        "conforms": "#3ceeff",
+        "conforms": "#66d0f7",
         "nonconforms": "#ffa69c",
         "indeterminate": "#fef7db",
         "not-decidable": "#f6fae1",

@@ -1493,7 +1493,7 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.319836846,
+        "de_ok": 0.253193067,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
@@ -1559,7 +1559,7 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.601008919,
+        "de_ok": 0.53030474,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
@@ -1625,7 +1625,7 @@
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.213669429,
+        "de_ok": 0.18512169,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
@@ -2801,7 +2801,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.conforms",
-        "ratio": 11.941410853,
+        "ratio": 9.583355402,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2809,7 +2809,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.conforms",
-        "ratio": 9.503612391,
+        "ratio": 7.62694595,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2817,7 +2817,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.conforms",
-        "ratio": 14.865946008,
+        "ratio": 11.930386261,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -4246,7 +4246,7 @@
         "sem.brand.on-accent": "#000000",
         "sem.brand.subtle": "#111d30",
         "sem.focus.ring": "#b1d0ff",
-        "sem.status.conforms": "#3ceeff",
+        "sem.status.conforms": "#66d0f7",
         "sem.status.indeterminate": "#fef7db",
         "sem.status.nonconforms": "#ffa69c",
         "sem.status.not-decidable": "#f6fae1",
