@@ -527,7 +527,7 @@ fn req008_network_fs_classification() {
 #[cfg(unix)]
 #[test]
 fn a_folder_below_an_unreadable_one_is_classified() {
-    use std::os::unix::std::fs::PermissionsExt;
+    use std::os::unix::fs::PermissionsExt;
     let above = std::env::temp_dir().join(format!("fid-store-unreadable-{}", std::process::id()));
     let below = above.join("below");
     std::fs::create_dir_all(&below).unwrap();
