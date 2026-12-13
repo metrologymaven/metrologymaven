@@ -2,7 +2,8 @@
 """Generate and verify deterministic fixture for CORE.DEP.REPL (CC-BY-4.0).
 
 Fixture `replace_chain.json`:
-  - Input `m` (type `test.mesh`, value 10, name "Measured Mesh", group "scans", tags ["raw"], metadata {"source": "scan_1"})
+  - Input `m` (type `test.mesh`, value 10, name "Measured Mesh", group "scans", tags ["raw", "primary"],
+    metadata {"operator": "alice", "source": "scan_1"})
   - Dependent `s1 = m + 1` (value 11)
   - Dependent `s2 = s1 * 2` (value 22)
   - Staged replacement `m_prime` (type `test.mesh`, value 20, no dependents)

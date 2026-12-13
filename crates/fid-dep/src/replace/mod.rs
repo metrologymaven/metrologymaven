@@ -276,6 +276,18 @@ pub fn replace_input(
         return Err(ReplaceError::NotFound(params.replacement));
     }
 
+    // The target is an input element: it has no inputs of its own, so its content is not
+    // overwritten by a later recompute (spec: "input element").
+    if graph.inputs_of(&params.target).is_some_and(|i| !i.is_empty()) {
+        return Err(ReplaceError::Validation("target is a computed element, not an input"));
+    }
+    // The replacement is a root, like a staged import. A replacement that depended on other
+    // elements (in particular on the target) would be marked and submitted for recompute and
+    // then removed, leaving a deleted ID in the outputs.
+    if graph.inputs_of(&params.replacement).is_some_and(|i| !i.is_empty()) {
+        return Err(ReplaceError::Validation("replacement must not depend on other elements"));
+    }
+
     // REQ-002: exact registered type match required.
     if target_el.kind != repl_el.kind {
         return Err(ReplaceError::TypeMismatch {
@@ -308,19 +320,20 @@ pub fn replace_input(
     }
     let prop_res = propagate(graph, &mut states, mode, &[params.target], &[]).map_err(ReplaceError::Propagation)?;
 
-    // All checks succeeded -> apply atomically!
-    // REQ-001: keep target's ID, name, group, tags, metadata; replace only its content.
-    if let Some(t) = elements.get_mut(&params.target) {
-        t.content = new_content;
-        t.state = ElementState::Current;
-    }
-
-    // REQ-003: remove replacement from tree and dependency graph in the same commit.
+    // REQ-003: remove the replacement from the dependency graph first. This is the only step
+    // that can fail; nothing has been changed yet if it does.
     let removed_ok = graph
         .remove_leaf(&params.replacement)
         .map_err(|e| ReplaceError::Internal(format!("remove_leaf failed: {e}")))?;
     if !removed_ok {
-        return Err(ReplaceError::ReplacementInUse { replacement: params.replacement, dependents: Vec::new() });
+        return Err(ReplaceError::Internal("remove_leaf refused a checked leaf".to_owned()));
+    }
+
+    // From here on nothing can fail. REQ-001: keep the target's ID, name, group, tags and
+    // metadata; replace only its content. The target is an input, so it is current.
+    if let Some(t) = elements.get_mut(&params.target) {
+        t.content = new_content;
+        t.state = ElementState::Current;
     }
     elements.remove(&params.replacement);
 
@@ -374,22 +387,31 @@ pub fn overlay_from_elements(
     Ok(OverlayView::new(head, base))
 }
 
-/// Applies a committed [`crate::recompute::RecomputeExecution`] back onto `elements`
-/// (updating computed values & states while preserving metadata).
+/// Applies a committed [`crate::recompute::RecomputeExecution`] back onto `elements`.
+///
+/// Only the elements the recompute processed are touched: their state is updated and a
+/// computed `value` is merged into their content, keeping every other content key, the name,
+/// group, tags and metadata. Elements the recompute did not process are left as they are.
 pub fn apply_recompute_to_elements(
     elements: &mut BTreeMap<EntityId, TreeElement>,
     exec: &crate::recompute::RecomputeExecution,
 ) {
     let merged = exec.overlay.clone().into_merged();
-    for (id, ent) in merged {
-        if let Some(el) = elements.get_mut(&id) {
-            el.state = ent.state;
-            if let CValue::Obj(o) = &ent.body {
-                if let Some(v) = o.get("value") {
-                    el.content = obj([("value", v.clone())]);
-                } else if let Some(c) = o.get("content") {
-                    el.content = c.clone();
+    for id in exec.outcomes.keys() {
+        let (Some(el), Some(ent)) = (elements.get_mut(id), merged.get(id)) else {
+            continue;
+        };
+        el.state = ent.state;
+        if let CValue::Obj(o) = &ent.body {
+            if let Some(v) = o.get("value") {
+                match &mut el.content {
+                    CValue::Obj(c) => {
+                        c.insert("value".to_owned(), v.clone());
+                    }
+                    other => *other = obj([("value", v.clone())]),
                 }
+            } else if let Some(c) = o.get("content") {
+                el.content = c.clone();
             }
         }
     }

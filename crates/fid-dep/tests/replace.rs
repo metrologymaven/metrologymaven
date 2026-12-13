@@ -404,3 +404,76 @@ fn ac6_replacement_with_dependents_fails_with_replacement_in_use() {
     assert_eq!(fx.elements, before_elements);
     assert_eq!(fx.graph, before_graph);
 }
+
+/// Error paths: unknown elements and target == replacement are refused before any change.
+#[test]
+fn unknown_elements_and_self_replacement_are_refused_unchanged() {
+    let mut fx = load_replace_chain();
+    let before_elements = fx.elements.clone();
+    let before_graph = fx.graph.clone();
+    let ghost = Uuid::parse("01890000-0000-7000-8000-00000000dead").unwrap();
+
+    for (target, replacement, code) in [
+        (ghost, fx.ids["m_prime"], "not_found"),
+        (fx.ids["m"], ghost, "not_found"),
+        (fx.ids["m"], fx.ids["m"], "validation"),
+    ] {
+        let params = ReplaceInputParams { target, replacement };
+        let err = replace_input(&mut fx.elements, &mut fx.graph, RecomputeMode::Auto, params).unwrap_err();
+        assert_eq!(err.code(), code, "{target} <- {replacement}: {err:?}");
+        assert_eq!(fx.elements, before_elements);
+        assert_eq!(fx.graph, before_graph);
+    }
+}
+
+/// A computed (non-input) target is refused: its content would be overwritten at its next recompute.
+#[test]
+fn computed_target_is_refused_unchanged() {
+    let mut fx = load_replace_chain();
+    let before_elements = fx.elements.clone();
+    let before_graph = fx.graph.clone();
+    let params = ReplaceInputParams { target: fx.ids["s1"], replacement: fx.ids["m_prime"] };
+    let err = replace_input(&mut fx.elements, &mut fx.graph, RecomputeMode::Auto, params).unwrap_err();
+    assert_eq!(err.code(), "validation", "{err:?}");
+    assert_eq!(fx.elements, before_elements);
+    assert_eq!(fx.graph, before_graph);
+}
+
+/// A replacement that depends on the target (or on anything) is refused, so no deleted ID can be
+/// marked or submitted for recompute.
+#[test]
+fn replacement_depending_on_target_is_refused_unchanged() {
+    let mut fx = load_replace_chain();
+    fx.graph.apply(&[EdgesSet::new(fx.ids["m_prime"], vec![fx.ids["m"]]).unwrap()]).unwrap();
+    let before_elements = fx.elements.clone();
+    let before_graph = fx.graph.clone();
+    let params = ReplaceInputParams { target: fx.ids["m"], replacement: fx.ids["m_prime"] };
+    let err = replace_input(&mut fx.elements, &mut fx.graph, RecomputeMode::Auto, params).unwrap_err();
+    assert_eq!(err.code(), "validation", "{err:?}");
+    assert_eq!(fx.elements, before_elements);
+    assert_eq!(fx.graph, before_graph);
+}
+
+/// REQ-004 in manual mode: dependents are marked outdated, nothing is submitted for recompute,
+/// and the target keeps its identity and metadata.
+#[test]
+fn manual_mode_marks_dependents_without_submission() {
+    let mut fx = load_replace_chain();
+    let before_m = fx.elements[&fx.ids["m"]].clone();
+    let params = ReplaceInputParams { target: fx.ids["m"], replacement: fx.ids["m_prime"] };
+    let outcome = replace_input(&mut fx.elements, &mut fx.graph, RecomputeMode::Manual, params).unwrap();
+    assert!(outcome.submission.is_none(), "manual mode must not submit a recompute");
+    let marked: Vec<EntityId> = outcome.elements_marked.as_ref().unwrap().elements().to_vec();
+    assert!(marked.contains(&fx.ids["s1"]) && marked.contains(&fx.ids["s2"]), "{marked:?}");
+    assert!(!marked.contains(&fx.ids["m_prime"]));
+    assert_eq!(fx.elements[&fx.ids["s1"]].state, ElementState::Outdated);
+    assert_eq!(fx.elements[&fx.ids["s2"]].state, ElementState::Outdated);
+    assert!(!fx.elements.contains_key(&fx.ids["m_prime"]));
+    assert!(!fx.graph.contains(&fx.ids["m_prime"]));
+    let m = &fx.elements[&fx.ids["m"]];
+    assert_eq!(elem_val(m), 20);
+    assert_eq!(
+        (&m.name, &m.group, &m.tags, &m.metadata),
+        (&before_m.name, &before_m.group, &before_m.tags, &before_m.metadata)
+    );
+}
