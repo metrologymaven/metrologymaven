@@ -268,6 +268,31 @@ fn cells(angle: &[f64], along: &[f64]) -> Result<Vec<usize>, FitError> {
     Ok(out)
 }
 
+/// The slabs of the global check for a part of inner radius `r`.
+fn slabs(q: &[f64], angle: &[f64], along: &[f64], r: f64) -> Result<Vec<global::Slab>, FitError> {
+    let turn = core::f64::consts::TAU;
+    let mut sorted = angle.to_vec();
+    sorted.sort_unstable_by(f64::total_cmp);
+    // The points cover the angles from the end of the largest gap on.
+    let (mut from, mut gap) = match (sorted.first(), sorted.last()) {
+        (Some(&first), Some(&last)) => (first, (first + turn) - last),
+        _ => return Ok(Vec::new()),
+    };
+    for w in sorted.windows(2) {
+        if w[1] - w[0] > gap {
+            (from, gap) = (w[1], w[1] - w[0]);
+        }
+    }
+    let covered = turn - gap;
+    let mut sector = alloc(angle.len())?;
+    for a in angle {
+        let past = if *a < from { a - from + turn } else { a - from };
+        // The cast saturates.
+        sector.push(((past / covered * global::SLAB_SECTORS as f64) as usize).min(global::SLAB_SECTORS - 1));
+    }
+    global::slabs(q, &sector, along, total_min(0.5, covered)? * r)
+}
+
 /// Of each cell, the lowest point below `lo` and the highest above `hi`.
 fn extremes(value: &[f64], cell: &[usize], lo: f64, hi: f64) -> Result<Vec<u32>, FitError> {
     let mut low = vec![(lo, None); SECTORS * PARTS];
@@ -475,11 +500,11 @@ pub fn fit_mz_cylinder(
     let cfg = cfg.unwrap_or(&default_cfg);
     let (mut subset, mut restarts, mut iterations) = (Vec::new(), 0, 0_u32);
     loop {
-        let local = solve_local(q, &axis, &cell, &mut subset, cfg)?;
+        let mut local = solve_local(q, &axis, &cell, &mut subset, cfg)?;
         iterations = iterations.saturating_add(local.iterations);
-        let fitted = Axis::new(q, local.axis.0, local.axis.1)?;
+        let mut fitted = Axis::new(q, local.axis.0, local.axis.1)?;
         // The measured width contains every point: an upper bound of the least one.
-        let width = fitted.spread();
+        let mut width = fitted.spread();
         let target = width - (GLOBAL_REL_TOL * width + GLOBAL_ABS_TOL);
         // The search adds what it needs to these points, and is faster the fewer they are.
         let first: Vec<u32> = if local.contacts.is_empty() {
@@ -487,14 +512,22 @@ pub fn fit_mz_cylinder(
         } else {
             local.contacts.iter().map(|l| l.point).collect()
         };
-        let found = global::search(q, &first, target)?;
+        let (angle, along) = fitted.places(q)?;
+        let slabs = slabs(q, &angle, &along, fitted.lo)?;
+        let found = global::search(q, &first, &slabs, target)?;
         if let Some((p, d)) = found.better {
+            let better = Axis::new(q, p, d)?;
             if restarts < MAX_RESTARTS {
                 restarts += 1;
-                axis = Axis::new(q, p, d)?;
+                axis = better;
                 let (angle, along) = axis.places(q)?;
                 cell = cells(&angle, &along)?;
                 continue;
+            }
+            // No more starts: the better axis is the fit as it is, without contacts.
+            if better.spread() < width {
+                (width, fitted) = (better.spread(), better);
+                local = Local { axis: (p, d), contacts: Vec::new(), certified: None, ..local };
             }
         }
         let flagged = unproven(width, found.lower);

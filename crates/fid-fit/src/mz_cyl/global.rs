@@ -27,8 +27,16 @@
 //!    from `D` to `C` widens to at most `(W + g + 2 T h) / cos theta`.
 //!    So `W >= strip_S(C) cos theta - 2 T h - g`.
 //!
-//! `Rc = Q (2 + kappa / h)` makes both corrections shrink in proportion to `h`; any `kappa > 0` is
-//! valid. The bound is the smaller of the two, less [`SLACK`] for rounding.
+//! `Rc = Q (2 + kappa / h)` makes both corrections shrink in proportion to `h`: they are about
+//! `kappa Q h / 2` and `Q h / (2 kappa)`. Any `kappa > 0` is valid, and the one that makes the two
+//! bounds about equal is taken. The bound is the smaller of the two, less [`SLACK`] for rounding.
+//!
+//! # Slabs
+//!
+//! Any points give a valid bound. Seen across a part of length `L` and diameter `D`, all points
+//! have a zone of about `D`, and the bound loses about `L h`, so it takes about `(L / D)^2` caps to
+//! prove anything there. The points of a short slab across the part have a zone of the same order
+//! and lose only about `D h`. So a cap is first tried on a few slabs ([`slabs`]) and then on `S`.
 //!
 //! # Search
 //!
@@ -62,14 +70,29 @@ pub const MAX_PASSES: u32 = 1 << 11;
 const MAX_ROUNDS: u32 = 16;
 /// Rounding allowance of every bound.
 pub const SLACK: f64 = 1e-13;
-/// `vor` compares zones with an allowance of 1e-8 of the size, which a difference of two distances
-/// can use up for a centre further than about 1e7 sizes away. A zone about such a centre is
-/// narrower than the strip by less than this fraction of the size.
-const VOR_STRIP: f64 = 1e-7;
+/// Most work of a search: for each zone the square of its points, for each pass over all points
+/// [`PASS_WORK`] times their number. A few seconds.
+pub const MAX_WORK: u64 = 1 << 30;
+const PASS_WORK: u64 = 2;
+/// `vor` triangulates inside a triangle 2^20 sizes away, so it can miss a circle whose centre is
+/// further than about 1e6 sizes. The zone of one is narrower than the strip by at most the sagitta,
+/// which is less than this fraction of the size.
+const VOR_STRIP: f64 = 1e-6;
 /// Furthest axis that counts as one, in sizes of the part.
 const MAX_OFFSET: f64 = 8192.0;
 
 const OP: &str = "fit.mz_cyl.global";
+
+/// When a search gives up.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    depth: u32,
+    caps: u32,
+    passes: u32,
+    work: u64,
+}
+
+const LIMITS: Limits = Limits { depth: MAX_DEPTH, caps: MAX_CAPS, passes: MAX_PASSES, work: MAX_WORK };
 
 /// What the search found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -186,8 +209,11 @@ fn lower_bound(z: &Zone, half_length: f64, reach: f64, h: f64) -> Result<f64, Fi
     if reach.is_nan() || reach <= 0.0 || cos <= 0.0 {
         return Ok(f64::NEG_INFINITY);
     }
-    let kappa = total_min(1.0, total_max(1.0 / 64.0, half_length / (2.0 * reach))?)?;
     let shift = half_length * h;
+    // The positive root of `width - kappa a = strip - a / kappa`, with half the distance from the width
+    // to the strip: a short `m` has a larger sagitta than `a / kappa`, and has to exceed `reach`.
+    let (a, apart) = (0.5 * reach * h, 0.5 * (z.strip - z.width));
+    let kappa = total_max(2.0 * h, 2.0 * a / (apart + sqrt(apart * apart + 4.0 * a * a)?))?;
     let cap_radius = reach * (2.0 + kappa / h);
     // `vor` can leave out a circle so large that its zone is a strip but for `VOR_STRIP`.
     let width = total_min(z.width, z.strip - VOR_STRIP * reach)?;
@@ -202,34 +228,46 @@ fn lower_bound(z: &Zone, half_length: f64, reach: f64, h: f64) -> Result<f64, Fi
     Ok(total_min(near, far)? - SLACK)
 }
 
-/// All points, and the set `S` of those that give the bounds.
+/// The chord radius of the cap `t` about its centre `c`, with room for the rounding of both.
+fn chord(t: &[V3; 3], c: V3) -> Result<f64, FitError> {
+    let mut h2 = 0.0_f64;
+    for v in t {
+        let d = [v[0] - c[0], v[1] - c[1], v[2] - c[2]];
+        h2 = total_max(h2, dot(d, d))?;
+    }
+    Ok(sqrt(h2)? * (1.0 + 1e-12) + 1e-15)
+}
+
+/// The points `set` in the plane `(e1, e2)`, half their range along `c` and their largest distance
+/// from the origin.
+fn project(set: &[V3], c: V3, e1: V3, e2: V3) -> Result<(Vec<V2>, f64, f64), FitError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(set.len()).map_err(|_| dom("allocation_failed"))?;
+    let (mut lo, mut hi, mut far) = (f64::INFINITY, f64::NEG_INFINITY, 0.0);
+    for &q in set {
+        out.push([dot(q, e1), dot(q, e2)]);
+        lo = total_min(lo, dot(q, c))?;
+        hi = total_max(hi, dot(q, c))?;
+        far = total_max(far, dot(q, q))?;
+    }
+    Ok((out, 0.5 * (hi - lo), sqrt(far)?))
+}
+
+/// All points, in scaled units.
 struct Points<'a> {
     q: &'a [f64],
-    /// Ascending.
-    set: Vec<u32>,
 }
 
 impl Points<'_> {
-    fn at(&self, i: u32) -> Result<V3, FitError> {
-        let i = i as usize;
-        let s = self.q.get(3 * i..3 * i + 3).ok_or(dom("point"))?;
-        Ok([s[0], s[1], s[2]])
-    }
-
-    /// `S` in the plane `(e1, e2)`, half its range along `c` and its largest distance from the
-    /// origin.
-    fn project(&self, c: V3, e1: V3, e2: V3) -> Result<(Vec<V2>, f64, f64), FitError> {
+    fn pick(&self, set: &[u32]) -> Result<Vec<V3>, FitError> {
         let mut out = Vec::new();
-        out.try_reserve_exact(self.set.len()).map_err(|_| dom("allocation_failed"))?;
-        let (mut lo, mut hi, mut far) = (f64::INFINITY, f64::NEG_INFINITY, 0.0);
-        for &i in &self.set {
-            let q = self.at(i)?;
-            out.push([dot(q, e1), dot(q, e2)]);
-            lo = total_min(lo, dot(q, c))?;
-            hi = total_max(hi, dot(q, c))?;
-            far = total_max(far, dot(q, q))?;
+        out.try_reserve_exact(set.len()).map_err(|_| dom("allocation_failed"))?;
+        for &i in set {
+            let i = 3 * i as usize;
+            let s = self.q.get(i..i + 3).ok_or(dom("point"))?;
+            out.push([s[0], s[1], s[2]]);
         }
-        Ok((out, 0.5 * (hi - lo), sqrt(far)?))
+        Ok(out)
     }
 
     /// The width over every point of the zone `kind` in the plane `(e1, e2)`, and the lowest and
@@ -270,26 +308,110 @@ impl Points<'_> {
         }
         Ok((hi - lo, ends))
     }
+}
 
-    fn add(&mut self, more: &[u32]) -> Result<bool, FitError> {
-        let before = self.set.len();
-        self.set.try_reserve(more.len()).map_err(|_| dom("allocation_failed"))?;
-        self.set.extend_from_slice(more);
-        self.set.sort_unstable();
-        self.set.dedup();
-        Ok(self.set.len() > before)
+/// Adds `more` to the ascending list `set`; whether anything was new.
+fn add(set: &mut Vec<u32>, more: &[u32]) -> Result<bool, FitError> {
+    let before = set.len();
+    set.try_reserve(more.len()).map_err(|_| dom("allocation_failed"))?;
+    set.extend_from_slice(more);
+    set.sort_unstable();
+    set.dedup();
+    Ok(set.len() > before)
+}
+
+/// Sectors a slab is divided into, over the angle the points cover.
+pub(crate) const SLAB_SECTORS: usize = 12;
+/// Each slab is this many times as long as the one before.
+const SLAB_STEP: f64 = 3.0;
+/// A slab needs points in this many sectors, to have a zone from most directions.
+const SLAB_LEAST: usize = 4;
+
+/// The points of a slab, measured from a point in their own middle: the reach of a set counts in its
+/// bound.
+pub(crate) type Slab = Vec<V3>;
+
+fn centred(mut set: Vec<V3>) -> Result<Slab, FitError> {
+    for j in 0..3 {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in &set {
+            lo = total_min(lo, p[j])?;
+            hi = total_max(hi, p[j])?;
+        }
+        for p in &mut set {
+            p[j] -= 0.5 * (lo + hi);
+        }
     }
+    Ok(set)
+}
+
+/// Subsets that give a bound across a long part: for each of a few lengths, the points of the slab
+/// across the axis with the most sectors of the surface in it, two of each sector (the ends). Every
+/// point has its sector (below [`SLAB_SECTORS`]) and its place along the axis; `shortest` is the
+/// first length. The choice of the points decides only how good the bounds are.
+pub(crate) fn slabs(q: &[f64], sector: &[usize], along: &[f64], shortest: f64) -> Result<Vec<Slab>, FitError> {
+    let mut order: Vec<usize> = Vec::new();
+    order.try_reserve_exact(along.len()).map_err(|_| dom("allocation_failed"))?;
+    order.extend(0..along.len().min(sector.len()));
+    order.sort_unstable_by(|&i, &j| along[i].total_cmp(&along[j]).then(i.cmp(&j)));
+    let whole = match (order.first(), order.last()) {
+        (Some(&i), Some(&j)) => along[j] - along[i],
+        _ => 0.0,
+    };
+    let mut out = Vec::new();
+    let mut last = Vec::new();
+    let mut length = shortest;
+    while length > 0.0 && 2.0 * length <= whole {
+        // A window over the points in order, and how many points of it are in each sector.
+        let mut count = [0_u32; SLAB_SECTORS];
+        let (mut end, mut held, mut best) = (0, 0, (0, 0, 0));
+        for (start, &first) in order.iter().enumerate() {
+            while let Some(&next) = order.get(end).filter(|&&j| along[j] - along[first] <= length) {
+                count[sector[next]] += 1;
+                held += usize::from(count[sector[next]] == 1);
+                end += 1;
+            }
+            if held > best.0 {
+                best = (held, start, end);
+            }
+            count[sector[first]] -= 1;
+            held -= usize::from(count[sector[first]] == 0);
+        }
+        if best.0 >= SLAB_LEAST {
+            let mut ends = [None::<(usize, usize)>; SLAB_SECTORS];
+            for &i in order.get(best.1..best.2).unwrap_or_default() {
+                let e = &mut ends[sector[i]];
+                *e = Some((e.map_or(i, |e| e.0), i));
+            }
+            let mut set = Vec::with_capacity(2 * SLAB_SECTORS);
+            for (i, j) in ends.into_iter().flatten() {
+                for i in [i, j] {
+                    set.push(u32::try_from(i).map_err(|_| dom("index"))?);
+                }
+            }
+            add(&mut set, &[])?;
+            if set != last {
+                out.push(centred(Points { q }.pick(&set)?)?);
+                last = set;
+            }
+        }
+        length *= SLAB_STEP;
+    }
+    Ok(out)
 }
 
 /// Searches for a cylinder whose zone of the points `q` is narrower than `target`, with the points
-/// `set` to start from.
-pub(crate) fn search(q: &[f64], set: &[u32], target: f64) -> Result<Search, FitError> {
-    search_to(q, set, target, MAX_DEPTH)
+/// `first` to start from and the subsets of [`slabs`].
+pub(crate) fn search(q: &[f64], first: &[u32], slabs: &[Slab], target: f64) -> Result<Search, FitError> {
+    search_to(q, first, slabs, target, &LIMITS)
 }
 
-fn search_to(q: &[f64], set: &[u32], target: f64, max_depth: u32) -> Result<Search, FitError> {
-    let mut pts = Points { q, set: Vec::new() };
-    pts.add(set)?;
+fn search_to(q: &[f64], first: &[u32], slabs: &[Slab], target: f64, limits: &Limits) -> Result<Search, FitError> {
+    let pts = Points { q };
+    let mut set = Vec::new();
+    add(&mut set, first)?;
+    let mut work = 0_u64;
+    let square = |n: usize| (n as u64).saturating_mul(n as u64);
     let mut out = Search { better: None, lower: target, caps: 0, passes: 0, depth: 0 };
     let mut heap = BinaryHeap::new();
     let mut seq = 0_u64;
@@ -304,28 +426,36 @@ fn search_to(q: &[f64], set: &[u32], target: f64, max_depth: u32) -> Result<Sear
         out.lower = total_min(target, total_min(left, key)?)?;
         out.caps += 1;
         out.depth = out.depth.max(depth);
-        if out.caps > MAX_CAPS {
+        if out.caps > limits.caps || work > limits.work {
             return Ok(out);
         }
         let c = unit3([0, 1, 2].map(|j| (t[0][j] + t[1][j]) + t[2][j]))?;
-        let mut h2 = 0.0_f64;
-        for v in &t {
-            let d = [v[0] - c[0], v[1] - c[1], v[2] - c[2]];
-            h2 = total_max(h2, dot(d, d))?;
-        }
-        // Rounding of the corners and of the centre.
-        let h = sqrt(h2)? * (1.0 + 1e-12) + 1e-15;
+        let h = chord(&t, c)?;
         let (e1, e2) = init::basis(c)?;
-        let mut bound = f64::NEG_INFINITY;
+        // A part cannot have a lower minimum than the whole.
+        let mut bound = key;
+        for slab in slabs {
+            let (flat, half_length, reach) = project(slab, c, e1, e2)?;
+            work = work.saturating_add(square(slab.len()));
+            bound = total_max(bound, lower_bound(&zone(&flat)?, half_length, reach, h)?)?;
+            if bound >= target {
+                break;
+            }
+        }
+        if bound >= target {
+            continue;
+        }
         for _ in 0..MAX_ROUNDS {
-            let (flat, half_length, reach) = pts.project(c, e1, e2)?;
+            let (flat, half_length, reach) = project(&pts.pick(&set)?, c, e1, e2)?;
+            work = work.saturating_add(square(set.len()));
             let z = zone(&flat)?;
-            bound = lower_bound(&z, half_length, reach, h)?;
-            if z.width >= target || matches!(z.kind, Kind::Any) {
+            bound = total_max(bound, lower_bound(&z, half_length, reach, h)?)?;
+            if bound >= target || z.width >= target || matches!(z.kind, Kind::Any) {
                 break;
             }
             out.passes += 1;
-            if out.passes > MAX_PASSES {
+            work = work.saturating_add(PASS_WORK * (q.len() as u64 / 3));
+            if out.passes > limits.passes {
                 return Ok(out);
             }
             let (width, ends) = pts.measure(z.kind, e1, e2)?;
@@ -338,16 +468,14 @@ fn search_to(q: &[f64], set: &[u32], target: f64, max_depth: u32) -> Result<Sear
                 }
                 return Ok(out);
             }
-            if !pts.add(&ends)? {
+            if !add(&mut set, &ends)? {
                 break;
             }
         }
-        // A part cannot have a lower minimum than the whole.
-        let bound = total_max(bound, key)?;
         if bound >= target {
             continue;
         }
-        if depth >= max_depth {
+        if depth >= limits.depth {
             // Keep looking for a better one among the other caps.
             left = total_min(left, bound)?;
             continue;
@@ -390,9 +518,9 @@ mod tests {
     }
 
     fn zone_along(q: &[f64], d: V3) -> (Zone, f64, f64) {
-        let set = (0..q.len() as u32 / 3).collect();
+        let set: Vec<V3> = q.chunks_exact(3).map(|x| [x[0], x[1], x[2]]).collect();
         let (e1, e2) = init::basis(d).unwrap();
-        let (p, half_length, reach) = Points { q, set }.project(d, e1, e2).unwrap();
+        let (p, half_length, reach) = project(&set, d, e1, e2).unwrap();
         (zone(&p).unwrap(), half_length, reach)
     }
 
@@ -469,10 +597,10 @@ mod tests {
             q.extend([i & 1, i >> 1 & 1, i >> 2].map(|b| f64::from(b) - 0.5));
         }
         let all: Vec<u32> = (0..8).collect();
-        let found = search(&q, &all, 0.01).unwrap();
+        let found = search(&q, &all, &[], 0.01).unwrap();
         assert!(found.better.is_some());
         q.extend([0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0]);
-        let found = search(&q, &all, 0.1).unwrap();
+        let found = search(&q, &all, &[], 0.1).unwrap();
         assert!(found.better.is_none(), "{found:?}");
         assert_eq!(found.lower, 0.1, "{found:?}");
     }
@@ -483,10 +611,10 @@ mod tests {
         let mut g = Rng(3);
         let q = points(&mut g, 3);
         let all: Vec<u32> = (0..q.len() as u32 / 3).collect();
-        let deep = search(&q, &all, 1e-3).unwrap();
+        let deep = search(&q, &all, &[], 1e-3).unwrap();
         assert!(deep.better.is_none());
         assert_eq!(deep.lower, 1e-3);
-        let shallow = search_to(&q, &all, 1e-3, 2).unwrap();
+        let shallow = search_to(&q, &all, &[], 1e-3, &Limits { depth: 2, ..LIMITS }).unwrap();
         assert!(shallow.better.is_none() && shallow.depth == 2);
         assert!(shallow.lower < 1e-3, "{:e}", shallow.lower);
     }
@@ -511,7 +639,7 @@ mod tests {
                 q.extend([x, f64::from(i % 2) * 0.02 - 0.01, x * x / (2.0 * radius)]);
             }
             let all: Vec<u32> = (0..10).collect();
-            let found = search(&q, &all, 0.1 / radius).unwrap();
+            let found = search(&q, &all, &[], 0.1 / radius).unwrap();
             assert_eq!(found.better.is_some(), near, "{found:?}");
             assert!(found.lower < 0.1 / radius, "{found:?}");
         }
