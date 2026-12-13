@@ -1,93 +1,91 @@
 //! Minimum-zone 3D line (axis straightness in space). Spec node `KRN.MZ.LIN.LINE3`.
 //!
-//! Computes the smallest circular cylinder containing all points and reports its axis
-//! (`FittedFeature::Line3`) and its **zone diameter** (`2 * R`, SI metres).
+//! The thinnest circular cylinder that holds all points: its axis, its **diameter** (metres) and a
+//! proven lower bound of that diameter.
 //!
-//! # Pinned procedure
+//! # Procedure
 //!
-//! 1. **Parameters.** [`FitParams::validate`]; method must be [`Method::MinimumZone`], weights
-//!    [`Weights::Uniform`]; accepted constraints are none or `FixedAxisDirection`.
-//!    `aspect_min` must be finite and nonnegative (`DEFAULT_ASPECT_MIN = 2.0`).
-//! 2. **Checks & normalisation.** Free direction runs [`check_points`] for `Primitive::Line3`
-//!    (`n >= 2`, rank >= 1); fixed direction requires `n >= 1`. Points are centred and
-//!    power-of-two scaled by [`Centred::new`].
-//! 3. **Least-squares axis & aspect guard (REQ-KRN.MZ.LIN.LINE3-003).** Free direction starts
-//!    from [`Line3Ls`] axis `A` (errors pass through, so a near-isotropic disc is already
-//!    refused there with [`FitError::IllConditioned`]). Build the orthonormal frame
-//!    `(P0 = 0, A, E1, E2)` and measure the axial extent `L = max_i(q_i . A) - min_i(q_i . A)`
-//!    and radial spread `rho_max = max_i |q_i - (q_i . A) A|`.
-//!    - If `rho_max == 0` (exact collinear 3D line), return the exact zero-diameter closed-form
-//!      line (`diameter = 0.0`, `local_optimum_only = false`, `certificate = None`).
-//!    - If `L < aspect_min * rho_max` (not line-like, e.g. a disc), return
-//!      [`FitError::IllConditionedMeasure`] with `measure = "aspect"` and `value = L / rho_max`.
-//! 4. **SOCP initial centre.** Solve the fixed-axis 2D minimum enclosing circle in `(E1, E2)`
-//!    via `fid_solv::conic::solve_socp` (interior point, so its centre is accurate to the
-//!    solver tolerance, not exact), shifting `P0` to `(cx, cy)` and setting the feasible radius
-//!    `r0 = max_i rho_i(P0, A)`. The SOCP is used only for this start.
-//! 5. **Sequential linearisation & certification.** Run `fid_solv::seq::solve` (`CertKind::Zone`)
-//!    on [`MzLine3Problem`] from primary start `[0, 0, 0, 0, r0]` (fixed direction `[0, 0, r0]`)
-//!    plus 4 deterministic small-tilt ring starts when free, picking the certified minimum
-//!    radius. Each step is an LP (`Cone::Nonneg`) in the linearised distances, not an SOCP. If
-//!    starts disagree (or any converged start failed certification), mark
-//!    `local_optimum_only = true` on the certificate. This is multi-start agreement, not a
-//!    global argument: a free-direction `false` means only that the five starts did not
-//!    disagree (the global cross-check of `KRN.ENV.MCC.CYL` is not run here).
-//!    - Fixed direction, no start certified: if the SOCP-centred start has exactly two
-//!      contacts (within `1e-9` of its radius) and the circle on their projections as diameter
-//!      contains every point within [`INSIDE_TOL`], return that circle (centre and radius
-//!      recomputed from the two contacts alone; the exact global minimum for the direction;
-//!      `certificate = None`, `local_optimum_only = false`). Otherwise [`FitError::SeqFailed`].
-//!    - Free direction, no start certified: [`FitError::SeqFailed`]. This includes real cases
-//!      (see the spec node): planar bowed axes (all points in one plane through the axis, at
-//!      most 3 contacts where the free certificate needs 5) and points on an exact cylinder
-//!      (every distance equal to rounding, so the active set cannot be told apart).
-//! 6. **Recomputed diameter (REQ-KRN.MZ.LIN.LINE3-002).** From the certified parameters and
-//!    critical points `contacts` (active-set point indices, ascending), recompute the radius
-//!    `r = max_{k in contacts} rho_k(p*)` at the final axis and set `diameter = 2 * r * scale`.
-//!    Fail closed with [`FitError::SideViolation`] if any point exceeds `r` by more than
-//!    [`INSIDE_TOL`].
+//! 1. **Parameters.** [`FitParams::validate`]; the method must be [`Method::MinimumZone`] and the
+//!    weights [`Weights::Uniform`]; the one constraint accepted is `FixedAxisDirection`.
+//! 2. **Checks and units.** [`check_points`] for `Primitive::Line3` (free direction), or at least one
+//!    point (fixed). The fit runs on the centred, scaled points of [`Centred`].
+//! 3. **Start.** The least-squares line of [`Line3Ls`] (its errors pass through). Points at distance 0
+//!    from it give a diameter of 0. Points whose extent along it is below `aspect_min` times the largest
+//!    distance from it are [`FitError::IllConditionedMeasure`] (REQ-KRN.MZ.LIN.LINE3-003).
+//! 4. **Descent.** In the frame of the current axis, [`slice`] finds the line whose largest distance
+//!    within the slices across the axis is least. The distance to a line is never more than that within
+//!    a slice, and for the current axis the two are equal. So, but for rounding, the new line is at least
+//!    as good. This is repeated until the radius stops shrinking, for a thin zone after one or two rounds. A fixed
+//!    direction needs one, and its answer is the least there is.
+//! 5. **Lower bound.** Let `t` be the tangent of the angle between a line and the frame's axis. The
+//!    distance to the line is at least the slice distance divided by `sqrt(1 + t^2)`. Two points a
+//!    distance `c` apart are within a radius `r` of a line only where the sine of its angle to them is at
+//!    most `2 r / c`. With the two points that are outermost along the axis, this limits the `t` of every
+//!    line that could be better. The weights of the contacts bound the slice radius from below
+//!    (`slice::bound`), and the two together bound the radius of every line. [`ROUNDING`] is taken off.
+//! 6. **Short parts.** Where that bound is not within [`GAP`] of the radius, the search of
+//!    `KRN.ENV.MCC.CYL` over all directions decides whether any line is better by more than [`GAP`]. A
+//!    better one is a new start for step 4. If the search runs out of work, or after [`MAX_RESTARTS`]
+//!    starts, the result says `local_optimum_only`. Otherwise a second search looks for lines that are
+//!    better by more than [`FINE_GAP`]. It has little work ([`FINE_WORK`]), and where that is not enough,
+//!    the bound of the first one stands: the diameter can then be up to [`GAP`] above the least one.
+//! 7. **Result.** The diameter is twice the largest distance of a critical point from the final axis.
+//!    The critical points are the contacts and the farthest point, so no point is outside.
 //!
 //! # Determinism
 //!
-//! D0: single thread, no FMA, no `f64::min`/`max`, `fid_num::red` for all sums/dots/norms,
-//! KNP-1 `fid-clarabel` conic solver, no hash containers, `seed` ignored (`null`). The digest
-//! pins are checked in CI on x86-64, ARM64 and wasm32.
-
-#![allow(clippy::needless_range_loop)]
+//! D0: one thread, no FMA, no `f64::min`/`max`, every sum, dot product and norm through
+//! `fid_num::red` or in point order, no hash containers; `seed` is ignored. CI checks the digest pin on
+//! x86-64, ARM64 and wasm32.
 
 mod encode;
-mod problem;
+mod slice;
 
 pub use encode::{encode, output_digest};
-pub use problem::{PENALTY, R_SCALE};
-
-use core::cmp::Ordering;
 
 use fid_kci::AlgorithmId;
 use fid_num::{f, red, NumError};
-use fid_solv::cert::{CertKind, Certificate, Certified};
-use fid_solv::seq::{self, SeqConfig};
 use fid_types::Determinism;
 
 use crate::contract::{
     self, algorithm_id, check_points, normalize_direction, unit_direction, Centred, CommandRow, Constraint, Field, Fit,
-    FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, Normalisation, PointsView, Primitive,
-    ResidualStats, StopReason, ValueType, Weights, V3,
+    FitDiagnostics, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, Primitive, ResidualStats,
+    StopReason, ValueType, Weights, V3,
 };
+use crate::init;
 use crate::ls_lin::Line3Ls;
-use problem::{socp_fixed_axis_mec, Frame, MzLine3Problem};
+use crate::mcc_cyl::{global, CrossOutcome};
+use slice::Point;
 
 /// Algorithm version of `fit.line3.mz`.
 pub const VERSION: (u32, u32, u32) = (1, 0, 0);
 
-/// Default minimum ratio `axial_extent / radial_spread` (REQ-KRN.MZ.LIN.LINE3-003) [unverified].
+/// Default minimum ratio of axial extent to radial spread (REQ-KRN.MZ.LIN.LINE3-003) [unverified].
 pub const DEFAULT_ASPECT_MIN: f64 = 2.0;
 
-/// Largest accepted excess of any point beyond the recomputed zone radius (metres).
-pub const INSIDE_TOL: f64 = 1e-11;
+/// A diameter is proven the least when no line has one that is smaller by more than this part.
+pub const GAP: f64 = 0.01;
 
-/// Agreement tolerance across deterministic starts (relative to `r0` for lengths).
-pub const AGREE_TOL: f64 = 1e-9;
+/// Rounding allowance of the lower bound and of [`GAP`], as a part of the largest distance of a point
+/// from the centroid: the coordinates of a thinner zone are not known well enough to say more.
+pub const ROUNDING: f64 = 1e-15;
+
+/// As [`GAP`], for the second search.
+pub const FINE_GAP: f64 = 1e-6;
+
+/// Most directions of the second search, and most of them that are tested with all points.
+pub const FINE_WORK: (u32, u32) = (1 << 12, 1 << 6);
+
+/// Most points that the first search looks at, over all its directions, but at least 64 times all.
+const MAX_POINTS: usize = 1 << 25;
+
+/// Most better starts taken from the search over all directions.
+pub const MAX_RESTARTS: u32 = 20;
+
+/// Most rounds of the descent from one start.
+const MAX_ROUNDS: u32 = 200;
+/// The descent ends when a round shrinks the radius by less than this part of it.
+const SHRINK: f64 = 1e-13;
 
 const OP: &str = "fit.mz_line3";
 
@@ -95,57 +93,45 @@ const OP: &str = "fit.mz_line3";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Line3Mz;
 
-/// Configuration options for [`fit_mz_line3`].
+/// Options of [`fit_mz_line3`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct MzLine3Params {
-    /// Minimum ratio of axial extent to radial spread (`axial_extent >= aspect_min * radial_spread`).
+    /// Least ratio of the points' extent along the axis to their largest distance from it.
     pub aspect_min: f64,
-    /// Optional sequential-solver configuration override (defaults to `SeqConfig::new(CertKind::Zone)`).
-    pub seq: Option<SeqConfig>,
 }
 
 impl Default for MzLine3Params {
     fn default() -> Self {
-        Self { aspect_min: DEFAULT_ASPECT_MIN, seq: None }
+        Self { aspect_min: DEFAULT_ASPECT_MIN }
     }
 }
 
-/// Full certified result of [`fit_mz_line3`].
+/// Result of [`fit_mz_line3`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct MzLine3Result {
     /// Algorithm ID (`fit.line3.mz@1.0.0`).
     pub algorithm: AlgorithmId,
-    /// Canonical mid-zone axis (`FittedFeature::Line3 { p, d }`, metres).
+    /// Axis of the zone (`FittedFeature::Line3 { p, d }`, metres).
     pub feature: FittedFeature,
-    /// Minimum zone **diameter** `2 * R` in SI metres, recomputed from the critical points at the final axis.
+    /// **Diameter** of the zone (metres), from the critical points at the final axis.
     pub diameter: f64,
-    /// Radial distances of every point from the fitted axis (metres, non-negative, point order).
+    /// No cylinder that holds the points, or none along a fixed direction, is thinner than this
+    /// (metres). Where it is below `diameter`, the least diameter is somewhere between the two. 0 when
+    /// nothing is proven.
+    pub lower_bound: f64,
+    /// Distance of every point from the axis (metres, point order).
     pub residuals: Vec<f64>,
-    /// Residual statistics over [`Self::residuals`].
+    /// Statistics of [`Self::residuals`].
     pub stats: ResidualStats,
-    /// Critical point indices touching the enclosing cylinder (sorted ascending).
+    /// Points that fix the zone, ascending.
     pub critical_points: Vec<u32>,
-    /// Maximum radial excess of any point over `diameter / 2` (metres).
-    pub max_violation: f64,
-    /// Active-set KKT certificate (`None` for the exact collinear zero-diameter line and the
-    /// fixed-direction two-contact circle).
-    pub certificate: Option<Certificate>,
-    /// `true` whenever starts disagreed or a converged start failed certification (multi-start
-    /// agreement only: `false` is not a proof of the global minimum for a free direction).
+    /// `lower_bound` is more than [`GAP`] below `diameter`, beyond twice the allowance of [`ROUNDING`]: a
+    /// thinner zone may exist.
     pub local_optimum_only: bool,
-    /// Sequential iterations taken (diagnostic only; excluded from canonical bytes/digest).
-    pub iterations: u32,
 }
 
-/// Default sequential configuration (`CertKind::Zone`).
-pub fn seq_config() -> SeqConfig {
-    SeqConfig::new(CertKind::Zone)
-}
-
-fn alloc<T>(n: usize) -> Result<Vec<T>, FitError> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(n).map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
-    Ok(v)
+pub(crate) fn num(detail: &'static str) -> FitError {
+    FitError::Num(NumError::Domain { op: OP, detail })
 }
 
 fn id() -> AlgorithmId {
@@ -155,21 +141,6 @@ fn id() -> AlgorithmId {
         method: "mz".to_string(),
         version: VERSION,
     })
-}
-
-fn build_frame(p0: V3, a: V3) -> Result<Frame, FitError> {
-    let a = unit_direction(a)?;
-    let mut k = 0usize;
-    for j in 1..3 {
-        if a[j].abs() < a[k].abs() {
-            k = j;
-        }
-    }
-    let mut axis_k = [0.0; 3];
-    axis_k[k] = 1.0;
-    let e1 = unit_direction([axis_k[0] - a[k] * a[0], axis_k[1] - a[k] * a[1], axis_k[2] - a[k] * a[2]])?;
-    let e2 = unit_direction([a[1] * e1[2] - a[2] * e1[1], a[2] * e1[0] - a[0] * e1[2], a[0] * e1[1] - a[1] * e1[0]])?;
-    Ok(Frame { p0, a, e1, e2 })
 }
 
 fn validate_params(pts: &PointsView<'_>, params: &FitParams, extra: &MzLine3Params) -> Result<Option<V3>, FitError> {
@@ -193,355 +164,237 @@ fn validate_params(pts: &PointsView<'_>, params: &FitParams, extra: &MzLine3Para
     Ok(fixed)
 }
 
-fn cert_err(e: fid_solv::cert::CertError) -> FitError {
-    match e {
-        fid_solv::cert::CertError::Numeric(n) => FitError::Num(n),
-        _ => FitError::SeqFailed { cause: "cert", starts: 1 },
+/// A line through `p` along the unit vector `d`, in centred units.
+#[derive(Debug, Clone, Copy)]
+struct Axis {
+    p: V3,
+    d: V3,
+}
+
+impl Axis {
+    fn distance(&self, q: &[f64]) -> Result<f64, FitError> {
+        let &[x, y, z] = q else { return Err(num("point")) };
+        let w = [x - self.p[0], y - self.p[1], z - self.p[2]];
+        let t = red::dot(&w, &self.d)?;
+        Ok(red::norm2(&[w[0] - t * self.d[0], w[1] - t * self.d[1], w[2] - t * self.d[2]])?)
+    }
+
+    fn radius(&self, q: &[f64]) -> Result<f64, FitError> {
+        q.chunks_exact(3).try_fold(0.0, |r, p| Ok(f::total_max(r, self.distance(p)?)?))
     }
 }
 
-fn fit_mz_line3_inner(
-    pts: &PointsView<'_>,
-    params: &FitParams,
-    extra: &MzLine3Params,
-) -> Result<(MzLine3Result, Normalisation), FitError> {
-    let fixed = validate_params(pts, params, extra)?;
-    if pts.len() > u32::MAX as usize {
-        return Err(FitError::TooLarge { n: pts.len(), max: u32::MAX as usize });
-    }
-    if fixed.is_none() {
-        check_points(Primitive::Line3, pts, &params.thresholds)?;
-    } else if pts.is_empty() {
-        return Err(FitError::TooFewPoints { n: 0, need: 1 });
-    }
+/// A cylinder that holds every point, in centred units.
+#[derive(Debug, Clone)]
+struct Zone {
+    axis: Axis,
+    radius: f64,
+    lower: f64,
+    contacts: Vec<usize>,
+    /// Rounding allowance.
+    margin: f64,
+}
 
-    let centred = Centred::new(pts)?;
-    let map = *centred.map();
-    let dir_free = fixed.is_none();
-
-    let (axis_a, ls_feature) = match fixed {
-        Some(f) => {
-            let d = normalize_direction(f)?;
-            (d, FittedFeature::Line3 { p: map.centroid(), d })
-        }
-        None => {
-            let mut ls_p = FitParams::new(Method::LeastSquares);
-            ls_p.thresholds = params.thresholds;
-            let ls = Line3Ls.fit(pts, &ls_p, None)?;
-            let d = match ls.feature {
-                FittedFeature::Line3 { d, .. } => d,
-                _ => return Err(FitError::InvalidParams { field: "feature" }),
-            };
-            (d, ls.feature)
-        }
-    };
-
-    let fr0 = build_frame([0.0; 3], axis_a)?;
-
-    // Measure axial extent and radial spread about the initial axis.
-    let mut t_lo = f64::INFINITY;
-    let mut t_hi = f64::NEG_INFINITY;
-    let mut rho_max = 0.0_f64;
-    for q in centred.xyz().chunks_exact(3) {
-        let t = red::dot(q, &fr0.a)?;
-        t_lo = f::total_min(t_lo, t)?;
-        t_hi = f::total_max(t_hi, t)?;
-        let perp = [q[0] - t * fr0.a[0], q[1] - t * fr0.a[1], q[2] - t * fr0.a[2]];
-        let rho = red::norm2(&perp)?;
-        rho_max = f::total_max(rho_max, rho)?;
-    }
-    let axial_extent = t_hi - t_lo;
-
-    // Exact collinear 3D line -> closed-form zero diameter.
-    if !(rho_max.is_normal() && rho_max > 0.0) {
-        let residuals = vec![0.0_f64; pts.len()];
-        let stats = ResidualStats::of(&residuals)?;
-        return Ok((
-            MzLine3Result {
-                algorithm: id(),
-                feature: ls_feature.canonical()?,
-                diameter: 0.0,
-                residuals,
-                stats,
-                critical_points: Vec::new(),
-                max_violation: 0.0,
-                certificate: None,
-                local_optimum_only: false,
-                iterations: 0,
-            },
-            map,
-        ));
+impl Zone {
+    fn is_proven(&self) -> bool {
+        self.is_within(GAP)
     }
 
-    // REQ-KRN.MZ.LIN.LINE3-003: aspect-ratio guard (disc-like clouds rejected). `value` is the
-    // measured aspect `axial_extent / rho_max` (`rho_max` is normal and positive here).
-    if dir_free && axial_extent < extra.aspect_min * rho_max {
-        return Err(FitError::IllConditionedMeasure { measure: "aspect", value: axial_extent / rho_max });
+    /// No line is better by more than the part `gap`, but for rounding.
+    fn is_within(&self, gap: f64) -> bool {
+        self.lower >= (1.0 - gap) * self.radius - 2.0 * self.margin
     }
 
-    // Interior-point SOCP fixed-axis 2D MEC to place P0 near the optimal centre for axis A (start only).
-    let (cx, cy, _r_socp) = socp_fixed_axis_mec(centred.xyz(), &fr0)?;
-    let p0_shifted = [
-        (fr0.p0[0] + cx * fr0.e1[0]) + cy * fr0.e2[0],
-        (fr0.p0[1] + cx * fr0.e1[1]) + cy * fr0.e2[1],
-        (fr0.p0[2] + cx * fr0.e1[2]) + cy * fr0.e2[2],
-    ];
-    let fr = Frame { p0: p0_shifted, a: fr0.a, e1: fr0.e1, e2: fr0.e2 };
-
-    let mut data_scale = 0.0_f64;
-    for &x in centred.xyz() {
-        data_scale = f::total_max(data_scale, x.abs())?;
+    /// What is left of the lower bound `r` after rounding.
+    fn rounded(&self, r: f64) -> Result<f64, FitError> {
+        Ok(f::total_max(r - self.margin, 0.0)?)
     }
-    let mut prob = MzLine3Problem { q: centred.xyz(), fr, dir: dir_free, len_scale: 1.0, data_scale, r0: 1.0 };
-    let zero: Vec<f64> = if dir_free { vec![0.0; 5] } else { vec![0.0; 3] };
-    let (r0, _lo0) = prob.extremes(&zero).map_err(cert_err)?;
-    if !(r0.is_normal() && r0 > 0.0) {
-        let residuals = vec![0.0_f64; pts.len()];
-        let stats = ResidualStats::of(&residuals)?;
-        let (foot, d) = prob.line(&zero).map_err(cert_err)?;
-        let feature = map.inverse_feature(&FittedFeature::Line3 { p: foot, d })?.canonical()?;
-        return Ok((
-            MzLine3Result {
-                algorithm: id(),
-                feature,
-                diameter: 0.0,
-                residuals,
-                stats,
-                critical_points: Vec::new(),
-                max_violation: 0.0,
-                certificate: None,
-                local_optimum_only: false,
-                iterations: 0,
-            },
-            map,
-        ));
-    }
-    prob.r0 = r0;
-    prob.len_scale = r0;
-    prob.data_scale = f::total_max(data_scale, r0)?;
+}
 
-    let default_cfg = seq_config();
-    let cfg = extra.seq.as_ref().unwrap_or(&default_cfg);
-
-    // Deterministic starts: primary SOCP-centred LS axis + 4 small-tilt ring starts when free.
-    let tilt = if axial_extent > 0.0 { r0 / axial_extent } else { 0.0 };
-    let mut starts: Vec<Vec<f64>> = Vec::new();
-    if dir_free {
-        let raw = [(0.0, 0.0), (tilt, 0.0), (-tilt, 0.0), (0.0, tilt), (0.0, -tilt)];
-        for &(a, b) in &raw {
-            let mut st = vec![a, b, 0.0, 0.0, r0];
-            let (hi, _) = prob.extremes(&st).map_err(cert_err)?;
-            st[4] = hi;
-            starts.push(st);
-        }
+/// Largest power of two that is not above `x`, or 1.
+fn unit(x: f64) -> f64 {
+    if x.is_normal() && x > 0.0 {
+        f64::from_bits(x.to_bits() & 0xFFF0_0000_0000_0000)
     } else {
-        starts.push(vec![0.0, 0.0, r0]);
+        1.0
     }
-
-    let mut best: Option<(Certified, u32)> = None;
-    let mut any_disagree = false;
-    let mut converged_but_failed = false;
-    let mut first_cause: Option<&'static str> = None;
-
-    for st in &starts {
-        match seq::solve(&prob, st, cfg) {
-            Ok(out) => {
-                let val = out.certified.value();
-                match &best {
-                    None => best = Some((out.certified, out.iterations)),
-                    Some((cur, _)) => {
-                        let diff = (val - cur.value()).abs();
-                        if diff > AGREE_TOL * r0 {
-                            any_disagree = true;
-                        }
-                        if f::total_cmp(val, cur.value())? == Ordering::Less {
-                            best = Some((out.certified, out.iterations));
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                if e.converged {
-                    converged_but_failed = true;
-                }
-                if first_cause.is_none() {
-                    first_cause = Some(e.cause.code());
-                }
-            }
-        }
-    }
-
-    // Fixed direction only: when no start certifies because the zone has exactly two contacts
-    // (an enclosing circle in the plane normal to the axis set by two antipodal points, so the
-    // active set has 2 rows where the certifier needs 3), the circle on those two projected
-    // points as diameter is the exact minimum enclosing circle if it contains every point (any
-    // enclosing circle contains both points, so its radius is at least half their distance).
-    // The centre and radius are recomputed from the two contacts alone; anything else fails
-    // closed.
-    let Some((certified, iterations)) = best else {
-        let cause = first_cause.unwrap_or("solver");
-        if !dir_free {
-            return fit_two_contact_fixed(&prob, &zero, &map, cause).map(|r| (r, map));
-        }
-        return Err(FitError::SeqFailed { cause, starts: starts.len() as u32 });
-    };
-
-    let p_cert = certified.params().to_vec();
-    let mut contacts: Vec<u32> = alloc(certified.certificate().active_set().len())?;
-    contacts.extend(certified.certificate().active_set().iter().map(|l| l.point));
-    contacts.sort_unstable();
-
-    // REQ-KRN.MZ.LIN.LINE3-002: recompute radius directly from critical points at the final axis.
-    let dists = prob.distances(&p_cert).map_err(cert_err)?;
-    let mut r_recomp = 0.0_f64;
-    for &idx in &contacts {
-        let dk = *dists.get(idx as usize).ok_or(FitError::InvalidParams { field: "contacts" })?;
-        r_recomp = f::total_max(r_recomp, dk)?;
-    }
-
-    let mut residuals = alloc(dists.len())?;
-    let mut worst_idx = 0usize;
-    let mut worst_viol = 0.0_f64;
-    for (i, &d) in dists.iter().enumerate() {
-        let viol = map.inverse_length(d - r_recomp)?;
-        if f::total_cmp(viol, worst_viol)? == Ordering::Greater {
-            worst_viol = viol;
-            worst_idx = i;
-        }
-        residuals.push(map.inverse_length(d)?);
-    }
-    if f::total_cmp(worst_viol, INSIDE_TOL)? == Ordering::Greater {
-        return Err(FitError::SideViolation { index: worst_idx, violation: worst_viol });
-    }
-
-    let diameter = map.inverse_length(2.0 * r_recomp)?;
-    let (foot, d_unit) = prob.line(&p_cert).map_err(cert_err)?;
-    let feature = map.inverse_feature(&FittedFeature::Line3 { p: foot, d: d_unit })?.canonical()?;
-    let stats = ResidualStats::of(&residuals)?;
-
-    let local_optimum_only =
-        dir_free && (any_disagree || converged_but_failed || certified.certificate().flags().local_optimum_only);
-    let mut cert = certified.into_certificate();
-    if local_optimum_only && !cert.flags().local_optimum_only {
-        cert.set_local_optimum_only().map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "cert_flag" }))?;
-    }
-
-    Ok((
-        MzLine3Result {
-            algorithm: id(),
-            feature,
-            diameter,
-            residuals,
-            stats,
-            critical_points: contacts,
-            max_violation: f::total_max(0.0, worst_viol)?,
-            certificate: Some(cert),
-            local_optimum_only,
-            iterations,
-        },
-        map,
-    ))
 }
 
-/// Relative radius tolerance (to the SOCP start radius) for counting a point as a contact of
-/// the fixed-direction two-contact zone.
-const CONTACT_REL: f64 = 1e-9;
-
-/// The fixed-direction zone set by exactly two antipodal contacts (see the call site): finds
-/// the contacts of the SOCP-centred start (within [`CONTACT_REL`] of its radius) and requires
-/// their projections on the plane normal to the axis to take exactly two positions (points
-/// whose projections lie within [`CONTACT_REL`] of the radius of each other, for example two
-/// ends of a planar bow, share a position). The centre is recomputed as the midpoint of the
-/// two positions (first contact of each) and the radius as half their distance, and every
-/// point must lie within [`INSIDE_TOL`] of that circle. Otherwise [`FitError::SeqFailed`]
-/// with the solver's `cause`.
-fn fit_two_contact_fixed(
-    prob: &MzLine3Problem<'_>,
-    zero: &[f64],
-    map: &Normalisation,
-    cause: &'static str,
-) -> Result<MzLine3Result, FitError> {
-    let fail = FitError::SeqFailed { cause, starts: 1 };
-    let fr = prob.fr;
-    let proj = |i: usize| -> Result<[f64; 2], FitError> {
-        let s = prob.q.get(3 * i..3 * i + 3).ok_or(FitError::InvalidParams { field: "contacts" })?;
-        let w = [s[0] - fr.p0[0], s[1] - fr.p0[1], s[2] - fr.p0[2]];
-        Ok([red::dot(&w, &fr.e1)?, red::dot(&w, &fr.e2)?])
-    };
-    let dists = prob.distances(zero).map_err(cert_err)?;
-    let mut r_sc = 0.0_f64;
-    for &d in &dists {
-        r_sc = f::total_max(r_sc, d)?;
-    }
-    let tol = CONTACT_REL * r_sc;
-    let mut contacts: Vec<u32> = Vec::new();
-    let mut pos: [Option<[f64; 2]>; 2] = [None, None];
-    for (i, &d) in dists.iter().enumerate() {
-        if r_sc - d > tol {
-            continue;
+/// Steps 4 and 5 of the module documentation.
+fn descend(q: &[f64], start: Axis, free: bool, margin: f64) -> Result<Zone, FitError> {
+    let mut zone = Zone { axis: start, radius: start.radius(q)?, lower: 0.0, contacts: Vec::new(), margin };
+    for _ in 0..if free { MAX_ROUNDS } else { 1 } {
+        if !zone.radius.is_normal() {
+            break;
         }
-        let pi = proj(i)?;
-        let near = |q: [f64; 2]| -> Result<bool, FitError> { Ok(red::norm2(&[pi[0] - q[0], pi[1] - q[1]])? <= tol) };
-        match pos {
-            [None, _] => pos[0] = Some(pi),
-            [Some(a), None] => {
-                if !near(a)? {
-                    pos[1] = Some(pi);
-                }
+        let Axis { p, d } = zone.axis;
+        let (e1, e2) = init::basis(d)?;
+        let along = |q: &[f64], e: &V3| -> Result<f64, FitError> {
+            let &[x, y, z] = q else { return Err(num("point")) };
+            Ok(red::dot(&[x - p[0], y - p[1], z - p[2]], e)?)
+        };
+        // The outermost points along the axis.
+        let (mut low, mut high) = ((f64::INFINITY, q), (f64::NEG_INFINITY, q));
+        for s in q.chunks_exact(3) {
+            let z = along(s, &d)?;
+            if z < low.0 {
+                low = (z, s);
             }
-            [Some(a), Some(b)] => {
-                if !(near(a)? || near(b)?) {
-                    return Err(fail);
-                }
+            if z > high.0 {
+                high = (z, s);
             }
         }
-        contacts.try_reserve(1).map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
-        contacts.push(u32::try_from(i).map_err(|_| FitError::TooLarge { n: dists.len(), max: u32::MAX as usize })?);
+        let (middle, k) = (0.5 * (low.0 + high.0), unit(zone.radius));
+        let half = unit(0.5 * (high.0 - low.0));
+        let mut points = Vec::new();
+        points.try_reserve_exact(q.len() / 3).map_err(|_| num("allocation_failed"))?;
+        for s in q.chunks_exact(3) {
+            let z = (along(s, &d)? - middle) / half;
+            points.push(Point { x: along(s, &e1)? / k, y: along(s, &e2)? / k, z });
+        }
+        let found = slice::solve(&points, free)?;
+        let line = found.line;
+        let (u, v) = (k * line.u, k * line.v);
+        let (a, b) = (k * line.a / half, k * line.b / half);
+        let axis = Axis {
+            p: [0, 1, 2].map(|c| p[c] + middle * d[c] + u * e1[c] + v * e2[c]),
+            d: unit_direction([0, 1, 2].map(|c| d[c] + a * e1[c] + b * e2[c]))?,
+        };
+        let radius = axis.radius(q)?;
+        let shrunk = zone.radius - radius;
+        if shrunk > 0.0 || zone.contacts.is_empty() {
+            zone = Zone { axis, radius, lower: zone.lower, contacts: found.contacts, margin };
+        }
+        let slant = if free { steepest(low.1, high.1, &d, zone.radius)? } else { Some(0.0) };
+        if let Some(t) = slant {
+            zone.lower = f::total_max(zone.lower, k * found.lower / f::sqrt(1.0 + t * t)?)?;
+        }
+        if shrunk <= SHRINK * zone.radius {
+            break;
+        }
     }
-    let [Some(pi), Some(pj)] = pos else {
-        return Err(fail);
-    };
-    let r = 0.5 * red::norm2(&[pi[0] - pj[0], pi[1] - pj[1]])?;
-    if !(r.is_normal() && r > 0.0) {
-        return Err(fail);
-    }
-    let p = [0.5 * (pi[0] + pj[0]), 0.5 * (pi[1] + pj[1]), r];
-    let dists = prob.distances(&p).map_err(cert_err)?;
-    let mut residuals = alloc(dists.len())?;
-    let mut worst = 0.0_f64;
-    for &d in &dists {
-        worst = f::total_max(worst, map.inverse_length(d - r)?)?;
-        residuals.push(map.inverse_length(d)?);
-    }
-    if f::total_cmp(worst, INSIDE_TOL)? == Ordering::Greater {
-        return Err(fail);
-    }
-    let (foot, d) = prob.line(&p).map_err(cert_err)?;
-    let feature = map.inverse_feature(&FittedFeature::Line3 { p: foot, d })?.canonical()?;
-    let diameter = map.inverse_length(2.0 * r)?;
-    let stats = ResidualStats::of(&residuals)?;
-    Ok(MzLine3Result {
-        algorithm: id(),
-        feature,
-        diameter,
-        residuals,
-        stats,
-        critical_points: contacts,
-        max_violation: worst,
-        certificate: None,
-        // The diameter circle is the exact minimum for the fixed direction (global).
-        local_optimum_only: false,
-        iterations: 0,
-    })
+    zone.lower = zone.rounded(f::total_min(zone.lower, zone.radius)?)?;
+    Ok(zone)
 }
 
-/// Fits a certified minimum-zone 3D line (axis straightness in space).
+/// Tangent of the largest angle to `d` of a line that has the points `low` and `high` within `r`, or
+/// `None` when it can be at a right angle.
+fn steepest(low: &[f64], high: &[f64], d: &V3, r: f64) -> Result<Option<f64>, FitError> {
+    let (&[a, b, c], &[x, y, z]) = (low, high) else { return Ok(None) };
+    let w = [x - a, y - b, z - c];
+    let (along, chord) = (red::dot(&w, d)?, red::norm2(&w)?);
+    if !(along > 0.0 && chord > 2.0 * r) {
+        return Ok(None);
+    }
+    let across = red::norm2(&[w[0] - along * d[0], w[1] - along * d[1], w[2] - along * d[2]])?;
+    // The angle of the two points to the axis, and of the line to the two points.
+    let (s, t) = (2.0 * r / chord, across / along);
+    let u = s / f::sqrt((1.0 - s) * (1.0 + s))?;
+    Ok((t * u < 1.0).then(|| (t + u) / (1.0 - t * u)))
+}
+
+/// Step 6 of the module documentation.
+fn search(q: &[f64], mut zone: Zone) -> Result<Zone, FitError> {
+    let full = u32::try_from(MAX_POINTS / (q.len() / 3).max(1)).unwrap_or(u32::MAX).clamp(64, global::MAX_FULL);
+    for _ in 0..MAX_RESTARTS {
+        let (gap, work) = if zone.is_proven() { (FINE_GAP, FINE_WORK) } else { (GAP, (global::MAX_CAPS, full)) };
+        if zone.is_within(gap) || !zone.radius.is_normal() {
+            break;
+        }
+        let contacts: Vec<u32> = zone.contacts.iter().filter_map(|i| u32::try_from(*i).ok()).collect();
+        let found = global::search_within(q, &contacts, zone.radius, gap * zone.radius, work)?;
+        match (found.outcome, found.better) {
+            (CrossOutcome::Passed, _) => zone.lower = zone.rounded((1.0 - gap) * zone.radius)?,
+            (CrossOutcome::Better, Some((d, _))) => {
+                let mut other = descend(q, Axis { p: [0.0; 3], d: unit_direction(d)? }, true, zone.margin)?;
+                if other.radius >= zone.radius {
+                    break;
+                }
+                // What no line undercuts, this one does not either.
+                other.lower = f::total_min(f::total_max(other.lower, zone.lower)?, other.radius)?;
+                zone = other;
+            }
+            _ => break,
+        }
+    }
+    Ok(zone)
+}
+
+/// Fits the minimum-zone 3D line (axis straightness in space).
 pub fn fit_mz_line3(
     pts: &PointsView<'_>,
     params: &FitParams,
     extra: &MzLine3Params,
 ) -> Result<MzLine3Result, FitError> {
-    Ok(fit_mz_line3_inner(pts, params, extra)?.0)
+    let fixed = validate_params(pts, params, extra)?;
+    if pts.len() > u32::MAX as usize {
+        return Err(FitError::TooLarge { n: pts.len(), max: u32::MAX as usize });
+    }
+    if pts.is_empty() {
+        return Err(FitError::TooFewPoints { n: 0, need: if fixed.is_some() { 1 } else { 2 } });
+    }
+    let d = match fixed {
+        Some(d) => normalize_direction(d)?,
+        None => {
+            check_points(Primitive::Line3, pts, &params.thresholds)?;
+            let mut ls = FitParams::new(Method::LeastSquares);
+            ls.thresholds = params.thresholds;
+            match Line3Ls.fit(pts, &ls, None)?.feature {
+                FittedFeature::Line3 { d, .. } => d,
+                _ => return Err(FitError::InvalidParams { field: "feature" }),
+            }
+        }
+    };
+    let centred = Centred::new(pts)?;
+    let (map, q) = (*centred.map(), centred.xyz());
+    let start = Axis { p: [0.0; 3], d };
+    let farthest = q.chunks_exact(3).try_fold(0.0, |m, p| Ok::<_, FitError>(f::total_max(m, red::norm2(p)?)?))?;
+    let margin = ROUNDING * farthest;
+    let mut zone = if fixed.is_some() {
+        descend(q, start, false, margin)?
+    } else {
+        let spread = start.radius(q)?;
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in q.chunks_exact(3) {
+            let z = red::dot(s, &d)?;
+            low = f::total_min(low, z)?;
+            high = f::total_max(high, z)?;
+        }
+        if spread.is_normal() && high - low < extra.aspect_min * spread {
+            return Err(FitError::IllConditionedMeasure { measure: "aspect", value: (high - low) / spread });
+        }
+        search(q, descend(q, start, true, margin)?)?
+    };
+    if !zone.radius.is_normal() {
+        (zone.radius, zone.lower) = (0.0, 0.0);
+    }
+
+    let mut distances = Vec::new();
+    distances.try_reserve_exact(pts.len()).map_err(|_| num("allocation_failed"))?;
+    let mut farthest = (0, 0.0);
+    for (i, s) in q.chunks_exact(3).enumerate() {
+        let r = if zone.radius > 0.0 { zone.axis.distance(s)? } else { 0.0 };
+        if r > farthest.1 {
+            farthest = (i, r);
+        }
+        distances.push(map.inverse_length(r)?);
+    }
+    let mut critical = zone.contacts.clone();
+    if zone.radius > 0.0 {
+        critical.push(farthest.0);
+        critical.sort_unstable();
+        critical.dedup();
+    }
+    Ok(MzLine3Result {
+        algorithm: id(),
+        feature: map.inverse_feature(&FittedFeature::Line3 { p: zone.axis.p, d: zone.axis.d })?.canonical()?,
+        diameter: map.inverse_length(2.0 * zone.radius)?,
+        lower_bound: map.inverse_length(2.0 * zone.lower)?,
+        stats: ResidualStats::of(&distances)?,
+        residuals: distances,
+        critical_points: critical.iter().filter_map(|i| u32::try_from(*i).ok()).collect(),
+        local_optimum_only: !zone.is_proven(),
+    })
 }
 
 impl Fit for Line3Mz {
@@ -550,17 +403,16 @@ impl Fit for Line3Mz {
     }
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, _seed: Option<u64>) -> Result<FitResult, FitError> {
-        let (res, map) = fit_mz_line3_inner(pts, params, &MzLine3Params::default())?;
-        let (rank, cond, stop, cert) = match &res.certificate {
-            Some(c) => {
-                let mut support = alloc(res.critical_points.len())?;
-                support.extend(res.critical_points.iter().map(|&i| i as usize));
-                let gap = map.inverse_length(2.0 * c.value_bound())?;
-                (c.params().len(), c.cond(), StopReason::Exchange, Some(contract::Certificate { support, gap }))
-            }
-            None => (3, 0.0, StopReason::ClosedForm, None),
+        let res = fit_mz_line3(pts, params, &MzLine3Params::default())?;
+        let (stop, cert) = if res.diameter > 0.0 {
+            let support = res.critical_points.iter().map(|&i| i as usize).collect();
+            let gap = res.diameter - res.lower_bound;
+            (StopReason::Exchange, Some(contract::Certificate { support, gap }))
+        } else {
+            (StopReason::ClosedForm, None)
         };
-        let diag = FitDiagnostics { grad_norm: 0.0, rank, cond, iterations: 0, stop };
+        let rank = if params.constraints.is_empty() { 4 } else { 2 };
+        let diag = FitDiagnostics { grad_norm: 0.0, rank, cond: 0.0, iterations: 0, stop };
         FitResult::assemble(&res.feature, res.residuals, diag, cert, res.algorithm)
     }
 }
@@ -588,7 +440,7 @@ pub const MZ_LINE3_PARAMS: [Field; 1] = [fld("aspect_min", ValueType::Number, D,
 pub const MZ_LINE3_RESULT: [Field; 3] = [
     fld("zone_diameter", ValueType::Number, L, true),
     fld("local_optimum_only", ValueType::Boolean, None, true),
-    fld("certificate.digest", ValueType::String, None, false),
+    fld("lower_bound", ValueType::Number, L, true),
 ];
 
 /// Command data row for `fit.mz_line3@1` (W2, dry-run R1, D0).
@@ -603,4 +455,25 @@ pub fn command_row() -> Result<CommandRow, FitError> {
         .map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
     row.result.extend_from_slice(&MZ_LINE3_RESULT);
     Ok(row)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steepest_adds_the_angles_of_the_points_and_of_the_line() {
+        let z = [0.0, 0.0, 1.0];
+        let t = |high: V3, r| steepest(&[0.0; 3], &high, &z, r).unwrap();
+        assert_eq!(t([0.0, 0.0, 5.0], 0.0), Some(0.0));
+        assert_eq!(t([3.0, 0.0, 4.0], 0.0), Some(0.75));
+        // Both angles have the tangent 3/4.
+        assert!((t([3.0, 0.0, 4.0], 1.5).unwrap() - 24.0 / 7.0).abs() < 1e-14);
+        assert!((t([0.0, 0.0, 5.0], 1.5).unwrap() - 0.75).abs() < 1e-15);
+        // A right angle or more, and points no farther apart than the zone is wide.
+        assert_eq!(t([4.0, 0.0, 3.0], 2.0), None);
+        assert_eq!(t([0.0, 0.0, 5.0], 2.5), None);
+        assert_eq!(t([0.0, 0.0, -5.0], 0.0), None);
+    }
 }
