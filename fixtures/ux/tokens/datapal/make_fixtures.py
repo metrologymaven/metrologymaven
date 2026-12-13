@@ -631,7 +631,7 @@ LABELS = {
     # The second orange step nearly equal to the first.
     "delta": (edit(CVD, setcol(6, "#e9c197")), 1, ["PAL-DELTA " + CVD + " 5 6"]),
     # Under-range drawn in the blue arm's colour: it is CONFORMS-like in light/hc/floor and next to
-    # the blue end (dark CONFORMS is APCA-75 bright cyan, >30 dE2000 away).
+    # the blue end (dark CONFORMS, #66d0f7, is at least 24 dE2000 away).
     "oot-blue": (
         edit(CVD, set_key("under", "#2a76c3")),
         1,
@@ -647,7 +647,7 @@ LABELS = {
     ),
     # Under-range drawn in the claimed border colour of the light theme: too near the claimed
     # roles of light and floor (the same values), and under 20 from the dark-azure CONFORMS of
-    # light/hc/floor once colour vision is simulated (dark CONFORMS is APCA-75 bright, >30 away).
+    # light/hc/floor once colour vision is simulated (dark CONFORMS, #66d0f7, is at least 25 away).
     "claimed": (
         edit(SCVD, set_key("under", "#ab3f92")),
         1,

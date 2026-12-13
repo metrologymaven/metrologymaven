@@ -424,7 +424,7 @@ fn cli_check_succeeds_from_non_repo_cwd() {
         String::from_utf8_lossy(&output.stderr)
     );
     let md = fs::read_to_string(out_dir.join("SCOREBOARD.md")).unwrap();
-    assert!(md.contains("Total metrics:** 34"), "unexpected total metrics summary:\n{md}");
+    assert!(md.contains("Total metrics:** 35"), "unexpected total metrics summary:\n{md}");
     assert!(md.contains("CI-gated failures:** 0"), "unexpected CI failure summary:\n{md}");
     assert!(
         md.contains("| P4 | `p4.a11y.completeness_pct` | 100 % | 100 | 100 | yes | **MOONSHOT** |"),

@@ -39,9 +39,9 @@ The dark theme's status colours drifted out of their hue families in the PR 761 
 1. **Hue families.** NONCONFORMS is red (OKLCH hue about 15° to 35°). STALE is orange to amber (about 40° to 80°). INDETERMINATE stays yellow, and CONFORMS stays azure. These are advice, like UX.TOKENS.STATUS's hue-family note, and gate nothing. A future palette change that leaves its family needs a decision record.
 2. **Dark bindings.** NONCONFORMS becomes `red.300` (#ffa69c, hue 26.7, chroma 0.107, Lc 62.3, WCAG 7.15:1). STALE becomes `amber.300` (#e9b869, hue 78.1, chroma 0.112, Lc 63.8, WCAG 7.37:1). CONFORMS becomes `azure.300` (#66d0f7, hue 224.9, chroma 0.112, Lc 65.9, WCAG 7.63:1), from the cyan `azure.250` (#3ceeff, hue 204.8). Light, hc and floor already sit in their families and are unchanged.
    STALE uses a ramp step rather than a new Lc 75 amber, which would be one more off-ramp primitive. The lighter `amber.200` (Lc 79.1) was tried and fails the status oracle's colour-vision distance gate.
-3. **Why CONFORMS moved too.** North Star's `p2.tokens.min_cvd_delta_e` (CIE76 between CONFORMS and the nonconforming set, four themes by four visions) has a ratcheted baseline of 35. Against `azure.250`, `red.300` gives 32.52 under protanopia, and CI failed. No red in the hue band with Lc 60 or more reaches 35 against `azure.250` among the existing primitives (`red.200` 22.1, `red.300` 32.5; `red.400` reaches 48.1 but only Lc 45.8). Moving CONFORMS to `azure.300` gives 38.29, and every CIEDE2000 margin from CONFORMS grows. The ratchet is not lowered.
+3. **Why CONFORMS moved too.** North Star's `p2.tokens.min_cvd_delta_e` (CIE76 between CONFORMS and the nonconforming set, four themes by four visions) has a ratcheted baseline of 35. Against `azure.250`, `red.300` gives 32.52 under protanopia, and CI failed. No red in the hue band with Lc 60 or more reaches 35 against `azure.250` among the existing primitives (`red.200` 22.1, `red.300` 32.5; `red.400` reaches 48.1 but only Lc 45.8). Moving CONFORMS to `azure.300` gives 38.29, and in dark every CIEDE2000 distance between CONFORMS and another state grows, except STALE under tritanopia (52.82 to 50.08). The ratchet is not lowered.
 4. **North Star.** `p2.tokens.min_apca_lc_text` now covers `text` pairs whose foreground is not `sem.status.*`; its baseline floor stays 75. A new CI-gated target, `p2.tokens.min_apca_lc_status`, covers `sem.status.*` text pairs, with floor and moonshot Lc 60. This lowers the APCA benchmark for those 18 pairs (six states on three surfaces) from 75 to 60. It is recorded here, not done silently.
-5. **Shell probes.** `fid-shell` export gives a probe drawn in a status colour the status floor (`status_min_apca_lc`: 60, or 75 in hc, the mandatory text floor of `fid-northstar audit-ui` there). Other text probes keep 75.
+5. **Shell probes.** `fid-shell` export gives a probe drawn in a status colour the status floor (`status_min_apca_lc`: 60, or 75 in hc, the mandatory text floor of `fid-northstar audit-ui` there). Other text probes keep 75. The GPUI spike (`fid-spike-gpui`) follows the same rule.
 
 ## Consequences
 
@@ -56,8 +56,17 @@ CIEDE2000, from `fixtures/ux/tokens/status/expected.json` (the independent oracl
 | Neutral states from NONCONFORMS and STALE, every theme | 10 | 11.03 | 19.9 (dark) | 10.57 (dark NONCONFORMS, deuteranopia) |
 | Dark STALE from NONCONFORMS | not gated | 18.9 | 25.0 | protanopia 14.5, deuteranopia 9.9, tritanopia 5.5 (was 12.7 and 4.9 under deuteranopia and tritanopia) |
 
-Two gated colour-vision margins got smaller and still pass (the North Star CIE76 margin from 42.24 to 38.29, and the neutral-state margin). Dark NONCONFORMS and STALE now have about the same OKLab lightness (0.81), so under colour-vision deficiency they are told apart mostly by hue. Their glyphs and words carry the rest.
+Three gated colour-vision margins are smaller than on main and still pass: North Star's CIE76 margin (42.24 to 38.29, ratchet 35), the nonconforming set's CIEDE2000 from CONFORMS (30.66 to 28.65, gate 20) and the neutral-state margin (11.03 to 10.57, gate 10). Dark NONCONFORMS and STALE now have about the same OKLab lightness (0.81), so under colour-vision deficiency they are told apart mostly by hue. Their glyphs and words carry the rest.
 
+- **Dark CONFORMS is now closer to the interface blues.** Nothing gates this. CIEDE2000, with the old `azure.250` first:
+
+  | Dark CONFORMS against | Normal vision | Protanopia | Deuteranopia | Tritanopia |
+  |---|---|---|---|---|
+  | Brand accent and focus ring | 21.5 to 14.1 | 6.7 to 1.4 | 2.0 to 4.0 | 12.8 to 10.6 |
+  | Link text | 21.2 to 16.0 | 2.6 to 5.2 | 2.8 to 8.5 | 15.1 to 14.3 |
+  | Agent accent | 14.6 to 16.7 | 15.3 to 15.3 | 14.7 to 12.9 | 13.7 to 8.1 |
+
+  The nearest in-range data-palette blue also moves closer in normal vision (`step.cvd` 19.1 to 11.9, `step.tol` 16.3 to 10.0). The light theme already sits at similar distances in normal vision (19.6 for accent, 13.1 for link). Accepted, because a status is never shown by colour alone: the glyph and the word tell it from a control, a link or a palette step. Under protanopia the old cyan was already hard to tell from the accent.
 - The oracle's hue advice drops from five entries to three. The three left are the existing INDETERMINATE near-neutrals.
 - `fid-design color-check --root design` passes with 0 findings.
 - `make_tokens.py`, every fixture tree derived from it, and the second copy of the locked palette in `fixtures/viz/theme/make_fixtures.py` are regenerated.
