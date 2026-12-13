@@ -22,6 +22,11 @@
 //! `KRN.ENV.MIC.CIRSPH`) is the certified maximum inscribed 2D circle and sphere in that trust
 //! region, with a global cross-check and the agreement test against the Voronoi circle. [`ls_ell`]
 //! (spec node `KRN.LSQ.PLAN2D.ELL`) is the least-squares orthogonal-distance ellipse in a plane.
+//! The certified minimum-zone (Chebyshev) fits are [`mz_flat`] (spec node `KRN.MZ.LIN.FLAT`: 2D
+//! line and plane, with a caliper or subgradient-margin global test), [`mz_line3`] (spec node
+//! `KRN.MZ.LIN.LINE3`: 3D line, the smallest enclosing cylinder's axis and diameter) and
+//! [`mz_circ`] (spec node `KRN.MZ.RND.CIRC`: 2D circle, with the agreement check against the
+//! exact Voronoi circle of [`vor`], spec node `KRN.MZ.VOR`).
 
 // `FitError` wraps `fid_solv::nlls::SolverError` by value (about 150 bytes, see the note in
 // `fid-solv`). It is returned at most once per fit, never in a loop, and boxing it would add an

@@ -3,8 +3,8 @@
 //!
 //! # Formulations
 //!
-//! Both problems work in a centred, power-of-two scaled local frame about the least-squares
-//! solution, with the out-of-line/out-of-plane coordinate `w` further divided by the exact
+//! Both problems work in a centred, power-of-two scaled local frame (2D line: along the
+//! caliper-optimal hull edge; plane: about the least-squares normal), with the out-of-line/out-of-plane coordinate `w` further divided by the exact
 //! power-of-two form scale `k` so slopes and offsets are O(1) regardless of flatness:
 //!
 //! - **`MzLine2Problem`** (3 parameters `p = (a, c, e)`):
@@ -41,6 +41,10 @@ pub const SLOPE_SCALE: f64 = 1.0;
 pub const OFFSET_SCALE: f64 = 1.0;
 /// Exact-penalty weight for the merit function (`2 / s <= 2`, so 4 dominates every multiplier sum).
 const MERIT_PENALTY: f64 = 4.0;
+/// Relative rounding margin of the plane's global test (`2^-20`).
+const GLOBAL_REL_MARGIN: f64 = 1.0 / 1_048_576.0;
+/// Absolute rounding margin of the plane's global test, times the largest subgradient (`2^-40`).
+const GLOBAL_ABS_MARGIN: f64 = 1.0 / 1_099_511_627_776.0;
 
 fn cb(reason: &'static str) -> CertError {
     CertError::Callback { reason }
@@ -93,7 +97,10 @@ impl MzLine2Problem {
     /// form scale `k`.
     pub(crate) fn new(u: Vec<f64>, w: Vec<f64>, k: f64) -> Result<Self, FitError> {
         let n = u.len();
-        if n < 2 || w.len() != n || n > u32::MAX as usize {
+        if n > u32::MAX as usize {
+            return Err(FitError::TooLarge { n, max: u32::MAX as usize });
+        }
+        if n < 2 || w.len() != n {
             return Err(FitError::TooFewPoints { n, need: 2 });
         }
         let mut data_scale = 0.0_f64;
@@ -397,6 +404,7 @@ pub(crate) struct MzPlaneProblem {
     u: Vec<f64>,
     v: Vec<f64>,
     w: Vec<f64>,
+    k: f64,
     k2: f64,
     data_scale: f64,
     a_csc: Csc,
@@ -427,7 +435,10 @@ impl MzPlaneProblem {
     /// power-of-two form scale `k`.
     pub(crate) fn new(u: Vec<f64>, v: Vec<f64>, w: Vec<f64>, k: f64) -> Result<Self, FitError> {
         let n = u.len();
-        if n < 3 || v.len() != n || w.len() != n || n > u32::MAX as usize {
+        if n > u32::MAX as usize {
+            return Err(FitError::TooLarge { n, max: u32::MAX as usize });
+        }
+        if n < 3 || v.len() != n || w.len() != n {
             return Err(FitError::TooFewPoints { n, need: 3 });
         }
         let mut data_scale = 0.0_f64;
@@ -462,7 +473,7 @@ impl MzPlaneProblem {
         if !(k2.is_normal() && k2 > 0.0) {
             return Err(FitError::Num(NumError::Domain { op: OP_PLANE, detail: "form_scale" }));
         }
-        Ok(Self { u, v, w, k2, data_scale, a_csc, labels })
+        Ok(Self { u, v, w, k, k2, data_scale, a_csc, labels })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -506,6 +517,92 @@ impl MzPlaneProblem {
         }
         fid_num::check_finite_slice("fit.mz_plane.residuals", &out)?;
         Ok(out)
+    }
+
+    /// Sufficient test that slopes `(p[0], p[1])` give the global minimum zone width over every
+    /// plane normal (module `mz_flat`, "Global argument (plane)").
+    ///
+    /// With `f_i(a, b) = w_i - a u_i - b v_i`, the vertical zone `V(a, b) = max f - min f` is
+    /// convex and the orthogonal width is `W = V / s`, `s = sqrt(1 + k^2 (a^2 + b^2))`, which is
+    /// `k`-Lipschitz. Let `W0 = V0 / s0` at `p0` and `G` the vectors `(u_j - u_i, v_j - v_i)` over
+    /// the active rows (`i` top side 0, `j` bottom side 1): each is a `2 eps`-subgradient of `V`
+    /// at `p0`, where `eps` is the largest gap of an active row to its extreme. If the point
+    /// `c = W0 grad s(p0)` lies inside `conv(G)` at distance `rho >= 2 k W0` from its boundary,
+    /// then for every `p`: `V(p) >= V0 - 2 eps + c . d + rho |d|` and
+    /// `W0 s(p) <= W0 (s0 + grad s(p0) . d) + 2 k W0 |d|` (`d = p - p0`), so
+    /// `W(p) >= W0 - 2 eps`; vertical planes are limits of these. Returns `Some((W0, 2 eps))`
+    /// (form-scaled units) when the test passes, `None` otherwise. The inequality `rho >= 2 k W0`
+    /// is evaluated in `f64` with a relative margin of `2^-20` and an absolute one of `2^-40`
+    /// times the largest `|g|` for rounding; the hull edges of `G` use the exact `orient2d`.
+    pub(crate) fn global_gap(&self, p: &[f64], active: &[RowLabel]) -> Result<Option<(f64, f64)>, FitError> {
+        if p.len() != 4 {
+            return Err(FitError::InvalidParams { field: "p" });
+        }
+        let (a, b) = (p[0], p[1]);
+        let lifted = self.lift(a, b)?;
+        let (hi, lo) = (lifted[2], lifted[3]);
+        let s0 = self.slope_norm(a, b)?;
+        let w0 = (hi - lo) / s0;
+        if !(w0.is_finite() && w0 > 0.0) {
+            return Ok(None);
+        }
+        let mut eps = 0.0_f64;
+        let mut top = alloc::<[f64; 2]>(OP_PLANE, active.len())?;
+        let mut bot = alloc::<[f64; 2]>(OP_PLANE, active.len())?;
+        for &l in active {
+            let (u, v, w) = self.row(l).map_err(|_| FitError::InvalidParams { field: "critical_points" })?;
+            let t = (w - a * u) - b * v;
+            if l.side == 0 {
+                eps = total_max(eps, hi - t)?;
+                top.push([u, v]);
+            } else {
+                eps = total_max(eps, t - lo)?;
+                bot.push([u, v]);
+            }
+        }
+        let mut g = alloc::<[f64; 2]>(OP_PLANE, top.len() * bot.len())?;
+        for ti in &top {
+            for bj in &bot {
+                g.push([bj[0] - ti[0], bj[1] - ti[1]]);
+            }
+        }
+        let c = [(w0 * (self.k2 * a)) / s0, (w0 * (self.k2 * b)) / s0];
+        let mut rho = f64::INFINITY;
+        let mut gmax = 0.0_f64;
+        let mut edges = 0usize;
+        for x in 0..g.len() {
+            gmax = total_max(gmax, fid_num::red::norm2(&g[x])?)?;
+            for y in 0..g.len() {
+                let e = [g[y][0] - g[x][0], g[y][1] - g[x][1]];
+                let len = fid_num::red::norm2(&e)?;
+                if x == y || !(len > 0.0) {
+                    continue;
+                }
+                let mut is_edge = true;
+                for z in 0..g.len() {
+                    if z != x && z != y && crate::vor::orient2d(g[x], g[y], g[z]) < 0 {
+                        is_edge = false;
+                        break;
+                    }
+                }
+                if !is_edge {
+                    continue;
+                }
+                edges += 1;
+                let d = (e[0] * (c[1] - g[x][1]) - e[1] * (c[0] - g[x][0])) / len;
+                rho = total_min(rho, d)?;
+            }
+        }
+        if edges == 0 || !rho.is_finite() {
+            return Ok(None);
+        }
+        let need = 2.0 * (self.k * w0);
+        let need = (need + need * GLOBAL_REL_MARGIN) + GLOBAL_ABS_MARGIN * gmax;
+        if rho >= need {
+            Ok(Some((w0, 2.0 * eps)))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Largest orthogonal constraint violation in form-scaled units (`max(0, max_r g_r / s)`).

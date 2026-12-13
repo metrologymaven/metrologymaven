@@ -66,6 +66,9 @@ impl MzCircle2Problem {
         data_scale: f64,
     ) -> Result<Self, fid_num::NumError> {
         let n = u.len();
+        if n > u32::MAX as usize || v.len() != n {
+            return Err(fid_num::NumError::Domain { op: "fit.mz_circ", detail: "point_count" });
+        }
         let mut labels = Vec::new();
         labels
             .try_reserve_exact(2 * n)

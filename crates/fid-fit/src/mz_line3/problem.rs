@@ -1,5 +1,5 @@
 //! Linearisable minimum-zone 3D line problem for `fid_solv::seq` and `fid_solv::cert`,
-//! plus exact fixed-axis SOCP initialisation via `fid_solv::conic::solve_socp`
+//! plus the fixed-axis SOCP start (interior point) via `fid_solv::conic::solve_socp`
 //! (spec node `KRN.MZ.LIN.LINE3`).
 //!
 //! Parameters relative to a fixed orthonormal frame `(P0, A, E1, E2)` in the centred,
@@ -61,12 +61,13 @@ pub(crate) struct Frame {
     pub e2: V3,
 }
 
-/// Solves the exact fixed-axis 2D minimum enclosing circle in the `(E1, E2)` plane of `fr`
+/// Solves the fixed-axis 2D minimum enclosing circle in the `(E1, E2)` plane of `fr`
 /// using `fid_solv::conic::solve_socp`:
 ///
 /// Minimise `r` subject to `||(u_i - cx, v_i - cy)||_2 <= r` for all centred points `q`.
 ///
-/// Returns `(cx, cy, r)` in scaled coordinates.
+/// Returns `(cx, cy, r)` in scaled coordinates, accurate to the interior-point tolerance (a start
+/// only, never a reported zone).
 pub(crate) fn socp_fixed_axis_mec(q: &[f64], fr: &Frame) -> Result<(f64, f64, f64), FitError> {
     let n = q.len() / 3;
     if n == 0 {
@@ -410,7 +411,8 @@ impl ActiveSetProblem for MzLine3Problem<'_> {
     }
 
     fn row_labels(&self) -> Vec<RowLabel> {
-        (0..self.n_pts() as u32).map(|point| RowLabel { point, side: 0 }).collect()
+        // `fit_mz_line3` refuses more than `u32::MAX` points (`TooLarge`), so no index is dropped.
+        (0..self.n_pts()).filter_map(|i| u32::try_from(i).ok()).map(|point| RowLabel { point, side: 0 }).collect()
     }
 
     fn is_linear(&self) -> bool {

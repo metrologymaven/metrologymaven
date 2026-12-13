@@ -15,46 +15,77 @@
 //!    [`ls_lin::projection_frame`] using the same rule as [`Line2Ls`] (subnormals flushed to
 //!    `+0.0`). Free-direction fits check point count and numerical rank via [`check_points`]
 //!    (giving `TooFewPoints` / `Collinear` on degenerate input); fixed-direction fits require
-//!    at least 1 point. Points are centred and power-of-two scaled by [`Centred::of`].
+//!    at least 1 point. Points are centred and power-of-two scaled by [`Centred::new`].
 //! 3. **Fixed direction / normal.** Closed-form exact global optimum: project centred points
 //!    onto the unit normal, take total-order `max` and `min`, set mid-zone offset to their
 //!    midpoint and `width = scale * (max - min)`.
 //! 4. **Free direction / normal.**
-//!    - Start from the orthogonal least-squares solution ([`Line2Ls`] or [`PlaneLs`]).
-//!    - Build the orthonormal local frame about the LS direction/normal, compute local
-//!      coordinates `(u, w)` (or `(u, v, w)`), and extract the exact power-of-two form scale
-//!      `k` from `max(w) - min(w)`.
+//!    - Fit the orthogonal least-squares solution ([`Line2Ls`] or [`PlaneLs`]); its errors pass
+//!      through.
+//!    - **Local frame.** 2D line: the exact convex hull of the centred projected points and
+//!      rotating calipers (`caliper::min_width`) give the global minimum strip width `W_cal`
+//!      and the hull edge it is flush with; the frame's `u` axis is that edge's direction
+//!      (the least-squares direction only when the points are exactly collinear, `W_cal = 0`).
+//!      Plane: the frame is built about the least-squares normal. Compute local coordinates
+//!      `(u, w)` (or `(u, v, w)`) and the exact power-of-two form scale `k` from
+//!      `max(w) - min(w)`.
 //!    - If `max(w) - min(w) == 0` (exact collinear 2D points or exact coplanar 3D points),
 //!      return the exact zero-width closed-form mid-zone feature (`width = 0.0`,
 //!      `local_optimum_only = false`).
 //!    - Otherwise form [`MzLine2Problem`] (3 parameters) or [`MzPlaneProblem`] (4 parameters)
-//!      in form-scaled units, solve via [`fid_solv::seq::solve`] (`CertKind::Zone`, sequential
-//!      LP through `fid_solv::conic::solve_lp`) starting from slope 0 lifted onto the data (with
-//!      deterministic ring-slope fallbacks if the primary start fails to certify), and obtain
-//!      the active-set certificate from `fid_solv::cert::certify`.
+//!      in form-scaled units and run [`fid_solv::seq::solve`] (`CertKind::Zone`, sequential LP
+//!      through `fid_solv::conic::solve_lp`, certificate from `fid_solv::cert::certify`) from
+//!      the deterministic starts in order: slope 0 lifted onto the data, then the ring slopes
+//!      `+-t` (2D line) or `(+-t, 0), (0, +-t)` (plane), `t = (range / k) / max |u|`. The first
+//!      certified start that passes the **global test** below is taken; if none does, the
+//!      certified start with the smallest width over all starts, with `local_optimum_only =
+//!      true` (also set on the certificate). No certified start: [`FitError::SeqFailed`].
 //!    - Recompute the mid-zone feature, signed residuals and `width = scale * k * cert.value()`
 //!      directly from the certified active-set parameters; fail closed with
 //!      [`FitError::SideViolation`] if any point exceeds the certified zone by more than
 //!      [`SIDE_TOL`].
-//!    - `local_optimum_only` is `false` when the certificate check passes unflagged, `true`
-//!      otherwise (REQ-KRN.MZ.LIN.FLAT-004).
+//!
+//! # Global test and what `local_optimum_only` means (REQ-KRN.MZ.LIN.FLAT-004)
+//!
+//! The zone width is not convex in the direction (a `seq` certificate proves a strict local
+//! minimum only), so `local_optimum_only = false` is reported only with a global argument:
+//!
+//! - **2D line.** The certified width is within [`GLOBAL_TOL`] of `W_cal`, the hull's minimum
+//!   width. The hull is exact (adaptive `orient2d`); the caliper widths are `f64` and can only
+//!   err low beyond rounding, so this proves the certified zone is the global minimum to within
+//!   `GLOBAL_TOL` plus rounding. With the caliper frame the primary start is already the global
+//!   direction.
+//! - **Plane.** No hull is built. The test (`MzPlaneProblem::global_gap`) is a sufficient
+//!   condition: with `V(a, b)` the (convex) vertical zone and `s = sqrt(1 + k^2 (a^2 + b^2))`
+//!   (`k`-Lipschitz), if `c = W0 grad s` lies inside the hull of the active rows' subgradients
+//!   `(u_j - u_i, v_j - v_i)` at distance at least `2 k W0` from its boundary, then no normal
+//!   gives a width below `W0 - 2 eps` (`eps` the active rows' rounding gap). It holds for thin,
+//!   well-supported data (flatness small against the spread of the critical points); fat or
+//!   poorly supported clouds fail it and are reported `local_optimum_only = true` even when the
+//!   result happens to be global. Multi-start agreement alone never clears the flag.
+//! - Fixed direction or normal, and exact zero width: closed-form global optimum, `false`.
 //!
 //! # Determinism
 //!
 //! D0: single thread, no FMA, no `f64::min`/`max` (`fid_num::f` total-order helpers only),
 //! every sum/dot/norm through `fid_num::red`, KNP-1 conic solver, no hash containers, `seed`
-//! ignored (always `null` in canonical output). Bit-identical on x86-64, ARM64 and wasm32.
+//! ignored (always `null` in canonical output). The digest pins are checked in CI on x86-64
+//! and ARM64; wasm32 bit-identity is expected from the same rules but not run in CI
+//! [unverified].
 
 #![allow(clippy::needless_range_loop)]
 
+mod caliper;
 mod encode;
 mod problem;
 
 pub use encode::{encode, output_digest};
 pub use problem::{OFFSET_SCALE, SLOPE_SCALE};
 
+use core::cmp::Ordering;
+
 use fid_kci::AlgorithmId;
-use fid_num::f::{total_max, total_min};
+use fid_num::f::{total_cmp, total_max, total_min};
 use fid_num::la::lstsq;
 use fid_num::{red, NumError};
 use fid_solv::cert::recomp::{ActiveSetProblem, RecompConfig};
@@ -75,6 +106,11 @@ pub const VERSION: (u32, u32, u32) = (1, 0, 0);
 
 /// Largest accepted orthogonal violation of any point outside the certified zone (metres).
 pub const SIDE_TOL: f64 = 1e-11;
+
+/// Largest gap (metres) between a certified free-direction width and the proven global lower
+/// bound for which `local_optimum_only` is `false` (the caliper width for a 2D line, the
+/// subgradient-margin bound for a plane; see the module documentation).
+pub const GLOBAL_TOL: f64 = 1e-11;
 
 const OP_LINE2: &str = "fit.mz_line2";
 const OP_PLANE: &str = "fit.mz_plane";
@@ -104,7 +140,8 @@ pub struct MzFlatResult {
     pub critical_points: Vec<RowLabel>,
     /// Active-set KKT certificate (`None` only for exact zero-form or fixed-direction fits).
     pub certificate: Option<Certificate>,
-    /// `false` when certified unflagged or exact closed-form; `true` otherwise.
+    /// `false` only with a global argument (closed form, the caliper bound for a 2D line, the
+    /// subgradient-margin test for a plane; module documentation); `true` otherwise.
     pub local_optimum_only: bool,
     /// Exact power-of-two form scale used in local coordinates.
     pub form_scale: f64,
@@ -242,6 +279,8 @@ struct PreparedLine2 {
     k: f64,
     max_abs_u: f64,
     ls_feature: FittedFeature,
+    /// Global minimum width (centred units) from hull and rotating calipers (0 when collinear).
+    caliper_width: f64,
 }
 
 fn project_line2(pts: &PointsView<'_>, params: &FitParams) -> Result<Vec<f64>, FitError> {
@@ -266,20 +305,28 @@ fn prepare_line2(pts: &PointsView<'_>, params: &FitParams) -> Result<PreparedLin
         FittedFeature::Line2 { d, .. } => d,
         _ => return Err(FitError::InvalidParams { field: "feature" }),
     };
-    let e1 = d0;
-    let e2 = [-d0[1], d0[0]];
     let centred = Centred::new(&view)?;
     let map = *centred.map();
     let n = centred.len();
+    let mut q2s = alloc::<V2>(OP_LINE2, n)?;
+    for q in centred.xyz().chunks_exact(3) {
+        q2s.push([q[0], q[1]]);
+    }
+    // Local frame along the caliper-optimal (global minimum width) edge direction; the
+    // least-squares direction only when the points are exactly collinear.
+    let (e1, caliper_width) = match caliper::min_width(&q2s)? {
+        Some(mw) => (mw.dir, mw.width),
+        None => (d0, 0.0),
+    };
+    let e2 = [-e1[1], e1[0]];
     let mut u = alloc::<f64>(OP_LINE2, n)?;
     let mut w_raw = alloc::<f64>(OP_LINE2, n)?;
     let mut hi = f64::NEG_INFINITY;
     let mut lo = f64::INFINITY;
     let mut max_abs_u = 0.0_f64;
-    for q in centred.xyz().chunks_exact(3) {
-        let q2 = [q[0], q[1]];
-        let ui = red::dot(&q2, &e1)?;
-        let wi = red::dot(&q2, &e2)?;
+    for q2 in &q2s {
+        let ui = red::dot(q2, &e1)?;
+        let wi = red::dot(q2, &e2)?;
         u.push(ui);
         w_raw.push(wi);
         hi = total_max(hi, wi)?;
@@ -288,7 +335,7 @@ fn prepare_line2(pts: &PointsView<'_>, params: &FitParams) -> Result<PreparedLin
     }
     let range = hi - lo;
     let k = form_scale(range);
-    Ok(PreparedLine2 { map, e1, e2, u, w_raw, range, k, max_abs_u, ls_feature: ls.feature })
+    Ok(PreparedLine2 { map, e1, e2, u, w_raw, range, k, max_abs_u, ls_feature: ls.feature, caliper_width })
 }
 
 fn build_line2_problem(prep: &PreparedLine2) -> Result<MzLine2Problem, FitError> {
@@ -367,7 +414,29 @@ fn fit_mz_line2_fixed(
     ))
 }
 
-fn solve_line2_starts(prob: &MzLine2Problem, tilt: f64, cfg: &SeqConfig) -> Result<(Certified, u32), FitError> {
+/// A certified start and whether it is proven global (within [`GLOBAL_TOL`]).
+struct Solved {
+    certified: Certified,
+    iterations: u32,
+    global: bool,
+}
+
+fn better(new: &Certified, best: &Option<(Certified, u32)>) -> Result<bool, FitError> {
+    Ok(match best {
+        None => true,
+        Some((cur, _)) => total_cmp(new.value(), cur.value())? == Ordering::Less,
+    })
+}
+
+/// Runs the starts in order (slope 0 first, then the ring starts) and returns the first
+/// certified start whose width is within [`GLOBAL_TOL`] of the caliper width; otherwise the
+/// smallest certified width, not global.
+fn solve_line2_starts(
+    prep: &PreparedLine2,
+    prob: &MzLine2Problem,
+    tilt: f64,
+    cfg: &SeqConfig,
+) -> Result<Solved, FitError> {
     let mut slopes = [0.0_f64; 3];
     let n_starts = if tilt.is_finite() && tilt > 0.0 {
         slopes[1] = tilt;
@@ -376,11 +445,21 @@ fn solve_line2_starts(prob: &MzLine2Problem, tilt: f64, cfg: &SeqConfig) -> Resu
     } else {
         1
     };
+    let bound = prep.map.inverse_length(prep.caliper_width)? + GLOBAL_TOL;
+    let mut best: Option<(Certified, u32)> = None;
     let mut first_cause: Option<&'static str> = None;
     for idx in 0..n_starts {
         let start = prob.lift(slopes[idx])?;
         match seq::solve(prob, &start, cfg) {
-            Ok(out) => return Ok((out.certified, out.iterations)),
+            Ok(out) => {
+                let width = prep.map.inverse_length(prep.k * out.certified.value())?;
+                if width <= bound {
+                    return Ok(Solved { certified: out.certified, iterations: out.iterations, global: true });
+                }
+                if better(&out.certified, &best)? {
+                    best = Some((out.certified, out.iterations));
+                }
+            }
             Err(e) => {
                 if first_cause.is_none() {
                     first_cause = Some(e.cause.code());
@@ -388,7 +467,21 @@ fn solve_line2_starts(prob: &MzLine2Problem, tilt: f64, cfg: &SeqConfig) -> Resu
             }
         }
     }
-    Err(FitError::SeqFailed { cause: first_cause.unwrap_or("solver"), starts: n_starts as u32 })
+    match best {
+        Some((certified, iterations)) => Ok(Solved { certified, iterations, global: false }),
+        None => Err(FitError::SeqFailed { cause: first_cause.unwrap_or("solver"), starts: n_starts as u32 }),
+    }
+}
+
+/// Sets the certificate's `local_optimum_only` flag when `flag` is true and returns the
+/// result's flag (`flag` or the certificate's own).
+fn flag_certificate(certified: Certified, flag: bool, op: &'static str) -> Result<(Certificate, bool), FitError> {
+    let mut cert = certified.into_certificate();
+    let flag = flag || cert.flags().local_optimum_only;
+    if flag && !cert.flags().local_optimum_only {
+        cert.set_local_optimum_only().map_err(|_| FitError::Num(NumError::Domain { op, detail: "cert_flag" }))?;
+    }
+    Ok((cert, flag))
 }
 
 fn fit_mz_line2_inner(
@@ -424,7 +517,7 @@ fn fit_mz_line2_inner(
     let default_cfg = seq_config();
     let cfg = cfg.unwrap_or(&default_cfg);
     let tilt = if prep.max_abs_u > 0.0 { (prep.range / prep.k) / prep.max_abs_u } else { 0.0 };
-    let (certified, iterations) = solve_line2_starts(&prob, tilt, cfg)?;
+    let Solved { certified, iterations, global } = solve_line2_starts(&prep, &prob, tilt, cfg)?;
     let p_cert = certified.params();
     let (a, c, e) = (p_cert[0], p_cert[1], p_cert[2]);
     let (viol_scaled, worst) = prob.max_scaled_violation(p_cert)?;
@@ -449,9 +542,9 @@ fn fit_mz_line2_inner(
     let width = prep.map.inverse_length(prep.k * certified.value())?;
     let feature = FittedFeature::Line2 { p: point, d }.canonical()?;
     let stats = ResidualStats::of(&residuals)?;
-    let local_optimum_only = certified.certificate().flags().local_optimum_only;
     let critical_points = certified.certificate().active_set().to_vec();
-    let certificate = Some(certified.into_certificate());
+    let (cert, local_optimum_only) = flag_certificate(certified, !global, OP_LINE2)?;
+    let certificate = Some(cert);
     Ok((
         MzFlatResult {
             algorithm: id(Primitive::Line2),
@@ -629,7 +722,25 @@ fn fit_mz_plane_fixed(pts: &PointsView<'_>, fixed: V3) -> Result<(MzFlatResult, 
     ))
 }
 
-fn solve_plane_starts(prob: &MzPlaneProblem, tilt: f64, cfg: &SeqConfig) -> Result<(Certified, u32), FitError> {
+/// Whether a certified plane passes the global test of [`MzPlaneProblem::global_gap`] with a
+/// total gap (certified width minus the proven lower bound) within [`GLOBAL_TOL`].
+fn plane_is_global(prep: &PreparedPlane, prob: &MzPlaneProblem, certified: &Certified) -> Result<bool, FitError> {
+    let Some((w0, gap)) = prob.global_gap(certified.params(), certified.certificate().active_set())? else {
+        return Ok(false);
+    };
+    let excess = (certified.value() - w0).abs() + gap;
+    Ok(prep.map.inverse_length(prep.k * excess)? <= GLOBAL_TOL)
+}
+
+/// Runs the starts in order (slopes 0 first, then the four ring starts) and returns the first
+/// certified start that passes the global test; otherwise the smallest certified width over
+/// all starts, not global.
+fn solve_plane_starts(
+    prep: &PreparedPlane,
+    prob: &MzPlaneProblem,
+    tilt: f64,
+    cfg: &SeqConfig,
+) -> Result<Solved, FitError> {
     let mut slopes = [(0.0_f64, 0.0_f64); 5];
     let n_starts = if tilt.is_finite() && tilt > 0.0 {
         slopes[1] = (tilt, 0.0);
@@ -640,12 +751,20 @@ fn solve_plane_starts(prob: &MzPlaneProblem, tilt: f64, cfg: &SeqConfig) -> Resu
     } else {
         1
     };
+    let mut best: Option<(Certified, u32)> = None;
     let mut first_cause: Option<&'static str> = None;
     for idx in 0..n_starts {
         let (a, b) = slopes[idx];
         let start = prob.lift(a, b)?;
         match seq::solve(prob, &start, cfg) {
-            Ok(out) => return Ok((out.certified, out.iterations)),
+            Ok(out) => {
+                if plane_is_global(prep, prob, &out.certified)? {
+                    return Ok(Solved { certified: out.certified, iterations: out.iterations, global: true });
+                }
+                if better(&out.certified, &best)? {
+                    best = Some((out.certified, out.iterations));
+                }
+            }
             Err(e) => {
                 if first_cause.is_none() {
                     first_cause = Some(e.cause.code());
@@ -653,7 +772,10 @@ fn solve_plane_starts(prob: &MzPlaneProblem, tilt: f64, cfg: &SeqConfig) -> Resu
             }
         }
     }
-    Err(FitError::SeqFailed { cause: first_cause.unwrap_or("solver"), starts: n_starts as u32 })
+    match best {
+        Some((certified, iterations)) => Ok(Solved { certified, iterations, global: false }),
+        None => Err(FitError::SeqFailed { cause: first_cause.unwrap_or("solver"), starts: n_starts as u32 }),
+    }
 }
 
 fn fit_mz_plane_inner(
@@ -689,7 +811,7 @@ fn fit_mz_plane_inner(
     let default_cfg = seq_config();
     let cfg = cfg.unwrap_or(&default_cfg);
     let tilt = if prep.max_abs_uv > 0.0 { (prep.range / prep.k) / prep.max_abs_uv } else { 0.0 };
-    let (certified, iterations) = solve_plane_starts(&prob, tilt, cfg)?;
+    let Solved { certified, iterations, global } = solve_plane_starts(&prep, &prob, tilt, cfg)?;
     let p_cert = certified.params();
     let (a, b, c, e) = (p_cert[0], p_cert[1], p_cert[2], p_cert[3]);
     let (viol_scaled, worst) = prob.max_scaled_violation(p_cert)?;
@@ -716,9 +838,9 @@ fn fit_mz_plane_inner(
     let width = prep.map.inverse_length(prep.k * certified.value())?;
     let feature = FittedFeature::Plane { p: point, n }.canonical()?;
     let stats = ResidualStats::of(&residuals)?;
-    let local_optimum_only = certified.certificate().flags().local_optimum_only;
     let critical_points = certified.certificate().active_set().to_vec();
-    let certificate = Some(certified.into_certificate());
+    let (cert, local_optimum_only) = flag_certificate(certified, !global, OP_PLANE)?;
+    let certificate = Some(cert);
     Ok((
         MzFlatResult {
             algorithm: id(Primitive::Plane),

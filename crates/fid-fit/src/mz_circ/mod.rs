@@ -23,15 +23,20 @@
 //!    using `seed` and stream [`STREAM`], lift every start onto `(max rho, min rho)`, and run
 //!    `fid_solv::seq::solve` (`CertKind::Zone`) through `mstart::run_listed`. Flag
 //!    `local_optimum_only` when starts disagree or a converged start failed certification.
-//! 5. **Recomputed width & fail-closed checks.** Recompute `r_outer = max_{side 0} rho_k`,
-//!    `r_inner = min_{side 1} rho_k` at the certified centre, `width = (r_outer - r_inner) * scale`
-//!    (matching `certified.value() * scale`), verify every point lies inside `[r_inner - tol, r_outer + tol]`
-//!    (`SideViolation` otherwise).
+//! 5. **Recomputed width & fail-closed checks.** The chosen start's certified parameters
+//!    `(cx, cy, r_outer, r_inner)` come from `fid_solv::cert`'s active-set recomputation (the
+//!    equal-deviation system of the critical points, never the solver's last iterate), and
+//!    `width = scale * chosen.value()` (`value = r_outer - r_inner` of those parameters). The
+//!    radii `rho_i` of every point are recomputed at the certified centre to give the signed
+//!    residuals `rho_i - r_mid`, and every point must lie inside `[r_inner, r_outer]` within
+//!    [`SIDE_TOL`] (`SideViolation` otherwise).
 //!
 //! # Determinism
 //!
 //! D0 for a given seed: single thread, no FMA, no `f64::min`/`max`, `fid_num::red` for sums
-//! and norms, KNP-1 `fid-clarabel`, no hash containers. Bit-identical on x86-64, ARM64 and wasm32.
+//! and norms, KNP-1 `fid-clarabel`, no hash containers. The digest pins are checked in CI on
+//! x86-64 and ARM64; wasm32 bit-identity is expected from the same rules but not run in CI
+//! [unverified].
 
 #![allow(clippy::needless_range_loop)]
 

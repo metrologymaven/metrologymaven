@@ -15,4 +15,4 @@ failure_modes = [
   "Every start fails certification: SeqFailed (fail closed).",
   "Any point falls outside [r_inner, r_outer] beyond SIDE_TOL: SideViolation (fail closed).",
 ]
-validation = "Seeded lobed circles far from origin fixtures/fit/mz-circ-v1 (make_mz_circ_fixtures.py) verified against the exact Voronoi global optimum (KRN.MZ.VOR, fit.circle2d.mz_vor@1.0.0) within 1e-9 m with injected-shift negative test, partial-arc coverage check, and cross-target output-digest pin on x86-64, ARM64 and wasm32."
+validation = "Seeded lobed circles far from origin fixtures/fit/mz-circ-v1 (make_mz_circ_fixtures.py) verified against the exact Voronoi global optimum (KRN.MZ.VOR, fit.circle2d.mz_vor@1.0.0) within 1e-9 m with injected-shift negative test, partial-arc coverage check, and an output-digest pin checked in CI on x86-64 and ARM64 (wasm32 not run in CI [unverified])."

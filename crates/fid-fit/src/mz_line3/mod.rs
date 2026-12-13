@@ -12,21 +12,35 @@
 //!    (`n >= 2`, rank >= 1); fixed direction requires `n >= 1`. Points are centred and
 //!    power-of-two scaled by [`Centred::new`].
 //! 3. **Least-squares axis & aspect guard (REQ-KRN.MZ.LIN.LINE3-003).** Free direction starts
-//!    from [`Line3Ls`] axis `A` (errors pass through). Build the orthonormal frame
+//!    from [`Line3Ls`] axis `A` (errors pass through, so a near-isotropic disc is already
+//!    refused there with [`FitError::IllConditioned`]). Build the orthonormal frame
 //!    `(P0 = 0, A, E1, E2)` and measure the axial extent `L = max_i(q_i . A) - min_i(q_i . A)`
 //!    and radial spread `rho_max = max_i |q_i - (q_i . A) A|`.
 //!    - If `rho_max == 0` (exact collinear 3D line), return the exact zero-diameter closed-form
 //!      line (`diameter = 0.0`, `local_optimum_only = false`, `certificate = None`).
 //!    - If `L < aspect_min * rho_max` (not line-like, e.g. a disc), return
-//!      [`FitError::IllConditioned`] with `cond = Some(rho_max / L)` (or `None` when `L == 0`).
-//! 4. **SOCP initial centre.** Solve the exact fixed-axis 2D minimum enclosing circle in
-//!    `(E1, E2)` via `fid_solv::conic::solve_socp`, shifting `P0` to `(cx, cy)` and setting
-//!    feasible radius `r0 = max_i rho_i(P0, A)`.
+//!      [`FitError::IllConditionedMeasure`] with `measure = "aspect"` and `value = L / rho_max`.
+//! 4. **SOCP initial centre.** Solve the fixed-axis 2D minimum enclosing circle in `(E1, E2)`
+//!    via `fid_solv::conic::solve_socp` (interior point, so its centre is accurate to the
+//!    solver tolerance, not exact), shifting `P0` to `(cx, cy)` and setting the feasible radius
+//!    `r0 = max_i rho_i(P0, A)`. The SOCP is used only for this start.
 //! 5. **Sequential linearisation & certification.** Run `fid_solv::seq::solve` (`CertKind::Zone`)
 //!    on [`MzLine3Problem`] from primary start `[0, 0, 0, 0, r0]` (fixed direction `[0, 0, r0]`)
 //!    plus 4 deterministic small-tilt ring starts when free, picking the certified minimum
-//!    radius. If starts disagree (or any converged start failed certification), mark
-//!    `local_optimum_only = true` on the certificate.
+//!    radius. Each step is an LP (`Cone::Nonneg`) in the linearised distances, not an SOCP. If
+//!    starts disagree (or any converged start failed certification), mark
+//!    `local_optimum_only = true` on the certificate. This is multi-start agreement, not a
+//!    global argument: a free-direction `false` means only that the five starts did not
+//!    disagree (the global cross-check of `KRN.ENV.MCC.CYL` is not run here).
+//!    - Fixed direction, no start certified: if the SOCP-centred start has exactly two
+//!      contacts (within `1e-9` of its radius) and the circle on their projections as diameter
+//!      contains every point within [`INSIDE_TOL`], return that circle (centre and radius
+//!      recomputed from the two contacts alone; the exact global minimum for the direction;
+//!      `certificate = None`, `local_optimum_only = false`). Otherwise [`FitError::SeqFailed`].
+//!    - Free direction, no start certified: [`FitError::SeqFailed`]. This includes real cases
+//!      (see the spec node): planar bowed axes (all points in one plane through the axis, at
+//!      most 3 contacts where the free certificate needs 5) and points on an exact cylinder
+//!      (every distance equal to rounding, so the active set cannot be told apart).
 //! 6. **Recomputed diameter (REQ-KRN.MZ.LIN.LINE3-002).** From the certified parameters and
 //!    critical points `contacts` (active-set point indices, ascending), recompute the radius
 //!    `r = max_{k in contacts} rho_k(p*)` at the final axis and set `diameter = 2 * r * scale`.
@@ -36,8 +50,9 @@
 //! # Determinism
 //!
 //! D0: single thread, no FMA, no `f64::min`/`max`, `fid_num::red` for all sums/dots/norms,
-//! KNP-1 `fid-clarabel` conic solver, no hash containers, `seed` ignored (`null`). Bit-identical
-//! on x86-64, ARM64 and wasm32.
+//! KNP-1 `fid-clarabel` conic solver, no hash containers, `seed` ignored (`null`). The digest
+//! pins are checked in CI on x86-64 and ARM64; wasm32 bit-identity is expected from the same
+//! rules but not run in CI [unverified].
 
 #![allow(clippy::needless_range_loop)]
 
@@ -113,9 +128,11 @@ pub struct MzLine3Result {
     pub critical_points: Vec<u32>,
     /// Maximum radial excess of any point over `diameter / 2` (metres).
     pub max_violation: f64,
-    /// Active-set KKT certificate (`None` for exact collinear zero-diameter or 2-point fixed-axis SOCP).
+    /// Active-set KKT certificate (`None` for the exact collinear zero-diameter line and the
+    /// fixed-direction two-contact circle).
     pub certificate: Option<Certificate>,
-    /// `true` whenever starts disagreed or a converged start failed certification.
+    /// `true` whenever starts disagreed or a converged start failed certification (multi-start
+    /// agreement only: `false` is not a proof of the global minimum for a free direction).
     pub local_optimum_only: bool,
     /// Sequential iterations taken (diagnostic only; excluded from canonical bytes/digest).
     pub iterations: u32,
@@ -190,6 +207,9 @@ fn fit_mz_line3_inner(
     extra: &MzLine3Params,
 ) -> Result<(MzLine3Result, Normalisation), FitError> {
     let fixed = validate_params(pts, params, extra)?;
+    if pts.len() > u32::MAX as usize {
+        return Err(FitError::TooLarge { n: pts.len(), max: u32::MAX as usize });
+    }
     if fixed.is_none() {
         check_points(Primitive::Line3, pts, &params.thresholds)?;
     } else if pts.is_empty() {
@@ -254,22 +274,13 @@ fn fit_mz_line3_inner(
         ));
     }
 
-    // REQ-KRN.MZ.LIN.LINE3-003: aspect-ratio guard (disc-like clouds rejected).
+    // REQ-KRN.MZ.LIN.LINE3-003: aspect-ratio guard (disc-like clouds rejected). `value` is the
+    // measured aspect `axial_extent / rho_max` (`rho_max` is normal and positive here).
     if dir_free && axial_extent < extra.aspect_min * rho_max {
-        let cond = if axial_extent > 0.0 {
-            let c = rho_max / axial_extent;
-            if c.is_finite() {
-                Some(c)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        return Err(FitError::IllConditioned { cond });
+        return Err(FitError::IllConditionedMeasure { measure: "aspect", value: axial_extent / rho_max });
     }
 
-    // Exact SOCP fixed-axis 2D MEC to place P0 at the exact optimal centre for axis A.
+    // Interior-point SOCP fixed-axis 2D MEC to place P0 near the optimal centre for axis A (start only).
     let (cx, cy, _r_socp) = socp_fixed_axis_mec(centred.xyz(), &fr0)?;
     let p0_shifted = [
         (fr0.p0[0] + cx * fr0.e1[0]) + cy * fr0.e2[0],
@@ -361,44 +372,19 @@ fn fit_mz_line3_inner(
         }
     }
 
-    // Special case: fixed direction with 2 antipodal active points cannot form a 3x3 active set
-    // (expected_active = 3), so fall back to the exact SOCP solution!
+    // Fixed direction only: when no start certifies because the zone has exactly two contacts
+    // (an enclosing circle in the plane normal to the axis set by two antipodal points, so the
+    // active set has 2 rows where the certifier needs 3), the circle on those two projected
+    // points as diameter is the exact minimum enclosing circle if it contains every point (any
+    // enclosing circle contains both points, so its radius is at least half their distance).
+    // The centre and radius are recomputed from the two contacts alone; anything else fails
+    // closed.
     let Some((certified, iterations)) = best else {
+        let cause = first_cause.unwrap_or("solver");
         if !dir_free {
-            let dists = prob.distances(&zero).map_err(cert_err)?;
-            let mut r_sc = 0.0_f64;
-            for &d in &dists {
-                r_sc = f::total_max(r_sc, d)?;
-            }
-            let mut contacts = Vec::new();
-            let mut residuals = alloc(dists.len())?;
-            for (i, &d) in dists.iter().enumerate() {
-                if (r_sc - d).abs() <= 1e-9 * r_sc {
-                    contacts.push(i as u32);
-                }
-                residuals.push(map.inverse_length(d)?);
-            }
-            let (foot, d) = prob.line(&zero).map_err(cert_err)?;
-            let feature = map.inverse_feature(&FittedFeature::Line3 { p: foot, d })?.canonical()?;
-            let diameter = map.inverse_length(2.0 * r_sc)?;
-            let stats = ResidualStats::of(&residuals)?;
-            return Ok((
-                MzLine3Result {
-                    algorithm: id(),
-                    feature,
-                    diameter,
-                    residuals,
-                    stats,
-                    critical_points: contacts,
-                    max_violation: 0.0,
-                    certificate: None,
-                    local_optimum_only: false,
-                    iterations: 0,
-                },
-                map,
-            ));
+            return fit_two_contact_fixed(&prob, &zero, &map, cause).map(|r| (r, map));
         }
-        return Err(FitError::SeqFailed { cause: first_cause.unwrap_or("solver"), starts: starts.len() as u32 });
+        return Err(FitError::SeqFailed { cause, starts: starts.len() as u32 });
     };
 
     let p_cert = certified.params().to_vec();
@@ -456,6 +442,98 @@ fn fit_mz_line3_inner(
         },
         map,
     ))
+}
+
+/// Relative radius tolerance (to the SOCP start radius) for counting a point as a contact of
+/// the fixed-direction two-contact zone.
+const CONTACT_REL: f64 = 1e-9;
+
+/// The fixed-direction zone set by exactly two antipodal contacts (see the call site): finds
+/// the contacts of the SOCP-centred start (within [`CONTACT_REL`] of its radius) and requires
+/// their projections on the plane normal to the axis to take exactly two positions (points
+/// whose projections lie within [`CONTACT_REL`] of the radius of each other, for example two
+/// ends of a planar bow, share a position). The centre is recomputed as the midpoint of the
+/// two positions (first contact of each) and the radius as half their distance, and every
+/// point must lie within [`INSIDE_TOL`] of that circle. Otherwise [`FitError::SeqFailed`]
+/// with the solver's `cause`.
+fn fit_two_contact_fixed(
+    prob: &MzLine3Problem<'_>,
+    zero: &[f64],
+    map: &Normalisation,
+    cause: &'static str,
+) -> Result<MzLine3Result, FitError> {
+    let fail = FitError::SeqFailed { cause, starts: 1 };
+    let fr = prob.fr;
+    let proj = |i: usize| -> Result<[f64; 2], FitError> {
+        let s = prob.q.get(3 * i..3 * i + 3).ok_or(FitError::InvalidParams { field: "contacts" })?;
+        let w = [s[0] - fr.p0[0], s[1] - fr.p0[1], s[2] - fr.p0[2]];
+        Ok([red::dot(&w, &fr.e1)?, red::dot(&w, &fr.e2)?])
+    };
+    let dists = prob.distances(zero).map_err(cert_err)?;
+    let mut r_sc = 0.0_f64;
+    for &d in &dists {
+        r_sc = f::total_max(r_sc, d)?;
+    }
+    let tol = CONTACT_REL * r_sc;
+    let mut contacts: Vec<u32> = Vec::new();
+    let mut pos: [Option<[f64; 2]>; 2] = [None, None];
+    for (i, &d) in dists.iter().enumerate() {
+        if r_sc - d > tol {
+            continue;
+        }
+        let pi = proj(i)?;
+        let near = |q: [f64; 2]| -> Result<bool, FitError> { Ok(red::norm2(&[pi[0] - q[0], pi[1] - q[1]])? <= tol) };
+        match pos {
+            [None, _] => pos[0] = Some(pi),
+            [Some(a), None] => {
+                if !near(a)? {
+                    pos[1] = Some(pi);
+                }
+            }
+            [Some(a), Some(b)] => {
+                if !(near(a)? || near(b)?) {
+                    return Err(fail);
+                }
+            }
+        }
+        contacts.try_reserve(1).map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
+        contacts.push(u32::try_from(i).map_err(|_| FitError::TooLarge { n: dists.len(), max: u32::MAX as usize })?);
+    }
+    let [Some(pi), Some(pj)] = pos else {
+        return Err(fail);
+    };
+    let r = 0.5 * red::norm2(&[pi[0] - pj[0], pi[1] - pj[1]])?;
+    if !(r.is_normal() && r > 0.0) {
+        return Err(fail);
+    }
+    let p = [0.5 * (pi[0] + pj[0]), 0.5 * (pi[1] + pj[1]), r];
+    let dists = prob.distances(&p).map_err(cert_err)?;
+    let mut residuals = alloc(dists.len())?;
+    let mut worst = 0.0_f64;
+    for &d in &dists {
+        worst = f::total_max(worst, map.inverse_length(d - r)?)?;
+        residuals.push(map.inverse_length(d)?);
+    }
+    if f::total_cmp(worst, INSIDE_TOL)? == Ordering::Greater {
+        return Err(fail);
+    }
+    let (foot, d) = prob.line(&p).map_err(cert_err)?;
+    let feature = map.inverse_feature(&FittedFeature::Line3 { p: foot, d })?.canonical()?;
+    let diameter = map.inverse_length(2.0 * r)?;
+    let stats = ResidualStats::of(&residuals)?;
+    Ok(MzLine3Result {
+        algorithm: id(),
+        feature,
+        diameter,
+        residuals,
+        stats,
+        critical_points: contacts,
+        max_violation: worst,
+        certificate: None,
+        // The diameter circle is the exact minimum for the fixed direction (global).
+        local_optimum_only: false,
+        iterations: 0,
+    })
 }
 
 /// Fits a certified minimum-zone 3D line (axis straightness in space).
