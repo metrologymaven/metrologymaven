@@ -52,7 +52,7 @@ Line-element straightness evaluates each surface line element separately as a 2D
 - **Registry command(s):** none (kernel functions used by `GDT.FORM.STRAIGHT.CMD` and `GDT.LOC.ORIENT.ZONE`).
 - **Data structures:** `LineElementSpec { plane_normal, origin, spacing, range, band_half_width, line_direction }`, `LineElements` (cuts one `LineElement { index, points, point_indices }` at a time), `LineElementPayload { value_si, attaining_element, elements, skipped_elements, spec }`.
 - **Algorithm:** signed distances in index order; assignment by integer element index range; projection; 2D frame from plane normal and line direction (orthonormalised in fixed order); per-element form core.
-- **Errors:** `extraction_params_missing{param}`, `extraction_param_invalid{param}`, `non_unit_direction`, `no_line_elements`, and those of the form core: `association_unknown`, `unsupported_step`, `nan_input`, and `fit_refused` with the element's number.
+- **Errors:** `extraction_params_missing{param}`, `extraction_param_invalid{param}`, `non_unit_direction`, `no_line_elements`, and those of the form core: `association_unknown`, `unsupported_step`, `nan_input`, `fit_refused` and `residual_count_mismatch`. A fault in an element comes with its number.
 - **Determinism:** D0.
 - **Performance budget:** 1 M points, 100 elements < 300 ms: not met (see Partial build).
 - **Crate:** `fid-gps` (module `form::straightness::line_elements`).
@@ -81,7 +81,7 @@ The cut, the evaluation of each element and the result are built. Open before th
 - **Limits (maintainer decision, 2026-12-13).** At most 256 elements, with indices up to 1,000,000 either way. A direction is a unit vector to within 1e-9, and `line_direction` is at least 0.06 degrees (a sine of 1e-3) from `plane_normal`. Elements are cut and evaluated one at a time, because wide bands may each hold every point.
 - **Skipped elements are flagged (maintainer decision, 2026-12-13).** A result with a skipped element has the flag `elements_skipped`: the value says nothing about that part of the surface.
 - **A fault in one element ends the evaluation**, with its number. Only too few points is a reason to skip.
-- **Points on the edge of a band.** The distances are computed in `f64`, so for a point within about 1e-16 m of the edge rounding decides. With a band of half the spacing a point midway between two planes can be in both elements or in neither.
+- **Points on the edge of a band.** The distances are computed in `f64`, so rounding decides for a point nearer to the edge than about 1e-16 of its distance from the origin. With a band of half the spacing a point midway between two planes can be in both elements or in neither.
 - **Slope across the band.** Points are projected along the normal of the cutting plane. Where the surface is not perpendicular to that plane, its slope across the band shows as form, so the band should be narrow.
 - Default extraction parameters per callout are DMT content (D-009, D-016); until rows supply them, users or programs must state them explicitly in the characteristic's override.
 
