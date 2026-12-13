@@ -526,7 +526,7 @@ fn by_stage(stages: usize, names: &[&str], digits: impl Fn(usize, usize) -> Stri
     format!(r#"{{"schema":"resolved_table@1",{more}"stages":[{ids}],"rows":[{rows}]}}"#)
 }
 
-/// REQ-007: a value keeps its digits on one line, however long the names next to it are and however narrow
+/// REQ-011: a value keeps its digits on one line, however long the names next to it are and however narrow
 /// the page is, or the table is refused. Nothing touches or leaves the page.
 #[test]
 fn digits_are_never_torn_apart() {
@@ -643,6 +643,16 @@ fn names_that_look_the_same_have_their_id() {
     assert_eq!(lay(&report(&[&[words("w", &plain.replace('\\', "\\\\").replace('"', "\\\""))]])).warnings, []);
 }
 
+/// The wire words of `fid_report::blocks::table::ColumnSource`, which this crate does not depend on.
+fn fid_report_columns() -> Vec<&'static str> {
+    let source = include_str!("../../fid-report/src/blocks/table.rs");
+    let (source, _) = source.split_once("pub fn parse(s: &str) -> Option<ColumnSource>").unwrap();
+    let words = source.lines().filter_map(|l| l.trim().strip_prefix("ColumnSource::")?.split_once(" => \""));
+    let words: Vec<&str> = words.filter_map(|(_, word)| word.strip_suffix("\",")).collect();
+    assert_eq!(words.len(), 16);
+    words
+}
+
 /// A column of the template that the report does not have is named, or the table is refused.
 #[test]
 fn columns_that_are_not_there_are_named() {
@@ -661,6 +671,13 @@ fn columns_that_are_not_there_are_named() {
     let e = of(&["outcome", "count"]).unwrap_err();
     assert_eq!(e.to_string(), "report.unsupported_block{t}: a column that the report does not have");
     assert_eq!(of(&["char_id", "measured"]).unwrap().warnings, []);
+    // The words that a template can have: none is refused, and the ID is shown if it is asked for.
+    for column in fid_report_columns() {
+        let layout = of(&[column]).unwrap();
+        let absent = ["lower_limit", "upper_limit", "type", "evaluation_basis", "source_label", "run", "tag"];
+        assert_eq!(layout.warnings.len(), usize::from(absent.contains(&column)), "{column}");
+        assert_eq!(shown(&layout.pages[0]).contains(&"id0".to_owned()), column == "id", "{column}");
+    }
 }
 
 /// Tables with notes, groups of columns and a heading, at many places of the page: nothing is below the
@@ -733,4 +750,158 @@ fn spaces_have_an_end() {
     let name = format!("A{}B", " ".repeat(20_000));
     let layout = lay(&report(&[&[block("t", "table", &by_stage(1, &[&name], |_, _| "1".into(), ""))]]));
     assert!((2..40).contains(&layout.pages.len()), "{}", layout.pages.len());
+}
+
+/// A row with several lines goes to the next page as a whole, also if its characteristic does not fit on one.
+#[test]
+fn a_row_that_fits_on_a_page_is_not_split() {
+    let words = vec!["word"; 60].join(" ");
+    let missing = format!(r#""uncertainty":{{"kind":"missing","text":"{words}"}}"#);
+    let tall = vec!["tall"; 40].join("\\n");
+    let table = by_stage(1, &[&tall], |_, _| "1".into(), "").replace(r#""uncertainty":null"#, &missing);
+    let report = report(&[&[block("t", "table", &table)]]);
+    let mut seen = 0;
+    for height in (12_000..18_000).step_by(90) {
+        let mut setup = Setup::default();
+        setup.default.height = height;
+        let layout = laid(&report, &setup).unwrap();
+        sound(&layout, &setup.default);
+        let on = layout.pages.iter().map(|p| shown(p).iter().filter(|t| t.starts_with("word")).count());
+        let on: Vec<usize> = on.filter(|n| *n > 0).collect();
+        assert_eq!(on.len(), 1, "{height} {on:?}");
+        seen += 1;
+    }
+    assert!(seen > 60);
+}
+
+/// At every place of the page: a heading is followed by the text it belongs to, the titles of an empty table
+/// fit, and notes are only on the pages of their table.
+#[test]
+fn the_end_of_a_page_is_in_order() {
+    let heading = block("h", "text", r#"{"schema":"resolved_text@1","key":"a.heading","text":"Heading"}"#);
+    let empty = block("e", "table", r#"{"schema":"resolved_table@1","header":["Empty","B"],"rows":[]}"#);
+    let full = block("t", "table", &by_stage(1, &["Bore", "Pin"], |i, _| format!("{i}.5"), ""));
+    for lines in 1..60 {
+        let before = || words("w", &vec!["x"; lines].join("\\n"));
+        for page in &lay(&report(&[&[before(), heading.clone(), words("v", "after")]])).pages {
+            let texts = shown(page);
+            assert_eq!(texts.contains(&"Heading".to_owned()), texts.contains(&"after".to_owned()), "{lines}");
+        }
+        let pages = lay(&report(&[&[before(), empty.clone()]])).pages;
+        assert_eq!(pages.iter().flat_map(shown).filter(|t| t == "Empty").count(), 1);
+        for page in &lay(&report(&[&[before(), full.clone()]])).pages {
+            let texts = shown(page);
+            assert_eq!(texts.iter().any(|t| t.starts_with("[a]")), texts.contains(&"Result".to_owned()), "{lines}");
+        }
+    }
+}
+
+/// REQ-011 for a table of rows: next to long texts a value keeps its digits on one line.
+#[test]
+fn values_of_plain_tables_are_never_torn_apart() {
+    let text = |n: usize| format!(r#"{{"kind":"text","text":"{}"}}"#, "N".repeat(n));
+    let number = |v: &str| format!(r#"{{"kind":"value","value":{}}}"#, value(v, "mm", &[], &[]));
+    for length in [1, 100, 1_000] {
+        for (columns, width) in [(2, 8_500), (4, 10_000), (4, 21_000)] {
+            let cells: Vec<String> =
+                (0..columns).flat_map(|c| [text(length), number(&format!("-123456789.12345{c}"))]).collect();
+            let titles: Vec<String> = (0..2 * columns).map(|c| format!("\"T{c}\"")).collect();
+            let (titles, cells) = (titles.join(","), cells.join(","));
+            let payload = format!(r#"{{"schema":"resolved_table@1","header":[{titles}],"rows":[[{cells}]]}}"#);
+            let mut setup = Setup::default();
+            setup.default.width = width;
+            let layout = laid(&report(&[&[block("t", "table", &payload)]]), &setup).unwrap();
+            sound(&layout, &setup.default);
+            let texts: Vec<String> = layout.pages.iter().flat_map(shown).collect();
+            for c in 0..columns {
+                // The unit may be on the next line.
+                let digits = format!("-123456789.12345{c}");
+                assert!(texts.iter().any(|t| t.split(' ').next() == Some(&digits)), "{length} {width} {texts:?}");
+            }
+        }
+    }
+}
+
+/// The room for a footer is that of the widest page number, so the body never runs into it.
+#[test]
+fn wide_page_numbers_have_room() {
+    let many = words("w", &vec!["x"; 600].join("\\n"));
+    let mut heights = std::collections::BTreeSet::new();
+    for length in 110..150 {
+        let literal = format!(r#"{{"kind":"literal","text":"{}"}}"#, "n".repeat(length));
+        let runs = format!(
+            r#"{literal},{{"kind":"page_placeholder","field":"page_number"}},{{"kind":"literal","text":"/"}},{{"kind":"page_placeholder","field":"page_count"}}"#
+        );
+        let footer = block("f", "footer", &format!(r#"{{"schema":"resolved_text@1","runs":[{runs}]}}"#));
+        let layout = lay(&report(&[&[footer, many.clone()]]));
+        assert!(layout.pages.len() > 9);
+        for page in &layout.pages {
+            heights.insert(page.boxes.iter().find(|b| b.block == "f").unwrap().rect.height);
+        }
+    }
+    assert_eq!(heights.len(), 2, "{heights:?}");
+}
+
+/// A heading stays with a table whose first row or first characteristic is higher than what is left of a page,
+/// or than a page.
+#[test]
+fn a_heading_stays_with_a_table_of_tall_rows() {
+    let heading = block("h", "text", r#"{"schema":"resolved_text@1","key":"a.heading","text":"Heading"}"#);
+    for height in [2, 30, 64, 66, 68, 70, 150] {
+        let tall = vec!["tall"; height].join("\\n");
+        let plain =
+            format!(r#"{{"schema":"resolved_table@1","header":["T"],"rows":[[{{"kind":"text","text":"{tall}"}}]]}}"#);
+        for (table, first) in [(plain, "T"), (by_stage(1, &[&tall], |_, _| "1".into(), ""), "Characteristic")] {
+            for lines in 0..60 {
+                let before = words("w", &vec!["x"; lines + 1].join("\\n"));
+                let layout = lay(&report(&[&[before, heading.clone(), block("t", "table", &table)]]));
+                for page in &layout.pages {
+                    let texts = shown(page);
+                    if let Some(at) = texts.iter().position(|t| t == "Heading") {
+                        assert!(texts[at..].iter().any(|t| t == first), "{height} {lines}");
+                        assert!(texts[at..].iter().any(|t| t == "tall"), "{height} {lines}");
+                    }
+                }
+                let count = layout.pages.iter().flat_map(shown).filter(|t| t == "tall").count();
+                assert!(count >= height, "{height} {lines} {count}");
+            }
+        }
+    }
+}
+
+/// Titles and notes that come again on every page count as well: a small file cannot ask for endless text.
+#[test]
+fn repeated_text_has_an_end() {
+    let mut setup = Setup::default();
+    (setup.default.width, setup.default.height) = (84_100, 118_900);
+    let title = "n".repeat(120_000);
+    let cell = format!(r#"[{{"kind":"text","text":"{}"}}]"#, vec!["x"; 60].join("\\n"));
+    let rows = vec![cell; 1_000].join(",");
+    let table = format!(r#"{{"schema":"resolved_table@1","header":["{title}"],"rows":[{rows}]}}"#);
+    let e = laid(&report(&[&[block("t", "table", &table)]]), &setup).unwrap_err();
+    assert_eq!(e.to_string(), "report.unsupported_block{t}: more text than a report may have");
+}
+
+/// A row that is higher than a page starts where there is room for a line of it, and the rows after it are not
+/// torn apart.
+#[test]
+fn a_row_higher_than_a_page_starts_at_once() {
+    let heading = block("h", "text", r#"{"schema":"resolved_text@1","key":"a.heading","text":"Heading"}"#);
+    let row = |word: &str, n: usize| format!(r#"[{{"kind":"text","text":"{}"}}]"#, vec![word; n].join("\\n"));
+    for before in 1..60 {
+        for tall in [70, 80, 90, 100] {
+            let rows = format!("{},{}", row("tall", tall), row("next", 20));
+            let table = format!(r#"{{"schema":"resolved_table@1","header":["T"],"rows":[{rows}]}}"#);
+            let table = block("t", "table", &table);
+            let words = words("w", &vec!["x"; before].join("\\n"));
+            for blocks in [vec![words.clone(), table.clone()], vec![words, heading.clone(), table]] {
+                let layout = lay(&report(&[&blocks]));
+                let on = |word: &str| -> Vec<usize> {
+                    layout.pages.iter().map(|p| shown(p).iter().filter(|t| *t == word).count()).collect()
+                };
+                assert!(on("tall")[0] > 0 || before > 45, "{before} {:?}", on("tall"));
+                assert_eq!(on("next").iter().filter(|n| **n > 0).count(), 1, "{before} {:?}", on("next"));
+            }
+        }
+    }
 }
