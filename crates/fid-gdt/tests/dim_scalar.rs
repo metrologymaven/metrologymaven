@@ -278,6 +278,10 @@ fn event_of(ev: &Evaluated) -> CValue {
     fid_canon::parse(&ev.event().unwrap().to_canonical_bytes().unwrap()).unwrap()
 }
 
+/// Command line, then the value, unit, basis, measurand and algorithm of its record, and the names
+/// of its input and of that input's source.
+type Expected<'a> = (&'a str, f64, &'a str, EvaluationBasis, &'a str, &'a str, &'a str, &'a str);
+
 /// What is committed, not only what is printed: value, unit, basis, measurand, algorithm and
 /// inputs of the record, and the same values in the event.
 #[test]
@@ -293,7 +297,7 @@ fn the_record_and_the_event_hold_what_was_evaluated() {
         )
         .unwrap();
     let min = "eval-minmax --char ch-a --values by-feature --stat min --unit deg";
-    let rows: [(&str, f64, &str, EvaluationBasis, &str, &str, &str, &str); 5] = [
+    let rows: [Expected; 5] = [
         (
             CYL,
             0.04,
