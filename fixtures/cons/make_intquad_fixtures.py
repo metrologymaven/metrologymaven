@@ -25,6 +25,57 @@ SEED = 2026112304
 N_CASES = 500
 
 
+# sin, cos and tan are computed in Decimal at 60 digits and rounded once to binary64, never with
+# the platform libm, whose last bit differs between C libraries. The rest of the case
+# construction is IEEE binary64, which is the same everywhere.
+def _machin_pi() -> Decimal:
+    def atan_inv(k: int) -> Decimal:
+        x = Decimal(1) / k
+        x2 = x * x
+        term, total, n = x, x, 1
+        while True:
+            term = -term * x2
+            n += 2
+            t = term / n
+            if abs(t) < Decimal(10) ** -65:
+                return total
+            total += t
+
+    return 16 * atan_inv(5) - 4 * atan_inv(239)
+
+
+_PI = _machin_pi()
+
+
+def dec_sin_cos(t: float) -> tuple[Decimal, Decimal]:
+    d = Decimal(t)
+    two_pi = 2 * _PI
+    d = d - two_pi * (d / two_pi).to_integral_value()
+    s, c, term, k = Decimal(0), Decimal(0), Decimal(1), 0
+    while True:
+        if k % 2 == 0:
+            c += term if k % 4 == 0 else -term
+        else:
+            s += term if k % 4 == 1 else -term
+        k += 1
+        term = term * d / k
+        if abs(term) < Decimal(10) ** -65:
+            return s, c
+
+
+def cr_sin(t: float) -> float:
+    return float(dec_sin_cos(t)[0])
+
+
+def cr_cos(t: float) -> float:
+    return float(dec_sin_cos(t)[1])
+
+
+def cr_tan(t: float) -> float:
+    s, c = dec_sin_cos(t)
+    return float(s / c)
+
+
 def dot(a, b):
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
@@ -139,7 +190,7 @@ def gen_line_sphere(rng: random.Random) -> str:
         e1, e2 = ortho_basis(u)
         h = rng.uniform(0.0, 0.7 * r)
         ang = rng.uniform(0.0, 2.0 * math.pi)
-        offset = add(scale(e1, h * math.cos(ang)), scale(e2, h * math.sin(ang)))
+        offset = add(scale(e1, h * cr_cos(ang)), scale(e2, h * cr_sin(ang)))
         pl = add(add(c, offset), scale(u, rng.uniform(-4.0, 4.0)))
 
         dpl, du, dc, dr = to_dec3(pl), dec_unit(to_dec3(u)), to_dec3(c), Decimal(r)
@@ -167,7 +218,7 @@ def gen_line_cylinder(rng: random.Random) -> str:
         e1, e2 = ortho_basis(dc)
         h = rng.uniform(0.0, 0.7 * r)
         ang = rng.uniform(0.0, 2.0 * math.pi)
-        pt_on = add(add(pc, scale(dc, rng.uniform(-3.0, 3.0))), add(scale(e1, h * math.cos(ang)), scale(e2, h * math.sin(ang))))
+        pt_on = add(add(pc, scale(dc, rng.uniform(-3.0, 3.0))), add(scale(e1, h * cr_cos(ang)), scale(e2, h * cr_sin(ang))))
         pl = add(pt_on, scale(dl, rng.uniform(-4.0, 4.0)))
 
         dpl, dul = to_dec3(pl), dec_unit(to_dec3(dl))
@@ -194,19 +245,19 @@ def gen_line_cone(rng: random.Random) -> str:
         alpha = rng.uniform(0.25, 1.0)
         e1, e2 = ortho_basis(dc)
         z = rng.uniform(0.5, 4.0)
-        rad = z * math.tan(alpha)
+        rad = z * cr_tan(alpha)
         ang1 = rng.uniform(0.0, 2.0 * math.pi)
         ang2 = ang1 + rng.uniform(0.8, 2.3)
         z2 = z * rng.uniform(0.7, 1.3)
-        rad2 = z2 * math.tan(alpha)
-        q1 = add(add(apex, scale(dc, z)), add(scale(e1, rad * math.cos(ang1)), scale(e2, rad * math.sin(ang1))))
-        q2 = add(add(apex, scale(dc, z2)), add(scale(e1, rad2 * math.cos(ang2)), scale(e2, rad2 * math.sin(ang2))))
+        rad2 = z2 * cr_tan(alpha)
+        q1 = add(add(apex, scale(dc, z)), add(scale(e1, rad * cr_cos(ang1)), scale(e2, rad * cr_sin(ang1))))
+        q2 = add(add(apex, scale(dc, z2)), add(scale(e1, rad2 * cr_cos(ang2)), scale(e2, rad2 * cr_sin(ang2))))
         dl = canon(sub(q2, q1))
         pl = add(q1, scale(dl, rng.uniform(-2.0, 2.0)))
 
         dpl, dul = to_dec3(pl), dec_unit(to_dec3(dl))
         da, duc = to_dec3(apex), dec_unit(to_dec3(dc))
-        # High-precision cos(alpha) using math.cos on Decimal via Taylor series
+        # cos(alpha) in Decimal, by its Taylor series
         ax = Decimal(alpha)
         # Compute cos(ax) to 50 digits via Taylor series
         cos_a = Decimal(1)
@@ -285,8 +336,8 @@ def gen_plane_cone(rng: random.Random) -> str:
         phi = rng.uniform(0.15, math.pi * 0.5 - alpha - 0.15)
         e1, e2 = ortho_basis(dc)
         az = rng.uniform(0.0, 2.0 * math.pi)
-        tang = add(scale(e1, math.cos(az)), scale(e2, math.sin(az)))
-        up_pos = unit(add(scale(dc, math.cos(phi)), scale(tang, math.sin(phi))))
+        tang = add(scale(e1, cr_cos(az)), scale(e2, cr_sin(az)))
+        up_pos = unit(add(scale(dc, cr_cos(phi)), scale(tang, cr_sin(phi))))
         np_ = canon(up_pos)
         h = rng.uniform(0.5, 4.0)
         pe1, pe2 = ortho_basis(up_pos)
@@ -328,7 +379,7 @@ def gen_circle_circle(rng: random.Random) -> str:
         r2 = rng.uniform(0.2, 3.0)
         d = rng.uniform(abs(r1 - r2) + 0.05, r1 + r2 - 0.05)
         ang = rng.uniform(0.0, 2.0 * math.pi)
-        dir_vec = add(scale(e1, math.cos(ang)), scale(e2, math.sin(ang)))
+        dir_vec = add(scale(e1, cr_cos(ang)), scale(e2, cr_sin(ang)))
         c2 = add(c1, scale(dir_vec, d))
 
         dc1, dn, dr1, dc2, dr2 = to_dec3(c1), dec_canon(to_dec3(n)), Decimal(r1), to_dec3(c2), Decimal(r2)
@@ -390,7 +441,7 @@ def main() -> int:
         return 0
     HERE.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
-        (HERE / name).write_text(content, encoding="utf-8")
+        (HERE / name).write_text(content, encoding="utf-8", newline="\n")
     print(f"wrote {len(files)} fixture files to {HERE}")
     return 0
 
