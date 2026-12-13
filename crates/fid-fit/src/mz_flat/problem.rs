@@ -575,7 +575,7 @@ impl MzPlaneProblem {
             for y in 0..g.len() {
                 let e = [g[y][0] - g[x][0], g[y][1] - g[x][1]];
                 let len = fid_num::red::norm2(&e)?;
-                if x == y || !(len > 0.0) {
+                if x == y || len.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
                     continue;
                 }
                 let mut is_edge = true;
