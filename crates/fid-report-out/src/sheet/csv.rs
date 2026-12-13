@@ -9,16 +9,16 @@
 
 use crate::meta::{ExportMeta, RendererVersion};
 use crate::sheet::cell::{is_invisible, starts_formula, tables, Cell, SheetError, SheetTable};
+use crate::sheet::{event, SheetExportError};
 use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::env::export::MAX_PREPARED_AGE;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
 use fid_types::Digest;
-use std::fmt;
 use std::time::Instant;
 
-/// The command whose event [`event`] is.
+/// The command of this export.
 pub const EXPORT_CSV: &str = "report.export_csv@1";
 /// Most tables of one export. Each keeps a handle of the folder open until its file is in place.
 pub const MAX_TABLES: usize = 200;
@@ -38,57 +38,8 @@ pub struct CsvRequest<'a> {
     pub si: bool,
 }
 
-/// Errors of the CSV export. [`CsvError::code`] is stable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CsvError {
-    Sheet(SheetError),
-    Export(ExportError),
-    /// Some files are in place, and the next could not be moved there.
-    Partial {
-        placed: Vec<ExportName>,
-        cause: ExportError,
-    },
-}
-
-impl CsvError {
-    pub const fn code(&self) -> &'static str {
-        match self {
-            CsvError::Sheet(e) => e.code(),
-            CsvError::Export(e) => e.code(),
-            CsvError::Partial { .. } => "report.export_partial",
-        }
-    }
-}
-
-impl fmt::Display for CsvError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CsvError::Sheet(e) => e.fmt(f),
-            CsvError::Export(e) => e.fmt(f),
-            CsvError::Partial { placed, cause } => {
-                let placed: Vec<&str> = placed.iter().map(ExportName::as_str).collect();
-                write!(f, "{}{{{cause}; in place: {}}}", self.code(), placed.join(", "))
-            }
-        }
-    }
-}
-
-impl std::error::Error for CsvError {}
-
-impl From<SheetError> for CsvError {
-    fn from(e: SheetError) -> Self {
-        CsvError::Sheet(e)
-    }
-}
-
-impl From<ExportError> for CsvError {
-    fn from(e: ExportError) -> Self {
-        CsvError::Export(e)
-    }
-}
-
 /// The files of an export with their names: the tables, then the metadata record.
-pub fn files(report: &ResolvedReport, base: &str, si: bool) -> Result<Vec<(String, Vec<u8>)>, CsvError> {
+pub fn files(report: &ResolvedReport, base: &str, si: bool) -> Result<Vec<(String, Vec<u8>)>, SheetExportError> {
     let base = ExportName::parse(base)?;
     let base = base.as_str();
     let tables = tables(report, si)?;
@@ -164,7 +115,7 @@ pub fn check(
     request: &CsvRequest<'_>,
     sink: &ExportSink<'_>,
     principal: Principal,
-) -> Result<Vec<ExportReceipt>, CsvError> {
+) -> Result<Vec<ExportReceipt>, SheetExportError> {
     files(request.report, request.base, request.si)?
         .iter()
         .map(|(name, bytes)| Ok(sink.check(principal, request.root, name, bytes, request.overwrite)?))
@@ -172,7 +123,11 @@ pub fn check(
 }
 
 /// Writes all files under temporary names. Dropping the result removes them.
-pub fn prepare(request: &CsvRequest<'_>, sink: &ExportSink<'_>, principal: Principal) -> Result<PreparedCsv, CsvError> {
+pub fn prepare(
+    request: &CsvRequest<'_>,
+    sink: &ExportSink<'_>,
+    principal: Principal,
+) -> Result<PreparedCsv, SheetExportError> {
     let files = files(request.report, request.base, request.si)?
         .iter()
         .map(|(name, bytes)| sink.prepare(principal, request.root, name, bytes, request.overwrite))
@@ -196,14 +151,14 @@ impl PreparedCsv {
 
     /// The one journal event of the export.
     pub fn event(&self) -> CValue {
-        event(&self.report, self.overwrite, &self.receipts())
+        event(EXPORT_CSV, &self.report, self.overwrite, &self.receipts())
     }
 
     /// Moves the files to their names, the metadata record last. A move can fail although [`prepare`] did
     /// not, for example if another program has the older file open. The files moved before it then stay:
     /// they are complete, and with `overwrite` the older ones are gone. Nothing is moved later than
     /// [`MAX_PREPARED_AGE`] after the preparation, because a clean-up may have removed the files.
-    pub fn place(self) -> Result<Vec<ExportReceipt>, CsvError> {
+    pub fn place(self) -> Result<Vec<ExportReceipt>, SheetExportError> {
         if self.prepared.elapsed() > MAX_PREPARED_AGE {
             return Err(ExportError::Io { kind: "prepared_expired" }.into());
         }
@@ -213,23 +168,15 @@ impl PreparedCsv {
                 Ok(receipt) => placed.push(receipt),
                 Err(cause) if placed.is_empty() => return Err(cause.into()),
                 Err(cause) => {
-                    return Err(CsvError::Partial { placed: placed.into_iter().map(|r| r.name).collect(), cause })
+                    return Err(SheetExportError::Partial {
+                        placed: placed.into_iter().map(|r| r.name).collect(),
+                        cause,
+                    })
                 }
             }
         }
         Ok(placed)
     }
-}
-
-/// The journal event of an export of the report `report` with these files.
-pub fn event(report: &Digest, overwrite: bool, files: &[ExportReceipt]) -> CValue {
-    let members = [
-        ("files", CValue::Arr(files.iter().map(ExportReceipt::to_value).collect())),
-        ("overwrite", CValue::Bool(overwrite)),
-        ("report", CValue::Str(report.as_str().to_owned())),
-        ("type", CValue::Str(EXPORT_CSV.to_owned())),
-    ];
-    CValue::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 #[cfg(test)]
