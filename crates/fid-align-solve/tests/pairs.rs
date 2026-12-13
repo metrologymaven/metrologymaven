@@ -361,3 +361,113 @@ fn large_turns_about_y_are_refused_or_rewritten_never_clamped() {
     assert!(fit(135.0, 0b000100).unwrap() < 1e-14);
     assert_eq!(fit(135.0, 0b101000), Err("lock_parameterisation_singular"));
 }
+
+const ONE_ROTATION: [u8; 3] = [0b001000, 0b010000, 0b100000];
+
+/// Third review of #771: with only one rotation locked, the two minima of a thin part can share
+/// one low point of the search grid. These two were answered 33 mm and 27 mm off.
+#[test]
+fn thin_parts_reach_the_global_minimum_with_one_rotation_locked() {
+    let ry = (
+        [[-0.37, 0.045, -0.033], [0.072, -0.022, -0.008], [0.429, -0.012, 0.007]],
+        [[-0.195925, 0.318788, 0.001221], [0.040498, -0.061028, 0.019172], [0.180368, -0.389487, 0.001149]],
+    );
+    let rz = (
+        [[0.468, -0.01, -0.022], [0.127, 0.016, 0.005], [-0.494, -0.022, 0.024], [0.309, -0.009, -0.008]],
+        [
+            [0.15852, -0.015995, -0.440708],
+            [0.047671, 0.016763, -0.117714],
+            [-0.157812, -0.014022, 0.469036],
+            [0.1111, -0.010946, -0.28838],
+        ],
+    );
+    let solve = |m: &[[f64; 3]], q: &[[f64; 3]], mask: u8| {
+        point_pairs_rigid(m, q, None, Some(&constraints(mask, m.len(), &Rigid::IDENTITY)))
+    };
+    assert!(solve(&ry.0, &ry.1, 0b010000).unwrap().max_len_m <= 1e-6);
+    assert!(solve(&rz.0, &rz.1, 0b100000).unwrap().max_len_m <= 1e-6);
+
+    // Random thin parts of 1 m, exact up to the rounding of the reference to 1 um.
+    let mut seed = 0x771_u64;
+    let mut next = |scale: f64| {
+        seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        scale * ((seed >> 33) as f64 / (1_u64 << 30) as f64 - 1.0)
+    };
+    for k in 0..600 {
+        let mask = ONE_ROTATION[k % 3];
+        let width = [0.01, 0.025, 0.05][k / 3 % 3];
+        let m: Vec<[f64; 3]> = (0..4).map(|_| [next(0.5), next(width), next(width)]).collect();
+        let mut x = [next(3.1), next(1.3), next(3.1)];
+        x[k % 3] = 0.0;
+        let q: Vec<[f64; 3]> =
+            m.iter().map(|p| apply(&zyx(x), &[0.0; 3], p).map(|v| (v * 1e6).round() / 1e6)).collect();
+        match solve(&m, &q, mask) {
+            Ok(s) => assert!(s.max_len_m <= 2e-5, "{k}: {:e} for {x:?}", s.max_len_m),
+            Err(e) => panic!("{k}: {e} for {x:?}"),
+        }
+    }
+}
+
+/// Two separate rotations that fit equally well are refused even though each is a proper minimum:
+/// the reference is turned a quarter about the locked x axis, so no turn and half a turn are
+/// equally wrong.
+#[test]
+fn two_separate_rotations_that_fit_equally_well_are_refused() {
+    let m = [[3.0, 0.0, 0.0], [-3.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, -2.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    let q = m.map(|p| [p[0], -p[2], p[1]]);
+    let locks = constraints(0b001000, m.len(), &Rigid::IDENTITY);
+    assert_eq!(point_pairs_rigid(&m, &q, None, Some(&locks)), Err(PairsError::AmbiguousRotation));
+}
+
+/// REQ-007's limit is one rule: curvature 1e-3 of an exact fit's, with and without locks.
+#[test]
+fn the_ambiguity_limit_is_the_same_with_and_without_locks() {
+    let locked = [0b000001, 0b000111].map(|mask| constraints(mask, 6, &Rigid::IDENTITY));
+    for (gap, unique) in [(0.95e-3, false), (1.05e-3, true)] {
+        // Mirrored in z. The curvature about x is (1 - c^2) / (1 + c^2) of an exact fit's.
+        let c = ((1.0 - gap) / (1.0_f64 + gap)).sqrt();
+        let m = [[2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, c], [0.0, 0.0, -c]];
+        let q = m.map(|p| [p[0], p[1], -p[2]]);
+        for locks in [None, Some(&locked[0]), Some(&locked[1])] {
+            let got = point_pairs_rigid(&m, &q, None, locks);
+            match unique {
+                true => assert!(got.is_ok(), "{gap}: {got:?}"),
+                false => assert_eq!(got, Err(PairsError::AmbiguousRotation), "{gap}"),
+            }
+        }
+    }
+}
+
+/// REQ-002: a 1 mm part 3 km away with a locked translation is beyond what the search resolves. It
+/// is refused, never answered with a descent that did not finish.
+#[test]
+fn a_search_that_does_not_finish_is_refused() {
+    let m = [
+        [2681.342036668304, 699.5579549452838, -1149.3566978267206],
+        [2681.3428675643854, 699.5579477230328, -1149.3573503495877],
+        [2681.342407132997, 699.5572827446148, -1149.3579956263397],
+    ];
+    let q = [
+        [-859.4448115158816, 965.0593903407275, 2628.2042178845268],
+        [-859.4447445112453, 965.0597343571063, 2628.205214573877],
+        [-859.4437108114547, 965.0597621085069, 2628.2051789361185],
+    ];
+    let locks = constraints(0b000001, 3, &Rigid::IDENTITY);
+    assert_eq!(point_pairs_rigid(&m, &q, None, Some(&locks)), Err(PairsError::NotConverged));
+}
+
+/// A part whose mean lies on a locked axis: the valley is a fourth-order one there, and descents
+/// used to creep along it until they were refused.
+#[test]
+fn parts_on_a_locked_axis_are_fitted() {
+    let m = [
+        [1.1329930779058164, -0.4471595846892487, 11.578660769920381],
+        [-1.3125831885552315, 0.5163824651717621, 8.177503704627432],
+        [-0.6653546098883577, 0.2644364928594928, 9.071343663970474],
+    ];
+    // A half turn about x and a quarter turn about z, then a shift along the free x axis.
+    let q = m.map(|p| [p[1] - 48.11984043106103, p[0], -p[2]]);
+    let locks = constraints(0b010110, 3, &Rigid::IDENTITY);
+    let s = point_pairs_rigid(&m, &q, None, Some(&locks)).unwrap();
+    assert!(s.max_len_m <= 1e-12, "{:e}", s.max_len_m);
+}

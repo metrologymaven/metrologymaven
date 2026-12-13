@@ -24,10 +24,9 @@ pub const PAIRS_ALGORITHM_ID: &str = "align.xfm.pairs@1.0.0";
 /// Minimum ratio `sigma_2 / sigma_1` of the weighted centred points, measured or reference,
 /// before refusing with `collinear_pairs` (`REQ-004`).
 pub const COLLINEAR_RATIO_MIN: f64 = 1e-4;
-/// Smallest relative gap `(sigma_2 + det * sigma_3) / sigma_2` of the cross-covariance before
-/// refusing with `ambiguous_rotation` (`REQ-007`). With locks, the smallest curvature at the
-/// minimum relative to that of an exact fit. Only a mirrored, nearly symmetric set comes below
-/// it.
+/// Smallest curvature at the minimum, in any direction and relative to that of an exact fit,
+/// before refusing with `ambiguous_rotation` (`REQ-007`). Only a mirrored, nearly symmetric set
+/// comes below it.
 pub const AMBIGUOUS_GAP_MIN: f64 = 1e-3;
 /// Maximum Newton iterations per start in the locked case (`REQ-002`).
 pub const MAX_LOCKED_ITERS: usize = 100;
@@ -280,13 +279,14 @@ fn solve_unconstrained(
     let ut = transpose(&u);
     let r_raw = mat_mul(&v, &ut);
     let sign = if det3(&r_raw).total_cmp(&0.0) == Ordering::Less { -1.0 } else { 1.0 };
-    // The rotation is unique only if sigma_2 + sign * sigma_3 > 0. Rounding leaves about 1e-16 of
+    // The rotation is unique only if sigma_2 + sign * sigma_3 > 0; `refine` applies the limit
+    // `AMBIGUOUS_GAP_MIN`. Rounding leaves about 1e-16 of
     // sigma_1 in a vanishing sigma_2, which is far below what the collinearity check lets through.
     let (s1, s2, s3) = match dec.sigma() {
         [s1, s2, s3] => (*s1, *s2, *s3),
         _ => return Err(PairsError::SolveFailed("h_sigma")),
     };
-    if s2 <= 1e-14 * s1 || s2 + sign * s3 <= AMBIGUOUS_GAP_MIN * s2 {
+    if s2 <= 1e-14 * s1 || s2 + sign * s3 <= 0.0 {
         return Err(PairsError::AmbiguousRotation);
     }
     let v_adj =
@@ -298,7 +298,8 @@ fn solve_unconstrained(
     Rigid::new(r, t).map_err(|_| PairsError::SolveFailed("non_rigid_svd"))
 }
 
-/// Newton steps on the rotation, with the gradient summed over the residuals.
+/// Newton steps on the rotation, with the gradient summed over the residuals. Refuses a minimum
+/// that is too flat (`AMBIGUOUS_GAP_MIN`).
 fn refine(
     mut r: Matrix3,
     measured: &[[f64; 3]],
@@ -311,6 +312,8 @@ fn refine(
     let mut last = f64::INFINITY;
     for _ in 0..6 {
         let mut s = [[0.0_f64; 3]; 3];
+        // The same sum for an exact fit, where every `q` is `u`.
+        let mut exact = [[0.0_f64; 3]; 3];
         let mut g = [0.0_f64; 3];
         for i in 0..measured.len() {
             if w_vec[i] <= 0.0 {
@@ -328,14 +331,21 @@ fn refine(
                     *x += wn * (qa * ub);
                 }
             }
-        }
-        // Curvature of the objective: trace(S) I - sym(S).
-        let tr = (s[0][0] + s[1][1]) + s[2][2];
-        let mut h = [[0.0_f64; 3]; 3];
-        for a in 0..3 {
-            for b in 0..3 {
-                h[a][b] = if a == b { tr - s[a][a] } else { -0.5 * (s[a][b] + s[b][a]) };
+            for (row, ua) in exact.iter_mut().zip(u) {
+                for (x, ub) in row.iter_mut().zip(u) {
+                    *x += wn * (ua * ub);
+                }
             }
+        }
+        let h = curvature(&s);
+        let mut margin = h;
+        for (row, e) in margin.iter_mut().zip(curvature(&exact)) {
+            for (x, y) in row.iter_mut().zip(e) {
+                *x -= AMBIGUOUS_GAP_MIN * y;
+            }
+        }
+        if solve_spd(&margin, &g, 3, 0.0)?.is_none() {
+            return Err(PairsError::AmbiguousRotation);
         }
         let Some(w) = solve_spd(&h, &g, 3, 0.0)? else {
             return Err(PairsError::AmbiguousRotation);
@@ -350,8 +360,20 @@ fn refine(
     Ok(r)
 }
 
+/// Curvature of the objective from the sum `s` of `q u^T`: `trace(s) I - sym(s)`.
+fn curvature(s: &Matrix3) -> Matrix3 {
+    let tr = (s[0][0] + s[1][1]) + s[2][2];
+    let mut h = [[0.0_f64; 3]; 3];
+    for a in 0..3 {
+        for b in 0..3 {
+            h[a][b] = if a == b { tr - s[a][a] } else { -0.5 * (s[a][b] + s[b][a]) };
+        }
+    }
+    h
+}
+
 /// The rotation of the quaternion `(1, w / 2)`, which is `exp(w)` up to third order.
-fn small_rotation(w: [f64; 3]) -> Matrix3 {
+pub(crate) fn small_rotation(w: [f64; 3]) -> Matrix3 {
     let h = scale(w, 0.5);
     let n = 2.0 / (1.0 + dot(h, h));
     let [x, y, z] = h;
