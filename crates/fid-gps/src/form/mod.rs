@@ -7,8 +7,10 @@
 //!
 //! - [`flat`] (`GDT.FORM.FLAT`): flatness.
 //! - [`round`] (`GDT.FORM.ROUND`): roundness of cross-sections.
+//! - [`cyl`] (`GDT.FORM.CYL`): cylindricity.
 //! - [`straightness`] (`GDT.FORM.STRAIGHT`): straightness of line elements.
 
+pub mod cyl;
 pub mod flat;
 pub mod round;
 mod steps;
@@ -19,7 +21,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
-use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_flat, vor};
+use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_cyl, mz_flat, vor};
 use fid_num::f as numf;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,14 +51,14 @@ impl FormElement {
     }
 
     /// Geometric minimum point count when the resolved row does not supply an explicit
-    /// `min_points` parameter.
+    /// `min_points` parameter: one more than the points that always lie on one such element.
     pub const fn geometric_min_points(self) -> usize {
         match self {
             FormElement::Plane => 4,
             FormElement::Line2d => 3,
             FormElement::Line3d => 3,
             FormElement::Circle2d => 4,
-            FormElement::Cylinder => 5,
+            FormElement::Cylinder => 6,
         }
     }
 }
@@ -410,14 +412,25 @@ fn classify_alg(alg: &str) -> Result<FormAssociation, FormError> {
     }
 }
 
+fn of_mz_cylinder(mz: mz_cyl::MzCylinder) -> FitOutcome {
+    FitOutcome {
+        reference: mz.feature,
+        signed_residuals: mz.residuals,
+        active_zone_width: Some(mz.width),
+        algorithm_id: mz.algorithm.to_string(),
+        local_optimum_only: mz.local_optimum_only,
+    }
+}
+
 /// Real KRN [`FitProvider`] backed by `fid-fit` (`KRN.LSQ.LIN`, `KRN.LSQ.RND`, `KRN.LSQ.AXIS.CYL`,
-/// `KRN.MZ.LIN.FLAT` for `Plane` and `Line2d`, and `KRN.MZ.VOR` for `Circle2d`).
+/// `KRN.MZ.LIN.FLAT` for `Plane` and `Line2d`, `KRN.MZ.VOR` for `Circle2d` and `KRN.MZ.RND.CYL` for
+/// `Cylinder`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KrnFitProvider;
 
 impl FitProvider for KrnFitProvider {
     fn mz_available(&self, element: FormElement) -> bool {
-        matches!(element, FormElement::Plane | FormElement::Line2d | FormElement::Circle2d)
+        matches!(element, FormElement::Plane | FormElement::Line2d | FormElement::Circle2d | FormElement::Cylinder)
     }
 
     fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
@@ -447,6 +460,11 @@ impl FitProvider for KrnFitProvider {
                     algorithm_id: vor::ALGORITHM_ID.to_owned(),
                     local_optimum_only: false,
                 })
+            }
+            FormElement::Cylinder => {
+                mz_cyl::fit_mz_cylinder(&view, &FitParams::new(Method::MinimumZone), Some(0), None)
+                    .map(of_mz_cylinder)
+                    .map_err(|e| FormError::FitRefused { code: e.code() })
             }
             _ => Err(FormError::FitRefused { code: "mz_unavailable" }),
         }
@@ -596,5 +614,28 @@ fn canonical_zero(v: f64) -> f64 {
         0.0
     } else {
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// The kernel's fit proves nearly every small part, so its flag is set here.
+    #[test]
+    fn the_flag_of_the_cylinder_fit_is_kept() {
+        let mut p = Vec::new();
+        for i in 0..24 {
+            let t = f64::from(i % 8) * core::f64::consts::TAU / 8.0;
+            let r = 0.01 + 1e-5 * f64::from(i * 7 % 5);
+            p.extend([r * t.cos(), r * t.sin(), 0.01 * f64::from(i / 8)]);
+        }
+        let view = PointsView::new(&p, None).unwrap();
+        let mut mz = mz_cyl::fit_mz_cylinder(&view, &FitParams::new(Method::MinimumZone), Some(0), None).unwrap();
+        assert!(!mz.local_optimum_only && !of_mz_cylinder(mz.clone()).local_optimum_only);
+        mz.local_optimum_only = true;
+        assert!(of_mz_cylinder(mz).local_optimum_only);
     }
 }

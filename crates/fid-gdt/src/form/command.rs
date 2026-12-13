@@ -1,10 +1,10 @@
 //! CLI, MCP and registry [`CommandDef`]s of the form checks.
 //!
 //! CLI: `fid check eval-flatness --run <R> --char <C> --points <P> [--variant <V>] [--dry-run]
-//! [--json]`, and `fid check eval-roundness` with the same options, where `--sections <P,P,...>`
-//! can take the place of `--points`. MCP parameters: `{"run": .., "char": .., "points": ..,
-//! "variant": .., "dry_run": ..}` (the last two optional), and for roundness `"sections": [..]` in
-//! place of `"points"`. Both build the same parameter object.
+//! [--json]`, and `fid check eval-cylindricity` and `fid check eval-roundness` with the same options;
+//! for roundness `--sections <P,P,...>` can take the place of `--points`. MCP parameters:
+//! `{"run": .., "char": .., "points": .., "variant": .., "dry_run": ..}` (the last two optional), and
+//! for roundness `"sections": [..]` in place of `"points"`. Both build the same parameter object.
 
 use super::event::section_names;
 use super::{eval_for, obj, Check, EvalError, EvalInputs, Evaluated, FormInput, FormRequest, RESULT_SCHEMA, UNIT};
@@ -24,6 +24,10 @@ pub const EVAL_FLATNESS_MCP: &str = "check_eval_flatness";
 pub const EVAL_ROUNDNESS_CLI: &str = "eval-roundness";
 /// MCP tool name for roundness.
 pub const EVAL_ROUNDNESS_MCP: &str = "check_eval_roundness";
+/// CLI subcommand of `fid check` for cylindricity.
+pub const EVAL_CYLINDRICITY_CLI: &str = "eval-cylindricity";
+/// MCP tool name for cylindricity.
+pub const EVAL_CYLINDRICITY_MCP: &str = "check_eval_cylindricity";
 
 /// Room for [`MAX_SECTIONS`] names of 128 bytes.
 const MAX_PARAMS_BYTES: usize = 64 * 1024;
@@ -69,7 +73,7 @@ fn dispatch(
     eval_for(check, results, inp, principal, &req, dry_run, Purpose::Evaluate)
 }
 
-/// Runs the MCP tool `check_eval_flatness` or `check_eval_roundness` on raw JSON parameters.
+/// Runs the MCP tool of a form check on raw JSON parameters.
 pub fn invoke_mcp(
     results: &ResultStore,
     inp: &EvalInputs<'_>,
@@ -80,6 +84,7 @@ pub fn invoke_mcp(
     let check = match tool {
         EVAL_FLATNESS_MCP => Check::Flatness,
         EVAL_ROUNDNESS_MCP => Check::Roundness,
+        EVAL_CYLINDRICITY_MCP => Check::Cylindricity,
         _ => return Err(bad("unknown tool")),
     };
     let v = fid_canon::parse_with_limits(raw, MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH).map_err(|e| match e {
@@ -91,7 +96,7 @@ pub fn invoke_mcp(
     dispatch(check, results, inp, principal, &o)
 }
 
-/// Runs the CLI `fid check eval-flatness` or `fid check eval-roundness`.
+/// Runs the CLI subcommand of `fid check` of a form check.
 pub fn invoke_cli(
     results: &ResultStore,
     inp: &EvalInputs<'_>,
@@ -105,6 +110,7 @@ pub fn invoke_cli(
     let check = match *sub {
         EVAL_FLATNESS_CLI => Check::Flatness,
         EVAL_ROUNDNESS_CLI => Check::Roundness,
+        EVAL_CYLINDRICITY_CLI => Check::Cylindricity,
         _ => return Err(bad("unknown subcommand")),
     };
     let mut o = BTreeMap::new();
@@ -158,6 +164,17 @@ pub fn roundness_command_def() -> Result<CommandDef, DefError> {
         "Evaluates the roundness of cross-sections, given as point sets or cut from one point set as the operator \
          chain says, against the reference circle the chain names. The value is that of the worst section.",
         &["fit.circle2.ls@1.0.0", "fit.circle2d.mz_vor@1.0.0", "fit.cylinder.ls@1.0.0"],
+    )
+}
+
+/// Returns the validated [`CommandDef`] of `check.eval_cylindricity@1`.
+pub fn cylindricity_command_def() -> Result<CommandDef, DefError> {
+    command_def(
+        Check::Cylindricity,
+        "check.eval_cylindricity",
+        "Evaluate cylindricity",
+        "Evaluates the cylindricity of a measured point set against the reference cylinder the operator chain names.",
+        &["fit.cylinder.ls@1.0.0", "fit.cylinder.mz@1.0.0"],
     )
 }
 

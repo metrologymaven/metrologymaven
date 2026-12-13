@@ -15,7 +15,7 @@ depends_on: [GDT.ZONE, GDT.RES, KRN]
 cli: [fid check *-flatness, fid check *-straightness, fid check *-roundness, fid check *-cylindricity]
 mcp: [check_*_flatness, check_*_straightness, check_*_roundness, check_*_cylindricity]
 journal: [check.*_flatness, check.*_straightness, check.*_roundness, check.*_cylindricity]
-updated: 2026-11-16
+updated: 2026-12-13
 ---
 
 # GDT.FORM: Form tolerances
@@ -44,7 +44,7 @@ Evaluates the datum-free form tolerances: flatness, straightness (of surface lin
 - **REQ-GDT.FORM-001** The system shall evaluate flatness, straightness, roundness and cylindricity from measured points and report the form value, the reference element and the indices of the extreme points.
 - **REQ-GDT.FORM-002** The form value shall be computed against the reference association named by the resolved DMT row, and the association used (minimum zone or least squares) shall be recorded in the ResultRecord.
 - **REQ-GDT.FORM-003** While KRN minimum zone is unavailable for a feature type, a least-squares-referenced form value shall be reported only with a `conservative_upper_bound` flag and never as the minimum-zone value.
-- **REQ-GDT.FORM-004** If fewer points are supplied than the DMT row's minimum for the characteristic (for example 4 for flatness, 5 for cylindricity [unverified: minima to be set per row]), then the system shall reject the evaluation with a typed error.
+- **REQ-GDT.FORM-004** If fewer points are supplied than the DMT row's minimum for the characteristic (for example 4 for flatness, 6 for cylindricity, because 5 points always lie on a cylinder [unverified: minima to be set per row]), then the system shall reject the evaluation with a typed error.
 - **REQ-GDT.FORM-005** Minimum-zone form values shall match the TraCIM Chebyshev reference results for plane, 2D circle and cylinder within the default MPEs stated by the test [unverified].
 
 ## Interfaces
