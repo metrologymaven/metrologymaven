@@ -187,6 +187,7 @@ fixtures/man/gen-toy-v1/** -text
 # RPT.OUTPUT.PDF.TEXT: fonts and byte-compared golden outputs (PDFs, CMap, text objects).
 crates/fid-report-pdf/assets/fonts/*.ttf binary
 fixtures/rpt/output/text/** -text
+fixtures/rpt/output/layout/** -text
 # CORE.BUS.PRIN fixtures: hand-labelled channel descriptors, presence outcomes and identifier cases; never convert line endings.
 fixtures/core/bus/principal/** -text
 # GEO.NURBS.EVAL fixtures: digests compared byte for byte by make_eval_fixtures.py --check and the tests.
