@@ -116,16 +116,17 @@ pub struct FormRequest<'a> {
     pub variant: Option<&'a str>,
 }
 
-/// A validated evaluation ready to commit (or inspect on `--dry-run`).
+/// A validated evaluation ready to commit (or inspect on `--dry-run`). Its fields are private, so
+/// the event and the record always say the same.
 #[derive(Debug, Clone)]
 pub struct Evaluated {
-    pub principal: Principal,
-    pub run: RunId,
-    pub char: CharId,
-    pub points: String,
-    pub variant: Option<String>,
-    pub payload: FormPayload,
-    pub dry_run: bool,
+    principal: Principal,
+    run: RunId,
+    char: CharId,
+    points: String,
+    variant: Option<String>,
+    payload: FormPayload,
+    dry_run: bool,
     /// The finished record but for its journal entry.
     trial: ResultRecord,
     chain_variant: String,
@@ -134,6 +135,11 @@ pub struct Evaluated {
 }
 
 impl Evaluated {
+    /// What the form core computed.
+    pub fn payload(&self) -> &FormPayload {
+        &self.payload
+    }
+
     /// Finishes the `ResultRecord` naming `journal_entry`.
     pub fn record(&self, journal_entry: Digest) -> Result<ResultRecord, EvalError> {
         if self.dry_run {
@@ -193,7 +199,7 @@ fn canonical(v: &CValue) -> Result<Vec<u8>, EvalError> {
     fid_canon::to_canonical_bytes(v).map_err(|_| EvalError::BadParams { reason: "canonical_encode_failed" })
 }
 
-/// Evaluates `check.eval_flatness@1` (`REQ-GDT.FORM.FLAT-001`, `-002`).
+/// Evaluates `check.eval_flatness@1` (`REQ-GDT.FORM.FLAT-001`, `-004`).
 pub fn eval_flatness(
     results: &ResultStore,
     inp: &EvalInputs<'_>,

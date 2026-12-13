@@ -127,6 +127,19 @@ fn ac2_too_few_points() {
         evaluate_flatness(&c.points[..3], &chain(vec![mz()]), &KrnFitProvider),
         Err(FormError::TooFewPoints { required: 4, given: 3 })
     );
+    // A row cannot lower the geometric minimum.
+    for alg in ["fit.plane.mz@1.0.0", "fit.plane.ls@1.0.0"] {
+        let low = step(OperatorKind::Association, alg, &[("min_points", Param::Int(1))]);
+        assert_eq!(
+            evaluate_flatness(&c.points[..3], &chain(vec![low]), &KrnFitProvider),
+            Err(FormError::TooFewPoints { required: 4, given: 3 })
+        );
+    }
+    let high = step(OperatorKind::Association, "fit.plane.mz@1.0.0", &[("min_points", Param::Int(502))]);
+    assert_eq!(
+        evaluate_flatness(&c.points, &chain(vec![high]), &KrnFitProvider),
+        Err(FormError::TooFewPoints { required: 502, given: 500 })
+    );
     let extraction = step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", &[("min_points", Param::Int(501))]);
     assert_eq!(
         evaluate_flatness(&c.points, &chain(vec![extraction, mz()]), &KrnFitProvider),
@@ -161,7 +174,7 @@ fn ac4_fallback_is_flagged_and_not_below_the_minimum_zone() {
     }
 }
 
-/// REQ-002: a chain is carried out as written or refused.
+/// REQ-004: a chain is carried out as written or refused.
 #[test]
 fn steps_that_are_not_carried_out_are_refused() {
     let c = &cases()[0];
@@ -174,7 +187,7 @@ fn steps_that_are_not_carried_out_are_refused() {
             assoc("syn.assoc.min_zone@0.1.0", &[("constrained", Param::Bool(false)), ("scale", one)]),
             step(OperatorKind::Evaluation, "syn.eval.peak_to_valley@0.1.0", &[]),
         ],
-        vec![assoc("fit.plane.ls@1.0.0", &[])],
+        vec![assoc("fit.plane.ls@1.0.0", &[("criterion", Param::Token("least_squares".to_owned()))])],
     ];
     for steps in accepted {
         evaluate_flatness(&c.points, &chain(steps), &KrnFitProvider).unwrap();
@@ -190,6 +203,23 @@ fn steps_that_are_not_carried_out_are_refused() {
         vec![assoc("syn.assoc.min_zone@0.1.0", &[("scale", Param::F64Bits(2.0_f64.to_bits()))])],
         vec![assoc("fit.plane.mz@2.0.0", &[])],
         vec![assoc("fit.circle2.mz@1.0.0", &[])],
+        vec![assoc("syn.circle.mz@0.1.0", &[])],
+        // Steps of the right kind that would give another number.
+        vec![mz(), step(OperatorKind::Evaluation, "syn.eval.rms@0.1.0", &[])],
+        vec![mz(), step(OperatorKind::Evaluation, "syn.eval.max_deviation@0.1.0", &[])],
+        vec![step(OperatorKind::Extraction, "syn.extract.every_tenth@0.1.0", &[]), mz()],
+        vec![step(OperatorKind::Partition, "syn.partition.exclude_border@0.1.0", &[]), mz()],
+        vec![step(OperatorKind::Partition, "syn.partition.whole_feature@0.1.0", &[("margin", Param::Int(1))]), mz()],
+        vec![mz(), step(OperatorKind::Evaluation, "syn.eval.peak_to_valley@0.1.0", &[("min_points", Param::Int(4))])],
+        // Out of order, and twice.
+        vec![step(OperatorKind::Evaluation, "syn.eval.peak_to_valley@0.1.0", &[]), mz()],
+        vec![mz(), step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", &[])],
+        vec![mz(), assoc("fit.plane.ls@1.0.0", &[])],
+        // Parameters of the wrong type, or that contradict the step.
+        vec![assoc("fit.plane.mz@1.0.0", &[("min_points", Param::F64Bits(1000.0_f64.to_bits()))])],
+        vec![assoc("fit.plane.mz@1.0.0", &[("criterion", Param::Bool(true))])],
+        vec![assoc("syn.assoc.least_squares@0.1.0", &[("criterion", Param::Token("mz".to_owned()))])],
+        vec![assoc("syn.assoc.min_zone@0.1.0", &[("criterion", Param::Token("least_squares".to_owned()))])],
     ];
     for steps in refused {
         let names: Vec<_> = steps.iter().map(|s| s.alg().as_str().to_owned()).collect();
