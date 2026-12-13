@@ -1,4 +1,5 @@
-//! Acceptance tests for `GDT.FORM.FLAT` through the command layer (`check.eval_flatness@1`).
+//! Acceptance tests for `GDT.FORM.FLAT` and `GDT.FORM.ROUND` through their command layer
+//! (`check.eval_flatness@1`, `check.eval_roundness@1`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -12,7 +13,8 @@ use fid_gdt::dmt_flow::roster::Roster;
 use fid_gdt::dmt_flow::status::{CoiInputs, JournalExtract, Published, Purpose, JOURNAL_SCHEMA};
 use fid_gdt::drf::build::ReplayRegisters;
 use fid_gdt::form::{
-    commit, flatness_command_def, invoke_cli, invoke_mcp, replay, EvalError, EvalInputs, Evaluated, EVAL_FLATNESS_MCP,
+    commit, flatness_command_def, invoke_cli, invoke_mcp, replay, roundness_command_def, EvalError, EvalInputs,
+    Evaluated, EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_MCP,
 };
 use fid_gps::dmt::DmtTable;
 use fid_gps::form::{FitOutcome, FitProvider, FormElement, FormError, KrnFitProvider};
@@ -68,12 +70,17 @@ fn table(edit: impl Fn(&mut Vec<CValue>)) -> DmtTable {
 
 /// The synthetic table; `edit` can change the variants of its flatness row.
 fn table_with(edit: impl Fn(&mut Vec<CValue>)) -> DmtTable {
+    table_of("flatness", edit)
+}
+
+/// The synthetic table; `edit` can change the variants of the row of `characteristic`.
+fn table_of(characteristic: &str, edit: impl Fn(&mut Vec<CValue>)) -> DmtTable {
     let mut v = fid_canon::parse(&read("dmt/synthetic_table_v1.json")).unwrap();
     let CValue::Obj(o) = &mut v else { panic!() };
     let Some(CValue::Arr(rows)) = o.get_mut("rows") else { panic!() };
     for row in rows {
         let CValue::Obj(row) = row else { panic!() };
-        if st(&row["key"]) == "dmt:asme/flatness/none@1" {
+        if st(&row["key"]) == format!("dmt:asme/{characteristic}/none@1") {
             let Some(CValue::Arr(variants)) = row.get_mut("variants") else { panic!() };
             edit(variants);
         }
@@ -397,4 +404,236 @@ fn ac5_exact_replay() {
     points[0][0] = f64::from_bits(points[0][0].to_bits() ^ 1);
     w.store.insert_point_set("plate", points).unwrap();
     assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Divergent, 0));
+}
+
+// ------------------------------------------------------------------ roundness (GDT.FORM.ROUND)
+
+const GIVEN: &str = "eval-roundness --run run-1 --char flat-1 --sections s5,s10,s15 --json";
+const CUT: &str = "eval-roundness --run run-1 --char flat-1 --points cloud --variant cut --json";
+
+fn fixture_points(v: &CValue) -> Vec<[f64; 3]> {
+    arr(v).iter().map(|p| [0, 1, 2].map(|k| num(&arr(p)[k]))).collect()
+}
+
+/// The flatness world with the roundness fixtures, and a `cut` variant of the circularity row.
+fn round_world() -> World {
+    let mut w = World::new();
+    let given = fid_canon::parse(&read("form/round_known_mz.json")).unwrap();
+    for (name, s) in ["s5", "s10", "s15"].iter().zip(arr(&obj(&given)["sections"])) {
+        w.store.insert_point_set(name, fixture_points(&obj(s)["points"])).unwrap();
+    }
+    let cloud = fid_canon::parse(&read("form/round_from_cylinder_cloud.json")).unwrap();
+    w.store.insert_point_set("cloud", fixture_points(&obj(&cloud)["points"])).unwrap();
+    let hex = |v: f64| format!("0x{:016x}", v.to_bits());
+    let step = format!(
+        r#"{{"alg":"syn.extract.sections@0.1.0","kind":"extraction","params":{{"along":"z","axis_fit":"fit.cylinder.ls","band_half_width":"{}","count":"3","first":"{}","spacing":"{}"}}}}"#,
+        hex(1e-4),
+        hex(0.005),
+        hex(0.005)
+    );
+    w.table = table_of("circularity", |variants| {
+        let mut cut = variants[0].clone();
+        let CValue::Obj(v) = &mut cut else { panic!() };
+        v.insert("variant".to_owned(), CValue::Str("cut".to_owned()));
+        let Some(CValue::Arr(steps)) = v.get_mut("steps") else { panic!() };
+        steps[1] = fid_canon::parse(step.as_bytes()).unwrap();
+        variants.insert(0, cut);
+    });
+    w
+}
+
+/// AC-1 and REQ-002: the worst section is the value, and every section is listed.
+#[test]
+fn round_ac1_given_sections() {
+    let w = round_world();
+    let results = ResultStore::new();
+    let ev = w.cli(&results, H, GIVEN).unwrap();
+    let raw = br#"{"char":"flat-1","run":"run-1","sections":["s5","s10","s15"]}"#;
+    let mcp = invoke_mcp(&results, &w.inputs(), H, EVAL_ROUNDNESS_MCP, raw).unwrap();
+    assert_eq!(ev.to_canonical_bytes().unwrap(), mcp.to_canonical_bytes().unwrap());
+
+    let value = ev.to_value();
+    let o = obj(&value);
+    assert!((unhex(&o["value_si"]) - 6e-6).abs() <= 1e-12);
+    assert_eq!((st(&o["command"]), st(&o["evaluation_basis"])), ("check.eval_roundness@1", "POINTS"));
+    assert_eq!(arr(&o["sections"]).iter().map(st).collect::<Vec<_>>(), ["s5", "s10", "s15"]);
+    assert_eq!(o.get("points"), None);
+    let form = obj(&o["form"]);
+    assert_eq!((st(&form["worst_section"]), &form["axis"]), ("1", &CValue::Null));
+    for (s, (position, width)) in arr(&form["sections"]).iter().zip([(0.005, 4e-6), (0.01, 6e-6), (0.015, 5e-6)]) {
+        let s = obj(s);
+        assert_eq!(unhex(&s["position"]), position);
+        assert!((unhex(&obj(&s["form"])["value_si_hex"]) - width).abs() <= 1e-12);
+    }
+    assert_eq!(measurand(&ev), "circularity(3 sections, minimum_zone)");
+    let record = ev.record(entry_digest(b"x")).unwrap();
+    assert_eq!(record.value().value().to_bits(), unhex(&o["value_si"]).to_bits());
+    assert_eq!(record.algorithm().as_str(), "fit.circle2d.mz_vor@1.0.0");
+    let mut digests = ["s5", "s10", "s15"].map(|n| w.store.point_set(n).unwrap().digest);
+    digests.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(record.input_digests(), digests);
+    assert_eq!(ev.payload(), &ev.roundness().unwrap().sections[1].form);
+}
+
+/// AC-2: the record of a cut holds the axis, the positions and the band.
+#[test]
+fn round_ac2_sections_cut_from_a_cloud() {
+    let w = round_world();
+    let ev = w.cli(&ResultStore::new(), H, CUT).unwrap();
+    let value = ev.to_value();
+    let event = fid_canon::parse(&ev.event().unwrap().unwrap()).unwrap();
+    let (o, e) = (obj(&value), obj(&event));
+    assert!((unhex(&o["value_si"]) - 7e-6).abs() <= 1e-9);
+    assert_eq!((st(&o["points"]), o.get("sections")), ("cloud", None));
+    let axis = obj(&obj(&o["form"])["axis"]);
+    assert_eq!((unhex(&axis["band_half_width"]), st(&axis["along"])), (1e-4, "z"));
+    assert_eq!(st(&axis["algorithm_id"]), "fit.cylinder.ls@1.0.0");
+    assert_eq!(obj(&e["form"])["axis"], obj(&o["form"])["axis"]);
+    for (s, (position, width)) in
+        arr(&obj(&e["form"])["sections"]).iter().zip([(0.005, 4e-6), (0.01, 7e-6), (0.015, 5e-6)])
+    {
+        assert_eq!(unhex(&arr(s)[0]), position);
+        assert!((unhex(&arr(s)[1]) - width).abs() <= 1e-9);
+    }
+    assert_eq!(st(&obj(&e["form"])["association"]), "minimum_zone");
+    assert_eq!(measurand(&ev), "circularity(cloud, minimum_zone)");
+}
+
+/// The results have exactly the fields the schema declares, whichever input was given, and the
+/// parameters take one of the two inputs.
+#[test]
+fn round_results_match_their_schema() {
+    let w = round_world();
+    let def = roundness_command_def().unwrap();
+    let ids: Vec<String> = def.algorithms.iter().map(ToString::to_string).collect();
+    assert_eq!(ids, ["fit.circle2.ls@1.0.0", "fit.circle2d.mz_vor@1.0.0", "fit.cylinder.ls@1.0.0"]);
+    let either = br#"[{"required":["points"]},{"required":["sections"]}]"#;
+    assert_eq!(obj(&def.params_schema)["oneOf"], fid_canon::parse(either).unwrap());
+    let schema = def.result_schema;
+    let declared = obj(&obj(&schema)["properties"]);
+    let required: Vec<&str> = arr(&obj(&schema)["required"]).iter().map(st).collect();
+    for (line, input) in [(GIVEN, "sections"), (CUT, "points")] {
+        let value = w.cli(&ResultStore::new(), H, line).unwrap().to_value();
+        let mut want = required.clone();
+        want.push(input);
+        want.sort_unstable();
+        assert_eq!(obj(&value).keys().collect::<Vec<_>>(), want);
+        assert!(want.iter().all(|k| declared.contains_key(*k)));
+    }
+}
+
+/// AC-3, and what else is refused before anything is recorded.
+#[test]
+fn round_errors() {
+    let mut w = round_world();
+    let mut short = w.store.point_set("s10").unwrap().points.clone();
+    short.truncate(2);
+    w.store.insert_point_set("two", short).unwrap();
+    w.store.insert_point_set("s5-again", w.store.point_set("s5").unwrap().points.clone()).unwrap();
+    let results = ResultStore::new();
+    let e = w.cli(&results, H, "eval-roundness --run run-1 --char flat-1 --sections s5,two,s15").unwrap_err();
+    assert_eq!(
+        (e.code(), e.to_string().as_str()),
+        ("too_few_points", "section 1: too_few_points{required=4, given=2}")
+    );
+    for (args, code) in [
+        ("--points cloud", "section_spec_missing"),
+        ("--sections s5 --variant cut", "unsupported_step"),
+        ("--sections cloud", "section_not_planar"),
+        ("--sections s5,nothing", "point_set_missing"),
+        ("--sections s5,s5", "bad_params"),
+        ("--sections s5,,s10", "bad_params"),
+        ("--sections s5 --points cloud", "bad_params"),
+        ("--sections s5 --sections s10", "bad_params"),
+        ("", "bad_params"),
+    ] {
+        let line = format!("eval-roundness --run run-1 --char flat-1 {args}");
+        assert_eq!(w.cli(&results, H, &line).unwrap_err().code(), code, "{args}");
+    }
+    let many = vec!["s5"; 257].join(",");
+    let line = format!("eval-roundness --run run-1 --char flat-1 --sections {many}");
+    assert_eq!(w.cli(&results, H, &line).unwrap_err().to_string(), "bad_params{bad number of sections}");
+    for raw in [
+        r#"{"char":"flat-1","run":"run-1","sections":"s5"}"#,
+        r#"{"char":"flat-1","run":"run-1","sections":[1]}"#,
+        r#"{"char":"flat-1","run":"run-1","sections":[]}"#,
+    ] {
+        let e = invoke_mcp(&results, &w.inputs(), H, EVAL_ROUNDNESS_MCP, raw.as_bytes()).unwrap_err();
+        assert_eq!(e.code(), "bad_params", "{raw}");
+    }
+    let flat = br#"{"char":"flat-1","run":"run-1","sections":["s5"]}"#;
+    assert_eq!(invoke_mcp(&results, &w.inputs(), H, EVAL_FLATNESS_MCP, flat).unwrap_err().code(), "bad_params");
+    assert_eq!(w.cli(&results, H, &LINE.replace("--points plate", "--sections s5")).unwrap_err().code(), "bad_params");
+
+    // The same points under two names are two inputs.
+    let both = w.cli(&results, H, "eval-roundness --run run-1 --char flat-1 --sections s5,s5-again").unwrap();
+    assert_eq!(both.roundness().unwrap().sections.len(), 2);
+    assert_eq!(both.record(entry_digest(b"x")).unwrap().input_digests().len(), 2);
+}
+
+/// AC-4: exact replay of both kinds of input, and what makes it diverge.
+#[test]
+fn round_ac4_exact_replay() {
+    let mut w = round_world();
+    for line in [GIVEN, CUT] {
+        let event = w.cli(&ResultStore::new(), H, line).unwrap().event().unwrap().unwrap();
+        let entries = [(entry_digest(&event), H, event.as_slice())];
+        assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Identical, 1), "{line}");
+    }
+    let given = w.cli(&ResultStore::new(), H, GIVEN).unwrap().event().unwrap().unwrap();
+    let text = String::from_utf8(given.clone()).unwrap();
+    for (from, to) in [
+        (r#"["s5","s10","s15"]"#, r#"["s10","s5","s15"]"#),
+        (r#""worst_section":"1""#, r#""worst_section":"0""#),
+        ("check.eval_roundness@1", "check.eval_flatness@1"),
+        (r#""run":"run-1""#, r#""points":"cloud","run":"run-1""#),
+    ] {
+        assert!(text.contains(from), "{from}");
+        let changed = text.replace(from, to);
+        let outcome = replay_into(&w, &[(entry_digest(b"x"), H, changed.as_bytes())]).0;
+        assert_ne!(outcome, ReplayOutcome::Identical, "{to}");
+    }
+    // A section that is not the worst one, one bit away.
+    let mut points = w.store.point_set("s5").unwrap().points.clone();
+    points[0][0] = f64::from_bits(points[0][0].to_bits() ^ 1);
+    w.store.insert_point_set("s5", points).unwrap();
+    assert_eq!(replay_into(&w, &[(entry_digest(&given), H, &given)]), (ReplayOutcome::Divergent, 0));
+}
+
+/// The longest event still replays, and the event covers what it only summarises.
+#[test]
+fn round_event_fits_and_covers_the_whole_result() {
+    let mut w = round_world();
+    let points = w.store.point_set("s10").unwrap().points.clone();
+    let names: Vec<String> = (0..256).map(|i| format!("s{i:0>127}")).collect();
+    for name in &names {
+        w.store.insert_point_set(name, points.clone()).unwrap();
+    }
+    let run = "r".repeat(128);
+    let raw = format!(r#"{{"char":"flat-1","run":"{run}","sections":["{}"]}}"#, names.join("\",\""));
+    // The fallback's flag makes the event longer.
+    let inputs = EvalInputs { krn: &NoMinimumZone, ..w.inputs() };
+    let ev = invoke_mcp(&ResultStore::new(), &inputs, H, EVAL_ROUNDNESS_MCP, raw.as_bytes()).unwrap();
+    assert!(ev.event().unwrap().unwrap().len() > 64_000);
+    assert_eq!(measurand(&ev), "circularity(256 sections, least_squares, conservative_upper_bound)");
+    let ev = invoke_mcp(&ResultStore::new(), &w.inputs(), H, EVAL_ROUNDNESS_MCP, raw.as_bytes()).unwrap();
+    let event = ev.event().unwrap().unwrap();
+    assert!(event.len() < 64 * 1024, "{}", event.len());
+    assert_eq!(replay_into(&w, &[(entry_digest(&event), H, &event)]), (ReplayOutcome::Identical, 1));
+
+    let value = ev.to_value();
+    let event = fid_canon::parse(&event).unwrap();
+    let full = fid_canon::to_canonical_bytes(&obj(&value)["form"]).unwrap();
+    assert_eq!(st(&obj(&obj(&event)["form"])["form_digest"]), entry_digest(&full).as_str());
+}
+
+/// A check finds its own row: a flatness record is not made for a roundness request.
+#[test]
+fn round_uses_the_circularity_row() {
+    let w = round_world();
+    let of = |line| {
+        let value = w.cli(&ResultStore::new(), H, line).unwrap().to_value();
+        st(&obj(&obj(&value)["chain"])["row"]).to_owned()
+    };
+    assert_eq!((of(GIVEN).as_str(), of(LINE).as_str()), ("dmt:asme/circularity/none@1", "dmt:asme/flatness/none@1"));
 }

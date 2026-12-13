@@ -1,6 +1,10 @@
 //! Form checks on measured points (spec domain `GDT.FORM`): one command layer for every form
-//! characteristic. Today it holds flatness (`GDT.FORM.FLAT`), `check.eval_flatness@1` (W2,
-//! dry-run R1; CLI `fid check eval-flatness`; MCP `check_eval_flatness`).
+//! characteristic (W2, dry-run R1). Today it holds
+//!
+//! - flatness (`GDT.FORM.FLAT`): `check.eval_flatness@1`, CLI `fid check eval-flatness`, MCP
+//!   `check_eval_flatness`;
+//! - roundness (`GDT.FORM.ROUND`): `check.eval_roundness@1`, CLI `fid check eval-roundness`, MCP
+//!   `check_eval_roundness`.
 //!
 //! An evaluation passes the governing-spec gate, resolves the characteristic's operator chain,
 //! runs it on a stored point set through `fid_gps::form`, and ends in a ResultRecord and one
@@ -14,7 +18,10 @@
 pub mod command;
 pub mod event;
 
-pub use command::{flatness_command_def, invoke_cli, invoke_mcp, EVAL_FLATNESS_CLI, EVAL_FLATNESS_MCP};
+pub use command::{
+    flatness_command_def, invoke_cli, invoke_mcp, roundness_command_def, EVAL_FLATNESS_CLI, EVAL_FLATNESS_MCP,
+    EVAL_ROUNDNESS_CLI, EVAL_ROUNDNESS_MCP,
+};
 pub use event::{replay, Replayed};
 
 use crate::chars::dprof::{Branch, CharId, DprofState};
@@ -25,12 +32,14 @@ use crate::chars::record::{
 };
 use crate::chars::spec::{SpecError, SpecState};
 use crate::dim::linear::{chain_characteristic, echo, hex, is_id, obj, LinearStore};
+use crate::dmt_flow::roster::Dialect;
 use crate::dmt_flow::status::Purpose;
 use crate::resolve::{resolve_chain, CommandError};
 use fid_canon::CValue;
-use fid_gps::dmt::DmtTable;
+use fid_gps::dmt::{DmtTable, OperatorChain};
 use fid_gps::form::flat::evaluate_flatness;
-use fid_gps::form::{FitProvider, FormError, FormPayload};
+use fid_gps::form::round::{evaluate_roundness, evaluate_roundness_3d, RoundError, RoundPayload, MAX_SECTIONS};
+use fid_gps::form::{FitProvider, FormError, FormFlag, FormPayload};
 use fid_gps::resolve::Resolution;
 use fid_io_reg::Principal;
 use fid_kunc::Uec0Reason;
@@ -39,12 +48,41 @@ use std::fmt;
 
 /// Registry command ID of the flatness check.
 pub const EVAL_FLATNESS_COMMAND: &str = "check.eval_flatness@1";
+/// Registry command ID of the roundness check.
+pub const EVAL_ROUNDNESS_COMMAND: &str = "check.eval_roundness@1";
 /// Schema of the command result JSON object.
 pub const RESULT_SCHEMA: &str = "fid.check-form-result/1";
 /// Unit of every form value.
 pub const UNIT: &str = "si:m";
 
-const CHARACTERISTIC: &str = "flatness";
+/// The form checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    Flatness,
+    Roundness,
+}
+
+impl Check {
+    const fn command(self) -> &'static str {
+        match self {
+            Check::Flatness => EVAL_FLATNESS_COMMAND,
+            Check::Roundness => EVAL_ROUNDNESS_COMMAND,
+        }
+    }
+
+    fn of_command(command: &str) -> Option<Check> {
+        [Check::Flatness, Check::Roundness].into_iter().find(|c| c.command() == command)
+    }
+
+    /// The characteristic's name in the rows of `dialect`.
+    const fn characteristic(self, dialect: Dialect) -> &'static str {
+        match (self, dialect) {
+            (Check::Flatness, _) => "flatness",
+            (Check::Roundness, Dialect::Asme) => "circularity",
+            (Check::Roundness, Dialect::Iso) => "roundness",
+        }
+    }
+}
 
 /// Errors of the form checks. [`EvalError::code`] is stable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +92,7 @@ pub enum EvalError {
     Chain(CommandError),
     ChainNotResolved { outcome: &'static str },
     Form(FormError),
+    Round(RoundError),
     Record(RecordError),
 }
 
@@ -65,6 +104,7 @@ impl EvalError {
             EvalError::Chain(e) => e.code(),
             EvalError::ChainNotResolved { .. } => "chain_not_resolved",
             EvalError::Form(e) => e.code(),
+            EvalError::Round(e) => e.code(),
             EvalError::Record(e) => e.code(),
         }
     }
@@ -88,6 +128,7 @@ impl fmt::Display for EvalError {
             EvalError::Chain(e) => e.fmt(f),
             EvalError::ChainNotResolved { outcome } => write!(f, "chain_not_resolved{{{outcome}}}"),
             EvalError::Form(e) => e.fmt(f),
+            EvalError::Round(e) => e.fmt(f),
             EvalError::Record(e) => e.fmt(f),
         }
     }
@@ -111,9 +152,93 @@ pub struct EvalInputs<'a> {
 pub struct FormRequest<'a> {
     pub run: &'a str,
     pub char: &'a str,
-    /// Name of a stored point set.
-    pub points: &'a str,
+    pub input: FormInput<'a>,
     pub variant: Option<&'a str>,
+}
+
+/// What a form check reads: names of stored point sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormInput<'a> {
+    /// One point set.
+    Points(&'a str),
+    /// One point set per cross-section, in order (roundness only).
+    Sections(Vec<&'a str>),
+}
+
+impl FormInput<'_> {
+    fn names(&self) -> &[&str] {
+        match self {
+            FormInput::Points(name) => std::slice::from_ref(name),
+            FormInput::Sections(names) => names,
+        }
+    }
+
+    /// The field that names the input, in the parameters, the result and the event.
+    fn field(&self) -> (&'static str, CValue) {
+        let text = |v: &&str| CValue::Str((*v).to_owned());
+        match self {
+            FormInput::Points(name) => ("points", text(name)),
+            FormInput::Sections(names) => ("sections", CValue::Arr(names.iter().map(text).collect())),
+        }
+    }
+}
+
+/// What the form core computed.
+#[derive(Debug, Clone)]
+enum Outcome {
+    Flat(FormPayload),
+    Round(RoundPayload),
+}
+
+impl Outcome {
+    fn compute(
+        check: Check,
+        sets: &[&[[f64; 3]]],
+        cut: bool,
+        chain: &OperatorChain,
+        krn: &dyn FitProvider,
+    ) -> Result<Outcome, EvalError> {
+        let first = sets.first().copied().unwrap_or_default();
+        match check {
+            Check::Flatness => evaluate_flatness(first, chain, krn).map(Outcome::Flat).map_err(EvalError::Form),
+            Check::Roundness if cut => {
+                evaluate_roundness_3d(first, chain, krn).map(Outcome::Round).map_err(EvalError::Round)
+            }
+            Check::Roundness => evaluate_roundness(sets, chain, krn).map(Outcome::Round).map_err(EvalError::Round),
+        }
+    }
+
+    /// The evaluation that gives the value: of a roundness result, the worst section's.
+    fn payload(&self) -> Option<&FormPayload> {
+        match self {
+            Outcome::Flat(p) => Some(p),
+            Outcome::Round(r) => r.worst().map(|s| &s.form),
+        }
+    }
+
+    fn flags(&self) -> Vec<&'static str> {
+        match self {
+            Outcome::Flat(p) => p.flags.iter().copied().map(FormFlag::as_str).collect(),
+            Outcome::Round(r) => r.flags(),
+        }
+    }
+
+    /// The result's `form` field, and the event's. The full result of many sections is too long
+    /// for an event, which holds its summary and its digest (`form_digest`).
+    fn values(&self) -> Result<(CValue, CValue), EvalError> {
+        match self {
+            Outcome::Flat(p) => p.to_cvalue().map(|v| (v.clone(), v)).map_err(EvalError::Form),
+            Outcome::Round(r) => {
+                let full = r.to_cvalue().map_err(EvalError::Form)?;
+                let digest = Digest::from_bytes(fid_canon::digest_bytes(&canonical(&full)?).0);
+                let mut summary = r.summary();
+                if let CValue::Obj(fields) = &mut summary {
+                    fields.insert("form_digest".to_owned(), CValue::Str(digest.as_str().to_owned()));
+                }
+                Ok((full, summary))
+            }
+        }
+    }
 }
 
 /// A validated evaluation ready to commit (or inspect on `--dry-run`). Its fields are private, so
@@ -123,21 +248,34 @@ pub struct Evaluated {
     principal: Principal,
     run: RunId,
     char: CharId,
-    points: String,
+    check: Check,
+    /// The field that names the input.
+    input: (&'static str, CValue),
     variant: Option<String>,
+    outcome: Outcome,
+    /// The evaluation that gives the value.
     payload: FormPayload,
     dry_run: bool,
     /// The finished record but for its journal entry.
     trial: ResultRecord,
     chain_variant: String,
     form: CValue,
+    event_form: CValue,
     builder: ResultRecordBuilder<Interpreted>,
 }
 
 impl Evaluated {
-    /// What the form core computed.
+    /// The evaluation that gives the value: of a roundness result, the worst section's.
     pub fn payload(&self) -> &FormPayload {
         &self.payload
+    }
+
+    /// Every section of a roundness result.
+    pub fn roundness(&self) -> Option<&RoundPayload> {
+        match &self.outcome {
+            Outcome::Round(r) => Some(r),
+            Outcome::Flat(_) => None,
+        }
     }
 
     /// Finishes the `ResultRecord` naming `journal_entry`.
@@ -164,12 +302,11 @@ impl Evaluated {
                 ]),
             ),
             ("char", text(self.char.as_str())),
-            ("command", text(EVAL_FLATNESS_COMMAND)),
+            ("command", text(self.check.command())),
             ("evaluation_basis", text(r.evaluation_basis().wire())),
-            ("form", self.form.clone()),
             ("input_digests", CValue::Arr(r.input_digests().iter().map(|d| text(d.as_str())).collect())),
             ("interpretation", text(r.interpretation().as_str())),
-            ("points", text(&self.points)),
+            self.input.clone(),
             ("run", text(self.run.as_str())),
             ("unit", text(UNIT)),
             ("value_si", CValue::Str(hex(self.payload.value_si))),
@@ -183,6 +320,7 @@ impl Evaluated {
         let mut fields = self.shared();
         fields.extend([
             ("dry_run", CValue::Bool(self.dry_run)),
+            ("form", self.form.clone()),
             ("label", CValue::Str(label.to_owned())),
             ("schema", CValue::Str(RESULT_SCHEMA.to_owned())),
         ]);
@@ -207,10 +345,22 @@ pub fn eval_flatness(
     req: &FormRequest<'_>,
     dry_run: bool,
 ) -> Result<Evaluated, EvalError> {
-    eval_for(results, inp, principal, req, dry_run, Purpose::Evaluate)
+    eval_for(Check::Flatness, results, inp, principal, req, dry_run, Purpose::Evaluate)
+}
+
+/// Evaluates `check.eval_roundness@1` (`REQ-GDT.FORM.ROUND-001` to `-004`).
+pub fn eval_roundness(
+    results: &ResultStore,
+    inp: &EvalInputs<'_>,
+    principal: Principal,
+    req: &FormRequest<'_>,
+    dry_run: bool,
+) -> Result<Evaluated, EvalError> {
+    eval_for(Check::Roundness, results, inp, principal, req, dry_run, Purpose::Evaluate)
 }
 
 fn eval_for(
+    check: Check,
     results: &ResultStore,
     inp: &EvalInputs<'_>,
     principal: Principal,
@@ -221,15 +371,31 @@ fn eval_for(
     let bad = |reason| EvalError::BadParams { reason };
     let run = RunId::parse(req.run).map_err(|_| bad("bad_run_id"))?;
     let char = CharId::parse(req.char).ok_or(bad("bad_char_id"))?;
-    if !is_id(req.points) {
+    let names = req.input.names();
+    if !names.iter().all(|n| is_id(n)) {
         return Err(bad("bad_point_set_id"));
+    }
+    match &req.input {
+        FormInput::Points(_) => {}
+        FormInput::Sections(_) if check != Check::Roundness => return Err(bad("sections are for roundness")),
+        FormInput::Sections(s) if s.is_empty() || s.len() > MAX_SECTIONS => return Err(bad("bad number of sections")),
+        FormInput::Sections(s) => {
+            let mut sorted = s.clone();
+            sorted.sort_unstable();
+            if sorted.windows(2).any(|w| w[0] == w[1]) {
+                return Err(bad("repeated section"));
+            }
+        }
     }
     if req.variant.is_some_and(|v| !is_id(v)) {
         return Err(bad("bad_variant"));
     }
 
     // Governing spec and operator chain.
-    let char_ref = chain_characteristic(&char, CHARACTERISTIC, req.variant).map_err(|e| match e {
+    let spec_err = |e: SpecError| EvalError::Chain(CommandError::Spec(e));
+    let gs = inp.spec.require_governing_spec(principal, char.as_str(), inp.dprof).map_err(spec_err)?;
+    let characteristic = check.characteristic(gs.dialect());
+    let char_ref = chain_characteristic(&char, characteristic, req.variant).map_err(|e| match e {
         crate::dim::linear::EvalError::Chain(e) => EvalError::Chain(e),
         _ => bad("canonical_encode_failed"),
     })?;
@@ -241,7 +407,7 @@ fn eval_for(
     let table = inp.table.ok_or(EvalError::Chain(CommandError::DmtNotLoaded))?;
     let row = table
         .get(res.row().as_str())
-        .filter(|row| row.characteristic() == CHARACTERISTIC && row.modifiers().is_empty())
+        .filter(|row| row.characteristic() == characteristic && row.modifiers().is_empty())
         .ok_or(EvalError::ChainNotResolved { outcome: "UNRESOLVED" })?;
 
     // One record per run and characteristic; checked before the fit, which can be slow.
@@ -251,20 +417,29 @@ fn eval_for(
         Err(e) => return Err(EvalError::Record(e)),
     }
 
-    let set =
-        inp.store.point_set(req.points).ok_or_else(|| EvalError::PointSetMissing { point_set: echo(req.points) })?;
-    let payload = evaluate_flatness(&set.points, res.chain(), inp.krn).map_err(EvalError::Form)?;
-    let form = payload.to_cvalue().map_err(EvalError::Form)?;
+    let mut sets: Vec<&[[f64; 3]]> = Vec::with_capacity(names.len());
+    let mut digests = Vec::with_capacity(names.len());
+    for name in names {
+        let set = inp.store.point_set(name).ok_or_else(|| EvalError::PointSetMissing { point_set: echo(name) })?;
+        sets.push(&set.points);
+        digests.push(set.digest);
+    }
+    let cut = matches!(req.input, FormInput::Points(_));
+    let outcome = Outcome::compute(check, &sets, cut, res.chain(), inp.krn)?;
+    let payload = outcome.payload().cloned().ok_or(bad("no sections"))?;
+    let (form, event_form) = outcome.values()?;
 
-    let mut measurand = format!("{CHARACTERISTIC}({}, {}", req.points, payload.association.as_str());
-    for flag in &payload.flags {
+    let of = match &req.input {
+        FormInput::Points(name) => (*name).to_owned(),
+        FormInput::Sections(names) => format!("{} sections", names.len()),
+    };
+    let mut measurand = format!("{characteristic}({of}, {}", payload.association.as_str());
+    for flag in outcome.flags() {
         measurand.push_str(", ");
-        measurand.push_str(flag.as_str());
+        measurand.push_str(flag);
     }
     measurand.push(')');
 
-    let spec_err = |e: SpecError| EvalError::Chain(CommandError::Spec(e));
-    let gs = inp.spec.require_governing_spec(principal, char.as_str(), inp.dprof).map_err(spec_err)?;
     let branch = Branch::for_principal(principal);
     let stored = inp.dprof.resolve(branch, gs.defaults_profile()).map_err(|e| spec_err(e.into()))?;
     let builder = ResultRecordBuilder::new(run.clone(), char.clone())
@@ -276,7 +451,7 @@ fn eval_for(
         .spec(gs.clone())
         .algorithm(AlgorithmRef::parse(&payload.algorithm_id)?)
         .kernel_version(KernelVersion::parse(env!("CARGO_PKG_VERSION"))?)
-        .input_digests(InputDigests::new(vec![set.digest])?)
+        .input_digests(InputDigests::new(digests)?)
         .resolved(&res)
         .interpretation_for(&[row], Some(stored.doc()), inp.register, purpose);
     let trial = builder.clone().journal_entry(Digest::TOMBSTONE).finish()?;
@@ -284,13 +459,16 @@ fn eval_for(
         principal,
         run,
         char,
-        points: req.points.to_owned(),
+        check,
+        input: req.input.field(),
         variant: req.variant.map(str::to_owned),
+        outcome,
         payload,
         dry_run,
         trial,
         chain_variant: res.variant().to_owned(),
         form,
+        event_form,
         builder,
     })
 }
@@ -307,4 +485,17 @@ pub fn commit(
     }
     let record = ev.record(journal_entry)?;
     Ok(results.commit(principal, record)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of the rows each standard's table has for a check.
+    #[test]
+    fn characteristics_have_the_names_of_their_standard() {
+        let names = |check: Check| [Dialect::Asme, Dialect::Iso].map(|d| check.characteristic(d));
+        assert_eq!(names(Check::Flatness), ["flatness", "flatness"]);
+        assert_eq!(names(Check::Roundness), ["circularity", "roundness"]);
+    }
 }
