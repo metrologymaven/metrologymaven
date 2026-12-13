@@ -40,7 +40,7 @@ Checks a single numeric property of an element (for example a fitted feature's l
 - **REQ-GDT.DIM.SCALAR-005** Values on the analytic fixtures shall match within 1e-12 of the value's SI unit [unverified].
 - **REQ-GDT.DIM.SCALAR-006** An element with an impossible value (not finite, a size that is not positive, a cone half-angle outside (0, pi/2), a slot wider than its overall length) shall be refused with `invalid_element`, `nan_value` or `non_finite`.
 - **REQ-GDT.DIM.SCALAR-007** Each element and value set shall name the digest of the evaluation it came from, and each value set whether it was evaluated from points or features; the result, the journal event and the ResultRecord shall hold both, and the input digest shall cover them.
-- **REQ-GDT.DIM.SCALAR-008** If the resolved chain names another evaluation than the one the check runs, then the check shall fail with `unsupported_step` and journal nothing.
+- **REQ-GDT.DIM.SCALAR-008** If the resolved chain does not end in the evaluation the check runs, gives that step parameters, or holds another evaluation, then the check shall fail with `unsupported_step` and journal nothing. The steps before it describe how the element or the values were made; the check does not run them and takes them from the source.
 
 ## Acceptance criteria
 
@@ -52,13 +52,14 @@ Checks a single numeric property of an element (for example a fitted feature's l
 - **AC-6** (replay) Exact replay of AC-1 and AC-4 gives `IDENTICAL`.
 - **AC-7** Given every registered property in every unit of its quantity kind (`scalar_props.json`), then the value in that unit matches within 4 units in the last place.
 - **AC-8** Given value sets that differ only in basis or source, then their digests differ and the result names the basis and source used.
+- **AC-9** (error path) Given a chain whose last step is another evaluation, has parameters, or is missing, or that has a second evaluation, then `unsupported_step`.
 
 ## Design
 
 - **Registry command(s):** `check.eval_scalar@1` and `check.eval_minmax@1`; W2, dry-run R1. Params: `char`, `element` and `property` (scalar), or `values: ValueSetRef` and `statistic: min | max | range` (min/max), and `authored_unit: m | mm | um | in | rad | deg | 1`, all required. Result: the element and property, or the value set and statistic; the SI value, the authored unit and the value in it; `attained_at`; basis, input digest and source digest.
 - **Data structures:** `PropertyRegistry`: a static sorted table `(element_kind, property) -> (quantity_kind, accessor)`; adding a property is a reviewed code change. Registered: `cone.apex_angle`, `cone.half_angle`, `cone.length`, `cylinder.length`, `line.length`, `slot.length`, `slot.width`. Cone and cylinder length is the distance between the end planes along the axis; line length is the distance between its end points; slot length is overall, including rounded ends; slot width is between the parallel sides. The apex angle is derived from the half-angle, so the two cannot disagree.
 - **Algorithm:** gate → resolve → registry lookup → read value, or one fixed-order pass with total-order min/max over the set → builder.
-- **Errors:** `unknown_property`, `unknown_unit`, `quantity_kind_mismatch`, `invalid_element`, `empty_value_set`, `nan_value`, `non_finite`, `element_missing`, `value_set_missing`, pass-through gate and resolver errors.
+- **Errors:** `unknown_property`, `unknown_unit`, `quantity_kind_mismatch`, `invalid_element`, `empty_value_set`, `nan_value`, `non_finite`, `element_missing`, `value_set_missing`, `unsupported_step`, pass-through gate and resolver errors.
 - **Determinism:** D0.
 - **Performance budget:** min/max over 10 M values < 50 ms [unverified].
 - **Crate:** `fid-gps` (registry and values), `fid-gdt` (commands, record, event, replay).

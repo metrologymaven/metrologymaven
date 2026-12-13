@@ -1,7 +1,7 @@
 //! Scalar property and min/max checks (spec node `GDT.DIM.SCALAR`): commands
 //! `check.eval_scalar@1` and `check.eval_minmax@1` (W2, dry-run R1; CLI `fid check eval-scalar`,
 //! `fid check eval-minmax`; MCP `check_eval_scalar`, `check_eval_minmax`), journal events,
-//! ResultRecord construction and exact replay (`REQ-001`..`REQ-007`, `AC-1`..`AC-8`).
+//! ResultRecord construction and exact replay (`REQ-001`..`REQ-008`, `AC-1`..`AC-9`).
 //!
 //! The values checked here are supplied by the caller. Each element and value set therefore
 //! names the digest of the evaluation it came from (`source`), which is part of its own digest
@@ -30,7 +30,7 @@ use fid_gps::dim::scalar::{
     evaluate_minmax, evaluate_scalar, MinMaxStat, MinMaxValue, QuantityKind, ScalarElement, ScalarError, ScalarUnit,
     ScalarValue, MINMAX_ALGORITHM_ID, SCALAR_ALGORITHM_ID,
 };
-use fid_gps::dmt::{DmtTable, OperatorKind};
+use fid_gps::dmt::{DmtTable, Operator, OperatorKind};
 use fid_gps::resolve::Resolution;
 use fid_io_reg::Principal;
 use fid_kunc::Uec0Reason;
@@ -571,9 +571,19 @@ fn evaluate(
         .ok_or(EvalError::ChainNotResolved { outcome: "UNRESOLVED" })?;
 
     let Computed { outcome, basis, input, source } = compute(inp.store)?;
-    let evaluations = res.chain().steps().iter().filter(|s| s.kind() == OperatorKind::Evaluation);
-    if let Some(step) = evaluations.into_iter().find(|s| s.alg().as_str() != outcome.algorithm()) {
+    // The last step is the one this check runs; those before it made the element or the values.
+    // So the chain must end in this evaluation, hold no other, and give it no parameters.
+    let mut steps = res.chain().steps().iter().rev();
+    let last = steps.next();
+    let runs = |s: &Operator| {
+        s.kind() == OperatorKind::Evaluation && s.alg().as_str() == outcome.algorithm() && s.params().is_empty()
+    };
+    let refused = last.filter(|s| !runs(s)).or_else(|| steps.find(|s| s.kind() == OperatorKind::Evaluation));
+    if let Some(step) = refused {
         return Err(EvalError::UnsupportedStep { alg: step.alg().as_str().to_owned() });
+    }
+    if last.is_none() {
+        return Err(EvalError::UnsupportedStep { alg: "none".to_owned() });
     }
 
     match results.get(principal, &run, &char) {

@@ -1,5 +1,5 @@
 //! Pure KNP-1 scalar property registry and min/max/range checks (spec node `GDT.DIM.SCALAR`,
-//! `REQ-001`..`REQ-007`).
+//! `REQ-001`..`REQ-007`; the chain check of `REQ-008` is in `fid-gdt`).
 //!
 //! Values are SI (`si:m`, `si:rad`, `1`). The values themselves come from the caller: this
 //! module checks that they are possible, not that they were measured. Diameters and radii are

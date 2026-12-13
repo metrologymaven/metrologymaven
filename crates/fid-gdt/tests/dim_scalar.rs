@@ -367,6 +367,13 @@ fn the_record_and_the_event_hold_what_was_evaluated() {
         assert_eq!(st(&e["evaluation_basis"]), basis.wire());
         assert_eq!((st(&e["input_digest"]), st(&e["source_digest"])), (digest.as_str(), source(src).as_str()));
         assert_eq!(unhex(&e["authored_value"]).to_bits(), unhex(&obj(&ev.to_value())["authored_value"]).to_bits());
+        // The event and the record name the same chain, and the record its journal entry.
+        let chain = obj(&e["chain"]);
+        assert_eq!(st(&chain["chain_digest"]), record.operator_chain_digest().as_str());
+        assert_eq!(st(&chain["dmt_digest"]), record.dmt_digest().as_str());
+        assert_ne!(record.operator_chain_digest(), record.dmt_digest());
+        assert_eq!(st(&e["interpretation"]), record.interpretation().as_str());
+        assert_eq!(record.journal_entry(), source("entry"));
     }
 
     // The min/max block of the result and of the event.
@@ -388,22 +395,67 @@ fn the_record_and_the_event_hold_what_was_evaluated() {
     for (kind, values) in [(QuantityKind::Angle, [0.1, 0.2]), (QuantityKind::Length, [0.1, 0.3])] {
         assert_ne!(insert(kind, &values), base);
     }
+
+    // So do its name, and the name and the values of an element.
+    let values = vec![0.1, 0.2];
+    let other =
+        w.store.insert_value_set("t", QuantityKind::Length, EvaluationBasis::Points, source("s"), values).unwrap();
+    assert_ne!(other, base);
+    let mut element = |id: &str, length| {
+        w.store.insert_element(id, ScalarElement::Line { length }, source("s")).unwrap();
+        w.store.element(id).unwrap().digest
+    };
+    let base = element("l", 0.1);
+    assert_ne!(element("l", 0.2), base);
+    assert_ne!(element("k", 0.1), base);
 }
 
-/// A chain that names another evaluation is refused, so a record never names a chain that was
-/// not run. A row of another characteristic is not used either.
+/// AC-9: the chain must end in the evaluation the check runs, without parameters and with no
+/// other evaluation in it; otherwise the record would name a chain that was not run.
 #[test]
-fn another_evaluation_in_the_chain_is_refused() {
-    let mut w = fixture_world(&["ch-c"]);
-    let mut doc = w.table.to_cvalue();
-    let CValue::Obj(o) = &mut doc else { panic!() };
-    let Some(CValue::Arr(rows)) = o.get_mut("rows") else { panic!() };
-    let text = fid_canon::to_canonical_bytes(&CValue::Arr(rows.clone())).unwrap();
-    let text = String::from_utf8(text).unwrap().replace("gdt.dim.minmax@1.0.0", "gdt.dim.minmax_trimmed@2.0.0");
-    *rows = arr(&fid_canon::parse(text.as_bytes()).unwrap()).to_vec();
-    w.table = DmtTable::from_value(&doc).unwrap();
-    let e = cli(&w, &ResultStore::new(), H, MAX).unwrap_err();
-    assert_eq!(e.to_string(), "unsupported_step{gdt.dim.minmax_trimmed@2.0.0}");
+fn ac9_a_chain_that_is_not_run_is_refused() {
+    let evaluation = |alg: &str, kind: &str, params: &str| {
+        fid_canon::parse(format!(r#"{{"alg":"{alg}","kind":"{kind}","params":{params}}}"#).as_bytes()).unwrap()
+    };
+    let ours = "gdt.dim.minmax@1.0.0";
+    let trimmed = "gdt.dim.minmax_trimmed@2.0.0";
+    let run = |edit: &dyn Fn(&mut Vec<CValue>)| {
+        let mut w = fixture_world(&["ch-c"]);
+        let mut doc = w.table.to_cvalue();
+        let CValue::Obj(o) = &mut doc else { panic!() };
+        let Some(CValue::Arr(rows)) = o.get_mut("rows") else { panic!() };
+        for row in rows {
+            let CValue::Obj(row) = row else { panic!() };
+            if st(&row["characteristic"]) == "minmax" {
+                let Some(CValue::Arr(variants)) = row.get_mut("variants") else { panic!() };
+                let CValue::Obj(variant) = &mut variants[0] else { panic!() };
+                let Some(CValue::Arr(steps)) = variant.get_mut("steps") else { panic!() };
+                edit(steps);
+            }
+        }
+        w.table = DmtTable::from_value(&doc).unwrap();
+        cli(&w, &ResultStore::new(), H, MAX).map(|_| ()).map_err(|e| e.to_string())
+    };
+    assert_eq!(run(&|_| ()), Ok(()));
+    let refused = |alg: &str| Err(format!("unsupported_step{{{alg}}}"));
+    for (alg, kind, params, named) in [
+        (trimmed, "evaluation", "{}", trimmed),
+        ("gdt.dim.minmax@1.0.1", "evaluation", "{}", "gdt.dim.minmax@1.0.1"),
+        (trimmed, "reduction", "{}", trimmed),
+        (ours, "reduction", "{}", ours),
+        (ours, "evaluation", r#"{"trimmed":true}"#, ours),
+        (ours, "evaluation", r#"{"trim_fraction":"0x3fa999999999999a"}"#, ours),
+    ] {
+        let step = evaluation(alg, kind, params);
+        assert_eq!(run(&|s| *s.last_mut().unwrap() = step.clone()), refused(named), "{alg} {kind} {params}");
+    }
+    // No evaluation, two, another one first, and a step after it.
+    assert_eq!(run(&|s| drop(s.pop())), refused("syn.extract.all_points@0.1.0"));
+    assert_eq!(run(&|s| s.push(evaluation(ours, "evaluation", "{}"))), refused(ours));
+    assert_eq!(run(&|s| s.insert(0, evaluation(trimmed, "evaluation", "{}"))), refused(trimmed));
+    assert_eq!(run(&|s| s.push(evaluation(trimmed, "reduction", "{}"))), refused(trimmed));
+    // What happened before the evaluation belongs to the source of the values.
+    assert_eq!(run(&|s| s.insert(2, evaluation("syn.filter.gaussian@0.1.0", "filtration", "{}"))), Ok(()));
 }
 
 /// The parser takes only the bytes the event is written with.
@@ -473,6 +525,16 @@ fn ac6_exact_replay_and_divergence() {
         assert_eq!(cli(&w, &results, H, line).unwrap_err().code(), "duplicate_result");
     }
     assert_eq!(replay_into(&w, &journal), (ReplayOutcome::Identical, 4));
+
+    // A variant the caller named is in the event and replays; a null one is not a name.
+    let named = cli(&w, &ResultStore::new(), H, &format!("{MAX} --variant total_order_scan")).unwrap();
+    assert_eq!(st(&obj(&event_of(&named))["variant"]), "total_order_scan");
+    let bytes = named.event().unwrap().to_canonical_bytes().unwrap();
+    assert_eq!(replay_into(&w, &[(entry_digest("entry", &bytes), H, bytes)]), (ReplayOutcome::Identical, 1));
+    let null =
+        br#"{"authored_unit":"um","char":"ch-c","run":"run-1","statistic":"max","values":"devs-1000","variant":null}"#;
+    let e = invoke_mcp(&ResultStore::new(), &w.inputs(), H, EVAL_MINMAX_MCP, null).unwrap_err();
+    assert_eq!(e.code(), "bad_params");
 
     // The same value from another source is another input.
     w.store.insert_element("cone-1", w.store.element("cone-1").unwrap().element, source("other")).unwrap();
