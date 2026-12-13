@@ -767,6 +767,8 @@ impl Render for SpikeWorkspaceView {
         let kiosk = self.tokens.id.is_kiosk();
         let min_wcag = self.tokens.text_min_wcag();
         let min_apca = self.tokens.text_min_apca_lc();
+        // Status labels have their own floor (D-061), as in `fid-shell`'s export probes.
+        let min_apca_status = self.tokens.status_min_apca_lc();
         let sink = self.layout_sink.clone();
 
         let vp_metrics = self.viewport.metrics();
@@ -880,7 +882,7 @@ impl Render for SpikeWorkspaceView {
                         decimal_col: None,
                         probe_tag: Some("text"),
                         min_wcag,
-                        min_apca_lc: min_apca,
+                        min_apca_lc: min_apca_status,
                     },
                 ))
         };
@@ -1366,7 +1368,7 @@ impl Render for SpikeWorkspaceView {
                                         decimal_col,
                                         probe_tag: probe,
                                         min_wcag,
-                                        min_apca_lc: min_apca,
+                                        min_apca_lc: if col == Column::Status { min_apca_status } else { min_apca },
                                     },
                                 )),
                         );

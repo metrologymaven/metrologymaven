@@ -1493,7 +1493,7 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.319836846,
+        "de_ok": 0.253193067,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
@@ -1505,7 +1505,7 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.248274739,
+        "de_ok": 0.156465499,
         "other": "sem.status.nonconforms",
         "theme": "dark"
       },
@@ -1523,7 +1523,7 @@
       },
       {
         "claimed": "sem.border.value.claimed",
-        "de_ok": 0.343868022,
+        "de_ok": 0.237174854,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -1559,7 +1559,7 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.601008919,
+        "de_ok": 0.53030474,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
@@ -1571,7 +1571,7 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.583822158,
+        "de_ok": 0.512385746,
         "other": "sem.status.nonconforms",
         "theme": "dark"
       },
@@ -1589,7 +1589,7 @@
       },
       {
         "claimed": "sem.surface.value.claimed",
-        "de_ok": 0.62099566,
+        "de_ok": 0.527606539,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -1625,7 +1625,7 @@
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.213669429,
+        "de_ok": 0.18512169,
         "other": "sem.status.conforms",
         "theme": "dark"
       },
@@ -1637,7 +1637,7 @@
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.152588059,
+        "de_ok": 0.128481858,
         "other": "sem.status.nonconforms",
         "theme": "dark"
       },
@@ -1655,7 +1655,7 @@
       },
       {
         "claimed": "sem.text.value.claimed",
-        "de_ok": 0.262116315,
+        "de_ok": 0.193445138,
         "other": "sem.status.stale",
         "theme": "dark"
       },
@@ -2801,7 +2801,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.conforms",
-        "ratio": 11.941410853,
+        "ratio": 9.583355402,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2809,7 +2809,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.conforms",
-        "ratio": 9.503612391,
+        "ratio": 7.62694595,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2817,7 +2817,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.conforms",
-        "ratio": 14.865946008,
+        "ratio": 11.930386261,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2849,7 +2849,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.nonconforms",
-        "ratio": 11.419078819,
+        "ratio": 8.985849747,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2857,7 +2857,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.nonconforms",
-        "ratio": 9.087912667,
+        "ratio": 7.151419045,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2865,7 +2865,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.nonconforms",
-        "ratio": 14.215691199,
+        "ratio": 11.186547286,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2921,7 +2921,7 @@
       {
         "bg": "sem.surface.base",
         "fg": "sem.status.stale",
-        "ratio": 11.817322223,
+        "ratio": 9.257645495,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2929,7 +2929,7 @@
       {
         "bg": "sem.surface.raised",
         "fg": "sem.status.stale",
-        "ratio": 9.404856033,
+        "ratio": 7.367728614,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -2937,7 +2937,7 @@
       {
         "bg": "sem.surface.sunken",
         "fg": "sem.status.stale",
-        "ratio": 14.711467203,
+        "ratio": 11.524907717,
         "required": 4.5,
         "tag": "text",
         "theme": "dark"
@@ -4246,12 +4246,12 @@
         "sem.brand.on-accent": "#000000",
         "sem.brand.subtle": "#111d30",
         "sem.focus.ring": "#b1d0ff",
-        "sem.status.conforms": "#3ceeff",
+        "sem.status.conforms": "#66d0f7",
         "sem.status.indeterminate": "#fef7db",
-        "sem.status.nonconforms": "#ffcb93",
+        "sem.status.nonconforms": "#ffa69c",
         "sem.status.not-decidable": "#f6fae1",
         "sem.status.not-evaluated": "#ebf1d1",
-        "sem.status.stale": "#f8d700",
+        "sem.status.stale": "#e9b869",
         "sem.surface.base": "#1c1d1f",
         "sem.surface.inverse": "#ebedf0",
         "sem.surface.raised": "#2d2f32",

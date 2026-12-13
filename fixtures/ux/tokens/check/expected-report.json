@@ -808,7 +808,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 11.94,
+      "ratio": 9.58,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -817,7 +817,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 9.5,
+      "ratio": 7.63,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -826,7 +826,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.conforms",
       "pass": true,
-      "ratio": 14.87,
+      "ratio": 11.93,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -862,7 +862,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 11.42,
+      "ratio": 8.99,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -871,7 +871,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 9.09,
+      "ratio": 7.15,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -880,7 +880,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.nonconforms",
       "pass": true,
-      "ratio": 14.22,
+      "ratio": 11.19,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -943,7 +943,7 @@
       "bg": "sem.surface.base",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 11.82,
+      "ratio": 9.26,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -952,7 +952,7 @@
       "bg": "sem.surface.raised",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 9.4,
+      "ratio": 7.37,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -961,7 +961,7 @@
       "bg": "sem.surface.sunken",
       "fg": "sem.status.stale",
       "pass": true,
-      "ratio": 14.71,
+      "ratio": 11.52,
       "required": 4.5,
       "tag": "text",
       "theme": "dark"
@@ -2946,7 +2946,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 40.69,
+      "de2000": 49.64,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2955,7 +2955,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 32.56,
+      "de2000": 28.65,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2964,7 +2964,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 39.52,
+      "de2000": 36.67,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2973,7 +2973,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 48.81,
+      "de2000": 70.01,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2982,7 +2982,7 @@
       "vision": "tritanopia"
     },
     {
-      "de2000": 45.78,
+      "de2000": 44.17,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -2991,7 +2991,7 @@
       "vision": "normal"
     },
     {
-      "de2000": 42.75,
+      "de2000": 42.34,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3000,7 +3000,7 @@
       "vision": "protanopia"
     },
     {
-      "de2000": 49.35,
+      "de2000": 46.07,
       "other": "conforms",
       "pass": true,
       "required": 20,
@@ -3009,7 +3009,7 @@
       "vision": "deuteranopia"
     },
     {
-      "de2000": 44.95,
+      "de2000": 50.08,
       "other": "conforms",
       "pass": true,
       "required": 20,

@@ -49,7 +49,7 @@ fn ac1_full_northstar_suite_runs_and_passes_all_ci_floors() {
 
     let board = run_and_write(&root, &targets, Some(&baseline), &out).expect("full North Star run must succeed");
     assert!(board.ci_failures.is_empty(), "unexpected CI floor failures: {:?}", board.ci_failures);
-    assert_eq!(board.metrics.len(), 34, "expected full 34-target 6-pillar North Star coverage");
+    assert_eq!(board.metrics.len(), 35, "expected full 35-target 6-pillar North Star coverage");
     assert!(out.join("scoreboard.json").exists());
     assert!(out.join("SCOREBOARD.md").exists());
 
@@ -57,6 +57,7 @@ fn ac1_full_northstar_suite_runs_and_passes_all_ci_floors() {
     assert!(md.contains("Ranked Moonshot Gaps"));
     for required_id in [
         "p2.tokens.min_apca_lc_text",
+        "p2.tokens.min_apca_lc_status",
         "p4.workflow.max_klm_actions",
         "p5.oracle.cylinder_exact_err_pm",
         "p1.render.scene_proj_kelem_s",

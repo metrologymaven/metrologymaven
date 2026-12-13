@@ -187,6 +187,15 @@ impl ThemeTokens {
     pub fn text_min_apca_lc(&self) -> f64 {
         75.0
     }
+
+    /// APCA `|Lc|` floor for status-label probes, drawn in a `sem.status.*` colour next to the
+    /// state's glyph (D-061). High contrast keeps 75. The same rule as `fid-shell`'s theme map.
+    pub fn status_min_apca_lc(&self) -> f64 {
+        match self.id {
+            ThemeId::Hc => 75.0,
+            ThemeId::Light | ThemeId::Dark | ThemeId::Floor => 60.0,
+        }
+    }
 }
 
 /// Complete resolved token bundle across all four themes plus status cues and CVD pairs.

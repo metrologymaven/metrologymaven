@@ -147,7 +147,7 @@
       },
       "status": {
         "conforms-dark": {
-          "$value": "#3ceeff"
+          "$value": "#66d0f7"
         },
         "conforms-light": {
           "$value": "#004b61"
@@ -159,7 +159,7 @@
           "$value": "#221d06"
         },
         "nonconforms-dark": {
-          "$value": "#ffcb93"
+          "$value": "#ffa69c"
         },
         "nonconforms-hc": {
           "$value": "#a90617"
@@ -180,7 +180,7 @@
           "$value": "#000000"
         },
         "stale-dark": {
-          "$value": "#f8d700"
+          "$value": "#e9b869"
         },
         "stale-hc": {
           "$value": "#6b3100"
