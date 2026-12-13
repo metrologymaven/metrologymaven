@@ -1,5 +1,6 @@
 //! Journal event and exact replay for `check.eval_scalar@1` and `check.eval_minmax@1`
-//! (`GDT.DIM.SCALAR`, `AC-6`).
+//! (`GDT.DIM.SCALAR`, `AC-6`). The event's `value_authored` is the one journaled conversion of
+//! `REQ-GDT.DIM-002`.
 
 use super::{
     commit, eval_minmax_for, eval_scalar_for, is_id, obj, EvalError, EvalInputs, Evaluated, MinMaxRequest,
@@ -11,7 +12,7 @@ use crate::chars::record::{EvaluationBasis, ResultStore, RunId};
 use crate::dmt_flow::status::Purpose;
 use crate::drf::build::ReplayRegisters;
 use fid_canon::CValue;
-use fid_gps::dim::scalar::{MinMaxStat, QuantityKind};
+use fid_gps::dim::scalar::{MinMaxStat, QuantityKind, ScalarUnit};
 use fid_io_reg::Principal;
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
@@ -25,8 +26,8 @@ const MAX_EVENT_DEPTH: usize = 16;
 pub enum ScalarEventKind {
     Scalar {
         element: String,
+        /// Qualified name, for example `cylinder.length`.
         property: String,
-        tolerance_unit: Option<String>,
     },
     MinMax {
         values: String,
@@ -51,8 +52,11 @@ pub struct ScalarEvent {
     pub basis: EvaluationBasis,
     pub quantity_kind: QuantityKind,
     pub value_si_bits: u64,
+    pub authored_unit: ScalarUnit,
+    pub authored_value_bits: u64,
     pub kind: ScalarEventKind,
-    pub input_digests: Vec<Digest>,
+    /// Digest of the element or value set, which covers its source digest.
+    pub input: Digest,
     pub row: String,
     pub chain_variant: String,
     pub chain_digest: Digest,
@@ -63,32 +67,24 @@ pub struct ScalarEvent {
 
 impl ScalarEvent {
     pub(crate) fn of(ev: &Evaluated) -> ScalarEvent {
-        let (quantity_kind, value_si_bits, kind) = match &ev.outcome {
-            ScalarOutcome::Scalar { element, property, tolerance_unit, value } => (
-                value.quantity_kind,
-                value.value_si.to_bits(),
-                ScalarEventKind::Scalar {
-                    element: element.clone(),
-                    property: property.clone(),
-                    tolerance_unit: tolerance_unit.clone(),
-                },
-            ),
-            ScalarOutcome::MinMax { values, value } => (
-                value.quantity_kind,
-                value.value_si.to_bits(),
-                ScalarEventKind::MinMax {
-                    values: values.clone(),
-                    statistic: value.statistic,
-                    min_si_bits: value.min_si.to_bits(),
-                    max_si_bits: value.max_si.to_bits(),
-                    range_si_bits: value.range_si.to_bits(),
-                    min_index: value.min_index,
-                    max_index: value.max_index,
-                },
-            ),
+        let (quantity_kind, value_si, authored_unit, value_authored) = ev.outcome.reported();
+        let kind = match &ev.outcome {
+            ScalarOutcome::Scalar { element, value } => ScalarEventKind::Scalar {
+                element: element.clone(),
+                property: format!("{}.{}", value.element_kind, value.property),
+            },
+            ScalarOutcome::MinMax { values, value } => ScalarEventKind::MinMax {
+                values: values.clone(),
+                statistic: value.statistic,
+                min_si_bits: value.min_si.to_bits(),
+                max_si_bits: value.max_si.to_bits(),
+                range_si_bits: value.range_si.to_bits(),
+                min_index: value.min_index,
+                max_index: value.max_index,
+            },
         };
         ScalarEvent {
-            command: ev.command,
+            command: ev.outcome.command(),
             principal: ev.principal,
             branch: ev.branch,
             run: ev.run.clone(),
@@ -96,9 +92,11 @@ impl ScalarEvent {
             variant: ev.variant.clone(),
             basis: ev.basis,
             quantity_kind,
-            value_si_bits,
+            value_si_bits: value_si.to_bits(),
+            authored_unit,
+            authored_value_bits: value_authored.to_bits(),
             kind,
-            input_digests: ev.input_digests.clone(),
+            input: ev.input,
             row: ev.row.clone(),
             chain_variant: ev.chain_variant.clone(),
             chain_digest: ev.chain_digest,
@@ -124,10 +122,9 @@ impl ScalarEvent {
         m.insert("char".to_owned(), CValue::Str(self.char.as_str().to_owned()));
         m.insert("command".to_owned(), CValue::Str(self.command.to_owned()));
         m.insert("evaluation_basis".to_owned(), CValue::Str(self.basis.wire().to_owned()));
-        m.insert(
-            "input_digests".to_owned(),
-            CValue::Arr(self.input_digests.iter().map(|d| CValue::Str(d.as_str().to_owned())).collect()),
-        );
+        m.insert("authored_unit".to_owned(), CValue::Str(self.authored_unit.as_str().to_owned()));
+        m.insert("authored_value".to_owned(), CValue::Str(format!("0x{:016x}", self.authored_value_bits)));
+        m.insert("input_digest".to_owned(), CValue::Str(self.input.as_str().to_owned()));
         m.insert("interpretation".to_owned(), CValue::Str(self.interpretation.clone()));
         m.insert("interpretation_pin".to_owned(), self.pin.to_cvalue());
         m.insert("principal".to_owned(), CValue::Str(principal_str(self.principal).to_owned()));
@@ -136,13 +133,9 @@ impl ScalarEvent {
         m.insert("value_si".to_owned(), CValue::Str(format!("0x{:016x}", self.value_si_bits)));
         m.insert("variant".to_owned(), self.variant.as_ref().map_or(CValue::Null, |v| CValue::Str(v.clone())));
         match &self.kind {
-            ScalarEventKind::Scalar { element, property, tolerance_unit } => {
+            ScalarEventKind::Scalar { element, property } => {
                 m.insert("element".to_owned(), CValue::Str(element.clone()));
                 m.insert("property".to_owned(), CValue::Str(property.clone()));
-                m.insert(
-                    "tolerance_unit".to_owned(),
-                    tolerance_unit.as_ref().map_or(CValue::Null, |u| CValue::Str(u.clone())),
-                );
             }
             ScalarEventKind::MinMax {
                 values,
@@ -197,12 +190,9 @@ impl ScalarEvent {
         let basis = EvaluationBasis::from_wire(req_str(o, "evaluation_basis")?).ok_or_else(bad)?;
         let quantity_kind = QuantityKind::parse(req_str(o, "quantity_kind")?).ok_or_else(bad)?;
         let value_si_bits = parse_hex_bits(req_str(o, "value_si")?)?;
-        let Some(CValue::Arr(raw_digests)) = o.get("input_digests") else { return Err(bad()) };
-        let mut input_digests = Vec::with_capacity(raw_digests.len());
-        for d in raw_digests {
-            let CValue::Str(ds) = d else { return Err(bad()) };
-            input_digests.push(Digest::parse(ds).map_err(|_| bad())?);
-        }
+        let authored_unit = ScalarUnit::parse(req_str(o, "authored_unit")?).map_err(|_| bad())?;
+        let authored_value_bits = parse_hex_bits(req_str(o, "authored_value")?)?;
+        let input = Digest::parse(req_str(o, "input_digest")?).map_err(|_| bad())?;
         let Some(CValue::Obj(ch)) = o.get("chain") else { return Err(bad()) };
         let row = req_str(ch, "row")?.to_owned();
         let chain_variant = req_str(ch, "variant")?.to_owned();
@@ -219,8 +209,7 @@ impl ScalarEvent {
                 return Err(bad());
             }
             let property = req_str(o, "property")?.to_owned();
-            let tolerance_unit = opt_str(o, "tolerance_unit")?;
-            ScalarEventKind::Scalar { element, property, tolerance_unit }
+            ScalarEventKind::Scalar { element, property }
         } else {
             let values = req_str(o, "values")?.to_owned();
             if !is_id(&values) {
@@ -245,8 +234,10 @@ impl ScalarEvent {
             basis,
             quantity_kind,
             value_si_bits,
+            authored_unit,
+            authored_value_bits,
             kind,
-            input_digests,
+            input,
             row,
             chain_variant,
             chain_digest,
@@ -286,13 +277,13 @@ pub fn replay(
         let replay_inputs =
             EvalInputs { spec: inp.spec, dprof: inp.dprof, table: inp.table, store: inp.store, register: &register };
         let ev_res = match &recorded.kind {
-            ScalarEventKind::Scalar { element, property, tolerance_unit } => {
+            ScalarEventKind::Scalar { element, property } => {
                 let req = ScalarRequest {
                     run: recorded.run.as_str(),
                     char: recorded.char.as_str(),
                     element: element.as_str(),
                     property: property.as_str(),
-                    tolerance_unit: tolerance_unit.as_deref(),
+                    authored_unit: recorded.authored_unit.as_str(),
                     variant: recorded.variant.as_deref(),
                 };
                 eval_scalar_for(&results, &replay_inputs, entry_principal, &req, false, Purpose::Replay)
@@ -303,6 +294,7 @@ pub fn replay(
                     char: recorded.char.as_str(),
                     values: values.as_str(),
                     statistic: *statistic,
+                    authored_unit: recorded.authored_unit.as_str(),
                     variant: recorded.variant.as_deref(),
                 };
                 eval_minmax_for(&results, &replay_inputs, entry_principal, &req, false, Purpose::Replay)

@@ -19,7 +19,7 @@ pub const ANGLE_ALG_ID: &str = "eval.dim.angle@1.0.0";
 
 /// Exact `180 / pi` factor in IEEE 754 binary64 for the single journaled radian-to-degree
 /// conversion.
-const RAD_TO_DEG: f64 = 180.0 / core::f64::consts::PI;
+pub(crate) const RAD_TO_DEG: f64 = 180.0 / core::f64::consts::PI;
 
 /// Angle folding mode for unprojected direction pairs (`REQ-GDT.DIM.ANGLE-002`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -1,17 +1,16 @@
 //! Acceptance tests for `GDT.DIM.SCALAR` through the command layer (`check.eval_scalar@1`
-//! and `check.eval_minmax@1`): AC-1..AC-6.
+//! and `check.eval_minmax@1`): AC-1..AC-8.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::{DprofState, KeyVocabulary};
 use fid_gdt::chars::interp::{RegisterSources, RegisterStore, RegisterView};
-use fid_gdt::chars::record::ResultStore;
+use fid_gdt::chars::record::{EvaluationBasis, ResultStore};
 use fid_gdt::chars::spec::{load_project, SpecState};
 use fid_gdt::dim::scalar::{
-    commit, invoke_cli, invoke_mcp, minmax_command_def, replay, scalar_command_def, EvalInputs, ScalarStore,
-    EVAL_MINMAX_CLI, EVAL_MINMAX_COMMAND, EVAL_MINMAX_MCP, EVAL_SCALAR_CLI, EVAL_SCALAR_COMMAND, EVAL_SCALAR_MCP,
-    RESULT_SCHEMA,
+    commit, invoke_cli, invoke_mcp, minmax_command_def, replay, scalar_command_def, EvalError, EvalInputs, Evaluated,
+    ScalarStore, EVAL_MINMAX_COMMAND, EVAL_MINMAX_MCP, EVAL_SCALAR_COMMAND, EVAL_SCALAR_MCP, RESULT_SCHEMA,
 };
 use fid_gdt::dmt_flow::roster::Roster;
 use fid_gdt::dmt_flow::status::{CoiInputs, JournalExtract, Published, JOURNAL_SCHEMA};
@@ -154,270 +153,231 @@ fn entry_digest(tag: &str, payload: &[u8]) -> Digest {
     Digest::from_bytes(fid_canon::digest_bytes(&buf).0)
 }
 
+fn source(tag: &str) -> Digest {
+    entry_digest("source", tag.as_bytes())
+}
+
+/// A world with the fixture's cylinder and cone and its 1,000 deviations.
+fn fixture_world(chars: &[&str]) -> World {
+    let props = fid_canon::parse(&read("dim/scalar_props.json")).unwrap();
+    let e = obj(&obj(&props)["elements"]);
+    let set = fid_canon::parse(&read("dim/minmax_set.json")).unwrap();
+    let values: Vec<f64> = arr(&obj(&set)["values"]).iter().map(num).collect();
+    let cone = ScalarElement::Cone {
+        half_angle_rad: num(&obj(&e["cone"])["half_angle_rad"]),
+        length: num(&obj(&e["cone"])["length"]),
+    };
+    let mut w = World::new(chars);
+    w.store
+        .insert_element("cyl-1", ScalarElement::Cylinder { length: num(&obj(&e["cylinder"])["length"]) }, source("cyl"))
+        .unwrap();
+    w.store.insert_element("cone-1", cone, source("cone")).unwrap();
+    w.store
+        .insert_value_set("devs-1000", QuantityKind::Length, EvaluationBasis::Points, source("devs"), values)
+        .unwrap();
+    w
+}
+
+/// Runs a command line such as `eval-scalar --char c --element e ...` in run `run-1`.
+fn cli(w: &World, results: &ResultStore, who: Principal, line: &str) -> Result<Evaluated, EvalError> {
+    let mut args: Vec<&str> = line.split_whitespace().collect();
+    args.extend(["--run", "run-1", "--json"]);
+    invoke_cli(results, &w.inputs(), who, &args)
+}
+
+const CYL: &str = "eval-scalar --char ch-a --element cyl-1 --property cylinder.length --unit mm";
+const CONE: &str = "eval-scalar --char ch-b --element cone-1 --property half_angle --unit deg";
+const MAX: &str = "eval-minmax --char ch-c --values devs-1000 --stat max --unit um";
+const RANGE: &str = "eval-minmax --char ch-d --values devs-1000 --stat range --unit in";
+
+/// Every field the result schema requires is present and no other is.
+fn assert_matches_schema(ev: &Evaluated, schema: &CValue) {
+    let value = ev.to_value();
+    let keys: Vec<&String> = obj(&value).keys().collect();
+    let declared: Vec<&String> = obj(&obj(schema)["properties"]).keys().collect();
+    assert_eq!(keys, declared);
+    let required: Vec<&str> = arr(&obj(schema)["required"]).iter().map(st).collect();
+    assert_eq!(keys, required);
+}
+
 #[test]
-fn ac1_ac4_ac6_scalar_minmax_cli_mcp_and_exact_replay() {
-    let props_doc = fid_canon::parse(&read("dim/scalar_props.json")).unwrap();
-    let po = obj(&props_doc);
-    let cyl_o = obj(&po["cylinder"]);
-    let cone_o = obj(&po["cone"]);
-
-    let mm_doc = fid_canon::parse(&read("dim/minmax_set.json")).unwrap();
-    let mo = obj(&mm_doc);
-    let vals: Vec<f64> = arr(&mo["values"]).iter().map(num).collect();
-
-    let mut world = World::new(&["ch-cyl-len", "ch-cone-ang", "ch-mm-max", "ch-mm-range", "ch-dry"]);
-    world
-        .store
-        .insert_element(
-            "cyl-1",
-            ScalarElement::Cylinder {
-                length: num(&cyl_o["length"]),
-                diameter: num(&cyl_o["diameter"]),
-                radius: num(&cyl_o["radius"]),
-            },
-        )
-        .unwrap();
-    world
-        .store
-        .insert_element(
-            "cone-1",
-            ScalarElement::Cone {
-                half_angle_rad: num(&cone_o["half_angle_rad"]),
-                apex_angle_rad: num(&cone_o["apex_angle_rad"]),
-                length: num(&cone_o["length"]),
-            },
-        )
-        .unwrap();
-    world.store.insert_value_set("devs-1000", QuantityKind::Length, vals).unwrap();
-
-    let mut results = ResultStore::new();
-    let mut journal: Vec<(Digest, Principal, Vec<u8>)> = Vec::new();
-
-    // AC-1a: cylinder.length (40 mm).
-    let ev_len = invoke_cli(
+fn ac1_scalar_values_in_si_and_the_authored_unit() {
+    let w = fixture_world(&["ch-a", "ch-b"]);
+    let results = ResultStore::new();
+    let ev = cli(&w, &results, H, CYL).unwrap();
+    let mcp = invoke_mcp(
         &results,
-        &world.inputs(),
-        H,
-        &[
-            EVAL_SCALAR_CLI,
-            "--run",
-            "run-1",
-            "--char",
-            "ch-cyl-len",
-            "--element",
-            "cyl-1",
-            "--property",
-            "cylinder.length",
-            "--unit",
-            "mm",
-            "--json",
-        ],
-    )
-    .unwrap();
-    let ev_len_mcp = invoke_mcp(
-        &results,
-        &world.inputs(),
+        &w.inputs(),
         H,
         EVAL_SCALAR_MCP,
-        br#"{"char":"ch-cyl-len","element":"cyl-1","property":"cylinder.length","run":"run-1","tolerance_unit":"mm"}"#,
+        br#"{"authored_unit":"mm","char":"ch-a","element":"cyl-1","property":"length","run":"run-1"}"#,
     )
     .unwrap();
-    assert_eq!(ev_len.to_canonical_bytes().unwrap(), ev_len_mcp.to_canonical_bytes().unwrap());
-    let lv = ev_len.to_value();
-    let lm = obj(&lv);
-    assert_eq!(st(&lm["schema"]), RESULT_SCHEMA);
-    assert_eq!(st(&lm["command"]), EVAL_SCALAR_COMMAND);
-    assert_eq!(st(&lm["unit"]), "si:m");
-    assert!((unhex(&lm["value_si"]) - 0.04).abs() <= TOL);
-    let b1 = ev_len.event().unwrap().to_canonical_bytes().unwrap();
-    let h1 = entry_digest("ch-cyl-len", &b1);
-    commit(&mut results, H, &ev_len, h1).unwrap();
-    journal.push((h1, H, b1));
+    assert_eq!(ev.to_canonical_bytes().unwrap(), mcp.to_canonical_bytes().unwrap());
+    let v = ev.to_value();
+    let o = obj(&v);
+    for (key, want) in [
+        ("schema", RESULT_SCHEMA),
+        ("command", EVAL_SCALAR_COMMAND),
+        ("unit", "si:m"),
+        ("authored_unit", "mm"),
+        ("element", "cyl-1"),
+        ("property", "cylinder.length"),
+        ("evaluation_basis", "FEATURES"),
+        ("source_digest", source("cyl").as_str()),
+        ("input_digest", w.store.element("cyl-1").unwrap().digest.as_str()),
+    ] {
+        assert_eq!(st(&o[key]), want, "{key}");
+    }
+    assert_eq!(o["values"], CValue::Null);
+    assert!((unhex(&o["value_si"]) - 0.04).abs() <= TOL);
+    assert!((unhex(&o["authored_value"]) - 40.0).abs() <= 1e-9);
+    assert_matches_schema(&ev, &scalar_command_def().unwrap().result_schema);
 
-    // AC-1b: cone.half_angle (15 deg).
-    let ev_ang = invoke_cli(
-        &results,
-        &world.inputs(),
-        H,
-        &[
-            EVAL_SCALAR_CLI,
-            "--run",
-            "run-1",
-            "--char",
-            "ch-cone-ang",
-            "--element",
-            "cone-1",
-            "--property",
-            "cone.half_angle",
-            "--unit",
-            "deg",
-            "--json",
-        ],
-    )
-    .unwrap();
-    let av = ev_ang.to_value();
-    let am = obj(&av);
-    assert_eq!(st(&am["unit"]), "si:rad");
-    assert_eq!(st(&am["quantity_kind"]), "angle");
-    assert!((unhex(&am["value_si"]) - 15.0_f64.to_radians()).abs() <= TOL);
-    let b2 = ev_ang.event().unwrap().to_canonical_bytes().unwrap();
-    let h2 = entry_digest("ch-cone-ang", &b2);
-    commit(&mut results, H, &ev_ang, h2).unwrap();
-    journal.push((h2, H, b2));
+    let v = cli(&w, &results, H, CONE).unwrap().to_value();
+    let o = obj(&v);
+    assert_eq!((st(&o["unit"]), st(&o["quantity_kind"])), ("si:rad", "angle"));
+    assert!((unhex(&o["value_si"]) - 0.2617993877991494).abs() <= TOL);
+    assert!((unhex(&o["authored_value"]) - 15.0).abs() <= 1e-12);
+}
 
-    // AC-4: minmax on 1000 seeded deviations with two equal maxima (173 and 842 -> picks 173).
-    let ev_mm = invoke_cli(
+#[test]
+fn ac4_minmax_value_indices_and_basis() {
+    let w = fixture_world(&["ch-c", "ch-d"]);
+    let results = ResultStore::new();
+    let ev = cli(&w, &results, H, MAX).unwrap();
+    let mcp = invoke_mcp(
         &results,
-        &world.inputs(),
-        H,
-        &[EVAL_MINMAX_CLI, "--run", "run-1", "--char", "ch-mm-max", "--values", "devs-1000", "--stat", "max", "--json"],
-    )
-    .unwrap();
-    let ev_mm_mcp = invoke_mcp(
-        &results,
-        &world.inputs(),
+        &w.inputs(),
         H,
         EVAL_MINMAX_MCP,
-        br#"{"char":"ch-mm-max","run":"run-1","statistic":"max","values":"devs-1000"}"#,
+        br#"{"authored_unit":"um","char":"ch-c","run":"run-1","statistic":"max","values":"devs-1000"}"#,
     )
     .unwrap();
-    assert_eq!(ev_mm.to_canonical_bytes().unwrap(), ev_mm_mcp.to_canonical_bytes().unwrap());
-    let mv = ev_mm.to_value();
-    let mm = obj(&mv);
-    assert_eq!(st(&mm["command"]), EVAL_MINMAX_COMMAND);
-    assert!((unhex(&mm["value_si"]) - num(&mo["expected_max_si"])).abs() <= TOL);
-    let summary = obj(&mm["minmax"]);
-    assert!((unhex(&summary["min_si"]) - num(&mo["expected_min_si"])).abs() <= TOL);
-    assert!((unhex(&summary["max_si"]) - num(&mo["expected_max_si"])).abs() <= TOL);
-    assert!((unhex(&summary["range_si"]) - num(&mo["expected_range_si"])).abs() <= TOL);
-    assert_eq!(num(&summary["min_index"]) as u64, 519);
-    assert_eq!(num(&summary["max_index"]) as u64, 173);
-    assert_eq!(num(&obj(&mm["attained_at"])["index"]) as u64, 173);
-    let b3 = ev_mm.event().unwrap().to_canonical_bytes().unwrap();
-    let h3 = entry_digest("ch-mm-max", &b3);
-    commit(&mut results, H, &ev_mm, h3).unwrap();
-    journal.push((h3, H, b3));
+    assert_eq!(ev.to_canonical_bytes().unwrap(), mcp.to_canonical_bytes().unwrap());
+    let v = ev.to_value();
+    let o = obj(&v);
+    assert_eq!(st(&o["command"]), EVAL_MINMAX_COMMAND);
+    assert_eq!((st(&o["values"]), st(&o["evaluation_basis"])), ("devs-1000", "POINTS"));
+    assert!((unhex(&o["value_si"]) - 0.0005).abs() <= TOL);
+    assert!((unhex(&o["authored_value"]) - 500.0).abs() <= 1e-9);
+    assert_eq!(num(&obj(&o["attained_at"])["index"]), 173.0);
+    let m = obj(&o["minmax"]);
+    assert_eq!((num(&m["min_index"]), num(&m["max_index"])), (519.0, 173.0));
+    assert_matches_schema(&ev, &minmax_command_def().unwrap().result_schema);
 
-    // Dry-run emits no event.
-    let ev_dry = invoke_cli(
-        &results,
-        &world.inputs(),
-        H,
-        &[
-            EVAL_MINMAX_CLI,
-            "--run",
-            "run-1",
-            "--char",
-            "ch-dry",
-            "--values",
-            "devs-1000",
-            "--stat",
-            "range",
-            "--dry-run",
-            "--json",
-        ],
-    )
-    .unwrap();
-    assert!(ev_dry.event().is_none());
+    let v = cli(&w, &results, H, RANGE).unwrap().to_value();
+    let o = obj(&v);
+    assert!((unhex(&o["value_si"]) - 0.001).abs() <= TOL);
+    let at = obj(&o["attained_at"]);
+    assert_eq!((num(&at["min_index"]), num(&at["max_index"])), (519.0, 173.0));
+}
 
-    // AC-6: exact replay gives IDENTICAL.
+/// AC-8: the basis and source of a set are recorded, and change its digest.
+#[test]
+fn ac8_the_set_s_basis_and_source_are_recorded() {
+    let mut w = World::new(&["ch-c"]);
+    let mut digests = Vec::new();
+    for (basis, src) in
+        [(EvaluationBasis::Points, "a"), (EvaluationBasis::Features, "a"), (EvaluationBasis::Features, "b")]
+    {
+        digests.push(
+            w.store
+                .insert_value_set("devs-1000", QuantityKind::Length, basis, source(src), vec![0.001, 0.002])
+                .unwrap(),
+        );
+    }
+    digests.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    digests.dedup();
+    assert_eq!(digests.len(), 3);
+    let ev = cli(&w, &ResultStore::new(), H, MAX).unwrap();
+    assert_eq!(ev.basis, EvaluationBasis::Features);
+    assert_eq!(st(&obj(&ev.to_value())["source_digest"]), source("b").as_str());
+    let e = w
+        .store
+        .insert_value_set("x", QuantityKind::Length, EvaluationBasis::ResultsOnly, source("a"), vec![1.0])
+        .unwrap_err();
+    assert_eq!(e.to_string(), "bad_params{bad_basis}");
+    let a = w.store.insert_element("l", ScalarElement::Line { length: 1.0 }, source("a")).unwrap();
+    assert_ne!(a, w.store.insert_element("l", ScalarElement::Line { length: 1.0 }, source("b")).unwrap());
+    assert_ne!(a, w.store.insert_element("l", ScalarElement::Cylinder { length: 1.0 }, source("a")).unwrap());
+}
+
+/// Journals the commands, then replays them against `world`.
+fn replay_into(world: &World, journal: &[(Digest, Principal, Vec<u8>)]) -> (ReplayOutcome, usize) {
     let reg_store = RegisterStore::new();
     let regs_data = Regs::new();
     let sources = regs_data.sources();
     let regs = ReplayRegisters { store: &reg_store, sources: &sources };
     let entries: Vec<(Digest, Principal, &[u8])> = journal.iter().map(|(d, p, b)| (*d, *p, b.as_slice())).collect();
     let rep = replay(&world.inputs(), &regs, &entries);
-    assert_eq!(rep.outcome, ReplayOutcome::Identical);
-    assert_eq!(rep.steps, 3);
-
-    // CommandDefs validate cleanly.
-    assert_eq!(scalar_command_def().unwrap().id, "check.eval_scalar");
-    assert_eq!(minmax_command_def().unwrap().id, "check.eval_minmax");
+    (rep.outcome, rep.steps)
 }
 
 #[test]
-fn ac2_ac3_ac5_error_paths_journal_nothing() {
-    let mut world = World::new(&["ch-unk", "ch-qkm", "ch-empty", "ch-nan"]);
-    world
-        .store
-        .insert_element("cyl-1", ScalarElement::Cylinder { length: 0.04, diameter: 0.02, radius: 0.01 })
-        .unwrap();
-    world
-        .store
-        .insert_element(
-            "cone-1",
-            ScalarElement::Cone {
-                half_angle_rad: 0.2617993877991494,
-                apex_angle_rad: 0.5235987755982988,
-                length: 0.03,
-            },
-        )
-        .unwrap();
-    world.store.insert_value_set("empty", QuantityKind::Length, Vec::new()).unwrap();
-    world.store.insert_value_set("has-nan", QuantityKind::Length, vec![0.001, f64::NAN]).unwrap();
+fn ac6_exact_replay_and_divergence() {
+    let mut w = fixture_world(&["ch-a", "ch-b", "ch-c", "ch-d"]);
+    let mut results = ResultStore::new();
+    let mut journal = Vec::new();
+    for line in [CYL, CONE, MAX, RANGE] {
+        assert!(cli(&w, &results, H, &format!("{line} --dry-run")).unwrap().event().is_none());
+        let ev = cli(&w, &results, H, line).unwrap();
+        let bytes = ev.event().unwrap().to_canonical_bytes().unwrap();
+        let hash = entry_digest("entry", &bytes);
+        commit(&mut results, H, &ev, hash).unwrap();
+        journal.push((hash, H, bytes));
+        assert_eq!(cli(&w, &results, H, line).unwrap_err().code(), "duplicate_result");
+    }
+    assert_eq!(replay_into(&w, &journal), (ReplayOutcome::Identical, 4));
+
+    // The same value from another source is another input.
+    w.store.insert_element("cone-1", w.store.element("cone-1").unwrap().element, source("other")).unwrap();
+    assert_eq!(replay_into(&w, &journal), (ReplayOutcome::Divergent, 1));
+
+    let text = String::from_utf8(journal[0].2.clone()).unwrap();
+    let altered = text.replace("\"authored_unit\":\"mm\"", "\"authored_unit\":\"um\"");
+    assert_ne!(text, altered);
+    let one = [(journal[0].0, H, altered.into_bytes())];
+    assert_eq!(replay_into(&w, &one), (ReplayOutcome::Divergent, 0));
+}
+
+/// An agent's result goes to the agent branch and replays as the agent's.
+#[test]
+fn agent_results_stay_on_the_agent_branch() {
+    let w = fixture_world(&["ch-a"]);
+    let ev = cli(&w, &ResultStore::new(), Principal::Agent, CYL).unwrap();
+    assert_eq!(st(&obj(&ev.to_value())["branch"]), "agent");
+    let bytes = ev.event().unwrap().to_canonical_bytes().unwrap();
+    let hash = entry_digest("entry", &bytes);
+    assert!(commit(&mut ResultStore::new(), H, &ev, hash).is_err());
+    assert_eq!(replay_into(&w, &[(hash, Principal::Agent, bytes.clone())]), (ReplayOutcome::Identical, 1));
+    assert_eq!(replay_into(&w, &[(hash, H, bytes)]), (ReplayOutcome::Divergent, 0));
+}
+
+#[test]
+fn ac2_ac3_ac5_errors() {
+    let mut w = fixture_world(&["ch-a", "ch-b", "ch-c"]);
+    for (id, values) in [("empty", vec![]), ("has-nan", vec![0.001, f64::NAN]), ("has-inf", vec![f64::INFINITY])] {
+        w.store.insert_value_set(id, QuantityKind::Length, EvaluationBasis::Points, source(id), values).unwrap();
+    }
+    let e = w.store.insert_element("bad", ScalarElement::Line { length: -1.0 }, source("bad")).unwrap_err();
+    assert_eq!(e.code(), "invalid_element");
     let results = ResultStore::new();
-
-    // AC-2: unknown_property.
-    let e_unk = invoke_cli(
-        &results,
-        &world.inputs(),
-        H,
-        &[
-            EVAL_SCALAR_CLI,
-            "--run",
-            "run-1",
-            "--char",
-            "ch-unk",
-            "--element",
-            "cyl-1",
-            "--property",
-            "cylinder.colour",
-            "--json",
-        ],
-    )
-    .unwrap_err();
-    assert_eq!(e_unk.code(), "unknown_property");
-
-    // AC-3: quantity_kind_mismatch (mm tolerance on cone.half_angle).
-    let e_qkm = invoke_cli(
-        &results,
-        &world.inputs(),
-        H,
-        &[
-            EVAL_SCALAR_CLI,
-            "--run",
-            "run-1",
-            "--char",
-            "ch-qkm",
-            "--element",
-            "cone-1",
-            "--property",
-            "cone.half_angle",
-            "--unit",
-            "mm",
-            "--json",
-        ],
-    )
-    .unwrap_err();
-    assert_eq!(e_qkm.code(), "quantity_kind_mismatch");
-
-    // AC-5: empty_value_set.
-    let e_emp = invoke_cli(
-        &results,
-        &world.inputs(),
-        H,
-        &[EVAL_MINMAX_CLI, "--run", "run-1", "--char", "ch-empty", "--values", "empty", "--json"],
-    )
-    .unwrap_err();
-    assert_eq!(e_emp.code(), "empty_value_set");
-
-    // REQ-004: nan_value.
-    let e_nan = invoke_cli(
-        &results,
-        &world.inputs(),
-        H,
-        &[EVAL_MINMAX_CLI, "--run", "run-1", "--char", "ch-nan", "--values", "has-nan", "--json"],
-    )
-    .unwrap_err();
-    assert_eq!(e_nan.code(), "nan_value");
+    for (line, code) in [
+        ("eval-scalar --char ch-a --element cyl-1 --property cylinder.colour --unit mm", "unknown_property"),
+        ("eval-scalar --char ch-a --element cyl-1 --property cylinder.diameter --unit mm", "unknown_property"),
+        ("eval-scalar --char ch-b --element cone-1 --property cone.half_angle --unit mm", "quantity_kind_mismatch"),
+        ("eval-scalar --char ch-a --element cyl-1 --property length --unit furlong", "unknown_unit"),
+        ("eval-scalar --char ch-a --element cyl-1 --property length", "bad_params"),
+        ("eval-scalar --char ch-a --element cyl-2 --property length --unit mm", "element_missing"),
+        ("eval-minmax --char ch-c --values devs-1000 --stat max --unit deg", "quantity_kind_mismatch"),
+        ("eval-minmax --char ch-c --values devs-1000 --stat max", "bad_params"),
+        ("eval-minmax --char ch-c --values devs-1000 --unit mm", "bad_params"),
+        ("eval-minmax --char ch-c --values empty --stat max --unit mm", "empty_value_set"),
+        ("eval-minmax --char ch-c --values has-nan --stat max --unit mm", "nan_value"),
+        ("eval-minmax --char ch-c --values has-inf --stat max --unit mm", "non_finite"),
+        ("eval-minmax --char ch-c --values nothing --stat max --unit mm", "value_set_missing"),
+    ] {
+        assert_eq!(cli(&w, &results, H, line).unwrap_err().code(), code, "{line}");
+    }
 }

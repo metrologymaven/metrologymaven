@@ -62,7 +62,7 @@ fn dispatch_scalar(
     o: &BTreeMap<String, CValue>,
 ) -> Result<Evaluated, EvalError> {
     for k in o.keys() {
-        if !matches!(k.as_str(), "run" | "char" | "element" | "property" | "tolerance_unit" | "variant" | "dry_run") {
+        if !matches!(k.as_str(), "run" | "char" | "element" | "property" | "authored_unit" | "variant" | "dry_run") {
             return Err(bad("unknown parameter"));
         }
     }
@@ -70,10 +70,10 @@ fn dispatch_scalar(
     let char = req_string(o, "char")?;
     let element = req_string(o, "element")?;
     let property = req_string(o, "property")?;
-    let tolerance_unit = opt_string(o, "tolerance_unit")?;
+    let authored_unit = req_string(o, "authored_unit")?;
     let variant = opt_string(o, "variant")?;
     let dry_run = opt_bool(o, "dry_run")?;
-    let req = ScalarRequest { run, char, element, property, tolerance_unit, variant };
+    let req = ScalarRequest { run, char, element, property, authored_unit, variant };
     eval_scalar(results, inp, principal, &req, dry_run)
 }
 
@@ -84,20 +84,18 @@ fn dispatch_minmax(
     o: &BTreeMap<String, CValue>,
 ) -> Result<Evaluated, EvalError> {
     for k in o.keys() {
-        if !matches!(k.as_str(), "run" | "char" | "values" | "statistic" | "variant" | "dry_run") {
+        if !matches!(k.as_str(), "run" | "char" | "values" | "statistic" | "authored_unit" | "variant" | "dry_run") {
             return Err(bad("unknown parameter"));
         }
     }
     let run = req_string(o, "run")?;
     let char = req_string(o, "char")?;
     let values = req_string(o, "values")?;
-    let statistic = match opt_string(o, "statistic")? {
-        None => MinMaxStat::Range,
-        Some(s) => MinMaxStat::parse(s).ok_or(bad("invalid statistic"))?,
-    };
+    let statistic = MinMaxStat::parse(req_string(o, "statistic")?).ok_or(bad("invalid statistic"))?;
+    let authored_unit = req_string(o, "authored_unit")?;
     let variant = opt_string(o, "variant")?;
     let dry_run = opt_bool(o, "dry_run")?;
-    let req = MinMaxRequest { run, char, values, statistic, variant };
+    let req = MinMaxRequest { run, char, values, statistic, authored_unit, variant };
     eval_minmax(results, inp, principal, &req, dry_run)
 }
 
@@ -166,7 +164,7 @@ fn invoke_scalar_cli(
             "--char" => "char",
             "--element" => "element",
             "--property" => "property",
-            "--tolerance-unit" | "--unit" => "tolerance_unit",
+            "--unit" => "authored_unit",
             "--variant" => "variant",
             s if s.starts_with('-') => return Err(bad("unknown option")),
             _ => return Err(bad("unexpected argument")),
@@ -205,6 +203,7 @@ fn invoke_minmax_cli(
             "--char" => "char",
             "--values" => "values",
             "--statistic" | "--stat" => "statistic",
+            "--unit" => "authored_unit",
             "--variant" => "variant",
             s if s.starts_with('-') => return Err(bad("unknown option")),
             _ => return Err(bad("unexpected argument")),
@@ -217,34 +216,48 @@ fn invoke_minmax_cli(
     dispatch_minmax(results, inp, principal, &o)
 }
 
+fn unit_schema() -> CValue {
+    let units = ["1", "deg", "in", "m", "mm", "rad", "um"].iter().map(|u| CValue::Str((*u).to_owned())).collect();
+    obj([("enum", CValue::Arr(units)), ("type", CValue::Str("string".to_owned()))])
+}
+
 fn shared_result_schema(command_id: &str) -> CValue {
     let text = |s: &str| CValue::Str(s.to_owned());
     let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
     let id_schema = || obj([("pattern", text(ID_PATTERN)), ("type", text("string"))]);
+    let hex_schema = || obj([("pattern", text("^0x[0-9a-f]{16}$")), ("type", text("string"))]);
+    let nullable = |t: &str| obj([("type", strs(&[t, "null"]))]);
     obj([
         ("additionalProperties", CValue::Bool(false)),
         (
             "properties",
             obj([
                 ("algorithm", obj([("type", text("string"))])),
-                ("attained_at", obj([("type", strs(&["object", "null"]))])),
+                ("attained_at", nullable("object")),
+                ("authored_unit", unit_schema()),
+                ("authored_value", hex_schema()),
                 ("branch", obj([("enum", strs(&["agent", "working"])), ("type", text("string"))])),
                 ("chain", obj([("type", text("object"))])),
                 ("char", id_schema()),
                 ("command", obj([("enum", strs(&[command_id])), ("type", text("string"))])),
                 ("dry_run", obj([("type", text("boolean"))])),
+                ("element", nullable("string")),
                 ("evaluation_basis", obj([("enum", strs(&["POINTS", "FEATURES"])), ("type", text("string"))])),
+                ("input_digest", obj([("type", text("string"))])),
                 ("interpretation", obj([("type", text("string"))])),
                 ("label", obj([("type", text("string"))])),
-                ("minmax", obj([("type", strs(&["object", "null"]))])),
+                ("minmax", nullable("object")),
+                ("property", nullable("string")),
                 (
                     "quantity_kind",
                     obj([("enum", strs(&["length", "angle", "dimensionless"])), ("type", text("string"))]),
                 ),
                 ("run", id_schema()),
                 ("schema", obj([("type", text("string"))])),
+                ("source_digest", obj([("type", text("string"))])),
                 ("unit", obj([("enum", strs(&["si:m", "si:rad", "si:1"])), ("type", text("string"))])),
-                ("value_si", obj([("pattern", text("^0x[0-9a-f]{16}$")), ("type", text("string"))])),
+                ("value_si", hex_schema()),
+                ("values", nullable("string")),
             ]),
         ),
         (
@@ -252,20 +265,27 @@ fn shared_result_schema(command_id: &str) -> CValue {
             strs(&[
                 "algorithm",
                 "attained_at",
+                "authored_unit",
+                "authored_value",
                 "branch",
                 "chain",
                 "char",
                 "command",
                 "dry_run",
+                "element",
                 "evaluation_basis",
+                "input_digest",
                 "interpretation",
                 "label",
                 "minmax",
+                "property",
                 "quantity_kind",
                 "run",
                 "schema",
+                "source_digest",
                 "unit",
                 "value_si",
+                "values",
             ]),
         ),
         ("type", text("object")),
@@ -282,16 +302,16 @@ pub fn scalar_command_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                ("authored_unit", unit_schema()),
                 ("char", id_schema()),
                 ("dry_run", obj([("type", text("boolean"))])),
                 ("element", id_schema()),
                 ("property", obj([("type", text("string"))])),
                 ("run", id_schema()),
-                ("tolerance_unit", obj([("type", text("string"))])),
                 ("variant", id_schema()),
             ]),
         ),
-        ("required", strs(&["char", "element", "property", "run"])),
+        ("required", strs(&["authored_unit", "char", "element", "property", "run"])),
         ("type", text("object")),
     ]);
     CommandDef::from_value(obj([
@@ -332,6 +352,7 @@ pub fn minmax_command_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                ("authored_unit", unit_schema()),
                 ("char", id_schema()),
                 ("dry_run", obj([("type", text("boolean"))])),
                 ("run", id_schema()),
@@ -340,7 +361,7 @@ pub fn minmax_command_def() -> Result<CommandDef, DefError> {
                 ("variant", id_schema()),
             ]),
         ),
-        ("required", strs(&["char", "run", "values"])),
+        ("required", strs(&["authored_unit", "char", "run", "statistic", "values"])),
         ("type", text("object")),
     ]);
     CommandDef::from_value(obj([
