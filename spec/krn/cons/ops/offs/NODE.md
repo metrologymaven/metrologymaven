@@ -17,7 +17,9 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-construct]
+built_pr: 770
+updated: 2026-12-12
 ---
 
 # KRN.CONS.OPS.OFFS: Offsets of points, lines, planes and circles
@@ -33,7 +35,7 @@ Moves an element by a signed distance along a defined direction: a plane along i
 
 ## Requirements
 
-- **REQ-KRN.CONS.OPS.OFFS-001** Each variant shall implement the `Construction` trait and translate the element by the signed distance along the defined direction, keeping orientation and other parameters unchanged.
+- **REQ-KRN.CONS.OPS.OFFS-001** Each variant shall implement the `Construction` trait and translate the element by the signed distance along the defined direction, keeping other parameters unchanged. The defined direction is the stored one: unit length and sign-normalised (REQ-KRN.LSQ.TRAIT-007), so that offsets chain and agree with the distances of `KRN.CONS.OPS.PROJ`.
 - **REQ-KRN.CONS.OPS.OFFS-002** `circle_radial` shall change the radius by the signed distance, and if the resulting radius is not positive, then it shall return `Undefined{reason: non_positive_radius}`.
 - **REQ-KRN.CONS.OPS.OFFS-003** If the direction element has zero length or is undefined, then the variant shall return `IllConditioned{measure: "direction_norm"}`.
 - **REQ-KRN.CONS.OPS.OFFS-004** Each variant shall pass the `KRN.CONS.DECL` recompute-equivalence harness on fixture `fixtures/cons/offs-v1`, with the distance in the parameter digest.
@@ -65,6 +67,16 @@ Moves an element by a signed distance along a defined direction: a plane along i
 ## Open questions
 
 - None.
+
+## As built (2026-12-12, landed from #607)
+
+- **Direction (REQ-001).** The distance is signed along the stored direction, as amended above. An earlier draft followed the sign of the raw input while storing the normalised direction, so offsetting a plane with normal (0, 0, -1) twice by 5 mm returned it to where it started.
+- The sign rule looks at the first non-zero component. A direction almost perpendicular to X (or with noise as its X component) can therefore be stored either way round, and the offset follows the stored direction. Callers that need a fixed side should read the stored direction first.
+- **REQ-003** cannot be reached: `Inputs::bind` refuses a zero or non-finite direction with `InvalidFeature{invalid_direction}` before a variant runs.
+- **Determinism (AC-4).** The harness runs on every fixture row of every variant, and one digest over all the outputs is pinned in `crates/fid-construct/tests/ops_offs.rs`. The same test runs in CI on x86-64, ARM64 and wasm32, so a platform whose output bits differ fails.
+- **AC-1 tolerance.** "Within 1e-12 relative" is tested as 1e-12 times the larger of 1 m and the size of the expected value, so a millimetre feature near the origin is checked to 1e-12 m, not to 1e-12 of its own size.
+- **Not measured:** the performance budget.
+- `IllConditioned` and `Undefined` use the names `KRN.CONS.DECL` defines, so `non_positive_radius` is returned as `Undefined{reason: zero_length}`.
 
 ## Children
 
