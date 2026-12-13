@@ -58,7 +58,7 @@ LINE2 (2D line and plane, LP), LINE3 (3D line), CERT (active-set callbacks share
 
 - TraCIM's Chebyshev set may not include the 3D line [unverified]; if not, it is validated on ORS cases only.
 
-- The hint's shared CERT child was folded into the two fit leaves: the equal-deviation systems differ for the LP (2D line, plane) and SOCP (3D line) cases, and `KRN.SOLV.CERT` already owns the shared framework.
+- The hint's shared CERT child was folded into the two fit leaves: the 2D line and the plane are linear programs and the 3D line is not, and `KRN.SOLV.CERT` already owns the shared framework.
 
 ## Children
 

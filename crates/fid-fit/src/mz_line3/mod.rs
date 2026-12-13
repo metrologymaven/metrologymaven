@@ -14,19 +14,21 @@
 //!    distance from it are [`FitError::IllConditionedMeasure`] (REQ-KRN.MZ.LIN.LINE3-003).
 //! 4. **Descent.** In the frame of the current axis, [`slice`] finds the line whose largest distance
 //!    within the slices across the axis is least. The distance to a line is never more than that within
-//!    a slice, and for the current axis the two are equal. So the new line is at least as good. This is
-//!    repeated until the radius stops shrinking, for a thin zone after one or two rounds. A fixed
+//!    a slice, and for the current axis the two are equal. So, but for rounding, the new line is at least
+//!    as good. This is repeated until the radius stops shrinking, for a thin zone after one or two rounds. A fixed
 //!    direction needs one, and its answer is the least there is.
 //! 5. **Lower bound.** Let `t` be the tangent of the angle between a line and the frame's axis. The
 //!    distance to the line is at least the slice distance divided by `sqrt(1 + t^2)`. Two points a
 //!    distance `c` apart are within a radius `r` of a line only where the sine of its angle to them is at
 //!    most `2 r / c`. With the two points that are outermost along the axis, this limits the `t` of every
 //!    line that could be better. The weights of the contacts bound the slice radius from below
-//!    (`slice::bound`), and the two together bound the radius of every line.
+//!    (`slice::bound`), and the two together bound the radius of every line. [`ROUNDING`] is taken off.
 //! 6. **Short parts.** Where that bound is not within [`GAP`] of the radius, the search of
 //!    `KRN.ENV.MCC.CYL` over all directions decides whether any line is better by more than [`GAP`]. A
 //!    better one is a new start for step 4. If the search runs out of work, or after [`MAX_RESTARTS`]
-//!    starts, the result says `local_optimum_only`.
+//!    starts, the result says `local_optimum_only`. Otherwise a second search looks for lines that are
+//!    better by more than [`FINE_GAP`]. It has little work ([`FINE_WORK`]), and where that is not enough,
+//!    the bound of the first one stands: the diameter can then be up to [`GAP`] above the least one.
 //! 7. **Result.** The diameter is twice the largest distance of a critical point from the final axis.
 //!    The critical points are the contacts and the farthest point, so no point is outside.
 //!
@@ -64,9 +66,18 @@ pub const DEFAULT_ASPECT_MIN: f64 = 2.0;
 /// A diameter is proven the least when no line has one that is smaller by more than this part.
 pub const GAP: f64 = 0.01;
 
-/// Rounding allowance of [`GAP`], as a part of the size of the point set: the coordinates of a thinner
-/// zone are not known well enough to say more.
+/// Rounding allowance of the lower bound and of [`GAP`], as a part of the size of the point set: the
+/// coordinates of a thinner zone are not known well enough to say more.
 pub const ROUNDING: f64 = 1e-15;
+
+/// As [`GAP`], for the second search.
+pub const FINE_GAP: f64 = 1e-6;
+
+/// Most directions of the second search, and most of them that are tested with all points.
+pub const FINE_WORK: (u32, u32) = (1 << 12, 1 << 6);
+
+/// Most points that the first search looks at, over all its directions, but at least 64 times all.
+const MAX_POINTS: usize = 1 << 25;
 
 /// Most better starts taken from the search over all directions.
 pub const MAX_RESTARTS: u32 = 20;
@@ -105,7 +116,8 @@ pub struct MzLine3Result {
     /// **Diameter** of the zone (metres), from the critical points at the final axis.
     pub diameter: f64,
     /// No cylinder that holds the points, or none along a fixed direction, is thinner than this
-    /// (metres). 0 when nothing is proven.
+    /// (metres). Where it is below `diameter`, the least diameter is somewhere between the two. 0 when
+    /// nothing is proven.
     pub lower_bound: f64,
     /// Distance of every point from the axis (metres, point order).
     pub residuals: Vec<f64>,
@@ -183,7 +195,12 @@ struct Zone {
 
 impl Zone {
     fn is_proven(&self) -> bool {
-        self.lower >= (1.0 - GAP) * self.radius - ROUNDING
+        self.is_within(GAP)
+    }
+
+    /// No line is better by more than the part `gap`, but for rounding.
+    fn is_within(&self, gap: f64) -> bool {
+        self.lower >= (1.0 - gap) * self.radius - 2.0 * ROUNDING
     }
 }
 
@@ -249,8 +266,13 @@ fn descend(q: &[f64], start: Axis, free: bool) -> Result<Zone, FitError> {
             break;
         }
     }
-    zone.lower = f::total_min(zone.lower, zone.radius)?;
+    zone.lower = rounded(f::total_min(zone.lower, zone.radius)?)?;
     Ok(zone)
+}
+
+/// The lower bound `r` less its rounding allowance.
+fn rounded(r: f64) -> Result<f64, FitError> {
+    Ok(f::total_max(r - ROUNDING, 0.0)?)
 }
 
 /// Tangent of the largest angle to `d` of a line that has the points `low` and `high` within `r`, or
@@ -271,19 +293,23 @@ fn steepest(low: &[f64], high: &[f64], d: &V3, r: f64) -> Result<Option<f64>, Fi
 
 /// Step 6 of the module documentation.
 fn search(q: &[f64], mut zone: Zone) -> Result<Zone, FitError> {
+    let full = u32::try_from(MAX_POINTS / (q.len() / 3).max(1)).unwrap_or(u32::MAX).clamp(64, global::MAX_FULL);
     for _ in 0..MAX_RESTARTS {
-        if zone.is_proven() || !zone.radius.is_normal() {
+        let (gap, work) = if zone.is_proven() { (FINE_GAP, FINE_WORK) } else { (GAP, (global::MAX_CAPS, full)) };
+        if zone.is_within(gap) || !zone.radius.is_normal() {
             break;
         }
         let contacts: Vec<u32> = zone.contacts.iter().filter_map(|i| u32::try_from(*i).ok()).collect();
-        let found = global::search(q, &contacts, zone.radius, GAP * zone.radius)?;
+        let found = global::search_within(q, &contacts, zone.radius, gap * zone.radius, work)?;
         match (found.outcome, found.better) {
-            (CrossOutcome::Passed, _) => zone.lower = (1.0 - GAP) * zone.radius,
+            (CrossOutcome::Passed, _) => zone.lower = rounded((1.0 - gap) * zone.radius)?,
             (CrossOutcome::Better, Some((d, _))) => {
-                let other = descend(q, Axis { p: [0.0; 3], d: unit_direction(d)? }, true)?;
+                let mut other = descend(q, Axis { p: [0.0; 3], d: unit_direction(d)? }, true)?;
                 if other.radius >= zone.radius {
                     break;
                 }
+                // What no line undercuts, this one does not either.
+                other.lower = f::total_min(f::total_max(other.lower, zone.lower)?, other.radius)?;
                 zone = other;
             }
             _ => break,
@@ -425,4 +451,25 @@ pub fn command_row() -> Result<CommandRow, FitError> {
         .map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
     row.result.extend_from_slice(&MZ_LINE3_RESULT);
     Ok(row)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steepest_adds_the_angles_of_the_points_and_of_the_line() {
+        let z = [0.0, 0.0, 1.0];
+        let t = |high: V3, r| steepest(&[0.0; 3], &high, &z, r).unwrap();
+        assert_eq!(t([0.0, 0.0, 5.0], 0.0), Some(0.0));
+        assert_eq!(t([3.0, 0.0, 4.0], 0.0), Some(0.75));
+        // Both angles have the tangent 3/4.
+        assert!((t([3.0, 0.0, 4.0], 1.5).unwrap() - 24.0 / 7.0).abs() < 1e-14);
+        assert!((t([0.0, 0.0, 5.0], 1.5).unwrap() - 0.75).abs() < 1e-15);
+        // A right angle or more, and points no farther apart than the zone is wide.
+        assert_eq!(t([4.0, 0.0, 3.0], 2.0), None);
+        assert_eq!(t([0.0, 0.0, 5.0], 2.5), None);
+        assert_eq!(t([0.0, 0.0, -5.0], 0.0), None);
+    }
 }

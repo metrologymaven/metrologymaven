@@ -139,7 +139,7 @@ fn ac1_ac2_req004_seeded_mz_line3_and_mcc_cross_check() {
     let combined = to_hex(&sha256(&digest_stream));
     // D0 digest pin (AC-1/AC-4). CI checks it on Linux and Windows x86-64, macOS ARM64 and
     // wasm32-wasip1.
-    const OUTPUT_PIN: &str = "4f586e5d5b53f1f8a055bf59dce91a28ec12db25308c31bb74a7b66316c0a97e";
+    const OUTPUT_PIN: &str = "6f32c7a029265adbdb421ca7a76ee953d812394d76103c3b114ee732d6703cd3";
     assert_eq!(combined, OUTPUT_PIN, "cross-target D0 digest mismatch");
 }
 
@@ -464,4 +464,97 @@ fn straight_lines_are_not_doubted() {
         let res = fit(&xyz);
         assert!(res.diameter <= 3e-16 && !res.local_optimum_only, "{k}: {:e}", res.diameter);
     }
+}
+
+/// Two axes whose zones differ by less than 1 %: the second search finds the thinner one. The first has
+/// 0.029 194 70 m, and an independent solver gives 0.029 179 06 m.
+#[test]
+fn a_slightly_better_axis_is_found_too() {
+    let res = fit(&[
+        -0.0095224862,
+        0.0076079789,
+        -0.0000438521, //
+        0.0122048253,
+        -0.0052737450,
+        0.0999106163, //
+        -0.0099909808,
+        -0.0103233837,
+        0.0000336482, //
+        0.0082929384,
+        -0.0068985786,
+        0.1000837890, //
+        0.0109703428,
+        -0.0131113114,
+        0.0000605769, //
+        -0.0124922122,
+        0.0009947566,
+        0.0999108352, //
+        -0.0115705686,
+        -0.0123323406,
+        -0.0000236338,
+    ]);
+    assert!((res.diameter - 0.029_179_06).abs() <= 1e-8, "{}", res.diameter);
+    assert!(!res.local_optimum_only && res.lower_bound >= 0.99 * res.diameter * (1.0 - 1e-12));
+}
+
+/// Points all over an ellipsoid little longer than wide. The second search gives up, so the bound is
+/// that of the first, and says no more than what it has shown.
+#[test]
+fn the_bound_claims_no_more_than_was_shown() {
+    let mut xyz = Vec::new();
+    for i in 0..40 {
+        let h = (2.0 * f64::from(i) + 1.0) / 40.0 - 1.0;
+        let (r, t) = (0.010 * (1.0 - h * h).sqrt(), 2.399_963_229_728_653 * f64::from(i));
+        xyz.extend([r * t.cos(), r * t.sin(), 0.0125 * h]);
+    }
+    let res = fit(&xyz);
+    assert!(!res.local_optimum_only && res.lower_bound <= 0.99 * res.diameter);
+    assert!(res.lower_bound >= 0.99 * res.diameter * (1.0 - 1e-12));
+}
+
+/// Three points in a plane: the least diameter is the altitude on the longest side, here known exactly.
+/// The bound is not above it, however thin the triangle, and is close to it.
+#[test]
+fn the_bound_holds_for_triangles_with_a_known_altitude() {
+    // Two perpendicular vectors of whole numbers, and the length of the second.
+    let frames = [
+        ([3.0, 4.0, 12.0], [4.0, -3.0, 0.0], 5.0),
+        ([2.0, 3.0, 6.0], [3.0, -6.0, 2.0], 7.0),
+        ([1.0, 4.0, 8.0], [4.0, 7.0, -4.0], 9.0),
+        ([2.0, -2.0, 1.0], [2.0, 1.0, -2.0], 3.0),
+    ];
+    for (k, (m, n, length)) in frames.into_iter().enumerate() {
+        for e in 5..46 {
+            let thin = 2f64.powi(-e);
+            let mut xyz = vec![0.0; 3];
+            for c in 0..3 {
+                // All of these are exact.
+                xyz.push(m[c] * 0.0625 + n[c] * thin * 0.0625);
+            }
+            xyz.extend(m.map(|x| x * 0.125));
+            let altitude = length * thin * 0.0625;
+            let res = fit(&xyz);
+            assert!(res.lower_bound <= altitude, "{k} 2^-{e}: {:e} above {altitude:e}", res.lower_bound);
+            assert!((res.diameter - altitude).abs() <= 1e-15, "{k} 2^-{e}: {:e}", res.diameter);
+            assert!(res.lower_bound >= altitude * 0.99 - 1e-14 && !res.local_optimum_only);
+            if e >= 12 {
+                assert!(altitude - res.lower_bound <= 1e-5 * altitude + 1e-14, "{k} 2^-{e}: {:e}", res.lower_bound);
+            }
+        }
+    }
+}
+
+/// A bow whose top is close to one end. The other end carries 0.3 % of the weight of the near one.
+#[test]
+fn a_contact_with_little_weight_counts() {
+    let rise = 2f64.powi(-20);
+    let mut xyz = vec![0.0, 0.0, 0.0, rise, 0.0, 0.000_3];
+    for i in 1..10 {
+        xyz.extend([0.25 * rise, 0.0, 0.01 * f64::from(i)]);
+    }
+    xyz.extend([0.0, 0.0, 0.1]);
+    let res = fit(&xyz);
+    assert_eq!(res.critical_points, [0, 1, 11]);
+    assert!((res.diameter - rise).abs() <= 1e-16, "{:e}", res.diameter);
+    assert!(res.lower_bound >= rise * (1.0 - 1e-7) && res.lower_bound <= rise, "{:e}", res.lower_bound);
 }
