@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 from decimal import Decimal, getcontext
 from fractions import Fraction
-import math
 import struct
 import sys
 from pathlib import Path

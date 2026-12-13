@@ -18,7 +18,7 @@ cli: [fid import mesh-ply, fid export mesh-ply]
 mcp: [import_mesh_ply, export_mesh_ply]
 journal: [import.mesh_ply@1, export.mesh_ply@1]
 built_in: [fid-io-mesh]
-updated: 2026-11-22
+updated: 2026-12-12
 ---
 
 # IO.MESH.PLY: PLY reader and writer
@@ -69,6 +69,8 @@ Imports PLY files in all three encodings (ASCII, binary little-endian, binary bi
 - **Determinism:** D0.
 - **Performance budget:** 10^7 binary vertices in < 2 s [unverified until measured].
 - **Crate:** `fid-io-mesh`.
+- **As built (#768):** REQ-IO.MESH.PLY-001 (keep every vertex property with its declared type) and AC-2 hold for the `read_ply_bytes` API only, and for scalar vertex properties (a `list` property on `vertex` is read and skipped). The staged import `import.mesh_ply@1` carries coordinates and faces only; every other vertex property, and every face property besides the index list, is listed as a dropped item in the import report (kind `ply.vertex_property` or `ply.face_property`, reason `property_not_staged`, detail `name:type`). Carrying attributes through staging is follow-up work [not built].
+- **As built (#768), validation:** a repeated property name within one element, extra tokens on an ASCII element line, and anything after the last element (other than whitespace in ASCII) fail `malformed`. Before memory is reserved for the declared counts, the body must be able to hold them at their smallest encoding (binary: scalars at their width, lists empty; ASCII: two bytes per element), else `truncated_file`. Source precision is `f32` only when x, y and z are all `float`; otherwise `f64`.
 
 ## Test fixtures
 
