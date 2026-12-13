@@ -9,7 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-satisfies: [REQ-KRN.MZ.LIN-001, REQ-KRN.MZ.LIN-002, REQ-KRN.MZ.LIN-004]
+satisfies: [REQ-KRN.MZ.LIN-001, REQ-KRN.MZ.LIN-004, REQ-KRN.MZ.LIN-005]
 covers: [GOM.CON.19, PW.CON.05]
 depends_on: [KRN.LSQ.LIN, KRN.ENV.MCC.CYL, KRN.MAN.CARD]
 uses_artifacts: [UNC.RDL.FREEZE]
