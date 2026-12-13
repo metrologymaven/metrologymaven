@@ -191,7 +191,7 @@ jobs:
           head -n 1 <<<"$release"
           grep -q '^fid-bus ' <<<"$release" || { echo "fid-bus is missing from the tree"; exit 1; }
           control=$(cargo tree --workspace --target all -e normal,build,dev -i fid-bus -f '{p} {f}')
-          for feature in permit-test-hooks fs-test-hooks; do
+          for feature in permit-test-hooks fs-test-hooks test-support; do
             if grep -q "$feature" <<<"$release"; then
               echo "$feature is enabled in a release build:"; grep "$feature" <<<"$release"; exit 1
             fi
