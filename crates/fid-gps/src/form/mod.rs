@@ -6,7 +6,10 @@
 //! NaN rejected as an error.
 //!
 //! - [`flat`] (`GDT.FORM.FLAT`): flatness.
+//! - [`round`] (`GDT.FORM.ROUND`): roundness of cross-sections.
+//! - [`cyl`] (`GDT.FORM.CYL`): cylindricity.
 
+pub mod cyl;
 pub mod flat;
 pub mod round;
 mod steps;
@@ -16,7 +19,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
-use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_flat, vor};
+use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_cyl, mz_flat, vor};
 use fid_num::f as numf;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -408,13 +411,13 @@ fn classify_alg(alg: &str) -> Result<FormAssociation, FormError> {
 }
 
 /// Real KRN [`FitProvider`] backed by `fid-fit` (`KRN.LSQ.LIN`, `KRN.LSQ.RND`, `KRN.LSQ.AXIS.CYL`,
-/// `KRN.MZ.LIN.FLAT` for `Plane` and `KRN.MZ.VOR` for `Circle2d`).
+/// `KRN.MZ.LIN.FLAT` for `Plane`, `KRN.MZ.VOR` for `Circle2d` and `KRN.MZ.RND.CYL` for `Cylinder`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KrnFitProvider;
 
 impl FitProvider for KrnFitProvider {
     fn mz_available(&self, element: FormElement) -> bool {
-        matches!(element, FormElement::Plane | FormElement::Circle2d)
+        matches!(element, FormElement::Plane | FormElement::Circle2d | FormElement::Cylinder)
     }
 
     fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
@@ -442,6 +445,17 @@ impl FitProvider for KrnFitProvider {
                     active_zone_width: Some(canonical_zero(mz.width)),
                     algorithm_id: vor::ALGORITHM_ID.to_owned(),
                     local_optimum_only: false,
+                })
+            }
+            FormElement::Cylinder => {
+                let mz = mz_cyl::fit_mz_cylinder(&view, &FitParams::new(Method::MinimumZone), Some(0), None)
+                    .map_err(|e| FormError::FitRefused { code: e.code() })?;
+                Ok(FitOutcome {
+                    reference: mz.feature,
+                    signed_residuals: mz.residuals,
+                    active_zone_width: Some(mz.width),
+                    algorithm_id: mz.algorithm.to_string(),
+                    local_optimum_only: mz.local_optimum_only,
                 })
             }
             _ => Err(FormError::FitRefused { code: "mz_unavailable" }),

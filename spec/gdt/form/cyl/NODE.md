@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid check eval-cylindricity]
 mcp: [check_eval_cylindricity]
 journal: [check.eval_cylindricity@1]
-updated: 2026-11-16
+updated: 2026-12-13
 ---
 
 # GDT.FORM.CYL: Cylindricity
@@ -34,30 +34,44 @@ Evaluates cylindricity from points on a cylindrical surface: the radial width of
 ## Requirements
 
 - **REQ-GDT.FORM.CYL-001** The command shall evaluate cylindricity through the form core with element `Cylinder` and report value, reference axis and radius, and peak and valley indices.
-- **REQ-GDT.FORM.CYL-002** If the KRN minimum-zone cylinder fit reports `local_optimum_only` or multi-start disagreement, then the result shall carry `local_optimum_only`.
+- **REQ-GDT.FORM.CYL-002** If the KRN minimum-zone cylinder fit reports `local_optimum_only` (its width is not proven to within 1 % of the least one), then the result and the record's measurand shall carry `local_optimum_only`.
 - **REQ-GDT.FORM.CYL-003** Minimum-zone cylindricity shall match the synthetic fixtures within 1e-12 m and, when run, the TraCIM Chebyshev cylinder test within its stated MPE [unverified].
+- **REQ-GDT.FORM.CYL-004** If the resolved chain names a step, parameter or order that the command does not carry out, then the command shall fail with `unsupported_step{alg}` and journal nothing.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/gdt/form/cyl_known_mz.json` (seed `0xc71d`, 2 000 points on a cylinder r = 10 mm with planted radial extremes giving width 0.005 mm), when `fid check eval-cylindricity --json` runs, then value = 0.005 mm within 1e-12 m.
-- **AC-2** Given a KRN stub returning `local_optimum_only`, then the result carries the flag.
+- **AC-1** Given fixture `fixtures/gdt/form/cyl_known_mz.json` (seed `0xc71d`, case `shaft`: 2 000 points on a cylinder r = 10 mm with six planted contacts giving width 0.005 mm), when `fid check eval-cylindricity --run <run> --char <id> --points <handle> --json` runs, then value = 0.005 mm within 1e-12 m and the peak and valley indices are among the planted contacts. Case `half_shell` (half the circumference) matches to the same tolerance.
+- **AC-2** Given a KRN stub returning `local_optimum_only`, then the result and the record's measurand carry the flag.
 - **AC-3** (error path) Given 4 points with a row minimum of 5, then `too_few_points` and nothing journaled.
 - **AC-4** (replay) Exact replay of AC-1 gives `IDENTICAL`.
+- **AC-6** (error path) Given a chain with a filtration step, or with another partition, extraction, association or evaluation algorithm than the ones carried out, then `unsupported_step`.
 - **AC-5** (optional, external) TraCIM Chebyshev cylinder data passes within its MPE [unverified].
 
 ## Design
 
-- **Registry command(s):** `check.eval_cylindricity@1`, W2, dry-run R1. Params: `char`, `points`. Result: ResultRecord with `FormPayload`.
+- **Registry command(s):** `check.eval_cylindricity@1`, W2, dry-run R1. Params: `run`, `char`, `points` (a stored point set), `variant?`, `dry_run?`. Result: `fid.check-form-result/1` with the `FormPayload`; commit writes the ResultRecord.
 - **Data structures:** none new.
-- **Algorithm:** gate → resolve → optional filter → `evaluate_form(Cylinder, …)` → builder.
+- **Algorithm:** gate → resolve → check every chain step as for flatness → `evaluate_form(Cylinder, …)` with `KRN.MZ.RND.CYL` or `KRN.LSQ.AXIS.CYL` → builder. The command layer is the one of the other form checks (`fid-gdt::form`).
 - **Errors:** pass-through.
-- **Determinism:** D0 (KRN multi-start is deterministic).
-- **Performance budget:** 100 000 points < 1 s including MZ [unverified].
-- **Crate:** `fid-gps`.
+- **Determinism:** D0.
+- **Performance budget:** 100 000 points < 1 s including MZ (the fit alone took 0.35 s, see `KRN.MZ.RND.CYL`; rings of evenly spaced points take 1 to 8 s).
+- **Crate:** evaluation in `fid-gps`, command in `fid-gdt`.
 
 ## Test fixtures
 
-Seeded synthetic cylinders with planted extremes (CC0, in-repo); TraCIM through the service only.
+`make_cyl_fixture.py` writes seeded synthetic cylinders with six planted contacts (CC0), with the method of `fixtures/fit/make_mz_cyl_fixtures.py`, which proves in exact arithmetic that the planted zone is a strict local minimum. TraCIM through the service only.
+
+## Partial build (not marked built)
+
+The evaluation, the command, its journal event and its replay are built. Open before this node counts as built:
+
+- The command has no `CommandDef` in a registry list, so the CLI and MCP do not offer it yet. This is the same for the other `check.*` commands.
+- No filter is carried out; a chain that names one is refused.
+- The steps carried out are the whole feature, all its points, a free minimum-zone or least-squares cylinder, and peak to valley, under the synthetic table's IDs and the IDs of our own fits. A real table needs its IDs added to that list.
+- The fit's proven lower bound of the width is not in the result, only the flag that says whether it is within 1 %.
+- A part whose form deviation is above about a tenth of its size can be refused, because the least-squares cylinder the fit starts from is.
+- No tolerance is compared: the record's decision is empty until the UNC decision is bound.
+- The TraCIM data (AC-5) has not been run.
 
 ## Build prompt
 
