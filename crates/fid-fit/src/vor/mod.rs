@@ -218,7 +218,7 @@ pub fn mz_circle2d_xy(points: &[[f64; 2]]) -> Result<MzCircle, FitError> {
     let best = best.ok_or(FitError::Collinear { n: points.len(), rank: 1, cond: f64::INFINITY })?;
 
     // Collect contacts across ALL original input points (sorted by original index).
-    // The points lie within 2 of the origin. A radius can be far larger, and its rounding too.
+    // Every scaled coordinate is below 2. A radius can be far larger, and its rounding too.
     let contact_tol = 1.0e-13 * f::total_min(best.r_max, 2.0).map_err(FitError::Num)?;
     let center = [best.cx, best.cy];
     let mut inner_contacts = Vec::new();
