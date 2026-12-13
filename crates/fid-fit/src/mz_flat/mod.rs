@@ -80,7 +80,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
-mod caliper;
+pub(crate) mod caliper;
 mod encode;
 mod problem;
 

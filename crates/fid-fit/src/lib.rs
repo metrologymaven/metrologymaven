@@ -24,9 +24,10 @@
 //! (spec node `KRN.LSQ.PLAN2D.ELL`) is the least-squares orthogonal-distance ellipse in a plane.
 //! The certified minimum-zone (Chebyshev) fits are [`mz_flat`] (spec node `KRN.MZ.LIN.FLAT`: 2D
 //! line and plane, with a caliper or subgradient-margin global test), [`mz_line3`] (spec node
-//! `KRN.MZ.LIN.LINE3`: 3D line, the smallest enclosing cylinder's axis and diameter) and
+//! `KRN.MZ.LIN.LINE3`: 3D line, the smallest enclosing cylinder's axis and diameter),
 //! [`mz_circ`] (spec node `KRN.MZ.RND.CIRC`: 2D circle, with the agreement check against the
-//! exact Voronoi circle of [`vor`], spec node `KRN.MZ.VOR`).
+//! exact Voronoi circle of [`vor`], spec node `KRN.MZ.VOR`) and [`mz_cyl`] (spec node
+//! `KRN.MZ.RND.CYL`: cylinder, with a lower bound of the width over every axis direction).
 
 // `FitError` wraps `fid_solv::nlls::SolverError` by value (about 150 bytes, see the note in
 // `fid-solv`). It is returned at most once per fit, never in a loop, and boxing it would add an
@@ -44,6 +45,7 @@ pub mod mcc_cyl;
 pub mod mic_cirsph;
 pub mod mic_tr;
 pub mod mz_circ;
+pub mod mz_cyl;
 pub mod mz_flat;
 pub mod mz_line3;
 pub mod plan2d_assign;
