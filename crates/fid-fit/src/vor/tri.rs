@@ -5,7 +5,7 @@
 //! loops with zero recursion, zero `unsafe`, and zero panics (KNP-1).
 
 use crate::contract::FitError;
-use crate::vor::pred::{incircle, orient2d};
+use crate::vor::pred::{incircle, orient2d, orient2d_value};
 use fid_num::f;
 
 const NONE: u32 = u32::MAX;
@@ -115,8 +115,9 @@ pub(crate) fn delaunay_nearest(pts: &[[f64; 2]]) -> Result<Vec<Tri>, FitError> {
         max_abs = f::total_max(max_abs, x.abs()).map_err(FitError::Num)?;
         max_abs = f::total_max(max_abs, y.abs()).map_err(FitError::Num)?;
     }
-    // Round up to a clean power of two * 1e6 so super-triangle is huge yet well within exact f64 range.
-    let r = max_abs * 1_048_576.0;
+    // A hull triangle is lost when its circumcircle reaches a corner of the super-triangle, so that
+    // has to be further away than any centre that matters. The predicates are exact at 2^60.
+    let r = max_abs * 1_152_921_504_606_846_976.0;
     let s0 = n as u32;
     let s1 = (n + 1) as u32;
     let s2 = (n + 2) as u32;
@@ -516,13 +517,14 @@ fn compact_mesh(tris: &[Tri]) -> Vec<Tri> {
     out
 }
 
-/// Computes the circumcenter of a non-collinear triangle `(a, b, c)`.
+/// Computes the circumcenter of a non-collinear triangle `(a, b, c)`. The area has its exact sign, so
+/// the center of a triangle that is almost a line is never on the wrong side of it.
 pub(crate) fn circumcenter(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<[f64; 2]> {
     let bx = b[0] - a[0];
     let by = b[1] - a[1];
     let cx = c[0] - a[0];
     let cy = c[1] - a[1];
-    let d = 2.0 * (bx * cy - by * cx);
+    let d = 2.0 * orient2d_value(a, b, c);
     if d == 0.0 || !d.is_finite() {
         return None;
     }
