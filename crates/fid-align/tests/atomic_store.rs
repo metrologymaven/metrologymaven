@@ -7,11 +7,12 @@ use fid_align::hier::MAX_HIERARCHY_DEPTH;
 use fid_align::matrix::{SetMatrixForm, SetMatrixParams};
 use fid_align::model::MAX_ALIGNMENTS;
 use fid_align::{
-    replay_321, replay_point_pairs, replay_set_matrix, run_321, run_point_pairs, set_matrix, AlignmentModel,
+    replay_321, replay_point_pairs, replay_set_matrix, run_321, run_point_pairs, set_matrix, Alignment, AlignmentModel,
     PointPairInput, PrincipalKind, ResidualStore, Rps321Elements, Run321Mode, Run321Params, RunPointPairsParams,
 };
 use fid_align_solve::matrix::{MatrixOrder, TransformDirection};
 use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport, SignedAxis};
+use fid_canon::CValue;
 use fid_dep::EdgeIndex;
 use fid_geo_frame::FrameTree;
 use fid_project::{Bits, IdService, Observation, ReplaySource};
@@ -172,6 +173,36 @@ fn a_divergent_replay_stores_nothing() {
     }
 }
 
+/// The same alignment under another ID (the content digest does not cover the ID).
+fn with_id(alignment: &Alignment, id: Uuid) -> Alignment {
+    let CValue::Obj(mut element) = alignment.to_value() else { panic!("not an object") };
+    element.insert("id".into(), CValue::Str(id.to_string()));
+    Alignment::from_json(&fid_canon::to_canonical_bytes(&CValue::Obj(element)).unwrap()).unwrap()
+}
+
+#[test]
+fn a_full_model_refuses_the_run_before_anything_is_stored() {
+    let (mut src, existing) = (source(1), BTreeSet::new());
+    let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+    let mut one = Stores::default();
+    let id = run(Command::Matrix, &mut one, &mut ids, None).unwrap().id;
+    let mut full = AlignmentModel::new();
+    for i in 0..MAX_ALIGNMENTS {
+        full.insert_stored(with_id(one.model.get(&id).unwrap(), Uuid::from_u128(i as u128 + 1))).unwrap();
+    }
+    for command in COMMANDS {
+        let (mut src, existing) = (source(1), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let mut s = Stores { model: full.clone(), ..Stores::default() };
+        assert_eq!(run(command, &mut s, &mut ids, None).err().unwrap(), "input_limit", "{command:?}");
+        // The source holds one ID. The refused run did not draw it.
+        let done = run(command, &mut Stores::default(), &mut ids, None).unwrap();
+
+        assert!(replay(command, &mut s, &done.event).unwrap_err().starts_with("input_limit"), "{command:?}");
+        assert!(s.reports.is_empty() && !s.edges.contains(&done.id) && s.model.len() == MAX_ALIGNMENTS);
+    }
+}
+
 #[test]
 fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
     let report = some_report();
@@ -233,5 +264,32 @@ fn a_parent_at_the_depth_limit_is_refused() {
         }
         assert_eq!(run(command, &mut s, &mut ids, parent).err().unwrap(), "hierarchy_too_deep", "{command:?}");
         assert_eq!((s.model.len(), s.reports.len()), (MAX_HIERARCHY_DEPTH, MAX_HIERARCHY_DEPTH));
+    }
+}
+
+/// No command makes such a chain, but a stored project could hold one.
+#[test]
+fn a_parent_below_the_depth_limit_is_refused() {
+    for command in COMMANDS {
+        let (mut src, existing) = (source(MAX_HIERARCHY_DEPTH as u128 + 2), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let mut s = Stores::default();
+        let top = run(command, &mut s, &mut ids, None).unwrap().id;
+        let second = run(command, &mut s, &mut ids, Some(top)).unwrap().id;
+        let first = run(command, &mut s, &mut ids, None).unwrap().id;
+        let mut last = first;
+        for _ in 1..MAX_HIERARCHY_DEPTH {
+            last = run(command, &mut s, &mut ids, Some(last)).unwrap().id;
+        }
+        // Hang the whole chain under `top`: its first alignment takes the place of `second`.
+        let mut model = AlignmentModel::new();
+        for a in s.model.iter().filter(|a| a.id() != second) {
+            let moved = if a.id() == first { with_id(s.model.get(&second).unwrap(), first) } else { a.clone() };
+            model.insert_stored(moved).unwrap();
+        }
+        s.model = model;
+        let before = (s.model.clone(), s.reports.len());
+        assert_eq!(run(command, &mut s, &mut ids, Some(last)).err().unwrap(), "hierarchy_too_deep", "{command:?}");
+        assert_eq!((s.model, s.reports.len()), before);
     }
 }

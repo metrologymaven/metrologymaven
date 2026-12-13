@@ -302,7 +302,8 @@ impl RunPointPairsCommit {
 }
 
 /// Executes `align.run_point_pairs@1` atomically against `model`, `edges`, `reports`, and `tree`.
-/// A refused run draws no UUID and stores nothing.
+/// A refused run stores nothing. It draws no UUID either, unless the new ID or its report ID is already
+/// taken or the event is too large.
 pub fn run_point_pairs(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
