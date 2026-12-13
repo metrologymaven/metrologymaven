@@ -447,3 +447,155 @@ fn nearest_and_farthest_voronoi_diagrams_and_spec_card() {
     assert_eq!(card.id, algorithm_id());
     assert!(check(&[algorithm_id()], &[card.id]).is_clean(), "card check must pass");
 }
+
+/// Two straight rows of four points, turned: no circle has a zone narrower than their distance, and
+/// many of the candidate centres are up to 1e17 away. There a difference of two radii reads 0.
+#[test]
+fn width_and_contacts_hold_for_a_far_centre() {
+    let mut far = 0;
+    for k in 0..400 {
+        let (sin, cos) = (f64::from(k) * 0.0137).sin_cos();
+        for h in [0.01, 0.1, 0.3] {
+            let row = |i: i32| (f64::from(i % 4) - 1.5, if i < 4 { 0.0 } else { h });
+            let turned = |(x, y): (f64, f64)| [x * cos - y * sin, x * sin + y * cos];
+            let p: Vec<[f64; 2]> = (0..8).map(|i| turned(row(i))).collect();
+            let m = mz_circle2d_xy(&p).unwrap();
+            assert!(m.width >= h * (1.0 - 1e-12), "{k} {h}: {:e} {:e}", m.width, m.r_outer);
+            // The distance from the centre less that of the origin, without a difference of radii.
+            let c = m.center;
+            let to_origin = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            let d = p.iter().map(|q| {
+                let to_point = ((q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1])).sqrt();
+                (q[0] * (q[0] - 2.0 * c[0]) + q[1] * (q[1] - 2.0 * c[1])) / (to_point + to_origin)
+            });
+            let (lo, hi) = d.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+            assert!((m.width - (hi - lo)).abs() <= 1e-14, "{k} {h}: {:e} {:e}", m.width, hi - lo);
+            if m.r_outer > 1e10 {
+                far += 1;
+                assert_eq!((m.inner_contacts.len(), m.outer_contacts.len()), (4, 4), "{k} {h}");
+                assert!(m.inner_contacts.iter().all(|i| !m.outer_contacts.contains(i)), "{k} {h}");
+            }
+        }
+    }
+    assert!(far > 100, "{far} far centres: the test no longer covers them");
+}
+
+/// `|p - c| - |q - c|` without the loss of a difference of two distances.
+fn further(p: [f64; 2], q: [f64; 2], c: [f64; 2]) -> f64 {
+    let sum = (p[0] - c[0]).hypot(p[1] - c[1]) + (q[0] - c[0]).hypot(q[1] - c[1]);
+    let squares = (p[0] - q[0]) * (p[0] + q[0] - 2.0 * c[0]) + (p[1] - q[1]) * (p[1] + q[1] - 2.0 * c[1]);
+    if sum > 0.0 {
+        squares / sum
+    } else {
+        0.0
+    }
+}
+
+/// The narrowest zone about any crossing of two bisectors, which has every candidate centre, and the
+/// narrowest strip.
+fn every_crossing(p: &[[f64; 2]]) -> (f64, f64) {
+    let spread = |value: &dyn Fn([f64; 2]) -> f64| {
+        let (lo, hi) = p.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), &q| (lo.min(value(q)), hi.max(value(q))));
+        hi - lo
+    };
+    // A pair as its normal and its middle, seen from the first point.
+    let o = p[0];
+    let mut pairs = Vec::new();
+    let mut strip = f64::INFINITY;
+    for (i, a) in p.iter().enumerate() {
+        for b in p.iter().skip(i + 1).filter(|b| *b != a) {
+            let n = [b[0] - a[0], b[1] - a[1]];
+            pairs
+                .push((n, n[0] * 0.5 * ((a[0] - o[0]) + (b[0] - o[0])) + n[1] * 0.5 * ((a[1] - o[1]) + (b[1] - o[1]))));
+            strip = strip.min(spread(&|q| ((q[0] - a[0]) * n[1] - (q[1] - a[1]) * n[0]) / n[0].hypot(n[1])));
+        }
+    }
+    let mut circle = f64::INFINITY;
+    for (i, (n, r)) in pairs.iter().enumerate() {
+        for (m, s) in pairs.iter().skip(i + 1) {
+            let det = n[0] * m[1] - n[1] * m[0];
+            let c = [(r * m[1] - s * n[1]) / det + o[0], (n[0] * s - m[0] * r) / det + o[1]];
+            if c[0].is_finite() && c[1].is_finite() {
+                circle = circle.min(spread(&|q| further(q, o, c)));
+            }
+        }
+    }
+    (circle, strip)
+}
+
+/// Points in line, duplicates, points a hair apart and very flat arcs. Each of these kinds once came
+/// back with a zone wider than the least one.
+#[test]
+fn difficult_sets_agree_with_every_crossing() {
+    let mut state = 77_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+    };
+    let (mut compared, mut strips) = (0, 0);
+    let mut check = |p: &[[f64; 2]]| {
+        let Ok(got) = mz_circle2d_xy(p) else { return };
+        let (circle, strip) = every_crossing(p);
+        // Where no circle beats the strip, ever larger ones come closer to it and none is the least.
+        if circle < strip * (1.0 - 1e-9) {
+            compared += 1;
+            assert!((got.width - circle).abs() <= 1e-14, "{:e} instead of {circle:e}: {p:?}", got.width);
+        } else {
+            strips += 1;
+            assert!(got.width >= strip * (1.0 - 1e-9), "{:e} below {strip:e}: {p:?}", got.width);
+        }
+    };
+    // Three in line, where rounding turned a flat triangle over.
+    check(&[[-0.75, -0.5], [0.25, -0.75], [-0.25, 0.5], [-0.25, 0.0], [0.0, 1.0]]);
+    // One point twice, as 0 and as -0.
+    check(&[[0.5, 1.0], [-0.0, -0.25], [-0.75, -0.25], [0.0, -0.5], [0.25, 0.0], [0.0, -0.25]]);
+    // Two bisectors that are almost the same line: their crossing moves by far more than a rounding.
+    // The point given twice moves the mean, and with it the roundings.
+    let e = [[0.5999999647123254, 0.8000000001082817], [-0.9999999933611883, -3.052812216796317e-8]];
+    check(&[[0.6, 0.8], [-1.0, 0.0], [0.6, 0.8], e[0], e[1]]);
+    // Points so close together that the crossing seems to lie beside its edge.
+    let e = [[0.8000000134937691, -0.5999999909692169], [0.800000004050526, -0.6000000054935292]];
+    check(&[[0.8, -0.6], [0.8, -0.6], [-0.28, 0.96], e[0], e[1]]);
+    for round in 0..900 {
+        let n = 5 + round % 3;
+        let mut p: Vec<[f64; 2]> = Vec::new();
+        match round % 9 {
+            0 | 1 => p.extend((0..n).map(|_| [(next() * 4.0).round() / 4.0, (next() * 4.0).round() / 4.0])),
+            2 => {
+                let on = [[0.6, 0.8], [-0.6, 0.8], [1.0, 0.0], [0.0, -1.0], [-0.28, -0.96]];
+                let apart = 10_f64.powf(-6.0 + 4.0 * next());
+                p.extend(on.iter().take(n - 2));
+                p.extend([0, 1].map(|k| on[k].map(|x| x + apart * next())));
+            }
+            k => {
+                let radius = 10_f64.powi(k as i32 - 1);
+                p.extend((0..n).map(|_| {
+                    let x = next();
+                    [x, (x * x + 0.1 * next()) / (2.0 * radius)]
+                }));
+            }
+        }
+        check(&p);
+    }
+    assert!(compared > 800 && strips > 0, "{compared} {strips}");
+}
+
+/// On an evenly divided circle every edge of both diagrams ends in the centre. Measuring each crossing
+/// over all points took minutes for 2,000 points.
+#[test]
+fn a_nominal_circle_is_fitted() {
+    for (n, form) in [(1500, 0.0), (800, 1e-13), (800, 1e-9)] {
+        let p: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let a = f64::from(i) * core::f64::consts::TAU / f64::from(n);
+                let r = 0.025 * (1.0 + form * f64::from(i * 7 % 11 - 5));
+                [0.3 + r * a.cos(), r * a.sin() - 0.1]
+            })
+            .collect();
+        let m = mz_circle2d_xy(&p).unwrap();
+        assert!(m.width <= 0.025 * 10.0 * form + 2e-16, "{n} {form:e}: {:e}", m.width);
+        assert!((m.r_mid - 0.025).abs() <= 1e-10 && (m.center[0] - 0.3).abs() <= 1e-10, "{n} {form:e}");
+    }
+}

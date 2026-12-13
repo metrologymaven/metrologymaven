@@ -50,7 +50,8 @@ pub struct MzCircle {
     pub r_outer: f64,
     /// Mean radius `0.5 * (r_inner + r_outer)` (metres).
     pub r_mid: f64,
-    /// Minimum zone width `r_outer - r_inner` (metres).
+    /// Minimum zone width (metres). It is `r_outer - r_inner`, but computed from the points, because
+    /// the difference of two radii has no digit left when the centre is very far away.
     pub width: f64,
     /// Original point indices touching the inner boundary circle (sorted ascending).
     pub inner_contacts: Vec<usize>,
@@ -105,6 +106,11 @@ pub fn mz_circle2d(pts: &PointsView<'_>) -> Result<MzCircle, FitError> {
 
 /// Computes the exact Voronoi-based minimum-zone 2D circle from planar `[x, y]` points (metres).
 pub fn mz_circle2d_xy(points: &[[f64; 2]]) -> Result<MzCircle, FitError> {
+    Ok(search(points)?.0)
+}
+
+/// The circle, and how many centres were measured over all points.
+fn search(points: &[[f64; 2]]) -> Result<(MzCircle, usize), FitError> {
     let prep = prepare_points(points, 4)?;
     let hull = tri::monotone_hull(&prep.scaled)?;
     let hull_pts: Vec<[f64; 2]> = hull.iter().map(|&idx| prep.scaled[idx as usize]).collect();
@@ -118,22 +124,74 @@ pub fn mz_circle2d_xy(points: &[[f64; 2]]) -> Result<MzCircle, FitError> {
     let far_vor = tri::build_voronoi_dual(&far_tris, &prep.scaled, &identity_idx, false)?;
 
     let mut best: Option<BestCandidate> = None;
+    let mut measured = 0;
 
-    // Filter margin so floating-point rounding never prunes a tied or optimal candidate.
-    const PRUNE_MARGIN: f64 = 1.0e-8;
+    let mut last = [hull_pts[0], prep.scaled[0]];
 
-    // Phase 1: Nearest-edge x Farthest-edge intersections (2-2 contacts; O(1) lower bound).
-    let near_boxes = build_edge_boxes(&near_vor);
-    let far_boxes = build_edge_boxes(&far_vor);
+    // Nearest-point Voronoi vertices (3-1 contacts) and farthest-point ones (1-3 contacts). First,
+    // because the narrowest of these zones rules out most of the edges.
+    for v in &near_vor.vertices {
+        let (c, s0) = ([v.x, v.y], prep.scaled[v.sites[0]]);
+        if let Some(ref b) = best {
+            if b.is_enough() {
+                break;
+            }
+            if point_further(c, s0, radius(s0, c)?, b.width + ENOUGH, &hull_pts).is_some()
+                || b.is_at(c, b.max_pt, s0)?
+            {
+                continue;
+            }
+        }
+        measured += 1;
+        consider_candidate(&mut best, c, &prep.scaled, &hull_pts, prep.mean, prep.scale)?;
+    }
+    for v in &far_vor.vertices {
+        let (c, s0) = ([v.x, v.y], prep.scaled[v.sites[0]]);
+        if let Some(ref b) = best {
+            if b.is_enough() {
+                break;
+            }
+            if point_nearer(c, s0, radius(s0, c)?, b.width + ENOUGH, &prep.scaled).is_some()
+                || b.is_at(c, s0, b.min_pt)?
+            {
+                continue;
+            }
+        }
+        measured += 1;
+        consider_candidate(&mut best, c, &prep.scaled, &hull_pts, prep.mean, prep.scale)?;
+    }
 
+    // Nearest-edge x farthest-edge intersections (2-2 contacts).
+    let near_errors = vertex_errors(&near_vor, &prep.scaled);
+    let far_errors = vertex_errors(&far_vor, &prep.scaled);
+    let near_boxes = build_edge_boxes(&near_vor, &near_errors);
+    let far_boxes = build_edge_boxes(&far_vor, &far_errors);
+
+    // Edges on which no zone can be narrower than the best. Within h of a centre the width changes by
+    // at most 2 h.
+    let limit = best.as_ref().map_or(f64::INFINITY, |b| b.width + ENOUGH);
+    let mut near_order = Vec::with_capacity(near_boxes.len());
+    for (i, b) in near_boxes.iter().enumerate() {
+        let ([x, y], h) = b.middle();
+        let site = prep.scaled[near_vor.edges[i].sites[0]];
+        if point_further([x, y], site, radius(site, [x, y])?, limit + 2.0 * h, &hull_pts).is_none() {
+            near_order.push(i);
+        }
+    }
+    let mut far_order = Vec::with_capacity(far_boxes.len());
+    for (i, b) in far_boxes.iter().enumerate() {
+        let ([x, y], h) = b.middle();
+        let site = prep.scaled[far_vor.edges[i].sites[0]];
+        if point_nearer([x, y], site, radius(site, [x, y])?, limit + 2.0 * h, &prep.scaled).is_none() {
+            far_order.push(i);
+        }
+    }
     // Sweep-line on `min_x`: sort both edge box lists by `min_x` (total_cmp) with deterministic
     // tie-break on edge index.
-    let mut near_order: Vec<usize> = (0..near_boxes.len()).collect();
     near_order.sort_by(|&a, &b| cmp_box_min_x(&near_boxes[a], &near_boxes[b], a, b));
-    let mut far_order: Vec<usize> = (0..far_boxes.len()).collect();
     far_order.sort_by(|&a, &b| cmp_box_min_x(&far_boxes[a], &far_boxes[b], a, b));
 
-    for &ni in &near_order {
+    'search: for &ni in &near_order {
         let nb = &near_boxes[ni];
         let ne = &near_vor.edges[ni];
         let nu = prep.scaled[ne.sites[0]];
@@ -151,93 +209,71 @@ pub fn mz_circle2d_xy(points: &[[f64; 2]]) -> Result<MzCircle, FitError> {
             let fp = prep.scaled[fe.sites[0]];
             let fq = prep.scaled[fe.sites[1]];
 
-            let Some(c) = intersect_bisectors(nu, nv, fp, fq) else {
+            let Some((c, error)) = intersect_bisectors(nu, nv, fp, fq) else {
                 continue;
             };
-            if !point_on_vor_edge(c, ne, &near_vor.vertices) || !point_on_vor_edge(c, fe, &far_vor.vertices) {
+            if !point_on_vor_edge(c, error, ne, &near_vor.vertices, &near_errors)
+                || !point_on_vor_edge(c, error, fe, &far_vor.vertices, &far_errors)
+            {
                 continue;
             }
 
-            let r_min_est = f::hypot(nu[0] - c[0], nu[1] - c[1]).map_err(FitError::Num)?;
-            let r_max_est = f::hypot(fp[0] - c[0], fp[1] - c[1]).map_err(FitError::Num)?;
-            let w_est = r_max_est - r_min_est;
             if let Some(ref b) = best {
-                if w_est > b.width + PRUNE_MARGIN {
+                if b.is_enough() {
+                    break 'search;
+                }
+                if b.is_at(c, fp, nu)? {
+                    continue;
+                }
+                let limit = b.width + ENOUGH;
+                // Points almost in line give vertices far away with an error so large that crossings all
+                // over their edges are kept. Most of those end at the point that ended the last one.
+                let (r_min, r_max) = (radius(nu, c)?, radius(fp, c)?);
+                if point_further(c, nu, r_min, limit, &[fp, last[0]]).is_some()
+                    || point_nearer(c, fp, r_max, limit, &[last[1]]).is_some()
+                {
+                    continue;
+                }
+                if let Some(p) = point_further(c, nu, r_min, limit, &hull_pts) {
+                    last[0] = p;
+                    continue;
+                }
+                if let Some(p) = point_nearer(c, fp, r_max, limit, &prep.scaled) {
+                    last[1] = p;
                     continue;
                 }
             }
+            measured += 1;
             consider_candidate(&mut best, c, &prep.scaled, &hull_pts, prep.mean, prep.scale)?;
         }
-    }
-
-    // Phase 2: Nearest-point Voronoi vertices (3-1 contacts).
-    for v in &near_vor.vertices {
-        let c = [v.x, v.y];
-        let s0 = prep.scaled[v.sites[0]];
-        let r_min_est = f::hypot(s0[0] - c[0], s0[1] - c[1]).map_err(FitError::Num)?;
-        if let Some(ref b) = best {
-            let limit = b.width + PRUNE_MARGIN;
-            let mut pruned = false;
-            for &hp in &hull_pts {
-                let d = f::hypot(hp[0] - c[0], hp[1] - c[1]).map_err(FitError::Num)?;
-                if d - r_min_est > limit {
-                    pruned = true;
-                    break;
-                }
-            }
-            if pruned {
-                continue;
-            }
-        }
-        consider_candidate(&mut best, c, &prep.scaled, &hull_pts, prep.mean, prep.scale)?;
-    }
-
-    // Phase 3: Farthest-point Voronoi vertices (1-3 contacts).
-    for v in &far_vor.vertices {
-        let c = [v.x, v.y];
-        let s0 = prep.scaled[v.sites[0]];
-        let r_max_est = f::hypot(s0[0] - c[0], s0[1] - c[1]).map_err(FitError::Num)?;
-        if let Some(ref b) = best {
-            let limit = b.width + PRUNE_MARGIN;
-            let mut pruned = false;
-            for &pt in &prep.scaled {
-                let d = f::hypot(pt[0] - c[0], pt[1] - c[1]).map_err(FitError::Num)?;
-                if r_max_est - d > limit {
-                    pruned = true;
-                    break;
-                }
-            }
-            if pruned {
-                continue;
-            }
-        }
-        consider_candidate(&mut best, c, &prep.scaled, &hull_pts, prep.mean, prep.scale)?;
     }
 
     let best = best.ok_or(FitError::Collinear { n: points.len(), rank: 1, cond: f64::INFINITY })?;
 
     // Collect contacts across ALL original input points (sorted by original index).
-    let contact_tol = 1.0e-13 * best.r_max;
+    // Every scaled coordinate is below 2. A radius can be far larger, and its rounding too.
+    let contact_tol = 1.0e-13 * f::total_min(best.r_max, 2.0).map_err(FitError::Num)?;
+    let center = [best.cx, best.cy];
     let mut inner_contacts = Vec::new();
     let mut outer_contacts = Vec::new();
     for (orig_i, &[x, y]) in points.iter().enumerate() {
         let qx = (x - prep.mean[0]) / prep.scale;
         let qy = (y - prep.mean[1]) / prep.scale;
         let d = f::hypot(qx - best.cx, qy - best.cy).map_err(FitError::Num)?;
-        if (d - best.r_min).abs() <= contact_tol {
+        if radius_difference([qx, qy], best.min_pt, center, d + best.r_min).abs() <= contact_tol {
             inner_contacts.push(orig_i);
         }
-        if (best.r_max - d).abs() <= contact_tol {
+        if radius_difference(best.max_pt, [qx, qy], center, best.r_max + d).abs() <= contact_tol {
             outer_contacts.push(orig_i);
         }
     }
 
     let r_inner = best.r_min * prep.scale;
     let r_outer = best.r_max * prep.scale;
-    let width = (best.r_max - best.r_min) * prep.scale;
+    let width = best.width * prep.scale;
     let r_mid = 0.5 * (r_inner + r_outer);
 
-    Ok(MzCircle {
+    let circle = MzCircle {
         center: [best.orig_cx, best.orig_cy],
         r_inner,
         r_outer,
@@ -246,7 +282,8 @@ pub fn mz_circle2d_xy(points: &[[f64; 2]]) -> Result<MzCircle, FitError> {
         inner_contacts,
         outer_contacts,
         algorithm: algorithm_id(),
-    })
+    };
+    Ok((circle, measured))
 }
 
 // ------------------------------------------------------------------ preparation & scaling
@@ -293,7 +330,8 @@ fn prepare_points(points: &[[f64; 2]], min_distinct: usize) -> Result<PreparedPo
 
     let mut paired: Vec<([f64; 2], usize)> = Vec::with_capacity(n);
     for (i, &[x, y]) in points.iter().enumerate() {
-        paired.push(([(x - mx) / scale, (y - my) / scale], i));
+        // Adding 0 turns -0 into 0, which the total order would keep apart.
+        paired.push(([(x - mx) / scale + 0.0, (y - my) / scale + 0.0], i));
     }
 
     // Sort lexicographically by total order on (x, y), breaking exact duplicates by original index.
@@ -372,10 +410,79 @@ struct BestCandidate {
     width: f64,
     r_min: f64,
     r_max: f64,
+    /// A nearest and a farthest point.
+    min_pt: [f64; 2],
+    max_pt: [f64; 2],
     cx: f64,
     cy: f64,
     orig_cx: f64,
     orig_cy: f64,
+}
+
+/// `|p - c| - |q - c|` from the squares, which does not cancel however far away `c` is. `sum` is the
+/// sum of the two distances.
+fn radius_difference(p: [f64; 2], q: [f64; 2], c: [f64; 2], sum: f64) -> f64 {
+    if sum > 0.0 {
+        square_difference(p, q, c) / sum
+    } else {
+        0.0
+    }
+}
+
+/// A zone this narrow is all rounding, and ends the search. On a perfect circle every pair of edges
+/// meets in the centre. Also the margin within which zones are measured to find the narrower.
+const ENOUGH: f64 = 1.0e-14;
+/// A centre this close to the best, where the zone is narrower by [`EQUAL`] at most, is that centre
+/// again. On a symmetric part thousands of crossings meet in one place.
+const SAME_CENTRE: f64 = 1.0e-13;
+const EQUAL: f64 = 2.0e-15;
+
+impl BestCandidate {
+    /// Whether the search can end here.
+    fn is_enough(&self) -> bool {
+        self.width <= ENOUGH
+    }
+
+    /// Whether `c`, with the points `far` and `near` on the edges of its zone, is this centre again.
+    fn is_at(&self, c: [f64; 2], far: [f64; 2], near: [f64; 2]) -> Result<bool, FitError> {
+        Ok((c[0] - self.cx).abs() + (c[1] - self.cy).abs() <= SAME_CENTRE
+            && radius_difference(far, near, c, radius(far, c)? + radius(near, c)?) >= self.width - EQUAL)
+    }
+}
+
+/// Points this far apart in their list are looked at first: neighbours on a hull say much the same.
+const STRIDE: usize = 16;
+
+fn find_spread(points: &[[f64; 2]], test: impl Fn([f64; 2]) -> bool) -> Option<[f64; 2]> {
+    (0..STRIDE).find_map(|first| points.iter().skip(first).step_by(STRIDE).copied().find(|&p| test(p)))
+}
+
+/// `|p - c|^2 - |q - c|^2`, as in [`radius_difference`].
+fn square_difference(p: [f64; 2], q: [f64; 2], c: [f64; 2]) -> f64 {
+    ((p[0] - q[0]) * (p[0] + q[0] - 2.0 * c[0])) + ((p[1] - q[1]) * (p[1] + q[1] - 2.0 * c[1]))
+}
+
+/// `|p - c|` for a limit: infinite, which rules nothing out, where the square is too large.
+fn radius(p: [f64; 2], c: [f64; 2]) -> Result<f64, FitError> {
+    let d = [p[0] - c[0], p[1] - c[1]];
+    let square = d[0] * d[0] + d[1] * d[1];
+    if square.is_finite() {
+        f::sqrt(square).map_err(FitError::Num)
+    } else {
+        Ok(f64::INFINITY)
+    }
+}
+
+/// One of `points` that is more than `limit` further from `c` than `from`, which is `radius` away.
+fn point_further(c: [f64; 2], from: [f64; 2], radius: f64, limit: f64, points: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let most = limit * (2.0 * radius + limit);
+    find_spread(points, |p| square_difference(p, from, c) > most)
+}
+
+/// One of `points` that is more than `limit` nearer to `c` than `from`, which is `radius` away.
+fn point_nearer(c: [f64; 2], from: [f64; 2], radius: f64, limit: f64, points: &[[f64; 2]]) -> Option<[f64; 2]> {
+    let most = limit * (2.0 * radius - limit);
+    find_spread(points, |p| radius > limit && square_difference(from, p, c) > most)
 }
 
 fn consider_candidate(
@@ -417,26 +524,17 @@ fn consider_candidate(
     }
     let r_max = f::hypot(max_pt[0] - c[0], max_pt[1] - c[1]).map_err(FitError::Num)?;
     let r_min = f::hypot(min_pt[0] - c[0], min_pt[1] - c[1]).map_err(FitError::Num)?;
-    let denom = r_max + r_min;
-    let width = if denom > 0.0 {
-        let diff_sq = ((max_pt[0] - min_pt[0]) * (max_pt[0] + min_pt[0] - 2.0 * c[0]))
-            + ((max_pt[1] - min_pt[1]) * (max_pt[1] + min_pt[1] - 2.0 * c[1]));
-        let w = diff_sq / denom;
-        if w < 0.0 {
-            0.0
-        } else {
-            w
-        }
-    } else {
-        0.0
-    };
+    let mut width = radius_difference(max_pt, min_pt, c, r_max + r_min);
+    if width < 0.0 {
+        width = 0.0;
+    }
     let orig_cx = mean[0] + c[0] * scale;
     let orig_cy = mean[1] + c[1] * scale;
     if !orig_cx.is_finite() || !orig_cy.is_finite() || !width.is_finite() {
         return Ok(());
     }
 
-    let cand = BestCandidate { width, r_min, r_max, cx: c[0], cy: c[1], orig_cx, orig_cy };
+    let cand = BestCandidate { width, r_min, r_max, min_pt, max_pt, cx: c[0], cy: c[1], orig_cx, orig_cy };
     let replace = match best {
         None => true,
         Some(cur) => compare_candidates(&cand, cur)? == Ordering::Less,
@@ -447,7 +545,8 @@ fn consider_candidate(
     Ok(())
 }
 
-/// Total order on candidates (REQ-KRN.MZ.VOR-003): width first, then total order on centre `(cx, cy)`.
+/// Total order on candidates, so that the choice is always the same (REQ-KRN.MZ.VOR-003): width
+/// first, then centre `(cx, cy)`.
 fn compare_candidates(a: &BestCandidate, b: &BestCandidate) -> Result<Ordering, FitError> {
     let cw = f::total_cmp(a.width, b.width).map_err(FitError::Num)?;
     if cw != Ordering::Equal {
@@ -468,38 +567,63 @@ struct EdgeBox {
     max_y: f64,
 }
 
-const RAY_BOX_BOUND: f64 = 1.0e100;
-const BOX_PAD: f64 = 1.0e-7;
+impl EdgeBox {
+    /// The middle, and an upper bound of the distance of a point of the box from it.
+    fn middle(&self) -> ([f64; 2], f64) {
+        let half = 0.5 * (self.max_x - self.min_x) + 0.5 * (self.max_y - self.min_y);
+        ([0.5 * (self.min_x + self.max_x), 0.5 * (self.min_y + self.max_y)], half)
+    }
+}
 
-fn build_edge_boxes(vor: &VoronoiDiagram) -> Vec<EdgeBox> {
+const RAY_BOX_BOUND: f64 = 1.0e100;
+/// A few roundings of a coordinate. Where an intersection or a vertex is kept although it lies just
+/// outside its edge, it costs time only: every candidate is measured over all points.
+const ROUNDING: f64 = 1.0e-14;
+/// Two bisectors this many times closer to parallel than to square are intersected twice.
+const REFINE: f64 = 1.0e3;
+
+/// How far rounding can move a centre `c` found from two bisectors whose normals have a product of
+/// lengths `lengths` and the cross product `cross`.
+fn centre_error(c: [f64; 2], lengths: f64, cross: f64) -> f64 {
+    ROUNDING * (2.0 + c[0].abs() + c[1].abs()) * (1.0 + lengths / cross.abs())
+}
+
+/// The [`centre_error`] of every vertex. `points` are the sites.
+fn vertex_errors(vor: &VoronoiDiagram, points: &[[f64; 2]]) -> Vec<f64> {
+    vor.vertices
+        .iter()
+        .map(|v| {
+            let [a, b, c] = v.sites.map(|i| points[i]);
+            let length = |p: [f64; 2]| (p[0] - a[0]).abs() + (p[1] - a[1]).abs();
+            centre_error([v.x, v.y], length(b) * length(c), pred::orient2d_value(a, b, c))
+        })
+        .collect()
+}
+
+fn build_edge_boxes(vor: &VoronoiDiagram, errors: &[f64]) -> Vec<EdgeBox> {
     let mut out = Vec::with_capacity(vor.edges.len());
     for e in &vor.edges {
         let b = match e.kind {
             VoronoiEdgeKind::Segment { start, end } => {
-                let a = vor.vertices[start];
-                let b = vor.vertices[end];
-                let min_x = f::total_min(a.x, b.x).unwrap_or(a.x) - BOX_PAD;
-                let max_x = f::total_max(a.x, b.x).unwrap_or(a.x) + BOX_PAD;
-                let min_y = f::total_min(a.y, b.y).unwrap_or(a.y) - BOX_PAD;
-                let max_y = f::total_max(a.y, b.y).unwrap_or(a.y) + BOX_PAD;
+                let (a, b) = (vor.vertices[start], vor.vertices[end]);
+                let pad = errors[start] + errors[end];
+                let min_x = f::total_min(a.x, b.x).unwrap_or(a.x) - pad;
+                let max_x = f::total_max(a.x, b.x).unwrap_or(a.x) + pad;
+                let min_y = f::total_min(a.y, b.y).unwrap_or(a.y) - pad;
+                let max_y = f::total_max(a.y, b.y).unwrap_or(a.y) + pad;
                 EdgeBox { min_x, max_x, min_y, max_y }
             }
             VoronoiEdgeKind::Ray { start, dir } => {
                 let a = vor.vertices[start];
-                let (min_x, max_x) = if dir[0] > 0.0 {
-                    (a.x - BOX_PAD, RAY_BOX_BOUND)
-                } else if dir[0] < 0.0 {
-                    (-RAY_BOX_BOUND, a.x + BOX_PAD)
-                } else {
-                    (a.x - BOX_PAD, a.x + BOX_PAD)
+                let pad = errors[start];
+                // A ray along an axis can have a direction of 1e-17 across it, to either side.
+                let span = |from: f64, dir: f64| {
+                    (
+                        if dir < ROUNDING { -RAY_BOX_BOUND } else { from - pad },
+                        if dir > -ROUNDING { RAY_BOX_BOUND } else { from + pad },
+                    )
                 };
-                let (min_y, max_y) = if dir[1] > 0.0 {
-                    (a.y - BOX_PAD, RAY_BOX_BOUND)
-                } else if dir[1] < 0.0 {
-                    (-RAY_BOX_BOUND, a.y + BOX_PAD)
-                } else {
-                    (a.y - BOX_PAD, a.y + BOX_PAD)
-                };
+                let ((min_x, max_x), (min_y, max_y)) = (span(a.x, dir[0]), span(a.y, dir[1]));
                 EdgeBox { min_x, max_x, min_y, max_y }
             }
         };
@@ -518,7 +642,8 @@ fn cmp_box_min_x(a: &EdgeBox, b: &EdgeBox, ia: usize, ib: usize) -> Ordering {
 }
 
 /// Intersects the perpendicular bisector of `(u, v)` with the perpendicular bisector of `(p, q)`.
-fn intersect_bisectors(u: [f64; 2], v: [f64; 2], p: [f64; 2], q: [f64; 2]) -> Option<[f64; 2]> {
+/// Returns the point and its [`centre_error`].
+fn intersect_bisectors(u: [f64; 2], v: [f64; 2], p: [f64; 2], q: [f64; 2]) -> Option<([f64; 2], f64)> {
     let a1 = 2.0 * (v[0] - u[0]);
     let b1 = 2.0 * (v[1] - u[1]);
     let rhs1 = (v[0] - u[0]) * (v[0] + u[0]) + (v[1] - u[1]) * (v[1] + u[1]);
@@ -528,39 +653,65 @@ fn intersect_bisectors(u: [f64; 2], v: [f64; 2], p: [f64; 2], q: [f64; 2]) -> Op
     let rhs2 = (q[0] - p[0]) * (q[0] + p[0]) + (q[1] - p[1]) * (q[1] + p[1]);
 
     let det = a1 * b2 - a2 * b1;
-    if det.abs() <= 1.0e-24 || !det.is_finite() {
+    if det == 0.0 || !det.is_finite() {
         return None;
     }
-    let cx = (rhs1 * b2 - rhs2 * b1) / det;
-    let cy = (a1 * rhs2 - a2 * rhs1) / det;
+    let mut cx = (rhs1 * b2 - rhs2 * b1) / det;
+    let mut cy = (a1 * rhs2 - a2 * rhs1) / det;
     if cx.is_finite() && cy.is_finite() {
-        Some([cx, cy])
+        let lengths = (a1.abs() + b1.abs()) * (a2.abs() + b2.abs());
+        if lengths > REFINE * det.abs() {
+            // Almost the same bisector twice: the point can be off both. What is left of the two
+            // equations there, solved again, puts it back on them.
+            let left = |p: [f64; 2], q: [f64; 2]| {
+                (q[0] - p[0]) * ((q[0] - cx) + (p[0] - cx)) + (q[1] - p[1]) * ((q[1] - cy) + (p[1] - cy))
+            };
+            let (left1, left2) = (left(u, v), left(p, q));
+            cx += (left1 * b2 - left2 * b1) / det;
+            cy += (a1 * left2 - a2 * left1) / det;
+        }
+        Some(([cx, cy], centre_error([cx, cy], lengths, det)))
     } else {
         None
     }
 }
 
-/// Checks whether a point `c` on the supporting bisector line lies within `edge` (segment or ray).
-fn point_on_vor_edge(c: [f64; 2], edge: &VoronoiEdge, vertices: &[VoronoiVertex]) -> bool {
+/// Whether a point `c` of the supporting bisector, found with the error `error`, can lie on `edge`
+/// (segment or ray). `errors` are those of the vertices.
+fn point_on_vor_edge(c: [f64; 2], error: f64, edge: &VoronoiEdge, vertices: &[VoronoiVertex], errors: &[f64]) -> bool {
     const PARAM_TOL: f64 = 1.0e-7;
+    let along = |a: VoronoiVertex, d: [f64; 2]| (c[0] - a.x) * d[0] + (c[1] - a.y) * d[1];
     match edge.kind {
         VoronoiEdgeKind::Segment { start, end } => {
-            let a = vertices[start];
-            let b = vertices[end];
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            let len2 = dx * dx + dy * dy;
-            if len2 == 0.0 {
-                let d2 = (c[0] - a.x) * (c[0] - a.x) + (c[1] - a.y) * (c[1] - a.y);
-                return d2 <= 1.0e-14;
-            }
-            let t = ((c[0] - a.x) * dx + (c[1] - a.y) * dy) / len2;
-            (-PARAM_TOL..=1.0 + PARAM_TOL).contains(&t)
+            let (a, b) = (vertices[start], vertices[end]);
+            let d = [b.x - a.x, b.y - a.y];
+            let square = d[0] * d[0] + d[1] * d[1];
+            // Times the length, as `along` is. The sum of the components is not below it.
+            let slack = PARAM_TOL * square + (error + errors[start] + errors[end]) * (d[0].abs() + d[1].abs());
+            let t = along(a, d);
+            t >= -slack && t <= square + slack
         }
-        VoronoiEdgeKind::Ray { start, dir } => {
-            let a = vertices[start];
-            let t = (c[0] - a.x) * dir[0] + (c[1] - a.y) * dir[1];
-            t >= -PARAM_TOL
-        }
+        VoronoiEdgeKind::Ray { start, dir } => along(vertices[start], dir) >= -(error + errors[start]),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::search;
+
+    /// A circle of 25 mm with its points rounded to 1 um. Runs of them are almost in line, and where
+    /// every crossing of their edges is measured over all points, 13,756 are (review of #783).
+    #[test]
+    fn few_centres_of_rounded_points_are_measured() {
+        let points: Vec<[f64; 2]> = (0..1000)
+            .map(|i| {
+                let t = f64::from(i) * core::f64::consts::TAU / 1000.0;
+                [(25e3 * t.cos()).round() / 1e6, (25e3 * t.sin()).round() / 1e6]
+            })
+            .collect();
+        let (circle, measured) = search(&points).unwrap();
+        assert!(circle.width < 1.5e-6, "{:e}", circle.width);
+        assert!(measured < 1000, "{measured}");
     }
 }
