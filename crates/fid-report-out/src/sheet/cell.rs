@@ -1,0 +1,446 @@
+//! The tables of a resolved report as grids of typed cells (spec node `RPT.OUTPUT.SHEET.CELL`).
+//!
+//! - A value becomes a number with the digits of the kernel formatter. Its unit is in the header, and a
+//!   column with values in several units becomes one column for each. Nothing is calculated or converted.
+//! - A value with a marker becomes a text that holds the marker. What else has to be shown with a value
+//!   (its labels, such as `claimed`) goes into a notes column.
+//! - An angle in degrees, minutes and seconds is a text, because it is no decimal number.
+//! - A text that a spreadsheet could take for a formula gets an apostrophe in front.
+//!
+//! The document can come from a file, so a number is one only if it is written like one, and whatever
+//! is not understood is refused.
+
+use fid_canon::CValue;
+use fid_num::fmt::Unit;
+use fid_report::bind::{GeneratedBlock, ResolvedReport, UnitOverrideMode};
+use fid_types::text::is_forbidden_char;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// Errors of the conversion. [`SheetError::code`] is stable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SheetError {
+    /// The report has no table (`block` is `None`), or the table `block` holds something that cannot be
+    /// a cell.
+    UnsupportedBlock { block: Option<String>, reason: &'static str },
+    /// SI units were asked for, and the report was not made with them. It has to be made again.
+    UnitsMismatch,
+}
+
+impl SheetError {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            SheetError::UnsupportedBlock { .. } => "report.unsupported_block",
+            SheetError::UnitsMismatch => "report.units_mismatch",
+        }
+    }
+}
+
+impl fmt::Display for SheetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SheetError::UnsupportedBlock { block: Some(id), reason } => write!(f, "{}{{{id}: {reason}}}", self.code()),
+            SheetError::UnsupportedBlock { block: None, reason } => write!(f, "{}{{{reason}}}", self.code()),
+            SheetError::UnitsMismatch => write!(f, "{}{{generate the report with SI units}}", self.code()),
+        }
+    }
+}
+
+impl std::error::Error for SheetError {}
+
+/// A text of the report, untrusted, and the same text made safe against being read as a formula.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafeText {
+    safe: String,
+    source: String,
+}
+
+impl SafeText {
+    /// Puts an apostrophe in front if the text starts with a tab, a line feed or a carriage return, or
+    /// if its first visible character is `=`, `+`, `-`, `@` or the full-width form of one of them. A
+    /// reader may drop what comes before that, such as a byte order mark at the start of a file.
+    pub fn new(source: &str) -> SafeText {
+        let formula = source.starts_with(['\t', '\n', '\r'])
+            || source.chars().find(|&c| !is_invisible(c)).is_some_and(starts_formula);
+        let safe = if formula { format!("'{source}") } else { source.to_owned() };
+        SafeText { safe, source: source.to_owned() }
+    }
+
+    /// What to write into the file.
+    pub fn safe(&self) -> &str {
+        &self.safe
+    }
+
+    /// The text as the report has it.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+}
+
+/// Whether a spreadsheet can take a cell that starts with `c` for a formula.
+pub(crate) const fn starts_formula(c: char) -> bool {
+    matches!(c, '=' | '+' | '-' | '@' | '\u{ff1d}' | '\u{ff0b}' | '\u{ff0d}' | '\u{ff20}')
+}
+
+/// Spaces, controls and the characters that are not shown.
+pub(crate) fn is_invisible(c: char) -> bool {
+    c.is_whitespace() || is_forbidden_char(c)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cell {
+    /// A decimal number, with the number of digits after its point.
+    Number {
+        canonical: String,
+        decimals: usize,
+    },
+    Text(SafeText),
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderCell {
+    /// The title, with the unit in brackets if there is one.
+    pub text: SafeText,
+    pub unit: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetTable {
+    /// `table_01` and so on, in the order of the report.
+    pub name: String,
+    /// ID of the block.
+    pub block: String,
+    pub header: Vec<HeaderCell>,
+    /// Each as long as the header.
+    pub rows: Vec<Vec<Cell>>,
+}
+
+/// The tables of `report`, in its order. `si` asks for SI units, which the report must have been made
+/// with.
+pub fn tables(report: &ResolvedReport, si: bool) -> Result<Vec<SheetTable>, SheetError> {
+    if si && report.provenance.units != Some(UnitOverrideMode::Si) {
+        return Err(SheetError::UnitsMismatch);
+    }
+    let blocks = report.pages.iter().flat_map(|p| &p.blocks).filter(|b| b.kind.as_str() == "table");
+    let tables = blocks.enumerate().map(|(i, block)| {
+        let refused = |reason| SheetError::UnsupportedBlock { block: Some(block.id.to_string()), reason };
+        let (header, rows) = grid(block).map_err(refused)?.into_cells();
+        Ok(SheetTable { name: format!("table_{:02}", i + 1), block: block.id.to_string(), header, rows })
+    });
+    let tables = tables.collect::<Result<Vec<_>, _>>()?;
+    if tables.is_empty() {
+        return Err(SheetError::UnsupportedBlock { block: None, reason: "no table" });
+    }
+    Ok(tables)
+}
+
+type Object = BTreeMap<String, CValue>;
+type Refusal = &'static str;
+
+/// A cell before its column is split by unit.
+enum Raw {
+    /// The symbol of the unit, empty for a number without one.
+    Number {
+        canonical: String,
+        unit: &'static str,
+    },
+    Text(String),
+    Empty,
+}
+
+struct Column {
+    title: String,
+    /// A column of notes, which is left out if there are none.
+    notes: bool,
+}
+
+fn column(title: impl Into<String>) -> Column {
+    Column { title: title.into(), notes: false }
+}
+
+fn column_of_notes(title: impl Into<String>) -> Column {
+    Column { title: title.into(), notes: true }
+}
+
+/// What has to be shown with the values of some cells, each once.
+#[derive(Default)]
+struct Notes {
+    list: Vec<String>,
+    seen: BTreeSet<String>,
+}
+
+impl Notes {
+    fn add(&mut self, text: &str) {
+        if self.seen.insert(text.to_owned()) {
+            self.list.push(text.to_owned());
+        }
+    }
+
+    fn joined(&self) -> Raw {
+        if self.list.is_empty() {
+            Raw::Empty
+        } else {
+            Raw::Text(self.list.join("; "))
+        }
+    }
+}
+
+struct Grid {
+    titles: Vec<Column>,
+    /// Each as long as `titles`.
+    rows: Vec<Vec<Raw>>,
+}
+
+impl Grid {
+    /// Splits the columns by unit. Texts stay in the column of the only unit, or have one of their own.
+    fn into_cells(self) -> (Vec<HeaderCell>, Vec<Vec<Cell>>) {
+        let mut header = Vec::new();
+        let mut rows: Vec<Vec<Cell>> = self.rows.iter().map(|_| Vec::new()).collect();
+        for (c, Column { title, notes }) in self.titles.iter().enumerate() {
+            let column: Vec<&Raw> = self.rows.iter().filter_map(|row| row.get(c)).collect();
+            if *notes && column.iter().all(|raw| matches!(raw, Raw::Empty)) {
+                continue;
+            }
+            let mut units: Vec<&'static str> = Vec::new();
+            for raw in &column {
+                if let Raw::Number { unit, .. } = raw {
+                    if !units.contains(unit) {
+                        units.push(unit);
+                    }
+                }
+            }
+            let texts = column.iter().any(|raw| matches!(raw, Raw::Text(_)));
+            if units.is_empty() || (units.len() > 1 && texts && !units.contains(&"")) {
+                units.push("");
+            }
+            let only = units.len() == 1;
+            for unit in units {
+                header.push(if unit.is_empty() {
+                    HeaderCell { text: SafeText::new(title), unit: None }
+                } else {
+                    HeaderCell { text: SafeText::new(&format!("{title} [{unit}]")), unit: Some(unit) }
+                });
+                for (row, raw) in rows.iter_mut().zip(&column) {
+                    row.push(match raw {
+                        Raw::Number { canonical, unit: own } if *own == unit => {
+                            let decimals = canonical.split_once('.').map_or(0, |(_, digits)| digits.len());
+                            Cell::Number { canonical: canonical.clone(), decimals }
+                        }
+                        Raw::Text(text) if only || unit.is_empty() => Cell::Text(SafeText::new(text)),
+                        _ => Cell::Empty,
+                    });
+                }
+            }
+        }
+        (header, rows)
+    }
+}
+
+fn grid(block: &GeneratedBlock) -> Result<Grid, Refusal> {
+    let payload = object(&block.payload)?;
+    match text(payload, "schema")? {
+        "resolved_column_group@1" => column_group(payload),
+        "resolved_table@1" if payload.contains_key("stages") => by_stage(payload),
+        "resolved_table@1" => plain(payload),
+        _ => Err("unknown table schema"),
+    }
+}
+
+/// The columns that the tables after it have, such as the stages in their order.
+fn column_group(payload: &Object) -> Result<Grid, Refusal> {
+    let mut rows = Vec::new();
+    for (i, column) in list(payload, "columns")?.iter().enumerate() {
+        let column = object(column)?;
+        let cell = |key| text(column, key).map(|s| Raw::Text(s.to_owned()));
+        rows.push(vec![Raw::Number { canonical: (i + 1).to_string(), unit: "" }, cell("kind")?, cell("id")?]);
+    }
+    Ok(Grid { titles: ["Column", "Kind", "ID"].map(column).into(), rows })
+}
+
+/// The members of a stage's cell that hold its result.
+const RESULT: [&str; 4] = ["measured", "deviation", "uncertainty", "decision"];
+
+/// A table with one characteristic in each row and the same columns for every stage.
+fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
+    let stages = list(payload, "stages")?;
+    let mut titles: Vec<Column> = ["Characteristic ID", "Name", "Nominal"].map(column).into();
+    titles.push(column_of_notes("Nominal Notes"));
+    for n in 1..=stages.len() {
+        titles.extend(["Measured", "Deviation", "Uncertainty", "Decision"].map(|t| column(format!("Stage {n} {t}"))));
+        titles.push(column_of_notes(format!("Stage {n} Notes")));
+    }
+    let mut rows = Vec::new();
+    for row in list(payload, "rows")? {
+        let row = object(row)?;
+        let cells = list(row, "cells")?;
+        if cells.len() != stages.len() {
+            return Err("a row with another number of stages");
+        }
+        let mut notes = Notes::default();
+        let [id, name] = [text(row, "characteristic_id")?, text(row, "name")?].map(|s| Raw::Text(s.to_owned()));
+        let mut out = vec![id, name, optional(row, "nominal", &mut notes, value)?];
+        out.push(notes.joined());
+        for (of_stage, stage) in cells.iter().zip(stages) {
+            let of_stage = object(of_stage)?;
+            if member(of_stage, "stage_id")? != stage {
+                return Err("a cell of another stage than its column");
+            }
+            if of_stage.contains_key("status") {
+                if RESULT.iter().any(|key| of_stage.get(*key).is_some_and(|v| v != &CValue::Null)) {
+                    return Err("a stage with a status and a result");
+                }
+                // No result at this stage.
+                out.push(Raw::Text(text(of_stage, "status")?.to_owned()));
+                out.extend([Raw::Empty, Raw::Empty, Raw::Empty, Raw::Empty]);
+                continue;
+            }
+            let mut notes = Notes::default();
+            out.push(optional(of_stage, "measured", &mut notes, value)?);
+            out.push(optional(of_stage, "deviation", &mut notes, value)?);
+            out.push(optional(of_stage, "uncertainty", &mut notes, cell)?);
+            out.push(optional(of_stage, "decision", &mut notes, outcome)?);
+            out.push(notes.joined());
+        }
+        rows.push(out);
+    }
+    Ok(Grid { titles, rows })
+}
+
+/// A table with a header and as many cells in every row.
+fn plain(payload: &Object) -> Result<Grid, Refusal> {
+    let mut titles = Vec::new();
+    for title in list(payload, "header")? {
+        let CValue::Str(title) = title else { return Err("a title that is no text") };
+        titles.push(column(title.as_str()));
+    }
+    let mut rows = Vec::new();
+    for row in list(payload, "rows")? {
+        let CValue::Arr(cells) = row else { return Err("a row that is no list") };
+        if cells.len() != titles.len() {
+            return Err("a row with another number of cells than the header");
+        }
+        let mut notes = Notes::default();
+        let mut out = cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?;
+        out.push(notes.joined());
+        rows.push(out);
+    }
+    titles.push(column_of_notes("Notes"));
+    Ok(Grid { titles, rows })
+}
+
+/// A cell with its `kind`.
+fn cell(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
+    let o = object(v)?;
+    match text(o, "kind")? {
+        "text" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => {
+            Ok(Raw::Text(text(o, "text")?.to_owned()))
+        }
+        "value" => value(member(o, "value")?, notes),
+        "outcome" => outcome(member(o, "outcome")?, notes),
+        "uncertainty" => {
+            let raw = value(member(o, "value")?, notes)?;
+            notes.add(text(o, "class")?);
+            Ok(raw)
+        }
+        _ => Err("unknown kind of cell"),
+    }
+}
+
+fn value(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
+    let o = object(v)?;
+    labels(o, notes)?;
+    let mut markers = Vec::new();
+    for marker in list(o, "markers")? {
+        markers.push(text(object(marker)?, "text")?);
+    }
+    let unit = unit(text(o, "unit")?)?;
+    let angle = unit == Unit::Dms.symbol();
+    if angle || !markers.is_empty() {
+        let space = if unit.is_empty() { "" } else { " " };
+        let mut shown = format!("{}{space}{unit}", text(o, "display")?);
+        if !markers.is_empty() {
+            shown = format!("{shown} ({})", markers.join("; "));
+        }
+        return Ok(Raw::Text(shown));
+    }
+    let canonical = text(o, "canonical")?;
+    if !is_decimal(canonical) {
+        return Err("a value that is no decimal number");
+    }
+    Ok(Raw::Number { canonical: canonical.to_owned(), unit })
+}
+
+/// The symbol of a unit of the formatter, empty for the number one.
+fn unit(symbol: &str) -> Result<&'static str, Refusal> {
+    const UNITS: [Unit; 8] = [Unit::M, Unit::Mm, Unit::Um, Unit::In, Unit::One, Unit::Rad, Unit::Deg, Unit::Dms];
+    match UNITS.into_iter().find(|u| u.symbol() == symbol) {
+        Some(Unit::One) => Ok(""),
+        Some(unit) => Ok(unit.symbol()),
+        None => Err("an unknown unit"),
+    }
+}
+
+fn outcome(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
+    let o = object(v)?;
+    labels(o, notes)?;
+    if member(o, "rule")? != &CValue::Null {
+        notes.add(text(o, "rule")?);
+    }
+    Ok(Raw::Text(text(o, "text")?.to_owned()))
+}
+
+/// Digits, with a minus sign and a decimal point where there is one.
+fn is_decimal(s: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let s = s.strip_prefix('-').unwrap_or(s);
+    match s.split_once('.') {
+        Some((whole, part)) => digits(whole) && digits(part),
+        None => digits(s),
+    }
+}
+
+fn labels(o: &Object, notes: &mut Notes) -> Result<(), Refusal> {
+    for label in list(o, "labels")? {
+        let CValue::Str(label) = label else { return Err("a label that is no text") };
+        notes.add(label);
+    }
+    Ok(())
+}
+
+fn optional(
+    o: &Object,
+    key: &str,
+    notes: &mut Notes,
+    read: fn(&CValue, &mut Notes) -> Result<Raw, Refusal>,
+) -> Result<Raw, Refusal> {
+    match member(o, key)? {
+        CValue::Null => Ok(Raw::Empty),
+        v => read(v, notes),
+    }
+}
+
+fn object(v: &CValue) -> Result<&Object, Refusal> {
+    match v {
+        CValue::Obj(o) => Ok(o),
+        _ => Err("an object is missing"),
+    }
+}
+
+fn member<'a>(o: &'a Object, key: &str) -> Result<&'a CValue, Refusal> {
+    o.get(key).ok_or("a member is missing")
+}
+
+fn text<'a>(o: &'a Object, key: &str) -> Result<&'a str, Refusal> {
+    match member(o, key)? {
+        CValue::Str(s) => Ok(s),
+        _ => Err("a member that is no text"),
+    }
+}
+
+fn list<'a>(o: &'a Object, key: &str) -> Result<&'a [CValue], Refusal> {
+    match member(o, key)? {
+        CValue::Arr(a) => Ok(a),
+        _ => Err("a member that is no list"),
+    }
+}
