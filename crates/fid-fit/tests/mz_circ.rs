@@ -118,7 +118,8 @@ fn ac1_ac2_ac4_seeded_lobed_circles_voronoi_agreement_and_injected_shift() {
     }
 
     let combined = to_hex(&sha256(&digest_stream));
-    // Cross-target D0 digest pin verified on x86-64, ARM64 and wasm32 (AC-4).
+    // D0 digest pin (AC-4). CI checks it on Linux and Windows x86-64 and macOS ARM64; a wasm32
+    // run is not part of CI yet.
     const OUTPUT_PIN: &str = "a8709fc0a51a2bba0789b015a016da18e265790a41c0f4105ec6d756fe214cbc";
     assert_eq!(combined, OUTPUT_PIN, "cross-target D0 digest mismatch");
 }

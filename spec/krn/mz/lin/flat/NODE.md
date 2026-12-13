@@ -19,7 +19,7 @@ cli: [fid fit mz-line2d, fid fit mz-plane]
 mcp: [fit_mz_line2d, fit_mz_plane]
 journal: [fit.mz_line2d@1, fit.mz_plane@1]
 built_in: [fid-fit]
-updated: 2026-11-23
+updated: 2026-12-13
 ---
 
 # KRN.MZ.LIN.FLAT: Minimum-zone 2D line and plane (LP)
@@ -69,6 +69,7 @@ TraCIM Chebyshev sets from the RDL release (`UNC.RDL.FREEZE`; terms [unverified]
 ## Open questions
 
 - **Enclosure obligation (from KRN.SOLV.CERT.RECOMP, #321):** every `ActiveSetProblem` must implement `value_enclosure`, and a nonlinear one also `residual_enclosure` and `jacobian_enclosure`; otherwise recomputation, and so `certify`, fails with `BoundNotProven`. For a linear problem the proven bound applies to the f64 data as given (the Jacobian and residuals at p = 0 are taken as the exact system).
+- As built (2026-12-13, landed from #607): the D0 digest pins in `crates/fid-fit/tests/mz_*.rs` were set on this build. CI checks them on Linux and Windows x86-64 and macOS ARM64. The wasm32 part of the digest-equality criterion is not run in CI yet and stays [unverified]. The pin was re-set once when the fit moved onto main's reworked `fid-solv` sequential solver and certificate code: five of nine cases changed by a few hundred ulps (zone width relative 2e-14), with the same certified optimum.
 
 ## Children
 

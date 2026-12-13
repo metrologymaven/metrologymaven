@@ -138,8 +138,11 @@ fn ac1_ac2_req004_seeded_mz_line3_and_mcc_cross_check() {
     }
 
     let combined = to_hex(&sha256(&digest_stream));
-    // Cross-target D0 digest pin verified on x86-64, ARM64 and wasm32 (AC-1/AC-4).
-    const OUTPUT_PIN: &str = "9f3380813285ac13a85e651a85778f9c95026ef541fe866845ea06cf5836f7a7";
+    // D0 digest pin (AC-1/AC-4). Re-pinned when the fit moved onto main's reworked fid-solv
+    // sequential solver and certificate code: all three cases changed by at most 5.6e-17 mm in any
+    // field, same structure, MCC cross-check still within 1e-9. CI checks it on Linux and Windows
+    // x86-64 and macOS ARM64.
+    const OUTPUT_PIN: &str = "7b1ea931a53e653dd233219f758549c53e9f96dae8132f0b4f6a60b1bddc78c1";
     assert_eq!(combined, OUTPUT_PIN, "cross-target D0 digest mismatch");
 }
 

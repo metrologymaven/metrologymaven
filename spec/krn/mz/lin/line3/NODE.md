@@ -19,7 +19,7 @@ cli: [fid fit mz-line3d]
 mcp: [fit_mz_line3d]
 journal: [fit.mz_line3d@1]
 built_in: [fid-fit]
-updated: 2026-11-23
+updated: 2026-12-13
 ---
 
 # KRN.MZ.LIN.LINE3: Minimum-zone 3D line (SOCP)
@@ -69,6 +69,7 @@ Straightness of an axis in space: the smallest cylinder containing all points, r
 
 - The CI comparison with `KRN.ENV.MCC.CYL` is a test-time dependency only (P1a leaf against a P0 leaf); until MCC exists, the job is skipped and says so.
 - **Enclosure obligation (from KRN.SOLV.CERT.RECOMP, #321):** every `ActiveSetProblem` must implement `value_enclosure`, and a nonlinear one also `residual_enclosure` and `jacobian_enclosure`; otherwise recomputation, and so `certify`, fails with `BoundNotProven`. For a linear problem the proven bound applies to the f64 data as given (the Jacobian and residuals at p = 0 are taken as the exact system).
+- As built (2026-12-13, landed from #607): the D0 digest pins in `crates/fid-fit/tests/mz_*.rs` were set on this build. CI checks them on Linux and Windows x86-64 and macOS ARM64. The wasm32 part of the digest-equality criterion is not run in CI yet and stays [unverified]. The pin was re-set once for the same `fid-solv` change: every field moved by at most 5.6e-17 mm, and the MCC cross-check still agrees within 1e-9.
 
 ## Children
 

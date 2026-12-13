@@ -19,7 +19,7 @@ cli: [fid fit mz-circle2d]
 mcp: [fit_mz_circle2d]
 journal: [fit.mz_circle2d@1]
 built_in: [fid-fit]
-updated: 2026-11-23
+updated: 2026-12-13
 ---
 
 # KRN.MZ.RND.CIRC: Minimum-zone 2D circle and Voronoi agreement job
@@ -69,6 +69,7 @@ TraCIM Chebyshev sets from `UNC.RDL.FREEZE` (terms [unverified]; fetched at CI t
 ## Open questions
 
 - **Enclosure obligation (from KRN.SOLV.CERT.RECOMP, #321):** every `ActiveSetProblem` must implement `value_enclosure`, and a nonlinear one also `residual_enclosure` and `jacobian_enclosure`; otherwise recomputation, and so `certify`, fails with `BoundNotProven`. For a linear problem the proven bound applies to the f64 data as given (the Jacobian and residuals at p = 0 are taken as the exact system).
+- As built (2026-12-13, landed from #607): the D0 digest pins in `crates/fid-fit/tests/mz_*.rs` were set on this build. CI checks them on Linux and Windows x86-64 and macOS ARM64. The wasm32 part of the digest-equality criterion is not run in CI yet and stays [unverified]. `fixtures/fit/make_mz_circ_fixtures.py` computes sin and cos in 60-digit Decimal, correctly rounded, not with the platform libm, so `--check` gives the same bytes on every platform. The committed cases are unchanged.
 
 ## Children
 

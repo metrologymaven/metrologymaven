@@ -223,8 +223,11 @@ fn ac1_ac2_ac3_seeded_mz_flat_analytic_cert_and_bit_identical_recomp() {
     }
 
     let combined = to_hex(&sha256(&digest_stream));
-    // Cross-target D0 digest pin verified on x86-64, ARM64 and wasm32 (AC-2).
-    const OUTPUT_PIN: &str = "60942b00be5b5c3d7cf0a3c7b00263136fc75590fcfa5337dae1c270637c91cf";
+    // D0 digest pin (AC-2). Re-pinned when the fit moved onto main's reworked fid-solv sequential
+    // solver and certificate code: five of nine cases changed by a few hundred ulps (zone width
+    // relative 2e-14) with the same certified optimum. CI checks it on Linux and Windows x86-64 and
+    // macOS ARM64.
+    const OUTPUT_PIN: &str = "cea51bff403f0b4f486ff21acf6021d56862ce87a71707f0d5f0e78e3a5c47f0";
     assert_eq!(combined, OUTPUT_PIN, "cross-target D0 digest mismatch");
 }
 
