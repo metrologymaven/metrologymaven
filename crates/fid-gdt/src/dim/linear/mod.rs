@@ -507,7 +507,11 @@ pub(crate) fn flags_value(flags: &[DistanceFlag]) -> CValue {
     )
 }
 
-fn chain_characteristic(char: &CharId, kind: &str, variant: Option<&str>) -> Result<CharacteristicRef, EvalError> {
+pub(crate) fn chain_characteristic(
+    char: &CharId,
+    kind: &str,
+    variant: Option<&str>,
+) -> Result<CharacteristicRef, EvalError> {
     let doc = obj([
         ("char", CValue::Str(char.as_str().to_owned())),
         ("characteristic", CValue::Str(kind.to_owned())),
