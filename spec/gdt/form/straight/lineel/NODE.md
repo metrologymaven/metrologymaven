@@ -17,7 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # GDT.FORM.STRAIGHT.LINEEL: Line-element extraction and line-element straightness
@@ -54,12 +54,22 @@ Line-element straightness evaluates each surface line element separately as a 2D
 - **Algorithm:** signed distances in index order; assignment by integer element index range; projection; 2D frame from plane normal and line direction (orthonormalised in fixed order); per-element form core.
 - **Errors:** `extraction_params_missing{param}`, `no_line_elements`, `non_unit_direction`, `nan_input`.
 - **Determinism:** D0.
-- **Performance budget:** 1 M points, 100 elements < 300 ms [unverified].
+- **Performance budget:** 1 M points, 100 elements < 300 ms: not met (see Partial build).
 - **Crate:** `fid-gps` (module `form::straightness::line_elements`).
 
 ## Test fixtures
 
 Seeded synthetic strips with planted per-element extremes (CC0); TraCIM data only through the PTB service [unverified].
+
+## Partial build (not marked built)
+
+The cut, the evaluation of each element and the result are built. Open before this node counts as built:
+
+- 1 M points in 100 elements take 1.1 s (measured on a desktop, 2026-12-13), not 300 ms. Nearly all of it is the minimum-zone lines.
+- Nothing calls it yet: the command is `GDT.FORM.STRAIGHT.CMD`.
+- No filter is carried out; a chain that names one is refused.
+- The steps carried out are the whole feature, this cut, a free minimum-zone or least-squares line, and peak to valley, under the synthetic table's IDs and the IDs of our own fits. A real table needs its IDs added to that list.
+- The TraCIM data (REQ-005) has not been run.
 
 ## Build prompt
 
@@ -67,6 +77,11 @@ Seeded synthetic strips with planted per-element extremes (CC0); TraCIM data onl
 
 ## Open questions
 
+- **How the chain names the cut (maintainer decision, 2026-12-13).** An extraction step `syn.extract.line_elements@0.1.0` with the parameters `spacing` and `band_half_width` in metres, `plane_normal_x`, `_y`, `_z`, `origin_x` and so on, `line_direction_x` and so on, because a chain parameter is a single value. The elements are either `count` (from 0) or `range_start` and `range_end`, both included. Both at once, or any other parameter, is refused.
+- **Limits (maintainer decision, 2026-12-13).** At most 256 elements. Elements are cut and evaluated one at a time, because wide bands may each hold every point.
+- **Skipped elements are flagged (maintainer decision, 2026-12-13).** A result with a skipped element has the flag `elements_skipped`: the value says nothing about that part of the surface.
+- **A fault in one element ends the evaluation**, with its number. Only too few points is a reason to skip.
+- **Slope across the band.** Points are projected along the normal of the cutting plane. Where the surface is not perpendicular to that plane, its slope across the band shows as form, so the band should be narrow.
 - Default extraction parameters per callout are DMT content (D-009, D-016); until rows supply them, users or programs must state them explicitly in the characteristic's override.
 
 ## Children

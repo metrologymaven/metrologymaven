@@ -6,10 +6,13 @@
 //! NaN rejected as an error.
 //!
 //! - [`flat`] (`GDT.FORM.FLAT`): flatness.
+//! - [`round`] (`GDT.FORM.ROUND`): roundness of cross-sections.
+//! - [`straightness`] (`GDT.FORM.STRAIGHT`): straightness of line elements.
 
 pub mod flat;
 pub mod round;
 mod steps;
+pub mod straightness;
 
 use crate::dmt::{OperatorChain, OperatorKind, Param};
 use core::cmp::Ordering;
@@ -408,21 +411,22 @@ fn classify_alg(alg: &str) -> Result<FormAssociation, FormError> {
 }
 
 /// Real KRN [`FitProvider`] backed by `fid-fit` (`KRN.LSQ.LIN`, `KRN.LSQ.RND`, `KRN.LSQ.AXIS.CYL`,
-/// `KRN.MZ.LIN.FLAT` for `Plane` and `KRN.MZ.VOR` for `Circle2d`).
+/// `KRN.MZ.LIN.FLAT` for `Plane` and `Line2d`, and `KRN.MZ.VOR` for `Circle2d`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KrnFitProvider;
 
 impl FitProvider for KrnFitProvider {
     fn mz_available(&self, element: FormElement) -> bool {
-        matches!(element, FormElement::Plane | FormElement::Circle2d)
+        matches!(element, FormElement::Plane | FormElement::Line2d | FormElement::Circle2d)
     }
 
     fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
         let flat = flatten_3d(points);
         let view = PointsView::new(&flat, None).map_err(|e| FormError::FitRefused { code: e.code() })?;
         match element {
-            FormElement::Plane => {
-                let mz = mz_flat::fit_mz_plane(&view, &FitParams::new(Method::MinimumZone), None)
+            FormElement::Plane | FormElement::Line2d => {
+                let fit = if element == FormElement::Plane { mz_flat::fit_mz_plane } else { mz_flat::fit_mz_line2 };
+                let mz = fit(&view, &FitParams::new(Method::MinimumZone), None)
                     .map_err(|e| FormError::FitRefused { code: e.code() })?;
                 Ok(FitOutcome {
                     reference: mz.feature,
