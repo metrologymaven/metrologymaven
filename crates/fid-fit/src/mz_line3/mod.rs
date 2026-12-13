@@ -66,8 +66,8 @@ pub const DEFAULT_ASPECT_MIN: f64 = 2.0;
 /// A diameter is proven the least when no line has one that is smaller by more than this part.
 pub const GAP: f64 = 0.01;
 
-/// Rounding allowance of the lower bound and of [`GAP`], as a part of the size of the point set: the
-/// coordinates of a thinner zone are not known well enough to say more.
+/// Rounding allowance of the lower bound and of [`GAP`], as a part of the largest distance of a point
+/// from the centroid: the coordinates of a thinner zone are not known well enough to say more.
 pub const ROUNDING: f64 = 1e-15;
 
 /// As [`GAP`], for the second search.
@@ -125,8 +125,8 @@ pub struct MzLine3Result {
     pub stats: ResidualStats,
     /// Points that fix the zone, ascending.
     pub critical_points: Vec<u32>,
-    /// `lower_bound` is more than [`GAP`] below `diameter`, and by more than [`ROUNDING`]: a thinner
-    /// zone may exist.
+    /// `lower_bound` is more than [`GAP`] below `diameter`, beyond twice the allowance of [`ROUNDING`]: a
+    /// thinner zone may exist.
     pub local_optimum_only: bool,
 }
 
@@ -191,6 +191,8 @@ struct Zone {
     radius: f64,
     lower: f64,
     contacts: Vec<usize>,
+    /// Rounding allowance.
+    margin: f64,
 }
 
 impl Zone {
@@ -200,7 +202,12 @@ impl Zone {
 
     /// No line is better by more than the part `gap`, but for rounding.
     fn is_within(&self, gap: f64) -> bool {
-        self.lower >= (1.0 - gap) * self.radius - 2.0 * ROUNDING
+        self.lower >= (1.0 - gap) * self.radius - 2.0 * self.margin
+    }
+
+    /// What is left of the lower bound `r` after rounding.
+    fn rounded(&self, r: f64) -> Result<f64, FitError> {
+        Ok(f::total_max(r - self.margin, 0.0)?)
     }
 }
 
@@ -214,8 +221,8 @@ fn unit(x: f64) -> f64 {
 }
 
 /// Steps 4 and 5 of the module documentation.
-fn descend(q: &[f64], start: Axis, free: bool) -> Result<Zone, FitError> {
-    let mut zone = Zone { axis: start, radius: start.radius(q)?, lower: 0.0, contacts: Vec::new() };
+fn descend(q: &[f64], start: Axis, free: bool, margin: f64) -> Result<Zone, FitError> {
+    let mut zone = Zone { axis: start, radius: start.radius(q)?, lower: 0.0, contacts: Vec::new(), margin };
     for _ in 0..if free { MAX_ROUNDS } else { 1 } {
         if !zone.radius.is_normal() {
             break;
@@ -256,7 +263,7 @@ fn descend(q: &[f64], start: Axis, free: bool) -> Result<Zone, FitError> {
         let radius = axis.radius(q)?;
         let shrunk = zone.radius - radius;
         if shrunk > 0.0 || zone.contacts.is_empty() {
-            zone = Zone { axis, radius, lower: zone.lower, contacts: found.contacts };
+            zone = Zone { axis, radius, lower: zone.lower, contacts: found.contacts, margin };
         }
         let slant = if free { steepest(low.1, high.1, &d, zone.radius)? } else { Some(0.0) };
         if let Some(t) = slant {
@@ -266,13 +273,8 @@ fn descend(q: &[f64], start: Axis, free: bool) -> Result<Zone, FitError> {
             break;
         }
     }
-    zone.lower = rounded(f::total_min(zone.lower, zone.radius)?)?;
+    zone.lower = zone.rounded(f::total_min(zone.lower, zone.radius)?)?;
     Ok(zone)
-}
-
-/// The lower bound `r` less its rounding allowance.
-fn rounded(r: f64) -> Result<f64, FitError> {
-    Ok(f::total_max(r - ROUNDING, 0.0)?)
 }
 
 /// Tangent of the largest angle to `d` of a line that has the points `low` and `high` within `r`, or
@@ -302,9 +304,9 @@ fn search(q: &[f64], mut zone: Zone) -> Result<Zone, FitError> {
         let contacts: Vec<u32> = zone.contacts.iter().filter_map(|i| u32::try_from(*i).ok()).collect();
         let found = global::search_within(q, &contacts, zone.radius, gap * zone.radius, work)?;
         match (found.outcome, found.better) {
-            (CrossOutcome::Passed, _) => zone.lower = rounded((1.0 - gap) * zone.radius)?,
+            (CrossOutcome::Passed, _) => zone.lower = zone.rounded((1.0 - gap) * zone.radius)?,
             (CrossOutcome::Better, Some((d, _))) => {
-                let mut other = descend(q, Axis { p: [0.0; 3], d: unit_direction(d)? }, true)?;
+                let mut other = descend(q, Axis { p: [0.0; 3], d: unit_direction(d)? }, true, zone.margin)?;
                 if other.radius >= zone.radius {
                     break;
                 }
@@ -346,8 +348,10 @@ pub fn fit_mz_line3(
     let centred = Centred::new(pts)?;
     let (map, q) = (*centred.map(), centred.xyz());
     let start = Axis { p: [0.0; 3], d };
+    let farthest = q.chunks_exact(3).try_fold(0.0, |m, p| Ok::<_, FitError>(f::total_max(m, red::norm2(p)?)?))?;
+    let margin = ROUNDING * farthest;
     let mut zone = if fixed.is_some() {
-        descend(q, start, false)?
+        descend(q, start, false, margin)?
     } else {
         let spread = start.radius(q)?;
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -359,7 +363,7 @@ pub fn fit_mz_line3(
         if spread.is_normal() && high - low < extra.aspect_min * spread {
             return Err(FitError::IllConditionedMeasure { measure: "aspect", value: (high - low) / spread });
         }
-        search(q, descend(q, start, true)?)?
+        search(q, descend(q, start, true, margin)?)?
     };
     if !zone.radius.is_normal() {
         (zone.radius, zone.lower) = (0.0, 0.0);

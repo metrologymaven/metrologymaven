@@ -139,7 +139,7 @@ fn ac1_ac2_req004_seeded_mz_line3_and_mcc_cross_check() {
     let combined = to_hex(&sha256(&digest_stream));
     // D0 digest pin (AC-1/AC-4). CI checks it on Linux and Windows x86-64, macOS ARM64 and
     // wasm32-wasip1.
-    const OUTPUT_PIN: &str = "6f32c7a029265adbdb421ca7a76ee953d812394d76103c3b114ee732d6703cd3";
+    const OUTPUT_PIN: &str = "67f0a80a748ffea3874bd2fbf183004dac121431a5a59c49e27c72e871c15ded";
     assert_eq!(combined, OUTPUT_PIN, "cross-target D0 digest mismatch");
 }
 
@@ -365,6 +365,8 @@ fn a_better_axis_elsewhere_is_found() {
     let res = fit(&p);
     assert!((res.diameter - 0.056_293_233_987_726_08).abs() <= 1e-15, "{}", res.diameter);
     assert!(!res.local_optimum_only && res.lower_bound >= 0.99 * res.diameter * (1.0 - 1e-12));
+    // What no search has shown is not claimed, after the move to a better axis either.
+    assert!(res.lower_bound <= (1.0 - 1e-6) * res.diameter, "{}", res.lower_bound);
 }
 
 /// Where the search runs out of work, the result says so and gives what is proven.
@@ -495,6 +497,8 @@ fn a_slightly_better_axis_is_found_too() {
     ]);
     assert!((res.diameter - 0.029_179_06).abs() <= 1e-8, "{}", res.diameter);
     assert!(!res.local_optimum_only && res.lower_bound >= 0.99 * res.diameter * (1.0 - 1e-12));
+    // What no search has shown is not claimed, after the move to a better axis either.
+    assert!(res.lower_bound <= (1.0 - 1e-6) * res.diameter, "{}", res.lower_bound);
 }
 
 /// Points all over an ellipsoid little longer than wide. The second search gives up, so the bound is
@@ -542,6 +546,23 @@ fn the_bound_holds_for_triangles_with_a_known_altitude() {
             }
         }
     }
+}
+
+/// The same with one corner measured thousands of times, so that the others are far from the centroid.
+#[test]
+fn the_bound_holds_for_unevenly_spread_points() {
+    let corner = [-1.341_021_033_828_316_6e-10, -1.845_419_997_864_309_7e-10, -3.543_688_416_978_346_7e-10];
+    let far = [
+        [-0.391_034_754_450_560_63, 0.367_192_899_367_148_2, -0.324_249_939_294_015_35],
+        [-2.180_349_458_006_039, 2.047_410_953_330_767_4, -1.807_967_632_490_891_5],
+    ];
+    let mut xyz = corner.repeat(30_001);
+    xyz.extend(far.concat());
+    let res = fit(&xyz);
+    // Calculated with 80 digits.
+    let altitude = 1.753366103075368e-10;
+    assert!(res.lower_bound <= altitude, "{:e}", res.lower_bound);
+    assert!(altitude - res.lower_bound <= 1e-14 && !res.local_optimum_only, "{:e}", res.lower_bound);
 }
 
 /// A bow whose top is close to one end. The other end carries 0.3 % of the weight of the near one.
