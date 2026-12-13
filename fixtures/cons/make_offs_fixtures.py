@@ -8,6 +8,9 @@ Writes `fixtures/cons/offs-v1/`:
   - `circle_axial.tsv`:  1,000 seeded circle-axial offset cases
   - `circle_radial.tsv`: 1,000 seeded circle-radial offset cases
 
+A positive distance goes along the stored (sign-normalised) direction, whatever the sign of the raw
+input direction.
+
 Run: python3 fixtures/cons/make_offs_fixtures.py [--check]
 Licence: CC-BY-4.0.
 """
@@ -78,8 +81,8 @@ def gen_plane_normal(rng: random.Random) -> str:
         p = rand_pt(rng)
         n = rand_unit(rng)
         d = rng.uniform(-2.0, 2.0)
-        dp, du, dn_can, dd = to_dec3(p), dec_unit(to_dec3(n)), dec_canon(to_dec3(n)), Decimal(d)
-        rp_raw = tuple(dp[k] + dd * du[k] for k in range(3))
+        dp, dn_can, dd = to_dec3(p), dec_canon(to_dec3(n)), Decimal(d)
+        rp_raw = tuple(dp[k] + dd * dn_can[k] for k in range(3))
         proj = dec_dot(rp_raw, dn_can)
         rp = tuple(float(proj * dn_can[k]) for k in range(3))
         lines.append(fmt([*p, *n, d, *rp, *(float(x) for x in dn_can)]))
@@ -92,7 +95,7 @@ def gen_point_dir(rng: random.Random) -> str:
         c = rand_pt(rng)
         dv = rand_unit(rng)
         d = rng.uniform(-5.0, 5.0)
-        dc, ddir, dd = to_dec3(c), dec_unit(to_dec3(dv)), Decimal(d)
+        dc, ddir, dd = to_dec3(c), dec_canon(to_dec3(dv)), Decimal(d)
         rc = tuple(float(dc[k] + dd * ddir[k]) for k in range(3))
         lines.append(fmt([*c, *dv, d, *rc]))
     return "\n".join(lines) + "\n"
@@ -105,7 +108,7 @@ def gen_line_dir(rng: random.Random) -> str:
         ld = rand_unit(rng)
         dv = rand_unit(rng)
         dist = rng.uniform(-5.0, 5.0)
-        dp, dld, ddir, ddist = to_dec3(p), dec_canon(to_dec3(ld)), dec_unit(to_dec3(dv)), Decimal(dist)
+        dp, dld, ddir, ddist = to_dec3(p), dec_canon(to_dec3(ld)), dec_canon(to_dec3(dv)), Decimal(dist)
         rp_raw = tuple(dp[k] + ddist * ddir[k] for k in range(3))
         t = dec_dot(rp_raw, dld)
         rp = tuple(float(rp_raw[k] - t * dld[k]) for k in range(3))
@@ -120,8 +123,8 @@ def gen_circle_axial(rng: random.Random) -> str:
         n = rand_unit(rng)
         r = rng.uniform(0.005, 5.0)
         dist = rng.uniform(-3.0, 3.0)
-        dc, du, dn_can, ddist = to_dec3(c), dec_unit(to_dec3(n)), dec_canon(to_dec3(n)), Decimal(dist)
-        rc = tuple(float(dc[k] + ddist * du[k]) for k in range(3))
+        dc, dn_can, ddist = to_dec3(c), dec_canon(to_dec3(n)), Decimal(dist)
+        rc = tuple(float(dc[k] + ddist * dn_can[k]) for k in range(3))
         lines.append(fmt([*c, *n, r, dist, *rc, *(float(x) for x in dn_can), r]))
     return "\n".join(lines) + "\n"
 
@@ -158,7 +161,7 @@ def main() -> int:
         return 0
     HERE.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
-        (HERE / name).write_text(content, encoding="utf-8")
+        (HERE / name).write_text(content, encoding="utf-8", newline="\n")
     print(f"wrote {len(files)} fixture files to {HERE}")
     return 0
 

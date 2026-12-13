@@ -18,7 +18,8 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-construct]
-updated: 2026-11-23
+built_pr: 770
+updated: 2026-12-12
 ---
 
 # KRN.CONS.OPS.PROJ: Projections onto planes and lines
@@ -66,6 +67,14 @@ Orthogonal projections of a point, line or circle onto a plane, and of a point o
 ## Open questions
 
 - None.
+
+## As built (2026-12-12, landed from #607)
+
+- **Signed distance** is measured along the stored (sign-normalised) plane normal and returned by `evaluate_with_diagnostics` only. `KRN.CONS.OPS.OFFS` moves elements along the same direction. For `point_line` it is the plain (unsigned) distance. For `line_plane` it is taken at the line's stored anchor point, so it is a property of that point unless the line is parallel to the plane.
+- **Determinism (AC-4).** The harness runs on every fixture row of every variant, and one digest over all the outputs is pinned in `crates/fid-construct/tests/ops_proj.rs`. The same test runs in CI on x86-64, ARM64 and wasm32, so a platform whose output bits differ fails.
+- **AC-1 tolerance.** "Within 1e-12 relative" is tested as 1e-12 times the larger of 1 m and the size of the expected value, so a millimetre feature near the origin is checked to 1e-12 m, not to 1e-12 of its own size.
+- **Not measured:** the performance budget.
+- `IllConditioned` and `Undefined` use the names `KRN.CONS.DECL` defines, so `projects_to_point` is returned as `Undefined{reason: not_supported}`. It is decided by the angular threshold, although DECL keeps `Undefined` for exact tests.
 
 ## Children
 

@@ -5,6 +5,10 @@ Writes `fixtures/cons/intquad-v1/` (500 seeded cases per variant = 4,000 cases):
   - `line_sphere.tsv`, `line_cylinder.tsv`, `line_cone.tsv`
   - `plane_sphere.tsv`, `plane_cylinder.tsv`, `plane_cone.tsv`
   - `circle_circle.tsv`, `sphere_sphere.tsv`
+and `line_cone_edge.tsv` (600 cases, own seed): lines steeper than the generators, lines that only
+meet the mirror nappe, misses, near-tangent lines and lines anchored up to 1 km away. Its expected
+values come from bisection and ternary search on the signed distance to the single-nappe cone, not
+from the quadratic that the other line-cone file and the Rust code solve.
 
 Run: python3 fixtures/cons/make_intquad_fixtures.py [--check]
 Licence: CC-BY-4.0.
@@ -282,6 +286,87 @@ def gen_line_cone(rng: random.Random) -> str:
     return "\n".join(lines) + "\n"
 
 
+def gen_line_cone_edge(rng: random.Random) -> str:
+    # kind: 0 = miss (value = gap), 1 = one intersection (value = 0), 2 = two (value = depth).
+    lines = ["# pl(3) dl(3) apex(3) dc(3) alpha(1) kind(1) value(1) exp1(3) exp2(3)"]
+    n_kind = [0, 0, 0]
+    while sum(n_kind) < 600:
+        size = (1e-3, 0.02, 1.0)[rng.randrange(3)]
+        apex = scale(rand_unit(rng), rng.uniform(0.0, 2.0))
+        dc = rand_unit(rng)
+        alpha = rng.uniform(0.1, 1.3)
+        e1, e2 = ortho_basis(dc)
+        ang = rng.uniform(0.0, 6.283)
+        radial = add(scale(e1, cr_cos(ang)), scale(e2, cr_sin(ang)))
+        # A point near the cone, on either side of the apex and inside or outside the surface.
+        z = size * rng.uniform(-1.5, 2.0)
+        near = add(add(apex, scale(dc, z)), scale(radial, size * rng.uniform(0.0, 2.0)))
+        dl = rand_unit(rng)
+        if rng.random() < 0.5:
+            dl = unit(add(scale(dc, rng.choice((-1.0, 1.0))), scale(dl, 0.6 * cr_tan(min(alpha, 0.7)))))
+        far = (0.0, 1.0, 1000.0)[rng.randrange(3)]
+        pl = add(near, scale(dl, far * rng.uniform(-1.0, 1.0)))
+
+        dpl, dul = to_dec3(pl), dec_unit(to_dec3(dl))
+        da, duc = to_dec3(apex), dec_unit(to_dec3(dc))
+        sin_a, cos_a = dec_sin_cos(alpha)
+        w = tuple(dpl[k] - da[k] for k in range(3))
+        t0 = -dec_dot(w, dul)
+        f = tuple(w[k] + t0 * dul[k] for k in range(3))
+
+        def signed(t: Decimal) -> Decimal:
+            # Signed distance from the line point at t to the solid cone: negative inside.
+            x = tuple(f[k] + t * dul[k] for k in range(3))
+            zz = dec_dot(x, duc)
+            rho = dec_norm(tuple(x[k] - zz * duc[k] for k in range(3)))
+            if zz * cos_a + rho * sin_a < 0:
+                return dec_norm(x)
+            return rho * cos_a - zz * sin_a
+
+        def bisect(inside: Decimal, outside: Decimal) -> Decimal:
+            for _ in range(170):
+                m = (inside + outside) / 2
+                if signed(m) <= 0:
+                    inside = m
+                else:
+                    outside = m
+            return (inside + outside) / 2
+
+        du = dec_dot(dul, duc)
+        theta_margin = abs(du) - cos_a
+        if abs(theta_margin) < Decimal("0.02"):
+            continue  # close to a generator: the angular threshold is tested on its own
+        span = Decimal(size) * 1000
+        if theta_margin > 0:
+            step = span if du > 0 else -span
+            kind, value = 1, Decimal(0)
+            assert signed(step) < 0 < signed(-step)
+            r1 = r2 = bisect(step, -step)
+        else:
+            lo, hi = -span, span
+            for _ in range(330):
+                third = (hi - lo) / 3
+                if signed(lo + third) < signed(hi - third):
+                    hi -= third
+                else:
+                    lo += third
+            tm = (lo + hi) / 2
+            value = signed(tm)
+            if value > 0:
+                kind, r1, r2 = 0, Decimal(0), Decimal(0)
+            else:
+                kind, value = 2, -value
+                r1, r2 = bisect(tm, -span), bisect(tm, span)
+            if value < Decimal("2e-7"):
+                continue  # inside the distance threshold's neighbourhood: tested on its own
+        if n_kind[kind] >= 200:
+            continue
+        n_kind[kind] += 1
+        pts = [float(da[k] + f[k] + r * dul[k]) if kind else 0.0 for r in (r1, r2) for k in range(3)]
+        lines.append(fmt([*pl, *dl, *apex, *dc, alpha, float(kind), float(value), *pts]))
+    return "\n".join(lines) + "\n"
+
+
 def gen_plane_sphere(rng: random.Random) -> str:
     lines = ["# pp(3) np(3) c(3) r(1) exp_c(3) exp_n(3) exp_r(1)"]
     for _ in range(N_CASES):
@@ -387,7 +472,7 @@ def gen_circle_circle(rng: random.Random) -> str:
         ip = tuple(delta[k] - dec_dot(delta, dn) * dn[k] for k in range(3))
         dd = dec_norm(ip)
         de1 = tuple(ip[k] / dd for k in range(3))
-        de2 = dec_canon(dec_cross(dn, de1))
+        de2 = dec_cross(dn, de1)
         x = (dd * dd + dr1 * dr1 - dr2 * dr2) / (Decimal(2) * dd)
         h = ((dr1 - x) * (dr1 + x)).sqrt()
         mid = tuple(dc1[k] + x * de1[k] for k in range(3))
@@ -430,6 +515,7 @@ def main() -> int:
         "plane_cone.tsv": gen_plane_cone(rng),
         "circle_circle.tsv": gen_circle_circle(rng),
         "sphere_sphere.tsv": gen_sphere_sphere(rng),
+        "line_cone_edge.tsv": gen_line_cone_edge(random.Random(SEED + 100)),
     }
     if check:
         for name, expected in files.items():

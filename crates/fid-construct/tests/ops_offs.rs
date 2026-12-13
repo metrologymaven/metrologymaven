@@ -3,13 +3,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_construct::contract::{
-    harness, run, ConstructError, ConstructParams, Construction, ElementGeom, ElementId, Measure, QuantityKind,
+    harness, run, ConstructError, ConstructParams, Construction, ElementGeom, ElementId, Inputs, QuantityKind,
     UndefinedReason,
 };
 use fid_construct::ops_offs::{
-    unit_direction, OffsetCircleAxial, OffsetCircleRadial, OffsetLineDir, OffsetPlaneNormal, OffsetPointDir,
-    PARAM_DISTANCE,
+    OffsetCircleAxial, OffsetCircleRadial, OffsetLineDir, OffsetPlaneNormal, OffsetPointDir, PARAM_DISTANCE,
 };
+use fid_construct::ops_proj::ProjectPointPlane;
 use fid_fit::contract::FittedFeature;
 
 const PLANE_NORMAL_TSV: &str = include_str!("../../../fixtures/cons/offs-v1/plane_normal.tsv");
@@ -142,9 +142,18 @@ fn ac2_ac3_negative_radius_zero_dir_and_digest_change_with_distance() {
     let err = run(&cr, &g, &params_dist(-0.006)).unwrap_err();
     assert_eq!(err, ConstructError::Undefined { reason: UndefinedReason::ZeroLength });
 
-    // REQ-003: zero-norm direction returns IllConditioned.
-    let zerr = unit_direction([0.0, 0.0, 0.0], 1e-8).unwrap_err();
-    assert!(matches!(zerr, ConstructError::IllConditioned(c) if c.measure() == Measure::Ratio));
+    // REQ-003: a zero direction is refused when the inputs are bound, before the offset runs.
+    let pd = OffsetPointDir::new(id(1), id(2)).unwrap();
+    let g0 = [
+        ElementGeom::Feature(FittedFeature::Point { c: [0.0; 3] }),
+        ElementGeom::Feature(FittedFeature::Line3 { p: [0.0; 3], d: [0.0; 3] }),
+    ];
+    let zerr = run(&pd, &g0, &params_dist(0.001)).unwrap_err();
+    assert!(matches!(zerr, ConstructError::InvalidFeature { index: Some(1), .. }), "{zerr:?}");
+    // The distance threshold is a length and does not judge the direction's norm.
+    let p2m = ConstructParams::new(1e-8, 2.0).unwrap().with(PARAM_DISTANCE, QuantityKind::Length, 0.001).unwrap();
+    let g1 = [ElementGeom::Feature(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 1e-9] })];
+    run(&OffsetPlaneNormal::new(id(1)).unwrap(), &g1, &p2m).unwrap();
 
     // AC-3: distances 1 mm and 2 mm produce different parameter digests.
     let pn = OffsetPlaneNormal::new(id(1)).unwrap();
@@ -154,64 +163,85 @@ fn ac2_ac3_negative_radius_zero_dir_and_digest_change_with_distance() {
     assert_ne!(d1.canonical_bytes(), d2.canonical_bytes());
 }
 
+/// Offsets follow the stored direction: they chain, and they agree with `ops_proj` distances.
 #[test]
-fn ac4_recompute_equivalence_harness_passes_all_five_variants() {
-    let params = params_dist(0.005);
+fn offsets_chain_and_agree_with_projected_distances() {
+    let pn = OffsetPlaneNormal::new(id(1)).unwrap();
+    let step = params_dist(0.005);
+    for n in [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.0, -3.0, 4.0], [-1.0, 2.0, 2.0]] {
+        let start = ElementGeom::Feature(FittedFeature::Plane { p: [0.1, 0.2, 0.3], n });
+        let once = run(&pn, &[start.clone()], &step).unwrap();
+        let twice = run(&pn, &[once.output().to_geom()], &step).unwrap();
+        let FittedFeature::Plane { p, .. } = *twice.output().as_feature().unwrap() else { panic!() };
+        let proj = ProjectPointPlane::new(id(1), id(2)).unwrap();
+        let g = [ElementGeom::Feature(FittedFeature::Point { c: p }), start];
+        let decl = proj.declare(&step);
+        let (_, d) = proj.evaluate_with_diagnostics(&Inputs::bind(&decl, &g).unwrap(), &step).unwrap();
+        assert!((d.signed_distance - 0.010).abs() <= 1e-15, "{n:?}: {}", d.signed_distance);
+    }
+}
 
-    harness::check(
-        || OffsetPlaneNormal::new(id(1)).unwrap(),
-        &params,
-        &[ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 0.0], n: [0.0, 0.0, 1.0] })],
-        &[ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 1.0], n: [0.0, 1.0, 0.0] })],
-    )
-    .unwrap()
-    .unwrap();
+/// Runs the recompute-equivalence harness on every fixture row (the next row supplies the
+/// replacements) and returns one digest over all the output digests, or errors, in row order.
+fn harness_over<C: Construction>(
+    make: impl Fn() -> C,
+    rows: &[(Vec<ElementGeom<'static>>, ConstructParams)],
+) -> String {
+    let mut all = String::new();
+    for (i, (inputs, params)) in rows.iter().enumerate() {
+        let (replacements, _) = &rows[(i + 1) % rows.len()];
+        match harness::check(&make, params, inputs, replacements).unwrap() {
+            Ok(ev) => all.push_str(ev.output_digest().as_str()),
+            Err(e) => all.push_str(&format!("{e:?}")),
+        }
+        all.push('\n');
+    }
+    fid_kci::kci::sha256_digest(all.as_bytes()).as_str().to_string()
+}
 
-    harness::check(
-        || OffsetPointDir::new(id(1), id(2)).unwrap(),
-        &params,
-        &[
-            ElementGeom::Feature(FittedFeature::Point { c: [1.0, 2.0, 3.0] }),
-            ElementGeom::Feature(FittedFeature::Line3 { p: [0.0, 0.0, 0.0], d: [1.0, 0.0, 0.0] }),
-        ],
-        &[
-            ElementGeom::Feature(FittedFeature::Point { c: [4.0, 5.0, 6.0] }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 0.0], n: [0.0, 1.0, 0.0] }),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-
-    harness::check(
-        || OffsetLineDir::new(id(1), id(2)).unwrap(),
-        &params,
-        &[
-            ElementGeom::Feature(FittedFeature::Line3 { p: [0.0, 0.0, 0.0], d: [1.0, 0.0, 0.0] }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 0.0], n: [0.0, 0.0, 1.0] }),
-        ],
-        &[
-            ElementGeom::Feature(FittedFeature::Line3 { p: [0.0, 1.0, 0.0], d: [0.0, 1.0, 0.0] }),
-            ElementGeom::Feature(FittedFeature::Line3 { p: [0.0, 0.0, 0.0], d: [1.0, 0.0, 0.0] }),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-
-    harness::check(
-        || OffsetCircleAxial::new(id(1)).unwrap(),
-        &params,
-        &[ElementGeom::Feature(FittedFeature::Circle3 { c: [0.0, 0.0, 0.0], n: [0.0, 0.0, 1.0], r: 0.01 })],
-        &[ElementGeom::Feature(FittedFeature::Circle3 { c: [1.0, 2.0, 3.0], n: [1.0, 0.0, 0.0], r: 0.02 })],
-    )
-    .unwrap()
-    .unwrap();
-
-    harness::check(
-        || OffsetCircleRadial::new(id(1)).unwrap(),
-        &params,
-        &[ElementGeom::Feature(FittedFeature::Circle3 { c: [0.0, 0.0, 0.0], n: [0.0, 0.0, 1.0], r: 0.01 })],
-        &[ElementGeom::Feature(FittedFeature::Circle3 { c: [1.0, 2.0, 3.0], n: [0.0, 1.0, 0.0], r: 0.02 })],
-    )
-    .unwrap()
-    .unwrap();
+/// AC-4: the harness on every fixture row of every variant, and one pinned digest over all the
+/// outputs, which must come out the same on every platform the tests run on.
+#[test]
+fn ac4_harness_on_all_fixture_rows_and_cross_target_output_pin() {
+    type Geoms<'a> = &'a dyn Fn(&[f64]) -> (Vec<ElementGeom<'static>>, f64);
+    let rows = |tsv: &str, geoms: Geoms<'_>| {
+        parse_rows(tsv)
+            .iter()
+            .map(|r| {
+                let (g, d) = geoms(r);
+                (g, params_dist(d))
+            })
+            .collect::<Vec<_>>()
+    };
+    let circle =
+        |r: &[f64]| (vec![ElementGeom::Feature(FittedFeature::Circle3 { c: v3(r, 0), n: v3(r, 3), r: r[6] })], r[7]);
+    let pins = [
+        harness_over(
+            || OffsetPlaneNormal::new(id(1)).unwrap(),
+            &rows(PLANE_NORMAL_TSV, &|r| {
+                (vec![ElementGeom::Feature(FittedFeature::Plane { p: v3(r, 0), n: v3(r, 3) })], r[6])
+            }),
+        ),
+        harness_over(
+            || OffsetPointDir::new(id(1), id(2)).unwrap(),
+            &rows(POINT_DIR_TSV, &|r| {
+                let dir = ElementGeom::Feature(FittedFeature::Line3 { p: [0.0; 3], d: v3(r, 3) });
+                (vec![ElementGeom::Feature(FittedFeature::Point { c: v3(r, 0) }), dir], r[6])
+            }),
+        ),
+        harness_over(
+            || OffsetLineDir::new(id(1), id(2)).unwrap(),
+            &rows(LINE_DIR_TSV, &|r| {
+                let dir = ElementGeom::Feature(FittedFeature::Plane { p: [0.0; 3], n: v3(r, 6) });
+                (vec![ElementGeom::Feature(FittedFeature::Line3 { p: v3(r, 0), d: v3(r, 3) }), dir], r[9])
+            }),
+        ),
+        harness_over(|| OffsetCircleAxial::new(id(1)).unwrap(), &rows(CIRCLE_AXIAL_TSV, &circle)),
+        harness_over(|| OffsetCircleRadial::new(id(1)).unwrap(), &rows(CIRCLE_RADIAL_TSV, &circle)),
+    ];
+    let got = fid_kci::kci::sha256_digest(pins.join("\n").as_bytes()).as_str().to_string();
+    assert_eq!(
+        got, "sha256:b52cefe1ac7e795cf129b9189e12bca56ec54acf5082df003a2a9676f633d975",
+        "per variant: {pins:#?}"
+    );
 }

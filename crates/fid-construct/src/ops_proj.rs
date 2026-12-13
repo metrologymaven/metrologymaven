@@ -350,7 +350,8 @@ impl ProjectCirclePlane {
         // Tilted -> Ellipse with major axis along the hinge line uc x up.
         let major_dir = canonical_dir(cr)?;
         let semi_a = check_fin(OP, r)?;
-        let semi_b = check_fin(OP, r * cos_theta)?;
+        // Rounding can give cos_theta > 1 for a tilt just above the threshold; keep b <= a.
+        let semi_b = check_fin(OP, r * numf::total_min(1.0, cos_theta)?)?;
         let el = ConstructedElement::feature(&FittedFeature::Ellipse {
             c: c_proj,
             n: up,

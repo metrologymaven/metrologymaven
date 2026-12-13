@@ -12,8 +12,15 @@
 //! - [`IntersectPlaneCone`] — `construct.intersect.plane_cone@1.0.0`
 //! - [`IntersectCircleCircle`] — `construct.intersect.circle_circle@1.0.0`
 //! - [`IntersectSphereSphere`] — `construct.intersect.sphere_sphere@1.0.0`
+//!
+//! **Branch order.** For the line variants `first` and `second` follow the line's unit direction
+//! as given in the input. For `circle_circle`, `second` lies on the side `n x (c2 - c1)` of the
+//! line of centres, with `n` the stored (sign-normalised) normal of the first circle. For the two
+//! lines of `plane_cylinder`, `second` lies on the side `n x d`, with `n` and `d` the stored plane
+//! normal and cylinder axis. Where there is only one intersection (a line steeper than a cone's
+//! generators), it is `first`, and `second` returns `no_intersection` without a gap.
 
-use fid_fit::contract::{normalize_direction, FittedFeature, Primitive, V3};
+use fid_fit::contract::{normalize_direction, unit_direction, FittedFeature, Primitive, V3};
 use fid_num::{f as numf, NumError};
 
 use crate::contract::{
@@ -70,15 +77,18 @@ impl Branch {
 /// Optional miss/tangency diagnostics reported by `evaluate_with_diagnostics`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IntQuadOutcome {
-    /// Tangency margin in SI metres (`>= distance_threshold` on success).
-    pub tangency_margin: f64,
+    /// Distance from tangency in SI metres (`>= distance_threshold` on success): how far one
+    /// element reaches into the other. `None` where the pair cannot be tangent (a plane oblique or
+    /// perpendicular to a cylinder, a line steeper than a cone's generators).
+    pub tangency_margin: Option<f64>,
 }
 
-/// Detailed error with signed gap distance on `NoIntersection` (`REQ-002`, `AC-3`).
+/// Detailed error with the gap distance on `NoIntersection` (`REQ-002`, `AC-3`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IntQuadError {
     pub error: ConstructError,
-    /// Signed separation gap in SI metres when `error` is `Undefined { reason: NoIntersection }`.
+    /// Separation gap in SI metres (`>= 0`) when `error` is `Undefined { reason: NoIntersection }`;
+    /// `None` when `second` was asked for and there is exactly one intersection.
     pub gap: Option<f64>,
 }
 
@@ -142,30 +152,13 @@ fn norm3(a: V3) -> Result<f64, ConstructError> {
     Ok(numf::sqrt(dot3(a, a))?)
 }
 
+/// Unit length, sign kept (a line direction orders the branches; a cone axis is geometry).
 fn unit3(d: V3) -> Result<V3, ConstructError> {
-    let n = norm3(d)?;
-    if n == 0.0 {
-        return Err(ConstructError::Undefined { reason: UndefinedReason::ZeroLength });
-    }
-    Ok([d[0] / n, d[1] / n, d[2] / n])
+    unit_direction(d).map_err(|_| ConstructError::Undefined { reason: UndefinedReason::ZeroLength })
 }
 
 fn canonical_dir(d: V3) -> Result<V3, ConstructError> {
     normalize_direction(d).map_err(|_| ConstructError::Undefined { reason: UndefinedReason::ZeroLength })
-}
-
-/// Cancellation-free quadratic root solver for `a * t^2 + b * t + c = 0`, returning sorted `(t_lo, t_hi)`.
-fn solve_quadratic(a: f64, b: f64, c: f64) -> Result<Option<(f64, f64)>, ConstructError> {
-    let disc = b * b - 4.0 * a * c;
-    if disc < 0.0 {
-        return Ok(None);
-    }
-    let s = numf::sqrt(disc)?;
-    let q = if b >= 0.0 { -0.5 * (b + s) } else { -0.5 * (b - s) };
-    let (r1, r2) = if q == 0.0 { (0.0, 0.0) } else { (q / a, c / q) };
-    let lo = numf::total_min(r1, r2)?;
-    let hi = numf::total_max(r1, r2)?;
-    Ok(Some((lo, hi)))
 }
 
 fn make_decl2(
@@ -240,7 +233,7 @@ impl IntersectLineSphere {
         };
         let pt = check_v3(OP, add3(p, scale3(u, t)))?;
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin: margin }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
     }
 }
 
@@ -326,7 +319,7 @@ impl IntersectLineCylinder {
         };
         let pt = check_v3(OP, add3(pl, scale3(ul, t)))?;
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin: margin }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
     }
 }
 
@@ -343,6 +336,14 @@ impl Construction for IntersectLineCylinder {
 // ------------------------------------------------------------------ 3. IntersectLineCone
 
 /// Line-cone intersection (`construct.intersect.line_cone@1.0.0`, required `branch`).
+///
+/// The cone is the single nappe its axis points into. With `theta` the angle between the line and
+/// the axis and `alpha` the half-angle:
+/// - `theta > alpha`: no intersection, or two, ordered along the line direction;
+/// - `theta < alpha`: exactly one, returned as `first`; `second` is `no_intersection`;
+/// - `theta = alpha` (the line is parallel to a generator): `Undefined { reason: Parallel }`, and
+///   `IllConditioned(Measure::Angle)` within the angular threshold, although one regular
+///   intersection can exist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntersectLineCone {
     declared: Declared,
@@ -386,44 +387,78 @@ impl IntersectLineCone {
 
         let ul = unit3(dl)?;
         let uc = unit3(dc)?;
+        let sin_a = numf::sin(half_angle)?;
         let cos_a = numf::cos(half_angle)?;
-        let c2 = cos_a * cos_a;
         let du = dot3(ul, uc);
         let sin_l = norm3(cross3(ul, uc))?;
         let line_angle = numf::atan2(sin_l, du.abs())?;
-        let gen_diff = (line_angle - half_angle).abs();
-        let a = du * du - c2;
-        if a == 0.0 {
+        // q2 = cos^2(alpha) - cos^2(theta) = sin(theta - alpha) * sin(theta + alpha), without the
+        // cancellation of the first form.
+        let q2 = numf::sin(line_angle - half_angle)? * numf::sin(line_angle + half_angle)?;
+        if q2 == 0.0 {
             return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel }.into());
         }
-        Condition::check(Measure::Angle, gen_diff, params.angular_threshold())?;
+        Condition::check(Measure::Angle, (line_angle - half_angle).abs(), params.angular_threshold())?;
 
+        // Work from the foot f of the perpendicular from the apex, so that a line anchored far away
+        // does not enter the quadratic: x(t) = apex + f + t * ul with f . ul = 0.
         let w = sub3(pl, apex);
-        let wu = dot3(w, uc);
-        let b = 2.0 * (du * wu - c2 * dot3(w, ul));
-        let c = wu * wu - c2 * dot3(w, w);
+        let f0 = sub3(w, scale3(ul, dot3(w, ul)));
+        let f = sub3(f0, scale3(ul, dot3(f0, ul)));
+        let h = norm3(f)?;
+        let fc = dot3(f, uc);
+        // |g| / sin(theta) is the distance between the line and the cone's axis.
+        let g = dot3(uc, cross3(ul, f)).abs();
 
-        let Some((t_lo, t_hi)) = solve_quadratic(a, b, c)? else {
-            let t_closest = -b / (2.0 * a);
-            let p_cl = add3(pl, scale3(ul, t_closest));
-            let r_vec = sub3(p_cl, apex);
-            let z = dot3(r_vec, uc);
-            let radial = norm3(sub3(r_vec, scale3(uc, z)))?;
-            let gap = numf::total_max(0.0, (radial - z * numf::tan(half_angle)?) * cos_a)?;
-            return Err(no_intersection(gap));
+        let (t, tangency_margin) = if q2 > 0.0 {
+            // Shallower than the generators. `depth` is the largest inside distance to the cone
+            // surface along the line, or minus the gap if the line misses. Both intersections lie on
+            // one nappe, and `depth` is negative when that is the mirror nappe (fc < 0).
+            let q = numf::sqrt(q2)?;
+            let s2 = sin_l * sin_l;
+            let depth = (fc * sin_a - g * q) / s2;
+            if depth < 0.0 {
+                // The closest point of the line (radial and axial coordinates). If it projects behind
+                // the apex, the apex is the nearest cone point.
+                let rho = g * cos_a / q;
+                let z = (fc + du * du * rho * (sin_a / cos_a)) / s2;
+                let gap = if z * cos_a + rho * sin_a >= 0.0 { -depth } else { h };
+                return Err(no_intersection(gap));
+            }
+            Condition::check(Measure::Distance, depth, params.distance_threshold())?;
+            let half = cos_a * numf::sqrt(depth * (fc * sin_a + g * q))? / q2;
+            let mid = du * fc / q2;
+            let t = match branch {
+                Branch::First => mid - half,
+                Branch::Second => mid + half,
+            };
+            (t, Some(depth))
+        } else {
+            // Steeper than the generators: one intersection with each nappe of the double cone. The
+            // one on this nappe is the larger root along the direction that points into the cone.
+            if branch == Branch::Second {
+                return Err(IntQuadError {
+                    error: ConstructError::Undefined { reason: UndefinedReason::NoIntersection },
+                    gap: None,
+                });
+            }
+            let t = if h == 0.0 {
+                0.0
+            } else {
+                let b = du.abs() * fc;
+                let root = cos_a * numf::sqrt((h * sin_a - g) * (h * sin_a + g))?;
+                if b <= 0.0 {
+                    (root - b) / -q2
+                } else {
+                    ((h * cos_a - fc) * (h * cos_a + fc)) / (b + root)
+                }
+            };
+            (if du < 0.0 { -t } else { t }, None)
         };
 
-        let p_lo = add3(pl, scale3(ul, t_lo));
-        let p_hi = add3(pl, scale3(ul, t_hi));
-        let half_sep = 0.5 * (t_hi - t_lo);
-        Condition::check(Measure::Distance, half_sep, params.distance_threshold())?;
-
-        let pt = match branch {
-            Branch::First => check_v3(OP, p_lo)?,
-            Branch::Second => check_v3(OP, p_hi)?,
-        };
+        let pt = check_v3(OP, add3(apex, add3(f, scale3(ul, t))))?;
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin: half_sep }))
+        Ok((el, IntQuadOutcome { tangency_margin }))
     }
 }
 
@@ -491,7 +526,7 @@ impl IntersectPlaneSphere {
         let c_circ = check_v3(OP, sub3(c, scale3(up, s)))?;
         let r_circ = check_fin(OP, numf::sqrt(margin * (r + h))?)?;
         let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: c_circ, n: up, r: r_circ })?;
-        Ok((el, IntQuadOutcome { tangency_margin: margin }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
     }
 }
 
@@ -570,7 +605,7 @@ impl IntersectPlaneCylinder {
             }
             let margin = r - h;
             Condition::check(Measure::Distance, margin, params.distance_threshold())?;
-            let side = canonical_dir(cr)?;
+            let side = unit3(cr)?;
             let half_w = numf::sqrt(margin * (r + h))?;
             let p_mid = sub3(pc, scale3(up, s));
             let p_line = match branch {
@@ -579,7 +614,7 @@ impl IntersectPlaneCylinder {
             };
             let p_min = check_v3(OP, sub3(p_line, scale3(uc, dot3(p_line, uc))))?;
             let el = ConstructedElement::feature(&FittedFeature::Line3 { p: p_min, d: uc })?;
-            return Ok((el, IntQuadOutcome { tangency_margin: margin }));
+            return Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }));
         }
 
         // Intersection of cylinder axis with plane gives circle/ellipse centre.
@@ -589,16 +624,17 @@ impl IntersectPlaneCylinder {
         // Case B: Perpendicular -> Circle3.
         if phi <= params.angular_threshold() {
             let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: centre, n: up, r })?;
-            return Ok((el, IntQuadOutcome { tangency_margin: r }));
+            return Ok((el, IntQuadOutcome { tangency_margin: None }));
         }
 
         // Case C: Oblique -> Ellipse (major axis in plane along projection of cylinder axis).
         let maj_raw = cross3(up, cr);
         let d_maj = canonical_dir(maj_raw)?;
-        let a = check_fin(OP, r / cos_phi)?;
+        // Rounding can give cos_phi > 1 for a tilt just above the threshold; keep a >= b.
+        let a = check_fin(OP, r / numf::total_min(1.0, cos_phi)?)?;
         let b = check_fin(OP, r)?;
         let el = ConstructedElement::feature(&FittedFeature::Ellipse { c: centre, n: up, d: d_maj, a, b })?;
-        Ok((el, IntQuadOutcome { tangency_margin: r }))
+        Ok((el, IntQuadOutcome { tangency_margin: None }))
     }
 }
 
@@ -687,11 +723,12 @@ impl IntersectPlaneCone {
             let c_circ = check_v3(OP, add3(apex, scale3(uc, z)))?;
             let r_circ = check_fin(OP, z * (sin_a / cos_a))?;
             let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: c_circ, n: up_canon, r: r_circ })?;
-            return Ok((el, IntQuadOutcome { tangency_margin: r_circ }));
+            return Ok((el, IntQuadOutcome { tangency_margin: Some(h_apex) }));
         }
 
-        // Closed oblique ellipse: K = cos^2(phi) - sin^2(alpha) = cos^2(alpha) - sin^2(phi) > 0.
-        let k = cos_phi * cos_phi - sin_a * sin_a;
+        // Closed oblique ellipse: K = cos^2(phi) - sin^2(alpha) = cos^2(alpha) - sin^2(phi) > 0,
+        // in the factored form that stays <= cos^2(alpha), so that b <= a.
+        let k = (cos_a - sin_phi) * (cos_a + sin_phi);
         if k <= 0.0 {
             return Err(ConstructError::Undefined { reason: UndefinedReason::NotSupported }.into());
         }
@@ -700,7 +737,7 @@ impl IntersectPlaneCone {
         let x_c = (h_apex * sin_phi * cos_phi) / k;
         let centre = check_v3(OP, add3(add3(apex, scale3(up_pos, h_apex)), scale3(u_maj_pos, x_c)))?;
         let semi_a = check_fin(OP, (h_apex * cos_a * sin_a) / k)?;
-        let semi_b = check_fin(OP, (h_apex * sin_a) / numf::sqrt(k)?)?;
+        let semi_b = numf::total_min(semi_a, check_fin(OP, (h_apex * sin_a) / numf::sqrt(k)?)?)?;
         let d_maj = canonical_dir(u_maj_pos)?;
         let el = ConstructedElement::feature(&FittedFeature::Ellipse {
             c: centre,
@@ -709,7 +746,7 @@ impl IntersectPlaneCone {
             a: semi_a,
             b: semi_b,
         })?;
-        Ok((el, IntQuadOutcome { tangency_margin: semi_b }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(h_apex) }))
     }
 }
 
@@ -755,6 +792,14 @@ impl IntersectCircleCircle {
             }
             (&FittedFeature::Circle2 { c: a, r: ra }, &FittedFeature::Circle2 { c: b, r: rb }) => {
                 ([a[0], a[1], 0.0], [0.0, 0.0, 1.0], ra, [b[0], b[1], 0.0], [0.0, 0.0, 1.0], rb)
+            }
+            (first @ (FittedFeature::Circle3 { .. } | FittedFeature::Circle2 { .. }), other) => {
+                return Err(ConstructError::WrongInputKind {
+                    index: 1,
+                    expected: InputKind::Feature(first.primitive()),
+                    got: InputKind::Feature(other.primitive()),
+                }
+                .into());
             }
             (other, _) => {
                 return Err(ConstructError::WrongInputKind {
@@ -806,8 +851,10 @@ impl IntersectCircleCircle {
         Condition::check(Measure::Distance, margin, params.distance_threshold())?;
 
         let e1 = scale3(in_plane, 1.0 / d);
-        let e2 = canonical_dir(cross3(u1, e1))?;
-        let x = ((d * d + r1 * r1) - r2 * r2) / (2.0 * d);
+        // Not sign-normalised: that would swap the branches when the line of centres turns through
+        // a coordinate plane.
+        let e2 = cross3(u1, e1);
+        let x = 0.5 * (d + (r1 - r2) * ((r1 + r2) / d));
         let h_sq = numf::total_max(0.0, (r1 - x) * (r1 + x))?;
         let h = numf::sqrt(h_sq)?;
         let mid = add3(c1, scale3(e1, x));
@@ -816,7 +863,7 @@ impl IntersectCircleCircle {
             Branch::Second => check_v3(OP, add3(mid, scale3(e2, h)))?,
         };
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin: margin }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
     }
 }
 
@@ -893,12 +940,12 @@ impl IntersectSphereSphere {
         Condition::check(Measure::Distance, margin, params.distance_threshold())?;
 
         let u = scale3(delta, 1.0 / d);
-        let x = ((d * d + r1 * r1) - r2 * r2) / (2.0 * d);
+        let x = 0.5 * (d + (r1 - r2) * ((r1 + r2) / d));
         let r_circ = check_fin(OP, numf::sqrt(numf::total_max(0.0, (r1 - x) * (r1 + x))?)?)?;
         let c_circ = check_v3(OP, add3(c1, scale3(u, x)))?;
         let n_circ = canonical_dir(u)?;
         let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: c_circ, n: n_circ, r: r_circ })?;
-        Ok((el, IntQuadOutcome { tangency_margin: margin }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
     }
 }
 

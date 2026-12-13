@@ -18,7 +18,8 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-construct]
-updated: 2026-11-23
+built_pr: 770
+updated: 2026-12-12
 ---
 
 # KRN.CONS.OPS.INTLIN: Intersections of points, lines and planes
@@ -49,7 +50,7 @@ The linear intersections: line-line (2D and 3D, with the skew-line rule), line-p
 ## Design
 
 - **Registry command(s):** none; dispatched by `construct.intersect_elements@1` in `KRN.CONS.OPS.TABLE`.
-- **Algorithm:** line-line by solving the 2 x 2 normal equations of the closest points; plane-plane direction by cross product, point by the minimum-norm solution of the two plane equations; plane3 by a 3 x 3 solve with `fid_num::la`; angles via `fid_num::f`.
+- **Algorithm:** line-line by the common perpendicular of the two directions; plane-plane direction by cross product, point by the minimum-norm solution of the two plane equations; plane3 by a 3 x 3 solve with `fid_num::la`; angles via `fid_num::f`.
 - **Errors:** `IllConditioned`, `Undefined{reason}`, `WrongInputKind`, `Num`.
 - **Determinism:** D0.
 - **Performance budget:** < 1 microsecond per intersection [unverified until measured].
@@ -66,6 +67,17 @@ The linear intersections: line-line (2D and 3D, with the skew-line rule), line-p
 ## Open questions
 
 - Incumbent skew-line rules differ [unverified]; a third rule (closest point on the first line) can be added as a minor version if users ask.
+
+## As built (2026-12-12, landed from #607)
+
+- **Line-line** uses the common perpendicular `n = u1 x u2`, not the 2 x 2 normal equations the design first named. Their determinant `1 - (u1.u2)^2` cancels, and the error reached 6.9 micrometres at 1e-5 rad and 0.63 mm at 1e-6 rad (1 mm skew, anchors about 0.5 m away). Near-parallel lines stay sensitive: one rounding of an input direction moves the result by about `1e-16 * (distance / angle + skew / angle^2)`, which `fixtures/cons/intlin-v1/line_line_near.tsv` tests down to 1.5e-8 rad.
+- **`plane3`** takes the smallest angle over all three pairs of planes and over each pair's line against the third plane, so the verdict does not depend on input order.
+- **`rule`** defaults to `common_perpendicular_midpoint` only when no value has that name. A `rule` of another kind or value is `InvalidParams`.
+- **Skew distance** is returned by `evaluate_with_diagnostics` only. `run`, `Evaluation` and the journal event do not carry it.
+- **Determinism (AC-4).** The harness runs on every fixture row of every variant, and one digest over all the outputs is pinned in `crates/fid-construct/tests/ops_intlin.rs`. The same test runs in CI on x86-64, ARM64 and wasm32, so a platform whose output bits differ fails.
+- **AC-1 tolerance.** "Within 1e-12 relative" is tested as 1e-12 times the larger of 1 m and the size of the expected value, so a millimetre feature near the origin is checked to 1e-12 m, not to 1e-12 of its own size.
+- **Not measured:** the performance budget.
+- `IllConditioned` and `Undefined` use the names `KRN.CONS.DECL` defines, so an exactly parallel pair is `Undefined{reason: parallel}` (DECL), while a pair inside the threshold is `IllConditioned{measure: "angle"}`.
 
 ## Children
 

@@ -62,12 +62,16 @@ impl SkewRule {
     }
 
     fn from_params(params: &ConstructParams) -> Result<Self, ConstructError> {
+        // The default applies only when no value is named `rule`. `rule` given with another kind is
+        // an error: `ConstructParams::get` reports it as missing, and taking the permissive default
+        // then would drop a `strict` the caller asked for.
+        if !params.values().any(|(name, _, _)| name == PARAM_RULE) {
+            return Ok(SkewRule::CommonPerpendicularMidpoint);
+        }
         match params.get(PARAM_RULE, QuantityKind::Count) {
             Ok(v) if v == RULE_COMMON_PERP_MIDPOINT => Ok(SkewRule::CommonPerpendicularMidpoint),
             Ok(v) if v == RULE_STRICT => Ok(SkewRule::Strict),
-            Ok(_) => Err(ConstructError::InvalidParams { field: PARAM_RULE }),
-            Err(ConstructError::MissingParam { .. }) => Ok(SkewRule::CommonPerpendicularMidpoint),
-            Err(e) => Err(e),
+            _ => Err(ConstructError::InvalidParams { field: PARAM_RULE }),
         }
     }
 }
@@ -141,15 +145,6 @@ fn acute_angle(u1: V3, u2: V3) -> Result<(f64, bool), ConstructError> {
         return Ok((0.0, true));
     }
     Ok((numf::atan2(sin_t, cos_t)?, false))
-}
-
-fn solve_2x2(a: [[f64; 2]; 2], b: [f64; 2]) -> Result<[f64; 2], ConstructError> {
-    let mat = Mat::from_rows(&a)?;
-    let sol = lstsq(&mat, &b, 0.0)?;
-    if sol.diag.rank < 2 || sol.x.len() != 2 {
-        return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
-    }
-    Ok([sol.x[0], sol.x[1]])
 }
 
 fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> Result<V3, ConstructError> {
@@ -240,18 +235,20 @@ impl IntersectLineLine {
         }
         Condition::check(Measure::Angle, angle, params.angular_threshold())?;
 
-        // Solve 2x2 normal equations for closest points q1 = p1 + s*u1, q2 = p2 + t*u2:
-        //   (1) * s + (-b) * t = -dot(w, u1)
-        //  (-b) * s +  (1) * t =  dot(w, u2)
-        // where w = p1 - p2 cancels any large common offset from the origin.
-        let b = dot3(u1, u2);
-        let w = sub3(p1, p2);
-        let rhs = [-dot3(w, u1), dot3(w, u2)];
-        let [s, t] = solve_2x2([[1.0, -b], [-b, 1.0]], rhs)?;
+        // Closest points q1 = p1 + s*u1 and q2 = p2 + t*u2 from the common perpendicular n = u1 x u2:
+        //   s = (w x u2) . n / |n|^2,   t = (w x u1) . n / |n|^2,   with w = p2 - p1,
+        // which cancels any large common offset from the origin. The 2x2 normal equations are not
+        // used: their determinant 1 - (u1.u2)^2 cancels, so their error grows as 1/angle^2 times
+        // the anchor distance. Here that term grows as 1/angle, as the inputs' own rounding does.
+        let n = cross3(u1, u2);
+        let nn = dot3(n, n);
+        let w = sub3(p2, p1);
+        let s = check_fin(OP, dot3(cross3(w, u2), n) / nn)?;
+        let t = check_fin(OP, dot3(cross3(w, u1), n) / nn)?;
 
         let q1 = add3(p1, scale3(u1, s));
         let q2 = add3(p2, scale3(u2, t));
-        let skew_distance = if is_2d { 0.0 } else { check_fin(OP, norm3(sub3(q1, q2))?)? };
+        let skew_distance = if is_2d { 0.0 } else { check_fin(OP, dot3(w, n).abs() / numf::sqrt(nn)?)? };
 
         if !is_2d && rule == SkewRule::Strict && skew_distance > params.distance_threshold() {
             return Err(ConstructError::Undefined { reason: UndefinedReason::Skew });
@@ -492,19 +489,19 @@ impl IntersectPlane3 {
             return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
         }
 
-        // Also measure the angle between the intersection line of (u1, u2) and plane 3 so three
-        // mutually non-parallel planes meeting in a pencil (coplanar normals) fail cleanly.
-        let line12 = canonical_dir(cross3(u1, u2))?;
-        let sin_triple = dot3(line12, u3).abs();
-        if sin_triple == 0.0 {
-            return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
+        // Three mutually non-parallel planes can still meet in a pencil (coplanar normals). Measure
+        // the angle between each pair's intersection line and the third plane, and take the
+        // smallest, so that the verdict does not depend on the input order.
+        let mut min_angle = numf::total_min(numf::total_min(a12, a23)?, a31)?;
+        for (a, b, third) in [(u1, u2, u3), (u2, u3, u1), (u3, u1, u2)] {
+            let line = canonical_dir(cross3(a, b))?;
+            let sin_triple = dot3(line, third).abs();
+            if sin_triple == 0.0 {
+                return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
+            }
+            let cos_triple = norm3(cross3(line, third))?;
+            min_angle = numf::total_min(min_angle, numf::atan2(sin_triple, cos_triple)?)?;
         }
-        let cos_triple = norm3(cross3(line12, u3))?;
-        let a_triple = numf::atan2(sin_triple, cos_triple)?;
-
-        let m1 = numf::total_min(a12, a23)?;
-        let m2 = numf::total_min(a31, a_triple)?;
-        let min_angle = numf::total_min(m1, m2)?;
         Condition::check(Measure::Angle, min_angle, params.angular_threshold())?;
 
         // Shift to local origin o = (p1 + p2 + p3) / 3 for full precision 1 km from origin.

@@ -176,67 +176,81 @@ fn ac3_perpendicular_line_projects_to_point_undefined() {
     assert_eq!(err, ConstructError::Undefined { reason: UndefinedReason::NotSupported });
 }
 
+fn line(p: [f64; 3], d: [f64; 3]) -> ElementGeom<'static> {
+    ElementGeom::Feature(FittedFeature::Line3 { p, d })
+}
+
+fn plane(p: [f64; 3], n: [f64; 3]) -> ElementGeom<'static> {
+    ElementGeom::Feature(FittedFeature::Plane { p, n })
+}
+
+fn point(c: [f64; 3]) -> ElementGeom<'static> {
+    ElementGeom::Feature(FittedFeature::Point { c })
+}
+
+fn circle(c: [f64; 3], n: [f64; 3], r: f64) -> ElementGeom<'static> {
+    ElementGeom::Feature(FittedFeature::Circle3 { c, n, r })
+}
+
 #[test]
-fn ac4_recompute_equivalence_harness_passes_all_four_variants() {
+fn circle_tilted_just_above_the_angular_threshold_is_a_valid_ellipse() {
+    let p = ConstructParams::new(1e-8, 1e-8).unwrap();
+    let cp = ProjectCirclePlane::new(id(1), id(2)).unwrap();
+    for i in 0..400_u32 {
+        let k = f64::from(i);
+        let base = [0.3 + 0.001 * k, 0.2 - 0.0007 * k, 0.9];
+        let n = [base[0] + 1.2e-8, base[1], base[2]];
+        run(&cp, &[circle([0.1, 0.2, 5.0], n, 0.01), plane([0.0; 3], base)], &p).unwrap();
+    }
+}
+
+/// Runs the recompute-equivalence harness on every fixture row (the next row supplies the
+/// replacements) and returns one digest over all the output digests, or errors, in row order.
+fn harness_over<C: Construction>(
+    make: impl Fn() -> C,
+    rows: &[(Vec<ElementGeom<'static>>, ConstructParams)],
+) -> String {
+    let mut all = String::new();
+    for (i, (inputs, params)) in rows.iter().enumerate() {
+        let (replacements, _) = &rows[(i + 1) % rows.len()];
+        match harness::check(&make, params, inputs, replacements).unwrap() {
+            Ok(ev) => all.push_str(ev.output_digest().as_str()),
+            Err(e) => all.push_str(&format!("{e:?}")),
+        }
+        all.push('\n');
+    }
+    fid_kci::kci::sha256_digest(all.as_bytes()).as_str().to_string()
+}
+
+/// AC-4: the harness on every fixture row of every variant, and one pinned digest over all the
+/// outputs, which must come out the same on every platform the tests run on.
+#[test]
+fn ac4_harness_on_all_fixture_rows_and_cross_target_output_pin() {
     let params = ConstructParams::new(1e-8, 1e-8).unwrap();
-
-    harness::check(
-        || ProjectPointPlane::new(id(1), id(2)).unwrap(),
-        &params,
-        &[
-            ElementGeom::Feature(FittedFeature::Point { c: [1.0, 2.0, 3.0] }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 1.0], n: [0.0, 0.0, 1.0] }),
-        ],
-        &[
-            ElementGeom::Feature(FittedFeature::Point { c: [4.0, 5.0, 6.0] }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 2.0], n: [0.1, 0.0, 1.0] }),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-
-    harness::check(
-        || ProjectPointLine::new(id(1), id(2)).unwrap(),
-        &params,
-        &[
-            ElementGeom::Feature(FittedFeature::Point { c: [1.0, 2.0, 3.0] }),
-            ElementGeom::Feature(FittedFeature::Line3 { p: [0.0, 0.0, 0.0], d: [1.0, 0.0, 0.0] }),
-        ],
-        &[
-            ElementGeom::Feature(FittedFeature::Point { c: [4.0, 5.0, 6.0] }),
-            ElementGeom::Feature(FittedFeature::Line3 { p: [0.0, 1.0, 0.0], d: [1.0, 0.2, 0.0] }),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-
-    harness::check(
-        || ProjectLinePlane::new(id(1), id(2)).unwrap(),
-        &params,
-        &[
-            ElementGeom::Feature(FittedFeature::Line3 { p: [1.0, 2.0, 3.0], d: [1.0, 0.0, 0.3] }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 0.0], n: [0.0, 0.0, 1.0] }),
-        ],
-        &[
-            ElementGeom::Feature(FittedFeature::Line3 { p: [2.0, 1.0, 4.0], d: [0.5, 1.0, 0.2] }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 1.0], n: [0.0, 0.1, 1.0] }),
-        ],
-    )
-    .unwrap()
-    .unwrap();
-
-    harness::check(
-        || ProjectCirclePlane::new(id(1), id(2)).unwrap(),
-        &params,
-        &[
-            ElementGeom::Feature(FittedFeature::Circle3 { c: [1.0, 2.0, 3.0], n: [0.0, 0.5, 0.8660254], r: 0.02 }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 0.0], n: [0.0, 0.0, 1.0] }),
-        ],
-        &[
-            ElementGeom::Feature(FittedFeature::Circle3 { c: [2.0, 3.0, 4.0], n: [0.3, 0.4, 0.86], r: 0.03 }),
-            ElementGeom::Feature(FittedFeature::Plane { p: [0.0, 0.0, 1.0], n: [0.0, 0.05, 1.0] }),
-        ],
-    )
-    .unwrap()
-    .unwrap();
+    let rows = |tsv: &str, geoms: &dyn Fn(&[f64]) -> Vec<ElementGeom<'static>>| {
+        parse_rows(tsv).iter().map(|r| (geoms(r), params.clone())).collect::<Vec<_>>()
+    };
+    let pins = [
+        harness_over(
+            || ProjectPointPlane::new(id(1), id(2)).unwrap(),
+            &rows(POINT_PLANE_TSV, &|r| vec![point(v3(r, 0)), plane(v3(r, 3), v3(r, 6))]),
+        ),
+        harness_over(
+            || ProjectPointLine::new(id(1), id(2)).unwrap(),
+            &rows(POINT_LINE_TSV, &|r| vec![point(v3(r, 0)), line(v3(r, 3), v3(r, 6))]),
+        ),
+        harness_over(
+            || ProjectLinePlane::new(id(1), id(2)).unwrap(),
+            &rows(LINE_PLANE_TSV, &|r| vec![line(v3(r, 0), v3(r, 3)), plane(v3(r, 6), v3(r, 9))]),
+        ),
+        harness_over(
+            || ProjectCirclePlane::new(id(1), id(2)).unwrap(),
+            &rows(CIRCLE_PLANE_TSV, &|r| vec![circle(v3(r, 0), v3(r, 3), r[6]), plane(v3(r, 7), v3(r, 10))]),
+        ),
+    ];
+    let got = fid_kci::kci::sha256_digest(pins.join("\n").as_bytes()).as_str().to_string();
+    assert_eq!(
+        got, "sha256:4937a46657030167a902e6eb6b2dbb189263f8882a9616c776055fff90607c67",
+        "per variant: {pins:#?}"
+    );
 }

@@ -3,6 +3,7 @@
 
 Writes `fixtures/cons/intlin-v1/`:
   - `line_line.tsv`:   1,000 seeded 3D line pairs (including inputs ~1 km from origin & skew pairs)
+  - `line_line_near.tsv`: 400 near-parallel line pairs, 1e-2 down to 3e-8 rad (own seed)
   - `line_plane.tsv`:  1,000 seeded line-plane pairs (including inputs ~1 km from origin)
   - `plane_plane.tsv`: 1,000 seeded plane-plane pairs (including inputs ~1 km from origin)
   - `plane3.tsv`:      1,000 seeded plane-plane-plane triples (including inputs ~1 km from origin)
@@ -170,6 +171,37 @@ def gen_line_line(rng: random.Random) -> str:
     return "\n".join(lines) + "\n"
 
 
+def gen_line_line_near(rng: random.Random) -> str:
+    lines = ["# p1(3) d1(3) p2(3) d2(3) exp_c(3) exp_skew(1) angle(1)"]
+    angles = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 3e-8, 1.5e-8)
+    for i in range(400):
+        theta = angles[i % len(angles)]
+        u1 = canon_dir(rand_unit(rng))
+        side = canon_dir(cross(u1, rand_unit(rng)))
+        n_perp = canon_dir(cross(u1, side))
+        u2 = canon_dir(add(u1, scale(side, theta)))
+        skew = 0.0 if i % 3 == 0 else rng.uniform(1e-5, 1e-3)
+        base = scale(rand_unit(rng), rng.uniform(0.0, 2.0))
+        p1 = add(base, scale(u1, rng.uniform(-0.7, 0.7)))
+        p2 = add(add(base, scale(n_perp, skew)), scale(u2, rng.uniform(-0.7, 0.7)))
+
+        # 60-digit common perpendicular of the stored f64 inputs; 1 - b^2 keeps over 40 digits.
+        dp1, du1 = to_dec3(p1), dec_canon_dir(to_dec3(u1))
+        dp2, du2 = to_dec3(p2), dec_canon_dir(to_dec3(u2))
+        b = dec_dot(du1, du2)
+        w = tuple(dp1[k] - dp2[k] for k in range(3))
+        d1, d2 = dec_dot(w, du1), dec_dot(w, du2)
+        det = Decimal(1) - b * b
+        s = (b * d2 - d1) / det
+        t = (d2 - b * d1) / det
+        rq1 = tuple(dp1[k] + s * du1[k] for k in range(3))
+        rq2 = tuple(dp2[k] + t * du2[k] for k in range(3))
+        rmid = tuple(float((rq1[k] + rq2[k]) / Decimal(2)) for k in range(3))
+        rskew = float(dec_norm(tuple(rq1[k] - rq2[k] for k in range(3))))
+        lines.append(fmt([*p1, *u1, *p2, *u2, *rmid, rskew, float(det.sqrt())]))
+    return "\n".join(lines) + "\n"
+
+
 def gen_line_plane(rng: random.Random) -> str:
     lines = ["# pl(3) dl(3) pp(3) np(3) exp_c(3)"]
     for i in range(N_CASES):
@@ -253,6 +285,7 @@ def main() -> int:
         "line_plane.tsv": gen_line_plane(rng),
         "plane_plane.tsv": gen_plane_plane(rng),
         "plane3.tsv": gen_plane3(rng),
+        "line_line_near.tsv": gen_line_line_near(random.Random(SEED + 100)),
     }
     if check:
         for name, expected in files.items():
@@ -264,7 +297,7 @@ def main() -> int:
         return 0
     HERE.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():
-        (HERE / name).write_text(content, encoding="utf-8")
+        (HERE / name).write_text(content, encoding="utf-8", newline="\n")
     print(f"wrote {len(files)} fixture files to {HERE}")
     return 0
 

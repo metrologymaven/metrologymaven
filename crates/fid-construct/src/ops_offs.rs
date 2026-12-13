@@ -9,13 +9,19 @@
 //! - [`OffsetLineDir`] — `construct.offset.line_dir@1.0.0`
 //! - [`OffsetCircleAxial`] — `construct.offset.circle_axial@1.0.0`
 //! - [`OffsetCircleRadial`] — `construct.offset.circle_radial@1.0.0`
+//!
+//! **Sign of the distance.** A positive distance moves the element along the *stored* direction:
+//! the sign-normalised one that `fid_fit::contract::normalize_direction` gives a plane normal, a
+//! circle normal or a line direction (first non-zero component positive). Every constructed
+//! element carries that direction, and `ops_proj` measures along it, so offsets chain and agree
+//! with projected distances. The sign written in a raw input (`(0, 0, -1)`) has no effect.
 
-use fid_fit::contract::{FittedFeature, Primitive, V3};
-use fid_num::{f as numf, NumError};
+use fid_fit::contract::{normalize_direction, FittedFeature, Primitive, V3};
+use fid_num::NumError;
 
 use crate::contract::{
-    Condition, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement, Construction, Declared,
-    DependencyDecl, ElementId, ElementRef, InputKind, Inputs, Measure, QuantityKind, Role, UndefinedReason,
+    ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement, Construction, Declared, DependencyDecl,
+    ElementId, ElementRef, InputKind, Inputs, QuantityKind, Role, UndefinedReason,
 };
 
 /// Algorithm IDs pinned by `spec/krn/cons/ops/offs/NODE.md`.
@@ -55,22 +61,10 @@ fn scale3(a: V3, s: f64) -> V3 {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 
-fn dot3(a: V3, b: V3) -> f64 {
-    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
-}
-
-/// Renormalises a direction vector using `fid_num::f::sqrt` without flipping sign; returns
-/// `IllConditioned(Measure::Ratio)` if the vector's norm falls below `min_norm`
-/// (`REQ-KRN.CONS.OPS.OFFS-003`).
-pub fn unit_direction(dir: V3, min_norm: f64) -> Result<V3, ConstructError> {
-    const OP: &str = "construct.offset.direction_norm";
-    let d = check_v3(OP, dir)?;
-    let n = numf::sqrt(dot3(d, d))?;
-    Condition::check(Measure::Ratio, n, min_norm)?;
-    if n == 0.0 {
-        return Err(ConstructError::Undefined { reason: UndefinedReason::ZeroLength });
-    }
-    check_v3(OP, [d[0] / n, d[1] / n, d[2] / n])
+/// The stored (sign-normalised, unit) form of a direction. `Inputs::bind` has already refused a
+/// zero or non-finite direction, so the error is not reachable from `run`.
+fn canonical_dir(d: V3) -> Result<V3, ConstructError> {
+    normalize_direction(d).map_err(|_| ConstructError::Undefined { reason: UndefinedReason::ZeroLength })
 }
 
 fn read_distance(params: &ConstructParams) -> Result<f64, ConstructError> {
@@ -110,7 +104,7 @@ fn make_decl2(
 
 // ------------------------------------------------------------------ 1. OffsetPlaneNormal
 
-/// Offsets a plane along its normal by signed `distance` (`construct.offset.plane_normal@1.0.0`).
+/// Offsets a plane along its stored normal by signed `distance` (`construct.offset.plane_normal@1.0.0`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OffsetPlaneNormal {
     declared: Declared,
@@ -139,7 +133,7 @@ impl Construction for OffsetPlaneNormal {
                 got: InputKind::AnyFeature,
             });
         };
-        let u = unit_direction(n, params.distance_threshold())?;
+        let u = canonical_dir(n)?;
         let p_new = check_v3(OP, add3(p, scale3(u, dist)))?;
         ConstructedElement::feature(&FittedFeature::Plane { p: p_new, n: u })
     }
@@ -179,7 +173,7 @@ impl Construction for OffsetPointDir {
         };
         let dir_feat = inputs.feature(&self.direction, InputKind::AnyFeature)?;
         let dir_vec = extract_direction_vec(dir_feat, 1)?;
-        let u = unit_direction(dir_vec, params.distance_threshold())?;
+        let u = canonical_dir(dir_vec)?;
         let c_new = check_v3(OP, add3(c, scale3(u, dist)))?;
         ConstructedElement::feature(&FittedFeature::Point { c: c_new })
     }
@@ -219,7 +213,7 @@ impl Construction for OffsetLineDir {
         };
         let dir_feat = inputs.feature(&self.direction, InputKind::AnyFeature)?;
         let dir_vec = extract_direction_vec(dir_feat, 1)?;
-        let u = unit_direction(dir_vec, params.distance_threshold())?;
+        let u = canonical_dir(dir_vec)?;
         let p_new = check_v3(OP, add3(p, scale3(u, dist)))?;
         ConstructedElement::feature(&FittedFeature::Line3 { p: p_new, d })
     }
@@ -258,7 +252,7 @@ impl Construction for OffsetCircleAxial {
                 got: InputKind::AnyFeature,
             });
         };
-        let u = unit_direction(n, params.distance_threshold())?;
+        let u = canonical_dir(n)?;
         let c_new = check_v3(OP, add3(c, scale3(u, dist)))?;
         ConstructedElement::feature(&FittedFeature::Circle3 { c: c_new, n: u, r })
     }
