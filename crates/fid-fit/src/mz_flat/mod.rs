@@ -29,9 +29,10 @@
 //!      Plane: the frame is built about the least-squares normal. Compute local coordinates
 //!      `(u, w)` (or `(u, v, w)`) and the exact power-of-two form scale `k` from
 //!      `max(w) - min(w)`.
-//!    - If `max(w) - min(w) == 0` (exact collinear 2D points or exact coplanar 3D points), or for a
-//!      2D line is at most 2^-52 of `max |u|` (the rounding of the coordinates), return the exact zero-width closed-form mid-zone feature (`width = 0.0`,
-//!      `local_optimum_only = false`).
+//!    - If the points are on one line or plane, return the closed-form least-squares feature
+//!      (`width = 0.0`, `local_optimum_only = false`). Centred points are on one line where their
+//!      exact 2D hull has no area, and on one plane where `max(w) - min(w)` is at most 2^-50 of
+//!      `max(|u|, |v|)`. Centring rounds, so a certified width that is not positive is zero too.
 //!    - Otherwise form [`MzLine2Problem`] (3 parameters) or [`MzPlaneProblem`] (4 parameters)
 //!      in form-scaled units and run [`fid_solv::seq::solve`] (`CertKind::Zone`, sequential LP
 //!      through `fid_solv::conic::solve_lp`, certificate from `fid_solv::cert::certify`) from
@@ -120,9 +121,9 @@ pub const GLOBAL_TOL: f64 = 1e-11;
 pub const PLANE_DIRECT_MAX: usize = 2048;
 /// Most points that go to the 2D line solver at once. Larger sets are solved on a growing subset.
 pub const LINE_DIRECT_MAX: usize = 2048;
-/// Points whose distances from a line differ by no more than this part of their distance along it are
-/// on that line: the coordinates are rounded by as much.
-const ZERO_WIDTH: f64 = f64::EPSILON;
+/// Points are on one plane where their distances from it differ by no more than this part of the
+/// furthest one's distance along it: the rounding of the normal and of the distances is as large.
+const ZERO_WIDTH_PLANE: f64 = 4.0 * f64::EPSILON;
 /// Most times the subset of one start is enlarged.
 const MAX_SUBSET_ROUNDS: u32 = 64;
 /// Most points the sequential solver can take at once (its factorisation orders 20,000 rows).
@@ -292,6 +293,8 @@ struct PreparedLine2 {
     u: Vec<f64>,
     w_raw: Vec<f64>,
     range: f64,
+    /// The points are on one line: their exact hull has no area.
+    zero: bool,
     k: f64,
     max_abs_u: f64,
     ls_feature: FittedFeature,
@@ -330,9 +333,9 @@ fn prepare_line2(pts: &PointsView<'_>, params: &FitParams) -> Result<PreparedLin
     }
     // Local frame along the caliper-optimal (global minimum width) edge direction; the
     // least-squares direction only when the points are exactly collinear.
-    let (e1, caliper_width) = match caliper::min_width(&q2s)? {
-        Some(mw) => (mw.dir, mw.width),
-        None => (d0, 0.0),
+    let (e1, caliper_width, on_a_line) = match caliper::min_width(&q2s)? {
+        Some(mw) => (mw.dir, mw.width, false),
+        None => (d0, 0.0, true),
     };
     let e2 = [-e1[1], e1[0]];
     let mut u = alloc::<f64>(OP_LINE2, n)?;
@@ -351,7 +354,8 @@ fn prepare_line2(pts: &PointsView<'_>, params: &FitParams) -> Result<PreparedLin
     }
     let range = hi - lo;
     let k = form_scale(range);
-    Ok(PreparedLine2 { map, e1, e2, u, w_raw, range, k, max_abs_u, ls_feature: ls.feature, caliper_width })
+    let zero = on_a_line || !(range.is_normal() && range > 0.0);
+    Ok(PreparedLine2 { map, e1, e2, u, w_raw, range, zero, k, max_abs_u, ls_feature: ls.feature, caliper_width })
 }
 
 fn build_line2_problem(prep: &PreparedLine2) -> Result<MzLine2Problem, FitError> {
@@ -592,26 +596,29 @@ fn flag_certificate(certified: Certified, flag: bool, op: &'static str) -> Resul
     Ok((cert, flag))
 }
 
-/// The closed form for points on one line.
-fn straight_line2(prep: &PreparedLine2, n: usize) -> Result<(MzFlatResult, Normalisation), FitError> {
-    let mut residuals = alloc::<f64>(OP_LINE2, n)?;
+/// The closed form for `n` points on one line or plane, which is the least-squares one.
+/// `critical_points` are those of a certified zone that has no width.
+fn zero_width(
+    p: Primitive,
+    ls_feature: &FittedFeature,
+    n: usize,
+    critical_points: Vec<RowLabel>,
+) -> Result<MzFlatResult, FitError> {
+    let mut residuals = alloc::<f64>(if p == Primitive::Plane { OP_PLANE } else { OP_LINE2 }, n)?;
     residuals.resize(n, 0.0);
     let stats = ResidualStats::of(&residuals)?;
-    Ok((
-        MzFlatResult {
-            algorithm: id(Primitive::Line2),
-            feature: prep.ls_feature.canonical()?,
-            width: 0.0,
-            residuals,
-            stats,
-            critical_points: Vec::new(),
-            certificate: None,
-            local_optimum_only: false,
-            form_scale: 1.0,
-            iterations: 0,
-        },
-        prep.map,
-    ))
+    Ok(MzFlatResult {
+        algorithm: id(p),
+        feature: ls_feature.canonical()?,
+        width: 0.0,
+        residuals,
+        stats,
+        critical_points,
+        certificate: None,
+        local_optimum_only: false,
+        form_scale: 1.0,
+        iterations: 0,
+    })
 }
 
 fn fit_mz_line2_inner(
@@ -624,8 +631,8 @@ fn fit_mz_line2_inner(
         return fit_mz_line2_fixed(pts, params, f);
     }
     let prep = prepare_line2(pts, params)?;
-    if !(prep.range.is_normal() && prep.range > ZERO_WIDTH * prep.max_abs_u) {
-        return straight_line2(&prep, pts.len());
+    if prep.zero {
+        return Ok((zero_width(Primitive::Line2, &prep.ls_feature, pts.len(), Vec::new())?, prep.map));
     }
     let prob = build_line2_problem(&prep)?;
     let default_cfg = seq_config();
@@ -633,7 +640,8 @@ fn fit_mz_line2_inner(
     let tilt = if prep.max_abs_u > 0.0 { (prep.range / prep.k) / prep.max_abs_u } else { 0.0 };
     let Solved { certified, iterations, global } = solve_line2_starts(&prep, &prob, tilt, cfg)?;
     if certified.value() <= 0.0 {
-        return straight_line2(&prep, pts.len());
+        let critical_points = certified.certificate().active_set().to_vec();
+        return Ok((zero_width(Primitive::Line2, &prep.ls_feature, pts.len(), critical_points)?, prep.map));
     }
     let p_cert = certified.params();
     let (a, c, e) = (p_cert[0], p_cert[1], p_cert[2]);
@@ -691,7 +699,7 @@ pub fn fit_mz_line2(
 /// Independently recomputes the minimum-zone 2D line width from ONLY the critical point set
 /// `critical_points` by solving its linear equal-deviation system (AC-3).
 ///
-/// Matches [`MzFlatResult::width`] bit for bit for any certified free-direction fit.
+/// Matches [`MzFlatResult::width`] bit for bit for any free-direction fit.
 pub fn recompute_mz_line2_width(
     pts: &PointsView<'_>,
     params: &FitParams,
@@ -699,7 +707,7 @@ pub fn recompute_mz_line2_width(
 ) -> Result<f64, FitError> {
     let _ = validate_params(Primitive::Line2, pts, params)?;
     let prep = prepare_line2(pts, params)?;
-    if !(prep.range.is_normal() && prep.range > 0.0) {
+    if prep.zero {
         return Ok(0.0);
     }
     let prob = build_line2_problem(&prep)?;
@@ -710,7 +718,7 @@ pub fn recompute_mz_line2_width(
     let neg_r0: Vec<f64> = r0.iter().map(|x| -x).collect();
     let sol = lstsq(&j, &neg_r0, RecompConfig::default().rel_tol)?;
     let val = prob.value(&sol.x).map_err(|_| FitError::InvalidParams { field: "critical_points" })?;
-    prep.map.inverse_length(prep.k * val)
+    prep.map.inverse_length(prep.k * total_max(0.0, val)?)
 }
 
 impl Fit for Line2Mz {
@@ -736,6 +744,8 @@ struct PreparedPlane {
     v: Vec<f64>,
     w_raw: Vec<f64>,
     range: f64,
+    /// The points are on one plane to within [`ZERO_WIDTH_PLANE`].
+    zero: bool,
     k: f64,
     max_abs_uv: f64,
     ls_feature: FittedFeature,
@@ -773,7 +783,8 @@ fn prepare_plane(pts: &PointsView<'_>, params: &FitParams) -> Result<PreparedPla
     }
     let range = hi - lo;
     let k = form_scale(range);
-    Ok(PreparedPlane { map, fr, u, v, w_raw, range, k, max_abs_uv, ls_feature: ls.feature })
+    let zero = !(range.is_normal() && range > ZERO_WIDTH_PLANE * max_abs_uv);
+    Ok(PreparedPlane { map, fr, u, v, w_raw, range, zero, k, max_abs_uv, ls_feature: ls.feature })
 }
 
 fn build_plane_problem(prep: &PreparedPlane) -> Result<MzPlaneProblem, FitError> {
@@ -877,30 +888,18 @@ fn fit_mz_plane_inner(
         return fit_mz_plane_fixed(pts, f);
     }
     let prep = prepare_plane(pts, params)?;
-    if !(prep.range.is_normal() && prep.range > 0.0) {
-        let residuals = vec![0.0_f64; pts.len()];
-        let stats = ResidualStats::of(&residuals)?;
-        return Ok((
-            MzFlatResult {
-                algorithm: id(Primitive::Plane),
-                feature: prep.ls_feature.canonical()?,
-                width: 0.0,
-                residuals,
-                stats,
-                critical_points: Vec::new(),
-                certificate: None,
-                local_optimum_only: false,
-                form_scale: 1.0,
-                iterations: 0,
-            },
-            prep.map,
-        ));
+    if prep.zero {
+        return Ok((zero_width(Primitive::Plane, &prep.ls_feature, pts.len(), Vec::new())?, prep.map));
     }
     let prob = build_plane_problem(&prep)?;
     let default_cfg = seq_config();
     let cfg = cfg.unwrap_or(&default_cfg);
     let tilt = if prep.max_abs_uv > 0.0 { (prep.range / prep.k) / prep.max_abs_uv } else { 0.0 };
     let Solved { certified, iterations, global } = solve_plane_starts(&prep, &prob, tilt, cfg)?;
+    if certified.value() <= 0.0 {
+        let critical_points = certified.certificate().active_set().to_vec();
+        return Ok((zero_width(Primitive::Plane, &prep.ls_feature, pts.len(), critical_points)?, prep.map));
+    }
     let p_cert = certified.params();
     let (a, b, c, e) = (p_cert[0], p_cert[1], p_cert[2], p_cert[3]);
     let (viol_scaled, worst) = prob.max_scaled_violation(p_cert)?;
@@ -959,7 +958,7 @@ pub fn fit_mz_plane(
 /// Independently recomputes the minimum-zone plane width from ONLY the critical point set
 /// `critical_points` by solving its linear equal-deviation system (AC-3).
 ///
-/// Matches [`MzFlatResult::width`] bit for bit for any certified free-normal fit.
+/// Matches [`MzFlatResult::width`] bit for bit for any free-normal fit.
 pub fn recompute_mz_plane_width(
     pts: &PointsView<'_>,
     params: &FitParams,
@@ -967,7 +966,7 @@ pub fn recompute_mz_plane_width(
 ) -> Result<f64, FitError> {
     let _ = validate_params(Primitive::Plane, pts, params)?;
     let prep = prepare_plane(pts, params)?;
-    if !(prep.range.is_normal() && prep.range > 0.0) {
+    if prep.zero {
         return Ok(0.0);
     }
     let prob = build_plane_problem(&prep)?;
@@ -978,7 +977,7 @@ pub fn recompute_mz_plane_width(
     let neg_r0: Vec<f64> = r0.iter().map(|x| -x).collect();
     let sol = lstsq(&j, &neg_r0, RecompConfig::default().rel_tol)?;
     let val = prob.value(&sol.x).map_err(|_| FitError::InvalidParams { field: "critical_points" })?;
-    prep.map.inverse_length(prep.k * val)
+    prep.map.inverse_length(prep.k * total_max(0.0, val)?)
 }
 
 impl Fit for PlaneMz {
