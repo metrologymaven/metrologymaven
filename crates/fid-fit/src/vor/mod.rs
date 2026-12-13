@@ -545,7 +545,8 @@ fn consider_candidate(
     Ok(())
 }
 
-/// Total order on candidates (REQ-KRN.MZ.VOR-003): width first, then total order on centre `(cx, cy)`.
+/// Total order on candidates, so that the choice is always the same (REQ-KRN.MZ.VOR-003): width
+/// first, then centre `(cx, cy)`.
 fn compare_candidates(a: &BestCandidate, b: &BestCandidate) -> Result<Ordering, FitError> {
     let cw = f::total_cmp(a.width, b.width).map_err(FitError::Num)?;
     if cw != Ordering::Equal {
@@ -700,7 +701,7 @@ mod tests {
     use super::search;
 
     /// A circle of 25 mm with its points rounded to 1 um. Runs of them are almost in line, and where
-    /// crossings of their edges are measured over all points first, 145,188 are (review of #783).
+    /// every crossing of their edges is measured over all points, 13,756 are (review of #783).
     #[test]
     fn few_centres_of_rounded_points_are_measured() {
         let points: Vec<[f64; 2]> = (0..1000)

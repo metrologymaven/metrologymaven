@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid align run-point-pairs]
 mcp: [align_run_point_pairs]
 journal: [align.run_point_pairs@1]
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # ALN.XFM.PAIRS: Rigid point-pair transform solver
@@ -90,7 +90,6 @@ The solver and the command's run and replay functions are built in `fid-align-so
 - With the start pose and the lock frame both 3 km away, about a fifth of exact problems are refused with `lock_drift`, because rounding moves the locked components by more than the 1e-12 allowed. At 500 m none were.
 - The 20 ms budget is missed: 100,000 pairs took 51 to 76 ms in one review and, on a busy machine, about 170 ms without locks and 270 to 500 ms with them. Locked solves of 6 pairs took 0.3 to 3 ms with only rotations locked and 25 to 85 ms with locked translations, at worst 160 ms.
 - When a locked translation contradicts the data by tens of metres, the pose can be up to 0.1 mm from the true minimum.
-- If storing the report or the alignment fails because a store is full, the dependency edges are already recorded.
 - A zero-weight pair appears in the stored report as rejected (`zero_weight`) with a placeholder weight of 1, because the report takes only positive weights. The command's result shows 0.
 
 ## Build prompt
