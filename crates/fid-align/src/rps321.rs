@@ -6,8 +6,9 @@ use crate::element::{
     id_value, obj, parse_id, Alignment, AlignmentStatus, ElementRef, ParamSet, ParentRef, PrincipalKind, Provenance,
 };
 use crate::error::AlignError;
-use crate::model::{AlignmentModel, MAX_ALIGNMENTS};
+use crate::model::AlignmentModel;
 use crate::residuals::ResidualStore;
+use crate::store::{ensure_room, store_new, usable_parent};
 use fid_align_solve::rps321::{
     solve_321_elements, solve_321_three_points, Rps321Error, Rps321Solution, Rps321Tolerances, RpsElement, SignedAxis,
     RPS321_ALGORITHM_ID,
@@ -280,7 +281,8 @@ impl Run321Commit {
     }
 }
 
-/// Executes `align.run_321@1` atomically. Errors mutate nothing and draw no UUID.
+/// Executes `align.run_321@1` atomically. An error stores nothing. Everything but a collision of
+/// the new ID is refused before that ID is drawn.
 pub fn run_321(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -289,10 +291,11 @@ pub fn run_321(
     ids: &mut IdService<'_>,
     params: &Run321Params,
 ) -> Result<Run321Commit, Run321Error> {
+    ensure_room(model, reports)?;
     let prep = prepare(model, edges, elements, params)?;
     let id = ids.new_v7().map_err(|e| Run321Error::Align(AlignError::Id(e)))?;
     let commit = build_commit(model, edges, id, params, prep)?;
-    apply_commit(model, edges, reports, &commit)?;
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &commit.solution.report)?;
     Ok(commit)
 }
 
@@ -318,7 +321,7 @@ pub fn replay_321(
     if commit.event.to_canonical_bytes()? != raw_event {
         return Err(Run321Error::BadParams("replay_divergent"));
     }
-    apply_commit(model, edges, reports, &commit)?;
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &commit.solution.report)?;
     Ok(commit)
 }
 
@@ -334,23 +337,8 @@ fn prepare(
     elements: &Rps321Elements,
     params: &Run321Params,
 ) -> Result<Prepared, Run321Error> {
-    if model.len() >= MAX_ALIGNMENTS {
-        return Err(Run321Error::Align(AlignError::InputLimit("alignments")));
-    }
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
-    let parent_ref = match params.parent {
-        None => None,
-        Some(pid) => {
-            let p = model.get(&pid).ok_or(Run321Error::Align(AlignError::NotFound(pid)))?;
-            if !edges.contains(&pid) {
-                return Err(Run321Error::Align(AlignError::NotFound(pid)));
-            }
-            if p.status() != AlignmentStatus::Ok {
-                return Err(Run321Error::Align(AlignError::ParentUnusable(pid)));
-            }
-            Some(ParentRef { id: pid, digest: p.digest() })
-        }
-    };
+    let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
 
     let solution = match &params.mode {
         Run321Mode::Elements { primary, secondary, tertiary } => {
@@ -379,7 +367,7 @@ fn build_commit(
     }
     let alg = AlgorithmId::parse(RPS321_ALGORITHM_ID)
         .map_err(|_| Run321Error::Align(AlignError::Internal("bad 321 algorithm id")))?;
-    let report_id = report_id_of(&id);
+    let report_id = fid_uuid::uuid_v5(&REPORT_NS, format!("321-report:{id}").as_bytes());
     let report_digest = prep.solution.report.digest();
     let report_ref = ElementRef { id: report_id, digest: report_digest };
 
@@ -413,22 +401,6 @@ fn build_commit(
         report_digest,
     };
     Ok(Run321Commit { alignment, edges: set, event, solution: prep.solution })
-}
-
-fn apply_commit(
-    model: &mut AlignmentModel,
-    edges: &mut EdgeIndex,
-    reports: &mut ResidualStore,
-    commit: &Run321Commit,
-) -> Result<(), Run321Error> {
-    edges.apply(std::slice::from_ref(&commit.edges)).map_err(Run321Error::Edge)?;
-    reports.insert(report_id_of(&commit.alignment.id()), commit.solution.report.clone())?;
-    model.insert_stored(commit.alignment.clone())?;
-    Ok(())
-}
-
-fn report_id_of(id: &Uuid) -> Uuid {
-    fid_uuid::uuid_v5(&REPORT_NS, format!("321-report:{id}").as_bytes())
 }
 
 /// Runs MCP tool `align_run_321` on raw JSON parameters.

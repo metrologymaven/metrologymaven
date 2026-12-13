@@ -14,6 +14,7 @@ use crate::element::{
 };
 use crate::error::{kept, AlignError};
 use crate::solver::{SolveStatus, SolverOutput, SolverRegistry};
+use crate::store::usable_parent;
 use fid_canon::CValue;
 use fid_dep::{EdgeError, EdgeIndex, EdgesSet};
 use fid_kci::AlgorithmId;
@@ -222,22 +223,9 @@ impl AlignmentModel {
         let (parent, pose) = match req.parent {
             None => (None, None),
             Some(pid) => {
-                let p = self.alignments.get(&pid).ok_or(AlignError::NotFound(pid))?;
-                if !edges.contains(&pid) {
-                    return Err(AlignError::NotFound(pid));
-                }
-                if p.status() != AlignmentStatus::Ok {
-                    return Err(AlignError::ParentUnusable(pid));
-                }
-                let next_depth = crate::hier::chain_depth(self, pid).map_err(|e| match e {
-                    crate::hier::HierError::HierarchyTooDeep { depth } => AlignError::HierarchyTooDeep(depth),
-                    crate::hier::HierError::NotFound(id) => AlignError::NotFound(id),
-                    _ => AlignError::Internal("parent hierarchy invalid"),
-                })? + 1;
-                if next_depth > crate::hier::MAX_HIERARCHY_DEPTH {
-                    return Err(AlignError::HierarchyTooDeep(next_depth));
-                }
-                (Some(ParentRef { id: pid, digest: p.digest() }), Some(*p.transform()))
+                let parent = usable_parent(self, edges, pid)?;
+                let pose = self.alignments.get(&pid).map(|p| *p.transform());
+                (Some(parent), pose)
             }
         };
         let out = solver.solve(&inputs, &req.params, pose.as_ref()).map_err(AlignError::Solver)?;
