@@ -3,7 +3,6 @@ id: D-062
 title: In-house SHA-256 implementations for digests of non-secret data
 status: accepted
 raised_by: Review of PR 761 (fid-canon, fid-render, fid-solv SHA-256)
-amends: []
 blocks: []
 decide_by: 2026-12-13
 updated: 2026-12-13
@@ -19,33 +18,49 @@ The workspace has four hand-written FIPS 180-4 SHA-256 implementations instead o
 
 The four are:
 - `fid-kci` (`src/kci/sha256.rs`), the kernel layer's digest.
-- `fid-canon` (`src/sha256.rs`), with a single-stream and a 4-wide batch hasher, added for the P1 vertical-slice timing target.
+- `fid-canon` (`src/sha256.rs`): a single-stream hasher and a 4-wide batch hasher, added for the P1 vertical-slice timing target (commit 9ff3def23).
 - `fid-render` (`FastSha256` in `src/scene/proj.rs`), a streaming hasher for scene digests.
 - `fid-solv` (`Sha256Sink` in `src/cert/ct/wire.rs`), a streaming hasher for certificate digests.
 
+Out of scope: two private SHA-1 copies in `fid-geo-cad` and `fid-scan-cloud`, used only to build UUIDv5 identifiers.
+
 ## Context
 
-- **What they hash:** canonical JSON, journal entries, kernel outputs, scenes and solver certificates. All of this is non-secret data, and the digests identify content.
-- **Where secrets are handled:** keyed and secret uses go through vetted crates. `fid-ctrl` uses `hmac` with `sha2` for its HMAC-SHA256 proofs, and signing uses the ed25519 crates.
-- **What a bug would do:** SHA-256 over public data has no secret-dependent timing to leak. An implementation bug would give a wrong digest. Every consumer checks digests against values computed elsewhere, and the tests compare implementations, so such a bug shows up as a mismatch rather than going unnoticed.
-- **Why the kernel crates have their own:** they follow KNP-1 (`layers.toml`) and keep their dependencies to a short list, so they cannot take `sha2` as a normal dependency.
+- **They carry security weight.** The in-house hashes digest non-secret data, but those digests also feed signature and integrity checks:
+  - **`fid-pkg`:** the package writer hashes members and the manifest with `fid_canon::digest_bytes`. The manifest digest is the subject of the signed statement, and the reader verifies the manifest, `statement.json` and every member with `fid_canon::digest_batch`. `fid-sign-core` binds the DSSE envelope to that fid-canon statement digest.
+  - **`fid-journal`:** chain heads and checkpoint digests come from `fid-canon`, and TRUST signs the checkpoint bytes that contain them.
+  - **`fid-bus` egress:** only bytes that hash, under `fid-canon`, to the approved digest are sent.
+
+  A wrong digest or a collision in these implementations would weaken those checks. For package manifests and journal chains, the writer and the verifier both use `fid-canon`, so a systematic bug would agree with itself and go unnoticed. The differential tests below are therefore security tests, not just regression tests.
+- **No secret-keyed uses.** No in-house hasher is part of a keyed or secret-dependent construction:
+  - `fid-ctrl`'s HMAC-SHA256 uses `hmac` with `sha2`.
+  - Signing uses `ed25519-dalek` and `p256`.
+  - Key fingerprints and the DSSE payload hash use `sha2`.
+  - No in-house type implements the `digest` traits, so none can be plugged into `hmac` or `hkdf`.
+- **Why not `sha2` everywhere.** For two of the four, layering is the reason: `fid-kci` and `fid-solv` are kernel crates under KNP-1 (`layers.toml`) and keep a short dependency list. `fid-canon` (layer model) and `fid-render` (layer viewer) could use `sha2`; `fid-canon` has its own for speed, the batch hasher in particular.
 - **The chain of evidence:**
-  - `fid-kci` is tested against the NIST CAVP short- and long-message vectors and the FIPS 180 examples (`crates/fid-kci/tests/kci.rs`), and against `sha2` as a test-only dependency.
-  - `fid-render` and `fid-solv` are tested against `fid-kci` across message lengths and chunkings.
-  - `fid-canon` is tested against `sha2` across padding lengths and chunkings.
-- **An unused dependency:** `fid-canon` listed `sha2` under `[dependencies]` but used it only in `#[cfg(test)]` code.
+  - **`fid-kci` is the anchor.** It is tested against:
+    - the FIPS 180-4 examples (including one million `a`) and two published NIST CAVP samples (`fixtures/man/sha256-cavp-v1/fips180-examples.txt`);
+    - CAVP-format short and long messages whose digests come from Python `hashlib` (`fixtures/man/make_kci_fixtures.py`; these are not NIST's files);
+    - `sha2` (test-only), for every length 0..=300 and every split point.
+  - **`fid-render` and `fid-solv`** are tested against `fid-kci` across message lengths and streaming chunk sizes.
+  - **`fid-canon`** is tested against `sha2`: the single-stream hasher for every length 0..=260 plus large inputs, and the batch hasher across batch sizes and lane positions.
+- **An unused dependency.** `fid-canon` listed `sha2` under `[dependencies]` but used it only in `#[cfg(test)]` code.
 
 ## Options
 
 | Option | For | Against |
 |---|---|---|
-| A. Replace all four with `sha2` | One vetted implementation | Breaks the kernel layers' dependency rule; loses `fid-canon`'s batch hasher that meets the P1 target |
-| B. **Keep them, under the rules below; move `fid-canon`'s `sha2` to dev-dependencies** (Accepted) | Layering and speed kept; every implementation tied to the NIST vectors by a test chain | Four copies to maintain |
-| C. Keep them with no rules | No work | A fifth copy could appear untested, or a copy could be used for a keyed purpose |
+| A. Replace all four with `sha2` | One vetted implementation | Breaks the kernel layering rule for `fid-kci` and `fid-solv`; loses `fid-canon`'s batch hasher that meets the P1 target. For `fid-canon` and `fid-render` alone it would be possible. |
+| B. **Keep them, under the rules below; move `fid-canon`'s `sha2` to dev-dependencies** (Accepted) | Layering and speed kept; every implementation is tied by a test chain to `sha2` and the published FIPS 180-4 examples | Four copies to maintain, each a security-relevant component |
+| C. Keep them with no rules | No work | A fifth copy could appear untested, or a copy could become part of a keyed construction |
 
 ## Decision
 
-1. **Allowed only for non-secret data.** An in-house SHA-256 may digest non-secret data only. It is never used for a MAC, a key derivation, password hashing or any input that holds a secret; those use vetted crates (`hmac`, `sha2`, the ed25519 crates).
-2. **Every implementation is tested.** Each in-house implementation has a differential test against either `fid-kci`, which is anchored by the NIST CAVP vectors, or the `sha2` crate. The test covers every length across the padding boundaries (at least 0 to 130 bytes) and, for a streaming hasher, several chunkings. A new copy without such a test is a review blocker.
-3. **`sha2` in `fid-canon` is test-only.** It moves to `[dev-dependencies]`, so the product graph has no unused dependency.
-4. **Consolidation is a follow-up.** `fid-render` and `fid-solv` could call `fid-canon` or `fid-kci` where `layers.toml` allows it, leaving fewer copies. That is a separate change with its own timing check.
+1. **Never part of a keyed or secret-dependent construction.** An in-house SHA-256 is never a building block of a MAC, a key derivation or a password hash. The in-house types must not implement the `digest` traits. Keyed use is a review-checklist item.
+2. **Every implementation is tested against a reference.** Each in-house implementation has a differential test against `fid-kci` or the `sha2` crate. The test covers every message length from 0 to at least 260 bytes (all padding boundaries through four blocks). A streaming hasher is also tested across several chunk sizes, and a batch hasher across batch sizes and every lane position. A copy without such a test is a review blocker.
+3. **No fifth copy without a decision.** `tools/tests/test_sha256_copies.py` fails if the SHA-256 round constant appears in any tracked Rust, JavaScript or TypeScript source outside these four files, or if a listed file no longer holds it.
+4. **`sha2` in `fid-canon` is test-only.** It moves to `[dev-dependencies]`, so the product graph has no unused dependency.
+5. **Consolidation is a follow-up.** `fid-render` could call `fid-canon`, and `fid-solv` could call `fid-kci`, leaving fewer copies. That is a separate change with its own timing check.
+
+A related weak test exists before this decision: `fid-pkg`'s `reader/sha256x4.rs` test `matches_sha2_across_block_boundaries_and_batch_sizes` compares against `fid-canon`'s own single-stream hasher, not `sha2`. That is a follow-up fix.

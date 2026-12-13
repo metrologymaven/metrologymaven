@@ -553,6 +553,30 @@ mod tests {
         }
     }
 
+    /// D-062 rule 2 for the batch path (the one `fid-pkg` verification uses): every length
+    /// 0..=260 in every lane position, for batch sizes 2 to 5, with neighbours of other lengths.
+    #[test]
+    fn digest_batch_matches_sha2_for_every_length_in_every_lane() {
+        let msg = |len: usize, salt: usize| -> Vec<u8> {
+            (0..len).map(|i| ((i * 131 + len * 17 + salt) & 0xff) as u8).collect()
+        };
+        for batch in 2usize..=5 {
+            for lane in 0..batch {
+                for len in 0..=260usize {
+                    let msgs: Vec<Vec<u8>> = (0..batch)
+                        .map(|k| if k == lane { msg(len, 7) } else { msg((len * 7 + k * 61) % 300, k + 11) })
+                        .collect();
+                    let refs: Vec<&[u8]> = msgs.iter().map(Vec::as_slice).collect();
+                    let mut out = vec![[0u8; 32]; batch];
+                    digest_batch(&refs, &mut out);
+                    for (k, m) in msgs.iter().enumerate() {
+                        assert_eq!(out[k], ref_sha256(m), "batch={batch} lane={lane} len={len} k={k}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn digest_batch_matches_sha2_across_sizes_orders_and_tail_handoffs() {
         let lengths =
