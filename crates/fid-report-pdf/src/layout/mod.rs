@@ -663,8 +663,8 @@ type Row = Vec<Vec<Vec<ShapedRun>>>;
 fn cells(row: &[Shown], columns: &[Column], style: &Style, shaper: &mut Shaper) -> Result<Row, LayoutError> {
     let cell = |column: &Column| {
         let Some(Shown { text, whole }) = row.get(column.number) else { return Ok(Vec::new()) };
-        let all = [0..text.len()];
-        shaper.wrap(text, if *whole { &all } else { &[] }, style, column.width - 2 * PAD.0)
+        let all = 0..text.len();
+        shaper.wrap(text, if *whole { std::slice::from_ref(&all) } else { &[] }, style, column.width - 2 * PAD.0)
     };
     columns.iter().map(cell).collect()
 }
