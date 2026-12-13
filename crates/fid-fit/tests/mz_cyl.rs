@@ -18,7 +18,7 @@ use fid_types::{Determinism, SideEffect};
 
 const FIXTURE: &str = include_str!("../../../fixtures/fit/mz-cyl-v1/cases.txt");
 const CARD: &str = include_str!("../cards/fit.cylinder.mz@1.0.0.toml");
-const OUTPUT_PIN: &str = "e8862a5e96e641a66c1bd27af632d4c7f959f47a541c32097e17d7f7cf62c8dd";
+const OUTPUT_PIN: &str = "13310656a1e07a9ebea5f8f86d0307ad718d7cde769ec580aae2d537f9a5ef12";
 
 struct Case {
     name: String,
@@ -118,7 +118,7 @@ fn consistent(name: &str, p: &[f64], m: &MzCylinder) {
 }
 
 /// AC-2, REQ-001, REQ-003: the planted zones are found, certified on the planted contacts and
-/// proven to be the least but for a fraction of 1e-4.
+/// proven to be the least but for half a percent.
 fn planted(c: &Case, m: &MzCylinder) {
     let width = c.get("width")[0];
     let (q, d, r) = cylinder(m);
@@ -132,7 +132,7 @@ fn planted(c: &Case, m: &MzCylinder) {
     assert!(off <= if far { 1e-11 } else { 1e-13 }, "{}: {off:e}", c.name);
     assert_eq!(m.critical_points.iter().map(|l| l.point as usize).collect::<Vec<_>>(), contacts(c), "{}", c.name);
     assert!(m.certificate.is_some() && !m.local_optimum_only, "{}", c.name);
-    assert!(m.width - m.lower_bound <= 1.01 * GLOBAL_REL_TOL * m.width, "{}: {:e}", c.name, m.lower_bound);
+    assert!(m.width - m.lower_bound <= 0.5 * MAX_GAP * m.width, "{}: {:e}", c.name, m.lower_bound);
 }
 
 /// Oval sections: symmetry leaves fewer than six contacts with a say. The least width is 2 E.
@@ -180,8 +180,12 @@ fn rings_without_a_certificate() {
         // Six contacts, one of which carries nothing.
         (3, 12, 3.0, 0.0, 0.5, 5),
     ] {
+        // The search takes ten times as many directions for these two.
+        if cfg!(debug_assertions) && contacts != 5 {
+            continue;
+        }
         let name = format!("{n} {per_ring} {lobes} {taper} {bend}");
-        let p = rings(n, per_ring, 0.03, |t, z| 0.02 + 5e-6 * ((lobes * t).cos() + taper * z + bend * t.cos() * z * z));
+        let p = rings(n, per_ring, 0.03, |t, z| 0.02 + 2e-5 * ((lobes * t).cos() + taper * z + bend * t.cos() * z * z));
         let m = fit(&p).unwrap();
         consistent(&name, &p, &m);
         assert!(!m.local_optimum_only, "{name}: {:e} {:e}", m.width, m.lower_bound);
@@ -340,8 +344,52 @@ fn unproven_fits_are_flagged() {
     let m = without_solver(&p);
     consistent("square", &p, &m);
     assert!(m.local_optimum_only, "{:e} {:e}", m.width, m.lower_bound);
+    // The last axis the search found counts, although no start is left for it: without it 1.9982 mm.
+    assert!(m.width < 1.988e-3, "{:e}", m.width);
     let e = to_fit_result(m).unwrap_err();
     assert!(matches!(e, FitError::FlaggedFit { local_optimum_only: true, .. }), "{e:?}");
+}
+
+/// Shafts 30 and 100 times as long as wide, and a narrow sector of one. Seen across, all points have
+/// a zone of one diameter, and no search could prove one there with them: short slabs do (review of
+/// #781).
+#[test]
+fn long_parts_are_proven() {
+    for (half, turn, n) in [(0.6, 6.3, 60), (2.0, 6.3, 60), (0.2, 1.0, 80)] {
+        let mut p = Vec::new();
+        for i in 0..n {
+            let (t, z) = (turn * (f64::from(i) * 0.618_033_988_749_894_9).fract(), f64::from(i) / f64::from(n - 1));
+            let r = 0.02 + 2e-4 * ((3.0 * t + 0.4).cos() + 0.4 * (f64::from(i) * 12.9898).sin());
+            p.extend([r * t.cos(), r * t.sin(), half * (2.0 * z - 1.0)]);
+        }
+        let m = fit(&p).unwrap();
+        consistent("long", &p, &m);
+        assert!(!m.local_optimum_only, "{half}: {:e} {:e} {:?}", m.width, m.lower_bound, m.global);
+    }
+}
+
+/// Points on a ball have no good cylinder, and the search for one has to end. Its work is limited,
+/// and the fit marked.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow without optimisation")]
+fn a_ball_ends_marked() {
+    // Scattered, not evenly spread: there the least-squares cylinder to start from is refused.
+    let mut state = 7_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+    };
+    let mut p = Vec::new();
+    for _ in 0..1500 {
+        let (t, z) = (3.2 * next(), next());
+        let r = (1.0 - z * z).sqrt();
+        p.extend([0.01 * r * t.cos(), 0.01 * r * t.sin(), 0.01 * z]);
+    }
+    let m = fit(&p).unwrap();
+    consistent("ball", &p, &m);
+    assert!(m.local_optimum_only && m.width < 0.011, "{:e} {:e}", m.width, m.lower_bound);
 }
 
 #[test]

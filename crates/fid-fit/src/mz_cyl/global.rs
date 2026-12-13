@@ -64,20 +64,23 @@ use crate::vor;
 pub const MAX_DEPTH: u32 = 44;
 /// Most caps tested.
 pub const MAX_CAPS: u32 = 1 << 16;
+/// Caps after which a bound that is good enough ends the search. Where points are symmetric, the last
+/// fraction up to the target takes many times as long as the rest.
+const ENOUGH_CAPS: u32 = 1 << 12;
 /// Most passes over all points.
 pub const MAX_PASSES: u32 = 1 << 11;
 /// Most times `S` grows at one cap.
 const MAX_ROUNDS: u32 = 16;
-/// Rounding allowance of every bound.
+/// Rounding allowance of every bound, for each unit of the largest coordinate (at least one unit).
 pub const SLACK: f64 = 1e-13;
 /// Most work of a search: for each zone the square of its points, for each pass over all points
 /// [`PASS_WORK`] times their number. A few seconds.
-pub const MAX_WORK: u64 = 1 << 30;
+pub const MAX_WORK: u64 = 1 << 29;
 const PASS_WORK: u64 = 2;
-/// `vor` triangulates inside a triangle 2^20 sizes away, so it can miss a circle whose centre is
-/// further than about 1e6 sizes. The zone of one is narrower than the strip by at most the sagitta,
-/// which is less than this fraction of the size.
-const VOR_STRIP: f64 = 1e-6;
+/// What the zone of a circle too far away for `vor` can be narrower than the strip, as a fraction of
+/// the size. `vor` reaches to about 1e16 sizes, where that is far below the rounding; the allowance
+/// is for what rounding could hide there.
+const VOR_STRIP: f64 = 1e-9;
 /// Furthest axis that counts as one, in sizes of the part.
 const MAX_OFFSET: f64 = 8192.0;
 
@@ -90,9 +93,12 @@ struct Limits {
     caps: u32,
     passes: u32,
     work: u64,
+    /// A bound that will do after [`ENOUGH_CAPS`].
+    enough: f64,
 }
 
-const LIMITS: Limits = Limits { depth: MAX_DEPTH, caps: MAX_CAPS, passes: MAX_PASSES, work: MAX_WORK };
+const LIMITS: Limits =
+    Limits { depth: MAX_DEPTH, caps: MAX_CAPS, passes: MAX_PASSES, work: MAX_WORK, enough: f64::INFINITY };
 
 /// What the search found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -202,22 +208,13 @@ fn zone(p: &[V2]) -> Result<Zone, FitError> {
     }
 }
 
-/// The lower bound over a cap of chord radius `h` (module documentation), with `half_length` `T`
-/// and `reach` `Q`.
-fn lower_bound(z: &Zone, half_length: f64, reach: f64, h: f64) -> Result<f64, FitError> {
+/// The two bounds over a cap of chord radius `h` (module documentation), for axes nearer than `Rc`
+/// and further, with `half_length` `T` and `reach` `Q`.
+fn bounds(z: &Zone, half_length: f64, reach: f64, h: f64, kappa: f64) -> Result<(f64, f64), FitError> {
     let cos = 1.0 - 0.5 * h * h;
-    if reach.is_nan() || reach <= 0.0 || cos <= 0.0 {
-        return Ok(f64::NEG_INFINITY);
-    }
     let shift = half_length * h;
-    // The positive root of `width - kappa a = strip - a / kappa`, with half the distance from the width
-    // to the strip: a short `m` has a larger sagitta than `a / kappa`, and has to exceed `reach`.
-    let (a, apart) = (0.5 * reach * h, 0.5 * (z.strip - z.width));
-    let kappa = total_max(2.0 * h, 2.0 * a / (apart + sqrt(apart * apart + 4.0 * a * a)?))?;
     let cap_radius = reach * (2.0 + kappa / h);
-    // `vor` can leave out a circle so large that its zone is a strip but for `VOR_STRIP`.
-    let width = total_min(z.width, z.strip - VOR_STRIP * reach)?;
-    let near = (width - 2.0 * shift) - 0.5 * h * h * ((cap_radius + shift) / cos);
+    let near = (z.width - 2.0 * shift) - 0.5 * h * h * ((cap_radius + shift) / cos);
     let m = reach * (kappa / h);
     let far = if m > reach {
         let sagitta = reach * reach / (m + sqrt(m * m - reach * reach)?);
@@ -225,7 +222,21 @@ fn lower_bound(z: &Zone, half_length: f64, reach: f64, h: f64) -> Result<f64, Fi
     } else {
         f64::NEG_INFINITY
     };
-    Ok(total_min(near, far)? - SLACK)
+    Ok((near, far))
+}
+
+/// The lower bound over a cap: the smaller of the two [`bounds`].
+fn lower_bound(z: &Zone, half_length: f64, reach: f64, h: f64) -> Result<f64, FitError> {
+    if reach.is_nan() || reach <= 0.0 || h * h >= 1.0 {
+        return Ok(f64::NEG_INFINITY);
+    }
+    let z = Zone { width: total_min(z.width, z.strip - VOR_STRIP * reach)?, ..*z };
+    // The positive root of `width - kappa a = strip - a / kappa`, with half the distance from the width
+    // to the strip: a short `m` has a larger sagitta than `a / kappa`, and has to exceed `reach`.
+    let (a, apart) = (0.5 * reach * h, 0.5 * (z.strip - z.width));
+    let kappa = total_max(2.0 * h, 2.0 * a / (apart + sqrt(apart * apart + 4.0 * a * a)?))?;
+    let (near, far) = bounds(&z, half_length, reach, h, kappa)?;
+    Ok(total_min(near, far)? - SLACK * total_max(1.0, reach)?)
 }
 
 /// The chord radius of the cap `t` about its centre `c`, with room for the rounding of both.
@@ -401,9 +412,10 @@ pub(crate) fn slabs(q: &[f64], sector: &[usize], along: &[f64], shortest: f64) -
 }
 
 /// Searches for a cylinder whose zone of the points `q` is narrower than `target`, with the points
-/// `first` to start from and the subsets of [`slabs`].
-pub(crate) fn search(q: &[f64], first: &[u32], slabs: &[Slab], target: f64) -> Result<Search, FitError> {
-    search_to(q, first, slabs, target, &LIMITS)
+/// `first` to start from and the subsets of [`slabs`]. A lower bound of `enough` will do where more
+/// takes long.
+pub(crate) fn search(q: &[f64], first: &[u32], slabs: &[Slab], target: f64, enough: f64) -> Result<Search, FitError> {
+    search_to(q, first, slabs, target, &Limits { enough, ..LIMITS })
 }
 
 fn search_to(q: &[f64], first: &[u32], slabs: &[Slab], target: f64, limits: &Limits) -> Result<Search, FitError> {
@@ -426,7 +438,8 @@ fn search_to(q: &[f64], first: &[u32], slabs: &[Slab], target: f64, limits: &Lim
         out.lower = total_min(target, total_min(left, key)?)?;
         out.caps += 1;
         out.depth = out.depth.max(depth);
-        if out.caps > limits.caps || work > limits.work {
+        let will_do = out.caps > ENOUGH_CAPS && out.lower >= limits.enough;
+        if will_do || out.caps > limits.caps || work > limits.work {
             return Ok(out);
         }
         let c = unit3([0, 1, 2].map(|j| (t[0][j] + t[1][j]) + t[2][j]))?;
@@ -548,8 +561,78 @@ mod tests {
         q
     }
 
-    /// No direction of a cap has a zone narrower than the bound of the cap. The tightest case comes
-    /// within a tenth of what the bound takes off, so a term that is much too small would show.
+    /// The terms of the bound, written again from the module documentation. Random points hardly ever
+    /// need a term at its full size, so [`the_bound_holds_in_the_whole_cap`] alone would not notice a
+    /// smaller one.
+    #[test]
+    fn the_bound_has_every_term() {
+        let mut g = Rng(21);
+        for _ in 0..2000 {
+            let [w, more, t, q, h, k] = [0; 6].map(|_| g.next().abs());
+            let (strip, q, h) = (w + more, 0.1 + q, 1e-6_f64.powf(h) * 0.6);
+            let kappa = h * (1.5 + 1e3 * k);
+            let z = Zone { width: w, strip, kind: Kind::Any };
+            let (near, far) = bounds(&z, t, q, h, kappa).unwrap();
+            let rc = 2.0 * q + kappa * q / h;
+            let cos = 1.0 - h.powi(2) / 2.0;
+            let expected = w - 2.0 * t * h - h.powi(2) / 2.0 * (rc + t * h) / cos;
+            assert!((near - expected).abs() <= 1e-12 * (1.0 + expected.abs()), "{near} {expected}");
+            // The sagitta of a chord of half length `q` in a circle of radius `rc - 2 q`.
+            let m = rc - 2.0 * q;
+            let expected = strip * cos - 2.0 * t * h - q.powi(2) / (m + (m.powi(2) - q.powi(2)).sqrt());
+            assert!((far - expected).abs() <= 1e-9, "{far} {expected}");
+            assert!(lower_bound(&z, t, q, h).unwrap() < w, "nothing is taken off");
+        }
+        let z = Zone { width: 0.5, strip: 1.0, kind: Kind::Any };
+        assert_eq!(bounds(&z, 0.0, 1.0, 0.1, 0.1).unwrap().1, f64::NEG_INFINITY);
+        assert_eq!(lower_bound(&z, 0.0, 1.0, 1.0).unwrap(), f64::NEG_INFINITY);
+    }
+
+    /// What the bound is given: the half range along the direction and the largest distance.
+    #[test]
+    fn project_measures_range_and_reach() {
+        let set = [[3.0, 0.0, 1.0], [0.0, 4.0, -2.0], [1.0, 1.0, 0.5]];
+        let (p, half_length, reach) = project(&set, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
+        assert_eq!((p, half_length), (vec![[3.0, 0.0], [0.0, 4.0], [1.0, 1.0]], 1.5));
+        assert!((reach - 20.0_f64.sqrt()).abs() <= 1e-15);
+        assert_eq!(centred(set.to_vec()).unwrap(), [[1.5, -2.0, 1.5], [-1.5, 2.0, -1.5], [-0.5, -1.0, 1.0]]);
+    }
+
+    /// Every direction or its opposite is in a cap of the start, and every direction of a cap is within
+    /// its chord radius.
+    #[test]
+    fn the_caps_hold_every_direction() {
+        let mut g = Rng(5);
+        let caps = faces().unwrap();
+        let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let mut furthest = 0.0_f64;
+        for _ in 0..4000 {
+            let d = g.direction();
+            let holds = |t: &[V3; 3], d: V3| {
+                let sides = [0, 1, 2].map(|i| dot(cross(t[i], t[(i + 1) % 3]), d));
+                let c = dot(cross(t[0], t[1]), t[2]);
+                sides.iter().all(|s| s * c >= -1e-15)
+            };
+            let Some((t, d)) = caps.iter().find_map(|t| {
+                let back = d.map(|x| -x);
+                if holds(t, d) {
+                    Some((t, d))
+                } else {
+                    holds(t, back).then_some((t, back))
+                }
+            }) else {
+                panic!("{d:?} is in no cap")
+            };
+            let c = unit3([0, 1, 2].map(|j| (t[0][j] + t[1][j]) + t[2][j])).unwrap();
+            let off = (0..3).map(|j| (d[j] - c[j]).powi(2)).sum::<f64>().sqrt();
+            let h = chord(t, c).unwrap();
+            assert!(off <= h, "{off} {h}");
+            furthest = furthest.max(off / h);
+        }
+        assert!(furthest > 0.97, "{furthest}");
+    }
+
+    /// No direction of a cap has a zone narrower than the bound of the cap.
     #[test]
     fn the_bound_holds_in_the_whole_cap() {
         let mut g = Rng(7);
@@ -597,10 +680,10 @@ mod tests {
             q.extend([i & 1, i >> 1 & 1, i >> 2].map(|b| f64::from(b) - 0.5));
         }
         let all: Vec<u32> = (0..8).collect();
-        let found = search(&q, &all, &[], 0.01).unwrap();
+        let found = search(&q, &all, &[], 0.01, f64::INFINITY).unwrap();
         assert!(found.better.is_some());
         q.extend([0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0]);
-        let found = search(&q, &all, &[], 0.1).unwrap();
+        let found = search(&q, &all, &[], 0.1, f64::INFINITY).unwrap();
         assert!(found.better.is_none(), "{found:?}");
         assert_eq!(found.lower, 0.1, "{found:?}");
     }
@@ -611,12 +694,44 @@ mod tests {
         let mut g = Rng(3);
         let q = points(&mut g, 3);
         let all: Vec<u32> = (0..q.len() as u32 / 3).collect();
-        let deep = search(&q, &all, &[], 1e-3).unwrap();
+        let deep = search(&q, &all, &[], 1e-3, f64::INFINITY).unwrap();
         assert!(deep.better.is_none());
         assert_eq!(deep.lower, 1e-3);
         let shallow = search_to(&q, &all, &[], 1e-3, &Limits { depth: 2, ..LIMITS }).unwrap();
         assert!(shallow.better.is_none() && shallow.depth == 2);
         assert!(shallow.lower < 1e-3, "{:e}", shallow.lower);
+        // Without a split, the ten faces of the start.
+        let faces_only = search_to(&q, &all, &[], 1e-3, &Limits { depth: 0, ..LIMITS }).unwrap();
+        assert_eq!(faces_only.caps, 10);
+        // Stopped before its last cap, it has to count the ones given up before.
+        let stopped = Limits { depth: 2, caps: shallow.caps - 1, ..LIMITS };
+        let stopped = search_to(&q, &all, &[], 1e-3, &stopped).unwrap();
+        assert!(stopped.caps == shallow.caps && stopped.lower <= shallow.lower, "{stopped:?} {shallow:?}");
+    }
+
+    /// Whatever stops the search, the bound is not the target.
+    #[test]
+    fn a_search_that_stops_has_not_proven_its_target() {
+        // Two plates: the zone is the strip between them, which has no axis.
+        let mut g = Rng(9);
+        let mut q = Vec::new();
+        for i in 0..40 {
+            q.extend([g.next(), g.next(), 0.05 * f64::from(i % 2)]);
+        }
+        let all: Vec<u32> = (0..40).collect();
+        let found = search(&q, &all, &[], 0.06, f64::INFINITY).unwrap();
+        assert!(found.better.is_none() && found.lower <= 0.05, "{found:?}");
+        // A tube with a zone of about 0.04, started with six of its points, and a limit of each kind.
+        let mut q = Vec::new();
+        for _ in 0..200 {
+            let (t, r) = (3.2 * g.next(), 0.5 + 0.02 * g.next());
+            q.extend([r * t.cos(), r * t.sin(), g.next()]);
+        }
+        let first = [0, 1, 2, 3, 4, 5];
+        for limits in [Limits { passes: 0, ..LIMITS }, Limits { caps: 5, ..LIMITS }, Limits { work: 500, ..LIMITS }] {
+            let found = search_to(&q, &first, &[], 0.035, &limits).unwrap();
+            assert!(found.better.is_none() && found.lower < 0.035, "{limits:?} {found:?}");
+        }
     }
 
     /// A circle that is as good as a strip can be missing from what `vor` returns.
@@ -639,7 +754,7 @@ mod tests {
                 q.extend([x, f64::from(i % 2) * 0.02 - 0.01, x * x / (2.0 * radius)]);
             }
             let all: Vec<u32> = (0..10).collect();
-            let found = search(&q, &all, &[], 0.1 / radius).unwrap();
+            let found = search(&q, &all, &[], 0.1 / radius, f64::INFINITY).unwrap();
             assert_eq!(found.better.is_some(), near, "{found:?}");
             assert!(found.lower < 0.1 / radius, "{found:?}");
         }

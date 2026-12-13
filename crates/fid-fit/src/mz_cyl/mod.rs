@@ -20,8 +20,9 @@
 //! 5. **Global check.** There can be more than one local minimum, so a branch and bound over every
 //!    axis direction (`global` has the bounds) looks for a zone narrower by more than
 //!    [`GLOBAL_REL_TOL`] of the width plus [`GLOBAL_ABS_TOL`] of the size of the part. Where it
-//!    finds one, step 3 starts again from that axis. Otherwise it gives a width that no cylinder
-//!    can go below, even when its limits stop it early. The least width lies between that bound and
+//!    finds one, step 3 starts again from that axis, and after eight times the axis is
+//!    taken as it is. Otherwise it gives a width that no cylinder can go below, even when its limits
+//!    stop it early. It also stops early where a bound within half of [`MAX_GAP`] took long. The least width lies between that bound and
 //!    the width of the fit. Where they differ by more than [`MAX_GAP`] of the width, the fit is
 //!    marked `local_optimum_only`, and the [`Fit`] trait refuses it ([`FitError::FlaggedFit`]).
 //!
@@ -67,6 +68,8 @@ pub const GLOBAL_ABS_TOL: f64 = 1e-12;
 /// Largest distance between the width and its lower bound, as a fraction of the width, of a fit
 /// that is not marked \[unverified\]. Form deviations are rarely measured to better than this.
 pub const MAX_GAP: f64 = 0.01;
+/// A bound this close to the width ends a search that takes long.
+const ENOUGH_GAP: f64 = 0.5 * MAX_GAP;
 /// Most distance of a point outside the zone, metres.
 pub const SIDE_TOL: f64 = 1e-11;
 /// Most times the fit starts again from a better axis.
@@ -514,7 +517,7 @@ pub fn fit_mz_cylinder(
         };
         let (angle, along) = fitted.places(q)?;
         let slabs = slabs(q, &angle, &along, fitted.lo)?;
-        let found = global::search(q, &first, &slabs, target)?;
+        let found = global::search(q, &first, &slabs, target, width * (1.0 - ENOUGH_GAP))?;
         if let Some((p, d)) = found.better {
             let better = Axis::new(q, p, d)?;
             if restarts < MAX_RESTARTS {

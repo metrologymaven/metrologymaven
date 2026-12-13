@@ -9,9 +9,9 @@ phase: P0
 size: M
 owners: []
 claimed_by:
-satisfies: [REQ-KRN.MZ.RND-001, REQ-KRN.MZ.RND-002, REQ-KRN.MZ.RND-003, REQ-KRN.MZ.RND-004, REQ-KRN.MZ.RND-005, REQ-KRN.MZ.RND-006]
+satisfies: [REQ-KRN.MZ.RND-001, REQ-KRN.MZ.RND-003, REQ-KRN.MZ.RND-005, REQ-KRN.MZ.RND-006, REQ-KRN.MZ.RND-007]
 covers: [GOM.CON.19, PW.CON.05]
-depends_on: [KRN.LSQ.AXIS.CYL, KRN.SOLV.SEQ, KRN.SOLV.CERT, KRN.SOLV.MSTART, KRN.MAN.CARD]
+depends_on: [KRN.LSQ.AXIS.CYL, KRN.SOLV.SEQ, KRN.SOLV.CERT, KRN.MZ.VOR, KRN.MZ.LIN.FLAT, KRN.ENV.MCC.CYL, KRN.MAN.CARD]
 uses_artifacts: [UNC.RDL.FREEZE]
 side_effect: W2
 determinism: D0
@@ -34,11 +34,14 @@ Cylindricity: the pair of coaxial cylinders with the smallest radial separation 
 
 ## Requirements
 
-- **REQ-KRN.MZ.RND.CYL-001** The module shall compute the minimum-zone cylinder implementing the `Fit` trait, from the least-squares cylinder, through `KRN.SOLV.SEQ`, and shall report a lower bound of the width that holds for every cylinder, from a search over every axis direction. If the width and the bound differ by more than 1 % of the width, then the fit shall be marked `local_optimum_only` and refused through the trait.
+- **REQ-KRN.MZ.RND.CYL-001** The module shall compute the minimum-zone cylinder implementing the `Fit` trait, from the least-squares cylinder, through `KRN.SOLV.SEQ`.
 - **REQ-KRN.MZ.RND.CYL-002** If angular coverage about the axis or axial extent relative to the radius is below its configured threshold, then the fit shall return `InsufficientCoverage` or `IllConditioned{measure: "aspect"}`.
-- **REQ-KRN.MZ.RND.CYL-003** The reported width shall be the spread of every point about the final axis, so that the zone contains them all. Where six contacts are a proven local minimum, the fit shall carry their certificate.
+- **REQ-KRN.MZ.RND.CYL-003** The reported width shall be the spread of every point about the final axis, so that the zone contains them all.
 - **REQ-KRN.MZ.RND.CYL-004** On the PTB TraCIM Chebyshev cylinder sets from the frozen RDL release, each fit shall be within 1/10 of the TraCIM default maximum permissible errors [unverified].
 - **REQ-KRN.MZ.RND.CYL-005** When the command is committed, the system shall journal one `fit.mz_cylinder@1` event with algorithm ID, parameter digest, input digest, seed and output digest; a dry run shall return the R1 result and journal nothing.
+- **REQ-KRN.MZ.RND.CYL-006** The fit shall report a lower bound of the width that holds for every cylinder, from a search over every axis direction.
+- **REQ-KRN.MZ.RND.CYL-007** If the width and the bound differ by more than 1 % of the width plus 2e-12 of the size of the part (its root-mean-square distance from the mean point), then the fit shall be marked `local_optimum_only` and refused through the trait.
+- **REQ-KRN.MZ.RND.CYL-008** Where six contacts are a proven local minimum, the fit shall carry their certificate.
 
 ## Acceptance criteria
 
@@ -53,7 +56,7 @@ Cylindricity: the pair of coaxial cylinders with the smallest radial separation 
 - **Algorithm:** linearised radial deviations on a growing subset of the points; LP steps via `fid_solv::seq::solve`; `ActiveSetProblem` callbacks; certify via `fid_solv::cert::certify_set`; fewer than six contacts by Newton's method on their optimality conditions; branch and bound over the axis directions with `KRN.MZ.VOR` and the minimum-width strip as bounds (module documentation of `mz_cyl` and `mz_cyl::global`).
 - **Errors:** the contract's and the least-squares cylinder's, `InsufficientCoverage`, `IllConditioned{measure: "aspect"}`, `SeqFailed`, `SideViolation`; through the trait `FlaggedFit`.
 - **Determinism:** D0 for a given seed.
-- **Performance budget:** 100 000 points < 1.5 s (measured 0.35 s on a desktop, 2026-12-13, 3-lobed and tapered; see Open questions for symmetric data).
+- **Performance budget:** 100 000 points < 1.5 s (measured 0.35 s on a desktop, 2026-12-13, 3-lobed and tapered; see Open questions for long and symmetric parts).
 - **Crate:** `fid-fit` (module `mz_cyl`).
 
 ## Test fixtures
@@ -68,12 +71,14 @@ TraCIM Chebyshev sets from `UNC.RDL.FREEZE` (terms [unverified]). `fixtures/fit/
 
 - **Enclosure obligation (from KRN.SOLV.CERT.RECOMP, #321):** every `ActiveSetProblem` must implement `value_enclosure`, and a nonlinear one also `residual_enclosure` and `jacobian_enclosure`; otherwise recomputation, and so `certify`, fails with `BoundNotProven`. For a linear problem the proven bound applies to the f64 data as given (the Jacobian and residuals at p = 0 are taken as the exact system).
 - **Partial build (`fid-fit` module `mz_cyl`, not marked built).** Done: `fit.cylinder.mz@1.0.0` through the `Fit` trait, the guards of REQ-002, the spec card `crates/fid-fit/cards/fit.cylinder.mz@1.0.0.toml`, the command data row, and in `crates/fid-fit/tests/mz_cyl.rs` AC-2, AC-3's refusal and AC-4's output pin. Remaining: (1) the registry, CLI, MCP and journal layer (REQ-005, AC-3's "journals nothing", AC-4's exact replay), which waits for `CORE.REG` to read kernel fit rows, as for `KRN.MZ.LIN.LINE3`; (2) REQ-004 and AC-1 on the TraCIM sets (`UNC.RDL.FREEZE`), not run.
-- **Maintainer decision (2026-12-13): a search over every direction instead of a multi-start.** Starts that agree do not show that no better axis exists. The search gives a number, the lower bound, that does. REQ-001, REQ-003, AC-2, Scope, Design and the build prompt were changed to match. "Near-equal optima" left AC-2: either one is a right answer when the width is proven.
+- **Maintainer decision (2026-12-13): a search over every direction instead of a multi-start.** Starts that agree do not show that no better axis exists. The search gives a number, the lower bound, that does. REQ-001, REQ-003, AC-2, Scope, Design and the build prompt were changed to match, with REQ-006 to REQ-008 new. The parent's REQ-002 (multi-start) and REQ-004 (width from the contacts) now name the circle and the sphere only, its new REQ-007 asks for the bound here, and it says that `KRN.MZ.VOR` is in this fit's call path. "Near-equal optima" left AC-2: either one is a right answer when the width is proven.
 - **What the bound rests on.** The inequalities in `mz_cyl/global.rs`, the minimum-zone circle of `KRN.MZ.VOR` and the minimum-width strip, in `f64` with an allowance of 1e-13 of the size of the part for rounding. That allowance is an estimate, not a proof: the bound is not computed in interval arithmetic.
-- **Width returned by `vor::mz_circle2d_xy`.** It is a difference of two radii, so it loses its digits for a centre very far away (points almost in a line) and can read 0. This module computes the width from the centre instead. The routine itself is unchanged here.
-- **Measured against another solver.** 1,000 random hard cases (10 to 110 points; short, half-round, oval, box-shaped, with form up to half the size) against a separate program that runs linear programs from 24 or more directions: no width was narrower than the true one, no bound was above it, and no fit that is not marked was more than 0.1 % too wide, but for a cylinder true to 2e-16 of its size. 45 were marked, 34 of them boxes. 21 were refused, all with form above a tenth of the size, because the least-squares cylinder to start from was refused.
-- **Symmetric data is slow.** Rings of evenly spaced points often leave fewer than six contacts with a say. There is no certificate then, and the search needs many directions to close the last fraction: it usually ends at its limit of 65,536, after 1 to 8 s, with the bound 0.02 to 0.5 % below the width. 300 noisy random sets took 0.5 s on average and 5 s at most, and 100,000 points 0.35 s.
-- **Not found narrower, but marked.** A square tube measured in two rings only, and some boxes, where the solver stops early on many tied points: the restarts end before the width is proven.
+- **The bound needs the exact circle to be exact.** The review found sets on which `KRN.MZ.VOR` returned too wide a circle, which would have put the bound too high. They are fixed there (2026-12-13); this module still computes the width from the centre itself.
+- **Long parts.** Seen across, all points of a part of length L and diameter D have a zone of one diameter, and the bound of all points loses about L h for directions within h. That took (L / D)^2 directions, and every full cylinder from 20 diameters on was refused (review of #781). A direction is now tried first on the points of a few short slabs across the part. Of 236 noisy parts 1 to 300 diameters long, full or 90 or 45 degrees of one, 7 were marked: five of eight with 60 points on 45 degrees, and two of sixteen 100 long with six rings.
+- **Time.** The search stops at 65,536 directions, 2,048 passes or a fixed amount of work, and after 4,096 directions as soon as the bound is within 0.5 % of the width. These parts took 0.2 to 2 s on average and 9 s at most. Points on a ball, for which there is no good cylinder, end marked after 5 to 15 s (10,000 points took minutes before). 100,000 points of a lobed and tapered part took 0.35 s.
+- **Measured against another solver (before the changes above).** 1,000 random hard cases (10 to 110 points; short, half-round, oval, box-shaped, with form up to half the size) against a separate program, and 2,100 cases of 14 shapes by the reviewer against another: no bound was above the width of a cylinder either program found, and no fit that is not marked was more than 0.4 % too wide. 45 of the 1,000 were marked, 34 of them boxes; 21 were refused, all with form above a tenth of the size, because the least-squares cylinder to start from was refused.
+- **Still marked.** A square tube measured in two rings only, some boxes, balls, and sparse narrow sectors: the restarts or the limits end the search before the width is proven.
+- **Two nearly equal encoders.** `Out` in `mz_cyl/encode.rs` and `mz_line3/encode.rs` could be shared.
 - **No fixed axis direction.** The constraint is refused; with the direction given the problem is the circle of `KRN.MZ.VOR`.
 
 ## Children
