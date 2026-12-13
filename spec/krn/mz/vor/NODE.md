@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-fit]
 built_pr: 470
-updated: 2026-11-22
+updated: 2026-12-13
 ---
 
 # KRN.MZ.VOR: Exact Voronoi-based minimum-zone 2D circle
@@ -71,6 +71,11 @@ A second, independent path for the minimum-zone 2D circle. The optimal centre li
 ## Open questions
 
 - **Revise for D-035 (accepted 2026-11-17):** move the predicate code into KRN.NUM.PRED and depend on it.
+- **Far centres.** The width and the contacts are computed from the points and the centre, not as differences of radii: for points almost in two straight rows the centre can be 1e17 sizes away, and until 2026-12-13 the width returned then was mostly 0 and otherwise wrong. The change moves other widths in the last digit (490 of the 500 cases of `vor-small-v1`, by at most 3e-16 of the radius).
+- **Degenerate points.** Until 2026-12-13 the search missed the least zone on some sets (found by the reviews of #781 and #783): the circumcentre of a nearly flat triangle could land on the wrong side of it, so five points of a coarse grid with three in line gave 0.632 instead of 0.548; a point stored both as 0 and as -0 was not recognised as one point; triangles with a circumcentre beyond about 1e6 sizes were lost; and crossings of nearly equal bisectors were off by rounding or dropped. The test `difficult_sets_agree_with_every_crossing` has one set or more for each cause. On 73,217 sets of 5 to 8 points of 12 kinds (2,183 more were refused as collinear or with too few distinct points) no zone was more than 1e-14 wider than that of the best crossing of any two bisectors.
+- **Version.** Maintainer decision: the algorithm stays at 1.0.0 although these results change, because no release has it (D-046 rule 2). Records made before and after with a development build cannot be told apart: both name version 0.0.1 of the kernel.
+- **No least circle.** For points in two straight rows, and some other sets, the least width is only approached by ever larger circles. The result is then the best candidate centre found, which can be a small circle with a wider zone (up to 1.7 times the strip in the sets above). A caller that needs the infimum has to compare it with the narrowest strip, as `KRN.MZ.RND.CYL` will.
+- **Perfect circles.** A width of at most 1e-14 of the size ends the search: on evenly divided nominal points every edge meets in the centre, and 2,000 of them took over a minute. They now take about 0.4 s.
 - AC-2 (PTB TraCIM Chebyshev 2D circle sets in `rdl/tracim-cheb-v0`) awaits `UNC.RDL.FREEZE`; AC-1 (500-case brute-force oracle), AC-3 (determinism & permutation invariance), AC-4 (collinear & error paths), and AC-5 (2,000 points < 200 ms) are verified in `crates/fid-fit/tests/vor.rs`.
 
 ## Children

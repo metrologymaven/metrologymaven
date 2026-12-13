@@ -289,14 +289,30 @@ pub fn orient2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i8 {
     orient2d_exact(a, b, c)
 }
 
+/// `(b - a) x (c - a)`, twice the signed area, to at least eight digits: from the exact expansion
+/// where the plain difference loses more. It always has the sign of [`orient2d`].
+pub(crate) fn orient2d_value(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    let left = (b[0] - a[0]) * (c[1] - a[1]);
+    let right = (b[1] - a[1]) * (c[0] - a[0]);
+    let det = left - right;
+    if det.abs() > 1e-8 * (left.abs() + right.abs()) {
+        return det;
+    }
+    // The components do not overlap, so the sum from the smallest up is right to the last digit.
+    compress::<16>(orient2d_expansion(a, b, c).as_slice()).as_slice().iter().fold(0.0, |sum, v| sum + v)
+}
+
 /// Exact fallback for `orient2d` using expansion arithmetic over `a×b + b×c + c×a`.
 pub fn orient2d_exact(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i8 {
+    orient2d_expansion(a, b, c).sign()
+}
+
+fn orient2d_expansion(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Expansion<16> {
     let ab = Expansion::<16>::from_slice(&cross_exact(a, b));
     let bc = Expansion::<16>::from_slice(&cross_exact(b, c));
     let ca = Expansion::<16>::from_slice(&cross_exact(c, a));
     let ab_bc = expansion_sum_zeroelim::<16>(ab.as_slice(), bc.as_slice());
-    let total = expansion_sum_zeroelim::<16>(ab_bc.as_slice(), ca.as_slice());
-    total.sign()
+    expansion_sum_zeroelim::<16>(ab_bc.as_slice(), ca.as_slice())
 }
 
 /// Exact-sign 2D in-circle predicate (`incircle`).
