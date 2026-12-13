@@ -20,8 +20,8 @@ use std::fmt;
 /// Errors of the conversion. [`SheetError::code`] is stable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SheetError {
-    /// The report has no table (`block` is `None`), or the table `block` holds something that cannot be
-    /// a cell.
+    /// The table `block` holds something that cannot be a cell, or the report (`block` is `None`) has no
+    /// table or too many.
     UnsupportedBlock { block: Option<String>, reason: &'static str },
     /// SI units were asked for, and the report was not made with them. It has to be made again.
     UnitsMismatch,
