@@ -40,6 +40,11 @@
 //!      certified start that passes the **global test** below is taken; if none does, the
 //!      certified start with the smallest width over all starts, with `local_optimum_only =
 //!      true` (also set on the certificate). No certified start: [`FitError::SeqFailed`].
+//!    - **Large planes.** Above [`PLANE_DIRECT_MAX`] points, and where no start certifies on all
+//!      points at once, each start is solved on a subset (the outline and the extremes of every
+//!      start), which takes in the points outside the zone found, the worst of each octant on
+//!      each side, until there are none. [`fid_solv::cert::certify_set`] then certifies the
+//!      active set against **all** points, and the global test reads all points too.
 //!    - Recompute the mid-zone feature, signed residuals and `width = scale * k * cert.value()`
 //!      directly from the certified active-set parameters; fail closed with
 //!      [`FitError::SideViolation`] if any point exceeds the certified zone by more than
@@ -88,7 +93,7 @@ use fid_num::f::{total_cmp, total_max, total_min};
 use fid_num::la::lstsq;
 use fid_num::{red, NumError};
 use fid_solv::cert::recomp::{ActiveSetProblem, RecompConfig};
-use fid_solv::cert::{CertKind, Certificate, Certified, RowLabel};
+use fid_solv::cert::{certify_set, CertKind, Certificate, Certified, RowLabel};
 use fid_solv::seq::{self, SeqConfig};
 use fid_types::Determinism;
 
@@ -110,6 +115,11 @@ pub const SIDE_TOL: f64 = 1e-11;
 /// bound for which `local_optimum_only` is `false` (the caliper width for a 2D line, the
 /// subgradient-margin bound for a plane; see the module documentation).
 pub const GLOBAL_TOL: f64 = 1e-11;
+
+/// Most points that go to the plane solver at once. Larger sets are solved on a growing subset.
+pub const PLANE_DIRECT_MAX: usize = 2048;
+/// Most times the subset of one start is enlarged.
+const MAX_SUBSET_ROUNDS: u32 = 64;
 
 const OP_LINE2: &str = "fit.mz_line2";
 const OP_PLANE: &str = "fit.mz_plane";
@@ -743,9 +753,61 @@ fn plane_is_global(prep: &PreparedPlane, prob: &MzPlaneProblem, certified: &Cert
     Ok(prep.map.inverse_length(prep.k * excess)? <= GLOBAL_TOL)
 }
 
+/// Solves `prob` from slopes `(a, b)` on the points `subset` (ascending), and adds the points that
+/// lie outside the zone found until there are none. The zone is then certified against **every**
+/// point of `prob`, so the result means the same as one solved on all points at once.
+fn solve_plane_on_subset(
+    prob: &MzPlaneProblem,
+    subset: &mut Vec<u32>,
+    (mut a, mut b): (f64, f64),
+    cfg: &SeqConfig,
+) -> Result<Result<(Certified, u32), &'static str>, FitError> {
+    let mut iterations = 0_u32;
+    for _ in 0..MAX_SUBSET_ROUNDS {
+        let part = prob.restrict(subset)?;
+        let (certified, n) = match seq::solve(&part, &part.lift(a, b)?, cfg) {
+            Ok(out) => (out.certified, out.iterations),
+            // With many tied rows the basis the certificate is tried on can be close to singular
+            // where the solver's own contacts are not.
+            Err(e) if e.converged => match certify_set(&part, &e.active_set, cfg.kind, &cfg.cert) {
+                Ok(certified) => (certified, e.iterations),
+                Err(_) => return Ok(Err(e.cause.code())),
+            },
+            Err(e) => return Ok(Err(e.cause.code())),
+        };
+        iterations = iterations.saturating_add(n);
+        let p = certified.params();
+        (a, b) = (p[0], p[1]);
+        if !grow(subset, &prob.extremes(p, true)?)? {
+            let mut set = alloc::<RowLabel>(OP_PLANE, p.len())?;
+            for l in certified.certificate().active_set() {
+                let Some(&point) = subset.get(l.point as usize) else {
+                    return Err(FitError::InvalidParams { field: "active_set" });
+                };
+                set.push(RowLabel { point, side: l.side });
+            }
+            return Ok(certify_set(prob, &set, cfg.kind, &cfg.cert).map(|c| (c, iterations)).map_err(|e| e.code()));
+        }
+    }
+    Ok(Err("subset_rounds"))
+}
+
+/// Adds `more` to the ascending list `subset`; whether anything was new.
+fn grow(subset: &mut Vec<u32>, more: &[u32]) -> Result<bool, FitError> {
+    let before = subset.len();
+    subset
+        .try_reserve(more.len())
+        .map_err(|_| FitError::Num(NumError::Domain { op: OP_PLANE, detail: "allocation_failed" }))?;
+    subset.extend_from_slice(more);
+    subset.sort_unstable();
+    subset.dedup();
+    Ok(subset.len() > before)
+}
+
 /// Runs the starts in order (slopes 0 first, then the four ring starts) and returns the first
 /// certified start that passes the global test; otherwise the smallest certified width over
-/// all starts, not global.
+/// all starts, not global. Up to [`PLANE_DIRECT_MAX`] points are solved at once. Larger sets, and
+/// smaller ones for which no start certifies, are solved on a growing subset.
 fn solve_plane_starts(
     prep: &PreparedPlane,
     prob: &MzPlaneProblem,
@@ -764,21 +826,35 @@ fn solve_plane_starts(
     };
     let mut best: Option<(Certified, u32)> = None;
     let mut first_cause: Option<&'static str> = None;
-    for idx in 0..n_starts {
-        let (a, b) = slopes[idx];
-        let start = prob.lift(a, b)?;
-        match seq::solve(prob, &start, cfg) {
-            Ok(out) => {
-                if plane_is_global(prep, prob, &out.certified)? {
-                    return Ok(Solved { certified: out.certified, iterations: out.iterations, global: true });
-                }
-                if better(&out.certified, &best)? {
-                    best = Some((out.certified, out.iterations));
-                }
+    let mut subset = Vec::new();
+    for on_subset in [false, true] {
+        if (!on_subset && prob.len() > PLANE_DIRECT_MAX) || best.is_some() {
+            continue;
+        }
+        if on_subset {
+            grow(&mut subset, &prob.outline()?)?;
+            for &(a, b) in slopes.iter().take(n_starts) {
+                grow(&mut subset, &prob.extremes(&prob.lift(a, b)?, false)?)?;
             }
-            Err(e) => {
-                if first_cause.is_none() {
-                    first_cause = Some(e.cause.code());
+        }
+        for &(a, b) in slopes.iter().take(n_starts) {
+            let solved = if on_subset {
+                solve_plane_on_subset(prob, &mut subset, (a, b), cfg)?
+            } else {
+                let start = prob.lift(a, b)?;
+                seq::solve(prob, &start, cfg).map(|o| (o.certified, o.iterations)).map_err(|e| e.cause.code())
+            };
+            match solved {
+                Ok((certified, iterations)) => {
+                    if plane_is_global(prep, prob, &certified)? {
+                        return Ok(Solved { certified, iterations, global: true });
+                    }
+                    if better(&certified, &best)? {
+                        best = Some((certified, iterations));
+                    }
+                }
+                Err(cause) => {
+                    first_cause.get_or_insert(cause);
                 }
             }
         }
