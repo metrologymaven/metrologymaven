@@ -356,6 +356,11 @@ impl RootSet {
         self.roots.insert(id, RootEntry { access, path: path.into() });
     }
 
+    /// The configured folder of the export root `id`, or `None` if there is no such root.
+    pub fn export_folder(&self, id: &RootId) -> Option<&Path> {
+        self.roots.get(id).filter(|e| e.access.allows(Direction::Export)).map(|e| e.path.as_path())
+    }
+
     /// Number of file-system calls made by this set so far (for tests that check a
     /// rejection happened before any file-system access).
     pub fn fs_calls(&self) -> u64 {

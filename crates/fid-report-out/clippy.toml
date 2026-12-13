@@ -1,0 +1,9 @@
+# RPT float rule (spec node RPT.MODEL.FMT, REQ-RPT.MODEL.FMT-002): no floats in fid-report-out.
+disallowed-types = [
+    { path = "f32", reason = "no floats in the report crates (RPT.MODEL.FMT REQ-002)" },
+    { path = "f64", reason = "no floats in the report crates (RPT.MODEL.FMT REQ-002)" },
+]
+disallowed-methods = [
+    { path = "fid_io_reg::prov::UnitResolution::to_metres", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_io_reg::prov::to_metres", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+]

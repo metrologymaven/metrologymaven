@@ -2,9 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{
-    format_text, host_name, is_network_fs_magic, is_network_fs_name, is_network_windows_path, is_store_name, is_uuid,
-    lock_text, parse_format, parse_lock_info, parse_storage_writers, path_chars, user_cache_dir, windows_verbatim,
-    CREATED_ENTRIES, MAX_PATH_CHARS,
+    format_text, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name, is_network_windows_path,
+    is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers, path_chars,
+    user_cache_dir, windows_verbatim, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
 use fid_store::{Area, HexName, LockInfo, OpenMode, ProjectLocation, StoreError, StoreWarning};
 use std::io::{BufRead, BufReader, Write};
@@ -519,6 +519,23 @@ fn req008_network_fs_classification() {
     assert!(is_network_windows_path(r"\\srv\share\p"));
     assert!(!is_network_windows_path(r"\\?\C:\Users\p"));
     // The CI temp directories are local: create and write open succeed (covered by AC-1/AC-4).
+    assert!(!is_network_folder(&std::env::temp_dir()).unwrap());
+    assert!(is_network_folder(&std::env::temp_dir().join("no such folder")).is_err());
+}
+
+/// The test of another folder needs no right to list the folders above it.
+#[cfg(unix)]
+#[test]
+fn a_folder_below_an_unreadable_one_is_classified() {
+    use std::os::unix::fs::PermissionsExt;
+    let above = std::env::temp_dir().join(format!("fid-store-unreadable-{}", std::process::id()));
+    let below = above.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o311)).unwrap();
+    let network = is_network_folder(&below);
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&above).unwrap();
+    assert!(!network.unwrap());
 }
 
 // ---------------------------------------------------------------- AC-7 (REQ-010)
