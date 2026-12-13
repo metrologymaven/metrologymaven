@@ -35,7 +35,7 @@ Evaluates flatness of a planar surface from measured points: the width of the na
 
 - **REQ-GDT.FORM.FLAT-001** The command shall evaluate flatness from a point set through the form core with element `Plane` and report value, reference plane and peak and valley indices.
 - **REQ-GDT.FORM.FLAT-002** If the resolved chain names a filtration or resampling operator, then the command shall apply it with the chain's parameters before association and record its algorithm ID; otherwise it shall apply none.
-- **REQ-GDT.FORM.FLAT-004** If the chain names a step, a step parameter, a version or an order of steps that the command does not carry out, then it shall fail with `unsupported_step` and journal nothing, so that a recorded chain is always the chain that was run.
+- **REQ-GDT.FORM.FLAT-004** If the chain names a step, a step parameter, a version or an order of steps that the command does not carry out, then it shall fail with `unsupported_step` and journal nothing, so that a recorded chain is the chain that was run. Two things are left to the record: a chain may leave out every step but the association, and when no minimum zone is available a least-squares fit runs, which the algorithm field and the flag `conservative_upper_bound` say (AC-4).
 - **REQ-GDT.FORM.FLAT-005** The measurand of the ResultRecord shall name the point set, the association used and every flag, because the record has no other field for them.
 - **REQ-GDT.FORM.FLAT-003** Minimum-zone flatness shall match the expected widths of the synthetic fixtures within 1e-12 m and, when run, the TraCIM Chebyshev plane test within its stated MPE [unverified].
 

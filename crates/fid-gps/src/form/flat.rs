@@ -3,7 +3,9 @@
 //!
 //! What is carried out is the whole point set, one free plane fit, and the peak-to-valley range of
 //! its residuals. [`STEPS`] lists the algorithm IDs that mean exactly that. A chain with any other
-//! step, parameter or order is refused, so a chain in a record is always the chain that was run.
+//! step, parameter or order is refused, so a chain in a record is the chain that was run. Two things
+//! are left to the record: a chain may leave out every step but the association, and when no minimum
+//! zone is available a least-squares fit runs, flagged `conservative_upper_bound`.
 
 use super::{evaluate_form, FitProvider, FormAssociation, FormElement, FormError, FormFlag, FormPayload};
 use crate::dmt::{OperatorChain, OperatorKind, Param};
@@ -43,7 +45,7 @@ pub fn evaluate_flatness(
             {
                 usize::try_from(*n).is_ok_and(|n| {
                     required = required.max(n);
-                    true
+                    n > 0
                 })
             }
             ("criterion", Param::Token(t)) => association.is_some_and(|a| a.as_str() == t),

@@ -180,11 +180,13 @@ fn steps_that_are_not_carried_out_are_refused() {
     let c = &cases()[0];
     let assoc = |alg, params: &[(&str, Param)]| step(OperatorKind::Association, alg, params);
     let one = Param::F64Bits(1.0_f64.to_bits());
+    let whole = || step(OperatorKind::Partition, "syn.partition.whole_feature@0.1.0", &[]);
+    let all_points = |params: &[(&str, Param)]| step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", params);
     let accepted = [
         vec![
             step(OperatorKind::Partition, "syn.partition.whole_feature@0.1.0", &[]),
             step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", &[("min_points", Param::Int(3))]),
-            assoc("syn.assoc.min_zone@0.1.0", &[("constrained", Param::Bool(false)), ("scale", one)]),
+            assoc("syn.assoc.min_zone@0.1.0", &[("constrained", Param::Bool(false)), ("scale", one.clone())]),
             step(OperatorKind::Evaluation, "syn.eval.peak_to_valley@0.1.0", &[]),
         ],
         vec![assoc("fit.plane.ls@1.0.0", &[("criterion", Param::Token("least_squares".to_owned()))])],
@@ -215,6 +217,16 @@ fn steps_that_are_not_carried_out_are_refused() {
         vec![step(OperatorKind::Evaluation, "syn.eval.peak_to_valley@0.1.0", &[]), mz()],
         vec![mz(), step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", &[])],
         vec![mz(), assoc("fit.plane.ls@1.0.0", &[])],
+        vec![whole(), whole(), mz()],
+        // A listed name at another version, or on a step of another kind.
+        vec![mz(), step(OperatorKind::Evaluation, "syn.eval.peak_to_valley@0.1.1", &[])],
+        vec![assoc("syn.assoc.min_zone@0.2.0", &[])],
+        vec![mz(), step(OperatorKind::Construction, "syn.eval.peak_to_valley@0.1.0", &[])],
+        // Parameters that belong to the association, and a minimum of none.
+        vec![all_points(&[("constrained", Param::Bool(false))]), mz()],
+        vec![all_points(&[("scale", one.clone())]), mz()],
+        vec![all_points(&[("min_points", Param::Int(0))]), mz()],
+        vec![assoc("fit.plane.mz@1.0.0", &[("min_points", Param::Int(0))])],
         // Parameters of the wrong type, or that contradict the step.
         vec![assoc("fit.plane.mz@1.0.0", &[("min_points", Param::F64Bits(1000.0_f64.to_bits()))])],
         vec![assoc("fit.plane.mz@1.0.0", &[("criterion", Param::Bool(true))])],
@@ -226,6 +238,41 @@ fn steps_that_are_not_carried_out_are_refused() {
         let e = evaluate_flatness(&c.points, &chain(steps), &KrnFitProvider).unwrap_err();
         assert_eq!(e.code(), "unsupported_step", "{names:?}: {e}");
     }
+
+    // The larger of two minimums holds, whichever comes first.
+    let given = c.points.len();
+    let min = |n: usize| [("min_points", Param::Int(i64::try_from(n).unwrap()))];
+    for (a, b) in [(given + 1, 5), (5, given + 1)] {
+        let steps = vec![all_points(&min(a)), assoc("fit.plane.mz@1.0.0", &min(b))];
+        let e = evaluate_flatness(&c.points, &chain(steps), &KrnFitProvider).unwrap_err();
+        assert_eq!(e, FormError::TooFewPoints { required: given + 1, given });
+    }
+}
+
+/// A provider whose minimum zone is another version than the one the chain names.
+struct OtherVersion;
+
+impl FitProvider for OtherVersion {
+    fn mz_available(&self, _: FormElement) -> bool {
+        true
+    }
+
+    fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        let mut out = KrnFitProvider.fit_minimum_zone(element, points)?;
+        out.algorithm_id = "fit.plane.mz@1.0.1".to_owned();
+        Ok(out)
+    }
+
+    fn fit_least_squares(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        KrnFitProvider.fit_least_squares(element, points)
+    }
+}
+
+#[test]
+fn a_fit_of_another_version_than_the_chain_names_is_refused() {
+    let c = &cases()[0];
+    let e = evaluate_flatness(&c.points, &chain(vec![mz()]), &OtherVersion).unwrap_err();
+    assert_eq!(e.code(), "unsupported_step");
 }
 
 #[test]
