@@ -296,21 +296,21 @@
       },
       {
         "bg": "sem.surface.base",
-        "ratio": 11.419078819,
+        "ratio": 8.985849747,
         "required": 4.5,
         "state": "nonconforms",
         "theme": "dark"
       },
       {
         "bg": "sem.surface.raised",
-        "ratio": 9.087912667,
+        "ratio": 7.151419045,
         "required": 4.5,
         "state": "nonconforms",
         "theme": "dark"
       },
       {
         "bg": "sem.surface.sunken",
-        "ratio": 14.215691199,
+        "ratio": 11.186547286,
         "required": 4.5,
         "state": "nonconforms",
         "theme": "dark"
@@ -380,21 +380,21 @@
       },
       {
         "bg": "sem.surface.base",
-        "ratio": 11.817322223,
+        "ratio": 9.257645495,
         "required": 4.5,
         "state": "stale",
         "theme": "dark"
       },
       {
         "bg": "sem.surface.raised",
-        "ratio": 9.404856033,
+        "ratio": 7.367728614,
         "required": 4.5,
         "state": "stale",
         "theme": "dark"
       },
       {
         "bg": "sem.surface.sunken",
-        "ratio": 14.711467203,
+        "ratio": 11.524907717,
         "required": 4.5,
         "state": "stale",
         "theme": "dark"
@@ -779,25 +779,25 @@
         "vision": "tritanopia"
       },
       {
-        "de2000": 40.693764373,
+        "de2000": 49.038822995,
         "state": "nonconforms",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 32.563227163,
+        "de2000": 25.397459776,
         "state": "nonconforms",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 39.524388871,
+        "de2000": 33.843189542,
         "state": "nonconforms",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 48.811099392,
+        "de2000": 59.331013927,
         "state": "nonconforms",
         "theme": "dark",
         "vision": "tritanopia"
@@ -875,25 +875,25 @@
         "vision": "tritanopia"
       },
       {
-        "de2000": 45.779390596,
+        "de2000": 42.505855367,
         "state": "stale",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 42.748146532,
+        "de2000": 37.466032319,
         "state": "stale",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 49.354044092,
+        "de2000": 42.857114914,
         "state": "stale",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 44.954337826,
+        "de2000": 52.822842938,
         "state": "stale",
         "theme": "dark",
         "vision": "tritanopia"
@@ -1144,8 +1144,6 @@
     "hue_advice": [
       "light indeterminate: hue 97.3 within 30.0 degrees of a family",
       "dark indeterminate: hue 95.4 within 30.0 degrees of a family",
-      "dark not-decidable: hue 114.4 within 30.0 degrees of a family",
-      "dark not-evaluated: hue 115.8 within 30.0 degrees of a family",
       "floor indeterminate: hue 97.3 within 30.0 degrees of a family"
     ],
     "hues": [
@@ -1192,8 +1190,8 @@
         "theme": "dark"
       },
       {
-        "chroma": 0.092895035,
-        "hue": 68.205521,
+        "chroma": 0.107175642,
+        "hue": 26.669086,
         "state": "nonconforms",
         "theme": "dark"
       },
@@ -1216,8 +1214,8 @@
         "theme": "dark"
       },
       {
-        "chroma": 0.181863284,
-        "hue": 97.905902,
+        "chroma": 0.112439701,
+        "hue": 78.052696,
         "state": "stale",
         "theme": "dark"
       },
@@ -1296,8 +1294,8 @@
     ],
     "min_contrast_margin": 0.174921,
     "min_de2000_all": 22.182887,
-    "min_de2000_nonconforming": 30.663289,
-    "min_neutral_de2000": 11.028406,
+    "min_de2000_nonconforming": 25.39746,
+    "min_neutral_de2000": 10.574334,
     "neutral_de2000": [
       {
         "de2000": 33.807492691,
@@ -1468,168 +1466,168 @@
         "vision": "tritanopia"
       },
       {
-        "de2000": 16.223322835,
+        "de2000": 28.861645988,
         "other": "nonconforms",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 12.68752621,
+        "de2000": 15.80344154,
         "other": "nonconforms",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 12.188426784,
+        "de2000": 12.446268155,
         "other": "nonconforms",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 17.20062316,
+        "de2000": 24.70614352,
         "other": "nonconforms",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "tritanopia"
       },
       {
-        "de2000": 23.117096532,
+        "de2000": 19.905606453,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 23.109627631,
+        "de2000": 19.455067266,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 22.312279471,
+        "de2000": 17.941449128,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 15.510557015,
+        "de2000": 21.44531825,
         "other": "stale",
         "state": "indeterminate",
         "theme": "dark",
         "vision": "tritanopia"
       },
       {
-        "de2000": 20.216669393,
+        "de2000": 32.63665936,
         "other": "nonconforms",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 13.934298782,
+        "de2000": 16.179428416,
         "other": "nonconforms",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 13.779132354,
+        "de2000": 13.264944104,
         "other": "nonconforms",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 21.475045057,
+        "de2000": 28.377859833,
         "other": "nonconforms",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "tritanopia"
       },
       {
-        "de2000": 25.155472272,
+        "de2000": 22.904494641,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 24.224901336,
+        "de2000": 20.61992633,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 23.725079416,
+        "de2000": 19.322670937,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 19.601793635,
+        "de2000": 25.338111261,
         "other": "stale",
         "state": "not-decidable",
         "theme": "dark",
         "vision": "tritanopia"
       },
       {
-        "de2000": 19.589596169,
+        "de2000": 33.30906214,
         "other": "nonconforms",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 11.028406185,
+        "de2000": 14.267513749,
         "other": "nonconforms",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 11.190973285,
+        "de2000": 10.574334099,
         "other": "nonconforms",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 21.501743975,
+        "de2000": 28.096165784,
         "other": "nonconforms",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "tritanopia"
       },
       {
-        "de2000": 23.610914301,
+        "de2000": 21.507515376,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "normal"
       },
       {
-        "de2000": 22.035875495,
+        "de2000": 17.80165129,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "protanopia"
       },
       {
-        "de2000": 21.828836758,
+        "de2000": 16.693575359,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
         "vision": "deuteranopia"
       },
       {
-        "de2000": 19.495587743,
+        "de2000": 25.078286942,
         "other": "stale",
         "state": "not-evaluated",
         "theme": "dark",
@@ -1976,10 +1974,10 @@
       "dark": {
         "conforms": "#3ceeff",
         "indeterminate": "#fef7db",
-        "nonconforms": "#ffcb93",
+        "nonconforms": "#ffa69c",
         "not-decidable": "#f6fae1",
         "not-evaluated": "#ebf1d1",
-        "stale": "#f8d700"
+        "stale": "#e9b869"
       },
       "floor": {
         "conforms": "#004b61",

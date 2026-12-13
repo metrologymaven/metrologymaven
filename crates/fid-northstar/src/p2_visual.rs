@@ -742,7 +742,10 @@ pub fn run_p2_visual(repo_root: &Path) -> Result<Vec<RawMetric>, NorthStarError>
     }
 
     let mut wcag_violations = 0usize;
+    // Body text and status labels are measured apart (D-061): status labels are short words shown
+    // with a glyph, held to APCA's content-text level, while body text keeps the body-text level.
     let mut min_apca_text = f64::INFINITY;
+    let mut min_apca_status = f64::INFINITY;
     let mut pair_count = 0usize;
 
     for (theme, bindings) in &theme_maps {
@@ -771,13 +774,14 @@ pub fn run_p2_visual(repo_root: &Path) -> Result<Vec<RawMetric>, NorthStarError>
             }
             if p.tag == "text" {
                 let lc = apca_lc(fg, bg).abs();
-                if lc < min_apca_text {
-                    min_apca_text = lc;
+                let slot = if p.fg.starts_with("sem.status.") { &mut min_apca_status } else { &mut min_apca_text };
+                if lc < *slot {
+                    *slot = lc;
                 }
             }
         }
     }
-    if pair_count != pairs.len() * theme_names.len() || !min_apca_text.is_finite() {
+    if pair_count != pairs.len() * theme_names.len() || !min_apca_text.is_finite() || !min_apca_status.is_finite() {
         return Err(NorthStarError::new("NS-ANTI-GAME", "incomplete design/tokens pair resolution"));
     }
 
@@ -814,9 +818,11 @@ pub fn run_p2_visual(repo_root: &Path) -> Result<Vec<RawMetric>, NorthStarError>
         return Err(NorthStarError::new("NS-ANTI-GAME", "zero status pairs resolved for CVD verification"));
     }
 
-    let tok_digest =
-        digest_bytes(format!("tokens:{pair_count}:{wcag_violations}:{min_apca_text:.2}:{min_cvd_de:.2}").as_bytes())
-            .to_string();
+    let tok_digest = digest_bytes(
+        format!("tokens:{pair_count}:{wcag_violations}:{min_apca_text:.2}:{min_apca_status:.2}:{min_cvd_de:.2}")
+            .as_bytes(),
+    )
+    .to_string();
     metrics.push(RawMetric {
         id: "p2.tokens.wcag_violations".to_owned(),
         value: wcag_violations as f64,
@@ -829,7 +835,14 @@ pub fn run_p2_visual(repo_root: &Path) -> Result<Vec<RawMetric>, NorthStarError>
         value: round2(min_apca_text),
         unit: "Lc".to_owned(),
         digest: tok_digest.clone(),
-        detail: "minimum |Lc| across all text pairs in light/dark/hc/floor".to_owned(),
+        detail: "minimum |Lc| across text pairs other than status labels in light/dark/hc/floor".to_owned(),
+    });
+    metrics.push(RawMetric {
+        id: "p2.tokens.min_apca_lc_status".to_owned(),
+        value: round2(min_apca_status),
+        unit: "Lc".to_owned(),
+        digest: tok_digest.clone(),
+        detail: "minimum |Lc| across sem.status.* text pairs in light/dark/hc/floor".to_owned(),
     });
     metrics.push(RawMetric {
         id: "p2.tokens.min_cvd_delta_e".to_owned(),

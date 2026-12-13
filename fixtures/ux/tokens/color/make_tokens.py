@@ -237,11 +237,11 @@ SEM = {
     "sem.focus.ring": ("Keyboard focus indicator.", dict(light="blue.600", dark="blue.250", hc="blue.800", floor="blue.700")),
     # status: the locked status palette of UX.TOKENS.STATUS (also written to tokens/status.json)
     "sem.status.conforms": ("Display state CONFORMS." + NOCOLOR + STATUS_NOTE % ("conforms", "conforms"), dict(light="azure.800", dark="azure.250", hc="azure.800", floor="azure.800")),
-    "sem.status.nonconforms": ("Display state NONCONFORMS." + NOCOLOR + STATUS_NOTE % ("nonconforms", "nonconforms"), dict(light="red.750", dark="amber.250", hc="red.700", floor="red.750")),
+    "sem.status.nonconforms": ("Display state NONCONFORMS." + NOCOLOR + STATUS_NOTE % ("nonconforms", "nonconforms"), dict(light="red.750", dark="red.300", hc="red.700", floor="red.750")),
     "sem.status.indeterminate": ("Display state INDETERMINATE." + NOCOLOR + STATUS_NOTE % ("indeterminate", "indeterminate"), dict(light="yellow.950", dark="yellow.50", hc="yellow.950", floor="yellow.950")),
     "sem.status.not-decidable": ("Display state NOT_DECIDABLE." + NOCOLOR + STATUS_NOTE % ("not-decidable", "not-decidable"), dict(light="olive.950", dark="olive.50", hc="olive.950", floor="olive.950")),
     "sem.status.not-evaluated": ("Display state not evaluated." + NOCOLOR + STATUS_NOTE % ("not-evaluated", "not-evaluated"), dict(light="neutral.1000", dark="olive.100", hc="neutral.1000", floor="neutral.1000")),
-    "sem.status.stale": ("Display state stale." + NOCOLOR + STATUS_NOTE % ("stale", "stale"), dict(light="amber.800", dark="yellow.250", hc="orange.800", floor="amber.800")),
+    "sem.status.stale": ("Display state stale." + NOCOLOR + STATUS_NOTE % ("stale", "stale"), dict(light="amber.800", dark="amber.300", hc="orange.800", floor="amber.800")),
     # brand (the brand tier; brand-neutral defaults until OUTR.BRAND.GUIDE.VISUAL)
     "sem.brand.accent": ("Brand accent: primary buttons and selection. Brand tier.", dict(light="blue.600", dark="blue.250", hc="blue.800", floor="blue.700")),
     "sem.brand.accent-hover": ("Brand accent, hovered. Brand tier.", dict(light="blue.700", dark="blue.150", hc="blue.950", floor="blue.800")),
