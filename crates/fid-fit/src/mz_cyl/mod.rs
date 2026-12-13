@@ -621,7 +621,7 @@ mod tests {
         while seen < 2 {
             let mut p = Vec::new();
             for _ in 0..12 {
-                let (t, r) = (6.2832 * next(), 1.0 + 0.2 * (next() - 0.5));
+                let (t, r) = (core::f64::consts::TAU * next(), 1.0 + 0.2 * (next() - 0.5));
                 p.extend([r * t.cos(), r * t.sin(), next() - 0.5]);
             }
             let pts = PointsView::new(&p, None).unwrap();
