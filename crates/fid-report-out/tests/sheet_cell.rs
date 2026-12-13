@@ -115,6 +115,7 @@ fn ac1_the_cells_have_the_digits_of_the_formatter() {
         for stage in ["0", "1", "2"] {
             let from = get(row, &["cells", stage]);
             let n = stage.parse::<usize>().unwrap() + 1;
+            assert_eq!(plain(&format!("Stage {n} ID")), string(get(from, &["stage_id"])));
             assert_eq!(plain(&format!("Stage {n} Decision")), string(get(from, &["decision", "text"])));
             let u = get(from, &["uncertainty"]);
             assert_eq!(of(&format!("Stage {n} Uncertainty"), "mm"), &number(get(u, &["value"])));
@@ -165,14 +166,18 @@ fn a_stage_without_a_result_says_so() {
         convert(&format!(r#"{{"columns":[],"rows":[{row}],"schema":"resolved_table@1","stages":[{stages}]}}"#))
     };
     let t = table(r#""s""#, &row).unwrap();
-    let header = "Characteristic ID | Name | Nominal [mm] | Nominal Notes | Stage 1 Measured | Stage 1 Deviation \
+    let header =
+        "Characteristic ID | Name | Nominal [mm] | Nominal Notes | Stage 1 ID | Stage 1 Measured | Stage 1 Deviation \
                   | Stage 1 Uncertainty | Stage 1 Decision";
-    assert_eq!(shown(&t), [header, "c | '=C01 | #11.0/1 | basic | no result |  |  | "]);
+    assert_eq!(shown(&t), [header, "c | '=C01 | #11.0/1 | basic | s | no result |  |  | "]);
     assert!(table(r#""s","t""#, &row).is_err());
     // A cell of another stage, and a status beside a result.
     assert!(table(r#""t""#, &row).is_err());
-    for key in ["decision", "deviation", "measured"] {
-        let with = row.replace(&format!(r#""{key}":null"#), &format!(r#""{key}":{nominal}"#));
+    for key in ["decision", "deviation", "measured", "uncertainty"] {
+        let with = match key {
+            "uncertainty" => row.replace(r#""status""#, &format!(r#""uncertainty":{nominal},"status""#)),
+            _ => row.replace(&format!(r#""{key}":null"#), &format!(r#""{key}":{nominal}"#)),
+        };
         assert!(with != row && table(r#""s""#, &with).is_err(), "{key}");
     }
 }
@@ -198,8 +203,8 @@ fn every_label_of_a_stage_is_in_its_notes() {
         r#"{{"columns":[],"rows":[{{"cells":[{cells}],"characteristic_id":"c","name":"n","nominal":null}}],"schema":"resolved_table@1","stages":["s","t"]}}"#
     );
     let t = convert(&payload).unwrap();
-    let row = "c | n |  | #9.9/1 | #-0.1/1 | #0.01/2 | does not conform | a; b; c; UEC-1; d \
-               | #9.9/1 | #-0.1/1 | #0.01/2 | conforms | a; b; c; UEC-1; d";
+    let row = "c | n |  | s | #9.9/1 | #-0.1/1 | #0.01/2 | does not conform | a; b; c; UEC-1; d \
+               | t | #9.9/1 | #-0.1/1 | #0.01/2 | conforms | a; b; c; UEC-1; d";
     assert_eq!(shown(&t)[1], row);
 }
 

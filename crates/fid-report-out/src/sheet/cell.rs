@@ -239,6 +239,9 @@ impl Grid {
 
 fn grid(block: &GeneratedBlock) -> Result<Grid, Refusal> {
     let payload = object(&block.payload)?;
+    if !payload.contains_key("schema") {
+        return Err("a table without a repeated row is not supported");
+    }
     match text(payload, "schema")? {
         "resolved_column_group@1" => column_group(payload),
         "resolved_table@1" if payload.contains_key("stages") => by_stage(payload),
@@ -267,12 +270,17 @@ fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
     let mut titles: Vec<Column> = ["Characteristic ID", "Name", "Nominal"].map(column).into();
     titles.push(column_of_notes("Nominal Notes"));
     for n in 1..=stages.len() {
-        titles.extend(["Measured", "Deviation", "Uncertainty", "Decision"].map(|t| column(format!("Stage {n} {t}"))));
+        titles.extend(
+            ["ID", "Measured", "Deviation", "Uncertainty", "Decision"].map(|t| column(format!("Stage {n} {t}"))),
+        );
         titles.push(column_of_notes(format!("Stage {n} Notes")));
     }
     let mut rows = Vec::new();
     for row in list(payload, "rows")? {
         let row = object(row)?;
+        if row.contains_key("item_kind") {
+            return Err("rows of stages, runs or elements are not supported");
+        }
         let cells = list(row, "cells")?;
         if cells.len() != stages.len() {
             return Err("a row with another number of stages");
@@ -286,6 +294,7 @@ fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
             if member(of_stage, "stage_id")? != stage {
                 return Err("a cell of another stage than its column");
             }
+            out.push(Raw::Text(text(of_stage, "stage_id")?.to_owned()));
             if of_stage.contains_key("status") {
                 if RESULT.iter().any(|key| of_stage.get(*key).is_some_and(|v| v != &CValue::Null)) {
                     return Err("a stage with a status and a result");

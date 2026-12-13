@@ -76,7 +76,8 @@ Golden resolved reports from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/sheet/in
 - **Hostile documents.** A resolved report can be read from a file. A value is a number only if its text is a plain decimal (`-?digits[.digits]`); otherwise a formula could pass as one.
 - **Values without a unit** (the formatter writes `1`) have a column of their own beside those with one, and no unit in the header.
 - **Units** are the eight of `fid_num::fmt::Unit`. A document with another one is refused. This also limits how many columns a small hostile file can ask for.
-- **Stage tables** have fixed titles, not those of the template's `columns`. The stages are numbered; which stage a number stands for is in the table of the column group, if the template has one.
+- **Stage tables** have fixed titles, not those of the template's `columns`. The stages are numbered, and each has a column with its ID. The table of a column group does not say which stage a number stands for: a group with many columns is split into several tables, and each counts from 1.
+- **Not supported yet:** tables with a row for each stage, run or element, and tables without a repeated row. A report with one of them is refused as a whole.
 - A formatted value can have up to 17 digits, and some spreadsheets keep 15. The XLSX writer has to deal with that.
 - The numeric cell carries the formatted decimal, not the full-precision f64, as the parent assumed; full precision belongs to QIF and `IO.RES` exports.
 
