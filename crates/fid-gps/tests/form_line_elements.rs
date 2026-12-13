@@ -230,12 +230,85 @@ fn ac3_a_missing_or_impossible_parameter_is_named() {
     let along_normal = [("line_direction_x", 1.0), ("line_direction_y", 2.0), ("line_direction_z", 2.0)];
     assert_eq!(refusal(&along_normal.map(|(n, v)| (n, Some(m(v / 3.0))))), invalid("line_direction"));
 
-    // No cut at all, and steps this leaf does not carry out.
+    // The limits themselves are accepted.
+    let near = [("line_direction_x", 1.0), ("line_direction_y", 2.0), ("line_direction_z", 2.0)];
+    let leaning = |sine: f64| {
+        let toward = [2.0, 1.0, -2.0];
+        let d = [0, 1, 2].map(|c| ((1.0 - sine * sine).sqrt() * near[c].1 + sine * toward[c]) / 3.0);
+        cut(&[0, 1, 2].map(|c| (near[c].0, Some(m(d[c])))))
+    };
+    let read = |cut: Operator| LineElementSpec::from_chain(&chain(vec![cut, mz()]));
+    assert!(read(leaning(1.01e-3)).is_ok() && read(leaning(0.99e-3)).is_err());
+    let ranged = |first, last| cut(&[("range_start", Some(Param::Int(first))), ("range_end", Some(Param::Int(last)))]);
+    assert_eq!(read(ranged(-1_000_000, -999_745)).unwrap().range, (-1_000_000, -999_745));
+    assert!(read(ranged(999_745, 1_000_000)).is_ok());
+    assert!(read(ranged(999_746, 1_000_001)).is_err() && read(ranged(-1_000_001, -999_900)).is_err());
+    let long = |e: f64| {
+        cut(&[
+            ("plane_normal_x", Some(m(1.0 / 3.0 * (1.0 + e)))),
+            ("plane_normal_y", Some(m(2.0 / 3.0 * (1.0 + e)))),
+            ("plane_normal_z", Some(m(2.0 / 3.0 * (1.0 + e)))),
+        ])
+    };
+    let n = read(long(0.9e-9)).unwrap().plane_normal;
+    assert!((n.iter().map(|x| x * x).sum::<f64>() - 1.0).abs() <= 1e-15);
+    assert_eq!(read(long(1.1e-9)).unwrap_err().code(), "non_unit_direction");
+
+    // No cut at all, no fit, and steps this leaf does not carry out.
     let points = plate().0;
     assert_eq!(on(&points, vec![mz()]).unwrap_err().code(), "extraction_params_missing");
+    assert_eq!(on(&points, vec![cut(&[])]).unwrap_err().to_string(), "association_unknown{none}");
+    let spaced = step(OperatorKind::Association, "syn.assoc.min_zone@0.1.0", &[("spacing", m(0.002))]);
+    assert_eq!(on(&points, vec![cut(&[]), spaced]).unwrap_err().code(), "unsupported_step");
     let filter = step(OperatorKind::Filtration, "syn.filter.gauss@0.1.0", &[]);
     assert_eq!(on(&points, vec![cut(&[]), filter, mz()]).unwrap_err().code(), "unsupported_step");
     assert_eq!(refusal(&[("extra", Some(Param::Int(1)))]), format!("unsupported_step{{{CUT_LINE_ELEMENTS}}}"));
+}
+
+/// Every step this leaf carries out is accepted, each in its place.
+#[test]
+fn the_steps_carried_out_are_accepted() {
+    let (points, _) = plate();
+    let part = || step(OperatorKind::Partition, "syn.partition.whole_feature@0.1.0", &[]);
+    let ls = || step(OperatorKind::Association, "syn.assoc.least_squares@0.1.0", &[]);
+    let eval = || step(OperatorKind::Evaluation, "syn.eval.peak_to_valley@0.1.0", &[]);
+    let whole = on(&points, vec![part(), cut(&[]), mz(), eval()]).unwrap();
+    assert_eq!(whole, on(&points, vec![cut(&[]), mz()]).unwrap());
+    let by_ls = on(&points, vec![part(), cut(&[]), ls(), eval()]).unwrap();
+    assert_eq!(by_ls.elements[0].form.algorithm_id, "fit.line2.ls@1.0.0");
+    assert!(by_ls.value_si > whole.value_si);
+    for steps in [vec![cut(&[]), part(), mz()], vec![cut(&[]), eval(), mz()], vec![mz(), cut(&[])]] {
+        assert_eq!(on(&points, steps).unwrap_err().code(), "unsupported_step");
+    }
+}
+
+/// A flat plate at any height has perfectly straight elements, as many as the limit allows.
+#[test]
+fn perfectly_straight_elements_have_no_width() {
+    let length = |n: &'static str, v: f64| (n, Some(m(v)));
+    let along_x = |count: i64| {
+        cut(&[
+            length("plane_normal_x", 0.0),
+            length("plane_normal_y", 1.0),
+            length("plane_normal_z", 0.0),
+            length("line_direction_x", 1.0),
+            length("line_direction_y", 0.0),
+            length("line_direction_z", 0.0),
+            length("origin_x", 0.0),
+            length("origin_y", 0.0),
+            length("origin_z", 0.0),
+            ("count", Some(Param::Int(count))),
+            ("range_start", None),
+            ("range_end", None),
+        ])
+    };
+    for height in [0.0, 0.025, 0.05, 0.1, 0.2, 1.0 / 3.0] {
+        let points: Vec<Point> =
+            (0..MAX_LINE_ELEMENTS * 6).map(|i| [(i % 6) as f64 * 0.01, (i / 6) as f64 * 0.002, height]).collect();
+        let r = on(&points, vec![along_x(MAX_LINE_ELEMENTS), mz()]).unwrap();
+        assert_eq!((r.value_si, r.elements.len(), r.skipped_elements.len()), (0.0, MAX_LINE_ELEMENTS as usize, 0));
+        assert!(r.flags().is_empty());
+    }
 }
 
 /// Element 0 is at the origin, and `count` starts there.
