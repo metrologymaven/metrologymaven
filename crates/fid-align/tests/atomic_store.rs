@@ -1,17 +1,20 @@
-//! The 3-2-1 and matrix commands store an alignment, its edges and its report together or not at
-//! all, on a run and on a replay (`ALN.RPS.CLASSIC` AC-6, `ALN.XFM.MATRIX` AC-7).
+//! The 3-2-1, matrix and point-pair commands store an alignment, its edges and its report together
+//! or not at all, on a run and on a replay (`ALN.RPS.CLASSIC` AC-6, `ALN.XFM.MATRIX` AC-7,
+//! `ALN.XFM.PAIRS` AC-6).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_align::hier::MAX_HIERARCHY_DEPTH;
 use fid_align::matrix::{SetMatrixForm, SetMatrixParams};
 use fid_align::model::MAX_ALIGNMENTS;
 use fid_align::{
-    replay_321, replay_set_matrix, run_321, set_matrix, AlignmentModel, PrincipalKind, ResidualStore, Rps321Elements,
-    Run321Mode, Run321Params,
+    replay_321, replay_point_pairs, replay_set_matrix, run_321, run_point_pairs, set_matrix, Alignment, AlignmentModel,
+    PointPairInput, PrincipalKind, ResidualStore, Rps321Elements, Run321Mode, Run321Params, RunPointPairsParams,
 };
 use fid_align_solve::matrix::{MatrixOrder, TransformDirection};
 use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport, SignedAxis};
+use fid_canon::CValue;
 use fid_dep::EdgeIndex;
+use fid_geo_frame::FrameTree;
 use fid_project::{Bits, IdService, Observation, ReplaySource};
 use fid_uuid::Uuid;
 use std::collections::BTreeSet;
@@ -27,7 +30,10 @@ struct Stores {
 enum Command {
     Classic,
     Matrix,
+    Pairs,
 }
+
+const COMMANDS: [Command; 3] = [Command::Classic, Command::Matrix, Command::Pairs];
 
 struct Outcome {
     id: Uuid,
@@ -90,6 +96,26 @@ fn run(command: Command, s: &mut Stores, ids: &mut IdService<'_>, parent: Option
                 })
                 .map_err(|e| e.code().to_owned())
         }
+        Command::Pairs => {
+            let pair = |p: [f64; 3]| PointPairInput { measured: p, reference: [p[0] + 0.5, p[1], p[2]], weight: None };
+            let params = RunPointPairsParams {
+                pairs: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].map(pair).to_vec(),
+                dof_locks: Vec::new(),
+                lock_frame: None,
+                start_pose: None,
+                parent,
+                principal,
+                principal_kind,
+            };
+            run_point_pairs(&mut s.model, &mut s.edges, &mut s.reports, &FrameTree::new(), ids, &params)
+                .map(|c| Outcome {
+                    id: c.alignment.id(),
+                    report_id: c.alignment.report().id,
+                    event: c.event.to_canonical_bytes().unwrap(),
+                    alignment_digest: c.alignment.digest().as_str().to_owned(),
+                })
+                .map_err(|e| e.code().to_owned())
+        }
     }
 }
 
@@ -99,6 +125,9 @@ fn replay(command: Command, s: &mut Stores, event: &[u8]) -> Result<Uuid, String
             .map(|c| c.alignment.id())
             .map_err(|e| e.to_string()),
         Command::Matrix => replay_set_matrix(&mut s.model, &mut s.edges, &mut s.reports, event)
+            .map(|c| c.alignment.id())
+            .map_err(|e| e.to_string()),
+        Command::Pairs => replay_point_pairs(&mut s.model, &mut s.edges, &mut s.reports, &FrameTree::new(), event)
             .map(|c| c.alignment.id())
             .map_err(|e| e.to_string()),
     }
@@ -127,7 +156,7 @@ fn report_of(residual_m: f64) -> ResidualReport {
 
 #[test]
 fn a_divergent_replay_stores_nothing() {
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(1), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let done = run(command, &mut Stores::default(), &mut ids, None).unwrap();
@@ -144,6 +173,36 @@ fn a_divergent_replay_stores_nothing() {
     }
 }
 
+/// The same alignment under another ID (the content digest does not cover the ID).
+fn with_id(alignment: &Alignment, id: Uuid) -> Alignment {
+    let CValue::Obj(mut element) = alignment.to_value() else { panic!("not an object") };
+    element.insert("id".into(), CValue::Str(id.to_string()));
+    Alignment::from_json(&fid_canon::to_canonical_bytes(&CValue::Obj(element)).unwrap()).unwrap()
+}
+
+#[test]
+fn a_full_model_refuses_the_run_before_anything_is_stored() {
+    let (mut src, existing) = (source(1), BTreeSet::new());
+    let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+    let mut one = Stores::default();
+    let id = run(Command::Matrix, &mut one, &mut ids, None).unwrap().id;
+    let mut full = AlignmentModel::new();
+    for i in 0..MAX_ALIGNMENTS {
+        full.insert_stored(with_id(one.model.get(&id).unwrap(), Uuid::from_u128(i as u128 + 1))).unwrap();
+    }
+    for command in COMMANDS {
+        let (mut src, existing) = (source(1), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let mut s = Stores { model: full.clone(), ..Stores::default() };
+        assert_eq!(run(command, &mut s, &mut ids, None).err().unwrap(), "input_limit", "{command:?}");
+        // The source holds one ID. The refused run did not draw it.
+        let done = run(command, &mut Stores::default(), &mut ids, None).unwrap();
+
+        assert!(replay(command, &mut s, &done.event).unwrap_err().starts_with("input_limit"), "{command:?}");
+        assert!(s.reports.is_empty() && !s.edges.contains(&done.id) && s.model.len() == MAX_ALIGNMENTS);
+    }
+}
+
 #[test]
 fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
     let report = some_report();
@@ -151,7 +210,7 @@ fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
     for i in 0..MAX_ALIGNMENTS {
         full.insert(Uuid::from_u128(i as u128 + 1), report.clone()).unwrap();
     }
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(1), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let mut s = Stores { reports: full.clone(), ..Stores::default() };
@@ -171,7 +230,7 @@ fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
 /// report is accepted, even when the store is full; another one under its ID is refused.
 #[test]
 fn a_replay_accepts_its_own_report_and_refuses_another_one() {
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(1), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let mut first = Stores::default();
@@ -195,7 +254,7 @@ fn a_replay_accepts_its_own_report_and_refuses_another_one() {
 
 #[test]
 fn a_parent_at_the_depth_limit_is_refused() {
-    for command in [Command::Classic, Command::Matrix] {
+    for command in COMMANDS {
         let (mut src, existing) = (source(MAX_HIERARCHY_DEPTH as u128), BTreeSet::new());
         let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
         let mut s = Stores::default();
@@ -205,5 +264,32 @@ fn a_parent_at_the_depth_limit_is_refused() {
         }
         assert_eq!(run(command, &mut s, &mut ids, parent).err().unwrap(), "hierarchy_too_deep", "{command:?}");
         assert_eq!((s.model.len(), s.reports.len()), (MAX_HIERARCHY_DEPTH, MAX_HIERARCHY_DEPTH));
+    }
+}
+
+/// No command makes such a chain, but a stored project could hold one.
+#[test]
+fn a_parent_below_the_depth_limit_is_refused() {
+    for command in COMMANDS {
+        let (mut src, existing) = (source(MAX_HIERARCHY_DEPTH as u128 + 2), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let mut s = Stores::default();
+        let top = run(command, &mut s, &mut ids, None).unwrap().id;
+        let second = run(command, &mut s, &mut ids, Some(top)).unwrap().id;
+        let first = run(command, &mut s, &mut ids, None).unwrap().id;
+        let mut last = first;
+        for _ in 1..MAX_HIERARCHY_DEPTH {
+            last = run(command, &mut s, &mut ids, Some(last)).unwrap().id;
+        }
+        // Hang the whole chain under `top`: its first alignment takes the place of `second`.
+        let mut model = AlignmentModel::new();
+        for a in s.model.iter().filter(|a| a.id() != second) {
+            let moved = if a.id() == first { with_id(s.model.get(&second).unwrap(), first) } else { a.clone() };
+            model.insert_stored(moved).unwrap();
+        }
+        s.model = model;
+        let before = (s.model.clone(), s.reports.len());
+        assert_eq!(run(command, &mut s, &mut ids, Some(last)).err().unwrap(), "hierarchy_too_deep", "{command:?}");
+        assert_eq!((s.model, s.reports.len()), before);
     }
 }
