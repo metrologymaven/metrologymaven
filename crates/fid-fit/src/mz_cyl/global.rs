@@ -65,9 +65,9 @@ use crate::vor;
 pub const MAX_DEPTH: u32 = 44;
 /// Most caps tested in one fit.
 pub const MAX_CAPS: u32 = 1 << 17;
-/// Caps after which a bound that is good enough ends the search. Where points are symmetric, the last
-/// fraction up to the target takes many times as long as the rest.
-const ENOUGH_CAPS: u32 = 1 << 12;
+/// Caps after which a bound that is good, and one that is good enough, ends the search. Where points
+/// are symmetric, the last fraction up to the target takes many times as long as the rest.
+const ENOUGH_CAPS: [u32; 2] = [1 << 12, 1 << 14];
 /// Most passes over all points.
 pub const MAX_PASSES: u32 = 1 << 11;
 /// Most times `S` grows at one cap.
@@ -94,8 +94,8 @@ struct Limits {
     caps: u32,
     passes: u32,
     work: u64,
-    /// Caps after which a bound that will do ends the search.
-    enough_caps: u32,
+    /// Caps after which each of the bounds that will do ends the search.
+    enough_caps: [u32; 2],
 }
 
 const LIMITS: Limits =
@@ -466,15 +466,15 @@ impl Check {
 
     /// Looks for a cylinder of all points `q` (`[x, y, z, ..]`, the same in every call) with a zone
     /// narrower than `target`, or than the lowest target of the calls before, with the points `first`
-    /// to start from and the subsets of [`slabs`]. A lower bound of `enough` will do where more takes
-    /// long. Every cap not ruled out stays for the next call.
+    /// to start from and the subsets of [`slabs`]. A lower bound of `enough`, the second one later,
+    /// will do where more takes long. Every cap not ruled out stays for the next call.
     pub(crate) fn run(
         &mut self,
         q: &[f64],
         first: &[u32],
         slabs: &[Slab],
         target: f64,
-        enough: f64,
+        enough: [f64; 2],
     ) -> Result<Search, FitError> {
         self.target = total_min(self.target, target)?;
         let target = self.target;
@@ -487,7 +487,8 @@ impl Check {
             out.lower = total_min(target, total_min(self.left, key)?)?;
             self.caps = self.caps.saturating_add(1);
             self.depth = self.depth.max(depth);
-            let will_do = self.caps > self.limits.enough_caps && out.lower >= enough;
+            let will_do =
+                self.limits.enough_caps.iter().zip(enough).any(|(caps, e)| self.caps > *caps && out.lower >= e);
             if will_do || self.caps > self.limits.caps || self.work > self.limits.work {
                 self.push(key, t, depth);
                 return Ok(out);
@@ -562,9 +563,12 @@ mod tests {
 
     use super::*;
 
+    /// No bound below the target will do.
+    const NEVER: [f64; 2] = [f64::INFINITY; 2];
+
     fn search(q: &[f64], first: &[u32], target: f64, limits: Limits) -> (Check, Search) {
         let mut check = Check::with(limits).unwrap();
-        let found = check.run(q, first, &[], target, f64::INFINITY).unwrap();
+        let found = check.run(q, first, &[], target, NEVER).unwrap();
         (check, found)
     }
 
@@ -795,9 +799,13 @@ mod tests {
             assert!(found.better.is_none() && found.lower < 0.035, "{limits:?} {found:?}");
         }
         // A bound that will do ends it early, and is the one given.
-        let mut check = Check::with(Limits { enough_caps: 20, ..LIMITS }).unwrap();
-        let found = check.run(&q, &first, &[], 0.035, 0.01).unwrap();
+        let mut check = Check::with(Limits { enough_caps: [20, u32::MAX], ..LIMITS }).unwrap();
+        let found = check.run(&q, &first, &[], 0.035, [0.01, 0.0]).unwrap();
         assert!(check.caps > 20 && (0.01..0.0349).contains(&found.lower), "{found:?}");
+        // After more caps a lower one will do.
+        let mut later = Check::with(Limits { enough_caps: [20, 30], ..LIMITS }).unwrap();
+        let found = later.run(&q, &first, &[], 0.035, [0.034, 1e-3]).unwrap();
+        assert!(later.caps > 30 && (1e-3..0.034).contains(&found.lower), "{found:?}");
         let (full, found) = search(&q, &first, 0.035, LIMITS);
         assert!(found.lower == 0.035 && full.caps > check.caps, "{found:?}");
     }
@@ -815,10 +823,22 @@ mod tests {
         for limits in [Limits { caps: 3, ..LIMITS }, Limits { passes: 0, ..LIMITS }, Limits { work: 0, ..LIMITS }] {
             let mut check = Check::with(limits).unwrap();
             for _ in 0..100 {
-                let found = check.run(&q, &all, &[], 0.9, f64::INFINITY).unwrap();
+                let found = check.run(&q, &all, &[], 0.9, NEVER).unwrap();
                 assert!(found.better.is_some() || found.lower <= width, "{width:e} {found:?}");
             }
         }
+    }
+
+    /// Nor are the directions that an earlier call gave up at the deepest level.
+    #[test]
+    fn caps_given_up_count_in_the_next_call() {
+        let q = points(&mut Rng(3), 3);
+        let all: Vec<u32> = (0..q.len() as u32 / 3).collect();
+        let mut check = Check::with(Limits { depth: 2, ..LIMITS }).unwrap();
+        let found = check.run(&q, &all, &[], 1e-3, NEVER).unwrap();
+        assert!(found.better.is_none() && found.lower < 1e-3 && check.heap.is_empty(), "{found:?}");
+        // No cap is left to search, and the next call has still proven no more.
+        assert_eq!(check.run(&q, &all, &[], 1e-3, NEVER).unwrap().lower, found.lower);
     }
 
     /// The zone of two rings far apart grows by the whole of the bound's allowance where the direction
@@ -850,7 +870,7 @@ mod tests {
             let mut check = Check::with(LIMITS).unwrap();
             let mut target = 0.5;
             let lower = loop {
-                let found = check.run(&q, &all, &[], target, f64::INFINITY).unwrap();
+                let found = check.run(&q, &all, &[], target, NEVER).unwrap();
                 let Some((p, d)) = found.better else { break found.lower };
                 found_some += 1;
                 let (e1, e2) = init::basis(d).unwrap();
@@ -861,7 +881,7 @@ mod tests {
             };
             assert_eq!(lower, target);
             // A higher target proves no more than the lowest before.
-            assert_eq!(check.run(&q, &all, &[], 2.0 * target, f64::INFINITY).unwrap().lower, target);
+            assert_eq!(check.run(&q, &all, &[], 2.0 * target, NEVER).unwrap().lower, target);
             let (once, found) = search(&q, &all, target, LIMITS);
             assert!(found.better.is_none() && found.lower == target, "{found:?}");
             resumed += check.caps;

@@ -13,7 +13,7 @@ failure_modes = [
   "Angular coverage below thresholds.min_coverage: InsufficientCoverage.",
   "Points that reach along the axis less than 0.01 of the radius: IllConditionedMeasure, measure aspect.",
   "The least-squares cylinder cannot be fitted: its error.",
-  "The search ends at its limit with the width not proven to within 1 %: local_optimum_only, and the Fit trait refuses the fit (flagged_fit). This happens for points that are no cylinder (a ball, some boxes), for some narrow sectors with few points or rings, and for a few parts measured in few rings. It can take some ten seconds.",
+  "The search ends at its limit with the width not proven to within 1 %: local_optimum_only, and the Fit trait refuses the fit (flagged_fit). This happens for points that are no cylinder (a ball, some boxes), for some narrow sectors with few points or rings, and for a few parts measured in few rings. It can take tens of seconds, and so can even rings with one dent or bump, whose fit is then not marked.",
   "A part that two parallel planes hold more closely than any cylinder found: local_optimum_only.",
   "The local solver fails: SeqFailed.",
 ]

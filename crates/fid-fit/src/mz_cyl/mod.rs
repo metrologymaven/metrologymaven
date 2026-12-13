@@ -22,8 +22,9 @@
 //!    [`GLOBAL_REL_TOL`] of the width plus [`GLOBAL_ABS_TOL`] of the size of the part. Where it
 //!    finds one, step 3 starts again from that axis, and after forty times the axis is
 //!    taken as it is. Otherwise it gives a width that no cylinder can go below, even when its limits
-//!    stop it early. It also stops early where a bound within half of [`MAX_GAP`] took long. The least width lies between that bound and
-//!    the width of the fit. Where they differ by more than [`MAX_GAP`] of the width, the fit is
+//!    stop it early. It also stops early where a bound within half of [`MAX_GAP`] took long, or
+//!    one within [`MAX_GAP`] took longer. The least width lies between that bound and the width of
+//!    the fit. Where they differ by more than [`MAX_GAP`] of the width, the fit is
 //!    marked `local_optimum_only`, and the [`Fit`] trait refuses it ([`FitError::FlaggedFit`]).
 //!
 //! # Determinism
@@ -68,8 +69,8 @@ pub const GLOBAL_ABS_TOL: f64 = 1e-12;
 /// Largest distance between the width and its lower bound, as a fraction of the width, of a fit
 /// that is not marked \[unverified\]. Form deviations are rarely measured to better than this.
 pub const MAX_GAP: f64 = 0.01;
-/// A bound this close to the width ends a search that takes long.
-const ENOUGH_GAP: f64 = 0.5 * MAX_GAP;
+/// A bound this close to the width ends a search that takes long, and one that takes longer.
+const ENOUGH_GAP: [f64; 2] = [0.5 * MAX_GAP, MAX_GAP];
 /// Most distance of a point outside the zone, metres.
 pub const SIDE_TOL: f64 = 1e-11;
 /// Most times the fit starts again from a better axis.
@@ -528,7 +529,7 @@ fn fit_within(
         };
         let (angle, along) = fitted.places(q)?;
         let slabs = slabs(q, &angle, &along, fitted.lo)?;
-        let found = check.run(q, &first, &slabs, target, width * (1.0 - ENOUGH_GAP))?;
+        let found = check.run(q, &first, &slabs, target, ENOUGH_GAP.map(|gap| width * (1.0 - gap)))?;
         if let Some((p, d)) = found.better {
             let better = Axis::new(q, p, d)?;
             if restarts < max_restarts {
@@ -618,7 +619,10 @@ mod tests {
         };
         let params = FitParams::new(Method::MinimumZone);
         let mut seen = 0;
-        while seen < 2 {
+        for _ in 0..500 {
+            if seen == 2 {
+                return;
+            }
             let mut p = Vec::new();
             for _ in 0..12 {
                 let (t, r) = (core::f64::consts::TAU * next(), 1.0 + 0.2 * (next() - 0.5));
@@ -642,6 +646,7 @@ mod tests {
             assert!(m.width < width && m.critical_points.is_empty() && m.certificate.is_none());
             seen += 1;
         }
+        panic!("no set where the search ends with a better axis: {seen}");
     }
 
     /// A square tube, on which the solver ends at a local minimum: the better axis that the search finds

@@ -337,8 +337,8 @@ fn global_check_alone_finds_the_zone() {
 }
 
 /// Shafts 30 and 100 times as long as wide, and a narrow sector of one. Seen across, all points have
-/// a zone of one diameter, and no search could prove one there with them: short slabs do (review of
-/// #781).
+/// a zone of one diameter, which proves nothing there. Short slabs do, and in few directions: without
+/// them these take 8,000 to 126,000 (reviews of #781).
 #[test]
 fn long_parts_are_proven() {
     for (half, turn, n) in [(0.6, 6.3, 60), (2.0, 6.3, 60), (0.2, 1.0, 80)] {
@@ -351,6 +351,7 @@ fn long_parts_are_proven() {
         let m = fit(&p).unwrap();
         consistent("long", &p, &m);
         assert!(!m.local_optimum_only, "{half}: {:e} {:e} {:?}", m.width, m.lower_bound, m.global);
+        assert!(m.global.unwrap().caps < 6000, "{half}: {:?}", m.global);
     }
 }
 
