@@ -621,7 +621,7 @@ mod tests {
         let mut seen = 0;
         for _ in 0..500 {
             if seen == 2 {
-                return;
+                break;
             }
             let mut p = Vec::new();
             for _ in 0..12 {
@@ -646,7 +646,7 @@ mod tests {
             assert!(m.width < width && m.critical_points.is_empty() && m.certificate.is_none());
             seen += 1;
         }
-        panic!("no set where the search ends with a better axis: {seen}");
+        assert_eq!(seen, 2, "sets where the search ends with a better axis");
     }
 
     /// A square tube, on which the solver ends at a local minimum: the better axis that the search finds
