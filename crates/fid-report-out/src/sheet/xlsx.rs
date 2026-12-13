@@ -25,10 +25,14 @@ pub const MAX_ROWS: usize = 1_048_576;
 pub const MAX_COLUMNS: usize = 16_384;
 /// Most UTF-16 units of a cell's text.
 pub const MAX_TEXT: usize = 32_767;
+/// Most tables of a workbook: its archive has six more parts, and 65,535 entries stand for another format.
+pub const MAX_TABLES: usize = 65_528;
 /// Most digits that a spreadsheet keeps of a number.
 const MAX_DIGITS: usize = 15;
 /// Most decimals of a number cell.
 const MAX_DECIMALS: usize = 20;
+/// Widest column that the format allows.
+const MAX_WIDTH: usize = 255;
 /// Widest column made for a text, in characters. Longer texts are cut off on the screen only.
 const MAX_TEXT_WIDTH: usize = 60;
 
@@ -61,6 +65,9 @@ pub fn workbook(report: &ResolvedReport, si: bool) -> Result<Vec<u8>, SheetExpor
 
 /// The workbook of `tables` and the metadata record `meta`.
 pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> {
+    if tables.len() > MAX_TABLES {
+        return Err(SheetError::UnsupportedBlock { block: None, reason: "too many tables" });
+    }
     let decimals: BTreeSet<usize> = tables
         .iter()
         .flat_map(|t| t.rows.iter().flatten())
@@ -122,15 +129,16 @@ fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str>
         let _ = write!(rows, "<row r=\"{r}\">");
         for ((column, width), cell) in columns.iter().zip(&mut widths).zip(cells) {
             let shown = match cell {
-                Cell::Number { canonical, decimals: d } => {
-                    match decimals.binary_search(d) {
-                        Ok(i) if is_kept(canonical, *d) => {
-                            let _ = write!(rows, "<c r=\"{column}{r}\" s=\"{}\"><v>{canonical}</v></c>", i + 2);
-                        }
-                        _ => text_cell(&mut rows, column, r, 0, canonical)?,
+                Cell::Number { canonical, decimals: d } => match decimals.binary_search(d) {
+                    Ok(i) if is_kept(canonical, *d) => {
+                        let _ = write!(rows, "<c r=\"{column}{r}\" s=\"{}\"><v>{canonical}</v></c>", i + 2);
+                        canonical.len()
                     }
-                    canonical.len()
-                }
+                    _ => {
+                        text_cell(&mut rows, column, r, 0, canonical)?;
+                        widest(canonical)
+                    }
+                },
                 Cell::Text(text) => {
                     text_cell(&mut rows, column, r, 0, text.safe())?;
                     widest(text.safe())
@@ -146,7 +154,11 @@ fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str>
     }
     let mut columns = String::new();
     for (n, width) in (1_usize..).zip(&widths) {
-        let _ = write!(columns, "<col min=\"{n}\" max=\"{n}\" width=\"{}\" customWidth=\"1\"/>", width + 3);
+        let _ = write!(
+            columns,
+            "<col min=\"{n}\" max=\"{n}\" width=\"{}\" customWidth=\"1\"/>",
+            (width + 3).min(MAX_WIDTH)
+        );
     }
     Ok(format!("{XML}<worksheet xmlns=\"{MAIN}\"><cols>{columns}</cols><sheetData>{rows}</sheetData></worksheet>"))
 }
@@ -154,7 +166,7 @@ fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str>
 /// The sheet with the metadata record as one text.
 fn meta_sheet(meta: &str) -> Result<String, &'static str> {
     let mut cell = String::new();
-    text_cell(&mut cell, "A", 1, 0, meta)?;
+    text_cell(&mut cell, "A", 1, 0, meta).map_err(|_| "a metadata record that is too long")?;
     Ok(format!("{XML}<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\">{cell}</row></sheetData></worksheet>"))
 }
 
@@ -174,7 +186,8 @@ fn text_cell(out: &mut String, column: &str, row: usize, style: usize, text: &st
 }
 
 /// `text` for XML. Characters that XML cannot hold, or would change, are written as `_x000D_`, as the
-/// format has it, and a text that looks like that gets its first character written so.
+/// format has it, and the `_` of a text that would look like that, as it is or with what follows it, is
+/// written so too.
 fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (i, c) in text.char_indices() {
@@ -182,9 +195,8 @@ fn escaped(text: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '_' if is_escape(text.as_bytes().get(i..i + 7)) => out.push_str("_x005F_"),
-            '\t' | '\n' => out.push(c),
-            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+            '_' if is_escape(&text[i..]) => out.push_str("_x005F_"),
+            c if is_escaped(c) => {
                 let _ = write!(out, "_x{:04X}_", u32::from(c));
             }
             c => out.push(c),
@@ -193,8 +205,15 @@ fn escaped(text: &str) -> String {
     out
 }
 
-fn is_escape(bytes: Option<&[u8]>) -> bool {
-    matches!(bytes, Some([b'_', b'x', hex @ .., b'_']) if hex.iter().all(u8::is_ascii_hexdigit))
+fn is_escaped(c: char) -> bool {
+    matches!(c, '\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
+/// Whether `text` starts with `_x000D_`, or with `_x000D` and a character whose own escape starts with `_`.
+fn is_escape(text: &str) -> bool {
+    let Some((head, tail)) = text.split_at_checked(6) else { return false };
+    let hex = head.strip_prefix("_x").is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+    hex && tail.starts_with(|c| c == '_' || is_escaped(c))
 }
 
 /// `A` for 0, `Z` for 25, `AA` for 26.

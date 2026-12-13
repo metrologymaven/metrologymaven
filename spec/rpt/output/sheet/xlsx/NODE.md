@@ -39,7 +39,7 @@ Writes a resolved report's table blocks as an Office Open XML spreadsheet (ISO/I
 - **REQ-RPT.OUTPUT.SHEET.XLSX-002** Each numeric cell shall store the canonical decimal string as its value and use a number format with exactly the cell's decimals, so a spreadsheet application shows the same digits as the PDF.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-003** Exporting the same resolved report twice with the same exporter version shall give byte-identical files: ZIP entries in a fixed order and not compressed, every entry timestamp 1980-01-01 00:00, no extra fields, and no creation time or author in document properties.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-004** The command shall be side-effect class W1 with `fs_effect: write_root`, write through the export sink and journal one event with the receipt.
-- **REQ-RPT.OUTPUT.SHEET.XLSX-005** If a table exceeds 1 048 576 rows (the header included) or 16 384 columns, or a text exceeds 32 767 UTF-16 units [unverified format limits], then the export shall fail with error `report.unsupported_block` naming the block and write nothing.
+- **REQ-RPT.OUTPUT.SHEET.XLSX-005** If a table exceeds 1 048 576 rows (the header included) or 16 384 columns, or a text exceeds 32 767 UTF-16 units [unverified format limits], or the report has more than 65 528 tables, then the export shall fail with error `report.unsupported_block` naming the block and write nothing.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-006** If a spreadsheet application would not show a number as it is, because it has more than 15 significant digits, more than 15 digits before its point, more than 20 decimals, or a minus sign on a zero, then the exporter shall write its digits as a text.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-007** Every column shall be wider than its longest number, so that no application shows `###` in place of digits.
 - **REQ-RPT.OUTPUT.SHEET.XLSX-008** If the file name does not end with `.xlsx`, then the export shall fail with error `report.export_name_invalid`.
@@ -56,7 +56,7 @@ Writes a resolved report's table blocks as an Office Open XML spreadsheet (ISO/I
 
 - **Registry command:** `report.export_spreadsheet@1(resolved: Sha256 | ReportId, root: ExportRootHandle, name: ExportName, overwrite: bool, dry_run: bool, units: AuthoredOrSi) -> ExportResult` (W1, `write_root`).
 - **Functions:** `workbook` (bytes), `check` (dry run), `prepare` -> `PreparedXlsx` with `receipt`, `event` and `place`, in the same two steps as the CSV export.
-- **Algorithm:** build parts as XML strings (fixed attribute order, inline strings to avoid a shared-string order dependency) -> ZIP with fixed entry order and timestamps -> sink. Characters that XML cannot hold or would change are written as `_x000D_`, as the format has it.
+- **Algorithm:** build parts as XML strings (fixed attribute order, inline strings to avoid a shared-string order dependency) -> ZIP with fixed entry order and timestamps -> sink. Characters that XML cannot hold or would change are written as `_x000D_`, as the format has it, and a `_` that would start such a sequence in the file as `_x005F_`.
 - **Errors:** `report.unsupported_block`, `report.units_mismatch`, sink errors.
 - **Determinism:** D0.
 - **Performance budget:** 100 000 cells in under 1 s [unverified: 1.5 s in a debug build].
@@ -64,7 +64,7 @@ Writes a resolved report's table blocks as an Office Open XML spreadsheet (ISO/I
 
 ## Test fixtures
 
-Golden resolved reports and the golden workbook `bracket.xlsx` under `fixtures/rpt/output/sheet/`; CC-BY-4.0. The workbook is what this exporter wrote. `check_xlsx.py` reads it with the ZIP and XML readers of the Python standard library and compares every cell, number format and column width with the tables that `make_csv_fixtures.py` builds without the Rust code.
+Golden resolved reports and the golden workbook `bracket.xlsx` under `fixtures/rpt/output/sheet/`; CC-BY-4.0. The workbook is what this exporter wrote. `check_xlsx.py` reads it with the ZIP and XML readers of the Python standard library and checks the types, relations, order and counts of its parts, and compares every cell, number format and column width with the tables that `make_csv_fixtures.py` builds without the Rust code.
 
 ## Partial build (not marked built)
 
@@ -73,6 +73,7 @@ The workbook, the dry run, the two steps of the write and the event are built. O
 - The command `report.export_spreadsheet@1` is not in the registry, so nothing journals the event yet and the CLI and MCP do not offer the export. Fetching the resolved report by digest or report ID belongs to it.
 - AC-3, the comparison with the PDF, waits for `RPT.OUTPUT.PDF.WRITE`.
 - The file has been read with the Python standard library and, by hand, with openpyxl 3.1.5. It has not been opened in Excel, LibreOffice or another spreadsheet application. What they show for a number follows from the format's rules, not from a test.
+- AC-5 has been run on x86-64 only. No CI job builds this crate for wasm32, because the store under it has SQLite.
 - The performance budget has not been measured in a release build.
 
 ## Build prompt

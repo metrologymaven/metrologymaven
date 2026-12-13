@@ -5,7 +5,9 @@ use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_report::bind::ResolvedReport;
 use fid_report_out::sheet::cell::{Cell, HeaderCell, SafeText, SheetTable};
-use fid_report_out::sheet::xlsx::{check, prepare, render, workbook, XlsxRequest, MAX_COLUMNS, MAX_ROWS, MAX_TEXT};
+use fid_report_out::sheet::xlsx::{
+    check, prepare, render, workbook, XlsxRequest, MAX_COLUMNS, MAX_ROWS, MAX_TABLES, MAX_TEXT,
+};
 use fid_report_out::ExportSink;
 use std::collections::BTreeSet;
 use std::fs;
@@ -140,7 +142,17 @@ fn ac2_texts_are_never_formulas() {
 /// REQ-002: a number is a number where the program shows all its digits, and a text elsewhere.
 #[test]
 fn numbers_show_the_digits_they_have() {
-    let kept = ["0", "12", "-0.5", "0.000", "1.2300", "123456789012345", "0.00123456789012345", "-100000.000000000000"];
+    let kept = [
+        "0",
+        "12",
+        "-0.5",
+        "0.000",
+        "1.2300",
+        "123456789012345",
+        "0.00123456789012345",
+        "-100000.000000000000",
+        "0.00000000000000000001",
+    ];
     let other = [
         "1234567890.1234567",
         "1234567890123456",
@@ -159,6 +171,11 @@ fn numbers_show_the_digits_they_have() {
         let text = format!("s=\"0\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{canonical}</t>");
         assert!(row.contains(&text), "{row}");
     }
+    // A number that is a text makes no format, and no column that the format does not allow.
+    let long = format!("0.{}", "1".repeat(300));
+    let book = render(&[table(1, vec![vec![number(&long)]])], "{}").unwrap();
+    assert!(!part(&book, "xl/styles.xml").contains("numFmts"));
+    assert!(part(&book, "xl/worksheets/sheet1.xml").contains("width=\"63\""));
     // One format for each number of decimals, and columns that are wide enough.
     let cells = ["1.25", "7", "0.50", "-12345678901.1250"].map(number).to_vec();
     let mut two = cells.clone();
@@ -185,12 +202,46 @@ fn texts_come_back_as_they_were() {
         (" two\nlines\t", " two\nlines\t"),
         ("cr\r\n", "cr_x000D_\n"),
         ("\u{1}\u{ffff}", "_x0001__xFFFF_"),
+        ("\0\u{8}\u{b}\u{1f}\u{fffe}\u{7f}", "_x0000__x0008__x000B__x001F__xFFFE_\u{7f}"),
+        // The `_` of the next character's escape must not end one that the text has begun.
+        ("_x000D\u{1}", "_x005F_x000D_x0001_"),
+        ("_x003D\r_x003D", "_x005F_x003D_x000D__x003D"),
+        ("_x003Dé _x003D\n", "_x003Dé _x003D\n"),
         ("_x000D_ _x00e4_", "_x005F_x000D_ _x005F_x00e4_"),
         ("_x_ _x12345_ _x00G0_ _x0", "_x_ _x12345_ _x00G0_ _x0"),
         ("_x00µ_", "_x00µ_"),
     ] {
         let row = rows(&table(1, vec![vec![Cell::Text(SafeText::new(text))]])).swap_remove(1);
         assert!(row.contains(&format!("<t xml:space=\"preserve\">{xml}</t>")), "{text:?}: {row}");
+    }
+}
+
+/// Every text of five of these pieces is read as it was written. The reader turns each `_x000D_` into its
+/// character, from left to right.
+#[test]
+fn no_text_reads_as_another_one() {
+    let pieces = ["_", "x", "_x", "003D", "_x003D", "\u{1}", "\r", "é"];
+    let mut cells = Vec::new();
+    for mut n in 0..8_usize.pow(5) {
+        let mut text = String::from("a");
+        for _ in 0..5 {
+            text += pieces[n % 8];
+            n /= 8;
+        }
+        cells.push(vec![Cell::Text(SafeText::new(&text))]);
+    }
+    let table = table(1, cells);
+    for (row, cells) in rows(&table)[1..].iter().zip(&table.rows) {
+        let mut rest = row.split_once("\"preserve\">").unwrap().1.split_once("</t>").unwrap().0;
+        let mut read = String::new();
+        while let Some(c) = rest.chars().next() {
+            let code = rest.strip_prefix("_x").and_then(|r| r.split_at_checked(4)).filter(|(_, r)| r.starts_with('_'));
+            let code = code.and_then(|(hex, _)| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32);
+            read.push(code.unwrap_or(c));
+            rest = &rest[if code.is_some() { 7 } else { c.len_utf8() }..];
+        }
+        let Cell::Text(text) = &cells[0] else { panic!() };
+        assert_eq!(read, text.safe(), "{row}");
     }
 }
 
@@ -212,7 +263,10 @@ fn ac4_a_table_over_a_limit_is_refused() {
     assert_eq!(rows(&table(1, text(MAX_TEXT / 2))).len(), 2);
     let long = "report.unsupported_block{block-7: a text that is too long}";
     assert_eq!(refused(table(1, text(MAX_TEXT / 2 + 1))), long);
-    assert!(render(&[table(1, Vec::new())], &"x".repeat(MAX_TEXT + 1)).is_err());
+    let record = render(&[table(1, Vec::new())], &"x".repeat(MAX_TEXT + 1)).unwrap_err().to_string();
+    assert_eq!(record, "report.unsupported_block{a metadata record that is too long}");
+    let many = render(&vec![table(1, Vec::new()); MAX_TABLES + 1], "{}").unwrap_err().to_string();
+    assert_eq!(many, "report.unsupported_block{too many tables}");
 }
 
 #[test]
@@ -226,6 +280,7 @@ fn refusals_have_the_code_of_the_step() {
         (XlsxRequest { si: true, ..ok }, "report.units_mismatch"),
         (XlsxRequest { report: &no_table, ..ok }, "report.unsupported_block"),
         (XlsxRequest { name: "bracket.csv", ..ok }, "report.export_name_invalid"),
+        (XlsxRequest { name: "bracket.xlsx.csv", ..ok }, "report.export_name_invalid"),
         (XlsxRequest { name: "../x.xlsx", ..ok }, "report.export_name_invalid"),
         (XlsxRequest { root: "C:/", ..ok }, "raw_path_forbidden"),
         (XlsxRequest { root: "root://other", ..ok }, "root_not_found"),
