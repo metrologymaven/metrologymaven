@@ -6,8 +6,9 @@ use crate::element::{
     id_value, obj, parse_id, Alignment, AlignmentStatus, ElementRef, ParamSet, ParentRef, PrincipalKind, Provenance,
 };
 use crate::error::AlignError;
-use crate::model::{AlignmentModel, MAX_ALIGNMENTS};
+use crate::model::AlignmentModel;
 use crate::residuals::ResidualStore;
+use crate::store::{ensure_room, store_new, usable_parent};
 use fid_align_solve::rps321::{
     solve_321_elements, solve_321_three_points, Rps321Error, Rps321Solution, Rps321Tolerances, RpsElement, SignedAxis,
     RPS321_ALGORITHM_ID,
@@ -78,7 +79,6 @@ pub struct Run321Params {
     pub mode: Run321Mode,
     pub primary_axis: SignedAxis,
     pub secondary_axis: SignedAxis,
-    pub tolerances: Rps321Tolerances,
     pub parent: Option<Uuid>,
     pub principal: String,
     pub principal_kind: PrincipalKind,
@@ -281,7 +281,8 @@ impl Run321Commit {
     }
 }
 
-/// Executes `align.run_321@1` atomically. Errors mutate nothing and draw no UUID.
+/// Executes `align.run_321@1` atomically. An error stores nothing. Everything but a collision of
+/// the new ID is refused before that ID is drawn.
 pub fn run_321(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -290,12 +291,15 @@ pub fn run_321(
     ids: &mut IdService<'_>,
     params: &Run321Params,
 ) -> Result<Run321Commit, Run321Error> {
+    ensure_room(model, reports)?;
     let prep = prepare(model, edges, elements, params)?;
     let id = ids.new_v7().map_err(|e| Run321Error::Align(AlignError::Id(e)))?;
-    commit_prepared(model, edges, reports, id, params, prep)
+    let commit = build_commit(model, edges, id, params, prep)?;
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &commit.solution.report)?;
+    Ok(commit)
 }
 
-/// Replays a committed `Run321Event` in exact mode (`AC-6`).
+/// Replays a committed `Run321Event` in exact mode (`AC-6`). A divergent event stores nothing.
 pub fn replay_321(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -308,18 +312,17 @@ pub fn replay_321(
         mode: recorded.mode.clone(),
         primary_axis: recorded.primary_axis,
         secondary_axis: recorded.secondary_axis,
-        tolerances: Rps321Tolerances::default(),
         parent: recorded.parent,
         principal: recorded.principal.clone(),
         principal_kind: recorded.principal_kind,
     };
     let prep = prepare(model, edges, elements, &params)?;
-    let committed = commit_prepared(model, edges, reports, recorded.id, &params, prep)?;
-    let rebuilt = committed.event.to_canonical_bytes()?;
-    if rebuilt != raw_event || committed.alignment.digest() != recorded.alignment_digest {
+    let commit = build_commit(model, edges, recorded.id, &params, prep)?;
+    if commit.event.to_canonical_bytes()? != raw_event {
         return Err(Run321Error::BadParams("replay_divergent"));
     }
-    Ok(committed)
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &commit.solution.report)?;
+    Ok(commit)
 }
 
 struct Prepared {
@@ -334,42 +337,27 @@ fn prepare(
     elements: &Rps321Elements,
     params: &Run321Params,
 ) -> Result<Prepared, Run321Error> {
-    if model.len() >= MAX_ALIGNMENTS {
-        return Err(Run321Error::Align(AlignError::InputLimit("alignments")));
-    }
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
-    let parent_ref = match params.parent {
-        None => None,
-        Some(pid) => {
-            let p = model.get(&pid).ok_or(Run321Error::Align(AlignError::NotFound(pid)))?;
-            if !edges.contains(&pid) {
-                return Err(Run321Error::Align(AlignError::NotFound(pid)));
-            }
-            if p.status() != AlignmentStatus::Ok {
-                return Err(Run321Error::Align(AlignError::ParentUnusable(pid)));
-            }
-            Some(ParentRef { id: pid, digest: p.digest() })
-        }
-    };
+    let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
 
     let solution = match &params.mode {
         Run321Mode::Elements { primary, secondary, tertiary } => {
             let e1 = elements.get(primary).ok_or_else(|| Run321Error::ElementMissing(primary.clone()))?;
             let e2 = elements.get(secondary).ok_or_else(|| Run321Error::ElementMissing(secondary.clone()))?;
             let e3 = elements.get(tertiary).ok_or_else(|| Run321Error::ElementMissing(tertiary.clone()))?;
-            solve_321_elements(e1, e2, e3, params.primary_axis, params.secondary_axis, params.tolerances)?
+            solve_321_elements(e1, e2, e3, params.primary_axis, params.secondary_axis, Rps321Tolerances::default())?
         }
         Run321Mode::ThreePoints { points } => {
-            solve_321_three_points(*points, params.primary_axis, params.secondary_axis, params.tolerances)?
+            solve_321_three_points(*points, params.primary_axis, params.secondary_axis, Rps321Tolerances::default())?
         }
     };
     Ok(Prepared { provenance, parent_ref, solution })
 }
 
-fn commit_prepared(
-    model: &mut AlignmentModel,
-    edges: &mut EdgeIndex,
-    reports: &mut ResidualStore,
+/// Builds the alignment, its edges and its event; stores nothing.
+fn build_commit(
+    model: &AlignmentModel,
+    edges: &EdgeIndex,
     id: Uuid,
     params: &Run321Params,
     prep: Prepared,
@@ -401,10 +389,6 @@ fn commit_prepared(
         from.insert(p.id);
     }
     let set = EdgesSet::from_set(id, &from).map_err(Run321Error::Edge)?;
-    edges.apply(std::slice::from_ref(&set)).map_err(Run321Error::Edge)?;
-    reports.insert(report_id, prep.solution.report.clone())?;
-    model.insert_stored(alignment.clone())?;
-
     let event = Run321Event {
         id,
         parent: params.parent,
@@ -506,7 +490,6 @@ pub fn invoke_321_cli(
         mode,
         primary_axis,
         secondary_axis,
-        tolerances: Rps321Tolerances::default(),
         parent,
         principal: caller.0.to_owned(),
         principal_kind: caller.1,
@@ -647,15 +630,7 @@ fn parse_params_value(v: &CValue, principal: &str, principal_kind: PrincipalKind
         None => None,
         Some(s) => Some(parse_id(s).ok_or(Run321Error::BadParams("bad parent id"))?),
     };
-    Ok(Run321Params {
-        mode,
-        primary_axis,
-        secondary_axis,
-        tolerances: Rps321Tolerances::default(),
-        parent,
-        principal: principal.to_owned(),
-        principal_kind,
-    })
+    Ok(Run321Params { mode, primary_axis, secondary_axis, parent, principal: principal.to_owned(), principal_kind })
 }
 
 fn parse_cli_points3(s: &str) -> Result<[[f64; 3]; 3], Run321Error> {

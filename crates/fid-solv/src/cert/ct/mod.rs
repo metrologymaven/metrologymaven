@@ -83,7 +83,7 @@ mod wire;
 use fid_num::f::{total_max, total_min};
 use fid_types::Digest;
 
-use super::active::{fallback_combinations, propose_for_certify, Thresholds};
+use super::active::{fallback_combinations, propose_for_certify, LabelIndex, Thresholds};
 use super::kkt::{check_with_labels, dual_threshold, KktReport, KktScales, KktStatus, KktTolerances, Verdict};
 use super::recomp::interval::{next_down, next_up};
 use super::recomp::{recompute_set_checked, ActiveSetProblem, RecompConfig, Recomputed};
@@ -215,8 +215,8 @@ pub struct KktRecord {
     pub scales: KktScales,
 }
 
-/// A certificate (schema `fid.cert@1`). Made only by [`certify`] and [`Certificate::parse`];
-/// the only change after that is [`Certificate::set_local_optimum_only`].
+/// A certificate (schema `fid.cert@1`). Made only by [`certify`], [`certify_set`] and
+/// [`Certificate::parse`]; the only change after that is [`Certificate::set_local_optimum_only`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Certificate {
     kind: CertKind,
@@ -303,6 +303,38 @@ pub fn certify<P: ActiveSetProblem + ?Sized>(
     }
     let labels = problem.row_labels();
     certify_checked(problem, conic, solution, kind, cfg, &labels, data_scale)
+}
+
+/// Certifies `problem` at the point where the constraints `set` are active: steps 1 and 3 of the
+/// module docs for that one candidate, without a conic solution to extract it from. The checks
+/// are those of [`certify`]: every row of `problem` enters the primal condition, so a set found
+/// on a part of the rows is certified for all of them or not at all.
+///
+/// # Errors
+///
+/// Config, tolerance and data-scale errors, the recomputation's and the KKT check's own errors,
+/// and [`CertError::CertificateFailed`] with the report when a condition is not proven.
+pub fn certify_set<P: ActiveSetProblem + ?Sized>(
+    problem: &P,
+    set: &[RowLabel],
+    kind: CertKind,
+    cfg: &CertConfig,
+) -> Result<Certified, CertError> {
+    cfg.recomp.check()?;
+    cfg.kkt.check()?;
+    let data_scale = problem.data_scale()?;
+    if !(data_scale.is_finite() && data_scale > 0.0) {
+        return Err(CertError::InvalidInput { field: "data_scale" });
+    }
+    let labels = problem.row_labels();
+    let label_index = LabelIndex::build(&labels)?;
+    let rec = recompute_set_checked(problem, set, &cfg.recomp, &label_index)?;
+    let rep = check_with_labels(problem, &rec, &cfg.kkt, data_scale, &label_index)?;
+    if !passes(&rep) {
+        return Err(CertError::CertificateFailed { tried: 1, first_report: Some(Box::new(rep)), first_error: None });
+    }
+    let certificate = Certificate::build(kind, rec, rep, cfg, problem.is_linear())?;
+    Ok(Certified { certificate, tie_broken: false })
 }
 
 /// Crate-internal [`certify`] reusing `labels` and `data_scale` already fetched and validated by

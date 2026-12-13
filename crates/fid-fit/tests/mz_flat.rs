@@ -12,7 +12,7 @@ use fid_fit::contract::{
 };
 use fid_fit::mz_flat::{
     command_row_line2, command_row_plane, command_rows, encode, fit_mz_line2, fit_mz_plane, output_digest,
-    recompute_mz_line2_width, recompute_mz_plane_width, Line2Mz, PlaneMz,
+    recompute_mz_line2_width, recompute_mz_plane_width, Line2Mz, PlaneMz, PLANE_DIRECT_MAX,
 };
 use fid_kci::kci::{sha256, to_hex};
 use fid_kci::{check, parse_card, CardRegistry, InputArity};
@@ -460,4 +460,168 @@ fn tetrahedron_plane_is_flagged_local_optimum_only() {
     assert!(res.width <= altitude + 1e-12, "width {} above the face zone {altitude}", res.width);
     assert!(res.local_optimum_only, "no global argument holds for this cloud");
     assert!(res.certificate.as_ref().unwrap().flags().local_optimum_only);
+}
+
+// ------------------------------------------------------------------ large sets and small grids
+
+/// SplitMix64, for seeded test points.
+struct Rng(u64);
+
+impl Rng {
+    /// Uniform in `[-1, 1)`.
+    fn signed(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+    }
+}
+
+/// `n` points of a 0.2 m square plate whose minimum zone is `width`: three contacts on top, around
+/// one at the bottom, and everything else strictly between them.
+fn plate(n: usize, width: f64, seed: u64) -> Vec<f64> {
+    let mut rng = Rng(seed);
+    let mut xyz = Vec::with_capacity(3 * n);
+    for _ in 4..n {
+        xyz.extend_from_slice(&[0.1 * rng.signed(), 0.1 * rng.signed(), 0.49 * width * rng.signed()]);
+    }
+    for c in [[-0.08, -0.07, 0.5], [0.09, -0.06, 0.5], [0.0, 0.08, 0.5], [0.0, -0.01, -0.5]] {
+        xyz.extend_from_slice(&[c[0], c[1], c[2] * width]);
+    }
+    xyz
+}
+
+fn fit_plane(xyz: &[f64]) -> fid_fit::mz_flat::MzFlatResult {
+    fit_mz_plane(&PointsView::new(xyz, None).unwrap(), &FitParams::new(Method::MinimumZone), None).unwrap()
+}
+
+fn residual_range(residuals: &[f64]) -> f64 {
+    let (lo, hi) = residuals.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &r| (lo.min(r), hi.max(r)));
+    hi - lo
+}
+
+/// More points than the solver can take at once: the planted zone is found, proven global, and
+/// holds every point.
+#[test]
+fn planes_above_the_direct_limit_give_the_planted_zone() {
+    for (n, width, seed) in [(PLANE_DIRECT_MAX + 1, 1e-5, 1), (9_995, 1e-8, 2), (60_000, 5e-5, 3)] {
+        let xyz = plate(n, width, seed);
+        let res = fit_plane(&xyz);
+        assert!((res.width - width).abs() <= 1e-12, "{n}: {:e}", res.width);
+        assert!((residual_range(&res.residuals) - width).abs() <= 1e-12, "{n}");
+        assert!(!res.local_optimum_only, "{n}");
+        let mut contacts: Vec<usize> = res.critical_points.iter().map(|l| l.point as usize).collect();
+        contacts.sort_unstable();
+        assert_eq!(contacts, [n - 4, n - 3, n - 2, n - 1]);
+        // The width is that of the critical points, as for small sets (AC-3).
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let params = FitParams::new(Method::MinimumZone);
+        let again = recompute_mz_plane_width(&pts, &params, &res.critical_points).unwrap();
+        assert_eq!(again.to_bits(), res.width.to_bits());
+    }
+}
+
+/// Free-form noise, where nothing is planted: points inside the zone take the set over the limit
+/// and do not change its width.
+#[test]
+fn the_subset_and_the_direct_solve_agree() {
+    for seed in 10..16 {
+        let mut rng = Rng(seed);
+        let mut xyz = Vec::new();
+        for _ in 0..PLANE_DIRECT_MAX {
+            let (x, y) = (0.1 * rng.signed(), 0.06 * rng.signed());
+            xyz.extend_from_slice(&[x, y, 1e-5 * (rng.signed() + rng.signed()) + 2e-3 * x * y]);
+        }
+        let direct = fit_plane(&xyz);
+        for _ in 0..500 {
+            xyz.extend_from_slice(&[0.01 * rng.signed(), 0.01 * rng.signed(), 0.0]);
+        }
+        let grown = fit_plane(&xyz);
+        assert!((grown.width - direct.width).abs() <= 1e-15, "{seed}: {:e} {:e}", grown.width, direct.width);
+        assert_eq!(grown.local_optimum_only, direct.local_optimum_only);
+        assert_eq!(grown.critical_points, direct.critical_points);
+    }
+}
+
+/// Review of #776: a flat 10 x 10 grid with one point raised by 1 um was refused for 8 of the 100
+/// positions, because the solver stops on so many equal rows.
+#[test]
+fn a_flat_grid_with_one_raised_point_is_never_refused() {
+    let h = 1e-6;
+    for raised in 0..100 {
+        let mut xyz = Vec::new();
+        for i in 0..100 {
+            let z = if i == raised { h } else { 0.0 };
+            xyz.extend_from_slice(&[0.01 * f64::from(i % 10), 0.01 * f64::from(i / 10), z]);
+        }
+        let res = fit_plane(&xyz);
+        let inside = (1..9).contains(&(raised % 10)) && (1..9).contains(&(raised / 10));
+        // Off the edge, the flat points surround the raised one and no tilt helps.
+        assert!(
+            if inside { (res.width - h).abs() <= 1e-12 } else { res.width <= h + 1e-12 },
+            "{raised}: {:e}",
+            res.width
+        );
+        assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12, "{raised}");
+    }
+}
+
+/// Coordinates rounded to a resolution put thousands of points on the same levels.
+#[test]
+fn a_large_quantised_grid_is_fitted() {
+    let mut rng = Rng(77);
+    let mut xyz = Vec::new();
+    for i in 0..120_u32 {
+        for j in 0..120_u32 {
+            let z = 5e-7 * (1.5 * rng.signed()).round();
+            xyz.extend_from_slice(&[1e-3 * f64::from(i), 1e-3 * f64::from(j), z]);
+        }
+    }
+    let res = fit_plane(&xyz);
+    assert!((res.width - 1e-6).abs() <= 1e-12, "{:e}", res.width);
+    assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12);
+}
+
+/// A curved surface, whose zone is found only after several rounds of adding points: without
+/// them the set is refused (review of #778). The 3,000 points are given four times, which is more
+/// than the solver can take at once.
+#[test]
+fn points_outside_the_zone_are_added_until_it_holds_all() {
+    let xyz: Vec<f64> = (0..3000)
+        .flat_map(|i| {
+            let t = f64::from(i);
+            let x = 0.1 * (2.0 * (t * 0.618_033_988_749_894_9).fract() - 1.0);
+            let y = 0.1 * (2.0 * (t * 0.754_877_666_246_692_7).fract() - 1.0);
+            [x, y, -0.5 * (x + 0.2 * y) * (x + 0.2 * y)]
+        })
+        .collect::<Vec<_>>()
+        .repeat(4);
+    let res = fit_plane(&xyz);
+    assert!((res.width - 7.096_358_037e-3).abs() <= 1e-12, "{:e}", res.width);
+    assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12);
+    assert!(!res.local_optimum_only);
+}
+
+/// A dense oblique line and one point beside it, a third of the way along, which alone fixes the tilt across the line
+/// (review of #778).
+fn line_and_one_beside(n: u32, beside: f64) -> Vec<f64> {
+    (0..n)
+        .flat_map(|i| {
+            let k = f64::from((u64::from(i) * u64::from(i) * 1_299_709 + u64::from(i)).rem_euclid(10_007) as u32);
+            let x = -0.1 + 0.2 * f64::from(i) / f64::from(n - 1);
+            let h = k / 5003.0 - 1.0;
+            let (y, z) = if i == n / 3 { (beside, 0.0) } else { (0.0, 1e-6 * h * h * h) };
+            [0.96 * x - 0.28 * y, 0.28 * x + 0.96 * y, z]
+        })
+        .collect()
+}
+
+#[test]
+fn a_line_with_one_point_beside_it_is_fitted() {
+    for (n, beside, width) in [(3000, 5e-3, 1.998_202e-6), (20_000, 5e-3, 2e-6), (20_000, -5e-3, 2e-6)] {
+        let res = fit_plane(&line_and_one_beside(n, beside));
+        assert!((res.width - width).abs() <= 2e-9, "{n}: {:e}", res.width);
+        assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12, "{n}");
+    }
 }
