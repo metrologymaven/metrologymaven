@@ -254,3 +254,11 @@ fn degenerate_and_exact_sets() {
     bad[4][1] = f64::NAN;
     assert_eq!(code(&bad), "nan_input");
 }
+
+/// The canonical payload is pinned; CI runs this on every platform.
+#[test]
+fn the_payload_is_the_same_everywhere() {
+    const OUTPUT_PIN: &str = "sha256:9f8d992f11867f10f29017b613ea6a4cadaf431d0a435afdfd83dc14095b66a1";
+    let p = evaluate_cylindricity(&small().points, &mz(), &KrnFitProvider).unwrap();
+    assert_eq!(p.digest().unwrap().to_string(), OUTPUT_PIN);
+}
