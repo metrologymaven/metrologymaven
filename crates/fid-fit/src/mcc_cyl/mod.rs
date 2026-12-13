@@ -87,7 +87,7 @@
 //! D0 for a given seed: single thread, no FMA, no `f64::min`/`max`, every sum, dot product and
 //! norm through `fid_num::red`, the KNP-1 conic solver of `fid-solv`, no hash containers.
 
-mod global;
+pub(crate) mod global;
 mod problem;
 
 /// Rule 11's lower bound for three projected points (the smallest enclosing circle's radius,
