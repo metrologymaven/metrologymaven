@@ -31,6 +31,7 @@ enum Command {
 
 struct Outcome {
     id: Uuid,
+    report_id: Uuid,
     event: Vec<u8>,
     alignment_digest: String,
 }
@@ -59,6 +60,7 @@ fn run(command: Command, s: &mut Stores, ids: &mut IdService<'_>, parent: Option
             run_321(&mut s.model, &mut s.edges, &mut s.reports, &elements, ids, &params)
                 .map(|c| Outcome {
                     id: c.alignment.id(),
+                    report_id: c.alignment.report().id,
                     event: c.event.to_canonical_bytes().unwrap(),
                     alignment_digest: c.alignment.digest().as_str().to_owned(),
                 })
@@ -82,6 +84,7 @@ fn run(command: Command, s: &mut Stores, ids: &mut IdService<'_>, parent: Option
             set_matrix(&mut s.model, &mut s.edges, &mut s.reports, ids, &params)
                 .map(|c| Outcome {
                     id: c.alignment.id(),
+                    report_id: c.alignment.report().id,
                     event: c.event.to_canonical_bytes().unwrap(),
                     alignment_digest: c.alignment.digest().as_str().to_owned(),
                 })
@@ -102,11 +105,19 @@ fn replay(command: Command, s: &mut Stores, event: &[u8]) -> Result<Uuid, String
 }
 
 fn some_report() -> ResidualReport {
+    report_of(0.0)
+}
+
+fn another_report() -> ResidualReport {
+    report_of(1e-3)
+}
+
+fn report_of(residual_m: f64) -> ResidualReport {
     let mut b = ReportBuilder::new();
     let entry = Entry {
         reference: EntryRef { input: 0, item: 0 },
         kind: EntryKind::Feature,
-        residual_m: 0.0,
+        residual_m,
         vector_m: None,
         weight: None,
     };
@@ -153,6 +164,32 @@ fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
         // With room again, the same event replays.
         s.reports = ResidualStore::new();
         assert_eq!(replay(command, &mut s, &done.event).unwrap(), done.id);
+    }
+}
+
+/// A replay may find its report already held, as after loading the reports of a project. The same
+/// report is accepted, even when the store is full; another one under its ID is refused.
+#[test]
+fn a_replay_accepts_its_own_report_and_refuses_another_one() {
+    for command in [Command::Classic, Command::Matrix] {
+        let (mut src, existing) = (source(1), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let mut first = Stores::default();
+        let done = run(command, &mut first, &mut ids, None).unwrap();
+
+        let mut full = first.reports.clone();
+        for i in 0..MAX_ALIGNMENTS - 1 {
+            full.insert(Uuid::from_u128(i as u128 + 1), some_report()).unwrap();
+        }
+        assert_eq!(full.len(), MAX_ALIGNMENTS);
+        let mut s = Stores { reports: full, ..Stores::default() };
+        assert_eq!(replay(command, &mut s, &done.event).unwrap(), done.id, "{command:?}");
+
+        let mut other = ResidualStore::new();
+        other.insert(done.report_id, another_report()).unwrap();
+        let mut s = Stores { reports: other, ..Stores::default() };
+        assert!(replay(command, &mut s, &done.event).unwrap_err().starts_with("id_collision"), "{command:?}");
+        assert!(s.model.is_empty() && !s.edges.contains(&done.id) && s.reports.len() == 1);
     }
 }
 

@@ -29,7 +29,8 @@ pub(crate) fn usable_parent(model: &AlignmentModel, edges: &EdgeIndex, pid: Uuid
     Ok(ParentRef { id: pid, digest: parent.digest() })
 }
 
-/// Refuses a run before it starts if its alignment or its report would not fit.
+/// Refuses a new run before its ID is drawn if its alignment or its report would not fit. A replay
+/// does not ask this: its report may be held already, which [`store_new`] accepts.
 pub(crate) fn ensure_room(model: &AlignmentModel, reports: &ResidualStore) -> Result<(), AlignError> {
     if model.len() >= MAX_ALIGNMENTS {
         return Err(AlignError::InputLimit("alignments"));
@@ -50,7 +51,9 @@ pub(crate) fn store_new(
     report: &ResidualReport,
 ) -> Result<(), AlignError> {
     // Everything that can be refused is checked before the first change.
-    ensure_room(model, reports)?;
+    if model.len() >= MAX_ALIGNMENTS {
+        return Err(AlignError::InputLimit("alignments"));
+    }
     if model.get(&alignment.id()).is_some() {
         return Err(AlignError::IdCollision(alignment.id()));
     }

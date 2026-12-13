@@ -359,7 +359,8 @@ impl SetMatrixCommit {
 }
 
 /// Executes `align.set_matrix@1`, updating `model`, `edges`, and `reports` atomically.
-/// An error stores nothing, and no UUID is drawn for a refused run (`REQ-001`..`REQ-006`).
+/// An error stores nothing. Everything but a collision of the new ID is refused before that ID is
+/// drawn (`REQ-001`..`REQ-006`).
 pub fn set_matrix(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -367,7 +368,8 @@ pub fn set_matrix(
     ids: &mut IdService<'_>,
     params: &SetMatrixParams,
 ) -> Result<SetMatrixCommit, SetMatrixError> {
-    let prepared = prepare(model, edges, reports, params)?;
+    ensure_room(model, reports)?;
+    let prepared = prepare(model, edges, params)?;
     let id = ids.new_v7().map_err(|e| SetMatrixError::Align(AlignError::Id(e)))?;
     let (commit, report) = build_commit(model, edges, id, params, prepared)?;
     store_new(model, edges, reports, &commit.alignment, &commit.edges, &report)?;
@@ -391,7 +393,7 @@ pub fn replay_set_matrix(
         principal: recorded.principal.clone(),
         principal_kind: recorded.principal_kind,
     };
-    let prepared = prepare(model, edges, reports, &params)?;
+    let prepared = prepare(model, edges, &params)?;
     let (commit, report) = build_commit(model, edges, recorded.id, &params, prepared)?;
     if commit.event.to_canonical_bytes()? != raw_event {
         return Err(SetMatrixError::BadParams("replay_divergent"));
@@ -412,13 +414,7 @@ struct Prepared {
     solution: MatrixSolution,
 }
 
-fn prepare(
-    model: &AlignmentModel,
-    edges: &EdgeIndex,
-    reports: &ResidualStore,
-    params: &SetMatrixParams,
-) -> Result<Prepared, SetMatrixError> {
-    ensure_room(model, reports)?;
+fn prepare(model: &AlignmentModel, edges: &EdgeIndex, params: &SetMatrixParams) -> Result<Prepared, SetMatrixError> {
     if params.source.chars().count() > MAX_SOURCE_CHARS {
         return Err(SetMatrixError::BadParams("source label exceeds 256 chars"));
     }

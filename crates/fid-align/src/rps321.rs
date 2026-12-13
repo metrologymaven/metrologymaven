@@ -281,7 +281,8 @@ impl Run321Commit {
     }
 }
 
-/// Executes `align.run_321@1` atomically. An error stores nothing, and no UUID is drawn for a refused run.
+/// Executes `align.run_321@1` atomically. An error stores nothing. Everything but a collision of
+/// the new ID is refused before that ID is drawn.
 pub fn run_321(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -290,7 +291,8 @@ pub fn run_321(
     ids: &mut IdService<'_>,
     params: &Run321Params,
 ) -> Result<Run321Commit, Run321Error> {
-    let prep = prepare(model, edges, reports, elements, params)?;
+    ensure_room(model, reports)?;
+    let prep = prepare(model, edges, elements, params)?;
     let id = ids.new_v7().map_err(|e| Run321Error::Align(AlignError::Id(e)))?;
     let commit = build_commit(model, edges, id, params, prep)?;
     store_new(model, edges, reports, &commit.alignment, &commit.edges, &commit.solution.report)?;
@@ -314,7 +316,7 @@ pub fn replay_321(
         principal: recorded.principal.clone(),
         principal_kind: recorded.principal_kind,
     };
-    let prep = prepare(model, edges, reports, elements, &params)?;
+    let prep = prepare(model, edges, elements, &params)?;
     let commit = build_commit(model, edges, recorded.id, &params, prep)?;
     if commit.event.to_canonical_bytes()? != raw_event {
         return Err(Run321Error::BadParams("replay_divergent"));
@@ -332,11 +334,9 @@ struct Prepared {
 fn prepare(
     model: &AlignmentModel,
     edges: &EdgeIndex,
-    reports: &ResidualStore,
     elements: &Rps321Elements,
     params: &Run321Params,
 ) -> Result<Prepared, Run321Error> {
-    ensure_room(model, reports)?;
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
     let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
 
