@@ -58,7 +58,7 @@ Orthogonal projections of a point, line or circle onto a plane, and of a point o
 
 ## Test fixtures
 
-`fixtures/cons/proj-v1`: seeded generator with closed-form references and degenerate cases, CC-BY-4.0.
+`fixtures/cons/proj-v1`: seeded generator with closed-form references, CC-BY-4.0. The degenerate cases (perpendicular line, edge-on and parallel circle) are in the tests, not in the fixture.
 
 ## Build prompt
 

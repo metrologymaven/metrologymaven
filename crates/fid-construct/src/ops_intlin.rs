@@ -248,7 +248,14 @@ impl IntersectLineLine {
 
         let q1 = add3(p1, scale3(u1, s));
         let q2 = add3(p2, scale3(u2, t));
-        let skew_distance = if is_2d { 0.0 } else { check_fin(OP, dot3(w, n).abs() / numf::sqrt(nn)?)? };
+        let skew_distance = if is_2d {
+            0.0
+        } else {
+            // Drop the part of w along u1 first: n is rounded, and a long anchor offset would leak
+            // into the dot product as distance / angle.
+            let wp = sub3(w, scale3(u1, dot3(w, u1)));
+            check_fin(OP, dot3(wp, n).abs() / numf::sqrt(nn)?)?
+        };
 
         if !is_2d && rule == SkewRule::Strict && skew_distance > params.distance_threshold() {
             return Err(ConstructError::Undefined { reason: UndefinedReason::Skew });

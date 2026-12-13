@@ -19,6 +19,7 @@ const LINE_CONE_EDGE_TSV: &str = include_str!("../../../fixtures/cons/intquad-v1
 const PLANE_SPHERE_TSV: &str = include_str!("../../../fixtures/cons/intquad-v1/plane_sphere.tsv");
 const PLANE_CYLINDER_TSV: &str = include_str!("../../../fixtures/cons/intquad-v1/plane_cylinder.tsv");
 const PLANE_CONE_TSV: &str = include_str!("../../../fixtures/cons/intquad-v1/plane_cone.tsv");
+const PLANE_CONE_SMALL_TSV: &str = include_str!("../../../fixtures/cons/intquad-v1/plane_cone_small.tsv");
 const CIRCLE_CIRCLE_TSV: &str = include_str!("../../../fixtures/cons/intquad-v1/circle_circle.tsv");
 const SPHERE_SPHERE_TSV: &str = include_str!("../../../fixtures/cons/intquad-v1/sphere_sphere.tsv");
 
@@ -402,6 +403,48 @@ fn branch_order_does_not_jump_when_the_line_of_centres_crosses_an_axis() {
     assert!(dist3(at(1e-12), at(-1e-12)) <= 4e-12);
 }
 
+/// Slender cones: the relative error stays within what one rounding of the directions causes,
+/// `eps / (beta - alpha)` with `beta` the angle between the plane and the axis.
+#[test]
+fn plane_sections_of_slender_cones_keep_their_accuracy() {
+    let pcon = IntersectPlaneCone::new(id(1), id(2)).unwrap();
+    let p = ConstructParams::new(1e-8, 1e-8).unwrap();
+    let rows = parse_rows(PLANE_CONE_SMALL_TSV);
+    assert_eq!(rows.len(), 400);
+    for (i, r) in rows.iter().enumerate() {
+        let ev = run(&pcon, &[plane(v3(r, 0), v3(r, 3)), cone(v3(r, 6), v3(r, 9), r[12])], &p).unwrap();
+        let FittedFeature::Ellipse { c, d, a, b, .. } = *ev.output().as_feature().unwrap() else { panic!() };
+        let (n, u) = (v3(r, 3), v3(r, 9));
+        let beta = (n[0] * u[0] + n[1] * u[1] + n[2] * u[2]).abs().asin();
+        let tol = 16.0 * f64::EPSILON / (beta - r[12]);
+        assert!((a / r[19] - 1.0).abs() <= tol, "a {i}, half-angle {:e}: {:e} > {tol:e}", r[12], a / r[19] - 1.0);
+        assert!((b / r[20] - 1.0).abs() <= tol, "b {i}: {:e} > {tol:e}", b / r[20] - 1.0);
+        assert!(dist3(c, v3(r, 13)) <= tol * r[19], "centre {i}");
+        assert!(dist3(d, v3(r, 16)) <= 1e-12, "axis {i}");
+    }
+}
+
+/// A line keeps its branches whichever sign its direction is given with.
+#[test]
+fn line_branches_follow_the_stored_direction() {
+    let p1 = params_br(Branch::First);
+    let d = [0.6, 0.0, 0.8];
+    let back = [-0.6, 0.0, -0.8];
+    let first = |c: &dyn Construction, other: ElementGeom<'static>, d: [f64; 3]| {
+        let ev = run(c, &[line([0.1, 0.2, 2.0], d), other], &p1).unwrap();
+        ev.output().digest()
+    };
+    let ls = IntersectLineSphere::new(id(1), id(2)).unwrap();
+    let ball = sphere([0.1, 0.0, 2.0], 1.0);
+    assert_eq!(first(&ls, ball.clone(), d), first(&ls, ball, back));
+    let lcy = IntersectLineCylinder::new(id(1), id(2)).unwrap();
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 1.0);
+    assert_eq!(first(&lcy, bar.clone(), d), first(&lcy, bar, back));
+    let lco = IntersectLineCone::new(id(1), id(2)).unwrap();
+    let tip = cone([0.0; 3], [0.0, 0.0, 1.0], 1.0);
+    assert_eq!(first(&lco, tip.clone(), d), first(&lco, tip, back));
+}
+
 #[test]
 fn results_just_above_the_angular_threshold_are_valid_features() {
     // Rounding must not give an ellipse with b > a, which the output check refuses.
@@ -529,6 +572,10 @@ fn ac4_harness_on_all_fixture_rows_and_cross_target_output_pin() {
             &rows(PLANE_CONE_TSV, false, &|r| vec![plane(v3(r, 0), v3(r, 3)), cone(v3(r, 6), v3(r, 9), r[12])]),
         ),
         harness_over(
+            || IntersectPlaneCone::new(id(1), id(2)).unwrap(),
+            &rows(PLANE_CONE_SMALL_TSV, false, &|r| vec![plane(v3(r, 0), v3(r, 3)), cone(v3(r, 6), v3(r, 9), r[12])]),
+        ),
+        harness_over(
             || IntersectCircleCircle::new(id(1), id(2)).unwrap(),
             &rows(CIRCLE_CIRCLE_TSV, true, &|r| {
                 vec![circle(v3(r, 0), v3(r, 3), r[6]), circle(v3(r, 7), v3(r, 3), r[10])]
@@ -541,7 +588,7 @@ fn ac4_harness_on_all_fixture_rows_and_cross_target_output_pin() {
     ];
     let got = fid_kci::kci::sha256_digest(pins.join("\n").as_bytes()).as_str().to_string();
     assert_eq!(
-        got, "sha256:e4acf8950ee5e354f5895b1c6a638262431848c07f10f278cca563bbaa08e0cd",
+        got, "sha256:8fa72564c566d51983e68b61b4f5ca540c840ab4b685804a3ad50efc362ac129",
         "per variant: {pins:#?}"
     );
 }

@@ -13,8 +13,8 @@
 //! - [`IntersectCircleCircle`] — `construct.intersect.circle_circle@1.0.0`
 //! - [`IntersectSphereSphere`] — `construct.intersect.sphere_sphere@1.0.0`
 //!
-//! **Branch order.** For the line variants `first` and `second` follow the line's unit direction
-//! as given in the input. For `circle_circle`, `second` lies on the side `n x (c2 - c1)` of the
+//! **Branch order.** For the line variants `first` and `second` follow the line's stored
+//! (sign-normalised) direction, so a line keeps its branches when it is stored and read back. For `circle_circle`, `second` lies on the side `n x (c2 - c1)` of the
 //! line of centres, with `n` the stored (sign-normalised) normal of the first circle. For the two
 //! lines of `plane_cylinder`, `second` lies on the side `n x d`, with `n` and `d` the stored plane
 //! normal and cylinder axis. Where there is only one intersection (a line steeper than a cone's
@@ -152,7 +152,7 @@ fn norm3(a: V3) -> Result<f64, ConstructError> {
     Ok(numf::sqrt(dot3(a, a))?)
 }
 
-/// Unit length, sign kept (a line direction orders the branches; a cone axis is geometry).
+/// Unit length, sign kept, for a direction whose sign is geometry (a cone axis).
 fn unit3(d: V3) -> Result<V3, ConstructError> {
     unit_direction(d).map_err(|_| ConstructError::Undefined { reason: UndefinedReason::ZeroLength })
 }
@@ -214,7 +214,7 @@ impl IntersectLineSphere {
             .into());
         };
 
-        let u = unit3(d)?;
+        let u = canonical_dir(d)?;
         let w = sub3(p, c);
         let t_mid = -dot3(w, u);
         let f = add3(w, scale3(u, t_mid));
@@ -291,7 +291,7 @@ impl IntersectLineCylinder {
             .into());
         };
 
-        let ul = unit3(dl)?;
+        let ul = canonical_dir(dl)?;
         let uc = canonical_dir(dc)?;
         let u_perp = sub3(ul, scale3(uc, dot3(ul, uc)));
         let a = dot3(u_perp, u_perp);
@@ -385,7 +385,7 @@ impl IntersectLineCone {
             .into());
         };
 
-        let ul = unit3(dl)?;
+        let ul = canonical_dir(dl)?;
         let uc = unit3(dc)?;
         let sin_a = numf::sin(half_angle)?;
         let cos_a = numf::cos(half_angle)?;
@@ -426,7 +426,7 @@ impl IntersectLineCone {
                 return Err(no_intersection(gap));
             }
             Condition::check(Measure::Distance, depth, params.distance_threshold())?;
-            let half = cos_a * numf::sqrt(depth * (fc * sin_a + g * q))? / q2;
+            let half = cos_a * numf::sqrt(numf::total_max(0.0, depth * (fc * sin_a + g * q))?)? / q2;
             let mid = du * fc / q2;
             let t = match branch {
                 Branch::First => mid - half,
@@ -446,7 +446,8 @@ impl IntersectLineCone {
                 0.0
             } else {
                 let b = du.abs() * fc;
-                let root = cos_a * numf::sqrt((h * sin_a - g) * (h * sin_a + g))?;
+                // Positive in exact arithmetic; rounding can take it below 0 next to a generator.
+                let root = cos_a * numf::sqrt(numf::total_max(0.0, (h * sin_a - g) * (h * sin_a + g))?)?;
                 if b <= 0.0 {
                     (root - b) / -q2
                 } else {
@@ -726,9 +727,9 @@ impl IntersectPlaneCone {
             return Ok((el, IntQuadOutcome { tangency_margin: Some(h_apex) }));
         }
 
-        // Closed oblique ellipse: K = cos^2(phi) - sin^2(alpha) = cos^2(alpha) - sin^2(phi) > 0,
-        // in the factored form that stays <= cos^2(alpha), so that b <= a.
-        let k = (cos_a - sin_phi) * (cos_a + sin_phi);
+        // Closed oblique ellipse: K = cos^2(phi) - sin^2(alpha) = sin^2(beta) - sin^2(alpha) > 0, as
+        // a product of sines. The differences of squares or of cosines cancel for slender cones.
+        let k = numf::sin(beta - half_angle)? * numf::sin(beta + half_angle)?;
         if k <= 0.0 {
             return Err(ConstructError::Undefined { reason: UndefinedReason::NotSupported }.into());
         }
@@ -737,6 +738,7 @@ impl IntersectPlaneCone {
         let x_c = (h_apex * sin_phi * cos_phi) / k;
         let centre = check_v3(OP, add3(add3(apex, scale3(up_pos, h_apex)), scale3(u_maj_pos, x_c)))?;
         let semi_a = check_fin(OP, (h_apex * cos_a * sin_a) / k)?;
+        // Rounding can give b > a for a tilt just above the threshold.
         let semi_b = numf::total_min(semi_a, check_fin(OP, (h_apex * sin_a) / numf::sqrt(k)?)?)?;
         let d_maj = canonical_dir(u_maj_pos)?;
         let el = ConstructedElement::feature(&FittedFeature::Ellipse {

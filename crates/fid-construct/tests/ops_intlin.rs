@@ -178,7 +178,8 @@ fn plane(p: [f64; 3], n: [f64; 3]) -> ElementGeom<'static> {
 }
 
 /// The error on near-parallel lines stays within what one rounding of the input directions causes:
-/// `eps * (distance / angle + skew / angle^2)`. Normal equations fail this by several hundred times.
+/// `eps * (distance / angle + skew / angle^2)` for the point, and a few `eps` times the distances for
+/// the skew, which is not sensitive to the angle. Normal equations fail this by several hundred times.
 #[test]
 fn near_parallel_lines_are_as_accurate_as_their_inputs_allow() {
     let ll = IntersectLineLine::new(id(1), id(2)).unwrap();
@@ -194,7 +195,31 @@ fn near_parallel_lines_are_as_accurate_as_their_inputs_allow() {
         let (skew, angle) = (r[15], r[16]);
         let tol = 4.0 * f64::EPSILON * (4.0 + 2.0 / angle + skew / (angle * angle));
         assert!(dist3(c, v3(r, 12)) <= tol, "case {i} at {angle:e} rad: {:e} > {tol:e}", dist3(c, v3(r, 12)));
-        assert!((diag.skew_distance - skew).abs() <= 4.0 * f64::EPSILON * (1.0 + 2.0 / angle), "skew {i}");
+        let skew_err = (diag.skew_distance - skew).abs();
+        assert!(skew_err <= 8.0 * f64::EPSILON, "case {i} at {angle:e} rad: skew off by {skew_err:e}");
+    }
+}
+
+/// Lines that meet at 2e-8 rad with anchors 1 km apart are not skew: the strict rule accepts them.
+#[test]
+fn strict_rule_is_not_fooled_by_distant_anchors() {
+    let ll = IntersectLineLine::new(id(1), id(2)).unwrap();
+    let p = ConstructParams::new(1e-8, 1e-9)
+        .unwrap()
+        .with(PARAM_RULE, QuantityKind::Count, SkewRule::Strict.as_param())
+        .unwrap();
+    for i in 0..300_u32 {
+        let k = f64::from(i);
+        // Both lines lie in the plane through the origin spanned by `a` and `b`.
+        let a = [0.48, 0.6 + 0.0005 * k, 0.64];
+        let b = [0.8, 0.0, -0.6];
+        let at = |s: f64, t: f64| [s * a[0] + t * b[0], s * a[1] + t * b[1], s * a[2] + t * b[2]];
+        let g = [line([0.0; 3], a), line(at(1000.0, 1e-3), at(1.0, 2e-8))];
+        let decl = ll.declare(&p);
+        let (_, diag) = ll.evaluate_with_diagnostics(&Inputs::bind(&decl, &g).unwrap(), &p).unwrap();
+        // Rounding the second direction tilts the lines' common plane by about eps / angle, so the
+        // stored lines really are skew by about 1e-3 m * eps / 2e-8.
+        assert!(diag.skew_distance <= 2e-11, "{i}: {:e}", diag.skew_distance);
     }
 }
 

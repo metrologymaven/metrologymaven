@@ -170,7 +170,7 @@ fn offsets_chain_and_agree_with_projected_distances() {
     let step = params_dist(0.005);
     for n in [[0.0, 0.0, -1.0], [0.0, 0.0, 1.0], [0.0, -3.0, 4.0], [-1.0, 2.0, 2.0]] {
         let start = ElementGeom::Feature(FittedFeature::Plane { p: [0.1, 0.2, 0.3], n });
-        let once = run(&pn, &[start.clone()], &step).unwrap();
+        let once = run(&pn, std::slice::from_ref(&start), &step).unwrap();
         let twice = run(&pn, &[once.output().to_geom()], &step).unwrap();
         let FittedFeature::Plane { p, .. } = *twice.output().as_feature().unwrap() else { panic!() };
         let proj = ProjectPointPlane::new(id(1), id(2)).unwrap();

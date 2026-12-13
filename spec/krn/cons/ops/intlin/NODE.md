@@ -70,7 +70,7 @@ The linear intersections: line-line (2D and 3D, with the skew-line rule), line-p
 
 ## As built (2026-12-12, landed from #607)
 
-- **Line-line** uses the common perpendicular `n = u1 x u2`, not the 2 x 2 normal equations the design first named. Their determinant `1 - (u1.u2)^2` cancels, and the error reached 6.9 micrometres at 1e-5 rad and 0.63 mm at 1e-6 rad (1 mm skew, anchors about 0.5 m away). Near-parallel lines stay sensitive: one rounding of an input direction moves the result by about `1e-16 * (distance / angle + skew / angle^2)`, which `fixtures/cons/intlin-v1/line_line_near.tsv` tests down to 1.5e-8 rad.
+- **Line-line** uses the common perpendicular `n = u1 x u2`, not the 2 x 2 normal equations the design first named. Their determinant `1 - (u1.u2)^2` cancels, and the error reached 6.9 micrometres at 1e-5 rad and 0.63 mm at 1e-6 rad (1 mm skew, anchors about 0.5 m away). The position stays sensitive for near-parallel lines: one rounding of an input direction moves the point by about `1e-16 * (distance / angle + skew / angle^2)`, which `fixtures/cons/intlin-v1/line_line_near.tsv` tests down to 1.5e-8 rad. The skew distance is not sensitive to the angle and is accurate to a few roundings of the anchor distance.
 - **`plane3`** takes the smallest angle over all three pairs of planes and over each pair's line against the third plane, so the verdict does not depend on input order.
 - **`rule`** defaults to `common_perpendicular_midpoint` only when no value has that name. A `rule` of another kind or value is `InvalidParams`.
 - **Skew distance** is returned by `evaluate_with_diagnostics` only. `run`, `Evaluation` and the journal event do not carry it.

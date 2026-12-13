@@ -3,7 +3,7 @@
 
 Writes `fixtures/cons/intlin-v1/`:
   - `line_line.tsv`:   1,000 seeded 3D line pairs (including inputs ~1 km from origin & skew pairs)
-  - `line_line_near.tsv`: 400 near-parallel line pairs, 1e-2 down to 3e-8 rad (own seed)
+  - `line_line_near.tsv`: 400 near-parallel line pairs, 1e-2 down to 1.5e-8 rad (own seed)
   - `line_plane.tsv`:  1,000 seeded line-plane pairs (including inputs ~1 km from origin)
   - `plane_plane.tsv`: 1,000 seeded plane-plane pairs (including inputs ~1 km from origin)
   - `plane3.tsv`:      1,000 seeded plane-plane-plane triples (including inputs ~1 km from origin)

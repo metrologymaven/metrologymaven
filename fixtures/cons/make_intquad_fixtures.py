@@ -6,9 +6,10 @@ Writes `fixtures/cons/intquad-v1/` (500 seeded cases per variant = 4,000 cases):
   - `plane_sphere.tsv`, `plane_cylinder.tsv`, `plane_cone.tsv`
   - `circle_circle.tsv`, `sphere_sphere.tsv`
 and `line_cone_edge.tsv` (600 cases, own seed): lines steeper than the generators, lines that only
-meet the mirror nappe, misses, near-tangent lines and lines anchored up to 1 km away. Its expected
+meet the mirror nappe, misses, and lines anchored up to 1 km away. Its expected
 values come from bisection and ternary search on the signed distance to the single-nappe cone, not
 from the quadratic that the other line-cone file and the Rust code solve.
+`plane_cone_small.tsv` (400 cases, own seed): half-angles from 0.1 down to 1e-4 rad.
 
 Run: python3 fixtures/cons/make_intquad_fixtures.py [--check]
 Licence: CC-BY-4.0.
@@ -197,7 +198,7 @@ def gen_line_sphere(rng: random.Random) -> str:
         offset = add(scale(e1, h * cr_cos(ang)), scale(e2, h * cr_sin(ang)))
         pl = add(add(c, offset), scale(u, rng.uniform(-4.0, 4.0)))
 
-        dpl, du, dc, dr = to_dec3(pl), dec_unit(to_dec3(u)), to_dec3(c), Decimal(r)
+        dpl, du, dc, dr = to_dec3(pl), dec_canon(to_dec3(u)), to_dec3(c), Decimal(r)
         w = tuple(dpl[k] - dc[k] for k in range(3))
         tm = -dec_dot(w, du)
         f = tuple(w[k] + tm * du[k] for k in range(3))
@@ -225,7 +226,7 @@ def gen_line_cylinder(rng: random.Random) -> str:
         pt_on = add(add(pc, scale(dc, rng.uniform(-3.0, 3.0))), add(scale(e1, h * cr_cos(ang)), scale(e2, h * cr_sin(ang))))
         pl = add(pt_on, scale(dl, rng.uniform(-4.0, 4.0)))
 
-        dpl, dul = to_dec3(pl), dec_unit(to_dec3(dl))
+        dpl, dul = to_dec3(pl), dec_canon(to_dec3(dl))
         dpc, duc, dr = to_dec3(pc), dec_canon(to_dec3(dc)), Decimal(r)
         up = tuple(dul[k] - dec_dot(dul, duc) * duc[k] for k in range(3))
         a = dec_dot(up, up)
@@ -259,7 +260,7 @@ def gen_line_cone(rng: random.Random) -> str:
         dl = canon(sub(q2, q1))
         pl = add(q1, scale(dl, rng.uniform(-2.0, 2.0)))
 
-        dpl, dul = to_dec3(pl), dec_unit(to_dec3(dl))
+        dpl, dul = to_dec3(pl), dec_canon(to_dec3(dl))
         da, duc = to_dec3(apex), dec_unit(to_dec3(dc))
         # cos(alpha) in Decimal, by its Taylor series
         ax = Decimal(alpha)
@@ -307,7 +308,7 @@ def gen_line_cone_edge(rng: random.Random) -> str:
         far = (0.0, 1.0, 1000.0)[rng.randrange(3)]
         pl = add(near, scale(dl, far * rng.uniform(-1.0, 1.0)))
 
-        dpl, dul = to_dec3(pl), dec_unit(to_dec3(dl))
+        dpl, dul = to_dec3(pl), dec_canon(to_dec3(dl))
         da, duc = to_dec3(apex), dec_unit(to_dec3(dc))
         sin_a, cos_a = dec_sin_cos(alpha)
         w = tuple(dpl[k] - da[k] for k in range(3))
@@ -411,22 +412,27 @@ def gen_plane_cylinder(rng: random.Random) -> str:
     return "\n".join(lines) + "\n"
 
 
-def gen_plane_cone(rng: random.Random) -> str:
+def gen_plane_cone(rng: random.Random, small: bool = False) -> str:
     lines = ["# pp(3) np(3) apex(3) dc(3) alpha(1) exp_c(3) exp_d(3) exp_a(1) exp_b(1)"]
-    for _ in range(N_CASES):
+    for i in range(400 if small else N_CASES):
         apex = rand_pt(rng)
         dc = rand_unit(rng)
         alpha = rng.uniform(0.15, 0.55)
+        if small:
+            alpha = (0.1, 1e-2, 1e-3, 1e-4)[i % 4] * rng.uniform(0.7, 1.0)
+            apex = scale(apex, 0.1 * alpha)
         # Tilt plane normal by phi in (0.15, pi/2 - alpha - 0.15)
-        phi = rng.uniform(0.15, math.pi * 0.5 - alpha - 0.15)
+        phi = math.pi * 0.5 - alpha * rng.uniform(1.3, 8.0) if small else rng.uniform(0.15, math.pi * 0.5 - alpha - 0.15)
         e1, e2 = ortho_basis(dc)
         az = rng.uniform(0.0, 2.0 * math.pi)
         tang = add(scale(e1, cr_cos(az)), scale(e2, cr_sin(az)))
         up_pos = unit(add(scale(dc, cr_cos(phi)), scale(tang, cr_sin(phi))))
         np_ = canon(up_pos)
         h = rng.uniform(0.5, 4.0)
+        size = alpha if small else 1.0
+        h *= size
         pe1, pe2 = ortho_basis(up_pos)
-        pp = add(add(apex, scale(up_pos, h)), add(scale(pe1, rng.uniform(-1.0, 1.0)), scale(pe2, rng.uniform(-1.0, 1.0))))
+        pp = add(add(apex, scale(up_pos, h)), add(scale(pe1, size * rng.uniform(-1.0, 1.0)), scale(pe2, size * rng.uniform(-1.0, 1.0))))
 
         dpp, dnp = to_dec3(pp), dec_canon(to_dec3(np_))
         da, duc = to_dec3(apex), dec_unit(to_dec3(dc))
@@ -515,6 +521,7 @@ def main() -> int:
         "plane_cone.tsv": gen_plane_cone(rng),
         "circle_circle.tsv": gen_circle_circle(rng),
         "sphere_sphere.tsv": gen_sphere_sphere(rng),
+        "plane_cone_small.tsv": gen_plane_cone(random.Random(SEED + 200), small=True),
         "line_cone_edge.tsv": gen_line_cone_edge(random.Random(SEED + 100)),
     }
     if check:
