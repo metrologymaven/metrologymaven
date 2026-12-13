@@ -519,11 +519,6 @@ fn fit_within(
         let mut fitted = Axis::new(q, local.axis.0, local.axis.1)?;
         // The measured width contains every point: an upper bound of the least one.
         let mut width = fitted.spread();
-        if width > axis.spread() {
-            // The solver ended further away than it began.
-            (width, fitted) = (axis.spread(), Axis::new(q, axis.fr.p0, axis.fr.a)?);
-            local = Local { axis: (axis.fr.p0, axis.fr.a), contacts: Vec::new(), certified: None, ..local };
-        }
         let target = width - (GLOBAL_REL_TOL * width + GLOBAL_ABS_TOL);
         // The search adds what it needs to these points, and is faster the fewer they are.
         let first: Vec<u32> = if local.contacts.is_empty() {
@@ -609,6 +604,45 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Scattered points, for which the solver ends with six contacts and a certificate at a local
+    /// minimum. With no start left the better axis that the search found is the fit, and has neither.
+    #[test]
+    fn the_last_better_axis_has_no_contacts() {
+        let mut x = 5_u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let params = FitParams::new(Method::MinimumZone);
+        let mut seen = 0;
+        while seen < 2 {
+            let mut p = Vec::new();
+            for _ in 0..12 {
+                let (t, r) = (6.2832 * next(), 1.0 + 0.2 * (next() - 0.5));
+                p.extend([r * t.cos(), r * t.sin(), next() - 0.5]);
+            }
+            let pts = PointsView::new(&p, None).unwrap();
+            let (c, _) = check_points(Primitive::Cylinder, &pts, &params.thresholds).unwrap();
+            let q = c.xyz();
+            let axis = start(&pts, &params, &c, None).unwrap();
+            let (angle, along) = axis.places(q).unwrap();
+            let cell = cells(&angle, &along).unwrap();
+            let Ok(local) = solve_local(q, &axis, &cell, &mut Vec::new(), &seq_config()) else { continue };
+            let width = Axis::new(q, local.axis.0, local.axis.1).unwrap().spread();
+            let width = c.map().inverse_length(width).unwrap();
+            let m = fit_within(&pts, &params, None, None, 0).unwrap();
+            if local.contacts.is_empty() || m.width == width {
+                // One the search has proven, with the contacts it has.
+                assert_eq!(m.critical_points.len(), local.contacts.len());
+                continue;
+            }
+            assert!(m.width < width && m.critical_points.is_empty() && m.certificate.is_none());
+            seen += 1;
+        }
+    }
 
     /// A square tube, on which the solver ends at a local minimum: the better axis that the search finds
     /// is the fit where no start is left for it, without the contacts of the other one.

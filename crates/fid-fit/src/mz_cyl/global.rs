@@ -815,10 +815,27 @@ mod tests {
         for limits in [Limits { caps: 3, ..LIMITS }, Limits { passes: 0, ..LIMITS }, Limits { work: 0, ..LIMITS }] {
             let mut check = Check::with(limits).unwrap();
             for _ in 0..100 {
-                let found = check.run(&q, &all, &[], 1.001 * width, f64::INFINITY).unwrap();
+                let found = check.run(&q, &all, &[], 0.9, f64::INFINITY).unwrap();
                 assert!(found.better.is_some() || found.lower <= width, "{width:e} {found:?}");
             }
         }
+    }
+
+    /// The zone of two rings far apart grows by the whole of the bound's allowance where the direction
+    /// turns from their axis to the middle of a cap, and here the axis is a corner of every cap near it.
+    #[test]
+    fn an_axis_on_the_corner_of_the_caps_is_found() {
+        let d = faces().unwrap()[0][0];
+        let (e1, e2) = init::basis(d).unwrap();
+        let mut q = Vec::new();
+        for i in 0..48 {
+            let (t, z) = (f64::from(i % 24) * core::f64::consts::TAU / 24.0, if i < 24 { -1.0 } else { 1.0 });
+            q.extend([0, 1, 2].map(|j| 0.05 * (t.cos() * e1[j] + t.sin() * e2[j]) + z * d[j]));
+        }
+        let all: Vec<u32> = (0..48).collect();
+        let (_, found) = search(&q, &all, 1e-3, LIMITS);
+        let better = found.better.unwrap().1;
+        assert!(dot(better, d).abs() > 1.0 - 1e-6, "{better:?} {d:?}");
     }
 
     /// A search goes on where it has found a better cylinder, with what it has proven, and proves what

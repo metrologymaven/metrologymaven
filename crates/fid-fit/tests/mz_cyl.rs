@@ -18,7 +18,7 @@ use fid_types::{Determinism, SideEffect};
 
 const FIXTURE: &str = include_str!("../../../fixtures/fit/mz-cyl-v1/cases.txt");
 const CARD: &str = include_str!("../cards/fit.cylinder.mz@1.0.0.toml");
-const OUTPUT_PIN: &str = "7dc723cd41713e650491d665a11ae7f42ac6760582d44f354c4bbec64bd54bf1";
+const OUTPUT_PIN: &str = "13310656a1e07a9ebea5f8f86d0307ad718d7cde769ec580aae2d537f9a5ef12";
 
 struct Case {
     name: String,
