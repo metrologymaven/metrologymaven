@@ -74,8 +74,8 @@ pub const MAX_PASSES: u32 = 1 << 11;
 const MAX_ROUNDS: u32 = 16;
 /// Rounding allowance of every bound, for each unit of the largest coordinate (at least one unit).
 pub const SLACK: f64 = 1e-13;
-/// Most work of a search: for each zone the square of its points, for each pass over all points
-/// [`PASS_WORK`] times their number. A few seconds.
+/// Most work in one fit: for each zone the square of its points, for each pass over all points
+/// [`PASS_WORK`] times their number. Some ten seconds.
 pub const MAX_WORK: u64 = 1 << 29;
 const PASS_WORK: u64 = 2;
 /// What the zone of a circle too far away for `vor` can be narrower than the strip, as a fraction of
@@ -467,7 +467,7 @@ impl Check {
     /// Looks for a cylinder of all points `q` (`[x, y, z, ..]`, the same in every call) with a zone
     /// narrower than `target`, or than the lowest target of the calls before, with the points `first`
     /// to start from and the subsets of [`slabs`]. A lower bound of `enough` will do where more takes
-    /// long.
+    /// long. Every cap not ruled out stays for the next call.
     pub(crate) fn run(
         &mut self,
         q: &[f64],
@@ -489,6 +489,7 @@ impl Check {
             self.depth = self.depth.max(depth);
             let will_do = self.caps > self.limits.enough_caps && out.lower >= enough;
             if will_do || self.caps > self.limits.caps || self.work > self.limits.work {
+                self.push(key, t, depth);
                 return Ok(out);
             }
             let (c, h) = centre_and_chord(&t)?;
@@ -517,15 +518,16 @@ impl Check {
                 self.passes += 1;
                 self.work = self.work.saturating_add(PASS_WORK * (q.len() as u64 / 3));
                 if self.passes > self.limits.passes {
+                    self.push(bound, t, depth);
                     return Ok(out);
                 }
                 let (width, ends) = pts.measure(z.kind, e1, e2)?;
                 if width < target {
+                    // The rest of this cap is still to be searched.
+                    self.push(bound, t, depth);
                     // Two planes, or cylinders that are as good as planes, fix no axis.
                     if let Kind::Circle(p) = z.kind {
                         if p[0] * p[0] + p[1] * p[1] <= MAX_OFFSET * MAX_OFFSET {
-                            // The rest of this cap is still to be searched.
-                            self.push(bound, t, depth);
                             out.better = Some(([0, 1, 2].map(|j| p[0] * e1[j] + p[1] * e2[j]), c));
                         }
                     }
@@ -798,6 +800,25 @@ mod tests {
         assert!(check.caps > 20 && (0.01..0.0349).contains(&found.lower), "{found:?}");
         let (full, found) = search(&q, &first, 0.035, LIMITS);
         assert!(found.lower == 0.035 && full.caps > check.caps, "{found:?}");
+    }
+
+    /// What a limit leaves untested is not forgotten by the next call.
+    #[test]
+    fn a_stopped_search_proves_no_more_when_called_again() {
+        let q = points(&mut Rng(32), 3);
+        let all: Vec<u32> = (0..q.len() as u32 / 3).collect();
+        let (_, found) = search(&q, &all, 0.9, LIMITS);
+        let (p, d) = found.better.unwrap();
+        let (e1, e2) = init::basis(d).unwrap();
+        let (width, _) = Points { q: &q }.measure(Kind::Circle([dot(p, e1), dot(p, e2)]), e1, e2).unwrap();
+        // There is a cylinder narrower than the target, which a search of all caps finds.
+        for limits in [Limits { caps: 3, ..LIMITS }, Limits { passes: 0, ..LIMITS }, Limits { work: 0, ..LIMITS }] {
+            let mut check = Check::with(limits).unwrap();
+            for _ in 0..100 {
+                let found = check.run(&q, &all, &[], 1.001 * width, f64::INFINITY).unwrap();
+                assert!(found.better.is_some() || found.lower <= width, "{width:e} {found:?}");
+            }
+        }
     }
 
     /// A search goes on where it has found a better cylinder, with what it has proven, and proves what

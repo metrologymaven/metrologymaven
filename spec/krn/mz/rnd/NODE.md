@@ -23,13 +23,13 @@ updated: 2026-12-13
 
 ## Purpose
 
-Chebyshev fits for roundness (2D circle), sphericity and cylindricity: the pair of concentric (or coaxial) boundaries with minimum radial separation containing all points. These are non-convex, so they use sequential linearisation from the least-squares solution, deterministic multi-start and the `local_optimum_only` flag, and partial features need coverage checks.
+Chebyshev fits for roundness (2D circle), sphericity and cylindricity: the pair of concentric (or coaxial) boundaries with minimum radial separation containing all points. These are non-convex, so they use sequential linearisation from the least-squares solution and the `local_optimum_only` flag, with a deterministic multi-start (circle, sphere) or a proven lower bound of the width (cylinder), and partial features need coverage checks.
 
 ## Scope
 
 **In:**
 - Formulations for `fit.circle2d.mz`, `fit.sphere.mz`, `fit.cylinder.mz` as sequential SOCP or LP about the least-squares solution
-- Multi-start with agreement flag; partial-coverage guard
+- Multi-start with agreement flag (circle, sphere); lower bound of the width (cylinder); partial-coverage guard
 - Active-set callbacks for certificates; recomputed zone width
 - The CI agreement job between the 2D circle conic path and `KRN.MZ.VOR`
 - Registry commands and spec cards

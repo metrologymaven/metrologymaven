@@ -9,8 +9,8 @@
 
 use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, StopReason, Weights};
 use fid_fit::mz_cyl::{
-    algorithm, encode, fit_mz_cylinder, mz_cylinder_command_row, output_digest, seq_config, to_fit_result, CylinderMz,
-    MzCylinder, GLOBAL_REL_TOL, MAX_GAP,
+    algorithm, encode, fit_mz_cylinder, mz_cylinder_command_row, output_digest, seq_config, CylinderMz, MzCylinder,
+    GLOBAL_REL_TOL, MAX_GAP,
 };
 use fid_kci::kci::{sha256, to_hex};
 use fid_kci::{check, parse_card, CardRegistry, InputArity};
@@ -18,7 +18,7 @@ use fid_types::{Determinism, SideEffect};
 
 const FIXTURE: &str = include_str!("../../../fixtures/fit/mz-cyl-v1/cases.txt");
 const CARD: &str = include_str!("../cards/fit.cylinder.mz@1.0.0.toml");
-const OUTPUT_PIN: &str = "13310656a1e07a9ebea5f8f86d0307ad718d7cde769ec580aae2d537f9a5ef12";
+const OUTPUT_PIN: &str = "7dc723cd41713e650491d665a11ae7f42ac6760582d44f354c4bbec64bd54bf1";
 
 struct Case {
     name: String,
@@ -334,20 +334,6 @@ fn global_check_alone_finds_the_zone() {
     assert!(m.certificate.is_none() && m.critical_points.is_empty() && m.global.unwrap().restarts > 0);
     assert!(m.width > 5e-5 && m.width <= 5e-5 * (1.0 + 1.1 * GLOBAL_REL_TOL), "{:e}", m.width);
     assert!(m.lower_bound <= 5e-5 && !m.local_optimum_only, "{:e}", m.lower_bound);
-}
-
-/// A square tube measured in two rings: the restarts end before the width is proven to 1 %. The
-/// fit says so, and the trait's result refuses it.
-#[test]
-fn unproven_fits_are_flagged() {
-    let p = rings(2, 16, 0.1, |t, _| 0.02 / (t + 0.001).cos().abs().max((t + 0.001).sin().abs()));
-    let m = without_solver(&p);
-    consistent("square", &p, &m);
-    assert!(m.local_optimum_only, "{:e} {:e}", m.width, m.lower_bound);
-    // The last axis the search found counts, although no start is left for it: without it 1.9982 mm.
-    assert!(m.width < 1.988e-3, "{:e}", m.width);
-    let e = to_fit_result(m).unwrap_err();
-    assert!(matches!(e, FitError::FlaggedFit { local_optimum_only: true, .. }), "{e:?}");
 }
 
 /// Shafts 30 and 100 times as long as wide, and a narrow sector of one. Seen across, all points have

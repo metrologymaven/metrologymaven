@@ -481,6 +481,16 @@ pub fn fit_mz_cylinder(
     seed: Option<u64>,
     cfg: Option<&SeqConfig>,
 ) -> Result<MzCylinder, FitError> {
+    fit_within(pts, params, seed, cfg, MAX_RESTARTS)
+}
+
+fn fit_within(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    seed: Option<u64>,
+    cfg: Option<&SeqConfig>,
+    max_restarts: u32,
+) -> Result<MzCylinder, FitError> {
     check_params(pts, params)?;
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     let (q, need) = (c.xyz(), params.thresholds.min_coverage);
@@ -526,7 +536,7 @@ pub fn fit_mz_cylinder(
         let found = check.run(q, &first, &slabs, target, width * (1.0 - ENOUGH_GAP))?;
         if let Some((p, d)) = found.better {
             let better = Axis::new(q, p, d)?;
-            if restarts < MAX_RESTARTS {
+            if restarts < max_restarts {
                 restarts += 1;
                 axis = better;
                 let (angle, along) = axis.places(q)?;
@@ -596,7 +606,37 @@ pub fn to_fit_result(m: MzCylinder) -> Result<FitResult, FitError> {
 
 #[cfg(test)]
 mod tests {
-    use super::unproven;
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A square tube, on which the solver ends at a local minimum: the better axis that the search finds
+    /// is the fit where no start is left for it, without the contacts of the other one.
+    #[test]
+    fn the_last_better_axis_is_kept() {
+        let mut p = Vec::new();
+        for i in 0..32 {
+            let t = f64::from(i % 16) * core::f64::consts::TAU / 16.0 + 0.001;
+            let r = 0.02 / t.cos().abs().max(t.sin().abs());
+            p.extend([r * t.cos(), r * t.sin(), 0.2 * f64::from(i / 16)]);
+        }
+        let pts = PointsView::new(&p, None).unwrap();
+        let params = FitParams::new(Method::MinimumZone);
+        let fits = [0, 1, 2].map(|n| fit_within(&pts, &params, None, None, n).unwrap());
+        for (n, m) in (0..).zip(&fits) {
+            assert_eq!(m.global.unwrap().restarts, n);
+            assert!(m.critical_points.is_empty() && m.certificate.is_none() && m.local_optimum_only);
+            let (lo, hi) = m.residuals.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), &r| (lo.min(r), hi.max(r)));
+            assert!((hi - lo - m.width).abs() <= 1e-16, "{n}: {:e} {:e}", hi - lo, m.width);
+        }
+        // With all its starts the fit ends at 1.98060 mm.
+        let best = 1.980_61e-3;
+        assert!(fits[0].width > fits[1].width && fits[1].width > fits[2].width && fits[2].width > best);
+        let refused = to_fit_result(fits[2].clone()).unwrap_err();
+        assert!(matches!(refused, FitError::FlaggedFit { local_optimum_only: true, .. }), "{refused:?}");
+        // Every bound holds for that one too.
+        assert!(fits.iter().all(|m| m.lower_bound <= best));
+    }
 
     #[test]
     fn one_percent_is_the_limit() {
