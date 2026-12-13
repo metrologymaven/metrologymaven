@@ -243,7 +243,7 @@ mod tests {
         let report = Digest::from_bytes(fid_canon::digest_bytes(b"x").0);
         let of_age = |age| {
             let prepared = Instant::now().checked_sub(age).unwrap();
-            PreparedCsv { report: report.clone(), overwrite: false, files: Vec::new(), prepared }.place()
+            PreparedCsv { report, overwrite: false, files: Vec::new(), prepared }.place()
         };
         assert_eq!(of_age(Duration::ZERO), Ok(Vec::new()));
         assert_eq!(of_age(MAX_PREPARED_AGE - Duration::from_secs(60)), Ok(Vec::new()));
