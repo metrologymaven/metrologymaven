@@ -763,13 +763,14 @@ pub fn is_network_windows_path(canonical: &str) -> bool {
 }
 
 /// True if the existing folder `dir` is on a network file system: the test of REQ-008, for other
-/// folders than a project's. Links on the way are followed.
+/// folders than a project's. Links on the way are followed, and no more than the right to pass through
+/// the folders above it is needed.
 pub fn is_network_folder(dir: &Path) -> io::Result<bool> {
     let dir = std::fs::canonicalize(dir)?;
     if !dir.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
-    sys::Dir::open(&dir, false)?.is_network()
+    sys::path_is_network(&dir)
 }
 
 /// Linux `statfs` `f_type` magic numbers of network file systems, in order: NFS, SMB, CIFS,

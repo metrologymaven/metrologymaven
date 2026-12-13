@@ -523,6 +523,21 @@ fn req008_network_fs_classification() {
     assert!(is_network_folder(&std::env::temp_dir().join("no such folder")).is_err());
 }
 
+/// The test of another folder needs no right to list the folders above it.
+#[cfg(unix)]
+#[test]
+fn a_folder_below_an_unreadable_one_is_classified() {
+    use std::os::unix::std::fs::PermissionsExt;
+    let above = std::env::temp_dir().join(format!("fid-store-unreadable-{}", std::process::id()));
+    let below = above.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o311)).unwrap();
+    let network = is_network_folder(&below);
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&above).unwrap();
+    assert!(!network.unwrap());
+}
+
 // ---------------------------------------------------------------- AC-7 (REQ-010)
 
 #[test]

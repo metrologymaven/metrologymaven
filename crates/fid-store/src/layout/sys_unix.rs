@@ -219,6 +219,10 @@ impl Dir {
     }
 }
 
+pub(super) fn path_is_network(path: &Path) -> io::Result<bool> {
+    Ok(statfs_is_network(&rfs::statfs(path)?))
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(clippy::unnecessary_cast)]
 fn statfs_is_network(st: &rfs::StatFs) -> bool {

@@ -86,6 +86,11 @@ fn check_file(f: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// `path` is canonical.
+pub(super) fn path_is_network(path: &Path) -> io::Result<bool> {
+    Ok(super::is_network_windows_path(&path.to_string_lossy()))
+}
+
 impl Dir {
     /// Opens the project root; links on the user's path to it are followed.
     pub(super) fn open(path: &Path, create: bool) -> io::Result<Dir> {
