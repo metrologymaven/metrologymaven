@@ -13,7 +13,8 @@
 //!    (Shewchuk), so the hull is the exact strict counter-clockwise hull of the `f64` input.
 //!    Fewer than 3 hull vertices means the points are exactly collinear: [`min_width`] returns
 //!    `None` (global minimum width 0).
-//! 3. Rotating calipers: for each hull edge `(h_i, h_i+1)` the antipodal pointer `j` advances
+//! 3. Rotating calipers: the antipodal pointer `j` starts at the vertex farthest from the first
+//!    edge; for each hull edge `(h_i, h_i+1)` it advances
 //!    while the cross product `(h_i+1 - h_i) x (h_j+1 - h_i)` strictly increases; the edge's
 //!    width is that cross product over the edge length. The pointer only moves forward, so the
 //!    sweep is `O(h)` after the `O(n log n)` hull.
@@ -105,7 +106,20 @@ pub(crate) fn min_width(pts: &[V2]) -> Result<Option<MinWidth>, FitError> {
         return Ok(None);
     }
     let mut best: Option<(f64, usize)> = None;
-    let mut j = 1usize;
+    // Start the antipodal pointer at the vertex farthest from the first edge. Starting at the
+    // edge's own end (`j = 1`) stalls when the next hull vertices are nearly collinear with the
+    // edge: their cross products round to <= 0, the pointer never moves, and those edges get
+    // width ~0 (review of #765). From the farthest vertex the pointer only meets rounding ties
+    // near the maximum.
+    let mut j = 0usize;
+    let mut j_cross = f64::NEG_INFINITY;
+    for (q, &hq) in h.iter().enumerate() {
+        let cq = cross(h[0], h[1], hq);
+        if f::total_cmp(cq, j_cross)? == core::cmp::Ordering::Greater {
+            j = q;
+            j_cross = cq;
+        }
+    }
     for i in 0..m {
         let a = h[i];
         let b = h[(i + 1) % m];

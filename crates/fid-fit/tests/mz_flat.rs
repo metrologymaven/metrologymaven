@@ -370,6 +370,32 @@ fn acute_triangle_line2_returns_global_minimum_width() {
     assert_eq!(res.width.to_bits(), recomp.to_bits());
 }
 
+/// Re-review of #765: the acute-triangle cloud rotated through every whole degree. The hull then
+/// keeps runs of nearly collinear vertices along AB; the caliper's antipodal pointer must not
+/// stall on them, so every rotation returns the global width unflagged.
+#[test]
+fn rotated_acute_triangle_line2_is_global_and_unflagged_at_every_degree() {
+    let (a, b, c) = ([0.0, 0.0], [0.1, 0.0], [0.06, 0.09]);
+    let mut base = Vec::new();
+    for k in 0..=40 {
+        let t = f64::from(k) / 40.0;
+        base.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+    }
+    base.push(c);
+    let params = FitParams::new(Method::MinimumZone);
+    for deg in 0..360u32 {
+        let th = f64::from(deg).to_radians();
+        let (sn, cs) = th.sin_cos();
+        let xy: Vec<[f64; 2]> = base.iter().map(|p| [cs * p[0] - sn * p[1], sn * p[0] + cs * p[1]]).collect();
+        let xyz: Vec<f64> = xy.iter().flat_map(|p| [p[0], p[1], 0.0]).collect();
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let res = fit_mz_line2(&pts, &params, None).unwrap();
+        let brute = brute_min_width2(&xy);
+        assert!((res.width - brute).abs() <= 1e-12, "deg {deg}: width {} vs brute {brute}", res.width);
+        assert!(!res.local_optimum_only, "deg {deg}: flagged although global");
+    }
+}
+
 /// Review of #765 (finding 1), plane: dense points on face ABC of a regular tetrahedron
 /// (edge 0.1 m) plus the apex D. The least-squares normal is the face normal, whose zone
 /// (the altitude, 0.1 sqrt(2/3) = 0.0816 m) is a strict local minimum, while the global minimum

@@ -385,13 +385,19 @@ fn fit_mz_line2_fixed(
             critical
                 .try_reserve(1)
                 .map_err(|_| FitError::Num(NumError::Domain { op: OP_LINE2, detail: "allocation_failed" }))?;
-            critical.push(RowLabel { point: i as u32, side: 0 });
+            critical.push(RowLabel {
+                point: u32::try_from(i).map_err(|_| FitError::TooLarge { n: i, max: u32::MAX as usize })?,
+                side: 0,
+            });
         }
         if ti == tmin {
             critical
                 .try_reserve(1)
                 .map_err(|_| FitError::Num(NumError::Domain { op: OP_LINE2, detail: "allocation_failed" }))?;
-            critical.push(RowLabel { point: i as u32, side: 1 });
+            critical.push(RowLabel {
+                point: u32::try_from(i).map_err(|_| FitError::TooLarge { n: i, max: u32::MAX as usize })?,
+                side: 1,
+            });
         }
     }
     let p = map.inverse2([tmid * n2[0], tmid * n2[1]])?;
@@ -693,13 +699,19 @@ fn fit_mz_plane_fixed(pts: &PointsView<'_>, fixed: V3) -> Result<(MzFlatResult, 
             critical
                 .try_reserve(1)
                 .map_err(|_| FitError::Num(NumError::Domain { op: OP_PLANE, detail: "allocation_failed" }))?;
-            critical.push(RowLabel { point: i as u32, side: 0 });
+            critical.push(RowLabel {
+                point: u32::try_from(i).map_err(|_| FitError::TooLarge { n: i, max: u32::MAX as usize })?,
+                side: 0,
+            });
         }
         if ti == tmin {
             critical
                 .try_reserve(1)
                 .map_err(|_| FitError::Num(NumError::Domain { op: OP_PLANE, detail: "allocation_failed" }))?;
-            critical.push(RowLabel { point: i as u32, side: 1 });
+            critical.push(RowLabel {
+                point: u32::try_from(i).map_err(|_| FitError::TooLarge { n: i, max: u32::MAX as usize })?,
+                side: 1,
+            });
         }
     }
     let p = map.inverse([tmid * n[0], tmid * n[1], tmid * n[2]])?;
