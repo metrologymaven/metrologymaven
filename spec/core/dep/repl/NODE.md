@@ -17,7 +17,9 @@ determinism: D0
 cli: [fid project replace-input]
 mcp: [project_replace_input]
 journal: [project.replace_input@1]
-updated: 2026-11-16
+built_in: [fid-dep]
+built_pr: 767
+updated: 2026-12-13
 ---
 
 # CORE.DEP.REPL: Input replacement
@@ -71,6 +73,9 @@ Generated test-kit project `fixtures/core/dep/replace_chain` with a staged repla
 ## Open questions
 
 - Large inputs (50 GB scans) are replaced by digest reference, not by copying; this assumes the replacement's content is already in the blob store from its import.
+- As built (2026-12-13, PR 767, landed from #607): `replace_input` refuses a target that has inputs of its own (`validation`: only an input element can be replaced) and a replacement that depends on any element (`validation`), so no deleted ID can be marked or submitted for recompute. The graph removal runs before any element change, so a refusal changes nothing.
+- Not yet verified by tests, so [unverified] as built: AC-4 and REQ-006 (the test reloads the fixture and marks `s1`, `s2` outdated by hand; no journal undo or head move runs); AC-5 (only the recompute is replayed in exact mode, not the `project.replace_input@1` entry from the journal); AC-1 and AC-3 through the CLI and MCP surfaces (the tests call `replace_input` and the recompute directly, like the CORE.DEP siblings); AC-2's "listing `s1` and `s2`" is checked on the recompute result, not on the journal entry body.
+- REQ-002 compares the element `kind` strings; it does not consult the element type registry of CORE.PRJ.TREE. The crate works on its own `TreeElement` model, and whether `ProjectTree::apply` in `fid-project` accepts the `InputReplaced` and `ElementRemoved` events has not been checked [unverified]. Wiring the command to the project tree is follow-up work.
 
 ## Children
 
