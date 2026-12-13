@@ -153,23 +153,29 @@ const RESULTS: [(&str, &str); 4] =
     [("measured", "Measured"), ("deviation", "Deviation"), ("uncertainty", "Uncertainty"), ("decision", "Decision")];
 
 /// The columns of a template that a table by stage shows, with titles and an order of its own.
-const COLUMNS: [&str; 6] = ["char_id", "nominal", "measured", "deviation", "uncertainty", "decision"];
+/// The words are those of `fid-report`'s column sources and of its starter templates.
+const COLUMNS: [&str; 10] =
+    ["char_id", "id", "name", "nominal", "measured", "deviation", "uncertainty", "decision", "decision_rule", "stage"];
 
-/// The columns, as (key, title), that the report does not have. Only limits may be missing: a table that asks
-/// for anything else is not one of results by stage.
-fn absent(payload: &Object) -> Result<Vec<(&str, &str)>, Refusal> {
-    let mut absent = Vec::new();
+/// The columns of a template that resolved reports do not have yet.
+const ABSENT: [&str; 8] =
+    ["limits", "lower_limit", "upper_limit", "type", "evaluation_basis", "source_label", "run", "tag"];
+
+/// The columns of the template, as (key, title). A table that asks for anything else than these is not one of
+/// results by stage.
+fn columns(payload: &Object) -> Result<Vec<(&str, &str)>, Refusal> {
+    let mut columns = Vec::new();
     if payload.contains_key("columns") {
         for column in list(payload, "columns")? {
             let column = object(column)?;
-            match text(column, "key")? {
-                "limits" => absent.push(("limits", text(column, "title")?)),
-                key if COLUMNS.contains(&key) => {}
-                _ => return Err("a column that the report does not have"),
+            let key = text(column, "key")?;
+            if !COLUMNS.contains(&key) && !ABSENT.contains(&key) {
+                return Err("a column that the report does not have");
             }
+            columns.push((key, text(column, "title")?));
         }
     }
-    Ok(absent)
+    Ok(columns)
 }
 
 /// Whether the name looks like no other one: spaces at its ends, two in a row and characters that the fonts
@@ -190,7 +196,9 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
         }
         *named.entry(text(row, "name")?).or_default() += 1;
     }
-    let absent = absent(payload)?;
+    let columns = columns(payload)?;
+    let ids = columns.iter().any(|(key, _)| *key == "id");
+    let absent: Vec<_> = columns.into_iter().filter(|(key, _)| ABSENT.contains(key)).collect();
     let mut titles: Vec<Shown> = ["Characteristic", "Nominal", "Result"].map(Shown::name).into();
     for (i, stage) in stages.iter().enumerate() {
         let CValue::Str(id) = stage else { return Err("a stage that is no text") };
@@ -204,7 +212,7 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
             return Err("a row with another number of stages");
         }
         let mut name = text(row, "name")?.to_owned();
-        if !is_plain(&name) || named.get(name.as_str()).is_some_and(|n| *n > 1) {
+        if ids || !is_plain(&name) || named.get(name.as_str()).is_some_and(|n| *n > 1) {
             name = format!("{name}\n{}", text(row, "characteristic_id")?);
         }
         let nominal = match member(row, "nominal")? {

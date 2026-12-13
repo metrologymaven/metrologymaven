@@ -21,7 +21,7 @@ impl Style {
     }
 }
 
-/// Most bytes of text that are set for one report. One of 5,000 full pages needs less.
+/// Most bytes of text that are set or shown for one report. A dense table of 200,000 rows needs less.
 const MAX_WORK: usize = 100_000_000;
 
 /// The fonts, and the characters that none of them has.
@@ -65,12 +65,18 @@ impl<'a> Shaper<'a> {
         LayoutError::UnsupportedBlock { block: self.block.clone(), reason }
     }
 
-    /// Sets a text. All texts go through here, so the work for a hostile report has an end.
-    fn shape(&mut self, text: &str, style: &Style) -> Result<Shaped, LayoutError> {
-        self.work = self.work.saturating_add(text.len());
+    /// Counts bytes of text that are set, or that are shown once more, so a hostile report has an end.
+    pub fn count(&mut self, bytes: usize) -> Result<(), LayoutError> {
+        self.work = self.work.saturating_add(bytes);
         if self.work > MAX_WORK {
             return Err(self.refused("more text than a report may have"));
         }
+        Ok(())
+    }
+
+    /// Sets a text. All texts go through here.
+    fn shape(&mut self, text: &str, style: &Style) -> Result<Shaped, LayoutError> {
+        self.count(text.len())?;
         self.fonts.shape(self.font(style)?, text, style.size).map_err(|e| match e {
             TextError::Limit { what } => self.refused(what),
             e => e.into(),

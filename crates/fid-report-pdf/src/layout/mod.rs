@@ -352,6 +352,9 @@ struct Flow {
     pages: Vec<Vec<LaidBox>>,
     max_pages: usize,
     foot: Option<Foot>,
+    /// Whether the next table has to start on this page, because a heading above it belongs to it and the two
+    /// are higher than a page.
+    stay: bool,
 }
 
 /// The notes of a table, which are repeated on each of its pages.
@@ -364,7 +367,7 @@ struct Foot {
 
 impl Flow {
     fn new(body: Rect, max_pages: usize) -> Flow {
-        Flow { body, y: body.y, pages: vec![Vec::new()], max_pages, foot: None }
+        Flow { body, y: body.y, pages: vec![Vec::new()], max_pages, foot: None, stay: false }
     }
 
     /// One page that has no end.
@@ -435,8 +438,9 @@ impl Flow {
         let Some(Block { id, content }) = blocks.first() else { return Ok(()) };
         self.gap();
         if matches!(content, Content::Text { heading: true, .. }) {
-            let needed = self.start(blocks, shaper)?;
-            if !self.at_top() && self.room() < needed {
+            let (all, least) = self.start(blocks, shaper)?;
+            self.stay = all > self.body.height;
+            if !self.at_top() && self.room() < if self.stay { least } else { all } {
                 self.next_page()?;
             }
         }
@@ -465,15 +469,15 @@ impl Flow {
                     self.columns(id, table, columns, shaper)?;
                 }
                 self.show_foot();
-                self.foot = None;
+                (self.foot, self.stay) = (None, false);
                 self.lines(id, after, &SMALL)
             }
         }
     }
 
     /// The height of the headings that these blocks start with, and of the first line or group of rows after
-    /// them.
-    fn start(&self, blocks: &[Block], shaper: &mut Shaper) -> Result<i64, LayoutError> {
+    /// them. Also the height with only the first line of that group.
+    fn start(&self, blocks: &[Block], shaper: &mut Shaper) -> Result<(i64, i64), LayoutError> {
         let mut height = 0;
         for Block { id, content } in blocks.iter().take(HEADINGS) {
             shaper.block.clone_from(id);
@@ -483,7 +487,7 @@ impl Flow {
                     let lines = shaper.wrap(&text, &whole, &HEADING, self.body.width)?;
                     height += lines.len() as i64 * HEADING.line + GAP;
                 }
-                Content::Text { .. } => return Ok(height + BODY.line),
+                Content::Text { .. } => return Ok((height + BODY.line, height + BODY.line)),
                 Content::Table(table) => {
                     let notes = self.notes(&table.notes, shaper)?;
                     if self.at_foot(&notes) {
@@ -492,14 +496,15 @@ impl Flow {
                     let columns = plan(table, self.body.width, shaper)?;
                     let columns = columns.first().map_or(&[][..], Vec::as_slice);
                     height += row_height(&cells(&table.titles, columns, &TITLE, shaper)?) + 2 * RULE;
+                    let least = height + ROW;
                     for row in table.groups.first().into_iter().flatten() {
                         height += row_height(&cells(row, columns, &CELL, shaper)?);
                     }
-                    return Ok(height);
+                    return Ok((height, least));
                 }
             }
         }
-        Ok(height)
+        Ok((height, height))
     }
 
     /// Headers or footers of page `n` of `count`.
@@ -554,16 +559,22 @@ impl Flow {
         let header = row_height(&titles) + RULE;
         // Every page has room for the header and for at least one line.
         let page = self.body.height - self.foot_height();
-        if page < header + CELL.line + 2 * PAD.1 + RULE {
+        if page < header + ROW + RULE {
             return Err(shaper.refused("a header higher than the page"));
         }
         let fresh = page - header - RULE;
+        // What every page repeats.
+        let foot = self.foot.iter().flat_map(|foot| &foot.lines);
+        let repeated = titles.iter().flatten().chain(foot).flatten().map(|run| run.text.len()).sum();
         let mut open = false;
         for group in &table.groups {
             let rows = group.iter().map(|row| cells(row, columns, &CELL, shaper)).collect::<Result<Vec<_>, _>>()?;
             let height: i64 = rows.iter().map(row_height).sum();
             let lead = if open { RULE } else { header + RULE };
-            if !self.at_top() && self.room() < lead + height.min(fresh) {
+            // Rows that are not torn apart on a page of their own get one.
+            let stay = std::mem::take(&mut self.stay);
+            let least = if stay || height > fresh { ROW } else { height };
+            if !self.at_top() && self.room() < lead + least {
                 self.next_page()?;
                 open = false;
             }
@@ -572,13 +583,14 @@ impl Flow {
                 while from < count {
                     let within = !open && (r > 0 || from > 0);
                     if !open {
+                        shaper.count(repeated)?;
                         self.row(id, columns, &all_lines(&titles), &TITLE);
                         self.rule(id, columns);
                         open = true;
                     }
                     let fits = (self.room() - 2 * PAD.1 - RULE) / CELL.line;
                     let left = (count - from) as i64;
-                    let whole = row_height(row) <= fresh;
+                    let whole = row_height(row) <= fresh && !(stay && r == 0);
                     if fits < 1 || (left > fits && from == 0 && whole) {
                         self.next_page()?;
                         open = false;
@@ -637,6 +649,9 @@ impl Flow {
         self.take(id, RULE).push(Item::Rule(rect));
     }
 }
+
+/// The height of a row of one line.
+const ROW: i64 = CELL.line + 2 * PAD.1;
 
 /// Some lines of a cell.
 type Lines<'a> = &'a [Vec<ShapedRun>];

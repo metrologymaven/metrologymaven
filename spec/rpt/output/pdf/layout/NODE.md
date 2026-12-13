@@ -45,9 +45,9 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-008** The engine shall show every value with its unit, its markers and a sign for its labels, and explain the signs in notes: on each page of the table if they take at most a quarter of it, else once after the block.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-009** If a block cannot be laid out, then the engine shall fail with `report.unsupported_block` naming that block.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-010** If the report needs more than 5 000 pages, then the engine shall fail with `report.too_many_pages`.
-- **REQ-RPT.OUTPUT.PDF.LAYOUT-011** The engine shall never break a value or a decision between two characters.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-011** The engine shall break a value or a decision only at a space.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-012** When a characteristic has a name that another one has, or that a reader could not tell from another one, the engine shall show its ID with the name.
-- **REQ-RPT.OUTPUT.PDF.LAYOUT-013** When the template of a table by stage asks for limits, which the report does not have, the engine shall say so in a note and report warning `report.column_absent`.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-013** When the template of a table by stage asks for a column of characteristics that the report does not have, the engine shall say so in a note and report warning `report.column_absent`.
 
 ## Acceptance criteria
 
@@ -60,13 +60,13 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 ## Design
 
 - **Input:** the canonical JSON of the resolved report, not its Rust type: `fid-report` needs a database, and this crate also runs on wasm32 (AC-1). The page set-up is a plain struct in 0.01 mm with the fields of `RPT.DESIGN.PAGE`.
-- **Data structures:** `Layout { pages: Vec<LaidPage { width, height, boxes: Vec<LaidBox { block, rect, clip, items }> }>, warnings }`; `Item` is a line of shaped text at its baseline or a filled rectangle. A painter draws items and knows nothing of tables.
-- **Tables by stage:** four rows for each characteristic (measured, deviation, uncertainty, decision) and one column for each stage, because four columns for each stage do not fit on A4 with several stages. The four rows stay together if they fit on a page. The titles are fixed, not those of the template's `columns`; a template that asks for other columns than these and limits is refused.
-- **Names:** one of printable ASCII and Latin-1 characters with single spaces, which no other characteristic has, stands alone. Every other name is followed by the ID.
+- **Data structures:** `Layout { pages: Vec<LaidPage { width, height, boxes: Vec<LaidBox { block, rect, items }> }>, warnings }`; `Item` is a line of shaped text at its baseline or a filled rectangle. A painter draws items and knows nothing of tables.
+- **Tables by stage:** four rows for each characteristic (measured, deviation, uncertainty, decision) and one column for each stage, because four columns for each stage do not fit on A4 with several stages. The four rows stay together if they fit on a page. The titles are fixed, not those of the template's `columns`. A column of characteristics that the resolved report does not have, such as limits, gives a note under the table; a template that asks for anything else, such as counts of outcomes, is refused.
+- **Names:** one of printable ASCII and Latin-1 characters with single spaces, which no other characteristic has, stands alone. Every other name is followed by the ID, and all are if the template has the column `id`. The starter templates' `char_id` shows the name.
 - **Columns:** as wide as their longest text up to 40 mm. Columns that do not fit come in further groups with the first columns repeated (three for a table by stage, else one). If the repeated columns and one more do not fit, names and texts give way, down to 10 mm, but values do not: then the table is refused.
-- **Algorithm:** greedy pagination in document order and greedy line breaking at UAX 14 opportunities. A word wider than its line is broken between characters, unless it is a value. Up to four headings stay with the first line or the first group of rows after them. Headers and footers are laid out after the pages are counted; their height is taken before, with the widest numbers.
+- **Algorithm:** greedy pagination in document order and greedy line breaking at UAX 14 opportunities. A word wider than its line is broken between characters, unless it is a value. Up to four headings stay with the first line or the first group of rows after them, or with its first line if they are higher than a page together. Headers and footers are laid out after the pages are counted; their height is taken before, with the widest numbers.
 - **Errors:** `report.unsupported_block`, `report.layout_invalid`, `report.resolved_invalid`, `report.too_many_pages`; warnings `report.column_absent` and `report.glyph_missing`, each with its block.
-- **Limits:** 5 000 pages, 1 MiB for one text and 100 MB of text to set for one report, so that a small hostile file cannot keep the engine busy for long.
+- **Limits:** 5 000 pages, 1 MiB for one text and 100 MB of text to set or to repeat on further pages for one report, so that a small hostile file cannot keep the engine busy for long.
 - **Determinism:** D0.
 - **Performance budget:** lay out 50 pages with 20 images in under 3 s. Measured on 2026-12-13 without images: 5 pages in 50 ms in a debug build.
 - **Crate:** `fid-report-pdf` (module `layout`).
@@ -83,14 +83,14 @@ Texts, headers, footers and tables are laid out. Open before this node counts as
 - Images, views, drawings, charts and form fields are refused. They need a `Measure` per kind from `RPT.OUTPUT.PDF.DRAW` and `.CHART`.
 - Tables by run or element, and template tables without a repeated row, are refused, as in `RPT.OUTPUT.SHEET.CELL`.
 - Blocks with a designer frame are refused (REQ-002, REQ-007, AC-5). The generator never writes one yet. What happens if a frame hides a part of its block, lies outside of the page or covers another block has to be decided with it.
-- Limits of characteristics are missing in the resolved report, although the generator knows them. Until it writes them, the starter templates `char-table` and `deviation-summary` ask for a column that the report does not have. The first table of `deviation-summary`, which counts outcomes, is refused.
+- Limits, the type and other columns of characteristics are missing in the resolved report, although the generator knows the limits. Until it writes them, the starter templates `char-table` and `deviation-summary` ask for a column that the report does not have. The first table of `deviation-summary`, which counts outcomes, is refused.
 - The warnings of the report itself are not on its pages. The caller has them.
 - The table of a column group does not say which stage a number stands for: a group with many columns is split into several tables, and each counts from 1. The IDs tell.
 - Without a report ID the generator leaves headers and footers empty.
 
 ## Build prompt
 
-> In crate `fid-report-pdf`, module `layout`: integer-µm page layout of a resolved report into a display list, shared later with the designer preview. Page geometry from the report's page layout (0.01 mm units, converted exactly) or its default; blocks stacked in document order (framed blocks at their frames, later); tables break between rows and repeat their titles; columns that do not fit come in groups with the first columns repeated; texts and rows higher than a page continue, with the name of the characteristic repeated; values are never broken; page n of m after pagination; labels as signs with notes. No floating point. Acceptance: AC-1..AC-5 in `spec/rpt/output/pdf/layout/NODE.md`. Constraints: CONSTITUTION §4 determinism, §8.
+> In crate `fid-report-pdf`, module `layout`: integer-µm page layout of a resolved report into a display list, shared later with the designer preview. Page geometry from the report's page layout (0.01 mm units, converted exactly) or its default; blocks stacked in document order (framed blocks at their frames, later); tables break between rows and repeat their titles; columns that do not fit come in groups with the first columns repeated; texts and rows higher than a page continue, with the name of the characteristic repeated; values are broken only at spaces; page n of m after pagination; labels as signs with notes. No floating point. Acceptance: AC-1..AC-5 (AC-5 with the frames) in `spec/rpt/output/pdf/layout/NODE.md`. Constraints: CONSTITUTION §4 determinism, §8.
 
 ## Open questions
 
