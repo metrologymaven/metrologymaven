@@ -76,6 +76,7 @@ fn alloc<T>(op: &'static str, n: usize) -> Result<Vec<T>, FitError> {
 pub(crate) struct MzLine2Problem {
     u: Vec<f64>,
     w: Vec<f64>,
+    k: f64,
     k2: f64,
     data_scale: f64,
     a_csc: Csc,
@@ -137,7 +138,7 @@ impl MzLine2Problem {
         if !(k2.is_normal() && k2 > 0.0) {
             return Err(FitError::Num(NumError::Domain { op: OP_LINE2, detail: "form_scale" }));
         }
-        Ok(Self { u, w, k2, data_scale, a_csc, labels })
+        Ok(Self { u, w, k, k2, data_scale, a_csc, labels })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -145,7 +146,7 @@ impl MzLine2Problem {
     }
 
     /// Lifts slope `a` onto the data: `c = max_i (w_i - a u_i)`, `e = min_i (w_i - a u_i)`.
-    pub(crate) fn lift(&self, a: f64) -> Result<Vec<f64>, FitError> {
+    pub(crate) fn lift_slope(&self, a: f64) -> Result<Vec<f64>, FitError> {
         let mut hi = f64::NEG_INFINITY;
         let mut lo = f64::INFINITY;
         for i in 0..self.len() {
@@ -237,6 +238,181 @@ impl MzLine2Problem {
 
 fn s2_line2_iv(k2: f64, a: Interval) -> Result<Interval, CertError> {
     ip(1.0)?.add(ip(k2)?.mul(a.sqr()?)?)
+}
+
+/// What the shared solve over starts needs of a line or plane problem. Its parameters are the slopes
+/// and then the upper and the lower offset.
+pub(crate) trait FlatZone: LinearisableProblem + Sized {
+    /// Names the fit in an allocation error.
+    const OP: &'static str;
+
+    fn n_points(&self) -> usize;
+
+    /// Parameters of the zone with these slopes that just holds the data.
+    fn lift(&self, slopes: &[f64]) -> Result<Vec<f64>, FitError>;
+
+    /// The problem restricted to the points `subset`, in the same units.
+    fn restrict(&self, subset: &[u32]) -> Result<Self, FitError>;
+
+    /// Points outside the zone `p` or, where `outside_only` is false, the ones nearest to leaving
+    /// it. Excess at rounding level does not count as outside.
+    fn extremes(&self, p: &[f64], outside_only: bool) -> Result<Vec<u32>, FitError>;
+
+    /// The points at the edge of the data that a subset must hold to fix the slopes.
+    fn outline(&self) -> Result<Vec<u32>, FitError>;
+}
+
+impl FlatZone for MzLine2Problem {
+    const OP: &'static str = OP_LINE2;
+
+    fn n_points(&self) -> usize {
+        self.len()
+    }
+
+    fn lift(&self, slopes: &[f64]) -> Result<Vec<f64>, FitError> {
+        match *slopes {
+            [a] => self.lift_slope(a),
+            _ => Err(FitError::InvalidParams { field: "slopes" }),
+        }
+    }
+
+    fn restrict(&self, subset: &[u32]) -> Result<Self, FitError> {
+        let mut u = alloc::<f64>(OP_LINE2, subset.len())?;
+        let mut w = alloc::<f64>(OP_LINE2, subset.len())?;
+        for &point in subset {
+            let row = self.row(RowLabel { point, side: 0 });
+            let (ui, wi) = row.map_err(|_| FitError::InvalidParams { field: "subset" })?;
+            u.push(ui);
+            w.push(wi);
+        }
+        MzLine2Problem::new(u, w, self.k)
+    }
+
+    /// For each side, the worst of each half of the line.
+    fn extremes(&self, p: &[f64], outside_only: bool) -> Result<Vec<u32>, FitError> {
+        let (a, c, e) = (p[0], p[1], p[2]);
+        let floor = if outside_only { EXCESS_ULPS * f64::EPSILON * self.data_scale } else { f64::NEG_INFINITY };
+        let mut worst = [(floor, None::<u32>); 4];
+        for i in 0..self.len() {
+            let t = self.w[i] - a * self.u[i];
+            let half = usize::from(self.u[i] < 0.0);
+            for (side, excess) in [(0, t - c), (2, e - t)] {
+                let slot = &mut worst[side + half];
+                if excess > slot.0 {
+                    *slot = (excess, Some(i as u32));
+                }
+            }
+        }
+        Ok(worst.iter().filter_map(|w| w.1).collect())
+    }
+
+    /// The two ends.
+    fn outline(&self) -> Result<Vec<u32>, FitError> {
+        let mut ends = [(f64::NEG_INFINITY, None::<u32>); 2];
+        for (i, &u) in self.u.iter().enumerate() {
+            for (end, x) in ends.iter_mut().zip([u, -u]) {
+                if x > end.0 {
+                    *end = (x, Some(i as u32));
+                }
+            }
+        }
+        Ok(ends.iter().filter_map(|e| e.1).collect())
+    }
+}
+
+impl FlatZone for MzPlaneProblem {
+    const OP: &'static str = OP_PLANE;
+
+    fn n_points(&self) -> usize {
+        self.len()
+    }
+
+    fn lift(&self, slopes: &[f64]) -> Result<Vec<f64>, FitError> {
+        match *slopes {
+            [a, b] => self.lift_slopes(a, b),
+            _ => Err(FitError::InvalidParams { field: "slopes" }),
+        }
+    }
+
+    fn restrict(&self, subset: &[u32]) -> Result<Self, FitError> {
+        let mut u = alloc::<f64>(OP_PLANE, subset.len())?;
+        let mut v = alloc::<f64>(OP_PLANE, subset.len())?;
+        let mut w = alloc::<f64>(OP_PLANE, subset.len())?;
+        for &point in subset {
+            let row = self.row(RowLabel { point, side: 0 });
+            let (ui, vi, wi) = row.map_err(|_| FitError::InvalidParams { field: "subset" })?;
+            u.push(ui);
+            v.push(vi);
+            w.push(wi);
+        }
+        MzPlaneProblem::new(u, v, w, self.k)
+    }
+
+    /// Points outside the zone `p`, or, where `outside_only` is false, the ones nearest to
+    /// leaving it: for each side, the worst of every octant of the `(u, v)` plane, so that they
+    /// are spread over the surface. Excess at rounding level does not count as outside.
+    fn extremes(&self, p: &[f64], outside_only: bool) -> Result<Vec<u32>, FitError> {
+        let (a, b, c, e) = (p[0], p[1], p[2], p[3]);
+        let floor = if outside_only { EXCESS_ULPS * f64::EPSILON * self.data_scale } else { f64::NEG_INFINITY };
+        let mut worst = [(floor, None::<u32>); 16];
+        for i in 0..self.len() {
+            let (u, v) = (self.u[i], self.v[i]);
+            let t = (self.w[i] - a * u) - b * v;
+            let octant = usize::from(u < 0.0) + 2 * usize::from(v < 0.0) + 4 * usize::from(u.abs() < v.abs());
+            for (side, excess) in [(0, t - c), (8, e - t)] {
+                let slot = &mut worst[side + octant];
+                if excess > slot.0 {
+                    *slot = (excess, Some(i as u32));
+                }
+            }
+        }
+        let mut out = alloc::<u32>(OP_PLANE, worst.len())?;
+        out.extend(worst.iter().filter_map(|w| w.1));
+        Ok(out)
+    }
+
+    /// The points furthest out in eight directions of the `(u, v)` plane, and on each side of the
+    /// line through the widest pair of them: where most points lie on a line, the few beside it
+    /// are what fixes the tilt across it.
+    fn outline(&self) -> Result<Vec<u32>, FitError> {
+        let directions = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, -1.0]];
+        let mut best = [(f64::NEG_INFINITY, None::<u32>); 8];
+        for i in 0..self.len() {
+            for (d, direction) in directions.iter().enumerate() {
+                let t = direction[0] * self.u[i] + direction[1] * self.v[i];
+                for (slot, x) in [(2 * d, t), (2 * d + 1, -t)] {
+                    if x > best[slot].0 {
+                        best[slot] = (x, Some(i as u32));
+                    }
+                }
+            }
+        }
+        let mut ends = (0, 0);
+        let mut widest = 0.0;
+        for pair in best.chunks_exact(2) {
+            if let [(_, Some(i)), (_, Some(j))] = *pair {
+                let (du, dv) = (self.u[j as usize] - self.u[i as usize], self.v[j as usize] - self.v[i as usize]);
+                let length2 = du * du + dv * dv;
+                if length2 > widest {
+                    (widest, ends) = (length2, (i as usize, j as usize));
+                }
+            }
+        }
+        let (u0, v0) = (self.u[ends.0], self.v[ends.0]);
+        let (du, dv) = (self.u[ends.1] - u0, self.v[ends.1] - v0);
+        let mut beside = [(0.0, None::<u32>); 2];
+        for i in 0..self.len() {
+            let t = du * (self.v[i] - v0) - dv * (self.u[i] - u0);
+            for (slot, x) in [(0, t), (1, -t)] {
+                if x > beside[slot].0 {
+                    beside[slot] = (x, Some(i as u32));
+                }
+            }
+        }
+        let mut out = alloc::<u32>(OP_PLANE, best.len() + beside.len())?;
+        out.extend(best.iter().chain(&beside).filter_map(|b| b.1));
+        Ok(out)
+    }
 }
 
 impl ActiveSetProblem for MzLine2Problem {
@@ -485,7 +661,7 @@ impl MzPlaneProblem {
 
     /// Lifts slopes `(a, b)` onto the data: `c = max_i (w_i - a u_i - b v_i)`,
     /// `e = min_i (w_i - a u_i - b v_i)`.
-    pub(crate) fn lift(&self, a: f64, b: f64) -> Result<Vec<f64>, FitError> {
+    pub(crate) fn lift_slopes(&self, a: f64, b: f64) -> Result<Vec<f64>, FitError> {
         let mut hi = f64::NEG_INFINITY;
         let mut lo = f64::INFINITY;
         for i in 0..self.len() {
@@ -522,87 +698,6 @@ impl MzPlaneProblem {
         Ok(out)
     }
 
-    /// The problem restricted to the points `subset`, in the same units.
-    pub(crate) fn restrict(&self, subset: &[u32]) -> Result<MzPlaneProblem, FitError> {
-        let mut u = alloc::<f64>(OP_PLANE, subset.len())?;
-        let mut v = alloc::<f64>(OP_PLANE, subset.len())?;
-        let mut w = alloc::<f64>(OP_PLANE, subset.len())?;
-        for &point in subset {
-            let row = self.row(RowLabel { point, side: 0 });
-            let (ui, vi, wi) = row.map_err(|_| FitError::InvalidParams { field: "subset" })?;
-            u.push(ui);
-            v.push(vi);
-            w.push(wi);
-        }
-        MzPlaneProblem::new(u, v, w, self.k)
-    }
-
-    /// Points outside the zone `p`, or, where `outside_only` is false, the ones nearest to
-    /// leaving it: for each side, the worst of every octant of the `(u, v)` plane, so that they
-    /// are spread over the surface. Excess at rounding level does not count as outside.
-    pub(crate) fn extremes(&self, p: &[f64], outside_only: bool) -> Result<Vec<u32>, FitError> {
-        let (a, b, c, e) = (p[0], p[1], p[2], p[3]);
-        let floor = if outside_only { EXCESS_ULPS * f64::EPSILON * self.data_scale } else { f64::NEG_INFINITY };
-        let mut worst = [(floor, None::<u32>); 16];
-        for i in 0..self.len() {
-            let (u, v) = (self.u[i], self.v[i]);
-            let t = (self.w[i] - a * u) - b * v;
-            let octant = usize::from(u < 0.0) + 2 * usize::from(v < 0.0) + 4 * usize::from(u.abs() < v.abs());
-            for (side, excess) in [(0, t - c), (8, e - t)] {
-                let slot = &mut worst[side + octant];
-                if excess > slot.0 {
-                    *slot = (excess, Some(i as u32));
-                }
-            }
-        }
-        let mut out = alloc::<u32>(OP_PLANE, worst.len())?;
-        out.extend(worst.iter().filter_map(|w| w.1));
-        Ok(out)
-    }
-
-    /// The points furthest out in eight directions of the `(u, v)` plane, and on each side of the
-    /// line through the widest pair of them: where most points lie on a line, the few beside it
-    /// are what fixes the tilt across it.
-    pub(crate) fn outline(&self) -> Result<Vec<u32>, FitError> {
-        let directions = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, -1.0]];
-        let mut best = [(f64::NEG_INFINITY, None::<u32>); 8];
-        for i in 0..self.len() {
-            for (d, direction) in directions.iter().enumerate() {
-                let t = direction[0] * self.u[i] + direction[1] * self.v[i];
-                for (slot, x) in [(2 * d, t), (2 * d + 1, -t)] {
-                    if x > best[slot].0 {
-                        best[slot] = (x, Some(i as u32));
-                    }
-                }
-            }
-        }
-        let mut ends = (0, 0);
-        let mut widest = 0.0;
-        for pair in best.chunks_exact(2) {
-            if let [(_, Some(i)), (_, Some(j))] = *pair {
-                let (du, dv) = (self.u[j as usize] - self.u[i as usize], self.v[j as usize] - self.v[i as usize]);
-                let length2 = du * du + dv * dv;
-                if length2 > widest {
-                    (widest, ends) = (length2, (i as usize, j as usize));
-                }
-            }
-        }
-        let (u0, v0) = (self.u[ends.0], self.v[ends.0]);
-        let (du, dv) = (self.u[ends.1] - u0, self.v[ends.1] - v0);
-        let mut beside = [(0.0, None::<u32>); 2];
-        for i in 0..self.len() {
-            let t = du * (self.v[i] - v0) - dv * (self.u[i] - u0);
-            for (slot, x) in [(0, t), (1, -t)] {
-                if x > beside[slot].0 {
-                    beside[slot] = (x, Some(i as u32));
-                }
-            }
-        }
-        let mut out = alloc::<u32>(OP_PLANE, best.len() + beside.len())?;
-        out.extend(best.iter().chain(&beside).filter_map(|b| b.1));
-        Ok(out)
-    }
-
     /// Sufficient test that slopes `(p[0], p[1])` give the global minimum zone width over every
     /// plane normal (module `mz_flat`, "Global argument (plane)").
     ///
@@ -623,7 +718,7 @@ impl MzPlaneProblem {
             return Err(FitError::InvalidParams { field: "p" });
         }
         let (a, b) = (p[0], p[1]);
-        let lifted = self.lift(a, b)?;
+        let lifted = self.lift_slopes(a, b)?;
         let (hi, lo) = (lifted[2], lifted[3]);
         let s0 = self.slope_norm(a, b)?;
         let w0 = (hi - lo) / s0;

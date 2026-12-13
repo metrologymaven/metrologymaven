@@ -12,7 +12,7 @@ use fid_fit::contract::{
 };
 use fid_fit::mz_flat::{
     command_row_line2, command_row_plane, command_rows, encode, fit_mz_line2, fit_mz_plane, output_digest,
-    recompute_mz_line2_width, recompute_mz_plane_width, Line2Mz, PlaneMz, PLANE_DIRECT_MAX,
+    recompute_mz_line2_width, recompute_mz_plane_width, Line2Mz, PlaneMz, LINE_DIRECT_MAX, PLANE_DIRECT_MAX,
 };
 use fid_kci::kci::{sha256, to_hex};
 use fid_kci::{check, parse_card, CardRegistry, InputArity};
@@ -623,5 +623,78 @@ fn a_line_with_one_point_beside_it_is_fitted() {
         let res = fit_plane(&line_and_one_beside(n, beside));
         assert!((res.width - width).abs() <= 2e-9, "{n}: {:e}", res.width);
         assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12, "{n}");
+    }
+}
+
+fn fit_line(xyz: &[f64]) -> fid_fit::mz_flat::MzFlatResult {
+    fit_mz_line2(&PointsView::new(xyz, None).unwrap(), &FitParams::new(Method::MinimumZone), None).unwrap()
+}
+
+/// `n` points of a 0.2 m oblique line whose minimum zone is `width`: two contacts on top, one at the
+/// bottom between them, and everything else strictly inside.
+fn straight_edge(n: usize, width: f64, seed: u64) -> Vec<f64> {
+    let mut rng = Rng(seed);
+    let inner = (3..n).map(|_| (0.1 * rng.signed(), 0.49 * rng.signed()));
+    let points: Vec<(f64, f64)> = inner.chain([(-0.08, 0.5), (0.09, 0.5), (0.01, -0.5)]).collect();
+    points.iter().flat_map(|&(x, y)| [0.96 * x - 0.28 * y * width, 0.28 * x + 0.96 * y * width, 0.0]).collect()
+}
+
+/// Lines had no subset and were refused from about 10,000 points.
+#[test]
+fn lines_above_the_direct_limit_give_the_planted_zone() {
+    for (n, width, seed) in [(LINE_DIRECT_MAX + 1, 1e-5, 1), (9_995, 1e-8, 2), (60_000, 5e-5, 3)] {
+        let xyz = straight_edge(n, width, seed);
+        let res = fit_line(&xyz);
+        assert!((res.width - width).abs() <= 1e-12, "{n}: {:e}", res.width);
+        assert!((residual_range(&res.residuals) - width).abs() <= 1e-12, "{n}");
+        assert!(!res.local_optimum_only, "{n}");
+        let mut contacts: Vec<usize> = res.critical_points.iter().map(|l| l.point as usize).collect();
+        contacts.sort_unstable();
+        assert_eq!(contacts, [n - 3, n - 2, n - 1]);
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let params = FitParams::new(Method::MinimumZone);
+        let again = recompute_mz_line2_width(&pts, &params, &res.critical_points).unwrap();
+        assert_eq!(again.to_bits(), res.width.to_bits());
+    }
+}
+
+/// A parabola, where every point is a hull vertex. Its chord and the parallel tangent bound it, so
+/// the width is the sagitta. Then levels with thousands of ties.
+#[test]
+fn large_curved_and_tied_lines_are_fitted() {
+    let n = 12_001;
+    let arc: Vec<f64> = (0..n)
+        .flat_map(|i| {
+            let x = 0.1 * (f64::from(i) / f64::from(n - 1) - 0.5);
+            [x, 4e-3 * x * x, 0.0]
+        })
+        .collect();
+    let res = fit_line(&arc);
+    assert!((res.width - 1e-5).abs() <= 1e-12 && !res.local_optimum_only, "{:e}", res.width);
+    assert!((residual_range(&res.residuals) - 1e-5).abs() <= 1e-12);
+
+    let steps: Vec<f64> = (0..n).flat_map(|i| [1e-5 * f64::from(i), 1e-6 * f64::from(i % 3), 0.0]).collect();
+    let res = fit_line(&steps);
+    assert!((res.width - 2e-6).abs() <= 1e-12 && !res.local_optimum_only, "{:e}", res.width);
+}
+
+/// Points inside the zone take the set over the limit and do not change its width.
+#[test]
+fn the_subset_and_the_direct_solve_agree_on_lines() {
+    for seed in 10..16 {
+        let mut rng = Rng(seed);
+        let mut xyz = Vec::new();
+        for _ in 0..LINE_DIRECT_MAX {
+            let x = 0.1 * rng.signed();
+            xyz.extend_from_slice(&[x, 1e-5 * (rng.signed() + rng.signed()) + 2e-3 * x * x, 0.0]);
+        }
+        let direct = fit_line(&xyz);
+        for _ in 0..500 {
+            xyz.extend_from_slice(&[0.01 * rng.signed(), 0.0, 0.0]);
+        }
+        let grown = fit_line(&xyz);
+        assert!((grown.width - direct.width).abs() <= 1e-15, "{seed}: {:e} {:e}", grown.width, direct.width);
+        assert_eq!(grown.critical_points, direct.critical_points);
+        assert!(!grown.local_optimum_only);
     }
 }
