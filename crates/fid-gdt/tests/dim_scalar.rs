@@ -6,11 +6,12 @@
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::{DprofState, KeyVocabulary};
 use fid_gdt::chars::interp::{RegisterSources, RegisterStore, RegisterView};
-use fid_gdt::chars::record::{EvaluationBasis, ResultStore};
+use fid_gdt::chars::record::{EvaluationBasis, Quantity, ResultStore};
 use fid_gdt::chars::spec::{load_project, SpecState};
 use fid_gdt::dim::scalar::{
     commit, invoke_cli, invoke_mcp, minmax_command_def, replay, scalar_command_def, EvalError, EvalInputs, Evaluated,
-    ScalarStore, EVAL_MINMAX_COMMAND, EVAL_MINMAX_MCP, EVAL_SCALAR_COMMAND, EVAL_SCALAR_MCP, RESULT_SCHEMA,
+    ScalarEvent, ScalarStore, EVAL_MINMAX_COMMAND, EVAL_MINMAX_MCP, EVAL_SCALAR_COMMAND, EVAL_SCALAR_MCP,
+    RESULT_SCHEMA,
 };
 use fid_gdt::dmt_flow::roster::Roster;
 use fid_gdt::dmt_flow::status::{CoiInputs, JournalExtract, Published, JOURNAL_SCHEMA};
@@ -273,6 +274,145 @@ fn ac4_minmax_value_indices_and_basis() {
     assert_eq!((num(&at["min_index"]), num(&at["max_index"])), (519.0, 173.0));
 }
 
+fn event_of(ev: &Evaluated) -> CValue {
+    fid_canon::parse(&ev.event().unwrap().to_canonical_bytes().unwrap()).unwrap()
+}
+
+/// What is committed, not only what is printed: value, unit, basis, measurand, algorithm and
+/// inputs of the record, and the same values in the event.
+#[test]
+fn the_record_and_the_event_hold_what_was_evaluated() {
+    let mut w = fixture_world(&["ch-a", "ch-b", "ch-c", "ch-d"]);
+    w.store
+        .insert_value_set(
+            "by-feature",
+            QuantityKind::Angle,
+            EvaluationBasis::Features,
+            source("fits"),
+            vec![0.02, -0.01, 0.03],
+        )
+        .unwrap();
+    let min = "eval-minmax --char ch-a --values by-feature --stat min --unit deg";
+    let rows: [(&str, f64, &str, EvaluationBasis, &str, &str, &str, &str); 5] = [
+        (
+            CYL,
+            0.04,
+            "si:m",
+            EvaluationBasis::Features,
+            "scalar(cyl-1.cylinder.length)",
+            "gdt.dim.scalar@1.0.0",
+            "cyl-1",
+            "cyl",
+        ),
+        (
+            CONE,
+            0.2617993877991494,
+            "si:rad",
+            EvaluationBasis::Features,
+            "scalar(cone-1.cone.half_angle)",
+            "gdt.dim.scalar@1.0.0",
+            "cone-1",
+            "cone",
+        ),
+        (
+            MAX,
+            0.0005,
+            "si:m",
+            EvaluationBasis::Points,
+            "minmax(devs-1000, max)",
+            "gdt.dim.minmax@1.0.0",
+            "devs-1000",
+            "devs",
+        ),
+        (
+            RANGE,
+            0.001,
+            "si:m",
+            EvaluationBasis::Points,
+            "minmax(devs-1000, range)",
+            "gdt.dim.minmax@1.0.0",
+            "devs-1000",
+            "devs",
+        ),
+        (
+            min,
+            -0.01,
+            "si:rad",
+            EvaluationBasis::Features,
+            "minmax(by-feature, min)",
+            "gdt.dim.minmax@1.0.0",
+            "by-feature",
+            "fits",
+        ),
+    ];
+    for (line, value, unit, basis, measurand, algorithm, input, src) in rows {
+        let ev = cli(&w, &ResultStore::new(), H, line).unwrap();
+        let record = ev.record(source("entry")).unwrap();
+        let got: Quantity = record.value();
+        assert!((got.value() - value).abs() <= TOL, "{line}");
+        assert_eq!((got.unit(), record.evaluation_basis()), (unit, basis), "{line}");
+        assert_eq!((record.measurand().as_str(), record.algorithm().as_str()), (measurand, algorithm));
+        let digest = w.store.element(input).map(|e| e.digest).or(w.store.value_set(input).map(|s| s.digest)).unwrap();
+        let mut inputs = [digest, source(src)];
+        inputs.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        assert_eq!(record.input_digests(), inputs, "{line}");
+
+        let event = event_of(&ev);
+        let e = obj(&event);
+        assert_eq!(unhex(&e["value_si"]).to_bits(), got.value().to_bits());
+        assert_eq!(st(&e["evaluation_basis"]), basis.wire());
+        assert_eq!((st(&e["input_digest"]), st(&e["source_digest"])), (digest.as_str(), source(src).as_str()));
+        assert_eq!(unhex(&e["authored_value"]).to_bits(), unhex(&obj(&ev.to_value())["authored_value"]).to_bits());
+    }
+
+    // The min/max block of the result and of the event.
+    let ev = cli(&w, &ResultStore::new(), H, min).unwrap();
+    let (value, event) = (ev.to_value(), event_of(&ev));
+    let o = obj(&value);
+    assert_eq!(num(&obj(&o["attained_at"])["index"]), 1.0);
+    for m in [obj(&o["minmax"]), obj(&event)] {
+        assert_eq!((num(&m["min_index"]), num(&m["max_index"])), (1.0, 2.0));
+        assert_eq!((unhex(&m["min_si"]), unhex(&m["max_si"]), unhex(&m["range_si"])), (-0.01, 0.03, 0.04));
+        assert_eq!(st(&m["statistic"]), "min");
+    }
+
+    // Any value, and the quantity kind, change the digest of a set.
+    let mut insert = |kind, values: &[f64]| {
+        w.store.insert_value_set("s", kind, EvaluationBasis::Points, source("s"), values.to_vec()).unwrap()
+    };
+    let base = insert(QuantityKind::Length, &[0.1, 0.2]);
+    for (kind, values) in [(QuantityKind::Angle, [0.1, 0.2]), (QuantityKind::Length, [0.1, 0.3])] {
+        assert_ne!(insert(kind, &values), base);
+    }
+}
+
+/// A chain that names another evaluation is refused, so a record never names a chain that was
+/// not run. A row of another characteristic is not used either.
+#[test]
+fn another_evaluation_in_the_chain_is_refused() {
+    let mut w = fixture_world(&["ch-c"]);
+    let mut doc = w.table.to_cvalue();
+    let CValue::Obj(o) = &mut doc else { panic!() };
+    let Some(CValue::Arr(rows)) = o.get_mut("rows") else { panic!() };
+    let text = fid_canon::to_canonical_bytes(&CValue::Arr(rows.clone())).unwrap();
+    let text = String::from_utf8(text).unwrap().replace("gdt.dim.minmax@1.0.0", "gdt.dim.minmax_trimmed@2.0.0");
+    *rows = arr(&fid_canon::parse(text.as_bytes()).unwrap()).to_vec();
+    w.table = DmtTable::from_value(&doc).unwrap();
+    let e = cli(&w, &ResultStore::new(), H, MAX).unwrap_err();
+    assert_eq!(e.to_string(), "unsupported_step{gdt.dim.minmax_trimmed@2.0.0}");
+}
+
+/// The parser takes only the bytes the event is written with.
+#[test]
+fn an_event_with_an_extra_field_is_malformed() {
+    let w = fixture_world(&["ch-a"]);
+    let ev = cli(&w, &ResultStore::new(), H, CYL).unwrap();
+    let bytes = ev.event().unwrap().to_canonical_bytes().unwrap();
+    assert_eq!(&ScalarEvent::from_canonical_bytes(&bytes).unwrap(), ev.event().unwrap());
+    let extra = String::from_utf8(bytes).unwrap().replacen('{', r#"{"a":1,"#, 1);
+    assert_eq!(ScalarEvent::from_canonical_bytes(extra.as_bytes()).unwrap_err().code(), "bad_params");
+}
+
 /// AC-8: the basis and source of a set are recorded, and change its digest.
 #[test]
 fn ac8_the_set_s_basis_and_source_are_recorded() {
@@ -368,6 +508,7 @@ fn ac2_ac3_ac5_errors() {
         ("eval-scalar --char ch-a --element cyl-1 --property cylinder.diameter --unit mm", "unknown_property"),
         ("eval-scalar --char ch-b --element cone-1 --property cone.half_angle --unit mm", "quantity_kind_mismatch"),
         ("eval-scalar --char ch-a --element cyl-1 --property length --unit furlong", "unknown_unit"),
+        ("eval-scalar --char ch-a --element cyl-1 --property length --unit si:m", "unknown_unit"),
         ("eval-scalar --char ch-a --element cyl-1 --property length", "bad_params"),
         ("eval-scalar --char ch-a --element cyl-2 --property length --unit mm", "element_missing"),
         ("eval-minmax --char ch-c --values devs-1000 --stat max --unit deg", "quantity_kind_mismatch"),

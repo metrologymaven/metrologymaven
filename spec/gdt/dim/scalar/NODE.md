@@ -38,8 +38,9 @@ Checks a single numeric property of an element (for example a fitted feature's l
 - **REQ-GDT.DIM.SCALAR-003** The min/max check shall report min, max and range over the set and the index of the element or point that attains each, choosing the lowest index on ties; zeros of either sign are equal.
 - **REQ-GDT.DIM.SCALAR-004** If the value set is empty, or a value is NaN or infinite, then the command shall fail with `empty_value_set`, `nan_value` or `non_finite` and emit no ResultRecord.
 - **REQ-GDT.DIM.SCALAR-005** Values on the analytic fixtures shall match within 1e-12 of the value's SI unit [unverified].
-- **REQ-GDT.DIM.SCALAR-006** An element with an impossible value (not finite, a negative size, a cone half-angle outside (0, pi/2)) shall be refused with `invalid_element`, `nan_value` or `non_finite`.
-- **REQ-GDT.DIM.SCALAR-007** Each element and value set shall name the digest of the evaluation it came from, and each value set whether it was evaluated from points or features; the result shall record both, and the input digest shall cover them.
+- **REQ-GDT.DIM.SCALAR-006** An element with an impossible value (not finite, a size that is not positive, a cone half-angle outside (0, pi/2), a slot wider than its overall length) shall be refused with `invalid_element`, `nan_value` or `non_finite`.
+- **REQ-GDT.DIM.SCALAR-007** Each element and value set shall name the digest of the evaluation it came from, and each value set whether it was evaluated from points or features; the result, the journal event and the ResultRecord shall hold both, and the input digest shall cover them.
+- **REQ-GDT.DIM.SCALAR-008** If the resolved chain names another evaluation than the one the check runs, then the check shall fail with `unsupported_step` and journal nothing.
 
 ## Acceptance criteria
 

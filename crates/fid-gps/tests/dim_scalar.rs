@@ -127,6 +127,9 @@ fn impossible_elements_are_refused() {
         (cone(half_pi, 1.0), "invalid_element"),
         (cone(0.2, -1.0), "invalid_element"),
         (ScalarElement::Cylinder { length: -1e-9 }, "invalid_element"),
+        (ScalarElement::Line { length: 0.0 }, "invalid_element"),
+        // Length and width the wrong way round.
+        (ScalarElement::Slot { length: 0.006, width: 0.0254 }, "invalid_element"),
         (ScalarElement::Line { length: f64::NAN }, "nan_value"),
         (ScalarElement::Slot { length: 1.0, width: f64::INFINITY }, "non_finite"),
     ] {
@@ -134,7 +137,7 @@ fn impossible_elements_are_refused() {
         assert_eq!(element.validate().unwrap_err().code(), code, "{element:?}");
         assert_eq!(evaluate_scalar(&element, "length", unit("m")).unwrap_err().code(), code, "{element:?}");
     }
-    assert!(ScalarElement::Line { length: 0.0 }.validate().is_ok());
+    assert!(ScalarElement::Slot { length: 0.01, width: 0.01 }.validate().is_ok());
     let huge = ScalarElement::Line { length: 1e307 };
     assert_eq!(evaluate_scalar(&huge, "length", unit("um")).unwrap_err().code(), "non_finite");
 }

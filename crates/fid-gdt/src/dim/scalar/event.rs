@@ -57,6 +57,8 @@ pub struct ScalarEvent {
     pub kind: ScalarEventKind,
     /// Digest of the element or value set, which covers its source digest.
     pub input: Digest,
+    /// Digest of the evaluation the element or value set came from.
+    pub source: Digest,
     pub row: String,
     pub chain_variant: String,
     pub chain_digest: Digest,
@@ -97,6 +99,7 @@ impl ScalarEvent {
             authored_value_bits: value_authored.to_bits(),
             kind,
             input: ev.input,
+            source: ev.source,
             row: ev.row.clone(),
             chain_variant: ev.chain_variant.clone(),
             chain_digest: ev.chain_digest,
@@ -130,6 +133,7 @@ impl ScalarEvent {
         m.insert("principal".to_owned(), CValue::Str(principal_str(self.principal).to_owned()));
         m.insert("quantity_kind".to_owned(), CValue::Str(self.quantity_kind.as_str().to_owned()));
         m.insert("run".to_owned(), CValue::Str(self.run.as_str().to_owned()));
+        m.insert("source_digest".to_owned(), CValue::Str(self.source.as_str().to_owned()));
         m.insert("value_si".to_owned(), CValue::Str(format!("0x{:016x}", self.value_si_bits)));
         m.insert("variant".to_owned(), self.variant.as_ref().map_or(CValue::Null, |v| CValue::Str(v.clone())));
         match &self.kind {
@@ -164,7 +168,8 @@ impl ScalarEvent {
             .map_err(|_| EvalError::BadParams { reason: "canonical_encode_failed" })
     }
 
-    /// Strictly parses a [`ScalarEvent`] from RFC 8785 canonical JSON bytes.
+    /// Parses a [`ScalarEvent`] from exactly the bytes [`Self::to_canonical_bytes`] gives. It does
+    /// not check that the fields agree with each other; replay does.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<ScalarEvent, EvalError> {
         let bad = || EvalError::BadParams { reason: "malformed_event" };
         let v = fid_canon::parse_with_limits(bytes, MAX_EVENT_BYTES, MAX_EVENT_DEPTH).map_err(|_| bad())?;
@@ -193,6 +198,7 @@ impl ScalarEvent {
         let authored_unit = ScalarUnit::parse(req_str(o, "authored_unit")?).map_err(|_| bad())?;
         let authored_value_bits = parse_hex_bits(req_str(o, "authored_value")?)?;
         let input = Digest::parse(req_str(o, "input_digest")?).map_err(|_| bad())?;
+        let source = Digest::parse(req_str(o, "source_digest")?).map_err(|_| bad())?;
         let Some(CValue::Obj(ch)) = o.get("chain") else { return Err(bad()) };
         let row = req_str(ch, "row")?.to_owned();
         let chain_variant = req_str(ch, "variant")?.to_owned();
@@ -224,7 +230,7 @@ impl ScalarEvent {
             ScalarEventKind::MinMax { values, statistic, min_si_bits, max_si_bits, range_si_bits, min_index, max_index }
         };
 
-        Ok(ScalarEvent {
+        let event = ScalarEvent {
             command,
             principal,
             branch,
@@ -238,13 +244,19 @@ impl ScalarEvent {
             authored_value_bits,
             kind,
             input,
+            source,
             row,
             chain_variant,
             chain_digest,
             dmt_digest,
             interpretation,
             pin,
-        })
+        };
+        // Refuses unknown fields and any other spelling of the same event.
+        if event.to_canonical_bytes()? != bytes {
+            return Err(bad());
+        }
+        Ok(event)
     }
 }
 

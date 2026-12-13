@@ -143,16 +143,17 @@ impl ScalarElement {
         }
     }
 
-    /// Refuses values no such element can have: not finite, a negative size, or a cone
-    /// half-angle outside (0, pi/2) (`REQ-006`).
+    /// Refuses values no such element can have: not finite, a size that is not positive, a cone
+    /// half-angle outside (0, pi/2), or a slot wider than its overall length (`REQ-006`).
     pub fn validate(&self) -> Result<(), ScalarError> {
         for (field, v) in self.fields() {
             check_finite(v, None)?;
-            let possible =
-                if field == "half_angle_rad" { v > 0.0 && v < core::f64::consts::FRAC_PI_2 } else { v >= 0.0 };
-            if !possible {
+            if v <= 0.0 || (field == "half_angle_rad" && v >= core::f64::consts::FRAC_PI_2) {
                 return Err(ScalarError::InvalidElement { field });
             }
+        }
+        if matches!(*self, ScalarElement::Slot { length, width } if width > length) {
+            return Err(ScalarError::InvalidElement { field: "width" });
         }
         Ok(())
     }

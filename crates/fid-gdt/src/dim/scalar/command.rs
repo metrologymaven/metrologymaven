@@ -41,7 +41,7 @@ fn req_string<'a>(o: &'a BTreeMap<String, CValue>, k: &str) -> Result<&'a str, E
 
 fn opt_string<'a>(o: &'a BTreeMap<String, CValue>, k: &str) -> Result<Option<&'a str>, EvalError> {
     match o.get(k) {
-        None | Some(CValue::Null) => Ok(None),
+        None => Ok(None),
         Some(CValue::Str(s)) => Ok(Some(s.as_str())),
         Some(_) => Err(bad("parameter is not a string")),
     }

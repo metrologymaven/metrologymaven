@@ -30,7 +30,7 @@ use fid_gps::dim::scalar::{
     evaluate_minmax, evaluate_scalar, MinMaxStat, MinMaxValue, QuantityKind, ScalarElement, ScalarError, ScalarUnit,
     ScalarValue, MINMAX_ALGORITHM_ID, SCALAR_ALGORITHM_ID,
 };
-use fid_gps::dmt::DmtTable;
+use fid_gps::dmt::{DmtTable, OperatorKind};
 use fid_gps::resolve::Resolution;
 use fid_io_reg::Principal;
 use fid_kunc::Uec0Reason;
@@ -180,11 +180,23 @@ impl ScalarStore {
 /// Errors of `check.eval_scalar@1` and `check.eval_minmax@1`. [`EvalError::code`] is stable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvalError {
-    BadParams { reason: &'static str },
-    ElementMissing { element: String },
-    ValueSetMissing { value_set: String },
+    BadParams {
+        reason: &'static str,
+    },
+    ElementMissing {
+        element: String,
+    },
+    ValueSetMissing {
+        value_set: String,
+    },
     Chain(CommandError),
-    ChainNotResolved { outcome: &'static str },
+    ChainNotResolved {
+        outcome: &'static str,
+    },
+    /// The chain's evaluation is not the one this check runs.
+    UnsupportedStep {
+        alg: String,
+    },
     Scalar(ScalarError),
     Record(RecordError),
 }
@@ -197,6 +209,7 @@ impl EvalError {
             EvalError::ValueSetMissing { .. } => "value_set_missing",
             EvalError::Chain(e) => e.code(),
             EvalError::ChainNotResolved { .. } => "chain_not_resolved",
+            EvalError::UnsupportedStep { .. } => "unsupported_step",
             EvalError::Scalar(e) => e.code(),
             EvalError::Record(e) => e.code(),
         }
@@ -221,6 +234,7 @@ impl fmt::Display for EvalError {
             EvalError::ValueSetMissing { value_set } => write!(f, "value_set_missing{{{value_set}}}"),
             EvalError::Chain(e) => e.fmt(f),
             EvalError::ChainNotResolved { outcome } => write!(f, "chain_not_resolved{{{outcome}}}"),
+            EvalError::UnsupportedStep { alg } => write!(f, "unsupported_step{{{alg}}}"),
             EvalError::Scalar(e) => e.fmt(f),
             EvalError::Record(e) => e.fmt(f),
         }
@@ -519,8 +533,13 @@ pub(crate) fn eval_minmax_for(
     })
 }
 
+/// Takes a unit by its one recorded name, so `m` but not `si:m`.
 fn parse_unit(s: &str) -> Result<ScalarUnit, EvalError> {
-    ScalarUnit::parse(&echo(s)).map_err(EvalError::Scalar)
+    match ScalarUnit::parse(&echo(s)) {
+        Ok(unit) if unit.as_str() == s => Ok(unit),
+        Ok(_) => Err(EvalError::Scalar(ScalarError::UnknownUnit { unit: echo(s) })),
+        Err(e) => Err(EvalError::Scalar(e)),
+    }
 }
 
 /// Gate, chain, value, record: the steps both checks share.
@@ -552,6 +571,10 @@ fn evaluate(
         .ok_or(EvalError::ChainNotResolved { outcome: "UNRESOLVED" })?;
 
     let Computed { outcome, basis, input, source } = compute(inp.store)?;
+    let evaluations = res.chain().steps().iter().filter(|s| s.kind() == OperatorKind::Evaluation);
+    if let Some(step) = evaluations.into_iter().find(|s| s.alg().as_str() != outcome.algorithm()) {
+        return Err(EvalError::UnsupportedStep { alg: step.alg().as_str().to_owned() });
+    }
 
     match results.get(principal, &run, &char) {
         Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
@@ -573,7 +596,7 @@ fn evaluate(
         .spec(gs.clone())
         .algorithm(AlgorithmRef::parse(outcome.algorithm())?)
         .kernel_version(KernelVersion::parse(env!("CARGO_PKG_VERSION"))?)
-        .input_digests(InputDigests::new(vec![input])?)
+        .input_digests(InputDigests::new(vec![input, source])?)
         .resolved(&res)
         .interpretation_for(&[row], Some(stored.doc()), inp.register, purpose);
     let trial = builder.clone().journal_entry(Digest::TOMBSTONE).finish()?;
