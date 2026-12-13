@@ -2,11 +2,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, CValue};
+use fid_fit::contract::FittedFeature;
 use fid_gps::dmt::{AlgId, Operator, OperatorChain, OperatorKind, Param};
 use fid_gps::form::round::{
     evaluate_roundness, evaluate_roundness_3d, RoundError, RoundPayload, CUT_SECTIONS, MAX_SECTIONS,
 };
-use fid_gps::form::{FitOutcome, FitProvider, FormElement, FormError, KrnFitProvider};
+use fid_gps::form::{FitOutcome, FitProvider, FormElement, FormError, FormFlag, KrnFitProvider};
 use std::collections::BTreeMap;
 
 const GIVEN: &str = include_str!("../../../fixtures/gdt/form/round_known_mz.json");
@@ -92,7 +93,7 @@ fn token(t: &str) -> Param {
 fn cut_params() -> Vec<(&'static str, Param)> {
     vec![
         ("along", token("z")),
-        ("axis_fit", token("cylinder")),
+        ("axis_fit", token("fit.cylinder.ls")),
         ("band_half_width", m(1e-4)),
         ("count", Param::Int(3)),
         ("first", m(0.005)),
@@ -277,6 +278,7 @@ fn the_cut_must_be_complete_and_possible() {
         ("first", Param::Int(0)),
         ("spacing", m(0.0)),
         ("spacing", m(1.7e308)),
+        ("spacing", m(1e-20)),
     ] {
         let got = code(vec![cut(&[(name, Some(value.clone()))]), mz()]);
         assert_eq!(got, format!("section_spec_invalid{{{name}}}"), "{value:?}");
@@ -295,6 +297,20 @@ fn an_unusable_axis_is_refused() {
     let (points, ..) = cloud();
     let e = on_cloud(&points, vec![cut(&[("along", Some(token("x")))]), mz()]).unwrap_err();
     assert_eq!(e.code(), "axis_refused");
+    // 39.6 degrees is accepted above; 51 degrees is not.
+    let (s, c) = (0.2_f64).sin_cos();
+    let n = (8.0_f64 * 8.0 + 12.0 * 12.0).sqrt();
+    let (kx, ky) = (8.0 / n, -12.0 / n);
+    let tilted: Vec<Point> = points
+        .iter()
+        .map(|p| {
+            let along = kx * p[0] + ky * p[1];
+            let turned = [ky * p[2], -kx * p[2], kx * p[1] - ky * p[0]];
+            [0, 1, 2].map(|j| c * p[j] + s * turned[j] + (1.0 - c) * along * [kx, ky, 0.0][j])
+        })
+        .collect();
+    let e = on_cloud(&tilted, vec![cut(&[]), mz()]).unwrap_err();
+    assert!(e.to_string().contains("45 degrees"), "{e}");
     // A ball has no axis.
     let mut ball = Vec::new();
     for i in 0..400_u32 {
@@ -365,6 +381,79 @@ fn steps_that_are_not_carried_out_are_refused() {
     // A position parameter means nothing to another step.
     let stray = step(OperatorKind::Association, "syn.assoc.min_zone@0.1.0", &[("first", m(0.0))]);
     assert_eq!(on_cloud(&points, vec![cut(&[]), stray]).unwrap_err().code(), "unsupported_step");
+}
+
+/// The section's origin and its axes `u` and `direction` x `u` place the reference circle in the
+/// part: here on rings whose centres lie off the cylinder's axis by known amounts.
+#[test]
+fn reference_circles_are_placed_in_the_part() {
+    // An orthonormal frame, 39.6 degrees from z, whose third axis is the cylinder's.
+    let frame =
+        [[1520.0, -192.0, 960.0], [-192.0, 1680.0, 640.0], [-960.0, -640.0, 1392.0]].map(|r| r.map(|x| x / 1808.0));
+    let to_part = |x: Point| [0, 1, 2].map(|k| (frame[k][0] * x[0] + frame[k][1] * x[1]) + frame[k][2] * x[2]);
+    let off = [[0.0, 0.0], [3e-4, -2e-4], [0.0, 0.0]];
+    let mut points = Vec::new();
+    for (k, off) in off.iter().enumerate() {
+        for i in 0..72 {
+            let (s, c) = (f64::from(i) * std::f64::consts::PI / 36.0).sin_cos();
+            points.push(to_part([0.01 * c + off[0], 0.01 * s + off[1], 0.01 * (k as f64 + 1.0)]));
+        }
+    }
+    let spacing = 0.01 * frame[2][2];
+    let cut = cut(&[("first", Some(m(spacing))), ("spacing", Some(m(spacing)))]);
+    let r = on_cloud(&points, vec![cut, mz()]).unwrap();
+    let axis = r.axis.as_ref().unwrap();
+    let (u, d) = (axis.u, axis.direction);
+    let v = [0, 1, 2].map(|k| d[(k + 1) % 3] * u[(k + 2) % 3] - d[(k + 2) % 3] * u[(k + 1) % 3]);
+    assert!([u, v, d].iter().all(|a| (a.iter().map(|x| x * x).sum::<f64>() - 1.0).abs() < 1e-14));
+    for (k, (s, off)) in r.sections.iter().zip(off).enumerate() {
+        let FittedFeature::Circle2 { c, .. } = s.form.reference else { panic!() };
+        let want = to_part([off[0], off[1], 0.01 * (k as f64 + 1.0)]);
+        // The section plane need not pass through the ring's centre, so only the miss across the
+        // axis counts.
+        let miss = [0, 1, 2].map(|j| s.origin[j] + c[0] * u[j] + c[1] * v[j] - want[j]);
+        let depth: f64 = (0..3).map(|j| miss[j] * d[j]).sum();
+        assert!(depth.abs() < 2e-4);
+        for j in 0..3 {
+            assert!((miss[j] - depth * d[j]).abs() < 1e-9, "section {k}: {miss:?}");
+        }
+    }
+}
+
+/// A flag of any section, or of the axis, is a flag of the result.
+#[test]
+fn flags_of_every_part_are_reported() {
+    let (points, ..) = cloud();
+    let mut r = on_cloud(&points, vec![cut(&[]), mz()]).unwrap();
+    assert!(r.flags().is_empty());
+    r.sections[2].form.flags.insert(FormFlag::LocalOptimumOnly);
+    assert_eq!(r.flags(), ["local_optimum_only"]);
+    r.axis.as_mut().unwrap().local_optimum_only = true;
+    assert_eq!(r.flags(), ["local_optimum_only", "axis_local_optimum_only"]);
+}
+
+/// Every section is counted before any is fitted, which can be slow.
+#[test]
+fn sections_are_counted_before_they_are_fitted() {
+    struct Never;
+    impl FitProvider for Never {
+        fn mz_available(&self, _: FormElement) -> bool {
+            true
+        }
+        fn fit_minimum_zone(&self, _: FormElement, _: &[Point]) -> Result<FitOutcome, FormError> {
+            panic!("fitted")
+        }
+        fn fit_least_squares(&self, _: FormElement, _: &[Point]) -> Result<FitOutcome, FormError> {
+            panic!("fitted")
+        }
+    }
+    let planted = given();
+    let sections = [&planted[0].points[..], &planted[1].points[..2]];
+    let e = evaluate_roundness(&sections, &chain(vec![mz()]), &Never).unwrap_err();
+    assert_eq!(e.code(), "too_few_points");
+    let (points, ..) = cloud();
+    let beyond = chain(vec![cut(&[("count", Some(Param::Int(6)))]), mz()]);
+    assert_eq!(evaluate_roundness_3d(&points, &beyond, &Never).unwrap_err().code(), "too_few_points");
 }
 
 struct NoMinimumZone;

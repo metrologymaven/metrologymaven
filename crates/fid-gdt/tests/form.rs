@@ -426,7 +426,7 @@ fn round_world() -> World {
     w.store.insert_point_set("cloud", fixture_points(&obj(&cloud)["points"])).unwrap();
     let hex = |v: f64| format!("0x{:016x}", v.to_bits());
     let step = format!(
-        r#"{{"alg":"syn.extract.sections@0.1.0","kind":"extraction","params":{{"along":"z","axis_fit":"cylinder","band_half_width":"{}","count":"3","first":"{}","spacing":"{}"}}}}"#,
+        r#"{{"alg":"syn.extract.sections@0.1.0","kind":"extraction","params":{{"along":"z","axis_fit":"fit.cylinder.ls","band_half_width":"{}","count":"3","first":"{}","spacing":"{}"}}}}"#,
         hex(1e-4),
         hex(0.005),
         hex(0.005)
@@ -499,11 +499,17 @@ fn round_ac2_sections_cut_from_a_cloud() {
     assert_eq!(measurand(&ev), "circularity(cloud, minimum_zone)");
 }
 
-/// The results have exactly the fields the schema declares, whichever input was given.
+/// The results have exactly the fields the schema declares, whichever input was given, and the
+/// parameters take one of the two inputs.
 #[test]
 fn round_results_match_their_schema() {
     let w = round_world();
-    let schema = roundness_command_def().unwrap().result_schema;
+    let def = roundness_command_def().unwrap();
+    let ids: Vec<String> = def.algorithms.iter().map(ToString::to_string).collect();
+    assert_eq!(ids, ["fit.circle2.ls@1.0.0", "fit.circle2d.mz_vor@1.0.0", "fit.cylinder.ls@1.0.0"]);
+    let either = br#"[{"required":["points"]},{"required":["sections"]}]"#;
+    assert_eq!(obj(&def.params_schema)["oneOf"], fid_canon::parse(either).unwrap());
+    let schema = def.result_schema;
     let declared = obj(&obj(&schema)["properties"]);
     let required: Vec<&str> = arr(&obj(&schema)["required"]).iter().map(st).collect();
     for (line, input) in [(GIVEN, "sections"), (CUT, "points")] {
@@ -603,7 +609,13 @@ fn round_event_fits_and_covers_the_whole_result() {
     for name in &names {
         w.store.insert_point_set(name, points.clone()).unwrap();
     }
-    let raw = format!(r#"{{"char":"flat-1","run":"run-1","sections":["{}"]}}"#, names.join("\",\""));
+    let run = "r".repeat(128);
+    let raw = format!(r#"{{"char":"flat-1","run":"{run}","sections":["{}"]}}"#, names.join("\",\""));
+    // The fallback's flag makes the event longer.
+    let inputs = EvalInputs { krn: &NoMinimumZone, ..w.inputs() };
+    let ev = invoke_mcp(&ResultStore::new(), &inputs, H, EVAL_ROUNDNESS_MCP, raw.as_bytes()).unwrap();
+    assert!(ev.event().unwrap().unwrap().len() > 64_000);
+    assert_eq!(measurand(&ev), "circularity(256 sections, least_squares, conservative_upper_bound)");
     let ev = invoke_mcp(&ResultStore::new(), &w.inputs(), H, EVAL_ROUNDNESS_MCP, raw.as_bytes()).unwrap();
     let event = ev.event().unwrap().unwrap();
     assert!(event.len() < 64 * 1024, "{}", event.len());

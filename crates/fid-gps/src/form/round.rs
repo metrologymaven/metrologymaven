@@ -9,7 +9,7 @@
 //! plane perpendicular to that axis through the point where the axis has the section's position
 //! as its coordinate `along`; its points are those within the band half-width of the plane, in
 //! point order, projected onto it. So a position means the same whichever way the fitted axis
-//! points and wherever on it the fit puts its reference point.
+//! points and wherever on it the fit puts its reference point. Bands may overlap.
 //!
 //! A cone is not offered as reference: its radius changes across the band, which would be reported
 //! as roundness.
@@ -21,6 +21,7 @@ use fid_canon::CValue;
 use fid_fit::contract::{FitParams, FittedFeature, Method, PointsView};
 use fid_fit::ls_cyl;
 use fid_num::f::sqrt;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -30,6 +31,11 @@ pub const MAX_SECTIONS: usize = 256;
 /// The extraction step that cuts sections from a 3D set. Its parameters are those of
 /// [`SectionSpec`], all required, and optionally `min_points` (per section).
 pub const CUT_SECTIONS: &str = "syn.extract.sections@0.1.0";
+
+/// The only value of the cut's parameter `axis_fit`: the least-squares cylinder.
+pub const AXIS_FIT: &str = "fit.cylinder.ls";
+/// The version of that fit which this version of [`CUT_SECTIONS`] stands for.
+const AXIS_FIT_ID: &str = "fit.cylinder.ls@1.0.0";
 
 /// Least cosine between the fitted axis and the coordinate axis positions are measured along.
 const MIN_ALONG: f64 = core::f64::consts::FRAC_1_SQRT_2;
@@ -132,7 +138,7 @@ impl Along {
 
 /// How to cut sections from a 3D set: `count` planes, at `first`, `first + spacing` and so on
 /// (metres) along one coordinate axis, each taking the points within `band_half_width`. The
-/// parameter `axis_fit` must be `cylinder`.
+/// parameter `axis_fit` must be [`AXIS_FIT`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SectionSpec {
     pub along: Along,
@@ -154,7 +160,7 @@ impl SectionSpec {
         let length = |param| get(param)?.as_f64().filter(|v| v.is_finite()).ok_or(invalid(param));
         let positive = |param| length(param).and_then(|v| if v > 0.0 { Ok(v) } else { Err(invalid(param)) });
         match get("axis_fit")? {
-            Param::Token(t) if t == "cylinder" => {}
+            Param::Token(t) if t == AXIS_FIT => {}
             _ => return Err(invalid("axis_fit")),
         }
         let along = match get("along")? {
@@ -174,7 +180,9 @@ impl SectionSpec {
             count: count.ok_or(invalid("count"))?,
             band_half_width: positive("band_half_width")?,
         };
-        if !spec.position(spec.count).is_finite() {
+        // The last two positions must differ: a tiny spacing would cut one section many times.
+        let last = spec.position(spec.count - 1);
+        if !last.is_finite() || (spec.count > 1 && last <= spec.position(spec.count - 2)) {
             return Err(invalid("spacing"));
         }
         Ok(spec)
@@ -299,11 +307,15 @@ impl RoundPayload {
     }
 }
 
-/// Points of one section, in its plane, and where each came from.
-struct Cut {
+/// Where a section is: its position and the origin of its plane's coordinates.
+struct Plane {
     position: f64,
     origin: [f64; 3],
-    points: Vec<[f64; 3]>,
+}
+
+/// Points of one section, in its plane, and where each came from.
+struct Cut<'a> {
+    points: Cow<'a, [[f64; 3]]>,
     /// Index of each point in the set it came from; empty when that is its own index.
     indices: Vec<usize>,
 }
@@ -315,16 +327,22 @@ pub fn evaluate_roundness(
     krn: &dyn FitProvider,
 ) -> Result<RoundPayload, RoundError> {
     let required = check_steps(chain, &GIVEN_STEPS, FormElement::Circle2d.geometric_min_points(), |_, _, _| false)?;
-    let mut cuts = Vec::with_capacity(sections.len().min(MAX_SECTIONS));
-    for (section, points) in sections.iter().enumerate().take(MAX_SECTIONS + 1) {
+    if sections.is_empty() || sections.len() > MAX_SECTIONS {
+        return Err(RoundError::SectionCount { given: sections.len() });
+    }
+    let mut planes = Vec::with_capacity(sections.len());
+    for (section, points) in sections.iter().enumerate() {
         let position = points.first().map_or(0.0, |p| p[2]);
         if !position.is_finite() || points.iter().any(|p| p[2] != position) {
             return Err(RoundError::SectionNotPlanar { section });
         }
-        let points = points.iter().map(|p| [p[0], p[1], 0.0]).collect();
-        cuts.push(Cut { position, origin: [0.0, 0.0, position], points, indices: Vec::new() });
+        planes.push((Plane { position, origin: [0.0, 0.0, position] }, points.len()));
     }
-    evaluate(cuts, sections.len(), None, required, chain, krn)
+    let cut = |section: usize, _: &Plane| {
+        let points = sections.get(section).copied().unwrap_or_default();
+        Cut { points: points.into(), indices: Vec::new() }
+    };
+    evaluate(planes, cut, None, required, chain, krn)
 }
 
 /// Cuts sections from a 3D set as the chain says and evaluates their roundness
@@ -343,45 +361,52 @@ pub fn evaluate_roundness_3d(
     let (axis, p) = reference_axis(points, spec)?;
     let (d, u, along) = (axis.direction, axis.u, spec.along.index());
     let v = cross(d, u);
-    let mut cuts = Vec::with_capacity(spec.count);
+    let offset = |q: &[f64; 3], origin: &[f64; 3]| [q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]];
+    let in_band = |w: &[f64; 3]| dot(*w, d).abs() <= spec.band_half_width;
+    let mut planes = Vec::with_capacity(spec.count);
     for section in 0..spec.count {
         let position = spec.position(section);
         let t = (position - p[along]) / d[along];
         let mut origin = [p[0] + t * d[0], p[1] + t * d[1], p[2] + t * d[2]];
         origin[along] = position;
-        let mut cut = Cut { position, origin, points: Vec::new(), indices: Vec::new() };
+        let held = points.iter().filter(|q| in_band(&offset(q, &origin))).count();
+        planes.push((Plane { position, origin }, held));
+    }
+    let cut = |_: usize, plane: &Plane| {
+        let mut found = Vec::new();
+        let mut indices = Vec::new();
         for (i, q) in points.iter().enumerate() {
-            let w = [q[0] - origin[0], q[1] - origin[1], q[2] - origin[2]];
-            if dot(w, d).abs() <= spec.band_half_width {
-                cut.points.push([dot(w, u), dot(w, v), 0.0]);
-                cut.indices.push(i);
+            let w = offset(q, &plane.origin);
+            if in_band(&w) {
+                found.push([dot(w, u), dot(w, v), 0.0]);
+                indices.push(i);
             }
         }
-        cuts.push(cut);
-    }
-    evaluate(cuts, spec.count, Some(axis), required, chain, krn)
+        Cut { points: found.into(), indices }
+    };
+    evaluate(planes, cut, Some(axis), required, chain, krn)
 }
 
-fn evaluate(
-    cuts: Vec<Cut>,
-    given: usize,
+/// Evaluates the sections one after the other, so that the points of one only are held: 256 bands
+/// may each hold every point. `planes` has each section's plane and its number of points.
+fn evaluate<'a>(
+    planes: Vec<(Plane, usize)>,
+    cut: impl Fn(usize, &Plane) -> Cut<'a>,
     axis: Option<SectionAxis>,
     required: usize,
     chain: &OperatorChain,
     krn: &dyn FitProvider,
 ) -> Result<RoundPayload, RoundError> {
-    if given == 0 || given > MAX_SECTIONS {
-        return Err(RoundError::SectionCount { given });
-    }
     // Every section is counted before the first fit, which can be slow.
-    for (section, cut) in cuts.iter().enumerate() {
-        if cut.points.len() < required {
-            let source = FormError::TooFewPoints { required, given: cut.points.len() };
+    for (section, &(_, given)) in planes.iter().enumerate() {
+        if given < required {
+            let source = FormError::TooFewPoints { required, given };
             return Err(RoundError::Section { section, source });
         }
     }
-    let mut out = RoundPayload { value_si: 0.0, worst_section: 0, sections: Vec::with_capacity(cuts.len()), axis };
-    for (section, cut) in cuts.into_iter().enumerate() {
+    let mut out = RoundPayload { value_si: 0.0, worst_section: 0, sections: Vec::with_capacity(planes.len()), axis };
+    for (section, (plane, _)) in planes.into_iter().enumerate() {
+        let cut = cut(section, &plane);
         let in_section = |source| RoundError::Section { section, source };
         let mut form = evaluate_form(FormElement::Circle2d, &cut.points, chain, krn).map_err(in_section)?;
         check_fit(chain, &form)?;
@@ -393,7 +418,7 @@ fn evaluate(
         if form.value_si > out.value_si {
             (out.value_si, out.worst_section) = (form.value_si, section);
         }
-        out.sections.push(Section { position: cut.position, origin: cut.origin, points: cut.points.len(), form });
+        out.sections.push(Section { position: plane.position, origin: plane.origin, points: cut.points.len(), form });
     }
     Ok(out)
 }
@@ -408,6 +433,9 @@ fn reference_axis(points: &[[f64; 3]], spec: SectionSpec) -> Result<(SectionAxis
     let FittedFeature::Cylinder { p, mut d, .. } = fit.result.feature else {
         return Err(refused("unexpected_feature"));
     };
+    if fit.result.algorithm.to_string() != AXIS_FIT_ID {
+        return Err(refused("axis_fit_version"));
+    }
     if fit.suspect_axis {
         return Err(RoundError::AxisRefused { reason: "weakly_determined" });
     }
@@ -428,7 +456,7 @@ fn reference_axis(points: &[[f64; 3]], spec: SectionSpec) -> Result<(SectionAxis
         spec,
         direction: d,
         u: u.map(|x| x / norm),
-        algorithm_id: fit.result.algorithm.to_string(),
+        algorithm_id: AXIS_FIT_ID.to_owned(),
         local_optimum_only: fit.local_optimum_only,
     };
     Ok((axis, p))

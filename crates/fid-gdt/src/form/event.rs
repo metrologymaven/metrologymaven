@@ -21,7 +21,8 @@ const MAX_EVENT_BYTES: usize = 64 * 1024;
 const MAX_EVENT_DEPTH: usize = 16;
 
 impl Evaluated {
-    /// Canonical bytes of the journal event to append (`None` on `--dry-run`).
+    /// Canonical bytes of the journal event to append (`None` on `--dry-run`). An event that replay
+    /// would refuse to read is an error, so that none is journaled.
     pub fn event(&self) -> Result<Option<Vec<u8>>, EvalError> {
         if self.dry_run {
             return Ok(None);
@@ -33,7 +34,11 @@ impl Evaluated {
             ("principal", CValue::Str(self.principal.as_str().to_owned())),
             ("variant", self.variant.clone().map_or(CValue::Null, CValue::Str)),
         ]);
-        canonical(&CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())).map(Some)
+        let event = canonical(&CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))?;
+        if event.len() > MAX_EVENT_BYTES {
+            return Err(EvalError::BadParams { reason: "event too long" });
+        }
+        Ok(Some(event))
     }
 }
 

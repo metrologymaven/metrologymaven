@@ -486,3 +486,16 @@ pub fn commit(
     let record = ev.record(journal_entry)?;
     Ok(results.commit(principal, record)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of the rows each standard's table has for a check.
+    #[test]
+    fn characteristics_have_the_names_of_their_standard() {
+        let names = |check: Check| [Dialect::Asme, Dialect::Iso].map(|d| check.characteristic(d));
+        assert_eq!(names(Check::Flatness), ["flatness", "flatness"]);
+        assert_eq!(names(Check::Roundness), ["circularity", "roundness"]);
+    }
+}

@@ -19,7 +19,8 @@ The cloud is a tilted cylinder. Every point has a partner half a turn away at th
 the planted axis is a stationary point of the least-squares cylinder and the fit returns it up to
 rounding; the fitted radius does not enter. Section k is where the axis has z = `positions[k]`.
 Its ring points lie within the band and not all in the section plane, and points just outside the
-band are far out of round, so a wrong band or a wrong plane changes the value.
+band are far out of round, so a wrong band or a wrong plane changes the value. The tilt is close to
+the 45 degrees allowed, so that confusing a length along the axis with one along z is seen.
 
 The geometry is rational and each coordinate is rounded once to binary64. With `--check` the
 files are rebuilt in memory and compared with the committed ones. All data is synthetic; CC0.
@@ -88,8 +89,8 @@ def given_sections():
 
 def cloud():
     rng = random.Random(SEED + 1)
-    # Frame of the cylinder: the unit quaternion (40, 1, -2, 0) / sqrt(1605), a tilt of 6.4 degrees.
-    a, b, c, d = 40, 1, -2, 0
+    # Frame of the cylinder: the unit quaternion (40, 8, -12, 0) / sqrt(1808), a tilt of 39.6 degrees.
+    a, b, c, d = 40, 8, -12, 0
     s = a * a + b * b + c * c + d * d
     u = [F(a * a + b * b - c * c - d * d, s), F(2 * (b * c + a * d), s), F(2 * (b * d - a * c), s)]
     v = [F(2 * (b * c - a * d), s), F(a * a - b * b + c * c - d * d, s), F(2 * (c * d + a * b), s)]
@@ -108,7 +109,7 @@ def cloud():
         first = len(points)
         for i, (x, y) in enumerate(local):
             if i % 2 == 0:
-                off = band * F(rng.randrange(-900, 901), 1000)
+                off = band * F(rng.randrange(-990, 991), 1000)
             place(x, y, at + off)
         planted.append({"first": first, "inner": inner, "outer": outer, "position": float(z), "width_m": float(width)})
         # Just outside the band, 0.5 mm out of round.
@@ -116,10 +117,10 @@ def cloud():
             for rho in (10 * MM + MM / 4, 10 * MM - MM / 4):
                 x, y = direction(F(rng.randrange(0, 1000), 1000))
                 for sign in (1, -1):
-                    place(sign * rho * x, sign * rho * y, at + side * band * F(11, 10))
+                    place(sign * rho * x, sign * rho * y, at + side * band * F(101, 100))
     for _ in range(60):
         x, y = direction(F(rng.randrange(0, 1000), 1000))
-        t = F(rng.randrange(0, 20_000), 1000) * MM
+        t = F(rng.randrange(0, 26_000), 1000) * MM
         if all(abs(t - F(p) * MM / w[2]) > MM / 2 for p in (5, 10, 15)):
             place(10 * MM * x, 10 * MM * y, t)
             place(-10 * MM * x, -10 * MM * y, t)
