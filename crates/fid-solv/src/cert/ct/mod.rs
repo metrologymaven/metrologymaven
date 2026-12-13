@@ -215,8 +215,8 @@ pub struct KktRecord {
     pub scales: KktScales,
 }
 
-/// A certificate (schema `fid.cert@1`). Made only by [`certify`] and [`Certificate::parse`];
-/// the only change after that is [`Certificate::set_local_optimum_only`].
+/// A certificate (schema `fid.cert@1`). Made only by [`certify`], [`certify_set`] and
+/// [`Certificate::parse`]; the only change after that is [`Certificate::set_local_optimum_only`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Certificate {
     kind: CertKind,

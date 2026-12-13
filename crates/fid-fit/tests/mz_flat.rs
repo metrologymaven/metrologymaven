@@ -582,3 +582,46 @@ fn a_large_quantised_grid_is_fitted() {
     assert!((res.width - 1e-6).abs() <= 1e-12, "{:e}", res.width);
     assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12);
 }
+
+/// A curved surface, whose zone is found only after several rounds of adding points: without
+/// them the set is refused (review of #778). The 3,000 points are given four times, which is more
+/// than the solver can take at once.
+#[test]
+fn points_outside_the_zone_are_added_until_it_holds_all() {
+    let xyz: Vec<f64> = (0..3000)
+        .flat_map(|i| {
+            let t = f64::from(i);
+            let x = 0.1 * (2.0 * (t * 0.618_033_988_749_894_9).fract() - 1.0);
+            let y = 0.1 * (2.0 * (t * 0.754_877_666_246_692_7).fract() - 1.0);
+            [x, y, -0.5 * (x + 0.2 * y) * (x + 0.2 * y)]
+        })
+        .collect::<Vec<_>>()
+        .repeat(4);
+    let res = fit_plane(&xyz);
+    assert!((res.width - 7.096_358_037e-3).abs() <= 1e-12, "{:e}", res.width);
+    assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12);
+    assert!(!res.local_optimum_only);
+}
+
+/// A dense oblique line and one point beside it, a third of the way along, which alone fixes the tilt across the line
+/// (review of #778).
+fn line_and_one_beside(n: u32, beside: f64) -> Vec<f64> {
+    (0..n)
+        .flat_map(|i| {
+            let k = f64::from((u64::from(i) * u64::from(i) * 1_299_709 + u64::from(i)).rem_euclid(10_007) as u32);
+            let x = -0.1 + 0.2 * f64::from(i) / f64::from(n - 1);
+            let h = k / 5003.0 - 1.0;
+            let (y, z) = if i == n / 3 { (beside, 0.0) } else { (0.0, 1e-6 * h * h * h) };
+            [0.96 * x - 0.28 * y, 0.28 * x + 0.96 * y, z]
+        })
+        .collect()
+}
+
+#[test]
+fn a_line_with_one_point_beside_it_is_fitted() {
+    for (n, beside, width) in [(3000, 5e-3, 1.998_202e-6), (20_000, 5e-3, 2e-6), (20_000, -5e-3, 2e-6)] {
+        let res = fit_plane(&line_and_one_beside(n, beside));
+        assert!((res.width - width).abs() <= 2e-9, "{n}: {:e}", res.width);
+        assert!((residual_range(&res.residuals) - res.width).abs() <= 1e-12, "{n}");
+    }
+}

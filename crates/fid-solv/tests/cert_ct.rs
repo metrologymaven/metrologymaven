@@ -325,7 +325,6 @@ fn ac1_two_paths_bit_identical() {
 
 // ------------------------------------------------------------------ AC-2
 
-/// The oracle's outcome of each candidate, with its set.
 /// REQ-007: a set given directly yields the same certificate as [`certify`] finds, whatever the
 /// order of its labels; every other set of the rows is refused, as is a set of the wrong size, a
 /// repeated label and one the problem does not have.
@@ -369,9 +368,11 @@ fn a_given_set_is_certified_for_every_row_or_refused() {
     assert!(matches!(certify_set(&p, &unknown, CertKind::Zone, &cfg), Err(CertError::InvalidInput { field: "set" })));
     let mut unset = p.clone();
     unset.scale_unset = true;
-    assert!(certify_set(&unset, &best, CertKind::Zone, &cfg).is_err());
+    let e = certify_set(&unset, &best, CertKind::Zone, &cfg);
+    assert!(matches!(e, Err(CertError::InvalidInput { field: "data_scale_unset" })), "{e:?}");
 }
 
+/// The oracle's outcome of each candidate, with its set.
 type Candidates = Vec<(String, Vec<RowLabel>)>;
 
 fn tie_case(cases: &[Case], name: &str) -> (Lin, Vec<RowLabel>, Candidates) {

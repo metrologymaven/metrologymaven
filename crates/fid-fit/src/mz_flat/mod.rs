@@ -120,6 +120,8 @@ pub const GLOBAL_TOL: f64 = 1e-11;
 pub const PLANE_DIRECT_MAX: usize = 2048;
 /// Most times the subset of one start is enlarged.
 const MAX_SUBSET_ROUNDS: u32 = 64;
+/// Most points the sequential solver can take at once (its factorisation orders 20,000 rows).
+const DIRECT_LIMIT: usize = 9_994;
 
 const OP_LINE2: &str = "fit.mz_line2";
 const OP_PLANE: &str = "fit.mz_plane";
@@ -754,8 +756,8 @@ fn plane_is_global(prep: &PreparedPlane, prob: &MzPlaneProblem, certified: &Cert
 }
 
 /// Solves `prob` from slopes `(a, b)` on the points `subset` (ascending), and adds the points that
-/// lie outside the zone found until there are none. The zone is then certified against **every**
-/// point of `prob`, so the result means the same as one solved on all points at once.
+/// lie outside the zone found until none of them is new. The zone is then certified against
+/// **every** point of `prob`, so the result means the same as one solved on all points at once.
 fn solve_plane_on_subset(
     prob: &MzPlaneProblem,
     subset: &mut Vec<u32>,
@@ -806,8 +808,9 @@ fn grow(subset: &mut Vec<u32>, more: &[u32]) -> Result<bool, FitError> {
 
 /// Runs the starts in order (slopes 0 first, then the four ring starts) and returns the first
 /// certified start that passes the global test; otherwise the smallest certified width over
-/// all starts, not global. Up to [`PLANE_DIRECT_MAX`] points are solved at once. Larger sets, and
-/// smaller ones for which no start certifies, are solved on a growing subset.
+/// all starts, not global. Up to [`PLANE_DIRECT_MAX`] points are solved at once, larger sets on
+/// a growing subset. Where no start certifies, the other way is tried, if the solver can take it:
+/// a few sets that are nearly a line are refused on the subset only.
 fn solve_plane_starts(
     prep: &PreparedPlane,
     prob: &MzPlaneProblem,
@@ -827,8 +830,9 @@ fn solve_plane_starts(
     let mut best: Option<(Certified, u32)> = None;
     let mut first_cause: Option<&'static str> = None;
     let mut subset = Vec::new();
-    for on_subset in [false, true] {
-        if (!on_subset && prob.len() > PLANE_DIRECT_MAX) || best.is_some() {
+    let large = prob.len() > PLANE_DIRECT_MAX;
+    for on_subset in [large, !large] {
+        if best.is_some() || (!on_subset && prob.len() > DIRECT_LIMIT) {
             continue;
         }
         if on_subset {

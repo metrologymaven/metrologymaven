@@ -560,7 +560,9 @@ impl MzPlaneProblem {
         Ok(out)
     }
 
-    /// The points furthest out in eight directions of the `(u, v)` plane.
+    /// The points furthest out in eight directions of the `(u, v)` plane, and on each side of the
+    /// line through the widest pair of them: where most points lie on a line, the few beside it
+    /// are what fixes the tilt across it.
     pub(crate) fn outline(&self) -> Result<Vec<u32>, FitError> {
         let directions = [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, -1.0]];
         let mut best = [(f64::NEG_INFINITY, None::<u32>); 8];
@@ -574,8 +576,30 @@ impl MzPlaneProblem {
                 }
             }
         }
-        let mut out = alloc::<u32>(OP_PLANE, best.len())?;
-        out.extend(best.iter().filter_map(|b| b.1));
+        let mut ends = (0, 0);
+        let mut widest = 0.0;
+        for pair in best.chunks_exact(2) {
+            if let [(_, Some(i)), (_, Some(j))] = *pair {
+                let (du, dv) = (self.u[j as usize] - self.u[i as usize], self.v[j as usize] - self.v[i as usize]);
+                let length2 = du * du + dv * dv;
+                if length2 > widest {
+                    (widest, ends) = (length2, (i as usize, j as usize));
+                }
+            }
+        }
+        let (u0, v0) = (self.u[ends.0], self.v[ends.0]);
+        let (du, dv) = (self.u[ends.1] - u0, self.v[ends.1] - v0);
+        let mut beside = [(0.0, None::<u32>); 2];
+        for i in 0..self.len() {
+            let t = du * (self.v[i] - v0) - dv * (self.u[i] - u0);
+            for (slot, x) in [(0, t), (1, -t)] {
+                if x > beside[slot].0 {
+                    beside[slot] = (x, Some(i as u32));
+                }
+            }
+        }
+        let mut out = alloc::<u32>(OP_PLANE, best.len() + beside.len())?;
+        out.extend(best.iter().chain(&beside).filter_map(|b| b.1));
         Ok(out)
     }
 

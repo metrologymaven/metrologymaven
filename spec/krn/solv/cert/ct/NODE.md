@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-12
 ---
 
 # KRN.SOLV.CERT.CT: Certificate type, certify pipeline and digest rule
@@ -59,6 +59,7 @@ The public face of the certificate module. `certify` takes a converged conic sol
 - **AC-3** (error path) Given a solution whose candidates all fail KKT, then `certificate_failed` with the count tried.
 - **AC-4** (iterate exclusion) Given two solutions that differ only in their x, y and s bits beyond the thresholds' resolution, then the two certificates' digests are equal.
 - **AC-5** Given a certificate, then serialise-parse-serialise gives identical bytes and the digest matches a recomputation from the parsed fields; after `set_local_optimum_only()` only the flag and digest differ.
+- **AC-6** Given the active set `certify` found, in any order, then `certify_set` returns an equal certificate; given any other set of the rows, or the same set with one more point outside its zone, it returns an error.
 
 ## Design
 
