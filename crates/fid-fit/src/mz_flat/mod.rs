@@ -549,8 +549,10 @@ fn solve_on_subset<P: FlatZone>(
         };
         iterations = iterations.saturating_add(n);
         let p = certified.params();
-        for (slope, x) in slopes.iter_mut().zip(p) {
-            *slope = *x;
+        if P::FROM_LAST {
+            for (slope, x) in slopes.iter_mut().zip(p) {
+                *slope = *x;
+            }
         }
         if !grow(P::OP, subset, &prob.extremes(p, true)?)? {
             let mut set = alloc::<RowLabel>(P::OP, p.len())?;

@@ -246,6 +246,11 @@ pub(crate) trait FlatZone: LinearisableProblem + Sized {
     /// Names the fit in an allocation error.
     const OP: &'static str;
 
+    /// Whether a subset that has grown is solved from the slopes found before, and not from the start
+    /// again. The first start of a line is already the best one, and the zone of a few points can
+    /// lead away from it.
+    const FROM_LAST: bool;
+
     fn n_points(&self) -> usize;
 
     /// Parameters of the zone with these slopes that just holds the data.
@@ -264,6 +269,7 @@ pub(crate) trait FlatZone: LinearisableProblem + Sized {
 
 impl FlatZone for MzLine2Problem {
     const OP: &'static str = OP_LINE2;
+    const FROM_LAST: bool = false;
 
     fn n_points(&self) -> usize {
         self.len()
@@ -322,6 +328,7 @@ impl FlatZone for MzLine2Problem {
 
 impl FlatZone for MzPlaneProblem {
     const OP: &'static str = OP_PLANE;
+    const FROM_LAST: bool = true;
 
     fn n_points(&self) -> usize {
         self.len()

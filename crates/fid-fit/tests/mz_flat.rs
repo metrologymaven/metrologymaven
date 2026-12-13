@@ -698,3 +698,39 @@ fn the_subset_and_the_direct_solve_agree_on_lines() {
         assert!(!grown.local_optimum_only);
     }
 }
+
+/// Dense ovals, far from any straightness data. The zone of the first few points led the fit away
+/// from the best slope, which it starts with, and marked some of them (review of #784).
+#[test]
+fn large_ovals_keep_their_best_slope() {
+    let mut rng = Rng(31);
+    for k in 0..24 {
+        let ratio = 0.7 + 0.01 * f64::from(k);
+        let oval: Vec<f64> = (0..2049)
+            .flat_map(|_| {
+                let a = 3.2 * rng.signed();
+                [0.1 * a.cos(), 0.1 * ratio * a.sin(), 0.0]
+            })
+            .collect();
+        let res = fit_line(&oval);
+        assert!(!res.local_optimum_only && (res.width - 0.2 * ratio).abs() <= 1e-4, "{ratio}: {:e}", res.width);
+    }
+}
+
+/// All points but one on a line, or on two lines, so that nearly all of them tie with the zone.
+#[test]
+fn small_lines_with_nearly_all_points_tied_are_fitted() {
+    let mut rng = Rng(5);
+    for k in 0..400 {
+        let odd = 1 + k % 97;
+        let steps: Vec<f64> = (0..100)
+            .flat_map(|i| {
+                let level = if k % 2 == 0 { i == odd } else { rng.signed() > 0.0 };
+                let (x, y) = (0.1 * rng.signed(), if level { 1e-5 } else { 0.0 });
+                [0.96 * x - 0.28 * y, 0.28 * x + 0.96 * y, 0.0]
+            })
+            .collect();
+        let res = fit_line(&steps);
+        assert!(res.width <= 1e-5 + 1e-12 && !res.local_optimum_only, "{k}: {:e}", res.width);
+    }
+}
