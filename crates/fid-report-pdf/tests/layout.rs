@@ -566,6 +566,12 @@ fn digits_are_never_torn_apart() {
     let text = |runs: &str| block("b", "text", &format!(r#"{{"schema":"resolved_text@1","runs":[{runs}]}}"#));
     let texts = shown(&lay(&report(&[&[text(&format!("{literal},{}", run(&long)))]])).pages[0]);
     assert_eq!(texts, ["x".repeat(60), format!("{long} mm")]);
+    // So does one after several lines of the author.
+    for lines in [2, 30] {
+        let literal = format!(r#"{{"kind":"literal","text":"{}{}"}}"#, "a\\n".repeat(lines), "x".repeat(60));
+        let texts = shown(&lay(&report(&[&[text(&format!("{literal},{}", run(&long)))]])).pages[0]);
+        assert_eq!(texts[lines..], ["x".repeat(60), format!("{long} mm")]);
+    }
     let e = laid(&report(&[&[text(&run(&"5".repeat(400)))]]), &Setup::default()).unwrap_err();
     assert_eq!(e.to_string(), "report.unsupported_block{b}: a value wider than its line");
 }
