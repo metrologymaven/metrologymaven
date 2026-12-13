@@ -144,7 +144,9 @@ fn align_directions(d1: V3, d2: V3) -> Result<(V3, V3, f64), ConstructError> {
 }
 
 /// Enforces `theta <= angular_threshold` (parallelism check for symmetry variants); returns
-/// `IllConditioned(Measure::Angle)` when violated (REQ-KRN.CONS.OPS.MID-003).
+/// `IllConditioned(Measure::Angle)` when violated (REQ-KRN.CONS.OPS.MID-003). An angle that exceeds
+/// the threshold by less than the rounding of `pi/2 - theta` passes, so callers must treat `Ok` as
+/// parallel.
 fn check_parallel_angle(theta: f64, angular_threshold: f64) -> Result<(), ConstructError> {
     if theta <= angular_threshold {
         return Ok(());
@@ -188,7 +190,7 @@ fn compute_bisect_plane(p1: V3, u1: V3, p2: V3, u2: V3, branch: BisectBranch) ->
     // 1 - (u1.u2)^2, which cancels for nearly parallel planes; |n|^2 does not.
     let n = cross3(u1, u2);
     let nn = dot3(n, n);
-    if nn <= 0.0 {
+    if nn < f64::MIN_POSITIVE {
         return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
     }
     let p_avg = scale3(add3(p1, p2), 0.5);
@@ -211,7 +213,7 @@ fn compute_bisect_line(p1: V3, u1: V3, p2: V3, u2: V3, branch: BisectBranch) -> 
     // 1 - (u1.u2)^2, which cancels for nearly parallel lines; |n|^2 does not.
     let n = cross3(u1, u2);
     let nn = dot3(n, n);
-    if nn <= 0.0 {
+    if nn < f64::MIN_POSITIVE {
         return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
     }
     let w = sub3(p2, p1);
@@ -315,13 +317,11 @@ impl Construction for SymmetryPlanes {
         };
 
         let (u1, u2, theta) = align_directions(n1, n2)?;
-        if theta > params.angular_threshold() {
-            if !allow_intersecting {
-                check_parallel_angle(theta, params.angular_threshold())?;
-            }
+        if allow_intersecting && theta > params.angular_threshold() {
             let feat = compute_bisect_plane(p1, u1, p2, u2, BisectBranch::Acute)?;
             return ConstructedElement::feature(&feat);
         }
+        check_parallel_angle(theta, params.angular_threshold())?;
 
         // Parallel mid-plane: mean of the two foot points from the first plane's point (Design).
         let dist12 = dot3(sub3(p1, p2), u2);
@@ -377,13 +377,11 @@ impl Construction for SymmetryLines {
         };
 
         let (u1, u2, theta) = align_directions(d1, d2)?;
-        if theta > params.angular_threshold() {
-            if !allow_intersecting {
-                check_parallel_angle(theta, params.angular_threshold())?;
-            }
+        if allow_intersecting && theta > params.angular_threshold() {
             let feat = compute_bisect_line(p1, u1, p2, u2, BisectBranch::Acute)?;
             return ConstructedElement::feature(&feat);
         }
+        check_parallel_angle(theta, params.angular_threshold())?;
 
         // Parallel mid-line: mean of p1 and its foot on line 2.
         let proj = dot3(sub3(p1, p2), u2);
