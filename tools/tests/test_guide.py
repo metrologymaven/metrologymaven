@@ -91,37 +91,52 @@ _OWN_ORIGIN = "https://metrologymaven.io/"
 _ALLOWED_JS_URLS = ("http://www.w3.org/2000/svg",)
 _HTTP_URL = r"https?://[^\s\"'<>)]+"
 _ATTR_URL = r"(?:https?:)?//[^\s\"'<>)]+"
-_LOAD_ATTRS = r'\b(src|srcset|href|data|action|formaction|poster|background)\s*=\s*"([^"]*)"'
+# Double-quoted, single-quoted or unquoted attribute values.
+_LOAD_ATTRS = (r"(?<![\w-])(src|srcset|href|xlink:href|data|action|formaction|poster|background|ping|content)"
+               r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>\"']+))")
+# A tag, with `>` allowed inside quoted attribute values.
+_TAG = r"<([A-Za-z][\w:-]*)\b((?:\"[^\"]*\"|'[^']*'|[^'\">])*)>"
+# A protocol-relative URL inside a script string literal: fetch("//host/x"), import('//host/m.js').
+_JS_PROTO_REL = r"[\"'`](//[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\"'`\s]*)"
+
+
+def _css_loads(rel: str, css: str) -> list[str]:
+    found = [f"{rel}: url({u})" for u in re.findall(r"url\(\s*['\"]?(" + _ATTR_URL + ")", css, re.I)]
+    found += [f"{rel}: image-set {u}" for u in re.findall(r"image-set\([^)]*?(" + _ATTR_URL + ")", css, re.I)]
+    found += [f"{rel}: @import" for _ in re.finditer(r"@import\b", css, re.I)]
+    return found
 
 
 def _third_party_loads(dist: Path) -> list[str]:
     """Everything under `dist` that would make a browser load a resource from another origin."""
     found: list[str] = []
     for f in sorted(dist.rglob("*")):
-        if not f.is_file() or f.suffix not in (".html", ".css", ".js"):
+        if not f.is_file() or f.suffix not in (".html", ".svg", ".css", ".js", ".mjs"):
             continue
         rel = f.relative_to(dist).as_posix()
         text = f.read_text(encoding="utf-8", errors="replace")
-        if f.suffix == ".html":
-            for m in re.finditer(r"<([A-Za-z][\w-]*)\b([^>]*)>", text):
+        if f.suffix in (".html", ".svg"):
+            for m in re.finditer(_TAG, text):
                 tag, attrs = m.group(1).lower(), m.group(2)
                 for am in re.finditer(_LOAD_ATTRS, attrs, re.I):
-                    name, val = am.group(1).lower(), am.group(2)
+                    name = am.group(1).lower()
+                    val = next(g for g in am.group(2, 3, 4) if g is not None)
+                    if name == "content" and not (tag == "meta" and re.search(r"http-equiv", attrs, re.I)):
+                        continue  # only <meta http-equiv="refresh" content="0;url=..."> loads anything
                     if tag == "a" and name == "href":
                         continue  # a link the reader may follow, not a load
-                    if (tag == "link" and name == "href" and re.search(r'\brel="canonical"', attrs)
+                    if (tag == "link" and name == "href" and re.search(r"\brel\s*=\s*[\"']?canonical", attrs, re.I)
                             and val.startswith(_OWN_ORIGIN)):
                         continue
                     if re.search(_ATTR_URL, val):
                         found.append(f"{rel}: <{tag} {name}={val!r}>")
             for sm in re.finditer(r"<style\b[^>]*>(.*?)</style>", text, re.S | re.I):
-                found += [f"{rel}: <style> {u}" for u in re.findall(r"url\(\s*['\"]?(" + _ATTR_URL + ")", sm.group(1))]
-                found += [f"{rel}: <style> @import" for _ in re.finditer(r"@import\b", sm.group(1))]
+                found += _css_loads(f"{rel} <style>", sm.group(1))
         elif f.suffix == ".css":
-            found += [f"{rel}: url({u})" for u in re.findall(r"url\(\s*['\"]?(" + _ATTR_URL + ")", text)]
-            found += [f"{rel}: @import" for _ in re.finditer(r"@import\b", text)]
+            found += _css_loads(rel, text)
         else:
             found += [f"{rel}: {u}" for u in re.findall(_HTTP_URL, text) if u not in _ALLOWED_JS_URLS]
+            found += [f"{rel}: {u}" for u in re.findall(_JS_PROTO_REL, text)]
     return found
 
 
@@ -354,6 +369,9 @@ class FieldGuideTest(unittest.TestCase):
         for t in self.topics:
             page_html = (DIST / "guide" / t["slug"] / "index.html").read_text(encoding="utf-8")
             m = re.search(r'<script type="application/json" id="guide-topic-data">(.*?)</script>', page_html, re.S)
+            if t.get("lab", {}).get("widget_kind") == "field-map-explorer":
+                continue  # the map chapter renders its section server-side and embeds no topic JSON
+            self.assertIsNotNone(m, f"no embedded topic JSON on {t['slug']}")
             if m:
                 self.assertNotIn("<", m.group(1), f"raw '<' in embedded topic JSON of {t['slug']}")
                 self.assertEqual(json.loads(m.group(1)), t, f"embedded topic JSON of {t['slug']} changed")

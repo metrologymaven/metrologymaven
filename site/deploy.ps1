@@ -6,15 +6,21 @@
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $root
-$oldFlags = $env:CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS
+$oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
+# The same pinned channel as CI (kernel-build/rust-toolchain.toml), so a local binary is built like CI's.
+$channel = (Select-String -Path (Join-Path $root "kernel-build/rust-toolchain.toml") -Pattern '^channel = "([0-9.]+)"').Matches[0].Groups[1].Value
+if (-not $channel) { throw "no pinned channel in kernel-build/rust-toolchain.toml" }
 $oldRequire = $env:FID_GUIDE_REQUIRE_WASM
 try {
-    cargo build --locked -q -p fid-guide-wasm
+    cargo "+$channel" build --locked -q -p fid-guide-wasm
     if ($LASTEXITCODE -ne 0) { throw "native fid-guide-wasm build failed" }
     # The last matching prefix wins, so the checkout maps to /src and the rest of the home folder to /~.
-    $env:CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS = "--remap-path-prefix=$HOME=/~ --remap-path-prefix=$root=/src"
-    cargo build --locked --release --target wasm32-wasip1 -p fid-guide-wasm
+    # CARGO_ENCODED_RUSTFLAGS separates flags with 0x1F, so paths with spaces stay whole, and it takes
+    # precedence over RUSTFLAGS. With --target it applies to the wasm32 artefacts only.
+    $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$HOME=/~" + [char]0x1f + "--remap-path-prefix=$root=/src"
+    cargo "+$channel" build --locked --release --target wasm32-wasip1 -p fid-guide-wasm
     if ($LASTEXITCODE -ne 0) { throw "wasm32-wasip1 fid-guide-wasm build failed" }
+    $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     python site/build.py
     if ($LASTEXITCODE -ne 0) { throw "site build failed" }
     $env:FID_GUIDE_REQUIRE_WASM = "1"
@@ -28,7 +34,7 @@ try {
         Pop-Location
     }
 } finally {
-    $env:CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS = $oldFlags
+    $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     $env:FID_GUIDE_REQUIRE_WASM = $oldRequire
     Pop-Location
 }
