@@ -17,6 +17,7 @@ const SYM_LINES_TSV: &str = include_str!("../../../fixtures/cons/mid-v1/symmetry
 const SYM_CIRCLES_TSV: &str = include_str!("../../../fixtures/cons/mid-v1/symmetry_circles.tsv");
 const BISECT_LINES_TSV: &str = include_str!("../../../fixtures/cons/mid-v1/bisect_lines.tsv");
 const BISECT_PLANES_TSV: &str = include_str!("../../../fixtures/cons/mid-v1/bisect_planes.tsv");
+const BISECT_NEAR_TSV: &str = include_str!("../../../fixtures/cons/mid-v1/bisect_near.tsv");
 
 fn id1() -> ElementId {
     ElementId::parse("00000000-0000-7000-8000-000000000001").unwrap()
@@ -347,4 +348,45 @@ fn ac4_recompute_equivalence_harness_passes_for_every_variant() {
     )
     .expect("BisectPlanes harness");
     assert!(res.is_ok());
+}
+
+/// Bisectors of nearly parallel lines and planes are as accurate as one rounding of the input
+/// directions allows: `eps * (reach / angle + skew / angle^2)` for the point, with `reach` the distance
+/// from the inputs' points to the result, and `eps / angle` for the obtuse direction. Solving with the determinant `1 - (u1.u2)^2` fails this.
+#[test]
+fn near_parallel_bisectors_are_as_accurate_as_their_inputs_allow() {
+    let rows = parse_rows(BISECT_NEAR_TSV);
+    assert_eq!(rows.len(), 400);
+    let gap = |a: [f64; 3], b: [f64; 3]| dist3(a, b).min(dist3(a, [-b[0], -b[1], -b[2]]));
+    for (i, r) in rows.iter().enumerate() {
+        let (p1, u1, p2, u2) = (v3(r, 0), v3(r, 3), v3(r, 6), v3(r, 9));
+        let (angle, skew) = (r[24], r[25]);
+        let eps = 4.0 * f64::EPSILON;
+        for (branch, dir, dir_tol) in [(0.0, v3(r, 18), eps), (1.0, v3(r, 21), eps / angle)] {
+            let params =
+                ConstructParams::new(1e-8, 1e-8).unwrap().with(PARAM_BRANCH, QuantityKind::Count, branch).unwrap();
+            let g = [
+                ElementGeom::Feature(FittedFeature::Line3 { p: p1, d: u1 }),
+                ElementGeom::Feature(FittedFeature::Line3 { p: p2, d: u2 }),
+            ];
+            let ev = run(&BisectLines::new(id1(), id2()).unwrap(), &g, &params).unwrap();
+            let FittedFeature::Line3 { p, d } = *ev.output().as_feature().unwrap() else { panic!() };
+            let reach = dist3(p1, v3(r, 12));
+            let tol = eps * (4.0 + (1.0 + reach) / angle + skew / (angle * angle));
+            let err = dist3(p, v3(r, 12));
+            assert!(err <= tol, "lines {i}, branch {branch}, {angle:e} rad: {err:e} > {tol:e}");
+            assert!(gap(d, dir) <= dir_tol, "lines {i}: direction {:e}", gap(d, dir));
+
+            let g = [
+                ElementGeom::Feature(FittedFeature::Plane { p: p1, n: u1 }),
+                ElementGeom::Feature(FittedFeature::Plane { p: p2, n: u2 }),
+            ];
+            let ev = run(&BisectPlanes::new(id1(), id2()).unwrap(), &g, &params).unwrap();
+            let FittedFeature::Plane { p, n } = *ev.output().as_feature().unwrap() else { panic!() };
+            let tol = eps * (4.0 + (1.0 + dist3(p1, v3(r, 15))) / angle);
+            let err = dist3(p, v3(r, 15));
+            assert!(err <= tol, "planes {i}, branch {branch}, {angle:e} rad: {err:e} > {tol:e}");
+            assert!(gap(n, dir) <= dir_tol, "planes {i}: normal {:e}", gap(n, dir));
+        }
+    }
 }

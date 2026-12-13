@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-12
 ---
 
 # KRN.CONS.OPS.MID: Midpoint, mid-plane, symmetry element and bisector
@@ -51,7 +51,7 @@ Elements halfway between two others: the midpoint of two points (or of two featu
 ## Design
 
 - **Registry command(s):** none; dispatched by `construct.midpoint_elements@1`, `construct.symmetry_elements@1` and `construct.bisect_elements@1` in `KRN.CONS.OPS.TABLE`.
-- **Algorithm:** orientation alignment by dot-product sign; normalised sum (acute bisector) or difference (obtuse); mid-plane point as the mean of the two foot points from the first plane's point.
+- **Algorithm:** orientation alignment by dot-product sign; normalised sum (acute bisector) or difference (obtuse); mid-plane point as the mean of the two foot points from the first plane's point; the point of a bisector from the cross product of the two directions, because the determinant `1 - (u1.u2)^2` of the 2 x 2 equations cancels for nearly parallel inputs (tested down to 1.5e-8 rad in `bisect_near.tsv`).
 - **Errors:** `Undefined`, `IllConditioned`, `WrongInputKind`, `Num`.
 - **Determinism:** D0.
 - **Performance budget:** < 1 microsecond per construction [unverified until measured].
