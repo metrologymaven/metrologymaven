@@ -4,7 +4,9 @@
 //! - flatness (`GDT.FORM.FLAT`): `check.eval_flatness@1`, CLI `fid check eval-flatness`, MCP
 //!   `check_eval_flatness`;
 //! - roundness (`GDT.FORM.ROUND`): `check.eval_roundness@1`, CLI `fid check eval-roundness`, MCP
-//!   `check_eval_roundness`.
+//!   `check_eval_roundness`;
+//! - cylindricity (`GDT.FORM.CYL`): `check.eval_cylindricity@1`, CLI `fid check eval-cylindricity`,
+//!   MCP `check_eval_cylindricity`.
 //!
 //! An evaluation passes the governing-spec gate, resolves the characteristic's operator chain,
 //! runs it on a stored point set through `fid_gps::form`, and ends in a ResultRecord and one
@@ -19,8 +21,9 @@ pub mod command;
 pub mod event;
 
 pub use command::{
-    flatness_command_def, invoke_cli, invoke_mcp, roundness_command_def, EVAL_FLATNESS_CLI, EVAL_FLATNESS_MCP,
-    EVAL_ROUNDNESS_CLI, EVAL_ROUNDNESS_MCP,
+    cylindricity_command_def, flatness_command_def, invoke_cli, invoke_mcp, roundness_command_def,
+    EVAL_CYLINDRICITY_CLI, EVAL_CYLINDRICITY_MCP, EVAL_FLATNESS_CLI, EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_CLI,
+    EVAL_ROUNDNESS_MCP,
 };
 pub use event::{replay, Replayed};
 
@@ -37,6 +40,7 @@ use crate::dmt_flow::status::Purpose;
 use crate::resolve::{resolve_chain, CommandError};
 use fid_canon::CValue;
 use fid_gps::dmt::{DmtTable, OperatorChain};
+use fid_gps::form::cyl::evaluate_cylindricity;
 use fid_gps::form::flat::evaluate_flatness;
 use fid_gps::form::round::{evaluate_roundness, evaluate_roundness_3d, RoundError, RoundPayload, MAX_SECTIONS};
 use fid_gps::form::{FitProvider, FormError, FormFlag, FormPayload};
@@ -50,6 +54,8 @@ use std::fmt;
 pub const EVAL_FLATNESS_COMMAND: &str = "check.eval_flatness@1";
 /// Registry command ID of the roundness check.
 pub const EVAL_ROUNDNESS_COMMAND: &str = "check.eval_roundness@1";
+/// Registry command ID of the cylindricity check.
+pub const EVAL_CYLINDRICITY_COMMAND: &str = "check.eval_cylindricity@1";
 /// Schema of the command result JSON object.
 pub const RESULT_SCHEMA: &str = "fid.check-form-result/1";
 /// Unit of every form value.
@@ -60,6 +66,7 @@ pub const UNIT: &str = "si:m";
 pub(crate) enum Check {
     Flatness,
     Roundness,
+    Cylindricity,
 }
 
 impl Check {
@@ -67,11 +74,12 @@ impl Check {
         match self {
             Check::Flatness => EVAL_FLATNESS_COMMAND,
             Check::Roundness => EVAL_ROUNDNESS_COMMAND,
+            Check::Cylindricity => EVAL_CYLINDRICITY_COMMAND,
         }
     }
 
     fn of_command(command: &str) -> Option<Check> {
-        [Check::Flatness, Check::Roundness].into_iter().find(|c| c.command() == command)
+        [Check::Flatness, Check::Roundness, Check::Cylindricity].into_iter().find(|c| c.command() == command)
     }
 
     /// The characteristic's name in the rows of `dialect`.
@@ -80,6 +88,7 @@ impl Check {
             (Check::Flatness, _) => "flatness",
             (Check::Roundness, Dialect::Asme) => "circularity",
             (Check::Roundness, Dialect::Iso) => "roundness",
+            (Check::Cylindricity, _) => "cylindricity",
         }
     }
 }
@@ -186,7 +195,8 @@ impl FormInput<'_> {
 /// What the form core computed.
 #[derive(Debug, Clone)]
 enum Outcome {
-    Flat(FormPayload),
+    /// One evaluation of the whole point set.
+    Whole(FormPayload),
     Round(RoundPayload),
 }
 
@@ -200,7 +210,10 @@ impl Outcome {
     ) -> Result<Outcome, EvalError> {
         let first = sets.first().copied().unwrap_or_default();
         match check {
-            Check::Flatness => evaluate_flatness(first, chain, krn).map(Outcome::Flat).map_err(EvalError::Form),
+            Check::Flatness => evaluate_flatness(first, chain, krn).map(Outcome::Whole).map_err(EvalError::Form),
+            Check::Cylindricity => {
+                evaluate_cylindricity(first, chain, krn).map(Outcome::Whole).map_err(EvalError::Form)
+            }
             Check::Roundness if cut => {
                 evaluate_roundness_3d(first, chain, krn).map(Outcome::Round).map_err(EvalError::Round)
             }
@@ -211,14 +224,14 @@ impl Outcome {
     /// The evaluation that gives the value: of a roundness result, the worst section's.
     fn payload(&self) -> Option<&FormPayload> {
         match self {
-            Outcome::Flat(p) => Some(p),
+            Outcome::Whole(p) => Some(p),
             Outcome::Round(r) => r.worst().map(|s| &s.form),
         }
     }
 
     fn flags(&self) -> Vec<&'static str> {
         match self {
-            Outcome::Flat(p) => p.flags.iter().copied().map(FormFlag::as_str).collect(),
+            Outcome::Whole(p) => p.flags.iter().copied().map(FormFlag::as_str).collect(),
             Outcome::Round(r) => r.flags(),
         }
     }
@@ -227,7 +240,7 @@ impl Outcome {
     /// for an event, which holds its summary and its digest (`form_digest`).
     fn values(&self) -> Result<(CValue, CValue), EvalError> {
         match self {
-            Outcome::Flat(p) => p.to_cvalue().map(|v| (v.clone(), v)).map_err(EvalError::Form),
+            Outcome::Whole(p) => p.to_cvalue().map(|v| (v.clone(), v)).map_err(EvalError::Form),
             Outcome::Round(r) => {
                 let full = r.to_cvalue().map_err(EvalError::Form)?;
                 let digest = Digest::from_bytes(fid_canon::digest_bytes(&canonical(&full)?).0);
@@ -274,7 +287,7 @@ impl Evaluated {
     pub fn roundness(&self) -> Option<&RoundPayload> {
         match &self.outcome {
             Outcome::Round(r) => Some(r),
-            Outcome::Flat(_) => None,
+            Outcome::Whole(_) => None,
         }
     }
 
@@ -357,6 +370,17 @@ pub fn eval_roundness(
     dry_run: bool,
 ) -> Result<Evaluated, EvalError> {
     eval_for(Check::Roundness, results, inp, principal, req, dry_run, Purpose::Evaluate)
+}
+
+/// Evaluates `check.eval_cylindricity@1` (`REQ-GDT.FORM.CYL-001`, `-002`, `-004`).
+pub fn eval_cylindricity(
+    results: &ResultStore,
+    inp: &EvalInputs<'_>,
+    principal: Principal,
+    req: &FormRequest<'_>,
+    dry_run: bool,
+) -> Result<Evaluated, EvalError> {
+    eval_for(Check::Cylindricity, results, inp, principal, req, dry_run, Purpose::Evaluate)
 }
 
 fn eval_for(
@@ -497,5 +521,6 @@ mod tests {
         let names = |check: Check| [Dialect::Asme, Dialect::Iso].map(|d| check.characteristic(d));
         assert_eq!(names(Check::Flatness), ["flatness", "flatness"]);
         assert_eq!(names(Check::Roundness), ["circularity", "roundness"]);
+        assert_eq!(names(Check::Cylindricity), ["cylindricity", "cylindricity"]);
     }
 }

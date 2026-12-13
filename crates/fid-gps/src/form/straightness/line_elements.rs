@@ -33,7 +33,7 @@ const MIN_SINE: f64 = 1e-3;
 /// optionally `min_points` (per element).
 pub const CUT_LINE_ELEMENTS: &str = "syn.extract.line_elements@0.1.0";
 
-const STEPS: [Step; 7] = [
+const STEPS: [Step<'static>; 7] = [
     (OperatorKind::Partition, "syn.partition.whole_feature@0.1.0", None),
     (OperatorKind::Extraction, CUT_LINE_ELEMENTS, None),
     (OperatorKind::Association, "fit.line2.mz@1.0.0", Some(FormAssociation::MinimumZone)),

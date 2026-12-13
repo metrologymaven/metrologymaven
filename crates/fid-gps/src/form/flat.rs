@@ -8,7 +8,7 @@ use super::steps::{check_fit, check_steps, Step};
 use super::{evaluate_form, FitProvider, FormAssociation, FormElement, FormError, FormPayload};
 use crate::dmt::{OperatorChain, OperatorKind};
 
-const STEPS: [Step; 7] = [
+const STEPS: [Step<'static>; 7] = [
     (OperatorKind::Partition, "syn.partition.whole_feature@0.1.0", None),
     (OperatorKind::Extraction, "syn.extract.all_points@0.1.0", None),
     (OperatorKind::Association, "fit.plane.mz@1.0.0", Some(FormAssociation::MinimumZone)),

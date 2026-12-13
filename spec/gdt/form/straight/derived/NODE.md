@@ -17,7 +17,7 @@ determinism: D3
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # GDT.FORM.STRAIGHT.DERIVED: Straightness of a derived median line with optional MMC
@@ -41,32 +41,46 @@ Given the derived median line of a cylindrical feature of size (produced by `der
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/gdt/form/median_line_bowed.json` (a median-line stub of 20 points on a circular bow with planted zone diameter 0.010 mm) and a chain naming minimum zone, when evaluated, then value = 0.010 mm within 1e-12 m and the extreme index is the planted point.
+- **AC-1** Given fixture `fixtures/gdt/form/median_line_bowed.json` (20 points of a median line on a circular bow with planted zone diameter 0.010 mm, which a stub derivation returns) and a chain naming minimum zone, when evaluated, then value = 0.010 mm within 1e-12 m and the extreme index is the planted point.
 - **AC-2** Given a KRN stub with MZ unavailable for 3D lines, then the value is the LS-referenced diameter (>= 0.010 mm) with `conservative_upper_bound`.
-- **AC-3** Given an MMC characteristic and a material-condition stub returning bonus 0.004 mm, then the payload has stated 0.010 mm and bonus 0.004 mm as separate fields.
+- **AC-3** Given an MMC characteristic of a pin 0.004 mm below its maximum material size, then the payload has stated 0.010 mm and bonus 0.004 mm as separate fields.
 - **AC-4** (error path) Given a `derive()` stub failing with `too_few_sections`, then `derivation_failed{reason: too_few_sections}` and no value.
 
 ## Design
 
 - **Registry command(s):** none (kernel function called by `GDT.FORM.STRAIGHT.CMD`).
-- **Data structures:** `DerivedStraightnessPayload` as in Scope.
-- **Algorithm:** `derive()`; `fit.mz_line3d` or `fit.ls_line3d` as the chain names; distances in index order; total-order max; double.
-- **Errors:** pass-through `derivation_failed{reason}`, `UNSUPPORTED{alg}`, material-condition errors.
-- **Determinism:** D3 (iterative fits and actual-size envelope fits).
+- **Function:** `evaluate_derived_line(request, chain, registry, krn, tolerance)`.
+- **Data structures:** `Tolerance { stated_m, material? }` with `Material { condition, kind, mmc_size_m, lmc_size_m, actual }`; `DerivedLinePayload { form, reduction, derivation_flags, median_line, stated_m, bonus? }`, where `form` is the form core's payload with element `Line3d` (its value is the diameter, its peak the extreme point) and `bonus` the material condition as given with the `BonusRecord` of `GDT.ZONE.MATL.BONUS`.
+- **Algorithm:** check the chain's steps; bonus; `derive()`; `evaluate_form(Line3d, ...)` on the median line with `fit.line3.mz` or `fit.line3.ls` as the chain names. For `Line3d` the form core's value is the diameter of the fit's zone, or twice the largest distance from the least-squares line.
+- **Errors:** those of `derive()` (`derivation_failed{reason}`, `UNSUPPORTED{alg}`, `no_reduction_in_chain`, `non_finite_input`), of the form core (`unsupported_step`, `association_unknown`, `too_few_points`, `fit_refused`) and of the bonus (`bad_material_input`, `actual_size_undefined`); `not_a_cylinder{kind}`; `not_a_median_line{kind}`. A median line of fewer than three points gives `too_few_points`, whatever `min_points` the chain has, because two points are always straight. A chain with two reductions gives `unsupported_step`, because the steps are checked before the derivation.
+- **Determinism:** D3 (iterative fits and actual-size envelope fits). A minimum-zone diameter that is not proven to within 1 % of the least one carries `local_optimum_only`. One about the least-squares line, when the chain names it, can be larger than the least and has no flag for that. How close unflagged diameters were in tests is stated in `KRN.MZ.LIN.LINE3`. The proven lower bound itself is not in the payload.
 - **Performance budget:** dominated by fits [unverified].
 - **Crate:** `fid-gps` (module `form::straightness::derived`).
 
 ## Test fixtures
 
-Synthetic median-line stubs with planted bows (CC0).
+`make_median_line_fixture.py` writes the bow (CC0). Its docstring proves that no thinner cylinder holds it.
+
+## Partial build (not marked built)
+
+The evaluation is built. Open before this node counts as built:
+
+- No derivation of a median line is registered: `GDT.LOC.DERIV.MLINE` is not built. Until it is, every chain that names one ends with `UNSUPPORTED{alg}`, and the tests use a stub that takes the mean of every four points.
+- Nothing calls it yet: the command is `GDT.FORM.STRAIGHT.CMD`.
+- `fit.line3.mz` refuses a median line whose length is less than twice the largest distance of its points from the line, that is, one about as wide as it is long.
+- The steps carried out are the whole feature, all its points, the registered derivation, a free minimum-zone or least-squares line, and the zone's diameter, under the synthetic table's IDs, the IDs of our own fits, and `syn.eval.zone_diameter@0.1.0`, a placeholder of this leaf that the synthetic table does not have. A real table needs its IDs added to that list.
 
 ## Build prompt
 
-> In crate `fid-gps` (kernel), module `form::straightness::derived`, implement `evaluate_derived_straightness(points, chain, krn, matl)`. Call `loc::derive::derive()` with the chain's reduction operator to get a `MedianLine`; associate a 3D line with the KRN fit the chain names; value = 2 x max distance of median-line points to that line (index order, total-order max, recomputed from the active set); while KRN reports MZ unavailable for 3D lines use the least-squares line and set `conservative_upper_bound`. With MMC, call the material-condition engine and report stated and bonus tolerance separately. Pass derivation failures through. Tests per acceptance criteria with stubs. Constraints: CONSTITUTION §8, KNP-1 (no FMA, `fid-num` transcendentals, fixed-order reductions, no std `HashMap`/`HashSet`, NaN is an error).
+> In crate `fid-gps` (kernel), module `form::straightness::derived`, implement `evaluate_derived_line(request, chain, registry, krn, tolerance)`. Call `loc::derive::derive()` with the chain's reduction operator to get a `MedianLine`; associate a 3D line with the KRN fit the chain names; value = 2 x max distance of median-line points to that line (index order, total-order max, recomputed from the active set); while KRN reports MZ unavailable for 3D lines use the least-squares line and set `conservative_upper_bound`. With MMC, call the material-condition engine and report stated and bonus tolerance separately. Pass derivation failures through. Tests per acceptance criteria with stubs. Constraints: CONSTITUTION §8, KNP-1 (no FMA, `fid-num` transcendentals, fixed-order reductions, no std `HashMap`/`HashSet`, NaN is an error).
 
 ## Open questions
 
-- Runs end to end only once `GDT.LOC.DERIV.MLINE` (median-line definition, DMT content) and `GDT.ZONE.MATL` exist; tests use stubs until then.
+- Runs end to end only once `GDT.LOC.DERIV.MLINE` (median-line definition, DMT content) exists; the tests use a stub until then.
+- **Order of the steps (maintainer decision, 2026-12-13).** The reduction comes before the association. The association is the line fitted to the median line. Fits that the derivation needs, such as a circle in every section, are its own and belong in its parameters.
+- **Who checks which parameter (maintainer decision, 2026-12-13).** The reduction step's parameters are for the registered derivation to check. `actual_size_def`, `actual_size` and `bonus_cap` are accepted only with a material condition, because only the bonus reads them, and each may be given once in the chain, because the bonus would otherwise take the last one it meets.
+- **Flags (maintainer decision, 2026-12-13).** The result's flags are those of the fit, of the derivation and of the bonus together: a value is no better than what it rests on.
+- `GDT.FORM.FCORE` REQ-003 and REQ-004 define the form value as max − min of the signed residuals. For `Line3d` the residuals are distances from a line, and the value is twice the largest one, which is the diameter that REQ-001 here asks for. The wording of the form core needs that case.
 
 ## Children
 

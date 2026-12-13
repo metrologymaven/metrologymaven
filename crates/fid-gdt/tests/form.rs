@@ -1,5 +1,5 @@
-//! Acceptance tests for `GDT.FORM.FLAT` and `GDT.FORM.ROUND` through their command layer
-//! (`check.eval_flatness@1`, `check.eval_roundness@1`).
+//! Acceptance tests for `GDT.FORM.FLAT`, `GDT.FORM.ROUND` and `GDT.FORM.CYL` through their command
+//! layer (`check.eval_flatness@1`, `check.eval_roundness@1`, `check.eval_cylindricity@1`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -13,8 +13,9 @@ use fid_gdt::dmt_flow::roster::Roster;
 use fid_gdt::dmt_flow::status::{CoiInputs, JournalExtract, Published, Purpose, JOURNAL_SCHEMA};
 use fid_gdt::drf::build::ReplayRegisters;
 use fid_gdt::form::{
-    commit, flatness_command_def, invoke_cli, invoke_mcp, replay, roundness_command_def, EvalError, EvalInputs,
-    Evaluated, EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_MCP,
+    commit, cylindricity_command_def, eval_cylindricity, eval_flatness, eval_roundness, flatness_command_def,
+    invoke_cli, invoke_mcp, replay, roundness_command_def, EvalError, EvalInputs, Evaluated, FormInput, FormRequest,
+    EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_MCP,
 };
 use fid_gps::dmt::DmtTable;
 use fid_gps::form::{FitOutcome, FitProvider, FormElement, FormError, KrnFitProvider};
@@ -636,4 +637,143 @@ fn round_uses_the_circularity_row() {
         st(&obj(&obj(&value)["chain"])["row"]).to_owned()
     };
     assert_eq!((of(GIVEN).as_str(), of(LINE).as_str()), ("dmt:asme/circularity/none@1", "dmt:asme/flatness/none@1"));
+}
+
+// ------------------------------------------------------------------ cylindricity (GDT.FORM.CYL)
+
+const CYL: &str = "eval-cylindricity --run run-1 --char flat-1 --points shaft --json";
+
+fn cyl_world() -> World {
+    let mut w = World::new();
+    let doc = fid_canon::parse(&read("form/cyl_known_mz.json")).unwrap();
+    for c in arr(&obj(&doc)["cases"]) {
+        w.store.insert_point_set(st(&obj(c)["name"]), fixture_points(&obj(c)["points"])).unwrap();
+    }
+    w
+}
+
+/// AC-1 and AC-4: the planted value by CLI and MCP, its row, record and schema, and exact replay.
+#[test]
+fn cyl_ac1_ac4_value_record_and_replay() {
+    let mut w = cyl_world();
+    let results = ResultStore::new();
+    let ev = w.cli(&results, H, CYL).unwrap();
+    let raw = br#"{"char":"flat-1","points":"shaft","run":"run-1"}"#;
+    let mcp = invoke_mcp(&results, &w.inputs(), H, "check_eval_cylindricity", raw).unwrap();
+    assert_eq!(ev.to_canonical_bytes().unwrap(), mcp.to_canonical_bytes().unwrap());
+
+    let value = ev.to_value();
+    let o = obj(&value);
+    assert!((unhex(&o["value_si"]) - 5e-6).abs() <= 1e-12);
+    assert_eq!((st(&o["command"]), st(&o["evaluation_basis"])), ("check.eval_cylindricity@1", "POINTS"));
+    assert_eq!(st(&obj(&o["chain"])["row"]), "dmt:asme/cylindricity/none@1");
+    let form = obj(&o["form"]);
+    assert_eq!((st(&form["element"]), st(&form["algorithm_id"])), ("cylinder", "fit.cylinder.mz@1.0.0"));
+    assert_eq!(st(&obj(&form["reference"])["kind"]), "cylinder");
+    assert_eq!(measurand(&ev), "cylindricity(shaft, minimum_zone)");
+    let record = ev.record(entry_digest(b"x")).unwrap();
+    assert_eq!(record.algorithm().as_str(), "fit.cylinder.mz@1.0.0");
+    assert_eq!(record.value().value().to_bits(), unhex(&o["value_si"]).to_bits());
+
+    let def = cylindricity_command_def().unwrap();
+    let ids: Vec<String> = def.algorithms.iter().map(ToString::to_string).collect();
+    assert_eq!(ids, ["fit.cylinder.ls@1.0.0", "fit.cylinder.mz@1.0.0"]);
+    let schema = obj(&def.result_schema);
+    let keys: Vec<&String> = o.keys().collect();
+    assert_eq!(keys, obj(&schema["properties"]).keys().collect::<Vec<_>>());
+    assert_eq!(keys.len(), arr(&schema["required"]).len());
+
+    let event = ev.event().unwrap().unwrap();
+    let entries = [(entry_digest(&event), H, event.as_slice())];
+    assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Identical, 1));
+    // Not as the event of another check.
+    let text = String::from_utf8(event.clone()).unwrap();
+    for other in ["check.eval_flatness@1", "check.eval_roundness@1"] {
+        let changed = text.replace("check.eval_cylindricity@1", other);
+        assert_ne!(changed, text);
+        let outcome = replay_into(&w, &[(entry_digest(changed.as_bytes()), H, changed.as_bytes())]).0;
+        assert_ne!(outcome, ReplayOutcome::Identical, "{other}");
+    }
+    let sections =
+        FormRequest { run: "run-1", char: "flat-1", input: FormInput::Sections(vec!["shaft"]), variant: None };
+    let e = eval_cylindricity(&ResultStore::new(), &w.inputs(), H, &sections, true).unwrap_err();
+    assert!(e.to_string().contains("sections are for roundness"), "{e}");
+    let mut points = w.store.point_set("shaft").unwrap().points.clone();
+    points[0][0] = f64::from_bits(points[0][0].to_bits() ^ 1);
+    w.store.insert_point_set("shaft", points).unwrap();
+    assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Divergent, 0));
+}
+
+/// A minimum zone that is not proven the narrowest.
+struct Unproven;
+
+impl FitProvider for Unproven {
+    fn mz_available(&self, _: FormElement) -> bool {
+        true
+    }
+
+    fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        let outcome = KrnFitProvider.fit_least_squares(element, points)?;
+        Ok(FitOutcome { algorithm_id: "fit.cylinder.mz@1.0.0".to_owned(), local_optimum_only: true, ..outcome })
+    }
+
+    fn fit_least_squares(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        KrnFitProvider.fit_least_squares(element, points)
+    }
+}
+
+/// AC-2 and the fallback: what the value is worth is in the record.
+#[test]
+fn cyl_ac2_flags_are_in_the_record() {
+    let mut w = cyl_world();
+    let line = CYL.replace("shaft", "half_shell");
+    w.krn = &Unproven;
+    let ev = w.cli(&ResultStore::new(), H, &line).unwrap();
+    assert_eq!(measurand(&ev), "cylindricity(half_shell, minimum_zone, local_optimum_only)");
+    w.krn = &NoMinimumZone;
+    let ev = w.cli(&ResultStore::new(), H, &line).unwrap();
+    assert_eq!(measurand(&ev), "cylindricity(half_shell, least_squares, conservative_upper_bound)");
+}
+
+/// AC-3, and that only roundness takes sections. The row's minimum is below the geometric one.
+#[test]
+fn cyl_errors() {
+    let mut w = cyl_world();
+    let five = w.store.point_set("shaft").unwrap().points[..5].to_vec();
+    w.store.insert_point_set("five", five).unwrap();
+    w.table = table_of("cylindricity", |variants| {
+        let CValue::Obj(v) = &mut variants[0] else { panic!() };
+        let Some(CValue::Arr(steps)) = v.get_mut("steps") else { panic!() };
+        let minimum = br#"{"alg":"syn.extract.all_points@0.1.0","kind":"extraction","params":{"min_points":"5"}}"#;
+        steps[1] = fid_canon::parse(minimum).unwrap();
+    });
+    let results = ResultStore::new();
+    let e = w.cli(&results, H, &CYL.replace("shaft", "five")).unwrap_err();
+    assert_eq!(e.to_string(), "too_few_points{required=6, given=5}");
+    for line in [CYL.replace("--points shaft", "--sections shaft"), CYL.replace(" --points shaft", "")] {
+        assert_eq!(w.cli(&results, H, &line).unwrap_err().code(), "bad_params", "{line}");
+    }
+}
+
+/// Every check has its own function and definition, and both name its command.
+#[test]
+fn every_check_is_its_own_command() {
+    let (w, cyl) = (round_world(), cyl_world());
+    let results = ResultStore::new();
+    let of = |input| FormRequest { run: "run-1", char: "flat-1", input, variant: None };
+    let command = |ev: Evaluated| st(&obj(&ev.to_value())["command"]).to_owned();
+    let flat = eval_flatness(&results, &w.inputs(), H, &of(FormInput::Points("plate")), true).unwrap();
+    let round = eval_roundness(&results, &w.inputs(), H, &of(FormInput::Sections(vec!["s5"])), true).unwrap();
+    let cyl = eval_cylindricity(&results, &cyl.inputs(), H, &of(FormInput::Points("shaft")), true).unwrap();
+    for (ev, def, id) in [
+        (flat, flatness_command_def().unwrap(), "check.eval_flatness"),
+        (round, roundness_command_def().unwrap(), "check.eval_roundness"),
+        (cyl, cylindricity_command_def().unwrap(), "check.eval_cylindricity"),
+    ] {
+        let full = format!("{id}@1");
+        assert_eq!((command(ev), def.id.as_str()), (full.clone(), id));
+        assert_eq!(def.effects.iter().map(ToString::to_string).collect::<Vec<_>>(), std::slice::from_ref(&full));
+        let names = &obj(&obj(&obj(&def.result_schema)["properties"])["command"])["enum"];
+        assert_eq!(arr(names).iter().map(st).collect::<Vec<_>>(), [full]);
+    }
 }

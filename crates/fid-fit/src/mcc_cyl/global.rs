@@ -474,6 +474,17 @@ fn set_bound(
 /// test on its path added a witness (else the cap is split with the witness bound only, which
 /// may end inconclusive: fail closed).
 pub(crate) fn search(q: &[f64], contacts: &[u32], r: f64, tol: f64) -> Result<Search, FitError> {
+    search_within(q, contacts, r, tol, (MAX_CAPS, MAX_FULL))
+}
+
+/// [`search`] with other limits of cap tests and full tests.
+pub(crate) fn search_within(
+    q: &[f64],
+    contacts: &[u32],
+    r: f64,
+    tol: f64,
+    (max_caps, max_full): (u32, u32),
+) -> Result<Search, FitError> {
     let n = q.len() / 3;
     let pt = |k: usize| -> Result<V3, FitError> {
         let s = q.get(3 * k..3 * k + 3).ok_or(dom("point"))?;
@@ -505,7 +516,7 @@ pub(crate) fn search(q: &[f64], contacts: &[u32], r: f64, tol: f64) -> Result<Se
     while let Some(Pending { tri: t, depth, full_ok, .. }) = heap.pop() {
         st.caps = st.caps.saturating_add(1);
         st.depth = st.depth.max(depth);
-        if st.caps > MAX_CAPS {
+        if st.caps > max_caps {
             st.outcome = CrossOutcome::Inconclusive;
             return Ok(st);
         }
@@ -523,7 +534,7 @@ pub(crate) fn search(q: &[f64], contacts: &[u32], r: f64, tol: f64) -> Result<Se
         let mut child_ok = full_ok;
         if full_ok || !ge(mc_w, r - tol / 2.0)? {
             st.full = st.full.saturating_add(1);
-            if st.full > MAX_FULL {
+            if st.full > max_full {
                 st.outcome = CrossOutcome::Inconclusive;
                 return Ok(st);
             }
