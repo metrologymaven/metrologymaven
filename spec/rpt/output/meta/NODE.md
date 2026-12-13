@@ -19,6 +19,7 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-report-out]
+built_pr: 788
 updated: 2026-12-13
 ---
 
