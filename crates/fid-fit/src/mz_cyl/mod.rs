@@ -654,10 +654,10 @@ mod tests {
     #[test]
     fn the_last_better_axis_is_kept() {
         let mut p = Vec::new();
-        for i in 0..32 {
-            let t = f64::from(i % 16) * core::f64::consts::TAU / 16.0 + 0.001;
+        for i in 0..48 {
+            let t = f64::from(i % 24) * core::f64::consts::TAU / 24.0 + 0.001;
             let r = 0.02 / t.cos().abs().max(t.sin().abs());
-            p.extend([r * t.cos(), r * t.sin(), 0.2 * f64::from(i / 16)]);
+            p.extend([r * t.cos(), r * t.sin(), 0.05 * f64::from(i / 24)]);
         }
         let pts = PointsView::new(&p, None).unwrap();
         let params = FitParams::new(Method::MinimumZone);
@@ -668,8 +668,8 @@ mod tests {
             let (lo, hi) = m.residuals.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), &r| (lo.min(r), hi.max(r)));
             assert!((hi - lo - m.width).abs() <= 1e-16, "{n}: {:e} {:e}", hi - lo, m.width);
         }
-        // With all its starts the fit ends at 1.98060 mm.
-        let best = 1.980_61e-3;
+        // With all its starts the fit ends at 7.02988 mm or less.
+        let best = 7.029_89e-3;
         assert!(fits[0].width > fits[1].width && fits[1].width > fits[2].width && fits[2].width > best);
         let refused = to_fit_result(fits[2].clone()).unwrap_err();
         assert!(matches!(refused, FitError::FlaggedFit { local_optimum_only: true, .. }), "{refused:?}");

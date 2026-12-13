@@ -452,6 +452,108 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
     }
 }
 
+fn uniform(state: &mut u64) -> f64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Rule 9: with few scattered points the fit is never worse than the one started at the cylinder that
+/// the points were made from, also with a fixed radius. Without the search, 9 of these
+/// 300 were, and 8 with the fixed radius.
+#[test]
+fn few_points_do_not_lose_the_cylinder() {
+    // Full circles of few points, then noisy 30-degree arcs of more than the search always runs for.
+    for k in 0..400_u64 {
+        let arc = k >= 300;
+        let (s, n) = (&mut (1000 * k), if arc { 80 } else { 6 + (k % 3) as usize });
+        let (turn, length, noise) = if arc { (0.5236, 0.01, 4e-5) } else { (6.283, 0.06, 4e-6) };
+        let d = {
+            let v = [uniform(s) - 0.5, uniform(s) - 0.5, uniform(s) - 0.5];
+            v.map(|c| c / norm(v))
+        };
+        let e1 = {
+            let v = cross(d, if d[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] });
+            v.map(|c| c / norm(v))
+        };
+        let e2 = cross(d, e1);
+        let mut xyz = Vec::new();
+        for _ in 0..n {
+            let (a, t, r) = (uniform(s) * turn, uniform(s) * length, 0.02 + (uniform(s) - 0.5) * noise);
+            xyz.extend([0, 1, 2].map(|i| 0.05 + r * (a.cos() * e1[i] + a.sin() * e2[i]) + t * d[i]));
+        }
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let start = AxialStart {
+            primitive: fid_fit::contract::Primitive::Cylinder,
+            frame: AxisFrame { point: [0.05; 3], axis: d, e1, e2 },
+            spec: StartSpec {
+                primary: vec![0.0, 0.0, 0.0, 0.0, 0.02],
+                half_widths: vec![0.0; 5],
+                count: 1,
+                seed: 0,
+                stream: 1,
+                tolerances: vec![AGREEMENT_TOL; 5],
+            },
+            candidates: Vec::new(),
+            selected: 0,
+            rms_radius: 0.02,
+            apex: None,
+        };
+        let mut params = FitParams::new(Method::LeastSquares);
+        for fixed in [None, Some(0.02)] {
+            params.constraints = fixed.map(Constraint::FixedRadius).into_iter().collect();
+            let Ok(from_truth) = fit_cylinder_from(&pts, &params, &start) else { panic!("{k} {fixed:?}") };
+            let from_truth = from_truth.result.stats.rms;
+            let fit = fit_cylinder(&pts, &params, Some(SEED)).unwrap();
+            let rms = fit.result.stats.rms;
+            assert!(rms <= from_truth * (1.0 + 1e-6) && rms < noise / 2.0, "{k} {fixed:?}: {rms:e} {from_truth:e}");
+            assert_eq!(fit.starts.len(), 8);
+            assert!(fixed.is_none_or(|r| cyl(&fit).2 == r));
+        }
+    }
+}
+
+/// Rule 9: six points of a 30-degree arc whose best axis no lattice direction leads to. The best of 200
+/// evenly spread directions has an RMS of 6.0978 um, and the best of the lattice 9.2763 um.
+#[test]
+fn the_search_needs_the_principal_axes() {
+    #[rustfmt::skip]
+    let bits: [u64; 18] = [
+        4587015868790174045, 4585697008616770758, 4584834943369630233,
+        4587467558460727323, 4586614719544121093, 4584495724961553581,
+        4587183791753469330, 4586920949264359355, 4584344580639943504,
+        4586882459354839496, 4586480877472037588, 4584444569648280157,
+        4587543678746513565, 4586438720401786734, 4584600570156318807,
+        4587573808618726206, 4585991095756312650, 4584815124244745561,
+    ];
+    let xyz = bits.map(f64::from_bits);
+    let pts = PointsView::new(&xyz, None).unwrap();
+    let fit = fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(SEED)).unwrap();
+    assert!((fit.result.stats.rms - 6.097_787_72e-6).abs() < 1e-13, "{:e}", fit.result.stats.rms);
+}
+
+/// Rule 9: a fit that the search cannot improve stays the one from INIT's start, also where only rounding
+/// is left to improve.
+#[test]
+fn the_search_leaves_a_good_fit_alone() {
+    for k in 0..40_u64 {
+        let (noise, s) = (if k < 30 { 0.0 } else { 1e-6 }, &mut k.clone());
+        let mut xyz = Vec::new();
+        for i in 0..40 {
+            let (a, t, r) =
+                (f64::from(i) * 0.7, f64::from(i % 5) * 0.01, 0.02 + 1e-4 * k as f64 + (uniform(s) - 0.5) * noise);
+            xyz.extend([1.0 + r * a.cos(), 2.0 + r * a.sin(), 3.0 + t]);
+        }
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let fit = fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(SEED)).unwrap();
+        let start = fid_fit::init::cylinder_start(&pts, SEED).unwrap();
+        assert_eq!((fit.frame, &fit.starts[0]), (start.frame, &start.spec.primary), "{k}");
+        assert!(!fit.local_optimum_only && !fit.suspect_axis);
+    }
+}
+
 /// AC-3: output-bit pin of every case (feature, residuals, statistics, diagnostics, starts,
 /// per-start outcomes, flags and every error code), recorded from a local x86-64 run and
 /// checked by CI on x86-64 Linux and Windows, ARM64 macOS and wasm32 under wasmtime.
@@ -468,7 +570,12 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// with exact per-step normal equations over SoA coordinates (failing closed to full Householder
 /// QR `solve_rounds` otherwise); all 60-digit Decimal oracle tolerances and short-arc safety
 /// flags remain unchanged and pass.
-const OUTPUT_PIN: &str = "sha256:41bbdb7b6bdb40b3cf9ab19f9f374908a93c01095036b76d2ba2a0f0efcbcba7";
+///
+/// Re-recorded for the search of rule 9 (previous value
+/// `sha256:41bbdb7b6bdb40b3cf9ab19f9f374908a93c01095036b76d2ba2a0f0efcbcba7`): of the 42 cases only
+/// `shortarc-3` has another result. It was flagged with an RMS of 295 micrometres and now matches the
+/// Decimal reference with 69.
+const OUTPUT_PIN: &str = "sha256:513706a8b276b8e9b4b3bd9003711dec066302a83b3739daf532094099bd53ce";
 
 #[test]
 fn ac3_output_bits_pinned() {

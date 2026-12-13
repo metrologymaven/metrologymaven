@@ -255,15 +255,15 @@ fn degenerate_and_exact_sets() {
     assert_eq!(code(&bad), "nan_input");
 }
 
-/// The least-squares fit can end at a wrong cylinder. One that it doubts itself is refused, and one that
-/// the minimum-zone cylinder beats is marked. Both sets are within 3 µm of a cylinder of 20 mm radius.
+/// With few scattered points the least-squares fit needs the search of `KRN.LSQ.AXIS.CYL`: before it
+/// these two sets, which are within 3 µm of a cylinder of 20 mm radius, read 12.9 mm and 6.0 mm.
 #[test]
-fn a_wrong_least_squares_cylinder_does_not_pass_for_a_good_one() {
+fn few_scattered_points_give_the_right_least_squares_cylinder() {
     let ls = |points: &[[f64; 3]]| {
         let fit = chain(vec![assoc("fit.cylinder.ls@1.0.0")]);
         evaluate_cylindricity(points, &fit, &KrnFitProvider)
     };
-    let doubted = [
+    let first = [
         [-0.03188637622875124, -0.05551978240417027, -0.05618494919071436],
         [-0.016903892405517026, -0.0844139523644371, -0.05465048888841473],
         [-0.07698719879960332, -0.07443562806326078, -0.03904968293133707],
@@ -273,8 +273,7 @@ fn a_wrong_least_squares_cylinder_does_not_pass_for_a_good_one() {
         [-0.028489197727615385, -0.054731355021385264, -0.030651099025046306],
         [-0.07482550962581928, -0.08025675988297003, -0.024951235251750296],
     ];
-    assert_eq!(ls(&doubted).unwrap_err(), FormError::FitRefused { code: "suspect_axis" });
-    let beaten = [
+    let second = [
         [0.04285563, 0.06260756, 0.06409388],
         [0.04695497, 0.08994477, 0.03718073],
         [0.03905049, 0.07015064, 0.05296301],
@@ -284,17 +283,19 @@ fn a_wrong_least_squares_cylinder_does_not_pass_for_a_good_one() {
         [0.06974323, 0.08613135, 0.05611326],
         [0.05340401, 0.06367871, 0.02386074],
     ];
-    let p = ls(&beaten).unwrap();
-    assert!(p.value_si > 1e-3 && p.flags.contains(&FormFlag::LocalOptimumOnly), "{:e} {:?}", p.value_si, p.flags);
-    for points in [doubted, beaten] {
-        let p = evaluate_cylindricity(&points, &mz(), &KrnFitProvider).unwrap();
-        assert!(p.value_si < 3e-6 && p.flags.is_empty(), "{:e} {:?}", p.value_si, p.flags);
+    for points in [first, second] {
+        let (ls, mz) = (ls(&points).unwrap(), evaluate_cylindricity(&points, &mz(), &KrnFitProvider).unwrap());
+        for p in [&ls, &mz] {
+            assert!(p.value_si < 4e-6 && p.flags.is_empty(), "{:e} {:?}", p.value_si, p.flags);
+        }
+        assert!(ls.value_si >= mz.value_si);
     }
-    // Good ones are not marked, with few points and with many.
-    let c = small();
-    for points in [&c.points[..], &c.points[..40]] {
-        assert!(ls(points).unwrap().flags.is_empty());
-    }
+    // A block is no cylinder, and the fit says that its axis means nothing.
+    let block: Vec<[f64; 3]> = (0..27_i32)
+        .filter(|i| *i != 13)
+        .map(|i| [f64::from(i / 9) * 0.01, f64::from(i / 3 % 3) * 0.013, f64::from(i % 3) * 0.017])
+        .collect();
+    assert_eq!(ls(&block).unwrap_err(), FormError::FitRefused { code: "suspect_axis" });
 }
 
 /// The canonical payload is pinned; CI runs this on Linux, Windows and macOS.

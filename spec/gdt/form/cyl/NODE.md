@@ -38,7 +38,6 @@ Evaluates cylindricity from points on a cylindrical surface: the radial width of
 - **REQ-GDT.FORM.CYL-003** Minimum-zone cylindricity shall match the synthetic fixtures within 1e-12 m and, when run, the TraCIM Chebyshev cylinder test within its stated MPE [unverified].
 - **REQ-GDT.FORM.CYL-004** If the resolved chain names a step, parameter or order that the command does not carry out, then the command shall fail with `unsupported_step{alg}` and journal nothing. Two things are left to the record, as for flatness: a chain may leave out every step but the association, and when no minimum zone is available a least-squares fit runs, which the algorithm field and the flag `conservative_upper_bound` say.
 - **REQ-GDT.FORM.CYL-005** If a least-squares fit marks its axis as suspect, then the command shall fail with `fit_refused{suspect_axis}` and journal nothing.
-- **REQ-GDT.FORM.CYL-006** If a least-squares cylinder is the reference, at most 64 points are given, and the minimum-zone cylinder has a smaller sum of squares, then the result shall carry `local_optimum_only`.
 
 ## Acceptance criteria
 
@@ -74,10 +73,6 @@ The evaluation, the command, its journal event and its replay are built. Open be
 - A part whose form deviation is above about a tenth of its size can be refused, because the least-squares cylinder the fit starts from is.
 - No tolerance is compared: the record's decision is empty until the UNC decision is bound.
 - The TraCIM data (AC-5) has not been run.
-
-## Least squares with few points
-
-`KRN.LSQ.AXIS.CYL` can end at a wrong cylinder when it has few scattered points, and does not notice. Measured on 2026-12-13 with points at random on cylinders of 20 mm radius and 4 µm of form, 400 sets for each number: 39 sets of 6 points, 21 of 7, 4 of 8, 1 of 10 and none of 14 or 20 gave millimetres. REQ-006 marked all 65. It also marked 23 sets with a small value, whose least-squares cylinder was not the best one either. The check takes about 0.2 s. A mark that is missing proves nothing, and more than 64 points are not checked. The fit itself has to be repaired in its own node.
 
 ## Build prompt
 

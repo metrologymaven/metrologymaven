@@ -22,7 +22,7 @@ use core::fmt;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
 use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_cyl, mz_flat, vor};
-use fid_num::{f as numf, red};
+use fid_num::f as numf;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -423,29 +423,6 @@ fn of_mz_cylinder(mz: mz_cyl::MzCylinder) -> FitOutcome {
     }
 }
 
-/// Most points for which [`is_beaten`] looks for a better cylinder.
-const FEW_POINTS: usize = 64;
-
-/// Whether a least-squares cylinder with these residuals is not the best one, because the minimum-zone
-/// cylinder has a smaller sum of squares. With few scattered points the least-squares fit can end at a
-/// wrong cylinder without noticing. The minimum-zone fit searches every direction, so it finds most of
-/// these; a `false` proves nothing.
-fn is_beaten(points: &PointsView<'_>, coordinates: &[f64], residuals: &[f64]) -> Result<bool, FormError> {
-    let bad = |_| FormError::NanInput;
-    let of_ls = red::norm2(residuals).map_err(bad)?;
-    // Points that lie on the cylinder but for rounding have none that is better.
-    if residuals.len() > FEW_POINTS || of_ls <= 1e-14 * red::norm2(coordinates).map_err(bad)? {
-        return Ok(false);
-    }
-    let Ok(mz) = mz_cyl::fit_mz_cylinder(points, &FitParams::new(Method::MinimumZone), Some(0), None) else {
-        return Ok(false);
-    };
-    // About the radius that suits them best.
-    let mean = red::mean(&mz.residuals).map_err(bad)?;
-    let of_mz: Vec<f64> = mz.residuals.iter().map(|r| r - mean).collect();
-    Ok(red::norm2(&of_mz).map_err(bad)? < 0.999 * of_ls)
-}
-
 /// Real KRN [`FitProvider`] backed by `fid-fit` (`KRN.LSQ.LIN`, `KRN.LSQ.RND`, `KRN.LSQ.AXIS.CYL`,
 /// `KRN.MZ.LIN.FLAT` for `Plane` and `Line2d`, `KRN.MZ.VOR` for `Circle2d` and `KRN.MZ.RND.CYL` for
 /// `Cylinder`).
@@ -559,13 +536,12 @@ impl FitProvider for KrnFitProvider {
                     return Err(FormError::FitRefused { code: "suspect_axis" });
                 }
                 let residuals = signed_residuals_of(&cyl.result.feature, points)?;
-                let local_optimum_only = cyl.local_optimum_only || is_beaten(&view, &flat, &residuals)?;
                 Ok(FitOutcome {
                     reference: cyl.result.feature,
                     signed_residuals: residuals,
                     active_zone_width: None,
                     algorithm_id: cyl.result.algorithm.to_string(),
-                    local_optimum_only,
+                    local_optimum_only: cyl.local_optimum_only,
                 })
             }
         }

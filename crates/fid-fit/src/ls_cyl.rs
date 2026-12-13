@@ -76,7 +76,18 @@
 //!      the flag then means weakly determined, not wrong. With a fixed radius the ratio mostly
 //!      measures the mismatch between the fixed and the data's radius, not the axis. The value
 //!      0.3 is [unverified] against ORS cases.
-//! 9. **Trait (fail closed).** [`Fit::fit`] returns only clean fits: a fit with
+//! 9. **Search.** The algebraic residual that ranks INIT's candidates is not the distance that this
+//!    fit minimises, and with few points the two can prefer different axes. After the run of rules 3
+//!    to 8, without a fixed direction or a caller's start, the solve of rule 5 is therefore run once
+//!    from each of the three principal axes and the 13 lattice directions of INIT, with the algebraic
+//!    circle of that direction, if the data has at most [`SEARCH_ALWAYS`] points; and, up to
+//!    [`SEARCH_DOUBTED`] points, if the run was refused as `multi_start` or `implausible_fit` or has
+//!    one of the flags. If the lowest objective (ties to the earlier direction) is below the run's by
+//!    more than [`SEARCH_MARGIN`], rules 3 to 8 are run again about that axis, and the second run is
+//!    the result unless it is refused or its objective is not below the first. An RMS of at most
+//!    [`SEARCH_EXACT`] in scaled units is rounding, and no search can improve it. This is a search,
+//!    not a proof: the result can still be a local optimum.
+//! 10. **Trait (fail closed).** [`Fit::fit`] returns only clean fits: a fit with
 //!    `local_optimum_only` or `suspect_axis` is [`FitError::FlaggedFit`], so a generic caller
 //!    can never receive a flagged fit unflagged. Callers that accept flagged fits use
 //!    [`fit_cylinder`], which returns them with their flags.
@@ -121,6 +132,18 @@ pub const SUSPECT_RATIO: f64 = 0.3;
 
 /// Relative margin of the certificate: refuse when `rms >= (1 + CERT_MARGIN) bound_rms`.
 pub const CERT_MARGIN: f64 = 1e-9;
+
+/// Most points for which the search of rule 9 always runs.
+pub const SEARCH_ALWAYS: usize = 64;
+
+/// Most points for which the search of rule 9 runs on a refused or flagged fit.
+pub const SEARCH_DOUBTED: usize = 10_000;
+
+/// Relative decrease of the objective below which a found axis is not better (rule 9).
+pub const SEARCH_MARGIN: f64 = 1e-9;
+
+/// Residual RMS in scaled units (points of RMS distance in `[1, 2)`) that is rounding (rule 9).
+pub const SEARCH_EXACT: f64 = 1e-14;
 
 const OP: &str = "fit.ls_cyl";
 
@@ -1703,8 +1726,67 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
     {
         check(Primitive::Cylinder, &prep.c, &Thresholds::default())?;
     }
-    let start = crate::init::cylinder_start_prepared(pts, &prep, seed.unwrap_or(DEFAULT_SEED))?;
-    run_prepared(&prep, radius, None, &params.nlls, Some(&start))
+    let seed = seed.unwrap_or(DEFAULT_SEED);
+    let start = crate::init::cylinder_start_prepared(pts, &prep, seed)?;
+    let first = run_prepared(&prep, radius, None, &params.nlls, Some(&start));
+    let n = prep.c.len();
+    let (doubted, rms) = match &first {
+        Ok(fit) => (fit.local_optimum_only || fit.suspect_axis, fit.result.stats.rms),
+        Err(FitError::MultiStartFailed { .. } | FitError::ImplausibleFit { .. }) => (true, f64::INFINITY),
+        Err(_) => return first,
+    };
+    if n > SEARCH_DOUBTED || (n > SEARCH_ALWAYS && !doubted) {
+        return first;
+    }
+    let Some((p, d, r, cost)) = search(&prep, radius, &params.nlls)? else { return first };
+    // The objective of the first run, from its residuals; infinite for a refused one.
+    let scaled = if rms.is_finite() { prep.c.map().forward_length(rms)? } else { rms };
+    let objective = scaled * scaled * n as f64;
+    if scaled <= SEARCH_EXACT || f::total_cmp(cost, objective * (1.0 - SEARCH_MARGIN))? != Ordering::Less {
+        return first;
+    }
+    let start = crate::init::cylinder_start_on(&prep, seed, p, d, r)?;
+    match run_prepared(&prep, radius, None, &params.nlls, Some(&start)) {
+        Ok(second) if f::total_cmp(second.result.stats.rms, rms)? == Ordering::Less => Ok(second),
+        _ => first,
+    }
+}
+
+/// Rule 9: the best axis found from the principal axes and the lattice directions, as its foot of the
+/// centroid, unit direction, radius (scaled) and objective. `None` if no solve converged.
+fn search(
+    prep: &PreparedCylinder,
+    radius: Option<f64>,
+    cfg: &NllsConfig,
+) -> Result<Option<(V3, V3, f64, f64)>, FitError> {
+    let c = &prep.c;
+    let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+    let map = *c.map();
+    let fixed = match radius {
+        Some(r) => Some(map.forward_length(r)?),
+        None => None,
+    };
+    let layout = Layout { dir: true, radius: fixed };
+    let mut sc = EvalScratch::new();
+    let mut best: Option<(V3, V3, f64, f64)> = None;
+    let lattice = crate::init::LATTICE.iter().map(|l| unit_direction(*l));
+    for direction in prep.deg.shape.axes.iter().map(|a| Ok(*a)).chain(lattice) {
+        let a = direction?;
+        let Some((e1, e2, centre, r)) = crate::init::kasa_prepared(prep, a)? else { continue };
+        let start = [0.0, 0.0, map.inverse_length(centre[0])?, map.inverse_length(centre[1])?, map.inverse_length(r)?];
+        let frame = Frame { p0: [0.0; 3], a, e1, e2 };
+        let Ok((found, cost, _)) = solve_start(c, soa, frame, layout, &layout.free(start)?, cfg, &mut sc) else {
+            continue;
+        };
+        let better = match &best {
+            None => cost.is_finite(),
+            Some((.., lowest)) => cost.is_finite() && f::total_cmp(cost, *lowest)? == Ordering::Less,
+        };
+        if better {
+            best = Some((found.p, unit_direction(found.d)?, found.r, cost));
+        }
+    }
+    Ok(best)
 }
 
 /// The cylinder fit from a caller-supplied start (the command's `StartSpec` override; its
