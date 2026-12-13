@@ -747,13 +747,28 @@ where
     Ok(())
 }
 
-/// 2D line: the offset across the nominal line at its reference point, and the in-plane angle.
+/// 2D line: the measured line is projected onto the plane. Its offset is the component across the
+/// nominal line of the foot of the perpendicular from the nominal reference point, with its
+/// analytic twist Jacobian; then the in-plane angle.
 fn push_line_2d<F>(push: &mut F, pm: Vec3, um: Vec3, pn: Vec3, un: Vec3, wn: Vec3, l: f64) -> Result<(), DevError>
 where
     F: FnMut(f64, DevLabel, [f64; 6]) -> Result<(), DevError>,
 {
     let across = unit_vec(cross(wn, un))?;
-    push_axis_offset(push, pm, um, pn, across, DevLabel::AxisOffsetE1)?;
+    let along = cross(across, wn);
+    let v = sub(pm, pn);
+    let (a, b) = (dot(v, across), dot(v, along));
+    let (x, y) = (dot(um, along), dot(um, across));
+    let h2 = x * x + y * y;
+    if h2 < MIN_DIR_NORM * MIN_DIR_NORM {
+        return Err(DevError::DegenerateFeature);
+    }
+    let val = x * (x * a - y * b) / h2;
+    let by_point = add(scale(across, x * x / h2), scale(along, -(x * y) / h2));
+    let by_x = (2.0 * (x * a) - y * b - 2.0 * (x * val)) / h2;
+    let by_y = -(x * b + 2.0 * (y * val)) / h2;
+    let (p, u) = (point_dot_jac(pm, by_point), dir_dot_jac(um, add(scale(along, by_x), scale(across, by_y)), 1.0));
+    push(val, DevLabel::AxisOffsetE1, [0, 1, 2, 3, 4, 5].map(|i| p[i] + u[i]))?;
     push_plane_angle(push, um, un, wn, l)
 }
 

@@ -25,8 +25,9 @@ pub const PAIRS_ALGORITHM_ID: &str = "align.xfm.pairs@1.0.0";
 /// before refusing with `collinear_pairs` (`REQ-004`).
 pub const COLLINEAR_RATIO_MIN: f64 = 1e-4;
 /// Smallest relative gap `(sigma_2 + det * sigma_3) / sigma_2` of the cross-covariance before
-/// refusing with `ambiguous_rotation` (`REQ-007`). Only a mirrored, nearly symmetric set comes
-/// below it.
+/// refusing with `ambiguous_rotation` (`REQ-007`). With locks, the smallest curvature at the
+/// minimum relative to that of an exact fit. Only a mirrored, nearly symmetric set comes below
+/// it.
 pub const AMBIGUOUS_GAP_MIN: f64 = 1e-3;
 /// Maximum Newton iterations per start in the locked case (`REQ-002`).
 pub const MAX_LOCKED_ITERS: usize = 100;
@@ -162,14 +163,14 @@ pub fn point_pairs_rigid(
             Some(ws) => ws[i],
             None => 1.0,
         };
-        if !w.is_finite() || w.total_cmp(&0.0) == Ordering::Less {
+        if !w.is_finite() || w < 0.0 {
             return Err(PairsError::InvalidWeight { index: u64::try_from(i).unwrap_or(u64::MAX) });
         }
         if w.total_cmp(&0.0) == Ordering::Greater {
             active_count += 1;
             w_sum += w;
         }
-        w_vec.push(w);
+        w_vec.push(canonical_zero(w));
     }
     if !w_sum.is_finite() {
         return Err(PairsError::NanInput);

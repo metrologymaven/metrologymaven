@@ -75,7 +75,7 @@ The single definition of how far a measured fitted feature, moved by a candidate
 | Cone | apex dx, dy, dz; L·(u_m · e1), L·(u_m · e2) |
 | Slot | dx, dy, dz of centre; L·(long axis_m · e1'), where e1' is perpendicular to the nominal long axis in the slot plane; L·(n_m · e1), L·(n_m · e2) |
 
-- **2D components** (working plane with normal w; a line's and plane's offset and angle do not depend on which point of the feature the fit stored):
+- **2D components** (working plane with normal w; a line's offset and angle do not depend on which point of the line the fit stored, and neither do a plane's unless it leans out of the perpendicular to the working plane):
 
 | Type | Components |
 |---|---|
@@ -83,7 +83,7 @@ The single definition of how far a measured fitted feature, moved by a candidate
 | Slot | centre along u, v; L·sin of the in-plane angle of the long axis |
 | VectorPoint | (p_m - p_n) · d_n |
 | Plane | (c_m - p_n) · n_n; L·sin of the in-plane angle of the normal |
-| Line, Cylinder with its axis in the plane | axis offset across the nominal line at its reference point; L·sin of the in-plane angle |
+| Line, Cylinder with its axis in the plane | offset of the axis, projected onto the plane, across the nominal line at its reference point; L·sin of the in-plane angle |
 | Cylinder normal to the plane | where the axis meets the working plane, relative to the nominal, along u, v |
 
 - **Flip of a cone:** a cone that opens the other way has zero angular components and `flipped` set. Callers must treat that flag as a wrong feature, not as a sign convention.

@@ -13,14 +13,15 @@
 //!
 //! 1. evaluate `F` on a 15 degree grid over every rotation the free angles can express;
 //! 2. descend by Newton from every grid point that no neighbour beats (the 64 lowest), and from
-//!    a 45 degree grid when a translation is locked;
-//! 3. take the lowest minimum. If it is flat, or a different rotation fits equally well, refuse
-//!    with `ambiguous_rotation`;
+//!    a 45 degree grid when a translation is locked. If one does not finish, refuse with
+//!    `not_converged`, because it could have ended lowest;
+//! 3. take the lowest minimum. If it is nearly flat, or a different rotation fits equally well,
+//!    refuse with `ambiguous_rotation`;
 //! 4. refine it with the gradient summed over the residuals, which does not lose the digits that
 //!    the moments lose.
 
 use crate::constr::{pose_from_params, ConstrError, ConstraintSet, Dof, B_MAX};
-use crate::pairs::{dot, sub, PairsError, MAX_LOCKED_ITERS};
+use crate::pairs::{dot, sub, PairsError, AMBIGUOUS_GAP_MIN, MAX_LOCKED_ITERS};
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI};
 use fid_geo_frame::xform::{mat_mul, mat_vec};
@@ -55,6 +56,8 @@ struct Problem<'a> {
     spread: f64,
     /// Squared size that rounding errors of `F` scale with.
     size2: f64,
+    /// Distance of the two means from the origin when a translation is locked, else 0.
+    far: f64,
     t_locked: [bool; 3],
     /// Free angles as indices 0, 1, 2 for a, b, c.
     free: Vec<usize>,
@@ -64,6 +67,9 @@ struct Local {
     f: f64,
     grad: [f64; 3],
     hess: Matrix3,
+    /// Locked coordinates of the moved mean, and their derivatives by the free angles.
+    held: [f64; 3],
+    slopes: Matrix3,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -158,7 +164,8 @@ impl<'a> Problem<'a> {
         if !size2.is_finite() {
             return Err(PairsError::NanInput);
         }
-        Ok(Problem { y, q, weights, w_sum, y_mean, q_mean, b, spread, size2, t_locked, free })
+        let far = numf::sqrt(far).map_err(|_| PairsError::NanInput)?;
+        Ok(Problem { y, q, weights, w_sum, y_mean, q_mean, b, spread, size2, far, t_locked, free })
     }
 
     /// `F` without its constant `spread`.
@@ -204,13 +211,77 @@ impl<'a> Problem<'a> {
                 }
             }
         }
-        Ok(Local { f: self.value(&r), grad, hess })
+        for k in 0..3 {
+            if !self.t_locked[k] {
+                for row in &mut first {
+                    row[k] = 0.0;
+                }
+            }
+        }
+        Ok(Local { f: self.value(&r), grad, hess, held: moved, slopes: first })
+    }
+
+    /// Rounding error of `F`, whose locked part is the square of a small difference.
+    fn noise(&self, r: &Matrix3) -> f64 {
+        let moved = mat_vec(r, &self.y_mean);
+        let off = (0..3).filter(|&k| self.t_locked[k]).fold(0.0, |s, k| s + (moved[k] - self.q_mean[k]).abs());
+        1e-15 * (self.spread + off * self.far)
+    }
+
+    /// The angles after `step`, brought back to where the step was aimed in the locked
+    /// coordinates.
+    ///
+    /// With a locked translation and a part far from the origin, `F` is a narrow curved valley:
+    /// any turn that moves the part's mean along a locked axis costs the square of that move. A
+    /// straight step leaves the valley by the square of its length, so a plain descent has to
+    /// creep. Correcting the step for the valley's curvature lets it take full steps.
+    fn trial(&self, here: &Local, angles: [f64; 3], step: &[f64; 3]) -> Result<[f64; 3], PairsError> {
+        let mut next = angles;
+        self.advance(&mut next, step);
+        if !self.t_locked.contains(&true) {
+            return Ok(next);
+        }
+        let n = self.free.len();
+        for _ in 0..4 {
+            let moved = mat_vec(&rotation(next, [0; 3])?, &self.y_mean);
+            let mut slopes = [[0.0; 3]; 3];
+            for (slot, i) in slopes.iter_mut().zip(&self.free) {
+                *slot = mat_vec(&rotation(next, order(&[*i]))?, &self.y_mean);
+            }
+            let (mut jj, mut je, mut size) = ([[0.0; 3]; 3], [0.0; 3], 0.0);
+            for k in (0..3).filter(|&k| self.t_locked[k]) {
+                let aim = (0..n).fold(here.held[k], |x, i| x - here.slopes[i][k] * step[i]);
+                let e = moved[k] - aim;
+                for i in 0..n {
+                    je[i] += slopes[i][k] * e;
+                    for j in 0..n {
+                        jj[i][j] += slopes[i][k] * slopes[j][k];
+                    }
+                    size += slopes[i][k] * slopes[i][k];
+                }
+            }
+            let back = solve_by_size(&jj, &je, n, 1e-10 * size)?;
+            let length = largest(&back);
+            if length > MAX_STEP {
+                break;
+            }
+            self.advance(&mut next, &back);
+            if length <= 1e-15 {
+                break;
+            }
+        }
+        Ok(next)
     }
 
     fn global_minimum(&self) -> Result<Candidate, PairsError> {
         let mut found: Vec<Candidate> = Vec::new();
         for angles in self.starts()? {
-            found.push(self.descend(angles)?);
+            let c = self.descend(angles)?;
+            // It could have ended below all the others.
+            if c.end == End::Limit {
+                return Err(PairsError::NotConverged);
+            }
+            found.push(c);
         }
         let mut best = *found.first().ok_or(PairsError::SolveFailed("no_start"))?;
         for c in &found {
@@ -228,7 +299,7 @@ impl<'a> Problem<'a> {
         let r = rotation(best.angles, [0; 3])?;
         let tie = best.f + TIE_TOL * self.spread;
         for c in &found {
-            if c.end != End::Limit && c.f <= tie && !same_rotation(&r, &rotation(c.angles, [0; 3])?) {
+            if c.f <= tie && !same_rotation(&r, &rotation(c.angles, [0; 3])?) {
                 return Err(PairsError::AmbiguousRotation);
             }
         }
@@ -237,10 +308,8 @@ impl<'a> Problem<'a> {
         if self.free.contains(&1) && best.angles[1].abs() > B_MAX {
             return Err(ConstrError::LockParameterisationSingular { b: best.angles[1] }.into());
         }
-        match best.end {
-            End::Minimum => {}
-            End::Flat => return Err(PairsError::AmbiguousRotation),
-            End::Limit => return Err(PairsError::NotConverged),
+        if best.end == End::Flat {
+            return Err(PairsError::AmbiguousRotation);
         }
         Ok(best)
     }
@@ -323,7 +392,6 @@ impl<'a> Problem<'a> {
     fn descend(&self, start: [f64; 3]) -> Result<Candidate, PairsError> {
         let n = self.free.len();
         let flat = FLAT_TOL * self.size2;
-        let noise = 1e-15 * self.size2;
         let mut angles = start;
         let mut here = self.local(angles)?;
         let mut end = End::Limit;
@@ -350,9 +418,9 @@ impl<'a> Problem<'a> {
             }
             let mut moved = false;
             for _ in 0..40 {
-                let mut next = angles;
-                self.advance(&mut next, &step);
-                let f = self.value(&rotation(next, [0; 3])?);
+                let next = self.trial(&here, angles, &step)?;
+                let r = rotation(next, [0; 3])?;
+                let (f, noise) = (self.value(&r), self.noise(&r));
                 // Near the minimum a good step changes `F` by less than its rounding.
                 if f < here.f || (convex && length <= 1e-4 && f <= here.f + noise) {
                     angles = next;
@@ -393,6 +461,10 @@ impl<'a> Problem<'a> {
     }
 
     /// Newton steps with the gradient summed over the residuals; returns their number.
+    ///
+    /// Refuses a minimum whose curvature in some direction is below `AMBIGUOUS_GAP_MIN` of what
+    /// the same points would give if they fitted exactly: noise then picks the rotation. Only
+    /// mirrored, nearly symmetric sets come below it.
     fn refine(&self, angles: &mut [f64; 3]) -> Result<usize, PairsError> {
         let n = self.free.len();
         let mut last = f64::INFINITY;
@@ -402,7 +474,7 @@ impl<'a> Problem<'a> {
             for (slot, i) in d.iter_mut().zip(&self.free) {
                 *slot = rotation(*angles, order(&[*i]))?;
             }
-            let mut grad = [0.0; 3];
+            let (mut grad, mut exact) = ([0.0; 3], [[0.0; 3]; 3]);
             for j in 0..self.weights.len() {
                 if self.weights[j] <= 0.0 {
                     continue;
@@ -412,12 +484,25 @@ impl<'a> Problem<'a> {
                 for k in 0..3 {
                     let (y, q) = if self.t_locked[k] { (self.y[j], self.q[j][k]) } else { (yc, qc[k]) };
                     let e = w * (dot(r[k], y) - q);
+                    let slope = [0, 1, 2].map(|i| dot(d[i][k], y));
                     for i in 0..n {
-                        grad[i] += e * dot(d[i][k], y);
+                        grad[i] += e * slope[i];
+                        for m in 0..n {
+                            exact[i][m] += w * (slope[i] * slope[m]);
+                        }
                     }
                 }
             }
             let hess = self.local(*angles)?.hess;
+            let mut margin = hess;
+            for (row, e) in margin.iter_mut().zip(exact) {
+                for (x, y) in row.iter_mut().zip(e) {
+                    *x -= AMBIGUOUS_GAP_MIN * y;
+                }
+            }
+            if solve_spd(&margin, &grad, n, 0.0)?.is_none() {
+                return Err(PairsError::AmbiguousRotation);
+            }
             let Some(step) = solve_spd(&hess, &grad, n, 0.0)? else {
                 return Err(PairsError::AmbiguousRotation);
             };

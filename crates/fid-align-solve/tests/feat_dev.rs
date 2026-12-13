@@ -397,6 +397,12 @@ fn ac7_2d_deviations_ignore_where_along_the_feature_the_point_lies() {
         let m = FittedFeature::Cylinder { point: at(p, lean, slide), axis: lean, diameter: 0.01 };
         same(&dev(m, post).values, &[0.1 * 0.07, 0.0]);
     }
+    // A line leaning out of the plane counts by its projection, so its height does not matter.
+    let lean = at(at(d, side, 0.01), up, 0.01);
+    for height in [0.0, 0.1, -3.0] {
+        let m = FittedFeature::Line { point: at(at(p, lean, 2.0), up, height), direction: lean };
+        assert!(dev(m, line).values[0].abs() < 1e-15, "{height}");
+    }
     // Turned in the plane by a small angle: L sin(angle), with the sign of the turn. An extra tilt
     // out of the plane does not change it.
     let (s, c) = 0.01_f64.sin_cos();

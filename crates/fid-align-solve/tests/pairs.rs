@@ -86,6 +86,8 @@ fn ac4_ac5_collinear_weights_and_errors() {
     let m3 = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let r3 = [[0.1, 0.2, 0.3], [0.1, 1.2, 0.3], [-0.9, 0.2, 0.3]];
     assert_eq!(point_pairs_rigid(&m3, &r3, Some(&[1.0, -0.5, 1.0]), None).unwrap_err().code(), "invalid_weight");
+    // A weight of -0 is 0, as in `ALN.BFIT.CONSTR`: two pairs are left.
+    assert_eq!(point_pairs_rigid(&m3, &r3, Some(&[1.0, -0.0, 1.0]), None).unwrap_err().code(), "collinear_pairs");
 
     // AC-5: weights (1, 1, 1, 0) on 4 pairs equals unweighted 3-pair result within 1e-15 m.
     let mut m4 = m3.to_vec();
@@ -226,6 +228,61 @@ fn ac8_locked_fits_are_never_worse_than_the_planted_pose() {
     }
 }
 
+/// Review of #771: with a locked translation and a small part far from the origin, descents used
+/// to stop part-way along a narrow valley, and a worse local minimum was returned as the answer.
+#[test]
+fn small_parts_far_away_reach_the_global_minimum_under_locked_translations() {
+    // ty and rx locked. A pose with an RMS of 0.17 um exists.
+    let m = [
+        [-49.951902, -25.434228, -32.227431],
+        [-49.946578, -25.432209, -32.236681],
+        [-49.944255, -25.433567, -32.243723],
+    ];
+    let q =
+        [[-55.493945, 31.76808, -15.439059], [-55.491057, 31.767531, -15.449515], [-55.492167, 31.766748, -15.456931]];
+    let s = point_pairs_rigid(&m, &q, Some(&[30.0, 0.02, 1.0]), Some(&constraints(0b001010, 3, &Rigid::IDENTITY)));
+    let s = s.unwrap();
+    assert!(s.weighted_rms_m < 2e-7, "{:e}", s.weighted_rms_m);
+
+    // ty locked, exact pairs.
+    let m = [
+        [-36.247421, 92.802557, -8.73147],
+        [-36.200638, 92.801442, -8.73199],
+        [-36.207696, 92.80117, -8.732657],
+        [-36.225883, 92.802608, -8.731658],
+        [-36.208334, 92.801402, -8.731392],
+    ];
+    let r = zyx([-1.62141136128417, -0.242345055694429, 0.803066882022094]);
+    let q = m.map(|p| apply(&r, &[0.8342587912135553, 0.0, 1.4993584128730464], &p));
+    let s = point_pairs_rigid(&m, &q, None, Some(&constraints(0b000010, 5, &Rigid::IDENTITY))).unwrap();
+    assert!(s.max_len_m < 1e-12, "{:e}", s.max_len_m);
+
+    // Exact pairs on strips 0.2 m long and 1 km away, under every lock set with a locked
+    // translation and a free angle.
+    let mut state = 5_u64;
+    let mut uniform = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        2.0 * ((state >> 11) as f64 / (1_u64 << 53) as f64) - 1.0
+    };
+    let pi = std::f64::consts::PI;
+    for mask in (0..4).flat_map(|_| (1..63_u8).filter(|m| m & 7 != 0 && m >> 3 != 7)) {
+        let free = |bit: u8| if (mask >> bit) & 1 == 0 { 1.0 } else { 0.0 };
+        let r = zyx([pi * free(3) * uniform(), 1.36 * free(4) * uniform(), pi * free(5) * uniform()]);
+        let t = [2.0 * free(0) * uniform(), 2.0 * free(1) * uniform(), 2.0 * free(2) * uniform()];
+        let turn = zyx([pi * uniform(), 1.5 * uniform(), pi * uniform()]);
+        let at = [uniform(), uniform(), uniform()];
+        let at = at.map(|x| x * 1000.0 / dist(at, [0.0; 3]));
+        let m: Vec<[f64; 3]> =
+            (0..6).map(|_| apply(&turn, &at, &[0.1 * uniform(), 5e-3 * uniform(), 3e-3 * uniform()])).collect();
+        let q: Vec<[f64; 3]> = m.iter().map(|p| apply(&r, &t, p)).collect();
+        let s = point_pairs_rigid(&m, &q, None, Some(&constraints(mask, 6, &Rigid::IDENTITY)));
+        let s = s.unwrap_or_else(|e| panic!("mask {mask:06b}: {e}"));
+        assert!(s.max_len_m < 2e-12, "mask {mask:06b}: {:e}", s.max_len_m);
+    }
+}
+
 /// The locked components stay 0 relative to a start pose that is not the identity.
 #[test]
 fn locks_hold_relative_to_the_start_pose() {
@@ -264,6 +321,16 @@ fn pairs_without_a_unique_rotation_are_refused() {
     for s in [[1.0, 1.0, 1.0], [2.0, 1.0, 1.0 + 1e-7]] {
         let (m, q) = mirrored(s);
         assert_eq!(code(&m, &q, 0), Err("ambiguous_rotation"), "{s:?}");
+    }
+    // Mirrored and nearly symmetric with a little noise: the noise would pick the rotation, with
+    // or without a lock.
+    let (m, mut q) = mirrored([2.0, 1.0, 1.0]);
+    for (i, p) in q.iter_mut().enumerate() {
+        p[i % 3] += 1e-6 * (i as f64 - 2.0);
+        p[(i + 1) % 3] += 7e-7 * (3.0 - i as f64);
+    }
+    for mask in [0, 0b000001, 0b000010, 0b000111] {
+        assert_eq!(code(&m, &q, mask), Err("ambiguous_rotation"), "{mask:06b}");
     }
     // A mirrored set with three clearly different widths has one best proper rotation.
     let (m, q) = mirrored([3.0, 2.0, 1.0]);

@@ -295,5 +295,10 @@ fn lock_options_without_a_meaning_are_refused() {
         let err = run_point_pairs(&mut model, &mut edges, &mut reports, &tree, &mut ids, &p).unwrap_err();
         assert_eq!(err.code(), "bad_params");
     }
+    // A misspelled weight is refused, not read as weight 1.
+    let raw = br#"{"pairs":[{"measured":[0,0,0],"reference":[0,0,0],"wieght":2}]}"#;
+    let who = ("tester", PrincipalKind::Human);
+    let err = invoke_point_pairs_mcp(&mut model, &mut edges, &mut reports, &tree, &mut ids, who, raw).unwrap_err();
+    assert_eq!(err.to_string(), "bad_params{unknown pair parameter}");
     assert!(model.is_empty());
 }

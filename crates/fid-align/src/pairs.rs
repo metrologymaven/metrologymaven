@@ -301,7 +301,8 @@ impl RunPointPairsCommit {
 }
 
 /// Executes `align.run_point_pairs@1` atomically against `model`, `edges`, `reports`, and `tree`.
-/// On any error nothing is mutated and no UUID is drawn.
+/// A refused run draws no UUID and stores nothing. The one exception is a store that is full, which is
+/// found out after the dependency edges are recorded.
 pub fn run_point_pairs(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -658,6 +659,9 @@ fn parse_params_value(
     let mut pairs = Vec::with_capacity(raw_pairs.len());
     for item in raw_pairs {
         let CValue::Obj(po) = item else { return Err(RunPointPairsError::BadParams("pair not object")) };
+        if po.keys().any(|k| !matches!(k.as_str(), "measured" | "reference" | "weight")) {
+            return Err(RunPointPairsError::BadParams("unknown pair parameter"));
+        }
         let measured = parse_num_vec3(po.get("measured"))?;
         let reference = parse_num_vec3(po.get("reference"))?;
         let weight = match po.get("weight") {
