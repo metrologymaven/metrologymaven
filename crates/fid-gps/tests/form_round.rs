@@ -202,7 +202,8 @@ fn ac2_sections_cut_from_a_cloud_have_their_planted_widths() {
 #[test]
 fn positions_do_not_depend_on_the_sense_of_the_fitted_axis() {
     let (points, planted, _) = cloud();
-    let turns: [(fn(&Point) -> Point, &str); 5] = [
+    type Turn = (fn(&Point) -> Point, &'static str);
+    let turns: [Turn; 5] = [
         (|p| [-p[0], -p[1], p[2]], "z"),
         (|p| [p[1], -p[0], p[2]], "z"),
         (|p| [p[2], p[0], p[1]], "x"),
