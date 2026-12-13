@@ -6,13 +6,14 @@ use crate::element::{
     id_value, obj, parse_id, Alignment, AlignmentStatus, ElementRef, ParamSet, ParentRef, PrincipalKind, Provenance,
 };
 use crate::error::AlignError;
-use crate::model::{AlignmentModel, MAX_ALIGNMENTS};
+use crate::model::AlignmentModel;
 use crate::residuals::ResidualStore;
+use crate::store::{ensure_room, store_new, usable_parent};
 use fid_align_solve::matrix::{
     solve_matrix, MatrixError, MatrixInput, MatrixOrder, MatrixSolution, RotationInput, TransformDirection,
     MATRIX_ALGORITHM_ID,
 };
-use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder};
+use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_dep::{EdgeError, EdgeIndex, EdgesSet};
 use fid_geo_frame::{AngleUnit, AuthoredQuantity, EulerKind, EulerSeq, LengthUnit, Transform, Unit, UnitsError};
@@ -358,7 +359,8 @@ impl SetMatrixCommit {
 }
 
 /// Executes `align.set_matrix@1`, updating `model`, `edges`, and `reports` atomically.
-/// On any error nothing is mutated and no UUID is drawn (`REQ-001`..`REQ-006`).
+/// An error stores nothing. Everything but a collision of the new ID is refused before that ID is
+/// drawn (`REQ-001`..`REQ-006`).
 pub fn set_matrix(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -366,13 +368,16 @@ pub fn set_matrix(
     ids: &mut IdService<'_>,
     params: &SetMatrixParams,
 ) -> Result<SetMatrixCommit, SetMatrixError> {
+    ensure_room(model, reports)?;
     let prepared = prepare(model, edges, params)?;
     let id = ids.new_v7().map_err(|e| SetMatrixError::Align(AlignError::Id(e)))?;
-    commit_prepared(model, edges, reports, id, params, prepared)
+    let (commit, report) = build_commit(model, edges, id, params, prepared)?;
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &report)?;
+    Ok(commit)
 }
 
 /// Replays a committed `SetMatrixEvent` in exact mode (`AC-7`), verifying bit-identical
-/// transform and alignment digest.
+/// transform and alignment digest. A divergent event stores nothing.
 pub fn replay_set_matrix(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -389,12 +394,12 @@ pub fn replay_set_matrix(
         principal_kind: recorded.principal_kind,
     };
     let prepared = prepare(model, edges, &params)?;
-    let committed = commit_prepared(model, edges, reports, recorded.id, &params, prepared)?;
-    let rebuilt_bytes = committed.event.to_canonical_bytes()?;
-    if rebuilt_bytes != raw_event || committed.alignment.digest() != recorded.alignment_digest {
+    let (commit, report) = build_commit(model, edges, recorded.id, &params, prepared)?;
+    if commit.event.to_canonical_bytes()? != raw_event {
         return Err(SetMatrixError::BadParams("replay_divergent"));
     }
-    Ok(committed)
+    store_new(model, edges, reports, &commit.alignment, &commit.edges, &report)?;
+    Ok(commit)
 }
 
 struct Prepared {
@@ -410,33 +415,12 @@ struct Prepared {
 }
 
 fn prepare(model: &AlignmentModel, edges: &EdgeIndex, params: &SetMatrixParams) -> Result<Prepared, SetMatrixError> {
-    if model.len() >= MAX_ALIGNMENTS {
-        return Err(SetMatrixError::Align(AlignError::InputLimit("alignments")));
-    }
     if params.source.chars().count() > MAX_SOURCE_CHARS {
         return Err(SetMatrixError::BadParams("source label exceeds 256 chars"));
     }
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
 
-    let parent_ref = match params.parent {
-        None => None,
-        Some(pid) => {
-            let p = model.get(&pid).ok_or(SetMatrixError::Align(AlignError::NotFound(pid)))?;
-            if !edges.contains(&pid) {
-                return Err(SetMatrixError::Align(AlignError::NotFound(pid)));
-            }
-            if p.status() != AlignmentStatus::Ok {
-                return Err(SetMatrixError::Align(AlignError::ParentUnusable(pid)));
-            }
-            let next_depth = crate::hier::chain_depth(model, pid)
-                .map_err(|_| SetMatrixError::Align(AlignError::Internal("parent hierarchy invalid")))?
-                + 1;
-            if next_depth > crate::hier::MAX_HIERARCHY_DEPTH {
-                return Err(SetMatrixError::Align(AlignError::HierarchyTooDeep(next_depth)));
-            }
-            Some(ParentRef { id: pid, digest: p.digest() })
-        }
-    };
+    let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
 
     let mut param_set = ParamSet::new();
     let mut conversions = Vec::new();
@@ -544,14 +528,14 @@ fn prepare(model: &AlignmentModel, edges: &EdgeIndex, params: &SetMatrixParams) 
     })
 }
 
-fn commit_prepared(
-    model: &mut AlignmentModel,
-    edges: &mut EdgeIndex,
-    reports: &mut ResidualStore,
+/// Builds the alignment, its edges, its event and its report; stores nothing.
+fn build_commit(
+    model: &AlignmentModel,
+    edges: &EdgeIndex,
     id: Uuid,
     params: &SetMatrixParams,
     prep: Prepared,
-) -> Result<SetMatrixCommit, SetMatrixError> {
+) -> Result<(SetMatrixCommit, ResidualReport), SetMatrixError> {
     if parse_id(&id.to_string()).is_none() || model.get(&id).is_some() || edges.contains(&id) {
         return Err(SetMatrixError::Align(AlignError::IdCollision(id)));
     }
@@ -592,9 +576,6 @@ fn commit_prepared(
         from.insert(p.id);
     }
     let set = EdgesSet::from_set(id, &from).map_err(SetMatrixError::Edge)?;
-    edges.apply(std::slice::from_ref(&set)).map_err(SetMatrixError::Edge)?;
-    reports.insert(report_id, report)?;
-    model.insert_stored(alignment.clone())?;
 
     let event = SetMatrixEvent {
         id,
@@ -611,7 +592,7 @@ fn commit_prepared(
         conversions: prep.conversions,
         alignment_digest: alignment.digest(),
     };
-    Ok(SetMatrixCommit { alignment, edges: set, event, solution: prep.solution })
+    Ok((SetMatrixCommit { alignment, edges: set, event, solution: prep.solution }, report))
 }
 
 /// Runs MCP tool `align_set_matrix` on raw JSON parameters.

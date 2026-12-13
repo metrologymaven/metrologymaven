@@ -6,7 +6,7 @@ use fid_align::{
     invoke_321_cli, invoke_321_mcp, replay_321, run_321, run_321_command_def, AlignmentModel, PrincipalKind,
     ResidualStore, Rps321Elements, Run321Mode, Run321Params, RUN_321,
 };
-use fid_align_solve::{Rps321Tolerances, RpsElement, SignedAxis};
+use fid_align_solve::{RpsElement, SignedAxis};
 use fid_bus::error::{BusError, Detail, ValidationReason};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
@@ -172,6 +172,15 @@ fn ac1_ac2_ac6_cli_mcp_parity_and_exact_replay() {
     assert_eq!(replayed.alignment.digest(), cli_commit.alignment.digest());
     assert_eq!(replayed.event.to_canonical_bytes().unwrap(), journal_bytes);
 
+    // A divergent event is refused and stores nothing, so the true one can still be replayed.
+    let altered = String::from_utf8(journal_bytes.clone()).unwrap();
+    let altered = altered.replace(cli_commit.event.report_digest.as_str(), cli_commit.event.alignment_digest.as_str());
+    let (mut md, mut ed, mut rd) = (AlignmentModel::new(), EdgeIndex::new(), ResidualStore::new());
+    let err = replay_321(&mut md, &mut ed, &mut rd, &store, altered.as_bytes()).unwrap_err();
+    assert_eq!(err.to_string(), "bad_params{replay_divergent}");
+    assert!(md.is_empty() && rd.is_empty() && !ed.contains(&cli_commit.alignment.id()));
+    replay_321(&mut md, &mut ed, &mut rd, &store, &journal_bytes).unwrap();
+
     // AC-2: primary +Y, secondary -X via CLI.
     let c2 = invoke_321_cli(
         &mut m1,
@@ -277,7 +286,6 @@ fn ac3_ac4_ac5_errors_journal_nothing_and_three_points() {
             mode: Run321Mode::ThreePoints { points: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]] },
             primary_axis: SignedAxis::PosX,
             secondary_axis: SignedAxis::PosY,
-            tolerances: Rps321Tolerances::default(),
             parent: None,
             principal: "operator:bob".to_owned(),
             principal_kind: PrincipalKind::Human,

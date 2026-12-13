@@ -124,11 +124,10 @@ def derive_ramps():
 # OKLCH-derived intermediate steps (`blue.150`, `blue.250`, `amber.250`, `red.750`, `magenta.250`,
 # `azure.250`, `yellow.250`) chosen outside derive_ramps() for APCA >= 75 Lc text readability
 # across all four themes while preserving strict lightness monotonicity (OKLab L, CIELAB L*, WCAG Y)
-# on every ramp. In dark mode over `sem.surface.raised` (#2d2f32), sRGB gamut physics caps classic
-# red/orange chroma too low to clear CIEDE2000 neutral separation at APCA >= 75 Lc, so dark status
-# shifts to warm amber `nonconforms` (#ffcb93), vivid yellow `stale` (#f8d700), and cyan `conforms`
-# (#3ceeff) with non-gating `hue_advice` — mitigated by mandatory `P-NOCOLOR` glyphs, text, and
-# patterns. The hex values are the source of truth, so a last-bit difference in a platform's pow()
+# on every ramp. Dark status uses `red.300` NONCONFORMS (#ffa69c), `amber.300` STALE (#e9b869) and
+# azure `conforms` (#66d0f7): on the dark surfaces no saturated red reaches APCA 75 Lc, so status
+# labels are held to their own 60 Lc floor (D-061) and keep their hue families, with the
+# mandatory `P-NOCOLOR` glyphs, text and patterns. The hex values are the source of truth, so a last-bit difference in a platform's pow()
 # cannot change the shipped files.
 RAMPS = {
     "neutral": {
@@ -236,12 +235,12 @@ SEM = {
     # focus
     "sem.focus.ring": ("Keyboard focus indicator.", dict(light="blue.600", dark="blue.250", hc="blue.800", floor="blue.700")),
     # status: the locked status palette of UX.TOKENS.STATUS (also written to tokens/status.json)
-    "sem.status.conforms": ("Display state CONFORMS." + NOCOLOR + STATUS_NOTE % ("conforms", "conforms"), dict(light="azure.800", dark="azure.250", hc="azure.800", floor="azure.800")),
-    "sem.status.nonconforms": ("Display state NONCONFORMS." + NOCOLOR + STATUS_NOTE % ("nonconforms", "nonconforms"), dict(light="red.750", dark="amber.250", hc="red.700", floor="red.750")),
+    "sem.status.conforms": ("Display state CONFORMS." + NOCOLOR + STATUS_NOTE % ("conforms", "conforms"), dict(light="azure.800", dark="azure.300", hc="azure.800", floor="azure.800")),
+    "sem.status.nonconforms": ("Display state NONCONFORMS." + NOCOLOR + STATUS_NOTE % ("nonconforms", "nonconforms"), dict(light="red.750", dark="red.300", hc="red.700", floor="red.750")),
     "sem.status.indeterminate": ("Display state INDETERMINATE." + NOCOLOR + STATUS_NOTE % ("indeterminate", "indeterminate"), dict(light="yellow.950", dark="yellow.50", hc="yellow.950", floor="yellow.950")),
     "sem.status.not-decidable": ("Display state NOT_DECIDABLE." + NOCOLOR + STATUS_NOTE % ("not-decidable", "not-decidable"), dict(light="olive.950", dark="olive.50", hc="olive.950", floor="olive.950")),
     "sem.status.not-evaluated": ("Display state not evaluated." + NOCOLOR + STATUS_NOTE % ("not-evaluated", "not-evaluated"), dict(light="neutral.1000", dark="olive.100", hc="neutral.1000", floor="neutral.1000")),
-    "sem.status.stale": ("Display state stale." + NOCOLOR + STATUS_NOTE % ("stale", "stale"), dict(light="amber.800", dark="yellow.250", hc="orange.800", floor="amber.800")),
+    "sem.status.stale": ("Display state stale." + NOCOLOR + STATUS_NOTE % ("stale", "stale"), dict(light="amber.800", dark="amber.300", hc="orange.800", floor="amber.800")),
     # brand (the brand tier; brand-neutral defaults until OUTR.BRAND.GUIDE.VISUAL)
     "sem.brand.accent": ("Brand accent: primary buttons and selection. Brand tier.", dict(light="blue.600", dark="blue.250", hc="blue.800", floor="blue.700")),
     "sem.brand.accent-hover": ("Brand accent, hovered. Brand tier.", dict(light="blue.700", dark="blue.150", hc="blue.950", floor="blue.800")),

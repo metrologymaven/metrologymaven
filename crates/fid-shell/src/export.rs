@@ -1216,6 +1216,7 @@ fn render_shell_frame(
     let mut cap = CapturedFrame::default();
     let min_wcag = tokens.text_min_wcag();
     let min_apca_lc = tokens.text_min_apca_lc();
+    let min_status_apca_lc = tokens.status_min_apca_lc();
 
     // Build one single-frame semantic AxTree (`REQ-VIZ.SHELL.A11Y.AXTREE-007`) with exact layout bounds.
     let mut ax = AxTreeBuilder::with_capacity(
@@ -1264,7 +1265,13 @@ fn render_shell_frame(
         );
         cap.probes.insert(
             format!("probe.{id}"),
-            ExportedProbeRegion { id: format!("probe.{id}"), tag: "text", rect: probe_rect, min_wcag, min_apca_lc },
+            ExportedProbeRegion {
+                id: format!("probe.{id}"),
+                tag: "text",
+                rect: probe_rect,
+                min_wcag,
+                min_apca_lc: if is_status_token(fg_tok) { min_status_apca_lc } else { min_apca_lc },
+            },
         );
     };
 
@@ -2829,6 +2836,20 @@ fn paint_ui_node(
     }
 
     Ok(())
+}
+
+/// Whether a style token is a status-label colour (`sem.status.*`), held to the status APCA floor
+/// (D-061) rather than the body-text floor.
+const fn is_status_token(tok: UiStyleToken) -> bool {
+    matches!(
+        tok,
+        UiStyleToken::StatusConforms
+            | UiStyleToken::StatusIndeterminate
+            | UiStyleToken::StatusNonconforms
+            | UiStyleToken::StatusNotDecidable
+            | UiStyleToken::StatusNotEvaluated
+            | UiStyleToken::StatusStale
+    )
 }
 
 #[cfg(test)]

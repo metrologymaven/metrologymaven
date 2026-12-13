@@ -20,7 +20,9 @@ use core::fmt;
 use fid_num::NumError;
 
 pub use active::{Proposal, RowLabel};
-pub use ct::{certify, CertConfig, CertFlags, CertKind, Certificate, Certified, KktRecord, RecordedCondition};
+pub use ct::{
+    certify, certify_set, CertConfig, CertFlags, CertKind, Certificate, Certified, KktRecord, RecordedCondition,
+};
 pub use recomp::ActiveSetProblem;
 
 /// Why no candidate list could be returned (REQ-KRN.SOLV.CERT.AS-004).

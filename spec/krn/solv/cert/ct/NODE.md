@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-12
 ---
 
 # KRN.SOLV.CERT.CT: Certificate type, certify pipeline and digest rule
@@ -50,6 +50,7 @@ The public face of the certificate module. `certify` takes a converged conic sol
 - **REQ-KRN.SOLV.CERT.CT-004** When `set_local_optimum_only()` is called, the flag shall be set and the digest recomputed, and no other field shall change.
 - **REQ-KRN.SOLV.CERT.CT-005** For a frozen set of problems solved from two different starting points that reach the same active set, the certified params, value and digest shall be bit-identical.
 - **REQ-KRN.SOLV.CERT.CT-006** The serialised certificate shall have a schema version and shall round-trip (serialise, parse, serialise) to identical bytes.
+- **REQ-KRN.SOLV.CERT.CT-007** `certify_set` shall apply the recomputation and the KKT check of `certify` to one active set the caller names, over every row of the problem, and return the certificate or an error. (Added with the large-scan plane fit, so that contacts found on part of the rows are proven for all of them.)
 
 ## Acceptance criteria
 
@@ -58,10 +59,11 @@ The public face of the certificate module. `certify` takes a converged conic sol
 - **AC-3** (error path) Given a solution whose candidates all fail KKT, then `certificate_failed` with the count tried.
 - **AC-4** (iterate exclusion) Given two solutions that differ only in their x, y and s bits beyond the thresholds' resolution, then the two certificates' digests are equal.
 - **AC-5** Given a certificate, then serialise-parse-serialise gives identical bytes and the digest matches a recomputation from the parsed fields; after `set_local_optimum_only()` only the flag and digest differ.
+- **AC-6** Given the active set `certify` found, in any order, then `certify_set` returns an equal certificate; given any other set of the rows, or the same set with one more point outside its zone, it returns an error.
 
 ## Design
 
-- **Registry command(s):** none; library API `fid_solv::cert::{certify, Certified, Certificate, CertFlags, CertKind, CertConfig}`.
+- **Registry command(s):** none; library API `fid_solv::cert::{certify, certify_set, Certified, Certificate, CertFlags, CertKind, CertConfig}`.
 - **Data structures:** `Certificate` as listed in Scope, schema `fid.cert@1`; `CertKind::{Chebyshev, Envelope, Tangential, Zone}` supplied by the caller; `CertConfig { thresholds, recomp: RecompConfig, kkt: KktTolerances }`.
 - **Algorithm:** extract candidates; loop in order: recompute, KKT check, first pass wins; build the certificate; serialise with `CORE.JRN.CANON` typed values (floats as `F64Bits`); digest with its SHA-256.
 - **Errors:** `CertError::{CertificateFailed { tried, first_report }, ActiveSetUndetermined, ..}`, convertible to the `KRN.SOLV` `SolverError`.

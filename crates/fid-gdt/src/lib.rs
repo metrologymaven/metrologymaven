@@ -37,6 +37,9 @@
 //! - [`dim::radial`] (`GDT.DIM.RADIAL`): the diameter and radius checks `check.eval_diameter@1`
 //!   and `check.eval_radius@1` over `fid-gps`'s pure evaluation, their ResultRecord, journal
 //!   event and exact replay;
+//! - [`form`] (`GDT.FORM`): the form checks on measured points, today flatness
+//!   (`GDT.FORM.FLAT`, `check.eval_flatness@1`), their ResultRecord, journal event and exact
+//!   replay;
 //! - [`dmt_inventory`] (`GDT.RES.ROWASME.INV`): the `dmt-inventory/v1` key inventory
 //!   loader and deterministic [`dmt_inventory::coverage`] check over a [`fid_gps::dmt::DmtTable`];
 //! - [`dmt_lint`] (`GDT.RES.LINT`): the DMT copyright and ORS-link lint (rules L1 to L5), the
@@ -52,4 +55,5 @@ pub mod dmt_flow;
 pub mod dmt_inventory;
 pub mod dmt_lint;
 pub mod drf;
+pub mod form;
 pub mod resolve;

@@ -55,7 +55,11 @@ python fixtures/cli/make_fixtures.py --check
 python fixtures/cons/auto-pair-block-v1/make_cases.py --check
 python fixtures/cons/check_row_schema.py
 python fixtures/cons/make_decl_fixtures.py --check
+python fixtures/cons/make_intlin_fixtures.py --check
+python fixtures/cons/make_intquad_fixtures.py --check
 python fixtures/cons/make_mid_fixtures.py --check
+python fixtures/cons/make_offs_fixtures.py --check
+python fixtures/cons/make_proj_fixtures.py --check
 python fixtures/core/bus/api/make_cases.py --check
 python fixtures/core/bus/pipe/stage/make_fixtures.py --check
 python fixtures/core/bus/pipe/valid/make_cases.py --check
@@ -112,6 +116,9 @@ python fixtures/fit/make_lin_fixtures.py --check
 python fixtures/fit/make_mcc_cyl_fixtures.py --check
 python fixtures/fit/make_mic_cirsph_fixtures.py --check
 python fixtures/fit/make_mic_tr_fixtures.py --check
+python fixtures/fit/make_mz_circ_fixtures.py --check
+python fixtures/fit/make_mz_flat_fixtures.py --check
+python fixtures/fit/make_mz_line3_fixtures.py --check
 python fixtures/fit/make_rnd_fixtures.py --check
 python fixtures/fit/make_tan_plane_fixtures.py --check
 python fixtures/fit/make_tan_rock_fixtures.py --check
@@ -127,6 +134,7 @@ python fixtures/flow/verdict/make_fixtures.py --check
 python fixtures/gates/make_cases.py --check
 python fixtures/gdt/dim/make_ptdev.py --check
 python fixtures/gdt/dim/make_radial.py --check
+python fixtures/gdt/dim/make_scalar.py --check
 python fixtures/gdt/dmt/check_schema.py
 python fixtures/gdt/dmt/make_fixtures.py --check
 python fixtures/gdt/dmt/make_inventory_fixtures.py --check
@@ -135,6 +143,7 @@ python fixtures/gdt/drf/build/make_cases.py --check
 python fixtures/gdt/drf/cyl/make_cases.py --check
 python fixtures/gdt/drf/make_targets_plate.py --check
 python fixtures/gdt/drf/measured/make_cases.py --check
+python fixtures/gdt/form/make_flat_fixture.py --check
 python fixtures/gdt/ident/make_fixtures.py --check
 python fixtures/gdt/interp/make_cases.py --check
 python fixtures/gdt/lint/make_cases.py --check

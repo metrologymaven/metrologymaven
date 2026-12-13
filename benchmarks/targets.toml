@@ -137,11 +137,22 @@ anti_gaming = "All 4 themes and all declared pairs.json entries resolved and mea
 [[target]]
 id = "p2.tokens.min_apca_lc_text"
 pillar = "P2"
-title = "Minimum APCA (|Lc|) perceptual contrast across all text token pairs in all 4 themes"
+title = "Minimum APCA (|Lc|) perceptual contrast across body-text token pairs (not status labels) in all 4 themes"
 unit = "Lc"
 direction = "higher"
 floor = 45.0
 moonshot = 75.0
+ci_gated = true
+anti_gaming = "Computed directly via APCA W3 0.0.98G-4g over resolved sRGB tokens"
+
+[[target]]
+id = "p2.tokens.min_apca_lc_status"
+pillar = "P2"
+title = "Minimum APCA (|Lc|) perceptual contrast of status-label token pairs in all 4 themes (D-061)"
+unit = "Lc"
+direction = "higher"
+floor = 60.0
+moonshot = 60.0
 ci_gated = true
 anti_gaming = "Computed directly via APCA W3 0.0.98G-4g over resolved sRGB tokens"
 

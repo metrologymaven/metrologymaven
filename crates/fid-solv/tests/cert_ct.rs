@@ -15,7 +15,7 @@ use fid_solv::cert::active::{extract, RowLabel, Thresholds};
 use fid_solv::cert::ct::{ALGORITHM, SCHEMA};
 use fid_solv::cert::kkt::{check, KktFail, KktStatus, KktTolerances};
 use fid_solv::cert::recomp::{recompute, ActiveSetProblem, Interval, RecompConfig};
-use fid_solv::cert::{certify, CertConfig, CertError, CertKind, Certificate, Certified};
+use fid_solv::cert::{certify, certify_set, CertConfig, CertError, CertKind, Certificate, Certified};
 use fid_solv::conic::{solve_lp, Cone, ConicProblem, ConicProblemBuilder, ConicResiduals, ConicSolution, Csc};
 use fid_testkit::Sha256Hasher;
 
@@ -324,6 +324,53 @@ fn ac1_two_paths_bit_identical() {
 }
 
 // ------------------------------------------------------------------ AC-2
+
+/// REQ-007: a set given directly yields the same certificate as [`certify`] finds, whatever the
+/// order of its labels; every other set of the rows is refused, as is a set of the wrong size, a
+/// repeated label and one the problem does not have.
+#[test]
+fn a_given_set_is_certified_for_every_row_or_refused() {
+    // Five points: zone 1 about z = 0, with the contacts 0 and 2 below and 1 above.
+    let p = Lin::new(true, 1, &[-2.0, -0.5, 0.0, 0.5, 2.0, -0.5, 1.0, 0.25, -1.0, 0.0]);
+    let cfg = CertConfig::default();
+    let l = |point, side| RowLabel { point, side };
+    let best = [l(0, 0), l(1, 1), l(2, 0)];
+    let conic = p.conic();
+    let want = certify(&p, &conic, &solve_lp(&conic).unwrap(), CertKind::Zone, &cfg).unwrap().into_certificate();
+    assert_eq!(want.active_set(), best);
+    for set in [best, [best[2], best[0], best[1]]] {
+        let got = certify_set(&p, &set, CertKind::Zone, &cfg).unwrap();
+        assert!(!got.tie_broken());
+        assert_eq!(got.certificate(), &want);
+    }
+    let rows = p.labels();
+    let mut passed = 0;
+    for i in 0..rows.len() {
+        for j in i + 1..rows.len() {
+            for k in j + 1..rows.len() {
+                passed += u32::from(certify_set(&p, &[rows[i], rows[j], rows[k]], CertKind::Zone, &cfg).is_ok());
+            }
+        }
+    }
+    assert_eq!(passed, 1, "only the optimum's own contacts certify");
+
+    // The same three contacts with one more point outside their zone.
+    let mut more = p.clone();
+    more.pts.push(vec![1.5, 0.75]);
+    assert!(matches!(
+        certify_set(&more, &best, CertKind::Zone, &cfg),
+        Err(CertError::CertificateFailed { tried: 1, first_report: Some(_), first_error: None })
+    ));
+    assert!(matches!(certify_set(&p, &best[..2], CertKind::Zone, &cfg), Err(CertError::Shape { field: "set", .. })));
+    let twice = [best[0], best[0], best[1]];
+    assert!(matches!(certify_set(&p, &twice, CertKind::Zone, &cfg), Err(CertError::DuplicateLabel { .. })));
+    let unknown = [best[0], best[1], l(9, 0)];
+    assert!(matches!(certify_set(&p, &unknown, CertKind::Zone, &cfg), Err(CertError::InvalidInput { field: "set" })));
+    let mut unset = p.clone();
+    unset.scale_unset = true;
+    let e = certify_set(&unset, &best, CertKind::Zone, &cfg);
+    assert!(matches!(e, Err(CertError::InvalidInput { field: "data_scale_unset" })), "{e:?}");
+}
 
 /// The oracle's outcome of each candidate, with its set.
 type Candidates = Vec<(String, Vec<RowLabel>)>;

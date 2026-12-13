@@ -164,3 +164,39 @@ fn ac3_error_paths_and_real_krn_circle2d_mz() {
     assert!(!circ_res.flags.contains(&FormFlag::ConservativeUpperBound));
     assert!((circ_res.value_si - 0.000008).abs() <= 1e-12);
 }
+
+/// Returns fixed residuals against the plane z = 0, whatever the points.
+struct FixedResiduals([f64; 4]);
+
+impl FitProvider for FixedResiduals {
+    fn mz_available(&self, _element: FormElement) -> bool {
+        true
+    }
+
+    fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        self.fit_least_squares(element, points)
+    }
+
+    fn fit_least_squares(&self, _element: FormElement, _points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        Ok(FitOutcome {
+            reference: FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 1.0] },
+            signed_residuals: self.0.to_vec(),
+            active_zone_width: Some(0.0),
+            algorithm_id: "fit.plane.mz_stub@1.0.0".to_owned(),
+            local_optimum_only: false,
+        })
+    }
+}
+
+/// REQ-005: a perfect surface can give residuals of 0 and -0, which tie.
+#[test]
+fn zero_residuals_of_either_sign_tie() {
+    let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]];
+    let chain = chain_with("fit.plane.mz@1.0.0", Some(4));
+    for residuals in [[0.0, -0.0, 0.0, -0.0], [-0.0, 0.0, -0.0, 0.0]] {
+        let p = evaluate_form(FormElement::Plane, &points, &chain, &FixedResiduals(residuals)).unwrap();
+        assert_eq!((p.peak_index, p.valley_index), (0, 0), "{residuals:?}");
+    }
+    let p = evaluate_form(FormElement::Plane, &points, &chain, &FixedResiduals([-1e-6, -0.0, 0.0, -1e-6])).unwrap();
+    assert_eq!((p.peak_index, p.valley_index), (1, 0));
+}
