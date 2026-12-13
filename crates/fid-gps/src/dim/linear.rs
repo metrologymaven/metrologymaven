@@ -320,7 +320,7 @@ pub fn evaluate_caliper(
     }
     let d = unit_vec(direction, "caliper direction is degenerate")?;
     check_vec3(points[0])?;
-    let p0 = dot(points[0], d);
+    let p0 = canonical_zero(dot(points[0], d));
     if !p0.is_finite() {
         return Err(LinearError::NanInput);
     }
@@ -331,7 +331,8 @@ pub fn evaluate_caliper(
 
     for (i, &pt) in points.iter().enumerate().skip(1) {
         check_vec3(pt)?;
-        let proj = dot(pt, d);
+        // Zeros of either sign are the same projection, so they tie.
+        let proj = canonical_zero(dot(pt, d));
         if !proj.is_finite() {
             return Err(LinearError::NanInput);
         }
@@ -359,8 +360,8 @@ pub fn evaluate_caliper(
         reported,
         min_index: min_idx,
         max_index: max_idx,
-        min_proj_si: canonical_zero(min_val),
-        max_proj_si: canonical_zero(max_val),
+        min_proj_si: min_val,
+        max_proj_si: max_val,
     })
 }
 

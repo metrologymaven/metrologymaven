@@ -285,6 +285,7 @@ pub fn evaluate_form(
     let reference = outcome.reference.canonical().map_err(|e| FormError::FitRefused { code: e.code() })?;
 
     // REQ-005: fixed-order scan of signed residuals with total_cmp and lowest-index tie breaking.
+    // Zeros of either sign are the same residual, so they tie.
     if outcome.signed_residuals.len() != points.len() {
         return Err(FormError::ResidualCountMismatch { expected: points.len(), got: outcome.signed_residuals.len() });
     }
@@ -294,14 +295,15 @@ pub fn evaluate_form(
     if !first_r.is_finite() {
         return Err(FormError::NanInput);
     }
-    let mut max_val = first_r;
-    let mut min_val = first_r;
+    let mut max_val = canonical_zero(first_r);
+    let mut min_val = max_val;
     let mut peak_index = 0_usize;
     let mut valley_index = 0_usize;
     for (idx, &r) in outcome.signed_residuals.iter().enumerate().skip(1) {
         if !r.is_finite() {
             return Err(FormError::NanInput);
         }
+        let r = canonical_zero(r);
         if r.total_cmp(&max_val) == Ordering::Greater {
             max_val = r;
             peak_index = idx;
