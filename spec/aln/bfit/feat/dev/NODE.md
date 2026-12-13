@@ -18,7 +18,9 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+built_in: [fid-align-solve]
+built_pr: 771
+updated: 2026-12-12
 ---
 
 # ALN.BFIT.FEAT.DEV: Per-type feature deviation vectors and angular scaling
@@ -38,24 +40,26 @@ The single definition of how far a measured fitted feature, moved by a candidate
 - **REQ-ALN.BFIT.FEAT.DEV-002** Each angular component shall be the length scale L times a dimensionless direction difference, where L is the per-pair override if given, else the nominal feature's extent (diameter for circles and spheres, length for lines, cylinders, cones and slots, bounding radius of the measured support for planes), and the function shall return the L used.
 - **REQ-ALN.BFIT.FEAT.DEV-003** The function shall return the Jacobian of every component with respect to the six twist parameters (three rotations, three translations about the alignment origin) at the given pose, and it shall agree with a central finite difference (step 1e-7) to a relative 1e-6 on the fixture set.
 - **REQ-ALN.BFIT.FEAT.DEV-004** When the measured and nominal directions of a pair are antiparallel (dot product below 0), the function shall flip the measured direction before computing deviations, and record that it did.
-- **REQ-ALN.BFIT.FEAT.DEV-005** When `use_size` is set on a pair whose type has a size, the function shall append the size difference (measured minus nominal, metres) as a component with a zero Jacobian row.
-- **REQ-ALN.BFIT.FEAT.DEV-006** When a working plane is given, the function shall return only the in-plane components (centre or position components projected onto the plane, and the in-plane direction angle for lines and slots) and drop out-of-plane components.
+- **REQ-ALN.BFIT.FEAT.DEV-005** When `use_size` is set on a pair whose type has a size, the function shall append the size difference (measured minus nominal, metres; for a cone, L times the difference of the half-angles) as a component with a zero Jacobian row.
+- **REQ-ALN.BFIT.FEAT.DEV-006** When a working plane is given, the function shall return only the in-plane components of the 2D table below. If the nominal direction of a vector point, plane or line is not in the working plane, or a cylinder's axis is neither in it nor normal to it (within 1e-6), it shall fail with `not_in_working_plane` naming the pair index.
 - **REQ-ALN.BFIT.FEAT.DEV-007** If the measured and nominal types differ, then the function shall fail with `pair_type_mismatch` naming the pair index; if L is not positive and finite, it shall fail with `invalid_length_scale`.
 - **REQ-ALN.BFIT.FEAT.DEV-008** The computation shall follow KNP-1 (no FMA, `fid-num` transcendentals, fixed-order sums, NaN is an error `nan_input`) and be D0.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/aln/bfit/feat/dev_types.json` (one pair per type, measured equal to nominal), when `deviation` runs at the identity pose, then every component is 0 within 1e-15 and the labels match the Design table.
-- **AC-2** Given the same fixture with the measured features moved by a known translation of (1e-3, -2e-3, 0.5e-3) m, then every positional component equals the analytic value within 1e-12 m and every angular component is 0 within 1e-15.
-- **AC-3** Given a cylinder pair tilted by 1e-3 rad with length 0.1 m, then the two angular components have norm 1e-4 m within 1e-12 m and the returned L is 0.1 m.
-- **AC-4** Given random poses from `dev_types.json` with seed 7, then the analytic Jacobian matches central finite differences to a relative 1e-6.
+- **AC-1** Given one pair per type with measured equal to nominal, when `deviation` runs at the identity pose, then every component is 0 within 1e-15 and the labels match the Design table.
+- **AC-2** Given the same pairs with the measured features moved by a known translation of (1e-3, -2e-3, 0.5e-3) m, then every positional component equals the analytic value within 1e-12 m and every angular component is 0 within 1e-15.
+- **AC-3** Given a cylinder pair tilted by 1e-3 rad with length 0.1 m, then the two angular components have norm 0.1·sin(1e-3) m (1e-4 m less 1.7e-11 m) within 1e-15 m and the returned L is 0.1 m.
+- **AC-4** Given random poses (seed 7), in 3D and in 2D mode, then the analytic Jacobian matches central finite differences to a relative 1e-6.
 - **AC-5** (error path) Given a plane measured paired with a cylinder nominal, then the call fails with `pair_type_mismatch{index}`.
 - **AC-6** (2D) Given a circle pair and working plane XY, then exactly two components (centre x, y in the plane) are returned.
+
+- **AC-7** (2D) Given a line, plane, cylinder or vector point whose stored point is moved along the feature, then every 2D component stays 0 within 1e-15 m; moved across it or turned in the plane, the offset and L·sin(angle) are reported.
 
 ## Design
 
 - **Registry command(s):** none; library functions, R1.
-- **Functions:** `deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<Deviation, DevError>`; `Deviation { values: Vec<f64>, labels: Vec<DevLabel>, jacobian: Mat (n x 6), length_scale: f64, flipped: bool }`; `DevOptions { use_size: bool, length_scale: Option<f64>, working_plane: Option<Plane> }`.
+- **Functions:** `deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<Deviation, DevError>`; `Deviation { values: Vec<f64>, labels: Vec<DevLabel>, jacobian: Mat (n x 6), length_scale: f64, flipped: bool }`; `DevOptions { use_size: bool, length_scale: Option<f64>, working_plane: Option<WorkingPlane> }`.
 - **Data structures:** `FeaturePair { measured: FittedFeature, nominal: NominalFeature }` with types Point, VectorPoint (point plus nominal unit vector), Plane, Line, Circle, Sphere, Cylinder, Cone, Slot.
 - **Component table** (measured feature moved by the pose, compared with the nominal; e1, e2 is a fixed orthonormal pair perpendicular to the nominal direction, built by the documented rule "cross with the coordinate axis of smallest absolute component, then normalise"):
 
@@ -71,15 +75,27 @@ The single definition of how far a measured fitted feature, moved by a candidate
 | Cone | apex dx, dy, dz; L·(u_m · e1), L·(u_m · e2) |
 | Slot | dx, dy, dz of centre; L·(long axis_m · e1'), where e1' is perpendicular to the nominal long axis in the slot plane; L·(n_m · e1), L·(n_m · e2) |
 
+- **2D components** (working plane with normal w; a line's offset and angle do not depend on which point of the line the fit stored, and neither do a plane's unless it leans out of the perpendicular to the working plane):
+
+| Type | Components |
+|---|---|
+| Point, Circle, Sphere, Cone | centre or apex along the plane's axes u, v |
+| Slot | centre along u, v; L·sin of the in-plane angle of the long axis |
+| VectorPoint | (p_m - p_n) · d_n |
+| Plane | (c_m - p_n) · n_n; L·sin of the in-plane angle of the normal |
+| Line, Cylinder with its axis in the plane | offset of the axis, projected onto the plane, across the nominal line at its reference point; L·sin of the in-plane angle |
+| Cylinder normal to the plane | where the axis meets the working plane, relative to the nominal, along u, v |
+
+- **Flip of a cone:** a cone that opens the other way has zero angular components and `flipped` set. Callers must treat that flag as a wrong feature, not as a sign convention.
 - **Algorithm:** apply the pose to the measured feature (GEO.FRAME.XFORM), compute components, Jacobian rows analytically from the twist derivative of points (w x p + v) and directions (w x u).
-- **Errors:** `pair_type_mismatch`, `invalid_length_scale`, `nan_input`, `degenerate_feature` (zero-length direction).
+- **Errors:** `pair_type_mismatch`, `invalid_length_scale`, `nan_input`, `degenerate_feature` (zero-length direction, or no in-plane direction in 2D mode), `not_in_working_plane`.
 - **Determinism:** D0; closed-form, fixed order.
 - **Performance budget:** 1,000 pairs in under 1 ms [unverified until measured].
 - **Crate:** `fid-align-solve` (kernel layer; provisional name).
 
 ## Test fixtures
 
-`fixtures/aln/bfit/feat/dev_types.json`: one analytic pair per type, generated in-repo by a seeded script, CC0. Finite-difference checks use the same fixture with seed 7.
+The analytic pairs are in `crates/fid-align-solve/tests/feat_dev.rs`, one per type and one per 2D orientation, with seed 7 for the finite-difference poses. There is no fixture file.
 
 ## Build prompt
 
