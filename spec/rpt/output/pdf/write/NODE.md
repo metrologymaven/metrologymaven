@@ -60,7 +60,8 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 - **Errors:** `report.unsupported_block`, errors from the sink (`raw_path_forbidden`, `report.export_root_not_local`, `report.export_name_invalid`, `report.export_exists`), `report.resolved_not_found`.
 - **Determinism:** D0; renderer version recorded.
 - **Performance budget:** REQ-007 [unverified until measured].
-- **Crate:** `fid-report-pdf` (module `write`); the command in `fid-report-out`, next to the spreadsheet exports, because `fid-report-pdf` runs on wasm32 and the export sink does not.
+- **Warnings:** the dry run and the export return the warnings of the layout, `report.column_absent` and `report.glyph_missing`.
+- **Crate:** `fid-report-pdf` (module `write`); the command in `fid-report-out` (module `pdf`), next to the spreadsheet exports, because `fid-report-pdf` runs on wasm32 and the export sink does not.
 
 ## Test fixtures
 
@@ -68,14 +69,14 @@ Golden resolved reports from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/pdf/perf
 
 ## Partial build (not marked built)
 
-`write` gives the bytes of the file (REQ-001, REQ-002, AC-6), with the metadata record as the text entry `ExportMeta` of the information dictionary (REQ-003). The caller hands the record over, so nothing here makes sure yet that it is the one of `RPT.OUTPUT.META`. Open before this node counts as built:
+`write` gives the bytes of the file (REQ-001, REQ-002, AC-6), with the metadata record as the text entry `ExportMeta` of the information dictionary (REQ-003). `fid_report_out::pdf` adds the record, the dry run, the write through the sink and the event (REQ-004 to -006, AC-4, AC-5). Open before this node counts as built:
 
-- The command, its dry run, its event and the write through the sink (REQ-004 to -006, AC-4, AC-5). They belong in `fid-report-out`.
+- The command `report.export_pdf@1` is not in the registry, so nothing journals the event yet and the CLI and MCP do not offer the export. Fetching the resolved report and its page set-up belongs to it.
 - Images, and with them the 50-page fixture (REQ-007, AC-7).
 
 `fixtures/rpt/output/pdf/check_pdf.py` reads the recorded file with the Python standard library only. It compares every text and every rule of each page, with its place, with the recorded layout, counts the values and decisions against the report, and checks the cross-reference table, the page sizes, the tables of the embedded fonts, the ID and the metadata. On 2026-12-13 qpdf (through pikepdf), pypdf and MuPDF also read it without a complaint. It was not opened in Adobe Reader.
 
-The file does not hold the warnings of the layout, such as a character without a glyph: the caller has to pass them on. The ID comes from the report alone (REQ-002), so files of one report with different page set-ups have the same ID.
+The file does not hold the warnings of the layout, such as a character without a glyph: the export returns them. The ID comes from the report alone (REQ-002), so files of one report with different page set-ups have the same ID.
 
 ## Build prompt
 

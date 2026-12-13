@@ -20,6 +20,8 @@ import struct
 HERE = pathlib.Path(__file__).resolve().parent
 FILE = (HERE / "bracket_3stage.pdf").read_bytes()
 LAYOUT = json.loads((HERE.parent / "layout/bracket_3stage.layout.json").read_text(encoding="utf-8"))
+# The record of the CSV export of the same report, which make_csv_fixtures.py builds.
+META = HERE.parent / "sheet/bracket-meta.json"
 REPORT = json.loads((HERE.parents[1] / "model/golden/bracket_3stage.resolved.json").read_text(encoding="utf-8"))
 
 
@@ -121,8 +123,9 @@ def main():
     assert b"/Root 1 0 R /Info 3 0 R /ID [<%s> <%s>] >>" % (digest, digest) in trailer
     assert b"/Type /Catalog" in found[1] and not re.search(rb"/(CreationDate|ModDate)|\(D:\d", FILE)
     info = re.fullmatch(rb"<< /ExportMeta \(([^()\\]*)\) /Producer \(Metrology Maven\) >>", found[3])
-    record = json.loads(info[1])
-    assert record["report_digest"] == REPORT["digest"] and record["renderer"]["id"] == "pdf"
+    record = json.loads(META.read_bytes())
+    record["renderer"]["id"] = "pdf"
+    assert info[1] == json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
 
     pages = found[ref(found[1], b"Pages")]
     kids = [int(n) for n in re.findall(rb"(\d+) 0 R", re.search(rb"/Kids \[([^\]]*)\]", pages)[1])]

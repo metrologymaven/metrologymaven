@@ -10,13 +10,8 @@ use fid_types::Digest;
 
 const BRACKET: &str = include_str!("../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json");
 const GOLDEN: &[u8] = include_bytes!("../../../fixtures/rpt/output/pdf/bracket_3stage.pdf");
-/// The record that `RPT.OUTPUT.META` makes for this report and this renderer.
-const META: &str = concat!(
-    r#"{"formatters":[{"id":"fmt.length@1","version":"1"}],"kernel_version":"0.1.0","#,
-    r#""renderer":{"id":"pdf","version":"1.0.0"},"#,
-    r#""report_digest":"sha256:0fa667804bc86bcbeaed7544a69c2d38486b2eebaac9fd66045b93cb9aed56fe","#,
-    r#""schema":"export_meta@1","template":{"id":"019a9f00-0003-7000-8000-000000000001","version":"1"}}"#
-);
+/// The record of the CSV export of the same report, which names that renderer.
+const META: &str = include_str!("../../../fixtures/rpt/output/sheet/bracket-meta.json");
 
 fn digest() -> Digest {
     Digest::parse("sha256:0fa667804bc86bcbeaed7544a69c2d38486b2eebaac9fd66045b93cb9aed56fe").unwrap()
@@ -32,7 +27,8 @@ fn find(file: &[u8], part: &str) -> usize {
 fn ac1_the_bracket_report_gives_the_recorded_file() {
     let fonts = FontSet::bundled().unwrap();
     let layout = lay_out(&parse(BRACKET.as_bytes()).unwrap(), &Setup::default(), &fonts).unwrap();
-    let file = write(&layout, &fonts, &digest(), META).unwrap();
+    assert_eq!(META.matches(r#""id":"csv""#).count(), 1);
+    let file = write(&layout, &fonts, &digest(), &META.replace(r#""id":"csv""#, r#""id":"pdf""#)).unwrap();
     if std::env::var_os("FID_BLESS").is_some() {
         std::fs::write("../../fixtures/rpt/output/pdf/bracket_3stage.pdf", &file).unwrap();
         return;
