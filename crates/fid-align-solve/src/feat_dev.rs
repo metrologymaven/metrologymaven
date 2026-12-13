@@ -84,7 +84,8 @@ pub enum FittedFeature {
     Cone {
         apex: Vec3,
         axis: Vec3,
-        size: f64,
+        /// Half-angle in radians (the size of a cone; `REQ-005`).
+        half_angle: f64,
     },
     Slot {
         centre: Vec3,
@@ -151,7 +152,8 @@ pub enum NominalFeature {
     Cone {
         apex: Vec3,
         axis: Vec3,
-        size: f64,
+        /// Half-angle in radians (the size of a cone; `REQ-005`).
+        half_angle: f64,
         /// Nominal cone length (default `L`; `REQ-002`).
         length: f64,
     },
@@ -190,7 +192,12 @@ pub struct FeaturePair {
     pub nominal: NominalFeature,
 }
 
-/// Working plane for 2D in-plane deviation projection (`REQ-006`, `AC-6`).
+/// Largest sine of the angle by which a nominal direction may miss lying in the working plane, or
+/// being normal to it, in 2D mode (`REQ-006`).
+pub const WORKING_PLANE_TOL: f64 = 1e-6;
+
+/// Working plane for 2D deviations (`REQ-006`, `AC-6`). `origin` sets the height at which a
+/// cylinder normal to the plane is cut; nothing else depends on it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorkingPlane {
     pub origin: Vec3,
@@ -289,6 +296,9 @@ pub enum DevError {
     NanInput,
     /// `degenerate_feature`: zero-length or collinear direction/normal vector.
     DegenerateFeature,
+    /// `not_in_working_plane`: the nominal direction makes no 2D feature: a line, plane or vector
+    /// point whose direction is not in the working plane, or an oblique cylinder (`REQ-006`).
+    NotInWorkingPlane { index: usize },
 }
 
 impl DevError {
@@ -298,6 +308,7 @@ impl DevError {
             DevError::InvalidLengthScale => "invalid_length_scale",
             DevError::NanInput => "nan_input",
             DevError::DegenerateFeature => "degenerate_feature",
+            DevError::NotInWorkingPlane { .. } => "not_in_working_plane",
         }
     }
 }
@@ -309,6 +320,7 @@ impl fmt::Display for DevError {
             DevError::InvalidLengthScale => write!(f, "invalid_length_scale"),
             DevError::NanInput => write!(f, "nan_input"),
             DevError::DegenerateFeature => write!(f, "degenerate_feature"),
+            DevError::NotInWorkingPlane { index } => write!(f, "not_in_working_plane{{{index}}}"),
         }
     }
 }
@@ -329,7 +341,15 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             check_vec3(wp.origin)?;
             let wn = unit_vec(wp.normal)?;
             let (u_p, v_p) = working_plane_basis(wn)?;
-            Some((wn, u_p, v_p))
+            Some((wn, u_p, v_p, wp.origin))
+        }
+    };
+
+    let in_plane = |d: Vec3, wn: Vec3| {
+        if dot(d, wn).abs() <= WORKING_PLANE_TOL {
+            Ok(())
+        } else {
+            Err(DevError::NotInWorkingPlane { index: pair.index })
         }
     };
 
@@ -353,7 +373,7 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             check_vec3(pm_raw)?;
             check_vec3(pn)?;
             let pm = apply_point(pose, pm_raw)?;
-            if let Some((_, u_p, v_p)) = wp_basis {
+            if let Some((_, u_p, v_p, _)) = wp_basis {
                 push_point_2d(&mut push, pm, pn, u_p, v_p)?;
             } else {
                 push_point_3d(&mut push, pm, pn)?;
@@ -367,13 +387,10 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             check_vec3(pn)?;
             let dn = unit_vec(dn_raw)?;
             let pm = apply_point(pose, pm_raw)?;
-            if let Some((_, u_p, v_p)) = wp_basis {
-                push_point_2d(&mut push, pm, pn, u_p, v_p)?;
-            } else {
-                let d = sub(pm, pn);
-                let val = dot(d, dn);
-                push(val, DevLabel::NormalOffset, point_dot_jac(pm, dn))?;
+            if let Some((wn, ..)) = wp_basis {
+                in_plane(dn, wn)?;
             }
+            push(dot(sub(pm, pn), dn), DevLabel::NormalOffset, point_dot_jac(pm, dn))?;
         }
         (
             FittedFeature::Plane { centroid: cm_raw, normal: nm_raw, .. },
@@ -386,11 +403,12 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             let nm0 = apply_dir(pose, unit_vec(nm_raw)?)?;
             let (nm, fl) = orient_dir(nm0, nn);
             flipped = fl;
-            let (e1, e2) = perp_basis(nn)?;
-            if let Some((_, u_p, v_p)) = wp_basis {
-                push_point_2d(&mut push, cm, pn, u_p, v_p)?;
+            push(dot(sub(cm, pn), nn), DevLabel::NormalOffset, point_dot_jac(cm, nn))?;
+            if let Some((wn, ..)) = wp_basis {
+                in_plane(nn, wn)?;
+                push_plane_angle(&mut push, nm, nn, wn, length_scale)?;
             } else {
-                push(dot(sub(cm, pn), nn), DevLabel::NormalOffset, point_dot_jac(cm, nn))?;
+                let (e1, e2) = perp_basis(nn)?;
                 push(length_scale * dot(nm, e1), DevLabel::AngleE1, dir_dot_jac(nm, e1, length_scale))?;
                 push(length_scale * dot(nm, e2), DevLabel::AngleE2, dir_dot_jac(nm, e2, length_scale))?;
             }
@@ -406,11 +424,9 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             let um0 = apply_dir(pose, unit_vec(um_raw)?)?;
             let (um, fl) = orient_dir(um0, un);
             flipped = fl;
-            if let Some((wn, u_p, v_p)) = wp_basis {
-                push_point_2d(&mut push, pm, pn, u_p, v_p)?;
-                let un_proj = project_unit(un, wn)?;
-                let e_perp = cross(wn, un_proj);
-                push(length_scale * dot(um, e_perp), DevLabel::PlaneAngle, dir_dot_jac(um, e_perp, length_scale))?;
+            if let Some((wn, ..)) = wp_basis {
+                in_plane(un, wn)?;
+                push_line_2d(&mut push, pm, um, pn, un, wn, length_scale)?;
             } else {
                 let (e1, e2) = perp_basis(un)?;
                 push_axis_offset(&mut push, pm, um, pn, e1, DevLabel::AxisOffsetE1)?;
@@ -432,7 +448,7 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             let nm0 = apply_dir(pose, unit_vec(nm_raw)?)?;
             let (nm, fl) = orient_dir(nm0, nn);
             flipped = fl;
-            if let Some((_, u_p, v_p)) = wp_basis {
+            if let Some((_, u_p, v_p, _)) = wp_basis {
                 push_point_2d(&mut push, cm, cn, u_p, v_p)?;
             } else {
                 let (e1, e2) = perp_basis(nn)?;
@@ -453,7 +469,7 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             check_scalar(dm)?;
             check_scalar(dn)?;
             let cm = apply_point(pose, cm_raw)?;
-            if let Some((_, u_p, v_p)) = wp_basis {
+            if let Some((_, u_p, v_p, _)) = wp_basis {
                 push_point_2d(&mut push, cm, cn, u_p, v_p)?;
             } else {
                 push_point_3d(&mut push, cm, cn)?;
@@ -475,8 +491,18 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             let um0 = apply_dir(pose, unit_vec(um_raw)?)?;
             let (um, fl) = orient_dir(um0, un);
             flipped = fl;
-            if let Some((_, u_p, v_p)) = wp_basis {
-                push_point_2d(&mut push, pm, pn, u_p, v_p)?;
+            if let Some((wn, u_p, v_p, origin)) = wp_basis {
+                let across = cross(un, wn);
+                if dot(across, across) <= WORKING_PLANE_TOL * WORKING_PLANE_TOL {
+                    // The circle that the cylinder cuts from the working plane.
+                    let up = dot(sub(origin, pn), wn) / dot(un, wn);
+                    let cut = add(pn, scale(un, up));
+                    push_axis_cut(&mut push, pm, um, cut, wn, u_p, DevLabel::PlaneU)?;
+                    push_axis_cut(&mut push, pm, um, cut, wn, v_p, DevLabel::PlaneV)?;
+                } else {
+                    in_plane(un, wn)?;
+                    push_line_2d(&mut push, pm, um, pn, un, wn, length_scale)?;
+                }
             } else {
                 let (e1, e2) = perp_basis(un)?;
                 push_axis_offset(&mut push, pm, um, pn, e1, DevLabel::AxisOffsetE1)?;
@@ -489,8 +515,8 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             }
         }
         (
-            FittedFeature::Cone { apex: am_raw, axis: um_raw, size: sm },
-            NominalFeature::Cone { apex: an, axis: un_raw, size: sn, .. },
+            FittedFeature::Cone { apex: am_raw, axis: um_raw, half_angle: sm },
+            NominalFeature::Cone { apex: an, axis: un_raw, half_angle: sn, .. },
         ) => {
             check_vec3(am_raw)?;
             check_vec3(an)?;
@@ -501,7 +527,7 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             let um0 = apply_dir(pose, unit_vec(um_raw)?)?;
             let (um, fl) = orient_dir(um0, un);
             flipped = fl;
-            if let Some((_, u_p, v_p)) = wp_basis {
+            if let Some((_, u_p, v_p, _)) = wp_basis {
                 push_point_2d(&mut push, am, an, u_p, v_p)?;
             } else {
                 let (e1, e2) = perp_basis(un)?;
@@ -510,7 +536,7 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
                 push(length_scale * dot(um, e2), DevLabel::AngleE2, dir_dot_jac(um, e2, length_scale))?;
             }
             if opts.use_size {
-                push(sm - sn, DevLabel::Size, [0.0; 6])?;
+                push(length_scale * (sm - sn), DevLabel::Size, [0.0; 6])?;
             }
         }
         (
@@ -529,11 +555,9 @@ pub fn deviation(pair: &FeaturePair, pose: &Rigid, opts: &DevOptions) -> Result<
             let am0 = apply_dir(pose, unit_vec(am_raw)?)?;
             let (am, fl_a) = orient_dir(am0, an);
             flipped = fl_n || fl_a;
-            if let Some((wp_n, u_p, v_p)) = wp_basis {
+            if let Some((wn, u_p, v_p, _)) = wp_basis {
                 push_point_2d(&mut push, cm, cn, u_p, v_p)?;
-                let an_proj = project_unit(an, wp_n)?;
-                let e_perp = cross(wp_n, an_proj);
-                push(length_scale * dot(am, e_perp), DevLabel::PlaneAngle, dir_dot_jac(am, e_perp, length_scale))?;
+                push_plane_angle(&mut push, am, an, wn, length_scale)?;
             } else {
                 let e1_prime = unit_vec(cross(nn, an))?;
                 let (e1, e2) = perp_basis(nn)?;
@@ -721,6 +745,61 @@ where
     push(dot(d, u_p), DevLabel::PlaneU, point_dot_jac(pm, u_p))?;
     push(dot(d, v_p), DevLabel::PlaneV, point_dot_jac(pm, v_p))?;
     Ok(())
+}
+
+/// 2D line: the offset across the nominal line at its reference point, and the in-plane angle.
+fn push_line_2d<F>(push: &mut F, pm: Vec3, um: Vec3, pn: Vec3, un: Vec3, wn: Vec3, l: f64) -> Result<(), DevError>
+where
+    F: FnMut(f64, DevLabel, [f64; 6]) -> Result<(), DevError>,
+{
+    let across = unit_vec(cross(wn, un))?;
+    push_axis_offset(push, pm, um, pn, across, DevLabel::AxisOffsetE1)?;
+    push_plane_angle(push, um, un, wn, l)
+}
+
+/// `L` times the sine of the angle from `nominal` to `measured`, both projected onto the plane
+/// with normal `wn`, with its analytic twist Jacobian.
+fn push_plane_angle<F>(push: &mut F, measured: Vec3, nominal: Vec3, wn: Vec3, l: f64) -> Result<(), DevError>
+where
+    F: FnMut(f64, DevLabel, [f64; 6]) -> Result<(), DevError>,
+{
+    let along = project_unit(nominal, wn)?;
+    let across = cross(wn, along);
+    let (x, y) = (dot(measured, along), dot(measured, across));
+    let h = numf::sqrt(x * x + y * y).map_err(|_| DevError::NanInput)?;
+    if h < MIN_DIR_NORM {
+        return Err(DevError::DegenerateFeature);
+    }
+    // d(y / h) = x (x dy - y dx) / h^3
+    let k = x / (h * h * h);
+    let e = sub(scale(across, k * x), scale(along, k * y));
+    push(l * (y / h), DevLabel::PlaneAngle, dir_dot_jac(measured, e, l))
+}
+
+/// Component along `e` of the point where the axis `(pm, um)` meets the plane through `at` with
+/// normal `wn`, relative to `at`, with its analytic twist Jacobian. `e` lies in the plane.
+fn push_axis_cut<F>(
+    push: &mut F,
+    pm: Vec3,
+    um: Vec3,
+    at: Vec3,
+    wn: Vec3,
+    e: Vec3,
+    label: DevLabel,
+) -> Result<(), DevError>
+where
+    F: FnMut(f64, DevLabel, [f64; 6]) -> Result<(), DevError>,
+{
+    let rise = dot(um, wn);
+    if rise.abs() < MIN_DIR_NORM {
+        return Err(DevError::DegenerateFeature);
+    }
+    let s = dot(sub(at, pm), wn) / rise;
+    let q = add(pm, scale(um, s));
+    // dq.e = dp.a + s du.a with a = e - wn (u.e) / (u.wn)
+    let a = sub(e, scale(wn, dot(um, e) / rise));
+    let turn = add(cross(pm, a), scale(cross(um, a), s));
+    push(dot(sub(q, at), e), label, [turn[0], turn[1], turn[2], a[0], a[1], a[2]])
 }
 
 /// Axis offset of line/cylinder `(pm, um)` evaluated at the closest point `q = pm + ((pn - pm)·um) um`

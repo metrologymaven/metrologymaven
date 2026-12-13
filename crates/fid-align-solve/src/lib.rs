@@ -80,6 +80,7 @@ pub mod hist;
 pub mod icp;
 pub mod matrix;
 pub mod pairs;
+mod pairs_locked;
 pub mod pre_ambig;
 pub mod pre_sample;
 pub mod report;
@@ -108,7 +109,7 @@ pub use dof::{
 // their module path.
 pub use feat_dev::{
     deviation, perp_basis, DevError, DevLabel, DevOptions, Deviation, FeaturePair, FittedFeature, TwistJacobian, Vec3,
-    WorkingPlane, MIN_DIR_NORM,
+    WorkingPlane, MIN_DIR_NORM, WORKING_PLANE_TOL,
 };
 pub use hist::{
     ConvergenceHistory, HistError, HistoryRecorder, IterationRow, Outcome, StoppedBy, MAX_CRITERION_BYTES,
@@ -126,8 +127,8 @@ pub use matrix::{
     MATRIX_ALGORITHM_ID, ORTHONORMAL_TOL, QUAT_UNIT_TOL,
 };
 pub use pairs::{
-    point_pairs_rigid, PairResidual, PairSolution, PairsError, COLLINEAR_RATIO_MIN, LOCKED_STEP_TOL, MAX_LOCKED_ITERS,
-    PAIRS_ALGORITHM_ID,
+    point_pairs_rigid, PairResidual, PairSolution, PairsError, AMBIGUOUS_GAP_MIN, COLLINEAR_RATIO_MIN,
+    MAX_LOCKED_ITERS, PAIRS_ALGORITHM_ID,
 };
 pub use pre_ambig::{
     filter_candidates, validate_hints, AmbigError, AmbigKind, AmbigOptions, AmbigOutcome, PrealignHints, AMBIG_SCHEMA,

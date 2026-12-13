@@ -6,8 +6,6 @@ use fid_align_solve::feat_dev::{
     deviation, DevError, DevLabel, DevOptions, FeaturePair, FittedFeature, NominalFeature, Vec3, WorkingPlane,
 };
 use fid_geo_frame::Rigid;
-use fid_testkit::WORKSPACE_ROOT;
-use std::path::Path;
 
 fn identity() -> Rigid {
     Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 0.0]).unwrap()
@@ -54,8 +52,6 @@ fn left_compose_twist(xi: [f64; 6], pose: &Rigid) -> Rigid {
 }
 
 fn fixture_pairs() -> Vec<FeaturePair> {
-    let raw = std::fs::read_to_string(Path::new(WORKSPACE_ROOT).join("fixtures/aln/bfit/feat/dev_types.json")).unwrap();
-    assert!(raw.contains(r#""seed": 7"#));
     vec![
         FeaturePair {
             index: 0,
@@ -106,12 +102,12 @@ fn fixture_pairs() -> Vec<FeaturePair> {
             measured: FittedFeature::Cone {
                 apex: [-0.02, -0.03, 0.05],
                 axis: [0.0, 1.0, 0.0],
-                size: 0.5235987755982988,
+                half_angle: 0.5235987755982988,
             },
             nominal: NominalFeature::Cone {
                 apex: [-0.02, -0.03, 0.05],
                 axis: [0.0, 1.0, 0.0],
-                size: 0.5235987755982988,
+                half_angle: 0.5235987755982988,
                 length: 0.06,
             },
         },
@@ -260,16 +256,18 @@ fn ac4_analytic_jacobian_matches_finite_differences_seed_7() {
         ((z >> 11) as f64) * (1.0 / ((1u64 << 53) as f64)) * 2.0 - 1.0
     };
 
-    let pairs = fixture_pairs();
-    let eps = 1e-7;
-    let opts = DevOptions::default();
+    check_jacobians(&fixture_pairs(), &DevOptions::default(), &mut next);
+    check_jacobians(&pairs_2d(), &xy_plane(), &mut next);
+}
 
+fn check_jacobians(pairs: &[FeaturePair], opts: &DevOptions, next: &mut dyn FnMut() -> f64) {
+    let eps = 1e-7;
     for _trial in 0..4 {
         let xi0 = [next() * 0.2, next() * 0.2, next() * 0.2, next() * 0.05, next() * 0.05, next() * 0.05];
         let pose = left_compose_twist(xi0, &identity());
 
-        for pair in &pairs {
-            let base = deviation(pair, &pose, &opts).unwrap();
+        for pair in pairs {
+            let base = deviation(pair, &pose, opts).unwrap();
             let mut err_sq = 0.0;
             let mut norm_sq = 0.0;
             let mut fd_mat = vec![[0.0; 6]; base.values.len()];
@@ -278,8 +276,8 @@ fn ac4_analytic_jacobian_matches_finite_differences_seed_7() {
                 dp[col] = eps;
                 let mut dm = [0.0; 6];
                 dm[col] = -eps;
-                let vp = deviation(pair, &left_compose_twist(dp, &pose), &opts).unwrap().values;
-                let vm = deviation(pair, &left_compose_twist(dm, &pose), &opts).unwrap().values;
+                let vp = deviation(pair, &left_compose_twist(dp, &pose), opts).unwrap().values;
+                let vm = deviation(pair, &left_compose_twist(dm, &pose), opts).unwrap().values;
                 for row in 0..base.values.len() {
                     fd_mat[row][col] = (vp[row] - vm[row]) / (2.0 * eps);
                 }
@@ -337,4 +335,101 @@ fn ac5_error_paths_and_ac6_working_plane_2d() {
     assert_eq!(d2.values.len(), 2);
     assert!((d2.values[0] - 1e-3).abs() < 1e-12);
     assert!((d2.values[1] - (-2e-3)).abs() < 1e-12);
+}
+
+fn xy_plane() -> DevOptions {
+    let working_plane = Some(WorkingPlane { origin: [0.0, 0.0, 0.03], normal: [0.0, 0.0, 1.0] });
+    DevOptions { working_plane, ..DevOptions::default() }
+}
+
+/// Every type in an orientation that 2D mode supports, for the XY working plane.
+fn pairs_2d() -> Vec<FeaturePair> {
+    let all = fixture_pairs();
+    let mut out = vec![all[0], all[3], all[4], all[5], all[6], all[7], all[8]];
+    let (p, d) = ([0.05, 0.03, -0.04], [0.6, 0.8, 0.0]);
+    let pair = |measured, nominal| FeaturePair { index: 9, measured, nominal };
+    out.push(pair(FittedFeature::VectorPoint { position: p }, NominalFeature::VectorPoint { position: p, normal: d }));
+    out.push(pair(
+        FittedFeature::Plane { centroid: p, normal: d, support_radius: 0.1 },
+        NominalFeature::Plane { point: p, normal: d },
+    ));
+    out.push(pair(
+        FittedFeature::Cylinder { point: p, axis: d, diameter: 0.01 },
+        NominalFeature::Cylinder { point: p, axis: d, diameter: 0.01, length: 0.1 },
+    ));
+    out
+}
+
+fn at(p: Vec3, d: Vec3, s: f64) -> Vec3 {
+    [p[0] + s * d[0], p[1] + s * d[1], p[2] + s * d[2]]
+}
+
+/// AC-7: in 2D mode the point that a fit happens to store for a line, plane, cylinder or vector
+/// point does not show up as a deviation; the offset across the feature and the angle do.
+#[test]
+fn ac7_2d_deviations_ignore_where_along_the_feature_the_point_lies() {
+    let (p, d, side) = ([0.05, 0.03, -0.04], [0.6, 0.8, 0.0], [-0.8, 0.6, 0.0]);
+    let up = [0.0, 0.0, 1.0];
+    let opts = xy_plane();
+    let dev = |m, n| deviation(&FeaturePair { index: 1, measured: m, nominal: n }, &identity(), &opts).unwrap();
+    let same = |v: &[f64], want: &[f64]| {
+        assert_eq!(v.len(), want.len());
+        assert!(v.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-15), "{v:?}, expected {want:?}");
+    };
+    let line = NominalFeature::Line { point: p, direction: d, length: 0.1 };
+    let rod = NominalFeature::Cylinder { point: p, axis: d, diameter: 0.01, length: 0.1 };
+    let post = NominalFeature::Cylinder { point: p, axis: up, diameter: 0.01, length: 0.1 };
+    let wall = NominalFeature::Plane { point: p, normal: d };
+    let touch = NominalFeature::VectorPoint { position: p, normal: d };
+    for slide in [0.0, 0.05, -2.0] {
+        let along = at(p, d, slide);
+        same(&dev(FittedFeature::Line { point: along, direction: d }, line).values, &[0.0, 0.0]);
+        same(&dev(FittedFeature::Cylinder { point: along, axis: d, diameter: 0.01 }, rod).values, &[0.0, 0.0]);
+        let on_wall = at(at(p, side, slide), up, 0.3 * slide);
+        same(&dev(FittedFeature::Plane { centroid: on_wall, normal: d, support_radius: 0.1 }, wall).values, &[0.0; 2]);
+        same(&dev(FittedFeature::VectorPoint { position: on_wall }, touch).values, &[0.0]);
+        // 1 mm across the feature.
+        let m = FittedFeature::Line { point: at(along, side, 1e-3), direction: d };
+        same(&dev(m, line).values, &[1e-3, 0.0]);
+        // A post leaning by 0.1 in x meets the working plane (z = 0.03) 7 mm off, wherever on the
+        // axis its point was taken.
+        let lean = [0.1, 0.0, 1.0];
+        let m = FittedFeature::Cylinder { point: at(p, lean, slide), axis: lean, diameter: 0.01 };
+        same(&dev(m, post).values, &[0.1 * 0.07, 0.0]);
+    }
+    // Turned in the plane by a small angle: L sin(angle), with the sign of the turn. An extra tilt
+    // out of the plane does not change it.
+    let (s, c) = 0.01_f64.sin_cos();
+    for tilt in [0.0, 1.7] {
+        let turned = at(at([d[0] * c, d[1] * c, tilt], side, s), up, 0.0);
+        let v = dev(FittedFeature::Line { point: p, direction: turned }, line);
+        assert_eq!(v.labels, vec![DevLabel::AxisOffsetE1, DevLabel::PlaneAngle]);
+        assert!((v.values[1] - 0.1 * s).abs() < 1e-15, "{:?}", v.values);
+        let v = dev(FittedFeature::Plane { centroid: p, normal: turned, support_radius: 0.1 }, wall);
+        assert_eq!(v.labels, vec![DevLabel::NormalOffset, DevLabel::PlaneAngle]);
+        assert!((v.values[1] - 0.1 * s).abs() < 1e-15, "{:?}", v.values);
+    }
+}
+
+/// A nominal direction that makes no 2D feature is refused, naming the pair.
+#[test]
+fn oblique_nominals_are_refused_in_2d_mode() {
+    let p = [0.0; 3];
+    let d = [0.6, 0.0, 0.8];
+    for (measured, nominal) in [
+        (FittedFeature::Line { point: p, direction: d }, NominalFeature::Line { point: p, direction: d, length: 1.0 }),
+        (
+            FittedFeature::Plane { centroid: p, normal: d, support_radius: 1.0 },
+            NominalFeature::Plane { point: p, normal: d },
+        ),
+        (FittedFeature::VectorPoint { position: p }, NominalFeature::VectorPoint { position: p, normal: d }),
+        (
+            FittedFeature::Cylinder { point: p, axis: d, diameter: 1.0 },
+            NominalFeature::Cylinder { point: p, axis: d, diameter: 1.0, length: 1.0 },
+        ),
+    ] {
+        let pair = FeaturePair { index: 6, measured, nominal };
+        assert_eq!(deviation(&pair, &identity(), &xy_plane()), Err(DevError::NotInWorkingPlane { index: 6 }));
+        assert!(deviation(&pair, &identity(), &DevOptions::default()).is_ok());
+    }
 }

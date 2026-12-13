@@ -1,25 +1,18 @@
-//! Kernel acceptance tests for `ALN.XFM.PAIRS` (`fid-align-solve::pairs`): AC-1..AC-5.
+//! Kernel acceptance tests for `ALN.XFM.PAIRS` (`fid-align-solve::pairs`): AC-1..AC-5, AC-7, AC-8.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_align_solve::constr::{validate, verify_locks, DofLocks, FrameContext, LockFrameRef, WeightSpec};
+use fid_align_solve::constr::{
+    validate, verify_locks, ConstraintSet, DofLocks, FrameContext, LockFrameRef, WeightSpec,
+};
 use fid_align_solve::pairs::{point_pairs_rigid, PairsError};
 use fid_geo_frame::{FrameTree, Rigid};
-use std::path::{Path, PathBuf};
 
-fn fix(sub: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/xfm").join(sub)
-}
+const HARD: &str = include_str!("../../../fixtures/aln/xfm/pairs_hard.tsv");
 
 fn det3(r: [[f64; 3]; 3]) -> f64 {
     ((r[0][0] * ((r[1][1] * r[2][2]) - (r[1][2] * r[2][1]))) - (r[0][1] * ((r[1][0] * r[2][2]) - (r[1][2] * r[2][0]))))
         + (r[0][2] * ((r[1][0] * r[2][1]) - (r[1][1] * r[2][0])))
-}
-
-fn parse_points(text: &str, key: &str) -> Vec<[f64; 3]> {
-    // Minimal stdlib JSON extractor isn't needed; parse with simple scanner or use fid-align test for full JSON.
-    let _ = (text, key);
-    Vec::new()
 }
 
 #[test]
@@ -80,8 +73,6 @@ fn ac3_locked_rx_ry_keeps_locked_dofs_at_zero() {
     for (i, &ti) in t_true.iter().enumerate() {
         assert!((sol.transform.t()[i] - ti).abs() <= 1e-10);
     }
-    let _ = fix("pairs_known.json");
-    let _ = parse_points("", "");
 }
 
 #[test]
@@ -109,4 +100,197 @@ fn ac4_ac5_collinear_weights_and_errors() {
             assert!((s3.transform.r()[i][j] - s4.transform.r()[i][j]).abs() <= 1e-15);
         }
     }
+}
+
+struct Case {
+    name: String,
+    mask: u8,
+    tol: f64,
+    measured: Vec<[f64; 3]>,
+    reference: Vec<[f64; 3]>,
+    weights: Vec<f64>,
+    r: [[f64; 3]; 3],
+    t: [f64; 3],
+}
+
+fn hard_cases() -> Vec<Case> {
+    let mut lines = HARD.lines().filter(|l| !l.starts_with('#'));
+    let nums = |l: &str| l.split_whitespace().filter_map(|x| x.parse::<f64>().ok()).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    while let Some(head) = lines.next() {
+        let h: Vec<&str> = head.split_whitespace().collect();
+        let (mut measured, mut reference, mut weights) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..h[3].parse::<usize>().unwrap() {
+            let v = nums(lines.next().unwrap());
+            measured.push([v[0], v[1], v[2]]);
+            reference.push([v[3], v[4], v[5]]);
+            weights.push(v[6]);
+        }
+        let v = nums(lines.next().unwrap());
+        out.push(Case {
+            name: h[1].to_owned(),
+            mask: h[2].parse().unwrap(),
+            tol: h[4].parse().unwrap(),
+            measured,
+            reference,
+            weights,
+            r: [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]],
+            t: [v[9], v[10], v[11]],
+        });
+    }
+    out
+}
+
+fn constraints(mask: u8, n: usize, start: &Rigid) -> ConstraintSet {
+    let tree = FrameTree::new();
+    let ctx = FrameContext { tree: &tree, parent: tree.world() };
+    let w = WeightSpec { per_point: None, per_region: Vec::new() };
+    validate(DofLocks::from_bits(mask).unwrap(), LockFrameRef::Parent, &ctx, start, &w, n).unwrap()
+}
+
+fn apply(r: &[[f64; 3]; 3], t: &[f64; 3], p: &[f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2] + t[i])
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// AC-7: the pose of every hard case moves the points to where the high-precision reference does.
+#[test]
+fn ac7_hard_cases_match_their_high_precision_references() {
+    let cases = hard_cases();
+    assert_eq!(cases.len(), 11 + 20 + 62 * 3);
+    let mut bad = Vec::new();
+    for c in &cases {
+        let cs = (c.mask != 0).then(|| constraints(c.mask, c.measured.len(), &Rigid::IDENTITY));
+        match point_pairs_rigid(&c.measured, &c.reference, Some(&c.weights), cs.as_ref()) {
+            Err(e) => bad.push(format!("{}: {e}", c.name)),
+            Ok(s) => {
+                let (r, t) = (s.transform.r(), s.transform.t());
+                let off = c.measured.iter().map(|p| dist(apply(&r, &t, p), apply(&c.r, &c.t, p)));
+                let off = off.fold(0.0, f64::max);
+                if off > c.tol {
+                    bad.push(format!("{}: off by {off:e} > {:e}", c.name, c.tol));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of {} cases:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+fn zyx(x: [f64; 3]) -> [[f64; 3]; 3] {
+    let ([sa, sb, sc], [ca, cb, cc]) = (x.map(f64::sin), x.map(f64::cos));
+    [
+        [cc * cb, cc * sb * sa - sc * ca, cc * sb * ca + sc * sa],
+        [sc * cb, sc * sb * sa + cc * ca, sc * sb * ca - cc * sa],
+        [-sb, cb * sa, cb * ca],
+    ]
+}
+
+/// AC-8: whatever is locked, however large the rotation and however far the part is from the
+/// origin, the fit is never worse than the pose the pairs were made with.
+#[test]
+fn ac8_locked_fits_are_never_worse_than_the_planted_pose() {
+    let mut state = 77_u64;
+    let mut uniform = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        2.0 * ((state >> 11) as f64 / (1_u64 << 53) as f64) - 1.0
+    };
+    let pi = std::f64::consts::PI;
+    for (i, at) in [0.0, 1.0, 40.0, 1000.0].into_iter().enumerate() {
+        for k in 0..62_u8 {
+            let mask = k + 1;
+            let (mut x, mut t) = ([0.0; 3], [0.0; 3]);
+            for j in 0..3 {
+                let (u, v) = (uniform(), uniform());
+                x[j] = if (mask >> (3 + j)) & 1 == 0 { [pi, 1.36, pi][j] * u } else { 0.0 };
+                t[j] = if (mask >> j) & 1 == 0 { 2.0 * v } else { 0.0 };
+            }
+            let r = zyx(x);
+            let c = [at * uniform(), at * uniform(), at * uniform()];
+            let m: Vec<[f64; 3]> =
+                (0..6).map(|_| [c[0] + uniform(), c[1] + 0.6 * uniform(), c[2] + 0.3 * uniform()]).collect();
+            let noise = [0.0, 1e-3][i % 2];
+            let q: Vec<[f64; 3]> = m.iter().map(|p| apply(&r, &t, p).map(|v| v + noise * uniform())).collect();
+            let planted = m.iter().zip(&q).map(|(p, q)| dist(apply(&r, &t, p), *q).powi(2)).sum::<f64>() / 6.0;
+            let cs = constraints(mask, 6, &Rigid::IDENTITY);
+            let s = point_pairs_rigid(&m, &q, None, Some(&cs));
+            let s = s.unwrap_or_else(|e| panic!("mask {mask:06b} at {at}: {e}"));
+            let excess = s.weighted_rms_m - planted.sqrt();
+            assert!(excess <= 1e-14 * (1.0 + at), "mask {mask:06b} at {at}: worse by {excess:e}");
+            verify_locks(&cs, &s.transform).unwrap();
+        }
+    }
+}
+
+/// The locked components stay 0 relative to a start pose that is not the identity.
+#[test]
+fn locks_hold_relative_to_the_start_pose() {
+    let start = Rigid::new(zyx([0.4, -0.3, 2.0]), [1.0, -2.0, 0.5]).unwrap();
+    let m = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.1], [0.0, 1.0, -0.2], [0.3, 0.2, 1.0]];
+    // Turn by 3 rad about z and shift by (0.1, 0, 0.2) after the start pose; ty, rx and ry locked.
+    let (d, t) = (zyx([0.0, 0.0, 3.0]), [0.1, 0.0, 0.2]);
+    let q: Vec<[f64; 3]> = m.iter().map(|p| apply(&d, &t, &apply(&start.r(), &start.t(), p))).collect();
+    let cs = constraints(0b011010, 4, &start);
+    let s = point_pairs_rigid(&m, &q, None, Some(&cs)).unwrap();
+    assert!(s.max_len_m < 1e-14, "{:e}", s.max_len_m);
+    let rel = verify_locks(&cs, &s.transform).unwrap().relative();
+    assert!(rel[1].abs() < 1e-14 && rel[3].abs() < 1e-14 && rel[4].abs() < 1e-14, "{rel:?}");
+}
+
+/// REQ-007: pairs that fit several rotations equally well are refused, not answered.
+#[test]
+fn pairs_without_a_unique_rotation_are_refused() {
+    let code = |m: &[[f64; 3]], q: &[[f64; 3]], mask: u8| {
+        let cs = (mask != 0).then(|| constraints(mask, m.len(), &Rigid::IDENTITY));
+        point_pairs_rigid(m, q, None, cs.as_ref()).map(|s| s.weighted_rms_m).map_err(|e| e.code())
+    };
+    let tri = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let line = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+    assert_eq!(code(&tri, &line, 0), Err("collinear_pairs"));
+    assert_eq!(code(&tri, &[[0.2; 3]; 3], 0), Err("collinear_pairs"));
+    assert_eq!(code(&tri, &[[0.2; 3]; 3], 1), Err("ambiguous_rotation"));
+
+    let octahedron =
+        [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    let mirrored = |s: [f64; 3]| {
+        let m: Vec<[f64; 3]> = octahedron.iter().map(|p| [p[0] * s[0], p[1] * s[1], p[2] * s[2]]).collect();
+        let q: Vec<[f64; 3]> = m.iter().map(|p| p.map(|x| -x)).collect();
+        (m, q)
+    };
+    for s in [[1.0, 1.0, 1.0], [2.0, 1.0, 1.0 + 1e-7]] {
+        let (m, q) = mirrored(s);
+        assert_eq!(code(&m, &q, 0), Err("ambiguous_rotation"), "{s:?}");
+    }
+    // A mirrored set with three clearly different widths has one best proper rotation.
+    let (m, q) = mirrored([3.0, 2.0, 1.0]);
+    assert!(code(&m, &q, 0).unwrap() > 0.1);
+    // Mirrored in the plane of the only free turn: any angle fits equally well.
+    let square = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]];
+    let flipped = square.map(|p| [p[0], -p[1], p[2]]);
+    assert_eq!(code(&square, &flipped, 0b011000), Err("ambiguous_rotation"));
+}
+
+/// Beyond 80 degrees about y the locked parameterisation refuses; it does not clamp. With the
+/// other angles free, the same rotation written with a smaller y angle is found.
+#[test]
+fn large_turns_about_y_are_refused_or_rewritten_never_clamped() {
+    let m = [[0.1, 0.0, 0.0], [1.0, 0.0, 0.1], [0.0, 1.0, -0.2], [0.3, 0.2, 1.0], [-0.5, 0.4, 0.2]];
+    let fit = |deg: f64, mask: u8| {
+        let r = zyx([0.0, deg.to_radians(), 0.0]);
+        let q: Vec<[f64; 3]> = m.iter().map(|p| apply(&r, &[0.0; 3], p)).collect();
+        let cs = constraints(mask, m.len(), &Rigid::IDENTITY);
+        point_pairs_rigid(&m, &q, None, Some(&cs)).map(|s| s.max_len_m).map_err(|e| e.code())
+    };
+    for mask in [0b000100, 0b101000] {
+        assert!(fit(79.0, mask).unwrap() < 1e-14);
+        for deg in [81.0, 89.9, 90.0, 95.0] {
+            assert_eq!(fit(deg, mask), Err("lock_parameterisation_singular"), "{deg} deg, mask {mask:06b}");
+        }
+    }
+    assert!(fit(135.0, 0b000100).unwrap() < 1e-14);
+    assert_eq!(fit(135.0, 0b101000), Err("lock_parameterisation_singular"));
 }

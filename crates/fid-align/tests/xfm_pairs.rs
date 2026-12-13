@@ -9,7 +9,7 @@ use fid_align::{
 use fid_align_solve::constr::Dof;
 use fid_canon::CValue;
 use fid_dep::EdgeIndex;
-use fid_geo_frame::FrameTree;
+use fid_geo_frame::{FrameTree, Rigid};
 use fid_project::{Bits, IdService, Observation, ReplaySource};
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,7 +125,14 @@ fn ac1_ac3_ac6_known_pairs_corpus_locked_and_exact_replay() {
         principal_kind: PrincipalKind::Human,
     };
     let c_lock = run_point_pairs(&mut model, &mut edges, &mut reports, &tree, &mut ids, &locked_params).unwrap();
-    assert!(c_lock.solution.max_len_m <= 1e-10, "locked max_len={}", c_lock.solution.max_len_m);
+    let (r, t) = (c_lock.solution.transform.r(), c_lock.solution.transform.t());
+    let want: Vec<[f64; 3]> = arr(&lo["expected_r"]).iter().map(vec3).collect();
+    for (i, t_want) in vec3(&lo["expected_t"]).into_iter().enumerate() {
+        assert!((t[i] - t_want).abs() <= 1e-10, "locked t[{i}]");
+        for j in 0..3 {
+            assert!((r[i][j] - want[i][j]).abs() <= 1e-10, "locked r[{i}][{j}]");
+        }
+    }
     journal.push(c_lock.event.to_canonical_bytes().unwrap());
 
     // CLI + MCP invocation parity check.
@@ -188,5 +195,105 @@ fn ac4_collinear_error_journals_nothing() {
     )
     .unwrap_err();
     assert_eq!(err.code(), "collinear_pairs");
+    assert!(model.is_empty());
+}
+
+fn params(pairs: &[([f64; 3], [f64; 3])]) -> RunPointPairsParams {
+    RunPointPairsParams {
+        pairs: pairs
+            .iter()
+            .map(|&(measured, reference)| PointPairInput { measured, reference, weight: Some(1.5) })
+            .collect(),
+        dof_locks: Vec::new(),
+        lock_frame: None,
+        start_pose: None,
+        parent: None,
+        principal: "alice".to_owned(),
+        principal_kind: PrincipalKind::Human,
+    }
+}
+
+const TRIANGLE: [([f64; 3], [f64; 3]); 3] =
+    [([0.0; 3], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [1.0, 1.0, 0.0]), ([0.0, 1.0, 0.0], [0.0; 3])];
+
+/// The start pose changes a locked result, so it is in the event and replays.
+#[test]
+fn locked_run_with_a_start_pose_replays() {
+    let (mut model, mut edges, mut reports) = (AlignmentModel::new(), EdgeIndex::new(), ResidualStore::new());
+    let tree = FrameTree::new();
+    let mut src = make_src(4);
+    let existing = BTreeSet::new();
+    let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+    let mut p = params(&TRIANGLE);
+    p.dof_locks = vec![Dof::Tz, Dof::Rx, Dof::Ry];
+    let plain = run_point_pairs(&mut model, &mut edges, &mut reports, &tree, &mut ids, &p).unwrap();
+    p.start_pose = Some(Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 0.0, 0.25]).unwrap());
+    let moved = run_point_pairs(&mut model, &mut edges, &mut reports, &tree, &mut ids, &p).unwrap();
+    assert_eq!(plain.alignment.transform().translation()[2], 0.0);
+    assert_eq!(moved.alignment.transform().translation()[2], 0.25);
+    assert!(moved.event.locks_digest.is_some());
+
+    let bytes = moved.event.to_canonical_bytes().unwrap();
+    let (mut m2, mut e2, mut r2) = (AlignmentModel::new(), EdgeIndex::new(), ResidualStore::new());
+    let again = replay_point_pairs(&mut m2, &mut e2, &mut r2, &tree, &bytes).unwrap();
+    assert_eq!(again.alignment.digest(), moved.alignment.digest());
+}
+
+/// A replay that gives another result is refused before anything is stored.
+#[test]
+fn a_divergent_replay_changes_nothing() {
+    let (mut model, mut edges, mut reports) = (AlignmentModel::new(), EdgeIndex::new(), ResidualStore::new());
+    let tree = FrameTree::new();
+    let mut src = make_src(2);
+    let existing = BTreeSet::new();
+    let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+    let run = run_point_pairs(&mut model, &mut edges, &mut reports, &tree, &mut ids, &params(&TRIANGLE)).unwrap();
+    let mut event = run.event.clone();
+    event.pairs[1].reference = [1.0, 1.25, 0.0];
+    let (mut m2, mut e2, mut r2) = (AlignmentModel::new(), EdgeIndex::new(), ResidualStore::new());
+    let bytes = event.to_canonical_bytes().unwrap();
+    let err = replay_point_pairs(&mut m2, &mut e2, &mut r2, &tree, &bytes).unwrap_err();
+    assert_eq!(err.to_string(), "bad_params{replay_divergent}");
+    assert!(m2.is_empty());
+    assert!(!e2.contains(&run.alignment.id()));
+}
+
+/// The largest accepted set gives an event that can be read back.
+#[test]
+fn an_event_of_the_largest_set_fits_the_read_limit() {
+    let mut p = params(&TRIANGLE);
+    let (mut model, mut edges, mut reports) = (AlignmentModel::new(), EdgeIndex::new(), ResidualStore::new());
+    let tree = FrameTree::new();
+    let mut src = make_src(2);
+    let existing = BTreeSet::new();
+    let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+    let small = run_point_pairs(&mut model, &mut edges, &mut reports, &tree, &mut ids, &p).unwrap().event;
+    p.pairs.resize(1000, p.pairs[2]);
+    let mut large = small.clone();
+    large.pairs = p.pairs;
+    let size = |e: &fid_align::RunPointPairsEvent| e.to_canonical_bytes().unwrap().len();
+    let per_pair = (size(&large) - size(&small)).div_ceil(997);
+    assert!(size(&small) + per_pair * fid_align::MAX_PAIRS <= fid_align::MAX_PAIRS_EVENT_BYTES, "{per_pair}");
+}
+
+/// Options that would have no effect, or an unclear one, are refused.
+#[test]
+fn lock_options_without_a_meaning_are_refused() {
+    let (mut model, mut edges, mut reports) = (AlignmentModel::new(), EdgeIndex::new(), ResidualStore::new());
+    let tree = FrameTree::new();
+    let mut src = make_src(4);
+    let existing = BTreeSet::new();
+    let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+    let mut named = params(&TRIANGLE);
+    named.lock_frame = Some("fixture".to_owned());
+    let mut posed = params(&TRIANGLE);
+    posed.start_pose = Some(Rigid::IDENTITY);
+    let mut child = named.clone();
+    child.dof_locks = vec![Dof::Rx];
+    child.parent = Some(Uuid::from_u128(7));
+    for p in [named, posed, child] {
+        let err = run_point_pairs(&mut model, &mut edges, &mut reports, &tree, &mut ids, &p).unwrap_err();
+        assert_eq!(err.code(), "bad_params");
+    }
     assert!(model.is_empty());
 }

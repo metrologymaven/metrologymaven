@@ -33,7 +33,8 @@ pub const MCP_RUN_POINT_PAIRS: &str = "align_run_point_pairs";
 pub const MAX_PAIRS: usize = 100_000;
 const MAX_CLI_ARGS: usize = 32;
 /// Largest serialised event accepted by [`RunPointPairsEvent::from_canonical_bytes`].
-pub const MAX_PAIRS_EVENT_BYTES: usize = 16 * 1024 * 1024;
+/// A pair takes at most 185 bytes, so [`MAX_PAIRS`] of them fit.
+pub const MAX_PAIRS_EVENT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EVENT_DEPTH: usize = 12;
 const LIFECYCLE_SINCE: &str = "2026-11-23";
 const REPORT_NS: Uuid =
@@ -52,7 +53,10 @@ pub struct PointPairInput {
 pub struct RunPointPairsParams {
     pub pairs: Vec<PointPairInput>,
     pub dof_locks: Vec<Dof>,
+    /// Frame the locks are expressed in (default: the frame the pose maps into). Only with
+    /// locks, and not together with `parent`, whose frame is not in the frame tree.
     pub lock_frame: Option<String>,
+    /// Pose the locks are relative to (default: identity). Only with locks.
     pub start_pose: Option<Rigid>,
     pub parent: Option<Uuid>,
     pub principal: String,
@@ -127,6 +131,9 @@ pub struct RunPointPairsEvent {
     pub pairs: Vec<PointPairInput>,
     pub dof_locks: Vec<Dof>,
     pub lock_frame: Option<String>,
+    /// Digest of the locks and the lock frame's transform; `None` without locks.
+    pub locks_digest: Option<Digest>,
+    pub start_pose: Option<Rigid>,
     pub alignment_digest: Digest,
     pub report_digest: Digest,
     pub weighted_rms_bits: u64,
@@ -154,12 +161,14 @@ impl RunPointPairsEvent {
             ("dof_locks", locks_arr),
             ("id", id_value(&self.id)),
             ("lock_frame", self.lock_frame.as_ref().map_or(CValue::Null, |s| CValue::Str(s.clone()))),
+            ("locks_digest", self.locks_digest.as_ref().map_or(CValue::Null, |d| CValue::Str(d.as_str().to_owned()))),
             ("max_len_m", CValue::Str(format!("0x{:016x}", self.max_len_bits))),
             ("pairs", pairs_arr),
             ("parent", self.parent.as_ref().map_or(CValue::Null, id_value)),
             ("principal", CValue::Str(self.principal.clone())),
             ("principal_kind", CValue::Str(self.principal_kind.as_str().to_owned())),
             ("report_digest", CValue::Str(self.report_digest.as_str().to_owned())),
+            ("start_pose", self.start_pose.as_ref().map_or(CValue::Null, pose_hex)),
             ("weighted_rms_m", CValue::Str(format!("0x{:016x}", self.weighted_rms_bits))),
         ])
     }
@@ -186,6 +195,11 @@ impl RunPointPairsEvent {
         let principal = req_str(o, "principal")?.to_owned();
         let principal_kind = PrincipalKind::parse(req_str(o, "principal_kind")?)?;
         let lock_frame = opt_str(o, "lock_frame")?.map(str::to_owned);
+        let locks_digest = match opt_str(o, "locks_digest")? {
+            None => None,
+            Some(d) => Some(Digest::parse(d).map_err(|_| RunPointPairsError::BadParams("bad locks_digest"))?),
+        };
+        let start_pose = parse_hex_pose(o.get("start_pose"))?;
         let alignment_digest = Digest::parse(req_str(o, "alignment_digest")?)
             .map_err(|_| RunPointPairsError::BadParams("bad alignment_digest"))?;
         let report_digest = Digest::parse(req_str(o, "report_digest")?)
@@ -223,6 +237,8 @@ impl RunPointPairsEvent {
             pairs,
             dof_locks,
             lock_frame,
+            locks_digest,
+            start_pose,
             alignment_digest,
             report_digest,
             weighted_rms_bits,
@@ -296,10 +312,13 @@ pub fn run_point_pairs(
 ) -> Result<RunPointPairsCommit, RunPointPairsError> {
     let prep = prepare(model, edges, tree, params)?;
     let id = ids.new_v7().map_err(|e| RunPointPairsError::Align(AlignError::Id(e)))?;
-    commit_prepared(model, edges, reports, id, params, prep)
+    let commit = build_commit(model, edges, id, params, prep)?;
+    apply_commit(model, edges, reports, &commit)?;
+    Ok(commit)
 }
 
-/// Replays a committed `RunPointPairsEvent` in exact mode (`AC-6`).
+/// Replays a committed `RunPointPairsEvent` in exact mode (`AC-6`). A result that differs from the
+/// recorded one is `replay_divergent` and changes nothing.
 pub fn replay_point_pairs(
     model: &mut AlignmentModel,
     edges: &mut EdgeIndex,
@@ -312,23 +331,24 @@ pub fn replay_point_pairs(
         pairs: recorded.pairs.clone(),
         dof_locks: recorded.dof_locks.clone(),
         lock_frame: recorded.lock_frame.clone(),
-        start_pose: None,
+        start_pose: recorded.start_pose,
         parent: recorded.parent,
         principal: recorded.principal.clone(),
         principal_kind: recorded.principal_kind,
     };
     let prep = prepare(model, edges, tree, &params)?;
-    let committed = commit_prepared(model, edges, reports, recorded.id, &params, prep)?;
-    let rebuilt = committed.event.to_canonical_bytes()?;
-    if rebuilt != raw_event || committed.alignment.digest() != recorded.alignment_digest {
+    let commit = build_commit(model, edges, recorded.id, &params, prep)?;
+    if commit.event.to_canonical_bytes()? != raw_event {
         return Err(RunPointPairsError::BadParams("replay_divergent"));
     }
-    Ok(committed)
+    apply_commit(model, edges, reports, &commit)?;
+    Ok(commit)
 }
 
 struct Prepared {
     provenance: Provenance,
     parent_ref: Option<ParentRef>,
+    locks_digest: Option<Digest>,
     solution: PairSolution,
 }
 
@@ -343,6 +363,12 @@ fn prepare(
     }
     if params.pairs.len() > MAX_PAIRS {
         return Err(RunPointPairsError::BadParams("too many pairs"));
+    }
+    if params.dof_locks.is_empty() && (params.lock_frame.is_some() || params.start_pose.is_some()) {
+        return Err(RunPointPairsError::BadParams("lock_frame and start_pose need dof_locks"));
+    }
+    if params.lock_frame.is_some() && params.parent.is_some() {
+        return Err(RunPointPairsError::BadParams("lock_frame cannot be combined with parent"));
     }
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
 
@@ -382,14 +408,16 @@ fn prepare(
     }
     let weight_slice = if any_weight { Some(weights.as_slice()) } else { None };
 
-    let solution = if params.dof_locks.is_empty() {
-        point_pairs_rigid(&measured, &reference, weight_slice, None)?
+    let (solution, locks_digest) = if params.dof_locks.is_empty() {
+        (point_pairs_rigid(&measured, &reference, weight_slice, None)?, None)
     } else {
         let mut bits = 0u8;
         for &d in &params.dof_locks {
             bits |= dof_bit(d);
         }
         let locks = DofLocks::from_bits(bits)?;
+        // Without a named frame the locks act in the frame the pose maps into, so the context's
+        // parent only matters for a named frame, which `parent` alignments exclude.
         let ctx = FrameContext { tree, parent: tree.world() };
         let lframe = match params.lock_frame.as_deref() {
             None => LockFrameRef::Parent,
@@ -398,16 +426,16 @@ fn prepare(
         let start = params.start_pose.unwrap_or(Rigid::IDENTITY);
         let wspec = WeightSpec { per_point: None, per_region: Vec::new() };
         let cs = validate_constraints(locks, lframe, &ctx, &start, &wspec, measured.len())?;
-        point_pairs_rigid(&measured, &reference, weight_slice, Some(&cs))?
+        (point_pairs_rigid(&measured, &reference, weight_slice, Some(&cs))?, Some(cs.locks_digest()))
     };
 
-    Ok(Prepared { provenance, parent_ref, solution })
+    Ok(Prepared { provenance, parent_ref, locks_digest, solution })
 }
 
-fn commit_prepared(
-    model: &mut AlignmentModel,
-    edges: &mut EdgeIndex,
-    reports: &mut ResidualStore,
+/// Builds everything the command commits, without changing any state.
+fn build_commit(
+    model: &AlignmentModel,
+    edges: &EdgeIndex,
     id: Uuid,
     params: &RunPointPairsParams,
     prep: Prepared,
@@ -417,7 +445,7 @@ fn commit_prepared(
     }
     let alg = AlgorithmId::parse(PAIRS_ALGORITHM_ID)
         .map_err(|_| RunPointPairsError::Align(AlignError::Internal("bad pairs algorithm id")))?;
-    let report_id = fid_uuid::uuid_v5(&REPORT_NS, format!("pairs-report:{id}").as_bytes());
+    let report_id = report_id_of(&id);
     let report_digest = prep.solution.report.digest();
     let report_ref = ElementRef { id: report_id, digest: report_digest };
 
@@ -439,10 +467,6 @@ fn commit_prepared(
         from.insert(p.id);
     }
     let set = EdgesSet::from_set(id, &from).map_err(RunPointPairsError::Edge)?;
-    edges.apply(std::slice::from_ref(&set)).map_err(RunPointPairsError::Edge)?;
-    reports.insert(report_id, prep.solution.report.clone())?;
-    model.insert_stored(alignment.clone())?;
-
     let event = RunPointPairsEvent {
         id,
         parent: params.parent,
@@ -451,12 +475,33 @@ fn commit_prepared(
         pairs: params.pairs.clone(),
         dof_locks: params.dof_locks.clone(),
         lock_frame: params.lock_frame.clone(),
+        locks_digest: prep.locks_digest,
+        start_pose: params.start_pose,
         alignment_digest: alignment.digest(),
         report_digest,
         weighted_rms_bits: prep.solution.weighted_rms_m.to_bits(),
         max_len_bits: prep.solution.max_len_m.to_bits(),
     };
+    if event.to_canonical_bytes()?.len() > MAX_PAIRS_EVENT_BYTES {
+        return Err(RunPointPairsError::BadParams("event too large"));
+    }
     Ok(RunPointPairsCommit { alignment, edges: set, event, solution: prep.solution })
+}
+
+fn apply_commit(
+    model: &mut AlignmentModel,
+    edges: &mut EdgeIndex,
+    reports: &mut ResidualStore,
+    commit: &RunPointPairsCommit,
+) -> Result<(), RunPointPairsError> {
+    edges.apply(std::slice::from_ref(&commit.edges)).map_err(RunPointPairsError::Edge)?;
+    reports.insert(report_id_of(&commit.alignment.id()), commit.solution.report.clone())?;
+    model.insert_stored(commit.alignment.clone())?;
+    Ok(())
+}
+
+fn report_id_of(id: &Uuid) -> Uuid {
+    fid_uuid::uuid_v5(&REPORT_NS, format!("pairs-report:{id}").as_bytes())
 }
 
 /// Runs MCP tool `align_run_point_pairs` on raw JSON parameters.
@@ -680,6 +725,24 @@ fn hex(v: f64) -> String {
 
 fn vec3_hex(v: [f64; 3]) -> CValue {
     CValue::Arr(vec![CValue::Str(hex(v[0])), CValue::Str(hex(v[1])), CValue::Str(hex(v[2]))])
+}
+
+fn pose_hex(p: &Rigid) -> CValue {
+    let r = p.r();
+    obj([("r", CValue::Arr(vec![vec3_hex(r[0]), vec3_hex(r[1]), vec3_hex(r[2])])), ("t", vec3_hex(p.t()))])
+}
+
+fn parse_hex_pose(v: Option<&CValue>) -> Result<Option<Rigid>, RunPointPairsError> {
+    const BAD: RunPointPairsError = RunPointPairsError::BadParams("bad start_pose");
+    let o = match v {
+        Some(CValue::Null) => return Ok(None),
+        Some(CValue::Obj(o)) => o,
+        _ => return Err(BAD),
+    };
+    let Some(CValue::Arr(rows)) = o.get("r") else { return Err(BAD) };
+    let [a, b, c] = rows.as_slice() else { return Err(BAD) };
+    let r = [parse_hex_vec3(Some(a))?, parse_hex_vec3(Some(b))?, parse_hex_vec3(Some(c))?];
+    Ok(Some(Rigid::new(r, parse_hex_vec3(o.get("t"))?).map_err(|_| BAD)?))
 }
 
 fn parse_hex_bits(s: &str) -> Result<u64, RunPointPairsError> {
