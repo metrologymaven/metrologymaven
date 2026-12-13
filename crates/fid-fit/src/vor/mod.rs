@@ -50,7 +50,8 @@ pub struct MzCircle {
     pub r_outer: f64,
     /// Mean radius `0.5 * (r_inner + r_outer)` (metres).
     pub r_mid: f64,
-    /// Minimum zone width `r_outer - r_inner` (metres).
+    /// Minimum zone width (metres). It is `r_outer - r_inner`, but computed from the points, because
+    /// the difference of two radii has no digit left when the centre is very far away.
     pub width: f64,
     /// Original point indices touching the inner boundary circle (sorted ascending).
     pub inner_contacts: Vec<usize>,
@@ -217,24 +218,26 @@ pub fn mz_circle2d_xy(points: &[[f64; 2]]) -> Result<MzCircle, FitError> {
     let best = best.ok_or(FitError::Collinear { n: points.len(), rank: 1, cond: f64::INFINITY })?;
 
     // Collect contacts across ALL original input points (sorted by original index).
-    let contact_tol = 1.0e-13 * best.r_max;
+    // The points lie within 2 of the origin. A radius can be far larger, and its rounding too.
+    let contact_tol = 1.0e-13 * f::total_min(best.r_max, 2.0).map_err(FitError::Num)?;
+    let center = [best.cx, best.cy];
     let mut inner_contacts = Vec::new();
     let mut outer_contacts = Vec::new();
     for (orig_i, &[x, y]) in points.iter().enumerate() {
         let qx = (x - prep.mean[0]) / prep.scale;
         let qy = (y - prep.mean[1]) / prep.scale;
         let d = f::hypot(qx - best.cx, qy - best.cy).map_err(FitError::Num)?;
-        if (d - best.r_min).abs() <= contact_tol {
+        if radius_difference([qx, qy], best.min_pt, center, d + best.r_min).abs() <= contact_tol {
             inner_contacts.push(orig_i);
         }
-        if (best.r_max - d).abs() <= contact_tol {
+        if radius_difference(best.max_pt, [qx, qy], center, best.r_max + d).abs() <= contact_tol {
             outer_contacts.push(orig_i);
         }
     }
 
     let r_inner = best.r_min * prep.scale;
     let r_outer = best.r_max * prep.scale;
-    let width = (best.r_max - best.r_min) * prep.scale;
+    let width = best.width * prep.scale;
     let r_mid = 0.5 * (r_inner + r_outer);
 
     Ok(MzCircle {
@@ -372,10 +375,24 @@ struct BestCandidate {
     width: f64,
     r_min: f64,
     r_max: f64,
+    /// A nearest and a farthest point.
+    min_pt: [f64; 2],
+    max_pt: [f64; 2],
     cx: f64,
     cy: f64,
     orig_cx: f64,
     orig_cy: f64,
+}
+
+/// `|p - c| - |q - c|` from the squares, which does not cancel however far away `c` is. `sum` is the
+/// sum of the two distances.
+fn radius_difference(p: [f64; 2], q: [f64; 2], c: [f64; 2], sum: f64) -> f64 {
+    if sum > 0.0 {
+        let squares = ((p[0] - q[0]) * (p[0] + q[0] - 2.0 * c[0])) + ((p[1] - q[1]) * (p[1] + q[1] - 2.0 * c[1]));
+        squares / sum
+    } else {
+        0.0
+    }
 }
 
 fn consider_candidate(
@@ -417,26 +434,17 @@ fn consider_candidate(
     }
     let r_max = f::hypot(max_pt[0] - c[0], max_pt[1] - c[1]).map_err(FitError::Num)?;
     let r_min = f::hypot(min_pt[0] - c[0], min_pt[1] - c[1]).map_err(FitError::Num)?;
-    let denom = r_max + r_min;
-    let width = if denom > 0.0 {
-        let diff_sq = ((max_pt[0] - min_pt[0]) * (max_pt[0] + min_pt[0] - 2.0 * c[0]))
-            + ((max_pt[1] - min_pt[1]) * (max_pt[1] + min_pt[1] - 2.0 * c[1]));
-        let w = diff_sq / denom;
-        if w < 0.0 {
-            0.0
-        } else {
-            w
-        }
-    } else {
-        0.0
-    };
+    let mut width = radius_difference(max_pt, min_pt, c, r_max + r_min);
+    if width < 0.0 {
+        width = 0.0;
+    }
     let orig_cx = mean[0] + c[0] * scale;
     let orig_cy = mean[1] + c[1] * scale;
     if !orig_cx.is_finite() || !orig_cy.is_finite() || !width.is_finite() {
         return Ok(());
     }
 
-    let cand = BestCandidate { width, r_min, r_max, cx: c[0], cy: c[1], orig_cx, orig_cy };
+    let cand = BestCandidate { width, r_min, r_max, min_pt, max_pt, cx: c[0], cy: c[1], orig_cx, orig_cy };
     let replace = match best {
         None => true,
         Some(cur) => compare_candidates(&cand, cur)? == Ordering::Less,

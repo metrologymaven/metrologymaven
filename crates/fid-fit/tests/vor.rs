@@ -447,3 +447,35 @@ fn nearest_and_farthest_voronoi_diagrams_and_spec_card() {
     assert_eq!(card.id, algorithm_id());
     assert!(check(&[algorithm_id()], &[card.id]).is_clean(), "card check must pass");
 }
+
+/// Two straight rows of four points, turned: no circle has a zone narrower than their distance, and
+/// many of the candidate centres are up to 1e17 away. There a difference of two radii reads 0.
+#[test]
+fn width_and_contacts_hold_for_a_far_centre() {
+    let mut far = 0;
+    for k in 0..400 {
+        let (sin, cos) = (f64::from(k) * 0.0137).sin_cos();
+        for h in [0.01, 0.1, 0.3] {
+            let row = |i: i32| (f64::from(i % 4) - 1.5, if i < 4 { 0.0 } else { h });
+            let turned = |(x, y): (f64, f64)| [x * cos - y * sin, x * sin + y * cos];
+            let p: Vec<[f64; 2]> = (0..8).map(|i| turned(row(i))).collect();
+            let m = mz_circle2d_xy(&p).unwrap();
+            assert!(m.width >= h * (1.0 - 1e-12), "{k} {h}: {:e} {:e}", m.width, m.r_outer);
+            // The distance from the centre less that of the origin, without a difference of radii.
+            let c = m.center;
+            let to_origin = (c[0] * c[0] + c[1] * c[1]).sqrt();
+            let d = p.iter().map(|q| {
+                let to_point = ((q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1])).sqrt();
+                (q[0] * (q[0] - 2.0 * c[0]) + q[1] * (q[1] - 2.0 * c[1])) / (to_point + to_origin)
+            });
+            let (lo, hi) = d.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+            assert!((m.width - (hi - lo)).abs() <= 1e-14, "{k} {h}: {:e} {:e}", m.width, hi - lo);
+            if m.r_outer > 1e10 {
+                far += 1;
+                assert_eq!((m.inner_contacts.len(), m.outer_contacts.len()), (4, 4), "{k} {h}");
+                assert!(m.inner_contacts.iter().all(|i| !m.outer_contacts.contains(i)), "{k} {h}");
+            }
+        }
+    }
+    assert!(far > 100, "{far} far centres: the test no longer covers them");
+}

@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-fit]
 built_pr: 470
-updated: 2026-11-22
+updated: 2026-12-13
 ---
 
 # KRN.MZ.VOR: Exact Voronoi-based minimum-zone 2D circle
@@ -71,6 +71,8 @@ A second, independent path for the minimum-zone 2D circle. The optimal centre li
 ## Open questions
 
 - **Revise for D-035 (accepted 2026-11-17):** move the predicate code into KRN.NUM.PRED and depend on it.
+- **Far centres.** The width and the contacts are computed from the points and the centre, not as differences of radii: for points almost in two straight rows the centre can be 1e17 sizes away, and until 2026-12-13 the width returned then was 0.
+- **No least circle.** For points in two straight rows the least width is only approached by ever larger circles. The result is then the best of the finite candidate centres, which can be a small circle with a wider zone. A caller that needs the infimum has to compare it with the narrowest strip, as `KRN.MZ.RND.CYL` does.
 - AC-2 (PTB TraCIM Chebyshev 2D circle sets in `rdl/tracim-cheb-v0`) awaits `UNC.RDL.FREEZE`; AC-1 (500-case brute-force oracle), AC-3 (determinism & permutation invariance), AC-4 (collinear & error paths), and AC-5 (2,000 points < 200 ms) are verified in `crates/fid-fit/tests/vor.rs`.
 
 ## Children
