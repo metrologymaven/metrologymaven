@@ -14,6 +14,8 @@ type Refusal = &'static str;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Part {
     Text(String),
+    /// A value or a decision, which is never broken between two characters.
+    Whole(String),
     PageNumber,
     PageCount,
 }
@@ -24,14 +26,36 @@ pub(super) enum Content {
     Table(Table),
 }
 
+/// What a cell of a table shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Shown {
+    pub text: String,
+    /// Not to be broken between two characters, only at a space: half a number would be another number.
+    pub whole: bool,
+}
+
+impl Shown {
+    fn name(text: &str) -> Shown {
+        Shown { text: text.to_owned(), whole: false }
+    }
+
+    fn whole(text: &str) -> Shown {
+        Shown { text: text.to_owned(), whole: true }
+    }
+}
+
 /// A table whose rows all have as many cells as it has titles.
 pub(super) struct Table {
-    pub titles: Vec<String>,
+    pub titles: Vec<Shown>,
     /// How many columns, from the first, stand in front of every group of columns.
     pub repeated: usize,
+    /// How many of them say what a row is about. A page that starts within a group of rows shows them again.
+    pub named: usize,
     /// Rows that stay on one page if they fit on one, each with its cells.
-    pub groups: Vec<Vec<Vec<String>>>,
+    pub groups: Vec<Vec<Vec<Shown>>>,
     pub notes: Vec<String>,
+    /// The keys of the columns that the template asks for and the report does not have.
+    pub absent: Vec<String>,
 }
 
 /// The signs of the labels, in the order in which they are first used.
@@ -106,7 +130,7 @@ fn text_block(payload: &Object, report: &str) -> Result<Content, Refusal> {
                 "resolved_report_digest" => Part::Text(report.to_owned()),
                 _ => Part::Text(text(o, "text")?.to_owned()),
             },
-            _ => Part::Text(cell(run, &mut notes)?),
+            _ => Part::Whole(cell(run, &mut notes)?.text),
         });
     }
     Ok(Content::Text { parts, heading: false, notes: notes.texts })
@@ -117,15 +141,43 @@ fn column_group(payload: &Object) -> Result<Table, Refusal> {
     let mut groups = Vec::new();
     for (i, column) in list(payload, "columns")?.iter().enumerate() {
         let column = object(column)?;
-        groups.push(vec![vec![(i + 1).to_string(), text(column, "kind")?.to_owned(), text(column, "id")?.to_owned()]]);
+        let number = Shown::whole(&(i + 1).to_string());
+        groups.push(vec![vec![number, Shown::name(text(column, "kind")?), Shown::name(text(column, "id")?)]]);
     }
-    let titles = ["Column", "Kind", "ID"].map(str::to_owned).into();
-    Ok(Table { titles, repeated: 1, groups, notes: vec![] })
+    let titles = ["Column", "Kind", "ID"].map(Shown::whole).into();
+    Ok(Table { titles, repeated: 1, named: 1, groups, notes: vec![], absent: vec![] })
 }
 
 /// The results of a stage, one below the other.
 const RESULTS: [(&str, &str); 4] =
     [("measured", "Measured"), ("deviation", "Deviation"), ("uncertainty", "Uncertainty"), ("decision", "Decision")];
+
+/// The columns of a template that a table by stage shows, with titles and an order of its own.
+const COLUMNS: [&str; 6] = ["char_id", "nominal", "measured", "deviation", "uncertainty", "decision"];
+
+/// The columns, as (key, title), that the report does not have. Only limits may be missing: a table that asks
+/// for anything else is not one of results by stage.
+fn absent(payload: &Object) -> Result<Vec<(&str, &str)>, Refusal> {
+    let mut absent = Vec::new();
+    if payload.contains_key("columns") {
+        for column in list(payload, "columns")? {
+            let column = object(column)?;
+            match text(column, "key")? {
+                "limits" => absent.push(("limits", text(column, "title")?)),
+                key if COLUMNS.contains(&key) => {}
+                _ => return Err("a column that the report does not have"),
+            }
+        }
+    }
+    Ok(absent)
+}
+
+/// Whether the name looks like no other one: spaces at its ends, two in a row and characters that the fonts
+/// may not have do not show.
+fn is_plain(name: &str) -> bool {
+    let plain = |c: char| matches!(c, '!'..='~' | '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{ff}');
+    name.split(' ').all(|word| !word.is_empty() && word.chars().all(plain))
+}
 
 /// A table with four rows for each characteristic and one column for each stage.
 fn by_stage(payload: &Object) -> Result<Table, Refusal> {
@@ -138,10 +190,11 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
         }
         *named.entry(text(row, "name")?).or_default() += 1;
     }
-    let mut titles: Vec<String> = ["Characteristic", "Nominal", "Result"].map(str::to_owned).into();
+    let absent = absent(payload)?;
+    let mut titles: Vec<Shown> = ["Characteristic", "Nominal", "Result"].map(Shown::name).into();
     for (i, stage) in stages.iter().enumerate() {
         let CValue::Str(id) = stage else { return Err("a stage that is no text") };
-        titles.push(format!("Stage {}\n{id}", i + 1));
+        titles.push(Shown::name(&format!("Stage {}\n{id}", i + 1)));
     }
     let mut notes = Notes::default();
     let mut groups = Vec::new();
@@ -151,19 +204,19 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
             return Err("a row with another number of stages");
         }
         let mut name = text(row, "name")?.to_owned();
-        if named.get(name.as_str()).is_some_and(|n| *n > 1) {
+        if !is_plain(&name) || named.get(name.as_str()).is_some_and(|n| *n > 1) {
             name = format!("{name}\n{}", text(row, "characteristic_id")?);
         }
         let nominal = match member(row, "nominal")? {
             CValue::Null => String::new(),
             v => value(v, &mut notes, None)?,
         };
-        let mut group: Vec<Vec<String>> = RESULTS
+        let mut group: Vec<Vec<Shown>> = RESULTS
             .iter()
             .enumerate()
             .map(|(i, (_, title))| {
-                let first = |s: &String| if i == 0 { s.clone() } else { String::new() };
-                vec![first(&name), first(&nominal), (*title).to_owned()]
+                let first = |s| if i == 0 { s } else { "" };
+                vec![Shown::name(first(&name)), Shown::whole(first(&nominal)), Shown::whole(title)]
             })
             .collect();
         for (of_stage, stage) in cells.iter().zip(stages) {
@@ -173,12 +226,15 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
             }
             let results = stage_results(of_stage, &mut notes)?;
             for (row, shown) in group.iter_mut().zip(results) {
-                row.push(shown);
+                row.push(Shown::whole(&shown));
             }
         }
         groups.push(group);
     }
-    Ok(Table { titles, repeated: 3, groups, notes: notes.texts })
+    let mut notes = notes.texts;
+    notes.extend(absent.iter().map(|(_, title)| format!("This report does not have the column \"{title}\".")));
+    let absent = absent.iter().map(|(key, _)| (*key).to_owned()).collect();
+    Ok(Table { titles, repeated: 3, named: 2, groups, notes, absent })
 }
 
 fn stage_results(of_stage: &Object, notes: &mut Notes) -> Result<[String; 4], Refusal> {
@@ -194,7 +250,7 @@ fn stage_results(of_stage: &Object, notes: &mut Notes) -> Result<[String; 4], Re
     for (shown, (key, _)) in shown.iter_mut().zip(RESULTS) {
         *shown = match (key, member(of_stage, key)?) {
             (_, CValue::Null) => String::new(),
-            ("uncertainty", v) => cell(v, notes)?,
+            ("uncertainty", v) => cell(v, notes)?.text,
             ("decision", v) => outcome(v, notes)?,
             (_, v) => value(v, notes, None)?,
         };
@@ -207,7 +263,7 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
     let mut titles = Vec::new();
     for title in list(payload, "header")? {
         let CValue::Str(title) = title else { return Err("a title that is no text") };
-        titles.push(title.clone());
+        titles.push(Shown::name(title));
     }
     let mut notes = Notes::default();
     let mut groups = Vec::new();
@@ -218,19 +274,21 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
         }
         groups.push(vec![cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?]);
     }
-    Ok(Table { titles, repeated: 1, groups, notes: notes.texts })
+    Ok(Table { titles, repeated: 1, named: 1, groups, notes: notes.texts, absent: vec![] })
 }
 
 /// A cell with its `kind`.
-fn cell(v: &CValue, notes: &mut Notes) -> Result<String, Refusal> {
+fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
     let o = object(v)?;
-    match text(o, "kind")? {
-        "text" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => Ok(text(o, "text")?.to_owned()),
-        "value" => value(member(o, "value")?, notes, None),
-        "outcome" => outcome(member(o, "outcome")?, notes),
-        "uncertainty" => value(member(o, "value")?, notes, Some(text(o, "class")?)),
-        _ => Err("unknown kind of cell"),
-    }
+    let whole = match text(o, "kind")? {
+        "text" => return Ok(Shown::name(text(o, "text")?)),
+        "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => text(o, "text")?.to_owned(),
+        "value" => value(member(o, "value")?, notes, None)?,
+        "outcome" => outcome(member(o, "outcome")?, notes)?,
+        "uncertainty" => value(member(o, "value")?, notes, Some(text(o, "class")?))?,
+        _ => return Err("unknown kind of cell"),
+    };
+    Ok(Shown::whole(&whole))
 }
 
 /// The digits as the formatter wrote them, with their unit, markers and the sign of their labels.

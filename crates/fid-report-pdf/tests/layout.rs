@@ -26,16 +26,14 @@ fn lay(report: &str) -> Layout {
 fn report(pages: &[&[String]]) -> String {
     let page = |(i, blocks): (usize, &&[String])| format!(r#"{{"id":"page-{i}","blocks":[{}]}}"#, blocks.join(","));
     let pages: Vec<String> = pages.iter().enumerate().map(page).collect();
-    format!(r#"{{"schema":"resolved_report@1","digest":"sha256:d1","pages":[{}]}}"#, pages.join(","))
+    format!(
+        r#"{{"schema":"resolved_report@1","schema_version":"1","digest":"sha256:d1","pages":[{}]}}"#,
+        pages.join(",")
+    )
 }
 
 fn block(id: &str, kind: &str, payload: &str) -> String {
     format!(r#"{{"id":"{id}","kind":"{kind}","frame":null,"payload":{payload}}}"#)
-}
-
-fn framed(id: &str, [x, y, width, height]: [i64; 4], text: &str) -> String {
-    let frame = format!(r#"{{"x":"{x}","y":"{y}","width":"{width}","height":"{height}"}}"#);
-    words(id, text).replace(r#""frame":null"#, &format!(r#""frame":{frame}"#))
 }
 
 /// A text block.
@@ -84,9 +82,9 @@ fn sound(layout: &Layout, setup: &PageSetup) {
         let mut taken: Vec<Rect> = Vec::new();
         for b in &page.boxes {
             let r = b.rect;
-            assert!(b.clip || (r.x >= setup.left * 10 && r.y >= setup.top * 10), "{r:?}");
-            assert!(b.clip || (r.x + r.width <= right && r.y + r.height <= bottom), "{r:?}");
-            for item in b.items.iter().filter(|_| !b.clip) {
+            assert!(r.x >= setup.left * 10 && r.y >= setup.top * 10, "{r:?}");
+            assert!(r.x + r.width <= right && r.y + r.height <= bottom, "{r:?}");
+            for item in &b.items {
                 let of_item = match item {
                     Item::Rule(rule) => *rule,
                     Item::Line { x, y, runs } => {
@@ -339,32 +337,6 @@ fn what_belongs_together_is_not_torn_apart() {
     }
 }
 
-/// AC-5: a block with a frame is at its frame, counted from the corner of the body, on the first page.
-#[test]
-fn ac5_a_frame_is_placed_exactly() {
-    let blocks = [
-        words("flow", &"x\\n".repeat(80)),
-        framed("f", [1_234, 567, 5_000, 1_000], "in its frame"),
-        framed("g", [-500, 0, 2_000, 479], "hidden"),
-        framed("h", [0, 0, 2_000, 480], "seen"),
-    ];
-    let layout = laid(&report(&[&blocks]), &Setup::default()).unwrap();
-    assert_eq!(layout.pages.len(), 2);
-    let frames: Vec<_> = layout.pages[0].boxes[1..].iter().map(|b| (b.block.as_str(), b.clip, b.rect)).collect();
-    let rect = |x, y, width, height| Rect { x, y, width, height };
-    let expected = [
-        ("f", true, rect(32_340, 25_670, 50_000, 10_000)),
-        ("g", true, rect(15_000, 20_000, 20_000, 4_790)),
-        ("h", true, rect(20_000, 20_000, 20_000, 4_800)),
-    ];
-    assert_eq!(frames, expected);
-    // The flow takes no notice of the frames.
-    assert_eq!(layout.pages[0].boxes[0].rect.y, BODY.y);
-    assert_eq!(texts(&layout.pages[0]).iter().find(|t| t.2 == "in its frame").unwrap().0, 32_340);
-    let bytes = String::from_utf8(layout.to_canonical_bytes().unwrap()).unwrap();
-    assert!(bytes.ends_with(r#""schema":"page_layout@1","warnings":[{"code":"report.block_overflow","detail":"g"}]}"#));
-}
-
 /// A value has its unit and its markers next to it, and each set of labels has a sign of its own.
 #[test]
 fn values_have_their_units_markers_and_signs() {
@@ -487,8 +459,10 @@ fn refusals_name_the_block() {
         of(block("n", "text", number)),
         "report.unsupported_block{n}: a page number outside of a header or footer"
     );
-    let in_frame = framed("h", [0, 0, 1_000, 1_000], "x").replace(r#""kind":"text""#, r#""kind":"header""#);
-    assert!(of(in_frame).starts_with("report.unsupported_block{h}: a header or footer in a frame"));
+    let in_frame = words("f", "x").replace(r#""frame":null"#, r#""frame":{"x":"0"}"#);
+    assert_eq!(of(in_frame), "report.unsupported_block{f}: a designer frame is not supported yet");
+    let long = words("l", &"x".repeat(1024 * 1024 + 1));
+    assert_eq!(of(long), "report.unsupported_block{l}: text longer than MAX_TEXT_BYTES");
     assert!(of(table("t", &["A", "B"], &[vec!["1".into()]])).starts_with("report.unsupported_block{t}: a row with"));
     let tall = table("t", &[&"a ".repeat(40_000)], &[]);
     assert_eq!(of(tall), "report.unsupported_block{t}: a header higher than the page");
@@ -500,12 +474,10 @@ fn refusals_name_the_block() {
             Err(e) => assert!(lines > 65 && matches!(e, LayoutError::UnsupportedBlock { .. }), "{lines} {e}"),
         }
     }
-    for frame in [[0, 0, 0, 100], [0, 0, 100, 200_001], [-200_001, 0, 100, 100]] {
-        assert!(of(framed("f", frame, "x")).starts_with("report.resolved_invalid{a frame"), "{frame:?}");
-    }
-
     assert_eq!(code(&report(&[]), &default), "report.resolved_invalid{no pages}");
     assert_eq!(code(&report(&[&[]]).replace("report@1", "report@2"), &default), "report.resolved_invalid{schema}");
+    let other = report(&[&[]]).replace(r#""schema_version":"1""#, r#""schema_version":"2""#);
+    assert_eq!(code(&other, &default), "report.resolved_invalid{schema_version}");
     let page = |change: fn(&mut PageSetup)| {
         let mut setup = Setup::default();
         change(&mut setup.default);
@@ -528,5 +500,237 @@ fn refusals_name_the_block() {
 fn a_missing_character_is_reported_once() {
     let layout = lay(&report(&[&[words("a", "\u{4e2d} \u{4e2d}"), words("b", "\u{4e2d}")]]));
     let codes: Vec<_> = layout.warnings.iter().map(|w| format!("{} {w:?}", w.code())).collect();
-    assert_eq!(codes, ["report.glyph_missing GlyphMissing { code_point: 20013 }"]);
+    assert_eq!(codes, ["report.glyph_missing GlyphMissing { block: \"a\", code_point: 20013 }"]);
+    let bytes = String::from_utf8(layout.to_canonical_bytes().unwrap()).unwrap();
+    let warning = r#""warnings":[{"block":"a","code":"report.glyph_missing","detail":"U+4E2D"}]}"#;
+    assert!(bytes.ends_with(warning), "{bytes}");
+}
+
+/// A table by stage: for each characteristic its name and, for each stage, the measured digits.
+fn by_stage(stages: usize, names: &[&str], digits: impl Fn(usize, usize) -> String, more: &str) -> String {
+    let null = r#""deviation":null,"uncertainty":null"#;
+    let outcome = r#""decision":{"labels":["provisional"],"rule":null,"text":"nonconforms"}"#;
+    let row = |(i, name): (usize, &&str)| {
+        let cell = |s: usize| {
+            let measured = value(&digits(i, s), "mm", &[], &["claimed"]);
+            format!(r#"{{"stage_id":"s{s}","measured":{measured},{null},{outcome}}}"#)
+        };
+        let cells: Vec<String> = (0..stages).map(cell).collect();
+        let nominal = value("12.000", "mm", &[], &[]);
+        let cells = cells.join(",");
+        format!(r#"{{"name":"{name}","characteristic_id":"id{i}","nominal":{nominal},"cells":[{cells}]}}"#)
+    };
+    let rows: Vec<String> = names.iter().enumerate().map(row).collect();
+    let ids: Vec<String> = (0..stages).map(|s| format!("\"s{s}\"")).collect();
+    let (ids, rows) = (ids.join(","), rows.join(","));
+    format!(r#"{{"schema":"resolved_table@1",{more}"stages":[{ids}],"rows":[{rows}]}}"#)
+}
+
+/// REQ-007: a value keeps its digits on one line, however long the names next to it are and however narrow
+/// the page is, or the table is refused. Nothing touches or leaves the page.
+#[test]
+fn digits_are_never_torn_apart() {
+    let (mut shown_, mut refused) = (0, 0);
+    for length in [1, 30, 120, 200, 300, 1_000, 5_000] {
+        let name = "N".repeat(length);
+        let table = by_stage(2, &[&name, "Pin"], |i, s| format!("-12.34{i}{s}"), "");
+        let report = report(&[&[block("t", "table", &table)]]);
+        for width in [7_000, 8_000, 10_000, 14_000, 21_000] {
+            let mut setup = Setup::default();
+            setup.default.width = width;
+            match laid(&report, &setup) {
+                Ok(layout) => {
+                    sound(&layout, &setup.default);
+                    let texts: Vec<String> = layout.pages.iter().flat_map(shown).collect();
+                    for digits in ["-12.3400", "-12.3401", "-12.3410", "-12.3411"] {
+                        let lines = texts.iter().filter(|t| t.split(' ').next() == Some(digits));
+                        assert_eq!(lines.count(), 1, "{length} {width} {digits}");
+                    }
+                    assert_eq!(texts.iter().filter(|t| t.starts_with("nonconforms")).count(), 4);
+                    shown_ += 1;
+                }
+                Err(e) => {
+                    assert!(width < 10_000, "{length} {width}");
+                    assert_eq!(e.to_string(), "report.unsupported_block{t}: columns that are too wide for the page");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    assert!(shown_ >= 21 && refused > 0, "{shown_} {refused}");
+
+    // In a text a value goes to the next line as a whole, also after a word that it touches.
+    let long = format!("-1.{}", "5".repeat(80));
+    let run = |v: &str| format!(r#"{{"kind":"value","value":{}}}"#, value(v, "mm", &[], &[]));
+    let literal = format!(r#"{{"kind":"literal","text":"{}"}}"#, "x".repeat(60));
+    let text = |runs: &str| block("b", "text", &format!(r#"{{"schema":"resolved_text@1","runs":[{runs}]}}"#));
+    let texts = shown(&lay(&report(&[&[text(&format!("{literal},{}", run(&long)))]])).pages[0]);
+    assert_eq!(texts, ["x".repeat(60), format!("{long} mm")]);
+    let e = laid(&report(&[&[text(&run(&"5".repeat(400)))]]), &Setup::default()).unwrap_err();
+    assert_eq!(e.to_string(), "report.unsupported_block{b}: a value wider than its line");
+}
+
+/// REQ-003: a page that starts within the rows of a characteristic says again which one it is.
+#[test]
+fn every_result_has_its_characteristic_on_the_same_page() {
+    let mut torn = 0;
+    let tall = vec!["tall"; 66].join("\\n");
+    for names in [["Bore", "Pin"], [tall.as_str(), "Pin"]] {
+        let report = report(&[&[block("t", "table", &by_stage(1, &names, |i, _| format!("{i}.5"), ""))]]);
+        for height in (6_300..9_000).step_by(50).chain([29_700]) {
+            let mut setup = Setup::default();
+            setup.default.height = height;
+            let layout = laid(&report, &setup).unwrap();
+            sound(&layout, &setup.default);
+            for page in &layout.pages {
+                let texts = texts(page);
+                let first = texts.iter().find(|t| t.0 > 21_000 && RESULTS.contains(&t.2.as_str()));
+                if let Some((_, y, result)) = first {
+                    // On the line of the first result of the page, or the long name ends above it.
+                    let beside = |t: &&(i64, i64, String)| t.1 == *y || t.1 < *y && names[0] != "Bore";
+                    let name = texts.iter().filter(beside).find(|t| ["Bore", "Pin", "tall", "id0"].contains(&&*t.2));
+                    assert!(name.is_some_and(|n| n.0 == 21_000), "{height}");
+                    assert!(texts.iter().filter(beside).any(|t| t.2 == "12.000 mm"), "{height}");
+                    torn += i32::from(result != "Measured");
+                }
+            }
+            let shown: Vec<String> = layout.pages.iter().flat_map(shown).collect();
+            assert_eq!(shown.iter().filter(|t| t.starts_with("nonconforms")).count(), 2);
+            assert!(names[0] == "Bore" || shown.iter().filter(|t| *t == "tall").count() >= 66);
+        }
+    }
+    assert!(torn > 10, "{torn}");
+}
+
+const RESULTS: [&str; 4] = ["Measured", "Deviation", "Uncertainty", "Decision"];
+
+/// REQ-004: a table by stage whose stages do not fit repeats the name, the nominal and the name of the
+/// result in front of each group of stages.
+#[test]
+fn every_group_of_stages_names_its_rows() {
+    let layout = lay(&report(&[&[block("t", "table", &by_stage(9, &["Bore", "Pin"], |i, s| format!("{i}.{s}"), ""))]]));
+    let texts: Vec<(i64, i64, String)> = layout.pages.iter().flat_map(texts).collect();
+    let groups = texts.iter().filter(|t| t.2 == "Result").count();
+    assert!(groups > 1);
+    for (text, times) in [("Bore", 1), ("12.000 mm", 2), ("Measured", 2), ("Decision", 2)] {
+        assert_eq!(texts.iter().filter(|t| t.2 == text).count(), times * groups, "{text}");
+    }
+    for stage in 0..9 {
+        // The column of each value is under the title of its stage.
+        let title = texts.iter().position(|t| t.2 == format!("Stage {}", stage + 1)).unwrap();
+        for digits in [format!("0.{stage} mm [a]"), format!("1.{stage} mm [a]")] {
+            let of_value = texts[title..].iter().find(|t| t.2 == digits).unwrap();
+            assert_eq!(of_value.0, texts[title].0, "{digits}");
+        }
+    }
+}
+
+/// Names that look the same, or like nothing, have their ID with them.
+#[test]
+fn names_that_look_the_same_have_their_id() {
+    let ids = |names: &[&str]| {
+        let layout = lay(&report(&[&[block("t", "table", &by_stage(1, names, |_, _| "1".into(), ""))]]));
+        let texts: Vec<String> = layout.pages.iter().flat_map(shown).collect();
+        (0..names.len()).map(|i| texts.iter().any(|t| *t == format!("id{i}"))).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&["A", "B 2", "\u{d8}12 \u{b1}0.1", "A", "Pin"]), [true, false, false, true, false]);
+    for name in ["", " ", "A ", " A", "A  B", "A\u{a0}", "A\u{200b}", "\u{4e2d}", "\u{391}", "A\u{ad}B", "A\\nB"] {
+        let shown = ids(&["A", name]);
+        assert_eq!(shown, [false, true], "{name:?}");
+    }
+    // The fonts have every character of a name that has no ID.
+    let plain: String = ('!'..='~').chain('\u{a1}'..='\u{ac}').chain('\u{ae}'..='\u{ff}').collect();
+    assert_eq!(lay(&report(&[&[words("w", &plain.replace('\\', "\\\\").replace('"', "\\\""))]])).warnings, []);
+}
+
+/// A column of the template that the report does not have is named, or the table is refused.
+#[test]
+fn columns_that_are_not_there_are_named() {
+    let of = |keys: &[&str]| {
+        let columns: Vec<String> = keys.iter().map(|k| format!(r#"{{"key":"{k}","title":"T {k}"}}"#)).collect();
+        let more = format!(r#""columns":[{}],"#, columns.join(","));
+        let table = by_stage(1, &["Bore"], |_, _| "1".into(), &more);
+        laid(&report(&[&[block("t", "table", &table)]]), &Setup::default())
+    };
+    let layout = of(&["char_id", "nominal", "limits", "measured", "deviation", "uncertainty", "decision"]).unwrap();
+    sound(&layout, &PageSetup::default());
+    let note = r#"This report does not have the column "T limits"."#;
+    assert_eq!(shown(&layout.pages[0]).last().unwrap(), note);
+    let warnings: Vec<_> = layout.warnings.iter().map(|w| format!("{} {w:?}", w.code())).collect();
+    assert_eq!(warnings, [r#"report.column_absent ColumnAbsent { block: "t", column: "limits" }"#]);
+    let e = of(&["outcome", "count"]).unwrap_err();
+    assert_eq!(e.to_string(), "report.unsupported_block{t}: a column that the report does not have");
+    assert_eq!(of(&["char_id", "measured"]).unwrap().warnings, []);
+}
+
+/// Tables with notes, groups of columns and a heading, at many places of the page: nothing is below the
+/// margin, and no heading stands alone.
+#[test]
+fn a_table_can_start_anywhere() {
+    let heading = block("h", "text", r#"{"schema":"resolved_text@1","key":"a.heading","text":"Heading"}"#);
+    let titles: Vec<String> = (0..12).map(|i| format!("T{i}")).collect();
+    let cell = |label: &str| format!(r#"{{"kind":"value","value":{}}}"#, value("1234567.125", "mm", &[], &[label]));
+    for (rows, labels) in [(5, 1), (3, 8), (2, 18)] {
+        let row = |r: i32| {
+            let cells: Vec<String> = (0..12).map(|c| cell(&format!("label {}", (r * 12 + c) % labels))).collect();
+            format!("[{}]", cells.join(","))
+        };
+        let rows: Vec<String> = (0..rows).map(row).collect();
+        let (titles, rows) = (format!("\"{}\"", titles.join("\",\"")), rows.join(","));
+        let payload = format!(r#"{{"schema":"resolved_table@1","header":[{titles}],"rows":[{rows}]}}"#);
+        for lines in 1..54 {
+            let before = words("w", &vec!["x"; lines].join("\\n"));
+            let blocks = [before, heading.clone(), heading.clone(), block("t", "table", &payload)];
+            for page in &lay(&report(&[&blocks])).pages {
+                let texts = shown(page);
+                let headings = texts.iter().filter(|t| *t == "Heading").count();
+                assert!(headings == 0 || headings == 2 && texts.iter().any(|t| t.starts_with("1234567")), "{lines}");
+            }
+        }
+    }
+}
+
+/// Each kind of uncertainty is shown, and what is unknown is refused.
+#[test]
+fn every_kind_of_cell_is_shown_or_refused() {
+    let of = |uncertainty: &str| {
+        let cells = format!(
+            r#"{{"stage_id":"s","measured":{},"deviation":null,"uncertainty":{uncertainty},"decision":null}}"#,
+            value("1", "mm", &[], &[])
+        );
+        let row = format!(r#"{{"name":"A","characteristic_id":"id","nominal":null,"cells":[{cells}]}}"#);
+        let table = format!(r#"{{"schema":"resolved_table@1","stages":["s"],"rows":[{row}]}}"#);
+        laid(&report(&[&[block("t", "table", &table)]]), &Setup::default()).map(|l| shown(&l.pages[0]))
+    };
+    let shown_with = |kind: &str, text: &str| of(&format!(r#"{{"kind":"{kind}","text":"{text}"}}"#)).unwrap();
+    assert!(shown_with("uncertainty_not_evaluated", "not evaluated").contains(&"not evaluated".to_owned()));
+    assert!(shown_with("uncertainty_class", "UEC-3").contains(&"UEC-3".to_owned()));
+    for unknown in [r#"{"kind":"new","text":"x"}"#, r#"{"text":"x"}"#, r#""x""#, r#"{"kind":"uncertainty"}"#] {
+        assert!(matches!(of(unknown), Err(LayoutError::UnsupportedBlock { .. })), "{unknown}");
+    }
+    let refused = |payload: &str| match laid(&report(&[&[block("t", "table", payload)]]), &Setup::default()) {
+        Err(LayoutError::UnsupportedBlock { reason, .. }) => reason,
+        other => panic!("{other:?}"),
+    };
+    let item = r#"{"schema":"resolved_table@1","stages":[],"rows":[{"item_kind":"run","name":"A"}]}"#;
+    assert_eq!(refused(item), "rows of stages, runs or elements are not supported");
+    assert_eq!(refused("{}"), "a table without a repeated row is not supported");
+    assert_eq!(refused(r#"{"schema":"resolved_table@2"}"#), "no layout for this kind");
+}
+
+/// The labels of a value in a footer are explained in it.
+#[test]
+fn a_footer_has_its_notes() {
+    let run = format!(r#"{{"kind":"value","value":{}}}"#, value("1", "mm", &[], &["claimed"]));
+    let payload = format!(r#"{{"schema":"resolved_text@1","runs":[{run}]}}"#);
+    let layout = lay(&report(&[&[block("f", "footer", &payload), words("w", "x")]]));
+    assert_eq!(shown(&layout.pages[0]), ["x", "1 mm [a]", "[a] claimed"]);
+}
+
+/// Many spaces take pages like other characters, so a report of nothing else has an end.
+#[test]
+fn spaces_have_an_end() {
+    let name = format!("A{}B", " ".repeat(20_000));
+    let layout = lay(&report(&[&[block("t", "table", &by_stage(1, &[&name], |_, _| "1".into(), ""))]]));
+    assert!((2..40).contains(&layout.pages.len()), "{}", layout.pages.len());
 }

@@ -1,8 +1,9 @@
 //! Breaks texts into lines (greedy, at [`break_opportunities`]).
 
 use super::LayoutError;
-use crate::text::{break_opportunities, DefaultStyle, FontId, FontSet, ShapedRun, TextWarning};
-use std::collections::BTreeSet;
+use crate::text::{break_opportunities, DefaultStyle, FontId, FontSet, Shaped, ShapedRun, TextError, TextWarning};
+use std::collections::BTreeMap;
+use std::ops::Range;
 
 /// A font, its size and the distance between two lines, in micrometres.
 #[derive(Debug, Clone, Copy)]
@@ -20,10 +21,17 @@ impl Style {
     }
 }
 
+/// Most bytes of text that are set for one report. One of 5,000 full pages needs less.
+const MAX_WORK: usize = 100_000_000;
+
 /// The fonts, and the characters that none of them has.
 pub(super) struct Shaper<'a> {
-    pub fonts: &'a FontSet,
-    pub missing: BTreeSet<u32>,
+    fonts: &'a FontSet,
+    /// Each with the block in which it is first used.
+    pub missing: BTreeMap<u32, String>,
+    /// The block whose texts are set now.
+    pub block: String,
+    work: usize,
 }
 
 /// The widths a text needs, in micrometres.
@@ -35,38 +43,71 @@ pub(super) struct Needs {
     pub line: i64,
 }
 
-/// A line of the text as it was written: its characters, where they start, how wide they are and whether
-/// the line may be broken before them.
-struct Chars {
-    chars: Vec<(usize, char, i64, bool)>,
+/// A line of the text as it was written.
+type Chars = Vec<Char>;
+
+struct Char {
+    at: usize,
+    c: char,
+    advance: i64,
+    /// Whether a line may end before it.
+    broken: bool,
+    /// Whether it belongs to the same value as the character before it.
+    glued: bool,
 }
 
 impl<'a> Shaper<'a> {
     pub fn new(fonts: &'a FontSet) -> Shaper<'a> {
-        Shaper { fonts, missing: BTreeSet::new() }
+        Shaper { fonts, missing: BTreeMap::new(), block: String::new(), work: 0 }
+    }
+
+    pub fn refused(&self, reason: &'static str) -> LayoutError {
+        LayoutError::UnsupportedBlock { block: self.block.clone(), reason }
+    }
+
+    /// Sets a text. All texts go through here, so the work for a hostile report has an end.
+    fn shape(&mut self, text: &str, style: &Style) -> Result<Shaped, LayoutError> {
+        self.work = self.work.saturating_add(text.len());
+        if self.work > MAX_WORK {
+            return Err(self.refused("more text than a report may have"));
+        }
+        self.fonts.shape(self.font(style)?, text, style.size).map_err(|e| match e {
+            TextError::Limit { what } => self.refused(what),
+            e => e.into(),
+        })
     }
 
     fn font(&self, style: &Style) -> Result<&'a FontId, LayoutError> {
         self.fonts.default_style(style.font).ok_or(LayoutError::Invalid { field: "fonts", reason: "no default font" })
     }
 
-    fn chars(&self, text: &str, style: &Style) -> Result<Chars, LayoutError> {
-        let shaped = self.fonts.shape(self.font(style)?, text, style.size)?;
+    /// The characters of `text`, which starts at `offset` of the text in which the `whole` ranges are.
+    fn chars(
+        &mut self,
+        text: &str,
+        offset: usize,
+        whole: &[Range<usize>],
+        style: &Style,
+    ) -> Result<Chars, LayoutError> {
+        let shaped = self.shape(text, style)?;
         let breaks = break_opportunities(text)?;
         let mut breaks = breaks.iter().peekable();
         let glyphs = shaped.runs.iter().flat_map(|r| &r.glyphs);
+        let mut whole = whole.iter().peekable();
         let chars = text.char_indices().zip(glyphs).map(|((at, c), g)| {
             let broken = breaks.next_if(|b| **b == at).is_some();
-            (at, c, g.advance_um, broken)
+            while whole.next_if(|w| w.end <= offset + at).is_some() {}
+            let glued = whole.peek().is_some_and(|w| w.start < offset + at);
+            Char { at, c, advance: g.advance_um, broken, glued }
         });
-        Ok(Chars { chars: chars.collect() })
+        Ok(chars.collect())
     }
 
-    pub fn needs(&self, text: &str, style: &Style) -> Result<Needs, LayoutError> {
+    pub fn needs(&mut self, text: &str, style: &Style) -> Result<Needs, LayoutError> {
         let mut needs = Needs::default();
-        for written in written_lines(text) {
+        for (_, written) in written_lines(text) {
             let (mut part, mut line) = (0, 0);
-            for (_, c, advance, broken) in self.chars(written, style)?.chars {
+            for Char { c, advance, broken, .. } in self.chars(written, 0, &[], style)? {
                 if broken {
                     part = 0;
                 }
@@ -82,21 +123,29 @@ impl<'a> Shaper<'a> {
     }
 
     /// The lines of `text` in a column of this width. A part that is wider is broken between characters, so
-    /// nothing is lost but the spaces at which a line is broken.
-    pub fn wrap(&mut self, text: &str, style: &Style, width: i64) -> Result<Vec<Vec<ShapedRun>>, LayoutError> {
+    /// nothing is lost but the spaces at which a line is broken. The `whole` ranges, in order, are not broken
+    /// there: if one is too wide, the block is refused.
+    pub fn wrap(
+        &mut self,
+        text: &str,
+        whole: &[Range<usize>],
+        style: &Style,
+        width: i64,
+    ) -> Result<Vec<Vec<ShapedRun>>, LayoutError> {
         let mut lines = Vec::new();
-        for written in written_lines(text) {
-            let Chars { chars } = self.chars(written, style)?;
+        for (offset, written) in written_lines(text) {
+            let chars = self.chars(written, offset, whole, style)?;
             let mut start = 0;
             loop {
-                let end = line_end(&chars, start, width);
-                let offset = |i: usize| chars.get(i).map_or(written.len(), |c| c.0);
-                let shown = written.get(offset(start)..offset(end)).unwrap_or_default().trim_end_matches(is_space);
-                let shaped = self.fonts.shape(self.font(style)?, shown, style.size)?;
-                self.missing.extend(shaped.warnings.iter().filter_map(|w| match w {
-                    TextWarning::GlyphMissing { code_point, .. } => Some(*code_point),
-                    TextWarning::GlyphShared { .. } => None,
-                }));
+                let end = line_end(&chars, start, width).ok_or_else(|| self.refused("a value wider than its line"))?;
+                let at = |i: usize| chars.get(i).map_or(written.len(), |c| c.at);
+                let shown = written.get(at(start)..at(end)).unwrap_or_default().trim_end_matches(is_space);
+                let shaped = self.shape(shown, style)?;
+                for warning in &shaped.warnings {
+                    if let TextWarning::GlyphMissing { code_point, .. } = warning {
+                        self.missing.entry(*code_point).or_insert_with(|| self.block.clone());
+                    }
+                }
                 lines.push(shaped.runs);
                 start = end;
                 if start >= chars.len() {
@@ -112,21 +161,29 @@ fn is_space(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
-fn written_lines(text: &str) -> impl Iterator<Item = &str> {
-    text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line))
+/// The lines as they were written, each with where it starts.
+fn written_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut next = 0;
+    text.split('\n').map(move |line| {
+        let start = next;
+        next += line.len() + 1;
+        (start, line.strip_suffix('\r').unwrap_or(line))
+    })
 }
 
-/// The end of the line that starts at `start`, at least one character on. Spaces may stand out.
-fn line_end(chars: &[(usize, char, i64, bool)], start: usize, width: i64) -> usize {
+/// The end of the line that starts at `start`, at least one character on, or nothing if a value would have to
+/// be broken. Spaces may stand out, but no more of them than fill another line.
+fn line_end(chars: &[Char], start: usize, width: i64) -> Option<usize> {
     let (mut used, mut last_break) = (0, None);
-    for (i, (_, c, advance, broken)) in chars.iter().enumerate().skip(start) {
-        if *broken && i > start {
+    for (i, char) in chars.iter().enumerate().skip(start) {
+        if char.broken && i > start {
             last_break = Some(i);
         }
-        used += advance;
-        if used > width && !is_space(*c) {
-            return last_break.unwrap_or_else(|| i.max(start + 1));
+        used += char.advance;
+        if used > width && (!is_space(char.c) || used > 2 * width) {
+            return last_break
+                .or_else(|| (start + 1..=i.max(start + 1)).rev().find(|&i| chars.get(i).is_none_or(|c| !c.glued)));
         }
     }
-    chars.len()
+    Some(chars.len())
 }
