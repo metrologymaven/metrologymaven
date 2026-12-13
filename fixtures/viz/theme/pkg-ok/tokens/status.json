@@ -47,10 +47,10 @@
     "dark": {
       "conforms": "#3ceeff",
       "indeterminate": "#fef7db",
-      "nonconforms": "#ffcb93",
+      "nonconforms": "#ffa69c",
       "not-decidable": "#f6fae1",
       "not-evaluated": "#ebf1d1",
-      "stale": "#f8d700"
+      "stale": "#e9b869"
     },
     "floor": {
       "conforms": "#004b61",

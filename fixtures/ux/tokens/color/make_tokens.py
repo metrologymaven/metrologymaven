@@ -124,11 +124,10 @@ def derive_ramps():
 # OKLCH-derived intermediate steps (`blue.150`, `blue.250`, `amber.250`, `red.750`, `magenta.250`,
 # `azure.250`, `yellow.250`) chosen outside derive_ramps() for APCA >= 75 Lc text readability
 # across all four themes while preserving strict lightness monotonicity (OKLab L, CIELAB L*, WCAG Y)
-# on every ramp. In dark mode over `sem.surface.raised` (#2d2f32), sRGB gamut physics caps classic
-# red/orange chroma too low to clear CIEDE2000 neutral separation at APCA >= 75 Lc, so dark status
-# shifts to warm amber `nonconforms` (#ffcb93), vivid yellow `stale` (#f8d700), and cyan `conforms`
-# (#3ceeff) with non-gating `hue_advice` — mitigated by mandatory `P-NOCOLOR` glyphs, text, and
-# patterns. The hex values are the source of truth, so a last-bit difference in a platform's pow()
+# on every ramp. Dark status uses `red.300` NONCONFORMS (#ffa69c), `amber.300` STALE (#e9b869) and
+# cyan `conforms` (#3ceeff): on the dark surfaces no saturated red reaches APCA 75 Lc, so status
+# labels are held to their own 60 Lc floor (D-061) and keep their hue families, with the
+# mandatory `P-NOCOLOR` glyphs, text and patterns. The hex values are the source of truth, so a last-bit difference in a platform's pow()
 # cannot change the shipped files.
 RAMPS = {
     "neutral": {

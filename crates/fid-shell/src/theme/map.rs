@@ -726,9 +726,20 @@ impl ThemeTokens {
         }
     }
 
-    /// Target APCA `|Lc|` threshold verified against shipped tokens (`>= 75.0 Lc` across all 4 themes).
+    /// APCA `|Lc|` floor for body-text probes (`>= 75.0 Lc` across all 4 themes; North Star
+    /// `p2.tokens.min_apca_lc_text`).
     pub const fn text_min_apca_lc(&self) -> f64 {
         75.0
+    }
+
+    /// APCA `|Lc|` floor for status-label probes, drawn in a `sem.status.*` colour next to the
+    /// state's glyph (D-061; North Star `p2.tokens.min_apca_lc_status`). High contrast keeps 75,
+    /// the mandatory text floor of `fid-northstar audit-ui` for that theme.
+    pub const fn status_min_apca_lc(&self) -> f64 {
+        match self.id {
+            ThemeId::Hc => 75.0,
+            ThemeId::Light | ThemeId::Dark | ThemeId::Floor => 60.0,
+        }
     }
 
     /// Serializes resolved tokens into deterministic D0 canonical JSON [`CValue`] (`AC-1`).
