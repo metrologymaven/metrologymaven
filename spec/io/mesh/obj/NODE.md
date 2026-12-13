@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid import mesh-obj, fid export mesh-obj]
 mcp: [import_mesh_obj, export_mesh_obj]
 journal: [import.mesh_obj@1, export.mesh_obj@1]
-updated: 2026-11-16
+built_in: [fid-io-mesh]
+updated: 2026-12-12
 ---
 
 # IO.MESH.OBJ: OBJ geometry reader and writer
@@ -62,6 +63,7 @@ Imports the geometry part of Wavefront OBJ (vertices, normals, polygonal faces) 
 - **Determinism:** D0.
 - **Performance budget:** 10^6 faces in < 1 s [unverified until measured].
 - **Crate:** `fid-io-mesh`.
+- **As built (#768):** `read_obj_bytes` returns the parsed `vn` normals in file order (not their association with face corners). The staged import `import.mesh_obj@1` carries coordinates and faces only and lists the normals as a dropped item in the import report (kind `obj.vn`, reason `property_not_staged`, detail `vn:<count>`). Carrying normals through staging is follow-up work [not built]. Ignored statements are counted by keyword for at most 64 distinct keywords (each charged to the allocation budget); statements with further keywords are counted together under `obj.ignored_overflow`.
 
 ## Test fixtures
 
