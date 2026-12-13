@@ -734,3 +734,73 @@ fn small_lines_with_nearly_all_points_tied_are_fitted() {
         assert!(res.width <= 1e-5 + 1e-12 && !res.local_optimum_only, "{k}: {:e}", res.width);
     }
 }
+
+/// Points exactly on a line have no width. Their distances from the line come out near 1e-32, which the
+/// solver refused or turned into a negative width (review of #785).
+#[test]
+fn points_on_a_line_have_no_width() {
+    let params = FitParams::new(Method::MinimumZone);
+    let fit = |p: &[f64]| fit_mz_line2(&PointsView::new(p, None).unwrap(), &params, None);
+    for n in 3..=40_u32 {
+        for height in [0.025, 0.05, 0.1, 0.2, 1.0 / 3.0, 123.456, 1e-4] {
+            let flat: Vec<f64> = (0..n).flat_map(|i| [f64::from(i) * 0.01, height, 0.0]).collect();
+            let upright: Vec<f64> = (0..n).flat_map(|i| [height, f64::from(i) * 0.01, 0.0]).collect();
+            for p in [flat, upright] {
+                let m = fit(&p).unwrap_or_else(|e| panic!("{n} {height}: {e}"));
+                assert!(m.width == 0.0 && !m.local_optimum_only && m.residuals.iter().all(|r| *r == 0.0));
+                let view = PointsView::new(&p, None).unwrap();
+                assert_eq!(recompute_mz_line2_width(&view, &params, &m.critical_points).unwrap(), 0.0);
+            }
+            // Turned, the points are on the line but for the rounding of their coordinates.
+            let turned: Vec<f64> =
+                (0..n).flat_map(|i| [f64::from(i) * 0.01, height + f64::from(i) * 0.003, 0.0]).collect();
+            let m = fit(&turned).unwrap_or_else(|e| panic!("{n} {height}: {e}"));
+            assert!((0.0..=4.0 * f64::EPSILON * (1.0 + height)).contains(&m.width), "{n} {height}: {:e}", m.width);
+        }
+    }
+    // On one line exactly, though the rounded distances from it are not all equal.
+    let p = [620.0, 13.0, 0.0, 640.0, 32.0, 0.0, 660.0, 51.0, 0.0].map(|x| x / 1024.0);
+    assert_eq!(fit(&p).unwrap().width, 0.0);
+    // The solver refuses these (review of #786).
+    let (a, b) = ([-706.293927192688, 306.9769039154053, 0.0], [-706.2939863204956, 306.97683238983154, 0.0]);
+    let rest = [[-706.2938680648804, 306.976975440979, 0.0], [-706.2938089370728, 306.97704696655273, 0.0]];
+    let p: Vec<f64> = [a, a, rest[0], b, b, rest[1]].concat();
+    assert_eq!(fit(&p).unwrap().width, 0.0);
+    // Centring moves these off their line by its rounding, and the certified width is below 0.
+    let p = [-261.0, 18.0, 0.0, -255.0, 8.0, 0.0, -225.0, -42.0, 0.0].map(|x| x / 1024.0);
+    let m = fit(&p).unwrap();
+    assert_eq!((m.width, m.critical_points.len()), (0.0, 3));
+    assert_eq!(recompute_mz_line2_width(&PointsView::new(&p, None).unwrap(), &params, &m.critical_points), Ok(0.0));
+    // Any width at all is kept.
+    let mut p: Vec<f64> = (0..11).flat_map(|i| [f64::from(i) * 0.01, 0.0, 0.0]).collect();
+    p[16] = 1e-18;
+    let m = fit(&p).unwrap();
+    assert!((m.width - 1e-18).abs() <= 1e-20 && m.critical_points.len() == 3, "{:e}", m.width);
+}
+
+/// The same for planes: flat grids at any height (review of #786).
+#[test]
+fn points_on_a_plane_have_no_width() {
+    let params = FitParams::new(Method::MinimumZone);
+    let check = |p: &[f64], contacts: usize| {
+        let view = PointsView::new(p, None).unwrap();
+        let m = fit_mz_plane(&view, &params, None).unwrap();
+        assert!(m.width == 0.0 && !m.local_optimum_only && m.residuals.iter().all(|r| *r == 0.0), "{:e}", m.width);
+        assert_eq!(m.critical_points.len(), contacts);
+        assert_eq!(recompute_mz_plane_width(&view, &params, &m.critical_points).unwrap(), 0.0);
+    };
+    for (a, b) in [(2, 2), (2, 6), (3, 5), (7, 11)] {
+        for height in [0.025, 0.05, 0.1, 0.2, 1.0 / 3.0, 123.456, 1e-4] {
+            let grid = (0..a * b).flat_map(|i| [f64::from(i / b) * 0.01, f64::from(i % b) * 0.01, height]);
+            check(&grid.collect::<Vec<_>>(), 0);
+        }
+    }
+    // The solver runs on these, and the zone it certifies has a width of 0 or a little less.
+    check(&[397., 23., 482., -703., -563., -594., 52., -148., 136., 52., -148., 136.].map(|x| x / 1024.0), 4);
+    check(&[1963., 335., 407., 199., -793., -277., 856., -394., -52., 1450., 14., 218.].map(|x| x / 1024.0), 4);
+    // A width just above the rounding is kept.
+    let mut p: Vec<f64> = (0..49).flat_map(|i| [f64::from(i / 7) * 0.01, f64::from(i % 7) * 0.01, 0.0]).collect();
+    p[24 * 3 + 2] = 1e-16;
+    let m = fit_mz_plane(&PointsView::new(&p, None).unwrap(), &params, None).unwrap();
+    assert!((m.width - 1e-16).abs() <= 1e-18, "{:e}", m.width);
+}

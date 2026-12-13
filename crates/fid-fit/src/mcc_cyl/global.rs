@@ -160,7 +160,7 @@ fn norm3(v: V3) -> Result<f64, FitError> {
     sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 }
 
-fn unit3(v: V3) -> Result<V3, FitError> {
+pub(crate) fn unit3(v: V3) -> Result<V3, FitError> {
     let n = norm3(v)?;
     if !n.is_finite() || n <= 0.0 {
         return Err(dom("direction"));
@@ -391,7 +391,7 @@ fn welzl(p: &[V2], h: &[usize], order: &mut Vec<usize>) -> Result<(V2, Support),
 }
 
 /// The ten kept icosahedron faces (rule 11 step 1).
-fn faces() -> Result<Vec<[V3; 3]>, FitError> {
+pub(crate) fn faces() -> Result<Vec<[V3; 3]>, FitError> {
     let phi = (1.0 + sqrt(5.0)?) / 2.0;
     let mut v: Vec<V3> = Vec::with_capacity(12);
     for &s1 in &[1.0, -1.0] {
@@ -426,7 +426,7 @@ fn faces() -> Result<Vec<[V3; 3]>, FitError> {
     Ok(out)
 }
 
-fn mid(a: V3, b: V3) -> Result<V3, FitError> {
+pub(crate) fn mid(a: V3, b: V3) -> Result<V3, FitError> {
     unit3([a[0] + b[0], a[1] + b[1], a[2] + b[2]])
 }
 

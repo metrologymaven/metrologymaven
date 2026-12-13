@@ -17,7 +17,7 @@ pub(super) fn unsupported(step: &Operator) -> FormError {
 
 /// Checks `chain` against `steps`, which lists the steps in the only order accepted; each kind may
 /// occur once. `own` says whether a step parameter that is not one of the common ones is carried
-/// out. Returns the least number of points the chain asks for, at least `least`.
+/// out. The chain needs an association step. Returns the least number of points the chain asks for, at least `least`.
 pub(super) fn check_steps(
     chain: &OperatorChain,
     steps: &[Step],
@@ -54,6 +54,9 @@ pub(super) fn check_steps(
             return Err(unsupported(step));
         }
         done.push(step.kind());
+    }
+    if !done.contains(&OperatorKind::Association) {
+        return Err(FormError::AssociationUnknown { alg: "none".to_owned() });
     }
     Ok(required)
 }

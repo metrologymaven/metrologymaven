@@ -239,6 +239,11 @@ fn steps_that_are_not_carried_out_are_refused() {
         assert_eq!(e.code(), "unsupported_step", "{names:?}: {e}");
     }
 
+    // The fit is the one step a chain needs.
+    let all = step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", &[]);
+    let e = evaluate_flatness(&c.points, &chain(vec![all]), &KrnFitProvider).unwrap_err();
+    assert_eq!(e.to_string(), "association_unknown{none}");
+
     // The larger of two minimums holds, whichever comes first.
     let given = c.points.len();
     let min = |n: usize| [("min_points", Param::Int(i64::try_from(n).unwrap()))];

@@ -1,0 +1,20 @@
+# Spec card (KRN.MZ.RND.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mz@1.0.0"
+title = "Minimum-zone cylinder (Chebyshev cylindricity)"
+method = "The two coaxial cylinders closest together that have every point between them; the feature is the cylinder halfway. From the least-squares cylinder's axis (fit.cylinder.ls), sequential linear programming (KRN.SOLV.SEQ) in two tilts, two offsets and the two radii, on a subset of the points that grows by the points furthest outside, gives a local minimum. Six contacts are certified against every point (KRN.SOLV.CERT, CertKind::Zone). Where fewer carry the minimum, as with rings of evenly spaced points, Newton's method on the optimality conditions of those contacts gives the axis and there is no certificate. The width is then measured over every point. A branch and bound over every axis direction (icosahedral faces split into four, smallest bound first), with lower bounds from the exact minimum-zone circle (KRN.MZ.VOR) and the minimum-width strip of the projected points (all that matter, and those of a few short slabs across the part), either finds a narrower zone, from which the fit starts again and the search goes on, or proves a lower bound of the width."
+applicability = "At least 6 points of rank 3 that cover thresholds.min_coverage about the axis and reach along it at least 0.01 of the radius. The result brackets the least width between the proven lower bound and the width of the fit; without the flag local_optimum_only the two differ by at most 1 % of the width plus 2e-12 of the size of the part, and by 0.01 % where the search finishes. An axis further than 8192 sizes from the part is not looked for. Finite SI metre coordinates."
+references = [
+  "ISO 12180-1:2011, Geometrical product specifications (GPS) - Cylindricity - Part 1: Vocabulary and parameters of cylindrical form.",
+  "Carr, K. and Ferreira, P. (1995). Verification of form tolerances, Part II: Cylindricity and straightness of a median line. Precision Engineering 17. [unverified citation]",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Angular coverage below thresholds.min_coverage: InsufficientCoverage.",
+  "Points that reach along the axis less than 0.01 of the radius: IllConditionedMeasure, measure aspect.",
+  "The least-squares cylinder cannot be fitted: its error.",
+  "The search ends at its limit with the width not proven to within 1 %: local_optimum_only, and the Fit trait refuses the fit (flagged_fit). This happens for points that are no cylinder (a ball, some boxes), for some narrow sectors with few points or rings, and for a few parts measured in few rings. It can take tens of seconds, and so can even rings with one dent or bump, whose fit is then not marked.",
+  "A part that two parallel planes hold more closely than any cylinder found: local_optimum_only.",
+  "The local solver fails: SeqFailed.",
+]
+validation = "Planted zones with six contacts and positive multipliers found in exact rational arithmetic: fixtures/fit/mz-cyl-v1 (make_mz_cyl_fixtures.py), with lobing, taper and bending, full and half circumference, and an axis 1 km from the origin; oval sections whose least width follows from symmetry; an output-digest pin checked on x86-64, ARM64 and wasm32. Pending: open RDL reference cases (UNC.RDL.FREEZE)."

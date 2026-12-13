@@ -382,6 +382,10 @@ fn steps_that_are_not_carried_out_are_refused() {
     // A position parameter means nothing to another step.
     let stray = step(OperatorKind::Association, "syn.assoc.min_zone@0.1.0", &[("first", m(0.0))]);
     assert_eq!(on_cloud(&points, vec![cut(&[]), stray]).unwrap_err().code(), "unsupported_step");
+    // The fit is the one step a chain needs, and its absence is no fault of a section.
+    let all = step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", &[]);
+    assert_eq!(on_given(&sections, vec![all]).unwrap_err().to_string(), "association_unknown{none}");
+    assert_eq!(on_cloud(&points, vec![cut(&[])]).unwrap_err().to_string(), "association_unknown{none}");
 }
 
 /// The section's origin and its axes `u` and `direction` x `u` place the reference circle in the

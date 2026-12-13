@@ -101,6 +101,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_circle2d", "MIC circle fit: every point is a row or checked"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_sphere", "MIC sphere fit: every point is a row or checked"),
     ("fid-fit/src/mz_circ/mod.rs::fit_mz_circle2", "MZ circle fit: every point is a row, and all are checked"),
+    (
+        "fid-fit/src/mz_cyl/mod.rs::fit_mz_cylinder",
+        "MZ cylinder fit: the width is measured over every point; one residual per point in input order",
+    ),
     ("fid-fit/src/mz_flat/mod.rs::fit_mz_line2", "MZ 2D line fit: every point is a row, and all are checked"),
     ("fid-fit/src/mz_flat/mod.rs::fit_mz_plane", "MZ plane fit: every point is a row, and all are checked"),
     (
