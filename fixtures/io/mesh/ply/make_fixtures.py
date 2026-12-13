@@ -10,12 +10,64 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal, getcontext
+from fractions import Fraction
 import math
 import struct
 import sys
 from pathlib import Path
 
 OUT_DIR = Path(__file__).resolve().parent
+
+
+# sin and cos are computed in Decimal at 60 digits and rounded once to binary64 (correctly
+# rounded), never with the platform libm, whose last bit differs between C libraries. The rest
+# of the arithmetic is IEEE binary64, which is the same everywhere.
+getcontext().prec = 60
+
+
+def _machin_pi() -> Decimal:
+    def atan_inv(k: int) -> Decimal:
+        x = Decimal(1) / k
+        x2 = x * x
+        term, total, n = x, x, 1
+        while True:
+            term = -term * x2
+            n += 2
+            t = term / n
+            if abs(t) < Decimal(10) ** -65:
+                return total
+            total += t
+
+    return 16 * atan_inv(5) - 4 * atan_inv(239)
+
+
+_PI = _machin_pi()
+
+
+def _sin_cos(t: float) -> tuple[float, float]:
+    fr = Fraction(t)
+    d = Decimal(fr.numerator) / Decimal(fr.denominator)
+    two_pi = 2 * _PI
+    d = d - two_pi * (d / two_pi).to_integral_value()
+    s, c, term, k = Decimal(0), Decimal(0), Decimal(1), 0
+    while True:
+        if k % 2 == 0:
+            c += term if k % 4 == 0 else -term
+        else:
+            s += term if k % 4 == 1 else -term
+        k += 1
+        term = term * d / k
+        if abs(term) < Decimal(10) ** -65:
+            return float(s), float(c)
+
+
+def cr_sin(t: float) -> float:
+    return _sin_cos(t)[0]
+
+
+def cr_cos(t: float) -> float:
+    return _sin_cos(t)[1]
 
 
 def cube_verts_and_quads() -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int, int]]]:
@@ -105,8 +157,8 @@ def make_points_double_custom() -> bytes:
         t = i / 1000.0
         # Non-trivial double-precision coordinates that lose precision if truncated to f32.
         x = 0.001 * i + 1.0 / (7.0 + i)
-        y = math.sin(t * 3.141592653589793) * 0.25 + 1e-11 * i
-        z = math.cos(t * 2.0) * 0.125 - 1.0 / (13.0 + i)
+        y = cr_sin(t * 3.141592653589793) * 0.25 + 1e-11 * i
+        z = cr_cos(t * 2.0) * 0.125 - 1.0 / (13.0 + i)
         q = float(struct.unpack("<f", struct.pack("<f", 0.5 + 0.0005 * i))[0])
         r = i % 256
         g = (i * 3) % 256
