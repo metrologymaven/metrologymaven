@@ -41,7 +41,7 @@ const AXIS_FIT_ID: &str = "fit.cylinder.ls@1.0.0";
 const MIN_ALONG: f64 = core::f64::consts::FRAC_1_SQRT_2;
 
 /// The steps on one section; the extraction step differs between the two kinds of input.
-const fn steps(extraction: &'static str) -> [Step; 7] {
+const fn steps(extraction: &'static str) -> [Step<'static>; 7] {
     [
         (OperatorKind::Partition, "syn.partition.whole_feature@0.1.0", None),
         (OperatorKind::Extraction, extraction, None),
@@ -53,8 +53,8 @@ const fn steps(extraction: &'static str) -> [Step; 7] {
     ]
 }
 
-const GIVEN_STEPS: [Step; 7] = steps("syn.extract.all_points@0.1.0");
-const CUT_STEPS: [Step; 7] = steps(CUT_SECTIONS);
+const GIVEN_STEPS: [Step<'static>; 7] = steps("syn.extract.all_points@0.1.0");
+const CUT_STEPS: [Step<'static>; 7] = steps(CUT_SECTIONS);
 
 /// Errors of a roundness evaluation. [`RoundError::code`] is stable.
 #[derive(Debug, Clone, PartialEq, Eq)]
