@@ -1,0 +1,370 @@
+//! The tables of a resolved report as a spreadsheet workbook (spec node `RPT.OUTPUT.SHEET.XLSX`): the
+//! sheets `T01` and so on in the order of the report, and the sheet `meta` with the metadata record.
+//!
+//! The file is a ZIP archive of XML parts (Office Open XML). Its entries are not compressed and have a
+//! fixed order and time, so the same report gives the same bytes everywhere.
+
+use crate::meta::{ExportMeta, RendererVersion};
+use crate::sheet::cell::{tables, Cell, SheetError, SheetTable};
+use crate::sheet::{event, SheetExportError};
+use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
+use fid_canon::CValue;
+use fid_io_reg::Principal;
+use fid_report::bind::ResolvedReport;
+use fid_types::Digest;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+/// The command of this export.
+pub const EXPORT_SPREADSHEET: &str = "report.export_spreadsheet@1";
+/// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
+const RENDERER: (&str, &str) = ("xlsx", "1.0.0");
+/// Most rows of a sheet, the header included.
+pub const MAX_ROWS: usize = 1_048_576;
+/// Most columns of a sheet.
+pub const MAX_COLUMNS: usize = 16_384;
+/// Most UTF-16 units of a cell's text.
+pub const MAX_TEXT: usize = 32_767;
+/// Most digits that a spreadsheet keeps of a number.
+const MAX_DIGITS: usize = 15;
+/// Most decimals of a number cell.
+const MAX_DECIMALS: usize = 20;
+/// Widest column made for a text, in characters. Longer texts are cut off on the screen only.
+const MAX_TEXT_WIDTH: usize = 60;
+
+const XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006";
+const CONTENT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+
+/// What to export and where to.
+#[derive(Debug, Clone, Copy)]
+pub struct XlsxRequest<'a> {
+    pub report: &'a ResolvedReport,
+    /// `root://<root-id>`.
+    pub root: &'a str,
+    /// The file name, a valid [`ExportName`](crate::sink::ExportName) that ends with `.xlsx`.
+    pub name: &'a str,
+    pub overwrite: bool,
+    /// Ask for SI units, which the report must have been made with.
+    pub si: bool,
+}
+
+/// The workbook of `report`.
+pub fn workbook(report: &ResolvedReport, si: bool) -> Result<Vec<u8>, SheetExportError> {
+    let tables = tables(report, si)?;
+    let meta = ExportMeta::new(report, RendererVersion::new(RENDERER.0, RENDERER.1)?);
+    let meta = String::from_utf8(meta.to_canonical_bytes()?).map_err(|_| ExportError::Io { kind: "canonical_json" })?;
+    Ok(render(&tables, &meta)?)
+}
+
+/// The workbook of `tables` and the metadata record `meta`.
+pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> {
+    let decimals: BTreeSet<usize> = tables
+        .iter()
+        .flat_map(|t| t.rows.iter().flatten())
+        .filter_map(|cell| match cell {
+            Cell::Number { canonical, decimals } if is_kept(canonical, *decimals) => Some(*decimals),
+            _ => None,
+        })
+        .collect();
+    let decimals: Vec<usize> = decimals.into_iter().collect();
+    let mut names: Vec<String> = (1..=tables.len()).map(|n| format!("T{n:02}")).collect();
+    names.push("meta".to_owned());
+    let mut parts = vec![
+        ("[Content_Types].xml".to_owned(), content_types(names.len())),
+        ("_rels/.rels".to_owned(), relations(&[("officeDocument", "xl/workbook.xml".to_owned())])),
+        ("xl/workbook.xml".to_owned(), workbook_part(&names)),
+        ("xl/_rels/workbook.xml.rels".to_owned(), workbook_relations(names.len())),
+        ("xl/styles.xml".to_owned(), styles(&decimals)),
+    ];
+    let sheet_name = |n: usize| format!("xl/worksheets/sheet{n}.xml");
+    for (i, table) in tables.iter().enumerate() {
+        let refused = |reason| SheetError::UnsupportedBlock { block: Some(table.block.clone()), reason };
+        parts.push((sheet_name(i + 1), sheet(table, &decimals).map_err(refused)?));
+    }
+    let refused = |reason| SheetError::UnsupportedBlock { block: None, reason };
+    parts.push((sheet_name(names.len()), meta_sheet(meta).map_err(refused)?));
+    zip(&parts).map_err(refused)
+}
+
+/// Whether a spreadsheet shows the number as it is: it keeps 15 digits, and no minus on a zero.
+fn is_kept(canonical: &str, decimals: usize) -> bool {
+    let whole = canonical.split('.').next().unwrap_or_default().trim_start_matches(['-', '0']).len();
+    let digits: String = canonical.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_start_matches('0');
+    let negative_zero = digits.is_empty() && canonical.starts_with('-');
+    !negative_zero
+        && whole <= MAX_DIGITS
+        && digits.trim_end_matches('0').len() <= MAX_DIGITS
+        && decimals <= MAX_DECIMALS
+}
+
+/// A sheet with the header in bold and columns wide enough for every number. One that is too wide for
+/// its column would be shown as `###`.
+fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str> {
+    if table.rows.len() >= MAX_ROWS {
+        return Err("too many rows");
+    }
+    if table.header.len() > MAX_COLUMNS {
+        return Err("too many columns");
+    }
+    let widest = |s: &str| s.lines().map(|l| l.chars().count()).max().unwrap_or(0).min(MAX_TEXT_WIDTH);
+    let columns: Vec<String> = (0..table.header.len()).map(column_name).collect();
+    let mut widths: Vec<usize> = table.header.iter().map(|h| widest(h.text.safe())).collect();
+    let mut rows = String::from("<row r=\"1\">");
+    for (column, title) in columns.iter().zip(&table.header) {
+        text_cell(&mut rows, column, 1, 1, title.text.safe())?;
+    }
+    rows.push_str("</row>");
+    for (r, cells) in (2_usize..).zip(&table.rows) {
+        let _ = write!(rows, "<row r=\"{r}\">");
+        for ((column, width), cell) in columns.iter().zip(&mut widths).zip(cells) {
+            let shown = match cell {
+                Cell::Number { canonical, decimals: d } => {
+                    match decimals.binary_search(d) {
+                        Ok(i) if is_kept(canonical, *d) => {
+                            let _ = write!(rows, "<c r=\"{column}{r}\" s=\"{}\"><v>{canonical}</v></c>", i + 2);
+                        }
+                        _ => text_cell(&mut rows, column, r, 0, canonical)?,
+                    }
+                    canonical.len()
+                }
+                Cell::Text(text) => {
+                    text_cell(&mut rows, column, r, 0, text.safe())?;
+                    widest(text.safe())
+                }
+                Cell::Empty => 0,
+            };
+            *width = (*width).max(shown);
+        }
+        rows.push_str("</row>");
+    }
+    if widths.is_empty() {
+        return Err("no columns");
+    }
+    let mut columns = String::new();
+    for (n, width) in (1_usize..).zip(&widths) {
+        let _ = write!(columns, "<col min=\"{n}\" max=\"{n}\" width=\"{}\" customWidth=\"1\"/>", width + 3);
+    }
+    Ok(format!("{XML}<worksheet xmlns=\"{MAIN}\"><cols>{columns}</cols><sheetData>{rows}</sheetData></worksheet>"))
+}
+
+/// The sheet with the metadata record as one text.
+fn meta_sheet(meta: &str) -> Result<String, &'static str> {
+    let mut cell = String::new();
+    text_cell(&mut cell, "A", 1, 0, meta)?;
+    Ok(format!("{XML}<worksheet xmlns=\"{MAIN}\"><sheetData><row r=\"1\">{cell}</row></sheetData></worksheet>"))
+}
+
+/// A text in the cell itself, which no program takes for a formula.
+fn text_cell(out: &mut String, column: &str, row: usize, style: usize, text: &str) -> Result<(), &'static str> {
+    if text.encode_utf16().count() > MAX_TEXT {
+        return Err("a text that is too long");
+    }
+    if !text.is_empty() {
+        let _ = write!(
+            out,
+            "<c r=\"{column}{row}\" s=\"{style}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+            escaped(text)
+        );
+    }
+    Ok(())
+}
+
+/// `text` for XML. Characters that XML cannot hold, or would change, are written as `_x000D_`, as the
+/// format has it, and a text that looks like that gets its first character written so.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '_' if is_escape(text.as_bytes().get(i..i + 7)) => out.push_str("_x005F_"),
+            '\t' | '\n' => out.push(c),
+            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                let _ = write!(out, "_x{:04X}_", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn is_escape(bytes: Option<&[u8]>) -> bool {
+    matches!(bytes, Some([b'_', b'x', hex @ .., b'_']) if hex.iter().all(u8::is_ascii_hexdigit))
+}
+
+/// `A` for 0, `Z` for 25, `AA` for 26.
+fn column_name(index: usize) -> String {
+    let mut letters = Vec::new();
+    let mut n = index + 1;
+    while n > 0 {
+        letters.push(char::from(b'A' + u8::try_from((n - 1) % 26).unwrap_or_default()));
+        n = (n - 1) / 26;
+    }
+    letters.iter().rev().collect()
+}
+
+fn content_types(sheets: usize) -> String {
+    let mut out = format!(
+        "{XML}<Types xmlns=\"{PACKAGE}/content-types\">\
+         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Override PartName=\"/xl/workbook.xml\" ContentType=\"{CONTENT}.sheet.main+xml\"/>\
+         <Override PartName=\"/xl/styles.xml\" ContentType=\"{CONTENT}.styles+xml\"/>"
+    );
+    for n in 1..=sheets {
+        let _ =
+            write!(out, "<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"{CONTENT}.worksheet+xml\"/>");
+    }
+    out + "</Types>"
+}
+
+/// Relations `rId1` and so on, each with its type and target.
+fn relations(targets: &[(&str, String)]) -> String {
+    let mut out = format!("{XML}<Relationships xmlns=\"{PACKAGE}/relationships\">");
+    for (n, (kind, target)) in (1_usize..).zip(targets) {
+        let _ = write!(out, "<Relationship Id=\"rId{n}\" Type=\"{RELATIONSHIPS}/{kind}\" Target=\"{target}\"/>");
+    }
+    out + "</Relationships>"
+}
+
+fn workbook_relations(sheets: usize) -> String {
+    let mut targets: Vec<(&str, String)> =
+        (1..=sheets).map(|n| ("worksheet", format!("worksheets/sheet{n}.xml"))).collect();
+    targets.push(("styles", "styles.xml".to_owned()));
+    relations(&targets)
+}
+
+fn workbook_part(names: &[String]) -> String {
+    let mut sheets = String::new();
+    for (n, name) in (1_usize..).zip(names) {
+        let _ = write!(sheets, "<sheet name=\"{name}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>");
+    }
+    format!("{XML}<workbook xmlns=\"{MAIN}\" xmlns:r=\"{RELATIONSHIPS}\"><sheets>{sheets}</sheets></workbook>")
+}
+
+/// Style 0 is plain, 1 the header's, and from 2 on one for each number of decimals.
+fn styles(decimals: &[usize]) -> String {
+    let (mut formats, mut cells) = (String::new(), String::new());
+    for (id, d) in (164_usize..).zip(decimals) {
+        let code = if *d == 0 { "0".to_owned() } else { format!("0.{}", "0".repeat(*d)) };
+        let _ = write!(formats, "<numFmt numFmtId=\"{id}\" formatCode=\"{code}\"/>");
+        let _ = write!(
+            cells,
+            "<xf numFmtId=\"{id}\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\"/>"
+        );
+    }
+    if !decimals.is_empty() {
+        formats = format!("<numFmts count=\"{}\">{formats}</numFmts>", decimals.len());
+    }
+    format!(
+        "{XML}<styleSheet xmlns=\"{MAIN}\">{formats}\
+         <fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font>\
+         <font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>\
+         <fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill>\
+         <fill><patternFill patternType=\"gray125\"/></fill></fills>\
+         <borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>\
+         <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\
+         <cellXfs count=\"{}\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>\
+         <xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>{cells}</cellXfs>\
+         <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>",
+        decimals.len() + 2
+    )
+}
+
+/// A ZIP archive of `parts` in their order: not compressed, every time 1980-01-01 00:00, no extra fields
+/// and no comments. The names are ASCII.
+fn zip(parts: &[(String, String)]) -> Result<Vec<u8>, &'static str> {
+    let size = |n: usize| u32::try_from(n).map_err(|_| "a workbook of more than 4 GiB");
+    let short = |n: usize| u16::try_from(n).map_err(|_| "too many tables");
+    let (mut out, mut directory) = (Vec::new(), Vec::new());
+    for (name, part) in parts {
+        let offset = size(out.len())?;
+        // Version 1.0, no flags, stored, 00:00, 1980-01-01.
+        let mut entry: Vec<u8> = [10_u16, 0, 0, 0, 0x21].iter().flat_map(|v| v.to_le_bytes()).collect();
+        for v in [crc32(part.as_bytes()), size(part.len())?, size(part.len())?] {
+            entry.extend(v.to_le_bytes());
+        }
+        entry.extend(short(name.len())?.to_le_bytes());
+        entry.extend([0; 2]);
+        out.extend(b"PK\x03\x04");
+        out.extend(&entry);
+        out.extend(name.as_bytes());
+        out.extend(part.as_bytes());
+        directory.extend(b"PK\x01\x02");
+        directory.extend(10_u16.to_le_bytes());
+        directory.extend(&entry);
+        // No comment, the first disk, no attributes.
+        directory.extend([0; 10]);
+        directory.extend(offset.to_le_bytes());
+        directory.extend(name.as_bytes());
+    }
+    let (entries, start, length) = (short(parts.len())?.to_le_bytes(), size(out.len())?, size(directory.len())?);
+    out.extend(directory);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend([entries, entries].concat());
+    out.extend(length.to_le_bytes());
+    out.extend(start.to_le_bytes());
+    out.extend([0; 2]);
+    Ok(out)
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0, |crc, &b| {
+        (0..8).fold(crc ^ u32::from(b), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 })
+    })
+}
+
+fn bytes(request: &XlsxRequest<'_>) -> Result<Vec<u8>, SheetExportError> {
+    // Programs refuse a workbook with another ending.
+    if !request.name.ends_with(".xlsx") {
+        return Err(ExportError::NameInvalid.into());
+    }
+    workbook(request.report, request.si)
+}
+
+/// A dry run: the receipt that the export would give. Nothing is created or changed.
+pub fn check(
+    request: &XlsxRequest<'_>,
+    sink: &ExportSink<'_>,
+    principal: Principal,
+) -> Result<ExportReceipt, SheetExportError> {
+    Ok(sink.check(principal, request.root, request.name, &bytes(request)?, request.overwrite)?)
+}
+
+/// Writes the workbook under a temporary name. Dropping the result removes it.
+pub fn prepare(
+    request: &XlsxRequest<'_>,
+    sink: &ExportSink<'_>,
+    principal: Principal,
+) -> Result<PreparedXlsx, SheetExportError> {
+    let file = sink.prepare(principal, request.root, request.name, &bytes(request)?, request.overwrite)?;
+    Ok(PreparedXlsx { report: request.report.digest, overwrite: request.overwrite, file })
+}
+
+/// An export that is complete but for the name of its file.
+#[derive(Debug)]
+pub struct PreparedXlsx {
+    report: Digest,
+    overwrite: bool,
+    file: PreparedFile,
+}
+
+impl PreparedXlsx {
+    pub const fn receipt(&self) -> &ExportReceipt {
+        self.file.receipt()
+    }
+
+    /// The one journal event of the export.
+    pub fn event(&self) -> CValue {
+        event(EXPORT_SPREADSHEET, &self.report, self.overwrite, std::slice::from_ref(self.receipt()))
+    }
+
+    /// Moves the file to its name. After an error that name is as it was.
+    pub fn place(self) -> Result<ExportReceipt, SheetExportError> {
+        Ok(self.file.place()?)
+    }
+}
