@@ -11,13 +11,13 @@ owners: []
 claimed_by:
 satisfies: [REQ-GDT.FORM-001, REQ-GDT.FORM-005]
 covers: [GOM.GDT.01, PW.GDT.02]
-depends_on: [GDT.FORM.FCORE, GDT.CHAR.SPEC]
+depends_on: [GDT.FORM.FCORE, GDT.CHAR.SPEC, GDT.CHAR.RECORD, KRN.MZ.LIN.FLAT]
 side_effect: W2
 determinism: D0
 cli: [fid check eval-flatness]
 mcp: [check_eval_flatness]
 journal: [check.eval_flatness@1]
-updated: 2026-11-16
+updated: 2026-12-12
 ---
 
 # GDT.FORM.FLAT: Flatness
@@ -35,30 +35,42 @@ Evaluates flatness of a planar surface from measured points: the width of the na
 
 - **REQ-GDT.FORM.FLAT-001** The command shall evaluate flatness from a point set through the form core with element `Plane` and report value, reference plane and peak and valley indices.
 - **REQ-GDT.FORM.FLAT-002** If the resolved chain names a filtration or resampling operator, then the command shall apply it with the chain's parameters before association and record its algorithm ID; otherwise it shall apply none.
+- **REQ-GDT.FORM.FLAT-004** If the chain names a step, a step parameter or a version of a fit that the command does not carry out, then it shall fail with `unsupported_step` and journal nothing, so that a recorded chain is always the chain that was run.
+- **REQ-GDT.FORM.FLAT-005** The measurand of the ResultRecord shall name the point set, the association used and every flag, because the record has no other field for them.
 - **REQ-GDT.FORM.FLAT-003** Minimum-zone flatness shall match the expected widths of the synthetic fixtures within 1e-12 m and, when run, the TraCIM Chebyshev plane test within its stated MPE [unverified].
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/gdt/form/flat_known_mz.json` (seed `0xf1a7`, 500 points with planted extremes giving width 0.008 mm), when `fid check eval-flatness --char <id> --points <handle> --json` runs, then value = 0.008 mm within 1e-12 m and the peak and valley indices are the planted points.
+- **AC-1** Given fixture `fixtures/gdt/form/flat_known_mz.json` (seed `0xf1a7`, case `plate`: 500 points with four planted contacts giving width 0.008 mm), when `fid check eval-flatness --run <run> --char <id> --points <handle> --json` runs, then value = 0.008 mm within 1e-12 m and the peak and valley indices are among the planted contacts on their faces. The other cases (10 nm to 50 µm wide, the triangle on either face, 1 km from the origin) match to the same tolerance.
 - **AC-2** (error path) Given 3 points, then the command fails with `too_few_points` and journals nothing.
 - **AC-3** (error path) Given a characteristic with no governing spec, then `governing_spec_missing` and nothing journaled.
-- **AC-4** Given a KRN stub with MZ unavailable, then the result carries `conservative_upper_bound`.
+- **AC-4** Given a KRN stub with MZ unavailable, then the result and the record's measurand carry `conservative_upper_bound`.
 - **AC-5** (replay) Exact replay of AC-1 gives `IDENTICAL`.
+- **AC-7** (error path) Given a chain with a filtration step, then the command fails with `unsupported_step`.
 - **AC-6** (optional, external) The TraCIM Chebyshev plane data set passes within its MPE [unverified: access and licence of the data].
 
 ## Design
 
-- **Registry command(s):** `check.eval_flatness@1`, W2, dry-run R1. Params: `char: CharId`, `points: PointSetRef`. Result: ResultRecord with `FormPayload`.
-- **Data structures:** none beyond `FormPayload`.
-- **Algorithm:** gate → resolve → optional filter/resample → `evaluate_form(Plane, …)` → builder.
+- **Registry command(s):** `check.eval_flatness@1`, W2, dry-run R1. Params: `run`, `char`, `points` (a stored point set), `variant?`, `dry_run?`. Result: `fid.check-form-result/1` with the `FormPayload`; commit writes the ResultRecord.
+- **Data structures:** none beyond `FormPayload`. Point sets are those of `GDT.DIM.LINEAR`, so a set has one digest whichever check reads it.
+- **Algorithm:** gate → resolve → check every chain step → `evaluate_form(Plane, …)` with `KRN.MZ.LIN.FLAT`, which reports `local_optimum_only` when it cannot prove the zone is the narrowest → builder. The command layer in `fid-gdt::form` is written to be shared by the other form checks.
 - **Errors:** pass-through from the gate, resolver and form core.
 - **Determinism:** D0.
 - **Performance budget:** 1 M points < 500 ms including MZ [unverified].
-- **Crate:** `fid-gps`.
+- **Crate:** evaluation in `fid-gps`, command in `fid-gdt`.
 
 ## Test fixtures
 
-Seeded synthetic planes with planted extremes (CC0, in-repo); TraCIM data used only through the PTB service and never committed [unverified].
+`make_flat_fixture.py` writes seeded synthetic planes with planted contacts (CC0) and proves in exact arithmetic that no narrower zone holds the contacts; TraCIM data used only through the PTB service and never committed [unverified].
+
+## Partial build (not marked built)
+
+The evaluation, the command, its journal event and its replay are built. Open before this node counts as built:
+
+- No filtration or resampling step is carried out; a chain that names one is refused (`REQ-004`). `REQ-002` is therefore half met.
+- The command has no `CommandDef` in a registry list, so the CLI and MCP do not offer it yet. This is the same for the other `check.*` commands.
+- No tolerance is compared: the record's decision is empty until the UNC decision is bound.
+- The TraCIM data (AC-6) and the 1 M-point budget have not been run.
 
 ## Build prompt
 

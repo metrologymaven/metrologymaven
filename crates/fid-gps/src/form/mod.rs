@@ -4,13 +4,17 @@
 //! Pure KNP-1 kernel math: no I/O, no `unsafe`, no panics, no `HashMap`/`HashSet`, no FMA,
 //! `fid_num::f` for square roots, `f64::total_cmp` for max/min with lowest-index tie breaking,
 //! NaN rejected as an error.
+//!
+//! - [`flat`] (`GDT.FORM.FLAT`): flatness.
+
+pub mod flat;
 
 use crate::dmt::{OperatorChain, OperatorKind, Param};
 use core::cmp::Ordering;
 use core::fmt;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_fit::contract::{Fit, FitParams, FittedFeature, Method, PointsView};
-use fid_fit::{ls_cyl, ls_lin, ls_rnd, vor};
+use fid_fit::{ls_cyl, ls_lin, ls_rnd, mz_flat, vor};
 use fid_num::f as numf;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,6 +118,8 @@ pub enum FormError {
     NanInput,
     /// `residual_count_mismatch`: fit returned a different residual count than input points.
     ResidualCountMismatch { expected: usize, got: usize },
+    /// `unsupported_step{alg}`: the chain names a step, parameter or fit that is not carried out.
+    UnsupportedStep { alg: String },
     /// `fit_refused{code}`: pass-through error from KRN fit (degenerate set, unavailable fit, etc.).
     FitRefused { code: &'static str },
 }
@@ -125,6 +131,7 @@ impl FormError {
             FormError::AssociationUnknown { .. } => "association_unknown",
             FormError::NanInput => "nan_input",
             FormError::ResidualCountMismatch { .. } => "residual_count_mismatch",
+            FormError::UnsupportedStep { .. } => "unsupported_step",
             FormError::FitRefused { .. } => "fit_refused",
         }
     }
@@ -141,6 +148,7 @@ impl fmt::Display for FormError {
             FormError::ResidualCountMismatch { expected, got } => {
                 write!(f, "residual_count_mismatch{{expected={expected}, got={got}}}")
             }
+            FormError::UnsupportedStep { alg } => write!(f, "unsupported_step{{{alg}}}"),
             FormError::FitRefused { code } => write!(f, "fit_refused{{{code}}}"),
         }
     }
@@ -396,20 +404,31 @@ fn classify_alg(alg: &str) -> Result<FormAssociation, FormError> {
 }
 
 /// Real KRN [`FitProvider`] backed by `fid-fit` (`KRN.LSQ.LIN`, `KRN.LSQ.RND`, `KRN.LSQ.AXIS.CYL`,
-/// and `KRN.MZ.VOR` for `Circle2d`).
+/// `KRN.MZ.LIN.FLAT` for `Plane` and `KRN.MZ.VOR` for `Circle2d`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KrnFitProvider;
 
 impl FitProvider for KrnFitProvider {
     fn mz_available(&self, element: FormElement) -> bool {
-        matches!(element, FormElement::Circle2d)
+        matches!(element, FormElement::Plane | FormElement::Circle2d)
     }
 
     fn fit_minimum_zone(&self, element: FormElement, points: &[[f64; 3]]) -> Result<FitOutcome, FormError> {
+        let flat = flatten_3d(points);
+        let view = PointsView::new(&flat, None).map_err(|e| FormError::FitRefused { code: e.code() })?;
         match element {
+            FormElement::Plane => {
+                let mz = mz_flat::fit_mz_plane(&view, &FitParams::new(Method::MinimumZone), None)
+                    .map_err(|e| FormError::FitRefused { code: e.code() })?;
+                Ok(FitOutcome {
+                    reference: mz.feature,
+                    signed_residuals: mz.residuals,
+                    active_zone_width: Some(mz.width),
+                    algorithm_id: mz.algorithm.to_string(),
+                    local_optimum_only: mz.local_optimum_only,
+                })
+            }
             FormElement::Circle2d => {
-                let flat = flatten_3d(points);
-                let view = PointsView::new(&flat, None).map_err(|e| FormError::FitRefused { code: e.code() })?;
                 let mz = vor::mz_circle2d(&view).map_err(|e| FormError::FitRefused { code: e.code() })?;
                 let feature = FittedFeature::Circle2 { c: mz.center, r: mz.r_mid };
                 let residuals = signed_residuals_of(&feature, points)?;
