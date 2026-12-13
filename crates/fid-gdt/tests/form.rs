@@ -760,7 +760,7 @@ fn every_check_is_its_own_command() {
     ] {
         let full = format!("{id}@1");
         assert_eq!((command(ev), def.id.as_str()), (full.clone(), id));
-        assert_eq!(def.effects.iter().map(ToString::to_string).collect::<Vec<_>>(), [full.clone()]);
+        assert_eq!(def.effects.iter().map(ToString::to_string).collect::<Vec<_>>(), std::slice::from_ref(&full));
         let names = &obj(&obj(&obj(&def.result_schema)["properties"])["command"])["enum"];
         assert_eq!(arr(names).iter().map(st).collect::<Vec<_>>(), [full]);
     }
