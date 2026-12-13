@@ -1029,7 +1029,7 @@ impl Render for SpikeWorkspaceView {
                             decimal_col: None,
                             probe_tag: probe,
                             min_wcag,
-                            min_apca_lc: if col == Column::Status { min_apca_status } else { min_apca },
+                            min_apca_lc: min_apca,
                         },
                     )));
                 }
@@ -1368,7 +1368,7 @@ impl Render for SpikeWorkspaceView {
                                         decimal_col,
                                         probe_tag: probe,
                                         min_wcag,
-                                        min_apca_lc: min_apca,
+                                        min_apca_lc: if col == Column::Status { min_apca_status } else { min_apca },
                                     },
                                 )),
                         );
