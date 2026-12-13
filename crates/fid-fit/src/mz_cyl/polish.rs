@@ -95,15 +95,18 @@ fn polish(prob: &MzCyl<'_>, set: &[RowLabel]) -> Result<Option<[f64; NP]>, FitEr
     Ok(None)
 }
 
+/// Parameters of a zone and its contacts.
+type Zone = ([f64; NP], Vec<RowLabel>);
+
 /// Parameters and contacts of the narrowest zone found for `set` or, for six contacts, for `set`
 /// and for five of them: one may carry nothing. The parameters hold every point of `prob`. There is
 /// no certificate: the global check alone says how good the zone is.
-pub(super) fn narrowest(prob: &MzCyl<'_>, set: &[RowLabel]) -> Result<Option<([f64; NP], Vec<RowLabel>)>, FitError> {
+pub(super) fn narrowest(prob: &MzCyl<'_>, set: &[RowLabel]) -> Result<Option<Zone>, FitError> {
     let mut sets = vec![set.to_vec()];
     if set.len() == NP {
         sets.extend((0..NP).map(|k| set.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, l)| *l).collect()));
     }
-    let mut best: Option<([f64; NP], Vec<RowLabel>)> = None;
+    let mut best: Option<Zone> = None;
     for s in sets {
         let x = if s.len() == NP {
             <[f64; NP]>::try_from(prob.start_from_set(&s).map_err(cert)?).ok()

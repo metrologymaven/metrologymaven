@@ -366,7 +366,7 @@ impl LinearisableProblem for MzCyl<'_> {
         let x = Self::check_p(p)?;
         let (pp, d) = self.axis(p)?;
         let m = 2 * self.idx.len();
-        let mut cols: Vec<Vec<f64>> = vec![Vec::with_capacity(m); NP];
+        let mut cols: [Vec<f64>; NP] = core::array::from_fn(|_| Vec::with_capacity(m));
         let mut rhs = Vec::with_capacity(m);
         for &i in &self.idx {
             let (h, g) = self.h_grad(i, pp, d)?;
