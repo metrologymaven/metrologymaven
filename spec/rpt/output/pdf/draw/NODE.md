@@ -67,6 +67,9 @@ Resolved fixtures from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/draw/ballooned
 Texts, tables, headers and footers are drawn (module `draw`). A laid-out page is a list of text lines and filled rectangles, so one function draws all of these kinds; there is no painter for each of them and no registry yet. The check that every block can be shown (REQ-002) is done by the layout, which reads all blocks before it places the first one. Open before this node counts as built:
 
 - Images, views, drawings with balloons and form fields (REQ-003, REQ-004, AC-3, AC-4). They need bytes from the content-addressed store and a kind of item in the layout. Form fields are refused as well.
+- The `Painter` trait and the registry of the design. Whether they are still wanted is to be decided with the first kind that is not made of texts and rules.
+- Markers (REQ-005, AC-5): the layout puts them behind the number in the same text, so they are drawn. No test in this module covers it.
+- AC-1 says that nothing else numeric is shown. Stage numbers, IDs and names have digits as well, so its wording has to change. The recorded file is compared with the recorded layout, text by text.
 - Colours for outcomes.
 
 ## Build prompt

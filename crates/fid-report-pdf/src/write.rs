@@ -7,7 +7,7 @@
 
 use crate::draw::{content, Fonts};
 use crate::layout::{Item, Layout};
-use crate::text::pdf::{escape_literal, fmt_milli, milli_points, Doc};
+use crate::text::pdf::{escape_literal, fmt_milli, milli_points, Doc, MAX_COORD_UM};
 use crate::text::{FontSet, ShapedRun, SubsetBuilder, TextError};
 use fid_types::Digest;
 use std::collections::BTreeMap;
@@ -17,8 +17,22 @@ pub const MAX_PDF_BYTES: usize = 256 * 1024 * 1024;
 
 /// The PDF of `layout`. `report` is the digest of the resolved report, which gives the file its ID, and
 /// `meta` the canonical JSON of its metadata record, which is the entry `ExportMeta` of the information
-/// dictionary.
+/// dictionary. The file does not hold [`Layout::warnings`]: the caller has to pass them on.
 pub fn write(layout: &Layout, fonts: &FontSet, report: &Digest, meta: &str) -> Result<Vec<u8>, TextError> {
+    write_within(MAX_PDF_BYTES, layout, fonts, report, meta)
+}
+
+fn write_within(
+    most: usize,
+    layout: &Layout,
+    fonts: &FontSet,
+    report: &Digest,
+    meta: &str,
+) -> Result<Vec<u8>, TextError> {
+    let side = |n: &i64| (1..=MAX_COORD_UM).contains(n);
+    if layout.pages.is_empty() || !layout.pages.iter().all(|p| side(&p.width) && side(&p.height)) {
+        return Err(TextError::Limit { what: "no pages, or a page size outside 1..=MAX_COORD_UM" });
+    }
     let mut builders = BTreeMap::new();
     for run in runs(layout) {
         let builder = match builders.entry(&run.font) {
@@ -39,8 +53,13 @@ pub fn write(layout: &Layout, fonts: &FontSet, report: &Digest, meta: &str) -> R
     let kids: Vec<String> = (0..layout.pages.len()).map(|i| format!("{} 0 R", pages + 2 * i)).collect();
     doc.obj(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), kids.len()).as_bytes());
     doc.obj(format!("<< /ExportMeta {} /Producer (Metrology Maven) >>", text_string(meta)).as_bytes());
+    let checked = |len: usize| match len <= most {
+        true => Ok(()),
+        false => Err(TextError::Limit { what: "PDF larger than MAX_PDF_BYTES" }),
+    };
     for (_, subset) in subsets.values() {
         doc.font(subset)?;
+        checked(doc.len())?;
     }
     let of_font = |(i, (name, _)): (usize, &(String, _))| format!("/{name} {} 0 R", FONTS + 5 * i);
     let resources: Vec<String> = subsets.values().enumerate().map(of_font).collect();
@@ -53,12 +72,12 @@ pub fn write(layout: &Layout, fonts: &FontSet, report: &Digest, meta: &str) -> R
         );
         doc.obj(object.as_bytes());
         doc.stream("", &content(page, &subsets)?);
-        if doc.len() > MAX_PDF_BYTES {
-            return Err(TextError::Limit { what: "PDF larger than MAX_PDF_BYTES" });
-        }
+        checked(doc.len())?;
     }
     let id: String = report.hex().chars().take(32).collect();
-    Ok(doc.finish(&format!(" /Info 3 0 R /ID [<{id}> <{id}>]")))
+    let file = doc.finish(&format!(" /Info 3 0 R /ID [<{id}> <{id}>]"));
+    checked(file.len())?;
+    Ok(file)
 }
 
 fn runs(layout: &Layout) -> impl Iterator<Item = &ShapedRun> {
@@ -76,4 +95,24 @@ fn text_string(s: &str) -> String {
     }
     let units: String = s.encode_utf16().map(|u| format!("{u:04X}")).collect();
     format!("<FEFF{units}>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::LaidPage;
+
+    /// A file may have as many bytes as the limit, and no more.
+    #[test]
+    fn a_file_that_is_too_large_is_refused() -> Result<(), TextError> {
+        let layout = Layout { pages: vec![LaidPage { width: 1, height: 1, boxes: vec![] }; 3], warnings: vec![] };
+        let (fonts, report) = (FontSet::bundled()?, Digest::from_bytes([7; 32]));
+        let file = write(&layout, &fonts, &report, "{}")?;
+        assert_eq!(write_within(file.len(), &layout, &fonts, &report, "{}")?, file);
+        for less in [1, 300, 500, 700] {
+            let e = write_within(file.len() - less, &layout, &fonts, &report, "{}");
+            assert_eq!(e, Err(TextError::Limit { what: "PDF larger than MAX_PDF_BYTES" }));
+        }
+        Ok(())
+    }
 }

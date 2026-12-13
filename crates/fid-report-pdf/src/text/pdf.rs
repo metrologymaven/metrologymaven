@@ -78,7 +78,7 @@ pub fn escape_literal(s: &str) -> String {
     out
 }
 
-fn check_coord(v: i64) -> Result<(), TextError> {
+pub(crate) fn check_coord(v: i64) -> Result<(), TextError> {
     if (-MAX_COORD_UM..=MAX_COORD_UM).contains(&v) {
         Ok(())
     } else {
