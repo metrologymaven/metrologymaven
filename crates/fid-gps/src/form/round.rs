@@ -230,11 +230,11 @@ pub struct RoundPayload {
     pub axis: Option<SectionAxis>,
 }
 
-fn hex(v: f64) -> CValue {
+pub(super) fn hex(v: f64) -> CValue {
     CValue::Str(format!("0x{:016x}", v.to_bits()))
 }
 
-fn object<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
+pub(super) fn object<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
     CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>())
 }
 
@@ -462,10 +462,10 @@ fn reference_axis(points: &[[f64; 3]], spec: SectionSpec) -> Result<(SectionAxis
     Ok((axis, p))
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
