@@ -1,0 +1,172 @@
+//! The 3-2-1 and matrix commands store an alignment, its edges and its report together or not at
+//! all, on a run and on a replay (`ALN.RPS.CLASSIC` AC-6, `ALN.XFM.MATRIX` AC-7).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_align::hier::MAX_HIERARCHY_DEPTH;
+use fid_align::matrix::{SetMatrixForm, SetMatrixParams};
+use fid_align::model::MAX_ALIGNMENTS;
+use fid_align::{
+    replay_321, replay_set_matrix, run_321, set_matrix, AlignmentModel, PrincipalKind, ResidualStore, Rps321Elements,
+    Run321Mode, Run321Params,
+};
+use fid_align_solve::matrix::{MatrixOrder, TransformDirection};
+use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport, SignedAxis};
+use fid_dep::EdgeIndex;
+use fid_project::{Bits, IdService, Observation, ReplaySource};
+use fid_uuid::Uuid;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+struct Stores {
+    model: AlignmentModel,
+    edges: EdgeIndex,
+    reports: ResidualStore,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Command {
+    Classic,
+    Matrix,
+}
+
+struct Outcome {
+    id: Uuid,
+    event: Vec<u8>,
+    alignment_digest: String,
+}
+
+fn source(n: u128) -> ReplaySource {
+    let per_id = |i: u128| {
+        [Observation::NowMs(1_763_600_000_000 + i as u64), Observation::RandomBits(Bits::new(74, 0x100 + i).unwrap())]
+    };
+    ReplaySource::new((0..n).flat_map(per_id).collect::<Vec<_>>())
+}
+
+/// Runs the command; on refusal gives the error code.
+fn run(command: Command, s: &mut Stores, ids: &mut IdService<'_>, parent: Option<Uuid>) -> Result<Outcome, String> {
+    let (principal, principal_kind) = ("operator:alice".to_owned(), PrincipalKind::Human);
+    match command {
+        Command::Classic => {
+            let params = Run321Params {
+                mode: Run321Mode::ThreePoints { points: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] },
+                primary_axis: SignedAxis::PosX,
+                secondary_axis: SignedAxis::PosY,
+                parent,
+                principal,
+                principal_kind,
+            };
+            let elements = Rps321Elements::new();
+            run_321(&mut s.model, &mut s.edges, &mut s.reports, &elements, ids, &params)
+                .map(|c| Outcome {
+                    id: c.alignment.id(),
+                    event: c.event.to_canonical_bytes().unwrap(),
+                    alignment_digest: c.alignment.digest().as_str().to_owned(),
+                })
+                .map_err(|e| e.code().to_owned())
+        }
+        Command::Matrix => {
+            let entries = ["1", "0", "0", "2", "0", "1", "0", "3", "0", "0", "1", "4", "0", "0", "0", "1"];
+            let params = SetMatrixParams {
+                form: SetMatrixForm::Matrix4 {
+                    entries: entries.map(str::to_owned),
+                    order: MatrixOrder::RowMajor,
+                    length_unit: "mm".to_owned(),
+                    scale_declared: false,
+                },
+                direction: TransformDirection::DataToReference,
+                source: "test".to_owned(),
+                parent,
+                principal,
+                principal_kind,
+            };
+            set_matrix(&mut s.model, &mut s.edges, &mut s.reports, ids, &params)
+                .map(|c| Outcome {
+                    id: c.alignment.id(),
+                    event: c.event.to_canonical_bytes().unwrap(),
+                    alignment_digest: c.alignment.digest().as_str().to_owned(),
+                })
+                .map_err(|e| e.code().to_owned())
+        }
+    }
+}
+
+fn replay(command: Command, s: &mut Stores, event: &[u8]) -> Result<Uuid, String> {
+    match command {
+        Command::Classic => replay_321(&mut s.model, &mut s.edges, &mut s.reports, &Rps321Elements::new(), event)
+            .map(|c| c.alignment.id())
+            .map_err(|e| e.to_string()),
+        Command::Matrix => replay_set_matrix(&mut s.model, &mut s.edges, &mut s.reports, event)
+            .map(|c| c.alignment.id())
+            .map_err(|e| e.to_string()),
+    }
+}
+
+fn some_report() -> ResidualReport {
+    let mut b = ReportBuilder::new();
+    let entry = Entry {
+        reference: EntryRef { input: 0, item: 0 },
+        kind: EntryKind::Feature,
+        residual_m: 0.0,
+        vector_m: None,
+        weight: None,
+    };
+    b.push(entry, Disposition::Used).unwrap();
+    b.finish().unwrap()
+}
+
+#[test]
+fn a_divergent_replay_stores_nothing() {
+    for command in [Command::Classic, Command::Matrix] {
+        let (mut src, existing) = (source(1), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let done = run(command, &mut Stores::default(), &mut ids, None).unwrap();
+
+        let altered = String::from_utf8(done.event.clone()).unwrap();
+        let altered = altered.replace(&done.alignment_digest, &format!("sha256:{}", "0".repeat(64)));
+        assert_ne!(altered.as_bytes(), done.event);
+        let mut fresh = Stores::default();
+        assert_eq!(replay(command, &mut fresh, altered.as_bytes()).unwrap_err(), "bad_params{replay_divergent}");
+        assert!(fresh.model.is_empty() && fresh.reports.is_empty() && !fresh.edges.contains(&done.id), "{command:?}");
+        // So the true event can still be replayed.
+        assert_eq!(replay(command, &mut fresh, &done.event).unwrap(), done.id);
+        assert_eq!((fresh.model.len(), fresh.reports.len()), (1, 1));
+    }
+}
+
+#[test]
+fn a_full_report_store_refuses_the_run_before_anything_is_stored() {
+    let report = some_report();
+    let mut full = ResidualStore::new();
+    for i in 0..MAX_ALIGNMENTS {
+        full.insert(Uuid::from_u128(i as u128 + 1), report.clone()).unwrap();
+    }
+    for command in [Command::Classic, Command::Matrix] {
+        let (mut src, existing) = (source(1), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let mut s = Stores { reports: full.clone(), ..Stores::default() };
+        assert_eq!(run(command, &mut s, &mut ids, None).err().unwrap(), "input_limit");
+        // The source holds one ID. The refused run did not draw it.
+        let done = run(command, &mut Stores::default(), &mut ids, None).unwrap();
+
+        assert!(replay(command, &mut s, &done.event).unwrap_err().starts_with("input_limit"));
+        assert!(s.model.is_empty() && !s.edges.contains(&done.id), "{command:?}");
+        // With room again, the same event replays.
+        s.reports = ResidualStore::new();
+        assert_eq!(replay(command, &mut s, &done.event).unwrap(), done.id);
+    }
+}
+
+#[test]
+fn a_parent_at_the_depth_limit_is_refused() {
+    for command in [Command::Classic, Command::Matrix] {
+        let (mut src, existing) = (source(MAX_HIERARCHY_DEPTH as u128), BTreeSet::new());
+        let mut ids = IdService::new(Uuid::from_u128(1), &mut src, &existing);
+        let mut s = Stores::default();
+        let mut parent = None;
+        for _ in 0..MAX_HIERARCHY_DEPTH {
+            parent = Some(run(command, &mut s, &mut ids, parent).unwrap().id);
+        }
+        assert_eq!(run(command, &mut s, &mut ids, parent).err().unwrap(), "hierarchy_too_deep", "{command:?}");
+        assert_eq!((s.model.len(), s.reports.len()), (MAX_HIERARCHY_DEPTH, MAX_HIERARCHY_DEPTH));
+    }
+}

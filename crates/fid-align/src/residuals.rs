@@ -78,14 +78,19 @@ impl ResidualStore {
     /// report under a taken ID gives `id_collision`; more than [`MAX_ALIGNMENTS`] reports give
     /// `input_limit`.
     pub fn insert(&mut self, id: Uuid, report: ResidualReport) -> Result<(), AlignError> {
-        if let Some(old) = self.reports.get(&id) {
-            return if old.digest() == report.digest() { Ok(()) } else { Err(AlignError::IdCollision(id)) };
-        }
-        if self.reports.len() >= MAX_ALIGNMENTS {
-            return Err(AlignError::InputLimit("reports"));
-        }
-        self.reports.insert(id, report);
+        self.check_insert(id, &report)?;
+        self.reports.entry(id).or_insert(report);
         Ok(())
+    }
+
+    /// The error [`ResidualStore::insert`] would give, without storing anything.
+    pub(crate) fn check_insert(&self, id: Uuid, report: &ResidualReport) -> Result<(), AlignError> {
+        match self.reports.get(&id) {
+            Some(old) if old.digest() == report.digest() => Ok(()),
+            Some(_) => Err(AlignError::IdCollision(id)),
+            None if self.reports.len() >= MAX_ALIGNMENTS => Err(AlignError::InputLimit("reports")),
+            None => Ok(()),
+        }
     }
 
     pub fn get(&self, id: &Uuid) -> Option<&ResidualReport> {
