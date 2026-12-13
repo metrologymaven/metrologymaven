@@ -60,7 +60,7 @@ Fixtures of `GDT.FORM.STRAIGHT.LINEEL` and `GDT.FORM.STRAIGHT.DERIVED`; syntheti
 
 ## Build prompt
 
-> In crate `fid-gps`, module `form::straightness`, implement registry command `check.eval_straightness@1` (W2, dry-run R1, `--json`; CLI `fid check eval-straightness`; MCP `check_eval_straightness`; one journal event). Pipeline: governing-spec gate, resolve chain, then if the chain contains a reduction operator producing a median line call `evaluate_derived_straightness`, else `evaluate_line_elements`; build the ResultRecord with `evaluation_basis: POINTS`, DMT identifiers, the path name and its payload and flags. Errors journal nothing. Tests per acceptance criteria. Constraints: CONSTITUTION §8, KNP-1, no std `HashMap`/`HashSet`; GDT never decides conformance.
+> In crate `fid-gps`, module `form::straightness`, implement registry command `check.eval_straightness@1` (W2, dry-run R1, `--json`; CLI `fid check eval-straightness`; MCP `check_eval_straightness`; one journal event). Pipeline: governing-spec gate, resolve chain, then if the chain contains a reduction operator producing a median line call `evaluate_derived_line`, else `evaluate_line_elements`; build the ResultRecord with `evaluation_basis: POINTS`, DMT identifiers, the path name and its payload and flags. Errors journal nothing. Tests per acceptance criteria. Constraints: CONSTITUTION §8, KNP-1, no std `HashMap`/`HashSet`; GDT never decides conformance.
 
 ## Open questions
 
