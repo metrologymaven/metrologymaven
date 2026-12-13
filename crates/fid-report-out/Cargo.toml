@@ -1,0 +1,21 @@
+[package]
+name = "fid-report-out"
+description = "Metrology Maven report export envelope: metadata record and writes into a local export root (spec node RPT.OUTPUT.META)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-io-reg = { path = "../fid-io-reg" }
+fid-report = { path = "../fid-report" }
+fid-types = { path = "../fid-types" }
+
+[dev-dependencies]
+fid-io-reg = { path = "../fid-io-reg", features = ["test-hooks"] }
+sha2 = "0.10"
+
+[lints]
+workspace = true

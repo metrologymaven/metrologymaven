@@ -1,0 +1,228 @@
+//! Acceptance criteria of spec node `RPT.OUTPUT.META`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_io_reg::write::{STALE_AFTER, TMP_PREFIX};
+use fid_io_reg::{AtomicWriter, Principal, RootAccess, RootId, RootSet, WriteOptions};
+use fid_report::bind::ResolvedReport;
+use fid_report_out::{ExportError, ExportMeta, ExportName, ExportReceipt, ExportSink, RendererVersion};
+use fid_types::Digest;
+use sha2::{Digest as _, Sha256};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+const RESOLVED: &[u8] = include_bytes!("../../../fixtures/rpt/output/resolved_small.json");
+const META: &[u8] = include_bytes!("../../../fixtures/rpt/output/resolved_small.meta.json");
+
+/// A folder with three export roots: `exports`, the local one; `remote`, which is not named as local;
+/// and `inbox`, which is for imports.
+struct Roots {
+    base: PathBuf,
+    set: RootSet,
+    local: BTreeSet<RootId>,
+}
+
+impl Roots {
+    fn new(test: &str) -> Roots {
+        let base = std::env::temp_dir().join(format!("fid-report-out-{}-{test}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let mut set = RootSet::new();
+        let id = |s| RootId::new(s).unwrap();
+        for (name, access) in
+            [("exports", RootAccess::Export), ("remote", RootAccess::Export), ("inbox", RootAccess::Import)]
+        {
+            fs::create_dir_all(base.join(name)).unwrap();
+            set.insert(id(name), access, base.join(name));
+        }
+        Roots { base, set, local: [id("exports"), id("inbox"), id("gone")].into() }
+    }
+
+    fn write(&self, root: &str, name: &str, bytes: &[u8], overwrite: bool) -> Result<ExportReceipt, ExportError> {
+        ExportSink::new(&self.set, &self.local).write(Principal::Agent, root, name, bytes, overwrite)
+    }
+
+    /// The names in all three roots.
+    fn files(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for root in ["exports", "remote", "inbox"] {
+            for e in fs::read_dir(self.base.join(root)).unwrap() {
+                names.push(format!("{root}/{}", e.unwrap().file_name().to_str().unwrap()));
+            }
+        }
+        names.sort();
+        names
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        fs::read(self.base.join("exports").join(name)).unwrap()
+    }
+}
+
+impl Drop for Roots {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn sha256(bytes: &[u8]) -> Digest {
+    Digest::from_bytes(Sha256::digest(bytes).into())
+}
+
+/// SplitMix64.
+fn seeded(seed: u64, len: usize) -> Vec<u8> {
+    let mut s = seed;
+    let mut out = Vec::with_capacity(len + 8);
+    while out.len() < len {
+        s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        out.extend((z ^ (z >> 31)).to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+#[test]
+fn ac1_the_record_has_the_golden_bytes() {
+    let mut resolved = ResolvedReport::from_canonical_bytes(RESOLVED).unwrap();
+    let record = |r: &ResolvedReport| {
+        let renderer = RendererVersion::new("pdf", "1.0.0").unwrap();
+        ExportMeta::new(r, renderer).to_canonical_bytes().unwrap()
+    };
+    assert_eq!(String::from_utf8(record(&resolved)), String::from_utf8(META.to_vec()));
+    // Formatters in another order, or one of them twice, are the same formatters.
+    let formatters = &mut resolved.provenance.formatters;
+    formatters.reverse();
+    formatters.push(formatters[0].clone());
+    assert_eq!(record(&resolved), META);
+    // Without a template the member is null.
+    resolved.provenance.template = None;
+    assert!(String::from_utf8(record(&resolved)).unwrap().ends_with(r#""template":null}"#));
+}
+
+#[test]
+fn a_renderer_has_a_printable_id_and_version() {
+    let long = "x".repeat(65);
+    for (id, version) in [("", "1"), ("pdf", ""), ("p df", "1"), ("pdf", "1\n"), (&long, "1"), ("pdf", "\u{e9}")] {
+        let e = RendererVersion::new(id, version).unwrap_err();
+        assert_eq!(e.code(), "report.export_renderer_invalid", "{id:?} {version:?}");
+    }
+    assert!(RendererVersion::new(&long[..64], "1").is_ok());
+}
+
+#[test]
+fn ac2_a_file_is_written_whole() {
+    let r = Roots::new("ac2");
+    let bytes = seeded(7, 1 << 20);
+    let receipt = r.write("root://exports", "report_a.pdf", &bytes, false).unwrap();
+    assert_eq!((receipt.root.to_string().as_str(), receipt.name.as_str()), ("root://exports", "report_a.pdf"));
+    assert_eq!((receipt.bytes, receipt.sha256), (1 << 20, sha256(&bytes)));
+    assert_eq!(r.read("report_a.pdf"), bytes);
+    assert_eq!(r.files(), ["exports/report_a.pdf"]);
+    assert_eq!(r.write("root://exports/", "empty.csv", b"", false).unwrap().bytes, 0);
+}
+
+/// AC-3: nobody writes to a path.
+#[test]
+fn ac3_a_path_is_not_a_root() {
+    let r = Roots::new("ac3");
+    let sink = ExportSink::new(&r.set, &r.local);
+    let path = r.base.join("exports");
+    let path = path.to_str().unwrap();
+    for principal in [Principal::Agent, Principal::Script, Principal::Human] {
+        for root in [path, "exports", "", ".", "root://exports/sub", "root://exports/..", "root://exports//"] {
+            let e = sink.write(principal, root, "a.pdf", b"x", false).unwrap_err();
+            assert_eq!(e, ExportError::RawPathForbidden, "{principal:?} {root}");
+        }
+    }
+    assert_eq!(r.files(), [""; 0]);
+}
+
+#[test]
+fn ac4_names_are_plain() {
+    let r = Roots::new("ac4");
+    let long = "a".repeat(129);
+    let bad = [
+        "../x.pdf",
+        ".hidden",
+        "a/b.pdf",
+        &long,
+        "",
+        "a b.pdf",
+        "a\\b",
+        "a:b",
+        "\u{e9}.pdf",
+        "a\0",
+        "..",
+        "a.",
+        "con.pdf",
+    ];
+    for name in bad {
+        let e = r.write("root://exports", name, b"x", true).unwrap_err();
+        assert_eq!(e.code(), "report.export_name_invalid", "{name:?}");
+    }
+    assert_eq!(r.files(), [""; 0]);
+    for name in [&long[..128], "A-b_c.1.pdf", "-x", "com.pdf"] {
+        assert_eq!(ExportName::parse(name).unwrap().as_str(), name);
+    }
+}
+
+#[test]
+fn ac5_an_existing_file_is_replaced_only_on_request() {
+    let r = Roots::new("ac5");
+    r.write("root://exports", "report_a.pdf", b"first", false).unwrap();
+    let e = r.write("root://exports", "report_a.pdf", b"second one", false).unwrap_err();
+    assert_eq!(e.to_string(), "report.export_exists{report_a.pdf}");
+    assert_eq!(r.read("report_a.pdf"), b"first");
+    let receipt = r.write("root://exports", "report_a.pdf", b"second one", true).unwrap();
+    assert_eq!((receipt.bytes, receipt.sha256), (10, sha256(b"second one")));
+    assert_eq!(r.read("report_a.pdf"), b"second one");
+    // A folder of that name is not replaced.
+    fs::create_dir(r.base.join("exports/folder")).unwrap();
+    let e = r.write("root://exports", "folder", b"x", true).unwrap_err();
+    assert_eq!(e.to_string(), "report.export_io{not_a_regular_file}");
+    assert_eq!(r.files(), ["exports/folder", "exports/report_a.pdf"]);
+}
+
+#[test]
+fn ac6_only_local_roots_are_written_to() {
+    let r = Roots::new("ac6");
+    let refusal = |root| r.write(root, "a.pdf", b"x", false).unwrap_err().to_string();
+    assert_eq!(refusal("root://remote"), "report.export_root_not_local{remote}");
+    assert_eq!(refusal("root://unknown"), "report.export_root_not_local{unknown}");
+    // Named as local, but not an export root.
+    assert_eq!(refusal("root://inbox"), "root_not_found");
+    assert_eq!(refusal("root://gone"), "root_not_found");
+    assert_eq!(refusal("root://no spaces"), "root_not_found");
+    assert_eq!(r.files(), [""; 0]);
+}
+
+/// AC-7: a process that dies before the move leaves the file as it was. What it leaves behind is
+/// removed once nobody can still be writing it.
+#[test]
+fn ac7_a_crash_leaves_the_old_file() {
+    let r = Roots::new("ac7");
+    r.write("root://exports", "report_a.pdf", b"original", false).unwrap();
+    let target = r.set.resolve_export(Principal::Agent, "root://exports/report_a.pdf").unwrap();
+    let mut dying = AtomicWriter::create(target, WriteOptions::overwrite(true)).unwrap();
+    dying.write_bytes(b"never finished").unwrap();
+    dying.prepare().unwrap();
+    let left = dying.tmp_name().to_str().unwrap().to_owned();
+    std::mem::forget(dying);
+    assert_eq!(r.read("report_a.pdf"), b"original");
+
+    // It may belong to an export that is still running, so it stays at first.
+    r.write("root://exports", "report_b.pdf", b"b", false).unwrap();
+    assert_eq!(r.files(), [format!("exports/{left}"), "exports/report_a.pdf".into(), "exports/report_b.pdf".into()]);
+
+    // One from 2020, by its name and by its date.
+    let old = format!("{TMP_PREFIX}01700000-0000-7000-8000-000000000000");
+    let path = r.base.join("exports").join(&old);
+    fs::write(&path, b"old").unwrap();
+    let then = SystemTime::now() - 2 * STALE_AFTER;
+    fs::File::options().write(true).open(&path).unwrap().set_modified(then).unwrap();
+    r.write("root://exports", "report_c.pdf", b"c", false).unwrap();
+    assert!(!path.exists());
+}
