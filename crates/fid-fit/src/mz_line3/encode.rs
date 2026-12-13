@@ -4,13 +4,12 @@
 //!
 //! ```text
 //! {"algorithm":"<id>","feature":{"kind":"line3","p":[<f>,<f>,<f>],"d":[<f>,<f>,<f>]},
-//!  "diameter":<f>,"critical_points":[<i>...],"residuals":[<f>...],
+//!  "diameter":<f>,"lower_bound":<f>,"critical_points":[<i>...],"residuals":[<f>...],
 //!  "stats":{"n":<i>,"rms":<f>,"max":<f>,"min":<f>,"mean":<f>,"std_dev":<f>},
-//!  "local_optimum_only":true|false,"certificate":null|"sha256:<64 hex>","seed":null}
+//!  "local_optimum_only":true|false,"seed":null}
 //! ```
 //!
 //! `<f>` is `F64Bits` (`"0x<16 lowercase hex>"`) and `<i>` a decimal integer string.
-//! Only certified values enter the digest; solver iterates and iteration counts are excluded.
 
 use fid_kci::kci::sha256::sha256_digest;
 use fid_num::NumError;
@@ -104,6 +103,8 @@ pub fn encode(r: &MzLine3Result) -> Result<Vec<u8>, FitError> {
     o.fs(d)?;
     o.s("},\"diameter\":")?;
     o.f(r.diameter)?;
+    o.s(",\"lower_bound\":")?;
+    o.f(r.lower_bound)?;
     o.s(",\"critical_points\":")?;
     o.is(&r.critical_points)?;
     o.s(",\"residuals\":")?;
@@ -117,19 +118,8 @@ pub fn encode(r: &MzLine3Result) -> Result<Vec<u8>, FitError> {
         o.s("\":")?;
         o.f(x)?;
     }
-    o.s(if r.local_optimum_only {
-        "},\"local_optimum_only\":true,\"certificate\":"
-    } else {
-        "},\"local_optimum_only\":false,\"certificate\":"
-    })?;
-    match &r.certificate {
-        None => o.s("null")?,
-        Some(c) => {
-            o.s("\"")?;
-            o.s(c.digest().as_str())?;
-            o.s("\"")?;
-        }
-    }
+    o.s("},\"local_optimum_only\":")?;
+    o.s(if r.local_optimum_only { "true" } else { "false" })?;
     o.s(",\"seed\":null}")?;
     Ok(o.0)
 }

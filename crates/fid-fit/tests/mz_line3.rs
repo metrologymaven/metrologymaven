@@ -15,7 +15,6 @@ use fid_fit::mcc_cyl::fit_mcc_cylinder;
 use fid_fit::mz_line3::{command_row, encode, fit_mz_line3, output_digest, Line3Mz, MzLine3Params};
 use fid_kci::kci::{sha256, to_hex};
 use fid_kci::{check, parse_card, CardRegistry, InputArity};
-use fid_solv::cert::CertKind;
 use fid_types::{Determinism, SideEffect};
 
 const CASES: &str = include_str!("../../../fixtures/fit/mz-line3-v1/cases.txt");
@@ -95,18 +94,17 @@ fn ac1_ac2_req004_seeded_mz_line3_and_mcc_cross_check() {
         let dot = (d[0] * c.axis[0] + d[1] * c.axis[1] + d[2] * c.axis[2]).abs();
         assert!((1.0 - dot).abs() <= 1e-9, "{}: axis mismatch got={d:?} exp={:?}", c.name, c.axis);
 
-        let cert = res.certificate.as_ref().expect("certified 3D line must carry certificate");
-        assert_eq!(cert.kind(), CertKind::Zone);
-        assert_eq!(cert.active_set().len(), 5, "{}: expected 5 contacts", c.name);
-        assert_eq!(res.critical_points.len(), 5);
-        assert!(res.max_violation <= 1e-11);
+        assert_eq!(res.critical_points.len(), 5, "{}: {:?}", c.name, res.critical_points);
+        assert!(!res.local_optimum_only && res.lower_bound <= res.diameter);
+        assert!(res.residuals.iter().all(|r| *r <= 0.5 * res.diameter * (1.0 + 1e-15)));
 
         // Fit trait parity & exact replay IDENTICAL.
         let fr = Line3Mz.fit(&pts, &params, None).unwrap();
         assert_eq!(fr.feature, res.feature);
         assert_eq!(fr.residuals, res.residuals);
         assert_eq!(fr.diagnostics.stop, StopReason::Exchange);
-        assert!(fr.certificate.is_some());
+        let proof = fr.certificate.as_ref().unwrap();
+        assert_eq!((proof.support.len(), proof.gap), (5, res.diameter - res.lower_bound));
         let fr2 = Line3Mz.fit(&pts, &params, None).unwrap();
         assert_eq!(encode_fit_result(&fr).unwrap(), encode_fit_result(&fr2).unwrap());
 
@@ -139,11 +137,9 @@ fn ac1_ac2_req004_seeded_mz_line3_and_mcc_cross_check() {
     }
 
     let combined = to_hex(&sha256(&digest_stream));
-    // D0 digest pin (AC-1/AC-4). Re-pinned when the fit moved onto main's reworked fid-solv
-    // sequential solver and certificate code: all three cases changed by about 2e-18 m at most in
-    // any field, same structure, MCC cross-check still within 1e-9. CI checks it on Linux and
-    // Windows x86-64, macOS ARM64 and wasm32-wasip1.
-    const OUTPUT_PIN: &str = "7b1ea931a53e653dd233219f758549c53e9f96dae8132f0b4f6a60b1bddc78c1";
+    // D0 digest pin (AC-1/AC-4). CI checks it on Linux and Windows x86-64, macOS ARM64 and
+    // wasm32-wasip1.
+    const OUTPUT_PIN: &str = "4f586e5d5b53f1f8a055bf59dce91a28ec12db25308c31bb74a7b66316c0a97e";
     assert_eq!(combined, OUTPUT_PIN, "cross-target D0 digest mismatch");
 }
 
@@ -176,7 +172,7 @@ fn ac3_disc_like_cloud_returns_ill_conditioned() {
         ellip_disc.extend_from_slice(&[0.05 * th.cos(), 0.04 * th.sin(), z]);
     }
     let pv_ell = PointsView::new(&ellip_disc, None).unwrap();
-    let strict_extra = MzLine3Params { aspect_min: 4.0, seq: None };
+    let strict_extra = MzLine3Params { aspect_min: 4.0 };
     let err_ell = fit_mz_line3(&pv_ell, &params, &strict_extra).unwrap_err();
     let FitError::IllConditionedMeasure { measure, value } = err_ell else {
         panic!("expected IllConditionedMeasure, got {err_ell:?}");
@@ -209,20 +205,16 @@ fn collinear_zero_diameter_and_fixed_direction_three_contacts() {
     let pv_tri = PointsView::new(&tri, None).unwrap();
     let mut p_fixed = FitParams::new(Method::MinimumZone);
     p_fixed.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
-    // Every point is a contact (no inactive row): the certificate fails on main, and since the
-    // zone has three contact positions, not two, the fit fails closed. (Before the review of
-    // #765 it returned the uncertified interior-point SOCP circle here.)
-    let err = fit_mz_line3(&pv_tri, &p_fixed, &extra).unwrap_err();
-    assert_eq!(err, FitError::SeqFailed { cause: "cert", starts: 1 });
+    let res = fit_mz_line3(&pv_tri, &p_fixed, &extra).unwrap();
+    assert!((res.diameter - 2.0 * r).abs() <= 1e-16, "got {}", res.diameter);
+    assert_eq!(res.critical_points, vec![0, 1, 2]);
+    assert!(!res.local_optimum_only && res.lower_bound >= res.diameter * (1.0 - 1e-12));
 
-    // The same triangle with one interior point certifies: diameter 0.008 m, 3 contacts.
+    // A point inside changes nothing.
     tri.extend_from_slice(&[0.0005, 0.0, 0.02]);
-    let pv_tri = PointsView::new(&tri, None).unwrap();
-    let res_fix = fit_mz_line3(&pv_tri, &p_fixed, &extra).unwrap();
-    assert!((res_fix.diameter - 2.0 * r).abs() <= 1e-12, "got {}", res_fix.diameter);
-    assert_eq!(res_fix.critical_points, vec![0, 1, 2]);
-    assert!(res_fix.certificate.is_some());
-    assert!(!res_fix.local_optimum_only);
+    let more = fit_mz_line3(&PointsView::new(&tri, None).unwrap(), &p_fixed, &extra).unwrap();
+    assert!((more.diameter - res.diameter).abs() <= 1e-17);
+    assert_eq!(more.critical_points, res.critical_points);
 }
 
 /// AC-4: command row (`fit.mz_line3@1`) validates cleanly and spec card (`fit.line3.mz@1.0.0`)
@@ -247,10 +239,7 @@ fn ac4_command_row_and_spec_card_pass() {
     CardRegistry::new(vec![card]).unwrap();
 }
 
-/// Review of #765 (finding 5): a fixed direction whose zone is set by two antipodal contacts
-/// (2 active rows where the certifier needs 3) returns the circle on the two contacts as
-/// diameter, recomputed from those contacts alone: diameter = their projected distance, no
-/// certificate, global for the direction.
+/// A fixed direction whose zone two points fix: their projected distance, halfway between them.
 #[test]
 fn fixed_direction_two_antipodal_contacts_recomputed_exactly() {
     let extra = MzLine3Params::default();
@@ -265,46 +254,18 @@ fn fixed_direction_two_antipodal_contacts_recomputed_exactly() {
     ];
     let pv = PointsView::new(&pts, None).unwrap();
     let res = fit_mz_line3(&pv, &p_fixed, &extra).unwrap();
-    assert!(res.certificate.is_none(), "two contacts cannot certify a 3-row active set");
     assert_eq!(res.critical_points, vec![0, 1]);
     assert!((res.diameter - 0.008).abs() <= 1e-15, "got {}", res.diameter);
     assert!(!res.local_optimum_only);
-    assert!(res.max_violation <= 1e-11);
     let FittedFeature::Line3 { p, d } = res.feature else { panic!("expected Line3") };
     assert!((d[2].abs() - 1.0).abs() <= 1e-15);
     assert!(p[0].abs() <= 1e-15 && p[1].abs() <= 1e-15, "axis through the midpoint, got {p:?}");
 }
 
-/// Review of #765 (finding 5): when no start certifies and the zone does not have exactly two
-/// antipodal contact positions, the fixed-direction fit fails closed (it used to return the raw
-/// interior-point SOCP solution with no certificate). Forced here with a sequential solver that
-/// may take no iteration on the equilateral triangle (three contacts).
+/// A bow in one plane: three contacts, the two ends and the top. The least diameter is the rise: the
+/// cylinder would otherwise hold a triangle in a strip narrower than its shortest altitude.
 #[test]
-fn fixed_direction_without_two_contacts_fails_closed() {
-    let r = 0.004_f64;
-    let mut tri = Vec::new();
-    for k in 0..3 {
-        let th = (k as f64) * core::f64::consts::TAU / 3.0;
-        tri.extend_from_slice(&[r * th.cos(), r * th.sin(), (k as f64) * 0.05]);
-    }
-    let pv = PointsView::new(&tri, None).unwrap();
-    let mut p_fixed = FitParams::new(Method::MinimumZone);
-    p_fixed.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
-    let mut cfg = fid_fit::mz_line3::seq_config();
-    cfg.max_iter = 0;
-    let extra = MzLine3Params { seq: Some(cfg), ..MzLine3Params::default() };
-    let err = fit_mz_line3(&pv, &p_fixed, &extra).unwrap_err();
-    assert!(matches!(err, FitError::SeqFailed { starts: 1, .. }), "got {err:?}");
-}
-
-/// Planar bow (restored from #607, data generated here instead of the GDT fixture
-/// `median_line_bowed.json`): 20 points on a circular bow in the X-Z plane, 100 mm long with a
-/// sagitta of 0.010 mm, contacts at both ends and the apex. All points lie in one plane through
-/// the axis, so a free direction has at most 3 contacts where the free certificate needs 5, and
-/// the free fit fails closed (`SeqFailed`) by design. With the axis direction fixed along Z the
-/// zone is the two-position circle (ends and apex), diameter = sagitta.
-#[test]
-fn bowed_planar_cloud_fails_closed_free_and_succeeds_fixed_axis() {
+fn a_bow_in_a_plane_has_its_rise_as_diameter() {
     let length = 0.100_f64;
     let sagitta = 1.0e-5_f64;
     let half_l = 0.5 * length;
@@ -326,31 +287,23 @@ fn bowed_planar_cloud_fails_closed_free_and_succeeds_fixed_axis() {
     let pts = PointsView::new(&xyz, None).unwrap();
     let extra = MzLine3Params::default();
 
-    let free_err = fit_mz_line3(&pts, &FitParams::new(Method::MinimumZone), &extra).unwrap_err();
-    assert_eq!(free_err, FitError::SeqFailed { cause: "cert", starts: 5 });
+    let free = fit_mz_line3(&pts, &FitParams::new(Method::MinimumZone), &extra).unwrap();
+    assert!((free.diameter - sagitta).abs() <= 1e-16, "{:e}", free.diameter);
+    assert!(!free.local_optimum_only && free.lower_bound >= sagitta * (1.0 - 1e-7), "{:e}", free.lower_bound);
+    assert_eq!(free.critical_points, vec![0, 10, 19]);
 
     let mut fixed_params = FitParams::new(Method::MinimumZone);
     fixed_params.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
     let fixed = fit_mz_line3(&pts, &fixed_params, &extra).unwrap();
-    assert!((fixed.diameter - 1e-5).abs() <= 1e-10, "got {}", fixed.diameter);
+    assert!((fixed.diameter - sagitta).abs() <= 1e-16, "got {}", fixed.diameter);
     assert_eq!(fixed.critical_points, vec![0, 10, 19]);
-    // Two contact positions (the ends project to the same point): the two-contact circle, no
-    // certificate, global for the fixed direction.
-    assert!(fixed.certificate.is_none());
     assert!(!fixed.local_optimum_only);
 }
 
-/// Exact shells and exact lines with only rounding error (restored from #607 and extended).
-///
-/// - Points on an exact cylinder (every distance to the axis equal up to rounding): #607
-///   asserted `SeqFailed { cause: "cert" }` here; on main the fit certifies the right diameter
-///   (0.128 m) but flags it `local_optimum_only` (a converged start failed certification or the
-///   starts disagreed), so callers must treat it as unproven.
-/// - An exact straight line whose coordinates carry only rounding error (tilted, 1 km from the
-///   origin): the zone is rounding noise and the free fit fails closed (`SeqFailed`).
-/// - A well-conditioned 5-contact cylinder with interior points certifies unflagged.
+/// Points all on one cylinder, a straight line with rounded coordinates 1 km from the origin, and a
+/// short part with five contacts.
 #[test]
-fn exact_shell_3d_rod_scale_b_contract() {
+fn exact_cylinders_and_rounded_lines_are_fitted() {
     let extra = MzLine3Params::default();
     let params = FitParams::new(Method::MinimumZone);
 
@@ -363,9 +316,8 @@ fn exact_shell_3d_rod_scale_b_contract() {
     }
     let pv_exact = PointsView::new(&exact, None).unwrap();
     let shell = fit_mz_line3(&pv_exact, &params, &extra).unwrap();
-    assert!((shell.diameter - 0.128).abs() <= 1e-10, "got {}", shell.diameter);
-    assert!(shell.local_optimum_only, "exact shell must not be reported unflagged on main");
-    assert!(shell.certificate.as_ref().unwrap().flags().local_optimum_only);
+    assert!((shell.diameter - 0.128).abs() <= 1e-15, "got {}", shell.diameter);
+    assert!(!shell.local_optimum_only && shell.lower_bound >= 0.128 * 0.98);
 
     let mut line = Vec::new();
     for k in 0..12 {
@@ -373,8 +325,8 @@ fn exact_shell_3d_rod_scale_b_contract() {
         line.extend_from_slice(&[1000.0 + 0.3 * t, 2.0 - 0.7 * t, 0.1 + 0.64 * t]);
     }
     let pv_line = PointsView::new(&line, None).unwrap();
-    let err = fit_mz_line3(&pv_line, &params, &extra).unwrap_err();
-    assert!(matches!(err, FitError::SeqFailed { starts: 5, .. }), "got {err:?}");
+    let rounded = fit_mz_line3(&pv_line, &params, &extra).unwrap();
+    assert!(rounded.diameter <= 3e-13 && !rounded.local_optimum_only, "{:e}", rounded.diameter);
 
     let mut non_exact = Vec::new();
     let contacts: [([f64; 2], f64); 5] =
@@ -389,7 +341,127 @@ fn exact_shell_3d_rod_scale_b_contract() {
     }
     let pv_ok = PointsView::new(&non_exact, None).unwrap();
     let ok = fit_mz_line3(&pv_ok, &params, &extra).unwrap();
-    assert!((ok.diameter - 0.128).abs() <= 1e-10, "got {}", ok.diameter);
-    assert!(ok.certificate.is_some());
+    assert!((ok.diameter - 0.128).abs() <= 1e-15, "got {}", ok.diameter);
+    assert_eq!(ok.critical_points, [0, 1, 2, 3, 4]);
     assert!(!ok.local_optimum_only);
+}
+
+fn fit(xyz: &[f64]) -> fid_fit::mz_line3::MzLine3Result {
+    let params = FitParams::new(Method::MinimumZone);
+    let res = fit_mz_line3(&PointsView::new(xyz, None).unwrap(), &params, &MzLine3Params::default()).unwrap();
+    // The diameter is that of the critical points.
+    let critical = res.critical_points.iter().map(|i| res.residuals[*i as usize]).fold(0.0, f64::max);
+    assert_eq!(2.0 * critical, res.diameter);
+    assert_eq!(critical, res.stats.max);
+    res
+}
+
+/// Seven points of a short part. Near the least-squares line the least diameter is 20 % larger; the
+/// search over all directions finds the other axis.
+#[test]
+fn a_better_axis_elsewhere_is_found() {
+    let p = [-3., 3., 0., 0., 4., 2., -4., 2., -7., 0., -3., 2., -4., 3., -1., 0., -2., -1., -2., -4., -2.]
+        .map(|x| x / 128.0);
+    let res = fit(&p);
+    assert!((res.diameter - 0.056_293_233_987_726_08).abs() <= 1e-15, "{}", res.diameter);
+    assert!(!res.local_optimum_only && res.lower_bound >= 0.99 * res.diameter * (1.0 - 1e-12));
+}
+
+/// Where the search runs out of work, the result says so and gives what is proven.
+#[test]
+fn an_unproven_diameter_is_flagged() {
+    let p = [4., -2., -4., -3., 4., 2., -3., 1., -3., 3., -3., 3., -3., 3., -6., 0., -2., 4.].map(|x| x / 128.0);
+    let res = fit(&p);
+    assert!(res.local_optimum_only);
+    assert!(res.lower_bound > 0.0 && res.lower_bound < 0.99 * res.diameter, "{}", res.lower_bound);
+}
+
+/// Points on a thin helix: all at one distance from its axis, over two turns.
+#[test]
+fn tied_points_are_fitted() {
+    let r = 5e-6;
+    let p: Vec<f64> = (0..=24)
+        .flat_map(|i| {
+            let t = f64::from(i) * core::f64::consts::TAU / 12.0;
+            [r * t.cos(), 0.1 + r * t.sin(), 0.004 * f64::from(i)]
+        })
+        .collect();
+    let res = fit(&p);
+    assert!((res.diameter - 2.0 * r).abs() <= 1e-16, "{:e}", res.diameter);
+    assert!(!res.local_optimum_only && res.lower_bound >= res.diameter * (1.0 - 1e-6));
+}
+
+/// A set that is solved on a growing part of it: the five contacts of a fixture case among 3,000
+/// points closer to its axis.
+#[test]
+fn many_points_inside_change_nothing() {
+    for c in cases() {
+        let few = fit(&c.xyz);
+        let FittedFeature::Line3 { p, d } = few.feature else { panic!("{}", c.name) };
+        let mut xyz = Vec::new();
+        for i in 0..3000 {
+            // Within 0.9 of the radius, over nine tenths of the length.
+            let (t, s) = (0.9 * (f64::from(i) / 1500.0 - 1.0), f64::from(i));
+            let half = c.xyz.chunks(3).map(|q| (0..3).map(|k| (q[k] - p[k]) * d[k]).sum::<f64>().abs());
+            let half = half.fold(f64::INFINITY, f64::min).max(0.01);
+            let w = [(7.0 * s).sin(), (11.0 * s).cos(), (13.0 * s).sin()];
+            let along = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+            xyz.extend((0..3).map(|k| p[k] + t * half * d[k] + 0.25 * few.diameter * (w[k] - along * d[k])));
+        }
+        xyz.extend_from_slice(&c.xyz);
+        let many = fit(&xyz);
+        assert!((many.diameter - few.diameter).abs() <= 1e-12, "{}: {:e}", c.name, many.diameter - few.diameter);
+        let moved: Vec<u32> = few.critical_points.iter().map(|i| i + 3000).collect();
+        assert_eq!(many.critical_points, moved, "{}", c.name);
+    }
+}
+
+/// No line near the result holds the points in less than its diameter, and no line in less than the
+/// bound, for thin and thick sets.
+#[test]
+fn no_other_line_is_better() {
+    let mut state = 0x9e37_79b9_u64;
+    let mut rnd = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    };
+    for k in 0..60 {
+        let thick = [1e-5, 1e-3, 0.02][k % 3];
+        let xyz: Vec<f64> = (0..9)
+            .flat_map(|i| {
+                let z = 0.012 * f64::from(i) + 0.002 * rnd();
+                [thick * rnd() + 0.3 * z, thick * rnd() - 0.1 * z, z]
+            })
+            .collect();
+        let res = fit(&xyz);
+        let FittedFeature::Line3 { p, d } = res.feature else { panic!() };
+        for j in 0..200 {
+            let size = res.diameter * 10f64.powi(-(j % 8));
+            let o = p.map(|x| x + size * rnd());
+            let e = d.map(|x| x + 20.0 * size * rnd());
+            let len = e.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let distance = |q: &[f64]| {
+                let w = [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
+                let c = [w[1] * e[2] - w[2] * e[1], w[2] * e[0] - w[0] * e[2], w[0] * e[1] - w[1] * e[0]];
+                c.iter().map(|x| x * x).sum::<f64>().sqrt() / len
+            };
+            let other = 2.0 * xyz.chunks(3).map(distance).fold(0.0, f64::max);
+            assert!(other >= res.diameter - 1e-16 && other >= res.lower_bound, "{k}/{j}: {other:e}");
+        }
+    }
+}
+
+/// Straight lines in any direction, with rounded coordinates: what is left is rounding, and not a
+/// reason to doubt the result.
+#[test]
+fn straight_lines_are_not_doubted() {
+    for k in 0..60 {
+        let (a, b) = (f64::from(k) * 0.37, f64::from(k) * 0.73);
+        let d = [a.cos() * b.cos(), a.sin() * b.cos(), b.sin()];
+        let xyz: Vec<f64> = (0..15).flat_map(|i| d.map(|x| 0.3 + 0.007 * f64::from(i) * x)).collect();
+        let res = fit(&xyz);
+        assert!(res.diameter <= 3e-16 && !res.local_optimum_only, "{k}: {:e}", res.diameter);
+    }
 }
