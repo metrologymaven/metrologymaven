@@ -8,13 +8,16 @@ Checks:
 3. Bit-exact execution of every preset through the native `fid-guide-wasm` binary.
 4. Bit-exact execution of every preset through the browser WASI shim (`site/src/guide-lab.js`)
    running `site/dist/guide/fid-guide-wasm.wasm` under Node.js WebAssembly, plus single-doc canon.
-5. `site/build.py` output: `/guide/` + all topic pages built, < 500 KB budget, zero third-party
-   origins, zero inline executable `<script>` tags, zero inline `style=` attributes (strict
-   `style-src 'self'`), and scoped CSP in `site/worker.js`.
+5. `site/build.py` output: `/guide/` + all topic pages built, < 500 KB budget, nothing in any built
+   page, stylesheet or script that loads from another origin, zero inline executable `<script>`
+   tags, zero inline `style=` attributes (strict `style-src 'self'`), embedded topic JSON with no
+   raw `<`, and the lab's digest-compile-probe order.
 6. The staged `site/dist/guide/fid-guide-wasm.wasm` embeds no user-home path.
+7. `site/worker.js`, run under Node, relaxes `script-src` on `/guide` and `/guide/...` only.
 
-The WASM parts (4 and 6) skip with a visible reason when the binary is not built, except under
-`FID_GUIDE_REQUIRE_WASM=1` (set by `.github/workflows/site.yml`), where they fail.
+The WASM parts (4 and 6) skip with a visible reason when the binary is not built, and 7 when Node
+is missing, except under `FID_GUIDE_REQUIRE_WASM=1` (set by `.github/workflows/site.yml`), where
+they fail.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -81,7 +85,109 @@ def _check_vocab_hygiene(text: str, where: str, incumbents: list[str]) -> list[s
     return errors
 
 
+# The page's own canonical URL names this origin; it is metadata, not a load.
+_OWN_ORIGIN = "https://metrologymaven.io/"
+# The SVG namespace is an identifier passed to createElementNS, not something fetched.
+_ALLOWED_JS_URLS = ("http://www.w3.org/2000/svg",)
+_HTTP_URL = r"https?://[^\s\"'<>)]+"
+_ATTR_URL = r"(?:https?:)?//[^\s\"'<>)]+"
+# Double-quoted, single-quoted or unquoted attribute values.
+_LOAD_ATTRS = (r"(?<![\w-])(src|srcset|href|xlink:href|data|action|formaction|poster|background|ping|content)"
+               r"\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>\"']+))")
+# A tag, with `>` allowed inside quoted attribute values.
+_TAG = r"<([A-Za-z][\w:-]*)\b((?:\"[^\"]*\"|'[^']*'|[^'\">])*)>"
+# A protocol-relative URL inside a script string literal: fetch("//host/x"), import('//host/m.js').
+_JS_PROTO_REL = r"[\"'`](//[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\"'`\s]*)"
+
+
+def _css_loads(rel: str, css: str) -> list[str]:
+    found = [f"{rel}: url({u})" for u in re.findall(r"url\(\s*['\"]?(" + _ATTR_URL + ")", css, re.I)]
+    found += [f"{rel}: image-set {u}" for u in re.findall(r"image-set\([^)]*?(" + _ATTR_URL + ")", css, re.I)]
+    found += [f"{rel}: @import" for _ in re.finditer(r"@import\b", css, re.I)]
+    return found
+
+
+def _third_party_loads(dist: Path) -> list[str]:
+    """Everything under `dist` that would make a browser load a resource from another origin."""
+    found: list[str] = []
+    for f in sorted(dist.rglob("*")):
+        if not f.is_file() or f.suffix not in (".html", ".svg", ".css", ".js", ".mjs"):
+            continue
+        rel = f.relative_to(dist).as_posix()
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if f.suffix in (".html", ".svg"):
+            for m in re.finditer(_TAG, text):
+                tag, attrs = m.group(1).lower(), m.group(2)
+                for am in re.finditer(_LOAD_ATTRS, attrs, re.I):
+                    name = am.group(1).lower()
+                    val = next(g for g in am.group(2, 3, 4) if g is not None)
+                    if name == "content" and not (tag == "meta" and re.search(r"http-equiv", attrs, re.I)):
+                        continue  # only <meta http-equiv="refresh" content="0;url=..."> loads anything
+                    if tag == "a" and name == "href":
+                        continue  # a link the reader may follow, not a load
+                    if (tag == "link" and name == "href" and re.search(r"\brel\s*=\s*[\"']?canonical", attrs, re.I)
+                            and val.startswith(_OWN_ORIGIN)):
+                        continue
+                    if re.search(_ATTR_URL, val):
+                        found.append(f"{rel}: <{tag} {name}={val!r}>")
+            for sm in re.finditer(r"<style\b[^>]*>(.*?)</style>", text, re.S | re.I):
+                found += _css_loads(f"{rel} <style>", sm.group(1))
+        elif f.suffix == ".css":
+            found += _css_loads(rel, text)
+        else:
+            found += [f"{rel}: {u}" for u in re.findall(_HTTP_URL, text) if u not in _ALLOWED_JS_URLS]
+            found += [f"{rel}: {u}" for u in re.findall(_JS_PROTO_REL, text)]
+    return found
+
+
+_WORKER_CSP_JS = r"""
+const fs = require("fs"), os = require("os"), path = require("path"), url = require("url");
+const [workerSrc, pathsJson] = process.argv.slice(1);
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "worker-"));
+const mod = path.join(tmp, "worker.mjs");
+fs.copyFileSync(workerSrc, mod);
+const paths = JSON.parse(pathsJson);
+(async () => {
+  const worker = (await import(url.pathToFileURL(mod).href)).default;
+  const env = { ASSETS: { fetch: async () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } }) } };
+  const out = {};
+  for (const p of paths) {
+    const res = await worker.fetch(new Request("https://metrologymaven.io" + p), env);
+    out[p] = { status: res.status, csp: res.headers.get("content-security-policy"),
+               nosniff: res.headers.get("x-content-type-options"), referrer: res.headers.get("referrer-policy") };
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+  console.log(JSON.stringify(out));
+})().catch((e) => { console.error(e.stack || String(e)); process.exit(1); });
+"""
+
+
 class FieldGuideTest(unittest.TestCase):
+    def test_ac7_worker_relaxes_script_policy_only_under_guide(self) -> None:
+        """Runs site/worker.js under Node and reads the policy it sets on each path."""
+        node = shutil.which("node")
+        if node is None:
+            if REQUIRE_WASM:
+                self.fail("node is required to run site/worker.js (FID_GUIDE_REQUIRE_WASM=1)")
+            self.skipTest("node not found; worker CSP check SKIPPED")
+        guide = ["/guide", "/guide/", "/guide/fits/", "/guide/decisions/", "/guide/fid-guide-wasm.wasm"]
+        other = ["/", "/status/", "/guide-x/", "/guidebook", "/Guide/", "/guide.", "/%67uide/", "/guide%2f",
+                 "/guide-lab.js", "/apps/report/", "/404"]
+        proc = subprocess.run([node, "-e", _WORKER_CSP_JS, str(ROOT / "site" / "worker.js"), json.dumps(guide + other)],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        got = json.loads(proc.stdout)
+        strict = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'none'; "
+                  "frame-ancestors 'none'; base-uri 'none'")
+        relaxed = strict.replace("script-src 'none'", "script-src 'self' 'wasm-unsafe-eval'")
+        for p in guide:
+            self.assertEqual(got[p]["csp"], relaxed, p)
+        for p in other:
+            self.assertEqual(got[p]["csp"], strict, p)
+        for p, r in got.items():
+            self.assertEqual(r["nosniff"], "nosniff", p)
+            self.assertEqual(r["referrer"], "strict-origin-when-cross-origin", p)
+
     def _require_wasm_or_skip(self, what: str) -> None:
         """Fails under FID_GUIDE_REQUIRE_WASM=1 when the WASM binary is missing, else skips visibly."""
         if WASM_BIN.exists():
@@ -254,13 +360,29 @@ class FieldGuideTest(unittest.TestCase):
                     self.assertTrue(sep and key in res, f"{t['slug']}/{pr['id']}: `{pair}` not in expected_result")
                     self.assertEqual(val, str(res[key]), f"{t['slug']}/{pr['id']}: fallback shows {pair}")
 
-        worker = (ROOT / "site" / "worker.js").read_text(encoding="utf-8")
-        self.assertIn('"/guide/"', worker)
-        self.assertIn("'self' 'wasm-unsafe-eval'", worker)
-        self.assertIn("'none'", worker)
+        # No page, stylesheet or script loads anything from another origin (REQ-OUTR.SITE-007).
+        # Links a reader follows (<a href>) and the page's own canonical URL are not loads; the
+        # worker's policy is checked by running it (AC-7).
+        self.assertEqual(_third_party_loads(DIST), [])
+
+        # The embedded topic JSON cannot open or close markup: no raw `<` survives.
+        for t in self.topics:
+            page_html = (DIST / "guide" / t["slug"] / "index.html").read_text(encoding="utf-8")
+            m = re.search(r'<script type="application/json" id="guide-topic-data">(.*?)</script>', page_html, re.S)
+            if t.get("lab", {}).get("widget_kind") == "field-map-explorer":
+                continue  # the map chapter renders its section server-side and embeds no topic JSON
+            self.assertIsNotNone(m, f"no embedded topic JSON on {t['slug']}")
+            if m:
+                self.assertNotIn("<", m.group(1), f"raw '<' in embedded topic JSON of {t['slug']}")
+                self.assertEqual(json.loads(m.group(1)), t, f"embedded topic JSON of {t['slug']} changed")
 
         js_src = (ROOT / "site" / "src" / "guide-lab.js").read_text(encoding="utf-8")
         self.assertIsNone(re.search(r"\.style\.", js_src), "runtime .style. write violates strict style-src 'self'")
+        # The lab checks the digest, compiles, runs one probe, and only then declares the kernel live.
+        init = js_src[js_src.index("async function initLab()"):]
+        order = [init.index(k) for k in ("verifyWasmDigest(", "WebAssembly.compile(", "runKernelWasm(compiled",
+                                         "wasmModule = compiled")]
+        self.assertEqual(order, sorted(order), "initLab must verify the digest, compile, probe, then go live")
 
         # The non-WASM checks above have passed; the WASM bit-identity part follows.
         self._require_wasm_or_skip("AC-4 browser WASI bit-identity")

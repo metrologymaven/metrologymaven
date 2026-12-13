@@ -98,9 +98,16 @@
       },
     };
 
-    const instance = new WebAssembly.Instance(wasmModule, {
-      wasi_snapshot_preview1: wasi,
-    });
+    let instance;
+    try {
+      instance = new WebAssembly.Instance(wasmModule, { wasi_snapshot_preview1: wasi });
+    } catch (err) {
+      return {
+        exitCode: 3,
+        raw: "",
+        response: { ok: false, code: "wasm_instantiate", message: String(err && err.message ? err.message : err) },
+      };
+    }
     memRef = instance.exports.memory;
     try {
       instance.exports._start();
@@ -316,7 +323,14 @@
         const bytes = await resp.arrayBuffer();
         // Check the bytes against the digest the page was built with before compiling them.
         await verifyWasmDigest(bytes, wasmSha256);
-        wasmModule = await WebAssembly.compile(bytes);
+        const compiled = await WebAssembly.compile(bytes);
+        // One probe run before going live: a module that compiles but cannot be instantiated or run
+        // here leaves the static presets in place instead of an empty lab under a "live" pill.
+        const probe = runKernelWasm(compiled, { op: "canon.digest", params: { json_a: "{}" } });
+        if (!probe.response || !probe.response.ok) {
+          throw new Error("probe run failed: " + (probe.response ? probe.response.code : "no response"));
+        }
+        wasmModule = compiled;
         if (statusEl) {
           statusEl.textContent = "Live WASM kernel active (fid-guide-wasm · wasm32-wasip1 · D0 bit-exact)";
           statusEl.className = "pill ok";
@@ -442,6 +456,7 @@
         const out = evaluate(req, preset);
         if (!out.ok) {
           readouts.textContent = out.error;
+          svgWrap.textContent = "";
           return;
         }
         const r = out.result;
@@ -470,6 +485,7 @@
         const out = evaluate(req, preset);
         if (!out.ok) {
           readouts.textContent = out.error;
+          svgWrap.textContent = "";
           return;
         }
         const r = out.result;
@@ -492,6 +508,7 @@
         const out = evaluate(preset.request, preset);
         if (!out.ok) {
           readouts.textContent = out.error;
+          svgWrap.textContent = "";
           return;
         }
         const r = out.result;
@@ -681,6 +698,7 @@
       const out = evaluate(req, preset);
       if (!out.ok) {
         readouts.textContent = out.error;
+        svgWrap.textContent = "";
         return;
       }
       const r = out.result;
@@ -856,6 +874,7 @@
       const out = evaluate(req, preset);
       if (!out.ok) {
         readouts.textContent = out.error;
+        svgWrap.textContent = "";
         return;
       }
       const r = out.result;
@@ -1030,6 +1049,7 @@
       const out = evaluate(req, preset);
       if (!out.ok) {
         readouts.textContent = out.error;
+        svgWrap.textContent = "";
         return;
       }
       const r = out.result;

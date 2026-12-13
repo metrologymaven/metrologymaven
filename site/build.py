@@ -16,6 +16,7 @@ import html
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,15 @@ ROOT = SITE.parent
 GUIDE_DIR = ROOT / "guide"
 # Honour CARGO_TARGET_DIR (relative paths resolve against the workspace root, as cargo does).
 WASM_SRC = ROOT / os.environ.get("CARGO_TARGET_DIR", "target") / "wasm32-wasip1" / "release" / "fid-guide-wasm.wasm"
+# User-home paths a published binary must not carry (#567); the same patterns as test_guide.py AC-5.
+# `/home/runner` is the GitHub runner's own home and is allowed.
+HOME_PATH_RES = (
+    re.compile(rb"[A-Za-z]:[\\/]+Users[\\/]+", re.I),
+    re.compile(rb"/home/(?!runner(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+"),
+    re.compile(rb"/Users/[A-Za-z0-9._-]+/"),
+)
+# A chapter slug becomes a URL path segment and an output folder name.
+SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 sys.path.insert(0, str(ROOT / "tools"))
 import scope  # noqa: E402
 
@@ -126,12 +136,19 @@ def load():
     topics_dir = GUIDE_DIR / "topics"
     if topics_dir.exists():
         for tf in sorted(topics_dir.glob("*.json")):
-            topics.append(json.loads(tf.read_text(encoding="utf-8")))
+            topic = json.loads(tf.read_text(encoding="utf-8"))
+            if not isinstance(topic.get("slug"), str) or not SLUG_RE.fullmatch(topic["slug"]):
+                raise SystemExit(f"{tf.name}: slug {topic.get('slug')!r} is not lower-case words joined by '-'")
+            topics.append(topic)
         topics.sort(key=lambda t: (t.get("order", 999), t.get("slug", "")))
     wasm_sha256 = None
     wasm_size = 0
     if WASM_SRC.exists():
         raw = WASM_SRC.read_bytes()
+        leaks = sorted({m.group(0).decode("latin-1") for rx in HOME_PATH_RES for m in rx.finditer(raw)})
+        if leaks:
+            raise SystemExit(f"refusing to stage {WASM_SRC}: it embeds user-home paths {leaks}; build it with "
+                             "--remap-path-prefix as .github/workflows/site.yml does")
         wasm_sha256 = "sha256:" + hashlib.sha256(raw).hexdigest()
         wasm_size = len(raw)
     return {"nodes": nodes, "by_id": by_id, "domains": domains, "per": per,
@@ -555,7 +572,8 @@ def guide_index(d):
     topics = d["topics"]
     cards = []
     for t in topics:
-        status_pill = ('<span class="pill ok">Live WASM kernel</span>' if t["status"] == "live-kernel"
+        status_pill = ('<span class="pill ok">Live WASM kernel</span>' if t["status"] == "live-kernel" and d["wasm_sha256"]
+                       else '<span class="pill p">Kernel-verified presets</span>' if t["status"] == "live-kernel"
                        else '<span class="pill p">Interactive map</span>')
         prov_pill = ' <span class="pill spec">D-045 provisional</span>' if t.get("provisional") else ""
         crates = ", ".join(t.get("crates", [])) or "spec tree"
@@ -615,9 +633,15 @@ def guide_topic_page(topic: dict, d):
     )
     lab = topic.get("lab", {})
     presets = lab.get("presets", [])
-    wasm_attrs = (f' data-wasm-url="/guide/fid-guide-wasm.wasm" data-wasm-sha256="{e(d["wasm_sha256"])}"'
+    # The query string changes with the binary, so a browser never pairs a new page with a cached old
+    # binary (which the digest check would refuse, dropping the lab to static presets).
+    wasm_attrs = (f' data-wasm-url="/guide/fid-guide-wasm.wasm?v={e(d["wasm_sha256"][7:23])}"'
+                  f' data-wasm-sha256="{e(d["wasm_sha256"])}"'
                   if d["wasm_sha256"] else "")
-    topic_json = json.dumps(topic, separators=(",", ":")).replace("</", "<\\/")
+    # `<`, `>` and `&` occur only inside JSON strings, so escaping them as JSON unicode escapes keeps
+    # every value and means no topic text can open or close markup inside the script element.
+    topic_json = (json.dumps(topic, separators=(",", ":"))
+                  .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
 
     if lab.get("widget_kind") == "field-map-explorer" and d["field_map"]:
         lab_block = render_field_map_section(d["field_map"], d)
