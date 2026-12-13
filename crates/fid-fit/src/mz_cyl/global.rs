@@ -43,7 +43,8 @@
 //! The caps start as the faces of an icosahedron, one of each opposite pair, and are taken
 //! smallest bound first. Where `w_S(C)` is below the target (the width to prove less the
 //! tolerance), the zone that gives it is measured over all points: if that is below the target too,
-//! there is a better cylinder and the search stops; otherwise the points furthest outside join `S`.
+//! there is a better cylinder and the search stops, to go on with a lower target once the fit has
+//! started again from there; otherwise the points furthest outside join `S`.
 //! A cap whose bound is not below the target is done, any other is split into four. When none is
 //! left, no cylinder has a zone narrower than the target. When a limit stops the search earlier,
 //! none has a zone narrower than the smallest bound of the caps left.
@@ -62,8 +63,8 @@ use crate::vor;
 
 /// Deepest split (a face has chord radius about 0.65; level 44 about 4e-14).
 pub const MAX_DEPTH: u32 = 44;
-/// Most caps tested.
-pub const MAX_CAPS: u32 = 1 << 16;
+/// Most caps tested in one fit.
+pub const MAX_CAPS: u32 = 1 << 17;
 /// Caps after which a bound that is good enough ends the search. Where points are symmetric, the last
 /// fraction up to the target takes many times as long as the rest.
 const ENOUGH_CAPS: u32 = 1 << 12;
@@ -93,12 +94,12 @@ struct Limits {
     caps: u32,
     passes: u32,
     work: u64,
-    /// A bound that will do after [`ENOUGH_CAPS`].
-    enough: f64,
+    /// Caps after which a bound that will do ends the search.
+    enough_caps: u32,
 }
 
 const LIMITS: Limits =
-    Limits { depth: MAX_DEPTH, caps: MAX_CAPS, passes: MAX_PASSES, work: MAX_WORK, enough: f64::INFINITY };
+    Limits { depth: MAX_DEPTH, caps: MAX_CAPS, passes: MAX_PASSES, work: MAX_WORK, enough_caps: ENOUGH_CAPS };
 
 /// What the search found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -107,9 +108,6 @@ pub(crate) struct Search {
     pub better: Option<(V3, V3)>,
     /// No cylinder has a zone narrower than this: the target when the search was finished.
     pub lower: f64,
-    pub caps: u32,
-    pub passes: u32,
-    pub depth: u32,
 }
 
 fn dom(detail: &'static str) -> FitError {
@@ -237,6 +235,12 @@ fn lower_bound(z: &Zone, half_length: f64, reach: f64, h: f64) -> Result<f64, Fi
     let kappa = total_max(2.0 * h, 2.0 * a / (apart + sqrt(apart * apart + 4.0 * a * a)?))?;
     let (near, far) = bounds(&z, half_length, reach, h, kappa)?;
     Ok(total_min(near, far)? - SLACK * total_max(1.0, reach)?)
+}
+
+/// The centre of a cap, and its chord radius.
+fn centre_and_chord(t: &[V3; 3]) -> Result<(V3, f64), FitError> {
+    let c = unit3([0, 1, 2].map(|j| (t[0][j] + t[1][j]) + t[2][j]))?;
+    Ok((c, chord(t, c)?))
 }
 
 /// The chord radius of the cap `t` about its centre `c`, with room for the rounding of both.
@@ -411,97 +415,143 @@ pub(crate) fn slabs(q: &[f64], sector: &[usize], along: &[f64], shortest: f64) -
     Ok(out)
 }
 
-/// Searches for a cylinder whose zone of the points `q` is narrower than `target`, with the points
-/// `first` to start from and the subsets of [`slabs`]. A lower bound of `enough` will do where more
-/// takes long.
-pub(crate) fn search(q: &[f64], first: &[u32], slabs: &[Slab], target: f64, enough: f64) -> Result<Search, FitError> {
-    search_to(q, first, slabs, target, &Limits { enough, ..LIMITS })
+/// A search, which keeps what it has proven: it can go on with a lower target after it has found a
+/// better cylinder.
+#[derive(Debug)]
+pub(crate) struct Check {
+    limits: Limits,
+    heap: BinaryHeap<Cap>,
+    seq: u64,
+    /// The lowest target so far: the caps that are done have at least this bound.
+    target: f64,
+    /// The least bound of the caps given up at the deepest level.
+    left: f64,
+    work: u64,
+    pub caps: u32,
+    pub passes: u32,
+    pub depth: u32,
 }
 
-fn search_to(q: &[f64], first: &[u32], slabs: &[Slab], target: f64, limits: &Limits) -> Result<Search, FitError> {
-    let pts = Points { q };
-    let mut set = Vec::new();
-    add(&mut set, first)?;
-    let mut work = 0_u64;
-    let square = |n: usize| (n as u64).saturating_mul(n as u64);
-    let mut out = Search { better: None, lower: target, caps: 0, passes: 0, depth: 0 };
-    let mut heap = BinaryHeap::new();
-    let mut seq = 0_u64;
-    for tri in faces()? {
-        heap.push(Cap { key: f64::NEG_INFINITY, seq, tri, depth: 0 });
-        seq += 1;
+impl Check {
+    pub(crate) fn new() -> Result<Check, FitError> {
+        Check::with(LIMITS)
     }
-    // The least bound of the caps given up at the deepest level.
-    let mut left = f64::INFINITY;
-    while let Some(Cap { key, tri: t, depth, .. }) = heap.pop() {
-        // Every other cap left has a bound of at least `key`.
-        out.lower = total_min(target, total_min(left, key)?)?;
-        out.caps += 1;
-        out.depth = out.depth.max(depth);
-        let will_do = out.caps > ENOUGH_CAPS && out.lower >= limits.enough;
-        if will_do || out.caps > limits.caps || work > limits.work {
-            return Ok(out);
+
+    fn with(limits: Limits) -> Result<Check, FitError> {
+        let mut check = Check {
+            limits,
+            heap: BinaryHeap::new(),
+            seq: 0,
+            target: f64::INFINITY,
+            left: f64::INFINITY,
+            work: 0,
+            caps: 0,
+            passes: 0,
+            depth: 0,
+        };
+        for tri in faces()? {
+            check.push(f64::NEG_INFINITY, tri, 0);
         }
-        let c = unit3([0, 1, 2].map(|j| (t[0][j] + t[1][j]) + t[2][j]))?;
-        let h = chord(&t, c)?;
-        let (e1, e2) = init::basis(c)?;
-        // A part cannot have a lower minimum than the whole.
-        let mut bound = key;
-        for slab in slabs {
-            let (flat, half_length, reach) = project(slab, c, e1, e2)?;
-            work = work.saturating_add(square(slab.len()));
-            bound = total_max(bound, lower_bound(&zone(&flat)?, half_length, reach, h)?)?;
-            if bound >= target {
-                break;
-            }
-        }
-        if bound >= target {
-            continue;
-        }
-        for _ in 0..MAX_ROUNDS {
-            let (flat, half_length, reach) = project(&pts.pick(&set)?, c, e1, e2)?;
-            work = work.saturating_add(square(set.len()));
-            let z = zone(&flat)?;
-            bound = total_max(bound, lower_bound(&z, half_length, reach, h)?)?;
-            if bound >= target || z.width >= target || matches!(z.kind, Kind::Any) {
-                break;
-            }
-            out.passes += 1;
-            work = work.saturating_add(PASS_WORK * (q.len() as u64 / 3));
-            if out.passes > limits.passes {
+        Ok(check)
+    }
+
+    fn push(&mut self, key: f64, tri: [V3; 3], depth: u32) {
+        self.heap.push(Cap { key, seq: self.seq, tri, depth });
+        self.seq += 1;
+    }
+
+    fn add_work(&mut self, points: usize) {
+        self.work = self.work.saturating_add((points as u64).saturating_mul(points as u64));
+    }
+
+    /// Looks for a cylinder of all points `q` (`[x, y, z, ..]`, the same in every call) with a zone
+    /// narrower than `target`, or than the lowest target of the calls before, with the points `first`
+    /// to start from and the subsets of [`slabs`]. A lower bound of `enough` will do where more takes
+    /// long.
+    pub(crate) fn run(
+        &mut self,
+        q: &[f64],
+        first: &[u32],
+        slabs: &[Slab],
+        target: f64,
+        enough: f64,
+    ) -> Result<Search, FitError> {
+        self.target = total_min(self.target, target)?;
+        let target = self.target;
+        let pts = Points { q };
+        let mut set = Vec::new();
+        add(&mut set, first)?;
+        let mut out = Search { better: None, lower: target };
+        while let Some(Cap { key, tri: t, depth, .. }) = self.heap.pop() {
+            // Every other cap left has a bound of at least `key`.
+            out.lower = total_min(target, total_min(self.left, key)?)?;
+            self.caps = self.caps.saturating_add(1);
+            self.depth = self.depth.max(depth);
+            let will_do = self.caps > self.limits.enough_caps && out.lower >= enough;
+            if will_do || self.caps > self.limits.caps || self.work > self.limits.work {
                 return Ok(out);
             }
-            let (width, ends) = pts.measure(z.kind, e1, e2)?;
-            if width < target {
-                // Two planes, or cylinders that are as good as planes, fix no axis.
-                if let Kind::Circle(p) = z.kind {
-                    if p[0] * p[0] + p[1] * p[1] <= MAX_OFFSET * MAX_OFFSET {
-                        out.better = Some(([0, 1, 2].map(|j| p[0] * e1[j] + p[1] * e2[j]), c));
-                    }
+            let (c, h) = centre_and_chord(&t)?;
+            let (e1, e2) = init::basis(c)?;
+            // A part cannot have a lower minimum than the whole.
+            let mut bound = key;
+            for slab in slabs {
+                let (flat, half_length, reach) = project(slab, c, e1, e2)?;
+                self.add_work(slab.len());
+                bound = total_max(bound, lower_bound(&zone(&flat)?, half_length, reach, h)?)?;
+                if bound >= target {
+                    break;
                 }
-                return Ok(out);
             }
-            if !add(&mut set, &ends)? {
-                break;
+            if bound >= target {
+                continue;
+            }
+            for _ in 0..MAX_ROUNDS {
+                let (flat, half_length, reach) = project(&pts.pick(&set)?, c, e1, e2)?;
+                self.add_work(set.len());
+                let z = zone(&flat)?;
+                bound = total_max(bound, lower_bound(&z, half_length, reach, h)?)?;
+                if bound >= target || z.width >= target || matches!(z.kind, Kind::Any) {
+                    break;
+                }
+                self.passes += 1;
+                self.work = self.work.saturating_add(PASS_WORK * (q.len() as u64 / 3));
+                if self.passes > self.limits.passes {
+                    return Ok(out);
+                }
+                let (width, ends) = pts.measure(z.kind, e1, e2)?;
+                if width < target {
+                    // Two planes, or cylinders that are as good as planes, fix no axis.
+                    if let Kind::Circle(p) = z.kind {
+                        if p[0] * p[0] + p[1] * p[1] <= MAX_OFFSET * MAX_OFFSET {
+                            // The rest of this cap is still to be searched.
+                            self.push(bound, t, depth);
+                            out.better = Some(([0, 1, 2].map(|j| p[0] * e1[j] + p[1] * e2[j]), c));
+                        }
+                    }
+                    return Ok(out);
+                }
+                if !add(&mut set, &ends)? {
+                    break;
+                }
+            }
+            if bound >= target {
+                continue;
+            }
+            if depth >= self.limits.depth {
+                // Keep looking for a better one among the other caps.
+                self.left = total_min(self.left, bound)?;
+                continue;
+            }
+            let (ab, bc, ca) = (mid(t[0], t[1])?, mid(t[1], t[2])?, mid(t[2], t[0])?);
+            self.heap.try_reserve(4).map_err(|_| dom("allocation_failed"))?;
+            for tri in [[t[0], ab, ca], [ab, t[1], bc], [ca, bc, t[2]], [ab, bc, ca]] {
+                self.push(bound, tri, depth + 1);
             }
         }
-        if bound >= target {
-            continue;
-        }
-        if depth >= limits.depth {
-            // Keep looking for a better one among the other caps.
-            left = total_min(left, bound)?;
-            continue;
-        }
-        let (ab, bc, ca) = (mid(t[0], t[1])?, mid(t[1], t[2])?, mid(t[2], t[0])?);
-        heap.try_reserve(4).map_err(|_| dom("allocation_failed"))?;
-        for tri in [[t[0], ab, ca], [ab, t[1], bc], [ca, bc, t[2]], [ab, bc, ca]] {
-            heap.push(Cap { key: bound, seq, tri, depth: depth + 1 });
-            seq += 1;
-        }
+        out.lower = total_min(target, self.left)?;
+        Ok(out)
     }
-    out.lower = total_min(target, left)?;
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -509,6 +559,12 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    fn search(q: &[f64], first: &[u32], target: f64, limits: Limits) -> (Check, Search) {
+        let mut check = Check::with(limits).unwrap();
+        let found = check.run(q, first, &[], target, f64::INFINITY).unwrap();
+        (check, found)
+    }
 
     /// splitmix64, from -1 to 1.
     struct Rng(u64);
@@ -583,6 +639,12 @@ mod tests {
             assert!((far - expected).abs() <= 1e-9, "{far} {expected}");
             assert!(lower_bound(&z, t, q, h).unwrap() < w, "nothing is taken off");
         }
+        // The rounding allowance grows with the coordinates. Nothing else is left at this `h`.
+        for reach in [0.1, 1.0, 1e3] {
+            let z = Zone { width: 0.5, strip: 1e6, kind: Kind::Any };
+            let off = 0.5 - lower_bound(&z, 1.0, reach, 1e-20).unwrap();
+            assert!((off / (SLACK * f64::max(1.0, reach)) - 1.0).abs() < 0.01, "{reach}: {off:e}");
+        }
         let z = Zone { width: 0.5, strip: 1.0, kind: Kind::Any };
         assert_eq!(bounds(&z, 0.0, 1.0, 0.1, 0.1).unwrap().1, f64::NEG_INFINITY);
         assert_eq!(lower_bound(&z, 0.0, 1.0, 1.0).unwrap(), f64::NEG_INFINITY);
@@ -623,9 +685,8 @@ mod tests {
             }) else {
                 panic!("{d:?} is in no cap")
             };
-            let c = unit3([0, 1, 2].map(|j| (t[0][j] + t[1][j]) + t[2][j])).unwrap();
+            let (c, h) = centre_and_chord(t).unwrap();
             let off = (0..3).map(|j| (d[j] - c[j]).powi(2)).sum::<f64>().sqrt();
-            let h = chord(t, c).unwrap();
             assert!(off <= h, "{off} {h}");
             furthest = furthest.max(off / h);
         }
@@ -680,10 +741,10 @@ mod tests {
             q.extend([i & 1, i >> 1 & 1, i >> 2].map(|b| f64::from(b) - 0.5));
         }
         let all: Vec<u32> = (0..8).collect();
-        let found = search(&q, &all, &[], 0.01, f64::INFINITY).unwrap();
+        let (_, found) = search(&q, &all, 0.01, LIMITS);
         assert!(found.better.is_some());
         q.extend([0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0]);
-        let found = search(&q, &all, &[], 0.1, f64::INFINITY).unwrap();
+        let (_, found) = search(&q, &all, 0.1, LIMITS);
         assert!(found.better.is_none(), "{found:?}");
         assert_eq!(found.lower, 0.1, "{found:?}");
     }
@@ -694,19 +755,18 @@ mod tests {
         let mut g = Rng(3);
         let q = points(&mut g, 3);
         let all: Vec<u32> = (0..q.len() as u32 / 3).collect();
-        let deep = search(&q, &all, &[], 1e-3, f64::INFINITY).unwrap();
+        let (_, deep) = search(&q, &all, 1e-3, LIMITS);
         assert!(deep.better.is_none());
         assert_eq!(deep.lower, 1e-3);
-        let shallow = search_to(&q, &all, &[], 1e-3, &Limits { depth: 2, ..LIMITS }).unwrap();
-        assert!(shallow.better.is_none() && shallow.depth == 2);
+        let (check, shallow) = search(&q, &all, 1e-3, Limits { depth: 2, ..LIMITS });
+        assert!(shallow.better.is_none() && check.depth == 2);
         assert!(shallow.lower < 1e-3, "{:e}", shallow.lower);
         // Without a split, the ten faces of the start.
-        let faces_only = search_to(&q, &all, &[], 1e-3, &Limits { depth: 0, ..LIMITS }).unwrap();
+        let (faces_only, _) = search(&q, &all, 1e-3, Limits { depth: 0, ..LIMITS });
         assert_eq!(faces_only.caps, 10);
         // Stopped before its last cap, it has to count the ones given up before.
-        let stopped = Limits { depth: 2, caps: shallow.caps - 1, ..LIMITS };
-        let stopped = search_to(&q, &all, &[], 1e-3, &stopped).unwrap();
-        assert!(stopped.caps == shallow.caps && stopped.lower <= shallow.lower, "{stopped:?} {shallow:?}");
+        let (again, stopped) = search(&q, &all, 1e-3, Limits { depth: 2, caps: check.caps - 1, ..LIMITS });
+        assert!(again.caps == check.caps && stopped.lower <= shallow.lower, "{stopped:?} {shallow:?}");
     }
 
     /// Whatever stops the search, the bound is not the target.
@@ -719,7 +779,7 @@ mod tests {
             q.extend([g.next(), g.next(), 0.05 * f64::from(i % 2)]);
         }
         let all: Vec<u32> = (0..40).collect();
-        let found = search(&q, &all, &[], 0.06, f64::INFINITY).unwrap();
+        let (_, found) = search(&q, &all, 0.06, LIMITS);
         assert!(found.better.is_none() && found.lower <= 0.05, "{found:?}");
         // A tube with a zone of about 0.04, started with six of its points, and a limit of each kind.
         let mut q = Vec::new();
@@ -729,9 +789,47 @@ mod tests {
         }
         let first = [0, 1, 2, 3, 4, 5];
         for limits in [Limits { passes: 0, ..LIMITS }, Limits { caps: 5, ..LIMITS }, Limits { work: 500, ..LIMITS }] {
-            let found = search_to(&q, &first, &[], 0.035, &limits).unwrap();
+            let (_, found) = search(&q, &first, 0.035, limits);
             assert!(found.better.is_none() && found.lower < 0.035, "{limits:?} {found:?}");
         }
+        // A bound that will do ends it early, and is the one given.
+        let mut check = Check::with(Limits { enough_caps: 20, ..LIMITS }).unwrap();
+        let found = check.run(&q, &first, &[], 0.035, 0.01).unwrap();
+        assert!(check.caps > 20 && (0.01..0.0349).contains(&found.lower), "{found:?}");
+        let (full, found) = search(&q, &first, 0.035, LIMITS);
+        assert!(found.lower == 0.035 && full.caps > check.caps, "{found:?}");
+    }
+
+    /// A search goes on where it has found a better cylinder, with what it has proven, and proves what
+    /// one from the start does.
+    #[test]
+    fn a_search_goes_on_after_a_better_one() {
+        let mut g = Rng(31);
+        let (mut resumed, mut alone, mut found_some) = (0, 0, 0);
+        for _ in 0..4 {
+            let q = points(&mut g, 3);
+            let all: Vec<u32> = (0..q.len() as u32 / 3).collect();
+            let mut check = Check::with(LIMITS).unwrap();
+            let mut target = 0.5;
+            let lower = loop {
+                let found = check.run(&q, &all, &[], target, f64::INFINITY).unwrap();
+                let Some((p, d)) = found.better else { break found.lower };
+                found_some += 1;
+                let (e1, e2) = init::basis(d).unwrap();
+                let c = [dot(p, e1), dot(p, e2)];
+                let (width, _) = Points { q: &q }.measure(Kind::Circle(c), e1, e2).unwrap();
+                assert!(width < target && found.lower <= width, "{width:e} {found:?}");
+                target = 0.95 * width;
+            };
+            assert_eq!(lower, target);
+            // A higher target proves no more than the lowest before.
+            assert_eq!(check.run(&q, &all, &[], 2.0 * target, f64::INFINITY).unwrap().lower, target);
+            let (once, found) = search(&q, &all, target, LIMITS);
+            assert!(found.better.is_none() && found.lower == target, "{found:?}");
+            resumed += check.caps;
+            alone += once.caps;
+        }
+        assert!(found_some >= 4 && resumed < 2 * alone, "{found_some} {resumed} {alone}");
     }
 
     /// A circle that is as good as a strip can be missing from what `vor` returns.
@@ -754,7 +852,7 @@ mod tests {
                 q.extend([x, f64::from(i % 2) * 0.02 - 0.01, x * x / (2.0 * radius)]);
             }
             let all: Vec<u32> = (0..10).collect();
-            let found = search(&q, &all, &[], 0.1 / radius, f64::INFINITY).unwrap();
+            let (_, found) = search(&q, &all, 0.1 / radius, LIMITS);
             assert_eq!(found.better.is_some(), near, "{found:?}");
             assert!(found.lower < 0.1 / radius, "{found:?}");
         }

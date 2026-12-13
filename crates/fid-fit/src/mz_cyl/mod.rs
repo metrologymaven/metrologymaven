@@ -20,7 +20,7 @@
 //! 5. **Global check.** There can be more than one local minimum, so a branch and bound over every
 //!    axis direction (`global` has the bounds) looks for a zone narrower by more than
 //!    [`GLOBAL_REL_TOL`] of the width plus [`GLOBAL_ABS_TOL`] of the size of the part. Where it
-//!    finds one, step 3 starts again from that axis, and after eight times the axis is
+//!    finds one, step 3 starts again from that axis, and after forty times the axis is
 //!    taken as it is. Otherwise it gives a width that no cylinder can go below, even when its limits
 //!    stop it early. It also stops early where a bound within half of [`MAX_GAP`] took long. The least width lies between that bound and
 //!    the width of the fit. Where they differ by more than [`MAX_GAP`] of the width, the fit is
@@ -73,7 +73,7 @@ const ENOUGH_GAP: f64 = 0.5 * MAX_GAP;
 /// Most distance of a point outside the zone, metres.
 pub const SIDE_TOL: f64 = 1e-11;
 /// Most times the fit starts again from a better axis.
-const MAX_RESTARTS: u32 = 8;
+const MAX_RESTARTS: u32 = 40;
 /// Most times the subset is enlarged in one solve.
 const MAX_SUBSET_ROUNDS: u32 = 64;
 /// Points the global check starts with where there are no contacts, about.
@@ -91,7 +91,7 @@ pub struct CylinderMz;
 /// What the global check did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlobalCheck {
-    /// Directions tested, passes over all points and deepest split of the last search.
+    /// Directions tested, passes over all points and deepest split.
     pub caps: u32,
     pub passes: u32,
     pub depth: u32,
@@ -502,12 +502,18 @@ pub fn fit_mz_cylinder(
     let default_cfg = seq_config();
     let cfg = cfg.unwrap_or(&default_cfg);
     let (mut subset, mut restarts, mut iterations) = (Vec::new(), 0, 0_u32);
+    let mut check = global::Check::new()?;
     loop {
         let mut local = solve_local(q, &axis, &cell, &mut subset, cfg)?;
         iterations = iterations.saturating_add(local.iterations);
         let mut fitted = Axis::new(q, local.axis.0, local.axis.1)?;
         // The measured width contains every point: an upper bound of the least one.
         let mut width = fitted.spread();
+        if width > axis.spread() {
+            // The solver ended further away than it began.
+            (width, fitted) = (axis.spread(), Axis::new(q, axis.fr.p0, axis.fr.a)?);
+            local = Local { axis: (axis.fr.p0, axis.fr.a), contacts: Vec::new(), certified: None, ..local };
+        }
         let target = width - (GLOBAL_REL_TOL * width + GLOBAL_ABS_TOL);
         // The search adds what it needs to these points, and is faster the fewer they are.
         let first: Vec<u32> = if local.contacts.is_empty() {
@@ -517,7 +523,7 @@ pub fn fit_mz_cylinder(
         };
         let (angle, along) = fitted.places(q)?;
         let slabs = slabs(q, &angle, &along, fitted.lo)?;
-        let found = global::search(q, &first, &slabs, target, width * (1.0 - ENOUGH_GAP))?;
+        let found = check.run(q, &first, &slabs, target, width * (1.0 - ENOUGH_GAP))?;
         if let Some((p, d)) = found.better {
             let better = Axis::new(q, p, d)?;
             if restarts < MAX_RESTARTS {
@@ -539,7 +545,7 @@ pub fn fit_mz_cylinder(
         m.critical_points = local.contacts;
         m.local_optimum_only = flagged;
         m.lower_bound = c.map().inverse_length(total_max(0.0, found.lower)?)?;
-        m.global = Some(GlobalCheck { caps: found.caps, passes: found.passes, depth: found.depth, restarts });
+        m.global = Some(GlobalCheck { caps: check.caps, passes: check.passes, depth: check.depth, restarts });
         m.form_scale = local.k;
         m.iterations = iterations;
         if let Some(certified) = local.certified {
