@@ -8,7 +8,7 @@
 
 use fid_bus::error::{BusError, Code};
 use fid_bus::policy::fs::{
-    check_raw_paths, fs_settings, path_like_params, resolve, FileHandle, Roots, MAX_REL_BYTES, ROOTS_KEY,
+    check_raw_paths, fs_settings, path_like_params, resolve, test_hooks, FileHandle, Roots, MAX_REL_BYTES, ROOTS_KEY,
 };
 use fid_bus::principal::{
     Channel, ChannelKind, ConfirmMethod, HumanPresence, Identity, JournalAppend, OsUser, PresenceOutcome, Principal,
@@ -19,9 +19,11 @@ use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::{EntryDraft, EntryTime, Manifests};
 use fid_registry::{check_schema, fid_command, validate, Catalogue, CommandDef, FidSchema};
 use fid_store::settings::{encode_record, FileStore, ProjectValues, Scope, SettingsRegistry, Sources};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -704,6 +706,87 @@ fn hard_links_are_refused() {
     let r = resolve(&agent, &read_def(), "source", "root:imports/later.stl", &tree.roots()).unwrap();
     std::fs::hard_link(tree.p("imports/later.stl"), tree.p("outside/later.stl")).unwrap();
     assert_reason(r.open_read(), Code::Policy, "outside_root");
+}
+
+/// The link count is not taken from the open handle alone. A second link that is planted
+/// outside the root after the check, with the name inside the root removed again right after
+/// the open, leaves the handle on a file whose only link is outside, and the handle reports one
+/// link. On Unix the open looks at the name again and refuses; Windows does not let the name be
+/// removed while the file is open, so the count still shows the second link. The swaps are made
+/// through the policy's test seam, at the two points of the open.
+#[test]
+fn hard_link_planted_and_name_removed_during_the_open_is_refused() {
+    let tree = Tree::new();
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    file(&tree.p("imports/moves.stl"), "inside");
+    let read = resolve(&agent, &read_def(), "source", "root:imports/moves.stl", &tree.roots()).unwrap();
+    let (member, twin) = (tree.p("imports/moves.stl"), tree.p("outside/moves_twin.stl"));
+    let removed = Rc::new(Cell::new(None));
+    let seen = removed.clone();
+    test_hooks::set(Some(Box::new(move |point| match point {
+        "file:checked" => std::fs::hard_link(&member, &twin).unwrap(),
+        "file:opened" => seen.set(Some(std::fs::remove_file(&member).is_ok())),
+        _ => {}
+    })));
+    let r = read.open_read();
+    test_hooks::set(None);
+    assert_reason(r, Code::Policy, "outside_root");
+    assert_eq!(removed.get(), Some(cfg!(unix)), "removing the name of a file that is held open");
+    // Without a swap the same file opens.
+    file(&tree.p("imports/stays.stl"), "inside");
+    let read = resolve(&agent, &read_def(), "source", "root:imports/stays.stl", &tree.roots()).unwrap();
+    let mut s = String::new();
+    read.open_read().unwrap().read_to_string(&mut s).unwrap();
+    assert_eq!(s, "inside");
+}
+
+/// AC-22 for a file handle: another thread plants a hard link to a file outside the root under
+/// the handle's name and removes it again, as fast as it can. The name never stands for
+/// anything else, so every file an open returns would be the outside file: none may come back.
+/// Linux only: the confirmation that makes this hold is the Linux one (the node's Design, "The
+/// hard-link rule").
+#[cfg(target_os = "linux")]
+#[test]
+fn planted_hard_link_in_a_loop_is_never_returned() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let tree = Tree::new();
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    let (secret, name) = (tree.p("outside/secret.stl"), tree.p("imports/sub/race.stl"));
+    // Resolved while a plain file has the name; from then on the name is the racer's.
+    file(&name, "inside");
+    let read = resolve(&agent, &read_def(), "source", "root:imports/sub/race.stl", &tree.roots()).unwrap();
+    std::fs::remove_file(&name).unwrap();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let racer = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut rounds = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                let _ = std::fs::hard_link(&secret, &name);
+                let _ = std::fs::remove_file(&name);
+                rounds += 1;
+            }
+            rounds
+        })
+    };
+    let end = Instant::now() + Duration::from_millis(1000);
+    let (mut opens, mut returned) = (0u64, 0u64);
+    while Instant::now() < end {
+        opens += 1;
+        if read.open_read().is_ok() {
+            returned += 1;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    let rounds = racer.join().unwrap();
+    assert!(rounds > 0 && opens > 0);
+    assert_eq!(returned, 0, "{returned} of {opens} opens returned the outside file ({rounds} rounds of the racer)");
 }
 
 /// The final component swapped after resolution for a link to another file inside the root

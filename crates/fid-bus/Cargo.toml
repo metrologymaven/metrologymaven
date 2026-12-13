@@ -47,7 +47,8 @@ regex = { version = "1", default-features = false, features = ["std", "unicode"]
 fid-bus-api = { path = "../fid-bus-api" }
 
 [target.'cfg(unix)'.dependencies]
-# O_NONBLOCK, O_NOCTTY and EXDEV constants only (CORE.BUS.POL.FS). Already in the lock.
+# Open flags (O_NONBLOCK, O_NOCTTY) and error numbers (EXDEV, ELOOP, EMLINK, ENAMETOOLONG) only
+# (CORE.BUS.POL.FS). Already in the lock.
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
@@ -63,11 +64,16 @@ test-support = []
 # `NetworkRootTransport::failing_after_for_tests`. Only `[dev-dependencies]` may enable it;
 # `tests/test_hooks.rs` fails if any crate enables it from `[dependencies]`.
 permit-test-hooks = []
+# CORE.BUS.POL.FS test seam: `policy::fs::test_hooks` runs a callback at named points of the
+# checked opens, so a test can change the file system between a check and the open it guards.
+# Only `[dev-dependencies]` may enable it; `tests/test_hooks.rs` fails if any crate enables it
+# from `[dependencies]`.
+fs-test-hooks = []
 
 [dev-dependencies]
 # Integration tests build handler parameters through the test-support constructor and use the
-# egress test hooks.
-fid-bus = { path = ".", features = ["test-support", "permit-test-hooks"] }
+# egress test hooks and the file-policy test seam.
+fid-bus = { path = ".", features = ["test-support", "permit-test-hooks", "fs-test-hooks"] }
 # CORE.JRN.CHAIN.VERIFY: `tests/journal_verify_schema.rs` validates real verify and list results
 # and parameters against the published schemas with this crate's validator. The journal's
 # command definitions come with its `store` feature (already built for this crate via fid-store).
