@@ -11,6 +11,7 @@ repository.workspace = true
 fid-canon = { path = "../fid-canon" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-report = { path = "../fid-report" }
+fid-store = { path = "../fid-store" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]

@@ -2,9 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{
-    format_text, host_name, is_network_fs_magic, is_network_fs_name, is_network_windows_path, is_store_name, is_uuid,
-    lock_text, parse_format, parse_lock_info, parse_storage_writers, path_chars, user_cache_dir, windows_verbatim,
-    CREATED_ENTRIES, MAX_PATH_CHARS,
+    format_text, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name, is_network_windows_path,
+    is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers, path_chars,
+    user_cache_dir, windows_verbatim, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
 use fid_store::{Area, HexName, LockInfo, OpenMode, ProjectLocation, StoreError, StoreWarning};
 use std::io::{BufRead, BufReader, Write};
@@ -519,6 +519,8 @@ fn req008_network_fs_classification() {
     assert!(is_network_windows_path(r"\\srv\share\p"));
     assert!(!is_network_windows_path(r"\\?\C:\Users\p"));
     // The CI temp directories are local: create and write open succeed (covered by AC-1/AC-4).
+    assert!(!is_network_folder(&std::env::temp_dir()).unwrap());
+    assert!(is_network_folder(&std::env::temp_dir().join("no such folder")).is_err());
 }
 
 // ---------------------------------------------------------------- AC-7 (REQ-010)

@@ -6,11 +6,12 @@
 //!
 //! - The root is named by a handle, whoever asks. A path is refused for a person as well, because the
 //!   receipt names the root.
-//! - The root has to be local. `RootSet` does not know; the caller names the roots that are, and every
-//!   other one counts as not local.
+//! - The root has to be local, twice over: the caller names the roots that are, and the folder must not
+//!   be on a network file system, as `CORE.STO.LAYOUT` tells one.
 //! - The file name is plain ([`ExportName`]).
 
 use fid_io_reg::{AtomicWriter, IoError, Principal, RootHandle, RootId, RootSet, WriteOptions};
+use fid_store::layout::is_network_folder;
 use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -23,9 +24,9 @@ pub const MAX_EXPORT_NAME_BYTES: usize = 128;
 pub enum ExportError {
     /// The root is not given as `root://<root-id>`.
     RawPathForbidden,
-    /// No export root has that ID.
+    /// No export root has that ID, which a root for imports only does not count as.
     RootNotFound,
-    /// The root is not one of the local ones.
+    /// The caller did not name the root as local, or it is on a network file system.
     RootNotLocal { root: RootId },
     /// The file name breaks the rule of [`ExportName`].
     NameInvalid,
@@ -131,7 +132,7 @@ pub struct ExportSink<'a> {
 }
 
 impl<'a> ExportSink<'a> {
-    /// `local` names the roots that are on a local file system.
+    /// `local` names the roots that are meant as local ones.
     pub const fn new(roots: &'a RootSet, local: &'a BTreeSet<RootId>) -> ExportSink<'a> {
         ExportSink { roots, local }
     }
@@ -148,15 +149,15 @@ impl<'a> ExportSink<'a> {
     ) -> Result<ExportReceipt, ExportError> {
         let name = ExportName::parse(name)?;
         let root = ExportRoot::parse(root)?;
-        if !self.local.contains(root.id()) {
+        let refused = |e| refusal(e, &name);
+        let folder = self.roots.export_folder(root.id()).ok_or(ExportError::RootNotFound)?;
+        // Before anything is created: what a network share does not let the writer move, it may not let
+        // it remove either.
+        let local = self.local.contains(root.id())
+            && !is_network_folder(folder).map_err(|e| ExportError::Io { kind: kind_name(e.kind()) })?;
+        if !local {
             return Err(ExportError::RootNotLocal { root: root.0 });
         }
-        let refused = |e: IoError| match e {
-            IoError::RootNotFound => ExportError::RootNotFound,
-            IoError::TargetExists => ExportError::Exists { name: name.clone() },
-            IoError::Io { kind, .. } => ExportError::Io { kind: kind_name(kind) },
-            other => ExportError::Io { kind: other.code() },
-        };
         let target = self.roots.resolve_export(principal, &format!("{root}/{}", name.as_str())).map_err(refused)?;
         let options = WriteOptions { overwrite, max_bytes: u64::MAX };
         let mut writer = AtomicWriter::create(target, options).map_err(refused)?;
@@ -166,15 +167,56 @@ impl<'a> ExportSink<'a> {
     }
 }
 
-/// The kinds a person can act on; the rest are `other`.
+/// What a refusal by the resolver or the writer is called here.
+fn refusal(e: IoError, name: &ExportName) -> ExportError {
+    match e {
+        IoError::RootNotFound => ExportError::RootNotFound,
+        IoError::TargetExists => ExportError::Exists { name: name.clone() },
+        IoError::Io { kind, .. } => ExportError::Io { kind: kind_name(kind) },
+        other => ExportError::Io { kind: other.code() },
+    }
+}
+
+/// The kinds a person can act on; the rest are `other`. On Windows a file that is open in another program
+/// gives `permission_denied`, as a read-only one does.
 const fn kind_name(kind: std::io::ErrorKind) -> &'static str {
     use std::io::ErrorKind as K;
     match kind {
         K::NotFound => "not_found",
         K::PermissionDenied => "permission_denied",
         K::StorageFull => "storage_full",
+        K::ReadOnlyFilesystem => "read_only_file_system",
+        K::NotADirectory => "not_a_folder",
         K::InvalidInput => "not_a_regular_file",
         K::Unsupported => "unsupported",
         _ => "other",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind as K;
+
+    #[test]
+    fn every_refusal_has_its_name() {
+        let name = ExportName::parse("a.pdf").unwrap();
+        let shown = |e| refusal(e, &name).to_string();
+        assert_eq!(shown(IoError::RootNotFound), "root_not_found");
+        assert_eq!(shown(IoError::TargetExists), "report.export_exists{a.pdf}");
+        assert_eq!(shown(IoError::PathOutsideRoot), "report.export_io{path_outside_root}");
+        for (kind, text) in [
+            (K::NotFound, "not_found"),
+            (K::PermissionDenied, "permission_denied"),
+            (K::StorageFull, "storage_full"),
+            (K::ReadOnlyFilesystem, "read_only_file_system"),
+            (K::NotADirectory, "not_a_folder"),
+            (K::InvalidInput, "not_a_regular_file"),
+            (K::Unsupported, "unsupported"),
+            (K::BrokenPipe, "other"),
+        ] {
+            assert_eq!(shown(IoError::Io { kind, at: Default::default() }), format!("report.export_io{{{text}}}"));
+        }
     }
 }

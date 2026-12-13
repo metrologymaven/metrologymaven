@@ -22,10 +22,14 @@ pub struct RendererVersion {
 }
 
 impl RendererVersion {
-    /// Each is 1 to 64 printable ASCII characters without a space.
+    /// Each is 1 to 64 ASCII letters, digits, `.`, `_`, `-` and `+`. They are constants of the exporter:
+    /// nothing about the time, the computer or the person belongs here (REQ-RPT.OUTPUT.META-002).
     pub fn new(id: &str, version: &str) -> Result<RendererVersion, ExportError> {
         for text in [id, version] {
-            if text.is_empty() || text.len() > MAX_RENDERER_BYTES || !text.bytes().all(|b| b.is_ascii_graphic()) {
+            if text.is_empty()
+                || text.len() > MAX_RENDERER_BYTES
+                || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+            {
                 return Err(ExportError::RendererInvalid);
             }
         }

@@ -105,7 +105,16 @@ fn ac1_the_record_has_the_golden_bytes() {
 #[test]
 fn a_renderer_has_a_printable_id_and_version() {
     let long = "x".repeat(65);
-    for (id, version) in [("", "1"), ("pdf", ""), ("p df", "1"), ("pdf", "1\n"), (&long, "1"), ("pdf", "\u{e9}")] {
+    for (id, version) in [
+        ("", "1"),
+        ("pdf", ""),
+        ("p df", "1"),
+        ("pdf", "1\n"),
+        (&long, "1"),
+        ("pdf", "\u{e9}"),
+        ("me@host", "1"),
+        ("pdf", "2026-12-13T10:00:00Z"),
+    ] {
         let e = RendererVersion::new(id, version).unwrap_err();
         assert_eq!(e.code(), "report.export_renderer_invalid", "{id:?} {version:?}");
     }
@@ -191,12 +200,46 @@ fn ac6_only_local_roots_are_written_to() {
     let r = Roots::new("ac6");
     let refusal = |root| r.write(root, "a.pdf", b"x", false).unwrap_err().to_string();
     assert_eq!(refusal("root://remote"), "report.export_root_not_local{remote}");
-    assert_eq!(refusal("root://unknown"), "report.export_root_not_local{unknown}");
+    assert_eq!(refusal("root://unknown"), "root_not_found");
     // Named as local, but not an export root.
     assert_eq!(refusal("root://inbox"), "root_not_found");
     assert_eq!(refusal("root://gone"), "root_not_found");
     assert_eq!(refusal("root://no spaces"), "root_not_found");
     assert_eq!(r.files(), [""; 0]);
+}
+
+/// AC-6: a root named as local that is on a network share, here this computer's own. Nothing is left on
+/// the share. Where the share cannot be opened, there is nothing to test.
+#[cfg(windows)]
+#[test]
+fn ac6_a_network_share_is_not_local() {
+    let mut r = Roots::new("ac6-share");
+    let folder = r.base.join("exports");
+    let share = folder.to_str().unwrap().replacen(':', "$", 1);
+    let share = PathBuf::from(format!(r"\\localhost\{share}"));
+    if fs::read_dir(&share).is_err() {
+        return;
+    }
+    r.set.insert(RootId::new("exports").unwrap(), RootAccess::Export, share);
+    for overwrite in [false, true] {
+        let e = r.write("root://exports", "a.pdf", b"x", overwrite).unwrap_err();
+        assert_eq!(e.to_string(), "report.export_root_not_local{exports}");
+    }
+    assert_eq!(r.files(), [""; 0]);
+}
+
+/// A root whose folder is gone, or is a file.
+#[test]
+fn a_root_that_is_no_folder_is_named_so() {
+    let r = Roots::new("no-folder");
+    fs::remove_dir(r.base.join("exports")).unwrap();
+    let e = r.write("root://exports", "a.pdf", b"x", false).unwrap_err();
+    assert_eq!(e.to_string(), "report.export_io{not_found}");
+    fs::write(r.base.join("exports"), b"").unwrap();
+    let e = r.write("root://exports", "a.pdf", b"x", false).unwrap_err();
+    assert_eq!(e.to_string(), "report.export_io{not_a_folder}");
+    fs::remove_file(r.base.join("exports")).unwrap();
+    fs::create_dir(r.base.join("exports")).unwrap();
 }
 
 /// AC-7: a process that dies before the move leaves the file as it was. What it leaves behind is
