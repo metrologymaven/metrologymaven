@@ -51,6 +51,9 @@ const SAME_ROTATION: f64 = 1e-3;
 const SAME_POINT: f64 = 1e-6;
 /// Most escapes from a saddle in one descent.
 const MAX_ESCAPES: usize = 8;
+/// Least gain of an escape, in units of the rounding of `F`. Along a direction in which `F` is
+/// flat its rounding alone gives gains of a few units, again and again.
+const ESCAPE_GAIN: f64 = 16.0;
 
 struct Problem<'a> {
     y: Vec<[f64; 3]>,
@@ -550,7 +553,7 @@ impl<'a> Problem<'a> {
         for _ in 0..20 {
             for side in [length, -length] {
                 let next = self.trial(here, at, &[0, 1, 2].map(|i| side * v[i][least]))?;
-                if self.value(&next.r) < here.f - self.noise(&next.r) {
+                if self.value(&next.r) < here.f - ESCAPE_GAIN * self.noise(&next.r) {
                     return Ok(Some(next));
                 }
             }
@@ -683,7 +686,8 @@ fn largest(x: &[f64; 3]) -> f64 {
 }
 
 /// Solves `|h| x = g` for the leading `n` unknowns, with `|h|` the symmetric `h` with its
-/// eigenvalues made positive and directions of curvature below `floor` left out.
+/// eigenvalues made positive and directions of curvature below `floor` left out. Each direction
+/// is cut to `MAX_STEP` by itself, so a long step along a flat one does not shorten the others.
 fn solve_by_size(h: &Matrix3, g: &[f64; 3], n: usize, floor: f64) -> Result<[f64; 3], PairsError> {
     let (values, v) = eigen(h, n)?;
     let mut x = [0.0; 3];
@@ -691,6 +695,7 @@ fn solve_by_size(h: &Matrix3, g: &[f64; 3], n: usize, floor: f64) -> Result<[f64
         let size = value.abs();
         if size > floor {
             let along = (0..n).fold(0.0, |s, i| s + v[i][j] * g[i]) / size;
+            let along = if along.abs() > MAX_STEP { MAX_STEP.copysign(along) } else { along };
             for i in 0..n {
                 x[i] += along * v[i][j];
             }

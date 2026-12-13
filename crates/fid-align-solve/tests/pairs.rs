@@ -471,3 +471,53 @@ fn parts_on_a_locked_axis_are_fitted() {
     let s = point_pairs_rigid(&m, &q, None, Some(&locks)).unwrap();
     assert!(s.max_len_m <= 1e-12, "{:e}", s.max_len_m);
 }
+
+/// Square bars and shafts lying on a coordinate axis, away from the origin, at their nominal place.
+/// Some descents pass rotations where the fit is nearly or exactly flat in one direction.
+#[test]
+fn bars_and_shafts_on_an_axis_are_fitted() {
+    for at in [0.0, 0.5, 1.0, 2.0] {
+        for length in [0.1, 0.4] {
+            let part = |square: bool| -> Vec<[f64; 3]> {
+                let ring = if square {
+                    [(0.005, 0.005), (-0.005, 0.005), (-0.005, -0.005), (0.005, -0.005)]
+                } else {
+                    [(0.01, 0.0), (0.0, 0.01), (-0.01, 0.0), (0.0, -0.01)]
+                };
+                (0..8).map(|i| [at + length * (i / 4) as f64, ring[i % 4].0, ring[i % 4].1]).collect()
+            };
+            for p in [part(true), part(false)] {
+                for mask in 1..7 {
+                    let locks = constraints(mask, p.len(), &Rigid::IDENTITY);
+                    let s = point_pairs_rigid(&p, &p, None, Some(&locks));
+                    let s = s.unwrap_or_else(|e| panic!("{e} at {at}, length {length}, locks {mask:06b}"));
+                    assert!(s.max_len_m <= 1e-12, "{:e}", s.max_len_m);
+                }
+            }
+        }
+    }
+}
+
+/// Small sets with an exact fit which the search needs one of its less common steps for: the plain
+/// Newton step, a descent blocked by rounding just short of a minimum, and several escapes.
+#[test]
+fn exact_fits_that_need_every_kind_of_step_are_found() {
+    let mm = |p: &[[i32; 3]]| -> Vec<[f64; 3]> { p.iter().map(|p| p.map(|x| f64::from(x) * 1e-3)).collect() };
+    let plain = mm(&[[25, -15, -10], [5, 5, 5], [-30, 15, -5]]);
+    let s = point_pairs_rigid(&plain, &plain, None, Some(&constraints(0b01_0110, 3, &Rigid::IDENTITY))).unwrap();
+    assert!(s.max_len_m <= 1e-12, "{:e}", s.max_len_m);
+    // A quarter turn of a part 100 m away, with x and z held: the fit is 100 m off at best.
+    let far = mm(&[[99_960, -5, 5], [99_990, -10, 0], [100_015, 10, 0], [99_985, 10, 5], [100_005, 0, -5]]);
+    let turned: Vec<[f64; 3]> = far.iter().map(|p| [p[1], -p[0], p[2]]).collect();
+    let s = point_pairs_rigid(&far, &turned, None, Some(&constraints(0b11_0101, 5, &Rigid::IDENTITY))).unwrap();
+    assert!(
+        (s.weighted_rms_m * s.weighted_rms_m - 9_998.000_687_1).abs() < 1e-6,
+        "{:e}",
+        s.weighted_rms_m * s.weighted_rms_m
+    );
+    // A flat part turned half round about z.
+    let flat = mm(&[[475, 0, 10], [495, 0, 0], [480, 0, 0], [500, 0, 10], [525, 0, 5]]);
+    let turned: Vec<[f64; 3]> = flat.iter().map(|p| [-p[0], -p[1], p[2]]).collect();
+    let s = point_pairs_rigid(&flat, &turned, None, Some(&constraints(0b00_0010, 5, &Rigid::IDENTITY))).unwrap();
+    assert!(s.max_len_m <= 1e-12, "{:e}", s.max_len_m);
+}
