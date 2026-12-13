@@ -15,7 +15,7 @@ use fid_gdt::drf::build::ReplayRegisters;
 use fid_gdt::form::{
     commit, cylindricity_command_def, eval_cylindricity, eval_flatness, eval_roundness, flatness_command_def,
     invoke_cli, invoke_mcp, replay, roundness_command_def, EvalError, EvalInputs, Evaluated, FormInput, FormRequest,
-    EVAL_CYLINDRICITY_MCP, EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_MCP,
+    EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_MCP,
 };
 use fid_gps::dmt::DmtTable;
 use fid_gps::form::{FitOutcome, FitProvider, FormElement, FormError, KrnFitProvider};
@@ -659,7 +659,7 @@ fn cyl_ac1_ac4_value_record_and_replay() {
     let results = ResultStore::new();
     let ev = w.cli(&results, H, CYL).unwrap();
     let raw = br#"{"char":"flat-1","points":"shaft","run":"run-1"}"#;
-    let mcp = invoke_mcp(&results, &w.inputs(), H, EVAL_CYLINDRICITY_MCP, raw).unwrap();
+    let mcp = invoke_mcp(&results, &w.inputs(), H, "check_eval_cylindricity", raw).unwrap();
     assert_eq!(ev.to_canonical_bytes().unwrap(), mcp.to_canonical_bytes().unwrap());
 
     let value = ev.to_value();
@@ -686,6 +686,18 @@ fn cyl_ac1_ac4_value_record_and_replay() {
     let event = ev.event().unwrap().unwrap();
     let entries = [(entry_digest(&event), H, event.as_slice())];
     assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Identical, 1));
+    // Not as the event of another check.
+    let text = String::from_utf8(event.clone()).unwrap();
+    for other in ["check.eval_flatness@1", "check.eval_roundness@1"] {
+        let changed = text.replace("check.eval_cylindricity@1", other);
+        assert_ne!(changed, text);
+        let outcome = replay_into(&w, &[(entry_digest(changed.as_bytes()), H, changed.as_bytes())]).0;
+        assert_ne!(outcome, ReplayOutcome::Identical, "{other}");
+    }
+    let sections =
+        FormRequest { run: "run-1", char: "flat-1", input: FormInput::Sections(vec!["shaft"]), variant: None };
+    let e = eval_cylindricity(&ResultStore::new(), &w.inputs(), H, &sections, true).unwrap_err();
+    assert!(e.to_string().contains("sections are for roundness"), "{e}");
     let mut points = w.store.point_set("shaft").unwrap().points.clone();
     points[0][0] = f64::from_bits(points[0][0].to_bits() ^ 1);
     w.store.insert_point_set("shaft", points).unwrap();

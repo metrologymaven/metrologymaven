@@ -179,7 +179,7 @@ fn ac3_too_few_points() {
     let all = |n| step(OperatorKind::Extraction, "syn.extract.all_points@0.1.0", &min(n));
     let fit = |n| step(OperatorKind::Association, "fit.cylinder.mz@1.0.0", &min(n));
     for (given, steps, required) in [
-        // Five points always lie on a cylinder, so their form would be 0.
+        // A cylinder has five parameters: most sets of five points lie on one exactly.
         (5, vec![assoc("fit.cylinder.mz@1.0.0")], 6),
         (5, vec![fit(6)], 6),
         // A row cannot lower the geometric minimum.
@@ -255,7 +255,49 @@ fn degenerate_and_exact_sets() {
     assert_eq!(code(&bad), "nan_input");
 }
 
-/// The canonical payload is pinned; CI runs this on every platform.
+/// The least-squares fit can end at a wrong cylinder. One that it doubts itself is refused, and one that
+/// the minimum-zone cylinder beats is marked. Both sets are within 3 µm of a cylinder of 20 mm radius.
+#[test]
+fn a_wrong_least_squares_cylinder_does_not_pass_for_a_good_one() {
+    let ls = |points: &[[f64; 3]]| {
+        let fit = chain(vec![assoc("fit.cylinder.ls@1.0.0")]);
+        evaluate_cylindricity(points, &fit, &KrnFitProvider)
+    };
+    let doubted = [
+        [-0.03188637622875124, -0.05551978240417027, -0.05618494919071436],
+        [-0.016903892405517026, -0.0844139523644371, -0.05465048888841473],
+        [-0.07698719879960332, -0.07443562806326078, -0.03904968293133707],
+        [-0.056793274744479566, -0.06787879695192182, -0.02986200986948422],
+        [-0.022285297545478398, -0.08759520853309101, -0.03285984324230782],
+        [-0.02856804849337807, -0.051425728237716614, -0.03509983076004536],
+        [-0.028489197727615385, -0.054731355021385264, -0.030651099025046306],
+        [-0.07482550962581928, -0.08025675988297003, -0.024951235251750296],
+    ];
+    assert_eq!(ls(&doubted).unwrap_err(), FormError::FitRefused { code: "suspect_axis" });
+    let beaten = [
+        [0.04285563, 0.06260756, 0.06409388],
+        [0.04695497, 0.08994477, 0.03718073],
+        [0.03905049, 0.07015064, 0.05296301],
+        [0.06547657, 0.05987409, 0.02566102],
+        [0.06711239, 0.04624256, 0.05965423],
+        [0.06173929, 0.05364103, 0.06595444],
+        [0.06974323, 0.08613135, 0.05611326],
+        [0.05340401, 0.06367871, 0.02386074],
+    ];
+    let p = ls(&beaten).unwrap();
+    assert!(p.value_si > 1e-3 && p.flags.contains(&FormFlag::LocalOptimumOnly), "{:e} {:?}", p.value_si, p.flags);
+    for points in [doubted, beaten] {
+        let p = evaluate_cylindricity(&points, &mz(), &KrnFitProvider).unwrap();
+        assert!(p.value_si < 3e-6 && p.flags.is_empty(), "{:e} {:?}", p.value_si, p.flags);
+    }
+    // Good ones are not marked, with few points and with many.
+    let c = small();
+    for points in [&c.points[..], &c.points[..40]] {
+        assert!(ls(points).unwrap().flags.is_empty());
+    }
+}
+
+/// The canonical payload is pinned; CI runs this on Linux, Windows and macOS.
 #[test]
 fn the_payload_is_the_same_everywhere() {
     const OUTPUT_PIN: &str = "sha256:9f8d992f11867f10f29017b613ea6a4cadaf431d0a435afdfd83dc14095b66a1";
