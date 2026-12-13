@@ -70,10 +70,9 @@ The evaluation, the command, its journal event and its replay are built. Open be
 - No filtration or resampling step is carried out; a chain that names one is refused (`REQ-004`). `REQ-002` is therefore half met.
 - The command has no `CommandDef` in a registry list, so the CLI and MCP do not offer it yet. This is the same for the other `check.*` commands.
 - The steps carried out are the whole feature, all its points, a free minimum-zone or least-squares plane, and peak to valley, under the synthetic table's IDs and the IDs of our own fits. A real table needs its IDs added to that list.
-- Minimum zone is refused (`fit_refused{solver}`) above 9,994 points, because the solver orders at most 20,000 rows, and takes about 5 s at 9,000 points in a release build. Scan data needs a fit on a growing subset. Least squares has no such limit.
-- A few small regular grids are refused with `fit_refused{solver}`, for example a flat 10 x 10 grid with one of 8 of its points raised by 1 µm. The solver stops; no wrong value is given.
+- Most small regular grids that are flat but for one raised point are flagged `local_optimum_only`: many planes tie there, and the proof that none is better looks at four contacts only. The values are right.
 - No tolerance is compared: the record's decision is empty until the UNC decision is bound.
-- The TraCIM data (AC-6) has not been run, and the 1 M-point budget cannot be met before the limit above is lifted.
+- The TraCIM data (AC-6) has not been run. 1 M points with noise took 0.8 s in a release build on a busy machine.
 
 ## Build prompt
 

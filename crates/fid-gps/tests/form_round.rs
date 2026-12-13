@@ -201,8 +201,8 @@ fn ac2_sections_cut_from_a_cloud_have_their_planted_widths() {
 /// axis round, or naming another axis for the same part lying down, cuts the same sections.
 #[test]
 fn positions_do_not_depend_on_the_sense_of_the_fitted_axis() {
-    let (points, planted, _) = cloud();
     type Turn = (fn(&Point) -> Point, &'static str);
+    let (points, planted, _) = cloud();
     let turns: [Turn; 5] = [
         (|p| [-p[0], -p[1], p[2]], "z"),
         (|p| [p[1], -p[0], p[2]], "z"),
