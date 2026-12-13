@@ -20,8 +20,8 @@ use std::fmt;
 /// Errors of the conversion. [`SheetError::code`] is stable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SheetError {
-    /// The report has no table (`block` is `None`), or the table `block` holds something that cannot be
-    /// a cell.
+    /// The table `block` holds something that cannot be a cell, or the report (`block` is `None`) has no
+    /// table or too many.
     UnsupportedBlock { block: Option<String>, reason: &'static str },
     /// SI units were asked for, and the report was not made with them. It has to be made again.
     UnitsMismatch,
@@ -399,10 +399,13 @@ fn outcome(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
     Ok(Raw::Text(text(o, "text")?.to_owned()))
 }
 
-/// Digits, with a minus sign and a decimal point where there is one.
+/// Digits, with a minus sign and a decimal point where there is one, and no zeros before the first digit.
 fn is_decimal(s: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let s = s.strip_prefix('-').unwrap_or(s);
+    if s.len() > 1 && s.starts_with('0') && !s.starts_with("0.") {
+        return false;
+    }
     match s.split_once('.') {
         Some((whole, part)) => digits(whole) && digits(part),
         None => digits(s),

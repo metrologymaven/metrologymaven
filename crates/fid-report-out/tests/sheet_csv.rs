@@ -1,0 +1,336 @@
+//! Acceptance criteria of spec node `RPT.OUTPUT.SHEET.CSV`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::result_large_err)]
+
+use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
+use fid_report::bind::{ResolvedPage, ResolvedReport};
+use fid_report_out::sheet::csv::{check, files, prepare, CsvRequest, MAX_TABLES};
+use fid_report_out::sheet::SheetExportError;
+use fid_report_out::{ExportError, ExportReceipt, ExportSink};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+const BRACKET: &[u8] = include_bytes!("../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json");
+const INJECTION: &[u8] = include_bytes!("../../../fixtures/rpt/output/sheet/injection.json");
+/// Written by `make_csv_fixtures.py`, which does not use this crate.
+const EXPECTED: [(&str, &[u8]); 3] = [
+    ("bracket-01.csv", include_bytes!("../../../fixtures/rpt/output/sheet/bracket-01.csv")),
+    ("bracket-02.csv", include_bytes!("../../../fixtures/rpt/output/sheet/bracket-02.csv")),
+    ("bracket-meta.json", include_bytes!("../../../fixtures/rpt/output/sheet/bracket-meta.json")),
+];
+
+/// An export root `exports`.
+struct Root {
+    dir: PathBuf,
+    set: RootSet,
+    local: BTreeSet<RootId>,
+}
+
+impl Root {
+    fn new(test: &str) -> Root {
+        let dir = std::env::temp_dir().join(format!("fid-report-csv-{}-{test}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let id = RootId::new("exports").unwrap();
+        let mut set = RootSet::new();
+        set.insert(id.clone(), RootAccess::Export, &dir);
+        Root { dir, set, local: [id].into() }
+    }
+
+    fn sink(&self) -> ExportSink<'_> {
+        ExportSink::new(&self.set, &self.local)
+    }
+
+    /// Names and contents, sorted.
+    fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let entries = fs::read_dir(&self.dir).unwrap().map(|e| e.unwrap());
+        let mut files: Vec<_> =
+            entries.map(|e| (e.file_name().into_string().unwrap(), fs::read(e.path()).unwrap())).collect();
+        files.sort();
+        files
+    }
+
+    fn put(&self, name: &str, bytes: &[u8]) {
+        fs::write(self.dir.join(name), bytes).unwrap();
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn bracket() -> ResolvedReport {
+    ResolvedReport::from_canonical_bytes(BRACKET).unwrap()
+}
+
+fn request(report: &ResolvedReport, overwrite: bool) -> CsvRequest<'_> {
+    CsvRequest { report, root: "root://exports", base: "bracket", overwrite, si: false }
+}
+
+fn expected() -> Vec<(String, Vec<u8>)> {
+    EXPECTED.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect()
+}
+
+/// The CSV file of a table of one column with these texts.
+fn column(title: &str, texts: &[&str]) -> String {
+    let json = |t: &str| String::from_utf8(to_canonical_bytes(&CValue::Str(t.to_owned())).unwrap()).unwrap();
+    let rows: Vec<String> = texts.iter().map(|t| format!(r#"[{{"kind":"text","text":{}}}]"#, json(t))).collect();
+    csv_of(&format!(r#"{{"header":[{}],"rows":[{}],"schema":"resolved_table@1"}}"#, json(title), rows.join(",")))
+}
+
+/// The CSV file of a report with only this table.
+fn csv_of(payload: &str) -> String {
+    let mut report = bracket();
+    for page in &mut report.pages {
+        page.blocks.retain(|b| b.kind.as_str() == "table");
+    }
+    report.pages.retain(|p| !p.blocks.is_empty());
+    report.pages.truncate(1);
+    report.pages[0].blocks.truncate(1);
+    report.pages[0].blocks[0].payload = parse(payload.as_bytes()).unwrap();
+    String::from_utf8(files(&report, "t", false).unwrap().swap_remove(0).1).unwrap()
+}
+
+/// What a program reads that splits fields at `separator` and takes quotes away only around a field.
+fn read_by(csv: &str, separator: char) -> Vec<String> {
+    let mut fields = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = csv.chars().peekable();
+    while let Some(c) = chars.next() {
+        let field = fields.last_mut().unwrap();
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => field.extend(chars.next()),
+            '"' if quoted => quoted = false,
+            '"' if field.is_empty() => quoted = true,
+            '\r' if !quoted && chars.peek() == Some(&'\n') => {}
+            c if !quoted && (c == separator || c == '\n') => fields.push(String::new()),
+            c => field.push(c),
+        }
+    }
+    fields
+}
+
+/// AC-1: the files of the bracket report are the expected ones, with one event that lists them.
+#[test]
+fn ac1_the_bracket_report_gives_the_expected_files() {
+    let root = Root::new("ac1");
+    let report = bracket();
+    let prepared = prepare(&request(&report, false), &root.sink(), Principal::Agent).unwrap();
+    assert!(root.files().iter().all(|(name, _)| name.starts_with(".fid-tmp-")), "{:?}", root.files());
+    let (event, receipts) = (prepared.event(), prepared.receipts());
+    assert_eq!(prepared.place().unwrap(), receipts);
+    assert_eq!(root.files(), expected());
+
+    let named: Vec<_> = receipts.iter().map(|r| (r.name.as_str(), r.bytes)).collect();
+    assert_eq!(named, EXPECTED.map(|(name, bytes)| (name, bytes.len() as u64)));
+    let CValue::Obj(event) = event else { panic!() };
+    assert_eq!(event["files"], CValue::Arr(receipts.iter().map(ExportReceipt::to_value).collect()));
+    assert_eq!(event["report"], CValue::Str(report.digest.as_str().to_owned()));
+    assert_eq!(
+        (&event["type"], &event["overwrite"]),
+        (&CValue::Str("report.export_csv@1".into()), &CValue::Bool(false))
+    );
+    let receipt = String::from_utf8(to_canonical_bytes(&receipts[0].to_value()).unwrap()).unwrap();
+    let digest = receipts[0].sha256.as_str();
+    assert_eq!(
+        receipt,
+        format!(r#"{{"bytes":"154","name":"bracket-01.csv","root":"root://exports","sha256":"{digest}"}}"#)
+    );
+}
+
+/// AC-2: a second export replaces the files with the same bytes.
+#[test]
+fn ac2_a_second_export_gives_the_same_bytes() {
+    let root = Root::new("ac2");
+    let report = bracket();
+    root.put("bracket-02.csv", b"older");
+    for _ in 0..2 {
+        let prepared = prepare(&request(&report, true), &root.sink(), Principal::Agent).unwrap();
+        let CValue::Obj(event) = prepared.event() else { panic!() };
+        assert_eq!(event["overwrite"], CValue::Bool(true));
+        prepared.place().unwrap();
+        assert_eq!(root.files(), expected());
+    }
+}
+
+/// AC-3: no text can be taken for a formula, whichever separator the reader uses.
+#[test]
+fn ac3_no_field_starts_like_a_formula() {
+    let CValue::Arr(cases) = parse(INJECTION).unwrap() else { panic!() };
+    let text = |case: &CValue| match case {
+        CValue::Arr(c) => match &c[0] {
+            CValue::Str(s) => s.clone(),
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+    let fixture: Vec<String> = cases.iter().map(text).collect();
+    let inside = [
+        "ok;=1+1",
+        "ok; +1",
+        "ok\t@A1",
+        "ok\n-1",
+        "ok\r\n\u{ff1d}1",
+        "ok\r=1",
+        "ok;\"=1+1\"",
+        "a,b;=1",
+        "ok; \u{a0}=1",
+        "ok;\u{feff}=1",
+    ];
+    let all: Vec<&str> = fixture.iter().map(String::as_str).chain(inside).collect();
+    let csv = column("=1;+1", &all);
+    // As the first column, and as the second, where a quote is inside the field for other separators.
+    let second = format!("1,{}", csv.replace("\r\n", "\r\n1,"));
+    let hidden = |c: char| c == '"' || c.is_whitespace() || fid_types::text::is_forbidden_char(c);
+    // Some programs start a line at a lone CR.
+    let lines = second.replace("\r\n", "\n").replace('\r', "\n");
+    for csv in [&csv, &second, &lines] {
+        for separator in [',', ';', '\t'] {
+            for field in read_by(csv, separator) {
+                let first = field.trim_start_matches(hidden).chars().next();
+                let formula =
+                    matches!(first, Some('=' | '+' | '-' | '@' | '\u{ff1d}' | '\u{ff0b}' | '\u{ff0d}' | '\u{ff20}'));
+                assert!(!formula, "{field:?} at {separator:?} in {csv:?}");
+            }
+        }
+    }
+    // A program that splits at semicolons takes a line as one cell, so none may start with a minus.
+    let number = |canonical: &str| {
+        let members = r#""display":"1","labels":[],"markers":[],"unit":"1""#;
+        format!(r#"{{"kind":"value","value":{{"canonical":"{canonical}",{members}}}}}"#)
+    };
+    let row = |v: &str| format!(r#"[{},{{"kind":"text","text":"2+cmd|' /C calc'!A0"}}]"#, number(v));
+    let table = |rows: &[String]| {
+        csv_of(&format!(r#"{{"header":["V","T"],"rows":[{}],"schema":"resolved_table@1"}}"#, rows.join(",")))
+    };
+    assert_eq!(table(&[row("5")]), "V,T\r\n5,2+cmd|' /C calc'!A0\r\n");
+    let expected = "Row,V,T\r\n1,5,2+cmd|' /C calc'!A0\r\n2,-5,2+cmd|' /C calc'!A0\r\n";
+    assert_eq!(table(&[row("5"), row("-5")]), expected);
+    // Elsewhere in the line it is no start.
+    assert_eq!(table(&[format!("[{},{}]", number("5"), number("-5"))]), "V,T\r\n5,-5\r\n");
+    // With the right separator the texts are there, each with its apostrophe.
+    let read = read_by(&csv, ',');
+    assert_eq!(read[0], "'=1;'+1");
+    assert_eq!(read[1], "'=HYPERLINK(\"https://example.invalid\",\"click\")");
+    assert_eq!(read.last().unwrap(), "");
+    assert!(read.contains(&"ok;'=1+1".to_owned()) && read.contains(&"a=1".to_owned()));
+}
+
+#[test]
+fn fields_are_quoted_where_they_have_to_be() {
+    let csv = column("Text, \"all\"", &["a,b", "say \"x\"", "two\nlines", "cr\rhere", "plain; text - 1", "", "µ°"]);
+    let expected = [
+        "\"Text, \"\"all\"\"\"",
+        "\"a,b\"",
+        "\"say \"\"x\"\"\"",
+        "\"two\nlines\"",
+        "\"cr\rhere\"",
+        "plain; text - 1",
+        "\"\"",
+        "µ°",
+        "",
+    ];
+    assert_eq!(csv, expected.join("\r\n"));
+}
+
+/// AC-4: an existing file stops the export before anything is in place.
+#[test]
+fn ac4_an_existing_file_leaves_everything_as_it_was() {
+    let root = Root::new("ac4");
+    let report = bracket();
+    root.put("bracket-02.csv", b"mine");
+    let before = root.files();
+    for result in [
+        prepare(&request(&report, false), &root.sink(), Principal::Agent).map(|_| ()),
+        check(&request(&report, false), &root.sink(), Principal::Agent).map(|_| ()),
+    ] {
+        let e = result.unwrap_err();
+        assert_eq!(
+            (e.code(), e.to_string().as_str()),
+            ("report.export_exists", "report.export_exists{bracket-02.csv}")
+        );
+        assert_eq!(root.files(), before);
+    }
+}
+
+/// A file that appears after the checks is not replaced, and the error names what is in place.
+#[test]
+fn a_move_that_fails_names_the_files_in_place() {
+    let report = bracket();
+    let cases = [("bracket-01.csv", None), ("bracket-02.csv", Some("bracket-01.csv"))];
+    for (late, placed) in cases {
+        let root = Root::new(&format!("late-{late}"));
+        let prepared = prepare(&request(&report, false), &root.sink(), Principal::Agent).unwrap();
+        root.put(late, b"other");
+        let e = prepared.place().unwrap_err();
+        let mut left = vec![(late.to_owned(), b"other".to_vec())];
+        match placed {
+            None => assert!(matches!(e, SheetExportError::Export(ExportError::Exists { .. })), "{e}"),
+            Some(name) => {
+                assert_eq!(e.code(), "report.export_partial");
+                let text = format!("report.export_partial{{report.export_exists{{{late}}}; in place: {name}}}");
+                assert_eq!(e.to_string(), text);
+                left.insert(0, expected().swap_remove(0));
+            }
+        }
+        assert_eq!(root.files(), left);
+    }
+}
+
+/// File numbers go on after 99, up to a limit.
+#[test]
+fn many_tables_have_a_name_each() {
+    let mut report = bracket();
+    let page = report.pages.iter_mut().find(|p| p.blocks.iter().any(|b| b.kind.as_str() == "table")).unwrap();
+    page.blocks.retain(|b| b.kind.as_str() == "table");
+    let block = page.blocks[0].clone();
+    let page = page.clone();
+    let of = |n: usize| ResolvedReport {
+        pages: vec![ResolvedPage { blocks: vec![block.clone(); n], ..page.clone() }],
+        ..report.clone()
+    };
+    let names: Vec<String> = files(&of(MAX_TABLES), "b", false).unwrap().into_iter().map(|(n, _)| n).collect();
+    assert_eq!((names[0].as_str(), names[99].as_str(), names[199].as_str()), ("b-01.csv", "b-100.csv", "b-200.csv"));
+    let e = files(&of(MAX_TABLES + 1), "b", false).unwrap_err();
+    assert_eq!(e.to_string(), "report.unsupported_block{too many tables}");
+}
+
+/// A dry run gives the receipts of the export and changes nothing; an export that is given up neither.
+#[test]
+fn a_dry_run_changes_nothing() {
+    let root = Root::new("dry");
+    let report = bracket();
+    let dry = check(&request(&report, false), &root.sink(), Principal::Agent).unwrap();
+    assert!(root.files().is_empty());
+    let prepared = prepare(&request(&report, false), &root.sink(), Principal::Agent).unwrap();
+    assert_eq!(prepared.receipts(), dry);
+    drop(prepared);
+    assert!(root.files().is_empty());
+    root.put("bracket-01.csv", b"older");
+    assert_eq!(check(&request(&report, true), &root.sink(), Principal::Agent).unwrap(), dry);
+    assert_eq!(root.files(), [("bracket-01.csv".to_owned(), b"older".to_vec())]);
+}
+
+#[test]
+fn refusals_have_the_code_of_the_step() {
+    let root = Root::new("refused");
+    let report = bracket();
+    let mut no_table = bracket();
+    no_table.pages.clear();
+    let ok = request(&report, false);
+    for (request, code) in [
+        (CsvRequest { si: true, ..ok }, "report.units_mismatch"),
+        (CsvRequest { report: &no_table, ..ok }, "report.unsupported_block"),
+        (CsvRequest { base: "", ..ok }, "report.export_name_invalid"),
+        (CsvRequest { base: "../x", ..ok }, "report.export_name_invalid"),
+        (CsvRequest { root: "C:/", ..ok }, "raw_path_forbidden"),
+        (CsvRequest { root: "root://other", ..ok }, "root_not_found"),
+    ] {
+        assert_eq!(prepare(&request, &root.sink(), Principal::Agent).unwrap_err().code(), code);
+        assert_eq!(check(&request, &root.sink(), Principal::Agent).unwrap_err().code(), code);
+    }
+    assert!(root.files().is_empty());
+}

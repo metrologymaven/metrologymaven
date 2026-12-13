@@ -1,4 +1,5 @@
-//! Straightness (spec node `GDT.FORM.STRAIGHT`). Built so far: line elements. The straightness of a
-//! derived median line (`GDT.FORM.STRAIGHT.DERIVED`) is not.
+//! Straightness (spec node `GDT.FORM.STRAIGHT`): of the line elements of a surface, and of the median
+//! line of a cylindrical feature.
 
+pub mod derived;
 pub mod line_elements;
