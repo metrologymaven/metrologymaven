@@ -7,8 +7,14 @@
 //! - Charges declared element counts to `Budget` BEFORE allocating (`limit_exceeded`, `AC-6`).
 //! - Imports double-precision coordinates without loss (`SourcePrecision::F64`) and widens
 //!   single-precision coordinates losslessly (`SourcePrecision::F32`) (`REQ-002`).
-//! - Preserves all vertex properties with their declared scalar types (standard normals &
-//!   RGB colour plus custom columns in [`ScalarColumn`]) (`REQ-001`, `AC-2`).
+//! - [`read_ply_bytes`] preserves all vertex scalar properties with their declared scalar
+//!   types (standard normals & RGB colour plus custom columns in [`ScalarColumn`]) (`REQ-001`,
+//!   `AC-2`). `import.mesh_ply@1` stages coordinates (and faces) only and lists every other
+//!   vertex property, and every face property besides the index list, as dropped.
+//! - Refuses duplicate property names, extra tokens on an ASCII element line, and anything
+//!   but whitespace (ASCII) or nothing (binary) after the last element (`malformed`).
+//! - Checks that the body can hold the declared counts at their smallest encoding before
+//!   reserving memory for them (`truncated_file`).
 //! - Produces a GEO [`PointSet`] when no `face` element is present or face count is zero,
 //!   and a GEO [`Mesh`] otherwise with fan triangulation `(0, i, i + 1)` counted in the
 //!   report (`REQ-003`).
@@ -22,7 +28,6 @@
 use crate::attrs::{CustomScalarType, ScalarColumn};
 use crate::builder::{BuiltGeometry, MeshBuilder, SourcePrecision};
 use crate::error::MeshBuildError;
-use crate::precision::f32_rounding_report;
 use crate::stl::{encode_staged_mesh_payload, STL_ELEMENT_TYPE};
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
@@ -211,6 +216,33 @@ pub enum PlyProperty {
     List { name: String, count_ty: PlyScalarType, item_ty: PlyScalarType },
 }
 
+impl PlyProperty {
+    /// The declared property name.
+    pub fn name(&self) -> &str {
+        match self {
+            PlyProperty::Scalar { name, .. } | PlyProperty::List { name, .. } => name,
+        }
+    }
+
+    /// Smallest number of body bytes one value of this property can occupy in a binary
+    /// PLY file: the scalar width, or the list's count field for a list (an empty list).
+    pub const fn min_binary_bytes(&self) -> usize {
+        match self {
+            PlyProperty::Scalar { ty, .. } => ty.byte_width(),
+            PlyProperty::List { count_ty, .. } => count_ty.byte_width(),
+        }
+    }
+
+    fn type_label(&self) -> String {
+        match self {
+            PlyProperty::Scalar { ty, .. } => ty.ply_name().to_string(),
+            PlyProperty::List { count_ty, item_ty, .. } => {
+                format!("list {} {}", count_ty.ply_name(), item_ty.ply_name())
+            }
+        }
+    }
+}
+
 /// Element declaration inside a [`PlyHeader`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElementDecl {
@@ -270,7 +302,12 @@ pub struct PlyExportSummary {
     pub vertices: u64,
     pub triangles: u64,
     pub bytes: u64,
+    /// Largest absolute rounding of a coordinate written as `float`, measured on the value
+    /// actually written (in the export unit) and converted back to metres; zero for `double`.
     pub max_abs_rounding_m: f64,
+    /// Custom columns selected for export but not written because PLY has no type for them
+    /// (`i64`, `u64`), with their scalar types. The export report lists them as lossy.
+    pub omitted_columns: Vec<(String, CustomScalarType)>,
 }
 
 // ------------------------------------------------------------------ typed scalar values
@@ -326,6 +363,15 @@ impl ScalarVal {
 }
 
 // ------------------------------------------------------------------ header parser
+
+/// Refuses a property name already declared in the same element: a second `x` would
+/// overwrite the first, and a `float red` after `uchar red` would silently zero the channel.
+fn refuse_duplicate_property(el: &ElementDecl, name: &str, at: Position) -> Result<(), IoError> {
+    if el.properties.iter().any(|p| p.name() == name) {
+        return Err(IoError::Malformed { at, reason: "duplicate_property" });
+    }
+    Ok(())
+}
 
 /// Parses a PLY header with strict byte (`64 KiB`) and property (`256`) bounds.
 pub fn parse_ply_header(bytes: &[u8]) -> Result<PlyHeader, IoError> {
@@ -455,6 +501,7 @@ pub fn parse_ply_header(bytes: &[u8]) -> Result<PlyHeader, IoError> {
                     }
                     let item_ty =
                         PlyScalarType::parse(item_s).ok_or(IoError::Malformed { at, reason: "unknown_scalar_type" })?;
+                    refuse_duplicate_property(cur_el, name, at)?;
                     cur_el.properties.push(PlyProperty::List { name: (*name).to_string(), count_ty, item_ty });
                 } else {
                     let [_, ty_s, name] = tokens.as_slice() else {
@@ -462,6 +509,7 @@ pub fn parse_ply_header(bytes: &[u8]) -> Result<PlyHeader, IoError> {
                     };
                     let ty =
                         PlyScalarType::parse(ty_s).ok_or(IoError::Malformed { at, reason: "unknown_scalar_type" })?;
+                    refuse_duplicate_property(cur_el, name, at)?;
                     cur_el.properties.push(PlyProperty::Scalar { name: (*name).to_string(), ty });
                 }
             }
@@ -662,10 +710,13 @@ fn detect_vertex_precision(vertex_el: &ElementDecl) -> Result<SourcePrecision, I
     let (Some(tx), Some(ty), Some(tz)) = (x_ty, y_ty, z_ty) else {
         return Err(IoError::Malformed { at: Position::byte(0), reason: "vertex_missing_xyz" });
     };
-    if matches!(tx, PlyScalarType::F64) || matches!(ty, PlyScalarType::F64) || matches!(tz, PlyScalarType::F64) {
-        Ok(SourcePrecision::F64)
-    } else {
+    // `F32` only when all three coordinates are single-precision floats: integer
+    // coordinates (an `int` can hold 16777217, which no `float` can) are recorded as `F64`,
+    // the precision that represents them exactly.
+    if [tx, ty, tz].iter().all(|t| matches!(t, PlyScalarType::F32)) {
         Ok(SourcePrecision::F32)
+    } else {
+        Ok(SourcePrecision::F64)
     }
 }
 
@@ -723,6 +774,17 @@ pub fn read_ply_bytes(
         return Err(IoError::Malformed { at: hdr_pos, reason: "missing_vertex_element" });
     }
     // Check total declared elements against budget element limit before any reservation.
+    if budget.elements_used().saturating_add(total_elements) > budget.limits().elements() {
+        return Err(IoError::LimitExceeded {
+            limit: LimitKind::Elements,
+            value: budget.limits().elements(),
+            at: hdr_pos,
+        });
+    }
+    // Reservations below are sized by the header's counts, so the header must first be
+    // shown to fit the body: a 123-byte file must not reserve gigabytes. A body too short
+    // for the declared counts fails here exactly as it would fail later (`truncated_file`).
+    check_body_can_hold_counts(&header, bytes.len())?;
     let other_elements = total_elements.saturating_sub(vertex_count).saturating_sub(face_count);
     if other_elements > 0 {
         budget.charge_elements(other_elements, hdr_pos)?;
@@ -730,7 +792,11 @@ pub fn read_ply_bytes(
 
     let mut builder = MeshBuilder::new(vertex_precision);
     builder.reserve_vertices(vertex_count, budget, hdr_pos).map_err(|e| map_build_err(e, hdr_pos))?;
-    if face_count > 0 {
+    // A face element without any property occupies no body bytes, so the body bound says
+    // nothing about it; such faces cannot carry indices and fail on the first record, so
+    // nothing is reserved for them.
+    let faces_have_bytes = header.elements.iter().filter(|el| el.name == "face").all(|el| !el.properties.is_empty());
+    if face_count > 0 && faces_have_bytes {
         builder.reserve_faces(face_count, budget, hdr_pos).map_err(|e| map_build_err(e, hdr_pos))?;
     }
 
@@ -800,6 +866,7 @@ pub fn read_ply_bytes(
                                     }
                                 }
                             }
+                            refuse_extra_tokens(&mut toks, at)?;
                             let p = if is_metres { [vx, vy, vz] } else { [vx * scale, vy * scale, vz * scale] };
                             builder.push_vertex(p, budget, at).map_err(|e| map_build_err(e, at))?;
                             if keep_n {
@@ -853,11 +920,14 @@ pub fn read_ply_bytes(
                                     }
                                 }
                             }
+                            refuse_extra_tokens(&mut toks, at)?;
                             triangulated_faces = push_ply_face(&mut builder, &corners, triangulated_faces, budget, at)?;
                         }
                     }
                     other => {
-                        for _ in 0..el.count {
+                        // An element with no properties occupies no body text: nothing to read.
+                        let records = if el.properties.is_empty() { 0 } else { el.count };
+                        for _ in 0..records {
                             let Some((line, at)) = lines.next_non_empty()? else {
                                 return Err(IoError::TruncatedFile { at: lines.eof_pos() });
                             };
@@ -887,6 +957,7 @@ pub fn read_ply_bytes(
                                     }
                                 }
                             }
+                            refuse_extra_tokens(&mut toks, at)?;
                         }
                         if el.count > 0 {
                             let entry = dropped_elements.entry(other.to_string()).or_insert(0);
@@ -894,6 +965,10 @@ pub fn read_ply_bytes(
                         }
                     }
                 }
+            }
+            // Only whitespace may follow the last element of an ASCII body.
+            if let Some((_, at)) = lines.next_non_empty()? {
+                return Err(IoError::Malformed { at, reason: "ply_trailing_bytes" });
             }
         }
         PlyFormat::BinaryLittleEndian | PlyFormat::BinaryBigEndian => {
@@ -994,7 +1069,9 @@ pub fn read_ply_bytes(
                         }
                     }
                     other => {
-                        for _ in 0..el.count {
+                        // An element with no properties occupies no body bytes: nothing to read.
+                        let records = if el.properties.is_empty() { 0 } else { el.count };
+                        for _ in 0..records {
                             let at = cur.pos_info();
                             for prop in &el.properties {
                                 match prop {
@@ -1022,12 +1099,58 @@ pub fn read_ply_bytes(
                     }
                 }
             }
+            // A binary body ends exactly after the last declared element.
+            if cur.pos != bytes.len() {
+                return Err(IoError::Malformed { at: cur.pos_info(), reason: "ply_trailing_bytes" });
+            }
         }
     }
 
     let end_pos = Position::byte(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
     let geometry = builder.build(frame, budget, end_pos).map_err(|e| map_build_err(e, end_pos))?;
     Ok(PlyImportResult { header, geometry, triangulated_faces, dropped_elements })
+}
+
+/// Fails with `truncated_file` when the body after the header cannot hold the declared
+/// element counts even at their smallest encoding: in binary, every scalar at its width
+/// and every list empty (count field only); in ASCII, at least two bytes (one token and a
+/// separator) per element that has properties, the last newline being optional.
+fn check_body_can_hold_counts(header: &PlyHeader, total_len: usize) -> Result<(), IoError> {
+    let remaining = u128::try_from(total_len.saturating_sub(header.body_offset)).unwrap_or(u128::MAX);
+    let mut needed: u128 = 0;
+    for el in &header.elements {
+        let per_record: u128 = match header.format {
+            PlyFormat::Ascii => {
+                if el.properties.is_empty() {
+                    0
+                } else {
+                    2
+                }
+            }
+            PlyFormat::BinaryLittleEndian | PlyFormat::BinaryBigEndian => el
+                .properties
+                .iter()
+                .map(|p| u128::try_from(p.min_binary_bytes()).unwrap_or(u128::MAX))
+                .fold(0u128, u128::saturating_add),
+        };
+        needed = needed.saturating_add(u128::from(el.count).saturating_mul(per_record));
+    }
+    let allowance = match header.format {
+        PlyFormat::Ascii => remaining.saturating_add(1),
+        PlyFormat::BinaryLittleEndian | PlyFormat::BinaryBigEndian => remaining,
+    };
+    if needed > allowance {
+        return Err(IoError::TruncatedFile { at: Position::byte(u64::try_from(total_len).unwrap_or(u64::MAX)) });
+    }
+    Ok(())
+}
+
+/// Refuses tokens left on an ASCII element line after every declared property was read.
+fn refuse_extra_tokens<'a>(toks: &mut impl Iterator<Item = &'a str>, at: Position) -> Result<(), IoError> {
+    if toks.next().is_some() {
+        return Err(IoError::Malformed { at, reason: "ply_extra_tokens" });
+    }
+    Ok(())
 }
 
 fn push_ply_face(
@@ -1057,28 +1180,29 @@ fn push_ply_face(
 
 // ------------------------------------------------------------------ writer
 
-fn point_set_f32_max_rounding(ps: &PointSet) -> f64 {
-    let mut max_abs = 0.0_f64;
-    for i in 0..ps.len() {
-        if let Some(p) = ps.point(i) {
-            for c in p {
-                let d = (c - f64::from(c as f32)).abs();
-                if d > max_abs {
-                    max_abs = d;
-                }
-            }
-        }
-    }
-    max_abs
+/// Whether `name` can be written as a PLY property name: non-empty printable ASCII with no
+/// whitespace, so the header line `property <type> <name>` parses back to the same name.
+fn is_valid_ply_property_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Converts a vertex index to the `uint` written in `property list uchar uint vertex_indices`.
+fn face_index_u32(i: u64) -> Result<u32, IoError> {
+    u32::try_from(i).map_err(|_| IoError::LimitExceeded {
+        limit: LimitKind::Elements,
+        value: u64::from(u32::MAX),
+        at: Position::byte(0),
+    })
 }
 
 fn want_prop(filter: &BTreeSet<&str>, name: &str) -> bool {
     filter.is_empty() || filter.contains(name)
 }
 
+/// Shortest decimal that parses back to the same bits; `-0.0` stays `-0` so the sign of
+/// zero survives export and re-import.
 fn format_shortest_f64(v: f64) -> String {
-    let clean = if v == 0.0 { 0.0 } else { v };
-    format!("{clean}")
+    format!("{v}")
 }
 
 /// Writes a [`BuiltGeometry`] (GEO [`Mesh`] or [`PointSet`] plus custom scalar columns) as
@@ -1093,32 +1217,60 @@ pub fn write_ply(
     let is_metres = opts.unit == LengthUnit::M;
     let filter: BTreeSet<&str> = opts.properties.iter().map(String::as_str).collect();
 
-    let (v_count, tri_count, attrs, custom, max_round) = match geom {
-        BuiltGeometry::Mesh(bm) => (
-            bm.mesh.vertex_count(),
-            bm.mesh.triangle_count(),
-            bm.mesh.vertex_attrs(),
-            &bm.custom_attrs,
-            if opts.precision == PlyExportPrecision::Float { f32_rounding_report(&bm.mesh).max_abs_m } else { 0.0 },
-        ),
-        BuiltGeometry::PointSet(bp) => (
-            bp.points.len(),
-            0u64,
-            bp.points.attributes(),
-            &bp.custom_attrs,
-            if opts.precision == PlyExportPrecision::Float { point_set_f32_max_rounding(&bp.points) } else { 0.0 },
-        ),
+    let (v_count, tri_count, attrs, custom) = match geom {
+        BuiltGeometry::Mesh(bm) => {
+            (bm.mesh.vertex_count(), bm.mesh.triangle_count(), bm.mesh.vertex_attrs(), &bm.custom_attrs)
+        }
+        BuiltGeometry::PointSet(bp) => (bp.points.len(), 0u64, bp.points.attributes(), &bp.custom_attrs),
     };
+    // Face indices are written as `uint`: refuse before writing anything when a vertex
+    // index could exceed it (every index is below `v_count`).
+    if tri_count > 0 && v_count > u64::from(u32::MAX).saturating_add(1) {
+        return Err(IoError::LimitExceeded {
+            limit: LimitKind::Elements,
+            value: u64::from(u32::MAX),
+            at: Position::byte(0),
+        });
+    }
 
     let include_normals = attrs.normal.is_some()
         && (filter.is_empty() || (filter.contains("nx") && filter.contains("ny") && filter.contains("nz")));
     let include_colour = attrs.colour.is_some()
         && (filter.is_empty() || (filter.contains("red") && filter.contains("green") && filter.contains("blue")));
-    let custom_cols: Vec<(&String, &ScalarColumn, PlyScalarType)> = custom
-        .iter()
-        .filter(|(name, _)| want_prop(&filter, name.as_str()))
-        .filter_map(|(name, col)| PlyScalarType::from_custom_scalar(col.scalar_type()).map(|t| (name, col, t)))
-        .collect();
+    let mut custom_cols: Vec<(&String, &ScalarColumn, PlyScalarType)> = Vec::new();
+    let mut omitted_columns: Vec<(String, CustomScalarType)> = Vec::new();
+    for (name, col) in custom.iter().filter(|(name, _)| want_prop(&filter, name.as_str())) {
+        match PlyScalarType::from_custom_scalar(col.scalar_type()) {
+            Some(t) => custom_cols.push((name, col, t)),
+            // PLY has no 64-bit integer type: the column is left out and reported.
+            None => omitted_columns.push((name.clone(), col.scalar_type())),
+        }
+    }
+    // Custom names go verbatim into the header, so each must parse back as one token and
+    // must not repeat a standard property written alongside it.
+    let mut written_names: BTreeSet<&str> = BTreeSet::from(["x", "y", "z"]);
+    if include_normals {
+        written_names.extend(["nx", "ny", "nz"]);
+    }
+    if include_colour {
+        written_names.extend(["red", "green", "blue"]);
+    }
+    for (name, _, _) in &custom_cols {
+        if !is_valid_ply_property_name(name) {
+            return Err(IoError::Malformed { at: Position::byte(0), reason: "invalid_property_name" });
+        }
+        if !written_names.insert(name.as_str()) {
+            return Err(IoError::Malformed { at: Position::byte(0), reason: "duplicate_property" });
+        }
+    }
+    let face_props = usize::from(tri_count > 0);
+    if written_names.len().saturating_add(face_props) > MAX_PLY_PROPERTIES {
+        return Err(IoError::LimitExceeded {
+            limit: LimitKind::Elements,
+            value: MAX_PLY_PROPERTIES as u64,
+            at: Position::byte(0),
+        });
+    }
 
     let coord_ty = match opts.precision {
         PlyExportPrecision::Double => "double",
@@ -1169,8 +1321,20 @@ pub fn write_ply(
         Ok(scaled)
     };
 
+    // Rounding of the `float` values actually written, measured in the export unit and
+    // converted back to metres (zero for `double`).
+    let mut max_round = 0.0_f64;
     for i in 0..v_count {
-        let _ = get_xyz(i)?;
+        let scaled = get_xyz(i)?;
+        if opts.precision == PlyExportPrecision::Float {
+            for c in scaled {
+                let d_unit = (f64::from(c as f32) - c).abs();
+                let d_m = if is_metres { d_unit } else { d_unit * inv };
+                if d_m > max_round {
+                    max_round = d_m;
+                }
+            }
+        }
         if include_normals && opts.precision == PlyExportPrecision::Float {
             if let Some(ncols) = &attrs.normal {
                 let idx = usize::try_from(i).unwrap_or(usize::MAX);
@@ -1186,6 +1350,13 @@ pub fn write_ply(
     }
 
     header.push_str("end_header\n");
+    if header.len() > MAX_PLY_HEADER_BYTES {
+        return Err(IoError::LimitExceeded {
+            limit: LimitKind::Bytes,
+            value: MAX_PLY_HEADER_BYTES as u64,
+            at: Position::byte(0),
+        });
+    }
     sink.write_bytes(header.as_bytes())?;
 
     match opts.encoding {
@@ -1243,21 +1414,9 @@ pub fn write_ply(
             }
             if let BuiltGeometry::Mesh(bm) = geom {
                 for tri in bm.mesh.triangles() {
-                    let i0 = u32::try_from(tri[0]).map_err(|_| IoError::LimitExceeded {
-                        limit: LimitKind::Elements,
-                        value: u64::from(u32::MAX),
-                        at: Position::byte(0),
-                    })?;
-                    let i1 = u32::try_from(tri[1]).map_err(|_| IoError::LimitExceeded {
-                        limit: LimitKind::Elements,
-                        value: u64::from(u32::MAX),
-                        at: Position::byte(0),
-                    })?;
-                    let i2 = u32::try_from(tri[2]).map_err(|_| IoError::LimitExceeded {
-                        limit: LimitKind::Elements,
-                        value: u64::from(u32::MAX),
-                        at: Position::byte(0),
-                    })?;
+                    let i0 = face_index_u32(tri[0])?;
+                    let i1 = face_index_u32(tri[1])?;
+                    let i2 = face_index_u32(tri[2])?;
                     buf.push(3u8);
                     buf.extend_from_slice(&i0.to_le_bytes());
                     buf.extend_from_slice(&i1.to_le_bytes());
@@ -1332,7 +1491,8 @@ pub fn write_ply(
             }
             if let BuiltGeometry::Mesh(bm) = geom {
                 for tri in bm.mesh.triangles() {
-                    let _ = writeln!(out, "3 {} {} {}", tri[0], tri[1], tri[2]);
+                    let (i0, i1, i2) = (face_index_u32(tri[0])?, face_index_u32(tri[1])?, face_index_u32(tri[2])?);
+                    let _ = writeln!(out, "3 {i0} {i1} {i2}");
                     if out.len() >= 60 * 1024 {
                         sink.write_bytes(out.as_bytes())?;
                         out.clear();
@@ -1353,6 +1513,7 @@ pub fn write_ply(
         triangles: tri_count,
         bytes: sink.bytes_written().saturating_sub(start_bytes),
         max_abs_rounding_m: max_round,
+        omitted_columns,
     })
 }
 
@@ -1551,6 +1712,28 @@ fn sanitize_element_name(raw: &str) -> String {
     }
 }
 
+/// Properties of the `vertex` and `face` elements that `import.mesh_ply@1` does not stage,
+/// paired with the report kind (`ply.vertex_property` or `ply.face_property`). Elements
+/// with a zero count lose nothing and are left out.
+fn staged_dropped_properties(header: &PlyHeader) -> Vec<(&'static str, &PlyProperty)> {
+    let mut out = Vec::new();
+    for el in header.elements.iter().filter(|el| el.count > 0) {
+        for prop in &el.properties {
+            match el.name.as_str() {
+                "vertex" if !matches!(prop.name(), "x" | "y" | "z") => out.push(("ply.vertex_property", prop)),
+                "face"
+                    if !matches!(prop, PlyProperty::List { name, .. }
+                    if name == "vertex_indices" || name == "vertex_index") =>
+                {
+                    out.push(("ply.face_property", prop));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// `fid-io-reg` import reader for `mesh-ply` (`import.mesh_ply@1`).
 #[derive(Debug, Clone)]
 pub struct PlyReader {
@@ -1652,6 +1835,17 @@ impl Reader for PlyReader {
                 report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("{el_name} x {count}")));
             }
         }
+        // The staged payload carries coordinates (and faces) only: every other vertex
+        // property, and every face property besides the index list, is reported as dropped
+        // rather than lost silently. `read_ply_bytes` keeps vertex scalars; staging does not.
+        for (kind, prop) in staged_dropped_properties(&decoded.header) {
+            if let (Ok(tn), Ok(pos), Ok(code)) =
+                (TypeName::new(kind), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
+            {
+                let detail = format!("{}:{}", prop.name(), prop.type_label());
+                report.drop_item(&tn, pos, &code, &UntrustedText::new(&detail));
+            }
+        }
 
         let name = if type_id == PLY_POINT_SET_ELEMENT_TYPE { "ply-point-set" } else { "ply-mesh" };
         sink.add_entity(type_id, &UntrustedText::new(name), &payload, Position::byte(0), report)?;
@@ -1748,6 +1942,14 @@ impl Writer for PlyWriter {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
         let summary = write_ply(src, &parsed, sink)?;
+        for (name, ty) in &summary.omitted_columns {
+            if let Ok(tn) = TypeName::new("ply.custom_column") {
+                report.lossy(&tn);
+            }
+            if let Ok(code) = Code::new("column_omitted") {
+                report.warn(&code, None, &UntrustedText::new(&format!("{name}:{}", ty.as_str())));
+            }
+        }
         if summary.max_abs_rounding_m > 0.0 {
             if let Ok(tn) = TypeName::new("f64_precision") {
                 report.lossy(&tn);
@@ -1776,4 +1978,20 @@ pub fn ply_command_defs(reg: &Registry) -> Result<Vec<CommandDef>, String> {
     let imp = import::command::format_def(reg, &fmt, &[]).map_err(|e| e.to_string())?;
     let exp = export::command::format_def(reg, &fmt, &[]).map_err(|e| e.to_string())?;
     Ok(vec![imp, exp])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn face_indices_above_u32_are_refused_on_both_encodings() {
+        // Both the ASCII and the binary face writers go through `face_index_u32`; a mesh with
+        // 2^32 vertices cannot be built in a test, so the conversion is checked directly.
+        assert!(matches!(face_index_u32(u64::from(u32::MAX)), Ok(u32::MAX)));
+        assert!(matches!(
+            face_index_u32(u64::from(u32::MAX) + 1),
+            Err(IoError::LimitExceeded { limit: LimitKind::Elements, .. })
+        ));
+    }
 }

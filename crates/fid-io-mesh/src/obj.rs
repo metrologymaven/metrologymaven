@@ -5,7 +5,10 @@
 //! - Fan-triangulates polygonal faces with `n > 3` vertices as `(0, i, i + 1)` and counts the
 //!   number of faces triangulated (`REQ-001`).
 //! - Counts every ignored statement by keyword (`vt`, `mtllib`, `usemtl`, `s`, `l`, `p`, ...)
-//!   in the import report and NEVER opens files referenced by `mtllib` (`REQ-003`).
+//!   in the import report and NEVER opens files referenced by `mtllib` (`REQ-003`). At most
+//!   [`MAX_IGNORED_KEYWORDS`] distinct keywords are listed; further ones share one counter.
+//! - `import.mesh_obj@1` stages coordinates and faces only; parsed `vn` normals are listed as
+//!   dropped in the import report (`read_obj_bytes` still returns them).
 //! - Parses coordinates as `f64` with exact rounding (`SourcePrecision::F64`) and writes
 //!   shortest round-trip decimals so export -> re-import is bit-identical (`REQ-004`).
 //! - Bounded line tokenizer (`MAX_OBJ_LINE_BYTES = 4096`), zero panics, zero `unwrap`,
@@ -37,6 +40,12 @@ pub const MAX_OBJ_LINE_BYTES: usize = 4096;
 pub const MAX_FACE_VERTICES: usize = 1_024;
 /// Maximum stored object/group metadata names.
 const MAX_META_NAMES: usize = 256;
+/// Maximum distinct ignored keywords counted by name; statements with further distinct
+/// keywords are counted together in [`ObjImportResult::ignored_statements_other`].
+pub const MAX_IGNORED_KEYWORDS: usize = 64;
+/// Bytes charged to the budget per newly listed ignored keyword, on top of its length
+/// (map node and counter).
+const IGNORED_KEYWORD_OVERHEAD_BYTES: u64 = 64;
 
 /// Output of direct OBJ decoding into a GEO [`Mesh`].
 #[derive(Debug, Clone, PartialEq)]
@@ -51,8 +60,12 @@ pub struct ObjImportResult {
     pub object_names: Vec<UntrustedText>,
     /// Group (`g`) names as untrusted metadata.
     pub group_names: Vec<UntrustedText>,
-    /// Counts of ignored OBJ statements keyed by lowercase statement keyword (`REQ-003`).
+    /// Counts of ignored OBJ statements keyed by lowercase statement keyword (`REQ-003`),
+    /// for at most [`MAX_IGNORED_KEYWORDS`] distinct keywords (first seen first kept).
     pub ignored_statements: BTreeMap<String, u64>,
+    /// Ignored statements whose keyword was not listed because the distinct-keyword cap
+    /// was reached (counted together; those keywords are not stored).
+    pub ignored_statements_other: u64,
 }
 
 /// Export options for [`write_obj`].
@@ -193,6 +206,7 @@ pub fn read_obj_bytes(
     let mut object_names: Vec<UntrustedText> = Vec::new();
     let mut group_names: Vec<UntrustedText> = Vec::new();
     let mut ignored_statements: BTreeMap<String, u64> = BTreeMap::new();
+    let mut ignored_statements_other: u64 = 0;
     let mut triangulated_faces: u64 = 0;
 
     let mut line_no: u32 = 0;
@@ -305,16 +319,34 @@ pub fn read_obj_bytes(
             }
             other => {
                 // REQ-003: count every ignored statement by keyword; never open `mtllib` files.
+                // At most MAX_IGNORED_KEYWORDS distinct keywords are stored (each charged to
+                // the budget); statements with further keywords share one uncharged counter.
                 let key = other.to_ascii_lowercase();
-                let entry = ignored_statements.entry(key).or_insert(0);
-                *entry = entry.saturating_add(1);
+                if let Some(entry) = ignored_statements.get_mut(&key) {
+                    *entry = entry.saturating_add(1);
+                } else if ignored_statements.len() < MAX_IGNORED_KEYWORDS {
+                    let bytes =
+                        u64::try_from(key.len()).unwrap_or(u64::MAX).saturating_add(IGNORED_KEYWORD_OVERHEAD_BYTES);
+                    budget.charge_alloc(bytes, at)?;
+                    ignored_statements.insert(key, 1);
+                } else {
+                    ignored_statements_other = ignored_statements_other.saturating_add(1);
+                }
             }
         }
     }
 
     let end_pos = Position::line_col(u64::try_from(bytes.len()).unwrap_or(u64::MAX), line_no.max(1), 1);
     let built = builder.build_mesh(frame, budget, end_pos).map_err(|e| map_build_err(e, end_pos))?;
-    Ok(ObjImportResult { built, triangulated_faces, normals, object_names, group_names, ignored_statements })
+    Ok(ObjImportResult {
+        built,
+        triangulated_faces,
+        normals,
+        object_names,
+        group_names,
+        ignored_statements,
+        ignored_statements_other,
+    })
 }
 
 // ------------------------------------------------------------------ writer
@@ -336,9 +368,10 @@ fn compute_face_normal_f64(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> [f64; 3] {
     [nx / len, ny / len, nz / len]
 }
 
+/// Shortest decimal that parses back to the same bits; `-0.0` stays `-0` so the sign of
+/// zero survives export and re-import.
 fn format_shortest_f64(v: f64) -> String {
-    let clean = if v == 0.0 { 0.0 } else { v };
-    format!("{clean}")
+    format!("{v}")
 }
 
 fn scale_point_finite(p: [f64; 3], inv: f64) -> Result<[f64; 3], IoError> {
@@ -607,6 +640,28 @@ impl Reader for ObjReader {
                 Code::new("ignored_statement"),
             ) {
                 report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("{kw}:{count}")));
+            }
+        }
+        if decoded.ignored_statements_other > 0 {
+            if let Ok(tn) = TypeName::new("obj.ignored_overflow") {
+                report.count(&tn, decoded.ignored_statements_other);
+            }
+            if let (Ok(tn), Ok(pos), Ok(code)) = (
+                TypeName::new("obj.ignored_overflow"),
+                ReportPos::new(Position::byte(0)),
+                Code::new("ignored_statement"),
+            ) {
+                let detail = format!("other keywords:{}", decoded.ignored_statements_other);
+                report.drop_item(&tn, pos, &code, &UntrustedText::new(&detail));
+            }
+        }
+        // The staged payload carries coordinates and faces only: parsed `vn` normals (and
+        // the faces' references to them) are reported as dropped, not lost silently.
+        if !decoded.normals.is_empty() {
+            if let (Ok(tn), Ok(pos), Ok(code)) =
+                (TypeName::new("obj.vn"), ReportPos::new(Position::byte(0)), Code::new("property_not_staged"))
+            {
+                report.drop_item(&tn, pos, &code, &UntrustedText::new(&format!("vn:{}", decoded.normals.len())));
             }
         }
 

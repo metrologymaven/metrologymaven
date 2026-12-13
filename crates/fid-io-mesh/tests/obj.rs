@@ -374,3 +374,103 @@ fn export_overflow_in_um_fails_atomically_and_m_succeeds() {
     let rt = read_obj_bytes(&m_sink.0, LengthUnit::M, frame0(), &mut bc).unwrap();
     assert_eq!(rt.built.mesh.vertex(0), Some([1e305, 0.0, 0.0]));
 }
+
+// ------------------------------------------------------------------ review fixes (PR #768)
+
+#[test]
+fn staged_import_reports_dropped_vn_normals() {
+    let reg = setup_registry();
+    let tmp = TmpRoots::new("vn_dropped");
+    let roots = tmp.roots();
+    let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nvn 0 0 1\nf 1//1 2//2 3//1\n";
+    fs::write(tmp.base.join("in").join("normals.obj"), obj).unwrap();
+    let (mut tree, ns) = setup_project();
+    let cmd = import_mesh_obj_command().unwrap();
+    let mut blobs = MemoryBlobs::default();
+    let env = ImportEnv::new(&reg, &roots, Principal::Agent, principal_commit(), &tree, ns);
+    let mut params = ImportParams::new("root://in/normals.obj");
+    params.unit = Some(LengthUnit::M);
+    let out = cmd.prepare(&env, &params, Some(&mut blobs as &mut dyn BlobSink)).unwrap().commit(&mut tree).unwrap();
+    let dropped: Vec<String> = out
+        .report
+        .dropped()
+        .iter()
+        .map(|d| format!("{} {} {}", d.kind.as_str(), d.reason.as_str(), d.detail.text().as_display()))
+        .collect();
+    assert_eq!(dropped, ["obj.vn property_not_staged vn:2"]);
+
+    // Without `vn` nothing is reported as dropped.
+    let mut blobs2 = MemoryBlobs::default();
+    let env2 = ImportEnv::new(&reg, &roots, Principal::Agent, principal_commit(), &tree, ns);
+    let mut params2 = ImportParams::new("root://in/cube_quads.obj");
+    params2.unit = Some(LengthUnit::Mm);
+    let out2 = cmd.prepare(&env2, &params2, Some(&mut blobs2 as &mut dyn BlobSink)).unwrap().commit(&mut tree).unwrap();
+    assert_eq!(out2.report.dropped_total(), 0);
+}
+
+#[test]
+fn distinct_ignored_keywords_are_capped() {
+    use fid_io_mesh::obj::MAX_IGNORED_KEYWORDS;
+    let mut text = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    // 10,000 distinct unknown keywords, each used twice, plus `vt` first so it is listed.
+    text.push_str("vt 0 0\n");
+    for i in 0..10_000 {
+        text.push_str(&format!("kw{i:05} a\nkw{i:05} b\n"));
+    }
+    let mut b = default_budget();
+    let r = read_obj_bytes(text.as_bytes(), LengthUnit::M, frame0(), &mut b).unwrap();
+    assert_eq!(r.ignored_statements.len(), MAX_IGNORED_KEYWORDS);
+    assert_eq!(r.ignored_statements.get("vt").copied(), Some(1));
+    // First-seen keywords are kept with exact counts; the rest share one counter.
+    assert_eq!(r.ignored_statements.get("kw00000").copied(), Some(2));
+    let listed: u64 = r.ignored_statements.values().sum();
+    assert_eq!(listed + r.ignored_statements_other, 1 + 20_000);
+    assert_eq!(r.ignored_statements_other, 2 * (10_000 - (MAX_IGNORED_KEYWORDS as u64 - 1)));
+    // Each listed keyword is charged to the allocation budget (its length plus 64 bytes);
+    // the unlisted ones cost nothing.
+    let mut b_base = default_budget();
+    read_obj_bytes(
+        b"v 0 0 0
+v 1 0 0
+v 0 1 0
+f 1 2 3
+",
+        LengthUnit::M,
+        frame0(),
+        &mut b_base,
+    )
+    .unwrap();
+    let keyword_bytes: u64 = r.ignored_statements.keys().map(|k| k.len() as u64 + 64).sum();
+    assert_eq!(b.alloc_used() - b_base.alloc_used(), keyword_bytes);
+
+    // Through import.mesh_obj@1 the overflow is one count and one dropped item.
+    let reg = setup_registry();
+    let tmp = TmpRoots::new("kw_cap");
+    let roots = tmp.roots();
+    fs::write(tmp.base.join("in").join("many_kw.obj"), text.as_bytes()).unwrap();
+    let (mut tree, ns) = setup_project();
+    let cmd = import_mesh_obj_command().unwrap();
+    let mut blobs = MemoryBlobs::default();
+    let env = ImportEnv::new(&reg, &roots, Principal::Agent, principal_commit(), &tree, ns);
+    let mut params = ImportParams::new("root://in/many_kw.obj");
+    params.unit = Some(LengthUnit::M);
+    let out = cmd.prepare(&env, &params, Some(&mut blobs as &mut dyn BlobSink)).unwrap().commit(&mut tree).unwrap();
+    let counts = out.report.entity_counts();
+    assert_eq!(counts.get(&TypeName::new("obj.ignored_overflow").unwrap()).copied(), Some(r.ignored_statements_other));
+    assert_eq!(out.report.dropped_total(), MAX_IGNORED_KEYWORDS as u64 + 1);
+}
+
+#[test]
+fn negative_zero_round_trips_bit_identically() {
+    let mesh =
+        Mesh::from_points(frame0(), &[[-0.0, 0.0, -0.0], [1.0, -0.0, 0.0], [0.0, 1.0, -0.0]], &[[0, 1, 2]]).unwrap();
+    let mut sink = VecSink(Vec::new());
+    write_obj(&mesh, &ObjExportOptions::default(), &mut sink).unwrap();
+    assert!(String::from_utf8_lossy(&sink.0).contains("v -0 0 -0\n"));
+    let mut b = default_budget();
+    let back = read_obj_bytes(&sink.0, LengthUnit::M, frame0(), &mut b).unwrap();
+    for i in 0..3 {
+        let (a, c) = (mesh.vertex(i).unwrap(), back.built.mesh.vertex(i).unwrap());
+        assert_eq!(a.map(f64::to_bits), c.map(f64::to_bits), "v[{i}]");
+    }
+}

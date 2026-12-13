@@ -493,3 +493,348 @@ fn export_overflow_fails_atomically_without_writing_header() {
     assert!(matches!(err_pts, IoError::Malformed { reason: "non_finite_coordinate", .. }));
     assert!(sink_pts.0.is_empty());
 }
+
+// ------------------------------------------------------------------ review fixes (PR #768)
+
+fn detail_text(d: &fid_io_reg::report::ReportText) -> String {
+    d.text().as_display().to_string()
+}
+
+fn malformed_reason(err: &IoError) -> &'static str {
+    match err {
+        IoError::Malformed { reason, .. } => reason,
+        other => panic!("expected Malformed, got {other:?}"),
+    }
+}
+
+/// Binary little-endian PLY bytes: `header` (without `end_header`) followed by `body`.
+fn ply_bytes(header: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!("ply\n{header}end_header\n").into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn staged_import_reports_every_dropped_vertex_property() {
+    let reg = setup_registry();
+    let tmp = TmpRoots::new("dropped_props");
+    let roots = tmp.roots();
+    let (mut tree, ns) = setup_project();
+    let cmd = import_mesh_ply_command().unwrap();
+    let mut blobs = MemoryBlobs::default();
+    let env = ImportEnv::new(&reg, &roots, Principal::Agent, principal_commit(), &tree, ns);
+    let mut params = ImportParams::new("root://in/points_double_custom.ply");
+    params.unit = Some(LengthUnit::M);
+    let out = cmd.prepare(&env, &params, Some(&mut blobs as &mut dyn BlobSink)).unwrap().commit(&mut tree).unwrap();
+
+    let dropped: Vec<(String, String, String)> = out
+        .report
+        .dropped()
+        .iter()
+        .filter(|d| d.kind.as_str() == "ply.vertex_property")
+        .map(|d| (d.kind.as_str().to_string(), d.reason.as_str().to_string(), detail_text(&d.detail)))
+        .collect();
+    let details: Vec<&str> = dropped.iter().map(|(_, _, t)| t.as_str()).collect();
+    assert_eq!(details, ["quality:float", "red:uchar", "green:uchar", "blue:uchar"]);
+    assert!(dropped.iter().all(|(_, reason, _)| reason == "property_not_staged"));
+    assert_eq!(out.report.dropped_total(), 4);
+
+    // A face property besides the index list is reported too; x/y/z never are.
+    let ascii = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n\
+element face 1\nproperty list uchar int vertex_indices\nproperty uchar material\nend_header\n\
+0 0 0\n1 0 0\n0 1 0\n3 0 1 2 7\n";
+    fs::write(tmp.base.join("in").join("face_prop.ply"), ascii).unwrap();
+    let mut blobs2 = MemoryBlobs::default();
+    let env2 = ImportEnv::new(&reg, &roots, Principal::Agent, principal_commit(), &tree, ns);
+    let mut params2 = ImportParams::new("root://in/face_prop.ply");
+    params2.unit = Some(LengthUnit::M);
+    let out2 = cmd.prepare(&env2, &params2, Some(&mut blobs2 as &mut dyn BlobSink)).unwrap().commit(&mut tree).unwrap();
+    let face: Vec<String> =
+        out2.report.dropped().iter().map(|d| format!("{} {}", d.kind.as_str(), detail_text(&d.detail))).collect();
+    assert_eq!(face, ["ply.face_property material:uchar"]);
+}
+
+#[test]
+fn huge_declared_counts_fail_truncated_before_reserving() {
+    // 300M float vertices (3.6 GB at 12 bytes each) declared by a ~120-byte binary file.
+    let vertex_hdr = "format binary_little_endian 1.0\nelement vertex 300000000\nproperty float x\nproperty float y\nproperty float z\n";
+    // Three real vertices, then 300M faces declared with a 1-byte count field each.
+    let face_hdr =
+        "format binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n\
+element face 300000000\nproperty list uchar int vertex_indices\n";
+    let ascii_hdr =
+        "format ascii 1.0\nelement vertex 300000000\nproperty float x\nproperty float y\nproperty float z\n";
+    let cases = [
+        ply_bytes(vertex_hdr, &[0u8; 12]),
+        ply_bytes(face_hdr, &[0u8; 36]),
+        ply_bytes(&vertex_hdr.replace("binary_little_endian", "binary_big_endian"), &[0u8; 12]),
+        ply_bytes(ascii_hdr, b"0 0 0\n"),
+    ];
+    for (i, bytes) in cases.iter().enumerate() {
+        let mut b = default_budget();
+        let err = read_ply_bytes(bytes, LengthUnit::M, frame0(), &mut b).unwrap_err();
+        assert!(matches!(err, IoError::TruncatedFile { .. }), "case {i}: expected TruncatedFile, got {err:?}");
+        // Nothing sized by the declared counts was charged (or reserved).
+        assert!(b.alloc_used() < 1 << 20, "case {i}: charged {} bytes of allocation", b.alloc_used());
+    }
+
+    // The bound is the smallest encoding, so a body that holds exactly the declared records
+    // still imports.
+    let exact = ply_bytes(
+        "format binary_little_endian 1.0\nelement vertex 2\nproperty float x\nproperty float y\nproperty float z\n",
+        &[0u8; 24],
+    );
+    let mut b = default_budget();
+    assert!(read_ply_bytes(&exact, LengthUnit::M, frame0(), &mut b).is_ok());
+}
+
+#[test]
+fn duplicate_property_names_are_refused() {
+    let dup_x = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float x\nend_header\n1 2 3 4\n";
+    let dup_red = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n\
+property uchar red\nproperty uchar green\nproperty uchar blue\nproperty float red\nend_header\n1 2 3 10 20 30 0.5\n";
+    let dup_list = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n\
+element face 1\nproperty list uchar int vertex_indices\nproperty list uchar int vertex_indices\nend_header\n";
+    for bytes in [&dup_x[..], &dup_red[..], &dup_list[..]] {
+        let mut b = default_budget();
+        let err = read_ply_bytes(bytes, LengthUnit::M, frame0(), &mut b).unwrap_err();
+        assert_eq!(malformed_reason(&err), "duplicate_property");
+    }
+    // The same name in two different elements is fine.
+    let ok = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n\
+element extra 1\nproperty float x\nend_header\n1 2 3\n4\n";
+    let mut b = default_budget();
+    assert!(read_ply_bytes(ok, LengthUnit::M, frame0(), &mut b).is_ok());
+}
+
+#[test]
+fn extra_tokens_and_trailing_bytes_are_refused() {
+    let hdr_ascii = "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n\
+element face 0\nproperty list uchar int vertex_indices\nelement extra 1\nproperty float w\nend_header\n";
+    // Extra token on a vertex line, on an `other` element line, and trailing text.
+    for (body, reason) in [
+        ("1 2 3 4\n5\n", "ply_extra_tokens"),
+        ("1 2 3\n5 6\n", "ply_extra_tokens"),
+        ("1 2 3\n5\n9\n", "ply_trailing_bytes"),
+    ] {
+        let bytes = format!("{hdr_ascii}{body}");
+        let mut b = default_budget();
+        let err = read_ply_bytes(bytes.as_bytes(), LengthUnit::M, frame0(), &mut b).unwrap_err();
+        assert_eq!(malformed_reason(&err), reason, "body {body:?}");
+    }
+    // Extra token on an ASCII face line.
+    let face = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n\
+element face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2 9\n";
+    let mut b = default_budget();
+    assert_eq!(
+        malformed_reason(&read_ply_bytes(face, LengthUnit::M, frame0(), &mut b).unwrap_err()),
+        "ply_extra_tokens"
+    );
+
+    // Trailing whitespace (blank lines, spaces, CRLF) after an ASCII body stays accepted.
+    for tail in ["", "\n", "\n\n   \n", "\r\n\t\r\n"] {
+        let bytes = format!("{hdr_ascii}1 2 3\n5{tail}");
+        let mut b = default_budget();
+        assert!(read_ply_bytes(bytes.as_bytes(), LengthUnit::M, frame0(), &mut b).is_ok(), "tail {tail:?}");
+    }
+
+    // Binary: one byte after the last element is refused; an exact body is accepted.
+    let hdr_bin =
+        "format binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n";
+    let mut body = Vec::new();
+    for c in [1.0f32, 2.0, 3.0] {
+        body.extend_from_slice(&c.to_le_bytes());
+    }
+    let mut b = default_budget();
+    assert!(read_ply_bytes(&ply_bytes(hdr_bin, &body), LengthUnit::M, frame0(), &mut b).is_ok());
+    for tail in [&b"\n"[..], &[0u8][..], &[0u8; 12][..]] {
+        let mut with_tail = body.clone();
+        with_tail.extend_from_slice(tail);
+        let mut b = default_budget();
+        let err = read_ply_bytes(&ply_bytes(hdr_bin, &with_tail), LengthUnit::M, frame0(), &mut b).unwrap_err();
+        assert_eq!(malformed_reason(&err), "ply_trailing_bytes");
+    }
+}
+
+#[test]
+fn integer_coordinates_are_recorded_as_f64_precision() {
+    // 16777217 = 2^24 + 1 is exact in `int` and in f64 but not in f32.
+    let int_xyz = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty int x\nproperty int y\nproperty int z\nend_header\n16777217 -3 0\n";
+    let mut b = default_budget();
+    let res = read_ply_bytes(int_xyz, LengthUnit::M, frame0(), &mut b).unwrap();
+    let BuiltGeometry::PointSet(bp) = res.geometry else { panic!("expected point set") };
+    assert_eq!(bp.source_precision, SourcePrecision::F64);
+    assert_eq!(bp.points.point(0).unwrap(), [16_777_217.0, -3.0, 0.0]);
+
+    // One non-float coordinate is enough for F64; all-float stays F32.
+    for (types, want) in [
+        (["float", "float", "uchar"], SourcePrecision::F64),
+        (["float", "double", "float"], SourcePrecision::F64),
+        (["float", "float", "float"], SourcePrecision::F32),
+    ] {
+        let bytes = format!(
+            "ply\nformat ascii 1.0\nelement vertex 1\nproperty {} x\nproperty {} y\nproperty {} z\nend_header\n1 2 3\n",
+            types[0], types[1], types[2]
+        );
+        let mut b = default_budget();
+        let BuiltGeometry::PointSet(bp) =
+            read_ply_bytes(bytes.as_bytes(), LengthUnit::M, frame0(), &mut b).unwrap().geometry
+        else {
+            panic!("expected point set")
+        };
+        assert_eq!(bp.source_precision, want, "{types:?}");
+    }
+}
+
+#[test]
+fn negative_zero_round_trips_bit_identically() {
+    let mut builder = MeshBuilder::new(SourcePrecision::F64);
+    let mut budget = default_budget();
+    let pos = Position::byte(0);
+    builder.push_vertex([-0.0, 0.0, -0.0], &mut budget, pos).unwrap();
+    builder.push_vertex([1.0, -0.0, 0.0], &mut budget, pos).unwrap();
+    builder.push_vertex([0.0, 1.0, -0.0], &mut budget, pos).unwrap();
+    builder.push_face_u64([0, 1, 2], &mut budget, pos).unwrap();
+    let geom = builder.build(frame0(), &mut budget, pos).unwrap();
+    let BuiltGeometry::Mesh(ref bm) = geom else { panic!("expected mesh") };
+    for encoding in [PlyExportEncoding::Ascii, PlyExportEncoding::BinaryLe] {
+        let mut sink = VecSink(Vec::new());
+        let opts = PlyExportOptions { encoding, ..PlyExportOptions::default() };
+        write_ply(&geom, &opts, &mut sink).unwrap();
+        let mut b = default_budget();
+        let BuiltGeometry::Mesh(back) = read_ply_bytes(&sink.0, LengthUnit::M, frame0(), &mut b).unwrap().geometry
+        else {
+            panic!("expected mesh")
+        };
+        for i in 0..3 {
+            let (a, c) = (bm.mesh.vertex(i).unwrap(), back.mesh.vertex(i).unwrap());
+            assert_eq!(a.map(f64::to_bits), c.map(f64::to_bits), "{encoding:?} v[{i}]");
+        }
+    }
+}
+
+#[test]
+fn zero_property_elements_are_skipped_without_iterating() {
+    // 4e9 records of an element with no properties: within the default element budget,
+    // occupying no body bytes. They are skipped, not looped over.
+    let mut body = Vec::new();
+    for c in [1.0f32, 2.0, 3.0] {
+        body.extend_from_slice(&c.to_le_bytes());
+    }
+    let bin = ply_bytes(
+        "format binary_little_endian 1.0\nelement marker 4000000000\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n",
+        &body,
+    );
+    let ascii = b"ply\nformat ascii 1.0\nelement marker 4000000000\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n1 2 3\n";
+    for bytes in [&bin[..], &ascii[..]] {
+        let start = std::time::Instant::now();
+        let mut b = default_budget();
+        let res = read_ply_bytes(bytes, LengthUnit::M, frame0(), &mut b).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "zero-property element was iterated");
+        assert_eq!(res.dropped_elements.get("marker").copied(), Some(4_000_000_000));
+        let BuiltGeometry::PointSet(bp) = res.geometry else { panic!("expected point set") };
+        assert_eq!(bp.points.point(0).unwrap(), [1.0, 2.0, 3.0]);
+    }
+}
+
+fn one_point_geometry() -> BuiltGeometry {
+    let mut builder = MeshBuilder::new(SourcePrecision::F64);
+    let mut budget = default_budget();
+    builder.push_vertex([0.123_456_789_1, -2.5, 7.0], &mut budget, Position::byte(0)).unwrap();
+    builder.build(frame0(), &mut budget, Position::byte(0)).unwrap()
+}
+
+fn with_custom(mut geom: BuiltGeometry, name: &str, col: ScalarColumn) -> BuiltGeometry {
+    match &mut geom {
+        BuiltGeometry::Mesh(bm) => bm.custom_attrs.insert(name.to_string(), col),
+        BuiltGeometry::PointSet(bp) => bp.custom_attrs.insert(name.to_string(), col),
+    };
+    geom
+}
+
+#[test]
+fn writer_refuses_unwritable_custom_column_names() {
+    for (name, reason) in [
+        ("bad name", "invalid_property_name"),
+        ("evil\nproperty", "invalid_property_name"),
+        ("", "invalid_property_name"),
+        ("q\u{e9}", "invalid_property_name"),
+        ("x", "duplicate_property"),
+    ] {
+        let geom = with_custom(one_point_geometry(), name, ScalarColumn::F32(vec![1.0]));
+        for encoding in [PlyExportEncoding::Ascii, PlyExportEncoding::BinaryLe] {
+            let mut sink = VecSink(Vec::new());
+            let opts = PlyExportOptions { encoding, ..PlyExportOptions::default() };
+            let err = write_ply(&geom, &opts, &mut sink).unwrap_err();
+            assert_eq!(malformed_reason(&err), reason, "name {name:?}");
+            assert!(sink.0.is_empty(), "refused export must write 0 bytes");
+        }
+    }
+    // A punctuated but whitespace-free name is written and read back.
+    let geom = with_custom(one_point_geometry(), "scalar-Intensity.v2", ScalarColumn::U16(vec![9]));
+    let mut sink = VecSink(Vec::new());
+    write_ply(&geom, &PlyExportOptions::default(), &mut sink).unwrap();
+    let mut b = default_budget();
+    let BuiltGeometry::PointSet(bp) = read_ply_bytes(&sink.0, LengthUnit::M, frame0(), &mut b).unwrap().geometry else {
+        panic!("expected point set")
+    };
+    assert_eq!(bp.custom_attrs.get("scalar-Intensity.v2"), Some(&ScalarColumn::U16(vec![9])));
+}
+
+#[test]
+fn writer_reports_omitted_64_bit_columns_and_rounding_in_written_unit() {
+    let geom = with_custom(
+        with_custom(one_point_geometry(), "big", ScalarColumn::I64(vec![5])),
+        "ubig",
+        ScalarColumn::U64(vec![6]),
+    );
+    let mut sink = VecSink(Vec::new());
+    let summary = write_ply(&geom, &PlyExportOptions::default(), &mut sink).unwrap();
+    assert_eq!(
+        summary.omitted_columns,
+        vec![
+            ("big".to_string(), fid_io_mesh::CustomScalarType::I64),
+            ("ubig".to_string(), fid_io_mesh::CustomScalarType::U64)
+        ]
+    );
+    // Filtered-out columns are a choice, not a loss.
+    let mut sink_f = VecSink(Vec::new());
+    let filtered = PlyExportOptions { properties: vec!["x".into()], ..PlyExportOptions::default() };
+    assert!(write_ply(&geom, &filtered, &mut sink_f).unwrap().omitted_columns.is_empty());
+
+    // Through export.mesh_ply@1 the omission is a lossy name plus a warning per column.
+    let reg = setup_registry();
+    let tmp = TmpRoots::new("omitted");
+    let roots = tmp.roots();
+    let exp_cmd = export_mesh_ply_command().unwrap();
+    let exp_env = ExportEnv::new(&reg, &roots, Principal::Agent);
+    let source = SourceRef::One("33333333-4444-5555-8666-777777777777".to_string());
+    let ep = ExportParams::new(source, None, "root://out/omitted.ply");
+    let out = exp_cmd.prepare(&exp_env, &ep, &geom).unwrap().place().unwrap();
+    assert!(out.report.lossy().contains(&TypeName::new("ply.custom_column").unwrap()));
+    let omitted: Vec<String> = out
+        .report
+        .warnings()
+        .iter()
+        .filter(|w| w.code.as_str() == "column_omitted")
+        .map(|w| detail_text(&w.detail))
+        .collect();
+    assert_eq!(omitted, ["big:i64", "ubig:u64"]);
+
+    // max_abs_rounding_m measures the float actually written (here in mm), in metres.
+    let geom = one_point_geometry();
+    let opts =
+        PlyExportOptions { precision: PlyExportPrecision::Float, unit: LengthUnit::Mm, ..PlyExportOptions::default() };
+    let mut sink_mm = VecSink(Vec::new());
+    let summary = write_ply(&geom, &opts, &mut sink_mm).unwrap();
+    let inv = fid_io_reg::prov::to_metres(1.0, LengthUnit::Mm).unwrap();
+    let expected = [0.123_456_789_1f64, -2.5, 7.0]
+        .iter()
+        .map(|&c| {
+            let s = c / inv;
+            (f64::from(s as f32) - s).abs() * inv
+        })
+        .fold(0.0f64, f64::max);
+    assert!(expected > 0.0);
+    assert_eq!(summary.max_abs_rounding_m.to_bits(), expected.to_bits());
+}
