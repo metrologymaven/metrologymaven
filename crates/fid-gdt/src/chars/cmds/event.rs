@@ -137,7 +137,12 @@ impl CharEvent {
     /// principal.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<CharEvent, CharError> {
         let v = fid_canon::parse_with_limits(bytes, MAX_EVENT_BYTES, fid_canon::MAX_DEPTH).map_err(|_| bad("json"))?;
-        let CValue::Obj(m) = &v else { return Err(bad("wrong_type")) };
+        CharEvent::from_value(&v)
+    }
+
+    /// Reads the JSON form, as strictly.
+    pub fn from_value(v: &CValue) -> Result<CharEvent, CharError> {
+        let CValue::Obj(m) = v else { return Err(bad("wrong_type")) };
         let principal = parse_principal(text(m, "principal")?).ok_or_else(|| bad("bad_principal"))?;
         let characteristic = m.get("characteristic").ok_or_else(|| bad("fields"))?;
         let characteristic = Characteristic::from_value(characteristic).map_err(|_| bad("bad_characteristic"))?;

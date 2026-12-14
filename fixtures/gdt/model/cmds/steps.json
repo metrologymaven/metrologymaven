@@ -2681,6 +2681,45 @@
    "command": "gdt.create_characteristic@1",
    "dry_run": false,
    "error": "invalid_characteristic",
+   "name": "lower_limit_above_upper",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0.018",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1"
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_characteristic",
    "name": "id_in_input",
    "params": {
     "characteristic": {
@@ -3102,6 +3141,25 @@
       "path": "kind",
       "value": {
        "qif": "Flatness"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_characteristic",
+   "name": "lower_limit_raised",
+   "params": {
+    "char": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+    "set": [
+     {
+      "path": "dimension/limits/linear/min",
+      "value": {
+       "text": "12.2",
+       "unit": "mm"
       }
      }
     ]

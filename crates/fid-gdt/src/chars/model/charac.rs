@@ -393,6 +393,23 @@ impl Characteristic {
         &self.0
     }
 
+    /// Refuses a lower limit above the upper one (`min_above_max`). QIF can express that, so
+    /// [`Characteristic::new`] accepts it; a command that takes limits from a person asks here.
+    /// The SI values are compared: limits closer than one rounding count as equal.
+    pub fn check_limit_order(&self) -> Result<(), ModelError> {
+        let si = |q: &Option<Length>| q.as_ref().map(|q| q.quantity().si());
+        let pairs = match self.0.dimension.as_ref().map(|d| &d.limits) {
+            Some(ToleranceLimits::Linear(l)) => [(si(&l.min), si(&l.max)), (si(&l.min_dual), si(&l.max_dual))],
+            Some(ToleranceLimits::Angular(l)) => {
+                let si = |q: &Option<Angle>| q.as_ref().map(|q| q.quantity().si());
+                [(si(&l.min), si(&l.max)), (None, None)]
+            }
+            _ => return Ok(()),
+        };
+        let reversed = |(min, max): &(Option<f64>, Option<f64>)| matches!((min, max), (Some(a), Some(b)) if a > b);
+        ensure(!pairs.iter().any(reversed), "limits", "min_above_max")
+    }
+
     /// Takes the parts out, for a change that is checked again.
     pub fn into_parts(self) -> CharacteristicParts {
         self.0

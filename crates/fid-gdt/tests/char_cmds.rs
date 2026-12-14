@@ -176,7 +176,7 @@ fn every_step_gives_what_the_reference_says() {
             (got, _) => panic!("{name}: {:?}", got.map(|d| d.to_value())),
         }
     }
-    assert_eq!((ok, run.steps.len() - ok), (16, 27));
+    assert_eq!((ok, run.steps.len() - ok), (16, 29));
 }
 
 /// The journal event holds the characteristic as the state has it (REQ-GDT.CHAR.MODEL-005), and a
@@ -551,6 +551,27 @@ fn a_governing_spec_without_a_characteristic() {
     assert_eq!(run.replay(&[event]), (ReplayOutcome::Divergent, 1));
     let e = run.step(&named(&run, "imported_qpid")).unwrap_err();
     assert_eq!(e.code(), "id_collision");
+}
+
+/// The limits in the other unit system have an order too.
+#[test]
+fn reversed_dual_limits_are_refused() {
+    for (min_dual, good) in [("0.03", true), ("0.04", true), ("0.05", false)] {
+        let mut run = Run::new();
+        let limits = format!(
+            r#"{{"max":{{"text":"1","unit":"mm"}},"min":{{"text":"0","unit":"mm"}},"as_limits":true,
+                "max_dual":{{"text":"0.04","unit":"in"}},"min_dual":{{"text":"{min_dual}","unit":"in"}}}}"#
+        );
+        let params = format!(
+            r#"{{"plan":"plan-2","characteristic":{{"kind":{{"qif":"Width"}},"definition":{{}},
+                "dimension":{{"limits":{{"linear":{limits}}}}}}}}}"#
+        );
+        let got = run.call(CREATE_COMMAND, Principal::Human, &parse(params.as_bytes()).unwrap(), false);
+        match got {
+            Ok(_) => assert!(good, "{min_dual}"),
+            Err(e) => assert_eq!((good, e.code()), (false, "invalid_characteristic"), "{min_dual}: {e}"),
+        }
+    }
 }
 
 /// An assigned identity is a UUIDv7, so one of version 4 can only be an imported one.
