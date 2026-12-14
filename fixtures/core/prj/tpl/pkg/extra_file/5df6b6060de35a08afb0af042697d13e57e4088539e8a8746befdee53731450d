@@ -1,0 +1,5 @@
+fid-tpl-blob-v1
+kind=nominal.cylinder
+axis=0,0,1
+radius_mm=12.5
+length_mm=30.0
