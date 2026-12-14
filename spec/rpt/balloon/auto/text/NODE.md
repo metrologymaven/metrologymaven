@@ -59,7 +59,7 @@ Extracts vector text runs, their exact integer 0.01 mm sheet bounding boxes, and
 - **AC-2** Given `fixtures/rpt/balloon/auto/scanned_only.pdf` (raster-only page), then `page_kind` equals `raster_only` and `text_runs` is empty.
 - **AC-3** (error path) Given a hostile PDF with 100 000 synthetic text runs or nested stream bombs, then extraction fails closed with `limit_exceeded` and zero panics.
 - **AC-4** Given two runs on `vector_bracket.pdf`, then the canonical JSON outputs are byte-identical.
-- **AC-5** Given a page with `/Rotate` 0, 90, 180 or 270 (clockwise), whose box does or does not begin at the origin, then texts and frame boxes are at the places, and the texts at the angle, at which a viewer shows them.
+- **AC-5** Given a page with `/Rotate` 0, 90, 180 or 270 (clockwise), whose box does or does not begin at the origin, then texts and frame boxes are at the places, and the texts at the angle, at which a viewer shows them; the same holds if `/Rotate` is inherited, a reference, a real number, negative or above 360. A value that is no multiple of 90 is no rotation.
 - **AC-6** Given the files of `fixtures/rpt/balloon/auto/producers/`, written by seven other programs or font settings, then every line of text that MuPDF reads is extracted with the same characters, and its box agrees within 0.06 mm.
 - **AC-7** Given a font that does not say what a code means, then that character is U+FFFD and the result has the warning `pdf_text_unreadable`; no character is guessed.
 - **AC-8** Given text in nested form XObjects, then it is extracted where the forms are drawn; given forms that draw each other without end or ten times each over ten levels, then extraction ends with `limit_exceeded`.
@@ -80,7 +80,7 @@ Extracts vector text runs, their exact integer 0.01 mm sheet bounding boxes, and
 
 ## Build prompt
 
-> In crate `fid-report`, add module `balloon::auto_text` implementing `report.extract_drawing_text@1` (R1, `--json`, MCP `report_extract_drawing_text`). Parse PDF content streams in bounded pure Rust (no JS/action execution, hard cap 50 000 runs and 10 MiB text per sheet) to emit `TextRun`s (`UntrustedText`, integer 0.01 mm `SheetRect` top-left origin, font height, rotation) plus optional callout frame boxes, classifying pages as `Vector | Mixed | RasterOnly`. Provide a bounded snippet/tile raster crop helper (up to 300 dpi, ≤ 64 Mpx/sheet) for Proposal Inbox previews and sheet display. Deterministic D0 output sorted by `(y0, x0, id)`. Tests AC-1..AC-4. Rules: CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`), C6 untrusted text, no std `HashMap`.
+> In crate `fid-report`, add module `balloon::auto_text` implementing `report.extract_drawing_text@1` (R1, `--json`, MCP `report_extract_drawing_text`). Parse PDF content streams in bounded pure Rust (no JS/action execution, hard cap 50 000 runs and 10 MiB text per sheet) to emit `TextRun`s (`UntrustedText`, integer 0.01 mm `SheetRect` top-left origin, font height, rotation) plus optional callout frame boxes, classifying pages as `Vector | Mixed | RasterOnly`. Provide a bounded snippet/tile raster crop helper (up to 300 dpi, ≤ 64 Mpx/sheet) for Proposal Inbox previews and sheet display. Deterministic D0 output sorted by `(y0, x0, id)`. Tests AC-1..AC-8. Rules: CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`), C6 untrusted text, no std `HashMap`.
 
 ## Open questions
 

@@ -859,8 +859,10 @@ impl<'a> StreamInterpreter<'a> {
                     self.push_segment(p1, p2);
                     self.push_segment(p2, p3);
                     self.push_segment(p3, p0);
-                    self.push_path_pt(p0);
-                    self.push_path_pt(p2);
+                    // All four, because the rectangle may be turned.
+                    for p in [p0, p1, p2, p3] {
+                        self.push_path_pt(p);
+                    }
                     self.path_cur = Some(p0);
                     self.path_start = Some(p0);
                 }
@@ -1371,6 +1373,17 @@ impl<'a> PdfDoc<'a> {
     }
 }
 
+/// `/Rotate` as 0, 90, 180 or 270. What is no multiple of 90, which the standard asks for, is no
+/// rotation.
+fn quarter_turns(rotate: &PdfVal) -> u16 {
+    let turned = rotate.as_fix().map_or(0, |r| r.0.rem_euclid(360 * MICRO));
+    if turned % (90 * MICRO) == 0 {
+        u16::try_from(turned / MICRO).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 struct PageInfo {
     media_box: Option<[Fix; 4]>,
     crop_box: Option<[Fix; 4]>,
@@ -1402,9 +1415,9 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
             .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "page tree node not a dict".into() })?;
         let media = extract_rect(doc, dict.get("MediaBox"))?.or(frame.media);
         let crop = extract_rect(doc, dict.get("CropBox"))?.or(frame.crop);
-        let rot = match dict.get("Rotate").and_then(PdfVal::as_int) {
-            Some(r) => (r.rem_euclid(360)) as u16,
-            None => frame.rot,
+        let rot = match doc.member(&val, "Rotate")? {
+            PdfVal::Null => frame.rot,
+            r => quarter_turns(&r),
         };
         let res = match dict.get("Resources") {
             Some(rv) => doc.resolve_val(rv, 0)?.as_dict().cloned().or(frame.res),
@@ -1428,7 +1441,7 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
             if pages.len() >= 200 {
                 return Err(AutoTextError::LimitExceeded { limit: "pages", detail: "PDF exceeds 200 pages".into() });
             }
-            let user_unit = dict.get("UserUnit").and_then(PdfVal::as_fix);
+            let user_unit = doc.member(&val, "UserUnit")?.as_fix();
             let contents = match dict.get("Contents") {
                 Some(c @ PdfVal::Ref(_, _)) => {
                     // Contents may be an indirect reference to either a stream or an array of streams.

@@ -1,4 +1,4 @@
-//! Acceptance and robustness tests for `RPT.BALLOON.AUTO.TEXT` (`fid_report::balloon::auto_text`, AC-1..AC-4).
+//! Acceptance and robustness tests for `RPT.BALLOON.AUTO.TEXT` (`fid_report::balloon::auto_text`, AC-1 to AC-5).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -294,6 +294,53 @@ fn a_turned_page_is_read_as_it_is_seen() {
             assert_eq!(got.map.frame_boxes, [rect(frame)], "{rotate}");
         }
     }
+}
+
+/// A page 400 x 300 points with a text turned by 90 degrees, and with a rectangle of 80 x 20 points
+/// turned by 30 degrees, whose lower left corner is at (100, 50).
+#[test]
+fn rotations_are_read_however_they_are_written() {
+    let sheet =
+        SheetId::new(Uuid::from_bytes([0x01, 0x90, 0x00, 0x00, 0x00, 0x09, 0x70, 0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 4]))
+            .expect("uuidv7");
+    let content = "BT /F1 12 Tf 0 1 -1 0 200 100 Tm (UP) Tj ET\n\
+                   .8660254 .5 -.5 .8660254 100 50 cm 0 0 80 20 re S\n";
+    let read = |page: &str, pages: &str| {
+        let pdf = build_pdf(&[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {pages} >>").into_bytes()),
+            (3, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R {page} >>").into_bytes()),
+            (4, format!("<< /Length {} >>\nstream\n{content}endstream", content.len()).into_bytes()),
+            (5, b"90".to_vec()),
+            (6, b"2".to_vec()),
+        ]);
+        let got = extract_pdf_page(sheet, &pdf, 0, true).expect("a page");
+        (got.sheet_bounds_cmm, got.map.runs[0].angle_mdeg, got.map.frame_boxes[0])
+    };
+    let cmm = |tenths: i64| (tenths * 2540 + 360) / 720;
+    let (flat, turned) = ((cmm(4000), cmm(3000)), (cmm(3000), cmm(4000)));
+    // From x = 100 - 20 sin 30 = 90 to 100 + 80 cos 30 = 169.28 points, and from y = 50 to
+    // 50 + 80 sin 30 + 20 cos 30 = 107.32 from below.
+    let tilted = SheetRect::new(3175, 6797, 5972, 8819);
+    assert_eq!(read("", ""), (flat, 90_000, tilted));
+    for (page, pages) in [
+        ("/Rotate 90", ""),
+        ("/Rotate 5 0 R", ""),
+        ("/Rotate 90.0", ""),
+        ("/Rotate -270", ""),
+        ("/Rotate 450", ""),
+        ("", "/Rotate 5 0 R"),
+        ("/Rotate null", "/Rotate 90"),
+        ("/Rotate 90", "/Rotate 180"),
+    ] {
+        let (bounds, angle, _) = read(page, pages);
+        assert_eq!((bounds, angle), (turned, 0), "{page} {pages}");
+    }
+    // Not allowed by the standard: no rotation, neither of the places nor of the angles.
+    for page in ["/Rotate 45", "/Rotate 90.5", "/Rotate /Up"] {
+        assert_eq!(read(page, ""), (flat, 90_000, tilted), "{page}");
+    }
+    assert_eq!(read("/UserUnit 6 0 R", "").0, (cmm(8000), cmm(6000)));
 }
 
 // ------------------------------------------------------------------ 20-page performance check
