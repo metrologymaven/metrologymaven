@@ -505,7 +505,7 @@ pub(crate) fn kasa(c: &Centred, d: V3) -> Result<Option<Kasa>, FitError> {
 }
 
 /// Fallible exact-capacity allocation helper (no aborts on OOM).
-fn alloc_vec<T>(n: usize) -> Result<Vec<T>, FitError> {
+pub(crate) fn alloc_vec<T>(n: usize) -> Result<Vec<T>, FitError> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
     Ok(v)
@@ -1117,6 +1117,31 @@ fn circle_from_moments(
 pub(crate) fn kasa_prepared(prep: &PreparedCylinder, d: V3) -> Result<Option<Kasa>, FitError> {
     let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
     Ok(circle_from_moments(&prep.c, soa, prep.moments.as_ref(), d)?.map(|k| (k.e1, k.e2, k.centre, k.r)))
+}
+
+/// The start specification about a known axis (centred, scaled units): through `p`, the foot of the
+/// centroid, along the unit direction `d`, with radius `r`. No candidate is evaluated.
+pub(crate) fn cylinder_start_on(
+    prep: &PreparedCylinder,
+    seed: u64,
+    p: V3,
+    d: V3,
+    r: f64,
+) -> Result<AxialStart, FitError> {
+    let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
+    let (e1, e2) = basis(d)?;
+    let k = Circle { e1, e2, centre: [red::dot(&p, &e1)?, red::dot(&p, &e2)?], r, residual: 0.0 };
+    let rms = prep.c.map().inverse_length(radial_rms_soa(&prep.c, soa, &k, d)?)?;
+    let r = prep.c.map().inverse_length(r)?;
+    Ok(AxialStart {
+        primitive: Primitive::Cylinder,
+        frame: frame_of(&prep.c, d, &k)?,
+        spec: spec(vec![0.0, 0.0, 0.0, 0.0, r], rms, seed, STREAM_CYLINDER, &[])?,
+        candidates: Vec::new(),
+        selected: 0,
+        rms_radius: rms,
+        apex: None,
+    })
 }
 
 /// Step 4 for the unit direction `d`; `None` when degenerate.

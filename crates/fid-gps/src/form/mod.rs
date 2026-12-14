@@ -665,6 +665,33 @@ mod tests {
 
     use super::*;
 
+    /// Nine points within 3 µm of a cylinder of 20 mm radius. Started far from its axis, the least-squares fit
+    /// ends millimetres off, and the minimum zone tells.
+    #[test]
+    fn a_beaten_cylinder_is_noticed() {
+        let points = [
+            [0.06408020720500214, 0.06099273913254701, 0.04100213815095141],
+            [0.10657563662763697, 0.06863990717276745, 0.1173641276132899],
+            [0.03272820505296159, 0.05102741579730891, 0.060030985468765244],
+            [0.10495357289913759, 0.039204555568520205, 0.1203542898970304],
+            [0.03720244239323926, 0.06391635855712244, 0.05652013004638718],
+            [0.10914140822581503, 0.06462024963037317, 0.11614218676057157],
+            [0.057117677156964045, 0.06789362330400732, 0.04459591375705972],
+            [0.10150894465950908, 0.03687448498265898, 0.12253064292619695],
+            [0.05150066085314189, 0.030061704568931074, 0.05050504046773976],
+        ];
+        let flat = points.concat();
+        let view = PointsView::new(&flat, None).unwrap();
+        let params = FitParams::new(Method::LeastSquares);
+        let good = ls_cyl::fit_cylinder(&view, &params, Some(0)).unwrap();
+        assert!(good.result.stats.rms < 2e-6 && !is_beaten(&view, &flat, &good.result.residuals).unwrap());
+        // The start that the fit had before it searched for a better one.
+        let start = fid_fit::init::cylinder_start(&view, 0).unwrap();
+        let wrong = ls_cyl::fit_cylinder_from(&view, &params, &start).unwrap();
+        assert!(wrong.result.stats.rms > 1e-4 && !wrong.local_optimum_only && !wrong.suspect_axis);
+        assert!(is_beaten(&view, &flat, &wrong.result.residuals).unwrap());
+    }
+
     /// The kernel's fit proves nearly every small part, so its flag is set here.
     #[test]
     fn the_flag_of_the_cylinder_fit_is_kept() {
