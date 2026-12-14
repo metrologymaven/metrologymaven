@@ -9,6 +9,7 @@ use fid_bus::error::{BusError, Detail, ValidationReason};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_gdt::chars::cmds::event::MAX_EVENT_BYTES;
 use fid_gdt::chars::cmds::{CreateEnv, FieldPatch, GdtState, SetField};
 use fid_gdt::chars::dprof::{Branch, CharId, KeyVocabulary};
 use fid_gdt::chars::model::{QifKind, Wire};
@@ -273,12 +274,8 @@ fn journals_replay_exactly() {
     let (gdt, sheets) = (p.gdt.clone(), Sheets(p.sheets.0, p.sheets.1.clone()));
     let chars = CharsOn(&gdt, Branch::Working);
     let env = RegisterEnv { sheets: &sheets, chars: &chars };
-    let to = MoveBalloonParams {
-        balloon: list[1].id,
-        anchor: Some(SheetPoint { x: 1, y: 2 }),
-        label: None,
-        sheet: None,
-    };
+    let to =
+        MoveBalloonParams { balloon: list[1].id, anchor: Some(SheetPoint { x: 1, y: 2 }), label: None, sheet: None };
     p.register.move_balloon(&env, &to).unwrap();
     p.record_register_event();
     p.register.remove_balloon(list[2].id).unwrap();
@@ -374,6 +371,67 @@ fn an_agent_works_on_its_branch() {
     assert_eq!([on(Branch::Working, a), on(Branch::Agent, a)], [false, true]);
     assert_eq!((theirs.list(p.sheets.0).len(), p.register.list(p.sheets.0).len()), (1, 2));
     p.assert_replays();
+}
+
+/// The events of the register do not say who acted, so replay lets them link to what an agent sees.
+#[test]
+fn a_balloon_on_an_agent_characteristic_replays() {
+    let mut p = Project::new();
+    let params = p.params("diameter");
+    p.call(Principal::Human, &params, false).unwrap();
+    let agents = p.call(Principal::Agent, &params, false).unwrap().balloon().clone();
+    let (theirs, first) = (agents.characteristic, p.register.list(p.sheets.0)[0].id);
+    // A characteristic has one balloon on a drawing.
+    p.register.remove_balloon(agents.id).unwrap();
+    p.record_register_event();
+    let chars = CharsOn(&p.gdt, Branch::Agent);
+    let env = RegisterEnv { sheets: &p.sheets, chars: &chars };
+    p.register.relink_balloon(&env, first, &theirs).unwrap();
+    p.record_register_event();
+    p.assert_replays();
+}
+
+/// An event that says it made a characteristic of a kind the command refuses is not one of its own.
+#[test]
+fn an_event_of_an_unsupported_kind_is_unreadable() {
+    let p = Project::all();
+    let mut v = parse(&p.journal[1]).unwrap();
+    let id = obj(&obj(&obj(&v)["characteristic"])["characteristic"])["id"].clone();
+    let kind = CValue::Obj([("qif".to_string(), text("Thread"))].into());
+    let c = [("definition", CValue::Obj(Map::new())), ("id", id), ("kind", kind)];
+    let c = CValue::Obj(c.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    set(&mut v, &["characteristic", "characteristic"], c);
+    assert_eq!(CharBalloonEvent::from_value(&v), Err(CharBalloonError::Event("characteristic kind")));
+}
+
+/// The size limit is on the whole event: here the characteristic alone would fit.
+#[test]
+fn an_event_that_could_not_be_read_back_is_refused() {
+    let mut p = Project::new();
+    let with_notes = |p: &Project, notes: &[usize]| {
+        let one = |n: &usize| {
+            CValue::Obj([("name".to_string(), text("n")), ("value".to_string(), text(&"x".repeat(*n)))].into())
+        };
+        let mut params = p.params("diameter");
+        set(&mut params, &["characteristic", "ext_attrs"], CValue::Arr(notes.iter().map(one).collect()));
+        params
+    };
+    let mut notes = vec![16_000; 1045];
+    let params = with_notes(&p, &notes);
+    let made = p.call(Principal::Human, &params, true).unwrap();
+    let room = MAX_EVENT_BYTES - made.planned().canonical_bytes().unwrap().len();
+    assert!(room > 16_000, "{room}");
+    // Fill the event up to its last byte, then go one over.
+    let per_note = r#"{"name":"n","value":""},"#.len();
+    notes.extend([room / 2 - per_note, room - room / 2 - per_note]);
+    let full = with_notes(&p, &notes);
+    let made = p.call(Principal::Human, &full, true).unwrap();
+    assert_eq!(made.planned().canonical_bytes().unwrap().len(), MAX_EVENT_BYTES);
+    notes[0] += 1;
+    let over = with_notes(&p, &notes);
+    let e = p.call(Principal::Human, &over, false).unwrap_err();
+    assert_eq!(e.to_string(), "report.bad_params: characteristic too large");
+    assert_eq!((&p.gdt, p.register.journal().len()), (&start(), 0));
 }
 
 /// REQ-005: a kind is supported exactly when the model can hold its tolerance or its limits.

@@ -1,9 +1,7 @@
 //! `report.add_char_balloon@1`.
 
 use super::{CharBalloonError, CharBalloonEvent};
-use crate::balloon::register::{
-    Balloon, BalloonEvent, BalloonRegister, CharacteristicIndex, Placement, RegisterEnv,
-};
+use crate::balloon::register::{Balloon, BalloonEvent, BalloonRegister, CharacteristicIndex, Placement, RegisterEnv};
 use crate::balloon::sheet::{SheetInfo, UuidV7Gen};
 use fid_canon::CValue;
 use fid_gdt::chars::cmds::{CharEvent, CreateEnv, CreateRequest, GdtState};
@@ -170,8 +168,7 @@ impl AddCharBalloon {
         let Some(CValue::Str(plan)) = m.get("plan") else { return Err(CharBalloonError::BadParams("plan")) };
         let place = Placement::from_params(m)?;
         let input = m.get("characteristic").ok_or(CharBalloonError::BadParams("characteristic"))?;
-        let characteristic =
-            CharacteristicInput::from_value(input).map_err(|e| CharBalloonError::Char(e.into()))?;
+        let characteristic = CharacteristicInput::from_value(input).map_err(|e| CharBalloonError::Char(e.into()))?;
         Ok(AddCharBalloon { dialect, plan: plan.clone(), characteristic, place })
     }
 }

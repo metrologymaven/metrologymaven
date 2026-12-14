@@ -5,11 +5,16 @@
 //! event it gives has the recorded bytes, `DIVERGENT` when it has others or the command now fails,
 //! and `NOT_REPLAYABLE` when the event cannot be read. Replay stops at the first step that is not
 //! `IDENTICAL`.
+//!
+//! A create holds the governing spec it handed down, so a separate inheritance event has no place in
+//! this journal and is `DIVERGENT`. What no journal event records is taken from the start state: the
+//! default governing specs of plans and tenant, and adopted profiles. If one of these changed
+//! between two events, the replay is `DIVERGENT` at the first event that depends on it.
 
 use super::event::CharEvent;
 use super::state::GdtState;
 use crate::chars::dprof::{ProfileContent, VocabularySource};
-use crate::chars::spec::replay::step as spec_step;
+use crate::chars::spec::{replay::step as spec_step, InheritedFrom, SpecEvent};
 use fid_replay::ReplayOutcome;
 
 /// The result of a replay.
@@ -32,12 +37,20 @@ pub fn step(
     vocabs: &dyn VocabularySource,
 ) -> ReplayOutcome {
     let Ok(event) = CharEvent::from_canonical_bytes(recorded) else {
+        if is_inheritance(recorded) {
+            return ReplayOutcome::Divergent;
+        }
         return spec_step(&mut state.specs, &mut state.dprof, recorded, content, vocabs);
     };
     match state.apply(&event, false).and_then(|done| done.planned().canonical_bytes()) {
         Ok(bytes) if bytes == recorded => ReplayOutcome::Identical,
         _ => ReplayOutcome::Divergent,
     }
+}
+
+/// A `gdt.set_governing_spec@1` event that only a create outside this module writes.
+fn is_inheritance(recorded: &[u8]) -> bool {
+    SpecEvent::from_canonical_bytes(recorded).is_ok_and(|e| e.inherited_from() != InheritedFrom::Explicit)
 }
 
 /// Replays `events` (recorded canonical bytes, in journal order). That a plan exists is the

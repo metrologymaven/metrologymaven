@@ -83,7 +83,10 @@ impl fmt::Display for CharError {
             CharError::Ident(e) => fmt::Display::fmt(e, f),
             CharError::Spec(e) => fmt::Display::fmt(e, f),
             CharError::PlanNotFound | CharError::NotFound => f.write_str(self.code()),
-            CharError::UnknownField { path } | CharError::FieldAbsent { path } => write!(f, "{}: {path}", self.code()),
+            // The path is the caller's text, so control characters are spelt out.
+            CharError::UnknownField { path } | CharError::FieldAbsent { path } => {
+                write!(f, "{}: {}", self.code(), path.escape_debug())
+            }
             CharError::BadRequest { reason } | CharError::Event { reason } => write!(f, "{}: {reason}", self.code()),
         }
     }

@@ -178,10 +178,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         description: "Places a numbered balloon linked to one characteristic on a drawing revision's sheet; \
                       without a number it takes the highest number in use plus one; mode insert moves numbers \
                       at or above the given one up by one.",
-        params: object(
-            &["anchor", "characteristic", "drawing_rev", "label", "sheet"],
-            obj(with_characteristic),
-        ),
+        params: object(&["anchor", "characteristic", "drawing_rev", "label", "sheet"], obj(with_characteristic)),
         result: balloon_schema(),
         write: true,
     })?;
