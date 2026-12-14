@@ -287,6 +287,61 @@ pub(crate) fn nothing_ran(outcome: &Outcome) -> bool {
     }
 }
 
+/// Resolved MCP tool entry handed to [`invoke_entry_tainted`].
+pub(crate) struct EntryInvocation<'a> {
+    pub name: &'a str,
+    pub command: &'a CommandId,
+    pub kind: ToolKind,
+    pub result_schema: Option<&'a CValue>,
+}
+
+/// Invokes a resolved MCP tool entry on `bus` for `session`, enforces post-call envelope and
+/// request-only invariants against `audit`, and applies `AUTO.MCP.TAINT` untrusted-content
+/// marking using `entry.result_schema` (failing safe with `{}` if `None`).
+pub(crate) fn invoke_entry_tainted(
+    entry: &EntryInvocation<'_>,
+    session: &AgentSession,
+    bus: &mut dyn McpBus,
+    audit: &mut dyn AuditSink,
+    args: &CValue,
+) -> Result<TaintedEnvelope, Refusal> {
+    if !matches!(args, CValue::Obj(_)) {
+        return Err(Refusal::BadArguments { detail: "tool arguments must be a JSON object".to_string() });
+    }
+    let env = bus.invoke(&BusCall { channel: CHANNEL, session, command: entry.command, params: args });
+    let broken = if let Err(e) = env.validate() {
+        Some(format!("the bus returned an invalid envelope: {}", e.code()))
+    } else if env.command_id != entry.command.as_str() {
+        Some(format!("the bus answered for another command than {}", entry.command.as_str()))
+    } else if entry.kind == ToolKind::RequestOnly && !nothing_ran(&env.outcome) {
+        Some(format!(
+            "{} is request-only on MCP, but the bus reported {}",
+            entry.command.as_str(),
+            env.outcome.as_str()
+        ))
+    } else {
+        None
+    };
+    match broken {
+        None => {
+            let empty = CValue::Obj(BTreeMap::new());
+            let schema = entry.result_schema.unwrap_or(&empty);
+            Ok(taint_envelope(&env, schema))
+        }
+        Some(detail) => {
+            audit.violation(Violation {
+                severity: Severity::Error,
+                session: session.label().to_string(),
+                tool: entry.name.to_string(),
+                command: entry.command.clone(),
+                envelope: env,
+                detail: detail.clone(),
+            });
+            Err(Refusal::InvariantViolated { detail })
+        }
+    }
+}
+
 /// Calls tool `name` with `args` for `session` through `bus` (REQ-005), applies untrusted-content
 /// marking (`AUTO.MCP.TAINT`) to `envelope.result` using the tool's registered `result_schema`
 /// (failing safe if no schema was registered), and returns both the tainted [`Envelope`] and its
@@ -302,37 +357,8 @@ pub fn call_tool_tainted(
     let Some((command, kind)) = table.get(name) else {
         return Err(Refusal::UnknownTool { detail: echo_name(name) });
     };
-    if !matches!(args, CValue::Obj(_)) {
-        return Err(Refusal::BadArguments { detail: "tool arguments must be a JSON object".to_string() });
-    }
-    let env = bus.invoke(&BusCall { channel: CHANNEL, session, command, params: args });
-    let broken = if let Err(e) = env.validate() {
-        Some(format!("the bus returned an invalid envelope: {}", e.code()))
-    } else if env.command_id != command.as_str() {
-        Some(format!("the bus answered for another command than {}", command.as_str()))
-    } else if kind == ToolKind::RequestOnly && !nothing_ran(&env.outcome) {
-        Some(format!("{} is request-only on MCP, but the bus reported {}", command.as_str(), env.outcome.as_str()))
-    } else {
-        None
-    };
-    match broken {
-        None => {
-            let empty = CValue::Obj(BTreeMap::new());
-            let schema = table.result_schema(name).unwrap_or(&empty);
-            Ok(taint_envelope(&env, schema))
-        }
-        Some(detail) => {
-            audit.violation(Violation {
-                severity: Severity::Error,
-                session: session.label().to_string(),
-                tool: name.to_string(),
-                command: command.clone(),
-                envelope: env,
-                detail: detail.clone(),
-            });
-            Err(Refusal::InvariantViolated { detail })
-        }
-    }
+    let entry = EntryInvocation { name, command, kind, result_schema: table.result_schema(name) };
+    invoke_entry_tainted(&entry, session, bus, audit, args)
 }
 
 /// Calls tool `name` with `args` for `session` through `bus` (REQ-005) and returns the bus
