@@ -43,6 +43,7 @@ use core::cmp::Ordering;
 use fid_canon::{format_number, parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{Envelope, Outcome};
 use fid_types::{CommandId, Digest};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -2010,9 +2011,11 @@ impl FormSpec {
         // Audit EVERY JSON Schema 2020-12 sub-schema position (including unevaluatedProperties,
         // unevaluatedItems, propertyNames, x-selector:list items, non-object not/if/then/else,
         // contentSchema, and unreferenced $defs) so REQ-003 has zero blind spots!
+        let root_site =
+            Site { name: "", path: "", path_segments: &[], required: true, pointer: "", depth: 0, level: 0 };
         let mut audit_path = Vec::new();
         compiler.audit_schema_tree(schema, &mut audit_path, false, 1)?;
-        let root = compiler.compile_node(schema, "", "", &[], true, "", 0, &mut BTreeSet::new())?;
+        let root = *compiler.compile_node(schema, root_site, &mut ActiveRefs::new())?;
         // Root `false` schema is explicitly unsupported.
         if matches!(root.kind, FieldKind::Unsupported { .. }) && compiler.unsupported.is_empty() {
             if let FieldKind::Unsupported { pointer, construct, reason } = &root.kind {
@@ -2244,6 +2247,61 @@ fn prescan_schema_depth(root: &CValue, max_depth: usize) -> Result<(), FormError
         }
     }
     Ok(())
+}
+
+type SchemaMap = BTreeMap<String, CValue>;
+
+/// The `$ref` targets that are being compiled, with the [`Site::level`] each was entered at.
+type ActiveRefs = BTreeMap<String, usize>;
+
+/// Where a schema node stands.
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    name: &'a str,
+    path: &'a str,
+    path_segments: &'a [String],
+    required: bool,
+    /// JSON pointer of the node in the schema.
+    pointer: &'a str,
+    /// Nodes above this one, followed references included.
+    depth: usize,
+    /// Values around this one: a member or an item is one level below its object or array.
+    level: usize,
+}
+
+impl<'a> Site<'a> {
+    /// Another schema of the same value.
+    fn optional(self, pointer: &'a str) -> Self {
+        Site { required: false, pointer, depth: self.depth + 1, ..self }
+    }
+
+    /// A value inside of this one.
+    fn inside(self, pointer: &'a str) -> Self {
+        Site { level: self.level + 1, ..self.optional(pointer) }
+    }
+}
+
+/// A node after its own keywords are read.
+enum Opened<'s> {
+    /// The field, complete but for the kind if there is more below it.
+    Field(Box<FormFieldSpec>, Shape<'s>),
+    /// A reference, and the schema it stands for.
+    Ref { target: String, merged: CValue },
+}
+
+/// What is below a node.
+enum Shape<'s> {
+    Leaf,
+    Nullable { schema: CValue, pointer: String },
+    Union { union_kind: UnionKind, branches: Vec<UnionBranch> },
+    Array(Cow<'s, SchemaMap>),
+    Object(Cow<'s, SchemaMap>),
+}
+
+struct UnionBranch {
+    label: String,
+    pointer: String,
+    schema: CValue,
 }
 
 struct SchemaCompiler<'a> {
@@ -2551,436 +2609,393 @@ impl<'a> SchemaCompiler<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Compiles one schema node and everything below it. A node's own keywords are read by
+    /// [`Self::open_node`], which returns before the next level starts: that function needs a lot of
+    /// stack, and a schema may be [`MAX_SCHEMA_DEPTH`] levels deep.
     fn compile_node(
         &mut self,
         schema: &CValue,
-        name: &str,
-        path: &str,
-        path_segments: &[String],
-        required: bool,
-        pointer: &str,
-        depth: usize,
-        active_refs: &mut BTreeSet<String>,
-    ) -> Result<FormFieldSpec, FormError> {
-        if depth > MAX_SCHEMA_DEPTH {
+        site: Site<'_>,
+        refs: &mut ActiveRefs,
+    ) -> Result<Box<FormFieldSpec>, FormError> {
+        if site.depth > MAX_SCHEMA_DEPTH {
             return Err(FormError::DepthExceeded { limit: MAX_SCHEMA_DEPTH });
         }
         self.field_count = self.field_count.saturating_add(1);
         if self.field_count > MAX_FORM_FIELDS {
             return Err(FormError::MaxFieldsExceeded { limit: MAX_FORM_FIELDS });
         }
+        let (mut field, shape) = match self.open_node(schema, site, refs)? {
+            Opened::Field(field, shape) => (field, shape),
+            Opened::Ref { target, merged } => {
+                refs.insert(target.clone(), site.level);
+                let result = self.compile_node(&merged, Site { depth: site.depth + 1, ..site }, refs);
+                refs.remove(&target);
+                return result;
+            }
+        };
+        match shape {
+            Shape::Leaf => {}
+            Shape::Nullable { schema, pointer } => {
+                let mut inner = self.compile_node(&schema, site.optional(&pointer), refs)?;
+                if inner.default_value.is_none() {
+                    inner.default_value = field.default_value.clone().filter(|dv| !matches!(dv, CValue::Null));
+                }
+                field.kind = FieldKind::Nullable { inner };
+            }
+            Shape::Union { union_kind, branches } => {
+                field.kind = self.compile_union(union_kind, branches, site, refs)?;
+            }
+            Shape::Array(obj) => field.kind = self.compile_array(&obj, site, refs)?,
+            Shape::Object(obj) => field.kind = self.compile_object(&obj, site, refs)?,
+        }
+        if matches!(field.kind, FieldKind::Unsupported { .. }) {
+            field.read_only = true;
+        }
+        Ok(field)
+    }
 
-        let label_id = param_label_message_id(self.command, path_segments)?;
-        let fallback_label =
-            if name.is_empty() { humanize_segment(self.command.name()) } else { humanize_segment(name) };
-        let field_id = if path.is_empty() {
-            self.command.as_str().to_string()
-        } else {
-            format!("{}/{}", self.command.as_str(), path)
+    fn compile_union(
+        &mut self,
+        union_kind: UnionKind,
+        branches: Vec<UnionBranch>,
+        site: Site<'_>,
+        refs: &mut ActiveRefs,
+    ) -> Result<FieldKind, FormError> {
+        let mut variants = Vec::with_capacity(branches.len());
+        for branch in branches {
+            let at = Site { required: site.required, ..site.optional(&branch.pointer) };
+            let field = *self.compile_node(&branch.schema, at, refs)?;
+            variants.push(UnionVariantSpec { label: branch.label, field });
+        }
+        Ok(FieldKind::Union { union_kind, variants })
+    }
+
+    fn compile_array(
+        &mut self,
+        obj: &SchemaMap,
+        site: Site<'_>,
+        refs: &mut ActiveRefs,
+    ) -> Result<FieldKind, FormError> {
+        let min_items = extract_u64(obj.get("minItems"));
+        let max_items = extract_u64(obj.get("maxItems"));
+        let unique_items = obj.get("uniqueItems") == Some(&CValue::Bool(true));
+        let selector_is_list = obj.get("x-selector").and_then(CValue::as_str_opt) == Some("list");
+        let top_ref = obj.get("x-ref").and_then(CValue::as_str_opt).and_then(EntityType::parse);
+        let items_ptr = format!("{}/items", site.pointer);
+        let mut item_ref = None;
+        if let Some(CValue::Obj(io)) = obj.get("items") {
+            if io.get("type").and_then(CValue::as_str_opt) == Some("string") || !io.contains_key("properties") {
+                item_ref = io.get("x-ref").and_then(CValue::as_str_opt).and_then(EntityType::parse);
+            }
+            if let Some(err_kind) = self.validate_project_annotations(io, &items_ptr) {
+                return Ok(err_kind);
+            }
+        }
+        if selector_is_list || (top_ref.is_some() && !obj.contains_key("items")) || item_ref.is_some() {
+            return Ok(FieldKind::EntityRefList { target: top_ref.or(item_ref), min_items, max_items, unique_items });
+        }
+        let mut prefix_items = Vec::new();
+        if let Some(CValue::Arr(prefixes)) = obj.get("prefixItems") {
+            for (idx, schema) in prefixes.iter().enumerate() {
+                let pointer = format!("{}/prefixItems/{idx}", site.pointer);
+                let child = Site { name: &idx.to_string(), required: true, ..site.inside(&pointer) };
+                prefix_items.push(*self.compile_child(schema, child, refs)?);
+            }
+        }
+        let item_spec = match obj.get("items") {
+            Some(CValue::Bool(false)) | None => None,
+            Some(item_schema) => Some(self.compile_node(item_schema, site.inside(&items_ptr), refs)?),
+        };
+        if let Some(contains_schema) = obj.get("contains") {
+            self.audit_node(contains_schema, site.inside(&format!("{}/contains", site.pointer)), refs)?;
+        }
+        Ok(FieldKind::Array { item_spec, prefix_items, min_items, max_items, unique_items })
+    }
+
+    /// Compiles a member with a path of its own: `site` has its name and still its parent's path.
+    fn compile_child(
+        &mut self,
+        schema: &CValue,
+        site: Site<'_>,
+        refs: &mut ActiveRefs,
+    ) -> Result<Box<FormFieldSpec>, FormError> {
+        let path = join_path(site.path, site.name);
+        let mut path_segments = site.path_segments.to_vec();
+        path_segments.push(site.name.to_string());
+        self.compile_node(schema, Site { path: &path, path_segments: &path_segments, ..site }, refs)
+    }
+
+    /// Compiles a schema that has no field of its own, so that nothing unsupported in it is missed.
+    fn audit_node(&mut self, schema: &CValue, site: Site<'_>, refs: &mut ActiveRefs) -> Result<(), FormError> {
+        if !matches!(schema, CValue::Bool(_)) {
+            self.compile_node(schema, site, refs)?;
+        }
+        Ok(())
+    }
+
+    fn compile_object(
+        &mut self,
+        obj: &SchemaMap,
+        site: Site<'_>,
+        refs: &mut ActiveRefs,
+    ) -> Result<FieldKind, FormError> {
+        let pointer = site.pointer;
+        let required: BTreeSet<String> = extract_string_array(obj.get("required")).into_iter().collect();
+        let min_properties = extract_u64(obj.get("minProperties"));
+        let max_properties = extract_u64(obj.get("maxProperties"));
+        let property_names = match obj.get("propertyNames") {
+            Some(CValue::Obj(po)) => Some(extract_string_constraints(po)),
+            _ => None,
         };
 
-        // Boolean schemas (`true` = open JSON value, `false` = unsatisfiable/unsupported).
-        match schema {
-            CValue::Bool(true) => {
-                return Ok(FormFieldSpec {
-                    name: name.to_string(),
-                    path: path.to_string(),
-                    field_id,
-                    path_segments: path_segments.to_vec(),
-                    label_id,
-                    fallback_label,
-                    description: None,
-                    required,
-                    read_only: false,
-                    value_of_record: false,
-                    secret: false,
-                    default_value: None,
-                    standards_ref: None,
-                    kind: FieldKind::JsonValue,
-                });
+        let mut fields = Vec::new();
+        if let Some(CValue::Obj(props)) = obj.get("properties") {
+            let mut ordered: Vec<(i64, &String, &CValue)> =
+                props.iter().map(|(k, v)| (extract_x_ui_order(v).unwrap_or(i64::MAX), k, v)).collect();
+            ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            for (_, name, schema) in ordered {
+                let child_ptr = format!("{pointer}/properties/{}", escape_json_pointer_token(name));
+                let child = Site { name, required: required.contains(name), ..site.inside(&child_ptr) };
+                fields.push(*self.compile_child(schema, child, refs)?);
             }
-            CValue::Bool(false) => {
-                let kind = self.record_unsupported(pointer, "false", "boolean `false` schema accepts no value");
-                return Ok(FormFieldSpec {
-                    name: name.to_string(),
-                    path: path.to_string(),
-                    field_id,
-                    path_segments: path_segments.to_vec(),
-                    label_id,
-                    fallback_label,
-                    description: None,
-                    required,
-                    read_only: true,
-                    value_of_record: false,
-                    secret: false,
-                    default_value: None,
-                    standards_ref: None,
-                    kind,
-                });
+        }
+
+        let additional_properties = match obj.get("additionalProperties") {
+            Some(schema @ (CValue::Obj(_) | CValue::Bool(true))) => {
+                Some(self.compile_node(schema, site.inside(&format!("{pointer}/additionalProperties")), refs)?)
             }
-            CValue::Obj(_) => {}
-            _ => {
-                let kind = self.record_unsupported(pointer, "schema", "schema node must be an object or boolean");
-                return Ok(FormFieldSpec {
-                    name: name.to_string(),
-                    path: path.to_string(),
-                    field_id,
-                    path_segments: path_segments.to_vec(),
-                    label_id,
-                    fallback_label,
-                    description: None,
-                    required,
-                    read_only: true,
-                    value_of_record: false,
-                    secret: false,
-                    default_value: None,
-                    standards_ref: None,
-                    kind,
+            _ => None,
+        };
+
+        let mut pattern_properties = Vec::new();
+        if let Some(CValue::Obj(pp)) = obj.get("patternProperties") {
+            for (pat, schema) in pp {
+                let pp_ptr = format!("{pointer}/patternProperties/{}", escape_json_pointer_token(pat));
+                pattern_properties.push((pat.clone(), *self.compile_node(schema, site.inside(&pp_ptr), refs)?));
+            }
+        }
+
+        for kw in ["if", "then", "else", "not"] {
+            if let Some(sub) = obj.get(kw) {
+                self.audit_node(sub, site.optional(&format!("{pointer}/{kw}")), refs)?;
+            }
+        }
+
+        // Pure map object (no fixed properties, explicit additionalProperties/patternProperties schema).
+        if fields.is_empty() && !site.path_segments.is_empty() {
+            let first = || pattern_properties.first().map(|(_, spec)| Box::new(spec.clone()));
+            if let Some(value_spec) = additional_properties.clone().or_else(first) {
+                return Ok(FieldKind::Map {
+                    value_spec,
+                    min_properties,
+                    max_properties,
+                    key_constraints: property_names,
                 });
             }
         }
 
-        let CValue::Obj(raw_obj) = schema else {
-            return Err(FormError::InvalidSchema("expected object schema".to_string()));
+        // Also walk any non-required-only `oneOf`/`anyOf` sub-branches on an object so
+        // unsupported constructs inside them are never silently missed!
+        for kw in ["anyOf", "oneOf"] {
+            if let Some(CValue::Arr(branches)) = obj.get(kw) {
+                for (idx, branch) in branches.iter().enumerate() {
+                    if !is_required_only_object_branch(branch) {
+                        self.audit_node(branch, site.optional(&format!("{pointer}/{kw}/{idx}")), refs)?;
+                    }
+                }
+            }
+        }
+        if let Some(CValue::Obj(dep_schemas)) = obj.get("dependentSchemas") {
+            for (key, schema) in dep_schemas {
+                let d_ptr = format!("{pointer}/dependentSchemas/{}", escape_json_pointer_token(key));
+                self.audit_node(schema, site.optional(&d_ptr), refs)?;
+            }
+        }
+
+        let dependent_required = match obj.get("dependentRequired") {
+            Some(CValue::Obj(dr)) => dr.iter().map(|(k, v)| (k.clone(), extract_string_array(Some(v)))).collect(),
+            _ => BTreeMap::new(),
+        };
+        Ok(FieldKind::Object {
+            fields,
+            required,
+            dependent_required,
+            min_properties,
+            max_properties,
+            additional_properties,
+            pattern_properties,
+            property_names,
+            any_of_required: extract_combinator_required(obj.get("anyOf")),
+            one_of_required: extract_combinator_required(obj.get("oneOf")),
+            conditional: extract_conditional(obj),
+        })
+    }
+
+    /// Reads a node's own keywords: its annotations and, if it has nothing below it, its kind.
+    fn open_node<'s>(
+        &mut self,
+        schema: &'s CValue,
+        site: Site<'_>,
+        refs: &mut ActiveRefs,
+    ) -> Result<Opened<'s>, FormError> {
+        let pointer = site.pointer;
+        let title = if site.name.is_empty() { self.command.name() } else { site.name };
+        let field_id = if site.path.is_empty() {
+            self.command.as_str().to_string()
+        } else {
+            format!("{}/{}", self.command.as_str(), site.path)
+        };
+        let mut field = Box::new(FormFieldSpec {
+            name: site.name.to_string(),
+            path: site.path.to_string(),
+            field_id,
+            path_segments: site.path_segments.to_vec(),
+            label_id: param_label_message_id(self.command, site.path_segments)?,
+            fallback_label: humanize_segment(title),
+            description: None,
+            required: site.required,
+            read_only: false,
+            value_of_record: false,
+            secret: false,
+            default_value: None,
+            standards_ref: None,
+            kind: FieldKind::JsonValue,
+        });
+
+        // Boolean schemas (`true` = open JSON value, `false` = unsatisfiable/unsupported).
+        let raw_obj = match schema {
+            CValue::Obj(raw_obj) => raw_obj,
+            CValue::Bool(true) => return Ok(Opened::Field(field, Shape::Leaf)),
+            CValue::Bool(false) => {
+                field.kind = self.record_unsupported(pointer, "false", "boolean `false` schema accepts no value");
+                return Ok(Opened::Field(field, Shape::Leaf));
+            }
+            _ => {
+                field.kind = self.record_unsupported(pointer, "schema", "schema node must be an object or boolean");
+                return Ok(Opened::Field(field, Shape::Leaf));
+            }
         };
 
         // 1. Validate closed 67-keyword vocabulary and reject forbidden keywords immediately.
         for key in raw_obj.keys() {
             if !is_known_registry_keyword(key) {
-                let kind = self.record_unsupported(
-                    pointer,
-                    key,
-                    format!("keyword {key:?} is outside the closed CORE.REG.DEF.SCHEMA v3 vocabulary"),
-                );
-                return Ok(FormFieldSpec {
-                    name: name.to_string(),
-                    path: path.to_string(),
-                    field_id,
-                    path_segments: path_segments.to_vec(),
-                    label_id,
-                    fallback_label,
-                    description: None,
-                    required,
-                    read_only: true,
-                    value_of_record: false,
-                    secret: false,
-                    default_value: None,
-                    standards_ref: None,
-                    kind,
-                });
+                let reason = format!("keyword {key:?} is outside the closed CORE.REG.DEF.SCHEMA v3 vocabulary");
+                field.kind = self.record_unsupported(pointer, key, reason);
+                return Ok(Opened::Field(field, Shape::Leaf));
             }
             if key == "$dynamicRef" {
-                let kind =
-                    self.record_unsupported(pointer, "$dynamicRef", "$dynamicRef is refused by CORE.REG.DEF.SCHEMA");
-                return Ok(FormFieldSpec {
-                    name: name.to_string(),
-                    path: path.to_string(),
-                    field_id,
-                    path_segments: path_segments.to_vec(),
-                    label_id,
-                    fallback_label,
-                    description: None,
-                    required,
-                    read_only: true,
-                    value_of_record: false,
-                    secret: false,
-                    default_value: None,
-                    standards_ref: None,
-                    kind,
-                });
+                let reason = "$dynamicRef is refused by CORE.REG.DEF.SCHEMA";
+                field.kind = self.record_unsupported(pointer, "$dynamicRef", reason);
+                return Ok(Opened::Field(field, Shape::Leaf));
             }
         }
 
         // 2. Resolve local `$ref` (merging JSON Schema 2020-12 sibling keywords) with cycle guard!
         if let Some(ref_val) = raw_obj.get("$ref") {
-            let Some(ref_str) = ref_val.as_str_opt() else {
-                let kind = self.record_unsupported(pointer, "$ref", "$ref must be a string");
-                return Ok(self.simple_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    label_id,
-                    fallback_label,
-                    required,
-                    kind,
-                ));
-            };
-            if !(ref_str == "#" || ref_str.starts_with("#/")) {
-                let kind =
-                    self.record_unsupported(pointer, "$ref", format!("external $ref {ref_str:?} is unsupported"));
-                return Ok(self.simple_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    label_id,
-                    fallback_label,
-                    required,
-                    kind,
-                ));
-            }
-            if !active_refs.insert(ref_str.to_string()) {
-                let kind = self.record_unsupported(pointer, "$ref", format!("cyclic local $ref {ref_str:?}"));
-                return Ok(self.simple_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    label_id,
-                    fallback_label,
-                    required,
-                    kind,
-                ));
-            }
-            let resolved = resolve_json_pointer(self.root_schema, ref_str);
-            let result = match resolved {
-                Some(target) => {
-                    let merged = merge_ref_siblings(target, raw_obj);
-                    self.compile_node(&merged, name, path, path_segments, required, pointer, depth + 1, active_refs)
+            match self.follow_ref(ref_val, pointer, site.level, refs) {
+                Ok((target, resolved)) => {
+                    let merged = merge_ref_siblings(resolved, raw_obj);
+                    return Ok(Opened::Ref { target, merged });
                 }
-                None => {
-                    let kind = self.record_unsupported(pointer, "$ref", format!("unresolved local $ref {ref_str:?}"));
-                    Ok(self.simple_field(name, path, field_id, path_segments, label_id, fallback_label, required, kind))
-                }
-            };
-            active_refs.remove(ref_str);
-            return result;
+                Err(kind) => field.kind = *kind,
+            }
+            return Ok(Opened::Field(field, Shape::Leaf));
         }
 
         // 3. Flatten `allOf` sub-schemas deterministically (handling local `$ref` inside `allOf` too).
-        let owned_obj: BTreeMap<String, CValue>;
-        let obj: &BTreeMap<String, CValue> = if let Some(all_of_val) = raw_obj.get("allOf") {
-            let Some(CValue::Arr(branches)) = Some(all_of_val) else {
-                let kind = self.record_unsupported(pointer, "allOf", "allOf must be an array of schemas");
-                return Ok(self.simple_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    label_id,
-                    fallback_label,
-                    required,
-                    kind,
-                ));
-            };
-            let mut merged = raw_obj.clone();
-            merged.remove("allOf");
-            for (idx, branch) in branches.iter().enumerate() {
-                let b_ptr = format!("{pointer}/allOf/{idx}");
-                match self.resolve_inline_schema(branch, &b_ptr, depth + 1, active_refs) {
-                    Ok(Some(b_map)) => merge_schema_objects(&mut merged, &b_map),
-                    Ok(None) => {}
-                    Err(unsup_kind) => {
-                        return Ok(self.simple_field(
-                            name,
-                            path,
-                            field_id,
-                            path_segments,
-                            label_id,
-                            fallback_label,
-                            required,
-                            *unsup_kind,
-                        ));
+        let obj: Cow<'s, SchemaMap> = match raw_obj.get("allOf") {
+            None => Cow::Borrowed(raw_obj),
+            Some(CValue::Arr(branches)) => {
+                let mut merged = raw_obj.clone();
+                merged.remove("allOf");
+                for (idx, branch) in branches.iter().enumerate() {
+                    let at = format!("{pointer}/allOf/{idx}");
+                    match self.resolve_inline_schema(branch, site.optional(&at), refs) {
+                        Ok(Some(b_map)) => merge_schema_objects(&mut merged, &b_map),
+                        Ok(None) => {}
+                        Err(kind) => {
+                            field.kind = *kind;
+                            return Ok(Opened::Field(field, Shape::Leaf));
+                        }
                     }
                 }
+                Cow::Owned(merged)
             }
-            owned_obj = merged;
-            &owned_obj
-        } else {
-            raw_obj
+            Some(_) => {
+                field.kind = self.record_unsupported(pointer, "allOf", "allOf must be an array of schemas");
+                return Ok(Opened::Field(field, Shape::Leaf));
+            }
         };
 
         // 4. Extract common metadata annotations (`title`, `description`, `x-ui`, `value_of_record`, etc.).
-        let custom_label_id = extract_x_ui_label_id(obj).unwrap_or(label_id);
-        let fallback_label = obj
-            .get("title")
-            .and_then(CValue::as_str_opt)
-            .map(sanitize_untrusted_text)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(fallback_label);
-        let description = obj
-            .get("description")
-            .and_then(CValue::as_str_opt)
-            .map(sanitize_untrusted_text)
-            .filter(|s| !s.trim().is_empty());
-        let value_of_record = obj.get("value_of_record") == Some(&CValue::Bool(true));
-        let read_only =
-            value_of_record || obj.get("readOnly") == Some(&CValue::Bool(true)) || obj.contains_key("const");
-        let secret = obj.get("writeOnly") == Some(&CValue::Bool(true));
-        let default_value = obj.get("default").cloned();
-        let standards_ref = extract_standards_ref(obj);
+        let shown_text = |key: &str| {
+            obj.get(key).and_then(CValue::as_str_opt).map(sanitize_untrusted_text).filter(|s| !s.trim().is_empty())
+        };
+        if let Some(id) = extract_x_ui_label_id(&obj) {
+            field.label_id = id;
+        }
+        if let Some(title) = shown_text("title") {
+            field.fallback_label = title;
+        }
+        field.description = shown_text("description");
+        field.value_of_record = obj.get("value_of_record") == Some(&CValue::Bool(true));
+        field.read_only =
+            field.value_of_record || obj.get("readOnly") == Some(&CValue::Bool(true)) || obj.contains_key("const");
+        field.secret = obj.get("writeOnly") == Some(&CValue::Bool(true));
+        field.default_value = obj.get("default").cloned();
+        field.standards_ref = extract_standards_ref(&obj);
 
         // Validate `x-quantity`, `x-unit`, `x-ref`, `x-selector`, `format`, `x-extensions` strictly!
-        if let Some(err_kind) = self.validate_project_annotations(obj, pointer) {
-            return Ok(FormFieldSpec {
-                name: name.to_string(),
-                path: path.to_string(),
-                field_id,
-                path_segments: path_segments.to_vec(),
-                label_id: custom_label_id,
-                fallback_label,
-                description,
-                required,
-                read_only: true,
-                value_of_record,
-                secret,
-                default_value,
-                standards_ref,
-                kind: err_kind,
-            });
+        if let Some(err_kind) = self.validate_project_annotations(&obj, pointer) {
+            field.kind = err_kind;
+            return Ok(Opened::Field(field, Shape::Leaf));
         }
 
         // 5. Handle nullable type arrays `type: [T, "null"]` or `type: ["null", T]`.
         if let Some(CValue::Arr(types)) = obj.get("type") {
-            let type_strs: Vec<&str> = types.iter().filter_map(CValue::as_str_opt).collect();
-            if type_strs.len() != types.len() || type_strs.is_empty() {
-                let kind = self.record_unsupported(pointer, "type", "type array must contain type strings");
-                return Ok(self.build_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    custom_label_id,
-                    fallback_label,
-                    description,
-                    required,
-                    read_only,
-                    value_of_record,
-                    secret,
-                    default_value,
-                    standards_ref,
-                    kind,
-                ));
+            let names: Vec<&str> = types.iter().filter_map(CValue::as_str_opt).collect();
+            if names.len() != types.len() || names.is_empty() {
+                field.kind = self.record_unsupported(pointer, "type", "type array must contain type strings");
+                return Ok(Opened::Field(field, Shape::Leaf));
             }
-            let has_null = type_strs.contains(&"null");
-            let non_null: Vec<&str> = type_strs.iter().copied().filter(|&t| t != "null").collect();
-            if has_null && non_null.len() == 1 {
-                let mut inner_obj = obj.clone();
-                inner_obj.insert("type".to_string(), CValue::Str(non_null[0].to_string()));
-                let inner = self.compile_node(
-                    &CValue::Obj(inner_obj),
-                    name,
-                    path,
-                    path_segments,
-                    false,
-                    pointer,
-                    depth + 1,
-                    active_refs,
-                )?;
-                return Ok(self.build_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    custom_label_id,
-                    fallback_label,
-                    description,
-                    required,
-                    read_only,
-                    value_of_record,
-                    secret,
-                    default_value,
-                    standards_ref,
-                    FieldKind::Nullable { inner: Box::new(inner) },
-                ));
+            let of_type = |t: &str| {
+                let mut one = (*obj).clone();
+                one.insert("type".to_string(), CValue::Str(t.to_string()));
+                CValue::Obj(one)
+            };
+            let non_null: Vec<&str> = names.iter().copied().filter(|&t| t != "null").collect();
+            if let ([only], true) = (non_null.as_slice(), names.contains(&"null")) {
+                let shape = Shape::Nullable { schema: of_type(only), pointer: pointer.to_string() };
+                return Ok(Opened::Field(field, shape));
             }
             if non_null.len() > 1 {
-                let mut variants = Vec::with_capacity(type_strs.len());
-                for (i, t) in type_strs.iter().enumerate() {
-                    let mut v_obj = obj.clone();
-                    v_obj.insert("type".to_string(), CValue::Str((*t).to_string()));
-                    let v_ptr = format!("{pointer}/type/{i}");
-                    let field = self.compile_node(
-                        &CValue::Obj(v_obj),
-                        name,
-                        path,
-                        path_segments,
-                        required,
-                        &v_ptr,
-                        depth + 1,
-                        active_refs,
-                    )?;
-                    variants.push(UnionVariantSpec { label: humanize_segment(t), field });
-                }
-                return Ok(self.build_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    custom_label_id,
-                    fallback_label,
-                    description,
-                    required,
-                    read_only,
-                    value_of_record,
-                    secret,
-                    default_value,
-                    standards_ref,
-                    FieldKind::Union { union_kind: UnionKind::AnyOf, variants },
-                ));
+                let branch = |(i, t): (usize, &&str)| UnionBranch {
+                    label: humanize_segment(t),
+                    pointer: format!("{pointer}/type/{i}"),
+                    schema: of_type(t),
+                };
+                let branches = names.iter().enumerate().map(branch).collect();
+                return Ok(Opened::Field(field, Shape::Union { union_kind: UnionKind::AnyOf, branches }));
             }
         }
 
         // 6. Handle `const`.
         if let Some(const_val) = obj.get("const") {
-            return Ok(self.build_field(
-                name,
-                path,
-                field_id,
-                path_segments,
-                custom_label_id,
-                fallback_label,
-                description,
-                required,
-                true,
-                value_of_record,
-                secret,
-                Some(const_val.clone()),
-                standards_ref,
-                FieldKind::Const { value: const_val.clone() },
-            ));
+            field.default_value = Some(const_val.clone());
+            field.kind = FieldKind::Const { value: const_val.clone() };
+            return Ok(Opened::Field(field, Shape::Leaf));
         }
 
         // 7. Handle `enum`.
         if let Some(CValue::Arr(opts)) = obj.get("enum") {
-            if opts.is_empty() {
-                let kind = self.record_unsupported(pointer, "enum", "enum must have at least one value");
-                return Ok(self.build_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    custom_label_id,
-                    fallback_label,
-                    description,
-                    required,
-                    true,
-                    value_of_record,
-                    secret,
-                    default_value,
-                    standards_ref,
-                    kind,
-                ));
-            }
-            let labels = opts.iter().map(format_cvalue_choice_label).collect();
-            return Ok(self.build_field(
-                name,
-                path,
-                field_id,
-                path_segments,
-                custom_label_id,
-                fallback_label,
-                description,
-                required,
-                read_only,
-                value_of_record,
-                secret,
-                default_value,
-                standards_ref,
-                FieldKind::Enum { options: opts.clone(), labels },
-            ));
+            field.kind = if opts.is_empty() {
+                self.record_unsupported(pointer, "enum", "enum must have at least one value")
+            } else {
+                let labels = opts.iter().map(format_cvalue_choice_label).collect();
+                FieldKind::Enum { options: opts.clone(), labels }
+            };
+            return Ok(Opened::Field(field, Shape::Leaf));
         }
 
         // 8. Handle top-level `oneOf` / `anyOf` when NOT an object with explicit `properties`.
@@ -2992,469 +3007,95 @@ impl<'a> SchemaCompiler<'a> {
             if let Some(CValue::Arr(branches)) = obj.get("anyOf").or_else(|| obj.get("oneOf")) {
                 let union_kind = if obj.contains_key("oneOf") { UnionKind::OneOf } else { UnionKind::AnyOf };
                 let kw = if union_kind == UnionKind::OneOf { "oneOf" } else { "anyOf" };
-                if branches.is_empty() {
-                    let kind = self.record_unsupported(pointer, kw, "combinator must have at least one branch");
-                    return Ok(self.build_field(
-                        name,
-                        path,
-                        field_id,
-                        path_segments,
-                        custom_label_id,
-                        fallback_label,
-                        description,
-                        required,
-                        true,
-                        value_of_record,
-                        secret,
-                        default_value,
-                        standards_ref,
-                        kind,
-                    ));
-                }
-                // Detect 2-branch nullable `[T, {"type": "null"}]`!
-                if branches.len() == 2 {
-                    let b0_null = is_null_only_schema(&branches[0]);
-                    let b1_null = is_null_only_schema(&branches[1]);
-                    if b0_null ^ b1_null {
-                        let non_null_branch = if b0_null { &branches[1] } else { &branches[0] };
-                        let b_idx = if b0_null { 1 } else { 0 };
-                        let b_ptr = format!("{pointer}/{kw}/{b_idx}");
-                        let mut inner = self.compile_node(
-                            non_null_branch,
-                            name,
-                            path,
-                            path_segments,
-                            false,
-                            &b_ptr,
-                            depth + 1,
-                            active_refs,
-                        )?;
-                        if inner.default_value.is_none() {
-                            if let Some(dv) = &default_value {
-                                if !matches!(dv, CValue::Null) {
-                                    inner.default_value = Some(dv.clone());
-                                }
-                            }
-                        }
-                        return Ok(self.build_field(
-                            name,
-                            path,
-                            field_id,
-                            path_segments,
-                            custom_label_id,
-                            fallback_label,
-                            description,
-                            required,
-                            read_only,
-                            value_of_record,
-                            secret,
-                            default_value,
-                            standards_ref,
-                            FieldKind::Nullable { inner: Box::new(inner) },
-                        ));
+                let branch_ptr = |i: usize| format!("{pointer}/{kw}/{i}");
+                let shape = match branches.as_slice() {
+                    [] => {
+                        field.kind = self.record_unsupported(pointer, kw, "combinator must have at least one branch");
+                        Shape::Leaf
                     }
-                }
-                let mut variants = Vec::with_capacity(branches.len());
-                for (i, branch) in branches.iter().enumerate() {
-                    let b_ptr = format!("{pointer}/{kw}/{i}");
-                    let field =
-                        self.compile_node(branch, name, path, path_segments, required, &b_ptr, depth + 1, active_refs)?;
-                    let v_label = derive_variant_label(branch, i);
-                    variants.push(UnionVariantSpec { label: v_label, field });
-                }
-                return Ok(self.build_field(
-                    name,
-                    path,
-                    field_id,
-                    path_segments,
-                    custom_label_id,
-                    fallback_label,
-                    description,
-                    required,
-                    read_only,
-                    value_of_record,
-                    secret,
-                    default_value,
-                    standards_ref,
-                    FieldKind::Union { union_kind, variants },
-                ));
+                    // Detect 2-branch nullable `[T, {"type": "null"}]`!
+                    [a, b] if is_null_only_schema(a) != is_null_only_schema(b) => {
+                        let (i, branch) = if is_null_only_schema(a) { (1, b) } else { (0, a) };
+                        Shape::Nullable { schema: branch.clone(), pointer: branch_ptr(i) }
+                    }
+                    all => {
+                        let branch = |(i, schema): (usize, &CValue)| UnionBranch {
+                            label: derive_variant_label(schema, i),
+                            pointer: branch_ptr(i),
+                            schema: schema.clone(),
+                        };
+                        Shape::Union { union_kind, branches: all.iter().enumerate().map(branch).collect() }
+                    }
+                };
+                return Ok(Opened::Field(field, shape));
             }
         }
 
         // 9. Determine effective JSON Schema type.
-        let effective_type = infer_schema_type(obj);
-        let kind = match effective_type {
-            Some("number") => {
-                let bounds = extract_numeric_bounds(obj);
-                if let Some(qkind) = obj.get("x-quantity").and_then(CValue::as_str_opt) {
-                    let si_unit = self.catalogue.canonical_si_unit(qkind).unwrap_or("").to_string();
-                    let default_unit = obj
-                        .get("x-unit")
-                        .and_then(CValue::as_str_opt)
-                        .map(String::from)
-                        .unwrap_or_else(|| si_unit.clone());
-                    let allowed_units = self.catalogue.accepted_units(qkind).into_iter().map(String::from).collect();
-                    FieldKind::Quantity {
-                        quantity_kind: qkind.to_string(),
-                        default_unit,
-                        si_unit,
-                        allowed_units,
-                        bounds,
-                    }
-                } else {
-                    FieldKind::Number { bounds }
-                }
-            }
-            Some("integer") => FieldKind::Integer { bounds: extract_numeric_bounds(obj) },
+        field.kind = match infer_schema_type(&obj) {
+            Some("number") => self.number_kind(&obj),
+            Some("integer") => FieldKind::Integer { bounds: extract_numeric_bounds(&obj) },
             Some("boolean") => FieldKind::Boolean,
             Some("null") => FieldKind::Null,
-            Some("string") => {
-                let x_ref = obj.get("x-ref").and_then(CValue::as_str_opt).and_then(EntityType::parse);
-                let x_sel = obj.get("x-selector").and_then(CValue::as_str_opt);
-                if x_ref.is_some() || x_sel == Some("single") {
-                    FieldKind::EntityRef { target: x_ref }
-                } else if obj.get("path_like") == Some(&CValue::Bool(true)) {
-                    let extensions = extract_string_array(obj.get("x-extensions"));
-                    FieldKind::FileHandle {
-                        extensions,
-                        min_length: extract_u64(obj.get("minLength")),
-                        max_length: extract_u64(obj.get("maxLength")),
-                    }
-                } else {
-                    // Per CORE.REG.DEF.SCHEMA REQ-006, strings default to untrusted unless explicitly `false`.
-                    let untrusted = obj.get("x-untrusted") != Some(&CValue::Bool(false));
-                    FieldKind::Text { untrusted, constraints: extract_string_constraints(obj) }
-                }
-            }
-            Some("array") => {
-                let min_items = extract_u64(obj.get("minItems"));
-                let max_items = extract_u64(obj.get("maxItems"));
-                let unique_items = obj.get("uniqueItems") == Some(&CValue::Bool(true));
-                let selector_is_list = obj.get("x-selector").and_then(CValue::as_str_opt) == Some("list");
-                let top_ref = obj.get("x-ref").and_then(CValue::as_str_opt).and_then(EntityType::parse);
-                let item_ref = obj.get("items").and_then(|it| {
-                    if let CValue::Obj(io) = it {
-                        if io.get("type").and_then(CValue::as_str_opt) == Some("string")
-                            || !io.contains_key("properties")
-                        {
-                            return io.get("x-ref").and_then(CValue::as_str_opt).and_then(EntityType::parse);
-                        }
-                    }
-                    None
-                });
-                if let Some(CValue::Obj(io)) = obj.get("items") {
-                    let item_ptr = format!("{pointer}/items");
-                    if let Some(err_kind) = self.validate_project_annotations(io, &item_ptr) {
-                        return Ok(self.build_field(
-                            name,
-                            path,
-                            field_id,
-                            path_segments,
-                            custom_label_id,
-                            fallback_label,
-                            description,
-                            required,
-                            true,
-                            value_of_record,
-                            secret,
-                            default_value,
-                            standards_ref,
-                            err_kind,
-                        ));
-                    }
-                }
-                if selector_is_list || (top_ref.is_some() && obj.get("items").is_none()) || item_ref.is_some() {
-                    FieldKind::EntityRefList { target: top_ref.or(item_ref), min_items, max_items, unique_items }
-                } else {
-                    let mut prefix_items = Vec::new();
-                    if let Some(CValue::Arr(prefixes)) = obj.get("prefixItems") {
-                        for (idx, ps) in prefixes.iter().enumerate() {
-                            let idx_s = idx.to_string();
-                            let child_path = join_path(path, &idx_s);
-                            let mut child_segs = path_segments.to_vec();
-                            child_segs.push(idx_s.clone());
-                            let child_ptr = format!("{pointer}/prefixItems/{idx}");
-                            let pf = self.compile_node(
-                                ps,
-                                &idx_s,
-                                &child_path,
-                                &child_segs,
-                                true,
-                                &child_ptr,
-                                depth + 1,
-                                active_refs,
-                            )?;
-                            prefix_items.push(pf);
-                        }
-                    }
-                    let item_spec = match obj.get("items") {
-                        Some(CValue::Bool(false)) => None,
-                        Some(item_schema) => {
-                            let item_ptr = format!("{pointer}/items");
-                            let spec = self.compile_node(
-                                item_schema,
-                                name,
-                                path,
-                                path_segments,
-                                false,
-                                &item_ptr,
-                                depth + 1,
-                                active_refs,
-                            )?;
-                            Some(Box::new(spec))
-                        }
-                        None => None,
-                    };
-                    if let Some(contains_schema) = obj.get("contains") {
-                        if !matches!(contains_schema, CValue::Bool(_)) {
-                            let c_ptr = format!("{pointer}/contains");
-                            let _ = self.compile_node(
-                                contains_schema,
-                                name,
-                                path,
-                                path_segments,
-                                false,
-                                &c_ptr,
-                                depth + 1,
-                                active_refs,
-                            )?;
-                        }
-                    }
-                    FieldKind::Array { item_spec, prefix_items, min_items, max_items, unique_items }
-                }
-            }
-            Some("object") => {
-                let req_set: BTreeSet<String> = extract_string_array(obj.get("required")).into_iter().collect();
-                let mut dep_req: BTreeMap<String, Vec<String>> = BTreeMap::new();
-                if let Some(CValue::Obj(dr)) = obj.get("dependentRequired") {
-                    for (k, v) in dr {
-                        dep_req.insert(k.clone(), extract_string_array(Some(v)));
-                    }
-                }
-                let min_properties = extract_u64(obj.get("minProperties"));
-                let max_properties = extract_u64(obj.get("maxProperties"));
-                let property_names = obj.get("propertyNames").and_then(|v| {
-                    if let CValue::Obj(po) = v {
-                        Some(extract_string_constraints(po))
-                    } else {
-                        None
-                    }
-                });
-
-                let mut fields = Vec::new();
-                if let Some(CValue::Obj(props)) = obj.get("properties") {
-                    let mut ordered: Vec<(i64, &String, &CValue)> =
-                        props.iter().map(|(k, v)| (extract_x_ui_order(v).unwrap_or(i64::MAX), k, v)).collect();
-                    ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
-                    for (_, prop_name, prop_schema) in ordered {
-                        let child_path = join_path(path, prop_name);
-                        let mut child_segs = path_segments.to_vec();
-                        child_segs.push(prop_name.clone());
-                        let child_ptr = format!("{pointer}/properties/{}", escape_json_pointer_token(prop_name));
-                        let is_req = req_set.contains(prop_name);
-                        let child = self.compile_node(
-                            prop_schema,
-                            prop_name,
-                            &child_path,
-                            &child_segs,
-                            is_req,
-                            &child_ptr,
-                            depth + 1,
-                            active_refs,
-                        )?;
-                        fields.push(child);
-                    }
-                }
-
-                let additional_properties = match obj.get("additionalProperties") {
-                    Some(CValue::Obj(_)) | Some(CValue::Bool(true)) => {
-                        let add_val = obj.get("additionalProperties").unwrap_or(&CValue::Bool(true));
-                        let add_ptr = format!("{pointer}/additionalProperties");
-                        let spec = self.compile_node(
-                            add_val,
-                            name,
-                            path,
-                            path_segments,
-                            false,
-                            &add_ptr,
-                            depth + 1,
-                            active_refs,
-                        )?;
-                        Some(Box::new(spec))
-                    }
-                    _ => None,
-                };
-
-                let mut pattern_properties = Vec::new();
-                if let Some(CValue::Obj(pp)) = obj.get("patternProperties") {
-                    for (pat, ps) in pp {
-                        let pp_ptr = format!("{pointer}/patternProperties/{}", escape_json_pointer_token(pat));
-                        let spec =
-                            self.compile_node(ps, name, path, path_segments, false, &pp_ptr, depth + 1, active_refs)?;
-                        pattern_properties.push((pat.clone(), spec));
-                    }
-                }
-
-                let any_of_required = extract_combinator_required(obj.get("anyOf"));
-                let one_of_required = extract_combinator_required(obj.get("oneOf"));
-                let conditional = obj.get("if").map(|if_s| {
-                    Box::new(ConditionalConstraint {
-                        if_schema: if_s.clone(),
-                        then_required: obj
-                            .get("then")
-                            .and_then(|t| {
-                                if let CValue::Obj(o) = t {
-                                    Some(extract_string_array(o.get("required")))
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or_default(),
-                        else_required: obj
-                            .get("else")
-                            .and_then(|e| {
-                                if let CValue::Obj(o) = e {
-                                    Some(extract_string_array(o.get("required")))
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or_default(),
-                    })
-                });
-                for kw in ["if", "then", "else", "not"] {
-                    if let Some(sub) = obj.get(kw) {
-                        if !matches!(sub, CValue::Bool(_)) {
-                            let sub_ptr = format!("{pointer}/{kw}");
-                            let _ = self.compile_node(
-                                sub,
-                                name,
-                                path,
-                                path_segments,
-                                false,
-                                &sub_ptr,
-                                depth + 1,
-                                active_refs,
-                            )?;
-                        }
-                    }
-                }
-
-                // Pure map object (no fixed properties, explicit additionalProperties/patternProperties schema).
-                if fields.is_empty() && !path_segments.is_empty() {
-                    if let Some(val_spec) = additional_properties
-                        .clone()
-                        .or_else(|| pattern_properties.first().map(|(_, s)| Box::new(s.clone())))
-                    {
-                        return Ok(self.build_field(
-                            name,
-                            path,
-                            field_id,
-                            path_segments,
-                            custom_label_id,
-                            fallback_label,
-                            description,
-                            required,
-                            read_only,
-                            value_of_record,
-                            secret,
-                            default_value,
-                            standards_ref,
-                            FieldKind::Map {
-                                value_spec: val_spec,
-                                min_properties,
-                                max_properties,
-                                key_constraints: property_names,
-                            },
-                        ));
-                    }
-                }
-
-                // Also walk any non-required-only `oneOf`/`anyOf` sub-branches on an object so
-                // unsupported constructs inside them are never silently missed!
-                for kw in ["anyOf", "oneOf"] {
-                    if let Some(CValue::Arr(branches)) = obj.get(kw) {
-                        for (idx, br) in branches.iter().enumerate() {
-                            if !is_required_only_object_branch(br) && !matches!(br, CValue::Bool(_)) {
-                                let b_ptr = format!("{pointer}/{kw}/{idx}");
-                                let _ = self.compile_node(
-                                    br,
-                                    name,
-                                    path,
-                                    path_segments,
-                                    false,
-                                    &b_ptr,
-                                    depth + 1,
-                                    active_refs,
-                                )?;
-                            }
-                        }
-                    }
-                }
-                if let Some(CValue::Obj(dep_schemas)) = obj.get("dependentSchemas") {
-                    for (dk, ds) in dep_schemas {
-                        if !matches!(ds, CValue::Bool(_)) {
-                            let d_ptr = format!("{pointer}/dependentSchemas/{}", escape_json_pointer_token(dk));
-                            let _ = self.compile_node(
-                                ds,
-                                name,
-                                path,
-                                path_segments,
-                                false,
-                                &d_ptr,
-                                depth + 1,
-                                active_refs,
-                            )?;
-                        }
-                    }
-                }
-
-                FieldKind::Object {
-                    fields,
-                    required: req_set,
-                    dependent_required: dep_req,
-                    min_properties,
-                    max_properties,
-                    additional_properties,
-                    pattern_properties,
-                    property_names,
-                    any_of_required,
-                    one_of_required,
-                    conditional,
-                }
-            }
+            Some("string") => string_kind(&obj),
+            Some("array") => return Ok(Opened::Field(field, Shape::Array(obj))),
+            Some("object") => return Ok(Opened::Field(field, Shape::Object(obj))),
             None => FieldKind::JsonValue,
             Some(unknown_type) => {
-                self.record_unsupported(pointer, "type", format!("unsupported JSON Schema type {unknown_type:?}"))
+                let reason = format!("unsupported JSON Schema type {unknown_type:?}");
+                self.record_unsupported(pointer, "type", reason)
             }
         };
+        Ok(Opened::Field(field, Shape::Leaf))
+    }
 
-        Ok(self.build_field(
-            name,
-            path,
-            field_id,
-            path_segments,
-            custom_label_id,
-            fallback_label,
-            description,
-            required,
-            read_only,
-            value_of_record,
-            secret,
-            default_value,
-            standards_ref,
-            kind,
-        ))
+    fn number_kind(&self, obj: &SchemaMap) -> FieldKind {
+        let bounds = extract_numeric_bounds(obj);
+        let Some(qkind) = obj.get("x-quantity").and_then(CValue::as_str_opt) else {
+            return FieldKind::Number { bounds };
+        };
+        let si_unit = self.catalogue.canonical_si_unit(qkind).unwrap_or("").to_string();
+        let default_unit =
+            obj.get("x-unit").and_then(CValue::as_str_opt).map(String::from).unwrap_or_else(|| si_unit.clone());
+        let allowed_units = self.catalogue.accepted_units(qkind).into_iter().map(String::from).collect();
+        FieldKind::Quantity { quantity_kind: qkind.to_string(), default_unit, si_unit, allowed_units, bounds }
+    }
+
+    /// The target of a local `$ref`, or the kind of the field that stands in its place.
+    ///
+    /// A reference back to a schema that is being compiled has no end. Where it stands inside of a
+    /// value of that schema (a group in the list of a group), the inner value is entered as JSON and
+    /// the bus checks it. With no value in between, the schema says nothing and is unsupported.
+    fn follow_ref(
+        &mut self,
+        ref_val: &CValue,
+        pointer: &str,
+        level: usize,
+        refs: &ActiveRefs,
+    ) -> Result<(String, &'a CValue), Box<FieldKind>> {
+        let reason = match ref_val.as_str_opt() {
+            None => "$ref must be a string".to_string(),
+            Some(target) if !(target == "#" || target.starts_with("#/")) => {
+                format!("external $ref {target:?} is unsupported")
+            }
+            Some(target) => match (refs.get(target), resolve_json_pointer(self.root_schema, target)) {
+                (Some(&outer), _) if outer < level => return Err(Box::new(FieldKind::JsonValue)),
+                (Some(_), _) => format!("cyclic local $ref {target:?}"),
+                (None, Some(resolved)) => return Ok((target.to_string(), resolved)),
+                (None, None) => format!("unresolved local $ref {target:?}"),
+            },
+        };
+        Err(Box::new(self.record_unsupported(pointer, "$ref", reason)))
     }
 
     fn resolve_inline_schema(
         &mut self,
         schema: &CValue,
-        pointer: &str,
-        depth: usize,
-        active_refs: &mut BTreeSet<String>,
-    ) -> Result<Option<BTreeMap<String, CValue>>, Box<FieldKind>> {
-        if depth > MAX_SCHEMA_DEPTH {
+        site: Site<'_>,
+        refs: &mut ActiveRefs,
+    ) -> Result<Option<SchemaMap>, Box<FieldKind>> {
+        let pointer = site.pointer;
+        if site.depth > MAX_SCHEMA_DEPTH {
             return Err(Box::new(self.record_unsupported(pointer, "allOf", "schema nesting exceeded depth limit")));
         }
         match schema {
@@ -3478,36 +3119,12 @@ impl<'a> SchemaCompiler<'a> {
                     }
                 }
                 if let Some(ref_val) = map.get("$ref") {
-                    let Some(ref_str) = ref_val.as_str_opt() else {
-                        return Err(Box::new(self.record_unsupported(pointer, "$ref", "$ref must be a string")));
-                    };
-                    if !(ref_str == "#" || ref_str.starts_with("#/")) {
-                        return Err(Box::new(self.record_unsupported(
-                            pointer,
-                            "$ref",
-                            format!("external $ref {ref_str:?} is unsupported"),
-                        )));
-                    }
-                    if !active_refs.insert(ref_str.to_string()) {
-                        return Err(Box::new(self.record_unsupported(
-                            pointer,
-                            "$ref",
-                            format!("cyclic $ref {ref_str:?}"),
-                        )));
-                    }
-                    let res = match resolve_json_pointer(self.root_schema, ref_str) {
-                        Some(target) => {
-                            let merged = merge_ref_siblings(target, map);
-                            self.resolve_inline_schema(&merged, pointer, depth + 1, active_refs)
-                        }
-                        None => Err(Box::new(self.record_unsupported(
-                            pointer,
-                            "$ref",
-                            format!("unresolved $ref {ref_str:?}"),
-                        ))),
-                    };
-                    active_refs.remove(ref_str);
-                    res
+                    let (target, resolved) = self.follow_ref(ref_val, pointer, site.level, refs)?;
+                    let merged = merge_ref_siblings(resolved, map);
+                    refs.insert(target.clone(), site.level);
+                    let result = self.resolve_inline_schema(&merged, site.optional(pointer), refs);
+                    refs.remove(&target);
+                    result
                 } else if let Some(all_of_val) = map.get("allOf") {
                     let CValue::Arr(branches) = all_of_val else {
                         return Err(Box::new(self.record_unsupported(
@@ -3520,7 +3137,7 @@ impl<'a> SchemaCompiler<'a> {
                     merged.remove("allOf");
                     for (idx, branch) in branches.iter().enumerate() {
                         let b_ptr = format!("{pointer}/allOf/{idx}");
-                        if let Some(b_map) = self.resolve_inline_schema(branch, &b_ptr, depth + 1, active_refs)? {
+                        if let Some(b_map) = self.resolve_inline_schema(branch, site.optional(&b_ptr), refs)? {
                             merge_schema_objects(&mut merged, &b_map);
                         }
                     }
@@ -3621,72 +3238,35 @@ impl<'a> SchemaCompiler<'a> {
         }
         None
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn simple_field(
-        &self,
-        name: &str,
-        path: &str,
-        field_id: String,
-        path_segments: &[String],
-        label_id: MessageId,
-        fallback_label: String,
-        required: bool,
-        kind: FieldKind,
-    ) -> FormFieldSpec {
-        FormFieldSpec {
-            name: name.to_string(),
-            path: path.to_string(),
-            field_id,
-            path_segments: path_segments.to_vec(),
-            label_id,
-            fallback_label,
-            description: None,
-            required,
-            read_only: true,
-            value_of_record: false,
-            secret: false,
-            default_value: None,
-            standards_ref: None,
-            kind,
-        }
+fn string_kind(obj: &SchemaMap) -> FieldKind {
+    let x_ref = obj.get("x-ref").and_then(CValue::as_str_opt).and_then(EntityType::parse);
+    if x_ref.is_some() || obj.get("x-selector").and_then(CValue::as_str_opt) == Some("single") {
+        return FieldKind::EntityRef { target: x_ref };
     }
+    if obj.get("path_like") == Some(&CValue::Bool(true)) {
+        return FieldKind::FileHandle {
+            extensions: extract_string_array(obj.get("x-extensions")),
+            min_length: extract_u64(obj.get("minLength")),
+            max_length: extract_u64(obj.get("maxLength")),
+        };
+    }
+    // Per CORE.REG.DEF.SCHEMA REQ-006, strings default to untrusted unless explicitly `false`.
+    let untrusted = obj.get("x-untrusted") != Some(&CValue::Bool(false));
+    FieldKind::Text { untrusted, constraints: extract_string_constraints(obj) }
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_field(
-        &self,
-        name: &str,
-        path: &str,
-        field_id: String,
-        path_segments: &[String],
-        label_id: MessageId,
-        fallback_label: String,
-        description: Option<String>,
-        required: bool,
-        read_only: bool,
-        value_of_record: bool,
-        secret: bool,
-        default_value: Option<CValue>,
-        standards_ref: Option<String>,
-        kind: FieldKind,
-    ) -> FormFieldSpec {
-        FormFieldSpec {
-            name: name.to_string(),
-            path: path.to_string(),
-            field_id,
-            path_segments: path_segments.to_vec(),
-            label_id,
-            fallback_label,
-            description,
-            required,
-            read_only,
-            value_of_record,
-            secret,
-            default_value,
-            standards_ref,
-            kind,
-        }
-    }
+fn extract_conditional(obj: &SchemaMap) -> Option<Box<ConditionalConstraint>> {
+    let required_of = |kw: &str| match obj.get(kw) {
+        Some(CValue::Obj(o)) => extract_string_array(o.get("required")),
+        _ => Vec::new(),
+    };
+    Some(Box::new(ConditionalConstraint {
+        if_schema: obj.get("if")?.clone(),
+        then_required: required_of("then"),
+        else_required: required_of("else"),
+    }))
 }
 
 trait CValueExt {

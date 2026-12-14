@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-shell, fid-view-cmd, fid-shell-ci]
 built_pr: 749
-updated: 2026-12-08
+updated: 2026-12-14
 ---
 
 # VIZ.SHELL.PALETTE.FORMS: Schema-generated argument forms with units and exact decimals
@@ -48,12 +48,15 @@ Generate an argument form for any registry command from its parameter schema: nu
 - **AC-3** Given German UI and input `12,5`, then the payload holds `"12.5"`, identical to the English UI payload.
 - **AC-4** (error path) Given unit `deg` for a length parameter, then the form shows a unit-kind error and nothing is submitted.
 - **AC-5** Given the accessibility inspection, then each field ID is `<command id>/<path>` and its name equals the catalog label.
+- **AC-6** Given a schema whose type contains itself, then the form has no unsupported-construct placeholder and the inner value is a JSON field; given a schema 64 levels deep and a thread with a 1 MiB stack, then the form compiles and its deepest field reaches the payload.
 
 ## Design
 
 - **Registry command(s):** none.
 - **Data structures:** `FormModel` tree from schema; `FieldValue::Decimal { text, unit }`; `trait SelectionSource { fn current(&self) -> Vec<EntityRef>; }`.
 - **Algorithm:** walk schema; map keywords to widgets; validate locally (kind, enum, bounds as given in schema); normalise locale input via the I18N parse function supplied through THEME.L10N; submit via `ShellBus`.
+- **Nested types:** a schema may refer to itself. A value inside of a value of its own type (a compound datum in a compound datum) is one JSON field from the second level on, and the bus validates it; a reference that leads back to itself with no value in between is an unsupported construct.
+- **Depth:** at most 64 nested schemas, followed references included. The deepest one compiles and validates on a 1 MiB stack, the main thread's on Windows.
 - **Errors:** `UnitKindMismatch`, `UnsupportedConstruct` (CI), bus validation errors shown inline.
 - **Determinism:** D0 (payload from input).
 - **Performance budget:** form for a 50-field command under 5 ms.
