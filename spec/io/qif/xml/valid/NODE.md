@@ -17,7 +17,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # IO.QIF.XML.VALID: XSD validation with identity constraints and count checks
@@ -32,7 +32,7 @@ Validates a QIF-XML event stream against the pinned QIF 3.0 schema using the val
 - Streaming content-model validation from the FLAT tables (deterministic automata per complex type)
 - Facet checks for simple types and lists (lexical, no float conversion except range facets on doubles, done on the parsed value with exact comparison rules)
 - Identity constraints with the XPath subset XSD allows for selectors and fields
-- `n`/`count` versus actual child count
+- `n`/`count` against what the IR's count rule says they count
 - Violation list: first 100 (or all if fewer), each with line, column and rule ID
 
 **Out:**
@@ -43,7 +43,7 @@ Validates a QIF-XML event stream against the pinned QIF 3.0 schema using the val
 
 - **REQ-IO.QIF.XML.VALID-001** The validator shall check every element and attribute against the content model, attribute set and facets of its declared or `xsi:type` type, and report each violation with rule ID `xsd:<kind>`.
 - **REQ-IO.QIF.XML.VALID-002** The validator shall check every `key`, `keyref` and `unique` constraint of the pinned schema and report each violation with the constraint name.
-- **REQ-IO.QIF.XML.VALID-003** If an `n` or `count` attribute disagrees with the number of children it counts, then the validator shall report rule `qif:count` with both numbers.
+- **REQ-IO.QIF.XML.VALID-003** If an `n` or `count` attribute disagrees with what its count rule in the IR counts (children, values or bytes), then the validator shall report rule `qif:count` with both numbers.
 - **REQ-IO.QIF.XML.VALID-004** The result shall list the first 100 violations in document order, or all if fewer, each with line, column and rule, plus the total count.
 - **REQ-IO.QIF.XML.VALID-005** Memory use shall be bounded by document depth plus the identity-constraint tables, and identity tables shall be charged to the `IO.REG.LIMITS` allocation budget.
 - **REQ-IO.QIF.XML.VALID-006** Every valid document in the QIF P0-subset corpus shall validate with zero violations, and every file in the invalid corpus shall report at least its labelled violation.

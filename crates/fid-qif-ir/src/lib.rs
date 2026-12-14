@@ -325,18 +325,37 @@ pub struct ElementDef {
     pub source: IrPos,
 }
 
-/// Repeated child linked to a derived count attribute (`n` / `count`) (REQ-IO.QIF.GEN.FLAT-004).
+/// One sized element of [`CountTarget::Sizes`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CountedSize {
+    /// Element names from the owner down (one or two).
+    pub path: Vec<IrQName>,
+    /// The element's own count attribute that holds its size; `None` when its text is the list.
+    pub attribute: Option<IrQName>,
+    /// Entries per counted item.
+    pub per: u64,
+}
+
+/// What a derived count attribute (`n` / `count`) counts (REQ-IO.QIF.GEN.FLAT-004).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CountTarget {
     /// A single repeated element or elementRef particle.
     Element(IrQName),
     /// A single repeated `xs:choice` particle covering the listed child elements.
     Choice(Vec<IrQName>),
-    /// A single repeated `xs:sequence` particle covering the listed child elements.
-    Sequence(Vec<IrQName>),
+    /// The total number of child elements with any of the listed names. A name that heads a
+    /// substitution group stands for all members of the group ([`SchemaIr::substitution`]) too.
+    Children(Vec<IrQName>),
+    /// The type's own text, a list of `per` values for each counted item.
+    Text { per: u64 },
+    /// The type's own base64 text: one byte for each counted item, or as many as the named
+    /// attribute says.
+    Bytes { size_attribute: Option<IrQName> },
+    /// Every listed element that is present holds `per` entries for each counted item.
+    Sizes(Vec<CountedSize>),
 }
 
-/// Link from a derived count attribute (`n`, `count`) on `owner_type` to its repeated child.
+/// Link from a derived count attribute (`n`, `count`) on `owner_type` to what it counts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CountRule {
     pub owner_type: IrQName,
@@ -629,6 +648,16 @@ fn elemdef_to_value(e: &ElementDef) -> CValue {
     CValue::Obj(m)
 }
 
+fn counted_size_to_value(c: &CountedSize) -> CValue {
+    let mut m = BTreeMap::new();
+    if let Some(a) = &c.attribute {
+        m.insert("attribute".to_string(), qname_to_value(a));
+    }
+    m.insert("path".to_string(), CValue::Arr(c.path.iter().map(qname_to_value).collect()));
+    m.insert("per".to_string(), u64_val(c.per));
+    CValue::Obj(m)
+}
+
 fn count_rule_to_value(r: &CountRule) -> CValue {
     let mut m = BTreeMap::new();
     m.insert("attribute".to_string(), qname_to_value(&r.attribute));
@@ -644,9 +673,23 @@ fn count_rule_to_value(r: &CountRule) -> CValue {
             t.insert("kind".to_string(), s("choice"));
             t.insert("members".to_string(), CValue::Arr(qs.iter().map(qname_to_value).collect()));
         }
-        CountTarget::Sequence(qs) => {
-            t.insert("kind".to_string(), s("sequence"));
+        CountTarget::Children(qs) => {
+            t.insert("kind".to_string(), s("children"));
             t.insert("members".to_string(), CValue::Arr(qs.iter().map(qname_to_value).collect()));
+        }
+        CountTarget::Text { per } => {
+            t.insert("kind".to_string(), s("text"));
+            t.insert("per".to_string(), u64_val(*per));
+        }
+        CountTarget::Bytes { size_attribute } => {
+            t.insert("kind".to_string(), s("bytes"));
+            if let Some(a) = size_attribute {
+                t.insert("size_attribute".to_string(), qname_to_value(a));
+            }
+        }
+        CountTarget::Sizes(sizes) => {
+            t.insert("kind".to_string(), s("sizes"));
+            t.insert("sizes".to_string(), CValue::Arr(sizes.iter().map(counted_size_to_value).collect()));
         }
     }
     m.insert("target".to_string(), CValue::Obj(t));
@@ -1014,24 +1057,49 @@ fn elemdef_from_value(v: &CValue) -> Result<ElementDef, IrError> {
     })
 }
 
+fn qnames_from_value(v: &CValue) -> Result<Vec<IrQName>, IrError> {
+    let items = arr(v, "count_rule names")?;
+    if items.is_empty() {
+        return Err(IrError::new("count_rule names must not be empty"));
+    }
+    items.iter().map(qname_from_value).collect()
+}
+
+/// `per`, which is at least 1: a size is checked by dividing by it.
+fn per_from_value(m: &BTreeMap<String, CValue>) -> Result<u64, IrError> {
+    match parse_u64_str(req_str(m, "per")?, "count_rule.per")? {
+        0 => Err(IrError::new("count_rule.per must be at least 1")),
+        per => Ok(per),
+    }
+}
+
 fn count_rule_from_value(v: &CValue) -> Result<CountRule, IrError> {
     let m = obj(v, "count_rule")?;
     let tm = obj(req(m, "target")?, "count_rule.target")?;
     let target = match req_str(tm, "kind")? {
         "element" => CountTarget::Element(qname_from_value(req(tm, "element")?)?),
-        "choice" => {
-            let mut qs = Vec::new();
-            for item in arr(req(tm, "members")?, "count_rule.target.members")? {
-                qs.push(qname_from_value(item)?);
+        "choice" => CountTarget::Choice(qnames_from_value(req(tm, "members")?)?),
+        "children" => CountTarget::Children(qnames_from_value(req(tm, "members")?)?),
+        "text" => CountTarget::Text { per: per_from_value(tm)? },
+        "bytes" => CountTarget::Bytes { size_attribute: tm.get("size_attribute").map(qname_from_value).transpose()? },
+        "sizes" => {
+            let mut sizes = Vec::new();
+            for item in arr(req(tm, "sizes")?, "count_rule.target.sizes")? {
+                let sm = obj(item, "count_rule.target.sizes")?;
+                let path = qnames_from_value(req(sm, "path")?)?;
+                if path.len() > 2 {
+                    return Err(IrError::new("count_rule path has one or two names"));
+                }
+                sizes.push(CountedSize {
+                    path,
+                    attribute: sm.get("attribute").map(qname_from_value).transpose()?,
+                    per: per_from_value(sm)?,
+                });
             }
-            CountTarget::Choice(qs)
-        }
-        "sequence" => {
-            let mut qs = Vec::new();
-            for item in arr(req(tm, "members")?, "count_rule.target.members")? {
-                qs.push(qname_from_value(item)?);
+            if sizes.is_empty() {
+                return Err(IrError::new("count_rule sizes must not be empty"));
             }
-            CountTarget::Sequence(qs)
+            CountTarget::Sizes(sizes)
         }
         other => return Err(IrError::new(format!("unknown count target kind: {other}"))),
     };
