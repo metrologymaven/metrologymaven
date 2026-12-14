@@ -540,6 +540,23 @@ fn two_rings_do_not_lose_the_cylinder() {
     }
 }
 
+/// Rule 9: part of a ring and one to five points far from it. With the 64 mixed points alone, 18 of these
+/// 200 sets ended at a wrong cylinder.
+#[test]
+fn a_ring_and_a_few_far_points_keep_the_cylinder() {
+    for k in 0..200_u64 {
+        let s = &mut (77_000 + 1000 * k);
+        let n = 65 + (uniform(s) * 400.0) as usize;
+        let length = 0.01 * [1.0, 2.0, 4.0, 8.0][(k % 4) as usize];
+        let turn = [3.142, 1.571, 0.524][(k % 3) as usize];
+        let (mut xyz, frame) = scattered(s, n, false, turn, 0.0, 4e-6);
+        for p in xyz.chunks_exact_mut(3).take(1 + (k % 5) as usize) {
+            p.iter_mut().zip(frame.axis).for_each(|(c, a)| *c += a * length);
+        }
+        not_worse_than_from_truth(&xyz, frame, 2e-6, &k.to_string());
+    }
+}
+
 /// Rule 9: nine points on two rings (review of the search). With 16 directions the fit ended 1.7 mm off.
 #[test]
 fn nine_points_on_two_rings() {
@@ -621,7 +638,7 @@ fn the_search_leaves_a_good_fit_alone() {
 /// `sha256:41bbdb7b6bdb40b3cf9ab19f9f374908a93c01095036b76d2ba2a0f0efcbcba7`): of the 42 cases only
 /// `shortarc-3` has another result. It was flagged with an RMS of 295 micrometres. Now it has no flag and
 /// matches the Decimal reference with 69.
-const OUTPUT_PIN: &str = "sha256:6857055e6e7ce8666e027de969a5558acd584a8156bf46e428620edbd0e7f9e2";
+const OUTPUT_PIN: &str = "sha256:7f0eda1d4c0fc4e5ead7e4592c4779ec37b10b656ce885aaa20ed80ba08cf54f";
 
 #[test]
 fn ac3_output_bits_pinned() {

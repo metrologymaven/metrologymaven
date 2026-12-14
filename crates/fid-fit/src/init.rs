@@ -505,7 +505,7 @@ pub(crate) fn kasa(c: &Centred, d: V3) -> Result<Option<Kasa>, FitError> {
 }
 
 /// Fallible exact-capacity allocation helper (no aborts on OOM).
-fn alloc_vec<T>(n: usize) -> Result<Vec<T>, FitError> {
+pub(crate) fn alloc_vec<T>(n: usize) -> Result<Vec<T>, FitError> {
     let mut v = Vec::new();
     v.try_reserve_exact(n).map_err(|_| FitError::Num(NumError::Domain { op: OP, detail: "allocation_failed" }))?;
     Ok(v)

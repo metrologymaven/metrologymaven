@@ -85,7 +85,9 @@
 //!    with the algebraic circle of that direction. It uses all points, or of more than
 //!    [`SEARCH_POINTS`] one from each of that many equal parts of the list. The place within its part
 //!    is mixed from the number of the part, because an even step could take every point from one of two
-//!    rings. The cylinder with the lowest objective (ties to the earlier direction) is then compared on
+//!    rings. [`SEARCH_FAR`] points that lie far apart are added (the first of the list, then always the
+//!    farthest from those taken, ties to the earlier), so that a few points far from the others are not
+//!    missed. The cylinder with the lowest objective (ties to the earlier direction) is then compared on
 //!    all points. If its RMS is below the run's by more than the fraction [`SEARCH_MARGIN`] and
 //!    [`SEARCH_EXACT`] in scaled units, or the run was refused as `multi_start` or `implausible_fit`,
 //!    rules 3 to 8 are run again about its axis, and the second run is the result unless it is refused
@@ -137,8 +139,11 @@ pub const SUSPECT_RATIO: f64 = 0.3;
 /// Relative margin of the certificate: refuse when `rms >= (1 + CERT_MARGIN) bound_rms`.
 pub const CERT_MARGIN: f64 = 1e-9;
 
-/// Most points that the search of rule 9 solves with.
+/// The search of rule 9 solves with all points up to this many, and otherwise with a sample of as many.
 pub const SEARCH_POINTS: usize = 64;
+
+/// Points far apart that the search of rule 9 adds to its sample.
+pub const SEARCH_FAR: usize = 16;
 
 /// Relative decrease of the RMS below which a found cylinder is not better (rule 9).
 pub const SEARCH_MARGIN: f64 = 1e-9;
@@ -1735,7 +1740,7 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
         Err(FitError::MultiStartFailed { .. } | FitError::ImplausibleFit { .. }) => f64::INFINITY,
         Err(_) => return first,
     };
-    // Whatever goes wrong in the search, the first run stands.
+    // Whatever goes wrong from here on, the first run stands.
     let Ok(Some((found, of_found))) = search(&prep, radius) else { return first };
     if rms.is_finite() {
         let scaled = prep.c.map().forward_length(rms)?;
@@ -1743,8 +1748,10 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
             return first;
         }
     }
-    let start = crate::init::cylinder_start_on(&prep, seed, found.p, unit_direction(found.d)?, found.r)?;
-    match run_prepared(&prep, radius, None, &params.nlls, Some(&start)) {
+    let second = unit_direction(found.d)
+        .and_then(|axis| crate::init::cylinder_start_on(&prep, seed, found.p, axis, found.r))
+        .and_then(|start| run_prepared(&prep, radius, None, &params.nlls, Some(&start)));
+    match second {
         Ok(second) if f::total_cmp(second.result.stats.rms, rms)? == Ordering::Less => Ok(second),
         _ => first,
     }
@@ -1762,7 +1769,7 @@ fn search_directions() -> impl Iterator<Item = [f64; 3]> {
 fn sample(n: usize) -> impl Iterator<Item = usize> {
     let parts = n.min(SEARCH_POINTS);
     (0..parts).map(move |i| {
-        // `n` points need more than 24 n bytes, so the products do not overflow.
+        // At most 2^24 points (`MAX_POINTS`), so the products fit in 32 bits too.
         let (start, end) = (i * n / parts, (i + 1) * n / parts);
         let mixed = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -1771,11 +1778,41 @@ fn sample(n: usize) -> impl Iterator<Item = usize> {
     })
 }
 
+/// The places of the first point and of [`SEARCH_FAR`] - 1 others, each the farthest from those before it.
+/// They find the few points that a mixed sample can miss, such as those of a second ring with fewer points.
+fn far_apart(prep: &PreparedCylinder) -> Result<Vec<usize>, FitError> {
+    let points = || prep.qx.iter().zip(&prep.qy).zip(&prep.qz).map(|((x, y), z)| [*x, *y, *z]);
+    let mut nearest = crate::init::alloc_vec(prep.c.len())?;
+    nearest.resize(prep.c.len(), f64::INFINITY);
+    let mut places = Vec::with_capacity(SEARCH_FAR);
+    let mut last = points().next().map(|p| (0, p));
+    while let (Some((place, from)), true) = (last, places.len() < SEARCH_FAR) {
+        places.push(place);
+        last = None;
+        let mut most = 0.0;
+        for (i, (p, near)) in points().zip(&mut nearest).enumerate() {
+            let d = [p[0] - from[0], p[1] - from[1], p[2] - from[2]];
+            let d = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if d < *near {
+                *near = d;
+            }
+            if *near > most {
+                (most, last) = (*near, Some((i, p)));
+            }
+        }
+    }
+    Ok(places)
+}
+
 /// Rule 9: the best cylinder found from the principal axes and the search directions, and its RMS on all
 /// points (scaled). `None` if no solve converged.
 fn search(prep: &PreparedCylinder, radius: Option<f64>) -> Result<Option<(Outcome, f64)>, FitError> {
     let n = prep.c.len();
-    let pick = |all: &[f64]| sample(n).filter_map(|i| all.get(i).copied()).collect::<Vec<f64>>();
+    let mut places: Vec<usize> = sample(n).collect();
+    if n > SEARCH_POINTS {
+        places.extend(far_apart(prep)?);
+    }
+    let pick = |all: &[f64]| places.iter().filter_map(|i| all.get(*i).copied()).collect::<Vec<f64>>();
     let (x, y, z) = (pick(&prep.qx), pick(&prep.qy), pick(&prep.qz));
     let soa = Soa { x: &x, y: &y, z: &z };
     let fixed = match radius {
@@ -2014,6 +2051,31 @@ impl Fit for CylinderLs {
 mod tests {
     use fid_num::NumError;
     use fid_solv::nlls::{Diagnostics, SolverError, Stage};
+
+    /// Rule 9: the far group of one ring with a few points elsewhere is in the sample, and no point twice.
+    #[test]
+    fn points_far_apart_are_taken() {
+        let mut xyz = Vec::new();
+        for i in 0..500_u32 {
+            let a = f64::from(i) * 2.399_963;
+            xyz.extend([0.02 * a.cos(), 0.02 * a.sin(), if matches!(i, 101 | 333) { 0.1 } else { 1e-4 * a.sin() }]);
+        }
+        let pts = super::PointsView::new(&xyz, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&pts, &super::Thresholds::default()).unwrap();
+        let mut places = super::far_apart(&prep).unwrap();
+        assert_eq!((places.len(), places[0]), (super::SEARCH_FAR, 0));
+        assert!(places[1] == 101 || places[1] == 333, "{places:?}");
+        assert!(places.contains(&101) && places.contains(&333), "{places:?}");
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), super::SEARCH_FAR);
+        // Fewer different points than it asks for.
+        let same: Vec<f64> =
+            (0..70_u32).flat_map(|i| xyz[[0, 1, 2, 3, 4, 101, 333][i as usize % 7] * 3..][..3].to_vec()).collect();
+        let pts = super::PointsView::new(&same, None).unwrap();
+        let prep = crate::init::prepare_cylinder_cloud(&pts, &super::Thresholds::default()).unwrap();
+        assert_eq!(super::far_apart(&prep).unwrap().len(), 7);
+    }
 
     /// Rule 9: the search solves with all of at most 64 points, and with one from each of 64 parts of
     /// more, not all at even or at odd places; 49 directions, none of which is another one's opposite.

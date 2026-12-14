@@ -77,7 +77,7 @@ The evaluation, the command, its journal event and its replay are built. Open be
 
 ## Least squares with few points
 
-Until 2026-12-13 `KRN.LSQ.AXIS.CYL` often ended at a wrong cylinder with few points or with points on two rings, and did not notice. It now searches 52 directions, which its node measures. That is no proof either, so the check of REQ-006 stays. Before the search it marked 65 of 65 scattered sets that were millimetres off, and 43 of 44 wrong sets of 6 to 9 points on two rings. It takes about 0.2 s. A mark that is missing proves nothing, and more than 64 points are not checked.
+Until 2026-12-13 `KRN.LSQ.AXIS.CYL` often ended at a wrong cylinder with few points or with points on two rings, and did not notice. It now searches 52 directions, which its node measures. That is no proof either, so the check of REQ-006 stays. Of sets that the fit got millimetres wrong, it marked 65 of 65 scattered ones (before the search) and 43 of 44 of 6 to 9 points on two rings (with an earlier search of 16 directions). It takes about 0.2 s. A mark that is missing proves nothing, and more than 64 points are not checked.
 
 ## Build prompt
 

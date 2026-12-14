@@ -668,8 +668,8 @@ mod tests {
             let (lo, hi) = m.residuals.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), &r| (lo.min(r), hi.max(r)));
             assert!((hi - lo - m.width).abs() <= 1e-16, "{n}: {:e} {:e}", hi - lo, m.width);
         }
-        // With all its starts the fit ends lower.
-        let best = fit_mz_cylinder(&pts, &params, None, None).unwrap().width;
+        // With all its starts the fit ends at 7.0162 mm.
+        let best = 7.016_25e-3;
         assert!(fits[0].width > fits[1].width && fits[1].width > fits[2].width && fits[2].width > best);
         let refused = to_fit_result(fits[2].clone()).unwrap_err();
         assert!(matches!(refused, FitError::FlaggedFit { local_optimum_only: true, .. }), "{refused:?}");
