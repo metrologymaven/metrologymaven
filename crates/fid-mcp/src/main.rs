@@ -9,22 +9,25 @@
 
 #![deny(clippy::todo, clippy::unimplemented, clippy::unreachable)]
 
-use fid_mcp::profiles::{parse_server_args, ProfileIndex, ServerSelectionArgs, EXIT_USAGE, MAX_INDEX_BYTES};
+use fid_canon::{to_canonical_bytes, CValue};
+use fid_mcp::disclosure::manifest_command_values;
+use fid_mcp::profiles::{
+    parse_profile_bytes, parse_server_args, resolve_profiles, ProfileIndex, ServerSelectionArgs, CORE_PROFILE_TOML,
+    EXIT_USAGE, MAX_INDEX_BYTES,
+};
 use fid_mcp::session::{
     validate_agent_name, NoBusTransport, Session, SessionCatalog, SessionConfig, DEFAULT_AGENT_NAME,
 };
 use fid_surface::jobs::{InstantClock, SystemKeySource};
-use fid_surface::project;
+use fid_surface::{project, Projection};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::process::ExitCode;
 use std::time::Duration;
 
-/// Minimal canonical manifest embedded for standalone `fid-mcp` execution (`tools.*` R0 commands).
-const DEFAULT_EMBEDDED_MANIFEST: &str = r#"{"commands":[{"algorithms":[],"definition_digest":"sha256:f375634bc361e5d42f1f032e941c330d9a5e0937c9d01cf76638361860dd90dd","description":"Describe one MCP tool definition.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.describe_tool","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"Describe MCP tool","undo":"not_undoable","web":"available"},{"algorithms":[],"definition_digest":"sha256:d1863a6511be1dbcd648d935bea786f89d619d3a2902dcaec9453159161fc9bf","description":"Fetch a named metrology workflow guide.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.get_workflow","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"Get workflow","undo":"not_undoable","web":"available"},{"algorithms":[],"definition_digest":"sha256:3462a29140fe42b5fc701861685a4aac41554039a84b00f14cbf7d43b564bd90","description":"List command domains served by this profile.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.list_domains","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"List domains","undo":"not_undoable","web":"available"},{"algorithms":[],"definition_digest":"sha256:004a5fb82d7a376ed9f331a13880af8f0d6188a2ebc61212dfa15b7bcb188374","description":"Search served MCP tools by keyword or domain.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.search_tools","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"Search tools","undo":"not_undoable","web":"available"}],"format":1,"quantity_catalogue_digest":"sha256:abababababababababababababababababababababababababababababababab"}"#;
-
-/// Minimal default index embedded when no `--profiles-index` path is provided.
-const DEFAULT_EMBEDDED_INDEX: &str = r#"{"format":1,"manifest_digest":"sha256:5f52c7557c61152f680cdc04c5b159526563d37a020511f8bdf1cf2a8a734f80","profiles":[{"front_door":["tools.search_tools@1","tools.describe_tool@1","tools.list_domains@1","tools.get_workflow@1"],"name":"core","served":["tools.describe_tool@1","tools.get_workflow@1","tools.list_domains@1","tools.search_tools@1"],"title":"Metrology Maven Core"}],"surface":"mcp"}"#;
+/// Extra front-door placeholder commands retained alongside the 4 real `AUTO.MCP.DISC` definitions.
+const EXTRA_EMBEDDED_COMMANDS: &str = r#"[{"algorithms":[],"definition_digest":"sha256:d1863a6511be1dbcd648d935bea786f89d619d3a2902dcaec9453159161fc9bf","description":"Fetch a named metrology workflow guide.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.get_workflow","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"Get workflow","undo":"not_undoable","web":"available"},{"algorithms":[],"definition_digest":"sha256:3462a29140fe42b5fc701861685a4aac41554039a84b00f14cbf7d43b564bd90","description":"List command domains served by this profile.","determinism":"D0","effects":[],"exposure":["cli","mcp","python"],"fs_effect":"none","human_only":false,"id":"tools.list_domains","idempotency":"natural","lifecycle":{"state":"active"},"major":1,"mcp_projection":"exposed","params_schema":{"properties":{},"type":"object"},"preconditions":[],"result_schema":{"type":"object"},"side_effect":"R0","title":"List domains","undo":"not_undoable","web":"available"}]"#;
 
 /// Live poll interval for pumping active job updates while stdin is idle.
 const LIVE_POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -66,8 +69,42 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
     Ok(CliOptions { selection, agent_name })
 }
 
-fn load_index(path: Option<&str>) -> Result<ProfileIndex, String> {
-    let bytes = match path {
+fn build_embedded_bundle() -> Result<(Projection, SessionCatalog), String> {
+    let mut cmds = manifest_command_values();
+    let extras = fid_canon::parse(EXTRA_EMBEDDED_COMMANDS.as_bytes())
+        .map_err(|e| format!("embedded_manifest: invalid extras JSON ({})", e.code()))?;
+    if let CValue::Arr(extra_items) = extras {
+        cmds.extend(extra_items);
+    }
+    fn command_id_str(v: &CValue) -> &str {
+        match v {
+            CValue::Obj(o) => match o.get("id") {
+                Some(CValue::Str(s)) => s.as_str(),
+                _ => "",
+            },
+            _ => "",
+        }
+    }
+    cmds.sort_by(|a, b| command_id_str(a).as_bytes().cmp(command_id_str(b).as_bytes()));
+
+    let mut manifest = BTreeMap::new();
+    manifest.insert("commands".to_string(), CValue::Arr(cmds));
+    manifest.insert("format".to_string(), CValue::Num(1.0));
+    manifest.insert(
+        "quantity_catalogue_digest".to_string(),
+        CValue::Str("sha256:abababababababababababababababababababababababababababababababab".to_string()),
+    );
+    let manifest_val = CValue::Obj(manifest);
+    let bytes = to_canonical_bytes(&manifest_val)
+        .map_err(|e| format!("embedded_manifest: canonical encode failed ({})", e.code()))?;
+    let proj = project(&bytes).map_err(|e| format!("embedded_manifest: {e}"))?;
+    let catalog = SessionCatalog::from_projection_and_manifest(&proj, &manifest_val)
+        .map_err(|e| format!("embedded_catalog: {e}"))?;
+    Ok((proj, catalog))
+}
+
+fn load_index(path: Option<&str>, embedded_proj: &Projection) -> Result<ProfileIndex, String> {
+    match path {
         Some(p) => {
             let file = File::open(p).map_err(|e| format!("profile_parse: {p}: {e}"))?;
             let mut buf = Vec::new();
@@ -76,19 +113,13 @@ fn load_index(path: Option<&str>) -> Result<ProfileIndex, String> {
             if buf.len() > MAX_INDEX_BYTES {
                 return Err(format!("profile_parse: {p}: exceeds maximum index size of {MAX_INDEX_BYTES} bytes"));
             }
-            buf
+            ProfileIndex::from_canonical_bytes(&buf).map_err(|e| e.to_string())
         }
-        None => DEFAULT_EMBEDDED_INDEX.as_bytes().to_vec(),
-    };
-    ProfileIndex::from_canonical_bytes(&bytes).map_err(|e| e.to_string())
-}
-
-fn build_embedded_catalog() -> Result<SessionCatalog, String> {
-    let bytes = DEFAULT_EMBEDDED_MANIFEST.as_bytes();
-    let proj = project(bytes).map_err(|e| format!("embedded_manifest: {e}"))?;
-    let manifest_val =
-        fid_canon::parse(bytes).map_err(|e| format!("embedded_manifest: invalid JSON ({})", e.code()))?;
-    SessionCatalog::from_projection_and_manifest(&proj, &manifest_val).map_err(|e| format!("embedded_catalog: {e}"))
+        None => {
+            let spec = parse_profile_bytes("core.toml", CORE_PROFILE_TOML.as_bytes()).map_err(|e| e.to_string())?;
+            resolve_profiles(embedded_proj, &[spec]).map_err(|e| e.to_string())
+        }
+    }
 }
 
 fn run(args: &[String]) -> ExitCode {
@@ -100,7 +131,15 @@ fn run(args: &[String]) -> ExitCode {
         }
     };
 
-    let index = match load_index(opts.selection.profiles_index.as_deref()) {
+    let (embedded_proj, catalog) = match build_embedded_bundle() {
+        Ok(b) => b,
+        Err(msg) => {
+            let _ = writeln!(io::stderr(), "{msg}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let index = match load_index(opts.selection.profiles_index.as_deref(), &embedded_proj) {
         Ok(idx) => idx,
         Err(msg) => {
             let _ = writeln!(io::stderr(), "{msg}");
@@ -126,14 +165,6 @@ fn run(args: &[String]) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-
-    let catalog = match build_embedded_catalog() {
-        Ok(c) => c,
-        Err(msg) => {
-            let _ = writeln!(io::stderr(), "{msg}");
-            return ExitCode::FAILURE;
-        }
-    };
 
     let config = SessionConfig { agent_name: opts.agent_name, ..SessionConfig::default() };
     let mut session = match Session::new(
