@@ -287,7 +287,8 @@ fn ac3_no_text_is_a_formula() {
     ));
     assert_eq!(shown(&t.unwrap())[0], "'=A1 [mm]");
     // Nor does one pass for a number.
-    for canonical in ["=1+1", "+1", "", "-", "1.", ".5", "1e5", "1.2.3", "1,5", " 1", "--1", "\u{ff11}"] {
+    for canonical in ["=1+1", "+1", "", "-", "1.", ".5", "1e5", "1.2.3", "1,5", " 1", "--1", "011.0", "-00", "\u{ff11}"]
+    {
         let e = column(&[value(canonical, "mm", "", "")]).unwrap_err();
         assert!(e.to_string().contains("no decimal number"), "{canonical:?} {e}");
     }
