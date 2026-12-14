@@ -19,7 +19,7 @@ pub const MAX_PATH_BYTES: usize = 256;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetField {
     /// Where, for example `fcf/segments/0/tolerance`. The index after the last entry of a list
-    /// adds one.
+    /// adds one, so index 0 of a list that is not there starts it.
     pub path: String,
     /// The new value in the model's JSON form. `Null` removes the field or the list entry.
     pub value: CValue,
@@ -123,18 +123,22 @@ impl FieldPatch {
 
     /// Sets the fields in the JSON form of a characteristic, except `id`.
     pub(super) fn apply(&self, mut v: CValue) -> Result<CValue, CharError> {
+        let (root, defs) = schema();
         for f in self.0.iter().filter(|f| f.path != "id") {
             let names: Vec<&str> = f.path.split('/').collect();
-            set(&mut v, &names, &f.value).ok_or_else(|| CharError::FieldAbsent { path: f.path.clone() })?;
+            set(&mut v, (root, defs), &names, &f.value)
+                .ok_or_else(|| CharError::FieldAbsent { path: f.path.clone() })?;
         }
         Ok(v)
     }
 }
 
-/// Sets or removes one field; `None` when something on the way is not there. A list that loses its
-/// last entry is removed, because the model leaves out empty lists.
-fn set(v: &mut CValue, names: &[&str], value: &CValue) -> Option<()> {
+/// Sets or removes one field of `v`, which has the schema `node`; `None` when something on the way
+/// is not there. The model leaves out empty lists: a list that loses its last entry is removed, and
+/// the first entry of an absent list makes it.
+fn set(v: &mut CValue, (node, defs): (&CValue, &Defs), names: &[&str], value: &CValue) -> Option<()> {
     let (name, rest) = names.split_first()?;
+    let below = step(node, name, defs)?;
     match v {
         CValue::Obj(m) if rest.is_empty() => match value {
             CValue::Null => m.remove(*name).map(|_| ()),
@@ -144,8 +148,12 @@ fn set(v: &mut CValue, names: &[&str], value: &CValue) -> Option<()> {
             }
         },
         CValue::Obj(m) => {
+            let is_list = resolved(below, defs).is_some_and(|b| member(b, "items").is_some());
+            if is_list && rest.len() == 1 && *value != CValue::Null && !m.contains_key(*name) {
+                m.insert((*name).to_owned(), CValue::Arr(Vec::new()));
+            }
             let child = m.get_mut(*name)?;
-            set(child, rest, value)?;
+            set(child, (below, defs), rest, value)?;
             if matches!(child, CValue::Arr(items) if items.is_empty()) {
                 m.remove(*name);
             }
@@ -154,7 +162,7 @@ fn set(v: &mut CValue, names: &[&str], value: &CValue) -> Option<()> {
         CValue::Arr(items) => {
             let i = index(name)?;
             if !rest.is_empty() {
-                return set(items.get_mut(i)?, rest, value);
+                return set(items.get_mut(i)?, (below, defs), rest, value);
             }
             match value {
                 CValue::Null if i < items.len() => {

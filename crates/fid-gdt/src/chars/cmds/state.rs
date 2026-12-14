@@ -91,7 +91,7 @@ impl Done {
         ]
         .into();
         if let CharEvent::Create { plan, governing_spec, .. } = &self.event {
-            m.insert("governing_spec".to_owned(), opt_cvalue(governing_spec.as_ref()));
+            m.insert("governing_spec".to_owned(), opt_cvalue(governing_spec.as_deref()));
             m.insert("plan".to_owned(), text(plan.as_str()));
         }
         CValue::Obj(m)
@@ -115,12 +115,13 @@ fn bad(reason: &'static str) -> CharError {
 
 /// The ID every created characteristic has: the lowercase UUID of any spelling.
 fn char_id(text: &str) -> Result<CharId, CharError> {
-    let uuid = Qpid::parse(text).map_err(|_| bad("bad_char_id"))?.uuid();
-    CharId::parse(&uuid.to_string()).ok_or_else(|| bad("bad_char_id"))
+    let qpid = Qpid::parse(text).ok().filter(|q| q.as_str() == text).ok_or_else(|| bad("bad_char_id"))?;
+    CharId::parse(&qpid.uuid().to_string()).ok_or_else(|| bad("bad_char_id"))
 }
 
 impl GdtState {
-    /// No characteristics yet, with the governing specs and profiles of the project.
+    /// No characteristics yet, with the governing specs and profiles of the project. An ID that
+    /// already has a governing spec counts as taken.
     pub fn new(specs: SpecState, dprof: DprofState) -> GdtState {
         GdtState { specs, dprof, ..GdtState::default() }
     }
@@ -151,9 +152,9 @@ impl GdtState {
     /// with a new or imported identity and the governing spec its plan or tenant hands down.
     ///
     /// Checks, in this order: the plan ID (`bad_request`), the plan (`plan_not_found`), the
-    /// characteristic, the imported QPId, the identity (`id_collision`) and the governing spec.
-    /// So an identity is only drawn for a characteristic that is right. A dry run draws one too,
-    /// to show the result; the next call gets another.
+    /// characteristic, the governing spec, the size of the event, the imported QPId and the
+    /// identity (`id_collision`). So an identity is only drawn for a call that is right in
+    /// everything else. A dry run draws one too, to show the result; the next call gets another.
     pub fn create(
         &mut self,
         env: &mut CreateEnv<'_, '_>,
@@ -165,9 +166,7 @@ impl GdtState {
         if !env.plans.has_plan(&plan) {
             return Err(CharError::PlanNotFound);
         }
-        // Any ID will do to check the rest.
-        let trial = CharId::parse("new").ok_or_else(|| bad("bad_char_id"))?;
-        Characteristic::new(req.characteristic.clone().with_id(trial))?;
+        self.add(principal, plan.clone(), CharIdentity::placeholder(), req.characteristic.clone(), true)?;
         let imported = req.qpid.as_deref().map(Qpid::parse).transpose()?;
         let identity = env.ids.assign(imported)?;
         self.add(principal, plan, identity, req.characteristic, dry_run)
@@ -184,14 +183,14 @@ impl GdtState {
     ) -> Result<Done, CharError> {
         let branch = Branch::for_principal(principal);
         let id = identity.to_char_id().ok_or_else(|| bad("bad_char_id"))?;
-        if self.get(branch, &id).is_some() {
+        if self.get(branch, &id).is_some() || self.specs.governing_spec(branch, &id).is_some() {
             return Err(IdentError::Id(IdError::IdCollision(identity.uuid())).into());
         }
         let characteristic = Characteristic::new(input.with_id(id.clone()))?;
         // Everything that can fail is tried before the first change.
-        let spec = self.inherit(principal, &plan, &id, true)?;
+        let governing_spec = self.inherit(principal, &plan, &id, true)?.map(Box::new);
         let stored = Stored { plan: plan.clone(), identity: identity.clone(), characteristic: characteristic.clone() };
-        let event = CharEvent::Create { principal, plan: plan.clone(), identity, characteristic, governing_spec: spec };
+        let event = CharEvent::Create { principal, plan: plan.clone(), identity, characteristic, governing_spec };
         event.canonical_bytes()?;
         if !dry_run {
             self.inherit(principal, &plan, &id, false)?;
@@ -264,7 +263,8 @@ impl GdtState {
         let input = m.get("characteristic").ok_or_else(|| bad("missing_characteristic"))?;
         let qpid = match m.get("qpid") {
             None => None,
-            Some(CValue::Str(t)) => Some(t.clone()),
+            // White space around an ID is for the reader of an XML file to take off.
+            Some(CValue::Str(t)) if t.trim() == t => Some(t.clone()),
             Some(_) => return Err(bad("bad_qpid")),
         };
         let plan = text(m, "plan").ok_or_else(|| bad("bad_plan_id"))?.to_owned();

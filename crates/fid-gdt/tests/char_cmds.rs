@@ -11,7 +11,7 @@ use fid_gdt::chars::cmds::{
     EDIT_COMMAND,
 };
 use fid_gdt::chars::dprof::{Branch, CharId, KeyVocabulary};
-use fid_gdt::chars::model::{Characteristic, Wire};
+use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::qpid::{CounterRng, QpidAssigner};
 use fid_gdt::chars::spec::{load_project, PlanId};
 use fid_io_reg::Principal;
@@ -334,6 +334,12 @@ fn definitions_match_the_commands() {
         assert_eq!(format!("{}@{}", def.id, def.major), id);
         assert_eq!(def.side_effect, fid_registry::SideEffect::W2);
         assert!(!def.human_only);
+        let wire = def.to_value();
+        let wire = obj(&wire);
+        assert_eq!((st(&wire["undo"]), st(&wire["determinism"])), ("head_move", "D0"));
+        assert_eq!((st(&wire["idempotency"]), st(&wire["mcp_projection"])), ("none", "exposed"));
+        assert_eq!(arr(&wire["effects"]).iter().map(st).collect::<Vec<_>>(), [id]);
+        assert_eq!(arr(&wire["exposure"]).iter().map(st).collect::<Vec<_>>(), ["cli", "mcp"]);
         let params = Compiled::compile(&def.params_schema).unwrap();
         let result = Compiled::compile(&def.result_schema).unwrap();
         let mut refused = Vec::new();
@@ -405,25 +411,29 @@ fn a_characteristic_that_is_too_large_is_refused() {
     assert_eq!(run.state, before);
 }
 
-/// REQ-003: any part of any characteristic can be set. Every member of the model's fixtures is
-/// taken away and put back by its path.
+/// The paths to every member of `v` with their values, and whether putting a removed one back by
+/// its path gives the same: not for an entry with others after it.
+fn paths(v: &CValue, at: &str, out: &mut Vec<(String, CValue, bool)>) {
+    let mut child = |name: &str, v: &CValue, last: bool| {
+        let path = if at.is_empty() { name.to_owned() } else { format!("{at}/{name}") };
+        // A payload belongs to its owner and is set as a whole.
+        if name != "payload" {
+            paths(v, &path, out);
+        }
+        out.push((path, v.clone(), last));
+    };
+    match v {
+        CValue::Obj(m) => m.iter().for_each(|(k, v)| child(k, v, true)),
+        CValue::Arr(a) => a.iter().enumerate().for_each(|(i, v)| child(&i.to_string(), v, i + 1 == a.len())),
+        _ => {}
+    }
+}
+
+/// REQ-003: any part of any characteristic can be set. Every characteristic of the model's fixtures
+/// is created; each of its members is set to what it is, and if it can be left out, taken away and
+/// put back.
 #[test]
 fn every_member_can_be_set_by_its_path() {
-    fn paths(v: &CValue, at: &str, out: &mut Vec<(String, CValue)>) {
-        let mut child = |name: &str, v: &CValue| {
-            let path = if at.is_empty() { name.to_owned() } else { format!("{at}/{name}") };
-            // A payload belongs to its owner and is set as a whole.
-            if name != "payload" {
-                paths(v, &path, out);
-            }
-            out.push((path, v.clone()));
-        };
-        match v {
-            CValue::Obj(m) => m.iter().for_each(|(k, v)| child(k, v)),
-            CValue::Arr(a) => a.iter().enumerate().for_each(|(i, v)| child(&i.to_string(), v)),
-            _ => {}
-        }
-    }
     let CValue::Arr(all) = read("model/characteristics.json") else { panic!() };
     let frames = read("model/fcf_all_modifiers.json");
     let framed = arr(&frames).iter().map(|f| {
@@ -432,15 +442,131 @@ fn every_member_can_be_set_by_its_path() {
         let c = [("definition", empty), ("fcf", f.clone()), ("id", CValue::Str("f".into())), ("kind", kind)];
         CValue::Obj(c.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     });
-    let mut count = 0;
+    let mut run = Run::new();
+    let (mut set, mut put_back) = (0, 0);
     for c in all.iter().cloned().chain(framed) {
+        let mut input = obj(&c).clone();
+        input.remove("id");
+        let params = [("characteristic", CValue::Obj(input)), ("plan", CValue::Str("plan-2".into()))];
+        let params = CValue::Obj(params.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+        let made = run.call(CREATE_COMMAND, Principal::Human, &params, false).unwrap().characteristic().clone();
+        let mut edit = |path: &str, value: CValue| {
+            let patch = FieldPatch::new(vec![SetField { path: path.to_owned(), value }]).unwrap();
+            run.state
+                .edit(Principal::Human, made.parts().id.as_str(), &patch, false)
+                .map(|d| d.characteristic().clone())
+        };
         let mut all = Vec::new();
-        paths(&c, "", &mut all);
-        for (path, value) in all.into_iter().filter(|(p, _)| p != "id") {
-            FieldPatch::new(vec![SetField { path: path.clone(), value }]).unwrap_or_else(|e| panic!("{path}: {e}"));
-            count += 1;
+        paths(&made.to_value(), "", &mut all);
+        for (path, value, last) in all {
+            assert_eq!(edit(&path, value.clone()).as_ref(), Ok(&made), "{path}");
+            set += 1;
+            if path != "id" && last && edit(&path, CValue::Null).is_ok() {
+                assert_eq!(edit(&path, value).as_ref(), Ok(&made), "{path} put back");
+                put_back += 1;
+            }
+            // Where an entry from the middle was taken away, nothing changed; see `last`.
         }
-        assert!(Characteristic::from_value(&c).is_ok());
+        assert_eq!(run.state.get(Branch::Working, &made.parts().id).unwrap().characteristic(), &made);
     }
-    assert!(count > 3000, "{count}");
+    assert!(set > 4000 && put_back > 400, "{set} {put_back}");
+}
+
+/// The borders of what an edit takes.
+#[test]
+fn the_limits_of_an_edit() {
+    let mut run = Run::new();
+    let id = run.step(&named(&run, "position_mmc")).unwrap().characteristic().parts().id.clone();
+    let attr = |i: usize| {
+        let text = |t: String| CValue::Str(t);
+        let entry = [("name".to_owned(), text(format!("n{i}"))), ("value".to_owned(), text("v".into()))];
+        SetField { path: format!("ext_attrs/{i}"), value: CValue::Obj(entry.into()) }
+    };
+    // 64 fields, the first of which starts the list.
+    let patch = FieldPatch::new((0..64).map(attr).collect()).unwrap();
+    let done = run.state.edit(Principal::Human, id.as_str(), &patch, false).unwrap();
+    assert_eq!(done.characteristic().parts().ext_attrs.len(), 64);
+    assert_eq!(FieldPatch::new((0..65).map(attr).collect()).unwrap_err().to_string(), "bad_request: too_many_fields");
+    // The same path again, not next to the first.
+    let twice = [0, 1, 2, 0].map(attr).to_vec();
+    assert_eq!(FieldPatch::new(twice).unwrap_err().to_string(), "bad_request: repeated_path");
+    // The longest path is looked up; a longer one is not.
+    let at = |n: usize| FieldPatch::new(vec![SetField { path: "x".repeat(n), value: CValue::Null }]).unwrap_err();
+    assert_eq!((at(256).code(), at(257).to_string()), ("unknown_field", "bad_request: path_too_long".to_owned()));
+    // Control characters of a path do not reach the message.
+    let odd = FieldPatch::new(vec![SetField { path: "a\n\u{1b}[2J".into(), value: CValue::Null }]).unwrap_err();
+    assert_eq!(odd.to_string(), "unknown_field: a\\n\\u{1b}[2J");
+    // Nothing to remove after the last entry.
+    let past = FieldPatch::new(vec![SetField { path: "ext_attrs/64".into(), value: CValue::Null }]).unwrap();
+    let e = run.state.edit(Principal::Human, id.as_str(), &past, false).unwrap_err();
+    assert_eq!(e.code(), "field_absent");
+}
+
+/// What an agent does is seen on its branch only and is never in the way of a human.
+#[test]
+fn the_branches_are_apart() {
+    let mut run = Run::new();
+    let step = named(&run, "imported_qpid");
+    let params = &step["params"];
+    let made = run.call(CREATE_COMMAND, Principal::Agent, params, false).unwrap().characteristic().clone();
+    let id = made.parts().id.clone();
+    assert!(run.state.get(Branch::Working, &id).is_none());
+    run.call(CREATE_COMMAND, Principal::Human, params, false).unwrap();
+    let rename = vec![SetField { path: "definition/name".into(), value: CValue::Str("by agent".into()) }];
+    let patch = FieldPatch::new(rename).unwrap();
+    let edited = run.state.edit(Principal::Agent, id.as_str(), &patch, false).unwrap();
+    let on = |b: Branch| run.state.characteristics(b).map(|(_, s)| s.characteristic().clone()).collect::<Vec<_>>();
+    assert_eq!(on(Branch::Agent), [edited.characteristic().clone()]);
+    assert_eq!(on(Branch::Working), [made]);
+}
+
+/// No identity is drawn for a call that is wrong in anything else.
+#[test]
+fn a_refused_create_draws_no_identity() {
+    let mut run = Run::new();
+    let good = named(&run, "position_mmc");
+    run.step(&good).unwrap();
+    let drawn = run.rng.counter();
+    run.plans.insert(PlanId::parse("PLAN-1").unwrap());
+    let mut params = obj(&good["params"]).clone();
+    params.insert("plan".into(), CValue::Str("PLAN-1".into()));
+    let e = run.call(CREATE_COMMAND, Principal::Human, &CValue::Obj(params.clone()), false).unwrap_err();
+    assert_eq!(e.to_string(), "bad_request{plan_case_conflict}");
+    // White space around an ID, which the schema refuses too.
+    params.insert("plan".into(), CValue::Str("plan-1".into()));
+    params.insert("qpid".into(), CValue::Str(" 4F2A9C3E-1B7D-4E8A-9C21-7D3B5E6F8A10".into()));
+    let e = run.call(CREATE_COMMAND, Principal::Human, &CValue::Obj(params), false).unwrap_err();
+    assert_eq!(e.to_string(), "bad_request: bad_qpid");
+    assert_eq!(run.rng.counter(), drawn);
+}
+
+/// A journal has no separate inheritance event: the create holds what it handed down. And an ID
+/// with a governing spec but no characteristic is taken.
+#[test]
+fn a_governing_spec_without_a_characteristic() {
+    let mut run = Run::new();
+    let id = "4f2a9c3e-1b7d-4e8a-9c21-7d3b5e6f8a10";
+    let made = run.state.specs.create_characteristic(&mut run.state.dprof, Principal::Human, "plan-1", id, false);
+    let event = made.unwrap().event().unwrap().canonical_bytes().unwrap();
+    assert_eq!(run.replay(&[event]), (ReplayOutcome::Divergent, 1));
+    let e = run.step(&named(&run, "imported_qpid")).unwrap_err();
+    assert_eq!(e.code(), "id_collision");
+}
+
+/// An assigned identity is a UUIDv7, so one of version 4 can only be an imported one.
+#[test]
+fn an_imported_identity_does_not_pass_as_assigned() {
+    let mut run = Run::new();
+    let e = run.step(&named(&run, "imported_qpid")).unwrap();
+    let recorded = |source: &str| {
+        let mut m = obj(&e.event().unwrap().to_value()).clone();
+        let text = CValue::Str("4f2a9c3e-1b7d-4e8a-9c21-7d3b5e6f8a10".into());
+        m.insert(
+            "qpid".into(),
+            CValue::Obj([("source".into(), CValue::Str(source.into())), ("text".into(), text)].into()),
+        );
+        CharEvent::from_canonical_bytes(&to_canonical_bytes(&CValue::Obj(m)).unwrap())
+    };
+    assert!(recorded("imported").is_ok());
+    assert_eq!(recorded("assigned").unwrap_err().to_string(), "event_invalid: bad_qpid");
 }
