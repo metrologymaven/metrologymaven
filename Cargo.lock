@@ -1591,6 +1591,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-geo-frame",
  "fid-gps",
  "fid-io-reg",
  "fid-kdec",
@@ -2282,6 +2283,7 @@ name = "fid-qif-gen"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-gdt",
  "fid-io-reg",
  "fid-qif-ir",
  "fid-types",

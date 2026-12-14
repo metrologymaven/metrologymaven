@@ -7,10 +7,12 @@
 //! `gdt.get_result@1`, and [`qpid`] (`GDT.CHAR.IDENT`), the stable identity of each
 //! characteristic (imported QPId or assigned UUIDv7, edit check, `fx:qpid` mapping), and
 //! [`interp`] (`GDT.CHAR.INTERP`), the interpretation block and provisional label of every
-//! record (D-045).
+//! record (D-045), and [`model`] (`GDT.CHAR.MODEL.TYPES`), the characteristic and feature control
+//! frame types after the QIF 3.0 schema.
 
 pub mod dprof;
 pub mod interp;
+pub mod model;
 pub mod qpid;
 pub mod record;
 pub mod spec;
