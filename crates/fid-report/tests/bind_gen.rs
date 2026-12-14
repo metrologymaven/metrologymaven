@@ -360,6 +360,32 @@ fn ac1_ac2_ac3_ac5_ac7_bracket_3stage_generate_locale_save_golden_and_replay() {
         }
     }
 
+    // In SI units, every length is in metres with the same last digit.
+    let (r_si, _) = {
+        let mut env = GenerateCmdEnv {
+            backend: &backend,
+            builtins: &builtins,
+            kinds: &kinds,
+            resolvers: &resolvers,
+            model: &model,
+            journal: &journal,
+            catalog: &catalog,
+            default_decimals: DefaultDecimals::initial(),
+            kernel_version: String::new(),
+            metadata: &metadata,
+            query_provider: None,
+            field_sources: Vec::new(),
+            custom_locales: BTreeMap::new(),
+            scratch: &mut scratch,
+        };
+        let args = ["--template", MULTISTAGE_TABLE_NAME, "--head", &head_str, "--units", "si", "--json"];
+        invoke_generate_cli(&args, &mut env).unwrap()
+    };
+    let si_rows = arr(get(&r_si.pages[0].blocks[2].payload, "rows"));
+    let nominal = get(&si_rows[0], "nominal");
+    assert_eq!((st(nominal, "canonical"), st(nominal, "unit")), ("0.011000", "m"));
+    assert_eq!(si_rows.len(), 50);
+
     // AC-3: Save resolved report via `fid report save-report --report <r> --resolved <digest> --json`.
     let rep_str = report_id.uuid().to_string();
     let dig_str = r1.digest.as_str().to_string();

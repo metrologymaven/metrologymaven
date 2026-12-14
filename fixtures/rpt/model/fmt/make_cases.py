@@ -39,7 +39,7 @@ FACTOR = {"m": Fraction(1), "mm": Fraction(1000), "um": Fraction(10**6), "in": F
           "1": Fraction(1), "rad": Fraction(1)}
 FORMATTER = {"length": "fmt.length@1", "angle": "fmt.angle@1", "scalar": "fmt.scalar@1"}
 # report.default_decimals initial values (REQ-RPT.MODEL.FMT-009).
-DEFAULT_DECIMALS = {"mm": 3, "um": 1, "in": 4, "deg": 4, "rad": 6, "1": 4}
+DEFAULT_DECIMALS = {"m": 6, "dms": 1, "mm": 3, "um": 1, "in": 4, "deg": 4, "rad": 6, "1": 4}
 
 
 def machin_pi(digits: int) -> Fraction:
