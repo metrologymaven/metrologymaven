@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid report carry-drawing-balloon]
 mcp: [report_carry_drawing_balloon]
 journal: [report.carry_drawing_balloon@1]
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # RPT.BALLOON.SHEET.CARRY: Carry balloons forward to a new drawing revision
@@ -90,7 +90,7 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 
 - `RPT.BALLOON.REG` depends on the whole `RPT.BALLOON.SHEET`; depending on `RPT.BALLOON.SHEET.IMPORT` only would let this leaf use the register directly instead of the injected sink.
 - No balloon command has a handler in `fid-compose` yet: the four `RPT.BALLOON.SHEET` commands are registered, and calling one answers `handler not wired`.
-- `RPT.BALLOON.REG`: the events of `report.add_balloon@1` and `report.move_balloon@1` do not hold the sheet size, and the register's replay uses the last one. If the size of a raster sheet is later stated smaller than the position of a balloon, the replay of an honest journal is `DIVERGENT`. A carry does not have this problem.
+- `RPT.BALLOON.REG`: the events of `report.add_balloon@1` and `report.move_balloon@1` do not hold the sheet size, and the register's replay uses the last one. If the size of a raster sheet is later stated smaller than the position of a balloon, the replay of an honest journal is `DIVERGENT`. Since `RPT.BALLOON.SHEET.IMPORT` REQ-009 that needs a balloon that was removed or moved to another sheet first, or a journal from before that rule. A carry does not have this problem.
 - `default_map`, and pairs of `sheet_map` whose source sheet has no balloons, are in the event for the record only; neither digest covers them. Their integrity rests on the hash chain of the project journal.
 
 ## Children

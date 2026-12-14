@@ -16,6 +16,8 @@ pub enum SheetError {
     NotFound(&'static str),
     /// `report.size_invalid`: invalid physical width or DPI, or target sheet is not a raster sheet.
     SizeInvalid(&'static str),
+    /// `report.sheet_has_balloons`: another size for a sheet that has balloons (`REQ-009`, `AC-7`).
+    SheetHasBalloons { balloons: usize },
     /// Approved import-root resolution or I/O failure (`REQ-006`, `AC-4`, e.g. `raw_path_forbidden`).
     File(&'static str),
     /// Invalid command parameters or malformed stored event/record.
@@ -33,6 +35,7 @@ impl SheetError {
             SheetError::TextInvalid(_) => "report.text_invalid",
             SheetError::NotFound(_) => "report.not_found",
             SheetError::SizeInvalid(_) => "report.size_invalid",
+            SheetError::SheetHasBalloons { .. } => "report.sheet_has_balloons",
             SheetError::File(code) => code,
             SheetError::BadParams(_) => "report.bad_params",
             SheetError::Store(_) => "report.store_invalid",
@@ -65,6 +68,10 @@ impl fmt::Display for SheetError {
             SheetError::TextInvalid(reason) => write!(f, "report.text_invalid: {reason}"),
             SheetError::NotFound(what) => write!(f, "report.not_found: {what}"),
             SheetError::SizeInvalid(reason) => write!(f, "report.size_invalid: {reason}"),
+            SheetError::SheetHasBalloons { balloons } => write!(
+                f,
+                "report.sheet_has_balloons: the sheet has {balloons} balloons, which would point at other places"
+            ),
             SheetError::File(code) => write!(f, "{code}"),
             SheetError::BadParams(reason) => write!(f, "report.bad_params: {reason}"),
             SheetError::Store(detail) => write!(f, "report.store_invalid: {detail}"),
