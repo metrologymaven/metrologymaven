@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: 811
 satisfies: [REQ-RPT.BALLOON.AUTO-002]
 covers: []
 depends_on: [RPT.BALLOON.AUTO.TEXT, GDT.CHAR.MODEL.TYPES, KRN.NUM.KDEC]
@@ -17,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-22
+updated: 2026-12-14
 ---
 
 # RPT.BALLOON.AUTO.PARSE: Deterministic dimension and GD&T callout parser
@@ -29,12 +31,13 @@ Groups nearby PDF text runs (`TextRun`) into spatial callout clusters and determ
 ## Scope
 
 **In:**
-- Pure, zero-I/O spatial clustering of `TextRun`s into multi-line callouts and compartmentalised feature control frames (handling stacked `+0.018 / -0.000` tolerances and CAD symbol-font codepoints mapped cleanly to semantic GD&T symbol kinds)
+- Pure, zero-I/O grouping of `TextRun`s into lines: pieces of one word, what stands next to each other, deviations or limits on top of each other, the compartments of a drawn frame, and the second and third line of a hole callout
 - Deterministic grammar parser for:
-  - Linear, diameter (`Ø`), spherical diameter (`SØ`), radius (`R`, `SR`), angle (`°`), chamfer (`C` / `×45°`), and repeat counts (`4X`)
-  - Symmetric (`±0.015`), bilateral (`+0.018 / -0.000`), and limit (`11.985 - 12.015`) tolerances
+  - Linear, diameter (`Ø`), spherical diameter (`SØ`), radius (`R`, `SR`), angle (`°`), chamfer (`C` / `×45°`), square (`□`), depth (`↧`), and repeat counts (`4X`)
+  - Symmetric (`±0.015`), bilateral (`+0.018 / -0.000`), and limit (`11.985 - 12.015`) tolerances, `MAX` / `MIN` and fits (`H7`)
   - Basic dimensions (`[25.00]`) and reference dimensions (`(10.0)`)
   - Feature control frames (`⌖`, `⏥`, `○`, `⌭`, `⟂`, `∥`, `∠`, `⌓`, `⌒`, `↗`, `⌰`, `◎`, `⌯`, material modifiers `Ⓜ`/`Ⓛ`, primary/secondary/tertiary datum labels `A|B|C`)
+  - Threads and surface texture: recognised, not taken apart
 - Title-block unit and default-tolerance-block detection (hinted as untrusted metadata requiring human confirmation)
 - Exact authored decimal preservation (`KRN.NUM.KDEC` string validation, never `f64` round-trip)
 - Qualitative confidence word (`high`, `medium`, `low`) with structured reason codes
@@ -46,40 +49,55 @@ Groups nearby PDF text runs (`TextRun`) into spatial callout clusters and determ
 
 ## Requirements
 
-- **REQ-RPT.BALLOON.AUTO.PARSE-001** The parser shall deterministically cluster spatially adjacent text runs and parse linear, diameter, radius, angle, tolerance (±, bilateral, limit) and GD&T feature control frame callouts into typed `ParsedCallout` records carrying exact authored decimal strings.
+- **REQ-RPT.BALLOON.AUTO.PARSE-001** The parser shall deterministically group adjacent text runs and parse linear, diameter, radius, angle, tolerance (±, bilateral, limit) and GD&T feature control frame callouts into typed `ParsedCallout` records carrying exact authored decimal strings.
 - **REQ-RPT.BALLOON.AUTO.PARSE-002** Every `ParsedCallout` shall retain the merged integer 0.01 mm `SheetRect`, the constituent `TextRun` IDs, the raw `UntrustedText` source string and a qualitative confidence word (`high`, `medium`, `low`) with reasons.
 - **REQ-RPT.BALLOON.AUTO.PARSE-003** Authored numeric strings (e.g., `"12.000"`, `"+0.018"`, `"0.000"`) shall be preserved verbatim with their trailing zeros and never converted through binary floating point during parsing.
 - **REQ-RPT.BALLOON.AUTO.PARSE-004** Title-block or general-note text that is not a valid requirement callout shall be excluded from characteristic candidates (or tagged `note_only`) rather than misparsed as a dimension.
+- **REQ-RPT.BALLOON.AUTO.PARSE-006** If a part of a callout is missing, cannot be read or can be read in two ways, then the parser shall leave the value empty or give the callout the confidence `low`, with a reason code.
 - **REQ-RPT.BALLOON.AUTO.PARSE-005** Given identical `DrawingTextMap` input, the parser shall produce byte-identical output across platforms (D0).
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/rpt/balloon/auto/callouts_corpus.json` (100 synthetic engineering callouts covering all supported dimension, tolerance and GD&T FCF forms), when parsed, then precision and recall on exact authored nominal/upper/lower/type fields are at least 95 % and every decimal string preserves exact trailing zeros.
-- **AC-2** Given stacked bilateral tolerance runs (`"12.000"`, `"+0.018"`, `"-0.000"` at adjacent sheet coordinates), then they merge into one `ParsedCallout` with nominal `"12.000"`, upper `"+0.018"`, lower `"-0.000"` and a single union `SheetRect`.
-- **AC-3** Given an ambiguous or partially occluded callout, then it emits `confidence: low` with a typed reason code (e.g., `missing_unit`, `ambiguous_tolerance`) and never fabricates a tolerance.
-- **AC-4** Given title-block metadata (`"DRAWN BY"`, `"SCALE 1:1"`, `"REV C"`), then none is emitted as a characteristic candidate.
+Every case of `fixtures/rpt/balloon/auto/callouts_corpus.json` states its texts, their places and the complete expected result. The meaning of each text is written down by hand, from the drawing standards and not from the parser.
+
+- **AC-1** Given the corpus (over 100 callouts of all supported forms, 18 unclear ones, 60 notes and 40 layouts), when parsed, then every case gives exactly its expected result, and every decimal string keeps its trailing zeros.
+- **AC-2** Given stacked deviations (`"12.000"`, `"+0.018"`, `"-0.000"` at adjacent places, in each of the four text directions), then they merge into one `ParsedCallout` with nominal `"12.000"`, upper `"+0.018"`, lower `"-0.000"` and a single union `SheetRect`.
+- **AC-3** Given an ambiguous or partly hidden callout, then it is `low` with a reason code (e.g., `missing_unit`, `ambiguous_tolerance`) or a note, and no number is in the result that is not in the text. This also holds when any one character of any corpus text is left out, doubled or replaced.
+- **AC-4** Given title-block texts (`"DRAWN BY"`, `"SCALE 1:1"`, `"REV C"`, dates, weights, materials), then none is emitted as a characteristic candidate.
+- **AC-5** Given any runs and boxes, then every run is in exactly one line of the result, and the result does not depend on the order of the boxes.
+- **AC-6** Given `fixtures/rpt/balloon/auto/vector_bracket.pdf`, when its extracted text is parsed, then its 15 callouts are found, each on its own and as drawn.
 
 ## Design
 
 - **Registry command(s):** none (pure library called by `RPT.BALLOON.AUTO.PROPOSE`).
-- **Data structures:** `ParsedCallout { kind, repeat_count: u32, nominal: Option<DecimalString>, upper: Option<DecimalString>, lower: Option<DecimalString>, unit_hint: Option<Unit>, datum_refs: Vec<UntrustedText>, modifiers: Vec<Modifier>, raw_text: UntrustedText, bbox: SheetRect, confidence: ConfidenceWord, reasons: Vec<ReasonCode> }`.
-- **Algorithm:** deterministic spatial union-find over `SheetRect`s within font-height-scaled proximity thresholds; rule-based symbol normalisation (Unicode + common CAD vector-font glyphs); recursive-descent callout grammar over tokens; deterministic sort by reading order (zone / top-to-bottom, left-to-right).
-- **Errors:** typed parse diagnostics attached per candidate; never panics on arbitrary Unicode/malformed strings.
-- **Determinism:** D0 (pure integer geometry and string grammar, `BTreeMap` only).
-- **Performance budget:** 500 text runs clustered and parsed in < 10 ms [unverified].
+- **Function:** `parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> ParsedSheet { callouts, notes, stated_unit }`. `given` is the unit the caller knows the drawing to have.
+- **Callout:** `ParsedCallout { requirement, count, unit: (Unit, UnitSource)?, confidence, reasons, raw_text, bbox, run_ids }`. `requirement` is a `Dimension { form, toleranced, nominal, upper, lower, fit, chamfer_angle }`, a `Frame { symbol, tolerance, zone, modifiers, datums }` with `symbol` in the kinds of `GDT.CHAR.MODEL.TYPES`, or `Other` (thread, surface texture), which only says what it is. Numbers are decimal texts as written. Two things are made uniform: a digit 0 before a leading point, and a point for a decimal comma. `±0.1` gives `+0.1` and `-0.1`. One line can hold several requirements (`Ø6.6 THRU ⌴ Ø11 ↧ 6.8`); they share text, place and count.
+- **Notes:** every line that gives no callout is a `DrawingNote` with the tag `note_only`, `units` or `general_tolerance`. So no text is dropped, and the caller can show what was not used. The general tolerances are not read: a person has to.
+- **Units:** a unit written in the callout wins, then `given`, then the one that a note on the sheet states. The last is marked `sheet` and needs a person's confirmation. Without any the callout is `missing_unit`; if the sheet states another unit than the one used, it is `unit_conflict`.
+- **Lines (`layout`):** each run is turned so that it reads from left to right; runs at other angles than quarter turns stay alone. Then, with limits in parts of the letter height: (1) runs that touch become words; (2) two signed deviations, or two numbers on top of each other, become one part; (3) parts on one level become a line, within 1.2 letter heights or, across compartments of one drawn frame, 5; (4) a line that begins with `⌴`, `⌵` or `↧` goes on with the line above it. Two numbers on top of each other are limits only if they have the same number of decimals and differ by at most 10 %, and a third one above or below rules it out. So rows of a table do not become tolerances.
+- **Boxes:** a drawn box that fits a dimension tightly makes it basic, with the reason `drawn_box`, because the cell of a table looks the same. Cells give the compartments of a frame.
+- **Grammar:** a hand-written reader over tokens. A line has to be one of the known forms from its first character on, or it is a note. Text left over after a requirement makes it `low`. A digit that touches an unknown character is not read as a number, because it may be part of a longer one.
+- **Confidence:** the worst of the reasons; `high` if there is none or only `stacked_tolerance`. `missing_tolerance` is `medium`: the general tolerance applies, and the parser does not know it. There is no score.
+- **Symbols:** Unicode, and the `%%c`, `%%d` and `%%p` codes. A bare `M` or `L` in a frame counts as the modifier only in parentheses or where bars or cells show that it is not a datum.
+- **Errors:** none of its own. Reasons are attached to each callout. Never panics on any text or coordinates.
+- **Determinism:** D0 (integers and strings, ordered maps only).
+- **Performance budget:** 500 text runs parsed in < 10 ms [not measured in a release build; 16 ms in a debug build on the development machine]. At most 128 neighbours and 512 boxes are looked at for each text, so 50 000 runs, the most that extraction gives, take seconds in a debug build, also when all lie in one place.
 - **Crate:** `fid-report` (module `balloon::auto_parse`).
 
 ## Test fixtures
 
-`fixtures/rpt/balloon/auto/callouts_corpus.json`: 100 project-authored synthetic callouts and title-block distractors (CC-BY-4.0).
+`fixtures/rpt/balloon/auto/callouts_corpus.json`, written by `make_corpus.py` next to it (CC-BY-4.0); `vector_bracket.pdf` of `RPT.BALLOON.AUTO.TEXT`.
 
 ## Build prompt
 
-> In crate `fid-report`, add pure module `balloon::auto_parse`: cluster spatially adjacent `TextRun`s (integer 0.01 mm `SheetRect` proximity scaled by font height, handling stacked bilateral tolerances and FCF compartments) and parse engineering callouts (linear, diameter, radius, angle, repeat counts `NX`, symmetric `±`, bilateral `+a/-b`, limit `lo-hi`, basic/reference dims, and GD&T FCFs with modifiers and datum refs) into `ParsedCallout` records. Preserve all decimal strings verbatim (never binary float), retain merged `SheetRect` and raw `UntrustedText`, exclude title-block noise, and emit a qualitative confidence word (`high`/`medium`/`low`) with reason codes. Pure D0, `BTreeMap` only, no I/O. Tests AC-1..AC-4 with `callouts_corpus.json`. Rules: CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`), C6.
+> In crate `fid-report`, add pure module `balloon::auto_parse`: cluster spatially adjacent `TextRun`s (integer 0.01 mm `SheetRect` proximity scaled by font height, handling stacked bilateral tolerances and FCF compartments) and parse engineering callouts (linear, diameter, radius, angle, repeat counts `NX`, symmetric `±`, bilateral `+a/-b`, limit `lo-hi`, basic/reference dims, and GD&T FCFs with modifiers and datum refs) into `ParsedCallout` records. Preserve all decimal strings verbatim (never binary float), retain merged `SheetRect` and raw `UntrustedText`, exclude title-block noise, and emit a qualitative confidence word (`high`/`medium`/`low`) with reason codes. Pure D0, `BTreeMap` only, no I/O. Tests AC-1..AC-6 with `callouts_corpus.json`. Rules: CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`), C6.
 
 ## Open questions
 
-- None blocking.
+- **Symbol fonts:** many CAD systems write the GD&T symbols with a font of their own, in which a position symbol is the letter `j`. `TextRun` does not name the font, so such a symbol cannot be told from a letter, and the frame becomes a note. `RPT.BALLOON.AUTO.TEXT` has to give the font, or map these glyphs to Unicode, before this parser can read them.
+- The corpus is synthetic. How well the parser does on real drawings is not measured: that needs drawings with a licence that lets us keep them and with known requirements.
+- Composite frames: two frames on top of each other are read as two callouts. Whether they are one characteristic is for `RPT.BALLOON.AUTO.PROPOSE` or the person to say.
+- Flag notes, hole tables and weld symbols are not read.
 
 ## Children
 
