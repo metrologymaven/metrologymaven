@@ -10,7 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-report, fid-report-out]
-built_pr: 0
+built_pr: 822
 satisfies: [REQ-RPT.BALLOON.AUTO-005]
 covers: []
 depends_on: [RPT.BALLOON.REG, RPT.BALLOON.BLOCK, RPT.BALLOON.AUTO.TEXT, RPT.BALLOON.SHEET, RPT.MODEL.FMT, RPT.OUTPUT.META, RPT.OUTPUT.SHEET.CSV, GDT.CHAR.MODEL.CMDS, IO.REG.ROOTS]
