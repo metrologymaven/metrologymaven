@@ -196,6 +196,13 @@ fn text_schema(max: usize, pattern: &str) -> CValue {
     ])
 }
 
+/// Marks words that someone else wrote (CONSTITUTION C6). A number or a label has no words.
+fn untrusted(schema: CValue) -> CValue {
+    let CValue::Obj(mut m) = schema else { return schema };
+    m.insert("x-untrusted".to_owned(), CValue::Bool(true));
+    CValue::Obj(m)
+}
+
 /// Neither a control character nor one of the two that XML cannot carry.
 fn is_plain(c: char) -> bool {
     !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')
@@ -248,7 +255,7 @@ fn is_double(t: &str) -> bool {
 }
 
 macro_rules! text_type {
-    ($(#[$m:meta])* $name:ident, $max:expr, $field:literal, $bad:expr, $pattern:expr, $ok:expr) => {
+    ($(#[$m:meta])* $name:ident, $max:expr, $field:literal, $bad:expr, $schema:expr, $ok:expr) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
         pub struct $name(String);
@@ -280,7 +287,7 @@ macro_rules! text_type {
                 $name::parse(as_text(v, $field)?)
             }
             fn schema(_: &mut Defs) -> CValue {
-                text_schema($max, &$pattern)
+                $schema
             }
         }
     };
@@ -292,7 +299,7 @@ text_type!(
     MAX_TEXT_CHARS,
     "text",
     invalid("text", "bad_text"),
-    PLAIN,
+    untrusted(text_schema(MAX_TEXT_CHARS, PLAIN)),
     |t| t.chars().all(is_plain)
 );
 text_type!(
@@ -301,7 +308,7 @@ text_type!(
     MAX_NOTE_CHARS,
     "note",
     invalid("note", "bad_text"),
-    PLAIN_LINES,
+    untrusted(text_schema(MAX_NOTE_CHARS, PLAIN_LINES)),
     |t| t.chars().all(|c| is_plain(c) || matches!(c, '\n' | '\t'))
 );
 text_type!(
@@ -311,7 +318,7 @@ text_type!(
     64,
     "datum_label",
     ModelError::InvalidFcf { reason: "datum_label" },
-    name_pattern(),
+    text_schema(64, &name_pattern()),
     |t| t.chars().all(|c| NAME_CHARS.iter().any(|(a, b)| (*a..=*b).contains(&c)))
 );
 text_type!(
@@ -320,7 +327,7 @@ text_type!(
     64,
     "extension_kind",
     invalid("extension_kind", "bad_text"),
-    PLAIN,
+    untrusted(text_schema(64, PLAIN)),
     |t| t.chars().all(is_plain)
 );
 text_type!(
@@ -330,7 +337,7 @@ text_type!(
     64,
     "decimal",
     invalid("decimal", "bad_number"),
-    r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$",
+    text_schema(64, r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$"),
     is_double
 );
 text_type!(
@@ -340,7 +347,7 @@ text_type!(
     64,
     "plain_decimal",
     invalid("plain_decimal", "bad_number"),
-    r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$",
+    text_schema(64, r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$"),
     is_decimal
 );
 

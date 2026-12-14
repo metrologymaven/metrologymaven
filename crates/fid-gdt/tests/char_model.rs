@@ -490,8 +490,8 @@ impl Hooks for NoHooks {
 /// SHA-256 of each schema's canonical bytes, the same on every platform. A change of the wire
 /// form changes these on purpose.
 const SCHEMA_DIGESTS: [&str; 3] = [
-    "sha256:ae211da48cdf47dbea5028cd3f0ee0223bfe4f8cad05007cbcc756ea6294cc81",
-    "sha256:27462537380d88d44ee031f0f7164c51997387229bb39ba4276084e144345e0f",
+    "sha256:6b6b0d12a1ba6150c075a0f1a9a1605451726186e03d628303552c2c59754621",
+    "sha256:4f88dbe73c951cccfeffc72a78f722942747b237422c9f6cced7c5c265af8c07",
     "sha256:d472cfa424a344570ceb64db2ad1e8d50d187da16d7c2d583cf499d15313a405",
 ];
 

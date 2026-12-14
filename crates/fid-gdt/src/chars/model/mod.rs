@@ -25,7 +25,9 @@ use std::fmt;
 
 use fid_canon::CValue;
 
-pub use charac::{Characteristic, CharacteristicParts, Definition, DimensionSpec, ToleranceLimits};
+pub use charac::{
+    Characteristic, CharacteristicInput, CharacteristicParts, Definition, DimensionSpec, ToleranceLimits,
+};
 pub use fcf::{CompositeSegment, DatumReference, FcfParts, FeatureControlFrame, SimultaneousGroup};
 pub use kind::{CharacteristicKind, ExtOwner, Extension, Family, Payload, QifKind};
 pub use wire::{

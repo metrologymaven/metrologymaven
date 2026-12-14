@@ -155,6 +155,7 @@ python fixtures/gdt/lint/make_cases.py --check
 python fixtures/gdt/loc/check_deriv_schema.py
 python fixtures/gdt/loc/make_axis_fixtures.py --check
 python fixtures/gdt/loc/make_deriv_fixtures.py --check
+python fixtures/gdt/model/cmds/make_fixtures.py --check
 python fixtures/gdt/model/make_fixtures.py --check
 python fixtures/gdt/prof/line/make_sect_fixtures.py --check
 python fixtures/gdt/prof/make_dev_fixtures.py --check

@@ -255,6 +255,83 @@ record!(
     }
 );
 
+record!(
+    /// The parts without the identity, which `gdt.create_characteristic@1` gives.
+    CharacteristicInput {
+        kind: CharacteristicKind,
+        definition: Definition,
+        what_to_measure: Option<Note>,
+        fcf: Option<FeatureControlFrame>,
+        dimension: Option<DimensionSpec>,
+        nominal: Option<Nominal>,
+        item: Option<Item>,
+        measurement: Option<Measurement>,
+        simultaneous_groups: Vec<RefId>,
+        ext_attrs: Vec<ExtAttribute>,
+    }
+);
+
+impl CharacteristicInput {
+    /// The parts with this identity.
+    pub fn with_id(self, id: CharId) -> CharacteristicParts {
+        let CharacteristicInput {
+            kind,
+            definition,
+            what_to_measure,
+            fcf,
+            dimension,
+            nominal,
+            item,
+            measurement,
+            simultaneous_groups,
+            ext_attrs,
+        } = self;
+        CharacteristicParts {
+            id,
+            kind,
+            definition,
+            what_to_measure,
+            fcf,
+            dimension,
+            nominal,
+            item,
+            measurement,
+            simultaneous_groups,
+            ext_attrs,
+        }
+    }
+}
+
+impl From<CharacteristicParts> for CharacteristicInput {
+    fn from(parts: CharacteristicParts) -> CharacteristicInput {
+        let CharacteristicParts {
+            id: _,
+            kind,
+            definition,
+            what_to_measure,
+            fcf,
+            dimension,
+            nominal,
+            item,
+            measurement,
+            simultaneous_groups,
+            ext_attrs,
+        } = parts;
+        CharacteristicInput {
+            kind,
+            definition,
+            what_to_measure,
+            fcf,
+            dimension,
+            nominal,
+            item,
+            measurement,
+            simultaneous_groups,
+            ext_attrs,
+        }
+    }
+}
+
 /// A characteristic whose parts agree with its kind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Characteristic(CharacteristicParts);
