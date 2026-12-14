@@ -63,6 +63,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Line numbers for backtraces, no variable info: full debug info is most of target/ and
+      # filled the Linux runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -353,12 +357,19 @@ jobs:
           grep -q '^"starter" = ' layers.toml
           cargo +stable clippy --workspace --all-targets -- -D warnings
           cargo +stable test --workspace
+      - name: Disk space left
+        if: always()
+        run: df -h .; du -sh target/* | sort -h | tail -5
 
   test-windows:
     name: test (windows-latest)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
+    env:
+      # Line numbers for backtraces, no variable info: full debug info is most of target/ and
+      # filled the Linux runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -443,6 +454,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
+    env:
+      # Line numbers for backtraces, no variable info: full debug info is most of target/ and
+      # filled the Linux runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
