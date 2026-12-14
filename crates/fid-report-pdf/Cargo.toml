@@ -1,6 +1,6 @@
 [package]
 name = "fid-report-pdf"
-description = "Metrology Maven PDF report renderer: bundled fonts, shaping, subsetting, PDF text objects and page layout (spec nodes RPT.OUTPUT.PDF.TEXT and .LAYOUT)"
+description = "Metrology Maven PDF report renderer: bundled fonts, shaping, subsetting, page layout and PDF files (spec nodes RPT.OUTPUT.PDF.TEXT, .LAYOUT, .DRAW and .WRITE)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

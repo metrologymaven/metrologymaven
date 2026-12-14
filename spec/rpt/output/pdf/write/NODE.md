@@ -18,7 +18,7 @@ determinism: D0
 cli: [fid report export-pdf]
 mcp: [report_export_pdf]
 journal: [report.export_pdf@1]
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # RPT.OUTPUT.PDF.WRITE: Deterministic PDF writer and the PDF export command
@@ -29,7 +29,7 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 
 ## Scope
 
-**In:** the PDF object writer (fixed object numbering, fixed key order, no timestamps, `/ID` from the resolved-report digest, cross-reference table, Flate with pinned settings); embedding fonts from TEXT and images from DRAW; XMP or Info metadata carrying `ExportMeta`; `report.export_pdf@1` (W1, `fs_effect: write_root`) with dry run; the end-to-end performance budget.
+**In:** the PDF object writer (fixed object numbering, fixed key order, no timestamps, `/ID` from the resolved-report digest, cross-reference table, no compression yet); embedding fonts from TEXT and images from DRAW; XMP or Info metadata carrying `ExportMeta`; `report.export_pdf@1` (W1, `fs_effect: write_root`) with dry run; the end-to-end performance budget.
 
 **Out:** layout, painting and fonts (siblings); metadata record and the export-root write (`RPT.OUTPUT.META`); PDF/A conformance (see Open questions); signing (`TRUST`); sending files off the machine (`egress.send@1`).
 
@@ -45,7 +45,7 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/rpt/model/golden/bracket_3stage.resolved.json` and a temporary export root, when `fid report export-pdf --resolved <d> --root <h> --name bracket.pdf --json` runs twice with overwrite, then both files are byte-identical, their SHA-256 equals the golden `fixtures/rpt/output/pdf/bracket_3stage.pdf.sha256`, and two `report.export_pdf@1` events with receipts are journaled.
+- **AC-1** Given fixture `fixtures/rpt/model/golden/bracket_3stage.resolved.json` and a temporary export root, when `fid report export-pdf --resolved <d> --root <h> --name bracket.pdf --json` runs twice with overwrite, then both files are byte-identical, they equal the golden `fixtures/rpt/output/pdf/bracket_3stage.pdf`, and two `report.export_pdf@1` events with receipts are journaled.
 - **AC-2** Given AC-1's file, when parsed by an independent PDF reader (for example qpdf `--check` [unverified tool availability]), then it is valid, all fonts are embedded subsets, and the metadata holds the `ExportMeta` JSON.
 - **AC-3** Given AC-1's file, when searched for date strings, host or user names, then none is found, and `/ID` equals the first 16 bytes of the resolved digest.
 - **AC-4** (error path) Given a resolved report with a `chart` block and no chart painter, when exported, then it fails with `report.unsupported_block`, no file exists and the journal length is unchanged.
@@ -56,24 +56,36 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 ## Design
 
 - **Registry command:** `report.export_pdf@1(resolved: Sha256 | ReportId, root: ExportRootHandle, name: ExportName, overwrite: bool, dry_run: bool) -> ExportResult` (W1, `fs_effect: write_root`).
-- **Algorithm:** load the resolved report -> painter registry check -> layout -> paint -> write objects in fixed order (catalog, pages, fonts in font-ID order, images in digest order, content streams in page order) -> xref -> trailer with derived `/ID` -> hand bytes to `ExportSink::write`.
+- **Algorithm:** load the resolved report -> layout, which checks every block -> paint -> write objects in fixed order (catalog, page tree, information dictionary, fonts in font-ID order, images in digest order, then each page with its content stream) -> xref -> trailer with derived `/ID` -> hand bytes to `ExportSink::write`.
 - **Errors:** `report.unsupported_block`, errors from the sink (`raw_path_forbidden`, `report.export_root_not_local`, `report.export_name_invalid`, `report.export_exists`), `report.resolved_not_found`.
 - **Determinism:** D0; renderer version recorded.
 - **Performance budget:** REQ-007 [unverified until measured].
-- **Crate:** `fid-report-pdf` (module `write`, command registration).
+- **Crate:** `fid-report-pdf` (module `write`); the command in `fid-report-out`, next to the spreadsheet exports, because `fid-report-pdf` runs on wasm32 and the export sink does not.
 
 ## Test fixtures
 
-Golden resolved reports from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/pdf/perf_50p_20img` (generated with seed 13); golden PDF digests. CC-BY-4.0.
+Golden resolved reports from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/pdf/perf_50p_20img` (generated with seed 13); golden PDF `fixtures/rpt/output/pdf/bracket_3stage.pdf`. CC-BY-4.0.
+
+## Partial build (not marked built)
+
+`write` gives the bytes of the file (REQ-001, REQ-002, AC-6), with the metadata record as the text entry `ExportMeta` of the information dictionary (REQ-003). The caller hands the record over, so nothing here makes sure yet that it is the one of `RPT.OUTPUT.META`. Open before this node counts as built:
+
+- The command, its dry run, its event and the write through the sink (REQ-004 to -006, AC-4, AC-5). They belong in `fid-report-out`.
+- Images, and with them the 50-page fixture (REQ-007, AC-7).
+
+`fixtures/rpt/output/pdf/check_pdf.py` reads the recorded file with the Python standard library only. It compares every text and every rule of each page, with its place, with the recorded layout, counts the values and decisions against the report, and checks the cross-reference table, the page sizes, the tables of the embedded fonts, the ID and the metadata. On 2026-12-13 qpdf (through pikepdf), pypdf and MuPDF also read it without a complaint. It was not opened in Adobe Reader.
+
+The file does not hold the warnings of the layout, such as a character without a glyph: the caller has to pass them on. The ID comes from the report alone (REQ-002), so files of one report with different page set-ups have the same ID.
 
 ## Build prompt
 
-> In crate `fid-report-pdf`, add module `write` and register `report.export_pdf@1` (W1, `fs_effect: write_root`; CLI `fid report export-pdf --json` with `--dry-run`; MCP generated). Serialise PDF deterministically: fixed object order and key order, no timestamps or host/user data, `/ID` = first 16 bytes of the resolved-report digest (both entries), pinned Flate settings, embedded font subsets and images from the sibling modules, and the canonical `ExportMeta` (renderer `pdf` + version) in the metadata. Check painters first (`report.unsupported_block`, no file, nothing journaled). Write only through the `RPT.OUTPUT.META` export sink and journal one event with the resolved digest and receipt; dry run returns size and SHA-256 only. Acceptance: AC-1..AC-7 in `spec/rpt/output/pdf/write/NODE.md`. Constraints: CONSTITUTION §3.1 (local export is W1 `write_root`; leaving the machine goes only through `egress.send@1`), C7 (no network), §8.
+> In crate `fid-report-pdf`, add module `write`; in `fid-report-out`, register `report.export_pdf@1` (W1, `fs_effect: write_root`; CLI `fid report export-pdf --json` with `--dry-run`; MCP generated). Serialise PDF deterministically: fixed object order and key order, no timestamps or host/user data, `/ID` = first 16 bytes of the resolved-report digest (both entries), no compression, embedded font subsets and images from the sibling modules, and the canonical `ExportMeta` (renderer `pdf` + version) in the metadata. Check painters first (`report.unsupported_block`, no file, nothing journaled). Write only through the `RPT.OUTPUT.META` export sink and journal one event with the resolved digest and receipt; dry run returns size and SHA-256 only. Acceptance: AC-1..AC-7 in `spec/rpt/output/pdf/write/NODE.md`. Constraints: CONSTITUTION §3.1 (local export is W1 `write_root`; leaving the machine goes only through `egress.send@1`), C7 (no network), §8.
 
 ## Open questions
 
+- **No compression (maintainer decision, 2026-12-13).** The bracket report has 120 KB. A compressor would have to give the same bytes for ever, so it is a decision of its own.
+- The information dictionary is deprecated in PDF 2.0 in favour of XMP metadata. PDF/A needs XMP as well; both can come together.
 - PDF/A (ISO 19005) conformance for archiving is likely wanted by regulated users [unverified]; it would add an output intent and XMP rules and is not required yet.
-- The PDF library choice must pass the D-001 licence allowlist and AC-6; writing the object layer in-house is acceptable if no library is deterministic.
 
 ## Children
 

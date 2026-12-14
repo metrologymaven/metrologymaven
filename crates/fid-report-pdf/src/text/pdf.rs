@@ -78,7 +78,7 @@ pub fn escape_literal(s: &str) -> String {
     out
 }
 
-fn check_coord(v: i64) -> Result<(), TextError> {
+pub(crate) fn check_coord(v: i64) -> Result<(), TextError> {
     if (-MAX_COORD_UM..=MAX_COORD_UM).contains(&v) {
         Ok(())
     } else {
@@ -137,13 +137,27 @@ pub struct PlacedRun<'a> {
     pub y_um: i64,
 }
 
-struct Doc {
+/// The objects of a file, numbered from 1 in the order in which they are written.
+pub(crate) struct Doc {
     out: Vec<u8>,
     offsets: Vec<usize>,
 }
 
 impl Doc {
-    fn obj(&mut self, body: &[u8]) {
+    pub(crate) fn new() -> Doc {
+        Doc { out: b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec(), offsets: Vec::new() }
+    }
+
+    /// The number of the next object.
+    pub(crate) fn next(&self) -> usize {
+        self.offsets.len() + 1
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.out.len()
+    }
+
+    pub(crate) fn obj(&mut self, body: &[u8]) {
         self.offsets.push(self.out.len());
         let n = self.offsets.len();
         self.out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
@@ -151,11 +165,62 @@ impl Doc {
         self.out.extend_from_slice(b"\nendobj\n");
     }
 
-    fn stream(&mut self, dict_extra: &str, data: &[u8]) {
+    pub(crate) fn stream(&mut self, dict_extra: &str, data: &[u8]) {
         let mut body = format!("<< /Length {}{dict_extra} >>\nstream\n", data.len()).into_bytes();
         body.extend_from_slice(data);
         body.extend_from_slice(b"\nendstream");
         self.obj(&body);
+    }
+
+    /// The five objects of a font: the Type0 font, its CIDFontType2, its descriptor, its FontFile2 and its
+    /// ToUnicode CMap.
+    pub(crate) fn font(&mut self, s: &Subset) -> Result<(), TextError> {
+        let i = self.next();
+        let base = escape_name(&s.base_font())?;
+        self.obj(
+            format!("<< /Type /Font /Subtype /Type0 /BaseFont {base} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>", i + 1, i + 4)
+                .as_bytes(),
+        );
+        let widths: Vec<String> = s.widths().iter().map(|w| w.to_string()).collect();
+        self.obj(
+            format!(
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont {base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 0 /W [0 [{}]] /CIDToGIDMap /Identity >>",
+                i + 2,
+                widths.join(" ")
+            )
+            .as_bytes(),
+        );
+        let b = s.bbox();
+        self.obj(
+            format!(
+                "<< /Type /FontDescriptor /FontName {base} /Flags 4 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 {} 0 R >>",
+                b[0],
+                b[1],
+                b[2],
+                b[3],
+                s.ascent(),
+                s.descent(),
+                s.ascent(),
+                i + 3
+            )
+            .as_bytes(),
+        );
+        self.stream(&format!(" /Length1 {}", s.bytes.len()), &s.bytes);
+        self.stream("", s.to_unicode.bytes());
+        Ok(())
+    }
+
+    /// The file with its cross-reference table. `trailer` is added to the trailer's dictionary; object 1 is
+    /// the catalog.
+    pub(crate) fn finish(mut self, trailer: &str) -> Vec<u8> {
+        let (xref, n) = (self.out.len(), self.next());
+        let mut tail = format!("xref\n0 {n}\n0000000000 65535 f \n");
+        for o in &self.offsets {
+            tail.push_str(&format!("{o:010} 00000 n \n"));
+        }
+        tail.push_str(&format!("trailer\n<< /Size {n} /Root 1 0 R{trailer} >>\nstartxref\n{xref}\n%%EOF\n"));
+        self.out.extend_from_slice(tail.as_bytes());
+        self.out
     }
 }
 
@@ -194,8 +259,7 @@ pub fn single_page(
         content.extend_from_slice(&text_object(&format!("F{}", k + 1), subsets[k], pr.run, pr.x_um, pr.y_um)?);
     }
 
-    let mut d = Doc { out: Vec::new(), offsets: Vec::new() };
-    d.out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+    let mut d = Doc::new();
     d.obj(b"<< /Type /Catalog /Pages 2 0 R >>");
     d.obj(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
     let fonts: Vec<String> = (0..subsets.len()).map(|k| format!("/F{} {} 0 R", k + 1, 5 + 5 * k)).collect();
@@ -207,47 +271,8 @@ pub fn single_page(
     );
     d.obj(page.as_bytes());
     d.stream("", &content);
-    for (k, s) in subsets.iter().enumerate() {
-        let i = 5 + 5 * k;
-        let base = escape_name(&s.base_font())?;
-        d.obj(
-            format!("<< /Type /Font /Subtype /Type0 /BaseFont {base} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>", i + 1, i + 4)
-                .as_bytes(),
-        );
-        let widths: Vec<String> = s.widths().iter().map(|w| w.to_string()).collect();
-        d.obj(
-            format!(
-                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont {base} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 0 /W [0 [{}]] /CIDToGIDMap /Identity >>",
-                i + 2,
-                widths.join(" ")
-            )
-            .as_bytes(),
-        );
-        let b = s.bbox();
-        d.obj(
-            format!(
-                "<< /Type /FontDescriptor /FontName {base} /Flags 4 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 {} 0 R >>",
-                b[0],
-                b[1],
-                b[2],
-                b[3],
-                s.ascent(),
-                s.descent(),
-                s.ascent(),
-                i + 3
-            )
-            .as_bytes(),
-        );
-        d.stream(&format!(" /Length1 {}", s.bytes.len()), &s.bytes);
-        d.stream("", s.to_unicode.bytes());
+    for s in subsets {
+        d.font(s)?;
     }
-    let xref = d.out.len();
-    let n = d.offsets.len() + 1;
-    let mut tail = format!("xref\n0 {n}\n0000000000 65535 f \n");
-    for o in &d.offsets {
-        tail.push_str(&format!("{o:010} 00000 n \n"));
-    }
-    tail.push_str(&format!("trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"));
-    d.out.extend_from_slice(tail.as_bytes());
-    Ok(d.out)
+    Ok(d.finish(""))
 }
