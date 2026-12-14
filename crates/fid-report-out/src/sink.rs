@@ -10,7 +10,8 @@
 //!   be on a network file system, as `CORE.STO.LAYOUT` tells one.
 //! - The file name is plain ([`ExportName`]).
 
-use fid_io_reg::{AtomicWriter, IoError, Principal, RootHandle, RootId, RootSet, WriteOptions};
+use fid_canon::{digest_bytes, CValue};
+use fid_io_reg::{AtomicWriter, ExportTarget, IoError, Principal, RootHandle, RootId, RootSet, WriteOptions};
 use fid_store::layout::is_network_folder;
 use fid_types::Digest;
 use std::collections::BTreeSet;
@@ -124,6 +125,19 @@ pub struct ExportReceipt {
     pub sha256: Digest,
 }
 
+impl ExportReceipt {
+    pub fn to_value(&self) -> CValue {
+        let text = |s: &str| CValue::Str(s.to_owned());
+        let members = [
+            ("bytes", CValue::U64(self.bytes)),
+            ("name", text(self.name.as_str())),
+            ("root", text(&self.root.to_string())),
+            ("sha256", text(self.sha256.as_str())),
+        ];
+        CValue::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    }
+}
+
 /// Writes exports into the local ones of a set of export roots.
 #[derive(Debug, Clone, Copy)]
 pub struct ExportSink<'a> {
@@ -147,9 +161,51 @@ impl<'a> ExportSink<'a> {
         bytes: &[u8],
         overwrite: bool,
     ) -> Result<ExportReceipt, ExportError> {
+        self.prepare(principal, root, name, bytes, overwrite)?.place()
+    }
+
+    /// Everything of [`ExportSink::write`] but the move: the complete file is in the root under a
+    /// temporary name. Dropping the result removes it.
+    pub fn prepare(
+        &self,
+        principal: Principal,
+        root: &str,
+        name: &str,
+        bytes: &[u8],
+        overwrite: bool,
+    ) -> Result<PreparedFile, ExportError> {
+        let (root, name, target) = self.target(principal, root, name)?;
+        let refused = |e| refusal(e, &name);
+        let mut writer = AtomicWriter::create(target, options(overwrite)).map_err(refused)?;
+        writer.write_bytes(bytes).map_err(refused)?;
+        let written = writer.prepare().map_err(refused)?;
+        Ok(PreparedFile { writer, receipt: ExportReceipt { root, name, bytes: written.bytes, sha256: written.sha256 } })
+    }
+
+    /// A dry run of [`ExportSink::write`]: its checks, and the receipt it would give. Nothing is created
+    /// or changed.
+    pub fn check(
+        &self,
+        principal: Principal,
+        root: &str,
+        name: &str,
+        bytes: &[u8],
+        overwrite: bool,
+    ) -> Result<ExportReceipt, ExportError> {
+        let (root, name, target) = self.target(principal, root, name)?;
+        AtomicWriter::check(&target, options(overwrite)).map_err(|e| refusal(e, &name))?;
+        let size = u64::try_from(bytes.len()).map_err(|_| ExportError::Io { kind: "too_large" })?;
+        Ok(ExportReceipt { root, name, bytes: size, sha256: Digest::from_bytes(digest_bytes(bytes).0) })
+    }
+
+    fn target(
+        &self,
+        principal: Principal,
+        root: &str,
+        name: &str,
+    ) -> Result<(ExportRoot, ExportName, ExportTarget), ExportError> {
         let name = ExportName::parse(name)?;
         let root = ExportRoot::parse(root)?;
-        let refused = |e| refusal(e, &name);
         let folder = self.roots.export_folder(root.id()).ok_or(ExportError::RootNotFound)?;
         // Before anything is created: what a network share does not let the writer move, it may not let
         // it remove either.
@@ -158,12 +214,38 @@ impl<'a> ExportSink<'a> {
         if !local {
             return Err(ExportError::RootNotLocal { root: root.0 });
         }
-        let target = self.roots.resolve_export(principal, &format!("{root}/{}", name.as_str())).map_err(refused)?;
-        let options = WriteOptions { overwrite, max_bytes: u64::MAX };
-        let mut writer = AtomicWriter::create(target, options).map_err(refused)?;
-        writer.write_bytes(bytes).map_err(refused)?;
-        let written = writer.commit().map_err(refused)?;
-        Ok(ExportReceipt { root, name, bytes: written.bytes, sha256: written.sha256 })
+        let target = self.roots.resolve_export(principal, &format!("{root}/{}", name.as_str()));
+        let target = target.map_err(|e| refusal(e, &name))?;
+        Ok((root, name, target))
+    }
+}
+
+const fn options(overwrite: bool) -> WriteOptions {
+    WriteOptions { overwrite, max_bytes: u64::MAX }
+}
+
+/// A complete file under a temporary name ([`ExportSink::prepare`]).
+pub struct PreparedFile {
+    writer: AtomicWriter,
+    receipt: ExportReceipt,
+}
+
+impl fmt::Debug for PreparedFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PreparedFile").field(&self.receipt).finish()
+    }
+}
+
+impl PreparedFile {
+    /// The receipt that [`PreparedFile::place`] gives.
+    pub const fn receipt(&self) -> &ExportReceipt {
+        &self.receipt
+    }
+
+    /// Moves the file to its name. After an error that name is as it was.
+    pub fn place(self) -> Result<ExportReceipt, ExportError> {
+        self.writer.commit().map_err(|e| refusal(e, &self.receipt.name))?;
+        Ok(self.receipt)
     }
 }
 

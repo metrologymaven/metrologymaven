@@ -1,5 +1,6 @@
-//! Acceptance tests for `GDT.FORM.FLAT`, `GDT.FORM.ROUND` and `GDT.FORM.CYL` through their command
-//! layer (`check.eval_flatness@1`, `check.eval_roundness@1`, `check.eval_cylindricity@1`).
+//! Acceptance tests for `GDT.FORM.FLAT`, `GDT.FORM.ROUND`, `GDT.FORM.CYL` and
+//! `GDT.FORM.STRAIGHT.CMD` through their command layer (`check.eval_flatness@1`,
+//! `check.eval_roundness@1`, `check.eval_cylindricity@1`, `check.eval_straightness@1`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -13,9 +14,9 @@ use fid_gdt::dmt_flow::roster::Roster;
 use fid_gdt::dmt_flow::status::{CoiInputs, JournalExtract, Published, Purpose, JOURNAL_SCHEMA};
 use fid_gdt::drf::build::ReplayRegisters;
 use fid_gdt::form::{
-    commit, cylindricity_command_def, eval_cylindricity, eval_flatness, eval_roundness, flatness_command_def,
-    invoke_cli, invoke_mcp, replay, roundness_command_def, EvalError, EvalInputs, Evaluated, FormInput, FormRequest,
-    EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_MCP,
+    commit, cylindricity_command_def, eval_cylindricity, eval_flatness, eval_roundness, eval_straightness,
+    flatness_command_def, invoke_cli, invoke_mcp, replay, roundness_command_def, straightness_command_def, EvalError,
+    EvalInputs, Evaluated, FormInput, FormRequest, EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_MCP,
 };
 use fid_gps::dmt::DmtTable;
 use fid_gps::form::{FitOutcome, FitProvider, FormElement, FormError, KrnFitProvider};
@@ -688,7 +689,7 @@ fn cyl_ac1_ac4_value_record_and_replay() {
     assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Identical, 1));
     // Not as the event of another check.
     let text = String::from_utf8(event.clone()).unwrap();
-    for other in ["check.eval_flatness@1", "check.eval_roundness@1"] {
+    for other in ["check.eval_flatness@1", "check.eval_roundness@1", "check.eval_straightness@1"] {
         let changed = text.replace("check.eval_cylindricity@1", other);
         assert_ne!(changed, text);
         let outcome = replay_into(&w, &[(entry_digest(changed.as_bytes()), H, changed.as_bytes())]).0;
@@ -758,17 +759,19 @@ fn cyl_errors() {
 /// Every check has its own function and definition, and both name its command.
 #[test]
 fn every_check_is_its_own_command() {
-    let (w, cyl) = (round_world(), cyl_world());
+    let (w, cyl, strip) = (round_world(), cyl_world(), line_world(|_| ()));
     let results = ResultStore::new();
     let of = |input| FormRequest { run: "run-1", char: "flat-1", input, variant: None };
     let command = |ev: Evaluated| st(&obj(&ev.to_value())["command"]).to_owned();
     let flat = eval_flatness(&results, &w.inputs(), H, &of(FormInput::Points("plate")), true).unwrap();
     let round = eval_roundness(&results, &w.inputs(), H, &of(FormInput::Sections(vec!["s5"])), true).unwrap();
     let cyl = eval_cylindricity(&results, &cyl.inputs(), H, &of(FormInput::Points("shaft")), true).unwrap();
+    let line = eval_straightness(&results, &strip.inputs(), H, &of(FormInput::Points("strip")), true).unwrap();
     for (ev, def, id) in [
         (flat, flatness_command_def().unwrap(), "check.eval_flatness"),
         (round, roundness_command_def().unwrap(), "check.eval_roundness"),
         (cyl, cylindricity_command_def().unwrap(), "check.eval_cylindricity"),
+        (line, straightness_command_def().unwrap(), "check.eval_straightness"),
     ] {
         let full = format!("{id}@1");
         assert_eq!((command(ev), def.id.as_str()), (full.clone(), id));
@@ -776,4 +779,151 @@ fn every_check_is_its_own_command() {
         let names = &obj(&obj(&obj(&def.result_schema)["properties"])["command"])["enum"];
         assert_eq!(arr(names).iter().map(st).collect::<Vec<_>>(), [full]);
     }
+}
+
+// ------------------------------------------------------------------ straightness (GDT.FORM.STRAIGHT.CMD)
+
+const STRAIGHT: &str = "eval-straightness --run run-1 --char flat-1 --points strip --json";
+
+/// The flatness world with the planted strip, and its cut in the straightness row. `cut` can change
+/// the cut's parameters.
+fn line_world(cut: impl Fn(&mut BTreeMap<String, CValue>)) -> World {
+    let mut w = World::new();
+    let doc = fid_canon::parse(&read("form/straight_lines_planted.json")).unwrap();
+    w.store.insert_point_set("strip", fixture_points(&obj(&doc)["points"])).unwrap();
+    let third = 1.0 / 3.0;
+    let lengths = [
+        ("band_half_width", 2.5e-4_f64),
+        ("line_direction_x", 2.0 * third),
+        ("line_direction_y", third),
+        ("line_direction_z", -2.0 * third),
+        ("origin_x", 0.3),
+        ("origin_y", -0.2),
+        ("origin_z", 0.15),
+        ("plane_normal_x", third),
+        ("plane_normal_y", 2.0 * third),
+        ("plane_normal_z", 2.0 * third),
+        ("spacing", 0.002),
+    ];
+    let text = |s: &str| CValue::Str(s.to_owned());
+    let mut params: BTreeMap<String, CValue> =
+        lengths.iter().map(|(k, v)| ((*k).to_owned(), text(&format!("0x{:016x}", v.to_bits())))).collect();
+    params.insert("range_start".to_owned(), text("1"));
+    params.insert("range_end".to_owned(), text("5"));
+    cut(&mut params);
+    w.table = table_of("straightness", |variants| {
+        let CValue::Obj(v) = &mut variants[0] else { panic!() };
+        let Some(CValue::Arr(steps)) = v.get_mut("steps") else { panic!() };
+        let CValue::Obj(step) = &mut steps[1] else { panic!() };
+        step.insert("alg".to_owned(), text("syn.extract.line_elements@0.1.0"));
+        step.insert("params".to_owned(), CValue::Obj(params.clone()));
+    });
+    w
+}
+
+/// AC-1, REQ-001 and REQ-003: the worst element is the value, every element is listed, the result
+/// names its path, and CLI and MCP say the same.
+#[test]
+fn straight_ac1_line_elements() {
+    let w = line_world(|_| ());
+    let results = ResultStore::new();
+    let ev = w.cli(&results, H, STRAIGHT).unwrap();
+    let raw = br#"{"char":"flat-1","points":"strip","run":"run-1"}"#;
+    let mcp = invoke_mcp(&results, &w.inputs(), H, "check_eval_straightness", raw).unwrap();
+    assert_eq!(ev.to_canonical_bytes().unwrap(), mcp.to_canonical_bytes().unwrap());
+
+    let value = ev.to_value();
+    let o = obj(&value);
+    assert!((unhex(&o["value_si"]) - 6e-6).abs() <= 1e-12);
+    assert_eq!((st(&o["command"]), st(&o["evaluation_basis"])), ("check.eval_straightness@1", "POINTS"));
+    assert_eq!(st(&obj(&o["chain"])["row"]), "dmt:asme/straightness/none@1");
+    let form = obj(&o["form"]);
+    assert_eq!((st(&form["path"]), st(&form["attaining_element"])), ("line_elements", "3"));
+    for (i, e) in arr(&form["elements"]).iter().enumerate() {
+        let want = if i == 2 { 6e-6 } else { 2e-6 };
+        assert!((unhex(&obj(&obj(e)["form"])["value_si_hex"]) - want).abs() <= 1e-12);
+    }
+    assert_eq!(ev.line_elements().unwrap().elements.len(), 5);
+    assert_eq!(ev.payload(), &ev.line_elements().unwrap().elements[2].form);
+    assert_eq!(measurand(&ev), "straightness(strip, line_elements, minimum_zone)");
+    let record = ev.record(entry_digest(b"x")).unwrap();
+    assert_eq!(record.algorithm().as_str(), "fit.line2.mz@1.0.0");
+    assert_eq!(record.value().value().to_bits(), unhex(&o["value_si"]).to_bits());
+    assert_eq!(record.input_digests(), [w.store.point_set("strip").unwrap().digest]);
+
+    let def = straightness_command_def().unwrap();
+    let ids: Vec<String> = def.algorithms.iter().map(ToString::to_string).collect();
+    assert_eq!(ids, ["fit.line2.ls@1.0.0", "fit.line2.mz@1.0.0"]);
+    let schema = obj(&def.result_schema);
+    let keys: Vec<&String> = o.keys().collect();
+    assert_eq!(keys, obj(&schema["properties"]).keys().collect::<Vec<_>>());
+    assert_eq!(keys.len(), arr(&schema["required"]).len());
+}
+
+/// REQ-003: an element that was not evaluated is in the record.
+#[test]
+fn straight_flags_are_in_the_record() {
+    let narrow = |p: &mut BTreeMap<String, CValue>| {
+        p.insert("band_half_width".to_owned(), CValue::Str(format!("0x{:016x}", 5e-5_f64.to_bits())));
+    };
+    let mut w = line_world(narrow);
+    let ev = w.cli(&ResultStore::new(), H, STRAIGHT).unwrap();
+    assert_eq!(measurand(&ev), "straightness(strip, line_elements, minimum_zone, elements_skipped)");
+    w.krn = &NoMinimumZone;
+    let ev = w.cli(&ResultStore::new(), H, STRAIGHT).unwrap();
+    assert_eq!(
+        measurand(&ev),
+        "straightness(strip, line_elements, least_squares, conservative_upper_bound, elements_skipped)"
+    );
+}
+
+/// AC-3, REQ-002, and the derived median line, which the command does not carry out yet.
+#[test]
+fn straight_errors() {
+    let code = |w: &World, line: &str| w.cli(&ResultStore::new(), H, line).unwrap_err().to_string();
+    let w = line_world(|p| drop(p.remove("spacing")));
+    assert_eq!(code(&w, STRAIGHT), "extraction_params_missing{param: spacing}");
+    assert_eq!(w.cli(&ResultStore::new(), H, STRAIGHT).unwrap_err().code(), "extraction_params_missing");
+    assert_eq!(code(&w, &STRAIGHT.replace("--points strip", "--sections strip")), "bad_params{unknown option}");
+
+    let mut w = line_world(|_| ());
+    let reduction = br#"{"alg":"syn.reduce.median_line@0.1.0","kind":"reduction","params":{}}"#;
+    w.table = table_of("straightness", |variants| {
+        let CValue::Obj(v) = &mut variants[0] else { panic!() };
+        let Some(CValue::Arr(steps)) = v.get_mut("steps") else { panic!() };
+        steps.insert(2, fid_canon::parse(reduction).unwrap());
+    });
+    assert_eq!(code(&w, STRAIGHT), "unsupported_step{syn.reduce.median_line@0.1.0}");
+
+    (w.spec, w.dprof) = load_project(&read("spec/no_spec.fidproj"), &vocabulary()).unwrap();
+    let e = w.cli(&ResultStore::new(), H, &STRAIGHT.replace("flat-1", "c-flat-1")).unwrap_err();
+    assert_eq!(e.code(), "governing_spec_missing");
+}
+
+/// AC-4: exact replay, also with 256 line elements, and what makes it diverge. The event is a summary.
+#[test]
+fn straight_ac4_exact_replay() {
+    let mut w = line_world(|_| ());
+    let event = w.cli(&ResultStore::new(), H, STRAIGHT).unwrap().event().unwrap().unwrap();
+    let entries = [(entry_digest(&event), H, event.as_slice())];
+    assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Identical, 1));
+    let doc = fid_canon::parse(&event).unwrap();
+    let full = w.cli(&ResultStore::new(), H, STRAIGHT).unwrap().to_value();
+    let full = fid_canon::to_canonical_bytes(&obj(&full)["form"]).unwrap();
+    let form = obj(&obj(&doc)["form"]);
+    assert_eq!((st(&form["form_digest"]), st(&form["path"])), (entry_digest(&full).as_str(), "line_elements"));
+    assert!(arr(&form["elements"]).iter().all(|e| arr(e).len() == 2), "{:?}", form["elements"]);
+    // A point of an element that is not the worst one, one bit away.
+    let mut points = w.store.point_set("strip").unwrap().points.clone();
+    points[0][0] = f64::from_bits(points[0][0].to_bits() ^ 1);
+    w.store.insert_point_set("strip", points).unwrap();
+    assert_eq!(replay_into(&w, &entries), (ReplayOutcome::Divergent, 0));
+
+    // 256 elements, of which five have points.
+    let w = line_world(|p| {
+        p.insert("range_start".to_owned(), CValue::Str("-250".to_owned()));
+    });
+    let event = w.cli(&ResultStore::new(), H, STRAIGHT).unwrap().event().unwrap().unwrap();
+    assert!(event.len() < 32 * 1024, "{}", event.len());
+    assert_eq!(replay_into(&w, &[(entry_digest(&event), H, &event)]), (ReplayOutcome::Identical, 1));
 }
