@@ -935,6 +935,243 @@
    ],
    "sheet_map": [],
    "target": "rev_c"
+  },
+  {
+   "carried": [
+    {
+     "anchor": [
+      "5000",
+      "5000"
+     ],
+     "characteristic": "C3",
+     "label": [
+      "6500",
+      "2500"
+     ],
+     "number": "2",
+     "sheet": "1",
+     "zone": "B2"
+    },
+    {
+     "anchor": [
+      "3000",
+      "5000"
+     ],
+     "characteristic": "C1",
+     "label": [
+      "4500",
+      "2500"
+     ],
+     "number": "3",
+     "sheet": "0",
+     "zone": "A1"
+    },
+    {
+     "anchor": [
+      "32000",
+      "10000"
+     ],
+     "characteristic": "C4",
+     "label": [
+      "31000",
+      "9000"
+     ],
+     "number": "4",
+     "sheet": "1",
+     "zone": null
+    },
+    {
+     "anchor": [
+      "32001",
+      "10000"
+     ],
+     "characteristic": "C5",
+     "label": [
+      "31000",
+      "9000"
+     ],
+     "number": "5",
+     "sheet": "1",
+     "zone": null
+    },
+    {
+     "anchor": [
+      "30000",
+      "12000"
+     ],
+     "characteristic": "C6",
+     "label": [
+      "32001",
+      "12000"
+     ],
+     "number": "6",
+     "sheet": "1",
+     "zone": "C7"
+    },
+    {
+     "anchor": [
+      "21000",
+      "100"
+     ],
+     "characteristic": "C10",
+     "label": [
+      "19000",
+      "1500"
+     ],
+     "number": "8",
+     "sheet": "0",
+     "zone": "D1"
+    },
+    {
+     "anchor": [
+      "100",
+      "100"
+     ],
+     "characteristic": "C9",
+     "label": [
+      "2000",
+      "2000"
+     ],
+     "number": "9",
+     "sheet": "1",
+     "zone": null
+    }
+   ],
+   "name": "lower_sheets",
+   "not_carried": [
+    {
+     "number": "1",
+     "reason": "off_sheet"
+    },
+    {
+     "number": "7",
+     "reason": "off_sheet"
+    },
+    {
+     "number": "12",
+     "reason": "off_sheet"
+    }
+   ],
+   "sheet_map": null,
+   "target": "rev_c_low"
+  },
+  {
+   "carried": [
+    {
+     "anchor": [
+      "5000",
+      "5000"
+     ],
+     "characteristic": "C3",
+     "label": [
+      "6500",
+      "2500"
+     ],
+     "number": "2",
+     "sheet": "0",
+     "zone": "B2"
+    },
+    {
+     "anchor": [
+      "3000",
+      "5000"
+     ],
+     "characteristic": "C1",
+     "label": [
+      "4500",
+      "2500"
+     ],
+     "number": "3",
+     "sheet": "1",
+     "zone": "A1"
+    },
+    {
+     "anchor": [
+      "32000",
+      "10000"
+     ],
+     "characteristic": "C4",
+     "label": [
+      "31000",
+      "9000"
+     ],
+     "number": "4",
+     "sheet": "0",
+     "zone": null
+    },
+    {
+     "anchor": [
+      "32001",
+      "10000"
+     ],
+     "characteristic": "C5",
+     "label": [
+      "31000",
+      "9000"
+     ],
+     "number": "5",
+     "sheet": "0",
+     "zone": null
+    },
+    {
+     "anchor": [
+      "21000",
+      "100"
+     ],
+     "characteristic": "C10",
+     "label": [
+      "19000",
+      "1500"
+     ],
+     "number": "8",
+     "sheet": "1",
+     "zone": "D1"
+    },
+    {
+     "anchor": [
+      "100",
+      "100"
+     ],
+     "characteristic": "C9",
+     "label": [
+      "2000",
+      "2000"
+     ],
+     "number": "9",
+     "sheet": "0",
+     "zone": null
+    }
+   ],
+   "name": "lower_sheets_swapped",
+   "not_carried": [
+    {
+     "number": "1",
+     "reason": "off_sheet"
+    },
+    {
+     "number": "6",
+     "reason": "off_sheet"
+    },
+    {
+     "number": "7",
+     "reason": "off_sheet"
+    },
+    {
+     "number": "12",
+     "reason": "off_sheet"
+    }
+   ],
+   "sheet_map": [
+    [
+     "0",
+     "1"
+    ],
+    [
+     "1",
+     "0"
+    ]
+   ],
+   "target": "rev_c_low"
   }
  ],
  "sheets": {
@@ -956,6 +1193,16 @@
    [
     "42000",
     "29700"
+   ]
+  ],
+  "rev_c_low": [
+   [
+    "42000",
+    "11999"
+   ],
+   [
+    "42000",
+    "12000"
    ]
   ],
   "rev_c_narrow": [

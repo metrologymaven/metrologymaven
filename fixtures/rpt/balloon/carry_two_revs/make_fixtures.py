@@ -9,6 +9,10 @@ CC-BY-4.0. Writes:
   rev_c.pdf         a later revision with the same two sheet sizes (AC-1).
   rev_c_narrow.pdf  a later revision whose second sheet is 10000 units (100 mm) narrower (AC-2).
   rev_c_short.pdf   a later revision with the first sheet only.
+  rev_c_low.pdf     a later revision with two A3 sheets cut off at 119.99 mm and 120 mm, just
+                    above and just at the anchor of balloon 6.
+  scan_nodpi.tif    a later revision with two blank raster sheets, 40 x 30 pixels, that do not
+                    state their size.
   carry_two_revs.json
       sheets        the sheet sizes of each file in 0.01 mm;
       balloons      the ten balloons of the source revision, in the order they are added;
@@ -28,6 +32,7 @@ Rules (REQ-001, REQ-003):
 Integers are decimal strings, the wire form of fid-report.
 """
 import json
+import struct
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -43,6 +48,7 @@ FILES = {
     "rev_c": [A4, A3],
     "rev_c_narrow": [A4, A3_NARROW],
     "rev_c_short": [A4],
+    "rev_c_low": [(42000, 11999), (42000, 12000)],
 }
 
 # number, sheet, characteristic, anchor, label, zone. Not in number order, one number skipped,
@@ -69,6 +75,8 @@ SCENARIOS = [
     ("only_sheet_2", "rev_c", [(1, 1)]),
     ("both_to_sheet_2", "rev_c", [(0, 1), (1, 1)]),
     ("empty_map", "rev_c", []),
+    ("lower_sheets", "rev_c_low", None),
+    ("lower_sheets_swapped", "rev_c_low", [(0, 1), (1, 0)]),
 ]
 
 
@@ -93,6 +101,22 @@ def pdf(sizes) -> bytes:
     for offset in offsets:
         out += f"{offset:010d} 00000 n \n".encode("ascii")
     out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii")
+    return bytes(out)
+
+
+def tiff(width, height, pages) -> bytes:
+    """A little-endian bilevel TIFF of blank, uncompressed pages without resolution tags."""
+    rows = b"\x00" * ((width + 7) // 8 * height)
+    out = bytearray(b"II*\x00" + struct.pack("<I", 8))
+    for page in range(pages):
+        # Tag, type (3 = 16 bit, 4 = 32 bit), value; ascending by tag.
+        tags = [(256, 4, width), (257, 4, height), (258, 3, 1), (259, 3, 1), (262, 3, 0)]
+        data = len(out) + 2 + 12 * (len(tags) + 4) + 4
+        tags += [(273, 4, data), (277, 3, 1), (278, 4, height), (279, 4, len(rows))]
+        out += struct.pack("<H", len(tags))
+        for tag, kind, value in tags:
+            out += struct.pack("<HHII", tag, kind, 1, value)
+        out += struct.pack("<I", data + len(rows) if page + 1 < pages else 0) + rows
     return bytes(out)
 
 
@@ -148,6 +172,7 @@ def build() -> dict:
         "sheets": {name: [[str(w), str(h)] for w, h in sizes] for name, sizes in FILES.items()},
     }
     out = {f"{name}.pdf": pdf(sizes) for name, sizes in FILES.items()}
+    out["scan_nodpi.tif"] = tiff(40, 30, 2)
     out["carry_two_revs.json"] = (json.dumps(doc, indent=1, sort_keys=True) + "\n").encode("utf-8")
     return out
 

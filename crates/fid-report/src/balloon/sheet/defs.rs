@@ -6,13 +6,14 @@
 use super::carry::NotCarriedReason;
 use super::command::MAX_FILE_PARAM_BYTES;
 use super::model::MAX_DRAWING_TEXT_BYTES;
-use crate::doc::defs::ID_PATTERN;
 use crate::doc::model::obj;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
 
 const LIFECYCLE_SINCE: &str = "2026-11-22";
+/// A canonical UUIDv7, which is what every ID here is and all that its reader accepts.
+const UUID_V7_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 const UINT_STR_PATTERN: &str = "^(0|[1-9][0-9]{0,18})$";
 const POS_INT_STR_PATTERN: &str = "^[1-9][0-9]{0,18}$";
 
@@ -29,7 +30,7 @@ fn num(n: usize) -> CValue {
 }
 
 fn id(description: &str) -> CValue {
-    obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(description))])
+    obj([("type", text("string")), ("pattern", text(UUID_V7_PATTERN)), ("description", text(description))])
 }
 
 fn object(required: &[&str], properties: CValue) -> CValue {
@@ -115,7 +116,7 @@ fn revision_schema() -> CValue {
                 "carried_from",
                 obj([
                     ("type", text("object")),
-                    ("additionalProperties", obj([("type", text("string")), ("pattern", text(ID_PATTERN))])),
+                    ("additionalProperties", obj([("type", text("string")), ("pattern", text(UUID_V7_PATTERN))])),
                 ]),
             ),
             ("drawing_number", untrusted_text_schema("Drawing number (untrusted text, <= 256 bytes).")),
@@ -144,6 +145,7 @@ struct Spec {
     result: CValue,
     write: bool,
     reads_file: bool,
+    since: &'static str,
 }
 
 fn def(s: Spec) -> Result<CommandDef, DefError> {
@@ -165,7 +167,7 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
         ("effects", if s.write { strs(&[event.as_str()]) } else { CValue::Arr(Vec::new()) }),
         ("algorithms", CValue::Arr(Vec::new())),
         ("exposure", strs(&["cli", "mcp"])),
-        ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
+        ("lifecycle", obj([("state", text("active")), ("since", text(s.since))])),
         ("human_only", CValue::Bool(false)),
         ("network", text("none")),
         ("web", text("available")),
@@ -235,6 +237,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ),
         write: true,
         reads_file: true,
+        since: LIFECYCLE_SINCE,
     })?;
 
     let list = def(Spec {
@@ -245,7 +248,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             &[],
             obj([(
                 "part_rev",
-                obj([("type", strs(&["string", "null"])), ("pattern", text(ID_PATTERN)), ("default", CValue::Null)]),
+                obj([
+                    ("type", strs(&["string", "null"])),
+                    ("pattern", text(UUID_V7_PATTERN)),
+                    ("default", CValue::Null),
+                ]),
             )]),
         ),
         result: object(
@@ -269,6 +276,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ),
         write: false,
         reads_file: false,
+        since: LIFECYCLE_SINCE,
     })?;
 
     let size_width = object(
@@ -301,6 +309,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         result: sheet_schema(),
         write: true,
         reads_file: false,
+        since: LIFECYCLE_SINCE,
     })?;
 
     let pair = |from: &str, to: &str| object(&["from", "to"], obj([("from", id(from)), ("to", id(to))]));
@@ -356,6 +365,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ),
         write: true,
         reads_file: false,
+        since: "2026-12-13",
     })?;
 
     Ok(vec![add, list, set_size, carry])

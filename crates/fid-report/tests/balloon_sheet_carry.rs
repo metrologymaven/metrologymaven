@@ -20,9 +20,9 @@ use fid_report::balloon::register::{
 };
 use fid_report::balloon::sheet::{
     self, add_drawing_balloon, carry_drawing_balloon, command_defs, execute_carry, AddDrawingParams, BalloonId,
-    BalloonSink, CarryError, CarryParams, CarryResult, DeterministicV7Gen, DrawingEvent, DrawingRevId, DrawingStore,
-    ImportEnv, MemoryDrawingBlobs, NotCarriedReason, RevisionId, SheetId, SheetInfo, SheetPoint, UuidV7Gen,
-    CARRY_DRAWING_BALLOON,
+    BalloonSink, BalloonView, CarryError, CarryParams, CarryResult, DeterministicV7Gen, DrawingEvent, DrawingRevId,
+    DrawingStore, ImportEnv, MemoryDrawingBlobs, NotCarriedReason, RevisionId, SetSizeParams, SheetId, SheetInfo,
+    SheetPoint, SinkError, SizeSpec, UuidV7Gen, CARRY_DRAWING_BALLOON,
 };
 
 struct NoHooks;
@@ -454,6 +454,10 @@ fn ac4_a_changed_event_diverges() {
     assert_eq!(diverges(&|e| e.carried.truncate(1)), (true, true));
     assert_eq!(diverges(&|e| e.carried[1].1 = e.carried[0].1), (true, true));
     assert_eq!(diverges(&|e| e.carried[0].1 = e.carried[0].0), (true, true));
+    assert_eq!(diverges(&|e| e.target_sheets.truncate(1)), (true, true));
+    assert_eq!(diverges(&|e| e.target_sheets[0].width_cmm += 1), (true, false), "no balloon is that far out");
+    assert_eq!(diverges(&|e| e.target_sheets[1].width_cmm = 32001), (true, true));
+    assert_eq!(diverges(&|e| e.target_sheets.reverse()), (true, false), "the sheets are stored in order");
     assert_eq!(diverges(&|e| e.not_carried[0].1 = NotCarriedReason::NoMappedSheet), (true, true));
 
     // A second carry event into a revision that has balloons.
@@ -461,6 +465,132 @@ fn ac4_a_changed_event_diverges() {
     twice.push(BalloonEvent::Carry(good.clone()));
     let run = register::replay_exact(&twice, &RegisterEnv { sheets: &p.store, chars: &p.chars });
     assert_eq!((run.outcome, run.first_mismatch), (ReplayOutcome::Divergent, Some(twice.len() - 1)));
+}
+
+/// A carry event that is right in itself, into a revision that has another balloon.
+#[test]
+fn replay_refuses_a_carry_into_a_revision_with_balloons() {
+    let fx = fixture();
+    let (mut p, from) = Project::new(&fx);
+    let to = p.import("root://carry/rev_c.pdf", part(1));
+    p.chars.insert(CharId::parse("X1").unwrap());
+    let sources = p.register.clone();
+    p.carry(&params(from, to)).unwrap();
+    let carry = p.register.journal().last().unwrap().clone();
+
+    p.register = sources;
+    let mut events = p.register.journal().to_vec();
+    events.push(carry.clone());
+    let replay = |p: &Project, events: &[BalloonEvent]| {
+        let run = register::replay_exact(events, &RegisterEnv { sheets: &p.store, chars: &p.chars });
+        (run.outcome, run.first_mismatch)
+    };
+    assert_eq!(replay(&p, &events), (ReplayOutcome::Identical, None));
+
+    p.add(to, (99, 0, "X1".to_string(), SheetPoint::new(1, 1), SheetPoint::new(2, 2), None));
+    let mut events = p.register.journal().to_vec();
+    assert_eq!(replay(&p, &events), (ReplayOutcome::Identical, None));
+    events.push(carry);
+    assert_eq!(replay(&p, &events), (ReplayOutcome::Divergent, Some(events.len() - 1)));
+}
+
+/// The drawing store refuses a second carry that gives a balloon ID a second predecessor.
+#[test]
+fn a_new_id_is_used_by_one_carry_only() {
+    let fx = fixture();
+    let (mut p, from) = Project::new(&fx);
+    let first = p.import("root://carry/rev_c.pdf", part(1));
+    let second = p.import("root://carry/rev_c.pdf", part(1));
+    let used = p.carry(&params(from, first)).unwrap().carried;
+    p.carry(&params(from, second)).unwrap();
+    let mut events = p.store.journal().to_vec();
+    let Some(DrawingEvent::CarryDrawingBalloon(ev)) = events.last_mut() else { panic!() };
+    ev.carried = used;
+    let result = CarryResult { carried: ev.carried.clone(), not_carried: Vec::new(), committed: true };
+    ev.result_digest = sheet::digest_bytes(&fid_canon::to_canonical_bytes(&result.to_value()).unwrap());
+    let run = sheet::replay_exact(&events, &p.blobs);
+    assert_eq!((run.outcome, run.first_mismatch), (ReplayOutcome::Divergent, Some(events.len() - 1)));
+}
+
+// ------------------------------------------------------------------ raster sheets, other sinks
+
+fn set_width(p: &mut Project, sheet: SheetId, cmm: i64) {
+    sheet::set_size_drawing_balloon(&mut p.store, &SetSizeParams { sheet, size: SizeSpec::Width { cmm } }).unwrap();
+}
+
+/// Every sheet of the target must have a size, also the last one (REQ-004).
+#[test]
+fn every_target_sheet_must_be_ready() {
+    let fx = fixture();
+    let (mut p, from) = Project::new(&fx);
+    let to = p.import("root://carry/scan_nodpi.tif", part(1));
+    let sheets = p.sheets(to);
+    assert_eq!(sheets.len(), 2);
+    // Also when no balloon goes to the sheet without a size.
+    let one = CarryParams { sheet_map: Some(vec![(p.sheets(from)[0], sheets[0])]), ..params(from, to) };
+    for sized in [None, Some(0)] {
+        if let Some(i) = sized {
+            set_width(&mut p, sheets[i], 42_000);
+        }
+        let before = p.state();
+        assert_eq!(p.carry(&params(from, to)), target_invalid("sheet_not_ready"));
+        assert_eq!(p.carry(&one), target_invalid("sheet_not_ready"));
+        assert_eq!(p.state(), before);
+    }
+    set_width(&mut p, sheets[1], 42_000);
+    assert_eq!(p.carry(&params(from, to)).unwrap().carried.len(), 10);
+    p.assert_replays();
+}
+
+/// The size of a raster sheet is stated again after a carry, larger or smaller: the journal
+/// still replays, because the event has the size that the carry used.
+#[test]
+fn ac4_replay_uses_the_sheet_sizes_of_the_carry() {
+    let fx = fixture();
+    let (mut p, from) = Project::new(&fx);
+    let to = p.import("root://carry/scan_nodpi.tif", part(1));
+    let sheets = p.sheets(to);
+    for s in &sheets {
+        set_width(&mut p, *s, 50);
+    }
+    let none = p.carry(&params(from, to)).unwrap();
+    assert_eq!((none.carried.len(), none.not_carried.len()), (0, 10));
+    p.assert_replays();
+    for s in &sheets {
+        set_width(&mut p, *s, 42_000);
+    }
+    p.assert_replays();
+    assert_eq!(p.carry(&params(from, to)).unwrap().carried.len(), 10);
+    p.assert_replays();
+    for s in &sheets {
+        set_width(&mut p, *s, 100);
+    }
+    p.assert_replays();
+}
+
+/// A register may list balloons in any order; the result is in number order all the same.
+#[test]
+fn the_order_of_the_sink_does_not_matter() {
+    struct Reversed<'a>(RegisterSink<'a>);
+    impl BalloonSink for Reversed<'_> {
+        fn list(&self, rev: DrawingRevId) -> Vec<BalloonView> {
+            self.0.list(rev).into_iter().rev().collect()
+        }
+        fn check_add(&self, s: &dyn SheetInfo, rev: DrawingRevId, b: &[BalloonView]) -> Result<(), SinkError> {
+            self.0.check_add(s, rev, b)
+        }
+        fn commit_add(&mut self, balloons: Vec<BalloonView>, event: &sheet::CarryEvent) {
+            self.0.commit_add(balloons, event)
+        }
+    }
+    let fx = fixture();
+    let (mut p, from) = Project::new(&fx);
+    let to = p.import("root://carry/rev_c_narrow.pdf", part(1));
+    let (mut q, want) = (p.ids.clone(), p.carry(&CarryParams { dry_run: true, ..params(from, to) }).unwrap());
+    let mut sink = Reversed(RegisterSink { register: &mut p.register, chars: &p.chars });
+    let got = carry_drawing_balloon(&mut p.store, &mut sink, &mut q, &params(from, to)).unwrap();
+    assert_eq!(got, CarryResult { committed: true, ..want });
+    p.assert_replays();
 }
 
 #[test]
@@ -481,6 +611,19 @@ fn event_reader_takes_only_the_exact_form() {
             assert!(DrawingEvent::from_value(&v).is_err(), "{key}: {v:?}");
             assert!(BalloonEvent::from_value(&v).is_err(), "{key}: {v:?}");
         }
+    }
+    // A sheet size has one form.
+    let sized = |width: &str| {
+        let sheet = arr(&good["target_sheets"])[0].clone();
+        let CValue::Obj(mut sheet) = sheet else { panic!() };
+        sheet.insert("width_cmm".to_string(), CValue::Str(width.to_string()));
+        let mut m = good.clone();
+        m.insert("target_sheets".to_string(), CValue::Arr(vec![CValue::Obj(sheet)]));
+        DrawingEvent::from_value(&CValue::Obj(m)).is_ok()
+    };
+    assert!(sized("21000"));
+    for bad in ["+21000", "021000", "0", "-1", "", "2.1e4", "99999999999999999999"] {
+        assert!(!sized(bad), "{bad}");
     }
     let mut extra = good;
     extra.insert("extra".to_string(), CValue::Null);
@@ -520,6 +663,8 @@ fn command_definition_and_json_form() {
         "{}".to_string(),
         format!(r#"{{"from":"{from}"}}"#),
         format!(r#"{{"from":"{from}","to":"nope"}}"#),
+        format!(r#"{{"from":"{from}","to":"01930000-00ab-4000-8000-000000000001"}}"#),
+        format!(r#"{{"from":"{from}","to":"01930000-00ab-7000-0000-000000000001"}}"#),
         format!(r#"{{"from":"{from}","to":"{to}","extra":true}}"#),
         format!(r#"{{"from":"{from}","to":"{to}","dry_run":"yes"}}"#),
         format!(r#"{{"from":"{from}","to":"{to}","sheet_map":{{}}}}"#),

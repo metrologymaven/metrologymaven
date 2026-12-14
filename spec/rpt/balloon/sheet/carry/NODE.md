@@ -64,7 +64,9 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 - **Zone:** the drawing zone is copied with the balloon, because it describes the same callout position.
 - **Sheet map:** a map may name any subset of the source sheets, and several source sheets may go to one target sheet. A sheet that is not on its revision, or a source sheet named twice, is `report.bad_params`.
 - **Carry again:** a target whose balloons were all removed has no balloons, so REQ-004 lets a carry run again. `carried_from` keeps the entries of the removed balloons (IDs are never reused).
-- **Event:** `{from, to, sheet_map, default_map, carried, not_carried, balloons_digest, result_digest}`. `sheet_map` is the map that was used, also when it was the default. The drawing store and the register both read the one event. On replay the drawing store re-checks the revisions, the sheet map, the new IDs and `result_digest`; the register re-derives the balloons from the source revision and compares them with `carried`, `not_carried` and `balloons_digest`.
+- **Event:** `{from, to, sheet_map, default_map, target_sheets, carried, not_carried, balloons_digest, result_digest}`. `sheet_map` is the map that was used, also when it was the default. `target_sheets` has the size of each mapped target sheet at that time, because the size of a raster sheet can be stated again later. On replay the drawing store re-checks the revisions, the sheet map, the sheet sizes, the new IDs and `result_digest`; the register re-derives the balloons from the source revision with the sizes in the event and compares them with `carried`, `not_carried` and `balloons_digest`.
+- **One event, two projections:** the drawing store and the register each keep a copy of the one event. The project journal holds it once; whoever wires the command must not append both copies.
+- **Drawing number:** it may differ between the two revisions, because a drawing can be renumbered when it is revised. The part revision must be the same.
 - **Errors:** `report.carry_target_invalid { reason }` with reason `target_has_balloons`, `different_part_revision`, `sheet_not_ready` or `same_revision`; `report.not_found`; `report.bad_params`; `report.store_invalid` (ID generator fault); register errors passed through with their own code.
 - **Determinism:** D0; IDs journaled; processing in number order.
 - **Performance budget:** carry 2000 balloons in under 50 ms [unverified until measured].
@@ -72,7 +74,7 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/carry_two_revs`: `make_fixtures.py` writes blank-sheet PDFs (source, same size, narrower sheet 2, one sheet) and `carry_two_revs.json` with ten balloons and the expected result of seven carries, computed from the rules above in Python; CC-BY-4.0.
+- `fixtures/rpt/balloon/carry_two_revs`: `make_fixtures.py` writes blank-sheet PDFs (source, same size, narrower sheet 2, one sheet, lower sheets), a two-page TIFF that does not state its size, and `carry_two_revs.json` with ten balloons and the expected result of nine carries, computed from the rules above in Python; CC-BY-4.0.
 
 ## Build prompt
 
@@ -88,7 +90,8 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 
 - `RPT.BALLOON.REG` depends on the whole `RPT.BALLOON.SHEET`; depending on `RPT.BALLOON.SHEET.IMPORT` only would let this leaf use the register directly instead of the injected sink.
 - The four `RPT.BALLOON.SHEET` commands are not in the command registry (`fid-registry-build`) yet, and no balloon command has a handler in `fid-compose`.
-- If the size of a raster sheet is stated again after a carry, the register's replay uses the new bounds (as it already does for `report.add_balloon@1`).
+- `RPT.BALLOON.REG`: the events of `report.add_balloon@1` and `report.move_balloon@1` do not hold the sheet size, and the register's replay uses the last one. If the size of a raster sheet is later stated smaller than the position of a balloon, the replay of an honest journal is `DIVERGENT`. A carry does not have this problem.
+- `default_map`, and pairs of `sheet_map` whose source sheet has no balloons, are in the event for the record only; neither digest covers them. Their integrity rests on the hash chain of the project journal.
 
 ## Children
 

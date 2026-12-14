@@ -4,7 +4,7 @@ use super::error::RegisterError;
 use super::event::BalloonEvent;
 use super::model::{Balloon, CharacteristicIndex};
 use super::store::{BalloonRegister, RegisterEnv};
-use crate::balloon::sheet::carry::{balloons_digest, plan_balloons};
+use crate::balloon::sheet::carry::{balloons_digest, plan_balloons, SheetsAtCarry};
 use crate::balloon::sheet::{BalloonSink, BalloonView, CarryEvent, DrawingRevId, SheetInfo, SinkError};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,12 +31,15 @@ impl BalloonSink for RegisterSink<'_> {
     }
 }
 
-/// Re-derives the carried balloons from the source revision and compares them with the event.
-/// False is a divergence.
+/// Re-derives the carried balloons from the source revision and compares them with the event,
+/// with the sheet sizes that the event states (the drawing store's replay checks those). False is
+/// a divergence.
 pub(super) fn replay_carry(reg: &mut BalloonRegister, env: &RegisterEnv<'_>, ev: &CarryEvent) -> bool {
     if ev.from == ev.to || reg.max_number(ev.to) != 0 {
         return false;
     }
+    let then = SheetsAtCarry::new(env.sheets, ev);
+    let env = &RegisterEnv { sheets: &then, chars: env.chars };
     let sheet_map: BTreeMap<_, _> = ev.sheet_map.iter().copied().collect();
     let Some(plan) = plan_balloons(views(reg, ev.from), &sheet_map, env.sheets) else { return false };
     let mut balloons = plan.balloons;

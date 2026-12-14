@@ -22,6 +22,7 @@ use crate::doc::model::obj;
 use crate::doc::text::{Text, Untrusted};
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
+use fid_store::cas::BlobRef;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -175,6 +176,72 @@ impl CarryResult {
     }
 }
 
+/// A target sheet and the size, in 0.01 mm, that a carry checked positions against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetSheet {
+    pub sheet: SheetId,
+    pub width_cmm: i64,
+    pub height_cmm: i64,
+}
+
+impl TargetSheet {
+    fn to_value(self) -> CValue {
+        obj([
+            ("height_cmm", CValue::Str(self.height_cmm.to_string())),
+            ("sheet", CValue::Str(self.sheet.to_string())),
+            ("width_cmm", CValue::Str(self.width_cmm.to_string())),
+        ])
+    }
+
+    fn from_value(v: &CValue) -> Option<TargetSheet> {
+        let CValue::Obj(m) = v else { return None };
+        let (3, Some(CValue::Str(sheet))) = (m.len(), m.get("sheet")) else { return None };
+        // Only the form that `to_value` writes.
+        let size = |k: &str| match m.get(k) {
+            Some(CValue::Str(s)) => s.parse::<i64>().ok().filter(|n| *n > 0 && n.to_string() == *s),
+            _ => None,
+        };
+        let (width_cmm, height_cmm) = (size("width_cmm")?, size("height_cmm")?);
+        Some(TargetSheet { sheet: SheetId::parse(sheet).ok()?, width_cmm, height_cmm })
+    }
+}
+
+/// The distinct target sheets of a map with their sizes. `None` if one is not ready.
+fn target_sheets(sheet_map: &BTreeMap<SheetId, SheetId>, sheets: &dyn SheetInfo) -> Option<Vec<TargetSheet>> {
+    let targets: BTreeSet<SheetId> = sheet_map.values().copied().collect();
+    let sized =
+        |sheet| sheets.bounds(sheet).map(|(width_cmm, height_cmm)| TargetSheet { sheet, width_cmm, height_cmm });
+    targets.into_iter().map(sized).collect()
+}
+
+/// [`SheetInfo`] as it was when a carry ran: only its target sheets have a size.
+pub(crate) struct SheetsAtCarry<'a> {
+    now: &'a dyn SheetInfo,
+    targets: BTreeMap<SheetId, (i64, i64)>,
+}
+
+impl<'a> SheetsAtCarry<'a> {
+    pub(crate) fn new(now: &'a dyn SheetInfo, ev: &CarryEvent) -> SheetsAtCarry<'a> {
+        let targets = ev.target_sheets.iter().map(|t| (t.sheet, (t.width_cmm, t.height_cmm))).collect();
+        SheetsAtCarry { now, targets }
+    }
+}
+
+impl SheetInfo for SheetsAtCarry<'_> {
+    fn bounds(&self, s: SheetId) -> Option<(i64, i64)> {
+        self.targets.get(&s).copied()
+    }
+    fn revision(&self, s: SheetId) -> Option<DrawingRevId> {
+        self.now.revision(s)
+    }
+    fn image(&self, s: SheetId) -> Option<BlobRef> {
+        self.now.image(s)
+    }
+    fn ready(&self, s: SheetId) -> bool {
+        self.targets.contains_key(&s)
+    }
+}
+
 /// The one journal event of a carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CarryEvent {
@@ -184,6 +251,9 @@ pub struct CarryEvent {
     pub sheet_map: Vec<(SheetId, SheetId)>,
     /// True when the caller gave no map and sheets were paired by index.
     pub default_map: bool,
+    /// The mapped target sheets with the size they had, ascending by ID. The size of a raster
+    /// sheet can be stated again later, and the register's replay needs the one of that time.
+    pub target_sheets: Vec<TargetSheet>,
     pub carried: Vec<(BalloonId, BalloonId)>,
     pub not_carried: Vec<(BalloonId, NotCarriedReason)>,
     /// [`balloons_digest`] of the created balloons.
@@ -192,8 +262,18 @@ pub struct CarryEvent {
     pub result_digest: Digest,
 }
 
-const EVENT_KEYS: [&str; 9] =
-    ["balloons_digest", "carried", "default_map", "from", "kind", "not_carried", "result_digest", "sheet_map", "to"];
+const EVENT_KEYS: [&str; 10] = [
+    "balloons_digest",
+    "carried",
+    "default_map",
+    "from",
+    "kind",
+    "not_carried",
+    "result_digest",
+    "sheet_map",
+    "target_sheets",
+    "to",
+];
 
 impl CarryEvent {
     pub fn to_value(&self) -> CValue {
@@ -206,6 +286,7 @@ impl CarryEvent {
             ("not_carried", not_carried_value(&self.not_carried)),
             ("result_digest", CValue::Str(self.result_digest.to_string())),
             ("sheet_map", pairs_value(&self.sheet_map)),
+            ("target_sheets", CValue::Arr(self.target_sheets.iter().map(|t| t.to_value()).collect())),
             ("to", CValue::Str(self.to.to_string())),
         ])
     }
@@ -233,6 +314,14 @@ impl CarryEvent {
             default_map: match list("default_map")? {
                 CValue::Bool(b) => *b,
                 _ => return Err(bad("default_map")),
+            },
+            target_sheets: match list("target_sheets")? {
+                CValue::Arr(items) => items
+                    .iter()
+                    .map(TargetSheet::from_value)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| bad("target_sheets"))?,
+                _ => return Err(bad("target_sheets")),
             },
             carried: read_pairs(list("carried")?, BalloonId::parse).ok_or_else(|| bad("carried"))?,
             not_carried: read_not_carried(list("not_carried")?).ok_or_else(|| bad("not_carried"))?,
@@ -310,6 +399,8 @@ pub fn carry_drawing_balloon(
         return Err(CarryError::TargetInvalid { reason: "target_has_balloons" });
     }
     let sheet_map = resolve_sheet_map(from, to, p.sheet_map.as_deref())?;
+    let target_sheets =
+        target_sheets(&sheet_map, store).ok_or(CarryError::TargetInvalid { reason: "sheet_not_ready" })?;
     let plan = plan_balloons(sink.list(p.from), &sheet_map, store)
         .ok_or(CarryError::TargetInvalid { reason: "sheet_not_ready" })?;
 
@@ -332,6 +423,7 @@ pub fn carry_drawing_balloon(
         to: p.to,
         sheet_map: sheet_map.into_iter().collect(),
         default_map: p.sheet_map.is_none(),
+        target_sheets,
         carried: result.carried.clone(),
         not_carried: result.not_carried.clone(),
         balloons_digest: balloons_digest(&balloons)?,
@@ -358,6 +450,9 @@ pub(super) fn replay_carry(store: &mut DrawingStore, ev: &CarryEvent) -> bool {
     let Ok((from, to)) = check_revisions(store, ev.from, ev.to) else { return false };
     let requested = if ev.default_map { None } else { Some(ev.sheet_map.as_slice()) };
     let Ok(sheet_map) = resolve_sheet_map(from, to, requested) else { return false };
+    if target_sheets(&sheet_map, store).as_ref() != Some(&ev.target_sheets) {
+        return false;
+    }
     if !sheet_map.into_iter().eq(ev.sheet_map.iter().copied()) {
         return false;
     }
