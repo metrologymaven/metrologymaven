@@ -107,6 +107,9 @@ string_enum!(
         Timeout => "timeout",
         Cancelled => "cancelled",
         InternalError => "internal_error",
+        BadCursor => "bad_cursor",
+        NoMcpSession => "no_mcp_session",
+        ToolCapReached => "tool_cap_reached",
     }
 );
 

@@ -23,6 +23,7 @@
 //! command of the workspace registry and every class.
 
 pub mod adapter;
+pub mod disclosure;
 pub mod framing;
 pub mod profiles;
 pub mod session;
@@ -33,6 +34,14 @@ pub mod tools;
 pub use adapter::{
     call_tool, call_tool_tainted, AgentSession, AuditSink, BusCall, McpBus, Refusal, Severity, ToolTable, Violation,
     CHANNEL,
+};
+pub use disclosure::{
+    command_def_values, describe_tool, is_disclosure_command, is_visible_entry, manifest_command_values,
+    no_mcp_session_envelope, not_found_envelope, resolve_visible_command, search_tools, tool_cap_reached_envelope,
+    EnableResult, SearchPage, StandaloneDisclosure, ToolSummary, CMD_DESCRIBE_TOOL, CMD_ENABLE_TOOLS,
+    CMD_INVOKE_READONLY, CMD_SEARCH_TOOLS, DISCLOSURE_COMMANDS, MAX_CURSOR_BYTES, MAX_ENABLED_BEYOND_FRONT_DOOR,
+    MAX_ENABLE_BATCH_SIZE, MAX_SEARCH_PAGE_SIZE, NOT_FOUND_MESSAGE, NO_MCP_SESSION_MESSAGE, TOOL_DESCRIBE_TOOL,
+    TOOL_ENABLE_TOOLS, TOOL_INVOKE_READONLY, TOOL_SEARCH_TOOLS,
 };
 pub use framing::{
     write_canonical_line, FrameLine, FrameWriteError, LineReader, DISCARD_BUDGET_BYTES, MAX_MESSAGE_BYTES,
