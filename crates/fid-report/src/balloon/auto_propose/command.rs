@@ -8,12 +8,12 @@ use super::model::{
 };
 use super::place::Board;
 use super::PROPOSE_BALLOONS;
-use crate::balloon::auto_parse::{parse_sheet, Confidence, ParsedCallout, ParsedSheet, Reason};
+use crate::balloon::auto_parse::{parse_sheet, Confidence, Drawn, ParsedCallout, ParsedSheet, Reason};
 use crate::balloon::auto_text::{
-    extract_drawing_text, DrawingTextMap, ExtractDrawingTextParams, PageKind, SheetRect, TextRun,
+    extract_drawing_page, DrawingTextMap, ExtractDrawingTextParams, PageKind, SheetRect, TextRun,
 };
 use crate::balloon::register::{canonical_digest, Balloon, BalloonRegister};
-use crate::balloon::sheet::{DrawingBlobBackend, DrawingStore, SheetId, SheetInfo, SheetPoint};
+use crate::balloon::sheet::{BalloonId, DrawingBlobBackend, DrawingStore, SheetId, SheetInfo, SheetPoint};
 use crate::doc::model::obj;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_replay::ReplayOutcome;
@@ -111,24 +111,25 @@ fn propose_sheet(
     proposals: &mut Vec<Proposal>,
 ) -> Result<SheetSummary, ProposeError> {
     let read = ExtractDrawingTextParams { sheet, include_frame_boxes: true };
-    let mut map = extract_drawing_text(env.drawings, env.blobs, &read)?;
+    let page = extract_drawing_page(env.drawings, env.blobs, &read)?;
+    let drawn = Drawn { segments: &page.segments, complete: !page.segments_cut };
+    let mut map = page.map;
     let bounds = env.drawings.bounds(sheet);
-    let all = map.runs.len();
-    if let Some((w, h)) = bounds {
-        map.runs.retain(|r| middle(r.bbox).inside(w, h));
-    }
-    let off_sheet = count(all - map.runs.len());
-    let of_pdf = parse_sheet(&map, p.default_unit)?;
+    let (on_sheet, off_sheet): (Vec<TextRun>, Vec<TextRun>) =
+        map.runs.into_iter().partition(|r| bounds.is_none_or(|(w, h)| middle(r.bbox).inside(w, h)));
+    map.runs = on_sheet;
+    let of_pdf = parse_sheet(&map, drawn, p.default_unit)?;
     let ocr = merge(&mut map, p);
-    let mut parsed = if ocr.added.is_empty() { of_pdf.clone() } else { parse_sheet(&map, p.default_unit)? };
+    let mut parsed = if ocr.added.is_empty() { of_pdf.clone() } else { parse_sheet(&map, drawn, p.default_unit)? };
     let by_ocr = if ocr.added.is_empty() { Influence::default() } else { Influence::new(&of_pdf, &mut parsed, &ocr) };
     let mut summary = SheetSummary {
         sheet,
+        size: bounds,
         page_kind: map.page_kind,
         notes: Vec::new(),
         stated_unit: parsed.stated_unit,
         already_ballooned: 0,
-        off_sheet,
+        off_sheet: count(off_sheet.len()),
         repeated_candidates: ocr.left_out,
         diagnostics: Vec::new(),
         warnings: map.warnings,
@@ -155,9 +156,11 @@ fn propose_sheet(
             continue;
         }
         let area = line.area;
-        let there = balloons.iter().any(|b| is_on(area, b.anchor));
+        let there: Vec<BalloonId> = balloons.iter().filter(|b| is_on(area, b.anchor)).map(|b| b.id).collect();
         let near = unread.iter().any(|t| *t != area && is_near(area, *t))
             || line.callouts.iter().any(|c| c.reasons.contains(&Reason::UnparsedText));
+        // Its next word may be beyond the edge of the sheet.
+        let cut_off = off_sheet.iter().any(|r| is_near(area, r.bbox));
         for callout in line.callouts {
             if proposals.len() >= MAX_PROPOSALS {
                 return Err(ProposeError::LimitExceeded { limit: "proposals", max: MAX_PROPOSALS });
@@ -165,14 +168,16 @@ fn propose_sheet(
             let from_ocr = by_ocr.changed.contains(&callout.run_ids);
             let place = board.place(area);
             let (mut characteristic, mut remarks) = characteristic(&callout, p.dialect);
-            let doubt = [(&by_ocr.torn, Remark::Unclear), (&by_ocr.disputed, Remark::OcrConflict)];
-            for (_, why) in doubt.into_iter().filter(|(lines, _)| lines.contains(&callout.run_ids)) {
+            let of = |lines: &BTreeSet<Vec<u32>>| lines.contains(&callout.run_ids);
+            let unclear = cut_off || of(&by_ocr.torn) || of(&by_ocr.completed);
+            let doubt = [(unclear, Remark::Unclear), (of(&by_ocr.disputed), Remark::OcrConflict)];
+            for (_, why) in doubt.into_iter().filter(|(is, _)| *is) {
                 characteristic = None;
                 remarks.push(why);
             }
             remarks.extend(near.then_some(Remark::TextNear));
             remarks.extend(from_ocr.then_some(Remark::OcrText));
-            remarks.extend(there.then_some(Remark::BalloonAtSamePlace));
+            remarks.extend((!there.is_empty()).then_some(Remark::BalloonAtSamePlace));
             remarks.extend((!place.free).then_some(Remark::NoFreePlace));
             remarks.sort_unstable();
             remarks.dedup();
@@ -188,6 +193,7 @@ fn propose_sheet(
                 callout,
                 characteristic,
                 remarks,
+                balloons: there.clone(),
             });
         }
     }
@@ -302,6 +308,9 @@ struct Influence {
     torn: BTreeSet<Vec<u32>>,
     /// With a candidate that lies on another one.
     disputed: BTreeSet<Vec<u32>>,
+    /// With a callout of the PDF that was complete without the candidates. It is never ready with them: a
+    /// text that a program read from the picture does not change what the drawing says.
+    completed: BTreeSet<Vec<u32>>,
 }
 
 impl Influence {
@@ -343,6 +352,18 @@ impl Influence {
                 out.disputed.insert(c.run_ids.clone());
             }
         }
+        for line in before.iter().filter(|(_, b)| b.iter().all(|c| c.confidence != Confidence::Low)) {
+            let is_part = |c: &&ParsedCallout| c.run_ids.iter().any(|id| line.0.contains(id));
+            let now: BTreeSet<Vec<u32>> = with.callouts.iter().filter(is_part).map(|c| c.run_ids.clone()).collect();
+            out.completed.extend(now.iter().filter(|runs| out.changed.contains(*runs)).cloned());
+            // With the candidates it is only a note.
+            if now.is_empty() {
+                out.changed.insert(line.0.to_vec());
+                out.completed.insert(line.0.to_vec());
+                with.callouts.extend(line.1.iter().map(|c| (*c).clone()));
+            }
+        }
+        with.callouts.sort_by_key(|c| (c.bbox.y0, c.bbox.x0, c.run_ids.first().copied()));
         out
     }
 }

@@ -10,7 +10,7 @@ use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::{CreateEnv, GdtState};
-use fid_gdt::chars::dprof::{Branch, KeyVocabulary};
+use fid_gdt::chars::dprof::{Branch, CharId, KeyVocabulary};
 use fid_gdt::chars::model::charac::ExtAttribute;
 use fid_gdt::chars::model::{CharacteristicInput, Note, Text, Wire};
 use fid_gdt::chars::qpid::{CounterRng, QpidAssigner};
@@ -27,7 +27,7 @@ use fid_report::balloon::auto_propose::{
 };
 use fid_report::balloon::auto_text::{extract_drawing_text, ExtractDrawingTextParams, SheetRect};
 use fid_report::balloon::char::{replay, CharBalloon, CharBalloonEnv, ReplaySources};
-use fid_report::balloon::register::{BalloonRegister, MoveBalloonParams, RegisterEnv, SheetPoint};
+use fid_report::balloon::register::{AddBalloonParams, BalloonRegister, MoveBalloonParams, RegisterEnv, SheetPoint};
 use fid_report::balloon::sheet::{
     add_drawing_balloon, AddDrawingParams, DeterministicV7Gen, DrawingRevId, DrawingStore, ImportEnv,
     MemoryDrawingBlobs, RevisionId, SheetId, SheetInfo,
@@ -544,6 +544,15 @@ fn a_text_next_to_a_callout_is_pointed_out() {
     for text in ["ALL OVER", "BOTH SIDES", "SIM REQT", "EACH ELEMENT"] {
         assert!(near(text, 200) && !near(text, 2000), "{text}");
     }
+    // Beside it, up to four letter heights away.
+    let beside = |dx: i64| {
+        let mut params = p.asme();
+        let frame = p.ocr("⌓|0.1|A", 5000, 5000);
+        let x = frame.bbox.x1 + dx;
+        params.ocr_candidates = vec![frame, p.ocr("ALL OVER", x, 5000)];
+        p.propose(&params).proposals[0].remarks.contains(&Remark::TextNear)
+    };
+    assert!(beside(1000) && !beside(1500));
     // What could not be read in a line may belong to each of its requirements.
     let mut params = p.asme();
     params.ocr_candidates = vec![p.ocr("Ø6.6 ±0.1 ↧ 12.0 ±0.5 FOO", 5000, 5000)];
@@ -604,6 +613,120 @@ fn an_old_or_changed_list() {
     let list = (&event, &changed);
     let e = adopt(&mut p.gdt, &mut p.register, &mut env, Principal::Human, list, adoption).unwrap_err();
     assert_eq!(e.code(), "report.bad_params");
+}
+
+/// The same in the other order, and with a balloon that a person put there with a free lower number.
+#[test]
+fn a_balloon_from_elsewhere_makes_a_proposal_stale() {
+    let mut p = Project::new("vector_bracket.pdf");
+    let params = p.asme();
+    let old = p.propose(&params);
+    p.adopt(Principal::Human, &old, None, vec![Accepted::unchanged(5)]).unwrap();
+    let new = p.propose(&params);
+    p.adopt(Principal::Human, &old, None, vec![Accepted::unchanged(1)]).unwrap();
+    let e = p.adopt(Principal::Human, &new, None, vec![Accepted::unchanged(6)]).unwrap_err();
+    assert_eq!((e.code(), p.register.list(p.rev).len()), ("report.proposal_stale", 2));
+
+    let second = &new.proposals[1];
+    assert!(second.balloons.is_empty() && second.characteristic.is_some());
+    let characteristic = CharId::parse("0199c82e-46a0-775c-844c-000000000001").unwrap();
+    let chars = BTreeSet::from([characteristic.clone()]);
+    let by_hand = AddBalloonParams {
+        drawing_rev: p.rev,
+        sheet: second.sheet,
+        characteristic,
+        anchor: second.anchor,
+        label: second.label,
+        number: Some(2),
+        insert: false,
+        zone: None,
+    };
+    let env = RegisterEnv { sheets: &p.drawings, chars: &chars };
+    let there = p.register.add_balloon(&env, &mut p.ids, &by_hand).unwrap().id;
+    let e = p.adopt(Principal::Human, &new, None, vec![Accepted::unchanged(second.number)]).unwrap_err();
+    assert_eq!(e.code(), "report.proposal_stale");
+
+    // Made while the scan had another size, so what was found is somewhere else on it now.
+    let mut p = Project::new("scanned_only.pdf");
+    let mut params = p.asme();
+    params.ocr_candidates = vec![p.ocr("Ø6.6 ±0.1", 5000, 5000)];
+    let list = p.propose(&params);
+    let (w, h) = list.sheets[0].size.unwrap();
+    for size in [None, Some((w, h + 1)), Some((w - 1, h)), Some((w, h))] {
+        let mut before = list.clone();
+        before.sheets[0].size = size;
+        let got = p.adopt(Principal::Human, &before, None, vec![Accepted::unchanged(1)]);
+        let want = (size != Some((w, h))).then_some("report.proposal_stale");
+        assert_eq!(got.err().map(|e| e.code().to_string()).as_deref(), want, "{size:?}");
+    }
+
+    // A balloon that was there when the list was made is named by the proposal and does not hinder it.
+    let p = Project::new("scanned_only.pdf");
+    let mut params = p.asme();
+    params.ocr_candidates = vec![p.ocr("Ø6.6 ±0.1 ↧ 12.0 ±0.5", 5000, 5000)];
+    let list = p.propose(&params);
+    assert_eq!(list.proposals.len(), 2);
+    let mut p = p;
+    let first = p.adopt(Principal::Human, &list, None, vec![Accepted::unchanged(1)]).unwrap()[0].balloon().id;
+    let rest = p.propose(&params);
+    assert!(rest.proposals.len() == 2 && rest.proposals.iter().all(|p| p.balloons == [first] && first != there));
+    p.adopt(Principal::Human, &rest, None, vec![Accepted::unchanged(3)]).unwrap();
+}
+
+/// A callout that is complete in the PDF is never ready with a text that was read from the picture: the drawing
+/// says ±0.1, not ±0.15.
+#[test]
+fn a_candidate_does_not_complete_what_is_complete() {
+    let p = Project::new("split_callouts.pdf");
+    let mut params = p.asme();
+    let alone = p.propose(&params).proposals;
+    let last = alone.iter().find(|p| raw(p) == "20.0 ±0.1").unwrap();
+    let area = last.callout.bbox;
+    for (text, x) in [("5", area.x1 + 20), ("1", area.x0 - 230), ("°", area.x1 + 20), ("SEE", area.x0 - 750)] {
+        params.ocr_candidates = vec![p.ocr(text, x, area.y0)];
+        let got = p.propose(&params).proposals;
+        let here: Vec<&Proposal> = got.iter().filter(|p| raw(p).contains("20.0 ±0.1")).collect();
+        assert_eq!((got.len(), here.len()), (4, 1), "{text}: {got:?}");
+        let marked = here[0].remarks.contains(&Remark::OcrText) && here[0].remarks.contains(&Remark::Unclear);
+        assert!(marked && here[0].characteristic.is_none(), "{text}: {:?}", here[0]);
+        assert_eq!(got.iter().filter(|p| p.characteristic.is_some()).count(), 3, "{text}");
+    }
+}
+
+/// A letter that the PDF draws with lines is in no text, so the frame is not ready. With that letter from a
+/// vision program it is, and it is marked.
+#[test]
+fn a_candidate_can_add_what_the_pdf_only_draws() {
+    let p = Project::new("drawn_frames.pdf");
+    let mut params = p.asme();
+    // The third sheet is the large frame without B, whose compartment is from 65.2 to 72.2 mm.
+    let sheet = p.drawings.get_revision(p.rev).unwrap().sheets[2];
+    let here = |params: &ProposeBalloons| {
+        let mut all = p.propose(params).proposals;
+        all.retain(|p| p.sheet == sheet);
+        assert_eq!(all.len(), 1);
+        all.remove(0)
+    };
+    let alone = here(&params);
+    assert_eq!((raw(&alone), alone.characteristic.is_some()), ("⌖ Ø0.5 A C", false));
+    for (letter, ready) in [("B", true), ("±", false)] {
+        params.ocr_candidates = vec![OcrCandidate { sheet, ..p.ocr(letter, 6765, 4175) }];
+        let got = here(&params);
+        assert_eq!(raw(&got), format!("⌖ Ø0.5 A {letter} C"));
+        assert_eq!(got.characteristic.is_some(), ready, "{got:?}");
+        assert!(got.remarks.contains(&Remark::OcrText));
+    }
+}
+
+/// A callout that goes on beyond the edge of the sheet is not ready.
+#[test]
+fn a_callout_at_the_edge_may_be_cut_off() {
+    let p = Project::new("cut_off.pdf");
+    let got = p.propose(&p.asme());
+    assert_eq!(got.sheets[0].off_sheet, 1);
+    let ready: Vec<(&str, bool)> = got.proposals.iter().map(|p| (raw(p), p.characteristic.is_some())).collect();
+    assert_eq!(ready, [("⌖ Ø0.5 A B", false), ("12.0 ±0.1", true)]);
+    assert!(got.proposals[0].remarks.contains(&Remark::Unclear));
 }
 
 /// What becomes a ready characteristic, and why the others do not.

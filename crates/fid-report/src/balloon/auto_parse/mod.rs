@@ -6,16 +6,19 @@
 //! - [`token`] knows the symbols, in Unicode and as `%%` codes.
 //! - [`grammar`] reads a line. A line that is not one of the known forms from its first character on
 //!   is a note.
+//! - [`frame`] compares a frame with the lines that are drawn around its texts.
 //! - [`model`] is the result.
 //!
 //! Nothing is guessed: what the text does not say stays empty, and what can be read in two ways is
 //! `low` and says why. All text stays [`crate::doc::text::Untrusted`].
 
+mod frame;
 mod grammar;
 mod layout;
 pub mod model;
 mod token;
 
+pub use frame::Drawn;
 pub use model::{
     Confidence, Datum, Dimension, DrawingNote, Form, Frame, Modifier, NoteTag, Other, ParsedCallout, ParsedSheet,
     Reason, Requirement, Toleranced, Unit, UnitSource,
@@ -26,6 +29,7 @@ pub(crate) use model::words;
 use super::auto_text::DrawingTextMap;
 use crate::doc::text::Untrusted;
 use crate::doc::ReportError;
+use frame::as_drawn;
 use grammar::{is_inch_of, loose, read_line, Loose, Read};
 use layout::{continuations, lines, neighbours, Line};
 use std::collections::BTreeSet;
@@ -35,9 +39,10 @@ use token::{Tok, Token};
 const MAX_FRAMES: usize = 16;
 
 /// Reads the callouts of a sheet. `given` is the unit the caller knows the drawing to have; it wins
-/// over what a note on the sheet says.
-pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSheet, ReportError> {
-    let lines = continuations(lines(map));
+/// over what a note on the sheet says. `drawn` has the lines of the sheet: a frame whose compartments are
+/// not those that were read is `low`.
+pub fn parse_sheet(map: &DrawingTextMap, drawn: Drawn<'_>, given: Option<Unit>) -> Result<ParsedSheet, ReportError> {
+    let lines = continuations(lines(map, drawn));
     let read: Vec<ReadLine<'_, '_>> = lines
         .iter()
         .map(|l| {
@@ -48,6 +53,7 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
         .collect();
 
     let nearby = with_text_nearby(&lines, &read);
+    let not_as_drawn = not_as_drawn(&read, drawn);
     let units = read.iter().filter(|(_, _, r)| r.is_empty()).flat_map(|(_, t, _)| stated_units(t));
     let units: BTreeSet<Unit> = units.collect();
     let stated = if units.len() == 1 { units.first().copied() } else { None };
@@ -65,7 +71,7 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
             reasons.extend(line.stacked);
             reasons.extend(nearby.contains(&i).then_some(Reason::TextNearby));
             let frame = matches!(r.requirement, Requirement::Frame(_));
-            reasons.extend((frame && line.empty_cell).then_some(Reason::UnparsedText));
+            reasons.extend((frame && not_as_drawn.contains(&i)).then_some(Reason::UnparsedText));
             reasons.extend((frame && line.circled_letter).then_some(Reason::AmbiguousLetter));
             let mut count = r.count.map(Ok);
             if count.is_none() && frame {
@@ -93,6 +99,21 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
 }
 
 type ReadLine<'l, 'm> = (&'l Line<'m>, Vec<Token>, Vec<Read>);
+
+/// The lines with frames that are drawn in another way than they were read.
+fn not_as_drawn(read: &[ReadLine<'_, '_>], drawn: Drawn<'_>) -> BTreeSet<usize> {
+    // The symbol, the tolerance and the datums.
+    let compartments = |r: &Read| match &r.requirement {
+        Requirement::Frame(f) => 1 + usize::from(f.tolerance.is_some()) + f.datums.len(),
+        _ => 0,
+    };
+    let frames = read.iter().enumerate().map(|(i, (l, _, r))| (i, *l, r.iter().map(compartments).sum::<usize>()));
+    let frames: Vec<(usize, &Line<'_>, usize)> = frames.filter(|(_, _, n)| *n > 0).collect();
+    let lines: Vec<&Line<'_>> = frames.iter().map(|(_, l, _)| *l).collect();
+    let strokes = frame::strokes(&lines, drawn);
+    let wrong = frames.iter().zip(strokes).filter(|((_, l, n), s)| !s.as_ref().is_some_and(|s| as_drawn(l, *n, s)));
+    wrong.map(|((i, _, _), _)| *i).collect()
+}
 
 /// The text above a frame has no count, but something that could not be read.
 struct Unclear;

@@ -7,6 +7,7 @@
 //! [`MAX_LOOK_BOXES`] boxes are looked at, so the work grows with the number of runs and not with its
 //! square.
 
+use super::frame::{self, Drawn};
 use super::grammar::{above, close_to, goes_on};
 use super::model::Reason;
 use super::token::{tokens, Gap, Number, Tok, Token};
@@ -23,8 +24,6 @@ const MAX_LOOK_BOXES: usize = 512;
 const FAR: i64 = 1_000_000_000;
 /// Letters count as at most this high.
 const MAX_HEIGHT: i64 = 5_000;
-/// A compartment of a frame is at most this many letter heights wide.
-const MOST_CELL: i64 = 6;
 /// Height of a band of the index.
 const BAND: i64 = 500;
 /// Boxes that are longer or higher than this, as seen from the text, are not callouts.
@@ -37,18 +36,18 @@ const SLANTED: usize = 4;
 
 /// A rectangle in the directions of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Area {
+pub struct Area {
     /// Quarter turns counter-clockwise. [`SLANTED`] for a text at any other angle, which is not
     /// joined with others; more than that for [`Area::along`].
-    turn: usize,
-    u0: i64,
-    u1: i64,
-    v0: i64,
-    v1: i64,
+    pub turn: usize,
+    pub u0: i64,
+    pub u1: i64,
+    pub v0: i64,
+    pub v1: i64,
 }
 
 impl Area {
-    fn new(r: SheetRect, turn: usize) -> Area {
+    pub fn new(r: SheetRect, turn: usize) -> Area {
         let [x0, y0, x1, y1] = [r.x0, r.y0, r.x1, r.y1].map(|c| c.clamp(-FAR, FAR));
         let (u0, u1, v0, v1) = match turn {
             1 => (-y1, -y0, x0, x1),
@@ -79,7 +78,7 @@ impl Area {
         Area { turn, u0: u - length / 2, u1: u + length / 2, v0: v - height / 2, v1: v + height / 2 }
     }
 
-    fn middle(&self) -> i64 {
+    pub fn middle(&self) -> i64 {
         (self.v0 + self.v1) / 2
     }
 
@@ -127,9 +126,9 @@ fn turn(angle_mdeg: i32) -> usize {
 /// A text with everything found so far to belong to it.
 #[derive(Debug, Clone)]
 pub struct Line<'a> {
-    area: Area,
+    pub area: Area,
     /// Height of the letters, the largest.
-    height: i64,
+    pub height: i64,
     pieces: Vec<(Gap, &'a str)>,
     /// In reading order.
     pub runs: Vec<&'a TextRun>,
@@ -142,8 +141,6 @@ pub struct Line<'a> {
     frame: Option<Area>,
     /// In a box of its own.
     pub boxed: bool,
-    /// For a frame, whether a compartment has nothing in it that was read.
-    pub empty_cell: bool,
     /// For a frame, whether a letter has a circle of its own.
     pub circled_letter: bool,
     /// Begins with a number that is no part of the dimension before it.
@@ -396,8 +393,8 @@ struct Boxes {
 }
 
 impl Boxes {
-    fn new(frame_boxes: &[SheetRect]) -> Boxes {
-        let turned = frame_boxes.iter().flat_map(|b| (0..4).map(|turn| Area::new(*b, turn)));
+    fn new(frame_boxes: &[SheetRect], more: Vec<Area>) -> Boxes {
+        let turned = frame_boxes.iter().flat_map(|b| (0..4).map(|turn| Area::new(*b, turn))).chain(more);
         let areas: Vec<Area> = turned.filter(|a| a.u1 - a.u0 <= MAX_BOX.0 && a.v1 - a.v0 <= MAX_BOX.1).collect();
         let mut bands: BTreeMap<(usize, i64), Vec<(i64, usize)>> = BTreeMap::new();
         for (i, a) in areas.iter().enumerate() {
@@ -436,60 +433,6 @@ impl Boxes {
         let lower = |h: i64| boxes.iter().any(|(_, other)| other.is_none_or(|o| h * 10 < o * 9));
         boxes.iter().any(|(letter, h)| *letter && h.is_some_and(lower))
     }
-
-    /// Whether a frame has a compartment without a text: between two texts, or after the last one. Letters
-    /// that are drawn as lines or as an image are not in the text.
-    fn empty_cell(&self, line: &Line<'_>) -> bool {
-        let (a, h) = (&line.area, line.height);
-        let Some(band) = self.bands.get(&(a.turn, a.middle().div_euclid(BAND))) else { return false };
-        let end = band.partition_point(|(u0, _)| *u0 <= a.u1 + MOST_CELL * h);
-        let near = band.get(..end).unwrap_or(&[]).iter().rev().take(MAX_LOOK_BOXES);
-        let around: Vec<&Area> = near
-            .filter_map(|(_, i)| self.areas.get(*i))
-            .filter(|b| b.v0 <= a.middle() && b.v1 >= a.middle() && b.u1 >= a.u0 - h)
-            .filter(|b| (h..=3 * h).contains(&(b.v1 - b.v0)))
-            .collect();
-        // What is lower than the frame is, for example, the circle of a modifier.
-        let height = around.iter().map(|b| b.v1 - b.v0).max().unwrap_or(0);
-        let around: Vec<&Area> = around.into_iter().filter(|b| (b.v1 - b.v0) * 10 >= height * 9).collect();
-        // Boxes and the lines between them, which are boxes without a width.
-        let slack = 3 * h / 10;
-        let mut walls: Vec<i64> = around.iter().flat_map(|b| [b.u0, b.u1]).collect();
-        walls.sort_unstable();
-        walls.dedup_by(|b, a| *b - *a <= slack);
-        let mut texts: Vec<(i64, i64)> =
-            line.runs.iter().map(|r| Area::new(r.bbox, a.turn)).map(|r| (r.u0, r.u1)).collect();
-        texts.sort_unstable();
-        let mut gaps: Vec<(i64, i64)> = Vec::new();
-        let mut last = a.u0;
-        for (u0, u1) in texts {
-            if u0 > last {
-                gaps.push((last, u0));
-            }
-            last = last.max(u1);
-        }
-        let between = |from: i64, to: i64| walls.iter().filter(|w| (from - slack..=to + slack).contains(*w)).count();
-        if gaps.iter().any(|(from, to)| between(*from, *to) > 1) {
-            return true;
-        }
-        let mut after = walls.iter().filter(|w| **w >= last - slack);
-        if let (Some(w1), Some(w2)) = (after.next(), after.next()) {
-            let is = |u: i64, w: i64| (u - w).abs() <= slack;
-            let cell = around.iter().any(|b| is(b.u0, *w1) && is(b.u1, *w2));
-            let whole = around.iter().any(|b| b.u0 < last && b.u1 >= *w2 - slack);
-            let line_at = |w: i64| around.iter().any(|b| is(b.u0, w) && is(b.u1, w));
-            if w2 - w1 <= MOST_CELL * h && (cell || whole || (line_at(*w1) && line_at(*w2))) {
-                return true;
-            }
-        }
-        // A frame without the lines between its compartments: only the space shows it.
-        let whole = around.iter().find(|b| b.u0 <= a.u0 + slack && b.u1 >= a.u1 - slack);
-        whole.is_some_and(|b| {
-            let lines_inside = walls.iter().any(|w| *w > b.u0 + slack && *w < b.u1 - slack);
-            let wide = |gap: i64, tenths: i64| gap * 10 > tenths * h;
-            !lines_inside && (wide(b.u1 - last, 22) || gaps.iter().any(|(from, to)| wide(to - from, 28)))
-        })
-    }
 }
 
 /// Whether the line is the count before a dimension, such as `4X`.
@@ -502,7 +445,7 @@ fn is_count(line: &Line<'_>) -> bool {
 }
 
 /// The lines of a sheet. Every run is in exactly one of them.
-pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
+pub fn lines<'a>(map: &'a DrawingTextMap, drawn: Drawn<'_>) -> Vec<Line<'a>> {
     let single = |r| -> Line<'_> {
         let r: &TextRun = r;
         let height = if r.font_h_cmm > 0 { r.font_h_cmm } else { r.bbox.height() };
@@ -516,7 +459,6 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
             cell: None,
             frame: None,
             boxed: false,
-            empty_cell: false,
             circled_letter: false,
             own_number: false,
             above: None,
@@ -532,7 +474,11 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
         (same && gap * 10 >= -2 * h && gap * 10 <= 3 * h).then_some(gap.abs())
     });
     let mut parts = stacks(words);
-    let boxes = Boxes::new(&map.frame_boxes);
+    let has_symbol = |l: &Line<'_>| l.tokens().iter().any(|t| matches!(t.tok, Tok::Symbol(_)));
+    let frames: Vec<&Line<'_>> = parts.iter().filter(|l| has_symbol(l)).collect();
+    let of_lines = frames.iter().zip(frame::strokes(&frames, drawn));
+    let of_lines: Vec<Area> = of_lines.flat_map(|(l, s)| s.map(|s| frame::boxes(l, &s)).unwrap_or_default()).collect();
+    let boxes = Boxes::new(&map.frame_boxes, of_lines);
     for p in &mut parts {
         p.own_number = p.begins_with_digit() && !goes_on(&p.tokens());
         if let Some((cell, frame)) = boxes.around(&p.area, p.height) {
@@ -553,8 +499,8 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
         (sizes && level(a, b, 35) && gap * 10 >= -3 * h && gap * 10 <= most * h).then_some(gap.abs())
     });
     for l in &mut lines {
-        if l.tokens().iter().any(|t| matches!(t.tok, Tok::Symbol(_))) {
-            (l.empty_cell, l.circled_letter) = (boxes.empty_cell(l), boxes.circled_letter(l));
+        if has_symbol(l) {
+            l.circled_letter = boxes.circled_letter(l);
         }
     }
     lines

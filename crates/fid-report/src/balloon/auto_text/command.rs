@@ -65,6 +65,7 @@ pub fn extract_drawing_page(
                 warnings: Vec::new(),
             },
             segments: Vec::new(),
+            segments_cut: false,
             sheet_bounds_cmm: (sheet.width_cmm, sheet.height_cmm),
         });
     }
