@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-13
 ---
 
 # RPT.MODEL.FMT: Value formatting, decision display and source labels
@@ -57,7 +57,7 @@ The single place in RPT where a value of record becomes text. It chooses the ker
 - **REQ-RPT.MODEL.FMT-006** When a value has evaluation basis `DIRECT_READING`, the system shall label it with the cited gauge ID.
 - **REQ-RPT.MODEL.FMT-007** The system shall show each result's decision outcome and decision rule ID, and shall show uncertainty class UEC-0 as the catalog text for "not evaluated" and never as a number.
 - **REQ-RPT.MODEL.FMT-008** When a value is shown in a unit other than SI, the unit conversion shall be the formatter's single exact conversion, and the `ValueText` shall carry the formatter's `exact_conversion` record.
-- **REQ-RPT.MODEL.FMT-009** The precision shall be the characteristic's authored decimals when present, and otherwise the per-unit default from the user setting `report.default_decimals` (initial values mm 3, um 1, in 4, deg 4, rad 6, unit 1: 4 [unverified]).
+- **REQ-RPT.MODEL.FMT-009** The precision shall be the characteristic's authored decimals when present (between metres, millimetres and micrometres as many more or fewer as keep the place of the last digit), and otherwise the per-unit default from the user setting `report.default_decimals` (initial values m 6, mm 3, um 1, in 4, deg 4, dms 1, rad 6, unit 1: 4 [unverified]).
 - **REQ-RPT.MODEL.FMT-010** The display string shall differ from the canonical string only in decimal separator, integer-part grouping and minus sign as given by the pinned locale data, shall keep every digit, and for every pair of canonical strings in the `I18N.LOCALE` golden corpus that differ under `kdec`, the display strings shall differ.
 - **REQ-RPT.MODEL.FMT-011** If a value is non-finite, or its characteristic type has no formatter kind, then formatting shall fail with error `report.unformattable` naming the record, and no text shall be produced.
 - **REQ-RPT.MODEL.FMT-012** `fmt_value` shall be the only producer of value text in RPT. It shall format only a value resolved by `RPT.MODEL.BIND` from a `value_binding@1`, and each `ValueText` shall carry its own labels: `Claimed`, `DeclaredInput` and `UncharacterizedInput` exactly when the stored fid-kunc statement's `is_claimed()`, `rests_on_declared_input()` and `rests_on_uncharacterized_input()` are true.
@@ -119,6 +119,7 @@ The single place in RPT where a value of record becomes text. It chooses the ker
 - **Confirmed for RPT (KRN.NUM.FMT.LEN open question):** a conforming value that rounds to its limit may print as the limit; REQ-RPT-007 forbids only the nonconforming case. `UNC.DEC` should still confirm before `fmt.length@1` is frozen.
 - Guard-banded rules: this leaf assumes the decision record carries the acceptance limits it used [unverified against `UNC.DEC.EVAL`]; if not, UNC must add them or RPT can only pass spec limits.
 - Cross-domain: `I18N.LOCALE` owns the render transform but is an L3 runtime, so RPT re-applies the same rules from the published data file and proves equivalence with I18N's golden corpus. Moving the pure render transform into an L0 library would remove the duplication; raise at the `I18N.LOCALE` expansion.
+- **SI units (2026-12-13).** Until then metres had no default, so every report in SI units failed (`no_default_precision`), and a length with more authored decimals than usual would have lost them.
 - The `report.default_decimals` initial values are [unverified]; a maintainer may change them as data.
 - **REQ-RPT.MODEL.FMT-002 met.** #285 enforced the rule with clippy `disallowed_types` (f32, f64) in every `fid-report*` crate (allowed only in `fid_report::fmt` and the JSON-number boundary `fid_report::json_num`), clippy `disallowed_methods` on every float-returning public function of the crates' direct dependencies, and the token scan `tools/rpt_float_lint.py`. That left floats reached purely by type inference. The MIR layer (`--mir`, see Design) closes that gap with the compiler's own inferred types; the leaf is therefore marked built. The remaining limit is that the layer sees only MIR bodies of the `fid-report*` crates themselves, which is where RPT code runs; dependency code is the dependencies' own (KNP-1) concern.
 - **AC-12 fixture (D-045):** both named fixtures are provisional on main. `flatness_signed`'s defaults profile has no sign-off path yet (GDT.RES.STATUS REQ-006), so no genuine record is signed off. AC-12's "does not carry the label" half is therefore tested on `flatness_signed`'s real expected record with only its `profile` rule and its `interpretation` changed to `signed_off`, plus the assertion that `flatness_signed` itself is provisional, and a case whose `interpretation` says `signed_off` while its profile rule is still provisional (it is labelled provisional). Replace the synthetic record with a fixture record once a profile can be signed off.

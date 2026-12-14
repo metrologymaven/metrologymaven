@@ -23,8 +23,9 @@
 //!    (`transcription_missing`, `transcription_unexpected`); a `DIRECT_READING` value cites
 //!    a gauge and only it does (`gauge_missing`, `gauge_unexpected`);
 //! 5. the authored unit and any override are units of the kind (`unit_kind_mismatch`);
-//! 6. the precision: the authored decimals when the value is shown in the authored unit,
-//!    else `report.default_decimals` for the display unit (`no_default_precision`);
+//! 6. the precision: the authored decimals when the value is shown in the authored unit, as
+//!    many more or fewer as give the same last digit when both are metres, millimetres or
+//!    micrometres, else `report.default_decimals` for the display unit (`no_default_precision`);
 //! 7. the limits the decision was evaluated against: the acceptance limits when the rule is
 //!    a guard band (required for `CONFORMS` and `NONCONFORMS`: `acceptance_limits_missing`;
 //!    with another outcome the specification limits are used when they are absent), else the
@@ -380,8 +381,18 @@ fn display_unit(id: &str, kind: ValueKind, ch: &Characteristic, ctx: &FmtContext
 }
 
 fn precision(id: &str, ch: &Characteristic, unit: Unit, ctx: &FmtContext<'_>) -> Result<u8, FmtError> {
-    match ch.decimals {
-        Some(d) if unit == ch.unit => Ok(d),
+    // What the last digit of a number without decimals is worth, as a power of ten.
+    let metric = |unit| match unit {
+        Unit::M => Some(0_u8),
+        Unit::Mm => Some(3),
+        Unit::Um => Some(6),
+        _ => None,
+    };
+    match (ch.decimals, metric(ch.unit), metric(unit)) {
+        (Some(d), _, _) if unit == ch.unit => Ok(d),
+        (Some(d), Some(authored), Some(shown)) => {
+            Ok(d.saturating_add(authored).saturating_sub(shown).min(kfmt::MAX_DECIMALS))
+        }
         _ => ctx.default_decimals.get(unit).ok_or_else(|| unformattable(id, "no_default_precision")),
     }
 }

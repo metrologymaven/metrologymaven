@@ -729,9 +729,8 @@ fn inputs_that_disagree_are_refused() {
     assert_eq!(unformattable(fmt_value(&rec("r", 1.0, &nd, &st), &wrong, &x)), "unit_kind_mismatch");
     let rad_with_deg = ch("C4", ValueKind::Angle, Unit::Rad, Some(3), Some(limits(None, Some("10"), LimitUnit::Deg)));
     assert_eq!(unformattable(fmt_value(&rec("r", 0.1, &nd, &st), &rad_with_deg, &x)), "limit_unit_mismatch");
-    // No authored decimals and no default for the unit (m has none initially).
     let m = ch("C5", ValueKind::Length, Unit::M, None, None);
-    assert_eq!(unformattable(fmt_value(&rec("r", 1.0, &nd, &st), &m, &x)), "no_default_precision");
+    assert_eq!(fmt_value(&rec("r", 1.0, &nd, &st), &m, &x).unwrap().text().canonical, "1.000000");
     let mut with_m = ctx(en(), &cat);
     with_m.default_decimals = DefaultDecimals::initial().set(Unit::M, 2).unwrap();
     assert_eq!(fmt_value(&rec("r", 1.0, &nd, &st), &m, &with_m).unwrap().text().canonical, "1.00");
@@ -907,4 +906,45 @@ fn ac12_status_from_another_record_is_refused() {
     ));
     // The same bytes give the same binding.
     assert_eq!(InterpretationStatus::test_of_record_bytes(&b), signed_off());
+}
+
+/// REQ-009: without authored decimals each unit has a default, and between metric units the last digit of
+/// the authored decimals stays the last one.
+#[test]
+fn every_unit_has_a_precision() {
+    let cat = Catalog::english();
+    let show = |kind, unit, decimals, override_: UnitOverride| {
+        let mut x = ctx(en(), &cat);
+        x.units = override_;
+        let mut c = ch("C", kind, unit, decimals, None);
+        c.nominal = Some(SiValue::new(0.012_345_678_912));
+        fmt_requirement(&c, &x).unwrap().text().canonical.to_owned()
+    };
+    let (len, ang) = (ValueKind::Length, ValueKind::Angle);
+    for (kind, unit, text) in [
+        (len, Unit::M, "0.012346"),
+        (len, Unit::Mm, "12.346"),
+        (len, Unit::Um, "12345.7"),
+        (len, Unit::In, "0.4861"),
+        (ang, Unit::Rad, "0.012346"),
+        (ang, Unit::Deg, "0.7074"),
+        (ang, Unit::Dms, "0:42:26.5"),
+        (ValueKind::Scalar, Unit::One, "0.0123"),
+    ] {
+        assert_eq!(show(kind, unit, None, UnitOverride::NONE), text, "{unit:?}");
+    }
+    let to = |unit| UnitOverride::new(Some(unit), None).unwrap();
+    for (from, decimals, shown, text) in [
+        (Unit::Mm, 2, Unit::M, "0.01235"),
+        (Unit::Mm, 5, Unit::M, "0.01234568"),
+        (Unit::Um, 2, Unit::M, "0.01234568"),
+        (Unit::Um, 1, Unit::Mm, "12.3457"),
+        (Unit::M, 4, Unit::Mm, "12.3"),
+        (Unit::M, 2, Unit::Um, "12346"),
+        (Unit::Mm, 20, Unit::M, "0.01234567891200000038"),
+        (Unit::In, 2, Unit::M, "0.012346"),
+        (Unit::Mm, 2, Unit::In, "0.4861"),
+    ] {
+        assert_eq!(show(len, from, Some(decimals), to(shown)), text, "{from:?} {decimals} {shown:?}");
+    }
 }
