@@ -343,9 +343,8 @@ pub enum CountTarget {
     Element(IrQName),
     /// A single repeated `xs:choice` particle covering the listed child elements.
     Choice(Vec<IrQName>),
-    /// A single repeated `xs:sequence` particle covering the listed child elements.
-    Sequence(Vec<IrQName>),
-    /// The total number of child elements with any of the listed names.
+    /// The total number of child elements with any of the listed names. A name that heads a
+    /// substitution group stands for all members of the group ([`SchemaIr::substitution`]) too.
     Children(Vec<IrQName>),
     /// The type's own text, a list of `per` values for each counted item.
     Text { per: u64 },
@@ -672,10 +671,6 @@ fn count_rule_to_value(r: &CountRule) -> CValue {
         }
         CountTarget::Choice(qs) => {
             t.insert("kind".to_string(), s("choice"));
-            t.insert("members".to_string(), CValue::Arr(qs.iter().map(qname_to_value).collect()));
-        }
-        CountTarget::Sequence(qs) => {
-            t.insert("kind".to_string(), s("sequence"));
             t.insert("members".to_string(), CValue::Arr(qs.iter().map(qname_to_value).collect()));
         }
         CountTarget::Children(qs) => {
@@ -1063,7 +1058,11 @@ fn elemdef_from_value(v: &CValue) -> Result<ElementDef, IrError> {
 }
 
 fn qnames_from_value(v: &CValue) -> Result<Vec<IrQName>, IrError> {
-    arr(v, "count_rule names")?.iter().map(qname_from_value).collect()
+    let items = arr(v, "count_rule names")?;
+    if items.is_empty() {
+        return Err(IrError::new("count_rule names must not be empty"));
+    }
+    items.iter().map(qname_from_value).collect()
 }
 
 /// `per`, which is at least 1: a size is checked by dividing by it.
@@ -1080,7 +1079,6 @@ fn count_rule_from_value(v: &CValue) -> Result<CountRule, IrError> {
     let target = match req_str(tm, "kind")? {
         "element" => CountTarget::Element(qname_from_value(req(tm, "element")?)?),
         "choice" => CountTarget::Choice(qnames_from_value(req(tm, "members")?)?),
-        "sequence" => CountTarget::Sequence(qnames_from_value(req(tm, "members")?)?),
         "children" => CountTarget::Children(qnames_from_value(req(tm, "members")?)?),
         "text" => CountTarget::Text { per: per_from_value(tm)? },
         "bytes" => CountTarget::Bytes { size_attribute: tm.get("size_attribute").map(qname_from_value).transpose()? },
@@ -1088,11 +1086,18 @@ fn count_rule_from_value(v: &CValue) -> Result<CountRule, IrError> {
             let mut sizes = Vec::new();
             for item in arr(req(tm, "sizes")?, "count_rule.target.sizes")? {
                 let sm = obj(item, "count_rule.target.sizes")?;
+                let path = qnames_from_value(req(sm, "path")?)?;
+                if path.len() > 2 {
+                    return Err(IrError::new("count_rule path has one or two names"));
+                }
                 sizes.push(CountedSize {
-                    path: qnames_from_value(req(sm, "path")?)?,
+                    path,
                     attribute: sm.get("attribute").map(qname_from_value).transpose()?,
                     per: per_from_value(sm)?,
                 });
+            }
+            if sizes.is_empty() {
+                return Err(IrError::new("count_rule sizes must not be empty"));
             }
             CountTarget::Sizes(sizes)
         }

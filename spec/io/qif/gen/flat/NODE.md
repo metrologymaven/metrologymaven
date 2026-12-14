@@ -26,7 +26,7 @@ updated: 2026-12-13
 
 ## Purpose
 
-Turns the raw IR into the normalised Schema IR that every emitter and the XML validator use: extension and restriction chains flattened, anonymous types given deterministic names, substitution groups expanded into member lists, derived `n`/`count` attributes linked to the arrays they count, and identity constraints compiled into tables. One normalised IR is the single source for the Rust model, the JSON Schema and the validator, so they cannot drift apart.
+Turns the raw IR into the normalised Schema IR that every emitter and the XML validator use: extension and restriction chains flattened, anonymous types given deterministic names, substitution groups expanded into member lists, derived `n`/`count` attributes linked to what they count, and identity constraints compiled into tables. One normalised IR is the single source for the Rust model, the JSON Schema and the validator, so they cannot drift apart.
 
 ## Scope
 
@@ -48,11 +48,11 @@ Turns the raw IR into the normalised Schema IR that every emitter and the XML va
 - **REQ-IO.QIF.GEN.FLAT-001** For every complex type, the normalised IR shall hold the full flattened content model and attribute set, with inherited particles before the type's own additions.
 - **REQ-IO.QIF.GEN.FLAT-002** Every anonymous type shall receive a name built from the path of its enclosing named declarations by a fixed published rule, and if two names collide the step shall fail with `ir_name_collision` naming both source positions.
 - **REQ-IO.QIF.GEN.FLAT-003** Every substitution-group head shall list all its members in source order, and an abstract head shall never be offered as an instantiable choice.
-- **REQ-IO.QIF.GEN.FLAT-004** Every attribute that the schema annotations or naming convention mark as a derived count (`n`, `count`) shall be linked to one count rule that states what it counts: one repeated child, all children with the listed names, the values or bytes in the type's own text, or the sizes of the listed child elements.
+- **REQ-IO.QIF.GEN.FLAT-004** Every attribute that the schema annotations or naming convention mark as a derived count (`n`, `count`) shall be linked to one count rule that states what it counts: one repeated child, a repeated choice between single children, all children with the listed names (a name that heads a substitution group includes the group's members), the values or bytes in the type's own text, or the sizes of the listed child elements.
 - **REQ-IO.QIF.GEN.FLAT-005** The normalised IR shall be written as RFC 8785 canonical JSON `qif-ir.json`, and two runs on the same pinned set shall give the same SHA-256.
 - **REQ-IO.QIF.GEN.FLAT-006** The step shall emit a one-to-one table from normalised IR type names to emitted definition names, which the Rust and JSON Schema emitters both consume.
 - **REQ-IO.QIF.GEN.FLAT-007** If a count attribute cannot be linked, then the step shall fail with `count_rules_unlinked` listing every such attribute with its position.
-- **REQ-IO.QIF.GEN.FLAT-008** Where no annotation and no exception row says what an attribute counts, the step shall link it only if its type is a plain list, that is, if the one repeated child is the only child the type adds.
+- **REQ-IO.QIF.GEN.FLAT-008** Where no annotation and no exception row says what an attribute counts, the step shall link it only if its type is a plain list, that is, if it has no wildcard and the one repeated child, or repeated choice between single children, is all that the type adds to what it inherits.
 
 ## Acceptance criteria
 
@@ -60,7 +60,7 @@ Turns the raw IR into the normalised Schema IR that every emitter and the XML va
 - **AC-2** Given `fixtures/io/qif/gen/flat/anon.xsd` with two nested anonymous types, then their names equal the names in `anon.names.json`.
 - **AC-3** (error path) Given `fixtures/io/qif/gen/flat/collide.xsd` built so that two anonymous paths produce the same name, then the step fails `ir_name_collision` with both positions.
 - **AC-4** Given `fixtures/io/qif/gen/flat/subst.xsd` with an abstract head and three members, then the head's member list has three entries in source order and the head is marked non-instantiable.
-- **AC-5** Given `fixtures/io/qif/gen/flat/counts.xsd` with a list type carrying `n`, then the count rule links `n` to the list child; and given `counts_bad.xsd` with an unmatched `count`, then the build fails listing it. A type with any other child next to the repeated one also fails, unless an exception row covers it.
+- **AC-5** Given `fixtures/io/qif/gen/flat/counts.xsd` with a list type carrying `n`, then the count rule links `n` to the list child; and given `counts_bad.xsd` with an unmatched `count`, then the build fails listing it. A type that adds any other child next to the repeated one also fails, unless an exception row covers it.
 - **AC-6** Given the pinned DMSC QIF 3.0 set, when the step runs twice in different working directories, then the two `qif-ir.json` files have the same SHA-256.
 - **AC-7** Given the pinned DMSC QIF 3.0 set, then all 229 count attributes (225 declared, 4 inherited) are linked, every exception row is used, and `IfThenElseFeatureRulesType` counts `Else` as well as `IfThenFeatureRule`.
 

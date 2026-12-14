@@ -793,24 +793,17 @@ fn merge_attributes(base: &[AttrMeta], derived: &[AttrMeta], drop_prohibited: bo
 // ------------------------------------------------------------------ count rule derivation (REQ-004)
 
 /// Extracts an explicit count target from `xs:annotation/xs:documentation`, if present
-/// (supports `count-of:<name>` or `counts:<name>`, case-insensitive).
+/// (`count-of:<name>`, case-insensitive).
 fn annotation_count_target(ann: Option<&str>) -> Option<String> {
     let text = ann?;
     let lower = text.to_ascii_lowercase();
-    for prefix in ["count-of:", "counts:"] {
-        if let Some(idx) = lower.find(prefix) {
-            let start = idx + prefix.len();
-            let rest = text[start..].trim_start();
-            let tok: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '{' | '}' | '/' | '.'))
-                .collect();
-            if !tok.is_empty() {
-                return Some(tok);
-            }
-        }
-    }
-    None
+    let start = lower.find("count-of:")? + "count-of:".len();
+    let target: String = text[start..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '{' | '}' | '/' | '.'))
+        .collect();
+    (!target.is_empty()).then_some(target)
 }
 
 fn is_count_attr_name(name: &IrQName) -> bool {
@@ -827,7 +820,7 @@ fn has_wildcard(particles: &[IrParticle]) -> bool {
     })
 }
 
-fn collect_direct_element_names(items: &[IrParticle], out: &mut Vec<IrQName>) {
+pub(crate) fn collect_direct_element_names(items: &[IrParticle], out: &mut Vec<IrQName>) {
     for p in items {
         match p {
             IrParticle::Element { name, .. } => out.push(name.clone()),
@@ -840,48 +833,51 @@ fn collect_direct_element_names(items: &[IrParticle], out: &mut Vec<IrQName>) {
     }
 }
 
-fn collect_repeated_candidates(particles: &[IrParticle], out: &mut Vec<CountTarget>) {
+/// A child particle that can occur more than once.
+enum Repeated {
+    /// Counting it means counting elements.
+    Target(CountTarget),
+    /// A group with several elements in one turn: a count could mean turns or elements.
+    Group,
+}
+
+/// Collects the names if every item is one element that occurs at most once.
+fn collect_single_elements(items: &[IrParticle], out: &mut Vec<IrQName>) -> bool {
+    items.iter().all(|p| match p {
+        IrParticle::Element { name, occurs, .. } | IrParticle::ElementRef { target: name, occurs } => {
+            out.push(name.clone());
+            !occurs.is_repeated()
+        }
+        _ => false,
+    })
+}
+
+fn collect_repeated_candidates(particles: &[IrParticle], out: &mut Vec<Repeated>) {
     for p in particles {
         match p {
             IrParticle::Element { name, occurs, .. } => {
                 if occurs.is_repeated() {
-                    out.push(CountTarget::Element(name.clone()));
+                    out.push(Repeated::Target(CountTarget::Element(name.clone())));
                 }
             }
             IrParticle::ElementRef { target, occurs } => {
                 if occurs.is_repeated() {
-                    out.push(CountTarget::Element(target.clone()));
+                    out.push(Repeated::Target(CountTarget::Element(target.clone())));
                 }
             }
-            IrParticle::Choice { occurs, items } => {
-                if occurs.is_repeated() {
-                    let mut members = Vec::new();
-                    collect_direct_element_names(items, &mut members);
-                    if members.len() == 1 {
-                        if let Some(only) = members.into_iter().next() {
-                            out.push(CountTarget::Element(only));
-                        }
-                    } else if !members.is_empty() {
-                        out.push(CountTarget::Choice(members));
-                    }
-                } else {
+            IrParticle::Choice { occurs, items } | IrParticle::Sequence { occurs, items } => {
+                if !occurs.is_repeated() {
                     collect_repeated_candidates(items, out);
+                    continue;
                 }
-            }
-            IrParticle::Sequence { occurs, items } => {
-                if occurs.is_repeated() {
-                    let mut members = Vec::new();
-                    collect_direct_element_names(items, &mut members);
-                    if members.len() == 1 {
-                        if let Some(only) = members.into_iter().next() {
-                            out.push(CountTarget::Element(only));
-                        }
-                    } else if !members.is_empty() {
-                        out.push(CountTarget::Sequence(members));
-                    }
-                } else {
-                    collect_repeated_candidates(items, out);
-                }
+                let mut members = Vec::new();
+                let single = collect_single_elements(items, &mut members);
+                out.push(match p {
+                    _ if !single || members.is_empty() => Repeated::Group,
+                    _ if members.len() == 1 => Repeated::Target(CountTarget::Element(members.swap_remove(0))),
+                    IrParticle::Choice { .. } => Repeated::Target(CountTarget::Choice(members)),
+                    _ => Repeated::Group,
+                });
             }
             IrParticle::All { items, .. } => collect_repeated_candidates(items, out),
             // A wildcard has no element name that a count rule could point at.
@@ -891,16 +887,15 @@ fn collect_repeated_candidates(particles: &[IrParticle], out: &mut Vec<CountTarg
 }
 
 /// The type whose declaration gives `td` the attribute: `td` itself or the farthest base type
-/// that has it. What the attribute counts is settled there and inherited.
+/// reached without passing a type that lacks it. What the attribute counts is settled there.
 fn declaring_type<'a>(td: &'a TypeDef, attribute: &IrQName, types: &'a BTreeMap<String, TypeDef>) -> &'a TypeDef {
     let mut found = td;
-    let mut at = td;
     // Base edges have no cycle: `topo_sort_types` has refused those.
-    while let Some(base) = at.base.as_ref().and_then(|b| types.get(&b.canonical_key())) {
-        if base.attributes.iter().any(|a| a.name == *attribute) {
-            found = base;
+    while let Some(base) = found.base.as_ref().and_then(|b| types.get(&b.canonical_key())) {
+        if !base.attributes.iter().any(|a| a.name == *attribute) {
+            break;
         }
-        at = base;
+        found = base;
     }
     found
 }
@@ -908,20 +903,29 @@ fn declaring_type<'a>(td: &'a TypeDef, attribute: &IrQName, types: &'a BTreeMap<
 /// Links one count attribute: by its `count-of:` note, else by the table of exceptions, else by
 /// structure when the type is a plain list: one repeated child, and no other child that the type
 /// itself adds to what it inherits.
-fn link_count(owner: &TypeDef, am: &AttrMeta, types: &BTreeMap<String, TypeDef>) -> Result<CountTarget, String> {
+fn link_count(
+    owner: &TypeDef,
+    attribute: &IrQName,
+    note: Option<&str>,
+    types: &BTreeMap<String, TypeDef>,
+) -> Result<CountTarget, String> {
     let mut candidates = Vec::new();
     collect_repeated_candidates(&owner.particles, &mut candidates);
 
-    if let Some(hint) = annotation_count_target(am.annotation.as_deref()) {
+    if let Some(hint) = note {
         let mut matched = candidates
             .into_iter()
-            .filter(|c| matches!(c, CountTarget::Element(q) if q.local == hint || q.canonical_key() == hint));
+            .filter_map(|c| match c {
+                Repeated::Target(t) => Some(t),
+                Repeated::Group => None,
+            })
+            .filter(|t| matches!(t, CountTarget::Element(q) if q.local == hint || q.canonical_key() == hint));
         return match (matched.next(), matched.next()) {
             (Some(only), None) => Ok(only),
             _ => Err(format!("annotation target `{hint}` did not match a unique repeated child")),
         };
     }
-    if let Some(target) = table_target(owner, &am.attr.name, types) {
+    if let Some(target) = table_target(owner, attribute, types) {
         return target;
     }
     if has_wildcard(&owner.particles) {
@@ -939,7 +943,10 @@ fn link_count(owner: &TypeDef, am: &AttrMeta, types: &BTreeMap<String, TypeDef>)
     match (repeated.next(), repeated.next()) {
         (None, _) => Err("no repeated child particle in complex type".to_string()),
         (Some(_), Some(_)) => Err(format!("ambiguous: {} repeated child particles", repeated.count() + 2)),
-        (Some(only), None) => {
+        (Some(Repeated::Group), None) => {
+            Err("a repeated group holds several elements: turns or elements is not stated".to_string())
+        }
+        (Some(Repeated::Target(only)), None) => {
             let covers_own = match &only {
                 CountTarget::Element(e) => own == std::slice::from_ref(e),
                 CountTarget::Choice(m) => own == m.as_slice(),
@@ -967,10 +974,17 @@ fn derive_count_rules(
         }
         let Some(metas) = attr_metas.get(key) else { continue };
         for am in metas {
-            if annotation_count_target(am.annotation.as_deref()).is_none() && !is_count_attr_name(&am.attr.name) {
+            let owner = declaring_type(td, &am.attr.name, types);
+            // A type that declares the attribute again may leave out the note of its base type.
+            let note = annotation_count_target(am.annotation.as_deref()).or_else(|| {
+                let declared =
+                    attr_metas.get(&owner.name.canonical_key())?.iter().find(|d| d.attr.name == am.attr.name)?;
+                annotation_count_target(declared.annotation.as_deref())
+            });
+            if note.is_none() && !is_count_attr_name(&am.attr.name) {
                 continue;
             }
-            match link_count(declaring_type(td, &am.attr.name, types), am, types) {
+            match link_count(owner, &am.attr.name, note.as_deref(), types) {
                 Ok(target) => rules.push(CountRule {
                     owner_type: td.name.clone(),
                     attribute: am.attr.name.clone(),

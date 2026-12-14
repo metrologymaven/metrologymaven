@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use fid_qif_ir::{CountTarget, CountedSize, IrParticle, IrQName, TypeDef, TypeKind};
 
+use crate::flat::collect_direct_element_names;
 use crate::parse::XS_NS;
 
 /// Namespace that [`QIF3_RULES`] applies to.
@@ -18,8 +19,11 @@ pub const QIF3_NS: &str = "http://qifstandards.org/xsd/qif3";
 /// One row's meaning. Names are local names in [`QIF3_NS`]; attributes have no namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleSpec {
-    /// The number of child elements with any of these names.
+    /// The number of child elements with any of these names, or in the substitution group of one.
     Children(&'static [&'static str]),
+    /// The same, with the children that the documentation leaves out of the count. Together they
+    /// name every child, so a new child in the schema fails the build.
+    ChildrenBut(&'static [&'static str], &'static [&'static str]),
     /// The type's own text is a list of `count * per` values.
     Text { per: u64 },
     /// The type's own base64 text holds `count` bytes, times the named attribute if there is one.
@@ -63,7 +67,7 @@ pub const QIF3_RULES: &[(&str, &str, RuleSpec)] = &[
             "UserDefinedUnitMeasurement",
         ]),
     ),
-    ("AlignmentOperationsType", "n", RuleSpec::Children(&["AlignmentOperation"])),
+    ("AlignmentOperationsType", "n", RuleSpec::ChildrenBut(&["AlignmentOperation"], &["BaseCoordinateSystemId"])),
     ("ArrayBinaryType", "count", RuleSpec::Bytes { size_attribute: Some("sizeElement") }),
     ("ArrayDoubleType", "count", RuleSpec::Text { per: 1 }),
     ("ArrayI2Type", "count", RuleSpec::Text { per: 2 }),
@@ -74,10 +78,10 @@ pub const QIF3_RULES: &[(&str, &str, RuleSpec)] = &[
     ("ArrayPointType", "count", RuleSpec::Text { per: 3 }),
     ("ArrayUnitVectorType", "count", RuleSpec::Text { per: 3 }),
     ("ArrayUnsignedByteType", "count", RuleSpec::Text { per: 1 }),
-    ("BestFitAlignmentOperationType", "n", RuleSpec::Children(&["BaseFeature"])),
+    ("BestFitAlignmentOperationType", "n", RuleSpec::ChildrenBut(&["BaseFeature"], &["DegreesOfFreedom"])),
     ("BinaryDataType", "count", RuleSpec::Bytes { size_attribute: None }),
     // `ReducedDatum` is a qualifier of the compound datum, not one of its datums.
-    ("CompoundDatumType", "n", RuleSpec::Children(&["Datum"])),
+    ("CompoundDatumType", "n", RuleSpec::ChildrenBut(&["Datum"], &["ReducedDatum"])),
     (
         "CriteriaByUnitType",
         "n",
@@ -183,15 +187,8 @@ pub(crate) fn table_target(
 
 fn resolve(owner: &TypeDef, spec: RuleSpec, types: &BTreeMap<String, TypeDef>) -> Result<CountTarget, String> {
     match spec {
-        RuleSpec::Children(names) => {
-            let names: Vec<IrQName> = names.iter().map(|n| qif(n)).collect();
-            for n in &names {
-                if !has_child(&owner.particles, n) {
-                    return Err(format!("rule names `{}`, not a child", n.local));
-                }
-            }
-            Ok(CountTarget::Children(names))
-        }
+        RuleSpec::Children(names) => children(owner, names, &[], types),
+        RuleSpec::ChildrenBut(names, others) => children(owner, names, others, types),
         RuleSpec::Text { per } if holds_list(owner, types) => Ok(CountTarget::Text { per }),
         RuleSpec::Text { .. } => Err("rule needs list text".to_string()),
         RuleSpec::Bytes { size_attribute } => {
@@ -232,14 +229,26 @@ fn resolve(owner: &TypeDef, spec: RuleSpec, types: &BTreeMap<String, TypeDef>) -
     }
 }
 
-fn has_child(particles: &[IrParticle], name: &IrQName) -> bool {
-    particles.iter().any(|p| match p {
-        IrParticle::Element { name: n, .. } | IrParticle::ElementRef { target: n, .. } => n == name,
-        IrParticle::Sequence { items, .. } | IrParticle::Choice { items, .. } | IrParticle::All { items, .. } => {
-            has_child(items, name)
-        }
-        IrParticle::Any { .. } => false,
-    })
+fn children(
+    owner: &TypeDef,
+    names: &[&str],
+    others: &[&str],
+    types: &BTreeMap<String, TypeDef>,
+) -> Result<CountTarget, String> {
+    let mut all = Vec::new();
+    collect_direct_element_names(&owner.particles, &mut all);
+    let mut inherited = Vec::new();
+    if let Some(base) = owner.base.as_ref().and_then(|b| types.get(&b.canonical_key())) {
+        collect_direct_element_names(&base.particles, &mut inherited);
+    }
+    if let Some(n) = names.iter().chain(others).find(|n| !all.contains(&qif(n))) {
+        return Err(format!("rule names `{n}`, not a child"));
+    }
+    let known = |c: &IrQName| inherited.contains(c) || names.iter().chain(others).any(|n| *c == qif(n));
+    if let Some(c) = all.iter().find(|c| !known(c)) {
+        return Err(format!("rule does not say whether `{}` is counted", c.local));
+    }
+    Ok(CountTarget::Children(names.iter().map(|n| qif(n)).collect()))
 }
 
 /// Type of the child element `name` at any depth of the content model.
@@ -308,10 +317,13 @@ mod tests {
         let get = |spec| resolve(&owner, spec, &types);
 
         assert_eq!(get(RuleSpec::Children(&["A", "B"])).unwrap(), CountTarget::Children(vec![qif("A"), qif("B")]));
+        assert_eq!(get(RuleSpec::ChildrenBut(&["A"], &["B"])).unwrap(), CountTarget::Children(vec![qif("A")]));
         let one = CountedSize { path: vec![qif("A")], attribute: None, per: 3 };
         assert_eq!(get(RuleSpec::Sizes(&[(&["A"], None, 3)])).unwrap(), CountTarget::Sizes(vec![one]));
         for bad in [
-            RuleSpec::Children(&["A", "X"]),
+            RuleSpec::Children(&["A", "B", "X"]),
+            RuleSpec::Children(&["A"]),
+            RuleSpec::ChildrenBut(&["A"], &["X"]),
             RuleSpec::Text { per: 1 },
             RuleSpec::Bytes { size_attribute: None },
             RuleSpec::Sizes(&[(&["X"], None, 1)]),

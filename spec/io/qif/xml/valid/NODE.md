@@ -32,7 +32,7 @@ Validates a QIF-XML event stream against the pinned QIF 3.0 schema using the val
 - Streaming content-model validation from the FLAT tables (deterministic automata per complex type)
 - Facet checks for simple types and lists (lexical, no float conversion except range facets on doubles, done on the parsed value with exact comparison rules)
 - Identity constraints with the XPath subset XSD allows for selectors and fields
-- `n`/`count` versus actual child count
+- `n`/`count` against what the IR's count rule says they count
 - Violation list: first 100 (or all if fewer), each with line, column and rule ID
 
 **Out:**

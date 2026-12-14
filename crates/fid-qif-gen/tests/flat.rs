@@ -275,6 +275,23 @@ fn a_count_links_by_structure_only_in_a_plain_list() {
             "pairs",
             one(&format!(r#"<xs:sequence maxOccurs="unbounded">{f}{}</xs:sequence>"#, f.replace("\"f\"", "\"g\""))),
         ),
+        (
+            "pairs2",
+            one(&format!(
+                r#"<xs:choice maxOccurs="unbounded"><xs:sequence>{f}{}</xs:sequence></xs:choice>"#,
+                f.replace("\"f\"", "\"g\"")
+            )),
+        ),
+        // `B` drops `n`, so the `n` of `C` is a new one, and `C` has two repeated children.
+        (
+            "dropped",
+            format!(
+                r#"<xs:complexType name="A"><xs:sequence>{e}</xs:sequence>{n}</xs:complexType>
+<xs:complexType name="B"><xs:complexContent><xs:restriction base="t:A"><xs:sequence>{e}</xs:sequence><xs:attribute name="n" use="prohibited"/></xs:restriction></xs:complexContent></xs:complexType>
+<xs:complexType name="C"><xs:complexContent><xs:extension base="t:B"><xs:sequence>{}</xs:sequence>{n}</xs:extension></xs:complexContent></xs:complexType>"#,
+                e.replace("\"e\"", "\"g\"")
+            ),
+        ),
         // The repeated child is inherited and the type adds another.
         ("inherited", derived(e, f)),
     ];
@@ -290,6 +307,30 @@ fn a_count_links_by_structure_only_in_a_plain_list() {
 }
 
 #[test]
+fn a_count_of_note_names_the_child_and_is_inherited() {
+    let note = |doc: &str| {
+        format!(
+            r#"<xs:attribute name="size" type="xs:int"><xs:annotation><xs:documentation>{doc}</xs:documentation></xs:annotation></xs:attribute>"#
+        )
+    };
+    let model = r#"<xs:sequence><xs:element name="e" type="xs:int" maxOccurs="9"/><xs:element name="f" type="xs:int"/></xs:sequence>"#;
+    // `B` declares `size` again without the note.
+    let body = format!(
+        r#"<xs:complexType name="A">{model}{}</xs:complexType>
+<xs:complexType name="B"><xs:complexContent><xs:restriction base="t:A">{model}<xs:attribute name="size" type="xs:int" use="required"/></xs:restriction></xs:complexContent></xs:complexType>"#,
+        note("count-of:e")
+    );
+    let rules = flatten_text("note", &body).unwrap().count_rules;
+    assert_eq!(rules.len(), 2);
+    assert!(rules.iter().all(|r| r.target == CountTarget::Element(IrQName::new(None, "e"))));
+    // Plain prose is not a note.
+    let prose = format!(r#"<xs:complexType name="A">{model}{}</xs:complexType>"#, note("What it counts: the items"));
+    assert!(flatten_text("prose", &prose).unwrap().count_rules.is_empty());
+    let wrong = format!(r#"<xs:complexType name="A">{model}{}</xs:complexType>"#, note("count-of:f"));
+    assert_eq!(flatten_text("wrong", &wrong).unwrap_err().code(), "count_rules_unlinked");
+}
+
+#[test]
 fn ac6_real_qif3_set_flattens_deterministically() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let pinned = PinnedSet::verify(&dir).expect("real QIF 3.0 pinned set must verify");
@@ -302,7 +343,8 @@ fn ac6_real_qif3_set_flattens_deterministically() {
 
 #[test]
 fn ac7_every_count_attribute_of_the_real_set_is_linked() {
-    use fid_qif_gen::counts::{RuleSpec, QIF3_NS, QIF3_RULES};
+    use fid_qif_gen::counts::{QIF3_NS, QIF3_RULES};
+    use fid_qif_ir::CountedSize;
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let ir = flatten_pinned(&PinnedSet::verify(&dir).unwrap()).unwrap();
     assert_eq!(ir.count_rules.len(), 229);
@@ -312,26 +354,74 @@ fn ac7_every_count_attribute_of_the_real_set_is_linked() {
         assert_eq!(found.len(), 1, "{ty}");
         &found[0].target
     };
-    let children = |names: &[&str]| CountTarget::Children(names.iter().map(|n| q(n)).collect());
-
-    assert!(QIF3_RULES.windows(2).all(|w| w[0].0 < w[1].0), "sorted, one row a type");
-    for (ty, _, spec) in QIF3_RULES {
-        let same = match (spec, target(ty)) {
-            (RuleSpec::Children(names), got) => *got == children(names),
-            (RuleSpec::Text { per }, CountTarget::Text { per: got }) => per == got,
-            (RuleSpec::Bytes { size_attribute }, CountTarget::Bytes { size_attribute: got }) => {
-                size_attribute.map(|a| IrQName::new(None, a)) == *got
-            }
-            (RuleSpec::Sizes(rows), CountTarget::Sizes(got)) => rows.len() == got.len(),
-            _ => false,
-        };
-        assert!(same, "{ty}: {:?}", target(ty));
+    // Every table row written out a second time, so a slip in the table shows.
+    let units = "AreaUnit AngularUnit ForceUnit LinearUnit MassUnit PressureUnit SpeedUnit TemperatureUnit TimeUnit";
+    let by_unit = |suffix: &str| {
+        ["Linear", "Angular", "Area", "Force", "Mass", "Pressure", "Speed", "Temperature", "Time", "UserDefinedUnit"]
+            .map(|q| format!("{q}{suffix}"))
+            .join(" ")
+    };
+    let expected: [(&str, String); 25] = [
+        ("AbsoluteLimitsByUnitType", by_unit("Limit")),
+        ("AbsoluteMeasurementsByUnitType", by_unit("Measurement")),
+        ("AlignmentOperationsType", "AlignmentOperation".into()),
+        ("ArrayBinaryType", "bytes @sizeElement".into()),
+        ("ArrayDoubleType", "text*1".into()),
+        ("ArrayI2Type", "text*2".into()),
+        ("ArrayI3Type", "text*3".into()),
+        ("ArrayIntType", "text*1".into()),
+        ("ArrayNaturalType", "text*1".into()),
+        ("ArrayPoint2dType", "text*2".into()),
+        ("ArrayPointType", "text*3".into()),
+        ("ArrayUnitVectorType", "text*3".into()),
+        ("ArrayUnsignedByteType", "text*1".into()),
+        ("BestFitAlignmentOperationType", "BaseFeature".into()),
+        ("BinaryDataType", "bytes".into()),
+        ("CompoundDatumType", "Datum".into()),
+        ("CriteriaByUnitType", by_unit("Criterion")),
+        ("DegreesOfFreedomType", "DegreeOfFreedom ISODegreeOfFreedom".into()),
+        ("FunctionDiscreteType", "DomainValues*1 RangeValues*1".into()),
+        ("IfThenElseFeatureRulesType", "IfThenFeatureRule Else".into()),
+        ("ListQIFReferenceType", "Ids*1 XIds*1".into()),
+        ("MaxFeatureRulesType", "IfThenFeatureRule Else".into()),
+        (
+            "MeasuredPointSetType",
+            "Points*3 BinaryPoints@count*3 Normals*3 BinaryNormals@count*3 Compensations*1 BinaryCompensated@count*1 \
+             ProbeRadii*1 BinaryProbeRadii@count*1 SensorIds@n*1 BinarySensorIds/Ids@count*1 \
+             BinarySensorIds/XIds@count*1 TipIds@n*1 BinaryTipIds/Ids@count*1 BinaryTipIds/XIds@count*1 \
+             MeasurePointNominalIds@n*1 BinaryMeasurePointNominalIds/Ids@count*1 \
+             BinaryMeasurePointNominalIds/XIds@count*1 TimeStamps*1 Quality*1 BinaryQuality@count*1 Deviations*1 \
+             BinaryDeviations@count*1 Colors*3 BinaryColors@count*3"
+                .into(),
+        ),
+        ("OtherUnitsType", units.into()),
+        ("RulesUnitsType", units.into()),
+    ];
+    let join = |names: &[IrQName], by: &str| names.iter().map(|n| n.local.as_str()).collect::<Vec<_>>().join(by);
+    let shown = |t: &CountTarget| match t {
+        CountTarget::Children(names) => join(names, " "),
+        CountTarget::Text { per } => format!("text*{per}"),
+        CountTarget::Bytes { size_attribute: None } => "bytes".to_string(),
+        CountTarget::Bytes { size_attribute: Some(a) } => format!("bytes @{}", a.local),
+        CountTarget::Sizes(sizes) => {
+            let one = |s: &CountedSize| {
+                let at = s.attribute.as_ref().map(|a| format!("@{}", a.local)).unwrap_or_default();
+                format!("{}{at}*{}", join(&s.path, "/"), s.per)
+            };
+            sizes.iter().map(one).collect::<Vec<_>>().join(" ")
+        }
+        CountTarget::Element(_) | CountTarget::Choice(_) => "by structure".to_string(),
+    };
+    for (ty, want) in &expected {
+        assert_eq!(shown(target(ty)), *want, "{ty}");
     }
+    assert!(QIF3_RULES.iter().map(|r| r.0).eq(expected.iter().map(|e| e.0)), "one row a type, sorted");
+    let by_structure = ir.count_rules.iter().filter(|r| shown(&r.target) == "by structure").count();
+    assert_eq!(by_structure, 200);
+    // No element is called `AlignmentOperation`: documents hold the members of its group.
+    let head = q("AlignmentOperation").canonical_key();
+    assert!(ir.elements[&head].is_abstract && ir.substitution[&head].len() == 8);
 
-    // Types whose structure alone would give a wrong rule, spelled out.
-    assert_eq!(*target("IfThenElseFeatureRulesType"), children(&["IfThenFeatureRule", "Else"]));
-    assert_eq!(*target("MaxFeatureRulesType"), children(&["IfThenFeatureRule", "Else"]));
-    assert_eq!(*target("CompoundDatumType"), children(&["Datum"]));
     // A type takes the meaning of an inherited attribute from where it is declared.
     for (ty, base) in [
         ("AngleFunctionDiscreteType", "FunctionDiscreteType"),
@@ -344,11 +434,25 @@ fn ac7_every_count_attribute_of_the_real_set_is_linked() {
 
     let (bytes, _) = encode_qif_ir(&ir).unwrap();
     assert_eq!(SchemaIr::from_json(&bytes).unwrap(), ir);
-    // A size of 0 per item could never be checked.
+    // Rules that could never be checked: no size per item, no name, no path, no list.
     let text = String::from_utf8(bytes).unwrap();
-    let zero = text.replacen(r#""kind":"text","per":"3""#, r#""kind":"text","per":"0""#, 1);
-    assert_ne!(zero, text);
-    assert!(SchemaIr::from_json(zero.as_bytes()).is_err());
+    let name = |l: &str| format!(r#"{{"local":"{l}","ns":"{QIF3_NS}"}}"#);
+    let members = format!(r#""members":[{},{}]"#, name("IfThenFeatureRule"), name("Else"));
+    let path = format!(r#""path":[{}]"#, name("DomainValues"));
+    let long = format!(r#""path":[{0},{0},{0}]"#, name("DomainValues"));
+    let end = r#""per":"1"}]"#;
+    let sizes = text.find(r#""sizes":["#).map(|i| &text[i..i + text[i..].find(end).unwrap() + end.len()]).unwrap();
+    for (from, to) in [
+        (r#""kind":"text","per":"3""#, r#""kind":"text","per":"0""#),
+        (&members, r#""members":[]"#),
+        (&path, r#""path":[]"#),
+        (&path, &long),
+        (sizes, r#""sizes":[]"#),
+    ] {
+        let changed = text.replacen(from, to, 1);
+        assert_ne!(changed, text, "{from}");
+        assert!(SchemaIr::from_json(changed.as_bytes()).is_err(), "{from}");
+    }
 }
 
 fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) {
