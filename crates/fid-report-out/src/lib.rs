@@ -3,9 +3,10 @@
 //! - [`meta`]: the metadata record of an export, in canonical JSON.
 //! - [`sink`]: writing a finished file into a local export root.
 //!
-//! [`sheet`] holds the spreadsheet and CSV exports.
+//! [`sheet`] holds the spreadsheet and CSV exports, [`pdf`] the PDF export.
 
 pub mod meta;
+pub mod pdf;
 pub mod sheet;
 pub mod sink;
 

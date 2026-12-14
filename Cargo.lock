@@ -2477,6 +2477,7 @@ dependencies = [
  "fid-io-reg",
  "fid-num",
  "fid-report",
+ "fid-report-pdf",
  "fid-store",
  "fid-types",
  "sha2 0.10.9",
