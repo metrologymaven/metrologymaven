@@ -10,7 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-report]
-built_pr: 809
+built_pr: 810
 satisfies: [REQ-RPT.BALLOON-002]
 covers: []
 depends_on: [RPT.BALLOON.REG, GDT.CHAR.MODEL.TYPES, GDT.CHAR.MODEL.CMDS, GDT.CHAR.SPEC, CORE.BUS.PIPE]
