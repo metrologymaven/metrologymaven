@@ -5,6 +5,7 @@ use crate::parse::ir::{
     IdentityConstraint, IdentityKind, ParseError, Particle, Pos, QName, RawIr, RefKind, SimpleTypeDecl,
     SimpleTypeVariety, XML_NS, XS_NS,
 };
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 /// Built-in W3C XML Schema 1.0 type local names (`http://www.w3.org/2001/XMLSchema`).
@@ -62,6 +63,10 @@ const BUILTIN_XML_ATTRS: &[&str] = &["lang", "space", "base", "id"];
 
 struct SymbolTable {
     types: BTreeSet<QName>,
+    /// Known by name only, so allowed as an element's type and nowhere else.
+    external_types: BTreeSet<QName>,
+    /// The external types that some element uses.
+    used_external: RefCell<BTreeSet<QName>>,
     elements: BTreeSet<QName>,
     attributes: BTreeSet<QName>,
     groups: BTreeSet<QName>,
@@ -73,6 +78,8 @@ impl SymbolTable {
     fn from_ir(ir: &RawIr) -> Self {
         let mut syms = SymbolTable {
             types: BTreeSet::new(),
+            external_types: ir.external_types.iter().cloned().collect(),
+            used_external: RefCell::new(BTreeSet::new()),
             elements: BTreeSet::new(),
             attributes: BTreeSet::new(),
             groups: BTreeSet::new(),
@@ -199,13 +206,13 @@ fn collect_keys_from_particle(p: &Particle, out: &mut BTreeSet<QName>) {
             }
         }
         Particle::Element(local) => collect_keys_from_element(&local.decl, out),
-        Particle::ElementRef { .. } | Particle::GroupRef { .. } => {}
+        Particle::ElementRef { .. } | Particle::GroupRef { .. } | Particle::Any { .. } => {}
     }
 }
 
 /// Checks every reference in `ir` in deterministic source order, returning the first
 /// unresolved reference with its source position (REQ-IO.QIF.GEN.PARSE-003).
-pub(crate) fn check_references(ir: &RawIr) -> Result<(), ParseError> {
+pub(crate) fn check_references(ir: &RawIr) -> Result<BTreeSet<QName>, ParseError> {
     let syms = SymbolTable::from_ir(ir);
     for decl in &ir.decls {
         match decl {
@@ -217,7 +224,7 @@ pub(crate) fn check_references(ir: &RawIr) -> Result<(), ParseError> {
             Decl::AttributeGroup(ag) => check_attribute_items(&syms, &ag.attributes)?,
         }
     }
-    Ok(())
+    Ok(syms.used_external.into_inner())
 }
 
 fn check_complex_type(syms: &SymbolTable, ct: &ComplexTypeDecl) -> Result<(), ParseError> {
@@ -278,6 +285,16 @@ fn check_element(syms: &SymbolTable, el: &ElementDecl) -> Result<(), ParseError>
         syms.check_element(sg, &el.pos)?;
     }
     match &el.ty {
+        ElementType::Named(q) if syms.external_types.contains(q) => {
+            // A value for a type of unknown content cannot be checked.
+            if el.default.is_some() || el.fixed.is_some() {
+                return Err(ParseError::UnsupportedConstruct {
+                    construct: format!("default or fixed value of external type {q}"),
+                    pos: el.pos.clone(),
+                });
+            }
+            syms.used_external.borrow_mut().insert(q.clone());
+        }
         ElementType::Named(q) => syms.check_type(q, &el.pos)?,
         ElementType::InlineComplex(ct) => check_complex_type(syms, ct)?,
         ElementType::InlineSimple(st) => check_simple_type(syms, st)?,
@@ -326,5 +343,6 @@ fn check_particle(syms: &SymbolTable, p: &Particle) -> Result<(), ParseError> {
         Particle::Element(local) => check_element(syms, &local.decl),
         Particle::ElementRef { target, pos, .. } => syms.check_element(target, pos),
         Particle::GroupRef { target, pos, .. } => syms.check_group(target, pos),
+        Particle::Any { .. } => Ok(()),
     }
 }

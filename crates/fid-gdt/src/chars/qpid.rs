@@ -220,6 +220,11 @@ pub struct CharIdentity {
 }
 
 impl CharIdentity {
+    /// An identity as a journal event recorded it.
+    pub(crate) fn recorded(qpid: Qpid, source: IdSource) -> CharIdentity {
+        CharIdentity { qpid, source }
+    }
+
     /// The UUID value.
     pub fn uuid(&self) -> Uuid {
         self.qpid.uuid

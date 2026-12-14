@@ -640,3 +640,156 @@ fn ac6_perf_500x3_under_two_seconds() {
     eprintln!("AC-6 perf_500x3 generated 500x3 resolved report in {elapsed_ms} ms");
     assert!(elapsed_ms < 10_000, "perf_500x3 took {elapsed_ms} ms");
 }
+
+/// The bracket report with these further members in the stored characteristics, by their names.
+fn bracket_with(members: &dyn Fn(&str) -> String) -> Result<ResolvedReport, String> {
+    bracket_changed(members, &|text| text, &[])
+}
+
+/// The same with the changed texts of the journal and further arguments.
+fn bracket_changed(
+    members: &dyn Fn(&str) -> String,
+    change: &dyn Fn(String) -> String,
+    further: &[&str],
+) -> Result<ResolvedReport, String> {
+    let (project, model) = bracket_model();
+    let mut journal = MemoryJournal::new();
+    for e in arr(get(&rpt_fixture("bracket_3stage/journal.json"), "entries")) {
+        let kind = match st(e, "kind") {
+            "result" => EntityKind::Result,
+            "characteristic" => EntityKind::Characteristic,
+            "named_view" => EntityKind::NamedView,
+            "series" => EntityKind::Series,
+            "statement" => EntityKind::Statement,
+            k => panic!("unexpected kind {k}"),
+        };
+        let id = match get(e, "id") {
+            CValue::Str(s) => Some(uuid(s)),
+            _ => None,
+        };
+        let mut text = st(e, "text").to_owned();
+        if kind == EntityKind::Characteristic {
+            let name = st(&parse(text.as_bytes()).unwrap(), "name").to_owned();
+            text = text.replacen(r#","nominal":"#, &format!(r#"{},"nominal":"#, members(&name)), 1);
+        }
+        let head = JournalHead::parse(st(e, "head")).unwrap();
+        journal.append(head, uuid(st(e, "project")), kind, id, change(text).into_bytes()).unwrap();
+    }
+    let metadata =
+        MemoryGenMetadata { default_transcription: Some(sample_transcription()), ..MemoryGenMetadata::default() };
+    let head = model.head.digest().as_str().to_string();
+    let mut env = GenerateCmdEnv {
+        backend: &MemoryBackend::new(project),
+        builtins: &BuiltinRegistry::with_starters().unwrap(),
+        kinds: &full_kinds(),
+        resolvers: &full_resolvers(),
+        model: &model,
+        journal: &journal,
+        catalog: &Catalog::english(),
+        default_decimals: DefaultDecimals::initial(),
+        kernel_version: String::new(),
+        metadata: &metadata,
+        query_provider: None,
+        field_sources: Vec::new(),
+        custom_locales: BTreeMap::new(),
+        scratch: &mut MemoryScratch::new(),
+    };
+    let mut args = vec!["--template", MULTISTAGE_TABLE_NAME, "--head", &head, "--json"];
+    args.extend(further);
+    invoke_generate_cli(&args, &mut env).map(|(report, _)| report).map_err(|e| format!("{e:?}"))
+}
+
+/// REQ-009: each row has the limits of its characteristic, and says when there are none.
+#[test]
+fn rows_have_the_limits_of_their_characteristic() {
+    let report = bracket_with(&|name| {
+        let members = match name {
+            "C01" => r#","decimals":"2","limits":{"lower":"0.010985","unit":"si","upper":"0.011015"}"#,
+            "C02" => r#","limits":{"unit":"si","upper":"1"}"#,
+            "C03" => r#","limits":null"#,
+            "C04" => r#","limits":{"lower":null,"unit":"deg"}"#,
+            _ => "",
+        };
+        members.to_owned()
+    });
+    let report = report.unwrap();
+    let tables = report.pages.iter().flat_map(|p| &p.blocks).map(|b| &b.payload);
+    let rows = tables.filter_map(|t| match t {
+        CValue::Obj(o) => o.get("rows"),
+        _ => None,
+    });
+    let rows: Vec<&CValue> = rows.flat_map(arr).collect();
+    assert_eq!(rows.len(), 50);
+    for row in rows {
+        let limits = get(row, "limits");
+        let text = |side: &str| match get(limits, side) {
+            CValue::Null => "-".to_owned(),
+            v => format!("{} {}", st(v, "canonical"), st(v, "unit")),
+        };
+        match st(row, "name") {
+            "C01" => assert_eq!([text("lower"), text("upper")], ["10.985 mm", "11.015 mm"]),
+            "C02" => assert_eq!([text("lower"), text("upper")], ["-", "1000.000 mm"]),
+            _ => assert_eq!(limits, &CValue::Null),
+        }
+    }
+}
+
+/// Limits that cannot be read are no limits that are absent.
+#[test]
+fn limits_that_cannot_be_read_are_refused() {
+    for limits in [
+        r#"{"unit":"mm","upper":"12.5"}"#,
+        r#"{"upper":"0.0125"}"#,
+        r#"{"unit":"si","upper":"0.0110150000000000000000000000000000000000001"}"#,
+        r#"{"lower":0.01,"unit":"si","upper":"1"}"#,
+        r#"{"lower":"","unit":"si"}"#,
+        r#"{"lower":null,"unit":"grad","upper":null}"#,
+        r#"{"unit":"si","uper":"0.001"}"#,
+        r#"["0.01","0.02"]"#,
+        r#""0.01""#,
+    ] {
+        let of = |name: &str| if name == "C07" { format!(r#","limits":{limits}"#) } else { String::new() };
+        let e = bracket_with(&of).unwrap_err();
+        assert!(e.contains("characteristic limits"), "{limits}: {e}");
+    }
+    // Limits in degrees are none of a length.
+    let of = |name: &str| if name == "C07" { r#","limits":{"unit":"deg","upper":"1"}"#.into() } else { String::new() };
+    assert!(bracket_with(&of).unwrap_err().contains("limit_unit_mismatch"));
+}
+
+/// An angle with limits in degrees stays in degrees in a report in SI units, with all its values.
+#[test]
+fn an_angle_with_limits_in_degrees_is_shown_in_degrees_in_si_units() {
+    // C04 and its results as angles: 0.011 rad and so on, below one degree.
+    let angle = |text: String| {
+        if text.contains("019a9a9b-0002-7000-8000-000000000004") {
+            text.replace("si:m", "si:rad")
+        } else {
+            text
+        }
+    };
+    let members = |name: &str| match name {
+        "C04" => r#","limits":{"lower":"-1","unit":"deg","upper":"1.5"}"#.to_owned(),
+        "C05" => r#","limits":{"lower":"-1","unit":"si","upper":"1.5"}"#.to_owned(),
+        _ => String::new(),
+    };
+    let report = bracket_changed(&members, &angle, &["--units", "si"]).unwrap();
+    let rows = arr(get(&report.pages[0].blocks[2].payload, "rows"));
+    let text = |v: &CValue| format!("{} {}", st(v, "canonical"), st(v, "unit"));
+    for (name, unit, nominal, lower, upper) in [
+        ("C04", "deg", "0.8021 deg", "-1.0000 deg", "1.5000 deg"),
+        ("C05", "m", "0.015000 m", "-1.000000 m", "1.500000 m"),
+    ] {
+        let row = rows.iter().find(|r| st(r, "name") == name).unwrap();
+        let limits = get(row, "limits");
+        let shown = [get(row, "nominal"), get(limits, "lower"), get(limits, "upper")].map(text);
+        assert_eq!(shown, [nominal, lower, upper], "{name}");
+        let cells = arr(get(row, "cells"));
+        assert_eq!(cells.len(), 3);
+        for cell in cells {
+            for value in [get(cell, "measured"), get(cell, "deviation"), get(get(cell, "uncertainty"), "value")] {
+                assert_eq!(st(value, "unit"), unit, "{name}");
+            }
+        }
+    }
+}

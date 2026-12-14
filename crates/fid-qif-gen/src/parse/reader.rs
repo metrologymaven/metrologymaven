@@ -3,8 +3,8 @@
 use crate::parse::ir::{
     Annotation, AttributeDecl, AttributeGroupDecl, AttributeItem, AttributeType, AttributeUse, ComplexContentModel,
     ComplexTypeDecl, Decl, DerivationKind, ElementDecl, ElementType, Facet, FacetKind, FileId, FormDefault, GroupDecl,
-    IdentityConstraint, IdentityKind, LocalElement, MaxOccurs, Occurs, ParseError, Particle, Pos, QName, RefKind,
-    SimpleTypeDecl, SimpleTypeVariety, WhiteSpaceMode, XML_NS, XS_NS,
+    IdentityConstraint, IdentityKind, LocalElement, MaxOccurs, Occurs, ParseError, Particle, Pos, ProcessContents,
+    QName, RefKind, SimpleTypeDecl, SimpleTypeVariety, WhiteSpaceMode, XML_NS, XS_NS,
 };
 use fid_io_reg::{BoundedSource, Budget, IoError, Position};
 use fid_xml::{Element, EventKind, NsScope, XmlError, XmlEvent, XmlOptions, XmlReader};
@@ -14,8 +14,8 @@ use fid_xml::{Element, EventKind, NsScope, XmlError, XmlEvent, XmlOptions, XmlRe
 pub(crate) struct ParsedFile {
     pub target_namespace: Option<String>,
     pub decls: Vec<Decl>,
-    /// Raw `schemaLocation` targets from `xs:include` and `xs:import`.
-    pub schema_locations: Vec<String>,
+    /// Raw `schemaLocation` targets, with the `namespace` of an `xs:import` (`None` for `xs:include`).
+    pub schema_locations: Vec<(Option<String>, String)>,
 }
 
 /// Parses one XSD byte slice under `budget` using the hardened `fid-xml` pull reader.
@@ -44,7 +44,7 @@ struct FileParser<'a> {
     target_namespace: Option<String>,
     element_form_default: FormDefault,
     attribute_form_default: FormDefault,
-    schema_locations: Vec<String>,
+    schema_locations: Vec<(Option<String>, String)>,
     decls: Vec<Decl>,
 }
 
@@ -211,7 +211,7 @@ impl<'a> FileParser<'a> {
         if loc.is_empty() {
             return Err(ParseError::Malformed { detail: "empty_schema_location".to_string(), pos });
         }
-        self.schema_locations.push(loc);
+        self.schema_locations.push((None, loc));
         self.consume_only_optional_annotation()?;
         Ok(())
     }
@@ -223,7 +223,8 @@ impl<'a> FileParser<'a> {
             if trimmed.is_empty() {
                 return Err(ParseError::Malformed { detail: "empty_schema_location".to_string(), pos });
             }
-            self.schema_locations.push(trimmed.to_string());
+            let namespace = attr_raw(&el, "namespace").map(|ns| ns.trim().to_string());
+            self.schema_locations.push((namespace, trimmed.to_string()));
         }
         self.consume_only_optional_annotation()?;
         Ok(())
@@ -1216,6 +1217,26 @@ impl<'a> FileParser<'a> {
                 let annotation = self.consume_only_optional_annotation()?;
                 Ok(Particle::GroupRef { target, occurs, annotation, pos })
             }
+            "any" => {
+                check_allowed_attrs(
+                    &el,
+                    &pos,
+                    &["namespace", "processContents", "minOccurs", "maxOccurs", "id"],
+                    false,
+                )?;
+                let namespace = parse_any_namespace(attr_raw(&el, "namespace").unwrap_or("##any"), &pos)?;
+                let process = match attr_raw(&el, "processContents").map(str::trim) {
+                    None | Some("strict") => ProcessContents::Strict,
+                    Some("lax") => ProcessContents::Lax,
+                    Some("skip") => ProcessContents::Skip,
+                    Some(_) => {
+                        return Err(ParseError::Malformed { detail: "invalid_process_contents".to_string(), pos });
+                    }
+                };
+                let occurs = parse_occurs(&el, &pos)?;
+                let annotation = self.consume_only_optional_annotation()?;
+                Ok(Particle::Any { namespace, process, occurs, annotation, pos })
+            }
             other => Err(ParseError::UnsupportedConstruct { construct: format!("xs:{other}"), pos }),
         }
     }
@@ -1255,7 +1276,7 @@ impl<'a> FileParser<'a> {
                             let item = self.parse_local_element_particle(child, cpos)?;
                             items.push(item);
                         }
-                        "sequence" | "choice" | "group" if kind != CompositorKind::All => {
+                        "sequence" | "choice" | "group" | "any" if kind != CompositorKind::All => {
                             items.push(self.parse_particle(child, cpos, false)?);
                         }
                         _ => {
@@ -1275,6 +1296,20 @@ impl<'a> FileParser<'a> {
             CompositorKind::All => Particle::All { occurs, items, annotation, pos },
         })
     }
+}
+
+/// Checks an `xs:any/@namespace` value (`##any`, `##other`, or a list of namespace URIs,
+/// `##targetNamespace` and `##local`) and returns it with single spaces.
+fn parse_any_namespace(raw: &str, pos: &Pos) -> Result<String, ParseError> {
+    let tokens: Vec<&str> = raw.split_whitespace().collect();
+    let ok = match tokens.as_slice() {
+        ["##any" | "##other"] => true,
+        list => list.iter().all(|t| !t.starts_with("##") || matches!(*t, "##targetNamespace" | "##local")),
+    };
+    if !ok {
+        return Err(ParseError::Malformed { detail: "invalid_any_namespace".to_string(), pos: pos.clone() });
+    }
+    Ok(tokens.join(" "))
 }
 
 enum ChildEvent {

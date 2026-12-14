@@ -155,6 +155,8 @@ python fixtures/gdt/lint/make_cases.py --check
 python fixtures/gdt/loc/check_deriv_schema.py
 python fixtures/gdt/loc/make_axis_fixtures.py --check
 python fixtures/gdt/loc/make_deriv_fixtures.py --check
+python fixtures/gdt/model/cmds/make_fixtures.py --check
+python fixtures/gdt/model/make_fixtures.py --check
 python fixtures/gdt/prof/line/make_sect_fixtures.py --check
 python fixtures/gdt/prof/make_dev_fixtures.py --check
 python fixtures/gdt/prof/zdef/make_zdef_fixtures.py --check
@@ -228,6 +230,7 @@ python fixtures/io/mesh/ply/make_fixtures.py --check
 python fixtures/io/mesh/stl/make_fixtures.py --check
 python fixtures/io/qif/gen/flat/make_fixtures.py --check
 python fixtures/io/qif/gen/parse/count_decls.py --check
+python fixtures/io/qif/gen/parse/count_decls.py --dir crates/fid-qif-gen/xsd/qif3 --out fixtures/io/qif/gen/parse/qif3-real-counts.json --check
 python fixtures/io/qif/gen/parse/make_fixtures.py --check
 python fixtures/io/qif/xml/parse/make_fixtures.py --check
 python fixtures/io/reg/detect/make_fixtures.py --check

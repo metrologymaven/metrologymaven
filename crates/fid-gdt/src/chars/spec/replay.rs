@@ -88,7 +88,8 @@ fn dprof_step(
     same(derived.and_then(|d| d.canonical_bytes().ok()), recorded)
 }
 
-fn step(
+/// Runs one recorded event again. `GDT.CHAR.MODEL.CMDS` replays its own events between these.
+pub(crate) fn step(
     spec: &mut SpecState,
     dprof: &mut DprofState,
     recorded: &[u8],
