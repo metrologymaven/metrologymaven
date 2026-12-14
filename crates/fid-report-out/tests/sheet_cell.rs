@@ -361,3 +361,38 @@ fn ac5_markers_and_labels_are_kept() {
         ["Measured [mm] | Notes", "#0.003/3 | claimed; UEC-1", "conforms | claimed; dr:x@1", "conforms | claimed"]
     );
 }
+
+/// The limits have columns of their own, unless the report was made before reports had them.
+#[test]
+fn limits_have_their_columns() {
+    let of_limit = |text: &str, marker: &str| {
+        let cell = value(text, "mm", r#""provisional""#, marker);
+        let (_, v) = cell.split_once(r#""value":"#).unwrap();
+        v.strip_suffix('}').unwrap().to_owned()
+    };
+    let row = |limits: &str| {
+        format!(r#"{{"cells":[],"characteristic_id":"i","name":"A","nominal":null{limits},"row_id":"r"}}"#)
+    };
+    let of = |rows: &[String]| {
+        let rows = rows.join(",");
+        convert(&format!(r#"{{"columns":[],"rows":[{rows}],"schema":"resolved_table@1","stages":[]}}"#))
+    };
+    let sides = |lower: &str, upper: &str| format!(r#","limits":{{"lower":{lower},"upper":{upper}}}"#);
+    let rounded = r#"{"key":"report.marker.rounded","text":"rounded"}"#;
+    let rows = [
+        row(&sides(&of_limit("9.985", ""), &of_limit("10.015", ""))),
+        row(&sides("null", &of_limit("3", rounded))),
+        row(r#","limits":null"#),
+    ];
+    let expected = [
+        "Characteristic ID | Name | Nominal | Lower Limit [mm] | Upper Limit [mm] | Nominal Notes",
+        "i | A |  | #9.985/3 | #10.015/3 | provisional",
+        "i | A |  |  | 3 mm (rounded) | provisional",
+        "i | A |  |  |  | ",
+    ];
+    assert_eq!(shown(&of(&rows).unwrap()), expected);
+    assert_eq!(shown(&of(&[row("")]).unwrap()), ["Characteristic ID | Name | Nominal", "i | A | "]);
+    for rows in [[row(&sides("null", "null")), row("")], [row(""), row(&sides("null", "null"))]] {
+        assert!(matches!(of(&rows), Err(SheetError::UnsupportedBlock { reason: "a member is missing", .. })));
+    }
+}

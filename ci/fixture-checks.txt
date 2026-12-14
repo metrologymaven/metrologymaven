@@ -228,6 +228,7 @@ python fixtures/io/mesh/ply/make_fixtures.py --check
 python fixtures/io/mesh/stl/make_fixtures.py --check
 python fixtures/io/qif/gen/flat/make_fixtures.py --check
 python fixtures/io/qif/gen/parse/count_decls.py --check
+python fixtures/io/qif/gen/parse/count_decls.py --dir crates/fid-qif-gen/xsd/qif3 --out fixtures/io/qif/gen/parse/qif3-real-counts.json --check
 python fixtures/io/qif/gen/parse/make_fixtures.py --check
 python fixtures/io/qif/xml/parse/make_fixtures.py --check
 python fixtures/io/reg/detect/make_fixtures.py --check
@@ -337,6 +338,7 @@ python fixtures/replay/select/make_cases.py --check
 python fixtures/repo/tpl/promote/make_fixtures.py --check
 python fixtures/repo/tpl/selftest/make_fixtures.py --check
 python fixtures/rpt/balloon/auto/make_fixtures.py --check
+python fixtures/rpt/balloon/carry_two_revs/make_fixtures.py --check
 python fixtures/rpt/balloon/gauge_register/make_fixture.py --check
 python fixtures/rpt/balloon/two_sheet_drawing/make_fixture.py --check
 python fixtures/rpt/catalog/check/make_cases.py --check

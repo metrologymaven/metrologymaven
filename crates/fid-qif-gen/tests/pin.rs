@@ -285,14 +285,21 @@ fn includes_resolve_relative_to_the_referring_file_inside_the_set_only() {
     }
 }
 
-// ---------------------------------------------------------------- AC-5 (deferred)
+// ---------------------------------------------------------------- AC-5
 
 #[test]
-#[ignore = "AC-5 deferred: real DMSC QIF 3.0 XSDs not pinned yet (licence unverified); see xsd/qif3/README.md"]
 fn ac5_real_qif3_set_verifies() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let set = PinnedSet::verify(&dir).unwrap();
-    assert!(!set.is_empty());
+    let paths: Vec<&str> = set.files().map(|f| f.path()).collect();
+    assert_eq!(paths.len(), 22);
+    assert_eq!(paths.iter().filter(|p| p.starts_with("QIFApplications/")).count(), 7);
+    assert_eq!(paths.iter().filter(|p| p.starts_with("QIFLibrary/")).count(), 15);
+    assert_eq!(set.source().rev, "a750c06d0284659b8d97d465f94a6ea1b723e63f");
+    // The original files, not the copies DMSC changed for its C++ generator: those have the
+    // signature import commented out and `UserDataXML` as a plain string.
+    let document = std::str::from_utf8(set.resolve("QIFApplications/QIFDocument.xsd").unwrap().bytes()).unwrap();
+    assert!(document.contains("type=\"ds:SignatureType\""));
 }
 
 // ---------------------------------------------------------------- manifest and directory errors
@@ -315,6 +322,48 @@ fn well_formed_manifest_parses_sorted() {
     assert_eq!(m.files[0].bytes, 3);
     assert_eq!(m.licence_path, "L");
     assert_eq!(m.source.url, "u");
+}
+
+const EXT: &str =
+    "[[external]]\nnamespace = \"urn:s\"\nlocation = \"http://example.org/s.xsd\"\ntypes = [\"T\", \"A\"]\n";
+
+#[test]
+fn external_schemas_are_named_and_give_no_bytes() {
+    let m = Manifest::parse(&manifest_text(LIC, &(row("a.xsd", "xsd") + EXT))).unwrap();
+    assert_eq!(m.externals.len(), 1);
+    assert_eq!(m.externals[0].types, ["A", "T"]);
+
+    let set = PinnedSet::verify(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3")).unwrap();
+    let (ns, at) = (
+        "http://www.w3.org/2000/09/xmldsig#",
+        "http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd",
+    );
+    assert_eq!(set.external(ns, at).unwrap().types, ["SignatureType"]);
+    assert!(set.external(ns, "http://www.w3.org/other.xsd").is_none());
+    assert!(set.external("urn:other", at).is_none());
+    assert_eq!(set.resolve(at).unwrap_err().code(), "xsd_unpinned_reference");
+}
+
+#[test]
+fn malformed_external_rows_fail_manifest_invalid() {
+    let cases = [
+        ("unknown key", EXT.to_string() + "extra = 1\n"),
+        ("no types", EXT.replace("types = [\"T\", \"A\"]\n", "")),
+        ("empty types", EXT.replace("\"T\", \"A\"", "")),
+        ("repeated type", EXT.replace("\"A\"", "\"T\"")),
+        ("prefixed type", EXT.replace("\"A\"", "\"s:A\"")),
+        ("type not text", EXT.replace("\"A\"", "1")),
+        ("relative location", EXT.replace("http://example.org/s.xsd", "lib/s.xsd")),
+        ("namespace twice", EXT.repeat(2)),
+        ("built-in xs", EXT.replace("urn:s", "http://www.w3.org/2001/XMLSchema")),
+        ("built-in xml", EXT.replace("urn:s", "http://www.w3.org/XML/1998/namespace")),
+        ("too many", (0..17).map(|i| EXT.replace("urn:s", &format!("urn:s{i}"))).collect()),
+        ("not an array", "[external]\n".to_string()),
+    ];
+    for (name, ext) in cases {
+        let err = Manifest::parse(&manifest_text(LIC, &(row("a.xsd", "xsd") + &ext))).expect_err(name);
+        assert_eq!(err.code(), "manifest_invalid", "{name}");
+    }
 }
 
 #[test]

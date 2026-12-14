@@ -1,16 +1,19 @@
-//! Registry definitions for `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1`
-//! and `report.set_size_drawing_balloon@1` (`RPT.BALLOON.SHEET.IMPORT`), validated through
+//! Registry definitions for `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1`,
+//! `report.set_size_drawing_balloon@1` (`RPT.BALLOON.SHEET.IMPORT`) and
+//! `report.carry_drawing_balloon@1` (`RPT.BALLOON.SHEET.CARRY`), validated through
 //! [`CommandDef::from_value`].
 
+use super::carry::NotCarriedReason;
 use super::command::MAX_FILE_PARAM_BYTES;
 use super::model::MAX_DRAWING_TEXT_BYTES;
-use crate::doc::defs::ID_PATTERN;
 use crate::doc::model::obj;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
 
 const LIFECYCLE_SINCE: &str = "2026-11-22";
+/// A canonical UUIDv7, which is what every ID here is and all that its reader accepts.
+const UUID_V7_PATTERN: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 const UINT_STR_PATTERN: &str = "^(0|[1-9][0-9]{0,18})$";
 const POS_INT_STR_PATTERN: &str = "^[1-9][0-9]{0,18}$";
 
@@ -27,7 +30,7 @@ fn num(n: usize) -> CValue {
 }
 
 fn id(description: &str) -> CValue {
-    obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(description))])
+    obj([("type", text("string")), ("pattern", text(UUID_V7_PATTERN)), ("description", text(description))])
 }
 
 fn object(required: &[&str], properties: CValue) -> CValue {
@@ -113,7 +116,7 @@ fn revision_schema() -> CValue {
                 "carried_from",
                 obj([
                     ("type", text("object")),
-                    ("additionalProperties", obj([("type", text("string")), ("pattern", text(ID_PATTERN))])),
+                    ("additionalProperties", obj([("type", text("string")), ("pattern", text(UUID_V7_PATTERN))])),
                 ]),
             ),
             ("drawing_number", untrusted_text_schema("Drawing number (untrusted text, <= 256 bytes).")),
@@ -142,6 +145,7 @@ struct Spec {
     result: CValue,
     write: bool,
     reads_file: bool,
+    since: &'static str,
 }
 
 fn def(s: Spec) -> Result<CommandDef, DefError> {
@@ -163,7 +167,7 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
         ("effects", if s.write { strs(&[event.as_str()]) } else { CValue::Arr(Vec::new()) }),
         ("algorithms", CValue::Arr(Vec::new())),
         ("exposure", strs(&["cli", "mcp"])),
-        ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
+        ("lifecycle", obj([("state", text("active")), ("since", text(s.since))])),
         ("human_only", CValue::Bool(false)),
         ("network", text("none")),
         ("web", text("available")),
@@ -171,9 +175,9 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// Returns the three command definitions of `RPT.BALLOON.SHEET.IMPORT` in order:
+/// Returns the four command definitions of `RPT.BALLOON.SHEET` in order:
 /// `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1`,
-/// `report.set_size_drawing_balloon@1`.
+/// `report.set_size_drawing_balloon@1`, `report.carry_drawing_balloon@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let add = def(Spec {
         name: "report.add_drawing_balloon",
@@ -233,6 +237,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ),
         write: true,
         reads_file: true,
+        since: LIFECYCLE_SINCE,
     })?;
 
     let list = def(Spec {
@@ -243,7 +248,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             &[],
             obj([(
                 "part_rev",
-                obj([("type", strs(&["string", "null"])), ("pattern", text(ID_PATTERN)), ("default", CValue::Null)]),
+                obj([
+                    ("type", strs(&["string", "null"])),
+                    ("pattern", text(UUID_V7_PATTERN)),
+                    ("default", CValue::Null),
+                ]),
             )]),
         ),
         result: object(
@@ -267,6 +276,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ),
         write: false,
         reads_file: false,
+        since: LIFECYCLE_SINCE,
     })?;
 
     let size_width = object(
@@ -299,7 +309,64 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         result: sheet_schema(),
         write: true,
         reads_file: false,
+        since: LIFECYCLE_SINCE,
     })?;
 
-    Ok(vec![add, list, set_size])
+    let pair = |from: &str, to: &str| object(&["from", "to"], obj([("from", id(from)), ("to", id(to))]));
+    let reasons: Vec<&str> = NotCarriedReason::ALL.iter().map(|r| r.as_str()).collect();
+    let carry = def(Spec {
+        name: "report.carry_drawing_balloon",
+        title: "Carry balloons forward to a new drawing revision",
+        description: "Copies the balloons of an earlier drawing revision onto a later one with the same numbers, characteristics and positions and new IDs.",
+        params: object(
+            &["from", "to"],
+            obj([
+                ("dry_run", obj([("type", text("boolean")), ("default", CValue::Bool(false))])),
+                ("from", id("Source drawing revision ID (UUIDv7).")),
+                (
+                    "sheet_map",
+                    obj([
+                        ("type", strs(&["array", "null"])),
+                        ("default", CValue::Null),
+                        ("items", pair("Source sheet ID (UUIDv7).", "Target sheet ID (UUIDv7).")),
+                    ]),
+                ),
+                ("to", id("Target drawing revision ID (UUIDv7).")),
+            ]),
+        ),
+        result: object(
+            &["carried", "committed", "not_carried"],
+            obj([
+                (
+                    "carried",
+                    obj([
+                        ("type", text("array")),
+                        ("items", pair("Source balloon ID (UUIDv7).", "New balloon ID (UUIDv7).")),
+                    ]),
+                ),
+                ("committed", obj([("type", text("boolean"))])),
+                (
+                    "not_carried",
+                    obj([
+                        ("type", text("array")),
+                        (
+                            "items",
+                            object(
+                                &["balloon", "reason"],
+                                obj([
+                                    ("balloon", id("Source balloon ID (UUIDv7).")),
+                                    ("reason", obj([("type", text("string")), ("enum", strs(&reasons))])),
+                                ]),
+                            ),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+        write: true,
+        reads_file: false,
+        since: "2026-12-13",
+    })?;
+
+    Ok(vec![add, list, set_size, carry])
 }

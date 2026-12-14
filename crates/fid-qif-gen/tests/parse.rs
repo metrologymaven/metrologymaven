@@ -1,9 +1,14 @@
-//! Integration tests for `IO.QIF.GEN.PARSE` (AC-1..AC-6 and error paths).
+//! Integration tests for `IO.QIF.GEN.PARSE` (AC-1..AC-7 and error paths).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fid_canon::CValue;
 use fid_io_reg::LimitRequest;
-use fid_qif_gen::parse::{parse_pinned, parse_pinned_with_limits, ParseError, RefKind};
+use fid_qif_gen::parse::{
+    parse_pinned, parse_pinned_with_limits, ComplexContentModel, Decl, MaxOccurs, ParseError, Particle,
+    ProcessContents, QName, RawIr, RefKind,
+};
 use fid_qif_gen::pin::{PinError, PinnedSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -120,20 +125,7 @@ fn ac6_multi_file_qif3_bundle_matches_independent_counts() {
     let pinned = PinnedSet::verify(&dir).expect("qif3_bundle manifest should verify");
     let ir = parse_pinned(&pinned).expect("qif3_bundle must parse");
 
-    let counts_json = fs::read_to_string(fixtures().join("qif3-counts.json")).expect("read qif3-counts.json");
-    let actual = ir.top_level_counts();
-
-    let expected_sub = format!(
-        r#""counts":{{"attribute_groups":{},"attributes":{},"complex_types":{},"elements":{},"groups":{},"simple_types":{},"total":{}}}"#,
-        actual.attribute_groups,
-        actual.attributes,
-        actual.complex_types,
-        actual.elements,
-        actual.groups,
-        actual.simple_types,
-        actual.total,
-    );
-    assert!(counts_json.contains(&expected_sub), "expected `{expected_sub}` in qif3-counts.json:\n{counts_json}");
+    assert_independent_counts(&ir, "qif3-counts.json");
     assert_eq!(
         ir.files.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
         vec![
@@ -166,7 +158,7 @@ fn tightened_byte_limit_fails_limit_exceeded() {
 }
 
 #[test]
-fn unsupported_attribute_and_xs_any_are_refused() {
+fn unsupported_attribute_and_any_attribute_are_refused() {
     let tmp = std::env::temp_dir().join(format!("fid_qif_gen_parse_unsup_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).expect("create temp dir");
@@ -175,19 +167,18 @@ fn unsupported_attribute_and_xs_any_are_refused() {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
         "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"urn:t\">\n",
         "  <xs:complexType name=\"Wild\">\n",
-        "    <xs:sequence>\n",
-        "      <xs:any/>\n",
-        "    </xs:sequence>\n",
+        "    <xs:sequence/>\n",
+        "    <xs:anyAttribute/>\n",
         "  </xs:complexType>\n",
         "</xs:schema>\n",
     );
     write_pinned_single(&tmp, "wild.xsd", xsd);
     let pinned = PinnedSet::verify(&tmp).expect("verify temp pin");
-    let err = parse_pinned(&pinned).expect_err("xs:any must fail");
+    let err = parse_pinned(&pinned).expect_err("xs:anyAttribute must fail");
     assert_eq!(err.code(), "xsd_construct_unsupported");
     match err {
         ParseError::UnsupportedConstruct { construct, pos } => {
-            assert_eq!(construct, "xs:any");
+            assert_eq!(construct, "xs:anyAttribute");
             assert_eq!(pos.file.as_str(), "wild.xsd");
             assert_eq!(pos.line, 5);
         }
@@ -352,12 +343,208 @@ fn malformed_and_xinclude_fail_with_stable_codes() {
 }
 
 #[test]
-#[ignore = "AC-6 upstream DMSC QIF 3.0 XSDs not pinned yet (licence unverified); see xsd/qif3/README.md"]
 fn ac6_real_qif3_set_parses() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("xsd").join("qif3");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let pinned = PinnedSet::verify(&dir).expect("real QIF 3.0 pinned set must verify");
     let ir = parse_pinned(&pinned).expect("real QIF 3.0 pinned set must parse");
-    assert!(ir.top_level_counts().total > 0);
+    assert_eq!(ir.files.len(), 22);
+    assert_independent_counts(&ir, "qif3-real-counts.json");
+    let signature = QName::new(Some("http://www.w3.org/2000/09/xmldsig#".to_string()), "SignatureType");
+    assert_eq!(ir.external_types, [signature]);
+}
+
+/// Compares the IR with a counts file written by `count_decls.py`, which shares no code with the
+/// parser: top-level declarations by kind, and schema elements at every depth.
+fn assert_independent_counts(ir: &RawIr, file: &str) {
+    let expected = fid_canon::parse(&fs::read(fixtures().join(file)).expect("read counts")).expect("counts are JSON");
+    let field = |v: &CValue, key: &str| match v {
+        CValue::Obj(m) => m.get(key).cloned().unwrap_or(CValue::Null),
+        _ => CValue::Null,
+    };
+    let n = |v: &CValue| match v {
+        CValue::Num(x) => *x as usize,
+        other => panic!("{file}: not a count: {other:?}"),
+    };
+    let c = ir.top_level_counts();
+    let counts = [
+        ("attribute_groups", c.attribute_groups),
+        ("attributes", c.attributes),
+        ("complex_types", c.complex_types),
+        ("elements", c.elements),
+        ("groups", c.groups),
+        ("simple_types", c.simple_types),
+        ("total", c.total),
+    ];
+    for (key, got) in counts {
+        assert_eq!(got, n(&field(&field(&expected, "counts"), key)), "{file}: counts.{key}");
+    }
+    let mut kinds = BTreeMap::new();
+    count_kinds(&ir.to_cvalue(), &mut kinds);
+    let sum = |names: &[&str]| names.iter().map(|k| kinds.get(*k).copied().unwrap_or(0)).sum::<usize>();
+    let nodes = [
+        ("any", sum(&["any"])),
+        ("attribute", sum(&["attribute", "decl", "ref"])),
+        ("choice", sum(&["choice"])),
+        ("complexType", sum(&["complex_type", "inline_complex"])),
+        ("element", sum(&["element", "element_ref"])),
+        ("enumeration", sum(&["enumeration"])),
+        ("key", sum(&["key"])),
+        ("keyref", sum(&["keyref"])),
+        ("sequence", sum(&["sequence"])),
+        ("simpleType", sum(&["list", "restriction", "union"])),
+        ("unique", sum(&["unique"])),
+    ];
+    let facets = [
+        "fractionDigits",
+        "length",
+        "maxExclusive",
+        "maxInclusive",
+        "maxLength",
+        "minExclusive",
+        "minInclusive",
+        "minLength",
+        "pattern",
+        "totalDigits",
+        "whiteSpace",
+    ];
+    let want = field(&expected, "nodes");
+    for key in facets {
+        assert_eq!(sum(&[key]), n(&field(&want, key)), "{file}: nodes.{key}");
+    }
+    for (key, got) in nodes {
+        assert_eq!(got, n(&field(&want, key)), "{file}: nodes.{key}");
+    }
+    // The IR writes both kinds of group reference as `group_ref`.
+    let groups = n(&field(&want, "group")) + n(&field(&want, "attributeGroup"));
+    assert_eq!(sum(&["attribute_group", "group", "group_ref"]), groups, "{file}: groups and attribute groups");
+}
+
+fn count_kinds(v: &CValue, out: &mut BTreeMap<String, usize>) {
+    match v {
+        CValue::Arr(items) => items.iter().for_each(|i| count_kinds(i, out)),
+        CValue::Obj(m) => {
+            if let Some(CValue::Str(kind)) = m.get("kind") {
+                *out.entry(kind.clone()).or_insert(0) += 1;
+            }
+            m.values().for_each(|i| count_kinds(i, out));
+        }
+        _ => {}
+    }
+}
+
+const SIG_NS: &str = "urn:sig";
+const SIG_AT: &str = "http://example.org/sig.xsd";
+
+/// Parses one file that imports `SIG_NS` from `location` and holds `body`, under a manifest that
+/// lists `SIG_AT` as external with the type `SigType`.
+fn parse_with_external(tag: &str, location: &str, body: &str) -> Result<RawIr, ParseError> {
+    parse_external_schema(tag, "targetNamespace=\"urn:t\"", location, body)
+}
+
+fn parse_external_schema(tag: &str, target: &str, location: &str, body: &str) -> Result<RawIr, ParseError> {
+    let tmp = std::env::temp_dir().join(format!("fid_qif_gen_parse_ext_{tag}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("create temp dir");
+    let xsd = format!(
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:s=\"{SIG_NS}\" {target}>\n<xs:import namespace=\"{SIG_NS}\" schemaLocation=\"{location}\"/>\n{body}\n</xs:schema>\n"
+    );
+    write_pinned_single(&tmp, "m.xsd", &xsd);
+    let path = tmp.join("qif-xsd.manifest.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    let row = format!("\n[[external]]\nnamespace = \"{SIG_NS}\"\nlocation = \"{SIG_AT}\"\ntypes = [\"SigType\"]\n");
+    fs::write(&path, text + &row).unwrap();
+    let pinned = PinnedSet::verify(&tmp).expect("verify");
+    let out = parse_pinned(&pinned);
+    let _ = fs::remove_dir_all(&tmp);
+    out
+}
+
+#[test]
+fn external_types_are_names_only_and_only_as_element_types() {
+    let ir = parse_with_external("ok", SIG_AT, "<xs:element name=\"Signature\" type=\"s:SigType\"/>").unwrap();
+    assert_eq!(ir.external_types, [QName::new(Some(SIG_NS.to_string()), "SigType")]);
+
+    // Another type of that schema, or the listed type where its content would be needed.
+    let refused = [
+        ("other", "<xs:element name=\"E\" type=\"s:Other\"/>"),
+        (
+            "base",
+            "<xs:complexType name=\"C\"><xs:complexContent><xs:extension base=\"s:SigType\"/></xs:complexContent></xs:complexType>",
+        ),
+        ("attr", "<xs:attribute name=\"a\" type=\"s:SigType\"/>"),
+        ("item", "<xs:simpleType name=\"L\"><xs:list itemType=\"s:SigType\"/></xs:simpleType>"),
+        ("member", "<xs:simpleType name=\"U\"><xs:union memberTypes=\"s:SigType xs:int\"/></xs:simpleType>"),
+    ];
+    for (tag, body) in refused {
+        let err = parse_with_external(tag, SIG_AT, body).expect_err(tag);
+        assert_eq!(err.code(), "xsd_unresolved_ref", "{tag}");
+        assert_eq!(err.pos().map(|p| p.line), Some(3), "{tag}");
+    }
+
+    // A value of a type whose content is unknown cannot be checked.
+    for (tag, attr) in [("default", "default"), ("fixed", "fixed")] {
+        let body = format!("<xs:element name=\"E\" type=\"s:SigType\" {attr}=\"x\"/>");
+        let err = parse_with_external(tag, SIG_AT, &body).expect_err(tag);
+        assert_eq!(err.code(), "xsd_construct_unsupported", "{tag}");
+    }
+
+    // Only what the files use is listed, not all that the manifest allows.
+    let unused = parse_with_external("unused", SIG_AT, "<xs:element name=\"E\" type=\"xs:int\"/>").unwrap();
+    assert!(unused.external_types.is_empty());
+
+    // A namespace that the set declares itself cannot also be external.
+    let own = format!("targetNamespace=\"{SIG_NS}\"");
+    let err = parse_external_schema("own", &own, SIG_AT, "").expect_err("own namespace");
+    assert_eq!(err.code(), "malformed");
+
+    // The same namespace from an address the manifest does not name.
+    let err = parse_with_external("addr", "http://example.org/other.xsd", "").expect_err("other address");
+    assert_eq!(err.code(), "xsd_unpinned_reference");
+}
+
+#[test]
+fn any_keeps_namespace_process_contents_and_bounds() {
+    let parse = |tag: &str, any: &str| {
+        let body = format!("<xs:complexType name=\"C\"><xs:sequence>{any}</xs:sequence></xs:complexType>");
+        parse_with_external(tag, SIG_AT, &body)
+    };
+    let cases = [
+        ("a1", "<xs:any/>", "##any", ProcessContents::Strict, 1, MaxOccurs::Bounded(1)),
+        (
+            "a2",
+            "<xs:any namespace=\"##other\" processContents=\"lax\" minOccurs=\"0\" maxOccurs=\"unbounded\"/>",
+            "##other",
+            ProcessContents::Lax,
+            0,
+            MaxOccurs::Unbounded,
+        ),
+        (
+            "a3",
+            "<xs:any namespace=\" ##local  urn:x \" processContents=\"skip\"/>",
+            "##local urn:x",
+            ProcessContents::Skip,
+            1,
+            MaxOccurs::Bounded(1),
+        ),
+    ];
+    for (tag, any, ns, want, min, max) in cases {
+        let ir = parse(tag, any).unwrap();
+        let Decl::ComplexType(ct) = &ir.decls[0] else { panic!("{tag}: no complex type") };
+        let ComplexContentModel::Direct { particle: Some(p), .. } = &ct.content else { panic!("{tag}: no particle") };
+        let Particle::Sequence { items, .. } = &**p else { panic!("{tag}: no sequence") };
+        let Particle::Any { namespace, process, occurs, .. } = &items[0] else { panic!("{tag}: no wildcard") };
+        assert_eq!((namespace.as_str(), *process, occurs.min, occurs.max), (ns, want, min, max), "{tag}");
+    }
+    for (tag, any) in [
+        ("b1", "<xs:any namespace=\"##nope\"/>"),
+        ("b2", "<xs:any namespace=\"##any urn:x\"/>"),
+        ("b3", "<xs:any processContents=\"loose\"/>"),
+    ] {
+        assert_eq!(parse(tag, any).expect_err(tag).code(), "malformed", "{tag}");
+    }
+    let in_all = "<xs:complexType name=\"C\"><xs:all><xs:any/></xs:all></xs:complexType>";
+    let err = parse_with_external("all", SIG_AT, in_all).expect_err("xs:any in xs:all");
+    assert_eq!(err.code(), "xsd_construct_unsupported");
 }
 
 fn write_pinned_single(dir: &std::path::Path, filename: &str, xsd: &str) {
