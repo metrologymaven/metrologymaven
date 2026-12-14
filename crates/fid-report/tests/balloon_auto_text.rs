@@ -272,13 +272,8 @@ fn a_turned_page_is_read_as_it_is_seen() {
     let rect = |[x0, y0, x1, y1]: [i64; 4]| SheetRect::new(cmm(x0), cmm(y0), cmm(x1), cmm(y1));
     for (x, y) in [(0, 0), (10, 5)] {
         for (rotate, (w, h), angle, text, frame) in seen {
-            let content = format!(
-                "BT /F1 12 Tf {} {} Td (LOW) Tj ET\n{} {} 80 20 re S\n",
-                x + 30,
-                y + 20,
-                x + 100,
-                y + 50
-            );
+            let content =
+                format!("BT /F1 12 Tf {} {} Td (LOW) Tj ET\n{} {} 80 20 re S\n", x + 30, y + 20, x + 100, y + 50);
             let page = format!(
                 "<< /Type /Page /Parent 2 0 R /MediaBox [{x} {y} {} {}] /Rotate {rotate} /Contents 4 0 R >>",
                 x + 400,
