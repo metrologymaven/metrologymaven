@@ -90,7 +90,7 @@ Manual readings must cite the gauge they were taken with. The gauge register its
 ## Open questions
 
 - **Cross-domain:** `UNC.INST.LIB` (status open) must add gauge records to its register (ID, type, resolution with unit, range, calibration due date, certificate reference, active or retired, optional model link) and the commands to maintain them; this leaf assumes those fields. The former `report.add_gauge@1`, `report.update_gauge@1` and `report.retire_gauge@1` commands are dropped from RPT.
-- `UNC.INST.LIB.REG` is not built, so no real register implements `GaugeRegister` yet, and the command has no handler in `fid-compose` and is not in the command registry.
+- `UNC.INST.LIB.REG` is not built, so no real register implements `GaugeRegister` yet, and the registered command has no handler in `fid-compose`: calling it answers `handler not wired`.
 - `UNC.INST.LIB.REG` REQ-005 describes its own `resolution_decimals`. One of the two should go when that leaf is built; its rule asks for a whole multiple in every unit, which no inch value of a millimetre gauge meets.
 - `UNC.INST.LIB.REG` REQ-001 stores the resolution "as an SI quantity". This check needs the decimal and unit as authored, as the parent `UNC.INST.LIB` REQ-005 says: from 0.000635 m nobody can tell that the gauge reads 0.025 in. The register leaf has to keep both.
 - `unc.add_instrument@1` has no date from which an entry holds, so a reading taken before its gauge was registered is `report.gauge_unknown`. A shop that registers its gauges late needs a way to say since when the entry is true.

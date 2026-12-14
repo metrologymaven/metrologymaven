@@ -1,0 +1,355 @@
+//! Acceptance criteria of spec node RPT.BALLOON.AUTO.PARSE. What each text means is written down by
+//! hand in `fixtures/rpt/balloon/auto/make_corpus.py`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_report::balloon::auto_parse::{parse_sheet, Confidence, ParsedCallout, ParsedSheet, Reason, Requirement, Unit};
+use fid_report::balloon::auto_text::{extract_pdf_page, DrawingTextMap, PageKind, SheetRect, TextRun};
+use fid_report::balloon::sheet::SheetId;
+use fid_report::doc::text::Untrusted;
+
+type Map = BTreeMap<String, CValue>;
+
+fn obj(v: &CValue) -> &Map {
+    match v {
+        CValue::Obj(m) => m,
+        _ => panic!("not an object: {v:?}"),
+    }
+}
+
+fn arr(v: &CValue) -> &[CValue] {
+    match v {
+        CValue::Arr(a) => a,
+        _ => panic!("not a list: {v:?}"),
+    }
+}
+
+fn st(v: &CValue) -> &str {
+    match v {
+        CValue::Str(s) => s,
+        _ => panic!("not a string: {v:?}"),
+    }
+}
+
+fn corpus() -> Map {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rpt/balloon/auto/callouts_corpus.json");
+    obj(&parse(&std::fs::read(path).unwrap()).unwrap()).clone()
+}
+
+fn sheet(runs: Vec<TextRun>, frame_boxes: Vec<SheetRect>) -> DrawingTextMap {
+    let sheet = SheetId::parse("01930000-0000-7000-8000-000000000001").unwrap();
+    DrawingTextMap { sheet, page_kind: PageKind::Vector, runs, frame_boxes, warnings: Vec::new() }
+}
+
+fn run(id: usize, text: &str, bbox: SheetRect, font_h_cmm: i64, angle_mdeg: i32) -> TextRun {
+    TextRun { id: u32::try_from(id).unwrap(), text: Untrusted::text(text).unwrap(), bbox, font_h_cmm, angle_mdeg }
+}
+
+fn map_of(case: &Map) -> DrawingTextMap {
+    let runs = arr(&case["runs"]).iter().enumerate().map(|(i, r)| {
+        let r = obj(r);
+        let bbox = SheetRect::from_value(&r["bbox"]).unwrap();
+        let num = |k: &str| st(&r[k]).parse::<i64>().unwrap();
+        run(i + 1, st(&r["text"]), bbox, num("font_h_cmm"), i32::try_from(num("angle_mdeg")).unwrap())
+    });
+    sheet(runs.collect(), arr(&case["boxes"]).iter().map(|b| SheetRect::from_value(b).unwrap()).collect())
+}
+
+fn given(case: &Map) -> Option<Unit> {
+    let CValue::Str(u) = &case["given_unit"] else { return None };
+    Unit::ALL.iter().copied().find(|x| x.as_str() == u)
+}
+
+/// AC-1 to AC-4: every case of the corpus gives exactly what is written down for it.
+#[test]
+fn the_corpus_reads_as_written() {
+    let corpus = corpus();
+    let mut wrong = Vec::new();
+    for case in arr(&corpus["cases"]).iter().map(obj) {
+        let got = parse_sheet(&map_of(case), given(case)).unwrap().to_value();
+        if got != case["expected"] {
+            let show = |v: &CValue| String::from_utf8(to_canonical_bytes(v).unwrap()).unwrap();
+            wrong.push(format!("{}\n  want {}\n  got  {}", st(&case["name"]), show(&case["expected"]), show(&got)));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+    let count = |k: &str| st(&obj(&corpus["counts"])[k]).parse::<usize>().unwrap();
+    assert!(count("single") >= 100 && count("unclear") >= 15 && count("notes") >= 50);
+}
+
+/// AC-6: the sample drawing, from the PDF to the callouts.
+#[test]
+fn the_bracket_drawing() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rpt/balloon/auto/vector_bracket.pdf");
+    let sheet = SheetId::parse("01930000-0000-7000-8000-000000000001").unwrap();
+    let page = extract_pdf_page(sheet, &std::fs::read(path).unwrap(), 0, true).unwrap();
+    let got = parse_sheet(&page.map, Some(Unit::Mm)).unwrap();
+    let show = |c: &ParsedCallout| {
+        let opt = |t: &Option<String>| t.clone().unwrap_or_else(|| "-".into());
+        let what = match &c.requirement {
+            Requirement::Dimension(d) => {
+                let (n, u, l) = (opt(&d.nominal), opt(&d.upper), opt(&d.lower));
+                format!("{} {n} {u} {l} {}", d.form.as_str(), opt(&d.fit))
+            }
+            Requirement::Frame(f) => {
+                let datums: Vec<&str> = f.datums.iter().map(|d| d.label.as_str()).collect();
+                format!("{} {} {}", f.symbol.as_str(), opt(&f.tolerance), datums.join(" "))
+            }
+            Requirement::Other(o) => o.as_str().to_string(),
+        };
+        (what.trim_end().to_string(), c.count, c.confidence)
+    };
+    use Confidence::{High, Medium};
+    let want = [
+        ("linear 120.0 +0.1 -0.1 -", 1, High),
+        ("linear 60.00 +0.05 -0.05 -", 1, High),
+        ("diameter 12.00 +0.05 -0.05 -", 1, High),
+        ("diameter 6.50 - - H7", 2, High),
+        ("linear 45.00 +0.02 -0.01 -", 1, High),
+        ("linear 30.00 - - -", 1, Medium),
+        ("linear 18.50 +0.05 -0.05 -", 1, High),
+        ("linear 8.00 +0.02 -0.02 -", 1, High),
+        ("radius 4.0 - - -", 1, Medium),
+        ("thread", 1, Medium),
+        ("chamfer 2 - - -", 1, Medium),
+        ("surface_texture", 1, Medium),
+        ("Position 0.05 A B C", 1, Medium),
+        ("Perpendicularity 0.02 A", 1, High),
+        ("Flatness 0.01", 1, High),
+    ];
+    let got: Vec<_> = got.callouts.iter().map(show).collect();
+    assert_eq!(got, want.map(|(t, n, c)| (t.to_string(), n, c)));
+}
+
+/// The texts of every case, each once.
+fn texts() -> Vec<String> {
+    let corpus = corpus();
+    let all =
+        arr(&corpus["cases"]).iter().flat_map(|c| arr(&obj(c)["runs"]).iter().map(|r| st(&obj(r)["text"]).to_owned()));
+    all.collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+fn one(text: &str) -> ParsedSheet {
+    let map = sheet(vec![run(1, text, SheetRect::new(0, 0, 2000, 350), 350, 0)], Vec::new());
+    parse_sheet(&map, Some(Unit::Mm)).unwrap()
+}
+
+/// Every number of the result stands in the text, with nothing before or after it that could belong
+/// to it (REQ-003, AC-3).
+fn assert_numbers_are_in_the_text(parsed: &ParsedSheet) {
+    for c in &parsed.callouts {
+        let raw = c.raw_text.untrusted_value().as_str().replace(',', ".");
+        // Runs that touch are one word, but the raw text has a space between any two runs.
+        let touching = if c.run_ids.len() > 1 { raw.replace(' ', "") } else { String::new() };
+        let all = raw.split(|c: char| !c.is_ascii_digit() && c != '.');
+        let written: BTreeSet<&str> = all.chain(touching.split(|c: char| !c.is_ascii_digit() && c != '.')).collect();
+        let check = |n: &Option<String>| {
+            let Some(n) = n else { return };
+            let n = n.trim_start_matches(['+', '-']);
+            let bare = n.strip_prefix('0').unwrap_or(n);
+            assert!(written.contains(n) || written.contains(bare), "{n} is not in {raw}");
+        };
+        match &c.requirement {
+            Requirement::Dimension(d) => {
+                [&d.nominal, &d.upper, &d.lower].into_iter().for_each(check);
+                let fit = d.fit.iter().flat_map(|f| f.split('/'));
+                fit.for_each(|f| assert!(raw.contains(f), "{f} is not in {raw}"));
+            }
+            Requirement::Frame(f) => {
+                check(&f.tolerance);
+                for label in f.datums.iter().flat_map(|d| d.label.split('-')) {
+                    assert!(raw.contains(label), "{label} is not in {raw}");
+                }
+            }
+            Requirement::Other(_) => {}
+        }
+        let count = c.count.to_string();
+        let from_above = c.reasons.contains(&Reason::CountFromAbove);
+        assert!(c.count == 1 || from_above || written.contains(count.as_str()), "{count} is not in {raw}");
+        assert_eq!(c.confidence, c.reasons.iter().map(|r| r.confidence()).min().unwrap_or(Confidence::High));
+        assert!(c.reasons.windows(2).all(|w| w[0] < w[1]));
+    }
+}
+
+/// Damaged texts: each character of each text left out, doubled, or replaced by one of a few others.
+/// Nothing panics and no number is made up.
+#[test]
+fn damaged_texts_give_no_new_numbers() {
+    let mut seen = 0;
+    for text in texts() {
+        assert_numbers_are_in_the_text(&one(&text));
+        let chars: Vec<char> = text.chars().collect();
+        for i in 0..chars.len() {
+            for with in
+                ["", "#", "?", " ", ".", "0", "-", "+", "±", "X", "Ø", "|", "(", "]", "Ⓜ", "\u{202e}", "\u{301}"]
+            {
+                let cut: String =
+                    chars[..i].iter().chain(with.chars().collect::<Vec<_>>().iter()).chain(&chars[i + 1..]).collect();
+                assert_numbers_are_in_the_text(&one(&cut));
+                let doubled: String =
+                    chars[..i].iter().chain(with.chars().collect::<Vec<_>>().iter()).chain(&chars[i..]).collect();
+                assert_numbers_are_in_the_text(&one(&doubled));
+                seen += 2;
+            }
+        }
+    }
+    assert!(seen > 20_000, "{seen}");
+}
+
+/// What a person sees as damaged is never `high`.
+#[test]
+fn something_over_a_number_is_never_high() {
+    for text in texts() {
+        for (i, c) in text.char_indices().filter(|(_, c)| c.is_ascii_digit()) {
+            let mut hidden = text.clone();
+            hidden.replace_range(i..i + c.len_utf8(), "#");
+            // `Ø6.6 THRU ⌴ Ø11 ↧ #.8`: the first two stand. The last one names what is wrong.
+            if let Some(c) = one(&hidden).callouts.last() {
+                let other = matches!(c.requirement, Requirement::Other(_));
+                assert!(other || c.confidence == Confidence::Low, "{hidden}: {c:?}");
+            }
+        }
+    }
+}
+
+fn ids(parsed: &ParsedSheet) -> Vec<u32> {
+    // Callouts of one line have the same runs.
+    let mut lines: BTreeSet<Vec<u32>> = parsed.callouts.iter().map(|c| c.run_ids.clone()).collect();
+    lines.extend(parsed.notes.iter().map(|n| n.run_ids.clone()));
+    let mut all: Vec<u32> = lines.into_iter().flatten().collect();
+    all.sort_unstable();
+    all
+}
+
+/// A simple repeatable source of numbers (xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).unwrap()
+    }
+}
+
+/// Every run is in exactly one line, however the texts and boxes lie, and the order of the boxes
+/// does not matter (REQ-002, REQ-005).
+#[test]
+fn no_run_is_lost_or_used_twice() {
+    let texts = texts();
+    let mut rng = Rng(7);
+    for round in 0..400 {
+        let size = [400, 3000, 12_000][round % 3];
+        let n = rng.below(40);
+        let mut runs = Vec::new();
+        for i in 0..n {
+            let text = &texts[rng.below(texts.len())];
+            let h = [0, 120, 250, 350, 360, 700][rng.below(6)];
+            let [x, y, w] = [size, size, 4000].map(|m| i64::try_from(rng.below(m)).unwrap());
+            let turn = [0, 0, 0, 90_000, 180_000, 270_000, 359_500, -90_000, 33_000, i32::MAX, i32::MIN][rng.below(11)];
+            let bbox = if turn == 0 { SheetRect::new(x, y, x + w, y + h) } else { SheetRect::new(x, y, x + h, y + w) };
+            runs.push(run(i + 1, text, bbox, h, turn));
+        }
+        let mut boxes: Vec<SheetRect> = (0..rng.below(30))
+            .map(|_| {
+                let [x, y, w, h] = [size, size, 5000, 900].map(|m| i64::try_from(rng.below(m)).unwrap());
+                SheetRect::new(x, y, x + w, y + h)
+            })
+            .collect();
+        let parsed = parse_sheet(&sheet(runs.clone(), boxes.clone()), None).unwrap();
+        assert_eq!(ids(&parsed), (1..=u32::try_from(n).unwrap()).collect::<Vec<_>>(), "round {round}");
+        assert_numbers_are_in_the_text(&parsed);
+        boxes.reverse();
+        assert_eq!(parse_sheet(&sheet(runs, boxes), None).unwrap(), parsed);
+    }
+}
+
+/// Coordinates far outside of a sheet and very long texts.
+#[test]
+fn extreme_input_is_handled() {
+    let corners = [i64::MIN, -1, 0, 1, i64::MAX];
+    let mut runs = Vec::new();
+    for x in corners {
+        for y in corners {
+            for h in [i64::MIN, 0, i64::MAX] {
+                let id = runs.len() + 1;
+                runs.push(run(id, "Ø12.00 ±0.05", SheetRect { x0: x, y0: y, x1: y, y1: x }, h, 0));
+            }
+        }
+    }
+    let boxes = corners.iter().map(|c| SheetRect { x0: *c, y0: i64::MIN, x1: i64::MAX, y1: *c }).collect();
+    let n = u32::try_from(runs.len()).unwrap();
+    assert_eq!(ids(&parse_sheet(&sheet(runs, boxes), None).unwrap()), (1..=n).collect::<Vec<_>>());
+
+    // Runs that touch would give a text longer than a text may be. They are not joined then.
+    let long = "9".repeat(4000);
+    let runs =
+        (0..3).map(|i| run(i + 1, &long, SheetRect::new(2000 * i as i64, 0, 2000 * (i as i64 + 1), 350), 350, 0));
+    let parsed = parse_sheet(&sheet(runs.collect(), Vec::new()), None).unwrap();
+    assert_eq!((parsed.notes.len(), ids(&parsed)), (3, vec![1, 2, 3]));
+}
+
+/// Each requirement has a copy of the text, so a line gives only some of them.
+#[test]
+fn a_line_has_a_largest_number_of_requirements() {
+    let text = format!("1.0 DP{}", " 1DP".repeat(1000));
+    let map = sheet(vec![run(1, &text, SheetRect::new(0, 0, 9000, 350), 350, 0)], Vec::new());
+    let got = parse_sheet(&map, Some(Unit::Mm)).unwrap();
+    assert_eq!(got.callouts.len(), 12);
+    let (last, others) = got.callouts.split_last().unwrap();
+    assert!(last.reasons.contains(&Reason::UnparsedText));
+    assert!(others.iter().all(|c| !c.reasons.contains(&Reason::UnparsedText)));
+}
+
+/// The neighbour is found also when many other texts begin before it.
+#[test]
+fn a_neighbour_among_many_texts() {
+    let many = |n: usize| {
+        let mut runs: Vec<_> = (0..n)
+            .map(|i| run(i + 1, "x", SheetRect::new(5000 + i as i64, 5100, 5050 + i as i64, 5160), 60, 0))
+            .collect();
+        runs.push(run(n + 1, "12.00", SheetRect::new(5000, 5000, 6050, 5350), 350, 0));
+        runs.push(run(n + 2, "±0.1", SheetRect::new(6200, 5000, 7000, 5350), 350, 0));
+        parse_sheet(&sheet(runs, Vec::new()), Some(Unit::Mm)).unwrap().callouts.remove(0)
+    };
+    let dimension = |c: &ParsedCallout| matches!(&c.requirement, Requirement::Dimension(d) if d.upper.is_some());
+    assert!(dimension(&many(0)) && dimension(&many(100)));
+}
+
+/// The tokens of a text are found in one pass over it.
+#[test]
+fn a_text_of_percent_signs_takes_no_time() {
+    let runs = (1..=20).map(|i| {
+        let at = 1000 * i as i64;
+        run(i, &"%".repeat(4096), SheetRect::new(0, at, 9000, at + 350), 350, 0)
+    });
+    let start = std::time::Instant::now();
+    let got = parse_sheet(&sheet(runs.collect(), Vec::new()), Some(Unit::Mm)).unwrap();
+    assert_eq!(got.notes.len(), 20);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+/// The largest sheet that the text extraction gives is read in a time that does not grow with the
+/// square of the runs, also when everything lies in one place or in one column.
+#[test]
+fn a_full_sheet_takes_seconds_at_most() {
+    const N: usize = 50_000;
+    let places: [fn(i64) -> (i64, i64); 4] =
+        [|i| ((i % 250) * 400, (i / 250) * 400), |_| (0, 0), |i| (0, i * 360), |i| (i * 300, 0)];
+    for (place, text) in places.into_iter().zip(["4X", "+0.1", "⌴ Ø5.0", "12.01"]) {
+        let at = |i: usize| {
+            let (x, y) = place(i as i64);
+            SheetRect::new(x, y, x + 300, y + 350)
+        };
+        let map = sheet((0..N).map(|i| run(i + 1, text, at(i), 350, 0)).collect(), (0..N).map(at).collect());
+        let began = std::time::Instant::now();
+        assert_eq!(ids(&parse_sheet(&map, None).unwrap()).len(), N);
+        let took = began.elapsed();
+        assert!(took.as_secs() < 60, "{text} {took:?}");
+        println!("{text} {took:?}");
+    }
+}
