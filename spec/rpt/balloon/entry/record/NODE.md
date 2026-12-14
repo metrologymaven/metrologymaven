@@ -93,7 +93,7 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 
 ## Open questions
 
-- **Cross-domain:** `GDT.CHAR.RECORD` requires a DMT row ID and operator-chain digest on every record (REQ-GDT.CHAR.RECORD-001) and rejects a second record per run and characteristic (REQ-GDT.CHAR.RECORD-006). Direct readings have no DMT row, and re-entry after a void needs the voided record exempted; GDT should define the `DIRECT_READING` variant of both rules.
+- Resolved: `GDT.CHAR.RECORD` has a form for direct readings, which have no DMT row (REQ-008), and a voided reading makes room for another one (REQ-009).
 - Voiding is made `human_only` here as well as entry, because it removes an operator's observation from reports; confirm with maintainers.
 
 ## Children

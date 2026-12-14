@@ -741,7 +741,7 @@ pub(crate) fn interpretation(
     purpose: Purpose,
 ) -> Result<Block, BuildError> {
     Interpreted::compute(&[row], Some(profile), register, purpose)
-        .finish(row.key().as_str(), chain, spec_profile)
+        .finish(Some((row.key().as_str(), chain)), spec_profile)
         .map_err(BuildError::Interpretation)
 }
 
