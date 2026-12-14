@@ -11,6 +11,7 @@ use super::model::Reason;
 use super::token::{tokens, Gap, Tok, Token};
 use crate::balloon::auto_text::{DrawingTextMap, SheetRect, TextRun};
 use crate::doc::text::MAX_TEXT_BYTES;
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
 /// Most neighbours looked at for one text.
@@ -131,11 +132,11 @@ impl<'a> Line<'a> {
         })
     }
 
-    /// Puts `next` after this line if the text does not get too long.
-    fn push(&mut self, next: Line<'a>, between: Gap, bar: bool) -> Result<(), Line<'a>> {
+    /// Puts `next` after this line, or gives it back if the text would get too long.
+    fn push(&mut self, next: Line<'a>, between: Gap, bar: bool) -> Option<Line<'a>> {
         let len = self.len + 1 + next.len;
         if len > MAX_TEXT_BYTES {
-            return Err(next);
+            return Some(next);
         }
         self.len = len;
         if bar {
@@ -147,7 +148,7 @@ impl<'a> Line<'a> {
         self.area = self.area.and(next.area);
         self.height = self.height.max(next.height);
         self.stacked = self.stacked.or(next.stacked);
-        Ok(())
+        None
     }
 }
 
@@ -192,8 +193,8 @@ fn join<'a>(lines: Vec<Line<'a>>, reach: i64, fits: impl Fn(&Line<'a>, &Line<'a>
     let mut next: BTreeMap<usize, usize> = BTreeMap::new();
     let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
     for (_, i, j) in links {
-        if !taken.contains_key(&j) {
-            taken.insert(j, i);
+        if let Entry::Vacant(free) = taken.entry(j) {
+            free.insert(i);
             next.insert(i, j);
         }
     }
@@ -218,12 +219,12 @@ fn join<'a>(lines: Vec<Line<'a>>, reach: i64, fits: impl Fn(&Line<'a>, &Line<'a>
                         _ => false,
                     };
                     match a.push(b, if near { Gap::None } else { Gap::Space }, bar) {
-                        Ok(()) => {
+                        None => {
                             // The next one is compared with the end of the line.
                             (a.cell, a.frame, a.boxed) = (cell, frame, boxed);
                             a
                         }
-                        Err(b) => {
+                        Some(b) => {
                             out.push(a);
                             b
                         }
@@ -290,7 +291,6 @@ fn stacks<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     let index = Index::new(known);
     let below = |i: usize| -> Option<(usize, Reason)> {
         let (a, p) = (lines.get(i)?, parts.get(i)?.as_ref()?);
-        // The index gives only what begins below the middle of `a`.
         let (m, h) = (a.area.middle(), a.height);
         let found = index.find(a.area.turn, (m, m + 3 * h), (a.area.u0 - 4 * h, a.area.u1)).filter_map(|j| {
             let (b, q) = (lines.get(j)?, parts.get(j)?.as_ref()?);
@@ -328,8 +328,8 @@ fn stacks<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
             }
         }
         match a.push(b, Gap::Space, false) {
-            Ok(()) => a.stacked = Some(*reason),
-            Err(b) => {
+            None => a.stacked = Some(*reason),
+            Some(b) => {
                 if let Some(s) = slots.get_mut(*j) {
                     *s = Some(b);
                 }
@@ -370,20 +370,13 @@ impl Boxes {
         let end = band.partition_point(|(u0, _)| *u0 <= a.u0 + h / 10);
         let most = (3 * h).max(a.v1 - a.v0 + 2 * h);
         let near = band.get(..end).unwrap_or(&[]).iter().rev().take(MAX_LOOK_BOXES);
-        let fitting = near
+        let fitting: Vec<(i64, Area)> = near
             .filter_map(|(_, i)| self.areas.get(*i))
             .filter(|b| b.holds(a, h / 10) && b.v1 - b.v0 <= most)
-            .map(|b| ((b.u1 - b.u0) * (b.v1 - b.v0), b.u0, *b));
-        let (mut small, mut large): (Option<(i64, i64, Area)>, Option<(i64, i64, Area)>) = (None, None);
-        for (size, u0, b) in fitting {
-            if small.is_none_or(|s| (size, u0) < (s.0, s.1)) {
-                small = Some((size, u0, b));
-            }
-            if large.is_none_or(|l| (size, u0) > (l.0, l.1)) {
-                large = Some((size, u0, b));
-            }
-        }
-        Some((small?.2, large?.2))
+            .map(|b| ((b.u1 - b.u0) * (b.v1 - b.v0), *b))
+            .collect();
+        let order = |(size, b): &&(i64, Area)| (*size, b.u0, b.v0, b.u1);
+        Some((fitting.iter().min_by_key(order)?.1, fitting.iter().max_by_key(order)?.1))
     }
 }
 
@@ -491,7 +484,7 @@ pub fn continuations<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
         let Some(line) = slots.get_mut(i).and_then(Option::take) else { continue };
         match out.last_mut() {
             Some((_, head)) if goes_on.contains_key(&i) => {
-                if let Err(line) = head.push(line, Gap::Space, false) {
+                if let Some(line) = head.push(line, Gap::Space, false) {
                     out.push((i, line));
                 }
             }
