@@ -424,6 +424,11 @@ fn check_entry_matches_record(rec: &ParsedRecord, entry: &VerifiedEntry) -> Opti
 
 /// Checks whether `command_id` is permitted to produce a ResultRecord for `evaluation_basis`.
 fn is_result_producing_command(command_id: &str, evaluation_basis: &str, algorithms: &[String]) -> bool {
+    // The one report command that produces records: a person enters what an instrument showed.
+    if command_id == "report.enter_reading" {
+        return evaluation_basis == "DIRECT_READING";
+    }
+
     // Administrative, UI, storage, verification and non-result import commands never produce
     // ResultRecords directly.
     const NON_RESULT_PREFIXES: &[&str] = &[

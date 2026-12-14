@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-14
 ---
 
 # TRUST.CHAIN.RESLINK: ResultRecord to journal linkage
@@ -56,7 +56,7 @@ Ties each packaged result to the evidence chain: every ResultRecord carries a jo
 
 - **Registry command(s):** none; called by `verify.check_chain@1`.
 - **Data structures:** `LinkResult { record_id, status: LINKED | UNLINKED | MISLINKED, entry_index: Option<u64> }`.
-- **Algorithm:** binary search in the sorted `(hash, index)` vector from LINKS; output-digest check against the entry header's output digests.
+- **Algorithm:** binary search in the sorted `(hash, index)` vector from LINKS; output-digest check against the entry header's output digests. An entry of a command that produces no results is `MISLINKED`: those are the `report.*` commands, except `report.enter_reading` for a record with the basis `DIRECT_READING`, and the commands for the project, views, signing and checking.
 - **Errors:** passthrough `pkg.*`.
 - **Determinism:** D0.
 - **Performance budget:** 1,000,000 records in under 2 s [unverified until measured].

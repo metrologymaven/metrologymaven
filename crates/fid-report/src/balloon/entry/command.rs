@@ -382,7 +382,7 @@ pub fn void_reading(
     let mut reading = stored.clone();
     reading.void = Some(void);
     if !dry_run {
-        results.void(principal, run, characteristic)?;
+        results.void(principal, run, characteristic, stored.record.digest())?;
         *stored = reading.clone();
     }
     Ok(Voided { reading, event, dry_run })
