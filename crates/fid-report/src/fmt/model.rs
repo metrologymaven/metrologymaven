@@ -293,11 +293,20 @@ pub struct DefaultDecimals {
 }
 
 impl DefaultDecimals {
-    /// The initial values (REQ-RPT.MODEL.FMT-009, [unverified]): mm 3, um 1, in 4, deg 4,
-    /// rad 6, unit 1: 4. `m` and `dms` have none.
+    /// The initial values (REQ-RPT.MODEL.FMT-009, [unverified]), one for each unit. For `dms` they are the
+    /// decimals of the seconds.
     pub fn initial() -> DefaultDecimals {
         DefaultDecimals {
-            table: vec![(Unit::Mm, 3), (Unit::Um, 1), (Unit::In, 4), (Unit::Deg, 4), (Unit::Rad, 6), (Unit::One, 4)],
+            table: vec![
+                (Unit::M, 6),
+                (Unit::Mm, 3),
+                (Unit::Um, 1),
+                (Unit::In, 4),
+                (Unit::Deg, 4),
+                (Unit::Dms, 1),
+                (Unit::Rad, 6),
+                (Unit::One, 4),
+            ],
         }
     }
 

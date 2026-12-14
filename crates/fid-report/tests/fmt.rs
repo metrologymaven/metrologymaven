@@ -729,9 +729,8 @@ fn inputs_that_disagree_are_refused() {
     assert_eq!(unformattable(fmt_value(&rec("r", 1.0, &nd, &st), &wrong, &x)), "unit_kind_mismatch");
     let rad_with_deg = ch("C4", ValueKind::Angle, Unit::Rad, Some(3), Some(limits(None, Some("10"), LimitUnit::Deg)));
     assert_eq!(unformattable(fmt_value(&rec("r", 0.1, &nd, &st), &rad_with_deg, &x)), "limit_unit_mismatch");
-    // No authored decimals and no default for the unit (m has none initially).
     let m = ch("C5", ValueKind::Length, Unit::M, None, None);
-    assert_eq!(unformattable(fmt_value(&rec("r", 1.0, &nd, &st), &m, &x)), "no_default_precision");
+    assert_eq!(fmt_value(&rec("r", 1.0, &nd, &st), &m, &x).unwrap().text().canonical, "1.000000");
     let mut with_m = ctx(en(), &cat);
     with_m.default_decimals = DefaultDecimals::initial().set(Unit::M, 2).unwrap();
     assert_eq!(fmt_value(&rec("r", 1.0, &nd, &st), &m, &with_m).unwrap().text().canonical, "1.00");
@@ -745,7 +744,7 @@ fn inputs_that_disagree_are_refused() {
 }
 
 #[test]
-fn unit_override_uses_the_default_precision_and_the_exact_conversion() {
+fn unit_override_keeps_the_precision_and_uses_the_exact_conversion() {
     let cat = Catalog::english();
     let st = stmt("uec1_lpu.json");
     let nd = decision(None, Outcome::NotDecidable(NotDecidableReason::RuleMissing), &st);
@@ -753,8 +752,8 @@ fn unit_override_uses_the_default_precision_and_the_exact_conversion() {
     let mut x = ctx(en(), &cat);
     x.units = UnitOverride::new(Some(Unit::In), None).unwrap();
     let v = fmt_value(&rec("r", 0.0254, &nd, &st), &c, &x).unwrap();
-    // Authored decimals belong to mm; inches use report.default_decimals (4).
-    assert_eq!(v.text().canonical, "1.0000");
+    // 1 µm was authored. 4 decimals of an inch are worth 2.5 µm, 5 are worth 0.25 µm.
+    assert_eq!(v.text().canonical, "1.00000");
     assert_eq!(v.unit(), Unit::In);
     let conv = v.exact_conversion();
     assert_eq!((conv.from, conv.to, conv.factor), (Unit::M, Unit::In, "1/0.0254"));
@@ -907,4 +906,100 @@ fn ac12_status_from_another_record_is_refused() {
     ));
     // The same bytes give the same binding.
     assert_eq!(InterpretationStatus::test_of_record_bytes(&b), signed_off());
+}
+
+/// REQ-009: without authored decimals each unit has a default, and in another unit the last digit is worth no
+/// more than in the authored one.
+#[test]
+fn every_unit_has_a_precision() {
+    let cat = Catalog::english();
+    let show = |kind, unit, decimals, override_: UnitOverride| {
+        let mut x = ctx(en(), &cat);
+        x.units = override_;
+        let mut c = ch("C", kind, unit, decimals, None);
+        c.nominal = Some(SiValue::new(0.012_345_678_912));
+        fmt_requirement(&c, &x).unwrap().text().canonical.to_owned()
+    };
+    let (len, ang) = (ValueKind::Length, ValueKind::Angle);
+    for (kind, unit, text) in [
+        (len, Unit::M, "0.012346"),
+        (len, Unit::Mm, "12.346"),
+        (len, Unit::Um, "12345.7"),
+        (len, Unit::In, "0.4861"),
+        (ang, Unit::Rad, "0.012346"),
+        (ang, Unit::Deg, "0.7074"),
+        (ang, Unit::Dms, "0:42:26.5"),
+        (ValueKind::Scalar, Unit::One, "0.0123"),
+    ] {
+        assert_eq!(show(kind, unit, None, UnitOverride::NONE), text, "{unit:?}");
+    }
+    let to = |unit| UnitOverride::new(Some(unit), None).unwrap();
+    // Whole micrometres would keep the last digit, but their default is one decimal.
+    assert_eq!(show(len, Unit::Mm, None, to(Unit::Um)), "12345.7");
+    for (from, decimals, shown, text) in [
+        (Unit::Mm, 2, Unit::M, "0.01235"),
+        (Unit::Mm, 5, Unit::M, "0.01234568"),
+        (Unit::Um, 2, Unit::M, "0.01234568"),
+        (Unit::Um, 1, Unit::Mm, "12.3457"),
+        (Unit::M, 4, Unit::Mm, "12.3"),
+        (Unit::M, 2, Unit::Um, "12346"),
+        (Unit::Mm, 20, Unit::M, "0.01234567891200000038"),
+        (Unit::In, 2, Unit::M, "0.0123"),
+        (Unit::In, 6, Unit::M, "0.01234568"),
+        (Unit::In, 3, Unit::Mm, "12.35"),
+        (Unit::In, 5, Unit::Um, "12345.7"),
+        (Unit::Mm, 2, Unit::In, "0.4861"),
+        (Unit::M, 4, Unit::In, "0.486"),
+        (Unit::Um, 0, Unit::In, "0.48605"),
+    ] {
+        assert_eq!(show(len, from, Some(decimals), to(shown)), text, "{from:?} {decimals} {shown:?}");
+    }
+    let to = |unit| UnitOverride::new(None, Some(unit)).unwrap();
+    for (from, decimals, shown, text) in [
+        (Unit::Deg, 3, Unit::Rad, "0.01235"),
+        (Unit::Dms, 0, Unit::Rad, "0.012346"),
+        (Unit::Rad, 3, Unit::Deg, "0.71"),
+        (Unit::Dms, 0, Unit::Deg, "0.7074"),
+        (Unit::Deg, 4, Unit::Dms, "0:42:26.5"),
+        (Unit::Rad, 5, Unit::Dms, "0:42:26"),
+    ] {
+        assert_eq!(show(ang, from, Some(decimals), to(shown)), text, "{from:?} {decimals} {shown:?}");
+    }
+    // Without authored decimals no digit of the default precision gets lost either.
+    let small = |unit, decimals| {
+        let mut x = ctx(en(), &cat);
+        x.units = UnitOverride::new(Some(Unit::M), None).unwrap();
+        let mut c = ch("C", len, unit, decimals, None);
+        c.nominal = Some(SiValue::new(4e-7));
+        fmt_requirement(&c, &x).unwrap().text().canonical.to_owned()
+    };
+    assert_eq!(small(Unit::Um, None), "0.0000004");
+    assert_eq!(small(Unit::Um, Some(1)), "0.0000004");
+    assert_eq!(small(Unit::Mm, None), "0.000000");
+    assert_eq!(small(Unit::In, Some(6)), "0.00000040");
+}
+
+/// An angle with limits keeps its unit if the override has no exact value for them, and is refused if its own
+/// unit has none either.
+#[test]
+fn an_angle_keeps_the_unit_of_its_limits() {
+    let cat = Catalog::english();
+    let st = stmt("uec1_lpu.json");
+    let above = decision(Some("dr:simple-acceptance@1"), Outcome::Nonconforms, &st);
+    let show = |unit, limit_unit, override_: Unit| {
+        let mut x = ctx(en(), &cat);
+        x.units = UnitOverride::new(Some(Unit::M), Some(override_)).unwrap();
+        let c = ch("C", ValueKind::Angle, unit, Some(2), Some(limits(None, Some("0.75"), limit_unit)));
+        // Above 0.75 rad and 0.75 degrees (42.97 degrees).
+        let v = fmt_value(&rec("r", 0.750_001, &above, &st), &c, &x).map_err(|e| e.code().to_owned())?;
+        Ok::<_, String>((v.text().canonical.to_owned(), v.unit(), v.side()))
+    };
+    let shown = |text: &str, unit| Ok((text.to_owned(), unit, Side::Above));
+    assert_eq!(show(Unit::Deg, LimitUnit::Deg, Unit::Rad), shown("42.97", Unit::Deg));
+    assert_eq!(show(Unit::Dms, LimitUnit::Deg, Unit::Rad), shown("42:58:18.81", Unit::Dms));
+    assert_eq!(show(Unit::Deg, LimitUnit::Deg, Unit::Dms), shown("42:58:19", Unit::Dms));
+    assert_eq!(show(Unit::Rad, LimitUnit::Si, Unit::Deg), shown("0.750001", Unit::Rad));
+    // The override has the unit of the limits, so it applies.
+    assert_eq!(show(Unit::Deg, LimitUnit::Si, Unit::Rad), shown("0.750001", Unit::Rad));
+    assert!(show(Unit::Rad, LimitUnit::Deg, Unit::Rad).is_err());
 }

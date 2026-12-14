@@ -22,9 +22,13 @@
 //! 4. a `RESULTS_ONLY` value has its transcription record and only it has one
 //!    (`transcription_missing`, `transcription_unexpected`); a `DIRECT_READING` value cites
 //!    a gauge and only it does (`gauge_missing`, `gauge_unexpected`);
-//! 5. the authored unit and any override are units of the kind (`unit_kind_mismatch`);
-//! 6. the precision: the authored decimals when the value is shown in the authored unit,
-//!    else `report.default_decimals` for the display unit (`no_default_precision`);
+//! 5. the authored unit and any override are units of the kind (`unit_kind_mismatch`). An
+//!    angle whose limits only the authored unit can take keeps that unit: limits in degrees
+//!    have no exact value in radians;
+//! 6. the precision: the authored decimals, or in another unit the fewest whose last digit is
+//!    worth no more than that of the authored ones. Without authored decimals
+//!    `report.default_decimals` of the authored unit take their place, and the value has at
+//!    least those of the display unit (`no_default_precision`);
 //! 7. the limits the decision was evaluated against: the acceptance limits when the rule is
 //!    a guard band (required for `CONFORMS` and `NONCONFORMS`: `acceptance_limits_missing`;
 //!    with another outcome the specification limits are used when they are absent), else the
@@ -376,14 +380,43 @@ fn display_unit(id: &str, kind: ValueKind, ch: &Characteristic, ctx: &FmtContext
     if !kind.accepts(unit) {
         return Err(unformattable(id, "unit_kind_mismatch"));
     }
-    Ok(unit)
+    // Limits in degrees have no exact value in radians, nor the other way round, so an angle with limits
+    // keeps its own unit where the override would need that.
+    let fits = ch.limits.is_none_or(|l| l.unit == limit_unit(kind, unit));
+    Ok(if fits { unit } else { ch.unit })
 }
 
+/// The decimals of a value shown in `unit`: those of the authored unit, or as many as keep its last digit.
+/// Without authored decimals they are the default ones of both units, whichever show more.
 fn precision(id: &str, ch: &Characteristic, unit: Unit, ctx: &FmtContext<'_>) -> Result<u8, FmtError> {
-    match ch.decimals {
-        Some(d) if unit == ch.unit => Ok(d),
-        _ => ctx.default_decimals.get(unit).ok_or_else(|| unformattable(id, "no_default_precision")),
+    let default = |unit| ctx.default_decimals.get(unit).ok_or_else(|| unformattable(id, "no_default_precision"));
+    let authored = ch.decimals.map_or_else(|| default(ch.unit), Ok)?;
+    if unit == ch.unit {
+        return Ok(authored);
     }
+    let kept = same_place(authored, ch.unit, unit).ok_or_else(|| unformattable(id, "unit_kind_mismatch"))?;
+    Ok(if ch.decimals.is_some() { kept } else { kept.max(default(unit)?) })
+}
+
+/// The fewest decimals in the unit `to` whose last digit is worth no more than the last one of `decimals` in
+/// the unit `from`, and at most [`kfmt::MAX_DECIMALS`]. `None` for units of two kinds.
+fn same_place(decimals: u8, from: Unit, to: Unit) -> Option<u8> {
+    // Lengths in tenths of a micrometre, angles in seconds (a radian to the nearest one).
+    let size = |unit| match unit {
+        Unit::M => Some((false, 10_000_000_u128)),
+        Unit::In => Some((false, 254_000)),
+        Unit::Mm => Some((false, 10_000)),
+        Unit::Um => Some((false, 10)),
+        Unit::Rad => Some((true, 206_265)),
+        Unit::Deg => Some((true, 3_600)),
+        Unit::Dms => Some((true, 1)),
+        Unit::One => None,
+    };
+    let ((angle_from, from), (angle_to, to)) = (size(from)?, size(to)?);
+    let power = |exponent: u8| 10_u128.checked_pow(u32::from(exponent));
+    let wanted = to.checked_mul(power(decimals.min(kfmt::MAX_DECIMALS))?)?;
+    let fits = |d: &u8| power(*d).and_then(|p| from.checked_mul(p)).is_some_and(|worth| wanted <= worth);
+    (angle_from == angle_to).then(|| (0..kfmt::MAX_DECIMALS).find(fits).unwrap_or(kfmt::MAX_DECIMALS))
 }
 
 fn decision_limits(record: &ValueRecord<'_>, ch: &Characteristic) -> Result<Option<LimitSet>, FmtError> {
@@ -399,12 +432,16 @@ fn decision_limits(record: &ValueRecord<'_>, ch: &Characteristic) -> Result<Opti
     }
 }
 
-fn to_kernel(id: &str, kind: ValueKind, unit: Unit, l: LimitSet) -> Result<Limits, FmtError> {
-    let want = match (kind, unit) {
+/// The unit in which the formatter takes the limits of a value shown in `unit`.
+fn limit_unit(kind: ValueKind, unit: Unit) -> LimitUnit {
+    match (kind, unit) {
         (ValueKind::Angle, Unit::Deg | Unit::Dms) => LimitUnit::Deg,
         _ => LimitUnit::Si,
-    };
-    if l.unit != want {
+    }
+}
+
+fn to_kernel(id: &str, kind: ValueKind, unit: Unit, l: LimitSet) -> Result<Limits, FmtError> {
+    if l.unit != limit_unit(kind, unit) {
         return Err(unformattable(id, "limit_unit_mismatch"));
     }
     Ok(Limits { lower: l.lower, upper: l.upper })
