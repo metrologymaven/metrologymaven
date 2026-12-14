@@ -706,6 +706,18 @@ fn the_bytes_predicate_is_provisional_unless_a_v2_record_is_signed_off() {
     }
     let signed = CValue::Obj(m.clone());
     assert!(!requires_provisional_label_bytes(&canon(&signed)));
+    // The same for a direct reading, but not for other records with its schema.
+    let mut reading = m.clone();
+    reading.insert("schema".to_owned(), CValue::Str("fid.gdt-result/3".to_owned()));
+    assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(reading.clone()))));
+    reading.insert("evaluation_basis".to_owned(), CValue::Str("DIRECT_READING".to_owned()));
+    for key in ["dmt_row", "operator_chain_digest", "dmt_digest"] {
+        assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(reading.clone()))), "{key}");
+        reading.insert(key.to_owned(), CValue::Null);
+    }
+    assert!(!requires_provisional_label_bytes(&canon(&CValue::Obj(reading.clone()))));
+    reading.insert("evaluation_basis".to_owned(), CValue::Str("POINTS".to_owned()));
+    assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(reading))));
     // Anything else is provisional: a /1 record, a missing or other label, a provisional rule
     // under a signed-off label, an empty rule list, unreadable bytes.
     let edit = |k: &str, v: Option<CValue>| {

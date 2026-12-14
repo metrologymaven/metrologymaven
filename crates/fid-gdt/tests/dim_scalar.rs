@@ -369,8 +369,8 @@ fn the_record_and_the_event_hold_what_was_evaluated() {
         assert_eq!(unhex(&e["authored_value"]).to_bits(), unhex(&obj(&ev.to_value())["authored_value"]).to_bits());
         // The event and the record name the same chain, and the record its journal entry.
         let chain = obj(&e["chain"]);
-        assert_eq!(st(&chain["chain_digest"]), record.operator_chain_digest().as_str());
-        assert_eq!(st(&chain["dmt_digest"]), record.dmt_digest().as_str());
+        assert_eq!(st(&chain["chain_digest"]), record.operator_chain_digest().unwrap().as_str());
+        assert_eq!(st(&chain["dmt_digest"]), record.dmt_digest().unwrap().as_str());
         assert_ne!(record.operator_chain_digest(), record.dmt_digest());
         assert_eq!(st(&e["interpretation"]), record.interpretation().as_str());
         assert_eq!(record.journal_entry(), source("entry"));
