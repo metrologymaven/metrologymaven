@@ -66,7 +66,7 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
             reasons.extend(nearby.contains(&i).then_some(Reason::TextNearby));
             let mut count = r.count.map(Ok);
             if count.is_none() && matches!(r.requirement, Requirement::Frame(_)) {
-                count = count_above(line, &read);
+                count = count_above(line, &read, &nearby);
                 reasons.extend(match count {
                     Some(Ok(_)) => Some(Reason::CountFromAbove),
                     Some(Err(Unclear)) => Some(Reason::TextNearby),
@@ -95,13 +95,14 @@ type ReadLine<'l, 'm> = (&'l Line<'m>, Vec<Token>, Vec<Read>);
 struct Unclear;
 
 /// The count of the dimension above a frame, also through the frames between them.
-fn count_above(line: &Line<'_>, read: &[ReadLine<'_, '_>]) -> Option<Result<u32, Unclear>> {
+fn count_above(line: &Line<'_>, read: &[ReadLine<'_, '_>], nearby: &BTreeSet<usize>) -> Option<Result<u32, Unclear>> {
     let mut line = line;
     for _ in 0..MAX_FRAMES {
-        let (above, _, reads) = read.get(line.above?)?;
+        let at = line.above?;
+        let (above, _, reads) = read.get(at)?;
         let first = reads.first()?;
         if first.count.is_some() || !matches!(first.requirement, Requirement::Frame(_)) {
-            let unclear = reads.iter().any(|r| r.reasons.contains(&Reason::UnparsedText));
+            let unclear = nearby.contains(&at) || reads.iter().any(|r| r.reasons.contains(&Reason::UnparsedText));
             return first.count.map(Ok).or(unclear.then_some(Err(Unclear)));
         }
         line = above;
@@ -114,7 +115,7 @@ fn with_text_nearby(lines: &[Line<'_>], read: &[ReadLine<'_, '_>]) -> BTreeSet<u
     let kinds: Vec<Option<Loose>> = read.iter().map(|(_, t, r)| loose(t, r)).collect();
     let mut out = BTreeSet::new();
     let length = |i: usize| match &read.get(i)?.2.first()?.requirement {
-        Requirement::Dimension(d) if d.form != Form::Angle => d.nominal.as_deref().or(d.upper.as_deref()),
+        Requirement::Dimension(d) if d.form != Form::Angle => d.length(),
         _ => None,
     };
     // One dimension in two units.
