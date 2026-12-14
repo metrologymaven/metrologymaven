@@ -940,6 +940,14 @@ fn a_limit_is_never_shown_as_another_one() {
         (ang, Unit::Deg, Some(1), "57.295", deg, "57.295"),
         (ang, Unit::Rad, Some(1), "0.125", si, "0.125"),
         (ang, Unit::Dms, Some(0), "12.5", deg, "12:30:00"),
+        (ang, Unit::Dms, Some(0), "12.5001", deg, "12:30:00.36"),
+        // No digits of the binary value, however many decimals are asked for.
+        (len, Unit::Mm, Some(18), "0.0131", si, "13.100000000000"),
+        (len, Unit::Mm, Some(12), "8.647747", si, "8647.7470000000"),
+        (ang, Unit::Deg, Some(13), "341.03", deg, "341.03000000000"),
+        (one, Unit::One, Some(8), "99999999999999e-4", si, "9999999999.9999"),
+        (len, Unit::M, Some(20), "0.00001", si, "0.00001000000000"),
+        (len, Unit::M, Some(1), "1e13", si, "10000000000000"),
     ] {
         assert_eq!(show(kind, unit, decimals, limit, of), (text.to_owned(), String::new()), "{limit} {unit:?}");
     }
@@ -947,6 +955,7 @@ fn a_limit_is_never_shown_as_another_one() {
         (len, Unit::In, Some(4), "0.01", si, "0.393701"),
         (len, Unit::In, Some(4), "0.0128", si, "0.503937"),
         (len, Unit::Mm, Some(2), "12.3456789012345", si, "12345.6789"),
+        (len, Unit::M, Some(0), "1e14", si, "100000000000000.00"),
         (ang, Unit::Rad, Some(3), "45", deg, "0.78540"),
         (ang, Unit::Deg, Some(3), "1", si, "57.29578"),
     ] {

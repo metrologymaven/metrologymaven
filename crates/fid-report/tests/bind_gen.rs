@@ -615,17 +615,10 @@ fn ac6_perf_500x3_under_two_seconds() {
     assert!(elapsed_ms < 10_000, "perf_500x3 took {elapsed_ms} ms");
 }
 
-/// REQ-009: each row has the limits of its characteristic, and says when there are none.
-#[test]
-fn rows_have_the_limits_of_their_characteristic() {
+/// The bracket report with these further members in the stored characteristics, by their names.
+fn bracket_with(members: &dyn Fn(&str) -> String) -> Result<ResolvedReport, String> {
     let (project, model) = bracket_model();
     let mut journal = MemoryJournal::new();
-    let limited = |name: &str| match name {
-        "C01" => r#","decimals":"2","limits":{"lower":"0.010985","unit":"si","upper":"0.011015"}"#,
-        "C02" => r#","limits":{"unit":"si","upper":"1"}"#,
-        "C03" => r#","limits":null"#,
-        _ => "",
-    };
     for e in arr(get(&rpt_fixture("bracket_3stage/journal.json"), "entries")) {
         let kind = match st(e, "kind") {
             "result" => EntityKind::Result,
@@ -642,7 +635,7 @@ fn rows_have_the_limits_of_their_characteristic() {
         let mut text = st(e, "text").to_owned();
         if kind == EntityKind::Characteristic {
             let name = st(&parse(text.as_bytes()).unwrap(), "name").to_owned();
-            text = text.replacen(r#","nominal":"#, &format!(r#"{},"nominal":"#, limited(&name)), 1);
+            text = text.replacen(r#","nominal":"#, &format!(r#"{},"nominal":"#, members(&name)), 1);
         }
         let head = JournalHead::parse(st(e, "head")).unwrap();
         journal.append(head, uuid(st(e, "project")), kind, id, text.into_bytes()).unwrap();
@@ -667,7 +660,23 @@ fn rows_have_the_limits_of_their_characteristic() {
         scratch: &mut MemoryScratch::new(),
     };
     let args = ["--template", MULTISTAGE_TABLE_NAME, "--head", &head, "--json"];
-    let (report, _) = invoke_generate_cli(&args, &mut env).unwrap();
+    invoke_generate_cli(&args, &mut env).map(|(report, _)| report).map_err(|e| format!("{e:?}"))
+}
+
+/// REQ-009: each row has the limits of its characteristic, and says when there are none.
+#[test]
+fn rows_have_the_limits_of_their_characteristic() {
+    let report = bracket_with(&|name| {
+        let members = match name {
+            "C01" => r#","decimals":"2","limits":{"lower":"0.010985","unit":"si","upper":"0.011015"}"#,
+            "C02" => r#","limits":{"unit":"si","upper":"1"}"#,
+            "C03" => r#","limits":null"#,
+            "C04" => r#","limits":{"lower":null,"unit":"deg"}"#,
+            _ => "",
+        };
+        members.to_owned()
+    });
+    let report = report.unwrap();
     let tables = report.pages.iter().flat_map(|p| &p.blocks).map(|b| &b.payload);
     let rows = tables.filter_map(|t| match t {
         CValue::Obj(o) => o.get("rows"),
@@ -687,4 +696,26 @@ fn rows_have_the_limits_of_their_characteristic() {
             _ => assert_eq!(limits, &CValue::Null),
         }
     }
+}
+
+/// Limits that cannot be read are no limits that are absent.
+#[test]
+fn limits_that_cannot_be_read_are_refused() {
+    for limits in [
+        r#"{"unit":"mm","upper":"12.5"}"#,
+        r#"{"upper":"0.0125"}"#,
+        r#"{"unit":"si","upper":"0.0110150000000000000000000000000000000000001"}"#,
+        r#"{"lower":0.01,"unit":"si","upper":"1"}"#,
+        r#"{"lower":"","unit":"si"}"#,
+        r#"{"lower":null,"unit":"grad","upper":null}"#,
+        r#"["0.01","0.02"]"#,
+        r#""0.01""#,
+    ] {
+        let of = |name: &str| if name == "C07" { format!(r#","limits":{limits}"#) } else { String::new() };
+        let e = bracket_with(&of).unwrap_err();
+        assert!(e.contains("characteristic limits"), "{limits}: {e}");
+    }
+    // Limits in degrees are none of a length.
+    let of = |name: &str| if name == "C07" { r#","limits":{"unit":"deg","upper":"1"}"#.into() } else { String::new() };
+    assert!(bracket_with(&of).unwrap_err().contains("limit_unit_mismatch"));
 }

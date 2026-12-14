@@ -87,7 +87,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 
 ## Open questions
 
-- **Limits (REQ-009, 2026-12-13).** They are the specification limits. A decision with a guard band also has acceptance limits, which no record gives to the generator yet, so generating a report with such a decision fails (`acceptance_limits_missing`). Reports made before have no member `limits`, and the exports say so or leave the columns out.
+- **Limits (REQ-009, 2026-12-13).** They are the specification limits. A decision with a guard band also has acceptance limits, which no record gives to the generator yet. So generating a report fails if such a decision is `CONFORMS` or `NONCONFORMS` (`acceptance_limits_missing`), and with another outcome the report shows the specification limits only. Limits are those of the characteristic at the report's journal head. Stored limits that cannot be read, or in a unit other than `si` and `deg`, are refused as `store_invalid`; they were taken for absent before. Reports made before have no member `limits`, and the exports say so or leave the columns out.
 - The locale is part of the digest, so a German and an English rendering of the same journal are different resolved reports; ResultRecord digests and decisions never change (REQ-I18N.LOCALE-007).
 
 ## Children

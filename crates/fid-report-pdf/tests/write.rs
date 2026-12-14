@@ -14,7 +14,7 @@ const GOLDEN: &[u8] = include_bytes!("../../../fixtures/rpt/output/pdf/bracket_3
 const META: &str = include_str!("../../../fixtures/rpt/output/sheet/bracket-meta.json");
 
 fn digest() -> Digest {
-    Digest::parse("sha256:cb1dbfc5a67d3804289be372b1e5201c486b2eebaac9fd66045b93cb9aed56fe").unwrap()
+    Digest::parse("sha256:cb1dbfc5a67d3804289be372b1e5201cadc270823eda55ebf908d7a0318706a4").unwrap()
 }
 
 fn find(file: &[u8], part: &str) -> usize {

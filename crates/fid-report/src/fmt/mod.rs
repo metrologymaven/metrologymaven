@@ -209,6 +209,7 @@ impl UncertaintyText {
 /// The text is the limit itself and not a rounded one: it has more digits than the characteristic's
 /// decimals where the limit needs them. If the unit has no exact text for it (10 mm in inches, degrees
 /// in radians) or it has more than 14 digits, it gets two more decimals and [`Marker::RoundedLimit`].
+/// With many authored decimals the text has fewer, and 14 digits.
 pub fn fmt_limit(
     ch: &Characteristic,
     limit: fid_num::kdec::Decimal,
@@ -220,7 +221,7 @@ pub fn fmt_limit(
     let unit = display_unit(cid, kind, ch, ctx)?;
     let wanted = precision(cid, ch, unit, ctx)?;
     let (decimals, markers) = match exact_decimals(limit, limit_unit, unit) {
-        Some(needed) => (wanted.max(needed), Vec::new()),
+        Some((needed, sure)) => (wanted.min(sure).max(needed), Vec::new()),
         None => (wanted.saturating_add(2).min(kfmt::MAX_DECIMALS), vec![Marker::RoundedLimit]),
     };
     #[allow(clippy::disallowed_methods)]
@@ -240,13 +241,15 @@ pub fn fmt_limit(
 }
 
 /// Most digits of a limit that its binary value is sure to give back.
-const LIMIT_DIGITS: u32 = 14;
+const LIMIT_DIGITS: i32 = 14;
 
-/// The decimals that show `limit` exactly in `unit`, if it has that many digits at most.
-fn exact_decimals(limit: fid_num::kdec::Decimal, limit_unit: LimitUnit, unit: Unit) -> Option<u8> {
+/// The decimals that show `limit` exactly in `unit`, if it has [`LIMIT_DIGITS`] digits at most, and the
+/// decimals up to which the text has no more digits than these. Further ones could be those of the binary
+/// value (13.1 mm as `13.100000000000000533`).
+fn exact_decimals(limit: fid_num::kdec::Decimal, limit_unit: LimitUnit, unit: Unit) -> Option<(u8, u8)> {
     use fid_num::kdec::Decimal;
     if limit.is_zero() {
-        return Some(0);
+        return Some((0, kfmt::MAX_DECIMALS));
     }
     let shown = match (limit_unit, unit) {
         (LimitUnit::Si, Unit::M | Unit::One | Unit::Rad) | (LimitUnit::Deg, Unit::Deg) => limit,
@@ -260,9 +263,11 @@ fn exact_decimals(limit: fid_num::kdec::Decimal, limit_unit: LimitUnit, unit: Un
         (LimitUnit::Deg, Unit::Dms) => limit.mul(&Decimal::new(false, 3600, 0).ok()?).ok()?,
         _ => return None,
     };
-    let digits = shown.coeff().checked_ilog10()? + 1 + u32::try_from(shown.exp10()).unwrap_or(0);
+    let digits = i32::try_from(shown.coeff().checked_ilog10()?).ok()? + 1;
+    let before_point = 0.max(digits + shown.exp10());
     let decimals = u8::try_from(0.max(-shown.exp10())).ok()?;
-    (digits <= LIMIT_DIGITS && decimals <= kfmt::MAX_DECIMALS).then_some(decimals)
+    let sure = u8::try_from(LIMIT_DIGITS - before_point).ok()?;
+    (digits <= LIMIT_DIGITS && decimals <= kfmt::MAX_DECIMALS).then_some((decimals, sure))
 }
 
 /// Formats the signed deviation (`measured - nominal`) of `record` against `ch` through
