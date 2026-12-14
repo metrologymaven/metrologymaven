@@ -35,8 +35,13 @@ const MAX_FORM_DEPTH: usize = 16;
 const MAX_CONTENT_BYTES: usize = 4 * MAX_DECODED_STREAM_BYTES;
 /// Most bytes decoded from one file, so that no chain of small objects takes long.
 const MAX_FILE_DECODED_BYTES: usize = 16 * MAX_DECODED_STREAM_BYTES;
-/// Most bytes of objects read from one file, an object counted each time it is read.
-const MAX_PARSED_BYTES: usize = MAX_DECODED_STREAM_BYTES;
+/// Most memory for the objects read from one file, an object counted each time it is read: its length and
+/// what its values and dictionaries take.
+const MAX_PARSED_BYTES: usize = 16 * MAX_DECODED_STREAM_BYTES;
+/// Most memory for the values of one object.
+const MAX_OBJECT_BYTES: usize = 4 * MAX_DECODED_STREAM_BYTES;
+const VALUE_BYTES: usize = 64;
+const DICT_BYTES: usize = 640;
 /// What an object counts at least towards that.
 const MIN_OBJECT_BYTES: usize = 64;
 /// To look for the end of a stream takes so much less time than to read an object of the same length.
@@ -212,7 +217,7 @@ pub fn extract_pdf_page(
         }
     }
 
-    let resources = Resources::new(&doc, page.resources.as_deref())?;
+    let resources = Resources::new(&doc, page.resources.as_ref().map(|r| &r.members))?;
     let has_image = resources.has_image(&doc)?;
     let mut interp = StreamInterpreter::new(&doc, &mapper, resources, include_frame_boxes);
     interp.run(&combined_stream)?;
@@ -461,13 +466,18 @@ enum CsTok {
 /// The fonts and XObjects that the names in a content stream stand for.
 #[derive(Debug, Default)]
 struct Resources {
-    fonts: Rc<PdfDict>,
-    xobjects: Rc<PdfDict>,
-    states: Rc<PdfDict>,
-    /// The fonts that were used, by name.
-    used_fonts: RefCell<BTreeMap<String, Rc<PdfFont>>>,
-    /// Font and size that the graphics states set that were used, by name.
-    used_states: RefCell<BTreeMap<String, Option<SizedFont>>>,
+    fonts: Rc<SharedDict>,
+    xobjects: Rc<SharedDict>,
+    states: Rc<SharedDict>,
+}
+
+/// A dictionary that several others may share, with what was read of its members, by name.
+#[derive(Debug, Default)]
+struct SharedDict {
+    members: PdfDict,
+    fonts: RefCell<BTreeMap<String, Rc<PdfFont>>>,
+    /// Font and size that a graphics state sets, if it does.
+    states: RefCell<BTreeMap<String, Option<SizedFont>>>,
 }
 
 type PdfDict = BTreeMap<String, PdfVal>;
@@ -476,23 +486,17 @@ type SizedFont = (Rc<PdfFont>, Fix);
 
 impl Resources {
     fn new(doc: &PdfDoc<'_>, dict: Option<&PdfDict>) -> Result<Rc<Resources>, AutoTextError> {
-        let part = |key: &str| -> Result<Rc<PdfDict>, AutoTextError> {
+        let part = |key: &str| -> Result<Rc<SharedDict>, AutoTextError> {
             match dict.and_then(|d| d.get(key)) {
                 Some(v) => Ok(doc.dict(v)?.unwrap_or_default()),
                 None => Ok(Rc::default()),
             }
         };
-        Ok(Rc::new(Resources {
-            fonts: part("Font")?,
-            xobjects: part("XObject")?,
-            states: part("ExtGState")?,
-            used_fonts: RefCell::default(),
-            used_states: RefCell::default(),
-        }))
+        Ok(Rc::new(Resources { fonts: part("Font")?, xobjects: part("XObject")?, states: part("ExtGState")? }))
     }
 
     fn has_image(&self, doc: &PdfDoc<'_>) -> Result<bool, AutoTextError> {
-        for v in self.xobjects.values() {
+        for v in self.xobjects.members.values() {
             if doc.member(&doc.resolve_val(v, 0)?, "Subtype")?.as_name() == Some("Image") {
                 return Ok(true);
             }
@@ -599,13 +603,13 @@ impl<'a> StreamInterpreter<'a> {
     /// neither has.
     fn font(&mut self, name: &str) -> Result<Rc<PdfFont>, AutoTextError> {
         for resources in [Rc::clone(&self.resources), Rc::clone(&self.page_resources)] {
-            let Some(entry) = resources.fonts.get(name) else { continue };
-            let known = resources.used_fonts.borrow().get(name).cloned();
+            let Some(entry) = resources.fonts.members.get(name) else { continue };
+            let known = resources.fonts.fonts.borrow().get(name).cloned();
             if let Some(font) = known {
                 return Ok(font);
             }
             let font = self.read_font(entry)?;
-            resources.used_fonts.borrow_mut().insert(name.to_string(), Rc::clone(&font));
+            resources.fonts.fonts.borrow_mut().insert(name.to_string(), Rc::clone(&font));
             return Ok(font);
         }
         Ok(Rc::clone(&self.unknown_font))
@@ -625,9 +629,9 @@ impl<'a> StreamInterpreter<'a> {
 
     /// The font and its size that a graphics state sets, if it does.
     fn state_font(&mut self, name: &str) -> Result<Option<SizedFont>, AutoTextError> {
-        let resources = Rc::clone(&self.resources);
-        let Some(entry) = resources.states.get(name) else { return Ok(None) };
-        let known = resources.used_states.borrow().get(name).cloned();
+        let states = Rc::clone(&self.resources.states);
+        let Some(entry) = states.members.get(name) else { return Ok(None) };
+        let known = states.states.borrow().get(name).cloned();
         if let Some(found) = known {
             return Ok(found);
         }
@@ -639,7 +643,7 @@ impl<'a> StreamInterpreter<'a> {
             }
             _ => None,
         };
-        resources.used_states.borrow_mut().insert(name.to_string(), found.clone());
+        states.states.borrow_mut().insert(name.to_string(), found.clone());
         Ok(found)
     }
 
@@ -650,7 +654,7 @@ impl<'a> StreamInterpreter<'a> {
             return Ok(Some(Rc::clone(known)));
         }
         let Some(dict) = self.doc.dict(entry)? else { return Ok(None) };
-        let resources = Resources::new(self.doc, Some(&dict))?;
+        let resources = Resources::new(self.doc, Some(&dict.members))?;
         if let Some(num) = entry.as_ref() {
             self.form_resources.insert(num, Rc::clone(&resources));
         }
@@ -658,7 +662,9 @@ impl<'a> StreamInterpreter<'a> {
     }
 
     fn xobject(&mut self, name: &str) -> Result<XObject, AutoTextError> {
-        let Some(num) = self.resources.xobjects.get(name).and_then(PdfVal::as_ref) else { return Ok(XObject::Other) };
+        let Some(num) = self.resources.xobjects.members.get(name).and_then(PdfVal::as_ref) else {
+            return Ok(XObject::Other);
+        };
         if let Some(known) = self.xobjects.get(&num) {
             return Ok(known.clone());
         }
@@ -1301,7 +1307,7 @@ pub(super) struct PdfDoc<'a> {
     /// Decoded object streams.
     object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
     /// Dictionaries that several others share.
-    dicts: RefCell<BTreeMap<u32, Option<Rc<PdfDict>>>>,
+    dicts: RefCell<BTreeMap<u32, Option<Rc<SharedDict>>>>,
     decoded: Budget,
     parsed: Cell<usize>,
     font_entries: Cell<usize>,
@@ -1344,13 +1350,13 @@ impl<'a> PdfDoc<'a> {
     }
 
     /// A dictionary, read once however often it is asked for.
-    fn dict(&self, v: &PdfVal) -> Result<Option<Rc<PdfDict>>, AutoTextError> {
+    fn dict(&self, v: &PdfVal) -> Result<Option<Rc<SharedDict>>, AutoTextError> {
         let known = v.as_ref().and_then(|num| self.dicts.borrow().get(&num).cloned());
         if let Some(known) = known {
             return Ok(known);
         }
         let found = match self.resolve_val(v, 0)? {
-            PdfVal::Dict(d) => Some(Rc::new(d)),
+            PdfVal::Dict(members) => Some(Rc::new(SharedDict { members, ..SharedDict::default() })),
             _ => None,
         };
         if let Some(num) = v.as_ref() {
@@ -1359,14 +1365,13 @@ impl<'a> PdfDoc<'a> {
         Ok(found)
     }
 
-    /// Counts the bytes of one more object.
-    fn charge_object(&self, bytes: usize) -> Result<(), AutoTextError> {
-        self.parsed.set(self.parsed.get().saturating_add(bytes).saturating_add(MIN_OBJECT_BYTES));
-        if self.parsed.get() > MAX_PARSED_BYTES {
-            return Err(AutoTextError::LimitExceeded {
-                limit: "object_bytes",
-                detail: "objects read from the PDF exceed 16 MiB".into(),
-            });
+    /// Counts one more object of `bytes`, which left `room` of [`MAX_OBJECT_BYTES`].
+    fn charge_object(&self, bytes: usize, room: usize) -> Result<(), AutoTextError> {
+        let values = MAX_OBJECT_BYTES.saturating_sub(room);
+        let all = [values, bytes, MIN_OBJECT_BYTES].into_iter().fold(self.parsed.get(), usize::saturating_add);
+        self.parsed.set(all);
+        if all > MAX_PARSED_BYTES {
+            return Err(objects_too_large());
         }
         Ok(())
     }
@@ -1418,7 +1423,8 @@ impl<'a> PdfDoc<'a> {
                 cur = td.get("Prev").and_then(PdfVal::as_int).and_then(|p| usize::try_from(p).ok());
             } else {
                 let mut at = off;
-                let (_, val, stream) = parse_indirect_obj(data, &mut at)?;
+                let mut room = MAX_OBJECT_BYTES;
+                let (_, val, stream) = parse_indirect_obj(data, &mut at, &mut room)?;
                 let dict = val.as_dict().ok_or_else(|| AutoTextError::PdfMalformed {
                     at: off as u64,
                     detail: "xref stream not a dict".into(),
@@ -1476,14 +1482,14 @@ impl<'a> PdfDoc<'a> {
         };
         match entry {
             XrefEntry::Offset(off) => {
-                let mut end = off;
-                let read = parse_indirect_obj(self.data, &mut end);
+                let (mut end, mut room) = (off, MAX_OBJECT_BYTES);
+                let read = parse_indirect_obj(self.data, &mut end, &mut room);
                 // An object that cannot be read takes time too.
                 let searched = match &read {
                     Ok((.., stream)) => stream.map_or(0, <[u8]>::len),
                     Err(_) => self.data.len().saturating_sub(end),
                 };
-                self.charge_object(end.saturating_sub(off).saturating_add(searched / SEARCH_SHARE))?;
+                self.charge_object(end.saturating_sub(off).saturating_add(searched / SEARCH_SHARE), room)?;
                 let (num, v, s) = read?;
                 if num != u64::from(obj_num) {
                     let detail = format!("object {num} where the table has object {obj_num}");
@@ -1504,9 +1510,9 @@ impl<'a> PdfDoc<'a> {
                 if start >= stream.content.len() {
                     return Err(AutoTextError::PdfMalformed { at: 0, detail: "ObjStm offset out of bounds".into() });
                 }
-                let mut end = start;
-                let val = parse_pdf_val(&stream.content, &mut end, depth + 1);
-                self.charge_object(end - start)?;
+                let (mut end, mut room) = (start, MAX_OBJECT_BYTES);
+                let val = parse_value(&stream.content, &mut end, depth + 1, &mut room);
+                self.charge_object(end - start, room)?;
                 Ok((val?, None))
             }
         }
@@ -1577,7 +1583,7 @@ struct PageInfo {
     crop_box: Option<[Fix; 4]>,
     rotation: u16,
     user_unit: Option<Fix>,
-    resources: Option<Rc<PdfDict>>,
+    resources: Option<Rc<SharedDict>>,
     contents: Option<PdfVal>,
 }
 
@@ -1587,7 +1593,7 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
         media: Option<[Fix; 4]>,
         crop: Option<[Fix; 4]>,
         rot: u16,
-        res: Option<Rc<PdfDict>>,
+        res: Option<Rc<SharedDict>>,
     }
     let mut pages = Vec::new();
     let mut visited = BTreeSet::new();
@@ -1858,7 +1864,11 @@ fn read_be_uint(slice: &[u8]) -> u64 {
 
 /// The number of the object at `at`, the object, and the data of its stream. Leaves `at` behind the object
 /// without its stream, or where it cannot be read.
-fn parse_indirect_obj<'a>(data: &'a [u8], at: &mut usize) -> Result<(u64, PdfVal, Option<&'a [u8]>), AutoTextError> {
+fn parse_indirect_obj<'a>(
+    data: &'a [u8],
+    at: &mut usize,
+    room: &mut usize,
+) -> Result<(u64, PdfVal, Option<&'a [u8]>), AutoTextError> {
     let num = read_uint_tok(data, at)?;
     let _gen = read_uint_tok(data, at)?;
     skip_pdf_ws(data, at);
@@ -1867,7 +1877,7 @@ fn parse_indirect_obj<'a>(data: &'a [u8], at: &mut usize) -> Result<(u64, PdfVal
         return Err(AutoTextError::PdfMalformed { at: pos as u64, detail: "expected 'obj'".into() });
     }
     *at = pos + 3;
-    let val = parse_pdf_val(data, at, 0)?;
+    let val = parse_value(data, at, 0, room)?;
     skip_pdf_ws(data, at);
     pos = *at;
     let stream = if data.get(pos..pos + 6) == Some(b"stream") {
@@ -1908,7 +1918,20 @@ fn find_endstream(data: &[u8], start: usize) -> Result<usize, AutoTextError> {
     }
 }
 
+fn objects_too_large() -> AutoTextError {
+    AutoTextError::LimitExceeded {
+        limit: "object_bytes",
+        detail: "objects of the PDF need more than 64 MiB each or 256 MiB in all".into(),
+    }
+}
+
 fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, AutoTextError> {
+    let mut room = MAX_OBJECT_BYTES;
+    parse_value(data, pos, depth, &mut room)
+}
+
+/// Reads one value. Takes from `room` what its parts need in memory.
+fn parse_value(data: &[u8], pos: &mut usize, depth: usize, room: &mut usize) -> Result<PdfVal, AutoTextError> {
     if depth > MAX_NESTING {
         return Err(AutoTextError::LimitExceeded { limit: "nesting", detail: "PDF object nesting > 64".into() });
     }
@@ -1916,8 +1939,11 @@ fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, A
     if *pos >= data.len() {
         return Err(AutoTextError::PdfMalformed { at: *pos as u64, detail: "unexpected EOF".into() });
     }
+    let is_dict = data[*pos..].starts_with(b"<<");
+    let need = if is_dict { DICT_BYTES } else { VALUE_BYTES };
+    *room = room.checked_sub(need).ok_or_else(objects_too_large)?;
     match data[*pos] {
-        b'<' if data.get(*pos + 1) == Some(&b'<') => {
+        b'<' if is_dict => {
             *pos += 2;
             let mut map = BTreeMap::new();
             loop {
@@ -1930,7 +1956,7 @@ fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, A
                     return Err(AutoTextError::PdfMalformed { at: *pos as u64, detail: "unterminated dict".into() });
                 }
                 let k = parse_name(data, pos);
-                let v = parse_pdf_val(data, pos, depth + 1)?;
+                let v = parse_value(data, pos, depth + 1, room)?;
                 map.insert(k, v);
             }
             Ok(PdfVal::Dict(map))
@@ -1949,7 +1975,7 @@ fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, A
                 if *pos >= data.len() {
                     return Err(AutoTextError::PdfMalformed { at: *pos as u64, detail: "unterminated array".into() });
                 }
-                arr.push(parse_pdf_val(data, pos, depth + 1)?);
+                arr.push(parse_value(data, pos, depth + 1, room)?);
             }
             Ok(PdfVal::Arr(arr))
         }
