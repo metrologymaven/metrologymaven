@@ -79,7 +79,7 @@ Hand-written XSDs under `fixtures/io/qif/gen/parse/` (CC-BY-4.0); the pinned DMS
 ## Open questions
 
 - The exact construct list the DMSC set uses is to be confirmed by running AC-6 [unverified]; any construct found missing is added here, not handled ad hoc in an emitter.
-- The DMSC QIF 3.0 XSDs are pinned in `crates/fid-qif-gen/xsd/qif3/`, and AC-6 does not pass on them yet, so `ac6_real_qif3_set_parses` stays `#[ignore]`. Two gaps are known: `xs:any` (first at `QIFLibrary/Primitives.xsd` line 2063) is not a supported construct, and `QIFDocument.xsd` imports the W3C XML signature schema by web address for its `Signature` element, which no pinned file answers. There may be more behind these. Until they are closed, AC-6 is exercised against the synthetic 5-file QIF-style bundle `fixtures/io/qif/gen/parse/qif3_bundle/` with `count_decls.py` and `qif3-counts.json`.
+- The DMSC QIF 3.0 XSDs are pinned in `crates/fid-qif-gen/xsd/qif3/`, and AC-6 does not pass on them yet, so `ac6_real_qif3_set_parses` stays `#[ignore]`. Two gaps are known: `xs:any` (used once, at `QIFLibrary/Primitives.xsd` line 2063) is not a supported construct, and `QIFDocument.xsd` imports the W3C XML signature schema by web address for its `Signature` element, which no pinned file answers. With both worked around in a scratch copy, the whole set parses. Until they are closed, AC-6 is exercised against the synthetic 5-file QIF-style bundle `fixtures/io/qif/gen/parse/qif3_bundle/` with `count_decls.py` and `qif3-counts.json`.
 
 ## Children
 

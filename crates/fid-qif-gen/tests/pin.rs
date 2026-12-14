@@ -285,7 +285,7 @@ fn includes_resolve_relative_to_the_referring_file_inside_the_set_only() {
     }
 }
 
-// ---------------------------------------------------------------- AC-5 (deferred)
+// ---------------------------------------------------------------- AC-5
 
 #[test]
 fn ac5_real_qif3_set_verifies() {

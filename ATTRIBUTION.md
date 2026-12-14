@@ -56,6 +56,8 @@ that adds the asset.
 - **Upstream:** <https://github.com/QualityInformationFramework/qif-community>, by the Digital
   Metrology Standards Consortium (DMSC).
 - **Licence:** SPDX `BSL-1.0`; text kept in `crates/fid-qif-gen/xsd/qif3/LICENSE.txt`.
+- **Copyright:** the archive's `README` states that the copyright to all code files belongs to the
+  Digital Metrology Standards Consortium.
 - **Notice (kept in every file):** the file is part of QIF 3.0, an open standard, and must not be
   used to claim proprietary rights.
 

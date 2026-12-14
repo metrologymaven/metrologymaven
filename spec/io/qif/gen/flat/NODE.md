@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # IO.QIF.GEN.FLAT: Schema IR normalisation, naming and validation tables
@@ -73,7 +73,7 @@ Turns the raw IR into the normalised Schema IR that every emitter and the XML va
 
 ## Test fixtures
 
-Hand-written XSDs and golden JSON under `fixtures/io/qif/gen/flat/` (CC-BY-4.0); pinned DMSC set (Boost [unverified]).
+Hand-written XSDs and golden JSON under `fixtures/io/qif/gen/flat/` (CC-BY-4.0); pinned DMSC set (Boost Software License 1.0).
 
 ## Build prompt
 
@@ -81,7 +81,7 @@ Hand-written XSDs and golden JSON under `fixtures/io/qif/gen/flat/` (CC-BY-4.0);
 
 ## Open questions
 
-- Whether `n`/`count` derivation is declared in annotations, in the XSLT checks or only by convention is [unverified]; AC-5 and AC-6 settle it on the real set.
+- On the real set, 208 of 225 type declarations with a `count` or `n` attribute have exactly one repeated child, as REQ-004 expects. 17 do not: 11 count the values (or groups of 2 or 3 values, or bytes) in the type's own text, 3 count the values in a child element's text, and 3 count children of several different kinds. They need rules of their own before AC-6 can pass, so `ac6_real_qif3_set_flattens_deterministically` stays `#[ignore]`.
 
 ## Children
 

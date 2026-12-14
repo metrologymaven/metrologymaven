@@ -180,7 +180,7 @@ fn base_type_cycle_and_identity_tables_and_bounded_decoder() {
 }
 
 #[test]
-#[ignore = "AC-6 deferred: the parser does not yet handle xs:any or the W3C signature import of QIFDocument.xsd"]
+#[ignore = "AC-6 deferred: the parser does not yet handle xs:any or the signature import, and some count attributes do not link"]
 fn ac6_real_qif3_set_flattens_deterministically() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let pinned = PinnedSet::verify(&dir).expect("real QIF 3.0 pinned set must verify");
