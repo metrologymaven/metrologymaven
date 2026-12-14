@@ -10,7 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-report]
-built_pr: 812
+built_pr: 816
 satisfies: [REQ-RPT.BALLOON.AUTO-003, REQ-RPT.BALLOON.AUTO-004]
 covers: []
 depends_on: [RPT.BALLOON.AUTO.TEXT, RPT.BALLOON.AUTO.PARSE, RPT.BALLOON.CHAR, CORE.JRN.BR, CORE.BUS.PIPE]
