@@ -62,7 +62,7 @@ PARSE (decimal and unit parsing), CHECK (gauge, calibration and resolution check
 
 - Resolved: CONSTITUTION §3 (D-031) now makes manual readings `human_only`. The children declare `report.enter_reading@1`, `report.void_reading@1` and `report.enter_series_reading@1` with `human_only: true`, so the bus refuses agent and script principals and MCP projects them as request-only; REQ-RPT.BALLOON.ENTRY-007 is met by that bus refusal.
 - Gauge records are owned by `UNC.INST.LIB` (agreed at review); `RPT.BALLOON.GAUGE` only references them.
-- **Cross-domain:** `GDT.CHAR.RECORD` needs a `DIRECT_READING` variant of its DMT-row and duplicate-result rules (raised in `RPT.BALLOON.ENTRY.RECORD`).
+- Resolved: `GDT.CHAR.RECORD` has the `DIRECT_READING` variant of its DMT-row and duplicate-result rules (REQ-GDT.CHAR.RECORD-008 and -009).
 
 ## Children
 
