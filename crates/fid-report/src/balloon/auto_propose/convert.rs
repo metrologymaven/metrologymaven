@@ -6,7 +6,8 @@
 
 use super::model::Remark;
 use crate::balloon::auto_parse::{
-    Confidence, Datum, Dimension, Form, Frame, Modifier, ParsedCallout, Requirement, Toleranced, Unit,
+    Confidence, Datum, Dimension, Form, Frame, Modifier, ParsedCallout, Reason, Requirement, Toleranced, Unit,
+    UnitSource,
 };
 use crate::doc::model::obj;
 use fid_canon::CValue;
@@ -31,10 +32,14 @@ pub(super) fn characteristic(
     if callout.count > 1 {
         remarks.push(Remark::SeveralFeatures);
     }
+    if matches!(callout.unit, Some((_, UnitSource::Sheet))) {
+        remarks.push(Remark::UnitFromSheet);
+    }
     let unit = callout.unit.map(|u| u.0);
     let made = match (&callout.requirement, unit) {
         (Requirement::Other(_), _) => Err(Remark::KindNotSupported),
         _ if callout.confidence == Confidence::Low => Err(Remark::Unclear),
+        _ if callout.reasons.contains(&Reason::InchStyle) => Err(Remark::UnitDoubtful),
         (Requirement::Dimension(d), Some(unit)) => dimension(d, unit),
         (Requirement::Frame(f), Some(unit)) => frame(f, unit, dialect),
         (_, None) => Err(Remark::Unclear),

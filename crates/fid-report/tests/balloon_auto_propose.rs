@@ -11,7 +11,8 @@ use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::{CreateEnv, GdtState};
 use fid_gdt::chars::dprof::{Branch, KeyVocabulary};
-use fid_gdt::chars::model::{CharacteristicInput, Wire};
+use fid_gdt::chars::model::charac::ExtAttribute;
+use fid_gdt::chars::model::{CharacteristicInput, Note, Text, Wire};
 use fid_gdt::chars::qpid::{CounterRng, QpidAssigner};
 use fid_gdt::chars::spec::{load_project, PlanId};
 use fid_gdt::dmt_flow::roster::Dialect;
@@ -169,7 +170,8 @@ impl Project {
             balloon_ids: &mut self.ids,
         };
         let adoption = Adoption { plan: "plan-1".into(), dialect, accepted };
-        adopt(&mut self.gdt, &mut self.register, &mut env, who, proposals, adoption)
+        let event = ProposeEvent::new(ProposeBalloons::new(self.rev), proposals).unwrap();
+        adopt(&mut self.gdt, &mut self.register, &mut env, who, (&event, proposals), adoption)
     }
 
     /// A text of 3.5 mm height that a vision program read at this place.
@@ -316,7 +318,11 @@ fn a_person_adopts_proposals() {
         label: (number == 9).then_some(SheetPoint::new(1000, 1000)),
     };
     accepted.push(edited(9, "Radius", "4.0", "0.2"));
-    accepted.push(edited(6, "Thickness", "30.00", "0.1"));
+    let mut six = edited(6, "Thickness", "30.00", "0.1");
+    // An own attribute stays, but none can say that the drawing has another text.
+    let named = |n: &str| ExtAttribute { name: Text::parse(n).unwrap(), value: Some(Note::parse("31.00").unwrap()) };
+    six.characteristic.as_mut().unwrap().ext_attrs = vec![named("drawing_text"), named("checked_by")];
+    accepted.push(six);
 
     let before = (p.gdt.clone(), p.register.clone());
     let refused = p.adopt(Principal::Agent, &proposals, None, accepted.clone()).unwrap_err();
@@ -331,9 +337,15 @@ fn a_person_adopts_proposals() {
     assert_eq!(nine.zone.as_ref().map(|z| z.untrusted_value().as_str()), Some("C1"));
 
     // Where it comes from goes with the characteristic.
-    let held = p.gdt.get(Branch::Working, &made[3].balloon().characteristic).unwrap().characteristic().to_value();
-    let attrs = obj(&held)["ext_attrs"].clone();
-    let attrs: Vec<(&str, &str)> = arr(&attrs).iter().map(|a| (st(&obj(a)["name"]), st(&obj(a)["value"]))).collect();
+    let held = |i: usize| p.gdt.get(Branch::Working, &made[i].balloon().characteristic).unwrap().characteristic();
+    let attrs_of = |v: CValue| -> Vec<(String, String)> {
+        let pair = |a| (st(&obj(a)["name"]).to_string(), st(&obj(a)["value"]).to_string());
+        arr(&obj(&v)["ext_attrs"]).iter().map(pair).collect()
+    };
+    let (three, five) = (attrs_of(held(3).to_value()), attrs_of(held(5).to_value()));
+    let attrs: Vec<(&str, &str)> = three.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    let of = |name: &str| five.iter().filter(|(n, _)| n == name).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+    assert_eq!((of("drawing_text"), of("checked_by")), (vec!["30.00"], vec!["31.00"]));
     let area = proposals.proposals[3].callout.bbox;
     let area = format!("{} {} {} {}", area.x0, area.y0, area.x1, area.y1);
     let want = [
@@ -421,8 +433,8 @@ fn a_scanned_sheet_needs_candidates() {
         assert!(p.remarks.contains(&Remark::OcrText) && p.characteristic.is_some(), "{}", raw(p));
     }
     assert!(got.sheets[0].diagnostics.is_empty());
-    // `DRAWN BY`.
-    assert_eq!(got.sheets[0].other_lines, 1);
+    let notes: Vec<&str> = got.sheets[0].notes.iter().map(|n| n.raw_text.untrusted_value().as_str()).collect();
+    assert_eq!(notes, ["DRAWN BY"]);
     assert_places_are_free(&p, &got.proposals);
     assert_eq!(event.replay(&p.env()), ReplayOutcome::Identical);
 }
@@ -436,9 +448,9 @@ fn the_text_of_the_pdf_is_preferred() {
     // Read with a wrong digit, and slightly shifted.
     let bbox = SheetRect::new(first.x0 + 40, first.y0 - 30, first.x1 + 40, first.y1 - 30);
     let wrong = OcrCandidate { bbox, ..p.ocr("126.0 ±0.1", 0, 0) };
-    // Covers less than half of another text.
+    // Covers less than a quarter of another text.
     let second = p.propose(&params).proposals[4].callout.bbox;
-    let beside = p.ocr("3.5 ±0.1", second.x0, second.y0 + 220);
+    let beside = p.ocr("3.5 ±0.1", second.x0, second.y0 + 300);
     params.ocr_candidates = vec![wrong, p.ocr("7.5 ±0.1", 8000, 25000), beside];
     let got = p.propose(&params);
     assert_eq!((got.proposals.len(), got.sheets[0].repeated_candidates), (17, 1));
@@ -447,10 +459,157 @@ fn the_text_of_the_pdf_is_preferred() {
     assert_eq!(added, ["3.5 ±0.1", "7.5 ±0.1"]);
 }
 
+/// `split_callouts.pdf` has a frame and a dimension in which each part is a text of its own. No candidate, as a
+/// whole or word by word, takes a part out of them or puts a second proposal on them.
+#[test]
+fn a_candidate_does_not_touch_a_callout_of_the_pdf() {
+    let p = Project::new("split_callouts.pdf");
+    let mut params = p.asme();
+    let alone = p.propose(&params);
+    let texts: Vec<&str> = alone.proposals.iter().map(raw).collect();
+    assert_eq!(texts, ["⌖ Ø0.5 A B C", "30.0 +0.2 -0.1", "Ø 12.00 ± 0.05", "20.0 ±0.1"]);
+    assert!(alone.proposals.iter().all(|p| p.characteristic.is_some()));
+    let areas: Vec<SheetRect> = [0, 2, 3, 1].map(|i: usize| alone.proposals[i].callout.bbox).into();
+    let on = |text: &str, area: SheetRect, from: i64, to: i64| {
+        // Parts of the width, in per cent.
+        let x = |part: i64| area.x0 + area.width() * part / 100;
+        OcrCandidate { bbox: SheetRect::new(x(from), area.y0, x(to), area.y1), ..p.ocr(text, 0, 0) }
+    };
+    for candidates in [
+        vec![on("⌖|Ø0.5|A|B|C", areas[0], 0, 100), on("Ø12.60 ±0.05", areas[1], 0, 100)],
+        vec![on("Ø0.5", areas[0], 15, 40), on("A", areas[0], 60, 75), on("±0.50", areas[1], 60, 100)],
+        vec![on("Ø12.60", areas[1], 0, 60), on("20.6 ±0.1", areas[2], 0, 100)],
+    ] {
+        let n = u32::try_from(candidates.len()).unwrap();
+        params.ocr_candidates = candidates;
+        let got = p.propose(&params);
+        assert_eq!((&got.proposals, got.sheets[0].repeated_candidates), (&alone.proposals, n));
+    }
+    // What is next to it does have an effect, and the proposal says so: another datum, a count, a word.
+    let after = |text: &str, area: SheetRect| p.ocr(text, area.x1 + 150, area.y0);
+    params.ocr_candidates = vec![after("D", areas[0]), after("4 PLACES", areas[1]), after("FOO", areas[2])];
+    let got = p.propose(&params).proposals;
+    let marked = |p: &&Proposal| p.origin == Origin::OcrCandidate && p.remarks.contains(&Remark::OcrText);
+    assert_eq!((got.len(), got.iter().filter(marked).count()), (4, 3), "{got:?}");
+    // A third text in the column, and the two deviations may be a table. What is left is not ready.
+    let last = areas[3];
+    params.ocr_candidates = vec![p.ocr("+0.3", last.x1 - 840, last.y1 + 50)];
+    let got = p.propose(&params).proposals;
+    let torn = got.iter().find(|p| raw(p).starts_with("30.0")).unwrap();
+    assert!(torn.characteristic.is_none() && torn.remarks.contains(&Remark::Unclear) && marked(&torn), "{torn:?}");
+}
+
+/// A note that only a candidate has gives no unit to a callout of the PDF. One of the PDF does, with a remark.
+#[test]
+fn a_unit_from_a_note_is_marked() {
+    let bracket = Project::new("vector_bracket.pdf");
+    let mut params = bracket.asme();
+    params.default_unit = None;
+    params.ocr_candidates =
+        vec![bracket.ocr("DIMENSIONS ARE IN INCHES", 8000, 25000), bracket.ocr("7.5 ±0.1", 20000, 25000)];
+    let got = bracket.propose(&params).proposals;
+    let (ocr, pdf): (Vec<&Proposal>, Vec<&Proposal>) = got.iter().partition(|p| p.origin == Origin::OcrCandidate);
+    assert!(pdf.len() == 15 && pdf.iter().all(|p| p.callout.unit.is_none() && p.characteristic.is_none()));
+    assert!(ocr.len() == 1 && ocr[0].characteristic.is_some());
+    assert!(ocr[0].remarks.contains(&Remark::UnitFromSheet) && ocr[0].remarks.contains(&Remark::OcrText));
+}
+
+/// Two readings of one place are both left to a person; the same reading twice is one.
+#[test]
+fn candidates_on_each_other() {
+    let p = Project::new("scanned_only.pdf");
+    let mut params = p.asme();
+    params.ocr_candidates = vec![p.ocr("12.0 ±0.1", 5000, 5000), p.ocr("12.6 ±0.1", 5010, 5010)];
+    let got = p.propose(&params).proposals;
+    assert!(got.len() == 2 && got.iter().all(|p| p.characteristic.is_none()));
+    assert!(got.iter().all(|p| p.remarks.contains(&Remark::OcrConflict)));
+    params.ocr_candidates = vec![p.ocr("12.0 ±0.1", 5000, 5000), p.ocr("12.0 ±0.1", 5010, 5010)];
+    let got = p.propose(&params);
+    assert_eq!((got.proposals.len(), got.sheets[0].repeated_candidates), (1, 1));
+    assert!(got.proposals[0].characteristic.is_some());
+}
+
+/// A text that may belong to a ready callout is in the notes, and the callout has a remark.
+#[test]
+fn a_text_next_to_a_callout_is_pointed_out() {
+    let p = Project::new("scanned_only.pdf");
+    let near = |text: &str, dy: i64| {
+        let mut params = p.asme();
+        params.ocr_candidates = vec![p.ocr("⌓|0.1|A", 5000, 5000), p.ocr(text, 5000, 5350 + dy)];
+        let got = p.propose(&params);
+        assert_eq!((got.proposals.len(), got.sheets[0].notes.len()), (1, 1), "{text}");
+        assert!(got.proposals[0].characteristic.is_some(), "{text}");
+        got.proposals[0].remarks.contains(&Remark::TextNear)
+    };
+    for text in ["ALL OVER", "BOTH SIDES", "SIM REQT", "EACH ELEMENT"] {
+        assert!(near(text, 200) && !near(text, 2000), "{text}");
+    }
+    // What could not be read in a line may belong to each of its requirements.
+    let mut params = p.asme();
+    params.ocr_candidates = vec![p.ocr("Ø6.6 ±0.1 ↧ 12.0 ±0.5 FOO", 5000, 5000)];
+    assert!(p.propose(&params).proposals.iter().all(|p| p.remarks.contains(&Remark::TextNear)));
+}
+
+/// A balloon whose anchor is on two lines counts for one of them: the other one is not lost.
+#[test]
+fn a_balloon_on_two_lines() {
+    let mut p = Project::new("scanned_only.pdf");
+    let mut params = p.asme();
+    // The areas overlap by 0.5 mm.
+    params.ocr_candidates = vec![p.ocr("Ø6.6 ±0.1", 5000, 5000), p.ocr("7.5 ±0.1", 5000, 5300)];
+    let list = p.propose(&params);
+    assert_eq!(list.proposals.len(), 2);
+    let made = p.adopt(Principal::Human, &list, None, vec![Accepted::unchanged(2)]).unwrap();
+    let both = MoveBalloonParams {
+        balloon: made[0].balloon().id,
+        sheet: None,
+        anchor: Some(SheetPoint::new(5500, 5325)),
+        label: None,
+    };
+    let all = BTreeSet::from([made[0].balloon().characteristic.clone()]);
+    p.register.move_balloon(&RegisterEnv { sheets: &p.drawings, chars: &all }, &both).unwrap();
+    let rest = p.propose(&params);
+    assert_eq!((rest.proposals.len(), rest.sheets[0].already_ballooned), (2, 0));
+    assert!(rest.proposals.iter().all(|p| p.remarks.contains(&Remark::BalloonAtSamePlace)));
+    let first = rest.proposals.iter().find(|p| raw(p) == "Ø6.6 ±0.1").unwrap().number;
+    p.adopt(Principal::Human, &rest, None, vec![Accepted::unchanged(first)]).unwrap();
+    let done = p.propose(&params);
+    assert_eq!((done.proposals.len(), done.sheets[0].already_ballooned), (0, 2));
+}
+
+/// A callout gets no second balloon from a list that is older than its first one, and a changed list is refused.
+#[test]
+fn an_old_or_changed_list() {
+    let mut p = Project::new("vector_bracket.pdf");
+    let params = p.asme();
+    let old = p.propose(&params);
+    p.adopt(Principal::Human, &old, None, vec![Accepted::unchanged(5)]).unwrap();
+    let new = p.propose(&params);
+    assert_eq!((new.proposals[0].number, raw(&new.proposals[0])), (6, raw(&old.proposals[0])));
+    p.adopt(Principal::Human, &new, None, vec![Accepted::unchanged(6)]).unwrap();
+    let e = p.adopt(Principal::Human, &old, None, vec![Accepted::unchanged(1)]).unwrap_err();
+    assert_eq!((e.code(), p.register.list(p.rev).len()), ("report.proposal_stale", 2));
+    assert!(e.to_string().contains("proposal 1"));
+    // The others of the old list are as good as before.
+    p.adopt(Principal::Human, &old, None, vec![Accepted::unchanged(2)]).unwrap();
+
+    let event = ProposeEvent::new(params, &new).unwrap();
+    let mut changed = new.clone();
+    changed.proposals[2].anchor = SheetPoint::new(1, 1);
+    let taken: Vec<Uuid> = Vec::new();
+    let mut ids = QpidAssigner::new(Uuid::NIL, &mut p.rng, &taken);
+    let gdt = CreateEnv { ids: &mut ids, plans: &p.plans };
+    let mut env = CharBalloonEnv { gdt, sheets: &p.drawings, balloon_ids: &mut p.ids };
+    let adoption = Adoption { plan: "plan-1".into(), dialect: None, accepted: vec![Accepted::unchanged(8)] };
+    let list = (&event, &changed);
+    let e = adopt(&mut p.gdt, &mut p.register, &mut env, Principal::Human, list, adoption).unwrap_err();
+    assert_eq!(e.code(), "report.bad_params");
+}
+
 /// What becomes a ready characteristic, and why the others do not.
 #[test]
 fn only_what_the_model_can_hold_is_ready() {
-    use Remark::{DialectNeeded, KindNotSupported, MissingLimits, NotCarried, NotMeasured, Unclear};
+    use Remark::{DialectNeeded, KindNotSupported, MissingLimits, NotCarried, NotMeasured, Unclear, UnitDoubtful};
     let p = Project::new("scanned_only.pdf");
     let (asme, iso) = (Some(Dialect::Asme), Some(Dialect::Iso));
     let cases: &[(&str, Option<Dialect>, Result<&str, Remark>)] = &[
@@ -471,6 +630,11 @@ fn only_what_the_model_can_hold_is_ready() {
         ("C0.5 ±0.1", asme, Err(KindNotSupported)),
         ("M8x1.25", asme, Err(KindNotSupported)),
         ("12.0 ±0.1 FOO", asme, Err(Unclear)),
+        ("12.0 ±0.1 IN", asme, Err(Unclear)),
+        ("12.0 ±50 µm", asme, Err(Unclear)),
+        (".500 ±.005", asme, Err(UnitDoubtful)),
+        ("⌖|0.1|A||C", asme, Err(Unclear)),
+        ("⌖||0.1|A", asme, Err(Unclear)),
         ("⌖|Ø0.1Ⓜ|A|BⓂ|C", asme, Ok("Position")),
         ("⌖|0.1|A-B", asme, Ok("Position")),
         ("⌖|0.1|A-BⓂ", asme, Err(NotCarried)),
@@ -523,7 +687,7 @@ fn ready_characteristics_say_what_is_drawn() {
     assert_eq!(at(&angle, &["nominal", "target", "angle"]), json(r#"{"text":"45","unit":"deg"}"#));
     assert_eq!(at(&angle, &["dimension", "limits", "angular", "max"]), json(r#"{"text":"+1","unit":"deg"}"#));
     assert_eq!(at(&value("CR12.0 ±0.1"), &["dimension", "controlled_radius"]), CValue::Bool(true));
-    assert_eq!(at(&value("12.0 ±0.1 IN"), &["nominal", "target", "length", "unit"]), s("in"));
+    assert_eq!(at(&value("12.0 IN ±0.1 IN"), &["nominal", "target", "length", "unit"]), s("in"));
 
     let segment = |t: &str| obj(&arr(&at(&value(t), &["fcf", "segments"]))[0]).clone();
     let datum = |label: &str, material: &str, rank: &str| {
@@ -717,6 +881,12 @@ fn calls_that_do_not_fit_the_drawing_are_refused() {
     params.ocr_candidates = many(MAX_PROPOSALS);
     assert_eq!(p.propose(&params).proposals.len(), MAX_PROPOSALS);
     assert_eq!(fails(&|q| q.ocr_candidates = many(MAX_PROPOSALS + 1)), "report.limit_exceeded");
+    let mut params = p.asme();
+    params.ocr_candidates = (0..300).map(|_| p.ocr(&"x".repeat(4000), 0, 0)).collect();
+    for c in &mut params.ocr_candidates {
+        c.bbox = SheetRect::new(0, 0, 100, 100);
+    }
+    assert_eq!(ProposeBalloons::from_value(&params.to_value()).unwrap_err().code(), "report.limit_exceeded");
 }
 
 /// Refusals by the form of the parameters.

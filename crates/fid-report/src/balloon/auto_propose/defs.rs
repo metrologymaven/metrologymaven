@@ -112,24 +112,24 @@ fn summary() -> CValue {
     let members = obj([
         ("already_ballooned", n("Callouts that have their balloons already.")),
         ("diagnostics", array(words(&[super::RASTER_NEEDS_OCR], "A code."), "What is missing on this sheet.")),
-        ("notes", array(note, "Notes on units and general tolerances. A person has to read them.")),
-        ("off_sheet", n("Callouts outside the sheet.")),
-        ("other_lines", n("Other lines of text.")),
+        ("notes", array(note, "Every line that is not a callout. A person has to read those on units and tolerances.")),
+        ("off_sheet", n("Texts outside the sheet; they have no effect.")),
         ("page_kind", words(&["vector", "mixed", "raster_only"], "What the sheet consists of.")),
-        ("repeated_candidates", n("OCR candidates that repeat a text of the PDF.")),
+        ("repeated_candidates", n("OCR candidates that lie on a text of the PDF or repeat another one.")),
         ("sheet", id("Sheet ID (UUIDv7).")),
         ("stated_unit", or_null(words(&all!(Unit), "The unit that a note on the sheet states."))),
+        ("warnings", array(pattern("^[a-z_]{1,64}$", "A code."), "What the file has that was not read.")),
     ]);
     let names = [
         "already_ballooned",
         "diagnostics",
         "notes",
         "off_sheet",
-        "other_lines",
         "page_kind",
         "repeated_candidates",
         "sheet",
         "stated_unit",
+        "warnings",
     ];
     object(&names, members)
 }

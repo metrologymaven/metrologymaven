@@ -1,9 +1,10 @@
 //! A person accepts proposals: each becomes one `report.add_char_balloon@1`, all of them or none.
 
+use super::command::{is_on, ProposeEvent};
 use super::error::ProposeError;
 use super::model::{Proposal, Proposals};
 use crate::balloon::char::{add_char_balloon, AddCharBalloon, CharBalloon, CharBalloonEnv, CharBalloonError};
-use crate::balloon::register::{BalloonRegister, Placement};
+use crate::balloon::register::{Balloon, BalloonRegister, Placement};
 use crate::balloon::sheet::SheetPoint;
 use fid_gdt::chars::cmds::GdtState;
 use fid_gdt::chars::model::charac::ExtAttribute;
@@ -39,16 +40,21 @@ pub struct Adoption {
 
 /// Runs `report.add_char_balloon@1` for each accepted proposal, in the order of their numbers and
 /// with these numbers. If one is refused, nothing has changed, and the error names it.
+///
+/// `event` is the one of the journal. The list has to be the one that it stands for.
 pub fn adopt(
     gdt: &mut GdtState,
     register: &mut BalloonRegister,
     env: &mut CharBalloonEnv<'_, '_>,
     principal: Principal,
-    proposals: &Proposals,
+    (event, proposals): (&ProposeEvent, &Proposals),
     adoption: Adoption,
 ) -> Result<Vec<CharBalloon>, ProposeError> {
     if principal != Principal::Human {
         return Err(ProposeError::HumanRequired);
+    }
+    if ProposeEvent::new(event.params.clone(), proposals)? != *event {
+        return Err(ProposeError::BadParams("the proposals are not those of the event"));
     }
     let Adoption { plan, dialect, mut accepted } = adoption;
     let dialect = match (proposals.dialect, dialect) {
@@ -67,11 +73,16 @@ pub fn adopt(
         let number = a.number;
         let proposal =
             proposals.proposals.iter().find(|p| p.number == number).ok_or(ProposeError::NotFound("proposal"))?;
+        if is_stale(register, proposals, proposal) {
+            return Err(ProposeError::Stale { number });
+        }
         let refused = |error| ProposeError::Balloon { number, error: Box::new(error) };
         let dialect = dialect.ok_or_else(|| refused(CharBalloonError::DialectMissing))?;
         let characteristic = a.characteristic.or_else(|| proposal.characteristic.clone());
         let mut characteristic = characteristic.ok_or(ProposeError::Incomplete { number })?;
-        characteristic.ext_attrs.extend(source(proposal));
+        let source = source(proposal);
+        characteristic.ext_attrs.retain(|a| source.iter().all(|s| s.name != a.name));
+        characteristic.ext_attrs.extend(source);
         let place = Placement {
             drawing_rev: proposals.drawing_rev,
             sheet: proposal.sheet,
@@ -88,6 +99,17 @@ pub fn adopt(
     *gdt = new_gdt;
     *register = new_register;
     Ok(done)
+}
+
+/// Whether the callout got a balloon after the list was made that is not from the list. Another list, made
+/// later, can have the same callout with another number.
+fn is_stale(register: &BalloonRegister, list: &Proposals, p: &Proposal) -> bool {
+    let first = list.proposals.iter().map(|p| p.number).min().unwrap_or(0);
+    let of_list =
+        |b: &Balloon| list.proposals.iter().any(|p| (p.number, p.sheet, p.anchor) == (b.number, b.sheet, b.anchor));
+    let balloons = register.list(list.drawing_rev);
+    let mut later = balloons.iter().filter(|b| b.number >= first && b.sheet == p.sheet);
+    later.any(|b| is_on(p.callout.bbox, b.anchor) && !of_list(b))
 }
 
 /// Where the characteristic comes from, as attributes that go with it into every export: the text as

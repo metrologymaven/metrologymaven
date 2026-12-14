@@ -26,6 +26,8 @@ pub enum ProposeError {
     HumanRequired,
     /// `report.proposal_incomplete`: the proposal has no ready characteristic and none was given.
     Incomplete { number: u32 },
+    /// `report.proposal_stale`: the callout got a balloon after the list was made.
+    Stale { number: u32 },
     /// The balloon command refused this proposal, with its code.
     Balloon { number: u32, error: Box<CharBalloonError> },
 }
@@ -43,6 +45,7 @@ impl ProposeError {
             ProposeError::Event(_) => "report.store_invalid",
             ProposeError::HumanRequired => "report.human_required",
             ProposeError::Incomplete { .. } => "report.proposal_incomplete",
+            ProposeError::Stale { .. } => "report.proposal_stale",
             ProposeError::Balloon { error, .. } => error.code(),
         }
     }
@@ -59,7 +62,9 @@ impl fmt::Display for ProposeError {
             ProposeError::LimitExceeded { limit, max } => write!(f, "{}: {limit}, at most {max}", self.code()),
             ProposeError::OffSheet { candidate } => write!(f, "{}: OCR candidate {candidate}", self.code()),
             ProposeError::HumanRequired => f.write_str(self.code()),
-            ProposeError::Incomplete { number } => write!(f, "{}: proposal {number}", self.code()),
+            ProposeError::Incomplete { number } | ProposeError::Stale { number } => {
+                write!(f, "{}: proposal {number}", self.code())
+            }
             ProposeError::Balloon { number, error } => write!(f, "proposal {number}: {error}"),
         }
     }

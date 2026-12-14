@@ -64,8 +64,11 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
             let mut reasons = r.reasons.clone();
             reasons.extend(line.stacked);
             reasons.extend(nearby.contains(&i).then_some(Reason::TextNearby));
+            let frame = matches!(r.requirement, Requirement::Frame(_));
+            reasons.extend((frame && line.empty_cell).then_some(Reason::UnparsedText));
+            reasons.extend((frame && line.circled_letter).then_some(Reason::AmbiguousLetter));
             let mut count = r.count.map(Ok);
-            if count.is_none() && matches!(r.requirement, Requirement::Frame(_)) {
+            if count.is_none() && frame {
                 count = count_above(line, &read, &nearby);
                 reasons.extend(match count {
                     Some(Ok(_)) => Some(Reason::CountFromAbove),
@@ -149,6 +152,11 @@ fn unit(
     reasons: &mut BTreeSet<Reason>,
 ) -> Option<(Unit, UnitSource)> {
     if let Some(u) = read.unit {
+        // `12.0 ±.001"` on a drawing in millimetres: the nominal has no unit of its own.
+        let other = given.map_or_else(|| on_sheet.iter().any(|s| *s != u), |g| g != u);
+        if read.unit_after && other && matches!(u, Unit::Mm | Unit::Inch) {
+            reasons.insert(Reason::UnitConflict);
+        }
         return Some((u, UnitSource::Callout));
     }
     match &read.requirement {

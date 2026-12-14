@@ -23,6 +23,8 @@ const MAX_LOOK_BOXES: usize = 512;
 const FAR: i64 = 1_000_000_000;
 /// Letters count as at most this high.
 const MAX_HEIGHT: i64 = 5_000;
+/// A compartment of a frame is at most this many letter heights wide.
+const MOST_CELL: i64 = 6;
 /// Height of a band of the index.
 const BAND: i64 = 500;
 /// Boxes that are longer or higher than this, as seen from the text, are not callouts.
@@ -140,6 +142,10 @@ pub struct Line<'a> {
     frame: Option<Area>,
     /// In a box of its own.
     pub boxed: bool,
+    /// For a frame, whether a compartment has nothing in it that was read.
+    pub empty_cell: bool,
+    /// For a frame, whether a letter has a circle of its own.
+    pub circled_letter: bool,
     /// Begins with a number that is no part of the dimension before it.
     own_number: bool,
     /// For a frame, the place of the line above it in the result of [`continuations`].
@@ -404,8 +410,7 @@ impl Boxes {
     }
 
     /// The smallest and the largest box around a text that are about as high as one line.
-    fn around(&self, line: &Line<'_>) -> Option<(Area, Area)> {
-        let (a, h) = (&line.area, line.height);
+    fn around(&self, a: &Area, h: i64) -> Option<(Area, Area)> {
         let band = self.bands.get(&(a.turn, a.middle().div_euclid(BAND)))?;
         let end = band.partition_point(|(u0, _)| *u0 <= a.u0 + h / 10);
         let most = (3 * h).max(a.v1 - a.v0 + 2 * h);
@@ -417,6 +422,73 @@ impl Boxes {
             .collect();
         let order = |(size, b): &&(i64, Area)| (*size, b.u0, b.v0, b.u1);
         Some((fitting.iter().min_by_key(order)?.1, fitting.iter().max_by_key(order)?.1))
+    }
+
+    /// Whether a frame has a letter with a box of its own that is lower than the one around another text. It is
+    /// the circle of a modifier: `B Ⓜ` with a drawn circle is not the datums B and M.
+    fn circled_letter(&self, line: &Line<'_>) -> bool {
+        let boxes = line.runs.iter().map(|r| {
+            let letter = r.text.untrusted_value().as_str().trim().chars().count() == 1;
+            let around = self.around(&Area::new(r.bbox, line.area.turn), line.height);
+            (letter, around.map(|(b, _)| b.v1 - b.v0))
+        });
+        let boxes: Vec<(bool, Option<i64>)> = boxes.collect();
+        let lower = |h: i64| boxes.iter().any(|(_, other)| other.is_none_or(|o| h * 10 < o * 9));
+        boxes.iter().any(|(letter, h)| *letter && h.is_some_and(lower))
+    }
+
+    /// Whether a frame has a compartment without a text: between two texts, or after the last one. Letters
+    /// that are drawn as lines or as an image are not in the text.
+    fn empty_cell(&self, line: &Line<'_>) -> bool {
+        let (a, h) = (&line.area, line.height);
+        let Some(band) = self.bands.get(&(a.turn, a.middle().div_euclid(BAND))) else { return false };
+        let end = band.partition_point(|(u0, _)| *u0 <= a.u1 + MOST_CELL * h);
+        let near = band.get(..end).unwrap_or(&[]).iter().rev().take(MAX_LOOK_BOXES);
+        let around: Vec<&Area> = near
+            .filter_map(|(_, i)| self.areas.get(*i))
+            .filter(|b| b.v0 <= a.middle() && b.v1 >= a.middle() && b.u1 >= a.u0 - h)
+            .filter(|b| (h..=3 * h).contains(&(b.v1 - b.v0)))
+            .collect();
+        // What is lower than the frame is, for example, the circle of a modifier.
+        let height = around.iter().map(|b| b.v1 - b.v0).max().unwrap_or(0);
+        let around: Vec<&Area> = around.into_iter().filter(|b| (b.v1 - b.v0) * 10 >= height * 9).collect();
+        // Boxes and the lines between them, which are boxes without a width.
+        let slack = 3 * h / 10;
+        let mut walls: Vec<i64> = around.iter().flat_map(|b| [b.u0, b.u1]).collect();
+        walls.sort_unstable();
+        walls.dedup_by(|b, a| *b - *a <= slack);
+        let mut texts: Vec<(i64, i64)> =
+            line.runs.iter().map(|r| Area::new(r.bbox, a.turn)).map(|r| (r.u0, r.u1)).collect();
+        texts.sort_unstable();
+        let mut gaps: Vec<(i64, i64)> = Vec::new();
+        let mut last = a.u0;
+        for (u0, u1) in texts {
+            if u0 > last {
+                gaps.push((last, u0));
+            }
+            last = last.max(u1);
+        }
+        let between = |from: i64, to: i64| walls.iter().filter(|w| (from - slack..=to + slack).contains(*w)).count();
+        if gaps.iter().any(|(from, to)| between(*from, *to) > 1) {
+            return true;
+        }
+        let mut after = walls.iter().filter(|w| **w >= last - slack);
+        if let (Some(w1), Some(w2)) = (after.next(), after.next()) {
+            let is = |u: i64, w: i64| (u - w).abs() <= slack;
+            let cell = around.iter().any(|b| is(b.u0, *w1) && is(b.u1, *w2));
+            let whole = around.iter().any(|b| b.u0 < last && b.u1 >= *w2 - slack);
+            let line_at = |w: i64| around.iter().any(|b| is(b.u0, w) && is(b.u1, w));
+            if w2 - w1 <= MOST_CELL * h && (cell || whole || (line_at(*w1) && line_at(*w2))) {
+                return true;
+            }
+        }
+        // A frame without the lines between its compartments: only the space shows it.
+        let whole = around.iter().find(|b| b.u0 <= a.u0 + slack && b.u1 >= a.u1 - slack);
+        whole.is_some_and(|b| {
+            let lines_inside = walls.iter().any(|w| *w > b.u0 + slack && *w < b.u1 - slack);
+            let wide = |gap: i64, tenths: i64| gap * 10 > tenths * h;
+            !lines_inside && (wide(b.u1 - last, 22) || gaps.iter().any(|(from, to)| wide(to - from, 28)))
+        })
     }
 }
 
@@ -444,6 +516,8 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
             cell: None,
             frame: None,
             boxed: false,
+            empty_cell: false,
+            circled_letter: false,
             own_number: false,
             above: None,
         }
@@ -461,12 +535,12 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
     let boxes = Boxes::new(&map.frame_boxes);
     for p in &mut parts {
         p.own_number = p.begins_with_digit() && !goes_on(&p.tokens());
-        if let Some((cell, frame)) = boxes.around(p) {
+        if let Some((cell, frame)) = boxes.around(&p.area, p.height) {
             (p.cell, p.frame, p.boxed) = (Some(cell), Some(frame), cell.fits_tightly(p.area, p.height));
         }
     }
     // Compartments of one frame may be far apart, other things may not.
-    join(parts, 5, |a, b| {
+    let mut lines = join(parts, 5, |a, b| {
         let (gap, h) = (b.area.u0 - a.area.u1, a.height.max(b.height));
         let touching = matches!((a.cell, b.cell), (Some(x), Some(y)) if (y.u0 - x.u1).abs() * 10 <= 3 * h && x.v0 < y.v1 && y.v0 < x.v1);
         let together = touching || (a.frame.is_some() && a.frame == b.frame);
@@ -477,7 +551,13 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
         let sizes = a.height * 5 >= b.height * 2 && b.height * 5 >= a.height * 2;
         let most = if together { 50 } else { 12 };
         (sizes && level(a, b, 35) && gap * 10 >= -3 * h && gap * 10 <= most * h).then_some(gap.abs())
-    })
+    });
+    for l in &mut lines {
+        if l.tokens().iter().any(|t| matches!(t.tok, Tok::Symbol(_))) {
+            (l.empty_cell, l.circled_letter) = (boxes.empty_cell(l), boxes.circled_letter(l));
+        }
+    }
+    lines
 }
 
 /// Puts a line that goes on with the hole of the line above it, such as `⌴ Ø11 ↧ 6.8` under

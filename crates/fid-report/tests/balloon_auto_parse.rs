@@ -124,6 +124,68 @@ fn the_bracket_drawing() {
     assert_eq!(got, want.map(|(t, n, c)| (t.to_string(), n, c)));
 }
 
+/// A compartment whose letter is not in the text makes the frame `low`, however the frame is drawn. The last
+/// case of each drawing is the frame with nothing missing. If only the lines between the compartments are
+/// drawn as such, the texts are too far apart to be joined, and the frame is always `low`.
+#[test]
+fn a_compartment_without_a_text_is_noticed() {
+    // Compartments of 7 mm, the second one 14 mm wide.
+    let walls = [1000, 1700, 3100, 3800, 4500, 5200];
+    let texts = ["⌖", "Ø0.05", "A", "B", "C"];
+    let cell = |i: usize| SheetRect::new(walls[i], 2000, walls[i + 1], 2700);
+    let cells: Vec<SheetRect> = (0..5).map(cell).collect();
+    let wall = |x: i64| SheetRect::new(x, 2000, x, 2700);
+    let whole = SheetRect::new(1000, 2000, 5200, 2700);
+    let with_lines: Vec<SheetRect> = [whole].into_iter().chain(walls[1..5].iter().map(|x| wall(*x))).collect();
+    let lines: Vec<SheetRect> = walls.iter().map(|x| wall(*x)).collect();
+    let with_whole: Vec<SheetRect> = cells.iter().copied().chain([whole]).collect();
+    let drawings = [("cells", cells), ("cells and frame", with_whole), ("frame and lines", with_lines)];
+    let drawings = drawings.into_iter().chain([("lines", lines), ("frame", vec![whole])]);
+    for (name, boxes) in drawings {
+        for missing in [Some(2), Some(3), Some(4), None] {
+            let shown = (0..5).filter(|i| Some(*i) != missing).map(|i| {
+                let width = 210 * i64::try_from(texts[i].chars().count()).unwrap();
+                let x = (walls[i] + walls[i + 1] - width) / 2;
+                run(i + 1, texts[i], SheetRect::new(x, 2175, x + width, 2525), 350, 0)
+            });
+            let got = parse_sheet(&sheet(shown.collect(), boxes.clone()), Some(Unit::Mm)).unwrap();
+            let frame = got.callouts.iter().find(|c| matches!(c.requirement, Requirement::Frame(_))).unwrap();
+            let is_low = frame.confidence == Confidence::Low;
+            assert_eq!(is_low, missing.is_some() || name == "lines", "{name}, {missing:?}: {frame:?}");
+        }
+    }
+}
+
+/// A letter in a circle that is drawn is a modifier, and the text does not say so. Such a frame is never read
+/// as one with another datum.
+#[test]
+fn a_letter_in_a_drawn_circle_is_not_a_datum() {
+    let walls = [1000, 1700, 3600, 4300, 5000, 5700];
+    let cell = |i: usize| SheetRect::new(walls[i], 2000, walls[i + 1], 2700);
+    let cells: Vec<SheetRect> = (0..5).map(cell).collect();
+    let mut with_lines: Vec<SheetRect> = walls.iter().map(|x| SheetRect::new(*x, 2000, *x, 2700)).collect();
+    with_lines.push(SheetRect::new(1000, 2000, 5700, 2700));
+    let letters = [("M", 2950), ("F", 2950), ("M", 4750), ("L", 5450), ("", 0)];
+    // Without a frame the datums are too far off to belong to it, so only the first two are in question.
+    for (name, frame, n) in [("cells", cells, 5), ("frame and lines", with_lines, 5), ("no frame", Vec::new(), 2)] {
+        for (letter, x) in letters.into_iter().take(n) {
+            let width = |t: &str| 210 * i64::try_from(t.chars().count()).unwrap();
+            let mut texts = vec![("⌖", 1245), ("Ø0.05", 1750), ("A", 3700), ("B", 4400), ("C", 5200)];
+            let mut boxes = frame.clone();
+            if !letter.is_empty() {
+                texts.push((letter, x));
+                boxes.push(SheetRect::new(x - 60, 2140, x + 270, 2560));
+            }
+            let runs = texts.iter().enumerate();
+            let runs = runs.map(|(i, (t, x))| run(i + 1, t, SheetRect::new(*x, 2175, x + width(t), 2525), 350, 0));
+            let got = parse_sheet(&sheet(runs.collect(), boxes), Some(Unit::Mm)).unwrap();
+            let frame = got.callouts.iter().find(|c| matches!(c.requirement, Requirement::Frame(_))).unwrap();
+            let is_low = frame.confidence == Confidence::Low;
+            assert_eq!(is_low, !letter.is_empty(), "{name}, {letter} at {x}: {frame:?}");
+        }
+    }
+}
+
 /// The texts of every case, each once.
 fn texts() -> Vec<String> {
     let corpus = corpus();

@@ -6,6 +6,7 @@ Generates:
 - vector_bracket.truth.json (AC-1: ground-truth integer 0.01 mm SheetRect bounds for all 15 callouts)
 - scanned_only.pdf          (AC-2: A4 PDF containing a raster Image XObject and zero vector text runs)
 - two_sheets.pdf            (RPT.BALLOON.AUTO.PROPOSE: two sheets, and a text beyond the edge)
+- split_callouts.pdf        (RPT.BALLOON.AUTO.PROPOSE: a frame and a dimension in which each part is a text of its own)
 - ocr_candidates_5.json     (RPT.BALLOON.AUTO.PROPOSE: texts read from scanned_only.pdf)
 
 Usage:
@@ -243,11 +244,24 @@ def make_scanned_only() -> bytes:
 
 
 def make_two_sheets() -> bytes:
-    """Two sheets of 210 x 148 mm without compression; the second text of the first one is beyond its edge."""
-    sheets = [
-        [(40.0, 50.0, "10.0 \u00b10.1"), (230.0, 50.0, "11.0 \u00b10.1"), (40.0, 100.0, "12.0 \u00b10.1")],
-        [(40.0, 50.0, "20.0 \u00b10.2")],
-    ]
+    """Two sheets; the second text of the first one is beyond its edge."""
+    first = [(40.0, 50.0, "10.0 \u00b10.1"), (230.0, 50.0, "11.0 \u00b10.1"), (40.0, 100.0, "12.0 \u00b10.1")]
+    return make_sheets([(first, []), ([(40.0, 50.0, "20.0 \u00b10.2")], [])])
+
+
+def make_split_callouts() -> bytes:
+    """A frame with a drawn box and a text for each compartment, a dimension in four texts, one in a single text, and one with stacked deviations."""
+    walls = [40.0, 47.0, 61.0, 68.0, 75.0, 82.0]
+    cells = [(a, 46.5, b, 53.5) for a, b in zip(walls, walls[1:])]
+    texts = [(42.0, 51.5, "\u2316"), (49.5, 51.5, "\u00d80.5"), (63.5, 51.5, "A"), (70.5, 51.5, "B"), (77.5, 51.5, "C")]
+    texts += [(40.0, 90.0, "\u00d8"), (42.6, 90.0, "12.00"), (54.0, 90.0, "\u00b1"), (57.0, 90.0, "0.05")]
+    texts += [(40.0, 120.0, "20.0 \u00b10.1")]
+    texts += [(120.0, 90.0, "30.0"), (130.5, 88.0, "+0.2"), (130.5, 92.0, "-0.1")]
+    return make_sheets([(texts, cells)])
+
+
+def make_sheets(sheets: list[tuple[list, list]]) -> bytes:
+    """Sheets of 210 x 148 mm without compression. Each has texts and boxes; all places are from its top left corner."""
     width, height, font = 210.0 * PT_PER_MM, 148.0 * PT_PER_MM, 3.5 * PT_PER_MM
     first = 5  # number of the first page object
     kids = " ".join(f"{first + 2 * i} 0 R" for i in range(len(sheets)))
@@ -257,13 +271,15 @@ def make_two_sheets() -> bytes:
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 4 0 R >>",
         pdf_stream_obj("", TO_UNICODE_CMAP, compress=False),
     ]
-    for i, texts in enumerate(sheets):
+    for i, (texts, boxes) in enumerate(sheets):
         page = f"/MediaBox [0 0 {width:.6f} {height:.6f}] /Resources << /Font << /F1 3 0 R >> >>"
         objs.append(f"<< /Type /Page /Parent 2 0 R {page} /Contents {first + 2 * i + 1} 0 R >>".encode("ascii"))
         lines = [
             f"BT /F1 {font:.4f} Tf {x * PT_PER_MM:.4f} {height - y * PT_PER_MM:.4f} Td {encode_pdf_hex_string(text)} Tj ET"
             for x, y, text in texts
         ]
+        corners = [(x0, height - y1 * PT_PER_MM, x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes]
+        lines += [f"{x * PT_PER_MM:.4f} {y:.4f} {w * PT_PER_MM:.4f} {h * PT_PER_MM:.4f} re S" for x, y, w, h in corners]
         objs.append(pdf_stream_obj("", ("\n".join(lines) + "\n").encode("ascii"), compress=False))
     return build_pdf(objs)
 
@@ -301,6 +317,7 @@ def main() -> int:
         "vector_bracket.truth.json": truth_json,
         "scanned_only.pdf": scan_pdf,
         "two_sheets.pdf": make_two_sheets(),
+        "split_callouts.pdf": make_split_callouts(),
         "ocr_candidates_5.json": make_ocr_candidates(),
     }
 

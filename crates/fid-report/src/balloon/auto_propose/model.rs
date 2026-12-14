@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 pub const MAX_PROPOSALS: usize = 2_000;
 /// Most OCR candidates of one command.
 pub const MAX_OCR_CANDIDATES: usize = 5_000;
+/// Most bytes of text in the OCR candidates of one command.
+pub const MAX_OCR_BYTES: usize = 1 << 20;
 /// The sheet has no text, only an image, and the caller gave no OCR candidates for it.
 pub const RASTER_NEEDS_OCR: &str = "report.raster_sheet_needs_ocr";
 
@@ -37,6 +39,11 @@ words!(
         KindAssumed = "kind_assumed",
         /// The callout applies to several features (`4X`). One characteristic stands for all of them.
         SeveralFeatures = "several_features",
+        /// Another text stands right next to the callout, or a part of its line could not be read. It may
+        /// say something about the requirement, such as `BOTH SIDES`.
+        TextNear = "text_near",
+        /// The callout has no unit, and nobody stated one: it is from a note on the sheet.
+        UnitFromSheet = "unit_from_sheet",
         /// Letters and digits read from an image may be wrong.
         OcrText = "ocr_text",
         /// A balloon of the register points at this callout already, for another of its requirements.
@@ -45,6 +52,10 @@ words!(
         NoFreePlace = "no_free_place",
         /// No ready characteristic: the callout has the confidence `low`.
         Unclear = "unclear",
+        /// No ready characteristic: numbers such as `.5` are usual in inches, but the unit is mm.
+        UnitDoubtful = "unit_doubtful",
+        /// No ready characteristic: OCR candidates with different texts lie on each other.
+        OcrConflict = "ocr_conflict",
         /// No ready characteristic: the tolerance is not at the callout.
         MissingLimits = "missing_limits",
         /// No ready characteristic: a basic or reference dimension has no tolerance of its own.
@@ -208,6 +219,10 @@ impl ProposeBalloons {
                 return Err(ProposeError::LimitExceeded { limit: "ocr_candidates", max: MAX_OCR_CANDIDATES });
             }
             p.ocr_candidates = v.iter().map(OcrCandidate::from_value).collect::<Result<_, _>>()?;
+            let bytes: usize = p.ocr_candidates.iter().map(|c| c.text.untrusted_value().as_str().len()).sum();
+            if bytes > MAX_OCR_BYTES {
+                return Err(ProposeError::LimitExceeded { limit: "ocr_bytes", max: MAX_OCR_BYTES });
+            }
         }
         Ok(p)
     }
@@ -253,19 +268,21 @@ impl Proposal {
 pub struct SheetSummary {
     pub sheet: SheetId,
     pub page_kind: PageKind,
-    /// Notes that state a unit or general tolerances. A person has to read them.
+    /// Every line that is not a callout. A person has to read those on units and general tolerances, and
+    /// any other may hold a requirement that the parser does not know.
     pub notes: Vec<DrawingNote>,
-    /// Number of lines that are neither a callout nor in `notes`.
-    pub other_lines: u32,
     pub stated_unit: Option<Unit>,
     /// Number of callouts that have their balloons already.
     pub already_ballooned: u32,
-    /// Number of callouts that are outside the sheet, so that nobody sees them.
+    /// Number of texts outside the sheet. Nobody sees them, so they have no effect.
     pub off_sheet: u32,
-    /// Number of OCR candidates that repeat a text of the PDF.
+    /// Number of OCR candidates that were left out, because they lie on a text of the PDF or repeat another
+    /// candidate.
     pub repeated_candidates: u32,
     /// Codes such as [`RASTER_NEEDS_OCR`].
     pub diagnostics: Vec<&'static str>,
+    /// What the file has that was not read, as `report.extract_drawing_text@1` says it.
+    pub warnings: Vec<String>,
 }
 
 impl SheetSummary {
@@ -276,11 +293,11 @@ impl SheetSummary {
             ("diagnostics", list(&self.diagnostics, |d| s(d))),
             ("notes", list(&self.notes, DrawingNote::to_value)),
             ("off_sheet", n(self.off_sheet)),
-            ("other_lines", n(self.other_lines)),
             ("page_kind", s(self.page_kind.as_str())),
             ("repeated_candidates", n(self.repeated_candidates)),
             ("sheet", s(&self.sheet.to_string())),
             ("stated_unit", opt(self.stated_unit.map(Unit::as_str))),
+            ("warnings", list(&self.warnings, |w| s(w))),
         ])
     }
 }

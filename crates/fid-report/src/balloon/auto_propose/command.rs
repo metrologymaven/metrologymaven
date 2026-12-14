@@ -8,7 +8,7 @@ use super::model::{
 };
 use super::place::Board;
 use super::PROPOSE_BALLOONS;
-use crate::balloon::auto_parse::{parse_sheet, NoteTag};
+use crate::balloon::auto_parse::{parse_sheet, Confidence, ParsedCallout, ParsedSheet, Reason};
 use crate::balloon::auto_text::{
     extract_drawing_text, DrawingTextMap, ExtractDrawingTextParams, PageKind, SheetRect, TextRun,
 };
@@ -18,7 +18,7 @@ use crate::doc::model::obj;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the command reads.
 #[derive(Clone, Copy)]
@@ -67,6 +67,41 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// Coordinates are cut to this, far outside of any sheet, so that sums and products cannot overflow.
+const FAR: i64 = 1_000_000_000;
+
+fn cut(r: SheetRect) -> SheetRect {
+    let [x0, y0, x1, y1] = [r.x0, r.y0, r.x1, r.y1].map(|c| c.clamp(-FAR, FAR));
+    SheetRect { x0, y0, x1, y1 }
+}
+
+fn middle(r: SheetRect) -> SheetPoint {
+    let r = cut(r);
+    SheetPoint::new((r.x0 + r.x1).div_euclid(2), (r.y0 + r.y1).div_euclid(2))
+}
+
+/// Whether a point is in the area of a callout.
+pub(super) fn is_on(area: SheetRect, p: SheetPoint) -> bool {
+    (area.x0..=area.x1).contains(&p.x) && (area.y0..=area.y1).contains(&p.y)
+}
+
+/// The callouts of one line: it can hold several requirements.
+struct CalloutLine {
+    area: SheetRect,
+    callouts: Vec<ParsedCallout>,
+}
+
+fn by_line(callouts: Vec<ParsedCallout>) -> Vec<CalloutLine> {
+    let mut lines: Vec<CalloutLine> = Vec::new();
+    for c in callouts {
+        match lines.last_mut() {
+            Some(l) if l.callouts.first().is_some_and(|f| f.run_ids == c.run_ids) => l.callouts.push(c),
+            _ => lines.push(CalloutLine { area: c.bbox, callouts: vec![c] }),
+        }
+    }
+    lines
+}
+
 fn propose_sheet(
     env: &ProposeEnv<'_>,
     p: &ProposeBalloons,
@@ -77,67 +112,70 @@ fn propose_sheet(
 ) -> Result<SheetSummary, ProposeError> {
     let read = ExtractDrawingTextParams { sheet, include_frame_boxes: true };
     let mut map = extract_drawing_text(env.drawings, env.blobs, &read)?;
-    let (from_ocr, repeated) = merge(&mut map, p);
-    let parsed = parse_sheet(&map, p.default_unit)?;
+    let bounds = env.drawings.bounds(sheet);
+    let all = map.runs.len();
+    if let Some((w, h)) = bounds {
+        map.runs.retain(|r| middle(r.bbox).inside(w, h));
+    }
+    let off_sheet = count(all - map.runs.len());
+    let of_pdf = parse_sheet(&map, p.default_unit)?;
+    let ocr = merge(&mut map, p);
+    let mut parsed = if ocr.added.is_empty() { of_pdf.clone() } else { parse_sheet(&map, p.default_unit)? };
+    let by_ocr = if ocr.added.is_empty() { Influence::default() } else { Influence::new(&of_pdf, &mut parsed, &ocr) };
     let mut summary = SheetSummary {
         sheet,
         page_kind: map.page_kind,
         notes: Vec::new(),
-        other_lines: 0,
         stated_unit: parsed.stated_unit,
         already_ballooned: 0,
-        off_sheet: 0,
-        repeated_candidates: repeated,
+        off_sheet,
+        repeated_candidates: ocr.left_out,
         diagnostics: Vec::new(),
+        warnings: map.warnings,
     };
-    if map.page_kind == PageKind::RasterOnly && from_ocr.is_empty() {
+    if map.page_kind == PageKind::RasterOnly && ocr.added.is_empty() {
         summary.diagnostics.push(RASTER_NEEDS_OCR);
     }
-    let lines = parsed.callouts.iter().map(|c| c.bbox).chain(parsed.notes.iter().map(|n| n.bbox));
-    let lines: Vec<SheetRect> = lines.collect();
-    for note in parsed.notes {
-        if note.tag == NoteTag::NoteOnly {
-            summary.other_lines += 1;
-        } else {
-            summary.notes.push(note);
-        }
-    }
+    let texts = parsed.callouts.iter().map(|c| c.bbox).chain(parsed.notes.iter().map(|n| n.bbox));
+    let texts: Vec<SheetRect> = texts.collect();
+    let low = parsed.callouts.iter().filter(|c| c.confidence == Confidence::Low).map(|c| c.bbox);
+    let unread: Vec<SheetRect> = parsed.notes.iter().map(|n| n.bbox).chain(low).collect();
+    summary.notes = parsed.notes;
     // A raster sheet without a stated size has no places, but then it has no candidates either.
-    let Some(bounds) = env.drawings.bounds(sheet).filter(|_| !parsed.callouts.is_empty()) else { return Ok(summary) };
-    let mut board = Board::new(bounds, &lines);
+    let Some(bounds) = bounds.filter(|_| !parsed.callouts.is_empty()) else { return Ok(summary) };
+    let mut board = Board::new(bounds, &texts);
     for b in balloons {
         board.add(b.anchor, b.label);
     }
-    let mut rest = parsed.callouts.into_iter().peekable();
-    while let Some(first) = rest.next() {
-        // One line can hold several requirements.
-        let mut line = vec![first];
-        while let Some(c) = rest.next_if(|c| line.first().is_some_and(|f| f.run_ids == c.run_ids)) {
-            line.push(c);
-        }
-        let Some(area) = line.first().map(|c| c.bbox) else { continue };
-        let middle = SheetPoint::new(area.x0 + area.width() / 2, area.y0 + area.height() / 2);
-        if !middle.inside(bounds.0, bounds.1) {
-            summary.off_sheet += count(line.len());
+    let lines = by_line(parsed.callouts);
+    let done = already_there(&lines, balloons);
+    for (line, done) in lines.into_iter().zip(done) {
+        if done {
+            summary.already_ballooned += count(line.callouts.len());
             continue;
         }
-        let on = |q: SheetPoint| (area.x0..=area.x1).contains(&q.x) && (area.y0..=area.y1).contains(&q.y);
-        let there = balloons.iter().filter(|b| on(b.anchor)).count();
-        if there >= line.len() {
-            summary.already_ballooned += count(line.len());
-            continue;
-        }
-        for callout in line {
+        let area = line.area;
+        let there = balloons.iter().any(|b| is_on(area, b.anchor));
+        let near = unread.iter().any(|t| *t != area && is_near(area, *t))
+            || line.callouts.iter().any(|c| c.reasons.contains(&Reason::UnparsedText));
+        for callout in line.callouts {
             if proposals.len() >= MAX_PROPOSALS {
                 return Err(ProposeError::LimitExceeded { limit: "proposals", max: MAX_PROPOSALS });
             }
-            let ocr = callout.run_ids.iter().any(|id| from_ocr.contains(id));
+            let from_ocr = by_ocr.changed.contains(&callout.run_ids);
             let place = board.place(area);
-            let (characteristic, mut remarks) = characteristic(&callout, p.dialect);
-            remarks.extend(ocr.then_some(Remark::OcrText));
-            remarks.extend((there > 0).then_some(Remark::BalloonAtSamePlace));
+            let (mut characteristic, mut remarks) = characteristic(&callout, p.dialect);
+            let doubt = [(&by_ocr.torn, Remark::Unclear), (&by_ocr.disputed, Remark::OcrConflict)];
+            for (_, why) in doubt.into_iter().filter(|(lines, _)| lines.contains(&callout.run_ids)) {
+                characteristic = None;
+                remarks.push(why);
+            }
+            remarks.extend(near.then_some(Remark::TextNear));
+            remarks.extend(from_ocr.then_some(Remark::OcrText));
+            remarks.extend(there.then_some(Remark::BalloonAtSamePlace));
             remarks.extend((!place.free).then_some(Remark::NoFreePlace));
             remarks.sort_unstable();
+            remarks.dedup();
             *number =
                 number.checked_add(1).ok_or(ProposeError::LimitExceeded { limit: "number", max: MAX_PROPOSALS })?;
             proposals.push(Proposal {
@@ -145,8 +183,8 @@ fn propose_sheet(
                 sheet,
                 anchor: place.anchor,
                 label: place.label,
-                zone: p.zone_grid.and_then(|g| g.zone(middle, bounds)),
-                origin: if ocr { Origin::OcrCandidate } else { Origin::VectorParse },
+                zone: p.zone_grid.and_then(|g| g.zone(middle(area), bounds)),
+                origin: if from_ocr { Origin::OcrCandidate } else { Origin::VectorParse },
                 callout,
                 characteristic,
                 remarks,
@@ -156,19 +194,85 @@ fn propose_sheet(
     Ok(summary)
 }
 
-/// Adds the candidates of this sheet to its text, with the IDs that follow. A candidate that shares
-/// more than half of its area with a text of the PDF is left out: the PDF is right.
-fn merge(map: &mut DrawingTextMap, p: &ProposeBalloons) -> (BTreeSet<u32>, u32) {
-    let vector = map.runs.len();
+/// Which lines have their balloons already. A balloon can be on two lines that touch each other. Such lines
+/// are done together: as long as balloons are missing, each that has not enough of its own is open.
+fn already_there(lines: &[CalloutLine], balloons: &[&Balloon]) -> Vec<bool> {
+    let mut own = vec![0_usize; lines.len()];
+    // For each balloon on several lines, these lines. Then the lines that hang together, with the number of
+    // balloons that they share.
+    let mut groups: Vec<(BTreeSet<usize>, usize)> = Vec::new();
+    for b in balloons {
+        let on = lines.iter().enumerate().filter(|(_, l)| is_on(l.area, b.anchor)).map(|(i, _)| i);
+        let mut on: BTreeSet<usize> = on.collect();
+        if let (1, Some(n)) = (on.len(), on.first().and_then(|i| own.get_mut(*i))) {
+            *n += 1;
+        } else if !on.is_empty() {
+            let mut shared = 1;
+            groups.retain(|(lines, n)| {
+                let apart = lines.is_disjoint(&on);
+                if !apart {
+                    on.extend(lines);
+                    shared += n;
+                }
+                apart
+            });
+            groups.push((on, shared));
+        }
+    }
+    let needed = |i: usize| lines.get(i).map_or(0, |l| l.callouts.len());
+    let has = |i: usize| own.get(i).copied().unwrap_or(0);
+    let mut done: Vec<bool> = (0..lines.len()).map(|i| has(i) >= needed(i)).collect();
+    for (group, shared) in groups {
+        let missing: usize = group.iter().map(|i| needed(*i).saturating_sub(has(*i))).sum();
+        if missing <= shared {
+            for i in group {
+                if let Some(d) = done.get_mut(i) {
+                    *d = true;
+                }
+            }
+        }
+    }
+    done
+}
+
+/// Whether a text is so close to a callout that it may belong to it: one letter height away, or four along
+/// the text.
+fn is_near(callout: SheetRect, text: SheetRect) -> bool {
+    let (a, b) = (cut(callout), cut(text));
+    let h = a.width().min(a.height());
+    let (dx, dy) = if a.width() >= a.height() { (4 * h, h) } else { (h, 4 * h) };
+    a.x0 - dx < b.x1 && b.x0 < a.x1 + dx && a.y0 - dy < b.y1 && b.y0 < a.y1 + dy
+}
+
+/// What was done with the OCR candidates of a sheet.
+#[derive(Default)]
+struct Merged {
+    /// The IDs that they got.
+    added: BTreeSet<u32>,
+    /// The ones of those that lie on another one with a different text.
+    disputed: BTreeSet<u32>,
+    left_out: u32,
+}
+
+/// Adds the candidates of this sheet to its text, with the IDs that follow. A candidate that lies on a text
+/// of the PDF is left out: the PDF is right, and a part of a callout must not take the place of another.
+fn merge(map: &mut DrawingTextMap, p: &ProposeBalloons) -> Merged {
+    let of_pdf = map.runs.len();
     let mut id = map.runs.iter().map(|r| r.id).max().unwrap_or(0);
-    let (mut added, mut repeated) = (BTreeSet::new(), 0);
+    let mut out = Merged::default();
     for c in p.ocr_candidates.iter().filter(|c| c.sheet == map.sheet) {
-        if map.runs.iter().take(vector).any(|r| mostly_the_same(r.bbox, c.bbox)) {
-            repeated += 1;
+        let (pdf, others) = map.runs.split_at(of_pdf);
+        let same = |r: &TextRun| r.text == c.text && lie_on_each_other(r.bbox, c.bbox);
+        if pdf.iter().any(|r| lie_on_each_other(r.bbox, c.bbox)) || others.iter().any(same) {
+            out.left_out += 1;
             continue;
         }
         id = id.saturating_add(1);
-        added.insert(id);
+        let on = others.iter().filter(|r| lie_on_each_other(r.bbox, c.bbox)).map(|r| r.id);
+        let on: Vec<u32> = on.collect();
+        out.disputed.extend((!on.is_empty()).then_some(id));
+        out.disputed.extend(on);
+        out.added.insert(id);
         map.runs.push(TextRun {
             id,
             text: c.text.clone(),
@@ -177,19 +281,70 @@ fn merge(map: &mut DrawingTextMap, p: &ProposeBalloons) -> (BTreeSet<u32>, u32) 
             angle_mdeg: c.angle_mdeg,
         });
     }
-    (added, repeated)
+    out
 }
 
-/// Whether the area that two rectangles share is more than half of the area that either covers.
-fn mostly_the_same(a: SheetRect, b: SheetRect) -> bool {
-    let (x0, x1) = (a.x0.max(b.x0), a.x1.min(b.x1));
-    let (y0, y1) = (a.y0.max(b.y0), a.y1.min(b.y1));
-    if x0 >= x1 || y0 >= y1 {
-        return false;
+/// Whether two rectangles share more than a quarter of the smaller one.
+fn lie_on_each_other(a: SheetRect, b: SheetRect) -> bool {
+    // A rectangle without a width or height is a point of one.
+    let [a, b] = [a, b].map(cut).map(|r| SheetRect { x1: r.x1.max(r.x0 + 1), y1: r.y1.max(r.y0 + 1), ..r });
+    let (w, h) = (a.x1.min(b.x1) - a.x0.max(b.x0), a.y1.min(b.y1) - a.y0.max(b.y0));
+    let size = |w: i64, h: i64| i128::from(w) * i128::from(h);
+    w > 0 && h > 0 && size(w, h) * 4 > size(a.width(), a.height()).min(size(b.width(), b.height()))
+}
+
+/// The lines, by their runs, that are not only from the PDF.
+#[derive(Default)]
+struct Influence {
+    /// With a candidate in them, or read in another way because of one.
+    changed: BTreeSet<Vec<u32>>,
+    /// Without a text of the PDF that belongs to the line when there are no candidates.
+    torn: BTreeSet<Vec<u32>>,
+    /// With a candidate that lies on another one.
+    disputed: BTreeSet<Vec<u32>>,
+}
+
+impl Influence {
+    /// Compares what was read with the candidates to what was read without them. A callout of the PDF keeps
+    /// the unit that it has without them, so that a note in a candidate does not change it.
+    fn new(of_pdf: &ParsedSheet, with: &mut ParsedSheet, ocr: &Merged) -> Influence {
+        let mut before: BTreeMap<&[u32], Vec<&ParsedCallout>> = BTreeMap::new();
+        let mut line_of: BTreeMap<u32, &[u32]> = BTreeMap::new();
+        for c in &of_pdf.callouts {
+            before.entry(&c.run_ids).or_default().push(c);
+        }
+        let lines = of_pdf.callouts.iter().map(|c| &c.run_ids).chain(of_pdf.notes.iter().map(|n| &n.run_ids));
+        for line in lines {
+            line_of.extend(line.iter().map(|id| (*id, line.as_slice())));
+        }
+        let but_unit = |c: &ParsedCallout| {
+            let of_unit = [Reason::MissingUnit, Reason::UnitConflict, Reason::InchStyle];
+            let reasons: Vec<Reason> = c.reasons.iter().copied().filter(|r| !of_unit.contains(r)).collect();
+            (c.requirement.clone(), c.count, reasons)
+        };
+        let mut out = Influence::default();
+        let mut place: BTreeMap<Vec<u32>, usize> = BTreeMap::new();
+        for c in &mut with.callouts {
+            let runs: BTreeSet<u32> = c.run_ids.iter().copied().collect();
+            let n = place.entry(c.run_ids.clone()).or_default();
+            let was = before.get(c.run_ids.as_slice()).and_then(|b| b.get(*n));
+            *n += 1;
+            match was {
+                Some(was) if but_unit(was) == but_unit(c) => *c = (*was).clone(),
+                _ => {
+                    out.changed.insert(c.run_ids.clone());
+                }
+            }
+            let whole = |id: &u32| line_of.get(id).is_none_or(|line| line.iter().all(|id| runs.contains(id)));
+            if !runs.iter().all(whole) {
+                out.torn.insert(c.run_ids.clone());
+            }
+            if !runs.is_disjoint(&ocr.disputed) {
+                out.disputed.insert(c.run_ids.clone());
+            }
+        }
+        out
     }
-    let size = |x0: i64, y0: i64, x1: i64, y1: i64| i128::from(x1.abs_diff(x0)) * i128::from(y1.abs_diff(y0));
-    let shared = size(x0, y0, x1, y1);
-    shared * 3 > size(a.x0, a.y0, a.x1, a.y1) + size(b.x0, b.y0, b.x1, b.y1)
 }
 
 /// The journal event: what was asked, and the SHA-256 of the result. The result itself is worked
