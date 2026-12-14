@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-qif-gen]
 built_pr: 457
-updated: 2026-11-22
+updated: 2026-12-13
 ---
 
 # IO.QIF.GEN.PARSE: XSD parser into the Schema IR
@@ -70,7 +70,7 @@ Reads the verified XSD bytes from `IO.QIF.GEN.PIN` into a raw Schema IR that nam
 
 ## Test fixtures
 
-Hand-written XSDs under `fixtures/io/qif/gen/parse/` (CC-BY-4.0); the pinned DMSC QIF 3.0 set (Boost [unverified]); `qif3-counts.json` produced by an independent counting script committed next to it.
+Hand-written XSDs under `fixtures/io/qif/gen/parse/` (CC-BY-4.0); the pinned DMSC QIF 3.0 set (Boost Software License 1.0); `qif3-counts.json` produced by an independent counting script committed next to it.
 
 ## Build prompt
 
@@ -79,7 +79,7 @@ Hand-written XSDs under `fixtures/io/qif/gen/parse/` (CC-BY-4.0); the pinned DMS
 ## Open questions
 
 - The exact construct list the DMSC set uses is to be confirmed by running AC-6 [unverified]; any construct found missing is added here, not handled ad hoc in an emitter.
-- The upstream DMSC QIF 3.0 XSDs are not yet pinned in `xsd/qif3/` (licence unverified; see `xsd/qif3/README.md`). Until they are committed, AC-6 is exercised against the synthetic 5-file QIF-style bundle `fixtures/io/qif/gen/parse/qif3_bundle/` with `count_decls.py` and `qif3-counts.json`, and `ac6_real_qif3_set_parses` is marked `#[ignore]` to mirror `IO.QIF.GEN.PIN`'s `ac5_real_qif3_set_verifies`.
+- The DMSC QIF 3.0 XSDs are pinned in `crates/fid-qif-gen/xsd/qif3/`, and AC-6 does not pass on them yet, so `ac6_real_qif3_set_parses` stays `#[ignore]`. Two gaps are known: `xs:any` (used once, at `QIFLibrary/Primitives.xsd` line 2063) is not a supported construct, and `QIFDocument.xsd` imports the W3C XML signature schema by web address for its `Signature` element, which no pinned file answers. With both worked around in a scratch copy, the whole set parses. Until they are closed, AC-6 is exercised against the synthetic 5-file QIF-style bundle `fixtures/io/qif/gen/parse/qif3_bundle/` with `count_decls.py` and `qif3-counts.json`.
 
 ## Children
 

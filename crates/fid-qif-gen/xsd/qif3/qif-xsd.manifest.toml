@@ -1,0 +1,139 @@
+manifest_version = 1
+licence_path = "LICENSE.txt"
+licence_sha256 = "sha256:ca96a1e8b41230861f3b5f6eaea492c5c7735d706f9b2dd00e9e5c03a3c50c96"
+
+[source]
+url = "https://github.com/QualityInformationFramework/qif-community"
+rev = "a750c06d0284659b8d97d465f94a6ea1b723e63f"
+
+[[file]]
+path = "QIFApplications/QIFDocument.xsd"
+bytes = 308472
+sha256 = "sha256:eb39d286eb88011c8e9552632b4a5a895a29674f1275111c80204525979f3207"
+role = "xsd"
+
+[[file]]
+path = "QIFApplications/QIFMeasurementResources.xsd"
+bytes = 323738
+sha256 = "sha256:dd90810ac9bc63a07c94c07264e64f8da2d4677aeb6b28ae0274413624c50d8c"
+role = "xsd"
+
+[[file]]
+path = "QIFApplications/QIFPlan.xsd"
+bytes = 73589
+sha256 = "sha256:c74dd143903f00fba72991fb7221b103b45fd5dd90d9100cd86a8ca70fced347"
+role = "xsd"
+
+[[file]]
+path = "QIFApplications/QIFProduct.xsd"
+bytes = 93181
+sha256 = "sha256:cfaf1440190e6d96f5d0057f6bae698fefc89fa1d2e05063cc519fe1eef18bee"
+role = "xsd"
+
+[[file]]
+path = "QIFApplications/QIFResults.xsd"
+bytes = 15741
+sha256 = "sha256:edf41446f5e13782393ee777774369049af604d2a9e956391d421481e752f8c8"
+role = "xsd"
+
+[[file]]
+path = "QIFApplications/QIFRules.xsd"
+bytes = 113616
+sha256 = "sha256:c23ac9be0c97372907b33b2c0c5343d8ea99ee5b5577f4f00a069743a49c6582"
+role = "xsd"
+
+[[file]]
+path = "QIFApplications/QIFStatistics.xsd"
+bytes = 109393
+sha256 = "sha256:b69648bde41e398432fec86ce542d6a51cdff7a5b03a518db4b057eaa6ccf537"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Auxiliary.xsd"
+bytes = 9123
+sha256 = "sha256:150a36ecb3c65a9445abce9bef3a64177676ffc06e86bdbda07ed6d20b59b174"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Characteristics.xsd"
+bytes = 629817
+sha256 = "sha256:b1ae69690beb595684ae3e0331d3f6620528149ce78301c4b9e457aad555424c"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Expressions.xsd"
+bytes = 39187
+sha256 = "sha256:80943086f5016aa0de39413cbe88ad43f339e5a2f6b1a6d4ef66b827df26b2e9"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Features.xsd"
+bytes = 867531
+sha256 = "sha256:56e3b158520c2a10ec30f95431ef2c8f575f4fccb5cd587d8eccc64419cf4f7c"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/GenericExpressions.xsd"
+bytes = 25425
+sha256 = "sha256:b7f66b79ec023acca8620a56ea5d236289711cd48392484295dfa6e82ca5b309"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Geometry.xsd"
+bytes = 131846
+sha256 = "sha256:9bd36632c905d30db98873c710c461563ae424c7b51fc9afbbdf9ccbfc842bb3"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/IntermediatesPMI.xsd"
+bytes = 209515
+sha256 = "sha256:e87a0ba98a26805740b0994e61934084459187865cf19b4da52a36a4d37d24b1"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Primitives.xsd"
+bytes = 78774
+sha256 = "sha256:86b7b41d39513e35db0450a1ad87cecc7cdf5e8e96c2a4ff7d3a5bb13f92e34c"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/PrimitivesPD.xsd"
+bytes = 11007
+sha256 = "sha256:deb51dcce67aff6132b25a0c662395f6923f9798e5db7db55a092fc31f5e6550"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/PrimitivesPMI.xsd"
+bytes = 66253
+sha256 = "sha256:fb769a42b798d7406b4cf4731d82103f8a5239fcb11742b489b8dbdd2d6c2ee7"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Statistics.xsd"
+bytes = 276650
+sha256 = "sha256:b06e945adc9014f33a237689689266dfb21017f5dd0038ea3b5009634d125689"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Topology.xsd"
+bytes = 60191
+sha256 = "sha256:14ebba816c899e499644e6700c0bcf8e3c1ee8116a8f731f0dc0bd3871473c74"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Traceability.xsd"
+bytes = 76164
+sha256 = "sha256:ec7c0131aeffdd423567fc2b0f8d5a113e7a219fbe363101c6d329731f2a0f5b"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Units.xsd"
+bytes = 56483
+sha256 = "sha256:8d803747ec896032c89b3cd1a0d9239acacd49f88f4e6d06770beb2e5054bf0f"
+role = "xsd"
+
+[[file]]
+path = "QIFLibrary/Visualization.xsd"
+bytes = 129655
+sha256 = "sha256:df1d637b95ec8ccd62afb38fda1209c6e49e34d049ff24f11c85900b7b3b6d41"
+role = "xsd"

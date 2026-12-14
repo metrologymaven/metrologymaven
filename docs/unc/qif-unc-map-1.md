@@ -4,7 +4,7 @@ Spec node: `UNC.UEC.QIF` · Algorithm ID: `unc.uec.qif_map@1.0.0` · Extension v
 
 Every `UncertaintyStatement` is carried in full as one `fx:UncertaintyStatement` element inside QIF 3.0's generic user-data extension hook (`Attributes/AttributeUserData/UserDataXML`). For UEC-1..3 statements, numeric values that QIF 3.0 can represent natively are also written into native fields for readers that ignore extensions. For UEC-0 statements, no native numeric uncertainty field is written.
 
-Clause references cite ISO 23952:2020 designators and clause numbers only; no standards text is reproduced. Native element names are `[unverified]` against the full pinned QIF 3.0 XSD until `IO.QIF.GEN.PIN` schemas are fetched in CI.
+Clause references cite ISO 23952:2020 designators and clause numbers only; no standards text is reproduced. The native element names are `[unverified]`: they have not yet been compared with the pinned QIF 3.0 XSD files in `crates/fid-qif-gen/xsd/qif3/`.
 
 | Statement field | QIF 3.0 native element | Extension element (`UserDataXML/...`) | ISO 23952:2020 reference |
 |---|---|---|---|

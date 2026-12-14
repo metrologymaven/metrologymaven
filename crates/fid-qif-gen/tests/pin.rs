@@ -285,14 +285,21 @@ fn includes_resolve_relative_to_the_referring_file_inside_the_set_only() {
     }
 }
 
-// ---------------------------------------------------------------- AC-5 (deferred)
+// ---------------------------------------------------------------- AC-5
 
 #[test]
-#[ignore = "AC-5 deferred: real DMSC QIF 3.0 XSDs not pinned yet (licence unverified); see xsd/qif3/README.md"]
 fn ac5_real_qif3_set_verifies() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let set = PinnedSet::verify(&dir).unwrap();
-    assert!(!set.is_empty());
+    let paths: Vec<&str> = set.files().map(|f| f.path()).collect();
+    assert_eq!(paths.len(), 22);
+    assert_eq!(paths.iter().filter(|p| p.starts_with("QIFApplications/")).count(), 7);
+    assert_eq!(paths.iter().filter(|p| p.starts_with("QIFLibrary/")).count(), 15);
+    assert_eq!(set.source().rev, "a750c06d0284659b8d97d465f94a6ea1b723e63f");
+    // The original files, not the copies DMSC changed for its C++ generator: those have the
+    // signature import commented out and `UserDataXML` as a plain string.
+    let document = std::str::from_utf8(set.resolve("QIFApplications/QIFDocument.xsd").unwrap().bytes()).unwrap();
+    assert!(document.contains("type=\"ds:SignatureType\""));
 }
 
 // ---------------------------------------------------------------- manifest and directory errors
