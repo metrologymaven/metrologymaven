@@ -174,25 +174,35 @@ pub fn tokens<'a>(pieces: impl IntoIterator<Item = (Gap, &'a str)>) -> Vec<Token
             from + more.iter().take_while(|(c, g)| *g == Gap::None && belongs(*c)).count()
         };
         let text = |to: usize| chars.get(i..to).unwrap_or(&[]).iter().map(|(c, _)| *c).collect::<String>();
+        // Whether the `n` characters from here on have no gap between them.
+        let joined = |n: usize| (1..n).all(|k| chars.get(i + k).is_some_and(|(_, g)| *g == Gap::None));
         let next_digit = chars.get(i + 1).is_some_and(|(c, g)| *g == Gap::None && c.is_ascii_digit());
         let (tok, next) = if c.is_ascii_digit() || (c == '.' && next_digit) {
             let to = end(i + 1, |c| c.is_ascii_digit() || matches!(c, '.' | ','));
             (number(&text(to)), to)
         } else if let Some(tok) = symbol(c) {
             match tok {
-                Tok::Plus if text(i + 3) == "+/-" && end(i + 1, |_| true) >= i + 3 => (Tok::PlusMinus, i + 3),
+                Tok::Plus if joined(3) && text(i + 3) == "+/-" => (Tok::PlusMinus, i + 3),
                 tok => (tok, i + 1),
             }
         } else if c.is_alphabetic() {
             let to = end(i + 1, |c| c.is_alphabetic() && symbol(c).is_none());
             (Tok::Word(text(to)), to)
-        } else if c == '%' && end(i + 1, |_| true) >= i + 3 {
+        } else if c == '%' && joined(3) {
             match text(i + 3).to_ascii_lowercase().as_str() {
                 "%%c" => (Tok::Diameter, i + 3),
                 "%%d" => (Tok::Degree, i + 3),
                 "%%p" => (Tok::PlusMinus, i + 3),
                 _ => (Tok::Unknown, i + 1),
             }
+        } else if c == '.' && gap == Gap::None && matches!(out.last(), Some(Token { tok: Tok::Word(_), .. })) {
+            let goes_on = chars.get(i + 1).is_some_and(|(c, g)| *g == Gap::None && !matches!(c, ')' | ']'));
+            if !goes_on {
+                // The end of an abbreviation such as `TYP.`
+                i += 1;
+                continue;
+            }
+            (Tok::Unknown, i + 1)
         } else {
             (Tok::Unknown, i + 1)
         };

@@ -7,7 +7,7 @@
 //! [`MAX_LOOK_BOXES`] boxes are looked at, so the work grows with the number of runs and not with its
 //! square.
 
-use super::grammar::close_to;
+use super::grammar::{above, close_to};
 use super::model::Reason;
 use super::token::{tokens, Gap, Number, Tok, Token};
 use crate::balloon::auto_text::{DrawingTextMap, SheetRect, TextRun};
@@ -119,6 +119,14 @@ impl<'a> Line<'a> {
     /// The texts of the runs with a space between them.
     pub fn text(&self) -> String {
         self.runs.iter().map(|r| r.text.untrusted_value().as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    fn ends_in_digit(&self) -> bool {
+        self.pieces.last().is_some_and(|(_, t)| t.trim_end().ends_with(|c: char| c.is_ascii_digit()))
+    }
+
+    fn begins_with_digit(&self) -> bool {
+        self.pieces.first().is_some_and(|(_, t)| t.trim_start().starts_with(|c: char| c.is_ascii_digit()))
     }
 
     /// The box around all runs.
@@ -271,10 +279,10 @@ fn part(line: &Line<'_>) -> Option<Part> {
 fn stack(a: &Part, b: &Part) -> Option<Reason> {
     match (a, b) {
         (Part::Deviation(x), Part::Deviation(y)) if *x || *y => Some(Reason::StackedTolerance),
-        // Two limits of one dimension are close to each other. Two numbers that are not, such as
+        // The upper limit is on top, and the two are close to each other. Two numbers that are not, such as
         // rows of a table, must not become a tolerance.
         (Part::Limit(p, x), Part::Limit(q, y)) if p == q || q.is_empty() => {
-            (x.decimal != y.decimal && close_to(x, y)).then_some(Reason::StackedLimits)
+            (close_to(x, y) && above(x, y)).then_some(Reason::StackedLimits)
         }
         _ => None,
     }
@@ -424,6 +432,10 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
         let (gap, h) = (b.area.u0 - a.area.u1, a.height.max(b.height));
         let touching = matches!((a.cell, b.cell), (Some(x), Some(y)) if (y.u0 - x.u1).abs() * 10 <= 3 * h && x.v0 < y.v1 && y.v0 < x.v1);
         let together = touching || (a.frame.is_some() && a.frame == b.frame);
+        // `12.5` and `30.0` are two dimensions, also if there is little space between them.
+        if !together && a.ends_in_digit() && b.begins_with_digit() {
+            return None;
+        }
         let sizes = a.height * 5 >= b.height * 2 && b.height * 5 >= a.height * 2;
         let most = if together { 50 } else { 12 };
         (sizes && level(a, b, 35) && gap * 10 >= -3 * h && gap * 10 <= most * h).then_some(gap.abs())
@@ -517,22 +529,37 @@ pub struct Near {
     pub touching: bool,
 }
 
-/// The lines that stand right above, below or beside each other.
+/// The lines that stand right above, below or beside each other. A slanted text is compared with
+/// every other one by the boxes around them on the sheet.
 pub fn neighbours(lines: &[Line<'_>]) -> Vec<Near> {
-    let index = Index::new(lines.iter().map(|l| &l.area).enumerate());
     let mut out = Vec::new();
-    for (i, a) in lines.iter().enumerate() {
+    let heights: Vec<i64> = lines.iter().map(|l| l.height).collect();
+    let areas: Vec<Area> = lines.iter().map(|l| l.area).collect();
+    pairs(&areas, &heights, |_, _| true, &mut out);
+    let slanted = |i: usize| areas.get(i).is_some_and(|a| a.turn >= 4);
+    if (0..lines.len()).any(slanted) {
+        let on_sheet: Vec<Area> = lines.iter().map(|l| Area::new(l.bbox(), 0)).collect();
+        pairs(&on_sheet, &heights, |i, j| slanted(i) || slanted(j), &mut out);
+    }
+    out
+}
+
+fn pairs(areas: &[Area], heights: &[i64], wanted: impl Fn(usize, usize) -> bool, out: &mut Vec<Near>) {
+    let index = Index::new(areas.iter().enumerate());
+    for (i, (a, height)) in areas.iter().zip(heights).enumerate() {
         // Of two such lines one begins within the length of the other.
-        let (h, u) = (a.height, (a.area.u0, a.area.u1 + 2 * a.height));
-        for j in index.find(a.area.turn, (a.area.v0 - 2 * h, a.area.v1 + 2 * h), u) {
-            let Some(b) = lines.get(j).filter(|b| (b.area.u0, j) > (a.area.u0, i)) else { continue };
-            let h = h.max(b.height);
-            let beside = b.area.u0 - a.area.u1;
-            let between = a.area.v0.max(b.area.v0) - a.area.v1.min(b.area.v1);
-            if (beside < 0 && between <= h) || (between < 0 && beside <= 2 * h) {
+        let u = (a.u0, a.u1 + 2 * height);
+        for j in index.find(a.turn, (a.v0 - 2 * height, a.v1 + 2 * height), u) {
+            let (Some(b), Some(other)) = (areas.get(j), heights.get(j)) else { continue };
+            if (b.u0, j) <= (a.u0, i) || !wanted(i, j) {
+                continue;
+            }
+            let h = height.max(other);
+            let beside = b.u0 - a.u1;
+            let between = a.v0.max(b.v0) - a.v1.min(b.v1);
+            if (beside < 0 && between <= *h) || (between < 0 && beside <= 2 * h) {
                 out.push(Near { lines: (i, j), touching: between * 10 <= 6 * h });
             }
         }
     }
-    out
 }

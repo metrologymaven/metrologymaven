@@ -320,6 +320,19 @@ fn a_neighbour_among_many_texts() {
     assert!(dimension(&many(0)) && dimension(&many(100)));
 }
 
+/// The tokens of a text are found in one pass over it.
+#[test]
+fn a_text_of_percent_signs_takes_no_time() {
+    let runs = (1..=20).map(|i| {
+        let at = 1000 * i as i64;
+        run(i, &"%".repeat(4096), SheetRect::new(0, at, 9000, at + 350), 350, 0)
+    });
+    let start = std::time::Instant::now();
+    let got = parse_sheet(&sheet(runs.collect(), Vec::new()), Some(Unit::Mm)).unwrap();
+    assert_eq!(got.notes.len(), 20);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
 /// The largest sheet that the text extraction gives is read in a time that does not grow with the
 /// square of the runs, also when everything lies in one place or in one column.
 #[test]

@@ -154,6 +154,8 @@ words!(
         AmbiguousTolerance = "ambiguous_tolerance",
         /// A letter may be a modifier or a datum.
         AmbiguousLetter = "ambiguous_letter",
+        /// `⌒ 25.4` without a frame: a line profile or the length of an arc.
+        AmbiguousSymbol = "ambiguous_symbol",
         /// The unit is not stated anywhere.
         MissingUnit = "missing_unit",
         /// The sheet states another unit than the caller, or two units.
@@ -195,6 +197,7 @@ impl Reason {
             | Reason::AmbiguousCount
             | Reason::AmbiguousTolerance
             | Reason::AmbiguousLetter
+            | Reason::AmbiguousSymbol
             | Reason::MissingUnit
             | Reason::UnitConflict
             | Reason::MissingValue

@@ -24,7 +24,7 @@ pub use model::{
 use super::auto_text::DrawingTextMap;
 use crate::doc::text::Untrusted;
 use crate::doc::ReportError;
-use grammar::{loose, read_line, Loose, Read};
+use grammar::{is_inch_of, loose, read_line, Loose, Read};
 use layout::{continuations, lines, neighbours, Line};
 use std::collections::BTreeSet;
 use token::{Tok, Token};
@@ -62,15 +62,19 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
             let mut reasons = r.reasons.clone();
             reasons.extend(line.stacked);
             reasons.extend(nearby.contains(&i).then_some(Reason::TextNearby));
-            let mut count = r.count;
+            let mut count = r.count.map(Ok);
             if count.is_none() && matches!(r.requirement, Requirement::Frame(_)) {
                 count = count_above(line, &read);
-                reasons.extend(count.map(|_| Reason::CountFromAbove));
+                reasons.extend(match count {
+                    Some(Ok(_)) => Some(Reason::CountFromAbove),
+                    Some(Err(Unclear)) => Some(Reason::TextNearby),
+                    None => None,
+                });
             }
             let unit = unit(r, given, stated, &units, &mut reasons);
             out.callouts.push(ParsedCallout {
                 requirement: r.requirement.clone(),
-                count: count.unwrap_or(1),
+                count: count.and_then(Result::ok).unwrap_or(1),
                 unit,
                 confidence: reasons.iter().map(|r| r.confidence()).min().unwrap_or(Confidence::High),
                 reasons: reasons.into_iter().collect(),
@@ -85,14 +89,18 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
 
 type ReadLine<'l, 'm> = (&'l Line<'m>, Vec<Token>, Vec<Read>);
 
+/// The text above a frame has no count, but something that could not be read.
+struct Unclear;
+
 /// The count of the dimension above a frame, also through the frames between them.
-fn count_above(line: &Line<'_>, read: &[ReadLine<'_, '_>]) -> Option<u32> {
+fn count_above(line: &Line<'_>, read: &[ReadLine<'_, '_>]) -> Option<Result<u32, Unclear>> {
     let mut line = line;
     for _ in 0..MAX_FRAMES {
         let (above, _, reads) = read.get(line.above?)?;
         let first = reads.first()?;
         if first.count.is_some() || !matches!(first.requirement, Requirement::Frame(_)) {
-            return first.count;
+            let unclear = reads.iter().any(|r| r.reasons.contains(&Reason::UnparsedText));
+            return first.count.map(Ok).or(unclear.then_some(Err(Unclear)));
         }
         line = above;
     }
@@ -103,6 +111,15 @@ fn count_above(line: &Line<'_>, read: &[ReadLine<'_, '_>]) -> Option<u32> {
 fn with_text_nearby(lines: &[Line<'_>], read: &[ReadLine<'_, '_>]) -> BTreeSet<usize> {
     let kinds: Vec<Option<Loose>> = read.iter().map(|(_, t, r)| loose(t, r)).collect();
     let mut out = BTreeSet::new();
+    let length = |i: usize| match &read.get(i)?.2.first()?.requirement {
+        Requirement::Dimension(d) if d.form != Form::Angle => d.nominal.as_deref().or(d.upper.as_deref()),
+        _ => None,
+    };
+    // One dimension in two units.
+    let one_length = |i: usize, j: usize| match (length(i), length(j)) {
+        (Some(a), Some(b)) => is_inch_of(a, b) || is_inch_of(b, a),
+        _ => false,
+    };
     for near in neighbours(lines) {
         let (i, j) = near.lines;
         let frame = |i: usize| {
@@ -112,9 +129,9 @@ fn with_text_nearby(lines: &[Line<'_>], read: &[ReadLine<'_, '_>]) -> BTreeSet<u
             (None, _) | (_, None) => false,
             (Some(Loose::Part), _) => true,
             (Some(Loose::Number), Some(frame)) => !frame && near.touching,
-            (Some(Loose::Box), Some(frame)) => frame,
+            (Some(Loose::Row), Some(frame)) => frame,
         };
-        if belongs(i, j) || belongs(j, i) {
+        if belongs(i, j) || belongs(j, i) || one_length(i, j) {
             out.extend([i, j]);
         }
     }
@@ -186,8 +203,12 @@ fn stated_units(tokens: &[Token]) -> Vec<Unit> {
 fn tag(tokens: &[Token]) -> NoteTag {
     let words = words(tokens);
     // `.XX ±0.01` and `ANGLES ±0.5°`.
+    let places = tokens.iter().enumerate().any(|(i, t)| {
+        let before = i.checked_sub(1).and_then(|i| tokens.get(i));
+        t.word().is_some_and(|w| w.bytes().all(|b| b == b'X')) && before.is_none_or(|t| t.tok == Tok::Unknown)
+    });
     let with_tolerance = tokens.iter().any(|t| t.tok == Tok::PlusMinus)
-        && words.iter().any(|w| w.bytes().all(|b| b == b'X') || w.starts_with("ANG") || w.starts_with("DECIMAL"));
+        && (places || words.iter().any(|w| w.starts_with("ANG") || w.starts_with("DECIMAL")));
     if with_tolerance || words.contains("TOLERANCE") || words.contains("TOLERANCES") {
         NoteTag::GeneralTolerance
     } else if !stated_units(tokens).is_empty() {

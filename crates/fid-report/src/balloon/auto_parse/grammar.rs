@@ -21,7 +21,12 @@ const DEVIATIONS: [&str; 27] = [
     "Y", "Z", "ZA", "ZB", "ZC",
 ];
 /// Words for the number of places.
-const PLACES: [&str; 4] = ["PLACES", "PLCS", "PL", "HOLES"];
+const PLACES: [&str; 6] = ["PLACES", "PLCS", "PLS", "PL", "HOLES", "OFF"];
+const TYPICAL: [&str; 2] = ["TYP", "TYPICAL"];
+const REFERENCE: [&str; 2] = ["REF", "REFERENCE"];
+const BASIC: [&str; 2] = ["BSC", "BASIC"];
+const MAXIMUM: [&str; 2] = ["MAX", "MAXIMUM"];
+const MINIMUM: [&str; 2] = ["MIN", "MINIMUM"];
 const THREAD_WORDS: [&str; 12] =
     ["UNC", "UNF", "UNEF", "UNS", "UN", "UNJC", "UNJF", "NPT", "NPTF", "BSP", "BSPP", "BSPT"];
 const TEXTURE_WORDS: [&str; 5] = ["RA", "RZ", "RQ", "RT", "RMAX"];
@@ -63,38 +68,59 @@ pub fn close_to(a: &Number, b: &Number) -> bool {
     a.decimals() == b.decimals() && x.abs_diff(y) <= x.max(y) / 10
 }
 
+/// Whether the first of two numbers is the larger one.
+pub fn above(a: &Number, b: &Number) -> bool {
+    order(&a.decimal, &b.decimal) == Some(Ordering::Greater)
+}
+
+/// Whether the first number in inches is the second in millimetres: they differ by less than one in
+/// the last digit of each, and by at most 5 %.
+pub fn is_inch_of(inch: &str, mm: &str) -> bool {
+    const SCALE: usize = 12;
+    // In units of 10^-12, with the size of the last digit.
+    let read = |s: &str| -> Option<(u128, u128)> {
+        let decimals = s.split_once('.').map_or(0, |(_, f)| f.len());
+        let last = 10_u128.pow(u32::try_from(SCALE.checked_sub(decimals)?).ok()?);
+        let digits = s.replace('.', "");
+        (digits.len() <= SCALE).then(|| digits.parse::<u128>().ok()).flatten().map(|n| (n * last, last))
+    };
+    let (Some((inch, last_inch)), Some((mm, last_mm))) = (read(inch), read(mm)) else { return false };
+    let off = (254 * inch).abs_diff(10 * mm);
+    mm > 0 && off <= 254 * last_inch + 10 * last_mm && off * 2 <= mm
+}
+
 /// Text that may belong to a callout next to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loose {
-    /// A count, a tolerance, a fit, a depth or a value in brackets.
+    /// A count, a tolerance, a fit, a depth, a value in brackets or a remark.
     Part,
     /// A number and nothing else.
     Number,
-    /// A dimension in a drawn box: may be a row of a frame that has no symbol of its own.
-    Box,
+    /// What may be a row of a frame that has no symbol of its own.
+    Row,
 }
 
-/// Whether this line may be a part of the callout next to it.
+/// Whether this line may be a part of the callout next to it. What reads as a callout of its own is
+/// none, unless it looks like a part.
 pub fn loose(tokens: &[Token], reads: &[Read]) -> Option<Loose> {
     let r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, bare_point: false };
     let alone = |n: usize| tokens.len() == n;
-    let signed = matches!(r.peek(0), Some(Tok::PlusMinus))
-        || (matches!(r.peek(0), Some(Tok::Plus | Tok::Minus)) && r.peek_number(1).is_some());
+    if reads.is_empty() {
+        return r.is_remark().then_some(Loose::Part);
+    }
     let zero = alone(1) && r.peek_number(0).is_some_and(Number::is_zero);
-    let count = (r.peek_number(0).is_some() && ((alone(2) && r.is_times(1)) || r.is_word(1, &PLACES)))
-        || (alone(4) && r.peek(0) == Some(&Tok::Open) && r.is_times(2));
-    let word = r.is_word(0, &["TYP", "REF", "BSC", "BASIC", "MAX", "MIN"]);
-    let fit = r.fit_class(0).is_some() && (alone(2) || (alone(5) && r.fit_class(3).is_some()));
-    let enclosed = matches!(r.peek(0), Some(Tok::Open | Tok::OpenBracket)) && !reads.is_empty();
+    let enclosed = matches!(r.peek(0), Some(Tok::Open | Tok::OpenBracket));
     let depth = r.peek(0) == Some(&Tok::Depth) || r.is_depth_in_words();
-    if signed || zero || count || word || fit || enclosed || depth {
+    if zero || enclosed || depth {
         return Some(Loose::Part);
     }
     let unit = matches!(r.peek(1), Some(Tok::Inch | Tok::Degree)) || r.is_word(1, &["MM", "IN"]);
     if r.peek_number(0).is_some() && (alone(1) || (alone(2) && unit)) {
         return Some(Loose::Number);
     }
-    reads.iter().any(|r| r.reasons.contains(&Reason::DrawnBox)).then_some(Loose::Box)
+    let dimension = reads.iter().any(|r| matches!(r.requirement, Requirement::Dimension(_)));
+    let boxed = reads.iter().any(|r| r.reasons.contains(&Reason::DrawnBox));
+    (dimension && (boxed || tokens.iter().any(|t| t.tok == Tok::Bar))).then_some(Loose::Row)
 }
 
 /// Reads a line. `boxed` is a line inside a drawn box.
@@ -137,7 +163,10 @@ pub fn read_line(tokens: &[Token], boxed: bool) -> Vec<Read> {
     let words_after_a_number = out.first().is_some_and(|first| {
         let bare = matches!(&first.requirement, Requirement::Dimension(d)
             if d.form == Form::Linear && d.toleranced == Toleranced::None && first.unit.is_none());
-        bare && count.is_none() && !tolerance_lost && first.reasons.contains(&Reason::UnparsedText)
+        bare && r.at < tokens.len()
+            && count.is_none()
+            && !tolerance_lost
+            && first.reasons.contains(&Reason::UnparsedText)
     });
     if words_after_a_number {
         return Vec::new();
@@ -149,6 +178,28 @@ pub fn read_line(tokens: &[Token], boxed: bool) -> Vec<Read> {
 }
 
 impl<'a> Reader<'a> {
+    /// A short text that says something about a dimension or a frame, such as `4 PLACES`, `+0.1`,
+    /// `(H7)` or `TYP`. `SECTION A-A`, `SCALE 2:1` and the letter of a datum say nothing about it.
+    fn is_remark(&self) -> bool {
+        const MOST_TOKENS: usize = 10;
+        const MOST_WORDS: usize = 2;
+        let has = |f: fn(&Tok) -> bool| self.tokens.iter().any(|t| f(&t.tok));
+        let words = self.tokens.iter().filter(|t| matches!(&t.tok, Tok::Word(w) if w.chars().count() > 1));
+        if self.tokens.len() > MOST_TOKENS || words.count() > MOST_WORDS {
+            return false;
+        }
+        let at = usize::from(matches!(self.peek(0), Some(Tok::Open | Tok::OpenBracket)));
+        if [TYPICAL, REFERENCE, BASIC, MAXIMUM, MINIMUM].iter().any(|w| self.is_word(at, w)) {
+            return true;
+        }
+        let other_word = matches!(self.peek(at), Some(Tok::Word(w)) if w.chars().count() > 1);
+        if other_word && self.fit_class(at).is_none() {
+            return false;
+        }
+        has(|t| matches!(t, Tok::Number(_) | Tok::Modifier(_)))
+            || (has(|t| *t == Tok::Unknown) && has(|t| matches!(t, Tok::Word(_))))
+    }
+
     fn token(&self, ahead: usize) -> Option<&'a Token> {
         self.tokens.get(self.at + ahead)
     }
@@ -175,6 +226,23 @@ impl<'a> Reader<'a> {
         let found = self.is_word(0, words);
         self.at += usize::from(found);
         found
+    }
+
+    /// `TYP` or `(TYP)`.
+    fn eat_remark(&mut self, words: &[&str]) -> bool {
+        if self.peek(0) == Some(&Tok::Open) && self.is_word(1, words) && self.peek(2) == Some(&Tok::Close) {
+            self.at += 3;
+            return true;
+        }
+        self.eat_word(words)
+    }
+
+    /// `4 PLACES`, `(4 PLACES)` or `(4X)`, and how many tokens it has.
+    fn places(&self) -> Option<(u32, usize)> {
+        let open = usize::from(self.peek(0) == Some(&Tok::Open));
+        let n = self.peek_number(open)?.count()?;
+        let found = self.is_word(open + 1, &PLACES) || (open == 1 && self.is_times(2));
+        (found && (open == 0 || self.peek(3) == Some(&Tok::Close))).then_some((n, 2 + 2 * open))
     }
 
     fn peek_number(&self, ahead: usize) -> Option<&'a Number> {
@@ -237,7 +305,7 @@ impl<'a> Reader<'a> {
                     self.reasons.insert(Reason::AmbiguousCount);
                     return None;
                 }
-                (true, true) if capital && next.has_point() => {
+                (true, true) if next.has_point() && (capital || self.peek(3) == Some(&Tok::PlusMinus)) => {
                     self.reasons.insert(Reason::AmbiguousCount);
                 }
                 _ => return None,
@@ -326,7 +394,8 @@ impl<'a> Reader<'a> {
             Some(Tok::OpenBracket) => Some((Tok::CloseBracket, Toleranced::Basic)),
             _ => None,
         };
-        self.at += usize::from(enclosed.is_some());
+        let enclosed_number = enclosed.is_some();
+        self.at += usize::from(enclosed_number);
         let mut form = self.form();
         let prefixed = form != Form::Linear;
         let nominal = self.number()?;
@@ -378,10 +447,13 @@ impl<'a> Reader<'a> {
                 }
             }
         }
+        let alone = !prefixed && d.form == Form::Linear && self.unit.is_none() && count.is_none();
+        let bare = alone && !nominal.has_point();
         if d.toleranced == Toleranced::None && !self.reasons.contains(&Reason::AmbiguousTolerance) {
-            let alone = !prefixed && d.form == Form::Linear && self.unit.is_none() && count.is_none();
-            let bare = alone && !nominal.has_point();
             self.reasons.insert(if bare { Reason::BareInteger } else { Reason::MissingTolerance });
+        } else if bare && (enclosed_number || self.reasons.contains(&Reason::DrawnBox)) {
+            // `[3]` may be a basic dimension or the number of a note.
+            self.reasons.insert(Reason::BareInteger);
         }
         Some(d)
     }
@@ -391,24 +463,24 @@ impl<'a> Reader<'a> {
         loop {
             if self.eat_word(&["THRU", "THROUGH"]) {
                 self.eat_word(&["ALL"]);
-            } else if self.eat_word(&["TYP"]) {
+            } else if self.eat_remark(&TYPICAL) {
                 self.reasons.insert(Reason::Typical);
-            } else if d.toleranced == Toleranced::None && self.eat_word(&["REF"]) {
+            } else if d.toleranced == Toleranced::None && self.eat_remark(&REFERENCE) {
                 d.toleranced = Toleranced::Reference;
-            } else if d.toleranced == Toleranced::None && self.eat_word(&["BSC", "BASIC"]) {
+            } else if d.toleranced == Toleranced::None && self.eat_remark(&BASIC) {
                 d.toleranced = Toleranced::Basic;
-            } else if count.is_none() && self.is_word(1, &PLACES) {
-                let Some(n) = self.peek_number(0).and_then(Number::count) else { return };
+            } else if let (None, Some((n, taken))) = (*count, self.places()) {
                 *count = Some(n);
-                self.at += 2;
-            } else if !self.dual() {
+                self.at += taken;
+            } else if !self.dual(d) {
                 return;
             }
         }
     }
 
-    /// `[0.472]` or `(0.472 in)` after a dimension.
-    fn dual(&mut self) -> bool {
+    /// `[0.472]` or `(0.472 in)` after a dimension. Which of the two values is in which unit follows
+    /// from the values; if they are not the same length, the second is not the first in another unit.
+    fn dual(&mut self, d: &Dimension) -> bool {
         let close = match self.peek(0) {
             Some(Tok::OpenBracket) => Tok::CloseBracket,
             Some(Tok::Open) => Tok::Close,
@@ -416,11 +488,22 @@ impl<'a> Reader<'a> {
         };
         let has_unit = matches!(self.peek(2), Some(Tok::Inch)) || self.is_word(2, &["MM", "IN", "INCH"]);
         let end = if has_unit { 3 } else { 2 };
-        if self.peek_number(1).is_none() || self.peek(end) != Some(&close) {
-            return false;
-        }
+        let (Some(second), true) = (self.peek_number(1), self.peek(end) == Some(&close)) else { return false };
         self.at += end + 1;
+        let first = d.nominal.as_deref().or(d.upper.as_deref()).unwrap_or_default();
+        let unit = if is_inch_of(&second.decimal, first) {
+            Unit::Mm
+        } else if is_inch_of(first, &second.decimal) {
+            Unit::Inch
+        } else {
+            self.reasons.insert(Reason::UnparsedText);
+            return true;
+        };
         self.reasons.insert(Reason::DualDimension);
+        if self.unit.is_some_and(|u| u != unit) {
+            self.reasons.insert(Reason::UnitConflict);
+        }
+        self.unit.get_or_insert(unit);
         true
     }
 
@@ -457,10 +540,10 @@ impl<'a> Reader<'a> {
         if self.fit(nominal, d) || self.limits(nominal, prefixed, d) {
             return;
         }
-        if self.is_word(0, &["MAX", "MIN"]) {
+        if self.is_word(0, &MAXIMUM) || self.is_word(0, &MINIMUM) {
             let n = d.nominal.take();
             d.toleranced = Toleranced::Limits;
-            if self.is_word(0, &["MAX"]) {
+            if self.is_word(0, &MAXIMUM) {
                 d.upper = n;
             } else {
                 d.lower = n;
@@ -573,8 +656,10 @@ impl<'a> Reader<'a> {
             if material || (letters == "m" && grade < 4) {
                 return false;
             }
-            // `25.0 R5`, `10.0 C2` and `4 M6` are more often two callouts, `25 A4` is a steel or a format.
-            if matches!(letters, "A" | "C" | "D" | "M" | "R" | "S" | "T") {
+            // `25.0 R5`, `10.0 C2` and `4 M6` are more often two callouts, `25 A4` is a steel or a format
+            // and `5 B2` may be a zone. Keys and slots have the others.
+            let capital = letters.bytes().all(|b| b.is_ascii_uppercase());
+            if grade < 5 || (capital && !matches!(letters, "H" | "J" | "JS" | "N" | "P")) {
                 self.at += 2;
                 self.reasons.insert(Reason::AmbiguousLetter);
                 return true;
@@ -717,6 +802,10 @@ impl<'a> Reader<'a> {
         let free = of_form || matches!(symbol, K::Position | K::LineProfile | K::SurfaceProfile);
         if datums.is_empty() && !free {
             self.reasons.insert(Reason::MissingDatum);
+        }
+        let open = !self.tokens.iter().any(|t| t.tok == Tok::Bar);
+        if symbol == K::LineProfile && open && datums.is_empty() {
+            self.reasons.insert(Reason::AmbiguousSymbol);
         }
         Frame { symbol, tolerance, zone, modifiers, datums }
     }

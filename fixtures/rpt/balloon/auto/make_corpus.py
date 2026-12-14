@@ -18,12 +18,12 @@ H = 350  # height of the letters, 0.01 mm
 
 MEDIUM = """stacked_limits missing_tolerance decimal_comma typical feature_symbol dual_dimension
     plain_letter_modifier inch_style count_from_above drawn_box details_in_text""".split()
-LOW = """bare_integer ambiguous_number ambiguous_count ambiguous_tolerance ambiguous_letter missing_unit
+LOW = """bare_integer ambiguous_number ambiguous_count ambiguous_tolerance ambiguous_letter ambiguous_symbol missing_unit
     unit_conflict missing_value missing_datum unexpected_datum boxed_tolerance text_nearby unparsed_text""".split()
 # The order in which reasons are listed.
 ORDER = """stacked_tolerance stacked_limits missing_tolerance decimal_comma typical feature_symbol
     dual_dimension plain_letter_modifier count_from_above drawn_box details_in_text inch_style bare_integer
-    ambiguous_number ambiguous_count ambiguous_tolerance ambiguous_letter missing_unit unit_conflict
+    ambiguous_number ambiguous_count ambiguous_tolerance ambiguous_letter ambiguous_symbol missing_unit unit_conflict
     missing_value missing_datum unexpected_datum boxed_tolerance text_nearby unparsed_text""".split()
 
 
@@ -127,6 +127,18 @@ SINGLE = {
     "Ø5.00 ±0.1 4 PLACES": [dim("diameter", "5.00", "+0.1", "-0.1", count=4)],
     "Ø5.00 ±0.1 3 PLCS": [dim("diameter", "5.00", "+0.1", "-0.1", count=3)],
     "Ø5.00 ±0.1 6 PL": [dim("diameter", "5.00", "+0.1", "-0.1", count=6)],
+    "Ø5.00 ±0.1 4 PLS": [dim("diameter", "5.00", "+0.1", "-0.1", count=4)],
+    "Ø5.00 ±0.1 4 OFF": [dim("diameter", "5.00", "+0.1", "-0.1", count=4)],
+    "Ø5.00 ±0.1 (4X)": [dim("diameter", "5.00", "+0.1", "-0.1", count=4)],
+    "Ø5.00 ±0.1 (4 PLACES)": [dim("diameter", "5.00", "+0.1", "-0.1", count=4)],
+    "25.4 (REF)": [plain("linear", "25.4", t="reference")],
+    "25.4 REF.": [plain("linear", "25.4", t="reference")],
+    # With datums it is no arc.
+    "⌒ 0.1 A B": [fcf("LineProfile", "0.1", "A B")],
+    "25.4 (REF.)": [plain("linear", "25.4", t="reference")],
+    "25.4 REFERENCE": [plain("linear", "25.4", t="reference")],
+    "R3.0 MAXIMUM": [dim("radius", None, "3.0", t="limits")],
+    "R3.0 MIN.": [dim("radius", None, None, "3.0", t="limits")],
     "Ø5.00 ±0.1 2 HOLES": [dim("diameter", "5.00", "+0.1", "-0.1", count=2)],
     "Ø6 ±0.1 TYP": [dim("diameter", "6", "+0.1", "-0.1", "typical")],
     # Radii.
@@ -153,7 +165,11 @@ SINGLE = {
     "25.00 BSC": [plain("linear", "25.00", t="basic")],
     "(10.0)": [plain("linear", "10.0", t="reference")],
     "125.00 REF": [plain("linear", "125.00", t="reference")],
-    "12.00 ±0.05 [0.472]": [dim("linear", "12.00", "+0.05", "-0.05", "dual_dimension")],
+    # The values say which of them is in inches.
+    "12.00 ±0.05 [0.472]": [dim("linear", "12.00", "+0.05", "-0.05", "dual_dimension", unit=("mm", "callout"))],
+    "1.000 [25.40]": [plain("linear", "1.000", "missing_tolerance", "dual_dimension", unit=("in", "callout"))],
+    "R0.2 (0.008)": [plain("radius", "0.2", "missing_tolerance", "dual_dimension", unit=("mm", "callout"))],
+    "12.0 [0.47]": [plain("linear", "12.0", "missing_tolerance", "dual_dimension", unit=("mm", "callout"))],
     # Holes with a second part.
     "Ø6.6 THRU ⌴ Ø11 ↧ 6.8": [
         plain("diameter", "6.6", "missing_tolerance"),
@@ -220,6 +236,24 @@ UNCLEAR = {
     "1.234-5.678": [dim("linear", None, "5.678", "1.234", "ambiguous_tolerance", t="limits")],
     # The digits alone are close: 130 and 125.
     "1.30 - 12.5": [dim("linear", None, "12.5", "1.30", "ambiguous_tolerance", t="limits")],
+    # In brackets or a box a whole number may be the number of a note or of a sheet.
+    "(3)": [plain("linear", "3", "bare_integer", t="reference")],
+    "[3]": [plain("linear", "3", "bare_integer", t="basic")],
+    # The second number is not the first one in another unit.
+    "12.00 [0.474]": [plain("linear", "12.00", "missing_tolerance", "unparsed_text")],
+    "2.0 [0]": [plain("linear", "2.0", "missing_tolerance", "unparsed_text")],
+    "30 (1)": [plain("linear", "30", "bare_integer", "unparsed_text")],
+    "12.00 mm [304.8]": [plain("linear", "12.00", "missing_tolerance", "dual_dimension", "unit_conflict", unit=("mm", "callout"))],
+    "12.5 (30.0)": [plain("linear", "12.5", "missing_tolerance", "unparsed_text")],
+    "3X 25 (75)": [plain("linear", "25", "missing_tolerance", "unparsed_text", count=3)],
+    "4x12.5 ±0.1": [dim("linear", "12.5", "+0.1", "-0.1", "ambiguous_count", count=4)],
+    "Ø10 H7 (+0.015/0)": [dim("diameter", "10", None, None, "unparsed_text", fit="H7")],
+    "5 B2": [plain("linear", "5", "bare_integer", "ambiguous_letter")],
+    "12 G4": [plain("linear", "12", "bare_integer", "ambiguous_letter")],
+    "12 F7": [plain("linear", "12", "bare_integer", "ambiguous_letter")],
+    "12 h4": [plain("linear", "12", "bare_integer", "ambiguous_letter")],
+    "0.0 [0.00]": [plain("linear", "0.0", "missing_tolerance", "unparsed_text")],
+    "⌒ 25.4": [fcf("LineProfile", "25.4", "", "ambiguous_symbol")],
     "12.00 - 12.015": [dim("linear", None, "12.015", "12.00", "ambiguous_tolerance", t="limits")],
     # A class of ISO 286, or another callout, a steel, a format?
     "25.0 R5": [plain("linear", "25.0", "missing_tolerance", "ambiguous_letter")],
@@ -263,7 +297,7 @@ UNCLEAR = {
 }
 
 NOTES = {
-    "note_only": """6061 T6|7075 T6|1.5 m2|0.25 ft3|12 IT7|12 x6|DIMENSIONS APPLY BEFORE PLATING 0.02 MM MAX|DRAWN BY: J. SMITH|DRAWN BY|CHECKED BY|SCALE 1:1|1:1|REV C|C|SHEET 1 OF 2|1 OF 2
+    "note_only": """4X ±0.1|6061 T6|7075 T6|1.5 m2|0.25 ft3|12 IT7|12 x6|DIMENSIONS APPLY BEFORE PLATING 0.02 MM MAX|DRAWN BY: J. SMITH|DRAWN BY|CHECKED BY|SCALE 1:1|1:1|REV C|C|SHEET 1 OF 2|1 OF 2
         |UNLESS OTHERWISE SPECIFIED|THIRD ANGLE PROJECTION|MATERIAL: 6061-T6 ALUMINUM|6061-T6|DO NOT SCALE DRAWING
         |DATE: 2026-11-22|2026-11-22|22/11/2026|22.11.2026|PROPRIETARY AND CONFIDENTIAL|3 REMOVE ALL BURRS|3. DEBURR
         |1.25 kg|7.85 g/cm3|A|SECTION A-A|+0.018|±0.1|Ø|4X|%%u|12.|12..5|1.2.3|-|"|(|[|12.00)|[12.00|⌴|X|(X|4X (
@@ -333,8 +367,16 @@ def beside_texts(at, small):
     near = "text_nearby"
     dia = lambda *why: dim("diameter", "6.50", "+0.10", "-0.10", *why)
     hole = ("Ø6.50 ±0.10", 5000, 5000)
+    under = """4 PLACES|TYP|MAX|(4 HOLES)|4 SURFACES|4 SLOTS|X4|(TYP)|TYP.|TYPICAL|(REF)|(H7)|(+0.1/0)|MAXIMUM|Ⓔ
+[.256±.004]|-0.05|(+0.1 / -0.2 mm)"""
+    for t in under.replace("\n", "|").split("|"):
+        name = "under_a_dimension_" + t
+        yield case(name, at(hole, (t, 5000, 5500)), [([0], [dia(near)]), ([1], "note_only")])
+    # These say nothing about the dimension.
+    for t in "A|SECTION A-A|A-A|SCALE 2:1|REV 3|SEE NOTE 5|3 REMOVE ALL BURRS|1 2 3 4 5 6 7 8 9 10 11|*".split("|"):
+        name = "not_about_the_dimension_" + t
+        yield case(name, at(hole, (t, 5000, 5500)), [([0], [dia()]), ([1], "note_only")])
     for name, t in (("places", "4 PLACES"), ("typical", "TYP"), ("max", "MAX")):
-        yield case(f"{name}_under_a_dimension", at(hole, (t, 5000, 5500)), [([0], [dia(near)]), ([1], "note_only")])
         yield case(f"{name}_farther_down", at(hole, (t, 5000, 5710)), [([0], [dia()]), ([1], "note_only")])
     yield case("count_over_a_dimension", at(("4X", 5000, 4500), hole), [([0], "note_only"), ([1], [dia(near)])])
     yield case("count_in_brackets_over_a_dimension", at(("(4X)", 5000, 4500), hole), [([0], "note_only"), ([1], [dia(near)])])
@@ -342,6 +384,29 @@ def beside_texts(at, small):
     yield case("count_over_a_frame", at(("4X", 5000, 4500), ("⌖|Ø0.2|A|B", 5000, 5000)), [([0], "note_only"), ([1], [frame])])
     two = [([0], [dim("linear", "12.00", "+0.05", "-0.05", near)]), ([1], [plain("linear", "0.472", near, t="basic")])]
     yield case("another_unit_below", at(("12.00 ±0.05", 5000, 5000), ("[0.472]", 5000, 5500)), two)
+    two = [
+        ([0], [dim("linear", "25.4", "+0.1", "-0.1", near)]),
+        ([1], [dim("linear", "1.000", "+0.004", "-0.004", near)]),
+    ]
+    yield case("another_unit_below_with_a_tolerance", at(("25.4 ±0.1", 5000, 5000), ("1.000 ±0.004", 5000, 5500)), two)
+    two[1] = ([1], [dim("linear", "1.1", "+0.004", "-0.004")])
+    two[0] = ([0], [dim("linear", "25.4", "+0.1", "-0.1")])
+    angle = [([0], [dim("angle", "25.4", "+1", "-1", unit=("deg", "callout"))]), ([1], [dim("linear", "1.000", "+0.004", "-0.004")])]
+    yield case("an_angle_is_no_length", at(("25.4° ±1°", 5000, 5000), ("1.000 ±0.004", 5000, 5500)), angle)
+    yield case("not_another_unit_below", at(("25.4 ±0.1", 5000, 5000), ("1.1 ±0.004", 5000, 5500)), two)
+    two = [([i], [plain("linear", n, "missing_tolerance", near)]) for i, n in enumerate(("45.0", "48.0"))]
+    yield case("the_smaller_number_on_top", at(("45.0", 5000, 5000), ("48.0", 5000, 5400)), two)
+    two = [([i], [plain("linear", n, "missing_tolerance", near)]) for i, n in enumerate(("12.5", "30.0"))]
+    yield case("two_numbers_side_by_side", at(("12.5", 5000, 5000), ("30.0", 6000, 5000)), two)
+    for t in ("A ↔ B", "Ⓟ 25", "0.05|A", "4X"):
+        runs = at(("⌖|Ø0.2|A|B", 5000, 5000), (t, 5000, 5500))
+        yield case("under_a_frame_" + t, runs, [([0], [frame]), ([1], "note_only")])
+    runs = at(("⌖|Ø0.2|A|B", 5000, 5000), ("Ø0.05|A", 5000, 5500))
+    row = plain("diameter", "0.05", "missing_tolerance", near, "unparsed_text")
+    yield case("under_a_frame_another_row", runs, [([0], [frame]), ([1], [row])])
+    runs = at(("Ø8.0 ±0.1 4 SLOTS", 5000, 5000), ("⌖|Ø0.2|A|B", 5000, 5900))
+    rows = [([0], [dim("diameter", "8.0", "+0.1", "-0.1", "unparsed_text")]), ([1], [frame])]
+    yield case("an_unclear_count_over_a_frame", runs, rows)
     for name, a, b, why in (("far_apart", "0.5", "0.3", ()), ("with_other_decimals", "12.5", "12.45", ()), ("over_the_tenth", "10.0", "8.9", ())):
         two = [([i], [plain("linear", n, "missing_tolerance", near)]) for i, n in enumerate((a, b))]
         yield case(f"two_numbers_{name}", at((a, 5000, 5000), (b, 5000, 5400)), two)
@@ -426,7 +491,10 @@ def layouts():
     runs = [text("12.00", 5000, 5000), text("±0.1", 6100, 5000)]
     for r in runs:
         r["turn"] = 37
-    yield case("slanted_texts_stay_alone", runs, [([0], [plain("linear", "12.00", "missing_tolerance")]), ([1], "note_only")])
+    yield case("slanted_texts_stay_alone", runs, [([0], [plain("linear", "12.00", "missing_tolerance", "text_nearby")]), ([1], "note_only")])
+    runs = [text("Ø6.50 ±0.10", 5000, 5000), text("4X", 9000, 5000)]
+    runs[0]["turn"] = 37
+    yield case("a_slanted_text_alone", runs, [([0], [dim("diameter", "6.50", "+0.10", "-0.10")]), ([1], "note_only")])
 
     runs = at(("⌖", 5000, 5000), ("Ø0.05", 5800, 5000), ("Ⓜ", 6900, 5000), ("A", 7600, 5000), ("B", 8400, 5000))
     cells = [(4850, 4850, 5500, 5500), (5500, 4850, 7350, 5500), (7350, 4850, 8050, 5500), (8050, 4850, 8800, 5500)]
