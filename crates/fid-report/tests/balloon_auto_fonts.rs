@@ -260,6 +260,8 @@ fn a_composite_font_has_codes_of_more_than_one_byte() {
     let got = one_font(font, "<0020 0010 0011 0012> Tj", &[descendant(widths_of), unicode.clone()]);
     assert_eq!(texts(&got), ["Ø012"]);
     assert_eq!(widths(&got), [270]);
+    // Word spacing is for the code 32 of one byte.
+    assert_eq!(widths(&one_font(font, "9 Tw <0010 0020 0010> Tj", &[descendant(widths_of), unicode.clone()])), [180]);
     // Without a width list every character is as wide as the font says, or one em.
     for (more, width) in [("/DW 500", 100), ("", 200)] {
         assert_eq!(widths(&one_font(font, "<0010 0011> Tj", &[descendant(more), unicode.clone()])), [width]);
@@ -283,6 +285,17 @@ fn a_composite_font_has_codes_of_more_than_one_byte() {
     let got = one_font(own, "<8150 30 31 32> Tj", &[descendant(widths_of), unicode, encoding]);
     assert_eq!(texts(&got), ["Ø012"]);
     assert_eq!(widths(&got), [270]);
+}
+
+/// Symbol has an encoding of its own, also as a subset, whose name begins with six letters.
+#[test]
+fn a_symbol_font_is_known_by_its_name() {
+    for (name, text) in [("Symbol", "α±"), ("ABCDEF+SymbolMT", "α±"), ("ABCDEF+Courier", "añ")] {
+        let encoding = if name.contains("Symbol") { "" } else { "/Encoding /WinAnsiEncoding" };
+        let code = if name.contains("Symbol") { "B1" } else { "F1" };
+        let font = format!("<< /Subtype /Type1 /BaseFont /{name} {encoding} >>");
+        assert_eq!(texts(&one_font(&font, &format!("<61 {code}> Tj"), &[])), [text], "{name}");
+    }
 }
 
 #[test]
@@ -405,6 +418,24 @@ fn what_a_form_draws_is_on_the_page() {
     assert_eq!(got.map.frame_boxes.len(), 2, "a path ends with the form");
 }
 
+/// What a form does to the graphics state, the text state and the path has no effect on the page.
+#[test]
+fn a_form_leaves_the_page_as_it_was() {
+    let font = b"<< /Subtype /Type1 /BaseFont /Courier >>".to_vec();
+    let form = stream("/Subtype /Form", b"2 0 0 2 9 9 cm BT /F 30 Tf 4 Tc 50 Tz 3 Tr 70 70 Td ET q 0 0 m 90 90 l");
+    let read = |content: &str| {
+        let got =
+            extract(&page("/Font << /F 5 0 R >> /XObject << /A 6 0 R >>", content, &[font.clone(), form.clone()]));
+        let got = got.unwrap();
+        let places: Vec<_> = got.map.runs.iter().map(|r| (r.text.clone(), r.bbox, r.angle_mdeg)).collect();
+        (places, got.map.frame_boxes.clone())
+    };
+    let content = "BT /F 10 Tf 50 100 Td (A) Tj @ 0 -20 Td (B) Tj ET @ BT 10 10 Td (C) Tj ET @ 20 20 30 10 re S";
+    let without = read(&content.replace('@', ""));
+    assert_eq!((without.0.len(), without.1.len()), (3, 1));
+    assert_eq!(read(&content.replace('@', "/A Do")), without);
+}
+
 #[test]
 fn forms_end() {
     let form = |content: &str| {
@@ -437,6 +468,9 @@ fn an_image_in_the_content_is_no_text() {
     let got = extract(&page("", content, &[])).unwrap();
     assert_eq!(texts(&got), ["A", "B"]);
     assert_eq!(got.map.page_kind, PageKind::Mixed);
+    // The data ends at EI as a word of its own.
+    let content = "BT /F 10 Tf BI /W 4 /H 4 ID \u{1} EIx (X) Tj\nEI (B) Tj ET";
+    assert_eq!(texts(&extract(&page("", content, &[])).unwrap()), ["B"]);
     let got = extract(&page("", "BI /W 4 /H 4 ID \u{1}\u{2}", &[])).unwrap();
     assert_eq!(got.map.page_kind, PageKind::RasterOnly);
 }
@@ -468,6 +502,11 @@ fn text_filters_come_before_compression() {
     };
     for filter in ["/Filter [/ASCII85Decode]", "/Filter /A85", "/Filter 5 0 R"] {
         assert_eq!(texts(&of(filter, a85.as_bytes()).unwrap()), ["12.5"], "{filter}");
+    }
+    // The last group may be of one to four bytes; the operator at the end needs all of them.
+    for spaces in 0..4 {
+        let data = ascii85(format!("{}BT /F 10 Tf (12.5) Tj", " ".repeat(spaces)).as_bytes()) + "~>";
+        assert_eq!(texts(&of("/Filter /A85", data.as_bytes()).unwrap()), ["12.5"], "{spaces}");
     }
     let hexed: String = plain.bytes().map(|b| format!("{b:02x} ")).collect();
     assert_eq!(texts(&of("/Filter /ASCIIHexDecode", (hexed + ">zz").as_bytes()).unwrap()), ["12.5"]);
