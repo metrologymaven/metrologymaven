@@ -22,6 +22,7 @@ const DEVIATIONS: [&str; 27] = [
 ];
 /// Words for the number of places.
 const PLACES: [&str; 6] = ["PLACES", "PLCS", "PLS", "PL", "HOLES", "OFF"];
+const DEEP: [&str; 3] = ["DEEP", "DP", "DEPTH"];
 const TYPICAL: [&str; 2] = ["TYP", "TYPICAL"];
 const REFERENCE: [&str; 2] = ["REF", "REFERENCE"];
 const BASIC: [&str; 2] = ["BSC", "BASIC"];
@@ -89,6 +90,13 @@ pub fn is_inch_of(inch: &str, mm: &str) -> bool {
     mm > 0 && off <= 254 * last_inch + 10 * last_mm && off * 2 <= mm
 }
 
+/// Whether a text that begins with a digit goes on with the dimension before it: `0/-0.021`,
+/// `4 PLACES`, `12 DEEP`. Any other number is a dimension of its own.
+pub fn goes_on(tokens: &[Token]) -> bool {
+    let r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, bare_point: false };
+    r.peek_number(0).is_some_and(Number::is_zero) || r.is_word(1, &PLACES) || r.is_depth_in_words()
+}
+
 /// Text that may belong to a callout next to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loose {
@@ -109,9 +117,11 @@ pub fn loose(tokens: &[Token], reads: &[Read]) -> Option<Loose> {
         return r.is_remark().then_some(Loose::Part);
     }
     let zero = alone(1) && r.peek_number(0).is_some_and(Number::is_zero);
-    let enclosed = matches!(r.peek(0), Some(Tok::Open | Tok::OpenBracket));
+    let enclosed = matches!(r.peek(0), Some(Tok::Open | Tok::OpenBracket))
+        && matches!(tokens.last().map(|t| &t.tok), Some(Tok::Close | Tok::CloseBracket));
+    let lone_symbol = alone(1) && matches!(r.peek(0), Some(Tok::Symbol(_)));
     let depth = r.peek(0) == Some(&Tok::Depth) || r.is_depth_in_words();
-    if zero || enclosed || depth {
+    if zero || enclosed || lone_symbol || depth {
         return Some(Loose::Part);
     }
     let unit = matches!(r.peek(1), Some(Tok::Inch | Tok::Degree)) || r.is_word(1, &["MM", "IN"]);
@@ -184,6 +194,12 @@ impl<'a> Reader<'a> {
         const MOST_TOKENS: usize = 10;
         const MOST_WORDS: usize = 2;
         let has = |f: fn(&Tok) -> bool| self.tokens.iter().any(|t| f(&t.tok));
+        if (0..self.tokens.len()).any(|i| self.is_word(i, &["SCALE"])) {
+            return false;
+        }
+        if self.says_a_part() {
+            return true;
+        }
         let words = self.tokens.iter().filter(|t| matches!(&t.tok, Tok::Word(w) if w.chars().count() > 1));
         if self.tokens.len() > MOST_TOKENS || words.count() > MOST_WORDS {
             return false;
@@ -196,8 +212,29 @@ impl<'a> Reader<'a> {
         if other_word && self.fit_class(at).is_none() {
             return false;
         }
-        has(|t| matches!(t, Tok::Number(_) | Tok::Modifier(_)))
-            || (has(|t| *t == Tok::Unknown) && has(|t| matches!(t, Tok::Word(_))))
+        // `2:1` is a scale.
+        let unknown = has(|t| *t == Tok::Unknown);
+        has(|t| matches!(t, Tok::Modifier(_)))
+            || if unknown { has(|t| matches!(t, Tok::Word(_))) } else { has(|t| matches!(t, Tok::Number(_))) }
+    }
+
+    /// Whether a count, a deviation, a depth or `TYP` is anywhere in the text, however long it is:
+    /// `THRU 4 PLACES`, `4 HOLES EQUALLY SPACED`, `+0.1 AFTER PLATING`.
+    fn says_a_part(&self) -> bool {
+        let number = self.tokens.iter().any(|t| matches!(t.tok, Tok::Number(_)));
+        (0..self.tokens.len()).any(|i| {
+            let apart = i == 0 || self.token(i).is_some_and(|t| t.gap != Gap::None);
+            let signed = apart
+                && matches!(self.peek(i), Some(Tok::Plus | Tok::Minus))
+                && self.token(i + 1).is_some_and(|t| t.gap == Gap::None && matches!(t.tok, Tok::Number(_)));
+            let count = self.peek_number(i).is_some() && (self.is_times(i + 1) || self.is_word(i + 1, &PLACES));
+            let about_a_number = self.is_word(i, &DEEP) || self.is_word(i, &["QTY", "EQ", "EQUALLY"]);
+            self.peek(i) == Some(&Tok::PlusMinus)
+                || signed
+                || count
+                || self.is_word(i, &TYPICAL)
+                || (number && about_a_number)
+        })
     }
 
     fn token(&self, ahead: usize) -> Option<&'a Token> {
@@ -330,7 +367,6 @@ impl<'a> Reader<'a> {
 
     /// `12 DEEP` after another dimension.
     fn is_depth_in_words(&self) -> bool {
-        const DEEP: [&str; 3] = ["DEEP", "DP", "DEPTH"];
         self.peek_number(0).is_some()
             && (self.is_word(1, &DEEP) || (self.is_word(1, &["MM", "IN"]) && self.is_word(2, &DEEP)))
     }
@@ -407,7 +443,7 @@ impl<'a> Reader<'a> {
         if form == Form::Linear && self.eat_word(&["DIA"]) {
             form = Form::Diameter;
         }
-        if form == Form::Linear && self.eat_word(&["DEEP", "DP", "DEPTH"]) {
+        if form == Form::Linear && self.eat_word(&DEEP) {
             form = Form::Depth;
         }
         let mut d = Dimension {
@@ -490,7 +526,7 @@ impl<'a> Reader<'a> {
         let end = if has_unit { 3 } else { 2 };
         let (Some(second), true) = (self.peek_number(1), self.peek(end) == Some(&close)) else { return false };
         self.at += end + 1;
-        let first = d.nominal.as_deref().or(d.upper.as_deref()).unwrap_or_default();
+        let first = d.length().unwrap_or_default();
         let unit = if is_inch_of(&second.decimal, first) {
             Unit::Mm
         } else if is_inch_of(first, &second.decimal) {
@@ -649,6 +685,7 @@ impl<'a> Reader<'a> {
         let pair = if self.peek(2) == Some(&Tok::Slash) { self.fit_class(3) } else { None };
         let hole = |l: &str| l.bytes().all(|b| b.is_ascii_uppercase());
         let pair = pair.filter(|(shaft, _)| hole(letters) && !hole(shaft));
+        let capital = hole(letters);
         let round = matches!(d.form, Form::Diameter | Form::SphericalDiameter | Form::Square);
         if !round && pair.is_none() {
             // `6061 T6` is a material, `1.5 m2` an area.
@@ -656,14 +693,22 @@ impl<'a> Reader<'a> {
             if material || (letters == "m" && grade < 4) {
                 return false;
             }
-            // `25.0 R5`, `10.0 C2` and `4 M6` are more often two callouts, `25 A4` is a steel or a format
-            // and `5 B2` may be a zone. Keys and slots have the others.
-            let capital = letters.bytes().all(|b| b.is_ascii_uppercase());
-            if grade < 5 || (capital && !matches!(letters, "H" | "J" | "JS" | "N" | "P")) {
-                self.at += 2;
-                self.reasons.insert(Reason::AmbiguousLetter);
-                return true;
-            }
+        }
+        // `25.0 R5`, `10.0 C2` and `Ø5.0 M6` are more often two callouts, `25 A4` is a steel or a format
+        // and `5 B2` may be a zone.
+        let usual = match letters {
+            _ if grade < 5 => false,
+            _ if !capital => true,
+            // Keys and slots have these.
+            "H" | "J" | "JS" | "N" | "P" => true,
+            "A" | "B" | "C" => round && grade >= 9,
+            "M" | "R" => round && grade == 7,
+            _ => round,
+        };
+        if !usual && pair.is_none() {
+            self.at += 2;
+            self.reasons.insert(Reason::AmbiguousLetter);
+            return true;
         }
         self.at += 2;
         let mut fit = format!("{letters}{grade}");

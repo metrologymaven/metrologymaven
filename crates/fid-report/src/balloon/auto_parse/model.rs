@@ -226,6 +226,13 @@ pub struct Dimension {
     pub chamfer_angle: Option<String>,
 }
 
+impl Dimension {
+    /// The value, or the limit if there is only that.
+    pub(super) fn length(&self) -> Option<&str> {
+        self.nominal.as_deref().or(self.upper.as_deref()).or(self.lower.as_deref())
+    }
+}
+
 /// One datum of a frame: its label, or labels joined with `-`, and its modifiers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Datum {

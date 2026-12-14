@@ -7,7 +7,7 @@
 //! [`MAX_LOOK_BOXES`] boxes are looked at, so the work grows with the number of runs and not with its
 //! square.
 
-use super::grammar::{above, close_to};
+use super::grammar::{above, close_to, goes_on};
 use super::model::Reason;
 use super::token::{tokens, Gap, Number, Tok, Token};
 use crate::balloon::auto_text::{DrawingTextMap, SheetRect, TextRun};
@@ -30,11 +30,14 @@ const MAX_BOX: (i64, i64) = (20_000, 3_000);
 /// A text is turned by a multiple of 90 degrees if it is this close, in 0.001 degrees.
 const ANGLE_SLACK: i32 = 1_000;
 
+/// [`Area::turn`] of a text that is not turned by a multiple of 90 degrees.
+const SLANTED: usize = 4;
+
 /// A rectangle in the directions of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Area {
-    /// Quarter turns counter-clockwise; 4 and more for a text at any other angle, which has no
-    /// neighbours.
+    /// Quarter turns counter-clockwise. [`SLANTED`] for a text at any other angle, which is not
+    /// joined with others; more than that for [`Area::along`].
     turn: usize,
     u0: i64,
     u1: i64,
@@ -52,6 +55,26 @@ impl Area {
             _ => (x0, x1, y0, y1),
         };
         Area { turn, u0, u1, v0, v1 }
+    }
+
+    /// The place of a slanted text in its own directions, from the box around it on the sheet. Texts
+    /// whose angles are about the same can be compared.
+    fn along(r: SheetRect, angle_mdeg: i32, height: i64) -> Area {
+        // Whole degrees. The limits between them are not at halves, so that 22.5 degrees is not one.
+        let degrees = (i64::from(angle_mdeg.rem_euclid(360_000)) + 130) / 1000 % 360;
+        let (sin, cos) = (sine(degrees), sine(degrees + 90));
+        let [x0, y0, x1, y1] = [r.x0, r.y0, r.x1, r.y1].map(|c| c.clamp(-FAR, FAR));
+        let (x, y) = ((x0 + x1) / 2, (y0 + y1) / 2);
+        let (u, v) = ((x * cos - y * sin) / UNIT, (x * sin + y * cos) / UNIT);
+        // The box is length * cos + height * sin wide, and the other way around high.
+        let length = if cos.abs() >= sin.abs() {
+            ((x1 - x0) * UNIT - height * sin.abs()) / cos.abs().max(1)
+        } else {
+            ((y1 - y0) * UNIT - height * cos.abs()) / sin.abs().max(1)
+        };
+        let length = length.max(height);
+        let turn = SLANTED + 1 + usize::try_from(degrees).unwrap_or(0);
+        Area { turn, u0: u - length / 2, u1: u + length / 2, v0: v - height / 2, v1: v + height / 2 }
     }
 
     fn middle(&self) -> i64 {
@@ -78,13 +101,24 @@ impl Area {
     }
 }
 
+/// 1 in the result of [`sine`].
+const UNIT: i64 = 100_000;
+
+/// The sine of whole degrees, to about 0.2 %: the formula of Bhaskara I.
+fn sine(degrees: i64) -> i64 {
+    let d = degrees.rem_euclid(360);
+    let (half, sign) = if d < 180 { (d, 1) } else { (d - 180, -1) };
+    let p = half * (180 - half);
+    sign * 4 * p * UNIT / (40_500 - p)
+}
+
 fn turn(angle_mdeg: i32) -> usize {
     let a = angle_mdeg.rem_euclid(360_000);
     let quarter = (a + 45_000) / 90_000;
     if (a - quarter * 90_000).abs() <= ANGLE_SLACK {
         usize::try_from(quarter % 4).unwrap_or(0)
     } else {
-        4
+        SLANTED
     }
 }
 
@@ -106,6 +140,8 @@ pub struct Line<'a> {
     frame: Option<Area>,
     /// In a box of its own.
     pub boxed: bool,
+    /// Begins with a number that is no part of the dimension before it.
+    own_number: bool,
     /// For a frame, the place of the line above it in the result of [`continuations`].
     pub above: Option<usize>,
 }
@@ -167,7 +203,7 @@ struct Index(BTreeMap<(usize, i64), Vec<(i64, usize)>>);
 impl Index {
     fn new<'i>(areas: impl Iterator<Item = (usize, &'i Area)>) -> Index {
         let mut bands: BTreeMap<(usize, i64), Vec<(i64, usize)>> = BTreeMap::new();
-        for (i, a) in areas.filter(|(_, a)| a.turn < 4) {
+        for (i, a) in areas.filter(|(_, a)| a.turn != SLANTED) {
             bands.entry((a.turn, a.middle().div_euclid(BAND))).or_default().push((a.u0, i));
         }
         bands.values_mut().for_each(|b| b.sort_unstable());
@@ -408,6 +444,7 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
             cell: None,
             frame: None,
             boxed: false,
+            own_number: false,
             above: None,
         }
     };
@@ -423,6 +460,7 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
     let mut parts = stacks(words);
     let boxes = Boxes::new(&map.frame_boxes);
     for p in &mut parts {
+        p.own_number = p.begins_with_digit() && !goes_on(&p.tokens());
         if let Some((cell, frame)) = boxes.around(p) {
             (p.cell, p.frame, p.boxed) = (Some(cell), Some(frame), cell.fits_tightly(p.area, p.height));
         }
@@ -433,7 +471,7 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
         let touching = matches!((a.cell, b.cell), (Some(x), Some(y)) if (y.u0 - x.u1).abs() * 10 <= 3 * h && x.v0 < y.v1 && y.v0 < x.v1);
         let together = touching || (a.frame.is_some() && a.frame == b.frame);
         // `12.5` and `30.0` are two dimensions, also if there is little space between them.
-        if !together && a.ends_in_digit() && b.begins_with_digit() {
+        if !together && a.ends_in_digit() && b.own_number {
             return None;
         }
         let sizes = a.height * 5 >= b.height * 2 && b.height * 5 >= a.height * 2;
@@ -529,37 +567,30 @@ pub struct Near {
     pub touching: bool,
 }
 
-/// The lines that stand right above, below or beside each other. A slanted text is compared with
-/// every other one by the boxes around them on the sheet.
+/// The lines that stand right above, below or beside each other, as seen from the text.
 pub fn neighbours(lines: &[Line<'_>]) -> Vec<Near> {
-    let mut out = Vec::new();
-    let heights: Vec<i64> = lines.iter().map(|l| l.height).collect();
-    let areas: Vec<Area> = lines.iter().map(|l| l.area).collect();
-    pairs(&areas, &heights, |_, _| true, &mut out);
-    let slanted = |i: usize| areas.get(i).is_some_and(|a| a.turn >= 4);
-    if (0..lines.len()).any(slanted) {
-        let on_sheet: Vec<Area> = lines.iter().map(|l| Area::new(l.bbox(), 0)).collect();
-        pairs(&on_sheet, &heights, |i, j| slanted(i) || slanted(j), &mut out);
-    }
-    out
-}
-
-fn pairs(areas: &[Area], heights: &[i64], wanted: impl Fn(usize, usize) -> bool, out: &mut Vec<Near>) {
+    let area = |l: &Line<'_>| match l.runs.first() {
+        Some(run) if l.area.turn == SLANTED => Area::along(run.bbox, run.angle_mdeg, l.height),
+        _ => l.area,
+    };
+    let areas: Vec<Area> = lines.iter().map(area).collect();
     let index = Index::new(areas.iter().enumerate());
-    for (i, (a, height)) in areas.iter().zip(heights).enumerate() {
+    let mut out = Vec::new();
+    for (i, (a, line)) in areas.iter().zip(lines).enumerate() {
         // Of two such lines one begins within the length of the other.
-        let u = (a.u0, a.u1 + 2 * height);
-        for j in index.find(a.turn, (a.v0 - 2 * height, a.v1 + 2 * height), u) {
-            let (Some(b), Some(other)) = (areas.get(j), heights.get(j)) else { continue };
-            if (b.u0, j) <= (a.u0, i) || !wanted(i, j) {
+        let (h, u) = (line.height, (a.u0, a.u1 + 2 * line.height));
+        for j in index.find(a.turn, (a.v0 - 2 * h, a.v1 + 2 * h), u) {
+            let (Some(b), Some(other)) = (areas.get(j), lines.get(j)) else { continue };
+            if (b.u0, j) <= (a.u0, i) {
                 continue;
             }
-            let h = height.max(other);
+            let h = h.max(other.height);
             let beside = b.u0 - a.u1;
             let between = a.v0.max(b.v0) - a.v1.min(b.v1);
-            if (beside < 0 && between <= *h) || (between < 0 && beside <= 2 * h) {
+            if (beside < 0 && between <= h) || (between < 0 && beside <= 2 * h) {
                 out.push(Near { lines: (i, j), touching: between * 10 <= 6 * h });
             }
         }
     }
+    out
 }

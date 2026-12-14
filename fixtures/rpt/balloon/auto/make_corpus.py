@@ -11,6 +11,7 @@ and the confidence word, which is the worst of the reasons.
 
 import json
 import sys
+from math import cos, radians, sin
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -134,6 +135,10 @@ SINGLE = {
     "25.4 (REF)": [plain("linear", "25.4", t="reference")],
     "25.4 REF.": [plain("linear", "25.4", t="reference")],
     # With datums it is no arc.
+    **{
+        f"Ø25 {w}": [dim("diameter", "25", None, None, fit=w)]
+        for w in "A11 C11 D10 E9 F7 G6 JS6 K7 M7 N9 P7 R7 S7 a11 c11 m6 r6 h5".split()
+    },
     "⌒ 0.1 A B": [fcf("LineProfile", "0.1", "A B")],
     "25.4 (REF.)": [plain("linear", "25.4", t="reference")],
     "25.4 REFERENCE": [plain("linear", "25.4", t="reference")],
@@ -253,6 +258,11 @@ UNCLEAR = {
     "12 F7": [plain("linear", "12", "bare_integer", "ambiguous_letter")],
     "12 h4": [plain("linear", "12", "bare_integer", "ambiguous_letter")],
     "0.0 [0.00]": [plain("linear", "0.0", "missing_tolerance", "unparsed_text")],
+    # A thread or a radius after a diameter, a steel or a format.
+    **{
+        f"Ø{n} {w}": [plain("diameter", n, "missing_tolerance", "ambiguous_letter")]
+        for n, w in [x.split() for x in "5.0 M6|6.8 M8|8.5 M10|20 C1|25 C2|40 R2|10.0 R5|40 R6|25 A4|25 B5|20 H4".split("|")]
+    },
     "⌒ 25.4": [fcf("LineProfile", "25.4", "", "ambiguous_symbol")],
     "12.00 - 12.015": [dim("linear", None, "12.015", "12.00", "ambiguous_tolerance", t="limits")],
     # A class of ISO 286, or another callout, a steel, a format?
@@ -318,6 +328,17 @@ def text(t, x, y, h=H, turn=0):
     return {"text": t, "box": box, "h": h, "turn": turn}
 
 
+def slanted(t, u, v, degrees, h=H):
+    """A text turned counter-clockwise by any angle: `u` along the text and `v` down from it, from a
+    place in the middle of the sheet. The box is the one around the turned text."""
+    s, c = sin(radians(degrees)), cos(radians(degrees))
+    w = width(t, h)
+    u, v = u + w / 2, v + h / 2
+    x, y = 20000 + u * c + v * s, 15000 - u * s + v * c
+    dx, dy = (w * abs(c) + h * abs(s)) / 2, (w * abs(s) + h * abs(c)) / 2
+    return {"text": t, "box": tuple(map(round, (x - dx, y - dy, x + dx, y + dy))), "h": h, "turn": degrees}
+
+
 def moved(items, dx, dy):
     """Back on the sheet."""
     for i in items:
@@ -356,7 +377,7 @@ def case(name, runs, lines, boxes=(), given="mm", stated=None):
         "given_unit": given,
         "name": name,
         "runs": [
-            {"angle_mdeg": str(runs[i]["turn"] * 1000), "bbox": rect(runs[i]["box"]), "font_h_cmm": str(runs[i]["h"]), "text": runs[i]["text"]}
+            {"angle_mdeg": str(round(runs[i]["turn"] * 1000)), "bbox": rect(runs[i]["box"]), "font_h_cmm": str(runs[i]["h"]), "text": runs[i]["text"]}
             for i in order
         ],
     }
@@ -368,12 +389,14 @@ def beside_texts(at, small):
     dia = lambda *why: dim("diameter", "6.50", "+0.10", "-0.10", *why)
     hole = ("Ø6.50 ±0.10", 5000, 5000)
     under = """4 PLACES|TYP|MAX|(4 HOLES)|4 SURFACES|4 SLOTS|X4|(TYP)|TYP.|TYPICAL|(REF)|(H7)|(+0.1/0)|MAXIMUM|Ⓔ
-[.256±.004]|-0.05|(+0.1 / -0.2 mm)"""
+[.256±.004]|-0.05|(+0.1 / -0.2 mm)
+4 HOLES EQ SP|4 PLACES EQUALLY SPACED|TYP 4 PLACES ON BOTH SIDES|+0.1 -0.2 AFTER HEAT TREATMENT|THRU 4X|THRU 4 PLACES|IN 4 PLACES
+QTY 4|TOL ±0.05|DEEP 12|ON 5 SURFACES EQUALLY SPACED|2 PLACES THIS SIDE|H7 AFTER PLATING|(TYP 4 PLACES)|TYPICAL FOR ALL HOLES ON THIS FACE"""
     for t in under.replace("\n", "|").split("|"):
         name = "under_a_dimension_" + t
         yield case(name, at(hole, (t, 5000, 5500)), [([0], [dia(near)]), ([1], "note_only")])
     # These say nothing about the dimension.
-    for t in "A|SECTION A-A|A-A|SCALE 2:1|REV 3|SEE NOTE 5|3 REMOVE ALL BURRS|1 2 3 4 5 6 7 8 9 10 11|*".split("|"):
+    for t in "A|SECTION A-A|A-A|SCALE 2:1|VIEW B SCALE 2X|2:1|REV 3|SEE NOTE 5|SEE DWG 6061-12|FINISH EQUALLY|3 REMOVE ALL BURRS|1 2 3 4 5 6 7 8 9 10 11|*".split("|"):
         name = "not_about_the_dimension_" + t
         yield case(name, at(hole, (t, 5000, 5500)), [([0], [dia()]), ([1], "note_only")])
     for name, t in (("places", "4 PLACES"), ("typical", "TYP"), ("max", "MAX")):
@@ -407,6 +430,35 @@ def beside_texts(at, small):
     runs = at(("Ø8.0 ±0.1 4 SLOTS", 5000, 5000), ("⌖|Ø0.2|A|B", 5000, 5900))
     rows = [([0], [dim("diameter", "8.0", "+0.1", "-0.1", "unparsed_text")]), ([1], [frame])]
     yield case("an_unclear_count_over_a_frame", runs, rows)
+    runs = at(("4X", 5000, 4500), ("Ø6.50 ±0.10", 5000, 5000), ("⌖|Ø0.2|A|B", 5000, 5600))
+    yield case("count_on_its_own_over_a_dimension_and_a_frame", runs, [([0], "note_only"), ([1], [dia(near)]), ([2], [frame])])
+    runs = at(("(4X) Ø6.50 ±0.10", 5000, 5000), ("⌖|Ø0.2|A|B", 5000, 5500))
+    four = fcf("Position", "0.2", "A B", "count_from_above", zone="diameter", count=4)
+    rows = [([0], [dim("diameter", "6.50", "+0.10", "-0.10", count=4)]), ([1], [four])]
+    yield case("count_in_brackets_on_the_line_over_a_frame", runs, rows)
+    arc = [([0], [fcf("LineProfile", None, "", "ambiguous_symbol", "missing_value", near)]), ([1], [dim("linear", "25.4", "+0.1", "-0.1", near)])]
+    yield case("an_arc_over_a_length", at(("⌒", 5000, 4600), ("25.4 ±0.1", 5000, 5000)), arc)
+    two = [([0], [dim("linear", None, None, "3.0", near, t="limits")]), ([1], [dim("linear", None, None, "0.118", near, t="limits")])]
+    yield case("another_unit_below_with_one_limit", at(("3.0 MIN", 5000, 5000), ("0.118 MIN", 5000, 5500)), two)
+
+    # Slanted texts are compared along their own direction, whatever the angle.
+    for degrees in (22.5, 30, 45, 60, 80, 88.7, 135, 200, 271.3, 315):
+        yield case(f"count_before_a_dimension_at_{degrees}", [slanted("4X", 0, 0, degrees), slanted("Ø6.50 ±0.10", 700, 0, degrees)], [([0], "note_only"), ([1], [dia(near)])])
+        runs = [slanted("Ø6.50 ±0.10", 0, 0, degrees), slanted("(+0.1/0)", 2310 + 350, 0, degrees), slanted("Ø6.50 ±0.10", 0, 1100, degrees)]
+        yield case(f"tolerance_after_a_dimension_at_{degrees}", runs, [([0], [dia(near)]), ([1], "note_only"), ([2], [dia()])])
+        runs = [slanted("Ø6.50 ±0.10", 0, 0, degrees), slanted("4 PLACES", 0, 500, degrees), slanted("TYP", 5000, 0, degrees)]
+        yield case(f"count_under_a_dimension_at_{degrees}", runs, [([0], [dia(near)]), ([1], "note_only"), ([2], "note_only")])
+        runs = [slanted("Ø6.50 ±0.10", 0, 0, degrees), slanted("TYP", 3200, 0, degrees)]
+        yield case(f"far_along_a_dimension_at_{degrees}", runs, [([0], [dia()]), ([1], "note_only")])
+    # One degree from a quarter turn is still read as turned by it.
+    for degrees in (1, 89, 271, 359):
+        runs = [slanted("4X", 0, 0, degrees), slanted("Ø6.50 ±0.10", 700, 0, degrees)]
+        yield case(f"count_before_a_dimension_at_{degrees}", runs, [([0, 1], [dim("diameter", "6.50", "+0.10", "-0.10", count=4)])])
+    runs = [slanted("Ø6.50 ±0.10", 0, 0, 30), slanted("4X", -700, -500, 210)]
+    yield case("slanted_texts_of_opposite_directions", runs, [([0], [dia()]), ([1], "note_only")])
+    # Far apart, though each has about the same place in its own directions.
+    runs = [slanted("Ø6.50 ±0.10", 0, 0, 30), slanted("4X", 12810, -1330, 60)]
+    yield case("slanted_texts_of_two_angles", runs, [([0], [dia()]), ([1], "note_only")])
     for name, a, b, why in (("far_apart", "0.5", "0.3", ()), ("with_other_decimals", "12.5", "12.45", ()), ("over_the_tenth", "10.0", "8.9", ())):
         two = [([i], [plain("linear", n, "missing_tolerance", near)]) for i, n in enumerate((a, b))]
         yield case(f"two_numbers_{name}", at((a, 5000, 5000), (b, 5000, 5400)), two)
@@ -451,6 +503,21 @@ def layouts():
         yield case(f"stacked_turned_{turn}", moved(runs, dx, dy), [([0, 1, 2], yes)])
     runs = [text("4X Ø8.0", 5000, 5000), text("+0.2", 6500, 4800), text("0", 6500, 5200)]
     yield case("stacked_with_count_and_zero", runs, [([0, 1, 2], [dim("diameter", "8.0", "+0.2", "0", "stacked_tolerance", count=4)])])
+    # The tolerance of a shaft begins with a 0.
+    shaft = lambda n, low, zero="0", form="diameter": dim(form, n, zero, low, "stacked_tolerance")
+    for name, a, found in (
+        ("a_diameter", "Ø20", shaft("20", "-0.021")),
+        ("a_length", "12.00", shaft("12.00", "-0.021", form="linear")),
+        ("a_whole_number", "12", shaft("12", "-0.021", form="linear")),
+    ):
+        x = 5000 + width(a, H) + 170
+        yield case(f"zero_over_a_deviation_after_{name}", [text(a, 5000, 5000), text("0", x, 4790), text("-0.021", x, 5210)], [([0, 1, 2], [found])])
+    runs = [text("Ø20", 5000, 5000), text("0.00", 5800, 4790), text("-0.10", 5800, 5210)]
+    yield case("zero_with_decimals_over_a_deviation", runs, [([0, 1, 2], [shaft("20", "-0.10", "0.00")])])
+    yield case("zero_and_a_deviation_in_one_text", at(("Ø20", 5000, 5000), ("0/-0.021", 5800, 5000)), [([0, 1], [dim("diameter", "20", "0", "-0.021")])])
+    yield case("places_after_a_dimension", at(("Ø8.5 ±0.1", 5000, 5000), ("4 PLACES", 7100, 5000)), [([0, 1], [dim("diameter", "8.5", "+0.1", "-0.1", count=4)])])
+    runs = at(("Ø8.5 ±0.1", 5000, 5000), ("20 DEEP", 7100, 5000))
+    yield case("depth_after_a_dimension", runs, [([0, 1], [dim("diameter", "8.5", "+0.1", "-0.1"), plain("depth", "20", "missing_tolerance")])])
     runs = [text("Ø12.015", 5000, 5000), text("Ø11.985", 5000, 5400)]
     limits = dim("diameter", None, "12.015", "11.985", "stacked_limits", t="limits")
     yield case("stacked_limits", runs, [([0, 1], [limits])])
@@ -488,9 +555,7 @@ def layouts():
     runs = [text("12.00", 5000, 5000), text("±0.1", 5000, 6100, turn=90)]
     runs[1]["box"] = (6100, 4800, 6450, 5640)
     yield case("other_directions_do_not_join", runs, [([0], [plain("linear", "12.00", "missing_tolerance")]), ([1], "note_only")])
-    runs = [text("12.00", 5000, 5000), text("±0.1", 6100, 5000)]
-    for r in runs:
-        r["turn"] = 37
+    runs = [slanted("12.00", 0, 0, 37), slanted("±0.1", 1100, 0, 37)]
     yield case("slanted_texts_stay_alone", runs, [([0], [plain("linear", "12.00", "missing_tolerance", "text_nearby")]), ([1], "note_only")])
     runs = [text("Ø6.50 ±0.10", 5000, 5000), text("4X", 9000, 5000)]
     runs[0]["turn"] = 37
