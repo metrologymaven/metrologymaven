@@ -4,7 +4,7 @@
 
 use super::error::RegisterError;
 use super::model::{parse_u32, parse_zone, RenumberMode, SheetPoint};
-use crate::balloon::sheet::{digest_bytes, BalloonId, DrawingRevId, SheetId};
+use crate::balloon::sheet::{digest_bytes, BalloonId, CarryEvent, DrawingRevId, SheetId, CARRY_DRAWING_BALLOON};
 use crate::doc::text::{Text, Untrusted};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::dprof::CharId;
@@ -69,6 +69,9 @@ pub enum BalloonEvent {
         balloon: BalloonId,
         result_digest: Digest,
     },
+    /// `report.carry_drawing_balloon@1`: the one event of a carry, also read by the drawing
+    /// store (`RPT.BALLOON.SHEET.CARRY`).
+    Carry(Box<CarryEvent>),
 }
 
 impl BalloonEvent {
@@ -80,11 +83,15 @@ impl BalloonEvent {
             BalloonEvent::Renumber { .. } => RENUMBER_BALLOON,
             BalloonEvent::Relink { .. } => RELINK_BALLOON,
             BalloonEvent::Remove { .. } => REMOVE_BALLOON,
+            BalloonEvent::Carry(_) => CARRY_DRAWING_BALLOON,
         }
     }
 
     /// Canonical machine form; keys sorted, integers as decimal strings.
     pub fn to_value(&self) -> CValue {
+        if let BalloonEvent::Carry(ev) = self {
+            return ev.to_value();
+        }
         let mut m = BTreeMap::new();
         let mut put = |k: &str, v: CValue| {
             m.insert(k.to_string(), v);
@@ -125,6 +132,7 @@ impl BalloonEvent {
                 put("balloon", CValue::Str(balloon.to_string()));
                 put("result_digest", CValue::Str(result_digest.to_string()));
             }
+            BalloonEvent::Carry(_) => {}
         }
         CValue::Obj(m)
     }
@@ -134,6 +142,10 @@ impl BalloonEvent {
     pub fn from_value(v: &CValue) -> Result<BalloonEvent, RegisterError> {
         let CValue::Obj(m) = v else { return Err(bad("event is not an object")) };
         let kind = req_str(m, "kind")?;
+        if kind == CARRY_DRAWING_BALLOON {
+            let ev = CarryEvent::from_value(v).map_err(|e| RegisterError::Store(e.to_string()))?;
+            return Ok(BalloonEvent::Carry(Box::new(ev)));
+        }
         let keys: &[&str] = match kind {
             ADD_BALLOON => &[
                 "anchor",

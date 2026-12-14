@@ -1,7 +1,9 @@
-//! Registry definitions for `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1`
-//! and `report.set_size_drawing_balloon@1` (`RPT.BALLOON.SHEET.IMPORT`), validated through
+//! Registry definitions for `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1`,
+//! `report.set_size_drawing_balloon@1` (`RPT.BALLOON.SHEET.IMPORT`) and
+//! `report.carry_drawing_balloon@1` (`RPT.BALLOON.SHEET.CARRY`), validated through
 //! [`CommandDef::from_value`].
 
+use super::carry::NotCarriedReason;
 use super::command::MAX_FILE_PARAM_BYTES;
 use super::model::MAX_DRAWING_TEXT_BYTES;
 use crate::doc::defs::ID_PATTERN;
@@ -171,9 +173,9 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// Returns the three command definitions of `RPT.BALLOON.SHEET.IMPORT` in order:
+/// Returns the four command definitions of `RPT.BALLOON.SHEET` in order:
 /// `report.add_drawing_balloon@1`, `report.list_drawing_balloon@1`,
-/// `report.set_size_drawing_balloon@1`.
+/// `report.set_size_drawing_balloon@1`, `report.carry_drawing_balloon@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let add = def(Spec {
         name: "report.add_drawing_balloon",
@@ -301,5 +303,60 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         reads_file: false,
     })?;
 
-    Ok(vec![add, list, set_size])
+    let pair = |from: &str, to: &str| object(&["from", "to"], obj([("from", id(from)), ("to", id(to))]));
+    let reasons: Vec<&str> = NotCarriedReason::ALL.iter().map(|r| r.as_str()).collect();
+    let carry = def(Spec {
+        name: "report.carry_drawing_balloon",
+        title: "Carry balloons forward to a new drawing revision",
+        description: "Copies the balloons of an earlier drawing revision onto a later one with the same numbers, characteristics and positions and new IDs.",
+        params: object(
+            &["from", "to"],
+            obj([
+                ("dry_run", obj([("type", text("boolean")), ("default", CValue::Bool(false))])),
+                ("from", id("Source drawing revision ID (UUIDv7).")),
+                (
+                    "sheet_map",
+                    obj([
+                        ("type", strs(&["array", "null"])),
+                        ("default", CValue::Null),
+                        ("items", pair("Source sheet ID (UUIDv7).", "Target sheet ID (UUIDv7).")),
+                    ]),
+                ),
+                ("to", id("Target drawing revision ID (UUIDv7).")),
+            ]),
+        ),
+        result: object(
+            &["carried", "committed", "not_carried"],
+            obj([
+                (
+                    "carried",
+                    obj([
+                        ("type", text("array")),
+                        ("items", pair("Source balloon ID (UUIDv7).", "New balloon ID (UUIDv7).")),
+                    ]),
+                ),
+                ("committed", obj([("type", text("boolean"))])),
+                (
+                    "not_carried",
+                    obj([
+                        ("type", text("array")),
+                        (
+                            "items",
+                            object(
+                                &["balloon", "reason"],
+                                obj([
+                                    ("balloon", id("Source balloon ID (UUIDv7).")),
+                                    ("reason", obj([("type", text("string")), ("enum", strs(&reasons))])),
+                                ]),
+                            ),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+        write: true,
+        reads_file: false,
+    })?;
+
+    Ok(vec![add, list, set_size, carry])
 }

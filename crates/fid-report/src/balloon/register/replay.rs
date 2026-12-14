@@ -6,6 +6,7 @@
 //! number and compared, and the SHA-256 of each re-computed result must equal the event's
 //! `result_digest`. The first event that fails stops replay with `DIVERGENT`.
 
+use super::carry::replay_carry;
 use super::event::BalloonEvent;
 use super::model::Balloon;
 use super::store::{balloon_digest_matches, changes_digest_matches, BalloonRegister, MoveBalloonParams, RegisterEnv};
@@ -94,5 +95,6 @@ fn replay_one(reg: &mut BalloonRegister, env: &RegisterEnv<'_>, ev: &BalloonEven
             }
             ok
         }
+        BalloonEvent::Carry(ev) => replay_carry(reg, env, ev),
     }
 }

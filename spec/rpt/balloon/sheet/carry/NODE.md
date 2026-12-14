@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: 806
 satisfies: [REQ-RPT.BALLOON.SHEET-006]
 covers: []
 depends_on: [RPT.BALLOON.SHEET.IMPORT, CORE.BUS.PIPE]
@@ -17,21 +19,21 @@ determinism: D0
 cli: [fid report carry-drawing-balloon]
 mcp: [report_carry_drawing_balloon]
 journal: [report.carry_drawing_balloon@1]
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # RPT.BALLOON.SHEET.CARRY: Carry balloons forward to a new drawing revision
 
 ## Purpose
 
-When a drawing is revised, most callouts stay where they were. This leaf copies the balloons of an earlier drawing revision onto a newly imported one: each carried balloon keeps its number, characteristic link and positions, gets a new balloon ID, and the new revision records which old balloon each one came from. Balloons are written through a `BalloonSink` trait that the registry wiring implements over the balloon register, so this leaf has no code dependency on `RPT.BALLOON.REG` (which depends on the sheet module) and no dependency cycle arises.
+When a drawing is revised, most callouts stay where they were. This leaf copies the balloons of an earlier drawing revision onto a newly imported one: each carried balloon keeps its number, characteristic link and positions, gets a new balloon ID, and the new revision records which old balloon each one came from. Balloons are written through a `BalloonSink` trait that the balloon register implements, so this leaf has no code dependency on `RPT.BALLOON.REG` (which depends on the sheet module) and no dependency cycle arises.
 
 ## Scope
 
 **In:**
 - `report.carry_drawing_balloon@1` (W2): from-revision, to-revision, sheet map (old sheet to new sheet, default by sheet index)
 - The predecessor map in the target `DrawingRevision` (`carried_from`)
-- The `BalloonSink` trait (`list(rev)`, `add_with_number(...)`) implemented at wiring over the register
+- The `BalloonSink` trait (`list`, `check_add`, `commit_add`), implemented by the register as `RegisterSink`
 - Reporting balloons that could not be carried (no mapped sheet, or off the new sheet's bounds)
 
 **Out** (and which node owns it instead):
@@ -56,23 +58,27 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 
 ## Design
 
-- **Registry command:** `report.carry_drawing_balloon@1(from: DrawingRevId, to: DrawingRevId, sheet_map: Option<Vec<(SheetId, SheetId)>>) -> { carried: Vec<(BalloonId, BalloonId)>, not_carried: Vec<(BalloonId, Reason)> }`: W2, `--json`, `--dry-run`.
-- **Trait:** `BalloonSink { fn list(&self, rev: DrawingRevId) -> Vec<BalloonView>; fn add_with_number(&mut self, rev, sheet, char, anchor, label, number, zone) -> Result<BalloonId, SinkError>; }`, implemented by the registry wiring over the balloon register in the same transaction.
-- **Algorithm:** validate target → default sheet map by index → per source balloon in number order: map sheet, bounds check through `SheetInfo`, add through the sink → write the predecessor map → commit one event; any sink error rolls back all.
-- **Errors:** `report.carry_target_invalid { reason }`, `report.not_found`, sink errors passed through.
+- **Registry command:** `report.carry_drawing_balloon@1(from: DrawingRevId, to: DrawingRevId, sheet_map: Option<Vec<(SheetId, SheetId)>>) -> { carried: Vec<(BalloonId, BalloonId)>, not_carried: Vec<(BalloonId, Reason)>, committed: bool }`: W2, `--json`, `--dry-run`. A dry run makes the same checks and returns `committed: false`; the new IDs it shows are not used afterwards.
+- **Trait:** `BalloonSink { fn list(&self, rev) -> Vec<BalloonView>; fn check_add(&self, sheets: &dyn SheetInfo, rev, &[BalloonView]) -> Result<(), SinkError>; fn commit_add(&mut self, Vec<BalloonView>, &CarryEvent); }`. `check_add` changes nothing; `commit_add` takes only balloons that `check_add` accepted and cannot fail. `BalloonView` holds the ID, number, sheet, characteristic, anchor, label and zone.
+- **Algorithm:** validate target → default sheet map by index → per source balloon in number order: map sheet, bounds check through `SheetInfo`, new ID → `check_add` for all → write the predecessor map → `commit_add` → one event. Everything is checked before the first change, so no step needs a rollback.
+- **Zone:** the drawing zone is copied with the balloon, because it describes the same callout position.
+- **Sheet map:** a map may name any subset of the source sheets, and several source sheets may go to one target sheet. A sheet that is not on its revision, or a source sheet named twice, is `report.bad_params`.
+- **Carry again:** a target whose balloons were all removed has no balloons, so REQ-004 lets a carry run again. `carried_from` keeps the entries of the removed balloons (IDs are never reused).
+- **Event:** `{from, to, sheet_map, default_map, carried, not_carried, balloons_digest, result_digest}`. `sheet_map` is the map that was used, also when it was the default. The drawing store and the register both read the one event. On replay the drawing store re-checks the revisions, the sheet map, the new IDs and `result_digest`; the register re-derives the balloons from the source revision and compares them with `carried`, `not_carried` and `balloons_digest`.
+- **Errors:** `report.carry_target_invalid { reason }` with reason `target_has_balloons`, `different_part_revision`, `sheet_not_ready` or `same_revision`; `report.not_found`; `report.bad_params`; `report.store_invalid` (ID generator fault); register errors passed through with their own code.
 - **Determinism:** D0; IDs journaled; processing in number order.
 - **Performance budget:** carry 2000 balloons in under 50 ms [unverified until measured].
 - **Crate:** `fid-report` (module `balloon::sheet::carry`).
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/carry_two_revs`: two synthetic drawing revisions built by a test builder on blank sheets; CC-BY-4.0.
+- `fixtures/rpt/balloon/carry_two_revs`: `make_fixtures.py` writes blank-sheet PDFs (source, same size, narrower sheet 2, one sheet) and `carry_two_revs.json` with ten balloons and the expected result of seven carries, computed from the rules above in Python; CC-BY-4.0.
 
 ## Build prompt
 
 > In crate `fid-report`, module `balloon::sheet::carry`, implement `report.carry_drawing_balloon@1` (W2, one journal event, `--json`, `--dry-run`; CLI `fid report carry-drawing-balloon`; MCP name derived).
 >
-> Copy every balloon of the source drawing revision to the target revision (same number, characteristic link, anchor and label; new UUIDv7 ID) through a `BalloonSink` trait that the registry wiring implements over the balloon register (do not depend on the register crate module directly). Map sheets by index unless a sheet map is given; skip and report as `not_carried` any balloon with no mapped sheet or off the target sheet bounds. Record the predecessor of each carried balloon in the target revision's `carried_from` map. Refuse targets that already have balloons, belong to another part revision, or have sheets not ready (`report.carry_target_invalid`). Leave the source untouched; any error rolls everything back and journals nothing.
+> Copy every balloon of the source drawing revision to the target revision (same number, characteristic link, anchor and label; new UUIDv7 ID) through a `BalloonSink` trait that the balloon register implements (do not depend on the register module directly). Map sheets by index unless a sheet map is given; skip and report as `not_carried` any balloon with no mapped sheet or off the target sheet bounds. Record the predecessor of each carried balloon in the target revision's `carried_from` map. Refuse targets that already have balloons, belong to another part revision, or have sheets not ready (`report.carry_target_invalid`). Leave the source untouched; on any error change and journal nothing.
 >
 > **Acceptance tests:** AC-1 to AC-4 (fixture `fixtures/rpt/balloon/carry_two_revs`), including exact replay giving `IDENTICAL`.
 >
@@ -81,6 +87,8 @@ When a drawing is revised, most callouts stay where they were. This leaf copies 
 ## Open questions
 
 - `RPT.BALLOON.REG` depends on the whole `RPT.BALLOON.SHEET`; depending on `RPT.BALLOON.SHEET.IMPORT` only would let this leaf use the register directly instead of the injected sink.
+- The four `RPT.BALLOON.SHEET` commands are not in the command registry (`fid-registry-build`) yet, and no balloon command has a handler in `fid-compose`.
+- If the size of a raster sheet is stated again after a carry, the register's replay uses the new bounds (as it already does for `report.add_balloon@1`).
 
 ## Children
 

@@ -1,5 +1,6 @@
 //! Canonical journal events for `RPT.BALLOON.SHEET.IMPORT` (`AC-1`, `AC-6`).
 
+use super::carry::{CarryEvent, CARRY_DRAWING_BALLOON};
 use super::error::SheetError;
 use super::model::{parse_drawing_text, DrawingRevId, ReaderWarning, RevisionId, SheetId, SizeSpec};
 use super::store::digest_bytes;
@@ -36,7 +37,15 @@ pub struct AddDrawingEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawingEvent {
     AddDrawingBalloon(Box<AddDrawingEvent>),
-    SetSizeDrawingBalloon { sheet: SheetId, size: SizeSpec, width_cmm: i64, height_cmm: i64, result_digest: Digest },
+    SetSizeDrawingBalloon {
+        sheet: SheetId,
+        size: SizeSpec,
+        width_cmm: i64,
+        height_cmm: i64,
+        result_digest: Digest,
+    },
+    /// `report.carry_drawing_balloon@1`; the balloon register reads the same event.
+    CarryDrawingBalloon(Box<CarryEvent>),
 }
 
 impl DrawingEvent {
@@ -44,6 +53,7 @@ impl DrawingEvent {
         match self {
             DrawingEvent::AddDrawingBalloon(_) => ADD_DRAWING_BALLOON,
             DrawingEvent::SetSizeDrawingBalloon { .. } => SET_SIZE_DRAWING_BALLOON,
+            DrawingEvent::CarryDrawingBalloon(_) => CARRY_DRAWING_BALLOON,
         }
     }
 
@@ -70,6 +80,7 @@ impl DrawingEvent {
                 ("size", size.to_value()),
                 ("width_cmm", CValue::Str(width_cmm.to_string())),
             ]),
+            DrawingEvent::CarryDrawingBalloon(ev) => ev.to_value(),
         }
     }
 
@@ -144,6 +155,7 @@ impl DrawingEvent {
                     .map_err(|_| SheetError::Store("bad result_digest".into()))?;
                 Ok(DrawingEvent::SetSizeDrawingBalloon { sheet, size, width_cmm, height_cmm, result_digest })
             }
+            CARRY_DRAWING_BALLOON => Ok(CarryEvent::from_value(v)?.into()),
             _ => Err(SheetError::Store("unknown drawing event kind".into())),
         }
     }

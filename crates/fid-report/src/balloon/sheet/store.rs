@@ -1,9 +1,12 @@
 //! Content-addressed blob storage and in-memory index for drawing revisions and sheets
 //! (`RPT.BALLOON.SHEET.IMPORT`).
 
+use super::carry::CarryEvent;
 use super::error::SheetError;
 use super::event::DrawingEvent;
-use super::model::{DrawingRevId, DrawingRevision, DrawingSheet, RevisionId, SheetId, SheetInfo, SheetStatus};
+use super::model::{
+    BalloonId, DrawingRevId, DrawingRevision, DrawingSheet, RevisionId, SheetId, SheetInfo, SheetStatus,
+};
 use fid_canon::digest_bytes as canon_sha256;
 use fid_store::cas::{Address, BlobRef, BlobStore, PutOpts};
 use fid_types::Digest;
@@ -164,6 +167,22 @@ impl DrawingStore {
         let out = sheet.clone();
         self.journal.push(event);
         Ok(out)
+    }
+}
+
+impl DrawingStore {
+    /// Records the predecessors of a checked carry in the target revision and journals the
+    /// event. Entries of an earlier carry into the same revision stay: IDs are never reused.
+    pub(super) fn record_carry(&mut self, ev: &CarryEvent) -> Result<(), SheetError> {
+        let rev = self.revisions.get_mut(&ev.to).ok_or(SheetError::NotFound("drawing revision"))?;
+        rev.carried_from.extend(ev.carried.iter().map(|(old, new)| (*new, *old)));
+        self.journal.push(ev.clone().into());
+        Ok(())
+    }
+
+    /// True when some revision records a predecessor for balloon `id`.
+    pub(super) fn is_carried(&self, id: BalloonId) -> bool {
+        self.revisions.values().any(|r| r.carried_from.contains_key(&id))
     }
 }
 
