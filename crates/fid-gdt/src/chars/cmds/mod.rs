@@ -21,7 +21,7 @@ pub mod state;
 pub use defs::command_defs;
 pub use event::CharEvent;
 pub use patch::{FieldPatch, SetField};
-pub use replay::{replay, CharReplayed};
+pub use replay::{replay, step, CharReplayed};
 pub use state::{CreateEnv, CreateRequest, Done, GdtState, PlanIndex, Stored};
 
 use super::model::ModelError;

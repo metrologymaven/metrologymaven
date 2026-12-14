@@ -7,6 +7,8 @@
 //! - Balloon IDs are UUIDv7 made by the handler, read back from the journal on replay and
 //!   never reused. Numbers are unique per drawing revision; a characteristic has at most one
 //!   balloon per drawing revision; renumbering never changes IDs or links.
+//! - `report.add_char_balloon@1` (`RPT.BALLOON.CHAR`) adds a balloon with its characteristic; its
+//!   event is journaled here too.
 //! - [`RegisterSink`] lets `report.carry_drawing_balloon@1` (`RPT.BALLOON.SHEET.CARRY`) read and
 //!   add balloons; its event is journaled here too, so replay rebuilds carried balloons.
 //! - Positions are integer `0.01 mm` sheet coordinates checked against [`SheetInfo`] bounds
@@ -35,4 +37,4 @@ pub use model::{
     MAX_ZONE_BYTES,
 };
 pub use replay::{replay_exact, BalloonReplayRun};
-pub use store::{AddBalloonParams, BalloonRegister, MoveBalloonParams, RegisterEnv};
+pub use store::{AddBalloonParams, BalloonRegister, MoveBalloonParams, Placement, RegisterEnv};

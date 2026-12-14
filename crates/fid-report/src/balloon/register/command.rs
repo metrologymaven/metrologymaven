@@ -5,7 +5,7 @@
 use super::error::RegisterError;
 use super::event::{ADD_BALLOON, LIST_BALLOON, MOVE_BALLOON, RELINK_BALLOON, REMOVE_BALLOON, RENUMBER_BALLOON};
 use super::model::{changes_value, list_value, parse_u32, RenumberMode, SheetPoint};
-use super::store::{AddBalloonParams, BalloonRegister, MoveBalloonParams, RegisterEnv};
+use super::store::{AddBalloonParams, BalloonRegister, MoveBalloonParams, Placement, RegisterEnv};
 use crate::balloon::sheet::{BalloonId, DrawingRevId, SheetId, UuidV7Gen};
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
@@ -74,6 +74,14 @@ impl AddBalloonParams {
     /// `{drawing_rev, sheet, characteristic, anchor, label, number?, mode?: "set"|"insert", zone?}`.
     pub fn from_value(v: &CValue) -> Result<AddBalloonParams, RegisterError> {
         let m = object(v, &["anchor", "characteristic", "drawing_rev", "label", "mode", "number", "sheet", "zone"])?;
+        Ok(Placement::from_params(m)?.with(characteristic(m)?))
+    }
+}
+
+impl Placement {
+    /// Reads `{drawing_rev, sheet, anchor, label, number?, mode?, zone?}`. Other keys are the
+    /// caller's to judge.
+    pub(in crate::balloon) fn from_params(m: &Params) -> Result<Placement, RegisterError> {
         let insert = match opt(m, "mode") {
             None => false,
             Some(CValue::Str(s)) if s == "set" => false,
@@ -85,10 +93,9 @@ impl AddBalloonParams {
             Some(CValue::Str(s)) => Some(s.clone()),
             Some(_) => return Err(RegisterError::BadParams("zone")),
         };
-        Ok(AddBalloonParams {
+        Ok(Placement {
             drawing_rev: drawing_rev(m)?,
             sheet: sheet_id(m.get("sheet").ok_or(RegisterError::BadParams("sheet"))?)?,
-            characteristic: characteristic(m)?,
             anchor: point(m, "anchor")?,
             label: point(m, "label")?,
             number: number(m)?,

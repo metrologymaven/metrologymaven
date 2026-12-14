@@ -229,6 +229,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("registry.show_manifest@1", "no handler in fid-registry"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_block@1", "no handler in fid-report"),
+    ("report.add_char_balloon@1", "no handler in fid-report"),
     ("report.add_drawing_balloon@1", "no handler in fid-report"),
     ("report.add_page@1", "no handler in fid-report"),
     ("report.apply_template@1", "no handler in fid-report"),

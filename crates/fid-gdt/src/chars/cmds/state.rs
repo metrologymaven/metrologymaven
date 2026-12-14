@@ -76,6 +76,10 @@ impl Done {
     pub fn characteristic(&self) -> &Characteristic {
         self.event.characteristic()
     }
+    /// The event, also of a dry run: what the command would journal.
+    pub fn planned(&self) -> &CharEvent {
+        &self.event
+    }
     /// The event to journal; `None` for a dry run.
     pub fn event(&self) -> Option<&CharEvent> {
         (!self.dry_run).then_some(&self.event)
@@ -167,14 +171,27 @@ impl GdtState {
         }
         // Any ID will do to check the rest.
         let trial = CharId::parse("new").ok_or_else(|| bad("bad_char_id"))?;
-        Characteristic::new(req.characteristic.clone().with_id(trial))?;
+        Characteristic::new(req.characteristic.clone().with_id(trial))?.check_limit_order()?;
         let imported = req.qpid.as_deref().map(Qpid::parse).transpose()?;
         let identity = env.ids.assign(imported)?;
         self.add(principal, plan, identity, req.characteristic, dry_run)
     }
 
+    /// Runs a command again from its event, with the recorded identity: for replay, and for a
+    /// command of another domain that holds this event in its own. That the plan exists is not
+    /// checked. Compare [`Done::planned`] with `event` to see whether the result is the same.
+    pub fn apply(&mut self, event: &CharEvent, dry_run: bool) -> Result<Done, CharError> {
+        match event {
+            CharEvent::Create { principal, plan, identity, characteristic, .. } => {
+                let input = CharacteristicInput::from(characteristic.parts().clone());
+                self.add(*principal, plan.clone(), identity.clone(), input, dry_run)
+            }
+            CharEvent::Edit { principal, characteristic } => self.replace(*principal, characteristic.clone(), dry_run),
+        }
+    }
+
     /// The part of [`GdtState::create`] that replay runs too.
-    pub(super) fn add(
+    fn add(
         &mut self,
         principal: Principal,
         plan: PlanId,
@@ -188,6 +205,7 @@ impl GdtState {
             return Err(IdentError::Id(IdError::IdCollision(identity.uuid())).into());
         }
         let characteristic = Characteristic::new(input.with_id(id.clone()))?;
+        characteristic.check_limit_order()?;
         // Everything that can fail is tried before the first change.
         let spec = self.inherit(principal, &plan, &id, true)?;
         let stored = Stored { plan: plan.clone(), identity: identity.clone(), characteristic: characteristic.clone() };
@@ -234,12 +252,13 @@ impl GdtState {
     }
 
     /// The part of [`GdtState::edit`] that replay runs too.
-    pub(super) fn replace(
+    fn replace(
         &mut self,
         principal: Principal,
         characteristic: Characteristic,
         dry_run: bool,
     ) -> Result<Done, CharError> {
+        characteristic.check_limit_order()?;
         let branch = Branch::for_principal(principal);
         let id = characteristic.parts().id.clone();
         let old = self.get(branch, &id).ok_or(CharError::NotFound)?;

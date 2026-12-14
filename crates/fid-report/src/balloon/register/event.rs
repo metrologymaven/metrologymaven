@@ -4,7 +4,9 @@
 
 use super::error::RegisterError;
 use super::model::{parse_u32, parse_zone, RenumberMode, SheetPoint};
+use crate::balloon::char::{CharBalloonEvent, ADD_CHAR_BALLOON};
 use crate::balloon::sheet::{digest_bytes, BalloonId, CarryEvent, DrawingRevId, SheetId, CARRY_DRAWING_BALLOON};
+use crate::doc::model::obj;
 use crate::doc::text::{Text, Untrusted};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::dprof::CharId;
@@ -44,8 +46,86 @@ pub struct AddEvent {
     pub result_digest: Digest,
 }
 
+/// Reads `v` as an object of kind `kind` with exactly `keys`.
+fn members<'a>(v: &'a CValue, kind: &str, keys: &[&str]) -> Result<&'a BTreeMap<String, CValue>, RegisterError> {
+    let CValue::Obj(m) = v else { return Err(bad("event is not an object")) };
+    if req_str(m, "kind")? != kind || m.len() != keys.len() || keys.iter().any(|k| !m.contains_key(*k)) {
+        return Err(bad("event keys"));
+    }
+    Ok(m)
+}
+
+const ADD_KEYS: [&str; 12] = [
+    "anchor",
+    "characteristic",
+    "drawing_rev",
+    "id",
+    "insert",
+    "kind",
+    "label",
+    "number",
+    "requested",
+    "result_digest",
+    "sheet",
+    "zone",
+];
+
+impl AddEvent {
+    /// The canonical machine form.
+    pub fn to_value(&self) -> CValue {
+        let text = |t: String| CValue::Str(t);
+        obj([
+            ("anchor", self.anchor.to_value()),
+            ("characteristic", text(self.characteristic.as_str().to_string())),
+            ("drawing_rev", text(self.drawing_rev.to_string())),
+            ("id", text(self.id.to_string())),
+            ("insert", CValue::Bool(self.insert)),
+            ("kind", text(ADD_BALLOON.to_string())),
+            ("label", self.label.to_value()),
+            ("number", text(self.number.to_string())),
+            ("requested", self.requested.map_or(CValue::Null, |n| text(n.to_string()))),
+            ("result_digest", text(self.result_digest.to_string())),
+            ("sheet", text(self.sheet.to_string())),
+            ("zone", self.zone.as_ref().map_or(CValue::Null, Untrusted::to_value)),
+        ])
+    }
+
+    /// Reads the event back; exactly its keys (`report.store_invalid`).
+    pub fn from_value(v: &CValue) -> Result<AddEvent, RegisterError> {
+        let m = members(v, ADD_BALLOON, &ADD_KEYS)?;
+        let insert = match m.get("insert") {
+            Some(CValue::Bool(b)) => *b,
+            _ => return Err(bad("insert")),
+        };
+        let requested = match m.get("requested") {
+            Some(CValue::Null) => None,
+            other => Some(parse_u32(other).ok_or_else(|| bad("requested"))?),
+        };
+        let zone = match m.get("zone") {
+            Some(CValue::Null) | None => None,
+            Some(z) => {
+                let t = Untrusted::<Text>::from_value(z).map_err(|_| bad("zone"))?;
+                Some(parse_zone(t.untrusted_value().as_str())?)
+            }
+        };
+        Ok(AddEvent {
+            id: BalloonId::parse(req_str(m, "id")?).map_err(|_| bad("id"))?,
+            drawing_rev: DrawingRevId::parse(req_str(m, "drawing_rev")?).map_err(|_| bad("drawing_rev"))?,
+            sheet: SheetId::parse(req_str(m, "sheet")?).map_err(|_| bad("sheet"))?,
+            characteristic: char_id(m)?,
+            anchor: point(m.get("anchor"))?,
+            label: point(m.get("label"))?,
+            requested,
+            insert,
+            number: parse_u32(m.get("number")).ok_or_else(|| bad("number"))?,
+            zone,
+            result_digest: Digest::parse(req_str(m, "result_digest")?).map_err(|_| bad("result_digest"))?,
+        })
+    }
+}
+
 /// One journal event of the balloon register.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BalloonEvent {
     Add(Box<AddEvent>),
     Move {
@@ -69,6 +149,9 @@ pub enum BalloonEvent {
         balloon: BalloonId,
         result_digest: Digest,
     },
+    /// `report.add_char_balloon@1`: the one event of a characteristic and its balloon
+    /// (`RPT.BALLOON.CHAR`). The register reads the balloon.
+    AddChar(Box<CharBalloonEvent>),
     /// `report.carry_drawing_balloon@1`: the one event of a carry, also read by the drawing
     /// store (`RPT.BALLOON.SHEET.CARRY`).
     Carry(Box<CarryEvent>),
@@ -83,14 +166,18 @@ impl BalloonEvent {
             BalloonEvent::Renumber { .. } => RENUMBER_BALLOON,
             BalloonEvent::Relink { .. } => RELINK_BALLOON,
             BalloonEvent::Remove { .. } => REMOVE_BALLOON,
+            BalloonEvent::AddChar(_) => ADD_CHAR_BALLOON,
             BalloonEvent::Carry(_) => CARRY_DRAWING_BALLOON,
         }
     }
 
     /// Canonical machine form; keys sorted, integers as decimal strings.
     pub fn to_value(&self) -> CValue {
-        if let BalloonEvent::Carry(ev) = self {
-            return ev.to_value();
+        match self {
+            BalloonEvent::Add(ev) => return ev.to_value(),
+            BalloonEvent::AddChar(ev) => return ev.to_value(),
+            BalloonEvent::Carry(ev) => return ev.to_value(),
+            _ => {}
         }
         let mut m = BTreeMap::new();
         let mut put = |k: &str, v: CValue| {
@@ -98,19 +185,6 @@ impl BalloonEvent {
         };
         put("kind", CValue::Str(self.kind().to_string()));
         match self {
-            BalloonEvent::Add(a) => {
-                put("anchor", a.anchor.to_value());
-                put("characteristic", CValue::Str(a.characteristic.as_str().to_string()));
-                put("drawing_rev", CValue::Str(a.drawing_rev.to_string()));
-                put("id", CValue::Str(a.id.to_string()));
-                put("insert", CValue::Bool(a.insert));
-                put("label", a.label.to_value());
-                put("number", CValue::Str(a.number.to_string()));
-                put("requested", a.requested.map_or(CValue::Null, |n| CValue::Str(n.to_string())));
-                put("result_digest", CValue::Str(a.result_digest.to_string()));
-                put("sheet", CValue::Str(a.sheet.to_string()));
-                put("zone", a.zone.as_ref().map_or(CValue::Null, Untrusted::to_value));
-            }
             BalloonEvent::Move { balloon, sheet, anchor, label, result_digest } => {
                 put("anchor", anchor.map_or(CValue::Null, SheetPoint::to_value));
                 put("balloon", CValue::Str(balloon.to_string()));
@@ -132,7 +206,7 @@ impl BalloonEvent {
                 put("balloon", CValue::Str(balloon.to_string()));
                 put("result_digest", CValue::Str(result_digest.to_string()));
             }
-            BalloonEvent::Carry(_) => {}
+            BalloonEvent::Add(_) | BalloonEvent::AddChar(_) | BalloonEvent::Carry(_) => {}
         }
         CValue::Obj(m)
     }
@@ -142,66 +216,28 @@ impl BalloonEvent {
     pub fn from_value(v: &CValue) -> Result<BalloonEvent, RegisterError> {
         let CValue::Obj(m) = v else { return Err(bad("event is not an object")) };
         let kind = req_str(m, "kind")?;
-        if kind == CARRY_DRAWING_BALLOON {
-            let ev = CarryEvent::from_value(v).map_err(|e| RegisterError::Store(e.to_string()))?;
-            return Ok(BalloonEvent::Carry(Box::new(ev)));
+        match kind {
+            ADD_BALLOON => return Ok(BalloonEvent::Add(Box::new(AddEvent::from_value(v)?))),
+            ADD_CHAR_BALLOON => {
+                let ev = CharBalloonEvent::from_value(v).map_err(|e| RegisterError::Store(e.to_string()))?;
+                return Ok(BalloonEvent::AddChar(Box::new(ev)));
+            }
+            CARRY_DRAWING_BALLOON => {
+                let ev = CarryEvent::from_value(v).map_err(|e| RegisterError::Store(e.to_string()))?;
+                return Ok(BalloonEvent::Carry(Box::new(ev)));
+            }
+            _ => {}
         }
         let keys: &[&str] = match kind {
-            ADD_BALLOON => &[
-                "anchor",
-                "characteristic",
-                "drawing_rev",
-                "id",
-                "insert",
-                "kind",
-                "label",
-                "number",
-                "requested",
-                "result_digest",
-                "sheet",
-                "zone",
-            ],
             MOVE_BALLOON => &["anchor", "balloon", "kind", "label", "result_digest", "sheet"],
             RENUMBER_BALLOON => &["drawing_rev", "kind", "mode", "result_digest"],
             RELINK_BALLOON => &["balloon", "characteristic", "kind", "result_digest"],
             REMOVE_BALLOON => &["balloon", "kind", "result_digest"],
             _ => return Err(bad("unknown balloon event kind")),
         };
-        if m.len() != keys.len() || keys.iter().any(|k| !m.contains_key(*k)) {
-            return Err(bad("event keys"));
-        }
+        let m = members(v, kind, keys)?;
         let result_digest = Digest::parse(req_str(m, "result_digest")?).map_err(|_| bad("result_digest"))?;
         Ok(match kind {
-            ADD_BALLOON => {
-                let insert = match m.get("insert") {
-                    Some(CValue::Bool(b)) => *b,
-                    _ => return Err(bad("insert")),
-                };
-                let requested = match m.get("requested") {
-                    Some(CValue::Null) => None,
-                    other => Some(parse_u32(other).ok_or_else(|| bad("requested"))?),
-                };
-                let zone = match m.get("zone") {
-                    Some(CValue::Null) | None => None,
-                    Some(z) => {
-                        let t = Untrusted::<Text>::from_value(z).map_err(|_| bad("zone"))?;
-                        Some(parse_zone(t.untrusted_value().as_str())?)
-                    }
-                };
-                BalloonEvent::Add(Box::new(AddEvent {
-                    id: BalloonId::parse(req_str(m, "id")?).map_err(|_| bad("id"))?,
-                    drawing_rev: DrawingRevId::parse(req_str(m, "drawing_rev")?).map_err(|_| bad("drawing_rev"))?,
-                    sheet: SheetId::parse(req_str(m, "sheet")?).map_err(|_| bad("sheet"))?,
-                    characteristic: char_id(m)?,
-                    anchor: point(m.get("anchor"))?,
-                    label: point(m.get("label"))?,
-                    requested,
-                    insert,
-                    number: parse_u32(m.get("number")).ok_or_else(|| bad("number"))?,
-                    zone,
-                    result_digest,
-                }))
-            }
             MOVE_BALLOON => BalloonEvent::Move {
                 balloon: balloon(m)?,
                 sheet: match m.get("sheet") {

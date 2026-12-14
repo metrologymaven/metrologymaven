@@ -7,7 +7,7 @@
 //! `result_digest`. The first event that fails stops replay with `DIVERGENT`.
 
 use super::carry::replay_carry;
-use super::event::BalloonEvent;
+use super::event::{AddEvent, BalloonEvent};
 use super::model::Balloon;
 use super::store::{balloon_digest_matches, changes_digest_matches, BalloonRegister, MoveBalloonParams, RegisterEnv};
 use fid_replay::ReplayOutcome;
@@ -35,33 +35,37 @@ pub fn replay_exact(events: &[BalloonEvent], env: &RegisterEnv<'_>) -> BalloonRe
     BalloonReplayRun { outcome: ReplayOutcome::Identical, first_mismatch: None, register: reg }
 }
 
-fn replay_one(reg: &mut BalloonRegister, env: &RegisterEnv<'_>, ev: &BalloonEvent) -> bool {
+fn replay_add(reg: &mut BalloonRegister, env: &RegisterEnv<'_>, a: &AddEvent) -> bool {
+    if reg.is_used_or_retired(a.id) {
+        return false;
+    }
+    let Ok(number) =
+        reg.check_add(env, a.drawing_rev, a.sheet, &a.characteristic, a.anchor, a.label, a.requested, a.insert)
+    else {
+        return false;
+    };
+    let balloon = Balloon {
+        id: a.id,
+        number,
+        drawing_rev: a.drawing_rev,
+        sheet: a.sheet,
+        characteristic: a.characteristic.clone(),
+        anchor: a.anchor,
+        label: a.label,
+        zone: a.zone.clone(),
+    };
+    if number != a.number || !balloon_digest_matches(&balloon, &a.result_digest) {
+        return false;
+    }
+    reg.commit_add(balloon, a.insert);
+    true
+}
+
+/// Replays one event. False is a divergence, and the register is then unchanged.
+pub(in crate::balloon) fn replay_one(reg: &mut BalloonRegister, env: &RegisterEnv<'_>, ev: &BalloonEvent) -> bool {
     match ev {
-        BalloonEvent::Add(a) => {
-            if reg.is_used_or_retired(a.id) {
-                return false;
-            }
-            let Ok(number) =
-                reg.check_add(env, a.drawing_rev, a.sheet, &a.characteristic, a.anchor, a.label, a.requested, a.insert)
-            else {
-                return false;
-            };
-            let balloon = Balloon {
-                id: a.id,
-                number,
-                drawing_rev: a.drawing_rev,
-                sheet: a.sheet,
-                characteristic: a.characteristic.clone(),
-                anchor: a.anchor,
-                label: a.label,
-                zone: a.zone.clone(),
-            };
-            if number != a.number || !balloon_digest_matches(&balloon, &a.result_digest) {
-                return false;
-            }
-            reg.commit_add(balloon, a.insert);
-            true
-        }
+        BalloonEvent::Add(a) => replay_add(reg, env, a),
+        BalloonEvent::AddChar(a) => replay_add(reg, env, &a.balloon),
         BalloonEvent::Move { balloon, sheet, anchor, label, result_digest } => {
             let p = MoveBalloonParams { balloon: *balloon, anchor: *anchor, label: *label, sheet: *sheet };
             match reg.check_move(env, &p) {

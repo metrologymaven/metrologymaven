@@ -8,9 +8,7 @@
 
 use super::event::CharEvent;
 use super::state::GdtState;
-use super::CharError;
 use crate::chars::dprof::{ProfileContent, VocabularySource};
-use crate::chars::model::CharacteristicInput;
 use crate::chars::spec::replay::step as spec_step;
 use fid_replay::ReplayOutcome;
 
@@ -25,18 +23,21 @@ pub struct CharReplayed {
     pub state: GdtState,
 }
 
-fn run(state: &mut GdtState, event: &CharEvent) -> Result<Vec<u8>, CharError> {
-    let done = match event {
-        CharEvent::Create { principal, plan, identity, characteristic, .. } => state.add(
-            *principal,
-            plan.clone(),
-            identity.clone(),
-            CharacteristicInput::from(characteristic.parts().clone()),
-            false,
-        )?,
-        CharEvent::Edit { principal, characteristic } => state.replace(*principal, characteristic.clone(), false)?,
+/// Replays one event, for a journal that also holds events of other domains. The state is only
+/// good for the next event when this one is `IDENTICAL`.
+pub fn step(
+    state: &mut GdtState,
+    recorded: &[u8],
+    content: &dyn ProfileContent,
+    vocabs: &dyn VocabularySource,
+) -> ReplayOutcome {
+    let Ok(event) = CharEvent::from_canonical_bytes(recorded) else {
+        return spec_step(&mut state.specs, &mut state.dprof, recorded, content, vocabs);
     };
-    done.event().map_or(Ok(Vec::new()), CharEvent::canonical_bytes)
+    match state.apply(&event, false).and_then(|done| done.planned().canonical_bytes()) {
+        Ok(bytes) if bytes == recorded => ReplayOutcome::Identical,
+        _ => ReplayOutcome::Divergent,
+    }
 }
 
 /// Replays `events` (recorded canonical bytes, in journal order). That a plan exists is the
@@ -51,11 +52,7 @@ pub fn replay(
     let mut state = start.clone();
     let mut steps = Vec::with_capacity(events.len());
     for recorded in events {
-        let outcome = match CharEvent::from_canonical_bytes(recorded) {
-            Ok(event) if run(&mut state, &event).is_ok_and(|b| b == *recorded) => ReplayOutcome::Identical,
-            Ok(_) => ReplayOutcome::Divergent,
-            Err(_) => spec_step(&mut state.specs, &mut state.dprof, recorded, content, vocabs),
-        };
+        let outcome = step(&mut state, recorded, content, vocabs);
         steps.push(outcome);
         if outcome != ReplayOutcome::Identical {
             break;

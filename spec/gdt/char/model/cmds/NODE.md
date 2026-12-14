@@ -60,7 +60,9 @@ The calls, results, events and errors are steps of `fixtures/gdt/model/cmds/step
 - **Identity:** a new UUIDv7, or the QPId given in `qpid`, kept as written. The characteristic's `id` is always the lowercase UUID; `char` takes any spelling of it. An id that the caller's branch or the project's ID index holds is `id_collision`. The identity is drawn only after the plan and the characteristic passed every check. A dry run draws one too, so the next call gives another.
 - **Edit:** `set` is a list of `{path, value}`. A path names a field of the JSON form of the characteristic, for example `fcf/segments/0/tolerance`; each step is a member name or a list index. `null` removes an optional field or a list entry, and the index after the last entry adds one; a list that loses its last entry is gone, because the model leaves out empty lists. Paths are checked against the model's own schema, so every field the types have can be set and no other (`unknown_field`). The fields are set in order and the characteristic is checked once, at the end, so a kind and its frame can change together. There are no short names: `--set tolerance=0.10mm` would be ambiguous for a composite frame, so the CLI takes full paths. A payload of an `Extension` is set as a whole.
 - **Events:** create `{branch, characteristic, command, governing_spec, plan, principal, qpid: {source, text}}`, edit `{branch, characteristic, command, principal}`. The create event holds the inherited governing spec (with `inherited_from`), so a create is one event and no `gdt.set_governing_spec@1` event goes with it.
+- **For other domains:** `GdtState::apply` runs the event of a command again, and `cmds::step` replays one event. `RPT.BALLOON.CHAR` uses them to create a characteristic within its own event.
 - **Replay:** one replay takes the events of this node, of `GDT.CHAR.SPEC` and of `GDT.CHAR.DPROF` in journal order. It runs each again with the recorded identity and principal and compares bytes. Whether the plan exists is for the project's own journal to prove.
+- **Limit order:** both commands refuse a lower limit above the upper one (`invalid_characteristic`, reason `min_above_max`), for lengths, dual lengths and angles. QIF can express it, so the types accept it. The SI values are compared: limits closer than one rounding count as equal. Limits in a unit that only the document defines are not compared.
 - **Errors:** `invalid_fcf` and the other errors of the types; `not_found`; `plan_not_found`; `unknown_field`; `field_absent` (the path goes through something this characteristic does not have, or there is nothing to remove); `bad_request{reason}`; and passed through: `identity_immutable`, `malformed_qpid`, `id_collision` and the observation errors of `GDT.CHAR.IDENT`, and the errors of `GDT.CHAR.SPEC`. A refused command changes nothing.
 - **Limits:** 64 fields per edit, 256 bytes per path, 16 MiB per event.
 - **Determinism:** D0.
@@ -69,7 +71,7 @@ The calls, results, events and errors are steps of `fixtures/gdt/model/cmds/step
 
 ## Test fixtures
 
-`fixtures/gdt/model/cmds/steps.json`, 43 calls written by the Python reference next to it. Synthetic, CC0.
+`fixtures/gdt/model/cmds/steps.json`, 45 calls written by the Python reference next to it. Synthetic, CC0.
 
 ## Build prompt
 
