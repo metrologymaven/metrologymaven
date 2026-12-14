@@ -2,6 +2,10 @@
 //! `report.set_size_drawing_balloon@1` (`RPT.BALLOON.SHEET.IMPORT`) and
 //! `report.carry_drawing_balloon@1` (`RPT.BALLOON.SHEET.CARRY`), validated through
 //! [`CommandDef::from_value`].
+//!
+//! `dry_run` is not in the parameter schemas: `--dry-run` is a flag that the CLI has for every
+//! command, and a parameter of that name would collide with it. The host sets the field of the
+//! parsed parameters.
 
 use super::carry::NotCarriedReason;
 use super::command::MAX_FILE_PARAM_BYTES;
@@ -195,7 +199,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("x-untrusted", CValue::Bool(true)),
                     ]),
                 ),
-                ("dry_run", obj([("type", text("boolean")), ("default", CValue::Bool(false))])),
                 (
                     "file",
                     obj([
@@ -321,7 +324,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         params: object(
             &["from", "to"],
             obj([
-                ("dry_run", obj([("type", text("boolean")), ("default", CValue::Bool(false))])),
                 ("from", id("Source drawing revision ID (UUIDv7).")),
                 (
                     "sheet_map",
