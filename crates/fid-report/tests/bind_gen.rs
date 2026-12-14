@@ -643,6 +643,15 @@ fn ac6_perf_500x3_under_two_seconds() {
 
 /// The bracket report with these further members in the stored characteristics, by their names.
 fn bracket_with(members: &dyn Fn(&str) -> String) -> Result<ResolvedReport, String> {
+    bracket_changed(members, &|text| text, &[])
+}
+
+/// The same with the changed texts of the journal and further arguments.
+fn bracket_changed(
+    members: &dyn Fn(&str) -> String,
+    change: &dyn Fn(String) -> String,
+    further: &[&str],
+) -> Result<ResolvedReport, String> {
     let (project, model) = bracket_model();
     let mut journal = MemoryJournal::new();
     for e in arr(get(&rpt_fixture("bracket_3stage/journal.json"), "entries")) {
@@ -664,7 +673,7 @@ fn bracket_with(members: &dyn Fn(&str) -> String) -> Result<ResolvedReport, Stri
             text = text.replacen(r#","nominal":"#, &format!(r#"{},"nominal":"#, members(&name)), 1);
         }
         let head = JournalHead::parse(st(e, "head")).unwrap();
-        journal.append(head, uuid(st(e, "project")), kind, id, text.into_bytes()).unwrap();
+        journal.append(head, uuid(st(e, "project")), kind, id, change(text).into_bytes()).unwrap();
     }
     let metadata =
         MemoryGenMetadata { default_transcription: Some(sample_transcription()), ..MemoryGenMetadata::default() };
@@ -685,7 +694,8 @@ fn bracket_with(members: &dyn Fn(&str) -> String) -> Result<ResolvedReport, Stri
         custom_locales: BTreeMap::new(),
         scratch: &mut MemoryScratch::new(),
     };
-    let args = ["--template", MULTISTAGE_TABLE_NAME, "--head", &head, "--json"];
+    let mut args = vec!["--template", MULTISTAGE_TABLE_NAME, "--head", &head, "--json"];
+    args.extend(further);
     invoke_generate_cli(&args, &mut env).map(|(report, _)| report).map_err(|e| format!("{e:?}"))
 }
 
@@ -745,4 +755,41 @@ fn limits_that_cannot_be_read_are_refused() {
     // Limits in degrees are none of a length.
     let of = |name: &str| if name == "C07" { r#","limits":{"unit":"deg","upper":"1"}"#.into() } else { String::new() };
     assert!(bracket_with(&of).unwrap_err().contains("limit_unit_mismatch"));
+}
+
+/// An angle with limits in degrees stays in degrees in a report in SI units, with all its values.
+#[test]
+fn an_angle_with_limits_in_degrees_is_shown_in_degrees_in_si_units() {
+    // C04 and its results as angles: 0.011 rad and so on, below one degree.
+    let angle = |text: String| {
+        if text.contains("019a9a9b-0002-7000-8000-000000000004") {
+            text.replace("si:m", "si:rad")
+        } else {
+            text
+        }
+    };
+    let members = |name: &str| match name {
+        "C04" => r#","limits":{"lower":"-1","unit":"deg","upper":"1.5"}"#.to_owned(),
+        "C05" => r#","limits":{"lower":"-1","unit":"si","upper":"1.5"}"#.to_owned(),
+        _ => String::new(),
+    };
+    let report = bracket_changed(&members, &angle, &["--units", "si"]).unwrap();
+    let rows = arr(get(&report.pages[0].blocks[2].payload, "rows"));
+    let text = |v: &CValue| format!("{} {}", st(v, "canonical"), st(v, "unit"));
+    for (name, unit, nominal, lower, upper) in [
+        ("C04", "deg", "0.8021 deg", "-1.0000 deg", "1.5000 deg"),
+        ("C05", "m", "0.015000 m", "-1.000000 m", "1.500000 m"),
+    ] {
+        let row = rows.iter().find(|r| st(r, "name") == name).unwrap();
+        let limits = get(row, "limits");
+        let shown = [get(row, "nominal"), get(limits, "lower"), get(limits, "upper")].map(text);
+        assert_eq!(shown, [nominal, lower, upper], "{name}");
+        let cells = arr(get(row, "cells"));
+        assert_eq!(cells.len(), 3);
+        for cell in cells {
+            for value in [get(cell, "measured"), get(cell, "deviation"), get(get(cell, "uncertainty"), "value")] {
+                assert_eq!(st(value, "unit"), unit, "{name}");
+            }
+        }
+    }
 }
