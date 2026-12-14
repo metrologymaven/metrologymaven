@@ -1885,6 +1885,19 @@ fn resolve_expanded_table(
             }
             None => CValue::Null,
         };
+        let limits_val = match parsed_ch.spec.limits {
+            Some(LimitSet { lower, upper, unit }) => {
+                let mut side = |limit: Option<Decimal>| match limit {
+                    Some(limit) => {
+                        let vt = rpt_fmt::fmt_limit(&parsed_ch.spec, limit, unit, fmt_ctx)?;
+                        Ok::<_, GenError>(value_text_to_value(&vt, table_block_id, formatters, warnings))
+                    }
+                    None => Ok(CValue::Null),
+                };
+                obj([("lower", side(lower)?), ("upper", side(upper)?)])
+            }
+            None => CValue::Null,
+        };
 
         let mut stage_cells = Vec::with_capacity(reb.cells.len());
         for (col_idx, cell_rid) in reb.cells.iter().enumerate() {
@@ -1953,6 +1966,7 @@ fn resolve_expanded_table(
         rows_out.push(obj([
             ("cells", CValue::Arr(stage_cells)),
             ("characteristic_id", CValue::Str(cid.to_string())),
+            ("limits", limits_val),
             ("name", CValue::Str(ch_name.to_string())),
             ("nominal", nominal_val),
             ("row_id", CValue::Str(reb.id.to_string())),

@@ -686,6 +686,45 @@ fn columns_that_are_not_there_are_named() {
     }
 }
 
+/// The limits stand below the nominal value, if the report has them.
+#[test]
+fn limits_are_shown() {
+    let value = |text: &str, marker: &str| {
+        let marker = if marker.is_empty() { String::new() } else { format!(r#"{{"key":"m","text":"{marker}"}}"#) };
+        format!(r#"{{"canonical":"{text}","display":"{text}","labels":[],"markers":[{marker}],"unit":"mm"}}"#)
+    };
+    let row = |limits: &str| {
+        let cells = r#"{"stage_id":"s1","status":"no result"}"#;
+        format!(r#"{{"name":"A","characteristic_id":"i"{limits},"nominal":{},"cells":[{cells}]}}"#, value("10", ""))
+    };
+    let of = |rows: &[String]| {
+        let columns = r#"[{"key":"limits","title":"Limits"},{"key":"upper_limit","title":"Most"}]"#;
+        let table = format!(
+            r#"{{"schema":"resolved_table@1","columns":{columns},"stages":["s1"],"rows":[{}]}}"#,
+            rows.join(",")
+        );
+        laid(&report(&[&[block("t", "table", &table)]]), &Setup::default())
+    };
+    let sides = |lower: &str, upper: &str| format!(r#","limits":{{"lower":{lower},"upper":{upper}}}"#);
+    let both = sides(&value("9.985", ""), &value("10.015", "rounded"));
+    let layout = of(&[row(&both)]).unwrap();
+    let texts = shown(&layout.pages[0]);
+    assert_eq!(layout.warnings, []);
+    let wanted = ["Nominal and limits", "10 mm", "min 9.985 mm", "max 10.015 mm (rounded)"];
+    for text in wanted {
+        assert_eq!(texts.iter().filter(|t| *t == text).count(), 1, "{text} {texts:?}");
+    }
+    let one = shown(&of(&[row(&sides("null", &value("1", "")))]).unwrap().pages[0]);
+    assert!(one.contains(&"max 1 mm".to_owned()) && !one.iter().any(|t| t.starts_with("min")));
+    let none = of(&[row(r#","limits":null"#)]).unwrap();
+    assert!(none.warnings.is_empty() && !shown(&none.pages[0]).iter().any(|t| t.starts_with("max")));
+    // Reports made before they had limits say so, and no report has them in some rows only.
+    assert_eq!(of(&[row("")]).unwrap().warnings.len(), 2);
+    for rows in [[row(&both), row("")], [row(""), row(&both)]] {
+        assert_eq!(of(&rows).unwrap_err().to_string(), "report.unsupported_block{t}: a member is missing");
+    }
+}
+
 /// Tables with notes, groups of columns and a heading, at many places of the page: nothing is below the
 /// margin, and no heading stands alone.
 #[test]

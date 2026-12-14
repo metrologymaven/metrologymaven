@@ -19,7 +19,7 @@ cli: [fid report generate-report, fid report save-report]
 mcp: [report_generate_report, report_save_report]
 journal: [report.generate_report@1, report.save_report@1]
 built_in: [fid-report]
-updated: 2026-11-22
+updated: 2026-12-13
 ---
 
 # RPT.MODEL.BIND.GEN: Report generation, resolved document, provenance and digest
@@ -44,6 +44,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **REQ-RPT.MODEL.BIND.GEN-006** The resolved document shall reference snapshot and image bytes by content digest only and shall not embed them.
 - **REQ-RPT.MODEL.BIND.GEN-007** Non-fatal conditions reported by resolvers (for example `report.view_missing`, `report.display_tie`) shall be collected into a warnings list sorted by block ID and code, which is part of the digested content.
 - **REQ-RPT.MODEL.BIND.GEN-008** Generation of a 500-characteristic, three-stage report shall complete in under 2 s on reference hardware [unverified].
+- **REQ-RPT.MODEL.BIND.GEN-009** Each row of a table by stage shall hold the limits of its characteristic as `limits`, with `lower` and `upper` as value texts or `null`, and `null` in place of both if the characteristic has none.
 
 ## Acceptance criteria
 
@@ -54,6 +55,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 - **AC-5** (golden) Given fixture `fixtures/rpt/model/bracket_3stage`, when generated, then the canonical JSON equals `fixtures/rpt/model/golden/bracket_3stage.resolved.json` byte for byte.
 - **AC-6** (performance) Given fixture `fixtures/rpt/model/perf_500x3`, when generated on reference hardware, then it completes in under 2 s [unverified until measured].
 - **AC-7** (replay) Given a journal containing AC-3, when replayed in exact mode, then the outcome is `IDENTICAL` and the saved digest is reproduced.
+- **AC-8** (REQ-009) Given the bracket with limits for one characteristic and only an upper limit for another, when generated, then their rows hold these limits, and `limits` of every other row is `null`.
 
 ## Design
 
@@ -85,6 +87,7 @@ The generation entry point and the `ResolvedReport` contract that output, previe
 
 ## Open questions
 
+- **Limits (REQ-009, 2026-12-13).** They are the specification limits. A decision with a guard band also has acceptance limits, which no record gives to the generator yet, so generating a report with such a decision fails (`acceptance_limits_missing`). Reports made before have no member `limits`, and the exports say so or leave the columns out.
 - The locale is part of the digest, so a German and an English rendering of the same journal are different resolved reports; ResultRecord digests and decisions never change (REQ-I18N.LOCALE-007).
 
 ## Children

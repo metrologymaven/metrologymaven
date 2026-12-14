@@ -614,3 +614,77 @@ fn ac6_perf_500x3_under_two_seconds() {
     eprintln!("AC-6 perf_500x3 generated 500x3 resolved report in {elapsed_ms} ms");
     assert!(elapsed_ms < 10_000, "perf_500x3 took {elapsed_ms} ms");
 }
+
+/// REQ-009: each row has the limits of its characteristic, and says when there are none.
+#[test]
+fn rows_have_the_limits_of_their_characteristic() {
+    let (project, model) = bracket_model();
+    let mut journal = MemoryJournal::new();
+    let limited = |name: &str| match name {
+        "C01" => r#","decimals":"2","limits":{"lower":"0.010985","unit":"si","upper":"0.011015"}"#,
+        "C02" => r#","limits":{"unit":"si","upper":"1"}"#,
+        "C03" => r#","limits":null"#,
+        _ => "",
+    };
+    for e in arr(get(&rpt_fixture("bracket_3stage/journal.json"), "entries")) {
+        let kind = match st(e, "kind") {
+            "result" => EntityKind::Result,
+            "characteristic" => EntityKind::Characteristic,
+            "named_view" => EntityKind::NamedView,
+            "series" => EntityKind::Series,
+            "statement" => EntityKind::Statement,
+            k => panic!("unexpected kind {k}"),
+        };
+        let id = match get(e, "id") {
+            CValue::Str(s) => Some(uuid(s)),
+            _ => None,
+        };
+        let mut text = st(e, "text").to_owned();
+        if kind == EntityKind::Characteristic {
+            let name = st(&parse(text.as_bytes()).unwrap(), "name").to_owned();
+            text = text.replacen(r#","nominal":"#, &format!(r#"{},"nominal":"#, limited(&name)), 1);
+        }
+        let head = JournalHead::parse(st(e, "head")).unwrap();
+        journal.append(head, uuid(st(e, "project")), kind, id, text.into_bytes()).unwrap();
+    }
+    let metadata =
+        MemoryGenMetadata { default_transcription: Some(sample_transcription()), ..MemoryGenMetadata::default() };
+    let head = model.head.digest().as_str().to_string();
+    let mut env = GenerateCmdEnv {
+        backend: &MemoryBackend::new(project),
+        builtins: &BuiltinRegistry::with_starters().unwrap(),
+        kinds: &full_kinds(),
+        resolvers: &full_resolvers(),
+        model: &model,
+        journal: &journal,
+        catalog: &Catalog::english(),
+        default_decimals: DefaultDecimals::initial(),
+        kernel_version: String::new(),
+        metadata: &metadata,
+        query_provider: None,
+        field_sources: Vec::new(),
+        custom_locales: BTreeMap::new(),
+        scratch: &mut MemoryScratch::new(),
+    };
+    let args = ["--template", MULTISTAGE_TABLE_NAME, "--head", &head, "--json"];
+    let (report, _) = invoke_generate_cli(&args, &mut env).unwrap();
+    let tables = report.pages.iter().flat_map(|p| &p.blocks).map(|b| &b.payload);
+    let rows = tables.filter_map(|t| match t {
+        CValue::Obj(o) => o.get("rows"),
+        _ => None,
+    });
+    let rows: Vec<&CValue> = rows.flat_map(arr).collect();
+    assert_eq!(rows.len(), 50);
+    for row in rows {
+        let limits = get(row, "limits");
+        let text = |side: &str| match get(limits, side) {
+            CValue::Null => "-".to_owned(),
+            v => format!("{} {}", st(v, "canonical"), st(v, "unit")),
+        };
+        match st(row, "name") {
+            "C01" => assert_eq!([text("lower"), text("upper")], ["10.985 mm", "11.015 mm"]),
+            "C02" => assert_eq!([text("lower"), text("upper")], ["-", "1000.000 mm"]),
+            _ => assert_eq!(limits, &CValue::Null),
+        }
+    }
+}

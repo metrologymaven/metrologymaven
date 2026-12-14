@@ -908,3 +908,54 @@ fn ac12_status_from_another_record_is_refused() {
     // The same bytes give the same binding.
     assert_eq!(InterpretationStatus::test_of_record_bytes(&b), signed_off());
 }
+
+/// REQ-016: a limit is shown as it is, or marked as rounded.
+#[test]
+fn a_limit_is_never_shown_as_another_one() {
+    let cat = Catalog::english();
+    let x = ctx(en(), &cat);
+    let show = |kind, unit, decimals, limit: &str, of| {
+        let c = ch("C", kind, unit, decimals, None);
+        let v = fid_report::fmt::fmt_limit(&c, dec(limit), of, &x).unwrap();
+        let markers: Vec<_> = v.text().markers.iter().map(|m| m.text.clone()).collect();
+        assert!(v.text().labels.is_empty() && v.warnings().is_empty() && v.side() == Side::NotApplicable);
+        (v.text().canonical.to_string(), markers.join(";"))
+    };
+    let (len, ang, one) = (ValueKind::Length, ValueKind::Angle, ValueKind::Scalar);
+    let (si, deg) = (LimitUnit::Si, LimitUnit::Deg);
+    for (kind, unit, decimals, limit, of, text) in [
+        // With two decimals it would be 10.02 mm.
+        (len, Unit::Mm, Some(2), "0.010015", si, "10.015"),
+        (len, Unit::Mm, Some(3), "0.01", si, "10.000"),
+        (len, Unit::Mm, Some(0), "-0.0100000001", si, "-10.0000001"),
+        (len, Unit::Mm, Some(2), "0", si, "0.00"),
+        (len, Unit::Um, Some(0), "0.0000125", si, "12.5"),
+        (len, Unit::M, Some(1), "12.3456789", si, "12.3456789"),
+        (len, Unit::M, Some(0), "1200", si, "1200"),
+        // 14 digits.
+        (len, Unit::Mm, Some(0), "12.345678901234", si, "12345.678901234"),
+        // Half an inch and a thousandth.
+        (len, Unit::In, Some(2), "0.0127254", si, "0.501"),
+        (one, Unit::One, Some(1), "0.125", si, "0.125"),
+        (ang, Unit::Deg, Some(1), "57.295", deg, "57.295"),
+        (ang, Unit::Rad, Some(1), "0.125", si, "0.125"),
+        (ang, Unit::Dms, Some(0), "12.5", deg, "12:30:00"),
+    ] {
+        assert_eq!(show(kind, unit, decimals, limit, of), (text.to_owned(), String::new()), "{limit} {unit:?}");
+    }
+    for (kind, unit, decimals, limit, of, text) in [
+        (len, Unit::In, Some(4), "0.01", si, "0.393701"),
+        (len, Unit::In, Some(4), "0.0128", si, "0.503937"),
+        (len, Unit::Mm, Some(2), "12.3456789012345", si, "12345.6789"),
+        (ang, Unit::Rad, Some(3), "45", deg, "0.78540"),
+        (ang, Unit::Deg, Some(3), "1", si, "57.29578"),
+    ] {
+        assert_eq!(show(kind, unit, decimals, limit, of), (text.to_owned(), "rounded".to_owned()), "{limit} {unit:?}");
+    }
+    // A value above the limit is shown above it: 10.02 and 10.015, where both would be 10.02 with two decimals.
+    let c = ch("C", len, Unit::Mm, Some(2), Some(limits(None, Some("0.010015"), si)));
+    let st = stmt("uec1_spec_derived.json");
+    let d = decision(Some("dr:simple-acceptance@1"), Outcome::Nonconforms, &st);
+    let v = fmt_value(&rec("r", 0.010_018, &d, &st), &c, &x).unwrap();
+    assert_eq!((v.text().canonical, v.side()), ("10.02", Side::Above));
+}
