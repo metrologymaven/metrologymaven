@@ -16,9 +16,10 @@ use fid_gdt::chars::dprof::CharId;
 use fid_kdec::{NotDecidableReason, Outcome};
 use fid_project::{Bits, IdError, ObservationSource, Uuid};
 use fid_replay::ReplayOutcome;
+use fid_report::balloon::auto_text::SheetRect;
 use fid_report::balloon::block::{
-    command_defs, execute, preview_set_drawing_balloon, resolve, DrawingContent, DrawingKind, DrawingPayload, Scale,
-    SetDrawingBalloon, Sources, DRAWING_KIND, MAX_SCALE_TERM,
+    command_defs, execute, preview_set_drawing_balloon, resolve, DrawingContent, DrawingKind, DrawingPayload, LeftOut,
+    Scale, SetDrawingBalloon, Sources, DRAWING_KIND, MAX_SCALE_TERM,
 };
 use fid_report::balloon::register::{self, BalloonRegister, Placement, RegisterEnv, RenumberMode, SheetPoint};
 use fid_report::balloon::sheet::{digest_bytes, DeterministicV7Gen, DrawingRevId, SheetId, SheetInfo};
@@ -254,7 +255,7 @@ fn a_sheet_that_changed_is_refused() {
     let mut w = World::new();
     let reg = w.register("ten");
     let a3 = w.keys["A3"];
-    let crop = fid_report::balloon::auto_text::SheetRect::new(0, 0, 42000, 29700);
+    let crop = SheetRect::new(0, 0, 42000, 29700);
     let payload = DrawingPayload { crop: Some(crop), ..w.whole("A3") };
     let run = |w: &World, p: &DrawingPayload, f: &BlockFrame| {
         let World { sheets, outcomes, catalog, .. } = w;
@@ -274,6 +275,42 @@ fn a_sheet_that_changed_is_refused() {
     assert_eq!(run(&w, &payload, &frame(21000, 14850)), refused("/sheet", "no_such_sheet"));
     w.sheets.blocked = a3;
     assert_eq!(run(&w, &payload, &frame(21000, 14850)), refused("/sheet", "sheet_not_ready"));
+}
+
+/// REQ-012: a balloon that is no longer on its sheet is not called cropped.
+#[test]
+fn a_balloon_off_a_sheet_that_shrank() {
+    let mut w = World::new();
+    let reg = w.register("ten");
+    w.sheets.of.insert(w.keys["A3"], (20000, 14000));
+    // Anchor n is at (4000 n, 2000 + 2400 n): 5 is on the edge, and 6 is off the sheet.
+    let got = w.resolve(&w.whole("A3"), &reg, &frame(20000, 14000));
+    let off: Vec<_> = (6..=10).map(|n| (n, LeftOut::OutsideSheet)).collect();
+    assert_eq!((got.glyphs.len(), got.excluded), (5, off.clone()));
+    let crop = Some(SheetRect::new(0, 0, 8000, 14000));
+    let got = w.resolve(&DrawingPayload { crop, ..w.whole("A3") }, &reg, &frame(8000, 14000));
+    let cropped = (3..=5).map(|n| (n, LeftOut::OutsideCrop));
+    assert_eq!((got.glyphs.len(), got.excluded), (2, cropped.chain(off).collect()));
+}
+
+/// A crop that no reader gives is refused too.
+#[test]
+fn a_crop_made_in_code_is_checked() {
+    let w = World::new();
+    let reg = w.register("ten");
+    let World { sheets, outcomes, catalog, .. } = &w;
+    let run = |(x0, y0, x1, y1)| {
+        let payload = DrawingPayload { crop: Some(SheetRect { x0, y0, x1, y1 }), ..w.whole("A3") };
+        let from = Sources { register: &reg, sheets, outcomes, catalog };
+        resolve(&payload, &frame(21000, 14850), from).map(|_| ()).map_err(|e| refusal(&e).2)
+    };
+    assert_eq!(run((0, 0, 42000, 29700)), Ok(()));
+    for c in [(9, 0, 5, 9), (0, 9, 9, 5), (5, 0, 5, 9), (0, 5, 9, 5)] {
+        assert_eq!(run(c), Err("empty"), "{c:?}");
+    }
+    for c in [(-1, 0, 9, 9), (0, -1, 9, 9), (0, 0, 42001, 9), (0, 0, 9, 29701)] {
+        assert_eq!(run(c), Err("outside_the_sheet"), "{c:?}");
+    }
 }
 
 /// The marks are tokens of the design system.
@@ -425,7 +462,7 @@ fn the_command_replaces_the_payload() {
         assert_eq!(get(&got, "payload"), &json(&want));
         assert_eq!(preview.payload().value(), &json(&want));
         assert_eq!(st(get(&got, "block")), doc.drawing.to_string());
-        assert_eq!(st(get(&got, "kind")), "drawing");
+        assert_eq!((st(get(&got, "kind")), st(get(&got, "kind_version"))), ("drawing", "1"));
         assert_eq!(doc.backend.journal().len(), before + 1);
 
         let event = doc.backend.journal_values().pop().unwrap();
@@ -436,6 +473,35 @@ fn the_command_replaces_the_payload() {
         let report = doc.backend.stored(&stored).unwrap().open(&stored, &kinds()).unwrap();
         assert_eq!(report.block(&doc.drawing).unwrap().payload().value(), &json(&want));
         assert!(report.block(&text).is_some());
+    }
+}
+
+/// What a form or an agent reads in the definition is what the handler does.
+#[test]
+fn the_definition_says_what_the_handler_does() {
+    let w = World::new();
+    let def = &command_defs().unwrap()[0];
+    assert_eq!(get(&def.to_value(), "side_effect"), &CValue::Str("W2".into()));
+    let properties = get(&def.params_schema, "properties");
+    let default = |k: &str| get(get(properties, k), "default").clone();
+    let no = CValue::Bool(false);
+    assert_eq!((default("outcome_marking"), default("show_leaders")), (no, CValue::Bool(true)));
+    assert_eq!((default("crop"), default("scale")), (CValue::Null, CValue::Null));
+
+    // The schema and the reader take the same scales, and the largest sheet can be cropped.
+    let doc = Doc::new(&w);
+    let schema = Compiled::compile(&def.params_schema).unwrap();
+    let sheet = w.keys["A3"].to_string();
+    let takes = |more: &str| {
+        let params = doc.params(&format!(r#"{{"sheet":"{sheet}",{more}}}"#));
+        schema.evaluate(&params, &NoHooks).is_ok()
+    };
+    for s in ["1:1", "9999:1", "1:9999", "10:25", "0:1", "1:0", "01:2", "1:02", "10000:1", "1:10000", "1:2:3", "", "1"]
+    {
+        assert_eq!(takes(&format!(r#""scale":"{s}""#)), Scale::parse(s).is_some(), "{s}");
+    }
+    for (side, good) in [("10000000", true), ("99999999", true), ("100000000", false), ("007", false), ("+7", false)] {
+        assert_eq!(takes(&format!(r#""crop":{{"x0":"0","x1":"{side}","y0":"0","y1":"{side}"}}"#)), good, "{side}");
     }
 }
 

@@ -139,7 +139,7 @@ impl OutcomeMark {
             Some(Outcome::NotDecidable(_)) => {
                 ("status.not-decidable", "state.not-decidable", "report.outcome.not_decidable")
             }
-            None => ("status.not-evaluated", "state.not-evaluated", "report.uec.not_evaluated"),
+            None => ("status.not-evaluated", "state.not-evaluated", "report.outcome.not_evaluated"),
         };
         OutcomeMark { colour_role, symbol, label: catalog.text(key).to_string() }
     }
@@ -181,8 +181,12 @@ impl Glyph {
 pub enum LeftOut {
     /// Its anchor is not in the crop (REQ-005).
     OutsideCrop,
-    /// At the fixed scale its anchor is not in the frame.
+    /// At the fixed scale its anchor is not in the frame (REQ-008).
     OutsideFrame,
+    /// Its anchor is not on the sheet, whose size was changed after it was placed (REQ-012).
+    OutsideSheet,
+    /// Its anchor is in the frame, but no part of the balloon is (REQ-011).
+    LabelOutsideFrame,
 }
 
 impl LeftOut {
@@ -190,6 +194,8 @@ impl LeftOut {
         match self {
             LeftOut::OutsideCrop => "outside_crop",
             LeftOut::OutsideFrame => "outside_frame",
+            LeftOut::OutsideSheet => "outside_sheet",
+            LeftOut::LabelOutsideFrame => "label_outside_frame",
         }
     }
 }
@@ -210,7 +216,7 @@ pub struct DrawingContent {
     pub glyphs: Vec<Glyph>,
     /// Balloons of the sheet that are not shown, and why.
     pub excluded: Vec<(u32, LeftOut)>,
-    /// Balloons that are shown but go over the edge of the frame.
+    /// Balloons of which the frame shows only a part.
     pub cut: Vec<u32>,
 }
 
@@ -252,6 +258,7 @@ pub fn resolve(payload: &DrawingPayload, frame: &BlockFrame, from: Sources<'_>) 
     frame.check().map_err(|_| refuse("/frame", "bad_size"))?;
     let region = payload.region(from.sheets)?;
     let revision = from.sheets.revision(payload.sheet).ok_or_else(|| refuse("/sheet", "no_such_sheet"))?;
+    let on_sheet = from.sheets.bounds(payload.sheet).map(|(w, h)| SheetRect::new(0, 0, w, h));
     let (w, h) = (frame.w, frame.h);
     let style = GlyphStyle::DEFAULT;
     let mut out = DrawingContent {
@@ -266,8 +273,12 @@ pub fn resolve(payload: &DrawingPayload, frame: &BlockFrame, from: Sources<'_>) 
         cut: Vec::new(),
     };
     for b in from.register.list(revision).into_iter().filter(|b| b.sheet == payload.sheet) {
-        let inside = (region.x0..=region.x1).contains(&b.anchor.x) && (region.y0..=region.y1).contains(&b.anchor.y);
-        if !inside {
+        let inside = |r: SheetRect| (r.x0..=r.x1).contains(&b.anchor.x) && (r.y0..=r.y1).contains(&b.anchor.y);
+        if !on_sheet.is_some_and(inside) {
+            out.excluded.push((b.number, LeftOut::OutsideSheet));
+            continue;
+        }
+        if !inside(region) {
             out.excluded.push((b.number, LeftOut::OutsideCrop));
             continue;
         }
@@ -278,6 +289,11 @@ pub fn resolve(payload: &DrawingPayload, frame: &BlockFrame, from: Sources<'_>) 
             continue;
         }
         let half_width = style.half_width(b.number);
+        let gone = |c: i64, half: i64, side: i64| c <= -half || c >= side + half;
+        if gone(label.x, half_width, w) || gone(label.y, style.radius, h) {
+            out.excluded.push((b.number, LeftOut::LabelOutsideFrame));
+            continue;
+        }
         let fits = |c: i64, half: i64, side: i64| (half..=side - half).contains(&c);
         if !fits(label.x, half_width, w) || !fits(label.y, style.radius, h) {
             out.cut.push(b.number);
