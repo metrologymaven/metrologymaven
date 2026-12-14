@@ -150,7 +150,7 @@ def make_vector_bracket() -> tuple[bytes, bytes]:
         y_pt = (A3_H_MM - y_base_mm) * PT_PER_MM
         font_pt = font_mm * PT_PER_MM
 
-        # Approximate glyph width (0.60 * font_size per character matches our extractor's Helvetica metric).
+        # Every character of Courier is 0.60 em wide.
         n_chars = len(text)
         w_mm = n_chars * font_mm * 0.60
         ascent_mm = font_mm * 0.80
@@ -205,7 +205,7 @@ def make_vector_bracket() -> tuple[bytes, bytes]:
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {A3_W_PT:.6f} {A3_H_PT:.6f}] "
             f"/Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R >>"
         ).encode("ascii"),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier   /ToUnicode 5 0 R >>",
         pdf_stream_obj("", TO_UNICODE_CMAP, compress=True),
         pdf_stream_obj("", stream_bytes, compress=True),
     ]
