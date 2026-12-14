@@ -6,9 +6,12 @@ it must give and the event it must journal, or the error it must fail with. The 
 `../two_sheet_drawing` (S1 and S2, 42000 x 29700, one drawing revision). The plans are those of
 `fixtures/gdt/spec/plan_asme.fidproj`: `plan-1` hands down an ASME governing spec, `plan-2` none.
 
-Rules, in the order of the checks: parameters; dialect stated; kind supported; characteristic valid
+Rules, in the order of the checks: parameters; dialect stated; kind supported; a nominal unless
+there are limits of size; characteristic valid
 and its lower limit not above the upper one; stated dialect that of the governing spec; then the
 rules of the balloon register (see `../two_sheet_drawing/make_fixture.py`).
+
+The event has the events of the two commands it stands for, the dialect, and the SHA-256 of all that.
 
 Characteristic IDs come from the test clock and seeded counter source of
 `fixtures/gdt/ident/make_fixtures.py`. A call takes the next one when the characteristic is right,
@@ -168,6 +171,8 @@ def made(name, call, dry_run=False):
             "dialect": call["dialect"],
             "kind": "report.add_char_balloon@1",
         }
+        whole = hashlib.sha256(canonical(step["event"])).hexdigest()
+        step["event"]["result_digest"] = f"sha256:{whole}"
         step["numbers"] = sorted([[str(n), b] for b, n in numbers.items()], key=lambda e: int(e[0]))
     steps.append(step)
 
@@ -207,6 +212,18 @@ def main():
         "extension", params({"kind": {"extension": point}, "definition": {}}), "report.char_type_unsupported"
     )
 
+    for name, limits in {
+        "deviations_without_nominal": {"linear": {"max": q("+0.018"), "min": q("0"), "as_limits": False}},
+        "fit_without_nominal": {"fit": {"zone": "HOLE", "form": "H", "grade": "7"}},
+        "defined_deviations_without_nominal": {"defined": {"definition": "general", "as_limits": False}},
+    }.items():
+        bare = {"kind": {"qif": "Diameter"}, "definition": {}, "dimension": {"limits": limits}}
+        refused(name, params(bare), "report.nominal_missing")
+
+    angle = size("Angle", q("45", "deg"), q("1", "deg"), q("-1", "deg"))
+    del angle["nominal"]
+    refused("angle_without_nominal", params(angle), "report.nominal_missing")
+
     refused("reversed", params(size("Diameter", q("12"), q("0"), q("0.018"))), "invalid_characteristic")
     inches = size("Width", q("25.4"), q("0.0039", "in"), q("0.1"))
     refused("reversed_in_two_units", params(inches), "invalid_characteristic")
@@ -227,6 +244,9 @@ def main():
     refused("unknown_parameter", params(DIAMETER, x="1"), "report.bad_params")
     refused("no_characteristic", {k: v for k, v in params(DIAMETER).items() if k != "characteristic"}, "report.bad_params")
     made("after_the_refusals", params(DIAMETER))
+    bare = size("Diameter", q("12"), q("12.1"), q("12.0"), as_limits=True)
+    del bare["nominal"]
+    made("limits_of_size_without_nominal", params(bare))
 
     start = {"clock_ms": str(CLOCK_MS), "seed": str(SEED), "drawing_rev": REV, "sheets": SHEETS, "steps": steps}
     data = json.dumps(start, sort_keys=True, indent=1, ensure_ascii=False).encode("utf-8") + b"\n"

@@ -22,20 +22,25 @@ fn with_defs(schema: CValue, defs: Defs) -> CValue {
 
 /// `report.add_char_balloon@1` (`W2`).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    let dialect = |description: &str| {
-        obj([("type", text("string")), ("enum", strs(&["ASME", "ISO"])), ("description", text(description))])
-    };
     let plan = || obj([("type", text("string")), ("pattern", text(PLAN_PATTERN)), ("description", text("The plan."))]);
 
+    // The schema lets a call without a dialect through, so that the command can say what is wrong.
+    let asked = obj([
+        ("enum", CValue::Arr(vec![text("ASME"), text("ISO"), CValue::Null])),
+        (
+            "description",
+            text(
+                "The dialect the drawing is written in. It must be stated and has no default: without one the \
+                 command answers report.dialect_missing.",
+            ),
+        ),
+    ]);
     let mut defs = Defs::new();
-    let mut params = vec![
-        ("characteristic", CharacteristicInput::schema(&mut defs)),
-        ("dialect", dialect("The dialect the drawing is written in. There is no default.")),
-        ("plan", plan()),
-    ];
+    let mut params =
+        vec![("characteristic", CharacteristicInput::schema(&mut defs)), ("dialect", asked), ("plan", plan())];
     params.extend(placement_schema());
     let params = CValue::Obj(params.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
-    let required = ["anchor", "characteristic", "dialect", "drawing_rev", "label", "plan", "sheet"];
+    let required = ["anchor", "characteristic", "drawing_rev", "label", "plan", "sheet"];
     let params = with_defs(object(&required, params), defs);
 
     let mut defs = Defs::new();
@@ -47,7 +52,14 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("balloon", balloon_schema()),
         ("branch", obj([("type", text("string")), ("enum", strs(&["agent", "working"]))])),
         ("characteristic", Characteristic::schema(&mut defs)),
-        ("dialect", dialect("The dialect as given.")),
+        (
+            "dialect",
+            obj([
+                ("type", text("string")),
+                ("enum", strs(&["ASME", "ISO"])),
+                ("description", text("The dialect as given.")),
+            ]),
+        ),
         ("dry_run", obj([("type", text("boolean"))])),
         ("governing_spec", governing_spec),
         ("plan", plan()),

@@ -553,6 +553,27 @@ fn a_governing_spec_without_a_characteristic() {
     assert_eq!(e.code(), "id_collision");
 }
 
+/// The limits in the other unit system have an order too.
+#[test]
+fn reversed_dual_limits_are_refused() {
+    for (min_dual, good) in [("0.03", true), ("0.04", true), ("0.05", false)] {
+        let mut run = Run::new();
+        let limits = format!(
+            r#"{{"max":{{"text":"1","unit":"mm"}},"min":{{"text":"0","unit":"mm"}},"as_limits":true,
+                "max_dual":{{"text":"0.04","unit":"in"}},"min_dual":{{"text":"{min_dual}","unit":"in"}}}}"#
+        );
+        let params = format!(
+            r#"{{"plan":"plan-2","characteristic":{{"kind":{{"qif":"Width"}},"definition":{{}},
+                "dimension":{{"limits":{{"linear":{limits}}}}}}}}}"#
+        );
+        let got = run.call(CREATE_COMMAND, Principal::Human, &parse(params.as_bytes()).unwrap(), false);
+        match got {
+            Ok(_) => assert!(good, "{min_dual}"),
+            Err(e) => assert_eq!((good, e.code()), (false, "invalid_characteristic"), "{min_dual}: {e}"),
+        }
+    }
+}
+
 /// An assigned identity is a UUIDv7, so one of version 4 can only be an imported one.
 #[test]
 fn an_imported_identity_does_not_pass_as_assigned() {

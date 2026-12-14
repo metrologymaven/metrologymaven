@@ -29,6 +29,7 @@ pub use carry::RegisterSink;
 pub use command::{execute, RenumberBalloonParams};
 pub use defs::command_defs;
 pub use error::RegisterError;
+pub(crate) use event::canonical_digest;
 pub use event::{
     AddEvent, BalloonEvent, ADD_BALLOON, LIST_BALLOON, MOVE_BALLOON, RELINK_BALLOON, REMOVE_BALLOON, RENUMBER_BALLOON,
 };

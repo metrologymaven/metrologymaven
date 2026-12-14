@@ -17,6 +17,9 @@ pub enum CharBalloonError {
     /// `report.char_type_unsupported`: the model has no place for the requirement of this kind
     /// (`REQ-005`).
     CharTypeUnsupported { kind: &'static str },
+    /// `report.nominal_missing`: a dimension with deviations, a fit or no tolerance, but without a
+    /// nominal (`REQ-008`).
+    NominalMissing,
     /// `report.bad_params`: a malformed parameter of this command.
     BadParams(&'static str),
     /// `report.store_invalid`: a recorded event that cannot be read.
@@ -34,6 +37,7 @@ impl CharBalloonError {
             CharBalloonError::DialectMissing => "report.dialect_missing",
             CharBalloonError::DialectConflict { .. } => "report.dialect_conflict",
             CharBalloonError::CharTypeUnsupported { .. } => "report.char_type_unsupported",
+            CharBalloonError::NominalMissing => "report.nominal_missing",
             CharBalloonError::BadParams(_) => "report.bad_params",
             CharBalloonError::Event(_) => "report.store_invalid",
             CharBalloonError::Char(e) => e.code(),
@@ -45,7 +49,7 @@ impl CharBalloonError {
 impl fmt::Display for CharBalloonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CharBalloonError::DialectMissing => f.write_str(self.code()),
+            CharBalloonError::DialectMissing | CharBalloonError::NominalMissing => f.write_str(self.code()),
             CharBalloonError::DialectConflict { given, inherited } => {
                 write!(f, "{}: given {}, inherited {}", self.code(), dialect_wire(*given), dialect_wire(*inherited))
             }

@@ -8,13 +8,14 @@ use std::path::Path;
 use fid_bus::error::{BusError, Detail, ValidationReason};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
+use fid_canon::digest_bytes;
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::event::MAX_EVENT_BYTES;
 use fid_gdt::chars::cmds::{CreateEnv, FieldPatch, GdtState, SetField};
 use fid_gdt::chars::dprof::{Branch, CharId, KeyVocabulary};
 use fid_gdt::chars::model::{QifKind, Wire};
 use fid_gdt::chars::qpid::{CounterRng, QpidAssigner};
-use fid_gdt::chars::spec::{load_project, PlanId};
+use fid_gdt::chars::spec::{load_project, PlanId, SetRequest};
 use fid_io_reg::Principal;
 use fid_project::Uuid;
 use fid_replay::ReplayOutcome;
@@ -23,7 +24,7 @@ use fid_report::balloon::char::{
     CharsOn, ReplaySources, ADD_CHAR_BALLOON,
 };
 use fid_report::balloon::register::{
-    self, BalloonEvent, BalloonRegister, MoveBalloonParams, RegisterEnv, RenumberMode, SheetPoint,
+    self, AddBalloonParams, BalloonEvent, BalloonRegister, MoveBalloonParams, RegisterEnv, RenumberMode, SheetPoint,
 };
 use fid_report::balloon::sheet::{DeterministicV7Gen, DrawingRevId, SheetId, SheetInfo};
 use fid_store::cas::BlobRef;
@@ -80,6 +81,15 @@ fn set(v: &mut CValue, path: &[&str], to: CValue) {
 
 fn text(t: &str) -> CValue {
     CValue::Str(t.to_string())
+}
+
+/// The event with the digest that fits what it says now.
+fn signed(mut v: CValue) -> CValue {
+    let CValue::Obj(m) = &mut v else { panic!("not an object") };
+    m.remove("result_digest");
+    let digest = digest_bytes(&to_canonical_bytes(&CValue::Obj(m.clone())).unwrap());
+    m.insert("result_digest".to_string(), text(&digest.to_string()));
+    v
 }
 
 /// The sheets of the drawing revision, 420 x 297 mm.
@@ -226,7 +236,7 @@ fn every_step_gives_what_the_reference_says() {
             arr(&step["numbers"]).iter().map(|e| (st(&arr(e)[0]).to_string(), st(&arr(e)[1]).to_string())).collect();
         assert_eq!(p.numbers(), want, "{name}");
     }
-    assert_eq!(made, 8);
+    assert_eq!(made, 9);
 }
 
 /// AC-2: the characteristic is there for the GDT commands, with its values as authored.
@@ -289,7 +299,8 @@ fn journals_replay_exactly() {
     p.assert_replays();
 }
 
-/// AC-5: a changed event does not replay.
+/// AC-5: a changed event does not replay, whatever was changed. With a digest that fits the change,
+/// what follows from the rest of the journal is still found out; what the caller chose is not.
 #[test]
 fn changed_events_do_not_replay() {
     let p = Project::all();
@@ -314,7 +325,22 @@ fn changed_events_do_not_replay() {
     for (path, to) in diverges {
         let mut v = position.clone();
         set(&mut v, path, to.clone());
-        assert_eq!(replays(&v), (ReplayOutcome::Divergent, 2), "{path:?}");
+        assert_eq!(replays(&v), (ReplayOutcome::NotReplayable, 2), "{path:?}");
+        assert_eq!(replays(&signed(v)), (ReplayOutcome::Divergent, 2), "{path:?}");
+    }
+    let chosen: &[(&[&str], CValue)] = &[
+        (&["characteristic", "plan"], text("no-such-plan")),
+        (&["characteristic", "qpid", "source"], text("imported")),
+        (&["characteristic", "characteristic", "definition", "name"], text("Other")),
+        (&["balloon", "requested"], text("2")),
+        (&["result_digest"], text(&format!("sha256:{}", "0".repeat(64)))),
+        (&["result_digest"], CValue::Null),
+    ];
+    for (path, to) in chosen {
+        let mut v = position.clone();
+        set(&mut v, path, to.clone());
+        assert_eq!(replays(&v), (ReplayOutcome::NotReplayable, 2), "{path:?}");
+        assert_eq!(CharBalloonEvent::from_value(&v), Err(CharBalloonError::Event("result_digest")), "{path:?}");
     }
     let unreadable: &[(&[&str], CValue)] = &[
         (&["dialect"], text("ISO")),
@@ -329,6 +355,7 @@ fn changed_events_do_not_replay() {
     for (path, to) in unreadable {
         let mut v = position.clone();
         set(&mut v, path, to.clone());
+        let v = signed(v);
         assert_eq!(replays(&v), (ReplayOutcome::NotReplayable, 2), "{path:?}");
         assert!(CharBalloonEvent::from_value(&v).is_err(), "{path:?}");
     }
@@ -371,6 +398,80 @@ fn an_agent_works_on_its_branch() {
     assert_eq!([on(Branch::Working, a), on(Branch::Agent, a)], [false, true]);
     assert_eq!((theirs.list(p.sheets.0).len(), p.register.list(p.sheets.0).len()), (1, 2));
     p.assert_replays();
+
+    // The journal above is that of the agent's branch. If the human goes on with the register as it was,
+    // that is another journal: both have a balloon 2.
+    let agents = p.journal.pop().unwrap();
+    p.register = theirs;
+    p.gdt = start();
+    let first = p.replay(&p.journal);
+    p.gdt = first.gdt;
+    p.call(Principal::Human, &params, false).unwrap();
+    p.assert_replays();
+    let mixed = [p.journal[0].clone(), agents, p.journal[1].clone()];
+    assert_eq!(p.replay(&mixed).steps[1..], [ReplayOutcome::Identical, ReplayOutcome::Divergent]);
+}
+
+/// The other events that this journal can hold: a governing spec, a balloon for a characteristic that
+/// is already there, and a carry.
+#[test]
+fn events_of_the_other_commands_replay_in_between() {
+    let mut p = Project::new();
+    let iso = p.params("iso_without_default");
+    let made = p.call(Principal::Human, &iso, false).unwrap().balloon().clone();
+    let spec = p.gdt.specs.plan_default(&PlanId::parse("plan-1").unwrap()).unwrap().clone();
+    let profile = spec.defaults_profile().to_string();
+    let req = SetRequest {
+        char: made.characteristic.as_str(),
+        dialect: "ASME",
+        standards: &["std:asme:y14.5:2018"],
+        defaults_profile: &profile,
+    };
+    let set = p.gdt.specs.set_governing_spec(&mut p.gdt.dprof, Principal::Human, &req, false).unwrap();
+    p.journal.push(set.event().unwrap().canonical_bytes().unwrap());
+
+    p.register.remove_balloon(made.id).unwrap();
+    p.record_register_event();
+    let chars = CharsOn(&p.gdt, Branch::Working);
+    let env = RegisterEnv { sheets: &p.sheets, chars: &chars };
+    let again = AddBalloonParams {
+        drawing_rev: p.sheets.0,
+        sheet: made.sheet,
+        characteristic: made.characteristic.clone(),
+        anchor: made.anchor,
+        label: made.label,
+        number: Some(10),
+        insert: false,
+        zone: None,
+    };
+    p.register.add_balloon(&env, &mut p.balloon_ids, &again).unwrap();
+    p.record_register_event();
+
+    // A carry from one empty revision to another.
+    let none = digest_bytes(b"[]").to_string();
+    let mut carry = Map::new();
+    for k in ["carried", "not_carried", "sheet_map", "target_sheets"] {
+        carry.insert(k.to_string(), CValue::Arr(Vec::new()));
+    }
+    for (k, v) in [
+        ("balloons_digest", none.as_str()),
+        ("result_digest", none.as_str()),
+        ("kind", "report.carry_drawing_balloon@1"),
+        ("from", "01930000-00d0-7000-8000-000000000008"),
+        ("to", "01930000-00d0-7000-8000-000000000009"),
+    ] {
+        carry.insert(k.to_string(), text(v));
+    }
+    carry.insert("default_map".to_string(), CValue::Bool(true));
+    let before = p.journal.clone();
+    p.journal.push(to_canonical_bytes(&CValue::Obj(carry.clone())).unwrap());
+    let out = p.replay(&p.journal);
+    assert_eq!((out.outcome, out.steps.len()), (ReplayOutcome::Identical, 5));
+    assert_eq!(out.gdt, p.gdt);
+    assert_eq!(out.register.list(p.sheets.0), p.register.list(p.sheets.0));
+    carry.insert("balloons_digest".to_string(), text(&digest_bytes(b"[1]").to_string()));
+    let wrong = [before, vec![to_canonical_bytes(&CValue::Obj(carry)).unwrap()]].concat();
+    assert_eq!(p.replay(&wrong).steps.last(), Some(&ReplayOutcome::Divergent));
 }
 
 /// The events of the register do not say who acted, so replay lets them link to what an agent sees.
@@ -401,7 +502,8 @@ fn an_event_of_an_unsupported_kind_is_unreadable() {
     let c = [("definition", CValue::Obj(Map::new())), ("id", id), ("kind", kind)];
     let c = CValue::Obj(c.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
     set(&mut v, &["characteristic", "characteristic"], c);
-    assert_eq!(CharBalloonEvent::from_value(&v), Err(CharBalloonError::Event("characteristic kind")));
+    let want = CharBalloonError::Event("characteristic without a requirement");
+    assert_eq!(CharBalloonEvent::from_value(&signed(v)), Err(want));
 }
 
 /// The size limit is on the whole event: here the characteristic alone would fit.
@@ -485,7 +587,11 @@ fn results_and_params_conform_to_the_published_schemas() {
             results.evaluate(result, &NoHooks).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
     }
-    for name in ["no_dialect", "misspelt_dialect", "bad_plan_id", "unknown_parameter", "no_characteristic"] {
+    // The command itself says that the dialect is missing.
+    for name in ["no_dialect", "null_dialect"] {
+        assert!(params.evaluate(&Project::new().params(name), &NoHooks).is_ok(), "{name}");
+    }
+    for name in ["misspelt_dialect", "bad_plan_id", "unknown_parameter", "no_characteristic"] {
         assert!(params.evaluate(&Project::new().params(name), &NoHooks).is_err(), "{name}");
     }
 }

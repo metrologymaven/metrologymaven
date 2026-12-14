@@ -3,7 +3,9 @@
 //! defaults profiles), in journal order.
 //!
 //! Every event is run again with its recorded IDs and compared byte for byte. Replay stops at the
-//! first step that is not `IDENTICAL`. Events of the drawing store are not read here, except the
+//! first step that is not `IDENTICAL`. The journal is that of one branch: what was done before it
+//! was made, then what was done on it. Two registers that went different ways number their balloons
+//! apart, so their events do not replay together. Events of the drawing store are not read here, except the
 //! carry event that the register also has.
 
 use super::command::CharsOn;

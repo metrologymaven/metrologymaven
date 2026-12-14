@@ -3,15 +3,18 @@
 //! ```json
 //! {"kind": "report.add_char_balloon@1", "dialect": "ASME",
 //!  "characteristic": {"command": "gdt.create_characteristic@1", ..},
-//!  "balloon": {"kind": "report.add_balloon@1", ..}}
+//!  "balloon": {"kind": "report.add_balloon@1", ..}, "result_digest": "sha256:.."}
 //! ```
+//!
+//! `result_digest` is the SHA-256 of the rest of the event in RFC 8785 form. An event with another one
+//! is not read, so nothing in it can be changed by itself.
 //!
 //! The two members are the events that the commands of either domain would have journaled, so each
 //! domain reads its half with its own reader.
 
-use super::command::{check_dialect, check_kind};
+use super::command::{check_dialect, check_requirement};
 use super::{CharBalloonError, ADD_CHAR_BALLOON};
-use crate::balloon::register::AddEvent;
+use crate::balloon::register::{canonical_digest, AddEvent};
 use crate::doc::model::obj;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::cmds::event::MAX_EVENT_BYTES;
@@ -42,12 +45,22 @@ impl CharBalloonEvent {
 
     /// The canonical machine form.
     pub fn to_value(&self) -> CValue {
-        obj([
-            ("balloon", self.balloon.to_value()),
-            ("characteristic", self.created.to_value()),
-            ("dialect", CValue::Str(dialect_wire(self.dialect).to_string())),
-            ("kind", CValue::Str(ADD_CHAR_BALLOON.to_string())),
-        ])
+        let text = |t: &str| CValue::Str(t.to_string());
+        let members = |digest: CValue| {
+            obj([
+                ("balloon", self.balloon.to_value()),
+                ("characteristic", self.created.to_value()),
+                ("dialect", text(dialect_wire(self.dialect))),
+                ("kind", text(ADD_CHAR_BALLOON)),
+                ("result_digest", digest),
+            ])
+        };
+        let mut rest = members(CValue::Null);
+        if let CValue::Obj(m) = &mut rest {
+            m.remove("result_digest");
+        }
+        // The values of the event always have a canonical form; if not, the event is not read back.
+        members(canonical_digest(&rest).map_or(CValue::Null, |d| CValue::Str(d.to_string())))
     }
 
     /// RFC 8785 bytes; `report.bad_params` above the size that replay reads.
@@ -60,10 +73,10 @@ impl CharBalloonEvent {
     }
 
     /// Reads an event back: exactly its members, a create of the characteristic that the balloon
-    /// links to, of a supported kind and with no other dialect handed down.
+    /// links to, with a requirement, no other dialect handed down, and the right digest.
     pub fn from_value(v: &CValue) -> Result<CharBalloonEvent, CharBalloonError> {
         let CValue::Obj(m) = v else { return Err(bad("event is not an object")) };
-        let (Some(balloon), Some(created), Some(CValue::Str(dialect)), Some(CValue::Str(kind)), 4) =
+        let (Some(balloon), Some(created), Some(CValue::Str(dialect)), Some(CValue::Str(kind)), 5) =
             (m.get("balloon"), m.get("characteristic"), m.get("dialect"), m.get("kind"), m.len())
         else {
             return Err(bad("event keys"));
@@ -78,8 +91,14 @@ impl CharBalloonEvent {
         if parts.id != balloon.characteristic {
             return Err(bad("the balloon links to another characteristic"));
         }
-        check_kind(&parts.kind).map_err(|_| bad("characteristic kind"))?;
+        check_requirement(&parts.kind, parts.dimension.as_ref(), parts.nominal.as_ref())
+            .map_err(|_| bad("characteristic without a requirement"))?;
         check_dialect(dialect, &created).map_err(|_| bad("dialect"))?;
-        Ok(CharBalloonEvent { dialect, created, balloon })
+        let event = CharBalloonEvent { dialect, created, balloon };
+        let CValue::Obj(again) = event.to_value() else { return Err(bad("encode")) };
+        match (again.get("result_digest"), m.get("result_digest")) {
+            (Some(CValue::Str(a)), Some(CValue::Str(b))) if a == b => Ok(event),
+            _ => Err(bad("result_digest")),
+        }
     }
 }

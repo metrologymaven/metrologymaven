@@ -186,7 +186,8 @@
      }
     },
     "dialect": "ASME",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:3be2424381480b8c4ac818ece636f904adbed0902ed4053dabb1172f865bfcd6"
    },
    "name": "diameter",
    "numbers": [
@@ -394,7 +395,8 @@
      }
     },
     "dialect": "ASME",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:d454c16ad66da025ddc98a6446a40d47c06e5b6383e493d3ef9f8abca5cadfb1"
    },
    "name": "position_mmc",
    "numbers": [
@@ -608,7 +610,8 @@
      }
     },
     "dialect": "ISO",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:6b5ede6a0d9dab5a239ddf41556ad398cde87ac59f17d82cf9722aafe28195ea"
    },
    "name": "iso_without_default",
    "numbers": [
@@ -771,7 +774,8 @@
      }
     },
     "dialect": "ASME",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:fd0c4f85a5c3bb9a3ec3e4c42a318553bb02763a861108f3430f16e14df30219"
    },
    "name": "insert",
    "numbers": [
@@ -970,7 +974,8 @@
      }
     },
     "dialect": "ASME",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:2705dc4a0096390bb94b6e5261058bb09144983392c4038dc516589837cc1409"
    },
    "name": "equal_limits_in_two_units",
    "numbers": [
@@ -1171,7 +1176,8 @@
      }
     },
     "dialect": "ASME",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:95628e93db11527a93044e5e962e09461f605627212fe0d5914fdf08c1a8f5b9"
    },
    "name": "angle",
    "numbers": [
@@ -1364,7 +1370,8 @@
      }
     },
     "dialect": "ASME",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:02c04ea97a5fba3ceb3c8c29cf701d0ba453c3c19ad7714630913eb9284767a0"
    },
    "name": "profile",
    "numbers": [
@@ -1764,6 +1771,153 @@
        "payload": {},
        "schema_version": "1.0.0"
       }
+     }
+    },
+    "dialect": "ASME",
+    "drawing_rev": "01930000-00d0-7000-8000-000000000001",
+    "label": {
+     "x": "1500",
+     "y": "2000"
+    },
+    "plan": "plan-1",
+    "sheet": "01930000-005e-7000-8000-000000000001"
+   }
+  },
+  {
+   "dry_run": false,
+   "error": "report.nominal_missing",
+   "name": "deviations_without_nominal",
+   "params": {
+    "anchor": {
+     "x": "1000",
+     "y": "2000"
+    },
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "+0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     }
+    },
+    "dialect": "ASME",
+    "drawing_rev": "01930000-00d0-7000-8000-000000000001",
+    "label": {
+     "x": "1500",
+     "y": "2000"
+    },
+    "plan": "plan-1",
+    "sheet": "01930000-005e-7000-8000-000000000001"
+   }
+  },
+  {
+   "dry_run": false,
+   "error": "report.nominal_missing",
+   "name": "fit_without_nominal",
+   "params": {
+    "anchor": {
+     "x": "1000",
+     "y": "2000"
+    },
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "fit": {
+        "form": "H",
+        "grade": "7",
+        "zone": "HOLE"
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     }
+    },
+    "dialect": "ASME",
+    "drawing_rev": "01930000-00d0-7000-8000-000000000001",
+    "label": {
+     "x": "1500",
+     "y": "2000"
+    },
+    "plan": "plan-1",
+    "sheet": "01930000-005e-7000-8000-000000000001"
+   }
+  },
+  {
+   "dry_run": false,
+   "error": "report.nominal_missing",
+   "name": "defined_deviations_without_nominal",
+   "params": {
+    "anchor": {
+     "x": "1000",
+     "y": "2000"
+    },
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "defined": {
+        "as_limits": false,
+        "definition": "general"
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     }
+    },
+    "dialect": "ASME",
+    "drawing_rev": "01930000-00d0-7000-8000-000000000001",
+    "label": {
+     "x": "1500",
+     "y": "2000"
+    },
+    "plan": "plan-1",
+    "sheet": "01930000-005e-7000-8000-000000000001"
+   }
+  },
+  {
+   "dry_run": false,
+   "error": "report.nominal_missing",
+   "name": "angle_without_nominal",
+   "params": {
+    "anchor": {
+     "x": "1000",
+     "y": "2000"
+    },
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "angular": {
+        "as_limits": false,
+        "max": {
+         "text": "1",
+         "unit": "deg"
+        },
+        "min": {
+         "text": "-1",
+         "unit": "deg"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Angle"
      }
     },
     "dialect": "ASME",
@@ -2660,7 +2814,8 @@
      }
     },
     "dialect": "ASME",
-    "kind": "report.add_char_balloon@1"
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:1a98084f9da8d1060a702582e732fa36e745c7e4c26b5fca3e437b92b91a9039"
    },
    "name": "after_the_refusals",
    "numbers": [
@@ -2786,6 +2941,200 @@
         "unit": "mm"
        }
       }
+     }
+    },
+    "dialect": "ASME",
+    "dry_run": false,
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1"
+   }
+  },
+  {
+   "dry_run": false,
+   "event": {
+    "balloon": {
+     "anchor": {
+      "x": "1000",
+      "y": "2000"
+     },
+     "characteristic": "019b15f5-f800-724d-b174-32b8fccd6aa4",
+     "drawing_rev": "01930000-00d0-7000-8000-000000000001",
+     "id": "019b15f5-f800-700a-8000-00000000000a",
+     "insert": false,
+     "kind": "report.add_balloon@1",
+     "label": {
+      "x": "1500",
+      "y": "2000"
+     },
+     "number": "16",
+     "requested": null,
+     "result_digest": "sha256:18242a08689e8ec9937d66549e49556315f50402d1d38fcc419b948005eb6c9c",
+     "sheet": "01930000-005e-7000-8000-000000000001",
+     "zone": null
+    },
+    "characteristic": {
+     "branch": "working",
+     "characteristic": {
+      "definition": {},
+      "dimension": {
+       "limits": {
+        "linear": {
+         "as_limits": true,
+         "max": {
+          "text": "12.1",
+          "unit": "mm"
+         },
+         "min": {
+          "text": "12.0",
+          "unit": "mm"
+         }
+        }
+       }
+      },
+      "id": "019b15f5-f800-724d-b174-32b8fccd6aa4",
+      "kind": {
+       "qif": "Diameter"
+      }
+     },
+     "command": "gdt.create_characteristic@1",
+     "governing_spec": {
+      "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+      "dialect": "ASME",
+      "inherited_from": "plan",
+      "standards": [
+       "std:asme:y14.5:2018"
+      ]
+     },
+     "plan": "plan-1",
+     "principal": "human",
+     "qpid": {
+      "source": "assigned",
+      "text": "019b15f5-f800-724d-b174-32b8fccd6aa4"
+     }
+    },
+    "dialect": "ASME",
+    "kind": "report.add_char_balloon@1",
+    "result_digest": "sha256:e3b465bca865817e5d5447dc42075b41c43943f0bc3a81ef49cff8ef491f8e6e"
+   },
+   "name": "limits_of_size_without_nominal",
+   "numbers": [
+    [
+     "1",
+     "019b15f5-f800-7002-8000-000000000002"
+    ],
+    [
+     "2",
+     "019b15f5-f800-7005-8000-000000000005"
+    ],
+    [
+     "3",
+     "019b15f5-f800-7003-8000-000000000003"
+    ],
+    [
+     "11",
+     "019b15f5-f800-7004-8000-000000000004"
+    ],
+    [
+     "12",
+     "019b15f5-f800-7006-8000-000000000006"
+    ],
+    [
+     "13",
+     "019b15f5-f800-7007-8000-000000000007"
+    ],
+    [
+     "14",
+     "019b15f5-f800-7008-8000-000000000008"
+    ],
+    [
+     "15",
+     "019b15f5-f800-7009-8000-000000000009"
+    ],
+    [
+     "16",
+     "019b15f5-f800-700a-8000-00000000000a"
+    ]
+   ],
+   "params": {
+    "anchor": {
+     "x": "1000",
+     "y": "2000"
+    },
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": true,
+        "max": {
+         "text": "12.1",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "12.0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     }
+    },
+    "dialect": "ASME",
+    "drawing_rev": "01930000-00d0-7000-8000-000000000001",
+    "label": {
+     "x": "1500",
+     "y": "2000"
+    },
+    "plan": "plan-1",
+    "sheet": "01930000-005e-7000-8000-000000000001"
+   },
+   "result": {
+    "balloon": {
+     "anchor": {
+      "x": "1000",
+      "y": "2000"
+     },
+     "characteristic": "019b15f5-f800-724d-b174-32b8fccd6aa4",
+     "drawing_rev": "01930000-00d0-7000-8000-000000000001",
+     "id": "019b15f5-f800-700a-8000-00000000000a",
+     "label": {
+      "x": "1500",
+      "y": "2000"
+     },
+     "number": "16",
+     "sheet": "01930000-005e-7000-8000-000000000001",
+     "zone": null
+    },
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": true,
+        "max": {
+         "text": "12.1",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "12.0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-724d-b174-32b8fccd6aa4",
+     "kind": {
+      "qif": "Diameter"
      }
     },
     "dialect": "ASME",
