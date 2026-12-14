@@ -399,7 +399,8 @@ fn registry_command_defs_validate_params_and_results_and_dry_run() {
         r#"{{"part_rev":"{part_rev}","file":"root://drawings/nodpi.png","drawing_number":"D-600","revision_label":"A","dry_run":true}}"#
     );
     let dry_params = fid_canon::parse(dry_json.as_bytes()).expect("json");
-    assert!(add_params_schema.evaluate(&dry_params, &NoHooks).is_ok());
+    // `dry_run` comes from the host, not from the caller: the CLI has a flag of that name.
+    assert!(add_params_schema.evaluate(&dry_params, &NoHooks).is_err());
     {
         let mut env = ImportEnv { roots: &roots, principal: Principal::Agent, blobs: &mut blobs, ids: &mut ids };
         let dry_res = execute(ADD_DRAWING_BALLOON, &dry_params, &mut store, &mut env).expect("dry-run ok");
