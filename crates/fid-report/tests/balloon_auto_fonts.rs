@@ -264,7 +264,76 @@ fn large_numbers_and_small_files_do_no_harm() {
     assert_eq!(limit(&many("<< /Subtype /Type1 /ToUnicode 5 0 R >>", 90, bad)), "stream_bytes");
     let long = stream("/Filter /A85", "z".repeat(4_300_000).as_bytes());
     assert_eq!(limit(&many("<< /Subtype /Type1 /ToUnicode 5 0 R >>", 1, long)), "stream_bytes");
+    // 20 KB that could have become 16 MB.
+    let bad = stream("/Filter /FlateDecode", &[[0x78, 0x9C, 0x07].as_slice(), &[0xFF; 20_000]].concat());
+    assert_eq!(limit(&many("<< /Subtype /Type1 /ToUnicode 5 0 R >>", 20, bad)), "stream_bytes");
+    // An object counts each time it is read.
+    let long = "x".repeat(1_000_000);
+    let names = format!("<< /Differences [({long})] >>").into_bytes();
+    assert_eq!(limit(&many("<< /Subtype /Type1 /Encoding 5 0 R >>", 40, names)), "object_bytes");
     assert!(begin.elapsed() < Duration::from_secs(60), "{:?}", begin.elapsed());
+}
+
+/// What is used again is not read again: each of these would be over the limit for objects.
+#[test]
+fn what_many_share_is_read_once() {
+    let fonts: String = (0..20_000).map(|i| format!("/F{i} 6 0 R ")).collect();
+    let font = format!("<< {PLAIN} >>").into_bytes();
+    let state = format!("<< /Font [6 0 R 20] /X ({}) >>", "x".repeat(100_000)).into_bytes();
+    let used = "/G gs ".repeat(1_000);
+    let got = extract(&page("/ExtGState << /G 5 0 R >>", &format!("BT {used} (1) Tj ET"), &[state, font.clone()]));
+    assert_eq!(texts(&got.unwrap()), ["1"]);
+
+    // The resources as a whole, or only their list of fonts.
+    for (shared, resources) in
+        [(format!("<< /Font << {fonts} >> >>"), "5 0 R"), (format!("<< {fonts} >>"), "<< /Font 5 0 R >>")]
+    {
+        let mut objects = vec![shared.into_bytes(), font.clone()];
+        let form = format!("/Subtype /Form /Resources {resources}");
+        objects.extend((0..100).map(|_| stream(&form, b"BT /F7 10 Tf (1) Tj ET")));
+        let names: String = (0..100).map(|i| format!("/X{i} {} 0 R ", i + 7)).collect();
+        let drawn: String = (0..100).map(|i| format!("/X{i} Do ")).collect();
+        let got = extract(&page(&format!("/XObject << {names} >>"), &drawn, &objects)).unwrap();
+        assert_eq!(texts(&got), ["1"; 100], "{resources}");
+    }
+}
+
+/// The number of an object in a stream of objects has to be the one that the table gives it.
+#[test]
+fn an_object_has_the_number_that_the_table_says() {
+    let file = |number: u32| {
+        let font = format!("<< {PLAIN} >>");
+        let head = format!("9 0 {number} 5 ");
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>".to_vec(),
+            stream("", b"BT /F 10 Tf (12.5) Tj ET"),
+            stream(&format!("/Type /ObjStm /N 2 /First {}", head.len()), format!("{head}null {font}").as_bytes()),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        // Kind, offset or stream, index: the fifth object is the second one in object 6.
+        let mut table = vec![[0, 0, 0, 0, 0, 0]];
+        for (n, body) in [1, 2, 3, 4, 6].iter().zip(&objects) {
+            if *n == 6 {
+                table.push([2, 0, 0, 0, 6, 1]);
+            }
+            let at = u32::try_from(out.len()).unwrap().to_be_bytes();
+            table.push([1, at[0], at[1], at[2], at[3], 0]);
+            out.extend(format!("{n} 0 obj\n").as_bytes());
+            out.extend(body);
+            out.extend(b"\nendobj\n");
+        }
+        let at = out.len();
+        out.extend(b"7 0 obj\n");
+        out.extend(stream("/Type /XRef /Size 7 /W [1 4 1] /Root 1 0 R", &table.concat()));
+        out.extend(format!("\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+        out
+    };
+    assert_eq!(texts(&extract(&file(5)).unwrap()), ["12.5"]);
+    let error = extract(&file(8)).unwrap_err();
+    assert_eq!(error.code(), "report.pdf_malformed");
+    assert!(error.to_string().contains("object 8"), "{error}");
 }
 
 // ------------------------------------------------------------------ characters
@@ -315,13 +384,15 @@ fn the_encoding_of_an_embedded_font_is_not_guessed() {
     for (font, text) in [
         ("/Subtype /Type1 /FontDescriptor << /Flags 32 /FontFile3 6 0 R >>", none),
         ("/Subtype /Type1 /FontDescriptor << /FontFile3 6 0 R >>", none),
-        ("/Subtype /TrueType /FontDescriptor << /Flags 32 /FontFile2 6 0 R >>", none),
+        ("/Subtype /TrueType /FontDescriptor << /FontFile2 6 0 R >>", none),
+        ("/Subtype /TrueType /FontDescriptor << /Flags 36 /FontFile2 6 0 R >>", none),
         // A Type 1 program that cannot be read.
         ("/Subtype /Type1 /FontDescriptor << /Flags 32 /FontFile 6 0 R >>", none),
         ("/Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0]", none),
         ("/Subtype /Type1 /Encoding /MacExpertEncoding", none),
         ("/Subtype /Type1 /Encoding << /BaseEncoding /Other >>", none),
-        // What is stated holds, and the rest of a TrueType font that is not symbolic is standard.
+        // What is stated holds, and a TrueType font that says that it is not symbolic is standard.
+        ("/Subtype /TrueType /FontDescriptor << /Flags 32 /FontFile2 6 0 R >>", "12"),
         ("/Subtype /Type1 /FontDescriptor << /FontFile3 6 0 R >> /Encoding << /Differences [49 /Oslash] >>", "Ø\u{FFFD}"),
         ("/Subtype /TrueType /FontDescriptor << /FontFile2 6 0 R >> /Encoding << /Differences [49 /Oslash] >>", "Ø2"),
         (
@@ -343,14 +414,28 @@ fn a_picture_is_not_read_as_a_letter() {
         ("AMGDT", "/Encoding /WinAnsiEncoding", "(n) Tj", "\u{FFFD}"),
         ("ABCDEF+AIGDT", "/Encoding /WinAnsiEncoding /ToUnicode 6 0 R", "(no n) Tj", "\u{FFFD}⌀ \u{FFFD}"),
         ("Wingdings-Regular", "/Encoding /WinAnsiEncoding", "(1) Tj", "\u{FFFD}"),
+        ("Webdings", "/Encoding /WinAnsiEncoding", "(1) Tj", "\u{FFFD}"),
         ("ZapfDingbats", "/Encoding /WinAnsiEncoding", "(34) Tj", "\u{FFFD}\u{FFFD}"),
         // Viewers read another encoding of Symbol in two ways, unless it says the same.
         ("Symbol", "/Encoding /WinAnsiEncoding", "(m61) Tj", "\u{FFFD}61"),
     ] {
-        let got = one_font(&format!("<< /Subtype /Type1 /BaseFont /{name} {more} >>"), shown, &[map.clone()]);
+        let got =
+            one_font(&format!("<< /Subtype /Type1 /BaseFont /{name} {more} >>"), shown, std::slice::from_ref(&map));
         assert_eq!(texts(&got), [text], "{name}");
         assert_eq!(got.map.warnings, ["pdf_text_unreadable"], "{name}");
     }
+    // The letters in front of the name are random, and headings are no dings.
+    for name in ["ABGDTX+ArialMT", "ABCDEF+CorpHeadings-Bold"] {
+        let font = format!("<< /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>");
+        assert_eq!(texts(&one_font(&font, "(12.5) Tj", &[])), ["12.5"], "{name}");
+    }
+}
+
+#[test]
+fn a_minus_sign_stays_one() {
+    let map = stream("", b"1 beginbfchar <2D> <00AD> endbfchar");
+    let got = one_font(&format!("<< {PLAIN} /ToUnicode 6 0 R /Encoding /WinAnsiEncoding >>"), "(-0.02) Tj", &[map]);
+    assert_eq!(texts(&got), ["-0.02"]);
 }
 
 #[test]
@@ -365,7 +450,8 @@ fn a_font_that_is_not_there_is_not_read() {
         // Names that differ in a byte that is no UTF-8.
         ("/Font << /F#E8 5 0 R /F#E9 << /Subtype /Type1 /BaseFont /Helvetica >> >>", "/F#E8 10 Tf (a) Tj", "α"),
     ] {
-        let got = extract(&page(resources, &format!("BT 50 100 Td {shown} ET"), &[symbol.clone()])).unwrap();
+        let got =
+            extract(&page(resources, &format!("BT 50 100 Td {shown} ET"), std::slice::from_ref(&symbol))).unwrap();
         assert_eq!(texts(&got), [text], "{resources}");
         if text == "α" && resources.contains("ExtGState") {
             assert_eq!(got.map.runs[0].font_h_cmm, 706, "20 points");
@@ -599,9 +685,14 @@ fn numbers_stay_apart() {
         ("-2 Tc [(1) -250 (2) -250 (.5)] TJ", "12.5"),
         ("5 Tc [(1) 500 (2) 500 (.) 500 (5)] TJ", "12.5"),
         // What is left of it where characters are placed by hand.
-        ("5 Tc [(1) 500 (2) 250 (3) 500 (.5)] TJ", "12 3.5"),
+        ("5 Tc [(1) 500 (2) 250 (3) 500 (.) 500 (5)] TJ", "12 3.5"),
         ("3 Tc [(1) 300 (2) 50 (3) 300 (.) 300 (5)] TJ", "12 3.5"),
         ("2 Tc [(1) 20 (2) 20 (.5)] TJ", "12.5"),
+        // It is a gap also where there is no number.
+        ("3 Tc [(1) 300 (02) 300 (0)] TJ", "10 20"),
+        ("2 Tc [(1) 200 (0) (2) 200 (0)] TJ", "10 20"),
+        ("3 Tc [(1) 300 (2) 300 (.) 300 (54) 300 (.) 300 (5)] TJ", "12.5 4.5"),
+        ("3 Tc [(1) 300 (0) 20 (2) 20 (0) 20 (3)] TJ", "10 2 0 3"),
         // It is in units of the text, not of the font.
         ("/F 1 Tf 10 0 0 10 50 100 Tm 0.2 Tc [(10) -200 (20)] TJ", "10 20"),
         ("/F 1 Tf 10 0 0 10 50 100 Tm -0.2 Tc [(1) -250 (2)] TJ", "12"),
@@ -618,6 +709,8 @@ fn numbers_stay_apart() {
         (narrow("/Encoding /WinAnsiEncoding"), "[(1) -90 (2)] TJ", "1 2"),
         (narrow("/Encoding /WinAnsiEncoding"), "[(1) -89 (2)] TJ", "12"),
         (narrow("/ToUnicode 6 0 R"), "[(1) -90 (2)] TJ", "1 2"),
+        // But not less than 0.08 em.
+        (narrow("/Encoding /WinAnsiEncoding").replace("120", "40"), "[(1) -79 (2) -80 (3)] TJ", "12 3"),
     ] {
         let map = stream("", b"1 beginbfrange <20> <39> <0020> endbfrange");
         assert_eq!(texts(&one_font(&font, shown, &[map])), [text], "{font} {shown}");

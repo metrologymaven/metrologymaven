@@ -18,6 +18,8 @@ const USUAL_WIDTH: i64 = 600;
 /// A gap between two characters from which on it separates them, in 1/1000 em. The narrowest space that
 /// TeX sets is 222 wide and that of Calibri 226; kerning moves characters apart by much less.
 const SPACE_GAP: i64 = 150;
+/// Less than this is kerning in any font, however narrow its spaces are.
+const LEAST_GAP: i64 = 80;
 /// Most UTF-16 units that one code stands for (ISO 32000-1, 9.10.3: 512 bytes).
 const MAX_UNITS: usize = 256;
 
@@ -104,7 +106,7 @@ impl PdfFont {
         let space = read.to_unicode.code_of(' ').or_else(encoded);
         let gap = space.map(|c| read.width(c).mul(Fix::per_mille(750)));
         if let Some(gap) = gap.filter(|&gap| gap > Fix::ZERO && gap < read.space_gap) {
-            read.space_gap = gap;
+            read.space_gap = gap.max(Fix::per_mille(LEAST_GAP));
         }
         let maps = read.to_unicode.size + read.cids.as_ref().map_or(0, |m| m.size);
         doc.charge_font(maps + read.encoding.len() + read.widths.0.len())?;
@@ -166,7 +168,9 @@ impl PdfFont {
         let mut encoding = BTreeMap::new();
 
         let subtype = doc.member(font, "Subtype")?;
-        let symbolic = doc.member(&descriptor, "Flags")?.as_int().is_some_and(|f| f & 4 != 0);
+        let flags = doc.member(&descriptor, "Flags")?.as_int().unwrap_or(0);
+        let symbolic = flags & 4 != 0;
+        let latin = flags & 32 != 0;
         let holds = |key: &str| descriptor.as_dict().is_some_and(|d| d.contains_key(key));
         let stated = doc.member(font, "Encoding")?;
         let base = doc.member(&stated, "BaseEncoding")?;
@@ -185,7 +189,8 @@ impl PdfFont {
             if let Some(program) = doc.member_stream(&descriptor, "FontFile")? {
                 read_type1_encoding(&program, glyphs, &mut encoding);
             }
-        } else if subtype.as_name() == Some("TrueType") && stated.as_dict().is_some() && !symbolic {
+        } else if subtype.as_name() == Some("TrueType") && !symbolic && (latin || stated.as_dict().is_some()) {
+            // ISO 32000-1, 9.6.6.4.
             glyphs.fill(Encoding::Standard, &mut encoding);
         } else if holds("FontFile2") || holds("FontFile3") || subtype.as_name() == Some("Type3") {
             // The encoding is in the font program, which is not read: a code may mean anything.
@@ -310,11 +315,16 @@ fn per_mille(v: &PdfVal) -> Fix {
     v.as_fix().unwrap_or(Fix::ZERO).mul(Fix::per_mille(1))
 }
 
+/// The name of a font without the random letters in front of a font that holds only some glyphs.
+fn without_tag(base_font: &str) -> &str {
+    base_font.split_once('+').map_or(base_font, |(_, name)| name)
+}
+
 /// Whether the letters and digits of a font show pictures, such as the diameter sign for `n` in the
 /// fonts of CAD programs. Their maps to Unicode often name the letter.
 fn shows_pictures(base_font: &str) -> bool {
-    let name = base_font.to_ascii_lowercase();
-    ["gdt", "dingbats", "dings"].iter().any(|part| name.contains(part))
+    let name = without_tag(base_font).to_ascii_lowercase();
+    ["gdt", "dingbats", "wingdings", "webdings"].iter().any(|part| name.contains(part))
 }
 
 /// A character that nobody sees as such: a control character, or one of private use.
@@ -323,7 +333,7 @@ fn unseen(c: char) -> bool {
         || matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'.. | '\u{FDD0}'..='\u{FDEF}' | '\u{FFFE}' | '\u{FFFF}')
 }
 
-/// `text` with its ligatures as single letters, and U+FFFD for each character that nobody sees as
+/// `text` with its ligatures as single letters, the soft hyphen as the hyphen that is seen, and U+FFFD for each character that nobody sees as
 /// such: control characters, those of private use, and the letters of a font of pictures.
 fn readable(text: Cow<'_, str>, pictures: bool) -> Cow<'_, str> {
     let plain = |c: char| c == ' ' || (c.is_ascii_graphic() && !pictures);
@@ -333,6 +343,7 @@ fn readable(text: Cow<'_, str>, pictures: bool) -> Cow<'_, str> {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
+            '\u{AD}' => out.push('-'),
             '\u{FB00}' => out.push_str("ff"),
             '\u{FB01}' => out.push_str("fi"),
             '\u{FB02}' => out.push_str("fl"),
@@ -597,7 +608,7 @@ enum Family {
 
 impl Family {
     fn of(base_font: &str) -> Family {
-        let name = base_font.split_once('+').map_or(base_font, |(_, n)| n).to_ascii_lowercase();
+        let name = without_tag(base_font).to_ascii_lowercase();
         let bold = name.contains("bold");
         let slanted = name.contains("italic") || name.contains("oblique");
         if name.contains("courier") {
