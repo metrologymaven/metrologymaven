@@ -17,7 +17,8 @@ determinism: N
 cli: [fid mcp]
 mcp: []
 journal: []
-updated: 2026-11-16
+built_in: [fid-mcp]
+updated: 2026-12-14
 ---
 
 # AUTO.MCP.SESS: MCP session, stdio transport, principal binding and jobs

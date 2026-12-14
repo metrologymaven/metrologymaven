@@ -23,7 +23,9 @@
 //! command of the workspace registry and every class.
 
 pub mod adapter;
+pub mod framing;
 pub mod profiles;
+pub mod session;
 pub mod taint;
 pub mod text;
 pub mod tools;
@@ -32,11 +34,22 @@ pub use adapter::{
     call_tool, call_tool_tainted, AgentSession, AuditSink, BusCall, McpBus, Refusal, Severity, ToolTable, Violation,
     CHANNEL,
 };
+pub use framing::{
+    write_canonical_line, FrameLine, FrameWriteError, LineReader, DISCARD_BUDGET_BYTES, MAX_MESSAGE_BYTES,
+};
 pub use profiles::{
     check_all_served, emit_profiles, parse_profile_bytes, parse_server_args, read_profile_file, resolve_profiles,
     EmittedProfiles, ProfileError, ProfileIndex, ProfileSpec, ResolvedProfile, ServerSelectionArgs, CORE_PROFILE_TOML,
     DEFAULT_PROFILE, DISCLOSURE_DOMAIN, EXIT_USAGE, MAX_FRONT_DOOR, MAX_PROFILE_BYTES, PROFILES_FILE, PROFILE_FORMAT,
     PROFILE_VERSION,
+};
+pub use session::{
+    strip_override_args, strip_override_args_for_schema, validate_agent_name, AgentPrincipal, BranchRef, CatalogEntry,
+    CompletedJob, HandshakeState, McpTransport, NoBusTransport, ProgressToken, RequestId, Session, SessionCatalog,
+    SessionConfig, SessionError, Uuid, DEFAULT_ACCEPT_TIMEOUT, DEFAULT_AGENT_NAME, DEFAULT_CALL_TIMEOUT,
+    DEFAULT_LONG_RUNNING_TIMEOUT, DEFAULT_SERVER_NAME, DEFAULT_SERVER_VERSION, ERR_INTERNAL, ERR_INVALID_PARAMS,
+    ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_NOT_INITIALIZED, ERR_PARSE, MAX_AGENT_NAME_BYTES, MAX_MESSAGE_DEPTH,
+    MAX_RETAINED_REPORTS, MCP_PROTOCOL_VERSION,
 };
 pub use taint::{
     delimiters_balanced, escape_delimiters, render_text, render_text_with_schema, render_untrusted_text,

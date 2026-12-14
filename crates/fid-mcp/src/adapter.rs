@@ -280,7 +280,7 @@ fn echo_name(name: &str) -> String {
 }
 
 /// Whether an outcome shows that nothing ran.
-fn nothing_ran(outcome: &Outcome) -> bool {
+pub(crate) fn nothing_ran(outcome: &Outcome) -> bool {
     match outcome {
         Outcome::RequestFiled | Outcome::Failed | Outcome::NotRun | Outcome::NoReply | Outcome::Cancelled => true,
         Outcome::Committed | Outcome::Computed | Outcome::DryRun | Outcome::Accepted | Outcome::Unknown(_) => false,
