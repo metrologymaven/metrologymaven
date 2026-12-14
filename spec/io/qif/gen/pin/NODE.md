@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # IO.QIF.GEN.PIN: Pinned XSD manifest and digest check
@@ -69,7 +69,7 @@ The first step of the generator: load the manifest that pins every DMSC QIF 3.0 
 
 ## Test fixtures
 
-Hand-written tiny XSDs and manifests under `fixtures/io/qif/gen/pin/` (CC-BY-4.0). The real DMSC QIF 3.0 XSDs come from the `qif-community` repository under its own licence (Boost [unverified: confirm licence file]).
+Hand-written tiny XSDs and manifests under `fixtures/io/qif/gen/pin/` (CC-BY-4.0). The real DMSC QIF 3.0 XSDs come from the `qif-community` repository under the Boost Software License 1.0 (licence file pinned with them); origin, licence and what is left out are in `crates/fid-qif-gen/xsd/qif3/README.md`.
 
 ## Build prompt
 
@@ -77,7 +77,7 @@ Hand-written tiny XSDs and manifests under `fixtures/io/qif/gen/pin/` (CC-BY-4.0
 
 ## Open questions
 
-- None.
+- No XSLT file is pinned: the DMSC archive of QIF 3.0 has none, and the checks in `qif-validation-tools` are labelled a QIF3plus preview. Which XSLT set is normative for QIF 3.0 is [unverified].
 
 ## Children
 

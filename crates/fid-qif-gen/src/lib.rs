@@ -9,7 +9,7 @@
 //! - [`flat`]: Schema IR normalisation, anonymous-type naming, substitution groups, derived
 //!   count rules, identity tables, and `qif-ir.json` canonical output (IO.QIF.GEN.FLAT).
 //!
-//! The real DMSC QIF 3.0 manifest is not committed yet: see `xsd/qif3/README.md`.
+//! The pinned DMSC QIF 3.0 set is in `xsd/qif3/`: see `xsd/qif3/README.md`.
 
 pub mod flat;
 pub mod parse;

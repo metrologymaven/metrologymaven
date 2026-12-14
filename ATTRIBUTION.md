@@ -49,6 +49,16 @@ that adds the asset.
 - **Notice:** upstream ships no NOTICE file; its `LICENSE.md` and `CITATION.bib` are kept in
   both trees.
 
+### DMSC QIF 3.0 schema files
+
+- **Files:** `crates/fid-qif-gen/xsd/qif3/QIFApplications/` and `QIFLibrary/` (22 XSD files,
+  unchanged); origin, commit and renaming in `crates/fid-qif-gen/xsd/qif3/README.md`.
+- **Upstream:** <https://github.com/QualityInformationFramework/qif-community>, by the Digital
+  Metrology Standards Consortium (DMSC).
+- **Licence:** SPDX `BSL-1.0`; text kept in `crates/fid-qif-gen/xsd/qif3/LICENSE.txt`.
+- **Notice (kept in every file):** the file is part of QIF 3.0, an open standard, and must not be
+  used to claim proprietary rights.
+
 ## Test material
 
 - **Random123 Philox4x32-10 known-answer vectors** (D. E. Shaw Research): the first three
