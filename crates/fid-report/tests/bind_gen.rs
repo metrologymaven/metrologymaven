@@ -708,6 +708,7 @@ fn limits_that_cannot_be_read_are_refused() {
         r#"{"lower":0.01,"unit":"si","upper":"1"}"#,
         r#"{"lower":"","unit":"si"}"#,
         r#"{"lower":null,"unit":"grad","upper":null}"#,
+        r#"{"unit":"si","uper":"0.001"}"#,
         r#"["0.01","0.02"]"#,
         r#""0.01""#,
     ] {

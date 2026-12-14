@@ -961,6 +961,9 @@ fn load_characteristic(
 /// report must not show a characteristic as one without a limit, or a limit in another unit.
 fn stored_limits(limits: &CValue) -> Option<Option<LimitSet>> {
     let CValue::Obj(o) = limits else { return None };
+    if o.keys().any(|key| !["lower", "unit", "upper"].contains(&key.as_str())) {
+        return None;
+    }
     let side = |key| match o.get(key) {
         None | Some(CValue::Null) => Some(None),
         Some(CValue::Str(s)) => Decimal::parse(s).ok().map(Some),
