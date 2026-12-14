@@ -379,7 +379,7 @@ impl PreparedXlsx {
 
     /// The one journal event of the export.
     pub fn event(&self) -> CValue {
-        event(EXPORT_SPREADSHEET, &self.report, self.overwrite, std::slice::from_ref(self.receipt()))
+        event(EXPORT_SPREADSHEET, RENDERER, &self.report, self.overwrite, std::slice::from_ref(self.receipt()))
     }
 
     /// Moves the file to its name. After an error that name is as it was.
