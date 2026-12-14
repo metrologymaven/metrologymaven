@@ -266,7 +266,7 @@ fn the_flag_of_the_least_squares_fit_is_kept() {
             |i: u32, k: u32| f64::from((i * 7919 + seed * 4099 + k * 16_411) % 65_521 * 48_271 % 65_521) / 65_521.0;
         let points: Vec<[f64; 3]> = (0..100)
             .map(|i| {
-                let (a, r) = (part(i, 0) * 0.5236, 0.02 + (part(i, 1) - 0.5) * 3e-4);
+                let (a, r) = (part(i, 0) * std::f64::consts::FRAC_PI_6, 0.02 + (part(i, 1) - 0.5) * 3e-4);
                 [r * a.cos(), r * a.sin(), part(i, 2) * 0.004]
             })
             .collect();

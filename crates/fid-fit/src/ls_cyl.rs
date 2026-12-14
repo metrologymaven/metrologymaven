@@ -94,9 +94,9 @@
 //!    or its RMS is not below the first. This is a search, not a proof: the result can still be a local
 //!    optimum.
 //! 10. **Trait (fail closed).** [`Fit::fit`] returns only clean fits: a fit with
-//!    `local_optimum_only` or `suspect_axis` is [`FitError::FlaggedFit`], so a generic caller
-//!    can never receive a flagged fit unflagged. Callers that accept flagged fits use
-//!    [`fit_cylinder`], which returns them with their flags.
+//!     `local_optimum_only` or `suspect_axis` is [`FitError::FlaggedFit`], so a generic caller
+//!     can never receive a flagged fit unflagged. Callers that accept flagged fits use
+//!     [`fit_cylinder`], which returns them with their flags.
 //!
 //! # Determinism
 //!

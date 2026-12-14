@@ -16,6 +16,7 @@ use fid_kci::{check, parse_card, InputArity};
 use fid_solv::mstart::{StartSpec, StartSummary};
 use fid_testkit::Sha256Hasher;
 use fid_types::{Determinism, SideEffect};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, PI, TAU};
 use std::sync::OnceLock;
 
 const FIXTURE: &str = include_str!("../../../fixtures/fit/axis-cyl-v1/cases.txt");
@@ -518,7 +519,7 @@ fn few_points_do_not_lose_the_cylinder() {
     for k in 0..400_u64 {
         let arc = k >= 300;
         let n = if arc { 80 } else { 6 + (k % 3) as usize };
-        let (turn, length, noise) = if arc { (0.5236, 0.01, 4e-5) } else { (6.283, 0.06, 4e-6) };
+        let (turn, length, noise) = if arc { (FRAC_PI_6, 0.01, 4e-5) } else { (TAU, 0.06, 4e-6) };
         let (xyz, frame) = scattered(&mut (1000 * k), n, false, turn, length, noise);
         not_worse_than_from_truth(&xyz, frame, noise / 2.0, &k.to_string());
     }
@@ -528,7 +529,7 @@ fn few_points_do_not_lose_the_cylinder() {
 /// sets of 6 to 9 points and 57 of 600 of 200 to 999 ended at a wrong cylinder without a flag.
 #[test]
 fn two_rings_do_not_lose_the_cylinder() {
-    for turn in [6.283, 3.142, 1.571] {
+    for turn in [TAU, PI, FRAC_PI_2] {
         for n in [6, 7, 8, 9, 12, 24, 63, 64, 65, 66, 100, 128, 200, 1_000] {
             for k in 0..if n < 100 { 25_u64 } else { 10 } {
                 let s = &mut (1_000_000 * n as u64 + 1000 * k);
@@ -540,7 +541,7 @@ fn two_rings_do_not_lose_the_cylinder() {
     }
 }
 
-/// Rule 9: part of a ring and one to five points far from it. With the 64 mixed points alone, 18 of these
+/// Rule 9: part of a ring and one to five points far from it. With the 64 mixed points alone, 17 of these
 /// 200 sets ended at a wrong cylinder.
 #[test]
 fn a_ring_and_a_few_far_points_keep_the_cylinder() {
@@ -548,7 +549,7 @@ fn a_ring_and_a_few_far_points_keep_the_cylinder() {
         let s = &mut (77_000 + 1000 * k);
         let n = 65 + (uniform(s) * 400.0) as usize;
         let length = 0.01 * [1.0, 2.0, 4.0, 8.0][(k % 4) as usize];
-        let turn = [3.142, 1.571, 0.524][(k % 3) as usize];
+        let turn = [PI, FRAC_PI_2, FRAC_PI_6][(k % 3) as usize];
         let (mut xyz, frame) = scattered(s, n, false, turn, 0.0, 4e-6);
         for p in xyz.chunks_exact_mut(3).take(1 + (k % 5) as usize) {
             p.iter_mut().zip(frame.axis).for_each(|(c, a)| *c += a * length);
