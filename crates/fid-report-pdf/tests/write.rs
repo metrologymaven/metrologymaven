@@ -71,7 +71,11 @@ fn items_are_drawn_where_they_are() {
     let (a, b) = (run(0, "ab"), run(1, "c"));
     let second = 25_400 + a.advance_um();
     let line = Item::Line { x: 25_400, y: 37_300, runs: vec![a, b] };
-    let at = |um: i64| format!("{:.3}", um as f64 * 72.0 / 25_400.0);
+    // 25 400 um are 72 points, so 127 um are 360 thousandths of a point.
+    let at = |um: i64| {
+        let thousandths = (um * 360 + 63) / 127;
+        format!("{}.{:03}", thousandths / 1000, thousandths % 1000)
+    };
     let shown = drawn(&page(vec![line]));
     let lines: Vec<&str> = shown.lines().filter(|l| l.ends_with("Td")).collect();
     assert_eq!(lines, ["72.000 36.000 Td".to_owned(), format!("{} 36.000 Td", at(second))]);
