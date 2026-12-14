@@ -515,8 +515,11 @@ fn a_new_id_is_used_by_one_carry_only() {
 // ------------------------------------------------------------------ raster sheets, other sinks
 
 fn try_width(p: &mut Project, sheet: SheetId, cmm: i64) -> Result<sheet::DrawingSheet, SheetError> {
+    try_size(p, sheet, SizeSpec::Width { cmm })
+}
+
+fn try_size(p: &mut Project, sheet: SheetId, size: SizeSpec) -> Result<sheet::DrawingSheet, SheetError> {
     let balloons = RegisterSink { register: &mut p.register, chars: &p.chars };
-    let size = SizeSpec::Width { cmm };
     sheet::set_size_drawing_balloon(&mut p.store, &balloons, &SetSizeParams { sheet, size })
 }
 
@@ -555,6 +558,28 @@ fn a_sheet_with_balloons_keeps_its_size() {
     let refused = try_width(&mut p, sheets[1], 84_000).unwrap_err();
     assert_eq!(refused.code(), "report.sheet_has_balloons");
     p.assert_replays();
+}
+
+/// AC-7 in each direction: a resolution can change the height alone, or the width alone.
+#[test]
+fn a_sheet_with_balloons_keeps_its_width_and_its_height() {
+    let fx = fixture();
+    let (mut p, from) = Project::new(&fx);
+    let to = p.import("root://carry/scan_nodpi.tif", part(1));
+    let sheets = p.sheets(to);
+    for s in &sheets {
+        // 40 x 30 pixels.
+        let sheet = try_size(&mut p, *s, SizeSpec::Dpi { x: 2, y: 2 }).unwrap();
+        assert_eq!((sheet.width_cmm, sheet.height_cmm), (50_800, 38_100));
+    }
+    assert_eq!(p.carry(&params(from, to)).unwrap().carried.len(), 10);
+    let before = p.state();
+    for (x, y) in [(2, 1), (1, 2), (2, 3), (3, 2)] {
+        let refused = try_size(&mut p, sheets[0], SizeSpec::Dpi { x, y }).unwrap_err();
+        assert_eq!(refused.code(), "report.sheet_has_balloons", "{x} x {y}");
+    }
+    assert_eq!(p.state(), before);
+    try_size(&mut p, sheets[0], SizeSpec::Dpi { x: 2, y: 2 }).unwrap();
 }
 
 /// Every sheet of the target must have a size, also the last one (REQ-004).
