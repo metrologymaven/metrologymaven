@@ -19,6 +19,17 @@ use std::collections::BTreeMap;
 pub const RECORD_SCHEMA: &str = "fid.gdt-result/2";
 /// `schema` value of a direct reading, whose three DMT fields are null (REQ-GDT.CHAR.RECORD-008).
 pub const READING_SCHEMA: &str = "fid.gdt-result/3";
+/// Whether a parsed record whose schema is [`READING_SCHEMA`] is a direct reading without an operator chain,
+/// with null for each of the three DMT fields; true for any other schema. The builder makes no others, so a
+/// reader refuses them.
+pub fn reading_is_whole(record: &BTreeMap<String, CValue>) -> bool {
+    let is = |key: &str, want: &str| matches!(record.get(key), Some(CValue::Str(s)) if s == want);
+    let no_chain = ["dmt_row", "operator_chain_digest", "dmt_digest"];
+    !is("schema", READING_SCHEMA)
+        || (is("evaluation_basis", EvaluationBasis::DirectReading.wire())
+            && no_chain.iter().all(|key| record.get(*key) == Some(&CValue::Null)))
+}
+
 /// `decision.source` of a decision UNC returned.
 pub const DECISION_SOURCE_UNC: &str = "unc";
 /// `decision.source` of a `NOT_DECIDABLE` GDT records itself (no rule, or no UNC decision).

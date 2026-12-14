@@ -188,7 +188,7 @@ fn reading(value: f64) -> ResultRecordBuilder {
         .uncertainty(Uncertainty::of(&statement(s(&o, "uncertainty_statement"))))
         .bind_decision(None, None)
         .spec(spec(&o))
-        .algorithm(AlgorithmRef::parse(s(&o, "algorithm")).unwrap())
+        .algorithm(AlgorithmRef::parse("core.unit.normalise@1.0.0").unwrap())
         .kernel_version(KernelVersion::parse(s(&o, "kernel_version")).unwrap())
         .input_digests(InputDigests::new(ds).unwrap())
         .journal_entry(digest(s(&o, "journal_entry")))
@@ -415,32 +415,57 @@ fn a_chain_is_left_out_whole_and_only_for_a_direct_reading() {
 fn ac9_a_voided_reading_makes_room_for_another() {
     let (first, second, third) = (finished(1.0), finished(2.0), finished(3.0));
     let (run, ch) = (first.run().clone(), first.characteristic().clone());
+    let [one, two] = [&first, &second].map(ResultRecord::digest);
     let mut store = ResultStore::new();
-    assert_eq!(store.void(H, &run, &ch), Err(RecordError::NotFound));
+    assert_eq!(store.void(H, &run, &ch, one), Err(RecordError::NotFound));
     store.commit(H, first.clone()).unwrap();
     assert_eq!(store.commit(H, second.clone()), Err(RecordError::DuplicateResult));
     // Nobody voids what is on another branch, not even where it is seen.
     assert!(store.get(A, &run, &ch).is_ok());
-    assert_eq!(store.void(A, &run, &ch), Err(RecordError::NotFound));
+    assert_eq!(store.void(A, &run, &ch, one), Err(RecordError::NotFound));
 
-    assert_eq!(store.void(H, &run, &ch), Ok(first.digest()));
+    assert_eq!(store.void(H, &run, &ch, two), Err(RecordError::NotCurrent));
+    assert_eq!(store.get(H, &run, &ch), Ok(&first));
+    assert_eq!(store.void(H, &run, &ch, one), Ok(()));
     assert_eq!(store.get(H, &run, &ch), Err(RecordError::NotFound));
-    assert_eq!(store.void(H, &run, &ch), Err(RecordError::NotFound));
+    assert_eq!(store.void(H, &run, &ch, one), Err(RecordError::NotFound));
     assert!(store.is_empty());
     store.commit(H, second.clone()).unwrap();
     assert_eq!(store.get(H, &run, &ch), Ok(&second));
-    store.void(H, &run, &ch).unwrap();
+    // The same call again does not void what was entered since.
+    assert_eq!(store.void(H, &run, &ch, one), Err(RecordError::NotCurrent));
+    assert_eq!(RecordError::NotCurrent.to_string(), "not_current");
+    store.void(H, &run, &ch, two).unwrap();
     store.commit(H, third.clone()).unwrap();
-    assert_eq!(store.voided(H, &run, &ch), [first, second]);
-    assert!(store.voided(A, &run, &ch).is_empty());
+    assert_eq!(store.voided(H, &run, &ch), [&first, &second]);
+    // An agent sees them like the records of the working branch, after its own.
+    assert_eq!(store.voided(A, &run, &ch), [&first, &second]);
+    let mut agent = ResultStore::new();
+    agent.commit(A, second.clone()).unwrap();
+    agent.void(A, &run, &ch, two).unwrap();
+    agent.commit(H, first.clone()).unwrap();
+    agent.void(H, &run, &ch, one).unwrap();
+    assert_eq!((agent.voided(H, &run, &ch), agent.voided(A, &run, &ch)), (vec![&first], vec![&second, &first]));
     assert_eq!((store.len(), store.get(H, &run, &ch)), (1, Ok(&third)));
 
     // An evaluation is not a person's observation: it is repeated in a new run.
     let mut store = ResultStore::new();
-    store.commit(H, ac1_record()).unwrap();
-    assert_eq!(store.void(H, &run, &ch), Err(RecordError::NotVoidable));
+    let evaluation = store.commit(H, ac1_record()).unwrap();
+    assert_eq!(store.void(H, &run, &ch, evaluation), Err(RecordError::NotVoidable));
     assert_eq!(RecordError::NotVoidable.to_string(), "not_voidable");
     assert!(store.get(H, &run, &ch).is_ok() && store.voided(H, &run, &ch).is_empty());
+
+    // A reading that was evaluated through a row is still what a person read.
+    let o = inputs();
+    let d = digest(s(&o, "dmt_digest"));
+    let key = DmtKey::parse(s(&o, "dmt_row")).unwrap();
+    let chain = digest(s(&o, "operator_chain_digest"));
+    let through_a_row = reading(1.0).dmt_row(key).operator_chain_digest(chain).dmt_digest(d);
+    let row = flatness_row();
+    let through_a_row = through_a_row.interpretation(&[&row], Some(&profile()), &no_register()).finish().unwrap();
+    let mut store = ResultStore::new();
+    let digest = store.commit(H, through_a_row).unwrap();
+    assert_eq!(store.void(H, &run, &ch, digest), Ok(()));
 }
 
 #[test]

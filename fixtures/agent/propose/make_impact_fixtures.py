@@ -199,6 +199,7 @@ def record(char, outcome, uec, value, unit="si:m", interp="signed_off", schema=2
     if schema == 3:
         # A direct reading has no operator chain, and its one rule is the profile.
         r["evaluation_basis"] = "DIRECT_READING"
+        r["algorithm"] = "core.unit.normalise@1.0.0"
         for key in ("dmt_row", "operator_chain_digest", "dmt_digest"):
             r[key] = None
     if schema in (2, 3):
@@ -521,6 +522,9 @@ def read_record(objects, d):
         return None
     if schema not in ("fid.gdt-result/1", "fid.gdt-result/2", "fid.gdt-result/3") or cbytes(v) != data:
         raise bad
+    chain = [v.get(k, "missing") for k in ("dmt_row", "operator_chain_digest", "dmt_digest")]
+    if schema == "fid.gdt-result/3" and (v.get("evaluation_basis") != "DIRECT_READING" or chain != [None] * 3):
+        raise bad
     try:
         char = v["characteristic"]
         val = v["value"]["value"]
@@ -760,6 +764,16 @@ def cases():
           [(C2, p.put(record("C2", "CONFORMS", "UEC-2", 2.6e-5, schema=3))),
            (C3, p.put(record("C3", "CONFORMS", "UEC-2", 2.7e-5, schema=3, interp="provisional")))])
     assert "result" in case("records_of_direct_readings", p, "agent/s1")
+
+    # The schema of a direct reading on a record that names a row, or that has another basis.
+    for name, change in (("reading_with_a_row", {"dmt_row": "dmt:asme/flatness/none@1"}),
+                         ("reading_of_points", {"evaluation_basis": "POINTS"})):
+        p = Project()
+        base_main(p)
+        p.branch("agent/s1", 3)
+        bytes_ = cbytes({**json.loads(record("C2", "CONFORMS", "UEC-2", 2.6e-5, schema=3)), **change})
+        p.add(5, "agent/s1", "agent", "command", "gdt.eval_flatness", 3, [(C2, p.put(bytes_))])
+        assert case(name, p, "agent/s1")["error"]["code"] == "record_invalid"
 
     # A label-only change: C3 signed_off -> provisional, nothing else.
     p = Project()

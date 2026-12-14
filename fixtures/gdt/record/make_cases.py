@@ -209,6 +209,8 @@ def record(stmt_name, rule_bound, reading=False):
     if reading:
         r["schema"] = "fid.gdt-result/3"
         r["evaluation_basis"] = "DIRECT_READING"
+        # What made the value from the text that was read; nothing was evaluated.
+        r["algorithm"] = "core.unit.normalise@1.0.0"
         r["dmt_row"] = r["operator_chain_digest"] = r["dmt_digest"] = None
         r["interpretation_rules"] = [u for u in r["interpretation_rules"] if u["kind"] == "profile"]
     return jcs(r)

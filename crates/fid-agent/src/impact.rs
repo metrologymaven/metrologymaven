@@ -550,6 +550,9 @@ fn read_record(objects: &dyn ObjectSource, digest: Digest) -> Result<Option<Reco
     if !RECORD_SCHEMAS.contains(&schema) {
         return Err(invalid(digest, "unknown result schema version"));
     }
+    if !fid_gdt::chars::record::reading_is_whole(o) {
+        return Err(invalid(digest, "a reading that names an operator chain or has another basis"));
+    }
     match to_canonical_bytes(&v) {
         Ok(c) if c == bytes => {}
         _ => return Err(invalid(digest, "record is not RFC 8785 canonical")),
