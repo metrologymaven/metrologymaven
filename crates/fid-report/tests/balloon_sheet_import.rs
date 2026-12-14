@@ -375,10 +375,11 @@ fn ac5_js_action_pdf_succeeds_with_warning_visible_in_list() {
 #[test]
 fn registry_command_defs_validate_params_and_results_and_dry_run() {
     let defs = command_defs().expect("command_defs must validate");
-    assert_eq!(defs.len(), 3);
+    assert_eq!(defs.len(), 4);
     assert_eq!(defs[0].id.as_str(), "report.add_drawing_balloon");
     assert_eq!(defs[1].id.as_str(), "report.list_drawing_balloon");
     assert_eq!(defs[2].id.as_str(), "report.set_size_drawing_balloon");
+    assert_eq!(defs[3].id.as_str(), "report.carry_drawing_balloon");
 
     let add_params_schema = Compiled::compile(&defs[0].params_schema).expect("compile add params schema");
     let add_result_schema = Compiled::compile(&defs[0].result_schema).expect("compile add result schema");

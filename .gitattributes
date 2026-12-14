@@ -189,6 +189,8 @@ crates/fid-report-pdf/assets/fonts/*.ttf binary
 fixtures/rpt/output/text/** -text
 fixtures/rpt/output/layout/** -text
 fixtures/rpt/output/pdf/*.pdf binary
+fixtures/rpt/balloon/carry_two_revs/*.pdf binary
+fixtures/rpt/balloon/carry_two_revs/*.tif binary
 # CORE.BUS.PRIN fixtures: hand-labelled channel descriptors, presence outcomes and identifier cases; never convert line endings.
 fixtures/core/bus/principal/** -text
 # GEO.NURBS.EVAL fixtures: digests compared byte for byte by make_eval_fixtures.py --check and the tests.

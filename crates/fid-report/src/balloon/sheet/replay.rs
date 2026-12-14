@@ -1,10 +1,12 @@
-//! Exact replay of `RPT.BALLOON.SHEET.IMPORT` journal events (`AC-6`).
+//! Exact replay of `RPT.BALLOON.SHEET` journal events (`RPT.BALLOON.SHEET.IMPORT` AC-6,
+//! `RPT.BALLOON.SHEET.CARRY` AC-4).
 //!
 //! Replay never reads the filesystem or generates fresh UUIDs: IDs come from the journal events
 //! and source bytes come from the content-addressed blob backend (re-hashed on every read),
 //! re-running `fid_io_draw::read_drawing_bytes` and confirming that every entity digest, sheet
 //! ID, dimension and warning matches identically (`ReplayOutcome::Identical`).
 
+use super::carry::replay_carry;
 use super::command::AddDrawingResult;
 use super::event::{canonical_digest, DrawingEvent};
 use super::model::{compute_raster_bounds_cmm, DrawingRevision, DrawingSheet, ReaderWarning, SheetStatus};
@@ -164,6 +166,13 @@ fn replay_one(
             }
             store.update_sheet_bounds(*sheet, w, h, ev.clone()).map_err(|_| ReplayOutcome::Divergent)?;
             Ok(())
+        }
+        DrawingEvent::CarryDrawingBalloon(ev) => {
+            if replay_carry(store, ev) {
+                Ok(())
+            } else {
+                Err(ReplayOutcome::Divergent)
+            }
         }
     }
 }
