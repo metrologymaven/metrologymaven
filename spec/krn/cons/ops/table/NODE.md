@@ -19,7 +19,7 @@ mcp: [construct_intersect_elements, construct_project_element, construct_offset_
 journal: [construct.intersect_elements@1, construct.project_element@1, construct.offset_element@1, construct.midpoint_elements@1, construct.symmetry_elements@1, construct.bisect_elements@1]
 updated: 2026-12-14
 built_in: [fid-construct]
-built_pr: 0
+built_pr: 825
 ---
 
 # KRN.CONS.OPS.TABLE: Support table, dispatch and the six operation commands
