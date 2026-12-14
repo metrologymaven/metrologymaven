@@ -508,36 +508,85 @@ fn tree_dev_sq_two_step(xs: &[f64], mean: f64, d1: f64, d2: f64, first: usize, c
     combine(a, b)
 }
 
-impl ResidualStats {
-    /// Statistics of `r`. An empty slice is [`FitError::Num`] (`EmptyInput`); a NaN or
-    /// infinity, or an overflow, is [`FitError::Num`].
-    pub fn of(r: &[f64]) -> Result<ResidualStats, FitError> {
+/// Streaming `BLOCK = 256` summary accumulator computing `(mean, min, max)` while residuals are
+/// emitted in L1-resident blocks, producing bit-identical `ResidualStats` to [`ResidualStats::of`].
+pub(crate) struct SummaryAccum {
+    reducer: TreeReducer<1>,
+    min: f64,
+    max: f64,
+    have: bool,
+}
+
+impl SummaryAccum {
+    /// Creates an accumulator expecting `n` residuals pushed in exact `BLOCK = 256` chunks
+    /// (with only the final chunk shorter than `BLOCK`).
+    pub(crate) fn new(n: usize) -> Self {
+        Self { reducer: TreeReducer::<1>::new(n.div_ceil(BLOCK)), min: 0.0, max: 0.0, have: false }
+    }
+
+    /// Pushes one non-empty residual block (`1..=BLOCK` elements).
+    #[inline]
+    pub(crate) fn push_block(&mut self, xs: &[f64]) {
+        let (p, bmn, bmx) = block_sum_minmax(xs);
+        self.reducer.push([p]);
+        if self.have {
+            if bmn < self.min {
+                self.min = bmn;
+            }
+            if bmx > self.max {
+                self.max = bmx;
+            }
+        } else {
+            self.min = bmn;
+            self.max = bmx;
+            self.have = true;
+        }
+    }
+
+    /// Completes `ResidualStats` using the accumulated `(sum, min, max)` and `r`.
+    pub(crate) fn finish(self, r: &[f64]) -> Result<ResidualStats, FitError> {
         let n = r.len();
         if n == 0 {
             return Err(FitError::Num(NumError::EmptyInput { op: "red.mean" }));
         }
-        let (sum_pair, mut min, mut max) = reduce_sum_minmax(r);
-        // If any input was non-finite or a Knuth intermediate `t - s` overflowed near `f64::MAX`,
-        // delegate to exact `red::mean` (preserves exact lowest-index NaN/Inf reporting and handles
-        // extreme cancellative inputs like `[f64::MAX, -1e308]`).
-        let mean = if sum_pair.s.is_finite() && sum_pair.c.is_finite() {
-            let sum = if sum_pair.c == 0.0 { sum_pair.s } else { sum_pair.s + sum_pair.c };
-            if sum.is_finite() {
-                sum / (n as f64)
-            } else {
-                red::mean(r)?
-            }
+        finish_stats_from_summary(r, self.reducer.finish()[0], self.min, self.max)
+    }
+}
+
+fn finish_stats_from_summary(r: &[f64], sum_pair: Pair, mut min: f64, mut max: f64) -> Result<ResidualStats, FitError> {
+    let n = r.len();
+    // If any input was non-finite or a Knuth intermediate `t - s` overflowed near `f64::MAX`,
+    // delegate to exact `red::mean` (preserves exact lowest-index NaN/Inf reporting and handles
+    // extreme cancellative inputs like `[f64::MAX, -1e308]`).
+    let mean = if sum_pair.s.is_finite() && sum_pair.c.is_finite() {
+        let sum = if sum_pair.c == 0.0 { sum_pair.s } else { sum_pair.s + sum_pair.c };
+        if sum.is_finite() {
+            sum / (n as f64)
         } else {
             red::mean(r)?
-        };
-        // Resolve signed-zero total order (`+0.0 > -0.0`) when an extremum is zero.
-        if max == 0.0 {
-            max = if r.iter().any(|x| x.to_bits() == 0) { 0.0 } else { -0.0 };
         }
-        if min == 0.0 {
-            min = if r.iter().any(|x| x.to_bits() == (-0.0_f64).to_bits()) { -0.0 } else { 0.0 };
+    } else {
+        red::mean(r)?
+    };
+    // Resolve signed-zero total order (`+0.0 > -0.0`) when an extremum is zero.
+    if max == 0.0 {
+        max = if r.iter().any(|x| x.to_bits() == 0) { 0.0 } else { -0.0 };
+    }
+    if min == 0.0 {
+        min = if r.iter().any(|x| x.to_bits() == (-0.0_f64).to_bits()) { -0.0 } else { 0.0 };
+    }
+    ResidualStats::of_with_summary(r, mean, min, max)
+}
+
+impl ResidualStats {
+    /// Statistics of `r`. An empty slice is [`FitError::Num`] (`EmptyInput`); a NaN or
+    /// infinity, or an overflow, is [`FitError::Num`].
+    pub fn of(r: &[f64]) -> Result<ResidualStats, FitError> {
+        if r.is_empty() {
+            return Err(FitError::Num(NumError::EmptyInput { op: "red.mean" }));
         }
-        Self::of_with_summary(r, mean, min, max)
+        let (sum_pair, min, max) = reduce_sum_minmax(r);
+        finish_stats_from_summary(r, sum_pair, min, max)
     }
 
     /// Computes `rms` and `std_dev` in one zero-allocation pass given precomputed bit-exact
