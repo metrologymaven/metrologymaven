@@ -1635,7 +1635,11 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
             if pages.len() >= 200 {
                 return Err(AutoTextError::LimitExceeded { limit: "pages", detail: "PDF exceeds 200 pages".into() });
             }
-            let user_unit = doc.member(&val, "UserUnit")?.as_fix();
+            let user_unit = doc.member(&val, "UserUnit")?.as_fix().filter(|u| u.0 > 0);
+            let crop = match (crop, media) {
+                (Some(crop), Some(media)) => Some(overlap(crop, media)?),
+                (crop, _) => crop,
+            };
             let contents = match dict.get("Contents") {
                 Some(c @ PdfVal::Ref(_, _)) => {
                     // Contents may be an indirect reference to either a stream or an array of streams.
@@ -1660,6 +1664,20 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
         }
     }
     Ok(pages)
+}
+
+/// The part of the CropBox that is within the MediaBox, which is what is seen of the page. The importer of
+/// drawings does the same, so that a sheet is as large as its page.
+fn overlap(crop: [Fix; 4], media: [Fix; 4]) -> Result<[Fix; 4], AutoTextError> {
+    let side = |a: usize, b: usize| {
+        let low = crop[a].0.min(crop[b].0).max(media[a].0.min(media[b].0));
+        (low, crop[a].0.max(crop[b].0).min(media[a].0.max(media[b].0)))
+    };
+    let ((x0, x1), (y0, y1)) = (side(0, 2), side(1, 3));
+    if x0 >= x1 || y0 >= y1 {
+        return Err(AutoTextError::PdfMalformed { at: 0, detail: "CropBox is not within the MediaBox".into() });
+    }
+    Ok([x0, y0, x1, y1].map(Fix))
 }
 
 fn extract_rect(doc: &PdfDoc<'_>, v: Option<&PdfVal>) -> Result<Option<[Fix; 4]>, AutoTextError> {

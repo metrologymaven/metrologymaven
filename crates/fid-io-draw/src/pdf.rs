@@ -148,8 +148,7 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
     struct Inherited {
         media_box: Option<[i128; 4]>,
         crop_box: Option<[i128; 4]>,
-        rotate: i64,
-        user_unit: i128,
+        rotate: u16,
     }
 
     struct StackFrame {
@@ -160,7 +159,7 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
 
     let mut stack = vec![StackFrame {
         obj_id: root_pages_id,
-        inherited: Inherited { media_box: None, crop_box: None, rotate: 0, user_unit: MICRO },
+        inherited: Inherited { media_box: None, crop_box: None, rotate: 0 },
         depth: 0,
     }];
     let mut visited_nodes: BTreeSet<u32> = BTreeSet::new();
@@ -182,26 +181,22 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
 
         // Check page-level /AA or /Annots actions for warnings without executing.
         let mut inh = frame.inherited;
-        if let Some(mb) = dict.get("MediaBox") {
-            let resolved = loader.resolve_val(mb, 0)?;
-            inh.media_box = Some(parse_rect(&resolved)?);
+        // An entry that is `null` is the same as none.
+        let mut entry = |key: &str| match dict.get(key).map(|v| loader.resolve_val(v, 0)).transpose() {
+            Ok(Some(PdfVal::Null)) => Ok(None),
+            found => found,
+        };
+        if let Some(media) = entry("MediaBox")? {
+            inh.media_box = Some(parse_rect(&media)?);
         }
-        if let Some(cb) = dict.get("CropBox") {
-            let resolved = loader.resolve_val(cb, 0)?;
-            inh.crop_box = Some(parse_rect(&resolved)?);
+        if let Some(crop) = entry("CropBox")? {
+            inh.crop_box = Some(parse_rect(&crop)?);
         }
-        if let Some(rot) = dict.get("Rotate") {
-            let resolved = loader.resolve_val(rot, 0)?;
-            inh.rotate = resolved.as_i64().unwrap_or(0);
+        if let Some(rotate) = entry("Rotate")? {
+            inh.rotate = quarter_turns(&rotate);
         }
-        if let Some(uu) = dict.get("UserUnit") {
-            let resolved = loader.resolve_val(uu, 0)?;
-            if let Some(u) = resolved.as_micro() {
-                if u > 0 {
-                    inh.user_unit = u;
-                }
-            }
-        }
+        // Only of the page itself: the page tree does not hand it down (ISO 32000-1, table 30).
+        let user_unit = entry("UserUnit")?.and_then(|u| u.as_micro()).filter(|u| *u > 0).unwrap_or(MICRO);
 
         let node_type = dict.get("Type").and_then(PdfVal::as_name).unwrap_or("");
         if node_type == "Pages" || (node_type.is_empty() && dict.contains_key("Kids")) {
@@ -220,7 +215,8 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
                 return Err(DrawError::limit_exceeded("pages", format!("PDF exceeds {MAX_PAGES} pages")));
             }
             let (rect, box_used) = match (inh.crop_box, inh.media_box) {
-                (Some(c), _) => (c, BoxUsed::Crop),
+                (Some(c), Some(m)) => (overlap(c, m)?, BoxUsed::Crop),
+                (Some(c), None) => (c, BoxUsed::Crop),
                 (None, Some(m)) => (m, BoxUsed::Media),
                 (None, None) => return Err(DrawError::malformed("PDF /Page missing /MediaBox", 0)),
             };
@@ -232,9 +228,9 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
 
             // Convert PDF user units (1/72 in * UserUnit) to integer 0.01 mm with single half-even rounding:
             // cmm = round_half_even(raw_pts_micro * user_unit_micro * 2540, 72 * 10^12).
-            let mut width_cmm = pts_micro_to_cmm(raw_w_micro, inh.user_unit)?;
-            let mut height_cmm = pts_micro_to_cmm(raw_h_micro, inh.user_unit)?;
-            let norm_rot = inh.rotate.rem_euclid(360) as u16;
+            let mut width_cmm = pts_micro_to_cmm(raw_w_micro, user_unit)?;
+            let mut height_cmm = pts_micro_to_cmm(raw_h_micro, user_unit)?;
+            let norm_rot = inh.rotate;
             if norm_rot == 90 || norm_rot == 270 {
                 std::mem::swap(&mut width_cmm, &mut height_cmm);
             }
@@ -261,6 +257,30 @@ fn pts_micro_to_cmm(pts_micro: i128, user_unit_micro: i128) -> Result<i64, DrawE
     let den = 72i128 * MICRO * MICRO;
     let cmm = round_half_even(num, den);
     i64::try_from(cmm).map_err(|_| DrawError::malformed("PDF coordinate exceeds i64", 0))
+}
+
+/// `/Rotate` as 0, 90, 180 or 270. What is no multiple of 90, which the standard asks for, is no rotation.
+fn quarter_turns(rotate: &PdfVal) -> u16 {
+    let turned = rotate.as_micro().map_or(0, |r| r.rem_euclid(360 * MICRO));
+    if turned % (90 * MICRO) == 0 {
+        u16::try_from(turned / MICRO).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+/// The part of the CropBox that is within the MediaBox, which is what is seen of the page (ISO 32000-1,
+/// 14.11.2.1). The corners of a box can be in any order.
+fn overlap(crop: [i128; 4], media: [i128; 4]) -> Result<[i128; 4], DrawError> {
+    let side = |a: usize, b: usize| {
+        let low = crop[a].min(crop[b]).max(media[a].min(media[b]));
+        (low, crop[a].max(crop[b]).min(media[a].max(media[b])))
+    };
+    let ((x0, x1), (y0, y1)) = (side(0, 2), side(1, 3));
+    if x0 >= x1 || y0 >= y1 {
+        return Err(DrawError::malformed("PDF /CropBox is not within the /MediaBox", 0));
+    }
+    Ok([x0, y0, x1, y1])
 }
 
 fn parse_rect(v: &PdfVal) -> Result<[i128; 4], DrawError> {

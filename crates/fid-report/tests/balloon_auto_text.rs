@@ -93,6 +93,36 @@ fn build_pdf(objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
 
 // ------------------------------------------------------------------ AC-1 & AC-4
 
+/// A sheet is as large as its page, whichever of the two readers says how large that is, and a text stays at its
+/// distance from the edge that is seen.
+#[test]
+fn the_page_is_as_large_as_its_sheet() {
+    for (parent, page, x) in [
+        ("/UserUnit 2 /MediaBox [0 0 200 100]", "", 2117),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 2", 4233),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 0", 2117),
+        ("/MediaBox [0 0 200 100]", "/CropBox [50 0 250 80]", 353),
+        ("/CropBox [-50 -50 250 80]", "/MediaBox [200 100 0 0]", 2117),
+        // Turned, with its line on the edge: the box of a text begins a fifth of its height below the line.
+        ("/Rotate 90 /MediaBox [0 0 200 100]", "/Rotate null /CropBox [0 10 900 900]", -71),
+        ("/MediaBox [0 0 200 100]", "/Rotate 45", 2117),
+    ] {
+        let content = "BT /F1 10 Tf 60 10 Td (X) Tj ET";
+        let pdf = build_pdf(&[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {parent} >>").into_bytes()),
+            (3, format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page} >>").into_bytes()),
+            (4, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes()),
+        ]);
+        let sheet = fid_io_draw::read_drawing_bytes(None, &pdf).unwrap();
+        let sheet = (sheet.pages[0].width_cmm, sheet.pages[0].height_cmm);
+        let id = SheetId::new(Uuid::from_bytes([1, 0x90, 0, 0, 0, 9, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1])).unwrap();
+        let read = extract_pdf_page(id, &pdf, 0, false).unwrap();
+        assert_eq!(read.sheet_bounds_cmm, sheet, "{parent} {page}");
+        assert_eq!(read.map.runs[0].bbox.x0, x, "{parent} {page}");
+    }
+}
+
 #[test]
 fn ac1_and_ac4_vector_bracket_ground_truth_and_determinism() {
     let mut store = DrawingStore::new();
