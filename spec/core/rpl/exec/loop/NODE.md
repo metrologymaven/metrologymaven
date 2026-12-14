@@ -9,6 +9,8 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-replay]
+built_pr: 828
 satisfies: [REQ-CORE.RPL.EXEC-003, REQ-CORE.RPL.EXEC-007]
 covers: []
 depends_on: [CORE.BUS.PIPE, CORE.BUS.PRIN, CORE.JRN.CHAIN, CORE.JRN.ENTRY, CORE.REG.VER.LIFE, CORE.RPL.EXEC.SUBST]

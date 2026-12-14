@@ -1,0 +1,116 @@
+{
+ "branch": "main",
+ "decls": [
+  {
+   "command": "demo.cmd@1",
+   "lifecycle": {
+    "replaced_by": "demo.cmd@2",
+    "since": "2026-09-01",
+    "state": "removed"
+   }
+  },
+  {
+   "command": "demo.cmd@2",
+   "lifecycle": {
+    "since": "2026-06-01",
+    "state": "active"
+   }
+  }
+ ],
+ "entries": [
+  {
+   "header": {
+    "ai_assistance": "none",
+    "branch": "main",
+    "command": {
+     "algorithms": [],
+     "args_commit": "sha256:dec91465af4eca83dd4ee24fecce41da7c8208fc0ff08184556833cccbf3440a",
+     "class": "W2",
+     "determinism": "D0",
+     "events_commit": "sha256:ee16927d2c13ef32efce4aa5145741828dd42d15cf90906c5163d0e63b127b28",
+     "id": "demo.cmd",
+     "inputs": [],
+     "major": 1,
+     "outputs": [
+      {
+       "digest": "sha256:f56ea658a67100040e3b96522cff59df968f472ec63b2a417a1a9c3b92871d52",
+       "entity": "length"
+      }
+     ],
+     "seed": "1"
+    },
+    "hash": "sha256:478afee1686d174704c1d3a4f122fca5013ece49be19730c65cff5ea1ff1e0a7",
+    "kind": "command",
+    "logical_parent": null,
+    "manifests": {
+     "kernel": "sha256:3bc72b6663c9dde5fc1f342bb2bcfe10769f68ee9ede72b94a0da93d2b1017c0",
+     "registry": "sha256:7426ff698ab7ab8c12f6f0f41ee4b33e891744b07876e96807c845a3aa80a488"
+    },
+    "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "principal": {
+     "commit": "sha256:5fe778d5f26de688cf91c988b2a3040f6dfc0a96bf3e46d9390e1ecb6d3125a1",
+     "kind": "human"
+    },
+    "schema_version": 1,
+    "seq": "1",
+    "stream": "record",
+    "time": {
+     "mono_ns": "1000000001",
+     "sync": "synced",
+     "utc": "2026-12-14T10:00:01Z"
+    }
+   },
+   "inline_observations": {},
+   "observations": [],
+   "payload": {
+    "args": {
+     "k": "part_a",
+     "v": "12"
+    },
+    "events": [
+     {
+      "key": "part_a",
+      "kind": "set",
+      "value": "v2:12"
+     }
+    ],
+    "identity": {
+     "user": "op-01"
+    },
+    "salts": {
+     "args": "bcc32491dc59095dfc31f9fab7b73bf0",
+     "events": "2a9b6763c5205b011e869f6400b5f91c",
+     "identity": "0e84c0a9cc1f5157f9d34e863c0bb60d"
+    }
+   },
+   "recorded_decisions": [
+    "CONFORMS"
+   ],
+   "recorded_limits": [],
+   "recorded_outputs": [
+    {
+     "digest": "sha256:f56ea658a67100040e3b96522cff59df968f472ec63b2a417a1a9c3b92871d52",
+     "kind": "length",
+     "value": 12.0
+    }
+   ]
+  }
+ ],
+ "entry_count": 1,
+ "expected_dispatched_command": "demo.cmd@2",
+ "expected_migrators": [
+  "demo.migrate_cmd_1_2@1.0.0"
+ ],
+ "expected_state_digest": "sha256:1a595844409072c8f5ad693ba4276370b560fa1a2ca13f22788ac3119b448c64",
+ "head_hash": "sha256:478afee1686d174704c1d3a4f122fca5013ece49be19730c65cff5ea1ff1e0a7",
+ "kernel_manifest": "sha256:3bc72b6663c9dde5fc1f342bb2bcfe10769f68ee9ede72b94a0da93d2b1017c0",
+ "migrators": [
+  {
+   "command": "demo.cmd",
+   "from_major": 1,
+   "id": "demo.migrate_cmd_1_2@1.0.0",
+   "to_major": 2
+  }
+ ],
+ "registry_manifest": "sha256:7426ff698ab7ab8c12f6f0f41ee4b33e891744b07876e96807c845a3aa80a488"
+}
