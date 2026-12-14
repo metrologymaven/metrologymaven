@@ -467,10 +467,12 @@ struct Resources {
     /// The fonts that were used, by name.
     used_fonts: RefCell<BTreeMap<String, Rc<PdfFont>>>,
     /// Font and size that the graphics states set that were used, by name.
-    used_states: RefCell<BTreeMap<String, Option<(Rc<PdfFont>, Fix)>>>,
+    used_states: RefCell<BTreeMap<String, Option<SizedFont>>>,
 }
 
 type PdfDict = BTreeMap<String, PdfVal>;
+/// A font and its size.
+type SizedFont = (Rc<PdfFont>, Fix);
 
 impl Resources {
     fn new(doc: &PdfDoc<'_>, dict: Option<&PdfDict>) -> Result<Rc<Resources>, AutoTextError> {
@@ -622,7 +624,7 @@ impl<'a> StreamInterpreter<'a> {
     }
 
     /// The font and its size that a graphics state sets, if it does.
-    fn state_font(&mut self, name: &str) -> Result<Option<(Rc<PdfFont>, Fix)>, AutoTextError> {
+    fn state_font(&mut self, name: &str) -> Result<Option<SizedFont>, AutoTextError> {
         let resources = Rc::clone(&self.resources);
         let Some(entry) = resources.states.get(name) else { return Ok(None) };
         let known = resources.used_states.borrow().get(name).cloned();
