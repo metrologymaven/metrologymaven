@@ -136,7 +136,7 @@ words!(
         DualDimension = "dual_dimension",
         /// The letter M or L was read as the symbol in a circle.
         PlainLetterModifier = "plain_letter_modifier",
-        /// The count was taken from the dimension above the frame.
+        /// The count was taken from the dimension above the frame, or above the frames over it.
         CountFromAbove = "count_from_above",
         /// A drawn box was read as the sign of a basic dimension. The cell of a table looks the same.
         DrawnBox = "drawn_box",
@@ -166,6 +166,9 @@ words!(
         UnexpectedDatum = "unexpected_datum",
         /// A dimension with a tolerance in a box.
         BoxedTolerance = "boxed_tolerance",
+        /// A text right above, below or beside may belong to it and is not used: a count, a tolerance, a
+        /// fit, a depth, the value in another unit, or a second number.
+        TextNearby = "text_nearby",
         /// The text goes on with something the parser does not know.
         UnparsedText = "unparsed_text",
     }
@@ -198,6 +201,7 @@ impl Reason {
             | Reason::MissingDatum
             | Reason::UnexpectedDatum
             | Reason::BoxedTolerance
+            | Reason::TextNearby
             | Reason::UnparsedText => Confidence::Low,
         }
     }

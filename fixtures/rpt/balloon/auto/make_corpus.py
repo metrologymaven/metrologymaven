@@ -19,12 +19,12 @@ H = 350  # height of the letters, 0.01 mm
 MEDIUM = """stacked_limits missing_tolerance decimal_comma typical feature_symbol dual_dimension
     plain_letter_modifier inch_style count_from_above drawn_box details_in_text""".split()
 LOW = """bare_integer ambiguous_number ambiguous_count ambiguous_tolerance ambiguous_letter missing_unit
-    unit_conflict missing_value missing_datum unexpected_datum boxed_tolerance unparsed_text""".split()
+    unit_conflict missing_value missing_datum unexpected_datum boxed_tolerance text_nearby unparsed_text""".split()
 # The order in which reasons are listed.
 ORDER = """stacked_tolerance stacked_limits missing_tolerance decimal_comma typical feature_symbol
     dual_dimension plain_letter_modifier count_from_above drawn_box details_in_text inch_style bare_integer
     ambiguous_number ambiguous_count ambiguous_tolerance ambiguous_letter missing_unit unit_conflict
-    missing_value missing_datum unexpected_datum boxed_tolerance unparsed_text""".split()
+    missing_value missing_datum unexpected_datum boxed_tolerance text_nearby unparsed_text""".split()
 
 
 def want(requirement, *reasons, count=1, unit=("mm", "given")):
@@ -98,7 +98,7 @@ SINGLE = {
     "24.95-25.05": [dim("linear", None, "25.05", "24.95", t="limits")],
     "12.015 / 11.985": [dim("linear", None, "12.015", "11.985", t="limits")],
     "Ø15.980 - 16.020": [dim("diameter", None, "16.020", "15.980", t="limits")],
-    "R5 - 6": [dim("radius", None, "6", "5", t="limits")],
+    "9.0 - 10.0": [dim("linear", None, "10.0", "9.0", t="limits")],
     "R0.5 MAX": [dim("radius", None, "0.5", None, t="limits")],
     "3.2 MIN": [dim("linear", None, None, "3.2", t="limits")],
     # Fits.
@@ -106,6 +106,10 @@ SINGLE = {
     "2X Ø6.50 H7": [dim("diameter", "6.50", fit="H7", count=2)],
     "Ø25H7/g6": [dim("diameter", "25", fit="H7/g6")],
     "20 js6": [dim("linear", "20", fit="js6")],
+    "25 h9": [dim("linear", "25", fit="h9")],
+    "10 C9/h9": [dim("linear", "10", fit="C9/h9")],
+    "Ø12 R7": [dim("diameter", "12", fit="R7")],
+    "Ø100 H18": [dim("diameter", "100", fit="H18")],
     # Diameters, spheres, squares.
     "Ø12.00 ±0.05": [dim("diameter", "12.00", "+0.05", "-0.05")],
     "%%c12.00 ±0.05": [dim("diameter", "12.00", "+0.05", "-0.05")],
@@ -121,6 +125,9 @@ SINGLE = {
     "2X SØ10.00": [plain("spherical_diameter", "10.00", "missing_tolerance", count=2)],
     "□14.0 ±0.1": [dim("square", "14.0", "+0.1", "-0.1")],
     "Ø5.00 ±0.1 4 PLACES": [dim("diameter", "5.00", "+0.1", "-0.1", count=4)],
+    "Ø5.00 ±0.1 3 PLCS": [dim("diameter", "5.00", "+0.1", "-0.1", count=3)],
+    "Ø5.00 ±0.1 6 PL": [dim("diameter", "5.00", "+0.1", "-0.1", count=6)],
+    "Ø5.00 ±0.1 2 HOLES": [dim("diameter", "5.00", "+0.1", "-0.1", count=2)],
     "Ø6 ±0.1 TYP": [dim("diameter", "6", "+0.1", "-0.1", "typical")],
     # Radii.
     "R4.0": [plain("radius", "4.0", "missing_tolerance")],
@@ -134,6 +141,7 @@ SINGLE = {
     "90.0%%d ±0.1%%d": [dim("angle", "90.0", "+0.1", "-0.1", unit=DEG)],
     "30° +0.5°/-0.0°": [dim("angle", "30", "+0.5", "-0.0", unit=DEG)],
     "60.00°": [plain("angle", "60.00", "missing_tolerance", unit=DEG)],
+    "2X 45°": [plain("angle", "45", "missing_tolerance", count=2, unit=DEG)],
     "2x45°": [plain("chamfer", "2", "missing_tolerance", angle="45")],
     "1.5 x 45°": [plain("chamfer", "1.5", "missing_tolerance", angle="45")],
     "1.5 ±0.1 × 30°": [dim("chamfer", "1.5", "+0.1", "-0.1", angle="30")],
@@ -192,6 +200,8 @@ SINGLE = {
     "⌰ | 0.030 | A-B": [fcf("TotalRunout", "0.030", "A-B")],
     "◎ | Ø0.02 | A": [fcf("Concentricity", "0.02", "A", zone="diameter")],
     "⌯ | 0.04 | A": [fcf("Symmetry", "0.04", "A")],
+    "⌖ | 0.1 | A | AA": [fcf("Position", "0.1", "A AA")],
+    "⌖ 0.1 D E F": [fcf("Position", "0.1", "D E F")],
     "⏥ 0.1": [fcf("Flatness", "0.1")],
     "⊥ 0.02 A": [fcf("Perpendicularity", "0.02", "A")],
 }
@@ -201,6 +211,26 @@ UNCLEAR = {
     "12.00 +0.05": [dim("linear", "12.00", "+0.05", None, "ambiguous_tolerance")],
     "12.00 -0.05": [dim("linear", "12.00", None, "-0.05", "ambiguous_tolerance")],
     "12.00 -0.05/+0.05": [dim("linear", "12.00", "-0.05", "+0.05", "ambiguous_tolerance")],
+    "12.00 +0.05/+0.05": [dim("linear", "12.00", "+0.05", "+0.05", "ambiguous_tolerance")],
+    # Too far apart, or written differently, for the limits of one dimension.
+    "R5 - 6": [dim("radius", None, "6", "5", "ambiguous_tolerance", t="limits")],
+    "8.9 - 10.0": [dim("linear", None, "10.0", "8.9", "ambiguous_tolerance", t="limits")],
+    "Ø25.40/1.000": [dim("diameter", None, "25.40", "1.000", "ambiguous_tolerance", t="limits")],
+    "1.6/3.2": [dim("linear", None, "3.2", "1.6", "ambiguous_tolerance", t="limits")],
+    "1.234-5.678": [dim("linear", None, "5.678", "1.234", "ambiguous_tolerance", t="limits")],
+    # The digits alone are close: 130 and 125.
+    "1.30 - 12.5": [dim("linear", None, "12.5", "1.30", "ambiguous_tolerance", t="limits")],
+    "12.00 - 12.015": [dim("linear", None, "12.015", "12.00", "ambiguous_tolerance", t="limits")],
+    # A class of ISO 286, or another callout, a steel, a format?
+    "25.0 R5": [plain("linear", "25.0", "missing_tolerance", "ambiguous_letter")],
+    "10.0 C2": [plain("linear", "10.0", "missing_tolerance", "ambiguous_letter")],
+    "4 M6": [plain("linear", "4", "bare_integer", "ambiguous_letter")],
+    "25 A4": [plain("linear", "25", "bare_integer", "ambiguous_letter")],
+    "Ø20 L7": [plain("diameter", "20", "missing_tolerance", "unparsed_text")],
+    "Ø20 H19": [plain("diameter", "20", "missing_tolerance", "unparsed_text")],
+    "Ø12 x6": [plain("diameter", "12", "missing_tolerance", "unparsed_text")],
+    "Ø6.0 DP12": [plain("diameter", "6.0", "missing_tolerance", "unparsed_text")],
+    "2x 45°": [plain("angle", "45", "missing_tolerance", "ambiguous_count", count=2, unit=DEG)],
     "12.00 ±": [plain("linear", "12.00", "missing_tolerance", "unparsed_text")],
     "Ø12.00 ±0.0#": [plain("diameter", "12.00", "missing_tolerance", "unparsed_text")],
     "12.00 - 0.05": [plain("linear", "12.00", "ambiguous_tolerance")],
@@ -209,6 +239,20 @@ UNCLEAR = {
     "C2": [plain("chamfer", "2", "missing_tolerance", "ambiguous_letter", angle="45")],
     "⌖ | A": [fcf("Position", None, "A", "missing_value")],
     "⊥ | 0.02": [fcf("Perpendicularity", "0.02", "", "missing_datum")],
+    "↗ | 0.02": [fcf("CircularRunout", "0.02", "", "missing_datum")],
+    "⌰ | 0.02": [fcf("TotalRunout", "0.02", "", "missing_datum")],
+    "⌯ | 0.02": [fcf("Symmetry", "0.02", "", "missing_datum")],
+    # What else stands in a frame is no datum.
+    "⌖ | Ø0.1 CZ | A | B": [fcf("Position", "0.1", "A B", "unparsed_text", zone="diameter")],
+    "⌓ | 0.2 CZ": [fcf("SurfaceProfile", "0.2", "", "unparsed_text")],
+    "⌓ 0.2 UZ": [fcf("SurfaceProfile", "0.2", "", "unparsed_text")],
+    "⌖ | Ø0.1 S | A": [fcf("Position", "0.1", "A", "unparsed_text", zone="diameter")],
+    "∥ | 0.1 T | A": [fcf("Parallelism", "0.1", "A", "unparsed_text")],
+    "⌖ 0.1 S A": [fcf("Position", "0.1", "S A", "ambiguous_letter")],
+    "⌖ | 0.1 | A | B MD | C": [fcf("Position", "0.1", "A B C", "unparsed_text")],
+    "⌓ | 0.1 | A TO B": [fcf("SurfaceProfile", "0.1", "A", "unparsed_text")],
+    "⌓ | 1.0 Ⓤ | A": [fcf("SurfaceProfile", "1.0", "A", "missing_value", mods=["unequal"])],
+    "⌓ | 1.0 Ⓤ 0.3 | A": [fcf("SurfaceProfile", "1.0", "A", "unparsed_text", mods=["unequal"])],
     "⏥ | 0.02 | A": [fcf("Flatness", "0.02", "A", "unexpected_datum")],
     "⌖ | 0.02 | A | A": [fcf("Position", "0.02", "A A", "unexpected_datum")],
     "⌖ 0.05 M A": [fcf("Position", "0.05", "A", "ambiguous_letter")],
@@ -219,12 +263,12 @@ UNCLEAR = {
 }
 
 NOTES = {
-    "note_only": """DRAWN BY: J. SMITH|DRAWN BY|CHECKED BY|SCALE 1:1|1:1|REV C|C|SHEET 1 OF 2|1 OF 2
+    "note_only": """6061 T6|7075 T6|1.5 m2|0.25 ft3|12 IT7|12 x6|DIMENSIONS APPLY BEFORE PLATING 0.02 MM MAX|DRAWN BY: J. SMITH|DRAWN BY|CHECKED BY|SCALE 1:1|1:1|REV C|C|SHEET 1 OF 2|1 OF 2
         |UNLESS OTHERWISE SPECIFIED|THIRD ANGLE PROJECTION|MATERIAL: 6061-T6 ALUMINUM|6061-T6|DO NOT SCALE DRAWING
         |DATE: 2026-11-22|2026-11-22|22/11/2026|22.11.2026|PROPRIETARY AND CONFIDENTIAL|3 REMOVE ALL BURRS|3. DEBURR
         |1.25 kg|7.85 g/cm3|A|SECTION A-A|+0.018|±0.1|Ø|4X|%%u|12.|12..5|1.2.3|-|"|(|[|12.00)|[12.00|⌴|X|(X|4X (
         |123456789012345678901234567890123456789012.5|Ⓜ|°|½|٣٫٥|Ａ|1/4""",
-    "units": """ALL DIMENSIONS IN MILLIMETERS|UNITS: MM|DIMENSIONS ARE IN INCHES|DIMENSIONS ARE IN MM [INCHES]""",
+    "units": """ALL DIMENSIONS IN MILLIMETERS|UNITS: MM|DIMENSIONS ARE IN INCHES|DIMENSIONS ARE IN MM [INCHES]|DIMENSIONS IN [ ] ARE IN MILLIMETERS""",
     "general_tolerance": """GENERAL TOLERANCES ISO 2768-mK|TOLERANCES:|.XX ±0.01|X.XXX ±.005|ANGLES ±0.5°|ANGULAR: ±1°""",
 }
 
@@ -284,6 +328,52 @@ def case(name, runs, lines, boxes=(), given="mm", stated=None):
     }
 
 
+def beside_texts(at, small):
+    """Texts next to a callout that may belong to it. They are not used, and the callout says so."""
+    near = "text_nearby"
+    dia = lambda *why: dim("diameter", "6.50", "+0.10", "-0.10", *why)
+    hole = ("Ø6.50 ±0.10", 5000, 5000)
+    for name, t in (("places", "4 PLACES"), ("typical", "TYP"), ("max", "MAX")):
+        yield case(f"{name}_under_a_dimension", at(hole, (t, 5000, 5500)), [([0], [dia(near)]), ([1], "note_only")])
+        yield case(f"{name}_farther_down", at(hole, (t, 5000, 5710)), [([0], [dia()]), ([1], "note_only")])
+    yield case("count_over_a_dimension", at(("4X", 5000, 4500), hole), [([0], "note_only"), ([1], [dia(near)])])
+    yield case("count_in_brackets_over_a_dimension", at(("(4X)", 5000, 4500), hole), [([0], "note_only"), ([1], [dia(near)])])
+    frame = fcf("Position", "0.2", "A B", near, zone="diameter")
+    yield case("count_over_a_frame", at(("4X", 5000, 4500), ("⌖|Ø0.2|A|B", 5000, 5000)), [([0], "note_only"), ([1], [frame])])
+    two = [([0], [dim("linear", "12.00", "+0.05", "-0.05", near)]), ([1], [plain("linear", "0.472", near, t="basic")])]
+    yield case("another_unit_below", at(("12.00 ±0.05", 5000, 5000), ("[0.472]", 5000, 5500)), two)
+    for name, a, b, why in (("far_apart", "0.5", "0.3", ()), ("with_other_decimals", "12.5", "12.45", ()), ("over_the_tenth", "10.0", "8.9", ())):
+        two = [([i], [plain("linear", n, "missing_tolerance", near)]) for i, n in enumerate((a, b))]
+        yield case(f"two_numbers_{name}", at((a, 5000, 5000), (b, 5000, 5400)), two)
+    two = [([i], [plain("linear", n, "missing_tolerance")]) for i, n in enumerate(("0.5", "0.3"))]
+    yield case("two_numbers_that_do_not_touch", at(("0.5", 5000, 5000), ("0.3", 5000, 5600)), two)
+    limits = dim("linear", None, "10.0", "9.0", "stacked_limits", t="limits")
+    yield case("two_numbers_a_tenth_apart", at(("10.0", 5000, 5000), ("9.0", 5000, 5400)), [([0, 1], [limits])])
+    lone = [([0], [plain("diameter", "12.00", "missing_tolerance", near)]), ([1], "note_only")]
+    yield case("tolerance_under_a_dimension", at(("Ø12.00", 5000, 5000), ("±0.05", 5000, 5450)), lone)
+    runs = [text("Ø25", 5000, 5000), text("H7", 5700, 4800, small), text("g6", 5700, 5250, small)]
+    fits = [([0], [plain("diameter", "25", "missing_tolerance", near)]), ([1], "note_only"), ([2], "note_only")]
+    yield case("fit_on_two_lines", runs, fits)
+    runs = at(("25.00 ±0.1", 5000, 5000), ("↧ 12", 5000, 5500))
+    two = [([0], [dim("linear", "25.00", "+0.1", "-0.1", near)]), ([1], [plain("depth", "12", "missing_tolerance", near)])]
+    yield case("a_length_has_no_depth", runs, two)
+    runs = at(("⌖|Ø0.2|A|B", 5000, 5000), ("Ø0.05", 5800, 5650))
+    two = [([0], [frame]), ([1], [plain("diameter", "0.05", "drawn_box", near, t="basic")])]
+    yield case("second_row_of_a_frame", runs, two, [(5650, 5500, 7000, 6150)])
+    # 1.2 letter heights join, more do not.
+    runs = at(("12.00", 5000, 5000), ("±0.1", 6050 + 420, 5000))
+    yield case("as_far_as_lines_join", runs, [([0, 1], [dim("linear", "12.00", "+0.1", "-0.1")])])
+    runs = at(("12.00", 5000, 5000), ("±0.1", 6050 + 430, 5000))
+    yield case("too_far_to_join", runs, [([0], [plain("linear", "12.00", "missing_tolerance", near)]), ([1], "note_only")])
+    runs = at(("4X Ø8.0 ±0.1", 5000, 5000), ("⌖|Ø0.2|A|B", 5000, 5500), ("⊥|0.1|A", 5000, 6000))
+    rows = [
+        ([0], [dim("diameter", "8.0", "+0.1", "-0.1", count=4)]),
+        ([1], [fcf("Position", "0.2", "A B", "count_from_above", zone="diameter", count=4)]),
+        ([2], [fcf("Perpendicularity", "0.1", "A", "count_from_above", count=4)]),
+    ]
+    yield case("two_frames_under_a_count", runs, rows)
+
+
 def layouts():
     at = lambda *texts, **kw: [text(*t, **kw) for t in texts]
     small = H * 6 // 10
@@ -303,16 +393,16 @@ def layouts():
     limits = dim("linear", None, "12.015", "11.985", "stacked_limits", t="limits", count=2)
     yield case("stacked_limits_after_a_count", runs, [([0, 1, 2], [limits])])
     runs = at(("12.50", 5000, 5000), ("25.00", 5000, 5400))
-    two = [([0], [plain("linear", "12.50", "missing_tolerance")]), ([1], [plain("linear", "25.00", "missing_tolerance")])]
+    two = [([0], [plain("linear", "12.50", "missing_tolerance", "text_nearby")]), ([1], [plain("linear", "25.00", "missing_tolerance", "text_nearby")])]
     yield case("numbers_far_apart_are_no_limits", runs, two)
     runs = at(("12.50", 5000, 5000), ("12.60", 5000, 5400), ("12.70", 5000, 5800))
-    column = [([i], [plain("linear", n, "missing_tolerance")]) for i, n in enumerate(("12.50", "12.60", "12.70"))]
+    column = [([i], [plain("linear", n, "missing_tolerance", "text_nearby")]) for i, n in enumerate(("12.50", "12.60", "12.70"))]
     yield case("a_column_of_numbers_is_no_limits", runs, column)
     runs = [text("12.015", 5000, 5000), text("11.985", 5000, 5400, small)]
-    two = [([i], [plain("linear", n, "missing_tolerance")]) for i, n in enumerate(("12.015", "11.985"))]
+    two = [([i], [plain("linear", n, "missing_tolerance", "text_nearby")]) for i, n in enumerate(("12.015", "11.985"))]
     yield case("numbers_of_two_sizes_are_no_limits", runs, two)
     runs = at(("12.015", 5000, 5000), ("Ø11.985", 5000, 5400))
-    two = [([0], [plain("linear", "12.015", "missing_tolerance")]), ([1], [plain("diameter", "11.985", "missing_tolerance")])]
+    two = [([0], [plain("linear", "12.015", "missing_tolerance", "text_nearby")]), ([1], [plain("diameter", "11.985", "missing_tolerance", "text_nearby")])]
     yield case("a_length_over_a_diameter_is_no_limit", runs, two)
     runs = at(("12.50", 5000, 5000), ("12.60", 5000, 5900))
     two = [([i], [plain("linear", n, "missing_tolerance")]) for i, n in enumerate(("12.50", "12.60"))]
@@ -325,7 +415,7 @@ def layouts():
     runs = at(("12.5", 5000, 5000), ("0", 5770, 5000))
     yield case("overlapping_texts_are_no_number", runs, [([0, 1], "note_only")])
     runs = at(("12.00", 5000, 4880), ("30.00", 5100, 5120), ("±0.1", 6300, 5000))
-    two = [([0], [plain("linear", "12.00", "missing_tolerance")]), ([1, 2], [dim("linear", "30.00", "+0.1", "-0.1")])]
+    two = [([0], [plain("linear", "12.00", "missing_tolerance", "text_nearby")]), ([1, 2], [dim("linear", "30.00", "+0.1", "-0.1", "text_nearby")])]
     yield case("the_nearest_number_gets_the_tolerance", runs, two)
     runs = at(("12.00", 5000, 5000), ("30.00", 7000, 5000))
     two = [([i], [plain("linear", n, "missing_tolerance")]) for i, n in enumerate(("12.00", "30.00"))]
@@ -390,6 +480,7 @@ def layouts():
     yield units("two_units_and_a_given_one", [mm, inch], "in", ("in", "given"), "unit_conflict", stated=None)
     yield units("inch_style_in_inches", [inch], None, ("in", "sheet"), stated="in", number=".500 ±.1")
     yield case("empty_sheet", [], [])
+    yield from beside_texts(at, small)
 
 
 def sheet(cases):

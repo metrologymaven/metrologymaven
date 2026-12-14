@@ -7,8 +7,9 @@
 //! [`MAX_LOOK_BOXES`] boxes are looked at, so the work grows with the number of runs and not with its
 //! square.
 
+use super::grammar::close_to;
 use super::model::Reason;
-use super::token::{tokens, Gap, Tok, Token};
+use super::token::{tokens, Gap, Number, Tok, Token};
 use crate::balloon::auto_text::{DrawingTextMap, SheetRect, TextRun};
 use crate::doc::text::MAX_TEXT_BYTES;
 use std::collections::btree_map::Entry;
@@ -243,8 +244,8 @@ fn join<'a>(lines: Vec<Line<'a>>, reach: i64, fits: impl Fn(&Line<'a>, &Line<'a>
 enum Part {
     /// A deviation; `true` with a sign.
     Deviation(bool),
-    /// A limit: the tokens before the number, the digits and how many of them are decimals.
-    Limit(Vec<Tok>, u128, usize),
+    /// A limit: the tokens before the number, and the number.
+    Limit(Vec<Tok>, Number),
 }
 
 fn part(line: &Line<'_>) -> Option<Part> {
@@ -260,11 +261,7 @@ fn part(line: &Line<'_>) -> Option<Part> {
         [Tok::Number(n)] if n.is_zero() => Some(Part::Deviation(false)),
         [before @ .., Tok::Number(n)] if n.has_point() && before.len() <= 2 => {
             let prefix = |t: &&Tok| matches!(t, Tok::Diameter) || matches!(t, Tok::Word(w) if w == "R" || w == "S");
-            let digits = n.decimal.replace('.', "").parse().ok()?;
-            before
-                .iter()
-                .all(prefix)
-                .then(|| Part::Limit(before.iter().map(|t| (*t).clone()).collect(), digits, n.decimals()))
+            before.iter().all(prefix).then(|| Part::Limit(before.iter().map(|t| (*t).clone()).collect(), n.clone()))
         }
         _ => None,
     }
@@ -276,9 +273,8 @@ fn stack(a: &Part, b: &Part) -> Option<Reason> {
         (Part::Deviation(x), Part::Deviation(y)) if *x || *y => Some(Reason::StackedTolerance),
         // Two limits of one dimension are close to each other. Two numbers that are not, such as
         // rows of a table, must not become a tolerance.
-        (Part::Limit(p, x, m), Part::Limit(q, y, n)) if m == n && (p == q || q.is_empty()) => {
-            let (low, high) = (x.min(y), x.max(y));
-            (low != high && (high - low) <= high / 10).then_some(Reason::StackedLimits)
+        (Part::Limit(p, x), Part::Limit(q, y)) if p == q || q.is_empty() => {
+            (x.decimal != y.decimal && close_to(x, y)).then_some(Reason::StackedLimits)
         }
         _ => None,
     }
@@ -456,9 +452,19 @@ pub fn continuations<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
     };
     let mut goes_on: BTreeMap<usize, usize> = BTreeMap::new();
     let mut under: BTreeMap<usize, usize> = BTreeMap::new();
+    // `↧ 12` under a length is not its depth.
+    let of_hole = |j: &usize| {
+        let tokens = lines.get(*j).map(Line::tokens).unwrap_or_default();
+        let thread = matches!(tokens.first().map(|t| &t.tok), Some(Tok::Word(w)) if w == "M");
+        let hole = |t: &Token| {
+            matches!(t.tok, Tok::Diameter | Tok::Feature | Tok::Depth)
+                || t.word().is_some_and(|w| ["M", "DIA", "DRILL", "UNC", "UNF", "UNEF"].contains(&w.as_str()))
+        };
+        thread || tokens.iter().any(hole)
+    };
     for (i, l) in lines.iter().enumerate() {
         match l.tokens().first().map(|t| &t.tok) {
-            Some(Tok::Depth | Tok::Feature) => goes_on.extend(above(i, l).map(|j| (i, j))),
+            Some(Tok::Depth | Tok::Feature) => goes_on.extend(above(i, l).filter(of_hole).map(|j| (i, j))),
             Some(Tok::Symbol(_)) => under.extend(above(i, l).map(|j| (i, j))),
             _ => {}
         }
@@ -502,4 +508,31 @@ pub fn continuations<'a>(lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
             l
         })
         .collect()
+}
+
+/// Two lines next to each other.
+pub struct Near {
+    pub lines: (usize, usize),
+    /// Hardly any space between them, as between the two limits of one dimension.
+    pub touching: bool,
+}
+
+/// The lines that stand right above, below or beside each other.
+pub fn neighbours(lines: &[Line<'_>]) -> Vec<Near> {
+    let index = Index::new(lines.iter().map(|l| &l.area).enumerate());
+    let mut out = Vec::new();
+    for (i, a) in lines.iter().enumerate() {
+        // Of two such lines one begins within the length of the other.
+        let (h, u) = (a.height, (a.area.u0, a.area.u1 + 2 * a.height));
+        for j in index.find(a.area.turn, (a.area.v0 - 2 * h, a.area.v1 + 2 * h), u) {
+            let Some(b) = lines.get(j).filter(|b| (b.area.u0, j) > (a.area.u0, i)) else { continue };
+            let h = h.max(b.height);
+            let beside = b.area.u0 - a.area.u1;
+            let between = a.area.v0.max(b.area.v0) - a.area.v1.min(b.area.v1);
+            if (beside < 0 && between <= h) || (between < 0 && beside <= 2 * h) {
+                out.push(Near { lines: (i, j), touching: between * 10 <= 6 * h });
+            }
+        }
+    }
+    out
 }

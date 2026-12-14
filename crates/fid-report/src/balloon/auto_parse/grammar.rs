@@ -11,8 +11,17 @@ use std::collections::BTreeSet;
 
 /// Most datums in a frame (the limit of QIF).
 const MAX_DATUMS: usize = 5;
+/// Most requirements of one line. Each has a copy of the text.
+const MAX_REQUIREMENTS: usize = 12;
 /// Highest ISO 286 tolerance grade.
 const MAX_GRADE: u32 = 18;
+/// The fundamental deviations of ISO 286 in capitals, without `X`, which is more often a times sign.
+const DEVIATIONS: [&str; 27] = [
+    "A", "B", "C", "CD", "D", "E", "EF", "F", "FG", "G", "H", "J", "JS", "K", "M", "N", "P", "R", "S", "T", "U", "V",
+    "Y", "Z", "ZA", "ZB", "ZC",
+];
+/// Words for the number of places.
+const PLACES: [&str; 4] = ["PLACES", "PLCS", "PL", "HOLES"];
 const THREAD_WORDS: [&str; 12] =
     ["UNC", "UNF", "UNEF", "UNS", "UN", "UNJC", "UNJF", "NPT", "NPTF", "BSP", "BSPP", "BSPT"];
 const TEXTURE_WORDS: [&str; 5] = ["RA", "RZ", "RQ", "RT", "RMAX"];
@@ -46,6 +55,48 @@ fn order(a: &str, b: &str) -> Option<Ordering> {
     Some(cmp_dec(&exact(a)?, &exact(b)?))
 }
 
+/// Whether two numbers look like the limits of one dimension: written with as many decimals, and not
+/// more than 10 % apart.
+pub fn close_to(a: &Number, b: &Number) -> bool {
+    let digits = |n: &Number| n.decimal.replace('.', "").parse::<u128>().ok();
+    let (Some(x), Some(y)) = (digits(a), digits(b)) else { return false };
+    a.decimals() == b.decimals() && x.abs_diff(y) <= x.max(y) / 10
+}
+
+/// Text that may belong to a callout next to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loose {
+    /// A count, a tolerance, a fit, a depth or a value in brackets.
+    Part,
+    /// A number and nothing else.
+    Number,
+    /// A dimension in a drawn box: may be a row of a frame that has no symbol of its own.
+    Box,
+}
+
+/// Whether this line may be a part of the callout next to it.
+pub fn loose(tokens: &[Token], reads: &[Read]) -> Option<Loose> {
+    let r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, bare_point: false };
+    let alone = |n: usize| tokens.len() == n;
+    let signed = matches!(r.peek(0), Some(Tok::PlusMinus))
+        || (matches!(r.peek(0), Some(Tok::Plus | Tok::Minus)) && r.peek_number(1).is_some());
+    let zero = alone(1) && r.peek_number(0).is_some_and(Number::is_zero);
+    let count = (r.peek_number(0).is_some() && ((alone(2) && r.is_times(1)) || r.is_word(1, &PLACES)))
+        || (alone(4) && r.peek(0) == Some(&Tok::Open) && r.is_times(2));
+    let word = r.is_word(0, &["TYP", "REF", "BSC", "BASIC", "MAX", "MIN"]);
+    let fit = r.fit_class(0).is_some() && (alone(2) || (alone(5) && r.fit_class(3).is_some()));
+    let enclosed = matches!(r.peek(0), Some(Tok::Open | Tok::OpenBracket)) && !reads.is_empty();
+    let depth = r.peek(0) == Some(&Tok::Depth) || r.is_depth_in_words();
+    if signed || zero || count || word || fit || enclosed || depth {
+        return Some(Loose::Part);
+    }
+    let unit = matches!(r.peek(1), Some(Tok::Inch | Tok::Degree)) || r.is_word(1, &["MM", "IN"]);
+    if r.peek_number(0).is_some() && (alone(1) || (alone(2) && unit)) {
+        return Some(Loose::Number);
+    }
+    reads.iter().any(|r| r.reasons.contains(&Reason::DrawnBox)).then_some(Loose::Box)
+}
+
 /// Reads a line. `boxed` is a line inside a drawn box.
 pub fn read_line(tokens: &[Token], boxed: bool) -> Vec<Read> {
     let mut r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, bare_point: false };
@@ -64,7 +115,9 @@ pub fn read_line(tokens: &[Token], boxed: bool) -> Vec<Read> {
     let mut count = count;
     while r.at < tokens.len() {
         // After the first, only what clearly starts another requirement of the same feature.
-        let starts = out.is_empty() || matches!(r.peek(0), Some(Tok::Depth | Tok::Feature)) || r.is_depth_in_words();
+        let full = out.len() == MAX_REQUIREMENTS;
+        let starts =
+            !full && (out.is_empty() || matches!(r.peek(0), Some(Tok::Depth | Tok::Feature)) || r.is_depth_in_words());
         let item = if starts { r.item(boxed, &mut count) } else { None };
         match item {
             Some(d) => {
@@ -175,6 +228,10 @@ impl<'a> Reader<'a> {
             let capital = matches!(self.peek(1), Some(Tok::Word(w)) if w == "X");
             let angle = self.peek(3) == Some(&Tok::Degree);
             match (tight_before, tight_after) {
+                // `2X 45°` are two angles, `2x 45°` is rather a chamfer.
+                (true, false) if !capital && angle => {
+                    self.reasons.insert(Reason::AmbiguousCount);
+                }
                 (true, false) => {}
                 (true, true) if capital && angle => {
                     self.reasons.insert(Reason::AmbiguousCount);
@@ -340,7 +397,7 @@ impl<'a> Reader<'a> {
                 d.toleranced = Toleranced::Reference;
             } else if d.toleranced == Toleranced::None && self.eat_word(&["BSC", "BASIC"]) {
                 d.toleranced = Toleranced::Basic;
-            } else if count.is_none() && self.is_word(1, &["PLACES", "PLCS", "PL", "HOLES"]) {
+            } else if count.is_none() && self.is_word(1, &PLACES) {
                 let Some(n) = self.peek_number(0).and_then(Number::count) else { return };
                 *count = Some(n);
                 self.at += 2;
@@ -397,7 +454,7 @@ impl<'a> Reader<'a> {
             }
             return;
         }
-        if self.fit(d) || self.limits(nominal, prefixed, d) {
+        if self.fit(nominal, d) || self.limits(nominal, prefixed, d) {
             return;
         }
         if self.is_word(0, &["MAX", "MIN"]) {
@@ -485,27 +542,49 @@ impl<'a> Reader<'a> {
             }
         }
         d.toleranced = Toleranced::Limits;
+        // Two values far apart, or written differently, may be two units, a ratio or a part number.
+        if !close_to(nominal, second) {
+            self.reasons.insert(Reason::AmbiguousTolerance);
+        }
         true
     }
 
-    fn fit_class(&self, ahead: usize) -> Option<String> {
+    /// A tolerance class of ISO 286 such as `H7`: its letters and its grade.
+    fn fit_class(&self, ahead: usize) -> Option<(&'a str, u32)> {
         let Some(Tok::Word(w)) = self.peek(ahead) else { return None };
         let one_case = w.bytes().all(|b| b.is_ascii_uppercase()) || w.bytes().all(|b| b.is_ascii_lowercase());
         let grade = self.token(ahead + 1).filter(|t| t.gap == Gap::None)?;
         let Tok::Number(n) = &grade.tok else { return None };
-        let in_range = !n.has_point() && n.decimal.len() <= 2 && n.decimal.parse().is_ok_and(|g: u32| g <= MAX_GRADE);
-        (one_case && w.len() <= 2 && !w.eq_ignore_ascii_case("x") && in_range).then(|| format!("{w}{}", n.decimal))
+        let known = DEVIATIONS.contains(&w.to_ascii_uppercase().as_str());
+        let grade = (!n.decimal.starts_with('0')).then(|| n.decimal.parse().ok()).flatten()?;
+        (one_case && known && grade <= MAX_GRADE).then_some((w, grade))
     }
 
     /// `H7` or `H7/g6`.
-    fn fit(&mut self, d: &mut Dimension) -> bool {
-        let Some(mut fit) = self.fit_class(0) else { return false };
-        self.at += 2;
-        if self.peek(0) == Some(&Tok::Slash) {
-            if let Some(shaft) = self.fit_class(1) {
-                self.at += 3;
-                fit = format!("{fit}/{shaft}");
+    fn fit(&mut self, nominal: &Number, d: &mut Dimension) -> bool {
+        let Some((letters, grade)) = self.fit_class(0) else { return false };
+        let pair = if self.peek(2) == Some(&Tok::Slash) { self.fit_class(3) } else { None };
+        let hole = |l: &str| l.bytes().all(|b| b.is_ascii_uppercase());
+        let pair = pair.filter(|(shaft, _)| hole(letters) && !hole(shaft));
+        let round = matches!(d.form, Form::Diameter | Form::SphericalDiameter | Form::Square);
+        if !round && pair.is_none() {
+            // `6061 T6` is a material, `1.5 m2` an area.
+            let material = letters == "T" && nominal.decimal.len() == 4 && !nominal.has_point();
+            if material || (letters == "m" && grade < 4) {
+                return false;
             }
+            // `25.0 R5`, `10.0 C2` and `4 M6` are more often two callouts, `25 A4` is a steel or a format.
+            if matches!(letters, "A" | "C" | "D" | "M" | "R" | "S" | "T") {
+                self.at += 2;
+                self.reasons.insert(Reason::AmbiguousLetter);
+                return true;
+            }
+        }
+        self.at += 2;
+        let mut fit = format!("{letters}{grade}");
+        if let Some((shaft, grade)) = pair {
+            self.at += 3;
+            fit = format!("{fit}/{shaft}{grade}");
         }
         d.toleranced = Toleranced::Fit;
         d.fit = Some(fit);
@@ -540,8 +619,13 @@ impl<'a> Reader<'a> {
     }
 
     fn datum(&mut self) -> Option<Datum> {
+        // Two letters only if they are the same, as in `AA`: `CZ`, `MD` or `TO` is no datum.
         let label = |t: Option<&Tok>| match t {
-            Some(Tok::Word(w)) if w.len() <= 2 && w.bytes().all(|b| b.is_ascii_uppercase()) => Some(w.clone()),
+            Some(Tok::Word(w)) if w.bytes().all(|b| b.is_ascii_uppercase()) => match w.as_bytes() {
+                [_] => Some(w.clone()),
+                [a, b] if a == b => Some(w.clone()),
+                _ => None,
+            },
             _ => None,
         };
         let mut text = label(self.peek(0))?;
@@ -555,6 +639,49 @@ impl<'a> Reader<'a> {
             }
         }
         Some(Datum { label: text, modifiers: self.modifiers() })
+    }
+
+    /// What follows the tolerance. Where the lines between the compartments are known, there is one
+    /// datum in each, and what else is in the compartment of the tolerance is none.
+    fn datums(&mut self, after_tolerance: bool) -> Vec<Datum> {
+        let rest = self.tokens.get(self.at..).unwrap_or(&[]);
+        let bars = rest.iter().any(|t| t.tok == Tok::Bar);
+        let mut datums: Vec<Datum> = Vec::new();
+        if self.at >= self.tokens.len() {
+            return datums;
+        }
+        // `⌖ 0.1 S A`: a datum S, or the letter for a symbol in a circle?
+        if !bars && rest.len() > 1 && self.is_word(0, &["S", "P", "F", "T", "U", "E", "R"]) {
+            self.reasons.insert(Reason::AmbiguousLetter);
+        }
+        let whole = self.tokens.iter().any(|t| t.tok == Tok::Bar);
+        if after_tolerance && whole && self.peek(0) != Some(&Tok::Bar) {
+            self.reasons.insert(Reason::UnparsedText);
+            self.skip_compartment();
+        }
+        loop {
+            while self.eat(&Tok::Bar) {}
+            if self.at >= self.tokens.len() {
+                return datums;
+            }
+            match self.datum() {
+                Some(d) if datums.len() < MAX_DATUMS => datums.push(d),
+                _ => {
+                    self.reasons.insert(Reason::UnparsedText);
+                    return datums;
+                }
+            }
+            if bars && self.at < self.tokens.len() && self.peek(0) != Some(&Tok::Bar) {
+                self.reasons.insert(Reason::UnparsedText);
+                self.skip_compartment();
+            }
+        }
+    }
+
+    fn skip_compartment(&mut self) {
+        while self.peek(0).is_some_and(|t| *t != Tok::Bar) {
+            self.at += 1;
+        }
     }
 
     fn frame(&mut self, symbol: QifKind) -> Frame {
@@ -575,20 +702,11 @@ impl<'a> Reader<'a> {
         }
         self.unit_of(&mut Form::Diameter);
         let modifiers = self.modifiers();
-        let mut datums: Vec<Datum> = Vec::new();
-        loop {
-            while self.eat(&Tok::Bar) {}
-            if self.at >= self.tokens.len() {
-                break;
-            }
-            match self.datum() {
-                Some(d) if datums.len() < MAX_DATUMS => datums.push(d),
-                _ => {
-                    self.reasons.insert(Reason::UnparsedText);
-                    break;
-                }
-            }
+        // An unequal zone has a second value.
+        if modifiers.contains(&Modifier::Unequal) && self.peek_number(0).is_none() {
+            self.reasons.insert(Reason::MissingValue);
         }
+        let datums = self.datums(tolerance.is_some());
         let labels: BTreeSet<&str> = datums.iter().flat_map(|d| d.label.split('-')).collect();
         let repeated = labels.len() < datums.iter().map(|d| d.label.split('-').count()).sum();
         use QifKind as K;
