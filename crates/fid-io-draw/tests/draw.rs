@@ -267,6 +267,7 @@ fn page_size(parent: &str, page: &str) -> Result<(i64, i64, u16), DrawError> {
             (2, format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {parent} >>")),
             (3, format!("<< /Type /Page /Parent 2 0 R {page} >>")),
             (4, "null".into()),
+            (5, "2.5".into()),
         ],
         "",
     );
@@ -281,6 +282,9 @@ fn what_a_page_takes_from_its_parent() {
         // Only the page itself has a unit.
         ("/UserUnit 2 /MediaBox [0 0 200 100]", "", (7056, 3528, 0)),
         ("/UserUnit 2 /MediaBox [0 0 200 100]", "/UserUnit 3", (21_167, 10_583, 0)),
+        (media, "/UserUnit 2.5", (17_639, 8819, 0)),
+        (media, "/UserUnit 5 0 R", (17_639, 8819, 0)),
+        ("", "/CropBox [0 0 200 100]", (7056, 3528, 0)),
         (media, "/UserUnit 0", (7056, 3528, 0)),
         (media, "/UserUnit -2", (7056, 3528, 0)),
         // `null`, also behind a reference, is no entry.
@@ -309,9 +313,25 @@ fn a_crop_box_ends_at_the_media_box() {
         assert_eq!(page_size(&format!("/CropBox {crop}"), media).unwrap(), want, "{crop} of the parent");
     }
     assert_eq!(page_size("/MediaBox [200 100 0 0]", "/CropBox [50 0 250 50]").unwrap(), (5292, 1764, 0));
+    // The largest numbers there are.
+    let least = "-170141183460469231731687303715784.105728";
+    let most = "170141183460469231731687303715784.105727";
+    let huge = format!("[{least} 0 {most} 100]");
+    assert_eq!(page_size("", &format!("/MediaBox {huge}")).unwrap_err().code(), "malformed");
+    assert_eq!(page_size(media, &format!("/CropBox {huge}")).unwrap(), (7056, 3528, 0));
     for crop in ["[200 0 300 100]", "[0 -50 200 0]", "[900 900 950 950]"] {
         assert_eq!(page_size(media, &format!("/CropBox {crop}")).unwrap_err().code(), "malformed", "{crop}");
     }
+}
+
+#[test]
+fn a_page_tree_of_many_empty_nodes_is_refused() {
+    let mut objects = vec![(1, "<< /Type /Catalog /Pages 2 0 R >>".to_string())];
+    let kids: Vec<String> = (3..2500).map(|n| format!("{n} 0 R")).collect();
+    objects.push((2, format!("<< /Type /Pages /Kids [{}] /Count 0 >>", kids.join(" "))));
+    objects.extend((3..2500).map(|n| (n, "<< /Type /Pages /Kids [] /Count 0 >>".to_string())));
+    let e = read_drawing_bytes(Some(FORMAT_PDF_DRAWING), &build_pdf(&objects, "")).unwrap_err();
+    assert_eq!(e.code(), "limit_exceeded");
 }
 
 #[test]

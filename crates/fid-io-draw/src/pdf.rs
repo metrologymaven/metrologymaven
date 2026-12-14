@@ -6,14 +6,16 @@
 //! - Never executes actions or JavaScript; detects and reports `/JavaScript`, `/JS`,
 //!   `/OpenAction`, `/AA`, `/EmbeddedFiles`, and `/AcroForm` as warnings (`REQ-005`, `AC-6`).
 //! - Walks the `/Pages` tree iteratively with cycle detection, inheriting `/MediaBox`,
-//!   `/CropBox`, `/Rotate`, and `/UserUnit`, enforcing `MAX_PAGES = 200` (`REQ-006`, `AC-7`).
+//!   `/CropBox` and `/Rotate` (not `/UserUnit`), enforcing `MAX_PAGES = 200` (`REQ-006`, `AC-7`).
 //! - Converts page dimensions to exact integer `0.01 mm` units (`half_even(pts * UserUnit * 2540 / 72)`),
-//!   using `CropBox` else `MediaBox` and swapping width/height on `/Rotate` 90 or 270 (`AC-1..AC-3`).
+//!   using the part of `CropBox` within `MediaBox`, else `MediaBox`, and swapping width/height on `/Rotate` 90 or 270 (`AC-1..AC-3`).
 
 use crate::flate::zlib_decompress;
 use crate::{round_half_even, BoxUsed, DrawError, DrawWarning, DrawingPage, MAX_PAGES};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Nodes of the page tree, which is ten for each page that a file can have.
+const MAX_TREE_NODES: usize = 10 * MAX_PAGES;
 const MAX_PDF_DEPTH: usize = 64;
 const MAX_PDF_OBJECTS: usize = 200_000;
 const MAX_XREF_CHAIN: usize = 64;
@@ -172,6 +174,12 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
         if !visited_nodes.insert(frame.obj_id) {
             return Err(DrawError::malformed("cycle detected in PDF /Pages tree", 0));
         }
+        if visited_nodes.len() > MAX_TREE_NODES {
+            return Err(DrawError::limit_exceeded(
+                "page_tree_nodes",
+                format!("PDF page tree exceeds {MAX_TREE_NODES} nodes"),
+            ));
+        }
 
         let dict = loader
             .load_indirect(frame.obj_id, 0)?
@@ -195,8 +203,6 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
         if let Some(rotate) = entry("Rotate")? {
             inh.rotate = quarter_turns(&rotate);
         }
-        // Only of the page itself: the page tree does not hand it down (ISO 32000-1, table 30).
-        let user_unit = entry("UserUnit")?.and_then(|u| u.as_micro()).filter(|u| *u > 0).unwrap_or(MICRO);
 
         let node_type = dict.get("Type").and_then(PdfVal::as_name).unwrap_or("");
         if node_type == "Pages" || (node_type.is_empty() && dict.contains_key("Kids")) {
@@ -220,8 +226,15 @@ pub fn read_pdf_structure(data: &[u8]) -> Result<PdfStructure, DrawError> {
                 (None, Some(m)) => (m, BoxUsed::Media),
                 (None, None) => return Err(DrawError::malformed("PDF /Page missing /MediaBox", 0)),
             };
-            let raw_w_micro = (rect[2] - rect[0]).abs();
-            let raw_h_micro = (rect[3] - rect[1]).abs();
+            // Only of the page itself: the page tree does not hand it down (ISO 32000-1, table 30).
+            let user_unit = match dict.get("UserUnit") {
+                Some(unit) => loader.resolve_val(unit, 0)?.as_micro().filter(|u| *u > 0).unwrap_or(MICRO),
+                None => MICRO,
+            };
+            let length = |from: i128, to: i128| to.checked_sub(from).and_then(i128::checked_abs);
+            let (Some(raw_w_micro), Some(raw_h_micro)) = (length(rect[0], rect[2]), length(rect[1], rect[3])) else {
+                return Err(DrawError::malformed("PDF coordinate overflow", 0));
+            };
             if raw_w_micro <= 0 || raw_h_micro <= 0 {
                 return Err(DrawError::malformed("PDF /Page has non-positive box dimension", 0));
             }

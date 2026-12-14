@@ -1617,8 +1617,10 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
             Some(rv) => doc.dict(rv)?.or(frame.res),
             None => frame.res,
         };
-        let node_type = dict.get("Type").and_then(PdfVal::as_name);
-        if node_type == Some("Pages") {
+        // As in the importer, a node that does not say what it is but has kids is no page.
+        let node_type = doc.member(&val, "Type")?;
+        let has_kids = || node_type.as_name().is_none() && dict.contains_key("Kids");
+        if node_type.as_name() == Some("Pages") || has_kids() {
             let kids_val = dict
                 .get("Kids")
                 .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "/Pages missing /Kids".into() })?;
