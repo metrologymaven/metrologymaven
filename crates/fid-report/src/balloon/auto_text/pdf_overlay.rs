@@ -322,7 +322,7 @@ impl Update {
                 for section in sections(&self.entries) {
                     let _ = writeln!(table, "{} {}", section[0].0, section.len());
                     for (_, (offset, generation)) in section {
-                        let _ = write!(table, "{offset:010} {generation:05} n \n");
+                        let _ = writeln!(table, "{offset:010} {generation:05} n ");
                     }
                 }
                 let _ = write!(table, "trailer\n<< /Size {} {trailer} >>", self.next);
