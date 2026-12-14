@@ -1,7 +1,7 @@
 //! Committed records, one per (run, characteristic) per branch, and `gdt.get_result@1`.
 
 use super::builder::ResultRecord;
-use super::fields::RunId;
+use super::fields::{EvaluationBasis, RunId};
 use super::RecordError;
 use crate::chars::dprof::{Branch, CharId};
 use fid_io_reg::Principal;
@@ -27,6 +27,9 @@ pub const MAX_RECORDS: usize = 1_000_000;
 #[derive(Debug, Clone, Default)]
 pub struct ResultStore {
     records: BTreeMap<(Branch, RunId, CharId), ResultRecord>,
+    /// Voided direct readings, in the order in which they were voided.
+    voided: BTreeMap<(Branch, RunId, CharId), Vec<ResultRecord>>,
+    voided_count: usize,
 }
 
 impl ResultStore {
@@ -45,12 +48,37 @@ impl ResultStore {
         if self.lookup(branch, record.run(), record.characteristic()).is_some() {
             return Err(RecordError::DuplicateResult);
         }
-        if self.records.len() >= MAX_RECORDS {
+        if self.records.len().saturating_add(self.voided_count) >= MAX_RECORDS {
             return Err(RecordError::StoreFull);
         }
         let digest = record.digest();
         self.records.insert((branch, record.run().clone(), record.characteristic().clone()), record);
         Ok(digest)
+    }
+
+    /// Voids the record of (run, characteristic) on `principal`'s own branch and returns its
+    /// digest (REQ-GDT.CHAR.RECORD-009). Only a direct reading can be voided (`not_voidable`).
+    /// The record is kept ([`ResultStore::voided`]), is no longer read by [`ResultStore::get`],
+    /// and another one can be committed in its place. `not_found` when the branch has none, also
+    /// when an agent would void what a person committed.
+    pub fn void(&mut self, principal: Principal, run: &RunId, char: &CharId) -> Result<Digest, RecordError> {
+        let key = (Branch::for_principal(principal), run.clone(), char.clone());
+        let record = self.records.get(&key).ok_or(RecordError::NotFound)?;
+        if record.evaluation_basis() != EvaluationBasis::DirectReading {
+            return Err(RecordError::NotVoidable);
+        }
+        let digest = record.digest();
+        if let Some(record) = self.records.remove(&key) {
+            self.voided.entry(key).or_default().push(record);
+            self.voided_count = self.voided_count.saturating_add(1);
+        }
+        Ok(digest)
+    }
+
+    /// The voided records of (run, characteristic) on `principal`'s own branch, oldest first.
+    pub fn voided(&self, principal: Principal, run: &RunId, char: &CharId) -> &[ResultRecord] {
+        let key = (Branch::for_principal(principal), run.clone(), char.clone());
+        self.voided.get(&key).map_or(&[], Vec::as_slice)
     }
 
     /// The record of (run, characteristic) as `principal` sees it (`not_found`): a person
@@ -68,7 +96,7 @@ impl ResultStore {
         }
     }
 
-    /// Number of records on all branches.
+    /// Number of records on all branches, without the voided ones.
     pub fn len(&self) -> usize {
         self.records.len()
     }

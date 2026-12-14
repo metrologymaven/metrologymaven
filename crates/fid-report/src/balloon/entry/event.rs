@@ -36,7 +36,11 @@ pub struct VoidEvent {
 impl VoidEvent {
     /// Canonical machine form.
     pub fn to_value(&self) -> CValue {
-        obj([("kind", text(VOID_READING)), ("reading", text(&self.reading.to_string())), ("void", self.void.to_value())])
+        obj([
+            ("kind", text(VOID_READING)),
+            ("reading", text(&self.reading.to_string())),
+            ("void", self.void.to_value()),
+        ])
     }
 
     /// Canonical bytes.

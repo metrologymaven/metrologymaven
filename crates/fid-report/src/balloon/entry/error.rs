@@ -82,10 +82,9 @@ impl fmt::Display for EntryError {
             | EntryError::Text(why)
             | EntryError::BadParams(why)
             | EntryError::Event(why) => write!(f, "{}: {why}", self.code()),
-            EntryError::HumanRequired
-            | EntryError::WithoutGauge
-            | EntryError::Exists
-            | EntryError::Uncertainty => f.write_str(self.code()),
+            EntryError::HumanRequired | EntryError::WithoutGauge | EntryError::Exists | EntryError::Uncertainty => {
+                f.write_str(self.code())
+            }
         }
     }
 }

@@ -69,7 +69,7 @@ fn result_schema() -> CValue {
             ("outcome", string("The decision, from UNC: CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE.")),
             ("reason", or_null(string("Why it was not decided."))),
             ("rule", or_null(string("The decision rule."))),
-            ("uncertainty_class", string("UEC-0 unless the gauge links an accepted instrument model."))
+            ("uncertainty_class", string("UEC-0 unless the gauge links an accepted instrument model.")),
         ]),
     )
 }
@@ -80,9 +80,8 @@ fn reading_schema() -> CValue {
         &["at", "by", "reason"],
         obj([("at", string("UTC time.")), ("by", string("The person.")), ("reason", marked("The reason."))]),
     );
-    let names = [
-        "characteristic", "entered_at", "flags", "gauge", "id", "note", "operator", "result", "run", "value", "void",
-    ];
+    let names =
+        ["characteristic", "entered_at", "flags", "gauge", "id", "note", "operator", "result", "run", "value", "void"];
     object(
         &names,
         obj([
@@ -140,11 +139,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ),
             result: object(
                 &["dry_run", "reading", "warnings"],
-                obj([
-                    dry_run(),
-                    ("reading", reading_schema()),
-                    ("warnings", list(warning, "One for each flag.")),
-                ]),
+                obj([dry_run(), ("reading", reading_schema()), ("warnings", list(warning, "One for each flag."))]),
             ),
             write: true,
         },

@@ -183,8 +183,7 @@ impl ReadingUnc for Unc {
         let rule = RuleRef::parse("dr:simple-acceptance@1").unwrap();
         let resolved = Catalog::builtin().unwrap().resolve(&rule).unwrap();
         let basis = statement.map(|s| EvidenceBasis::of(s).unwrap());
-        let outcome =
-            if basis.is_some() { self.outcome } else { Outcome::NotDecidable(NotDecidableReason::UMissing) };
+        let outcome = if basis.is_some() { self.outcome } else { Outcome::NotDecidable(NotDecidableReason::UMissing) };
         (Some(rule), Some(Decision::new(Some(&resolved), outcome, basis).unwrap()))
     }
 }
@@ -230,13 +229,7 @@ impl Project {
     }
 
     fn env(&self) -> EntryEnv<'_> {
-        EntryEnv {
-            gdt: &self.gdt,
-            gauges: &self.gauges,
-            units: &self.units,
-            unc: &self.unc,
-            register: &self.register,
-        }
+        EntryEnv { gdt: &self.gdt, gauges: &self.gauges, units: &self.units, unc: &self.unc, register: &self.register }
     }
 
     fn step(&self, name: &str) -> Map {
@@ -263,8 +256,7 @@ impl Project {
             return Ok(Done::Voided(done));
         }
         let stamp = Stamp { id: ReadingId::parse(st(&step["id"])).unwrap(), operator, at };
-        let entered =
-            execute_enter(&self.readings, &self.results, self.env(), who, stamp, &step["params"], dry_run)?;
+        let entered = execute_enter(&self.readings, &self.results, self.env(), who, stamp, &step["params"], dry_run)?;
         let Some(event) = entered.event().unwrap() else { return Ok(Done::Entered(entered, None)) };
         let entry = self.journal(event.canonical_bytes().unwrap());
         let stored = commit_reading(&mut self.readings, &mut self.results, &entered, entry)?.clone();

@@ -42,7 +42,7 @@
 //!   never a re-labelled record (REQ-007).
 //! - [`requires_provisional_label`] (on a record) and [`requires_provisional_label_bytes`] (on
 //!   stored canonical bytes) are the predicates reports, exports and the release queue call
-//!   (REQ-009); the bytes form says true for anything but a `fid.gdt-result/2` record whose
+//!   (REQ-009); the bytes form says true for anything but a `fid.gdt-result/2` or `/3` record whose
 //!   `interpretation` and every rule are `signed_off` (an older `/1` record, a missing or
 //!   unreadable field all count as provisional). The label text comes from catalog key
 //!   [`PROVISIONAL_LABEL_KEY`].
@@ -50,7 +50,7 @@
 //! Deterministic (D0): no clock, sorted collections only, no floating point, no panics.
 
 use crate::chars::dprof::{ProfileDoc, ProfileRef};
-use crate::chars::record::{RecordError, ResultRecord, RECORD_SCHEMA};
+use crate::chars::record::{RecordError, ResultRecord, READING_SCHEMA, RECORD_SCHEMA};
 use crate::dmt_flow::roster::Roster;
 use crate::dmt_flow::status::{
     row_content_digest, status_of, verify_register, CheckedRegister, CoiInputs, JournalExtract, Published, Purpose,
@@ -138,7 +138,7 @@ pub fn requires_provisional_label(record: &ResultRecord) -> bool {
 
 /// [`requires_provisional_label`] on stored canonical record bytes (REQ-009), for readers
 /// that never hold a [`ResultRecord`] (reports, exports, the release queue). False only for
-/// a readable `fid.gdt-result/2` record whose `interpretation` is `signed_off` and whose
+/// a readable `fid.gdt-result/2` or `/3` record whose `interpretation` is `signed_off` and whose
 /// `interpretation_rules` are non-empty and all `signed_off`; true for anything else: bytes
 /// that do not parse, are not RFC 8785 canonical (a round trip must give the same bytes) or
 /// exceed [`MAX_RECORD_BYTES`], another schema (a `/1` record has no
@@ -151,7 +151,8 @@ pub fn requires_provisional_label_bytes(record: &[u8]) -> bool {
         return true;
     }
     let CValue::Obj(o) = v else { return true };
-    if o.get("schema") != Some(&CValue::Str(RECORD_SCHEMA.to_owned())) || o.get("interpretation") != Some(&signed) {
+    let known = matches!(o.get("schema"), Some(CValue::Str(s)) if s == RECORD_SCHEMA || s == READING_SCHEMA);
+    if !known || o.get("interpretation") != Some(&signed) {
         return true;
     }
     let Some(CValue::Arr(rules)) = o.get("interpretation_rules") else { return true };
@@ -593,16 +594,25 @@ impl Interpreted {
     /// the primary row among them, and a primary-key row with a variant whose chain digest is
     /// the record's `operator_chain_digest`; the profile present and equal to the spec's
     /// (all `incomplete_result{interpretation_rules}`); then no draft rule
-    /// (`rule_not_admitted{rule}`, the first in byte order).
-    pub(crate) fn finish(self, primary: &str, chain: Digest, spec_profile: &ProfileRef) -> Result<Block, RecordError> {
+    /// (`rule_not_admitted{rule}`, the first in byte order). `primary` is the key of the primary
+    /// row and that digest; without one (a direct reading) there must be no rows
+    /// (`invalid_field{interpretation_rules}`).
+    pub(crate) fn finish(
+        self,
+        primary: Option<(&str, Digest)>,
+        spec_profile: &ProfileRef,
+    ) -> Result<Block, RecordError> {
         if let Some(e) = self.error {
             return Err(e);
         }
-        if self.row_keys.is_empty() || !self.row_keys.contains(primary) {
-            return Err(incomplete());
-        }
-        if !self.chains.contains(&(primary.to_owned(), chain)) {
-            return Err(incomplete());
+        match primary {
+            Some((row, chain)) => {
+                if !self.row_keys.contains(row) || !self.chains.contains(&(row.to_owned(), chain)) {
+                    return Err(incomplete());
+                }
+            }
+            None if !self.row_keys.is_empty() => return Err(RecordError::InvalidField { field: FIELD }),
+            None => {}
         }
         match &self.profile {
             Some(p) if p == spec_profile => {}
