@@ -48,7 +48,7 @@ def columns_table(payload):
 
 
 def stage_table(payload):
-    titles = ["Characteristic ID", "Name", "Nominal", "Nominal Notes"]
+    titles = ["Characteristic ID", "Name", "Nominal", "Lower Limit", "Upper Limit", "Nominal Notes"]
     parts = ["measured", "deviation", "uncertainty", "decision"]
     for i in range(len(payload["stages"])):
         titles += [f"Stage {i + 1} {t}" for t in ("ID", "Measured", "Deviation", "Uncertainty", "Decision", "Notes")]
@@ -56,6 +56,7 @@ def stage_table(payload):
     for row in payload["rows"]:
         notes = []
         cells = [(row["characteristic_id"], ""), (row["name"], ""), noted(row["nominal"], notes)]
+        cells += [noted((row["limits"] or {}).get(side), notes) for side in ("lower", "upper")]
         cells.append(("; ".join(notes), ""))
         for cell in row["cells"]:
             cells.append((cell["stage_id"], ""))

@@ -151,7 +151,7 @@ impl PreparedCsv {
 
     /// The one journal event of the export.
     pub fn event(&self) -> CValue {
-        event(EXPORT_CSV, &self.report, self.overwrite, &self.receipts())
+        event(EXPORT_CSV, RENDERER, &self.report, self.overwrite, &self.receipts())
     }
 
     /// Moves the files to their names, the metadata record last. A move can fail although [`prepare`] did

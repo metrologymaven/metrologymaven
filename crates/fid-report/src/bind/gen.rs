@@ -948,31 +948,34 @@ fn load_characteristic(
         _ => None,
     };
     let limits = match o.get("limits") {
-        Some(CValue::Obj(lim)) => {
-            let lower = match lim.get("lower") {
-                Some(CValue::Str(s)) => Decimal::parse(s).ok(),
-                _ => None,
-            };
-            let upper = match lim.get("upper") {
-                Some(CValue::Str(s)) => Decimal::parse(s).ok(),
-                _ => None,
-            };
-            let lunit = match lim.get("unit") {
-                Some(CValue::Str(s)) if s == "deg" => LimitUnit::Deg,
-                _ => LimitUnit::Si,
-            };
-            if lower.is_some() || upper.is_some() {
-                Some(LimitSet { lower, upper, unit: lunit })
-            } else {
-                None
-            }
-        }
-        _ => None,
+        None | Some(CValue::Null) => None,
+        Some(limits) => stored_limits(limits).ok_or(GenError::StoreInvalid("characteristic limits"))?,
     };
     Ok(ParsedCharacteristic {
         name: name.clone(),
         spec: Characteristic { id: name, kind, unit, decimals, limits, nominal },
     })
+}
+
+/// The limits as they are stored, `Some(None)` if neither side has one. `None` if they cannot be read: a
+/// report must not show a characteristic as one without a limit, or a limit in another unit.
+fn stored_limits(limits: &CValue) -> Option<Option<LimitSet>> {
+    let CValue::Obj(o) = limits else { return None };
+    if o.keys().any(|key| !["lower", "unit", "upper"].contains(&key.as_str())) {
+        return None;
+    }
+    let side = |key| match o.get(key) {
+        None | Some(CValue::Null) => Some(None),
+        Some(CValue::Str(s)) => Decimal::parse(s).ok().map(Some),
+        _ => None,
+    };
+    let (lower, upper) = (side("lower")?, side("upper")?);
+    let unit = match o.get("unit") {
+        Some(CValue::Str(s)) if s == "si" => LimitUnit::Si,
+        Some(CValue::Str(s)) if s == "deg" => LimitUnit::Deg,
+        _ => return None,
+    };
+    Some((lower.is_some() || upper.is_some()).then_some(LimitSet { lower, upper, unit }))
 }
 
 struct LoadedResult {
@@ -1885,6 +1888,19 @@ fn resolve_expanded_table(
             }
             None => CValue::Null,
         };
+        let limits_val = match parsed_ch.spec.limits {
+            Some(LimitSet { lower, upper, unit }) => {
+                let mut side = |limit: Option<Decimal>| match limit {
+                    Some(limit) => {
+                        let vt = rpt_fmt::fmt_limit(&parsed_ch.spec, limit, unit, fmt_ctx)?;
+                        Ok::<_, GenError>(value_text_to_value(&vt, table_block_id, formatters, warnings))
+                    }
+                    None => Ok(CValue::Null),
+                };
+                obj([("lower", side(lower)?), ("upper", side(upper)?)])
+            }
+            None => CValue::Null,
+        };
 
         let mut stage_cells = Vec::with_capacity(reb.cells.len());
         for (col_idx, cell_rid) in reb.cells.iter().enumerate() {
@@ -1953,6 +1969,7 @@ fn resolve_expanded_table(
         rows_out.push(obj([
             ("cells", CValue::Arr(stage_cells)),
             ("characteristic_id", CValue::Str(cid.to_string())),
+            ("limits", limits_val),
             ("name", CValue::Str(ch_name.to_string())),
             ("nominal", nominal_val),
             ("row_id", CValue::Str(reb.id.to_string())),

@@ -39,7 +39,7 @@ Writes each table block of a resolved report as one CSV file in a stated dialect
 - **REQ-RPT.OUTPUT.SHEET.CSV-002** Each CSV shall use UTF-8 without BOM, comma separators, CRLF line ends, the header row first, and RFC 4180 quoting for any field containing a comma, quote, CR or LF, and for the empty field of a row that has no other.
 - **REQ-RPT.OUTPUT.SHEET.CSV-003** Numeric cells shall be written as their canonical decimal string, unquoted.
 - **REQ-RPT.OUTPUT.SHEET.CSV-004** Exporting the same resolved report twice with the same exporter version shall give byte-identical files.
-- **REQ-RPT.OUTPUT.SHEET.CSV-005** The command shall be side-effect class W1 with `fs_effect: write_root` and journal one event listing every receipt.
+- **REQ-RPT.OUTPUT.SHEET.CSV-005** The command shall be side-effect class W1 with `fs_effect: write_root` and journal one event holding the resolved-report digest, the renderer version and every receipt.
 - **REQ-RPT.OUTPUT.SHEET.CSV-006** The export shall write every file through the export sink under a temporary name before it moves the first one into place. A failure while the files are prepared leaves nothing in place and nothing journaled.
 - **REQ-RPT.OUTPUT.SHEET.CSV-007** If a move into place fails after another file is in place, then the export shall fail with error `report.export_partial`, naming the files in place.
 - **REQ-RPT.OUTPUT.SHEET.CSV-008** If, in a text, `=`, `+`, `-`, `@` or the full-width form of one of them follows a semicolon, tab, CR or LF, with nothing but quotes and characters that are not visible between, then the writer shall put an apostrophe before it.
