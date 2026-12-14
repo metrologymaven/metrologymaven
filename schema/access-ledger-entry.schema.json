@@ -1,0 +1,311 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metrologymaven.io/schema/access-ledger-entry.schema.json",
+  "title": "Metrology Maven Access Ledger entry header (schema version 1, spec node CORE.JRN.STREAM.LEDGER)",
+  "description": "The hashed header of one Access Ledger entry. Extends the common journal entry header (CORE.JRN.ENTRY) with pseudonymised principal, self-asserted untrusted client metadata (at most 1,024 UTF-8 bytes per field; JSON Schema maxLength enforces code points while the Rust checker enforces UTF-8 bytes), tool name, inner command, argument and result commitments, decision, optional consent and approval references, optional egress record, trace ID and optional linked Record Journal entry hash. External identities appear only as HMAC-SHA-256 pseudonyms (`hmac-sha256:` followed by 64 lowercase hex digits) computed under a per-tenant key of at least 256 bits over canonical identity bytes; raw external identities are forbidden in every field. Detachable fields (`identity`, optional `on_behalf_of`, optional `reason`, `args` and `result`) appear only as salted SHA-256 commitments; `identity` and `on_behalf_of` in the detachable payload store pseudonyms only, never raw identities. The entry hash is SHA-256 over the RFC 8785 canonical form of this object with `hash` omitted. Sequences start at 1 on stream `access_ledger` and the first entry's `prev` is `sha256:` followed by 64 zeros. Every string pattern also refuses newlines, because `$` in ECMA-262 and Python regexes can match before a trailing newline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "kind",
+    "stream",
+    "seq",
+    "prev",
+    "branch",
+    "logical_parent",
+    "time",
+    "principal",
+    "ai_assistance",
+    "manifests",
+    "principal_pseudonym",
+    "client",
+    "tool",
+    "inner_command",
+    "args_commit",
+    "result_commit",
+    "decision",
+    "trace_id",
+    "hash"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "kind": {
+      "const": "access_ledger"
+    },
+    "stream": {
+      "const": "access_ledger"
+    },
+    "seq": {
+      "$ref": "#/$defs/seq"
+    },
+    "prev": {
+      "$ref": "#/$defs/digest"
+    },
+    "branch": {
+      "$ref": "#/$defs/branch"
+    },
+    "logical_parent": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/digest",
+          "not": {
+            "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        }
+      ]
+    },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "utc",
+        "mono_ns",
+        "sync"
+      ],
+      "properties": {
+        "utc": {
+          "$ref": "#/$defs/utc"
+        },
+        "mono_ns": {
+          "$ref": "#/$defs/u64"
+        },
+        "sync": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "commit"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "human",
+            "agent",
+            "script",
+            "service",
+            "device",
+            "system"
+          ]
+        },
+        "commit": {
+          "$ref": "#/$defs/digest"
+        },
+        "on_behalf_of_commit": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "ai_assistance": {
+      "enum": [
+        "none",
+        "suggested",
+        "authored",
+        "executed"
+      ]
+    },
+    "manifests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "registry",
+        "kernel"
+      ],
+      "properties": {
+        "registry": {
+          "$ref": "#/$defs/digest"
+        },
+        "kernel": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "reason_commit": {
+      "$ref": "#/$defs/digest"
+    },
+    "human_assertion": {
+      "$ref": "#/$defs/text"
+    },
+    "principal_pseudonym": {
+      "$ref": "#/$defs/pseudonym"
+    },
+    "client": {
+      "type": "object",
+      "additionalProperties": false,
+      "x-untrusted": true,
+      "required": [],
+      "properties": {
+        "client_name": {
+          "$ref": "#/$defs/untrusted_client_text"
+        },
+        "client_version": {
+          "$ref": "#/$defs/untrusted_client_text"
+        },
+        "model_name": {
+          "$ref": "#/$defs/untrusted_client_text"
+        }
+      }
+    },
+    "tool": {
+      "$ref": "#/$defs/tool"
+    },
+    "inner_command": {
+      "$ref": "#/$defs/command_ref"
+    },
+    "args_commit": {
+      "$ref": "#/$defs/digest"
+    },
+    "result_commit": {
+      "$ref": "#/$defs/digest"
+    },
+    "decision": {
+      "enum": [
+        "allowed",
+        "denied",
+        "request_filed"
+      ]
+    },
+    "consent_ref": {
+      "$ref": "#/$defs/ref_id"
+    },
+    "approval_ref": {
+      "$ref": "#/$defs/ref_id"
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact",
+        "destination"
+      ],
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/digest"
+        },
+        "destination": {
+          "$ref": "#/$defs/destination"
+        }
+      }
+    },
+    "trace_id": {
+      "$ref": "#/$defs/trace_id"
+    },
+    "linked_entry": {
+      "$ref": "#/$defs/digest",
+      "not": {
+        "const": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    "hash": {
+      "$ref": "#/$defs/digest"
+    }
+  },
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "pseudonym": {
+      "type": "string",
+      "pattern": "^hmac-sha256:[0-9a-f]{64}$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "u64": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "seq": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "branch": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "utc": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "untrusted_client_text": {
+      "type": "string",
+      "maxLength": 1024,
+      "x-untrusted": true,
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "tool": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]{1,64}$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "command_ref": {
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[a-z0-9]([a-z0-9_.]*[a-z0-9])?@(0|[1-9][0-9]{0,4})$",
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "ref_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "destination": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "not": {
+        "pattern": "\n"
+      }
+    },
+    "trace_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+      "not": {
+        "pattern": "\n"
+      }
+    }
+  }
+}
