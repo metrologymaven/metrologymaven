@@ -9,16 +9,18 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: 812
 satisfies: [REQ-RPT.BALLOON-009]
 covers: []
-depends_on: [RPT.BALLOON.REG, RPT.BALLOON.SHEET, RPT.MODEL.DOC, RPT.MODEL.FMT]
+depends_on: [RPT.BALLOON.REG, RPT.BALLOON.SHEET, RPT.BALLOON.AUTO.TEXT, RPT.MODEL.DOC, RPT.MODEL.FMT, RPT.DESIGN.PLACE.FRAME]
 uses_artifacts: [UX.REPORT]
 side_effect: W2
 determinism: D0
 cli: [fid report set-drawing-balloon]
 mcp: [report_set_drawing_balloon]
 journal: [report.set_drawing_balloon@1]
-updated: 2026-11-17
+updated: 2026-12-14
 ---
 
 # RPT.BALLOON.BLOCK: Ballooned-drawing report block
@@ -30,17 +32,18 @@ A report block kind `drawing` that shows one drawing sheet, or a cropped region 
 ## Scope
 
 **In:**
-- Block kind `drawing` (version 1) registered with the `RPT.MODEL.DOC` block-kind registry, with its payload schema and validation
-- Payload editing command `report.set_drawing_balloon@1`
-- A pure resolver that turns the payload plus register and sheet state into a `DrawingBlockContent`: sheet image reference, sheet-to-block transform, and one vector balloon glyph per balloon in the crop region
-- Outcome marking (colour role and symbol) through `RPT.MODEL.FMT`
-- Balloon glyph geometry taken from the `UX.REPORT` balloon style (shape, number size, leader line)
+- Block kind `drawing` (version 1) with its payload and the checks on it
+- Command `report.set_drawing_balloon@1`, which sets the payload
+- A pure resolver from the payload, the register, the sheets and the decisions to the content of the block: the reference to the sheet's image, the map from the sheet to the frame, and one vector balloon for each balloon in the region shown
+- Outcome marks: colour role, symbol and word
+- The size of the balloons on paper, as built-in values until `UX.REPORT` publishes a balloon style
 
 **Out** (and which node owns it instead):
 - Painting the content into PDF bytes or preview pixels (`RPT.OUTPUT.PDF`, `RPT.DESIGN.PREVIEW`)
 - Block frame position and size on the page (`RPT.DESIGN.PLACE`)
 - Balloon register and sheets (`RPT.BALLOON.REG`, `RPT.BALLOON.SHEET`)
-- Decision outcomes (`UNC.DEC`, read through `RPT.MODEL.FMT`)
+- Decisions (`UNC.DEC`); the caller gives those of the generation head
+- Calling the resolver when a report is generated (`RPT.MODEL.BIND.GEN`): not wired yet, see Open questions
 
 ## Requirements
 
@@ -51,10 +54,13 @@ A report block kind `drawing` that shows one drawing sheet, or a cropped region 
 - **REQ-RPT.BALLOON.BLOCK-005** When a crop region is set, the resolver shall include only balloons whose anchor lies inside the region and shall list the excluded balloon numbers in the content.
 - **REQ-RPT.BALLOON.BLOCK-006** If the payload names a sheet that does not exist, or a crop region that is empty or outside the sheet bounds, then `report.set_drawing_balloon@1` shall fail with error `report.invalid_block_payload` and journal nothing.
 - **REQ-RPT.BALLOON.BLOCK-007** The scale-to-fit transform shall preserve the sheet's aspect ratio and centre the sheet or crop region in the block frame.
+- **REQ-RPT.BALLOON.BLOCK-008** If the anchor of a balloon is outside the frame at a fixed scale, then the resolver shall list its number as excluded with the reason `outside_frame`.
+- **REQ-RPT.BALLOON.BLOCK-009** If a balloon goes over an edge of the frame, then the resolver shall list its number as cut.
+- **REQ-RPT.BALLOON.BLOCK-010** If the sheet is not ready or the crop is no longer inside it when the block is resolved, then the resolver shall fail with error `report.invalid_block_payload`.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/rpt/balloon/ballooned_a3` (one A3 landscape sheet of 42000 × 29700 units, ten balloons, a 21000 × 14850 block frame), when the block is resolved, then every glyph anchor equals the stored anchor divided by 2 exactly, and ten glyphs are emitted in ascending number order.
+- **AC-1** Given fixture `fixtures/rpt/balloon/ballooned_a3` (one A3 landscape sheet of 42000 × 29700 units, ten balloons, a 21000 × 14850 block frame), when the block is resolved, then every glyph anchor equals the stored anchor divided by 2 exactly, and ten glyphs are emitted in ascending number order; every other case of the fixture gives exactly its expected content.
 - **AC-2** Given AC-1, when balloon 9 is renumbered to 11 and the block is resolved again at the new head, then the glyph that was 9 shows 11 and the block payload is unchanged.
 - **AC-3** Given AC-1 with results C1 CONFORMS, C2 NONCONFORMS and no result for C3, when outcome marking is on, then glyphs 1–3 carry colour roles and symbols for CONFORMS, NONCONFORMS and `not evaluated`.
 - **AC-4** Given a crop region covering the left half of the sheet, when resolved, then only balloons with anchors in that half appear and the rest are listed as excluded.
@@ -63,18 +69,21 @@ A report block kind `drawing` that shows one drawing sheet, or a cropped region 
 
 ## Design
 
-- **Registry command:** `report.set_drawing_balloon@1(report: ReportId, block: BlockId, sheet: SheetId, crop: Option<SheetRect>, fit: ScaleToFit | FixedScale{num: u32, den: u32}, outcome_marking: bool, show_leaders: bool) -> Block` (W2, one journal event; `--dry-run` supported).
-- **Data structures:** payload `DrawingPayload { sheet, crop, fit, outcome_marking, show_leaders }` (canonical JSON, kind version 1); `DrawingBlockContent { sheet_image: BlobRef, transform: Affine2Int { scale_num, scale_den, offset_x, offset_y }, glyphs: Vec<BalloonGlyph>, excluded: Vec<u32> }`; `BalloonGlyph { number: u32, anchor: BlockPoint, label: BlockPoint, outcome: Option<OutcomeMark> }`.
-- **Algorithm:** fit scale = min(frame_w / src_w, frame_h / src_h) kept as a rational; each coordinate is `(c − crop_origin) × num / den + offset` with half-even rounding; balloons sorted by number.
-- **Consumed interfaces:** `SheetInfo` (bounds, image blob) from `RPT.BALLOON.SHEET`; register read API from `RPT.BALLOON.REG`; outcome text and symbol from `RPT.MODEL.FMT`; block-kind trait from `RPT.MODEL.DOC`. Glyph sizes come from the `UX.REPORT` balloon style artifact (read-only; built-in defaults until it is published).
-- **Errors:** `report.invalid_block_payload { field }`, `report.not_found`.
-- **Determinism:** D0; integers and rationals only, ordered output.
-- **Performance budget:** resolve a sheet with 2000 balloons in under 20 ms on reference hardware [unverified until measured].
+- **Registry command:** `report.set_drawing_balloon@1(report, block, sheet, crop?: {x0, y0, x1, y1}, scale?: "1:2", outcome_marking?: bool, show_leaders?: bool) -> {block, kind, kind_version, payload}` (W2, one journal event; `--dry-run` is `preview_set_drawing_balloon`). It replaces the whole payload: what is left out gets its default (the whole sheet, fitted to the frame, without marks, with leaders).
+- **Payload:** `{crop, outcome_marking, scale, sheet, show_leaders}`, all keys present. `crop` is null or a rectangle in 0.01 mm on the sheet with `x0 < x1` and `y0 < y1`. `scale` is null (fit) or a ratio as drawings state it, both numbers from 1 to 9999.
+- **Map:** scale = the fixed scale, or min(frame_w / region_w, frame_h / region_h). The centre of the region goes to the centre of the frame. The map is kept exact as `x' = (num * x + dx) / den` and `y' = (num * y + dy) / den` in lowest terms, so that a coordinate is rounded once (half to even) and the renderer can place the image by the same map.
+- **Content:** `{sheet, image, region, frame, transform, style, glyphs, excluded, cut}`. A glyph has `number`, `anchor`, `label`, `leader`, `half_width` and `outcome`. It is drawn as a line from anchor to label, over it a filled shape with its centre at the label, and the number in it. `excluded` holds `{number, reason}` with `outside_crop` or `outside_frame`. `image` is null for a PDF sheet; the renderer finds its page by the sheet ID. At a fixed scale the frame cuts the sheet off.
+- **Balloon size:** radius 3.5 mm, type 8 pt, lines 0.25 mm, whatever the scale of the sheet, so that the numbers stay readable. Three digits fit in the circle; each further digit makes it 1.6 mm wider.
+- **Outcome marks:** colour roles `status.*` and symbols `state.*` are those of `design/tokens/status.json`; the words are those of the `RPT.MODEL.FMT` catalogue.
+- **Consumed interfaces:** `SheetInfo` from `RPT.BALLOON.SHEET`, the register's list from `RPT.BALLOON.REG`, `SheetRect` from `RPT.BALLOON.AUTO.TEXT`, `BlockFrame` from `RPT.DESIGN.PLACE.FRAME`, `BlockKind` and the report events from `RPT.MODEL.DOC`.
+- **Errors:** `report.invalid_block_payload {field, reason}`, `report.not_found`, `report.bad_params`.
+- **Determinism:** D0; integers only, ordered output.
+- **Performance budget:** resolve a sheet with 2000 balloons in under 20 ms on reference hardware [a debug build on a desktop PC takes about 6 ms; not measured on reference hardware].
 - **Crate:** `fid-report` (module `balloon::block`).
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/ballooned_a3`: synthetic sheet (blank image, no real drawing content), ten balloons, three stub results; built by a test builder, CC-BY-4.0.
+- `fixtures/rpt/balloon/ballooned_a3`: synthetic sheets and balloons with the expected contents, computed with fractions by the independent generator `make_fixture.py` next to it, CC-BY-4.0.
 
 ## Build prompt
 
@@ -88,6 +97,8 @@ A report block kind `drawing` that shows one drawing sheet, or a cropped region 
 
 ## Open questions
 
+- **Generation:** the generator of `RPT.MODEL.BIND.GEN` gives each block to a resolver that knows only values and records. It needs the register, the sheets and the block's frame before it can resolve a `drawing` block.
+- Balloons can cover each other in a small frame, because their size does not change with the scale. The content does not report it.
 - **Cross-domain:** rendering vector PDF sheet content to pixels (for preview and on-screen display) has no owner (raised in `IO.REG.PLUGIN.DRAW`). The resolver emits a sheet reference; for vector PDF sheets `RPT.OUTPUT.PDF` can embed the source page directly, but preview needs a page renderer.
 
 ## Children

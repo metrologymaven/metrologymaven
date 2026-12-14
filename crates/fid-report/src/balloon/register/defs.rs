@@ -15,11 +15,11 @@ const COORD_PATTERN: &str = "^-?(0|[1-9][0-9]{0,18})$";
 /// A characteristic ID (`fid_gdt::chars::dprof::CharId`).
 const CHAR_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
 
-fn text(s: &str) -> CValue {
+pub(in crate::balloon) fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
 }
 
-fn strs(items: &[&str]) -> CValue {
+pub(in crate::balloon) fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|s| text(s)).collect())
 }
 
@@ -44,7 +44,7 @@ fn id(description: &str) -> CValue {
     pattern(ID_PATTERN, description)
 }
 
-fn object(required: &[&str], properties: CValue) -> CValue {
+pub(in crate::balloon) fn object(required: &[&str], properties: CValue) -> CValue {
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -82,7 +82,7 @@ fn untrusted_zone() -> CValue {
     obj([("anyOf", CValue::Arr(vec![zone, obj([("type", text("null"))])]))])
 }
 
-fn balloon_schema() -> CValue {
+pub(in crate::balloon) fn balloon_schema() -> CValue {
     object(
         &["anchor", "characteristic", "drawing_rev", "id", "label", "number", "sheet", "zone"],
         obj([
@@ -98,16 +98,47 @@ fn balloon_schema() -> CValue {
     )
 }
 
-struct Spec {
-    name: &'static str,
-    title: &'static str,
-    description: &'static str,
-    params: CValue,
-    result: CValue,
-    write: bool,
+/// The parameters of `Placement`, all but the characteristic of an add.
+pub(in crate::balloon) fn placement_schema() -> [(&'static str, CValue); 7] {
+    [
+        ("anchor", point("Anchor on the callout, in 0.01 mm sheet coordinates.")),
+        ("drawing_rev", id("Drawing revision ID (UUIDv7).")),
+        ("label", point("Label position, in 0.01 mm sheet coordinates.")),
+        ("mode", obj([("type", text("string")), ("enum", strs(&["set", "insert"])), ("default", text("set"))])),
+        ("number", nullable(NUMBER_PATTERN, "Explicit balloon number; mode insert needs one.")),
+        ("sheet", id("Sheet ID (UUIDv7) on the drawing revision.")),
+        (
+            "zone",
+            obj([
+                ("type", strs(&["string", "null"])),
+                ("maxLength", num(MAX_ZONE_BYTES)),
+                (
+                    "description",
+                    text(
+                        "Drawing zone, at most 16 bytes of UTF-8 (maxLength counts characters; the handler checks bytes).",
+                    ),
+                ),
+                ("default", CValue::Null),
+                ("x-untrusted", CValue::Bool(true)),
+            ]),
+        ),
+    ]
+}
+
+pub(in crate::balloon) struct Spec {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub params: CValue,
+    pub result: CValue,
+    pub write: bool,
 }
 
 fn def(s: Spec) -> Result<CommandDef, DefError> {
+    def_since(s, LIFECYCLE_SINCE)
+}
+
+pub(in crate::balloon) fn def_since(s: Spec, since: &str) -> Result<CommandDef, DefError> {
     let event = format!("{}@1", s.name);
     CommandDef::from_value(obj([
         ("id", text(s.name)),
@@ -126,7 +157,7 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
         ("effects", if s.write { strs(&[event.as_str()]) } else { CValue::Arr(Vec::new()) }),
         ("algorithms", CValue::Arr(Vec::new())),
         ("exposure", strs(&["cli", "mcp"])),
-        ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
+        ("lifecycle", obj([("state", text("active")), ("since", text(since))])),
         ("human_only", CValue::Bool(false)),
         ("network", text("none")),
         ("web", text("available")),
@@ -138,39 +169,16 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
 /// `report.move_balloon@1`, `report.renumber_balloon@1`, `report.relink_balloon@1`,
 /// `report.remove_balloon@1`, `report.list_balloon@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let [anchor, drawing_rev, label, mode, number, sheet, zone] = placement_schema();
+    let characteristic = ("characteristic", pattern(CHAR_PATTERN, "Characteristic to link."));
+    let with_characteristic = [anchor, characteristic, drawing_rev, label, mode, number, sheet, zone];
     let add = def(Spec {
         name: "report.add_balloon",
         title: "Place a balloon on a drawing sheet",
         description: "Places a numbered balloon linked to one characteristic on a drawing revision's sheet; \
                       without a number it takes the highest number in use plus one; mode insert moves numbers \
                       at or above the given one up by one.",
-        params: object(
-            &["anchor", "characteristic", "drawing_rev", "label", "sheet"],
-            obj([
-                ("anchor", point("Anchor on the callout, in 0.01 mm sheet coordinates.")),
-                ("characteristic", pattern(CHAR_PATTERN, "Characteristic to link.")),
-                ("drawing_rev", id("Drawing revision ID (UUIDv7).")),
-                ("label", point("Label position, in 0.01 mm sheet coordinates.")),
-                ("mode", obj([("type", text("string")), ("enum", strs(&["set", "insert"])), ("default", text("set"))])),
-                ("number", nullable(NUMBER_PATTERN, "Explicit balloon number; mode insert needs one.")),
-                ("sheet", id("Sheet ID (UUIDv7) on the drawing revision.")),
-                (
-                    "zone",
-                    obj([
-                        ("type", strs(&["string", "null"])),
-                        ("maxLength", num(MAX_ZONE_BYTES)),
-                        (
-                            "description",
-                            text(
-                                "Drawing zone, at most 16 bytes of UTF-8 (maxLength counts characters; the handler checks bytes).",
-                            ),
-                        ),
-                        ("default", CValue::Null),
-                        ("x-untrusted", CValue::Bool(true)),
-                    ]),
-                ),
-            ]),
-        ),
+        params: object(&["anchor", "characteristic", "drawing_rev", "label", "sheet"], obj(with_characteristic)),
         result: balloon_schema(),
         write: true,
     })?;

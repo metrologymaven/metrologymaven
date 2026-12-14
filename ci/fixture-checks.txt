@@ -340,7 +340,9 @@ python fixtures/replay/select/make_cases.py --check
 python fixtures/repo/tpl/promote/make_fixtures.py --check
 python fixtures/repo/tpl/selftest/make_fixtures.py --check
 python fixtures/rpt/balloon/auto/make_fixtures.py --check
+python fixtures/rpt/balloon/ballooned_a3/make_fixture.py --check
 python fixtures/rpt/balloon/carry_two_revs/make_fixtures.py --check
+python fixtures/rpt/balloon/char/make_fixtures.py --check
 python fixtures/rpt/balloon/gauge_register/make_fixture.py --check
 python fixtures/rpt/balloon/two_sheet_drawing/make_fixture.py --check
 python fixtures/rpt/catalog/check/make_cases.py --check

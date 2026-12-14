@@ -29,6 +29,27 @@ pub struct AddBalloonParams {
     pub zone: Option<String>,
 }
 
+/// Where a balloon goes and which number it gets: the parameters of an add but the
+/// characteristic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub drawing_rev: DrawingRevId,
+    pub sheet: SheetId,
+    pub anchor: SheetPoint,
+    pub label: SheetPoint,
+    pub number: Option<u32>,
+    pub insert: bool,
+    pub zone: Option<String>,
+}
+
+impl Placement {
+    /// The add of a balloon for `characteristic` at this place.
+    pub fn with(self, characteristic: CharId) -> AddBalloonParams {
+        let Placement { drawing_rev, sheet, anchor, label, number, insert, zone } = self;
+        AddBalloonParams { drawing_rev, sheet, characteristic, anchor, label, number, insert, zone }
+    }
+}
+
 /// Parameters of `report.move_balloon@1`; at least one of the three fields is given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveBalloonParams {
@@ -46,7 +67,7 @@ struct RevIndex {
 }
 
 /// The balloon register of a project, all drawing revisions.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct BalloonRegister {
     balloons: BTreeMap<BalloonId, Balloon>,
     revs: BTreeMap<DrawingRevId, RevIndex>,
@@ -103,6 +124,19 @@ impl BalloonRegister {
         ids: &mut dyn UuidV7Gen,
         p: &AddBalloonParams,
     ) -> Result<Balloon, RegisterError> {
+        let (balloon, event) = self.plan_add(env, ids, p)?;
+        self.commit_add(balloon.clone(), p.insert);
+        self.journal.push(BalloonEvent::Add(Box::new(event)));
+        Ok(balloon)
+    }
+
+    /// Everything of an add but the change: the balloon and its event, with a new ID.
+    pub(in crate::balloon) fn plan_add(
+        &self,
+        env: &RegisterEnv<'_>,
+        ids: &mut dyn UuidV7Gen,
+        p: &AddBalloonParams,
+    ) -> Result<(Balloon, AddEvent), RegisterError> {
         let zone = match &p.zone {
             Some(z) => Some(parse_zone(z)?),
             None => None,
@@ -126,7 +160,7 @@ impl BalloonRegister {
             zone,
         };
         let result_digest = canonical_digest(&balloon.to_value())?;
-        let event = BalloonEvent::Add(Box::new(AddEvent {
+        let event = AddEvent {
             id,
             drawing_rev: p.drawing_rev,
             sheet: p.sheet,
@@ -138,10 +172,8 @@ impl BalloonRegister {
             number,
             zone: balloon.zone.clone(),
             result_digest,
-        }));
-        self.commit_add(balloon.clone(), p.insert);
-        self.journal.push(event);
-        Ok(balloon)
+        };
+        Ok((balloon, event))
     }
 
     /// `report.move_balloon@1`: new anchor, label or sheet (same drawing revision), checked
@@ -334,7 +366,7 @@ impl BalloonRegister {
 
     /// Inserts a checked balloon; mode insert first moves numbers at or above it up by one,
     /// in descending order so the number index never holds two balloons for one number.
-    pub(super) fn commit_add(&mut self, balloon: Balloon, insert: bool) {
+    pub(in crate::balloon) fn commit_add(&mut self, balloon: Balloon, insert: bool) {
         let rev = self.revs.entry(balloon.drawing_rev).or_default();
         if insert {
             let shifted: Vec<(u32, BalloonId)> =
@@ -395,7 +427,7 @@ impl BalloonRegister {
         self.balloons.contains_key(&id) || self.retired_ids.contains(&id)
     }
 
-    pub(super) fn push_event(&mut self, event: BalloonEvent) {
+    pub(in crate::balloon) fn push_event(&mut self, event: BalloonEvent) {
         self.journal.push(event);
     }
 }
