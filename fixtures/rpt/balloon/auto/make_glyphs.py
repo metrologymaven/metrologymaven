@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes crates/fid-report/src/balloon/auto_text/glyphs.txt: the glyph names, encodings and widths
-that a PDF may use without stating them. Needs fontTools (Adobe Glyph List) and reportlab (the
-encodings of ISO 32000-1 annex D and the widths of Adobe's Core 14 AFM files). Run by hand; the data
+that a PDF may use without stating them. Needs fontTools (Adobe Glyph List), reportlab (the
+encodings of ISO 32000-1 annex D) and matplotlib (Adobe's Core 14 AFM files). Run by hand; the data
 does not change.
 
     python fixtures/rpt/balloon/auto/make_glyphs.py [--check]
@@ -29,6 +29,14 @@ EXTRA |= {"angbracketleft": 0x27E8, "angbracketright": 0x27E9}
 EXTRA |= {f"{n}{kind}": c for n, c in (("copyright", 0xA9), ("register", 0xAE), ("trademark", 0x2122)) for kind in ("serif", "sans")}
 
 
+def afm_widths(font):
+    import matplotlib
+
+    path = Path(matplotlib.get_data_path()) / "fonts/pdfcorefonts" / f"{font}.afm"
+    rows = (line.split() for line in path.read_text(encoding="latin-1").splitlines() if line.startswith("C "))
+    return {row[7]: row[4] for row in rows}
+
+
 def table():
     from fontTools import agl
     from reportlab.pdfbase import _fontdata as data
@@ -36,11 +44,12 @@ def table():
     glyphs = {n: c for n, c in agl.AGL2UV.items() if isinstance(c, int) and any(a <= c <= b for a, b in RANGES)}
     glyphs |= EXTRA
     codes = [data.encodings[e] for e in ENCODINGS]
+    widths = [afm_widths(f) for f in FONTS]
     rows = []
     for name, char in glyphs.items():
         row = [f"{char:04X}", name]
         row += [",".join(f"{i:02X}" for i, n in enumerate(c) if n == name) or "-" for c in codes]
-        row += [str(data.widthsByFontGlyph[f].get(name, "-")) for f in FONTS]
+        row += [w.get(name, "-") for w in widths]
         rows.append((char, name, " ".join(row)))
     return HEAD + "".join(r[2] + "\n" for r in sorted(rows))
 

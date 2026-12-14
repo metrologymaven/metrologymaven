@@ -51,6 +51,9 @@ fn file(objects: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// Resources with a plain font /F.
+const LATIN: &str = "/Font << /F << /Subtype /Type1 /BaseFont /Helvetica >> >>";
+
 fn texts(page: &ExtractedPage) -> Vec<&str> {
     page.map.runs.iter().map(|r| r.text.untrusted_value().as_str()).collect()
 }
@@ -193,6 +196,77 @@ fn damaged_files_end_soon() {
     assert!(read > 250, "{read} files still read");
 }
 
+/// Numbers at the end of their range, and small files that make much.
+#[test]
+fn large_numbers_and_small_files_do_no_harm() {
+    let font = |dict: &str, more: &[Vec<u8>]| {
+        let mut objects = vec![format!("<< {dict} >>").into_bytes()];
+        objects.extend_from_slice(more);
+        extract(&page("/Font << /F 5 0 R >>", "BT /F 10 Tf <00000001> Tj ET", &objects)).unwrap();
+    };
+    font(
+        "/Subtype /Type1 /ToUnicode 6 0 R",
+        &[stream("", b"1 beginbfrange <FFFFFFFF> <FFFFFFFF> [<41> <42>] endbfrange")],
+    );
+    font(
+        "/Subtype /Type1 /ToUnicode 6 0 R",
+        &[stream("", b"2 beginbfrange <00> <FFFFFFFF> <41> <01> <FFFFFFFF> <42> endbfrange")],
+    );
+    font("/Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /W [4294967295 [500 600]] >>]", &[]);
+    font("/Subtype /Type1 /FirstChar 4294967295 /Widths [500 600]", &[]);
+    font("/Subtype /Type1 /Encoding << /Differences [4294967295 /a /b] >>", &[]);
+    let big = "9".repeat(50);
+    let content = format!(
+        "{big} 0 0 -{big} {big} 0 cm 0 0 {big} {big} re S -{big} 0 m {big} {big} l s \
+         BT /F -{big} Tf {big} TL -{big} Tc {big} Tw {big} Tz {big} Ts [(1) -{big} (2) {big} (3)] TJ T* ET"
+    );
+    for media in ["[0 0 400 300]".to_string(), format!("[-{big} -{big} {big} {big}]")] {
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!("<< /Type /Page /MediaBox {media} /Rotate 90 /UserUnit {big} /Contents 4 0 R /Resources << {LATIN} >> >>").into_bytes(),
+            stream("", content.as_bytes()),
+        ];
+        let _ = extract(&file(&objects));
+    }
+
+    let limit = |pdf: &[u8]| match extract(pdf) {
+        Err(AutoTextError::LimitExceeded { limit, .. }) => limit,
+        other => panic!("{other:?}"),
+    };
+    let many = |font: &str, count: usize, shared: Vec<u8>| {
+        let names: String = (0..count).map(|i| format!("/F{i} {} 0 R ", i + 6)).collect();
+        let used: String = (0..count).map(|i| format!("/F{i} 1 Tf ")).collect();
+        let mut objects = vec![shared];
+        objects.extend((0..count).map(|_| font.as_bytes().to_vec()));
+        page(&format!("/Font << {names} >>"), &format!("BT {used} ET"), &objects)
+    };
+    let begin = Instant::now();
+    // One code that stands for a long text is not read; one text of many characters is refused.
+    let long = format!("1 beginbfchar <31> <{}> endbfchar", "0041".repeat(100_000));
+    let font = format!("<< {PLAIN} /ToUnicode 6 0 R >>");
+    let got = one_font(&font, &format!("({}) Tj", "1".repeat(400)), &[stream("", long.as_bytes())]);
+    assert_eq!(texts(&got), ["\u{FFFD}".repeat(400)]);
+    let spaces = format!("BT /F 10 Tf (1{0}) Tj (1{0}2) Tj ET", " ".repeat(300_000));
+    assert_eq!(limit(&page(LATIN, &spaces, &[])), "run_length");
+    let spaces = format!("BT /F 10 Tf (1{}) Tj ET", " ".repeat(300_000));
+    assert_eq!(texts(&extract(&page(LATIN, &spaces, &[])).unwrap()), ["1"]);
+    let blank = format!("BT /F 10 Tf ({}) Tj ET", " ".repeat(1_000_001));
+    assert_eq!(limit(&page(LATIN, &blank, &[])), "glyphs");
+    // Fonts that share their tables.
+    let list = format!("[{}]", "1 ".repeat(90_000)).into_bytes();
+    assert_eq!(limit(&many("<< /Subtype /Type1 /Widths 5 0 R >>", 20, list)), "font_entries");
+    let map = format!("1 beginbfrange <0000> <FFFF> [{}] endbfrange", "<41>".repeat(60_000));
+    assert_eq!(limit(&many("<< /Subtype /Type1 /ToUnicode 5 0 R >>", 40, stream("", map.as_bytes()))), "font_entries");
+    assert_eq!(limit(&many("<< /Subtype /Type3 >>", 10_001, Vec::new())), "font_entries");
+    // Streams that cannot be read count as well: here 4 MB each.
+    let bad = stream("/Filter [/A85 /A85]", format!("{}\u{7f}", "z".repeat(1_000_000)).as_bytes());
+    assert_eq!(limit(&many("<< /Subtype /Type1 /ToUnicode 5 0 R >>", 90, bad)), "stream_bytes");
+    let long = stream("/Filter /A85", "z".repeat(4_300_000).as_bytes());
+    assert_eq!(limit(&many("<< /Subtype /Type1 /ToUnicode 5 0 R >>", 1, long)), "stream_bytes");
+    assert!(begin.elapsed() < Duration::from_secs(60), "{:?}", begin.elapsed());
+}
+
 // ------------------------------------------------------------------ characters
 
 const PLAIN: &str = "/Type /Font /Subtype /TrueType /BaseFont /AAAAAA+Some";
@@ -234,6 +308,116 @@ fn a_character_that_the_file_does_not_name_is_not_guessed() {
     }
 }
 
+/// The codes of an embedded font may mean anything if neither the file nor its Type 1 program says so.
+#[test]
+fn the_encoding_of_an_embedded_font_is_not_guessed() {
+    let none = "\u{FFFD}\u{FFFD}";
+    for (font, text) in [
+        ("/Subtype /Type1 /FontDescriptor << /Flags 32 /FontFile3 6 0 R >>", none),
+        ("/Subtype /Type1 /FontDescriptor << /FontFile3 6 0 R >>", none),
+        ("/Subtype /TrueType /FontDescriptor << /Flags 32 /FontFile2 6 0 R >>", none),
+        // A Type 1 program that cannot be read.
+        ("/Subtype /Type1 /FontDescriptor << /Flags 32 /FontFile 6 0 R >>", none),
+        ("/Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0]", none),
+        ("/Subtype /Type1 /Encoding /MacExpertEncoding", none),
+        ("/Subtype /Type1 /Encoding << /BaseEncoding /Other >>", none),
+        // What is stated holds, and the rest of a TrueType font that is not symbolic is standard.
+        ("/Subtype /Type1 /FontDescriptor << /FontFile3 6 0 R >> /Encoding << /Differences [49 /Oslash] >>", "Ø\u{FFFD}"),
+        ("/Subtype /TrueType /FontDescriptor << /FontFile2 6 0 R >> /Encoding << /Differences [49 /Oslash] >>", "Ø2"),
+        (
+            "/Subtype /TrueType /FontDescriptor << /Flags 4 /FontFile2 6 0 R >> /Encoding << /Differences [49 /Oslash] >>",
+            "Ø\u{FFFD}",
+        ),
+        ("/Subtype /Type1 /FontDescriptor << /FontFile3 6 0 R >> /Encoding /WinAnsiEncoding", "12"),
+    ] {
+        let got = one_font(&format!("<< /BaseFont /ABCDEF+X {font} >>"), "(12) Tj", &[stream("/Filter /X", b"")]);
+        assert_eq!(texts(&got), [text], "{font}");
+    }
+}
+
+/// Fonts in which a letter or digit is a picture.
+#[test]
+fn a_picture_is_not_read_as_a_letter() {
+    let map = stream("", b"2 beginbfrange <6E> <6E> <006E> <6F> <6F> <2300> endbfrange");
+    for (name, more, shown, text) in [
+        ("AMGDT", "/Encoding /WinAnsiEncoding", "(n) Tj", "\u{FFFD}"),
+        ("ABCDEF+AIGDT", "/Encoding /WinAnsiEncoding /ToUnicode 6 0 R", "(no n) Tj", "\u{FFFD}⌀ \u{FFFD}"),
+        ("Wingdings-Regular", "/Encoding /WinAnsiEncoding", "(1) Tj", "\u{FFFD}"),
+        ("ZapfDingbats", "/Encoding /WinAnsiEncoding", "(34) Tj", "\u{FFFD}\u{FFFD}"),
+        // Viewers read another encoding of Symbol in two ways, unless it says the same.
+        ("Symbol", "/Encoding /WinAnsiEncoding", "(m61) Tj", "\u{FFFD}61"),
+    ] {
+        let got = one_font(&format!("<< /Subtype /Type1 /BaseFont /{name} {more} >>"), shown, &[map.clone()]);
+        assert_eq!(texts(&got), [text], "{name}");
+        assert_eq!(got.map.warnings, ["pdf_text_unreadable"], "{name}");
+    }
+}
+
+#[test]
+fn a_font_that_is_not_there_is_not_read() {
+    let symbol = b"<< /Subtype /Type1 /BaseFont /Symbol >>".to_vec();
+    for (resources, shown, text) in [
+        ("", "/F 10 Tf (12) Tj", "\u{FFFD}\u{FFFD}"),
+        ("/Font << /F 99 0 R >>", "/F 10 Tf (12) Tj", "\u{FFFD}\u{FFFD}"),
+        ("/Font << /F 5 0 R >>", "(12) Tj", "\u{FFFD}\u{FFFD}"),
+        // A graphics state may bring a font.
+        ("/ExtGState << /G << /Font [5 0 R 20] >> /H << /LW 1 >> >>", "/F 10 Tf /G gs /H gs /X gs (a) Tj", "α"),
+        // Names that differ in a byte that is no UTF-8.
+        ("/Font << /F#E8 5 0 R /F#E9 << /Subtype /Type1 /BaseFont /Helvetica >> >>", "/F#E8 10 Tf (a) Tj", "α"),
+    ] {
+        let got = extract(&page(resources, &format!("BT 50 100 Td {shown} ET"), &[symbol.clone()])).unwrap();
+        assert_eq!(texts(&got), [text], "{resources}");
+        if text == "α" && resources.contains("ExtGState") {
+            assert_eq!(got.map.runs[0].font_h_cmm, 706, "20 points");
+        }
+    }
+    // A form whose resources lack the font has that of the page.
+    let form = stream("/Subtype /Form /Resources << /Font << /G 5 0 R >> >>", b"BT /F 10 Tf (a) Tj ET");
+    let got = extract(&page("/Font << /F 5 0 R >> /XObject << /A 6 0 R >>", "/A Do", &[symbol.clone(), form])).unwrap();
+    assert_eq!(texts(&got), ["α"]);
+
+    // A table of contents of the file that leads to another object.
+    let mut wrong = page("/Font << /F 5 0 R >>", "BT /F 10 Tf (a) Tj ET", &[symbol]);
+    let at = wrong.windows(7).position(|w| w == b"5 0 obj").unwrap();
+    wrong[at] = b'6';
+    assert_eq!(extract(&wrong).unwrap_err().code(), "report.pdf_malformed");
+}
+
+#[test]
+fn later_ranges_go_before_earlier_ones() {
+    let read = |map: &[u8], shown: &str| {
+        let font = format!("<< {PLAIN} /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>");
+        let got = one_font(&font, &format!("({shown}) Tj"), &[stream("", map)]);
+        (texts(&got)[0].to_string(), got.map.warnings)
+    };
+    let one = |map: &[u8], shown: &str| read(map, shown).0;
+    // A range within another leaves what is after it.
+    assert_eq!(one(b"2 beginbfrange <31> <3A> <0030> <34> <34> <002E> endbfrange", "23456"), "12.45");
+    assert_eq!(one(b"2 beginbfrange <31> <3A> <0030> <31> <32> <0041> endbfrange", "12345"), "AB234");
+    assert_eq!(one(b"2 beginbfrange <31> <35> <0030> <33> <37> <0041> endbfrange", "1234567"), "01ABCDE");
+    assert_eq!(one(b"3 beginbfrange <31> <32> <0030> <34> <35> <0030> <31> <39> <0041> endbfrange", "12345"), "ABCDE");
+    assert_eq!(one(b"2 beginbfrange <33> <39> <0030> <31> <34> <0041> endbfrange", "12345"), "ABCD2");
+    assert_eq!(one(b"2 beginbfrange <31> <39> <0041> <35> <32> <0030> endbfrange", "15"), "AE");
+    // The same for widths.
+    let descendant = b"<< /Subtype /CIDFontType2 /W [0 100 500 18 [300]] >>".to_vec();
+    let font = "<< /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [6 0 R] >>";
+    assert_eq!(widths(&one_font(font, "<0011 0012 0013 0014 0065> Tj", &[descendant])), [280]);
+
+    // The name of a glyph in place of its code, and characters that nobody sees.
+    let named = b"3 beginbfchar <31> /Oslash <32> /nothing <33> <0034> endbfchar";
+    assert_eq!(one(named, "123"), "Ø\u{FFFD}4");
+    // The name of an old-style digit says more than its private code.
+    let font = format!("<< {PLAIN} /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [49 /one.taboldstyle] >> /ToUnicode 6 0 R >>");
+    let private = b"2 beginbfchar <31> <F731> <32> <F732> endbfchar";
+    assert_eq!(texts(&one_font(&font, "(123) Tj", &[stream("", private)])), ["1\u{FFFD}3"]);
+    let unseen = b"5 beginbfchar <31> <0001> <32> <000D> <33> <F06E> <34> <FFFF> <35> <D800> endbfchar";
+    let (text, warnings) = read(unseen, "123456");
+    assert_eq!(
+        (text.as_str(), warnings),
+        ("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}6", vec!["pdf_text_unreadable".into()])
+    );
+}
+
 #[test]
 fn a_unicode_map_goes_before_the_encoding() {
     let map = b"/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange<00><FF>endcodespacerange
@@ -245,10 +429,12 @@ fn a_unicode_map_goes_before_the_encoding() {
     let font = format!("<< {PLAIN} /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>");
     let got = one_font(&font, "<31 32 33 41 42 43 50 51 52 61 70> Tj", &[stream("", map)]);
     assert_eq!(texts(&got), ["Ø21.5⌀⌁⌂X±YZ😁p"]);
-    // A map that cannot be read leaves the encoding.
-    for broken in [stream("/Filter /LZWDecode", b"x"), stream("", b"1 beginbfrange <31> <32>"), b"(text)".to_vec()] {
-        assert_eq!(texts(&one_font(&font, "<31 32> Tj", &[broken])), ["12"]);
+    // A map that cannot be read leaves the encoding, and a warning.
+    for broken in [stream("/Filter /LZWDecode", b"x"), b"(text)".to_vec()] {
+        let got = one_font(&font, "<31 32> Tj", &[broken]);
+        assert_eq!((texts(&got), &got.map.warnings[..]), (vec!["12"], &["pdf_font_damaged".to_string()][..]));
     }
+    assert_eq!(texts(&one_font(&font, "<31 32> Tj", &[stream("", b"1 beginbfrange <31> <32>")])), ["12"]);
 }
 
 #[test]
@@ -338,7 +524,18 @@ fn a_text_is_as_wide_as_its_characters() {
     let own_units = "<< /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 49 /Widths [30 100] /Encoding << /Differences [49 /one /two] >> >>";
     let got = one_font(own_units, "(12) Tj", &[]);
     assert_eq!((texts(&got), widths(&got)), (vec!["12"], vec![130]));
+    // Its glyphs may go down, where the text is turned as well: the box is above the baseline.
+    let turned = own_units.replace("0.01 0 0]", "-0.01 0 0]");
+    let box_of = |font: &str, shown: &str| one_font(font, shown, &[]).map.runs[0].bbox;
+    assert_eq!(box_of(&turned, "1 0 0 -1 50 100 Tm (12) Tj"), box_of(own_units, "(12) Tj"));
+    // A code without a width of its own.
+    let missing = format!(
+        "<< {PLAIN} /Encoding /WinAnsiEncoding /FirstChar 49 /Widths [300] /FontDescriptor << /MissingWidth 700 >> >>"
+    );
+    assert_eq!(widths(&one_font(&missing, "(12) Tj", &[])), [100]);
     // The standard fonts come without widths: Adobe's published ones.
+    let less = "<< /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences [49 /lessequal /Abreve] >> >>";
+    assert_eq!(widths(&one_font(less, "(12) Tj", &[])), [122]);
     for (name, width) in [
         ("Helvetica", 33 + 22 + 94 + 55 + 58),
         ("Helvetica-Bold", 33 + 27 + 94 + 55 + 58),
@@ -373,13 +570,58 @@ fn the_next_text_begins_where_the_last_one_ends() {
     // Invisible text moves on too.
     assert_eq!(starts("3 Tr (1) Tj 0 Tr (2) Tj"), at(&[("2", 530)]));
     assert_eq!(starts("7 Tr (1) Tj 2 Tr (2) Tj"), at(&[("2", 530)]));
-    // A gap of a quarter em is a space; a whole em, or a step back, begins another text.
-    assert_eq!(starts("[(1) -249 (2)] TJ"), at(&[("12", 500)]));
-    assert_eq!(starts("[(1) -250 (2)] TJ"), at(&[("1 2", 500)]));
-    assert_eq!(starts("[(1) -200 -50 (2)] TJ"), at(&[("1 2", 500)]));
+    // A gap as wide as a narrow space is one; a whole em, or a step back by half an em, begins another text.
+    assert_eq!(starts("[(1) -149 (2)] TJ"), at(&[("12", 500)]));
+    assert_eq!(starts("[(1) -150 (2)] TJ"), at(&[("1 2", 500)]));
+    assert_eq!(starts("[(1) -100 -50 (2)] TJ"), at(&[("1 2", 500)]));
+    assert_eq!(starts("[(1) 499 (2)] TJ"), at(&[("12", 500)]));
+    assert_eq!(starts("[(2) 500 (1)] TJ"), at(&[("2", 500), ("1", 550)]));
     assert_eq!(starts("[(1 ) -500 (2)] TJ"), at(&[("1 2", 500)]));
     assert_eq!(starts("[(1) -1000 (2)] TJ"), at(&[("1", 500), ("2", 630)]));
     assert_eq!(starts("[(2) 2000 (1)] TJ"), at(&[("1", 400), ("2", 500)]));
+}
+
+/// Two numbers are never read as one, nor one as two.
+#[test]
+fn numbers_stay_apart() {
+    let font = "<< /Subtype /Type1 /BaseFont /Helvetica >>";
+    for (shown, text) in [
+        // As pdfTeX sets a tight line, and the space of Calibri.
+        ("[(DRILL) -222 (10) -222 (20)] TJ", "DRILL 10 20"),
+        ("[(R2) -226 (4) -226 (HOLES)] TJ", "R2 4 HOLES"),
+        // The same spacing after every character is no gap, whatever it is.
+        ("2 Tc (12.5) Tj", "12.5"),
+        ("5 Tc (12.5) Tj", "12.5"),
+        ("2 Tc [(12) -20 (.5)] TJ", "12.5"),
+        ("2 Tc [(10) -200 (20)] TJ", "10 20"),
+        ("-1 Tc [(10) -260 (20)] TJ", "10 20"),
+        // It closes the gaps or makes up for a step back.
+        ("-2 Tc [(1) -250 (2) -250 (.5)] TJ", "12.5"),
+        ("5 Tc [(1) 500 (2) 500 (.) 500 (5)] TJ", "12.5"),
+        // What is left of it where characters are placed by hand.
+        ("5 Tc [(1) 500 (2) 250 (3) 500 (.5)] TJ", "12 3.5"),
+        ("3 Tc [(1) 300 (2) 50 (3) 300 (.) 300 (5)] TJ", "12 3.5"),
+        ("2 Tc [(1) 20 (2) 20 (.5)] TJ", "12.5"),
+        // It is in units of the text, not of the font.
+        ("/F 1 Tf 10 0 0 10 50 100 Tm 0.2 Tc [(10) -200 (20)] TJ", "10 20"),
+        ("/F 1 Tf 10 0 0 10 50 100 Tm -0.2 Tc [(1) -250 (2)] TJ", "12"),
+        ("/F -10 Tf -2 Tc [(1) -100 (2)] TJ", "12"),
+        ("/F 0 Tf 2 Tc [(1) -300 (2)] TJ", "1 2"),
+    ] {
+        assert_eq!(texts(&one_font(font, shown, &[])), [text], "{shown}");
+    }
+    // Characters that are an em apart are in two columns.
+    assert_eq!(texts(&one_font(font, "10 Tc (12) Tj", &[])), ["1", "2"]);
+    // In a narrow font a narrow gap is a space: 0.75 of its own.
+    let narrow = |map: &str| format!("<< {PLAIN} /FirstChar 32 /Widths [120] {map} >>");
+    for (font, shown, text) in [
+        (narrow("/Encoding /WinAnsiEncoding"), "[(1) -90 (2)] TJ", "1 2"),
+        (narrow("/Encoding /WinAnsiEncoding"), "[(1) -89 (2)] TJ", "12"),
+        (narrow("/ToUnicode 6 0 R"), "[(1) -90 (2)] TJ", "1 2"),
+    ] {
+        let map = stream("", b"1 beginbfrange <20> <39> <0020> endbfrange");
+        assert_eq!(texts(&one_font(&font, shown, &[map])), [text], "{font} {shown}");
+    }
 }
 
 // ------------------------------------------------------------------ forms, images and paths
@@ -465,12 +707,12 @@ fn forms_end() {
 fn an_image_in_the_content_is_no_text() {
     let content =
         "BT /F 10 Tf (A) Tj ET BI /W 4 /H 4 /BPC 8 /CS /G ID \u{1}(EI ET (\u{2} BT (X) Tj EI\nBT /F 10 Tf (B) Tj ET";
-    let got = extract(&page("", content, &[])).unwrap();
+    let got = extract(&page(LATIN, content, &[])).unwrap();
     assert_eq!(texts(&got), ["A", "B"]);
     assert_eq!(got.map.page_kind, PageKind::Mixed);
     // The data ends at EI as a word of its own.
     let content = "BT /F 10 Tf BI /W 4 /H 4 ID \u{1} EIx (X) Tj\nEI (B) Tj ET";
-    assert_eq!(texts(&extract(&page("", content, &[])).unwrap()), ["B"]);
+    assert_eq!(texts(&extract(&page(LATIN, content, &[])).unwrap()), ["B"]);
     let got = extract(&page("", "BI /W 4 /H 4 ID \u{1}\u{2}", &[])).unwrap();
     assert_eq!(got.map.page_kind, PageKind::RasterOnly);
 }
@@ -494,7 +736,7 @@ fn text_filters_come_before_compression() {
         let objects = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R >>".to_vec(),
+            format!("<< /Type /Page /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << {LATIN} >> >>").into_bytes(),
             stream(filter, data),
             b"[/ASCII85Decode]".to_vec(),
         ];
@@ -529,6 +771,9 @@ fn text_filters_come_before_compression() {
     let both = predicted.replace("<<", "[null <<").replace(">>", ">>]");
     let coded = ascii85(&rows);
     assert_eq!(texts(&of(&format!("/Filter [/A85 /Fl] {both}"), coded.as_bytes()).unwrap()), ["12.5"]);
+    let many = |n: usize| of(&format!("/Filter [{}]", "/AHx ".repeat(n)), b"3e").map(|_| ());
+    assert_eq!(many(8), Ok(()));
+    assert_eq!(many(9).unwrap_err().code(), "report.pdf_malformed");
     for wrong in ["/Predictor 2", "/Predictor 15 /Columns 0", "/Predictor 15 /Columns 99999999999 /Colors 99999999"] {
         let of = of(&format!("/Filter /FlateDecode /DecodeParms << {wrong} >>"), &flate);
         assert_eq!(of.unwrap_err().code(), "report.pdf_malformed", "{wrong}");

@@ -18,6 +18,7 @@ cli: [fid report extract-drawing-text]
 mcp: [report_extract_drawing_text]
 journal: [report.extract_drawing_text@1]
 built_in: [fid-report]
+built_pr: 815
 updated: 2026-12-14
 ---
 
@@ -38,7 +39,7 @@ Extracts vector text runs, their exact integer 0.01 mm sheet bounding boxes, and
 - Typing every extracted string as `UntrustedText` (CONSTITUTION C6) with hard caps on runs per page (50 000) and string bytes (10 MiB per sheet)
 - Bounded display-tile rasteriser hook (vector path + glyph tiles at configurable DPI, default 150 dpi, capped at 64 Mpx per sheet) for on-screen ballooning and cropped snippet previews
 
-**Not read yet:** text in hidden layers is extracted like all other text; the character maps that a PDF only names (`UniGB-UCS2-H` and others for Chinese, Japanese and Korean) and the built-in encoding of compact (CFF) and TrueType font programs give unknown characters; `LZWDecode` and encrypted files are refused.
+**Not read yet:** text in hidden layers is extracted like all other text; the character maps that a PDF only names (`UniGB-UCS2-H` and others for Chinese, Japanese and Korean) and the built-in encoding of compact (CFF) and TrueType font programs give unknown characters, as do the fonts in which letters are pictures; `LZWDecode` and encrypted files are refused.
 
 **Out** (and which node owns it instead):
 - Dimension and GD&T grammar parsing (`RPT.BALLOON.AUTO.PARSE`)
@@ -61,14 +62,15 @@ Extracts vector text runs, their exact integer 0.01 mm sheet bounding boxes, and
 - **AC-4** Given two runs on `vector_bracket.pdf`, then the canonical JSON outputs are byte-identical.
 - **AC-5** Given a page with `/Rotate` 0, 90, 180 or 270 (clockwise), whose box does or does not begin at the origin, then texts and frame boxes are at the places, and the texts at the angle, at which a viewer shows them; the same holds if `/Rotate` is inherited, a reference, a real number, negative or above 360. A value that is no multiple of 90 is no rotation.
 - **AC-6** Given the files of `fixtures/rpt/balloon/auto/producers/`, written by seven other programs or font settings, then every line of text that MuPDF reads is extracted with the same characters, and its box agrees within 0.06 mm.
-- **AC-7** Given a font that does not say what a code means, then that character is U+FFFD and the result has the warning `pdf_text_unreadable`; no character is guessed.
+- **AC-7** Given a font that does not say what a code means, then that character is U+FFFD and the result has the warning `pdf_text_unreadable`; no character is guessed. This holds for an embedded font whose encoding is only in a font program that is not read (CFF, TrueType), for a font that the page does not have, for a name of an encoding that is not known, for control characters and characters of private use, and for the letters and digits of fonts of pictures (GDT fonts of CAD programs, Wingdings, Dingbats).
 - **AC-8** Given text in nested form XObjects, then it is extracted where the forms are drawn; given forms that draw each other without end or ten times each over ten levels, then extraction ends with `limit_exceeded`.
+- **AC-9** Given two numbers with a gap as narrow as pdfTeX (0.222 em) or Calibri (0.226 em) set it, then they are two words; given one number whose digits are spread by character spacing or placed one by one without a visible gap, then it is one word.
 
 ## Design
 
 - **Registry command:** `report.extract_drawing_text@1(sheet: SheetId, include_frame_boxes?: bool) -> DrawingTextMap` (R1, MCP exposed, Activity Log only).
 - **Data structures:** `SheetRect { x0: i64, y0: i64, x1: i64, y1: i64 }` (0.01 mm, top-left origin); `TextRun { id: u32, text: UntrustedText, bbox: SheetRect, font_h_cmm: i64, angle_mdeg: i32 }`; `DrawingTextMap { sheet: SheetId, page_kind: Vector | Mixed | RasterOnly, runs: Vec<TextRun>, frame_boxes: Vec<SheetRect>, warnings: Vec<String> }`.
-- **Algorithm:** walk decoded PDF content streams with bounded operator count and stack depth; turn codes into characters by `ToUnicode`, else by the font's encoding, else U+FFFD; advance by the width of each character, character and word spacing and the numbers of `TJ`, where a gap of a quarter em is a space and one of a whole em or a step back begins a new run; transform glyph origin and advance vectors by CTM × text matrix into top-left 0.01 mm integers with single half-even rounding; sort runs deterministically by `(y0, x0, id)`.
+- **Algorithm:** walk decoded PDF content streams with bounded operator count and stack depth; turn codes into characters by `ToUnicode`, else by the font's encoding, else U+FFFD; advance by the width of each character, character and word spacing and the numbers of `TJ`, where a visible gap of 0.15 em (in a narrow font three quarters of its space) is a space, and one of a whole em or a step back by half an em begins a new run; transform glyph origin and advance vectors by CTM × text matrix into top-left 0.01 mm integers with single half-even rounding; sort runs deterministically by `(y0, x0, id)`.
 - **Errors:** `report.not_found`, `report.limit_exceeded { limit }`, `report.pdf_malformed { at }`.
 - **Determinism:** D0.
 - **Performance budget:** 20-page vector engineering drawing extracted in < 1 s [unverified].

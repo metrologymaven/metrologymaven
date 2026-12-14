@@ -5,19 +5,26 @@
 
 use super::model::AutoTextError;
 use super::pdf_extract::{Fix, PdfDoc, PdfVal};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The character of a code whose meaning the file does not state.
 pub(super) const UNKNOWN: char = char::REPLACEMENT_CHARACTER;
+const UNKNOWN_TEXT: &str = "\u{FFFD}";
 /// Most mappings read from one character map, and most widths from one font.
 const MAX_ENTRIES: usize = 100_000;
 /// Width of a character that nothing states, in 1/1000 em.
 const USUAL_WIDTH: i64 = 600;
+/// A gap between two characters from which on it separates them, in 1/1000 em. The narrowest space that
+/// TeX sets is 222 wide and that of Calibri 226; kerning moves characters apart by much less.
+const SPACE_GAP: i64 = 150;
+/// Most UTF-16 units that one code stands for (ISO 32000-1, 9.10.3: 512 bytes).
+const MAX_UNITS: usize = 256;
 
 /// One shown character.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Glyph {
-    pub text: String,
+pub(super) struct Glyph<'a> {
+    pub text: Cow<'a, str>,
     /// Advance in em, without character and word spacing.
     pub width: Fix,
     /// The one-byte code 32, to which word spacing applies.
@@ -40,32 +47,82 @@ pub(super) struct PdfFont {
     to_unicode: CharMap,
     /// Text of the codes of a simple font by its encoding.
     encoding: BTreeMap<u32, String>,
+    /// The codes whose glyph the file names one by one.
+    named: BTreeSet<u32>,
     /// Character of each code of a composite font; `None` where they are equal.
     cids: Option<CharMap>,
     widths: RangeMap<Fix>,
     usual_width: Fix,
+    /// Its letters and digits stand for pictures.
+    pictures: bool,
+    /// The gap from which on two characters are apart, in em.
+    pub(super) space_gap: Fix,
+    /// Its glyphs go down from the baseline in text space (a Type 3 font with a turned matrix).
+    pub(super) upside_down: bool,
+    /// It has a map to Unicode that cannot be read.
+    pub(super) damaged: bool,
 }
 
 impl PdfFont {
-    pub(super) fn read(doc: &PdfDoc<'_>, font: &PdfVal, glyphs: &GlyphTable) -> Result<PdfFont, AutoTextError> {
-        let to_unicode = match doc.member(font, "ToUnicode")? {
-            PdfVal::Null => CharMap::default(),
-            _ => doc.member_stream(font, "ToUnicode")?.map(|b| CharMap::read(&b)).unwrap_or_default(),
-        };
-        if doc.member(font, "Subtype")?.as_name() == Some("Type0") {
-            Self::composite(doc, font, to_unicode)
-        } else {
-            Self::simple(doc, font, to_unicode, glyphs)
+    /// A font of which nothing is known.
+    pub(super) fn unknown() -> PdfFont {
+        PdfFont {
+            codes: Codes::One,
+            to_unicode: CharMap::default(),
+            encoding: BTreeMap::new(),
+            named: BTreeSet::new(),
+            cids: None,
+            widths: RangeMap::default(),
+            usual_width: Fix::per_mille(USUAL_WIDTH),
+            pictures: false,
+            space_gap: Fix::per_mille(SPACE_GAP),
+            upside_down: false,
+            damaged: false,
         }
     }
 
-    fn composite(doc: &PdfDoc<'_>, font: &PdfVal, to_unicode: CharMap) -> Result<PdfFont, AutoTextError> {
+    pub(super) fn read(doc: &PdfDoc<'_>, font: &PdfVal, glyphs: &GlyphTable) -> Result<PdfFont, AutoTextError> {
+        if font.as_dict().is_none() {
+            return Ok(Self::unknown());
+        }
+        let map = match doc.member(font, "ToUnicode")? {
+            PdfVal::Null => Some(CharMap::default()),
+            _ => doc.member_stream(font, "ToUnicode")?.map(|b| CharMap::read(&b, glyphs)),
+        };
+        let damaged = map.is_none();
+        let to_unicode = map.unwrap_or_default();
+        let mut read = if doc.member(font, "Subtype")?.as_name() == Some("Type0") {
+            Self::composite(doc, font, to_unicode, glyphs)?
+        } else {
+            Self::simple(doc, font, to_unicode, glyphs)?
+        };
+        read.damaged = damaged;
+        let base_font = doc.member(font, "BaseFont")?;
+        read.pictures = shows_pictures(base_font.as_name().unwrap_or_default());
+        // In a narrow font the spaces are narrow too.
+        let encoded = || read.encoding.iter().find(|(_, text)| *text == " ").map(|(&code, _)| code);
+        let space = read.to_unicode.code_of(' ').or_else(encoded);
+        let gap = space.map(|c| read.width(c).mul(Fix::per_mille(750)));
+        if let Some(gap) = gap.filter(|&gap| gap > Fix::ZERO && gap < read.space_gap) {
+            read.space_gap = gap;
+        }
+        let maps = read.to_unicode.size + read.cids.as_ref().map_or(0, |m| m.size);
+        doc.charge_font(maps + read.encoding.len() + read.widths.0.len())?;
+        Ok(read)
+    }
+
+    fn composite(
+        doc: &PdfDoc<'_>,
+        font: &PdfVal,
+        to_unicode: CharMap,
+        glyphs: &GlyphTable,
+    ) -> Result<PdfFont, AutoTextError> {
         let descendants = doc.member(font, "DescendantFonts")?;
         let first = descendants.as_arr().and_then(<[PdfVal]>::first).cloned().unwrap_or(PdfVal::Null);
         let cid_font = doc.resolve_val(&first, 0)?;
         let (codes, cids) = match doc.member_stream(font, "Encoding")? {
             Some(map) => {
-                let map = CharMap::read(&map);
+                let map = CharMap::read(&map, glyphs);
                 (Codes::Ranges(map.spaces.clone()), Some(map))
             }
             None => (Codes::Two, None),
@@ -80,7 +137,7 @@ impl PdfFont {
             let Some(first) = code(first) else { break };
             match doc.resolve_val(second, 0)? {
                 PdfVal::Arr(list) => {
-                    for (cid, w) in (first..).zip(&list) {
+                    for (cid, w) in (first..=u32::MAX).zip(&list) {
                         widths.add(cid, cid, per_mille(w));
                     }
                 }
@@ -94,7 +151,7 @@ impl PdfFont {
             PdfVal::Null => Fix::ONE,
             w => per_mille(&w),
         };
-        Ok(PdfFont { codes, to_unicode, encoding: BTreeMap::new(), cids, widths, usual_width })
+        Ok(PdfFont { codes, to_unicode, cids, widths, usual_width, ..Self::unknown() })
     }
 
     fn simple(
@@ -108,33 +165,51 @@ impl PdfFont {
         let family = Family::of(base_font.as_name().unwrap_or_default());
         let mut encoding = BTreeMap::new();
 
-        // The encoding that a font has when the file does not state one.
-        let own = |encoding: &mut BTreeMap<u32, String>| -> Result<(), AutoTextError> {
-            let symbolic = doc.member(&descriptor, "Flags")?.as_int().is_some_and(|f| f & 4 != 0);
-            if let Some(program) = doc.member_stream(&descriptor, "FontFile")? {
-                read_type1_encoding(&program, glyphs, encoding);
-            } else if family == Family::Symbol {
-                glyphs.fill(Encoding::Symbol, encoding);
-            } else if family != Family::Dingbats && !symbolic {
-                glyphs.fill(Encoding::Standard, encoding);
-            }
-            Ok(())
-        };
+        let subtype = doc.member(font, "Subtype")?;
+        let symbolic = doc.member(&descriptor, "Flags")?.as_int().is_some_and(|f| f & 4 != 0);
+        let holds = |key: &str| descriptor.as_dict().is_some_and(|d| d.contains_key(key));
         let stated = doc.member(font, "Encoding")?;
         let base = doc.member(&stated, "BaseEncoding")?;
-        match stated.as_name().or(base.as_name()).and_then(Encoding::named) {
-            Some(named) => glyphs.fill(named, &mut encoding),
-            None => own(&mut encoding)?,
+        if let Some(name) = stated.as_name().or(base.as_name()) {
+            // An encoding with a name that is not known says nothing.
+            if let Some(named) = Encoding::named(name) {
+                glyphs.fill(named, &mut encoding);
+            }
+            if family == Family::Symbol {
+                // Viewers do not agree on whether this font can have another encoding.
+                let mut own = BTreeMap::new();
+                glyphs.fill(Encoding::Symbol, &mut own);
+                encoding.retain(|code, text| own.get(code) == Some(text));
+            }
+        } else if holds("FontFile") {
+            if let Some(program) = doc.member_stream(&descriptor, "FontFile")? {
+                read_type1_encoding(&program, glyphs, &mut encoding);
+            }
+        } else if subtype.as_name() == Some("TrueType") && stated.as_dict().is_some() && !symbolic {
+            glyphs.fill(Encoding::Standard, &mut encoding);
+        } else if holds("FontFile2") || holds("FontFile3") || subtype.as_name() == Some("Type3") {
+            // The encoding is in the font program, which is not read: a code may mean anything.
+        } else if family == Family::Symbol {
+            glyphs.fill(Encoding::Symbol, &mut encoding);
+        } else if family != Family::Dingbats && !symbolic {
+            glyphs.fill(Encoding::Standard, &mut encoding);
         }
         let differences = doc.member(&stated, "Differences")?;
+        let mut named = BTreeSet::new();
         let mut at = 0u32;
         for item in differences.as_arr().unwrap_or_default() {
             match item {
                 PdfVal::Name(name) => {
                     match glyphs.text(name) {
-                        Some(text) => encoding.insert(at, text),
-                        None => encoding.remove(&at),
-                    };
+                        Some(text) => {
+                            encoding.insert(at, text);
+                            named.insert(at);
+                        }
+                        None => {
+                            encoding.remove(&at);
+                            named.remove(&at);
+                        }
+                    }
                     at = at.saturating_add(1);
                 }
                 other => at = code(other).unwrap_or(at),
@@ -152,7 +227,7 @@ impl PdfFont {
         let listed = doc.member(font, "Widths")?;
         if let Some(list) = listed.as_arr() {
             let first = code(&doc.member(font, "FirstChar")?).unwrap_or(0);
-            for (at, w) in (first..).zip(list) {
+            for (at, w) in (first..=u32::MAX).zip(list) {
                 widths.add(at, at, in_em(&doc.resolve_val(w, 0)?));
             }
         } else {
@@ -167,27 +242,40 @@ impl PdfFont {
             PdfVal::Null => Fix::per_mille(USUAL_WIDTH),
             w => in_em(&w),
         };
-        Ok(PdfFont { codes: Codes::One, to_unicode, encoding, cids: None, widths, usual_width })
+        let down = matrix.as_arr().and_then(|m| m.get(3)).and_then(PdfVal::as_fix);
+        let upside_down = down.is_some_and(|d| d < Fix::ZERO);
+        Ok(PdfFont { to_unicode, encoding, named, widths, usual_width, upside_down, ..Self::unknown() })
     }
 
     /// The characters that `raw` shows in this font.
-    pub(super) fn glyphs(&self, raw: &[u8]) -> Vec<Glyph> {
-        let mut out = Vec::new();
+    pub(super) fn glyphs<'a>(&'a self, raw: &'a [u8]) -> impl Iterator<Item = Glyph<'a>> + 'a {
         let mut rest = raw;
-        while !rest.is_empty() {
+        std::iter::from_fn(move || {
+            if rest.is_empty() {
+                return None;
+            }
             let len = self.code_len(rest).clamp(1, rest.len());
             let (bytes, after) = rest.split_at(len);
             rest = after;
             let code = be_code(bytes);
-            let text = self.to_unicode.text(code).or_else(|| self.encoding.get(&code).cloned());
-            let cid = self.cids.as_ref().map_or(Some(code), |map| map.cid(code));
-            out.push(Glyph {
-                text: text.map_or_else(|| UNKNOWN.to_string(), without_ligatures),
-                width: cid.and_then(|c| self.widths.get(c)).map_or(self.usual_width, |(_, w)| *w),
+            let mapped = self.to_unicode.text(code);
+            let encoded = self.encoding.get(&code).map(|t| Cow::Borrowed(t.as_str()));
+            // The name of the glyph says more than a character of private use.
+            let text = match mapped {
+                Some(text) if !(text.chars().any(unseen) && self.named.contains(&code)) => Some(Cow::Owned(text)),
+                _ => encoded,
+            };
+            Some(Glyph {
+                text: text.map_or(Cow::Borrowed(UNKNOWN_TEXT), |t| readable(t, self.pictures)),
+                width: self.width(code),
                 is_space_code: len == 1 && code == 32,
-            });
-        }
-        out
+            })
+        })
+    }
+
+    fn width(&self, code: u32) -> Fix {
+        let cid = self.cids.as_ref().map_or(Some(code), |map| map.cid(code));
+        cid.and_then(|c| self.widths.get(c)).map_or(self.usual_width, |(_, w)| *w)
     }
 
     fn code_len(&self, rest: &[u8]) -> usize {
@@ -222,27 +310,46 @@ fn per_mille(v: &PdfVal) -> Fix {
     v.as_fix().unwrap_or(Fix::ZERO).mul(Fix::per_mille(1))
 }
 
-/// One character that stands for two or three letters, written as these letters.
-fn without_ligatures(text: String) -> String {
-    const LETTERS: [(char, &str); 7] = [
-        ('\u{FB00}', "ff"),
-        ('\u{FB01}', "fi"),
-        ('\u{FB02}', "fl"),
-        ('\u{FB03}', "ffi"),
-        ('\u{FB04}', "ffl"),
-        ('\u{FB05}', "st"),
-        ('\u{FB06}', "st"),
-    ];
-    if text.is_ascii() {
-        return text;
-    }
-    LETTERS.iter().fold(text, |text, (one, letters)| text.replace(*one, letters))
+/// Whether the letters and digits of a font show pictures, such as the diameter sign for `n` in the
+/// fonts of CAD programs. Their maps to Unicode often name the letter.
+fn shows_pictures(base_font: &str) -> bool {
+    let name = base_font.to_ascii_lowercase();
+    ["gdt", "dingbats", "dings"].iter().any(|part| name.contains(part))
 }
 
-/// Values of ranges of codes that do not overlap; a later range wins over an earlier one that begins
-/// at the same code.
+/// A character that nobody sees as such: a control character, or one of private use.
+fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'.. | '\u{FDD0}'..='\u{FDEF}' | '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// `text` with its ligatures as single letters, and U+FFFD for each character that nobody sees as
+/// such: control characters, those of private use, and the letters of a font of pictures.
+fn readable(text: Cow<'_, str>, pictures: bool) -> Cow<'_, str> {
+    let plain = |c: char| c == ' ' || (c.is_ascii_graphic() && !pictures);
+    if text.chars().all(plain) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{FB00}' => out.push_str("ff"),
+            '\u{FB01}' => out.push_str("fi"),
+            '\u{FB02}' => out.push_str("fl"),
+            '\u{FB03}' => out.push_str("ffi"),
+            '\u{FB04}' => out.push_str("ffl"),
+            '\u{FB05}' | '\u{FB06}' => out.push_str("st"),
+            c if unseen(c) || (pictures && c.is_ascii_graphic()) => out.push(UNKNOWN),
+            c => out.push(c),
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Values of ranges of codes; a later range wins where it overlaps an earlier one. Each is kept as its
+/// last code, the first code it was stated for, and its value.
 #[derive(Debug)]
-struct RangeMap<T>(BTreeMap<u32, (u32, T)>);
+struct RangeMap<T>(BTreeMap<u32, (u32, u32, T)>);
 
 impl<T> Default for RangeMap<T> {
     fn default() -> Self {
@@ -250,17 +357,33 @@ impl<T> Default for RangeMap<T> {
     }
 }
 
-impl<T> RangeMap<T> {
+impl<T: Clone> RangeMap<T> {
     fn add(&mut self, lo: u32, hi: u32, value: T) {
-        if self.0.len() < MAX_ENTRIES {
-            self.0.insert(lo, (hi, value));
+        if lo > hi || self.0.len() >= MAX_ENTRIES {
+            return;
         }
+        let mut rest = None;
+        // At most one earlier range begins before this one and reaches into it.
+        if let Some((_, range)) = self.0.range_mut(..lo).next_back() {
+            if range.0 >= lo {
+                rest = Some(range.clone());
+                range.0 = lo - 1;
+            }
+        }
+        while let Some((&at, _)) = self.0.range(lo..=hi).next() {
+            rest = self.0.remove(&at);
+        }
+        // Only the last of them can go on after this one.
+        if let Some(rest) = rest.filter(|r| r.0 > hi) {
+            self.0.insert(hi + 1, rest);
+        }
+        self.0.insert(lo, (hi, lo, value));
     }
 
-    /// The first code of the range around `code`, and the range's value.
+    /// The first code of the range around `code` as it was stated, and the range's value.
     fn get(&self, code: u32) -> Option<(u32, &T)> {
-        let (&lo, (hi, value)) = self.0.range(..=code).next_back()?;
-        (code <= *hi).then_some((lo, value))
+        let (_, (hi, base, value)) = self.0.range(..=code).next_back()?;
+        (code <= *hi).then_some((*base, value))
     }
 }
 
@@ -271,6 +394,8 @@ struct CharMap {
     /// UTF-16 text of the first code of a range; the last unit counts up.
     texts: RangeMap<Vec<u16>>,
     cids: RangeMap<u32>,
+    /// What it takes of the budget of the page.
+    size: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -282,7 +407,7 @@ enum MapTok<'a> {
 }
 
 impl CharMap {
-    fn read(data: &[u8]) -> CharMap {
+    fn read(data: &[u8], glyphs: &GlyphTable) -> CharMap {
         let mut map = CharMap::default();
         let mut pos = 0;
         // The operands since the last operator.
@@ -291,7 +416,7 @@ impl CharMap {
             match tok {
                 MapTok::Word(w) if w.starts_with(b"begin") => args.clear(),
                 MapTok::Word(w) if w.starts_with(b"end") => {
-                    map.add_section(&w[3..], &args);
+                    map.add_section(&w[3..], &args, glyphs);
                     args.clear();
                 }
                 tok if args.len() < MAX_ENTRIES => args.push(tok),
@@ -301,7 +426,8 @@ impl CharMap {
         map
     }
 
-    fn add_section(&mut self, kind: &[u8], args: &[MapTok<'_>]) {
+    fn add_section(&mut self, kind: &[u8], args: &[MapTok<'_>], glyphs: &GlyphTable) {
+        self.size = self.size.saturating_add(args.len());
         let mut items = args.iter();
         let hex = |t: Option<&MapTok<'_>>| match t {
             Some(MapTok::Hex(b)) if (1..=4).contains(&b.len()) => Some((b.len(), be_code(b))),
@@ -320,15 +446,23 @@ impl CharMap {
                     }
                 }
                 b"bfchar" => {
-                    let Some(MapTok::Hex(text)) = items.next() else { return };
-                    self.texts.add(lo, lo, utf16(text));
+                    let text = match items.next() {
+                        Some(MapTok::Hex(text)) => utf16(text),
+                        // The name of a glyph.
+                        Some(MapTok::Word(name)) => {
+                            let text = std::str::from_utf8(name).ok().and_then(|n| glyphs.text(n));
+                            text.unwrap_or_else(|| UNKNOWN_TEXT.to_string()).encode_utf16().collect()
+                        }
+                        _ => return,
+                    };
+                    self.texts.add(lo, lo, text);
                 }
                 b"bfrange" => {
                     let Some((_, hi)) = hex(items.next()) else { return };
                     match items.next() {
                         Some(MapTok::Hex(text)) => self.texts.add(lo, hi, utf16(text)),
                         Some(MapTok::Open) => {
-                            for at in lo.. {
+                            for at in lo..=u32::MAX {
                                 let Some(MapTok::Hex(text)) = items.next() else { break };
                                 if at <= hi {
                                     self.texts.add(at, at, utf16(text));
@@ -361,6 +495,15 @@ impl CharMap {
         (!text.contains('\0')).then_some(text)
     }
 
+    /// The first code that stands for `char`, if one does.
+    fn code_of(&self, char: char) -> Option<u32> {
+        self.texts.0.iter().find_map(|(&lo, (hi, base, units))| {
+            let &[first] = units.as_slice() else { return None };
+            let code = u32::from(char).checked_sub(u32::from(first))?.checked_add(*base)?;
+            (lo..=*hi).contains(&code).then_some(code)
+        })
+    }
+
     fn cid(&self, code: u32) -> Option<u32> {
         self.cids.get(code).and_then(|(lo, cid)| cid.checked_add(code - lo))
     }
@@ -369,6 +512,8 @@ impl CharMap {
 fn utf16(bytes: &[u8]) -> Vec<u16> {
     match bytes {
         [one] => vec![u16::from(*one)],
+        // Longer than a map may say.
+        _ if bytes.len() > 2 * MAX_UNITS => vec![0xFFFD],
         _ => bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect(),
     }
 }
