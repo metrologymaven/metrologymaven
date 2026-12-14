@@ -412,13 +412,12 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// AC-5 (digests): output-bit pin of every case: feature, residuals, contacts, flags,
 /// certificate digest, certified per-start values, and every error code.
 ///
-/// Re-recorded for `perf/fit-cylinder-2k` (previous value
-/// `sha256:f02df53983bf1fa2f8ac37623b3aadda08194282ded486742082873c685b0aad`): `mcc_cyl` seeds
-/// its multi-start search via `init::cylinder_start`, whose O(1) `Moments35` Kasa scorer and
-/// Weyl-certified `sym_eig(M2)` axis initializer shift start frames by a few ULPs; all 13
-/// planted-envelope, two-axis, fixed-direction, and global-optimality tests remain unchanged
-/// and pass.
-const OUTPUT_PIN: &str = "sha256:3fc61df5f48cf5b9a792562cbaf8da6cf7172d891ee5009237df28147c7923a0";
+/// Last re-recorded when the least-squares fit got its search over 52 directions (previous value
+/// `sha256:3fc61df5f48cf5b9a792562cbaf8da6cf7172d891ee5009237df28147c7923a0`). One case of 18
+/// changed: `twoaxes`, a slab that is no cylinder. The least-squares fit was refused as
+/// `implausible_fit`; it now ends at a better, flagged cylinder, and the circumscribed fit from
+/// there is refused as `solver` because no start certifies.
+const OUTPUT_PIN: &str = "sha256:e0e3aede3dcedc849850d352077de1167740912517ee2de897d8d76d85827ca8";
 
 #[test]
 fn ac5_output_bits_pinned() {
