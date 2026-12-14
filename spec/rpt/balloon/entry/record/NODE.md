@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: 0
 satisfies: [REQ-RPT.BALLOON.ENTRY-001, REQ-RPT.BALLOON.ENTRY-002, REQ-RPT.BALLOON.ENTRY-003, REQ-RPT.BALLOON.ENTRY-004, REQ-RPT.BALLOON.ENTRY-005, REQ-RPT.BALLOON.ENTRY-006, REQ-RPT.BALLOON.ENTRY-007, REQ-RPT.BALLOON.ENTRY-008]
 covers: []
 depends_on: [RPT.BALLOON.GAUGE, GDT.CHAR.RECORD, CORE.BUS.UNIT, CORE.BUS.PRIN, CORE.BUS.PIPE]
@@ -17,7 +19,7 @@ determinism: D0
 cli: [fid report enter-reading, fid report void-reading, fid report list-reading]
 mcp: [report_enter_reading, report_void_reading, report_list_reading]
 journal: [report.enter_reading@1, report.void_reading@1, report.list_reading@1]
-updated: 2026-11-17
+updated: 2026-12-14
 ---
 
 # RPT.BALLOON.ENTRY.RECORD: Single manual reading entry, voiding and listing
@@ -33,7 +35,7 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 - Bounded parsing of the typed value through `CORE.BUS.UNIT` (decimal literal plus unit), unit compatibility with the characteristic's quantity
 - Gauge checks through `RPT.BALLOON.GAUGE`: gauge required, retired gauge refused, overdue flag, decimals versus resolution warning, uncertainty class
 - ResultRecord assembly through the `GDT.CHAR.RECORD` builder with basis `DIRECT_READING`; the decision comes from UNC through that builder
-- `ManualReading` record type (reading ID, characteristic, run, value literal, gauge, flags, operator, entry time, void state)
+- `ManualReading` record type (reading ID, characteristic, run, value as typed, gauge, flags, operator, entry time, note) and its void state
 
 **Out** (and which node owns it instead):
 - Entering one value per part across a multi-part run (`RPT.BALLOON.ENTRY.SERIES`)
@@ -48,15 +50,16 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 - **REQ-RPT.BALLOON.ENTRY.RECORD-003** If the cited gauge is retired or unknown, then the command shall fail with error `report.gauge_retired` or `report.gauge_unknown` and journal nothing.
 - **REQ-RPT.BALLOON.ENTRY.RECORD-004** If the gauge's calibration was overdue on the entry date, then the system shall record the reading with flag `gauge_calibration_overdue` and return warning `report.gauge_calibration_overdue`.
 - **REQ-RPT.BALLOON.ENTRY.RECORD-005** If the typed value has more decimal places than the gauge's resolution supports in the typed unit, then the system shall return warning `report.reading_exceeds_resolution`, add flag `exceeds_resolution`, and keep the value as typed.
-- **REQ-RPT.BALLOON.ENTRY.RECORD-006** The record shall carry the uncertainty class reported by `RPT.BALLOON.GAUGE` for the cited gauge, which is UEC-0 unless the gauge links an accepted instrument model.
+- **REQ-RPT.BALLOON.ENTRY.RECORD-006** The record shall carry the uncertainty class reported by `RPT.BALLOON.GAUGE` for the cited gauge, which is UEC-0 unless the gauge links an accepted instrument model; if UNC gives no statement of that class, then the command shall fail with error `report.uncertainty_mismatch`.
 - **REQ-RPT.BALLOON.ENTRY.RECORD-007** If the typed value is longer than 64 bytes, is not a decimal literal, or carries a unit not compatible with the characteristic's quantity, then the command shall fail with error `report.reading_invalid` and journal nothing.
 - **REQ-RPT.BALLOON.ENTRY.RECORD-008** `report.enter_reading@1` and `report.void_reading@1` shall be declared `human_only: true`, so that the bus refuses agent and script principals with its policy error and MCP projects them as request-only.
 - **REQ-RPT.BALLOON.ENTRY.RECORD-009** When a human voids a reading with a reason of 1 to 500 bytes, the system shall journal the void, keep the original event, and mark the reading `voided` so that reports and data sets exclude it.
 - **REQ-RPT.BALLOON.ENTRY.RECORD-010** `report.list_reading@1` shall be R0 and return the readings of a run, or of a characteristic across runs, ordered by characteristic, run and entry journal position, including voided readings with their reasons.
+- **REQ-RPT.BALLOON.ENTRY.RECORD-011** If the characteristic already has a result in the run, then the command shall fail with error `report.reading_exists` and journal nothing.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/rpt/balloon/entry_run` (characteristic C1 diameter 12.000 mm +0.018/0 ASME with a bound rule, run R1, gauge G-02 resolution 0.001 mm due 2026-06-30) and a CLI session upgraded to human, when `fid report enter-reading --char C1 --run R1 --value "12.009 mm" --gauge G-02 --json` runs on 2026-05-01, then one event is journaled whose ResultRecord has basis `DIRECT_READING`, literal `12.009 mm`, gauge G-02, UEC-0 and the outcome UNC returns.
+- **AC-1** Given fixture `fixtures/rpt/balloon/entry_run` (characteristic C1 diameter 12.000 mm +0.018/0 ASME with a bound rule, run R1, gauge G-02 resolution 0.001 mm due 2026-06-30 with an accepted model) and a CLI session upgraded to human, when `fid report enter-reading --char C1 --run R1 --value "12.009 mm" --gauge G-02 --json` runs on 2026-05-01, then one event is journaled whose ResultRecord has basis `DIRECT_READING`, literal `12.009 mm`, gauge G-02, its class UEC-1 and the outcome UNC returns; with gauge G-01, which has no model, then UEC-0.
 - **AC-2** (error path) When the same command runs without `--gauge`, then it fails with `report.reading_without_gauge` and the journal length is unchanged; with `--value "12.0O9 mm"`, it fails with `report.reading_invalid`; with `--value "12.009 s"`, it fails with `report.reading_invalid`.
 - **AC-3** Given the entry date 2026-07-01, then the reading is recorded with flag `gauge_calibration_overdue` and the warning is returned.
 - **AC-4** Given `--value "12.0091 mm"` with G-02, then warning `report.reading_exceeds_resolution` is returned and the literal is stored as `12.0091 mm`.
@@ -67,19 +70,22 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 ## Design
 
 - **Registry commands:**
-  - `report.enter_reading@1(char: CharId, run: RunId, value: Untrusted<Text>, gauge: Option<GaugeId>, note: Option<Untrusted<Text>>) -> { reading: ManualReading, warnings: Vec<Warning> }`: W2, `human_only: true`, `--json`, `--dry-run`.
-  - `report.void_reading@1(reading: ReadingId, reason: Untrusted<Text>) -> ManualReading`: W2, `human_only: true`.
-  - `report.list_reading@1(run: Option<RunId>, char: Option<CharId>) -> Vec<ManualReading>`: R0.
-- **Data structures:** `ManualReading { id: ReadingId (UUIDv7), char, run, literal: AuthoredQuantity, gauge: GaugeId, flags: BTreeSet<ReadingFlag>, operator: PrincipalId, entered_at: Timestamp, result: ResultRecordRef, void: Option<VoidInfo { reason, by, at }> }`; `ReadingFlag = GaugeCalibrationOverdue | ExceedsResolution`.
-- **Algorithm (enter):** bus authorises (`human_only`) → length and literal check, then `CORE.BUS.UNIT` parse and unit-quantity check → gauge check (`RPT.BALLOON.GAUGE`) on the UTC date of the entry time → build the ResultRecord with the `GDT.CHAR.RECORD` builder (basis `DIRECT_READING`, UEC from the gauge check, decision from UNC through the builder) → commit one event.
-- **Errors:** `report.reading_without_gauge`, `report.gauge_unknown`, `report.gauge_retired`, `report.reading_invalid { reason }`, `report.not_found`, `report.already_voided`, `report.text_invalid`; bus `policy` refusal for non-human principals.
+  - `report.enter_reading@1(char: CharId, run: RunId, value: Untrusted<Text>, gauge: Option<GaugeId>, note: Option<Untrusted<Text>>) -> { reading: ManualReading, warnings: Vec<Warning>, dry_run }`: W2, `human_only: true`, `--json`, `--dry-run`.
+  - `report.void_reading@1(reading: ReadingId, reason: Untrusted<Text>) -> { reading: ManualReading, dry_run }`: W2, `human_only: true`.
+  - `report.list_reading@1(run: Option<RunId>, char: Option<CharId>) -> { readings: Vec<ManualReading> }`: R0; at least one of the two.
+- **Data structures:** `ManualReading { id: ReadingId (UUIDv7), characteristic, run, value: Untrusted<Text> (as typed), gauge: GaugeId, flags: BTreeSet<ReadingFlag>, operator: PrincipalIdentity, entered_at: Utc, note }`; `Reading { reading: ManualReading, record: ResultRecord, void: Option<VoidInfo { reason, by, at }> }`; `ReadingFlag = GaugeCalibrationOverdue | ExceedsResolution`. A listed reading shows of its result the basis, digest, decision, class and interpretation.
+- **Result record:** the `DIRECT_READING` form of `GDT.CHAR.RECORD` (its REQ-008): no DMT row. The SI value is the one rounding of `CORE.BUS.UNIT` (a zero has no sign), which is also the record's algorithm; the input digest is that of the canonical `ManualReading`; the measurand is `reading(<kind>)`. A geometric deviation is a length. A characteristic that is neither a length nor an angle is `report.char_type_unsupported`. The record goes into the same result store as every other result.
+- **Typed value:** digits with an optional sign and point, then spaces or none, then one unit symbol. Nothing is cut off or corrected: `12.0O9 mm`, `12,009 mm` and `1.2e1 mm` are refused.
+- **Event:** `{ kind, reading, record }`; `record` is the result record without `journal_entry`, which is the hash of the entry that holds the event. Entering is therefore two steps, plan and commit, as for the evaluations of GDT.
+- **Algorithm (enter):** bus authorises (`human_only`) → length and literal check, then `CORE.BUS.UNIT` parse and unit-quantity check → gauge check (`RPT.BALLOON.GAUGE`) on the UTC date of the entry time → build the ResultRecord with the `GDT.CHAR.RECORD` builder (basis `DIRECT_READING`, UEC from the gauge check, decision from UNC through the builder) → commit one event. Void: the record is voided in the result store (`GDT.CHAR.RECORD` REQ-009), so the characteristic can be read again; the reading stays in the list.
+- **Errors:** `report.reading_without_gauge`, `report.gauge_unknown`, `report.gauge_retired`, `report.reading_invalid { reason }`, `report.reading_exists`, `report.char_type_unsupported`, `report.uncertainty_mismatch`, `report.not_found`, `report.already_voided`, `report.text_invalid`, the codes of the gauge check and those of the governing spec; bus `policy` refusal for non-human principals, and `report.human_required` from the handler itself.
 - **Determinism:** D0; the entry time and IDs are journaled values read back on replay.
 - **Performance budget:** under 5 ms per entry excluding journal I/O [unverified until measured].
 - **Crate:** `fid-report` (module `balloon::entry`).
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/entry_run`: synthetic plan with characteristics C1–C3, run R1, a bound decision rule and the gauge register from `fixtures/rpt/balloon/gauge_register`; built by a test builder, CC-BY-4.0.
+- `fixtures/rpt/balloon/entry_run`: 51 calls with the event or the error each must give, from an independent Python reference; the characteristics of `fixtures/rpt/balloon/char` and the gauges of `fixtures/rpt/balloon/gauge_register`; CC-BY-4.0.
 
 ## Build prompt
 
@@ -94,6 +100,10 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 ## Open questions
 
 - **Cross-domain:** `GDT.CHAR.RECORD` requires a DMT row ID and operator-chain digest on every record (REQ-GDT.CHAR.RECORD-001) and rejects a second record per run and characteristic (REQ-GDT.CHAR.RECORD-006). Direct readings have no DMT row, and re-entry after a void needs the voided record exempted; GDT should define the `DIRECT_READING` variant of both rules.
+- What UNC says reaches the handler through the trait `ReadingUnc` (statement, rule, decision) and the gauges through `GaugeRegister`; nothing implements either yet, so the commands have no handler in `fid-compose`.
+- No list of runs exists yet: any well-formed run ID is accepted. Whether the operator may measure in that run is not checked.
+- A reading with the wrong sign for its kind, such as a negative diameter, is not refused.
+- Replay reads the gauges, the characteristics and the status register as they were at the time of the events; a journal that changes them in between needs them in step.
 - Voiding is made `human_only` here as well as entry, because it removes an operator's observation from reports; confirm with maintainers.
 
 ## Children
