@@ -2486,6 +2486,7 @@ dependencies = [
 name = "fid-report-pdf"
 version = "0.0.1"
 dependencies = [
+ "fid-canon",
  "fid-num",
  "fid-types",
  "sha2 0.10.9",

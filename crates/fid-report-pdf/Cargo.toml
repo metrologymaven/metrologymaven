@@ -1,6 +1,6 @@
 [package]
 name = "fid-report-pdf"
-description = "Metrology Maven PDF report renderer: bundled fonts, shaping, subsetting and PDF text objects (spec node RPT.OUTPUT.PDF.TEXT)"
+description = "Metrology Maven PDF report renderer: bundled fonts, shaping, subsetting, PDF text objects and page layout (spec nodes RPT.OUTPUT.PDF.TEXT and .LAYOUT)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+# The resolved report as a JSON value, and canonical bytes of the display list. No floats.
+fid-canon = { path = "../fid-canon" }
 # Shared `sha256:` digest type (font manifest digests).
 fid-types = { path = "../fid-types" }
 # The kernel formatter (KRN.NUM.FMT.LEN): measured values are shaped from its output verbatim.

@@ -66,7 +66,7 @@ Seeded synthetic strips with planted per-element extremes (CC0); TraCIM data onl
 The cut, the evaluation of each element and the result are built. Open before this node counts as built:
 
 - 1 M points in 100 elements take 1.1 s (measured on a desktop, 2026-12-13), not 300 ms. The minimum-zone lines take most of it, but the cut alone takes 0.2 s. Bands so wide that each of 256 elements holds every point multiply that: 100,000 points took 32 s (review of #785).
-- Nothing calls it yet: the command is `GDT.FORM.STRAIGHT.CMD`.
+- The command that calls it, `GDT.FORM.STRAIGHT.CMD`, is not in a registry list yet.
 - No filter is carried out; a chain that names one is refused.
 - The steps carried out are the whole feature, this cut, a free minimum-zone or least-squares line, and peak to valley, under the synthetic table's IDs and the IDs of our own fits. A real table needs its IDs added to that list.
 - The TraCIM data (REQ-005) has not been run.
