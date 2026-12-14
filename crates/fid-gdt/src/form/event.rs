@@ -1,5 +1,5 @@
-//! The journal event of a form check and its exact replay (`AC-5` of flatness, `AC-4` of
-//! roundness).
+//! The journal event of a form check and its exact replay (`AC-5` of flatness, `AC-4` of the
+//! others).
 //!
 //! Replay reads the request out of a recorded event, evaluates it again against the pinned
 //! register, and compares the bytes of the rebuilt event with the recorded ones. Anything else
