@@ -312,7 +312,8 @@ pub(super) fn content_end(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<ContentEn
             "m" | "l" | "c" | "v" | "y" | "h" | "re" => path = true,
             "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => path = false,
             "FidEnd" => whole = pos == content.len(),
-            "Tj" | "TJ" | "'" | "\"" | "sh" | "Do" | "BI" | "EI" | "Td" | "Tm" | "T*" | "MP" | "DP" | "BX" | "EX" => {}
+            // `"` is not among them: it sets the spacing of words and letters.
+            "Tj" | "TJ" | "'" | "sh" | "Do" | "BI" | "EI" | "Td" | "Tm" | "T*" | "MP" | "DP" | "BX" | "EX" => {}
             _ => changed |= level == 0,
         }
         let paints = matches!(
@@ -1593,6 +1594,11 @@ impl<'a> PdfDoc<'a> {
         let (catalog, _) = self.resolve_obj(root, 0)?;
         let pages = catalog.as_dict().and_then(|c| c.get("Pages")).and_then(PdfVal::as_ref);
         pages.ok_or_else(|| missing("missing /Pages in /Catalog"))
+    }
+
+    /// Whether the file has an object with this number.
+    pub(super) fn has_object(&self, num: u32) -> bool {
+        self.xref.contains_key(&num)
     }
 
     /// The first number above those of all objects. `Size` can say that there are free ones above them; it is

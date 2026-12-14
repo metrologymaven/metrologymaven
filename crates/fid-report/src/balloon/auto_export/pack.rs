@@ -187,6 +187,7 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
         cut.extend(&content.cut);
         contents.push((s.index, content));
     }
+    // A balloon on a sheet that is not of this revision. The register does not let that happen.
     if drawn != balloons.len() {
         return Err(PackError::NotFound("sheet"));
     }

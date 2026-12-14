@@ -189,6 +189,8 @@ fn contents_that_are_refused() {
         // A reader that takes no notice of the `Q` shows this at half the size.
         ".5 0 0 .5 100 50 cm Q BT /N 12 Tf 30 60 Td (LOW) Tj ET",
         "q Q 0 0 9 9 re W n Q 0 0 99 99 re f",
+        // This operator sets the spacing too.
+        "BT 9 9 (a b) \" ET Q BT (a b) Tj ET",
         "1 0 0 rg Q 0 0 99 99 re f",
     ] {
         assert!(draw(&page_file(own, "", content), &[mark(0, 700, 1500, "1")]).is_err(), "{content}");
@@ -283,10 +285,15 @@ fn a_page_with_many_names() {
 /// `null` is the same as no entry, so the one of the parent counts.
 #[test]
 fn entries_without_a_value() {
-    let page = "/MediaBox [0 0 400 300] /Contents 4 0 R /Resources null";
-    let pdf = page_file(page, "/Resources 6 0 R", "");
-    let out = over(&pdf, &[mark(0, 700, 1500, "1")]);
-    assert!(String::from_utf8_lossy(&out[pdf.len()..]).contains("/Font << /N 7 0 R >>"));
+    // So is a reference to an object that is not there.
+    for none in ["null", "77 0 R"] {
+        let page = format!("/MediaBox [0 0 400 300] /Contents 4 0 R /Resources {none}");
+        let pdf = page_file(&page, "/Resources 6 0 R", "");
+        let out = over(&pdf, &[mark(0, 700, 1500, "1")]);
+        assert!(String::from_utf8_lossy(&out[pdf.len()..]).contains("/Font << /N 7 0 R >>"), "{none}");
+        let page = format!("/MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /XObject {none} >>");
+        check(&page_file(&page, "", ""), 0, 700, 1500, &page);
+    }
 }
 
 /// Readers do not take object numbers above 8 388 607, whatever the file says is free.

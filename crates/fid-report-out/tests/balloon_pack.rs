@@ -793,6 +793,15 @@ fn signs_and_remarks_of_a_frame() {
     }
 }
 
+/// An empty list or object of an extension is named, because it can mean something there.
+#[test]
+fn empty_parts_of_an_extension_are_named() {
+    let json = r#"{"definition":{},"id":"c-1","kind":{"extension":{"kind":"point","owner":"scan.cmp","payload":{"a":[],"b":{},"c":1.5},"schema_version":"1.0.0"}}}"#;
+    let asked = Requirement::of(&Characteristic::from_value(&parse(json.as_bytes()).unwrap()).unwrap());
+    let payload: Vec<&str> = asked.more.iter().filter_map(|m| m.split_once("payload.")).map(|(_, m)| m).collect();
+    assert_eq!(payload, ["a", "b", "c: 1.5"], "{:?}", asked.more);
+}
+
 /// A balloon whose label is at the edge of the sheet is drawn and named in the result.
 #[test]
 fn balloons_over_the_edge_are_named() {

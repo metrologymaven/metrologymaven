@@ -199,6 +199,7 @@ fn list(v: &CValue, at: &str, out: &mut Vec<String>) {
     }
     match v {
         CValue::Obj(m) if m.is_empty() => out.push(at.to_string()),
+        CValue::Arr(items) if items.is_empty() => out.push(at.to_string()),
         CValue::Obj(m) => m.iter().for_each(|(key, v)| list(v, &below(key), out)),
         CValue::Arr(items) => (1usize..).zip(items).for_each(|(i, v)| match v {
             // Nothing is left of this one, and it says nothing.

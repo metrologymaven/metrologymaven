@@ -173,11 +173,13 @@ fn parse_value(raw: &[u8]) -> Result<PdfVal, AutoTextError> {
     parse_pdf_val(raw, &mut 0, 0)
 }
 
-/// The text of a value, or of the object that it refers to.
+/// The text of a value, or of the object that it refers to. An object that the file does not have is `null`
+/// (ISO 32000-1, 7.3.10).
 fn follow(doc: &PdfDoc<'_>, raw: &[u8]) -> Result<Vec<u8>, AutoTextError> {
     let mut raw = raw.to_vec();
     for _ in 0..MAX_PARENTS {
         match parse_value(&raw)? {
+            PdfVal::Ref(num, _) if !doc.has_object(num) => return Ok(b"null".to_vec()),
             PdfVal::Ref(num, _) => raw = doc.raw_object(num)?,
             _ => return Ok(raw),
         }
