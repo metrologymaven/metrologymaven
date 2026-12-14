@@ -895,7 +895,7 @@
      "operator": "human:inspector-7",
      "run": "r3",
      "value": {
-      "text": "-0.03 mm",
+      "text": "-.03 mm",
       "untrusted": true
      }
     },
@@ -913,7 +913,7 @@
      "dmt_row": null,
      "evaluation_basis": "DIRECT_READING",
      "input_digests": [
-      "sha256:661672b69a6405a392a0ee32f5ddd6cd332bc3fd66dedfbf9547493a28cb3e36"
+      "sha256:011bc2acc6f4e14b997b2420323338e8405be1da072596ace99e0d8ac01d61a8"
      ],
      "interpretation": "provisional",
      "interpretation_register": "none",
@@ -965,7 +965,7 @@
     "char": "019b15f5-f800-712d-a886-22470baefffa",
     "gauge": "G-04",
     "run": "r3",
-    "value": "-0.03 mm"
+    "value": "-.03 mm"
    }
   },
   {

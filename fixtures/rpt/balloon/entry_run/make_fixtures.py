@@ -159,7 +159,7 @@ def main():
     enter("no_rule", "position_mmc", "0.12   mm", "G-01")
     enter("micrometres", "profile", "+120. um", "G-01")
     enter("negative_zero", "profile", "-0.00 mm", "G-01", run="r2")
-    enter("negative", "profile", "-0.03 mm", "G-04", run="r3")
+    enter("negative", "profile", "-.03 mm", "G-04", run="r3")
     enter("angle", "angle", "45.25 deg", "Bevel protractor 5'")
     enter("minutes", "angle", "2715 arcmin", "Bevel protractor 5'", run="r2")
 
