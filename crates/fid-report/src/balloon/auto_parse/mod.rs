@@ -26,16 +26,19 @@ pub(crate) use model::words;
 use super::auto_text::DrawingTextMap;
 use crate::doc::text::Untrusted;
 use crate::doc::ReportError;
-use grammar::{read_line, Read};
-use layout::{continuations, lines, Line};
+use grammar::{is_inch_of, loose, read_line, Loose, Read};
+use layout::{continuations, lines, neighbours, Line};
 use std::collections::BTreeSet;
 use token::{Tok, Token};
+
+/// Most frames under one dimension that take their count from it.
+const MAX_FRAMES: usize = 16;
 
 /// Reads the callouts of a sheet. `given` is the unit the caller knows the drawing to have; it wins
 /// over what a note on the sheet says.
 pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSheet, ReportError> {
     let lines = continuations(lines(map));
-    let read: Vec<(&Line<'_>, Vec<Token>, Vec<Read>)> = lines
+    let read: Vec<ReadLine<'_, '_>> = lines
         .iter()
         .map(|l| {
             let tokens = l.tokens();
@@ -44,12 +47,13 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
         })
         .collect();
 
+    let nearby = with_text_nearby(&lines, &read);
     let units = read.iter().filter(|(_, _, r)| r.is_empty()).flat_map(|(_, t, _)| stated_units(t));
     let units: BTreeSet<Unit> = units.collect();
     let stated = if units.len() == 1 { units.first().copied() } else { None };
 
     let mut out = ParsedSheet { callouts: Vec::new(), notes: Vec::new(), stated_unit: stated };
-    for (line, tokens, reads) in &read {
+    for (i, (line, tokens, reads)) in read.iter().enumerate() {
         let raw_text = Untrusted::text(&line.text())?;
         let run_ids: Vec<u32> = line.runs.iter().map(|r| r.id).collect();
         if reads.is_empty() {
@@ -59,15 +63,20 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
         for r in reads {
             let mut reasons = r.reasons.clone();
             reasons.extend(line.stacked);
-            let mut count = r.count;
+            reasons.extend(nearby.contains(&i).then_some(Reason::TextNearby));
+            let mut count = r.count.map(Ok);
             if count.is_none() && matches!(r.requirement, Requirement::Frame(_)) {
-                count = line.above.and_then(|i| read.get(i)).and_then(|(_, _, a)| a.first()?.count);
-                reasons.extend(count.map(|_| Reason::CountFromAbove));
+                count = count_above(line, &read);
+                reasons.extend(match count {
+                    Some(Ok(_)) => Some(Reason::CountFromAbove),
+                    Some(Err(Unclear)) => Some(Reason::TextNearby),
+                    None => None,
+                });
             }
             let unit = unit(r, given, stated, &units, &mut reasons);
             out.callouts.push(ParsedCallout {
                 requirement: r.requirement.clone(),
-                count: count.unwrap_or(1),
+                count: count.and_then(Result::ok).unwrap_or(1),
                 unit,
                 confidence: reasons.iter().map(|r| r.confidence()).min().unwrap_or(Confidence::High),
                 reasons: reasons.into_iter().collect(),
@@ -78,6 +87,57 @@ pub fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSh
         }
     }
     Ok(out)
+}
+
+type ReadLine<'l, 'm> = (&'l Line<'m>, Vec<Token>, Vec<Read>);
+
+/// The text above a frame has no count, but something that could not be read.
+struct Unclear;
+
+/// The count of the dimension above a frame, also through the frames between them.
+fn count_above(line: &Line<'_>, read: &[ReadLine<'_, '_>]) -> Option<Result<u32, Unclear>> {
+    let mut line = line;
+    for _ in 0..MAX_FRAMES {
+        let (above, _, reads) = read.get(line.above?)?;
+        let first = reads.first()?;
+        if first.count.is_some() || !matches!(first.requirement, Requirement::Frame(_)) {
+            let unclear = reads.iter().any(|r| r.reasons.contains(&Reason::UnparsedText));
+            return first.count.map(Ok).or(unclear.then_some(Err(Unclear)));
+        }
+        line = above;
+    }
+    None
+}
+
+/// The lines with a callout next to a text that may belong to it.
+fn with_text_nearby(lines: &[Line<'_>], read: &[ReadLine<'_, '_>]) -> BTreeSet<usize> {
+    let kinds: Vec<Option<Loose>> = read.iter().map(|(_, t, r)| loose(t, r)).collect();
+    let mut out = BTreeSet::new();
+    let length = |i: usize| match &read.get(i)?.2.first()?.requirement {
+        Requirement::Dimension(d) if d.form != Form::Angle => d.nominal.as_deref().or(d.upper.as_deref()),
+        _ => None,
+    };
+    // One dimension in two units.
+    let one_length = |i: usize, j: usize| match (length(i), length(j)) {
+        (Some(a), Some(b)) => is_inch_of(a, b) || is_inch_of(b, a),
+        _ => false,
+    };
+    for near in neighbours(lines) {
+        let (i, j) = near.lines;
+        let frame = |i: usize| {
+            read.get(i).and_then(|(_, _, r)| r.first()).map(|r| matches!(r.requirement, Requirement::Frame(_)))
+        };
+        let belongs = |part: usize, whole: usize| match (kinds.get(part).copied().flatten(), frame(whole)) {
+            (None, _) | (_, None) => false,
+            (Some(Loose::Part), _) => true,
+            (Some(Loose::Number), Some(frame)) => !frame && near.touching,
+            (Some(Loose::Row), Some(frame)) => frame,
+        };
+        if belongs(i, j) || belongs(j, i) || one_length(i, j) {
+            out.extend([i, j]);
+        }
+    }
+    out
 }
 
 fn unit(
@@ -110,19 +170,34 @@ fn words(tokens: &[Token]) -> BTreeSet<String> {
     tokens.iter().filter_map(Token::word).collect()
 }
 
-/// The units that a note such as `ALL DIMENSIONS IN MILLIMETERS` gives for the sheet.
+/// The units that a note such as `ALL DIMENSIONS ARE IN MILLIMETERS` gives for the sheet. Only words
+/// that change nothing may stand between, so that `DIMENSIONS APPLY BEFORE PLATING 0.02 MM MAX` gives
+/// none. `DIMENSIONS IN [ ] ARE IN MILLIMETERS` gives both, because the others are in another unit.
 fn stated_units(tokens: &[Token]) -> Vec<Unit> {
-    let words = words(tokens);
-    let has = |any: &[&str]| any.iter().any(|w| words.contains(*w));
-    if !has(&["DIMENSION", "DIMENSIONS", "DIMS", "UNIT", "UNITS"]) {
-        return Vec::new();
-    }
+    const LINKS: [&str; 11] =
+        ["ARE", "IS", "IN", "ALL", "LINEAR", "GIVEN", "SHOWN", "EXPRESSED", "STATED", "AND", "OR"];
+    let word = |i: usize| tokens.get(i).and_then(Token::word).unwrap_or_default();
     let mut out = Vec::new();
-    if has(&["MM", "MILLIMETER", "MILLIMETERS", "MILLIMETRE", "MILLIMETRES"]) {
-        out.push(Unit::Mm);
-    }
-    if has(&["INCH", "INCHES"]) {
-        out.push(Unit::Inch);
+    for start in 0..tokens.len() {
+        if !["DIMENSION", "DIMENSIONS", "DIMS", "UNIT", "UNITS"].contains(&word(start).as_str()) {
+            continue;
+        }
+        let (mut found, mut in_brackets) = (Vec::new(), false);
+        for (i, t) in tokens.iter().enumerate().skip(start + 1) {
+            match (&t.tok, word(i).as_str()) {
+                (_, "MM" | "MILLIMETER" | "MILLIMETERS" | "MILLIMETRE" | "MILLIMETRES") => found.push(Unit::Mm),
+                (_, "INCH" | "INCHES") => found.push(Unit::Inch),
+                (Tok::Close | Tok::CloseBracket, _) if found.is_empty() => in_brackets = true,
+                (Tok::Open | Tok::Close | Tok::OpenBracket | Tok::CloseBracket, _) => {}
+                (Tok::Slash | Tok::Minus | Tok::Unknown, _) => {}
+                (_, w) if LINKS.contains(&w) => {}
+                _ => break,
+            }
+        }
+        if in_brackets && !found.is_empty() {
+            found = vec![Unit::Mm, Unit::Inch];
+        }
+        out.extend(found);
     }
     out
 }
@@ -130,8 +205,12 @@ fn stated_units(tokens: &[Token]) -> Vec<Unit> {
 fn tag(tokens: &[Token]) -> NoteTag {
     let words = words(tokens);
     // `.XX ±0.01` and `ANGLES ±0.5°`.
+    let places = tokens.iter().enumerate().any(|(i, t)| {
+        let before = i.checked_sub(1).and_then(|i| tokens.get(i));
+        t.word().is_some_and(|w| w.bytes().all(|b| b == b'X')) && before.is_none_or(|t| t.tok == Tok::Unknown)
+    });
     let with_tolerance = tokens.iter().any(|t| t.tok == Tok::PlusMinus)
-        && words.iter().any(|w| w.bytes().all(|b| b == b'X') || w.starts_with("ANG") || w.starts_with("DECIMAL"));
+        && (places || words.iter().any(|w| w.starts_with("ANG") || w.starts_with("DECIMAL")));
     if with_tolerance || words.contains("TOLERANCE") || words.contains("TOLERANCES") {
         NoteTag::GeneralTolerance
     } else if !stated_units(tokens).is_empty() {

@@ -293,6 +293,46 @@ fn extreme_input_is_handled() {
     assert_eq!((parsed.notes.len(), ids(&parsed)), (3, vec![1, 2, 3]));
 }
 
+/// Each requirement has a copy of the text, so a line gives only some of them.
+#[test]
+fn a_line_has_a_largest_number_of_requirements() {
+    let text = format!("1.0 DP{}", " 1DP".repeat(1000));
+    let map = sheet(vec![run(1, &text, SheetRect::new(0, 0, 9000, 350), 350, 0)], Vec::new());
+    let got = parse_sheet(&map, Some(Unit::Mm)).unwrap();
+    assert_eq!(got.callouts.len(), 12);
+    let (last, others) = got.callouts.split_last().unwrap();
+    assert!(last.reasons.contains(&Reason::UnparsedText));
+    assert!(others.iter().all(|c| !c.reasons.contains(&Reason::UnparsedText)));
+}
+
+/// The neighbour is found also when many other texts begin before it.
+#[test]
+fn a_neighbour_among_many_texts() {
+    let many = |n: usize| {
+        let mut runs: Vec<_> = (0..n)
+            .map(|i| run(i + 1, "x", SheetRect::new(5000 + i as i64, 5100, 5050 + i as i64, 5160), 60, 0))
+            .collect();
+        runs.push(run(n + 1, "12.00", SheetRect::new(5000, 5000, 6050, 5350), 350, 0));
+        runs.push(run(n + 2, "±0.1", SheetRect::new(6200, 5000, 7000, 5350), 350, 0));
+        parse_sheet(&sheet(runs, Vec::new()), Some(Unit::Mm)).unwrap().callouts.remove(0)
+    };
+    let dimension = |c: &ParsedCallout| matches!(&c.requirement, Requirement::Dimension(d) if d.upper.is_some());
+    assert!(dimension(&many(0)) && dimension(&many(100)));
+}
+
+/// The tokens of a text are found in one pass over it.
+#[test]
+fn a_text_of_percent_signs_takes_no_time() {
+    let runs = (1..=20).map(|i| {
+        let at = 1000 * i as i64;
+        run(i, &"%".repeat(4096), SheetRect::new(0, at, 9000, at + 350), 350, 0)
+    });
+    let start = std::time::Instant::now();
+    let got = parse_sheet(&sheet(runs.collect(), Vec::new()), Some(Unit::Mm)).unwrap();
+    assert_eq!(got.notes.len(), 20);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
 /// The largest sheet that the text extraction gives is read in a time that does not grow with the
 /// square of the runs, also when everything lies in one place or in one column.
 #[test]
