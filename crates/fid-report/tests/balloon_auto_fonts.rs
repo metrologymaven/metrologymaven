@@ -268,72 +268,116 @@ fn large_numbers_and_small_files_do_no_harm() {
     let bad = stream("/Filter /FlateDecode", &[[0x78, 0x9C, 0x07].as_slice(), &[0xFF; 20_000]].concat());
     assert_eq!(limit(&many("<< /Subtype /Type1 /ToUnicode 5 0 R >>", 20, bad)), "stream_bytes");
     // An object counts each time it is read.
-    let long = "x".repeat(1_000_000);
-    let names = format!("<< /Differences [({long})] >>").into_bytes();
-    assert_eq!(limit(&many("<< /Subtype /Type1 /Encoding 5 0 R >>", 40, names)), "object_bytes");
+    let names = format!("<< /Differences [({})] >>", "x".repeat(1_000_000)).into_bytes();
+    assert_eq!(limit(&many("<< /Subtype /Type1 /Encoding 5 0 R >>", 300, names)), "object_bytes");
+    // The codes of a simple font have one byte.
+    let names = format!("<< {PLAIN} /Encoding << /Differences [{}] >> >>", "/a ".repeat(120_000));
+    assert_eq!(texts(&one_font(&names, "(1) Tj", &[])), ["a"]);
     assert!(begin.elapsed() < Duration::from_secs(60), "{:?}", begin.elapsed());
 }
 
-/// What is used again is not read again: each of these would be over the limit for objects.
+/// What is used again is not read again: each of these would be over a limit.
 #[test]
 fn what_many_share_is_read_once() {
-    let fonts: String = (0..20_000).map(|i| format!("/F{i} 6 0 R ")).collect();
     let font = format!("<< {PLAIN} >>").into_bytes();
-    let state = format!("<< /Font [6 0 R 20] /X ({}) >>", "x".repeat(100_000)).into_bytes();
+    let state = format!("<< /Font [6 0 R 20] /X ({}) >>", "x".repeat(400_000)).into_bytes();
     let used = "/G gs ".repeat(1_000);
-    let got = extract(&page("/ExtGState << /G 5 0 R >>", &format!("BT {used} (1) Tj ET"), &[state, font.clone()]));
+    let got = extract(&page("/ExtGState << /G 5 0 R >>", &format!("BT {used} (1) Tj ET"), &[state, font]));
     assert_eq!(texts(&got.unwrap()), ["1"]);
 
-    // The resources as a whole, or only their list of fonts.
-    for (shared, resources) in
-        [(format!("<< /Font << {fonts} >> >>"), "5 0 R"), (format!("<< {fonts} >>"), "<< /Font 5 0 R >>")]
-    {
-        let mut objects = vec![shared.into_bytes(), font.clone()];
+    // A font of 50,000 entries that has no number of its own, so that only its place is known.
+    let map = format!("1 beginbfrange <00> <FFFF> [{}] endbfrange", "<0041>".repeat(50_000));
+    let map = stream("", map.as_bytes());
+    let font = format!("<< {PLAIN} /ToUnicode 6 0 R >>");
+    let fonts = format!("<< /F {font} /X ({}) >>", "x".repeat(3_000_000));
+    let states = format!("<< /G << /Font [{font} 10] >> >>");
+    for (shared, resources, set) in [
+        (format!("<< /Font {fonts} >>"), "5 0 R", "/F 10 Tf"),
+        (fonts, "<< /Font 5 0 R >>", "/F 10 Tf"),
+        (format!("<< /ExtGState {states} >>"), "5 0 R", "/G gs"),
+        (states, "<< /ExtGState 5 0 R >>", "/G gs"),
+    ] {
+        let mut objects = vec![shared.into_bytes(), map.clone()];
         let form = format!("/Subtype /Form /Resources {resources}");
-        objects.extend((0..100).map(|_| stream(&form, b"BT /F7 10 Tf (1) Tj ET")));
+        objects.extend((0..100).map(|_| stream(&form, format!("BT {set} (1) Tj ET").as_bytes())));
         let names: String = (0..100).map(|i| format!("/X{i} {} 0 R ", i + 7)).collect();
         let drawn: String = (0..100).map(|i| format!("/X{i} Do ")).collect();
-        let got = extract(&page(&format!("/XObject << {names} >>"), &drawn, &objects)).unwrap();
-        assert_eq!(texts(&got), ["1"; 100], "{resources}");
+        let got = extract(&page(&format!("/XObject << {names} >>"), &drawn, &objects));
+        assert_eq!(texts(&got.unwrap_or_else(|e| panic!("{resources} {set}: {e}"))), ["A"; 100], "{resources} {set}");
     }
+}
+
+/// A file whose objects above the fourth are in a stream, each with the number that goes before it. `table` has
+/// the numbers that the cross-reference table gives them.
+fn packed(content: &str, table: &[u8], objects: &[(u32, String)]) -> Vec<u8> {
+    let (mut head, mut body) = (String::new(), String::new());
+    for (number, object) in objects {
+        head.push_str(&format!("{number} {} ", body.len()));
+        body.push_str(object);
+        body.push(' ');
+    }
+    let plain = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font 5 0 R >> >>".to_vec(),
+        stream("", content.as_bytes()),
+    ];
+    let holder = u8::try_from(5 + table.len()).unwrap();
+    let packed = stream(&format!("/N {} /First {}", objects.len(), head.len()), format!("{head}{body}").as_bytes());
+    let mut out = b"%PDF-1.7\n".to_vec();
+    // Of each object: its number, the kind, and the offset or the stream and the place in it.
+    let mut index = String::new();
+    let mut entries = Vec::new();
+    for (number, body) in (1..).zip(&plain).chain([(holder, &packed)]) {
+        let at = u32::try_from(out.len()).unwrap().to_be_bytes();
+        index.push_str(&format!("{number} 1 "));
+        entries.extend([1, at[0], at[1], at[2], at[3], 0]);
+        out.extend(format!("{number} 0 obj\n").as_bytes());
+        out.extend(body);
+        out.extend(b"\nendobj\n");
+    }
+    for (place, number) in (0..).zip(table) {
+        index.push_str(&format!("{number} 1 "));
+        entries.extend([2, 0, 0, 0, holder, place]);
+    }
+    let at = out.len();
+    out.extend(b"200 0 obj\n");
+    out.extend(stream(&format!("/Type /XRef /Size 201 /W [1 4 1] /Index [{index}] /Root 1 0 R"), &entries));
+    out.extend(format!("\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    out
 }
 
 /// The number of an object in a stream of objects has to be the one that the table gives it.
 #[test]
 fn an_object_has_the_number_that_the_table_says() {
     let file = |number: u32| {
-        let font = format!("<< {PLAIN} >>");
-        let head = format!("9 0 {number} 5 ");
-        let objects = [
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            b"<< /Type /Page /MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>".to_vec(),
-            stream("", b"BT /F 10 Tf (12.5) Tj ET"),
-            stream(&format!("/Type /ObjStm /N 2 /First {}", head.len()), format!("{head}null {font}").as_bytes()),
-        ];
-        let mut out = b"%PDF-1.7\n".to_vec();
-        // Kind, offset or stream, index: the fifth object is the second one in object 6.
-        let mut table = vec![[0, 0, 0, 0, 0, 0]];
-        for (n, body) in [1, 2, 3, 4, 6].iter().zip(&objects) {
-            if *n == 6 {
-                table.push([2, 0, 0, 0, 6, 1]);
-            }
-            let at = u32::try_from(out.len()).unwrap().to_be_bytes();
-            table.push([1, at[0], at[1], at[2], at[3], 0]);
-            out.extend(format!("{n} 0 obj\n").as_bytes());
-            out.extend(body);
-            out.extend(b"\nendobj\n");
-        }
-        let at = out.len();
-        out.extend(b"7 0 obj\n");
-        out.extend(stream("/Type /XRef /Size 7 /W [1 4 1] /Root 1 0 R", &table.concat()));
-        out.extend(format!("\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
-        out
+        let objects =
+            [(5, "<< /F 6 0 R >>".to_string()), (number, format!("<< {PLAIN} /Encoding /WinAnsiEncoding >>"))];
+        packed("BT /F 10 Tf (12.5) Tj ET", &[5, 6], &objects)
     };
-    assert_eq!(texts(&extract(&file(5)).unwrap()), ["12.5"]);
+    assert_eq!(texts(&extract(&file(6)).unwrap()), ["12.5"]);
     let error = extract(&file(8)).unwrap_err();
     assert_eq!(error.code(), "report.pdf_malformed");
     assert!(error.to_string().contains("object 8"), "{error}");
+}
+
+/// Objects count with what they need in memory, also those in a stream of objects.
+#[test]
+fn objects_in_a_stream_count_too() {
+    let limit = |pdf: &[u8]| match extract(pdf) {
+        Err(AutoTextError::LimitExceeded { limit, .. }) => limit,
+        other => panic!("{other:?}"),
+    };
+    let fonts: String = (0..80).map(|i| format!("/F{i} {} 0 R ", i + 7)).collect();
+    let used: String = (0..80).map(|i| format!("/F{i} 1 Tf ")).collect();
+    let mut objects =
+        vec![(5, format!("<< {fonts} >>")), (6, format!("<< /Differences [({})] >>", "x".repeat(3_500_000)))];
+    objects.extend((7..87).map(|n| (n, "<< /Subtype /Type1 /Encoding 6 0 R >>".to_string())));
+    let numbers: Vec<u8> = (5..87).collect();
+    assert_eq!(limit(&packed(&format!("BT {used} ET"), &numbers, &objects)), "object_bytes");
+    // 1 MB of empty dictionaries would need a hundred times as much.
+    let many = format!("<< /X [{}] >>", "<<>>".repeat(250_000));
+    assert_eq!(limit(&packed("BT ET", &[5], &[(5, many)])), "object_bytes");
 }
 
 // ------------------------------------------------------------------ characters
@@ -693,6 +737,8 @@ fn numbers_stay_apart() {
         ("2 Tc [(1) 200 (0) (2) 200 (0)] TJ", "10 20"),
         ("3 Tc [(1) 300 (2) 300 (.) 300 (54) 300 (.) 300 (5)] TJ", "12.5 4.5"),
         ("3 Tc [(1) 300 (0) 20 (2) 20 (0) 20 (3)] TJ", "10 2 0 3"),
+        // One number that takes back more than the spacing says nothing of the others.
+        ("0.5 Tc [(1) 200 (2) -120 (3) -120 (4)] TJ", "1234"),
         // It is in units of the text, not of the font.
         ("/F 1 Tf 10 0 0 10 50 100 Tm 0.2 Tc [(10) -200 (20)] TJ", "10 20"),
         ("/F 1 Tf 10 0 0 10 50 100 Tm -0.2 Tc [(1) -250 (2)] TJ", "12"),

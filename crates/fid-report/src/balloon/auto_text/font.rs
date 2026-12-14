@@ -204,6 +204,8 @@ impl PdfFont {
         let mut at = 0u32;
         for item in differences.as_arr().unwrap_or_default() {
             match item {
+                // The codes of a simple font have one byte.
+                PdfVal::Name(_) if at > 255 => {}
                 PdfVal::Name(name) => {
                     match glyphs.text(name) {
                         Some(text) => {
