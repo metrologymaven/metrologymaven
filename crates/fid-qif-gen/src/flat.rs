@@ -585,6 +585,7 @@ impl<'a> Promoter<'a> {
             }
             Particle::Any { namespace, process, occurs, .. } => Ok(IrParticle::Any {
                 namespace: namespace.clone(),
+                target_namespace: ns.clone(),
                 process_contents: match process {
                     ProcessContents::Strict => IrProcessContents::Strict,
                     ProcessContents::Lax => IrProcessContents::Lax,
@@ -815,6 +816,18 @@ fn is_count_attr_name(name: &IrQName) -> bool {
     name.local == "n" || name.local == "count"
 }
 
+/// Whether a wildcard can occur more than once, or inside a group that can. What a count attribute
+/// counts is then not only the named children, so the rule cannot be read from the structure.
+fn has_repeated_wildcard(particles: &[IrParticle], in_repeated: bool) -> bool {
+    particles.iter().any(|p| match p {
+        IrParticle::Any { occurs, .. } => in_repeated || occurs.is_repeated(),
+        IrParticle::Element { .. } | IrParticle::ElementRef { .. } => false,
+        IrParticle::Sequence { occurs, items }
+        | IrParticle::Choice { occurs, items }
+        | IrParticle::All { occurs, items } => has_repeated_wildcard(items, in_repeated || occurs.is_repeated()),
+    })
+}
+
 fn collect_direct_element_names(items: &[IrParticle], out: &mut Vec<IrQName>) {
     for p in items {
         match p {
@@ -892,6 +905,7 @@ fn derive_count_rules(
         let Some(metas) = attr_metas.get(key) else { continue };
         let mut candidates = Vec::new();
         collect_repeated_candidates(&td.particles, &mut candidates);
+        let wildcard = has_repeated_wildcard(&td.particles, false);
 
         for am in metas {
             let explicit = annotation_count_target(am.annotation.as_deref());
@@ -923,7 +937,7 @@ fn derive_count_rules(
                         reason: format!("annotation target `{target_hint}` did not match a unique repeated child"),
                     });
                 }
-            } else if candidates.len() == 1 {
+            } else if candidates.len() == 1 && !wildcard {
                 rules.push(CountRule {
                     owner_type: td.name.clone(),
                     attribute: am.attr.name.clone(),
@@ -931,7 +945,9 @@ fn derive_count_rules(
                     source: am.source.clone(),
                 });
             } else {
-                let reason = if candidates.is_empty() {
+                let reason = if wildcard {
+                    "a repeated wildcard is among the children".to_string()
+                } else if candidates.is_empty() {
                     "no repeated child particle in complex type".to_string()
                 } else {
                     format!("ambiguous: {} repeated child particles", candidates.len())

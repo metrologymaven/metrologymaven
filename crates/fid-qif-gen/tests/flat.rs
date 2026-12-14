@@ -181,8 +181,9 @@ fn base_type_cycle_and_identity_tables_and_bounded_decoder() {
     assert!(SchemaIr::from_json(&huge).is_err());
 }
 
-#[test]
-fn wildcards_and_external_types_reach_the_ir_and_survive_json() {
+/// Flattens one file holding `body` (target namespace `urn:t`), under a manifest that
+/// lists `SigType` of the external namespace `urn:s`.
+fn flatten_text(tag: &str, body: &str) -> Result<SchemaIr, FlatError> {
     use sha2::{Digest as _, Sha256};
     let sha = |b: &[u8]| {
         Sha256::digest(b).iter().fold(String::from("sha256:"), |mut s, x| {
@@ -191,17 +192,16 @@ fn wildcards_and_external_types_reach_the_ir_and_survive_json() {
             s
         })
     };
-    let dir = std::env::temp_dir().join(format!("fid_qif_flat_any_{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fid_qif_flat_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let xsd = r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:s="urn:s" targetNamespace="urn:t">
+    let xsd = format!(
+        r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:s="urn:s" xmlns:t="urn:t" targetNamespace="urn:t">
 <xs:import namespace="urn:s" schemaLocation="http://example.org/s.xsd"/>
-<xs:complexType name="C"><xs:sequence>
-  <xs:element name="Sig" type="s:SigType"/>
-  <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
-</xs:sequence></xs:complexType>
-</xs:schema>"###;
-    fs::write(dir.join("m.xsd"), xsd).unwrap();
+{body}
+</xs:schema>"###
+    );
+    fs::write(dir.join("m.xsd"), &xsd).unwrap();
     fs::write(dir.join("L"), "L").unwrap();
     let manifest = format!(
         "manifest_version = 1\nlicence_path = \"L\"\nlicence_sha256 = \"{}\"\n[source]\nurl = \"u\"\nrev = \"r\"\n[[external]]\nnamespace = \"urn:s\"\nlocation = \"http://example.org/s.xsd\"\ntypes = [\"SigType\"]\n[[file]]\npath = \"m.xsd\"\nbytes = {}\nsha256 = \"{}\"\nrole = \"xsd\"\n",
@@ -210,8 +210,21 @@ fn wildcards_and_external_types_reach_the_ir_and_survive_json() {
         sha(xsd.as_bytes()),
     );
     fs::write(dir.join("qif-xsd.manifest.toml"), manifest).unwrap();
-    let ir = flatten_pinned(&PinnedSet::verify(&dir).unwrap()).unwrap();
+    let out = flatten_pinned(&PinnedSet::verify(&dir).unwrap());
     let _ = fs::remove_dir_all(&dir);
+    out
+}
+
+#[test]
+fn wildcards_and_external_types_reach_the_ir_and_survive_json() {
+    let ir = flatten_text(
+        "any",
+        r###"<xs:complexType name="C"><xs:sequence>
+  <xs:element name="Sig" type="s:SigType"/>
+  <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+</xs:sequence></xs:complexType>"###,
+    )
+    .unwrap();
 
     let sig = IrQName::new(Some("urn:s".to_string()), "SigType");
     assert_eq!(ir.external_types, std::slice::from_ref(&sig));
@@ -220,12 +233,43 @@ fn wildcards_and_external_types_reach_the_ir_and_survive_json() {
     assert!(matches!(&items[0], IrParticle::Element { ty, .. } if *ty == sig));
     let want = IrParticle::Any {
         namespace: "##other".to_string(),
+        target_namespace: Some("urn:t".to_string()),
         process_contents: IrProcessContents::Lax,
         occurs: IrOccurs { min: 0, max: IrMaxOccurs::Unbounded },
     };
     assert_eq!(items[1], want);
     let (bytes, _) = encode_qif_ir(&ir).unwrap();
     assert_eq!(SchemaIr::from_json(&bytes).unwrap(), ir);
+
+    // The decoder takes the list only as the encoder writes it.
+    let text = String::from_utf8(bytes).unwrap();
+    let list = r#""external_types":[{"local":"SigType","ns":"urn:s"}]"#;
+    let one = r#"{"local":"SigType","ns":"urn:s"}"#;
+    assert!(text.contains(list), "{text}");
+    for bad in ["".to_string(), format!("{one},{one}"), r#"{"local":"C","ns":"urn:t"}"#.to_string()] {
+        let changed = text.replace(list, &format!(r#""external_types":[{bad}]"#));
+        assert!(SchemaIr::from_json(changed.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_count_next_to_a_repeated_wildcard_is_not_linked() {
+    let n = r#"<xs:attribute name="n" type="xs:int"/>"#;
+    let e = r#"<xs:element name="e" type="xs:int" maxOccurs="9"/>"#;
+    let cases = [
+        (
+            "choice",
+            r#"<xs:choice maxOccurs="unbounded"><xs:element name="e" type="xs:int"/><xs:any/></xs:choice>"#.to_string(),
+        ),
+        ("sequence", format!(r#"<xs:sequence>{e}<xs:any maxOccurs="unbounded"/></xs:sequence>"#)),
+    ];
+    for (tag, model) in cases {
+        let body = format!(r#"<xs:complexType name="C">{model}{n}</xs:complexType>"#);
+        let err = flatten_text(tag, &body).expect_err(tag);
+        assert_eq!(err.code(), "count_rules_unlinked", "{tag}");
+    }
+    let once = format!(r#"<xs:complexType name="C"><xs:sequence>{e}<xs:any/></xs:sequence>{n}</xs:complexType>"#);
+    assert_eq!(flatten_text("once", &once).unwrap().count_rules.len(), 1);
 }
 
 #[test]

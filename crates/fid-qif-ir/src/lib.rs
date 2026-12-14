@@ -234,8 +234,11 @@ pub enum IrParticle {
         occurs: IrOccurs,
     },
     /// `xs:any` wildcard; `namespace` is the XSD value (`##any`, `##other`, or a list).
+    /// `target_namespace` is that of the schema that declares the wildcard, which is what
+    /// `##other` and `##targetNamespace` refer to, also in a type that inherits it.
     Any {
         namespace: String,
+        target_namespace: Option<String>,
         process_contents: IrProcessContents,
         occurs: IrOccurs,
     },
@@ -554,11 +557,14 @@ fn particle_to_value(p: &IrParticle) -> CValue {
             m.insert("occurs".to_string(), occurs_to_value(*occurs));
             m.insert("target".to_string(), qname_to_value(target));
         }
-        IrParticle::Any { namespace, process_contents, occurs } => {
+        IrParticle::Any { namespace, target_namespace, process_contents, occurs } => {
             m.insert("kind".to_string(), s("any"));
             m.insert("namespace".to_string(), s(namespace));
             m.insert("occurs".to_string(), occurs_to_value(*occurs));
             m.insert("process_contents".to_string(), s(process_contents.as_str()));
+            if let Some(ns) = target_namespace {
+                m.insert("target_namespace".to_string(), s(ns));
+            }
         }
     }
     CValue::Obj(m)
@@ -766,10 +772,20 @@ impl SchemaIr {
             names.insert(k.clone(), emitted.clone());
         }
 
-        let mut external_types = Vec::new();
+        let mut external_types: Vec<IrQName> = Vec::new();
         if let Some(ev) = root.get("external_types") {
             for item in arr(ev, "external_types")? {
-                external_types.push(qname_from_value(item)?);
+                let name = qname_from_value(item)?;
+                if external_types.last().is_some_and(|last| *last >= name) {
+                    return Err(IrError::new("external_types must be sorted and distinct"));
+                }
+                if types.contains_key(&name.canonical_key()) {
+                    return Err(IrError::new(format!("{} is both external and declared", name.canonical_key())));
+                }
+                external_types.push(name);
+            }
+            if external_types.is_empty() {
+                return Err(IrError::new("external_types must be left out when empty"));
             }
         }
 
@@ -905,6 +921,7 @@ fn particle_from_value(v: &CValue) -> Result<IrParticle, IrError> {
             let process = req_str(m, "process_contents")?;
             Ok(IrParticle::Any {
                 namespace: req_str(m, "namespace")?.to_string(),
+                target_namespace: opt_str(m, "target_namespace")?,
                 process_contents: IrProcessContents::parse(process)
                     .ok_or_else(|| IrError::new(format!("invalid process_contents: {process}")))?,
                 occurs,

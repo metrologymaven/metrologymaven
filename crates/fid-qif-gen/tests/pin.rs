@@ -355,6 +355,8 @@ fn malformed_external_rows_fail_manifest_invalid() {
         ("type not text", EXT.replace("\"A\"", "1")),
         ("relative location", EXT.replace("http://example.org/s.xsd", "lib/s.xsd")),
         ("namespace twice", EXT.repeat(2)),
+        ("built-in xs", EXT.replace("urn:s", "http://www.w3.org/2001/XMLSchema")),
+        ("built-in xml", EXT.replace("urn:s", "http://www.w3.org/XML/1998/namespace")),
         ("too many", (0..17).map(|i| EXT.replace("urn:s", &format!("urn:s{i}"))).collect()),
         ("not an array", "[external]\n".to_string()),
     ];

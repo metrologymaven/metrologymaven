@@ -31,11 +31,13 @@ DECL_TAGS = {
 }
 
 
-# Every schema element except the document structure (schema, include, import) and wrappers that
-# the IR folds into their parent (simpleContent, complexContent, extension, selector, field).
+# The schema elements the IR keeps as nodes of their own. Not counted: the document structure
+# (schema, include, import) and the parts of a declaration that the IR stores inside it
+# (simpleContent, complexContent, extension, restriction, list, union, selector, field).
 NODE_TAGS = (
-    "any attribute attributeGroup choice complexType element enumeration group key keyref "
-    "sequence simpleType unique"
+    "any attribute attributeGroup choice complexType element enumeration fractionDigits group key "
+    "keyref length maxExclusive maxInclusive maxLength minExclusive minInclusive minLength pattern "
+    "sequence simpleType totalDigits unique whiteSpace"
 ).split()
 
 

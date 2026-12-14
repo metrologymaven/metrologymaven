@@ -29,6 +29,7 @@
 //! Determinism D0: the same directory gives the same set or the same first error, because
 //! listing, checks and errors all follow sorted path order.
 
+use crate::parse::{XML_NS, XS_NS};
 use fid_types::Digest;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -429,6 +430,9 @@ impl Manifest {
             Some(_) => return Err(invalid(format!("manifest: needs at most {MAX_EXTERNALS} [[external]] rows"))),
         };
         for (i, e) in externals.iter().enumerate() {
+            if [XS_NS, XML_NS].contains(&e.namespace.as_str()) {
+                return Err(invalid(format!("external #{}: the XML Schema and XML namespaces are built in", i + 1)));
+            }
             if externals[..i].iter().any(|p| p.namespace == e.namespace) {
                 return Err(invalid(format!("external #{}: namespace listed twice", i + 1)));
             }

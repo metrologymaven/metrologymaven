@@ -58,7 +58,7 @@ Reads the verified XSD bytes from `IO.QIF.GEN.PIN` into a raw Schema IR that nam
 - **AC-4** Given `fixtures/io/qif/gen/parse/cycle/` where `a.xsd` includes `b.xsd` and `b.xsd` includes `a.xsd`, then each file is processed once and parsing succeeds.
 - **AC-5** (error path) Given an XSD with a DOCTYPE, then parsing fails `xml_forbidden_construct`.
 - **AC-6** Given the pinned DMSC QIF 3.0 set, when parsed, then parsing succeeds and the IR's declaration counts, at the top level and at every depth, equal the counts from an independent script over the same files (committed as `fixtures/io/qif/gen/parse/qif3-real-counts.json`).
-- **AC-7** (error path) Given an import listed as external with one type, then that type is accepted as an element's type, and another type of that schema, or the listed type as a base, an attribute type or a list item type, fails `xsd_unresolved_ref`.
+- **AC-7** (error path) Given an import listed as external with one type, then that type is accepted as an element's type, and another type of that schema, or the listed type as a base, an attribute type, a list item type or a union member, fails `xsd_unresolved_ref`.
 
 ## Design
 
@@ -76,11 +76,11 @@ Hand-written XSDs under `fixtures/io/qif/gen/parse/` (CC-BY-4.0); the pinned DMS
 
 ## Build prompt
 
-> In crate `fid-qif-gen`, add module `parse`: read the verified XSD bytes from `pin::PinnedSet` with the shared `fid-xml` hardened pull reader (no DTD, no external entities; fail `xml_forbidden_construct`) under the `fid-io-reg` limit harness, and build a `RawIr` holding complex and simple types, particles (`sequence`, `choice`, `all` with min/max occurs), groups, attribute groups, element and attribute declarations and references, substitution groups, abstract heads, `extension`/`restriction`, facets, `list`/`union`, `key`/`keyref`/`unique` (selector and fields as strings), annotations, default and fixed values, each with file, line and column. Resolve includes and imports only through `PinnedSet::resolve`, each file once. Fail `xsd_construct_unsupported` for any other `xs:` construct and `xsd_unresolved_ref` for unresolved names. Keep source order; use BTreeMap only. CONSTITUTION §8: no panics, no unwrap, no `unsafe`. Tests AC-1..AC-6.
+> In crate `fid-qif-gen`, add module `parse`: read the verified XSD bytes from `pin::PinnedSet` with the shared `fid-xml` hardened pull reader (no DTD, no external entities; fail `xml_forbidden_construct`) under the `fid-io-reg` limit harness, and build a `RawIr` holding complex and simple types, particles (`sequence`, `choice`, `all` and the wildcard `any`, with min/max occurs), groups, attribute groups, element and attribute declarations and references, substitution groups, abstract heads, `extension`/`restriction`, facets, `list`/`union`, `key`/`keyref`/`unique` (selector and fields as strings), annotations, default and fixed values, each with file, line and column. Resolve includes and imports only through `PinnedSet::resolve`, each file once; do not read an import the manifest lists as external, and accept its listed types only as element types. Fail `xsd_construct_unsupported` for any other `xs:` construct and `xsd_unresolved_ref` for unresolved names. Keep source order; use BTreeMap only. CONSTITUTION §8: no panics, no unwrap, no `unsafe`. Tests AC-1..AC-7.
 
 ## Open questions
 
-- None. The pinned DMSC set parses completely (3,228 top-level declarations in 22 files). `xs:anyAttribute`, `xs:redefine` and `xs:notation` do not occur in it and stay refused.
+- None. Every declaration of the pinned DMSC set is in the IR (3,228 at the top level in 22 files). Not kept, because nothing downstream needs them: the documentation of the 22 files as a whole, their `version="3.0.0"` attribute, and which file includes which. `xs:anyAttribute`, `xs:redefine` and `xs:notation` do not occur in it and stay refused.
 
 ## Children
 
