@@ -529,8 +529,8 @@ fn ac6_the_schemas_accept_the_fixtures_and_keep_their_bytes() {
     let seven = datum_use(r#""degrees_of_freedom":["X","X","X","X","X","X","X"]"#);
     let compiled = Compiled::compile(&schemas[0].1).unwrap();
     for (text, ok) in [
-        (frame(&vec![a.as_str(); 5].join(",")), true),
-        (frame(&vec![a.as_str(); 6].join(",")), false),
+        (frame(&[a.as_str(); 5].join(",")), true),
+        (frame(&[a.as_str(); 6].join(",")), false),
         (frame(&seven), false),
         (frame(&seven.replacen(r#""X","#, "", 1)), true),
         (frame(&boxed(&label("A-基\u{10000}"))), true),

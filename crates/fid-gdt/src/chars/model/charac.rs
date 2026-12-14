@@ -155,7 +155,7 @@ choice!(
 );
 record!(
     /// A value in a unit that only the document defines.
-    UserUnitValue { text: PlainDecimal, unit: Text, }
+    UserUnitValue { text: PlainDecimal, unit: Text }
 );
 record!(
     /// The target and limits of a characteristic with its own unit (QIF keeps both in the nominal).
