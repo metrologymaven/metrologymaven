@@ -113,8 +113,8 @@ mod store;
 
 pub use crate::chars::interp::{Interpreted, Uninterpreted};
 pub use builder::{
-    NotDecidableReason, RecordDecision, ResultRecord, ResultRecordBuilder, Uncertainty, DECISION_SOURCE_GDT,
-    DECISION_SOURCE_UNC, READING_SCHEMA, RECORD_SCHEMA,
+    reading_is_whole, NotDecidableReason, RecordDecision, ResultRecord, ResultRecordBuilder, Uncertainty,
+    DECISION_SOURCE_GDT, DECISION_SOURCE_UNC, READING_SCHEMA, RECORD_SCHEMA,
 };
 pub use command::{
     command_def, invoke_cli, invoke_mcp, invoke_mcp_tool, render_text, McpToolResult, GET_RESULT_CLI, GET_RESULT_MCP,
@@ -170,6 +170,8 @@ pub enum RecordError {
     DuplicateResult,
     /// `not_voidable`: only a direct reading can be voided; an evaluation is repeated in a new run.
     NotVoidable,
+    /// `not_current`: the record in place is not the one to void.
+    NotCurrent,
     /// `bad_params{reason}`: CLI arguments or MCP parameters that are not a valid call.
     BadParams {
         /// Static reason.
@@ -206,6 +208,7 @@ impl RecordError {
             RecordError::InvalidDecision { .. } => "invalid_decision",
             RecordError::DuplicateResult => "duplicate_result",
             RecordError::NotVoidable => "not_voidable",
+            RecordError::NotCurrent => "not_current",
             RecordError::BadParams { .. } => "bad_params",
             RecordError::NotFound => "not_found",
             RecordError::StoreFull => "store_full",

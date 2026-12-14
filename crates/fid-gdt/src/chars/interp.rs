@@ -50,7 +50,7 @@
 //! Deterministic (D0): no clock, sorted collections only, no floating point, no panics.
 
 use crate::chars::dprof::{ProfileDoc, ProfileRef};
-use crate::chars::record::{RecordError, ResultRecord, READING_SCHEMA, RECORD_SCHEMA};
+use crate::chars::record::{reading_is_whole, RecordError, ResultRecord, READING_SCHEMA, RECORD_SCHEMA};
 use crate::dmt_flow::roster::Roster;
 use crate::dmt_flow::status::{
     row_content_digest, status_of, verify_register, CheckedRegister, CoiInputs, JournalExtract, Published, Purpose,
@@ -142,7 +142,7 @@ pub fn requires_provisional_label(record: &ResultRecord) -> bool {
 /// `interpretation_rules` are non-empty and all `signed_off`; true for anything else: bytes
 /// that do not parse, are not RFC 8785 canonical (a round trip must give the same bytes) or
 /// exceed [`MAX_RECORD_BYTES`], another schema (a `/1` record has no
-/// interpretation block), or a missing, mistyped or other `interpretation`.
+/// interpretation block), a `/3` record that is no direct reading or names a DMT row, or a missing, mistyped or other `interpretation`.
 pub fn requires_provisional_label_bytes(record: &[u8]) -> bool {
     let signed = CValue::Str(Interpretation::SignedOff.as_str().to_owned());
     let Ok(v) = fid_canon::parse_with_limits(record, MAX_RECORD_BYTES, MAX_RECORD_DEPTH) else { return true };
@@ -152,7 +152,7 @@ pub fn requires_provisional_label_bytes(record: &[u8]) -> bool {
     }
     let CValue::Obj(o) = v else { return true };
     let known = matches!(o.get("schema"), Some(CValue::Str(s)) if s == RECORD_SCHEMA || s == READING_SCHEMA);
-    if !known || o.get("interpretation") != Some(&signed) {
+    if !known || !reading_is_whole(&o) || o.get("interpretation") != Some(&signed) {
         return true;
     }
     let Some(CValue::Arr(rules)) = o.get("interpretation_rules") else { return true };
