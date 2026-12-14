@@ -651,7 +651,11 @@ fn command_definition_and_json_form() {
         let mut sink = RegisterSink { register: &mut p.register, chars: &p.chars };
         execute_carry(v, &mut p.store, &mut sink, &mut p.ids)
     };
-    assert!(params_schema.evaluate(&full, &NoHooks).is_ok());
+    // `dry_run` comes from the host, not from the caller: the CLI has a flag of that name.
+    assert!(params_schema.evaluate(&full, &NoHooks).is_err());
+    let CValue::Obj(mut given) = full.clone() else { panic!("object") };
+    given.remove("dry_run");
+    assert!(params_schema.evaluate(&CValue::Obj(given), &NoHooks).is_ok());
     let dry = run(&full).unwrap();
     assert!(result_schema.evaluate(&dry, &NoHooks).is_ok());
     assert_eq!(get(&dry, "committed"), &CValue::Bool(false));
