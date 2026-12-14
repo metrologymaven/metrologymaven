@@ -10,7 +10,9 @@
 
 pub mod command;
 pub mod defs;
+mod filter;
 pub(crate) mod flate;
+mod font;
 pub mod model;
 pub mod pdf_extract;
 pub mod tile;

@@ -61,6 +61,52 @@ that adds the asset.
 - **Notice (kept in every file):** the file is part of QIF 3.0, an open standard, and must not be
   used to claim proprietary rights.
 
+### Adobe Glyph List and Core 14 font metrics
+
+- **Files:** `crates/fid-report/src/balloon/auto_text/glyphs.txt` (585 entries: glyph names, codes and
+  widths, no outlines), written by `fixtures/rpt/balloon/auto/make_glyphs.py`.
+- **Upstream:** <https://github.com/adobe-type-tools/agl-aglfn> (names) and the Adobe Core 14 AFM
+  files (widths).
+- **Licence of the names:** SPDX `BSD-3-Clause`:
+
+  > Copyright 2002-2019 Adobe (http://www.adobe.com/).
+  >
+  > Redistribution and use in source and binary forms, with or without modification, are permitted
+  > provided that the following conditions are met:
+  >
+  > Redistributions of source code must retain the above copyright notice, this list of conditions
+  > and the following disclaimer.
+  >
+  > Redistributions in binary form must reproduce the above copyright notice, this list of
+  > conditions and the following disclaimer in the documentation and/or other materials provided
+  > with the distribution.
+  >
+  > Neither the name of Adobe nor the names of its contributors may be used to endorse or promote
+  > products derived from this software without specific prior written permission.
+  >
+  > THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+  > IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+  > FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+  > CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+  > DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+  > DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+  > IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+  > OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+- **Notice of the metrics** (the years of the seven files used, taken together):
+
+  > Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated. All Rights
+  > Reserved.
+  >
+  > This file and the 14 PostScript(R) AFM files it accompanies may be used, copied, and distributed
+  > for any purpose and without charge, with or without modification, provided that all copyright
+  > notices are retained; that the AFM files are not distributed without this file; that all
+  > modifications to this file or any of the AFM files are prominently noted in the modified file(s);
+  > and that this paragraph is not modified. Adobe Systems has no responsibility or obligation to
+  > support the use of the AFM files.
+
+  Changed here: the widths of seven of the files were put into one table, for these characters only.
+
 ## Test material
 
 - **Random123 Philox4x32-10 known-answer vectors** (D. E. Shaw Research): the first three
@@ -69,6 +115,11 @@ that adds the asset.
 - **RFC 8785 (JSON Canonicalization Scheme) sample** in
   `fixtures/core/jrn/canon/vectors.json`. Terms of IETF document text and code
   components: [unverified], pending D-038.
+
+- **Font subsets inside test PDFs** in `fixtures/rpt/balloon/auto/producers/`: characters of DejaVu
+  Sans (Bitstream Vera licence, text in `LICENSE-DejaVu.txt` there) in all but two files, and of
+  Computer Modern (American Mathematical Society, SPDX `OFL-1.1`, which leaves documents free) in
+  `pdftex.pdf`.
 
 ## Fonts
 
