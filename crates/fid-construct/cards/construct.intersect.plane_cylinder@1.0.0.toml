@@ -1,0 +1,15 @@
+# Spec card (KRN.CONS.OPS.INTQUAD). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.plane_cylinder@1.0.0"
+title = "Intersection of a plane and a cylinder"
+method = "Returns a circle if the plane is perpendicular to the axis, an ellipse if it is oblique, and one of two lines if it is parallel, each within thresholds.angular."
+applicability = "A plane and an unbounded cylinder. The parameter branch is needed only for a plane parallel to the axis."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTQUAD (intersections involving circles, spheres, cylinders and cones).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "A plane parallel to the axis without branch fails with MissingParam.",
+  "A parallel plane that does not meet the cylinder fails with Undefined(no_intersection) and the gap; a tangency margin below thresholds.distance fails with IllConditioned(distance).",
+]
+validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/plane_cylinder.tsv, checked on x86-64, ARM64 and wasm32."

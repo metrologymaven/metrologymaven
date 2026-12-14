@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.PROJ). Cite designators and clause numbers only; never paste standards text.
+id = "construct.project.circle_plane@1.0.0"
+title = "Projection of a circle onto a plane"
+method = "Returns a circle if the planes are parallel within thresholds.angular, otherwise the ellipse with semi-axes r and r times the cosine of the tilt."
+applicability = "A 3D circle whose plane is not perpendicular to the target."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.PROJ (projections onto planes and lines).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "A circle seen edge-on within thresholds.angular fails with IllConditioned(angle).",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/proj-v1/circle_plane.tsv, checked on x86-64, ARM64 and wasm32."

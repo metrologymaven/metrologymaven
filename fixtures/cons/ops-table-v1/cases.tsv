@@ -1,0 +1,38 @@
+# op	variant	inputs	values	algorithm	swapped
+bisect	-	line3 0 0 0 1 0.2 0; line3 0.01 0 0.003 0.1 1 0.3	branch=1	construct.bisect.lines@1.0.0	no
+bisect	-	plane 0 0 0 1 0.2 0; plane 0.01 0 0.003 0.1 1 0.3	branch=1	construct.bisect.planes@1.0.0	no
+intersect	-	line2 0 0 1 0.2; line2 0.01 0.03 0.1 1	rule=1	construct.intersect.line_line@1.0.0	no
+intersect	-	line3 0 0 0 1 0.2 0; line3 0.01 0 0.003 0.1 1 0.3	rule=0	construct.intersect.line_line@1.0.0	no
+intersect	-	line3 0.002 0.001 -0.05 0.1 0.05 0.9; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.intersect.line_plane@1.0.0	no
+intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; line3 0.002 0.001 -0.05 0.1 0.05 0.9	-	construct.intersect.line_plane@1.0.0	yes
+intersect	-	line3 0.002 0.001 -0.05 0.1 0.05 0.9; sphere 0.001 0 0.002 0.02	branch=1	construct.intersect.line_sphere@1.0.0	no
+intersect	-	sphere 0.001 0 0.002 0.02; line3 0.002 0.001 -0.05 0.1 0.05 0.9	branch=1	construct.intersect.line_sphere@1.0.0	yes
+intersect	-	line3 0.002 0.001 -0.05 0.1 0.05 0.9; cylinder 0.001 0 0.002 1 0.1 0 0.02	branch=1	construct.intersect.line_cylinder@1.0.0	no
+intersect	-	cylinder 0.001 0 0.002 1 0.1 0 0.02; line3 0.002 0.001 -0.05 0.1 0.05 0.9	branch=1	construct.intersect.line_cylinder@1.0.0	yes
+intersect	-	line3 0.002 0.001 -0.05 0.1 0.05 0.9; cone -0.04 0 0 1 0.1 0 0.5	branch=1	construct.intersect.line_cone@1.0.0	no
+intersect	-	cone -0.04 0 0 1 0.1 0 0.5; line3 0.002 0.001 -0.05 0.1 0.05 0.9	branch=1	construct.intersect.line_cone@1.0.0	yes
+intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; plane 0.01 0 0 1 0.1 0.2	-	construct.intersect.plane_plane@1.0.0	no
+intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; plane 0.01 0 0 1 0.1 0.2; plane 0 0.02 0 -0.1 1 0.3	-	construct.intersect.plane3@1.0.0	no
+intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; sphere 0.001 0 0.002 0.02	-	construct.intersect.plane_sphere@1.0.0	no
+intersect	-	sphere 0.001 0 0.002 0.02; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.intersect.plane_sphere@1.0.0	yes
+intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; cylinder 0.001 0 0.002 0.1 0.1 1 0.02	branch=1	construct.intersect.plane_cylinder@1.0.0	no
+intersect	-	cylinder 0.001 0 0.002 0.1 0.1 1 0.02; plane 0.001 0.002 0.003 0.1 -0.2 0.95	branch=1	construct.intersect.plane_cylinder@1.0.0	yes
+intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; cone 0 0 -0.03 0.05 0 1 0.4	-	construct.intersect.plane_cone@1.0.0	no
+intersect	-	cone 0 0 -0.03 0.05 0 1 0.4; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.intersect.plane_cone@1.0.0	yes
+intersect	-	circle2 0 0 0.02; circle2 0.025 0.004 0.015	branch=1	construct.intersect.circle_circle@1.0.0	no
+intersect	-	circle3 0 0 0.01 0 0 1 0.02; circle3 0.025 0.004 0.01 0 0 1 0.015	branch=1	construct.intersect.circle_circle@1.0.0	no
+intersect	-	sphere 0 0 0 0.02; sphere 0.025 0.004 0.001 0.015	-	construct.intersect.sphere_sphere@1.0.0	no
+midpoint	-	point 0.001 0.002 0.003; sphere 0.025 0.004 0.001 0.015	-	construct.midpoint.points@1.0.0	no
+offset	-	point 0.001 0.002 0.003; plane 0.001 0.002 0.003 0.1 -0.2 0.95	distance=-0.004	construct.offset.point_dir@1.0.0	no
+offset	-	line3 0.002 0.001 -0.05 0.1 0.05 0.9; line3 0 0 0 1 0.2 0	distance=-0.004	construct.offset.line_dir@1.0.0	no
+offset	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95	distance=-0.004	construct.offset.plane_normal@1.0.0	no
+offset	-	circle2 0.025 0.004 0.015	distance=-0.004	construct.offset.circle_radial@1.0.0	no
+offset	circle_axial	circle3 0 0 0.01 0.1 0.2 1 0.02	distance=-0.004	construct.offset.circle_axial@1.0.0	no
+offset	circle_radial	circle3 0 0 0.01 0.1 0.2 1 0.02	distance=-0.004	construct.offset.circle_radial@1.0.0	no
+project	-	point 0.001 0.002 0.003; line3 0 0 0 1 0.2 0	-	construct.project.point_line@1.0.0	no
+project	-	point 0.1 0.2 0.3; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.project.point_plane@1.0.0	no
+project	-	line3 0 0 0 1 0.2 0; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.project.line_plane@1.0.0	no
+project	-	circle3 0 0 0.01 0.1 0.6 1 0.02; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.project.circle_plane@1.0.0	no
+symmetry	-	line3 0 0 0 1 0.2 0; line3 0.01 0 0.003 -1 -0.2 0	allow_intersecting=1	construct.symmetry.lines@1.0.0	no
+symmetry	-	plane 0 0 0 1 0.2 0; plane 0.01 0 0.003 -1 -0.2 0	allow_intersecting=1	construct.symmetry.planes@1.0.0	no
+symmetry	-	circle3 0 0 0 0 0 1 0.02; circle3 0 0 0.01 0 0 -1 0.03	-	construct.symmetry.circles@1.0.0	no

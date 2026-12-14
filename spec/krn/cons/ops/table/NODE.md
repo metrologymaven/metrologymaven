@@ -17,7 +17,9 @@ determinism: D0
 cli: [fid construct intersect-elements, fid construct project-element, fid construct offset-element, fid construct midpoint-elements, fid construct symmetry-elements, fid construct bisect-elements]
 mcp: [construct_intersect_elements, construct_project_element, construct_offset_element, construct_midpoint_elements, construct_symmetry_elements, construct_bisect_elements]
 journal: [construct.intersect_elements@1, construct.project_element@1, construct.offset_element@1, construct.midpoint_elements@1, construct.symmetry_elements@1, construct.bisect_elements@1]
-updated: 2026-11-17
+updated: 2026-12-14
+built_in: [fid-construct]
+built_pr: 0
 ---
 
 # KRN.CONS.OPS.TABLE: Support table, dispatch and the six operation commands
@@ -38,6 +40,8 @@ The user-facing side of the construction operations. A single support table, ser
 - **REQ-KRN.CONS.OPS.TABLE-003** If no table row matches, then the command shall return `Undefined{reason: unsupported_pair, op, kinds}` and journal nothing.
 - **REQ-KRN.CONS.OPS.TABLE-004** CI shall fail if any table row names an algorithm without a spec card or without an implementation, or if any implemented variant is missing from the table.
 - **REQ-KRN.CONS.OPS.TABLE-005** When a command is committed, the system shall journal one `construct.<verb_object>@1` event with the dispatched algorithm ID, input element IDs, parameter digest and output digest; a dry run shall return the R1 result and journal nothing.
+- **REQ-KRN.CONS.OPS.TABLE-006** If the input kinds leave more than one algorithm (an axial and a radial offset of a 3D circle), then the command shall require the parameter `variant`, which names the last segment of the algorithm ID.
+- **REQ-KRN.CONS.OPS.TABLE-007** If a call gives a named parameter that the dispatched algorithm does not read, then the command shall fail with `InvalidParams` naming it.
 
 ## Acceptance criteria
 
@@ -49,17 +53,20 @@ The user-facing side of the construction operations. A single support table, ser
 
 ## Design
 
-- **Registry command(s):** `construct.intersect_elements@1`, `construct.project_element@1`, `construct.offset_element@1`, `construct.midpoint_elements@1`, `construct.symmetry_elements@1`, `construct.bisect_elements@1`; all W2 (dry-run R1). Params: ordered input element handles, variant parameters (`rule`, `branch`, `distance` with unit, `allow_intersecting`), thresholds. Result: the constructed element and diagnostics.
-- **Data structures:** `SupportRow { op, kinds: [Kind; 2], symmetric: bool, algorithm: AlgorithmId, required_params: &'static [ParamName] }`; table sorted by (op, kinds) for binary search.
-- **Algorithm:** normalise kinds, binary-search the table, swap if symmetric, call the variant's `Construction`.
-- **Errors:** `Undefined{reason: unsupported_pair}`, `InputCount`, errors from the variant.
+- **Registry command(s):** `construct.intersect_elements@1`, `construct.project_element@1`, `construct.offset_element@1`, `construct.midpoint_elements@1`, `construct.symmetry_elements@1`, `construct.bisect_elements@1`; all W2 (dry-run R1). Params: ordered input element handles, `variant` (offset only), the named parameters (`rule`, `branch`, `distance` with unit, `allow_intersecting`), thresholds. Result: the constructed element and diagnostics (angle, skew distance, tangency margin, signed distance; the gap with an error).
+- **Data structures:** `SupportRow { op, kinds: &'static [TableKind], symmetric: bool, algorithm: &'static str, params: &'static [ParamSpec] }` with 30 rows for 27 algorithms; table sorted by (op, kinds, algorithm) for binary search. One to three kinds: three planes meet in a point, and a plane or circle is offset without a second input. `ParamSpec` has the name, quantity kind, allowed choices and whether the algorithm always needs it.
+- **Algorithm:** normalise kinds (`located` for a midpoint: anything with a centre or an apex; `direction` for an offset: a line or a plane), binary-search the table, swap if symmetric, check the named parameters, call the variant's `Construction`.
+- **Symmetric** means that two inputs of two kinds may come in either order. Two inputs of one kind are never swapped, because their order can choose the result (the branches of two circles).
+- **Branch of a plane and a cylinder:** not required by the table, as only a plane parallel to the axis gives two lines; the algorithm then asks for it (`MissingParam`).
+- **Errors:** `Undefined{reason: unsupported_pair}`, `InputCount`, `MissingParam`, `InvalidParams`, errors from the variant.
 - **Determinism:** D0.
 - **Performance budget:** dispatch < 0.2 microseconds [unverified until measured].
-- **Crate:** `fid-construct` (module `ops_table`) plus the six command data rows.
+- **Crate:** `fid-construct` (module `ops_table`) plus the six command data rows (`command_rows`).
+- **State:** the rows are data, as for the element builders. No crate registers `construct.*` commands on the bus yet, so the CLI and MCP forms, the project elements behind the handles and the journal append of AC-1 to AC-5 wait for that; the tests check the same cases on the library call and on the event it makes.
 
 ## Test fixtures
 
-`fixtures/cons/ops-table-v1`: one generated case per table row, CC-BY-4.0.
+`fixtures/cons/ops-table-v1`: the table as canonical JSON, written by hand in the generator from the specs of the operations, and one generated case per table row plus one in the other order for each symmetric row, CC-BY-4.0.
 
 ## Build prompt
 

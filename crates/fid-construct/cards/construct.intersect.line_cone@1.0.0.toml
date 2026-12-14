@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.OPS.INTQUAD). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.line_cone@1.0.0"
+title = "Intersection of a line and a cone"
+method = "Solves the quadratic in the line parameter in the cancellation-free form and keeps what lies on the nappe the axis points into."
+applicability = "A 3D line and one unbounded nappe. The required parameter branch selects first or second along the stored direction of the line."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTQUAD (intersections involving circles, spheres, cylinders and cones).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "A line parallel to a generator fails with Undefined(parallel), although one intersection can exist; within thresholds.angular of that it fails with IllConditioned(angle).",
+  "A line steeper than the generators has one intersection, which is first; second fails with Undefined(no_intersection) without a gap.",
+  "Inputs that do not meet fail with Undefined(no_intersection) and the gap; a tangency margin below thresholds.distance fails with IllConditioned(distance).",
+]
+validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/line_cone.tsv and 600 close to the limits in line_cone_edge.tsv, checked on x86-64, ARM64 and wasm32."

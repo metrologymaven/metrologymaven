@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.OFFS). Cite designators and clause numbers only; never paste standards text.
+id = "construct.offset.circle_axial@1.0.0"
+title = "Offset of a circle along its axis"
+method = "Moves the circle by the signed distance along its stored normal and keeps the radius."
+applicability = "A 3D circle and the required parameter distance."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.OFFS (offsets of points, lines, planes and circles).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "None beyond invalid or non-finite inputs.",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/offs-v1/circle_axial.tsv, checked on x86-64, ARM64 and wasm32."
