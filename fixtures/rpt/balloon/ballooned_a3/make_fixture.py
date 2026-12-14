@@ -61,6 +61,9 @@ def payload(sheet="A3", crop=None, scale=None, marks=False, leaders=True):
     return {"crop": sides, "outcome_marking": marks, "scale": scale, "sheet": sheet, "show_leaders": leaders}
 
 
+# Holds the anchors of balloons 999 to 1001.
+TIGHT = (12000, 23000, 13000, 24000)
+
 CASES = [
     # AC-1: an A3 sheet in a frame of half its size.
     ("half_size", "ten", (21000, 14850), payload()),
@@ -100,6 +103,19 @@ CASES = [
     # A whole balloon fits with its centre exactly one radius from the edge (number 100), and a
     # wider one for a number of four digits does not.
     ("as_near_to_the_edge_as_fits", "mixed", (41999, 29701), payload("ODD", scale="1:1", crop=(0, 0, 41999, 29701))),
+    # The balloon is as high for a long number as for a short one.
+    ("long_number_near_the_lower_edge", "mixed", (30000, 3100), payload("ODD", scale="1:1", crop=TIGHT)),
+    # A crop close around an anchor, with the label far off.
+    ("label_far_outside", "ten", (10000, 10000), payload(crop=(3900, 4300, 4100, 4500))),
+    # Each edge of the frame touches a balloon from outside, or shows one unit of it.
+    ("label_outside_left", "ten", (35300, 29700), payload(scale="1:1")),
+    ("label_cut_left", "ten", (35302, 29700), payload(scale="1:1")),
+    ("long_number_outside_left", "mixed", (22740, 3100), payload("ODD", scale="1:1", crop=TIGHT)),
+    ("label_outside_above", "ten", (42000, 22200), payload(scale="1:1")),
+    ("label_cut_above", "ten", (42000, 22202), payload(scale="1:1")),
+    ("label_outside_right", "mixed", (8300, 9000), payload("ODD", scale="1:1", crop=(0, 0, 1000, 1000))),
+    ("label_outside_below", "mixed", (9000, 8300), payload("ODD", scale="1:1", crop=(0, 0, 1000, 1000))),
+    ("label_cut_right_and_below", "mixed", (8302, 8302), payload("ODD", scale="1:1", crop=(0, 0, 1000, 1000))),
 ]
 
 
@@ -135,6 +151,9 @@ def resolve(balloons, frame, p):
             continue
         half = RADIUS + max(0, len(str(number)) - 3) * DIGIT_WIDTH // 2
         cx, cy = int(label["x"]), int(label["y"])
+        if cx + half <= 0 or cx - half >= w or cy + RADIUS <= 0 or cy - RADIUS >= h:
+            excluded.append({"number": str(number), "reason": "label_outside_frame"})
+            continue
         if cx - half < 0 or cx + half > w or cy - RADIUS < 0 or cy + RADIUS > h:
             cut.append(str(number))
         token, word = MARKS[OUTCOMES.get(f"C{number}")]

@@ -119,7 +119,8 @@ impl DrawingPayload {
             return refuse("/sheet", if known { "sheet_not_ready" } else { "no_such_sheet" });
         };
         match self.crop {
-            Some(c) if c.x1 > w || c.y1 > h => refuse("/crop", "outside_the_sheet"),
+            Some(c) if c.x0 >= c.x1 || c.y0 >= c.y1 => refuse("/crop", "empty"),
+            Some(c) if c.x0 < 0 || c.y0 < 0 || c.x1 > w || c.y1 > h => refuse("/crop", "outside_the_sheet"),
             Some(c) => Ok(c),
             None => Ok(SheetRect::new(0, 0, w, h)),
         }
