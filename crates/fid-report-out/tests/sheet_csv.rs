@@ -4,7 +4,8 @@
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_report::bind::{ResolvedPage, ResolvedReport};
-use fid_report_out::sheet::csv::{check, files, prepare, CsvError, CsvRequest, MAX_TABLES};
+use fid_report_out::sheet::csv::{check, files, prepare, CsvRequest, MAX_TABLES};
+use fid_report_out::sheet::SheetExportError;
 use fid_report_out::{ExportError, ExportReceipt, ExportSink};
 use std::collections::BTreeSet;
 use std::fs;
@@ -267,7 +268,7 @@ fn a_move_that_fails_names_the_files_in_place() {
         let e = prepared.place().unwrap_err();
         let mut left = vec![(late.to_owned(), b"other".to_vec())];
         match placed {
-            None => assert!(matches!(e, CsvError::Export(ExportError::Exists { .. })), "{e}"),
+            None => assert!(matches!(e, SheetExportError::Export(ExportError::Exists { .. })), "{e}"),
             Some(name) => {
                 assert_eq!(e.code(), "report.export_partial");
                 let text = format!("report.export_partial{{report.export_exists{{{late}}}; in place: {name}}}");
