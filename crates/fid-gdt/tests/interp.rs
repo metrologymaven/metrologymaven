@@ -706,6 +706,13 @@ fn the_bytes_predicate_is_provisional_unless_a_v2_record_is_signed_off() {
     }
     let signed = CValue::Obj(m.clone());
     assert!(!requires_provisional_label_bytes(&canon(&signed)));
+    // The same for the schema of direct readings.
+    let reading = CValue::Str("fid.gdt-result/3".to_owned());
+    assert!(!requires_provisional_label_bytes(&canon(&CValue::Obj({
+        let mut x = m.clone();
+        x.insert("schema".to_owned(), reading);
+        x
+    }))));
     // Anything else is provisional: a /1 record, a missing or other label, a provisional rule
     // under a signed-off label, an empty rule list, unreadable bytes.
     let edit = |k: &str, v: Option<CValue>| {

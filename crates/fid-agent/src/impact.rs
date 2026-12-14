@@ -31,7 +31,7 @@
 //!   [`RECORD_MARKER`], or when it parses (depth [`MAX_RECORD_DEPTH`], no duplicate keys) as a
 //!   JSON object whose `schema` starts with `fid.gdt-result/`. Any other object (a feature, a
 //!   mesh) is not a characteristic and is skipped. A ResultRecord must be RFC 8785 canonical,
-//!   of schema `fid.gdt-result/1` or `/2`, and carry `characteristic` (non-empty),
+//!   of schema `fid.gdt-result/1`, `/2` or `/3`, and carry `characteristic` (non-empty),
 //!   `value.value` (`0x` + 16 lowercase hex digits), `value.unit`, `uncertainty.class`
 //!   (`UEC-0` .. `UEC-3`), the evidence facts `uncertainty.claimed`,
 //!   `uncertainty.declared_input` and `uncertainty.uncharacterized_input` (booleans) and
