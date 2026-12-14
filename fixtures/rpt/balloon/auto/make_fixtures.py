@@ -19,6 +19,7 @@ Usage:
 """
 
 import json
+import math
 import pathlib
 import sys
 import zlib
@@ -327,6 +328,14 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
         a, b = 0.25 * f, 0.3 * f
         return path([(cx - a, cy + b), (cx - a, cy - b), (cx, cy), (cx + a, cy - b), (cx + a, cy + b)], "S")
 
+    def fine(*corners):
+        """A line in pieces of at most a fifth of a millimetre, as CAD programs write curves and letters."""
+        out = [corners[0]]
+        for (x0, y0), (x1, y1) in zip(corners, corners[1:]):
+            n = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / 0.2))
+            out += [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(1, n + 1)]
+        return path(out, "S")
+
     def lines_of(style, walls, top, bottom):
         pairs = list(zip(walls, walls[1:]))
         if style == "cells":
@@ -374,7 +383,16 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
             add("whole", placed(whole), [], True)
             for i, name in ((2, "A"), (3, "B"), (4, "C")):
                 add(f"no {name}", placed(without(i)), [], False)
-            add("only A", placed(["\u2316", "\u00d80.5", "A", "", ""]), [], False)
+            if style == "cells":
+                add("only A", placed(["\u2316", "\u00d80.5", "A", "", ""]), [], False)
+                # A modifier so close to the wall that it could be taken for a part of it.
+                r = 0.4 * f
+                at = walls[2] - r - 0.1 * f
+                ring = [(at + r * math.cos(math.tau * i / 48), middle + r * math.sin(math.tau * i / 48)) for i in range(49)]
+                m = [(-0.2, 0.2), (-0.2, -0.2), (0.0, 0.1), (0.2, -0.2), (0.2, 0.2)]
+                round_m = fine(*ring) + " " + fine(*((at + x * f, middle + y * f) for x, y in m))
+                shifted = [(walls[1] + 0.05 * f if i == 1 else x, b, t, h) for i, (x, b, t, h) in enumerate(placed(whole))]
+                add("drawn M close to the wall", shifted, [round_m], False)
             # One text over all compartments; spaces stand for the missing letter.
             run = [(walls[0] + 0.2 * f, base, "\u2316 \u00d80.5  A      C", f)]
             add("no B in one text", run, [], False)
@@ -436,6 +454,8 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
     whole_row = [(41.5, base, "\u2316", f), (48.5, base, "0.5", f), (57.7, base, "A", f)]
     letter = path([(58.0, 45.0), (59.3, 42.0), (60.6, 45.0)], "S")
     cells = lines_of("cells", walls, top, bottom)
+    # A letter that fills its compartment, so that it is close to both walls.
+    tight = [fine((57.4, 45.0), (59.3, 42.0), (61.2, 45.0)), fine((58.0, 44.0), (60.6, 44.0))]
     apart = [path([(a + 0.05, v), (b - 0.05, v)], "S") for a, b in zip(walls, walls[1:]) for v in (top, bottom)]
     apart += [path([(x, top), (x, bottom)], "S") for x in walls]
     # Each edge is two lines that meet a little behind the third wall, and the first begins before its wall.
@@ -449,6 +469,7 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
         ("whole", whole_row, cells, True),
         ("no A", whole_row[:2], cells, False),
         ("drawn A", whole_row[:2], cells + [letter], False),
+        ("drawn letter close to the walls", whole_row[:2], cells + tight, False),
         ("lines apart, whole", whole_row, apart, True),
         ("lines apart, no A", whole_row[:2], apart, False),
         ("edges in two lines, whole", whole_row[:2] + [(61.0, base, "A", f)], longer, True),

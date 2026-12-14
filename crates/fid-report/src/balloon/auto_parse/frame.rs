@@ -251,6 +251,8 @@ struct Row {
     u: (i64, i64),
     /// The lines that bound the compartments, from the first to the last, each with its width.
     walls: Vec<(i64, i64)>,
+    /// The lines from edge to edge themselves. A wall can be two of them, with a space between.
+    uprights: Vec<(i64, i64)>,
 }
 
 /// What is drawn around the texts of a line.
@@ -269,20 +271,29 @@ fn around(texts: &[Area], near: &Near, h: i64) -> Around {
     let upright = |s: &&Area| s.u1 - s.u0 <= thin && s.v0 < bottom && s.v1 > top;
     let mut upright: Vec<&Area> = near.all.iter().filter(upright).collect();
     upright.sort_by_key(|s| (s.u0, s.u1, s.v0, s.v1));
-    // Lines close to each other are the two sides of a thick one, or of two boxes side by side.
-    let mut close: Vec<Vec<&Area>> = Vec::new();
+    // Only lines from edge to edge are a wall, whether of one piece or of several. What else is drawn beside
+    // one, such as a circle or a letter, is none.
+    let mut columns: Vec<Vec<&Area>> = Vec::new();
     for s in upright {
-        match close.last_mut() {
-            Some(c) if c.last().is_some_and(|l| (s.u0 - l.u1) * 10 <= 3 * h) => c.push(s),
-            _ => close.push(vec![s]),
+        match columns.last_mut() {
+            Some(c) if c.first().is_some_and(|first| s.u0 - first.u0 <= thin) => c.push(s),
+            _ => columns.push(vec![s]),
         }
     }
-    let wall = |c: &Vec<&Area>| {
+    let whole = |c: &Vec<&Area>| {
         let whole = Parts::new(c.iter().map(|s| (s.v0, s.v1))).cover(top, bottom);
         let ends = (c.iter().map(|s| s.u0).min()?, c.iter().map(|s| s.u1).max()?);
         whole.then_some(ends)
     };
-    let walls: Vec<(i64, i64)> = close.iter().filter_map(wall).collect();
+    let uprights: Vec<(i64, i64)> = columns.iter().filter_map(whole).collect();
+    // Two of them close to each other are the sides of a thick line, or of two boxes side by side.
+    let mut walls: Vec<(i64, i64)> = Vec::new();
+    for (u0, u1) in &uprights {
+        match walls.last_mut() {
+            Some(w) if (u0 - w.1) * 10 <= 3 * h => w.1 = w.1.max(*u1),
+            _ => walls.push((*u0, *u1)),
+        }
+    }
 
     // Compartments side by side, each with a line above and below it.
     let mut rows: Vec<Vec<(i64, i64)>> = Vec::new();
@@ -299,7 +310,7 @@ fn around(texts: &[Area], near: &Near, h: i64) -> Around {
     let rows = rows.into_iter().filter_map(|walls| {
         let u = (walls.first()?.0, walls.last()?.1);
         let inside = texts.iter().filter(|t| (u.0..=u.1).contains(&((t.u0 + t.u1) / 2))).count();
-        (inside > 0).then_some((inside, Row { top, bottom, u, walls }))
+        (inside > 0).then(|| (inside, Row { top, bottom, u, walls, uprights: uprights.clone() }))
     });
     let Some((_, row)) = rows.max_by_key(|(inside, _)| *inside) else { return Around::Unclear };
     // If both edges go on, there is another compartment that nothing closes. If one does and there is a wall
@@ -363,7 +374,7 @@ pub fn as_drawn(line: &Line<'_>, compartments: usize, near: &Near, drawn: Drawn<
                 1 => by_bars(),
                 n => n,
             };
-            let of_wall = |s: &Area| row.walls.iter().any(|w| w.0 <= s.u0 && s.u1 <= w.1);
+            let of_wall = |s: &Area| row.uprights.iter().any(|w| w.0 <= s.u0 && s.u1 <= w.1);
             let other = |s: &Area| {
                 let (u, v) = centre(s);
                 row.u.0 < u && u < row.u.1 && row.top + thin < v && v < row.bottom - thin

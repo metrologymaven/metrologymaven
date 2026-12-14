@@ -22,6 +22,10 @@
   },
   {
    "clear": false,
+   "name": "drawn M close to the wall, cells, large"
+  },
+  {
+   "clear": false,
    "name": "no B in one text, cells, large"
   },
   {
@@ -82,10 +86,6 @@
   },
   {
    "clear": false,
-   "name": "only A, one path, large"
-  },
-  {
-   "clear": false,
    "name": "no B in one text, one path, large"
   },
   {
@@ -131,10 +131,6 @@
   {
    "clear": false,
    "name": "no C, single lines, large"
-  },
-  {
-   "clear": false,
-   "name": "only A, single lines, large"
   },
   {
    "clear": false,
@@ -195,10 +191,6 @@
   {
    "clear": false,
    "name": "no C, thin areas, large"
-  },
-  {
-   "clear": false,
-   "name": "only A, thin areas, large"
   },
   {
    "clear": false,
@@ -278,6 +270,10 @@
   },
   {
    "clear": false,
+   "name": "drawn M close to the wall, cells, narrow"
+  },
+  {
+   "clear": false,
    "name": "no B in one text, cells, narrow"
   },
   {
@@ -338,10 +334,6 @@
   },
   {
    "clear": false,
-   "name": "only A, one path, narrow"
-  },
-  {
-   "clear": false,
    "name": "no B in one text, one path, narrow"
   },
   {
@@ -387,10 +379,6 @@
   {
    "clear": false,
    "name": "no C, single lines, narrow"
-  },
-  {
-   "clear": false,
-   "name": "only A, single lines, narrow"
   },
   {
    "clear": false,
@@ -451,10 +439,6 @@
   {
    "clear": false,
    "name": "no C, thin areas, narrow"
-  },
-  {
-   "clear": false,
-   "name": "only A, thin areas, narrow"
   },
   {
    "clear": false,
@@ -530,6 +514,10 @@
   },
   {
    "clear": false,
+   "name": "drawn M close to the wall, cells, small"
+  },
+  {
+   "clear": false,
    "name": "no B in one text, cells, small"
   },
   {
@@ -590,10 +578,6 @@
   },
   {
    "clear": false,
-   "name": "only A, one path, small"
-  },
-  {
-   "clear": false,
    "name": "no B in one text, one path, small"
   },
   {
@@ -639,10 +623,6 @@
   {
    "clear": false,
    "name": "no C, single lines, small"
-  },
-  {
-   "clear": false,
-   "name": "only A, single lines, small"
   },
   {
    "clear": false,
@@ -703,10 +683,6 @@
   {
    "clear": false,
    "name": "no C, thin areas, small"
-  },
-  {
-   "clear": false,
-   "name": "only A, thin areas, small"
   },
   {
    "clear": false,
@@ -771,6 +747,10 @@
   {
    "clear": false,
    "name": "narrow datum, drawn A"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, drawn letter close to the walls"
   },
   {
    "clear": true,
