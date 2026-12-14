@@ -53,6 +53,8 @@
 //! The display string is the canonical string rendered with the pinned locale rules
 //! ([`LocaleRules::render`]): separators and minus sign only, never re-rounded.
 //!
+//! A limit ([`fmt_limit`]) is shown exactly, or with [`Marker::RoundedLimit`] (REQ-016).
+//!
 //! Labels ([`labels`]), in this order: `ProvisionalInterpretation` when the record's GD&T
 //! interpretation is provisional ([`InterpretationStatus`], read only from the journaled
 //! record and refused unless its record digest is the value's,
@@ -207,6 +209,11 @@ impl UncertaintyText {
 
 /// Formats a specification limit (`lower` or `upper`) of `ch` through the kernel formatter
 /// (`RPT.MODEL.BLOCKS.TABLE`, REQ-005).
+///
+/// The text is the limit itself and not a rounded one: it has more digits than the characteristic's
+/// decimals where the limit needs them. If the unit has no exact text for it (10 mm in inches, degrees
+/// in radians) or it has more than 14 digits, it gets two more decimals and [`Marker::RoundedLimit`].
+/// With many authored decimals the text has fewer, and 14 digits.
 pub fn fmt_limit(
     ch: &Characteristic,
     limit: fid_num::kdec::Decimal,
@@ -216,7 +223,11 @@ pub fn fmt_limit(
     let cid = ch.id.as_str();
     let kind = ch.kind.ok_or_else(|| unformattable(cid, "no_formatter_kind"))?;
     let unit = display_unit(cid, kind, ch, ctx)?;
-    let decimals = precision(cid, ch, unit, ctx)?;
+    let wanted = precision(cid, ch, unit, ctx)?;
+    let (decimals, markers) = match exact_decimals(limit, limit_unit, unit) {
+        Some((needed, sure)) => (wanted.min(sure).max(needed), Vec::new()),
+        None => (wanted.saturating_add(2).min(kfmt::MAX_DECIMALS), vec![Marker::RoundedLimit]),
+    };
     #[allow(clippy::disallowed_methods)]
     let raw = limit.to_f64().map_err(|_| unformattable(cid, "non_finite"))?;
     let si = match (kind, limit_unit) {
@@ -230,7 +241,37 @@ pub fn fmt_limit(
     let spec = FormatSpec { formatter: kind.formatter(), unit, precision: Precision::Decimals(decimals), limits: None };
     let rep = call(cid, &kfmt::format, si, &spec)?;
     let side = side_of(rep.side);
-    finish(cid, rep, side, Vec::new(), Vec::new(), Vec::new(), ctx)
+    finish(cid, rep, side, markers, Vec::new(), Vec::new(), ctx)
+}
+
+/// Most digits of a limit that its binary value is sure to give back.
+const LIMIT_DIGITS: i32 = 14;
+
+/// The decimals that show `limit` exactly in `unit`, if it has [`LIMIT_DIGITS`] digits at most, and the
+/// decimals up to which the text has no more digits than these. Further ones could be those of the binary
+/// value (13.1 mm as `13.100000000000000533`).
+fn exact_decimals(limit: fid_num::kdec::Decimal, limit_unit: LimitUnit, unit: Unit) -> Option<(u8, u8)> {
+    use fid_num::kdec::Decimal;
+    if limit.is_zero() {
+        return Some((0, kfmt::MAX_DECIMALS));
+    }
+    let shown = match (limit_unit, unit) {
+        (LimitUnit::Si, Unit::M | Unit::One | Unit::Rad) | (LimitUnit::Deg, Unit::Deg) => limit,
+        (LimitUnit::Si, Unit::Mm) => limit.shift10(3).ok()?,
+        (LimitUnit::Si, Unit::Um) => limit.shift10(6).ok()?,
+        // One metre is 5000 / 127 inches.
+        (LimitUnit::Si, Unit::In) if limit.coeff() % 127 == 0 => {
+            let part = Decimal::new(false, limit.coeff() / 127, limit.exp10()).ok()?;
+            part.mul(&Decimal::new(false, 5000, 0).ok()?).ok()?
+        }
+        (LimitUnit::Deg, Unit::Dms) => limit.mul(&Decimal::new(false, 3600, 0).ok()?).ok()?,
+        _ => return None,
+    };
+    let digits = i32::try_from(shown.coeff().checked_ilog10()?).ok()? + 1;
+    let before_point = 0.max(digits + shown.exp10());
+    let decimals = u8::try_from(0.max(-shown.exp10())).ok()?;
+    let sure = u8::try_from(LIMIT_DIGITS - before_point).ok()?;
+    (digits <= LIMIT_DIGITS && decimals <= kfmt::MAX_DECIMALS).then_some((decimals, sure))
 }
 
 /// Formats the signed deviation (`measured - nominal`) of `record` against `ch` through
