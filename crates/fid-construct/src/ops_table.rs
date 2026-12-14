@@ -17,8 +17,11 @@
 //!   midpoint, and a line or a plane counts as [`TableKind::Direction`] for an offset.
 //! - **Variant.** The kinds do not tell an axial from a radial offset of a 3D circle. Then the
 //!   caller has to name the variant (the last segment of the algorithm ID).
-//! - **Parameters.** A named value that the algorithm does not read is refused, as it would
-//!   change the digest and nothing else.
+//! - **Parameters.** A named value that the algorithm never reads is refused, as it would change
+//!   the digest and nothing else, and so is a value that is not one of the choices. One parameter
+//!   is read for some inputs only: the branch of a plane and a cylinder matters if the plane is
+//!   parallel to the axis, and is accepted without effect if it is not.
+//! - **Errors.** Where an error names an input, it counts in the order of the caller.
 //!
 //! # Pinned JSON form
 //!
@@ -98,12 +101,9 @@ impl Op {
     }
 
     /// Fewest and most inputs of any row.
-    const fn arity(self) -> (usize, usize) {
-        match self {
-            Op::Intersect => (2, 3),
-            Op::Offset => (1, 2),
-            Op::Bisect | Op::Midpoint | Op::Project | Op::Symmetry => (2, 2),
-        }
+    fn arity(self) -> (usize, usize) {
+        let counts = || SUPPORT.iter().filter(|r| r.op == self).map(|r| r.kinds.len());
+        (counts().min().unwrap_or(0), counts().max().unwrap_or(0))
     }
 }
 
@@ -193,17 +193,23 @@ const DISTANCE: &[ParamSpec] =
     &[ParamSpec { name: offs::PARAM_DISTANCE, kind: QuantityKind::Length, choices: &[], required: true }];
 const NONE: &[ParamSpec] = &[];
 
-/// What an algorithm measured beside its element. All in SI units; `None` where it does not
-/// measure this.
+/// What an algorithm measured beside its element, on the inputs as they were given. All in SI
+/// units; `None` where it does not measure this.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Diagnostics {
-    /// Distance between two lines, m.
+    /// Shortest distance between two lines, m.
     pub skew_distance: Option<f64>,
-    /// Smallest angle between the inputs, or the tilt of a projected line or circle, rad.
+    /// Intersections of lines and planes: the angle between the two (for a line and a plane, the
+    /// one to the plane itself), or the smallest one that conditions three planes, rad.
     pub angle: Option<f64>,
+    /// Projections onto a plane: the angle between the normal of the plane and the line, or the
+    /// normal of the circle, rad.
+    pub angle_to_normal: Option<f64>,
     /// Distance from the tangent configuration, m.
     pub tangency_margin: Option<f64>,
-    /// Distance from the projected element to its target, m; signed for a plane.
+    /// Projections: the distance of the input before it is projected, taken at its stored point
+    /// or centre, m. Signed along the stored normal of a plane; not negative for a line.
+    /// For a line that is not parallel to the plane it depends on which point the line stores.
     pub signed_distance: Option<f64>,
 }
 
@@ -227,7 +233,7 @@ impl From<quad::IntQuadOutcome> for Diagnostics {
 
 impl From<proj::ProjectionDiagnostics> for Diagnostics {
     fn from(d: proj::ProjectionDiagnostics) -> Self {
-        Diagnostics { signed_distance: Some(d.signed_distance), angle: d.angle, ..Diagnostics::default() }
+        Diagnostics { signed_distance: Some(d.signed_distance), angle_to_normal: d.angle, ..Diagnostics::default() }
     }
 }
 
@@ -319,11 +325,12 @@ impl SupportRow {
         ConstructAlgorithmId::parse(self.algorithm)
     }
 
-    /// Checks the named values: those that are required are there, and no other than the
-    /// algorithm reads.
+    /// Checks the named values: those that are required are there, each is one that the algorithm
+    /// can read, and one of its choices if it has any.
     fn check_params(&self, params: &ConstructParams) -> Result<(), ConstructError> {
-        for (name, kind, _) in params.values() {
-            if !self.params.iter().any(|p| p.name == name && p.kind == kind) {
+        for (name, kind, value) in params.values() {
+            let allowed = |p: &ParamSpec| p.choices.is_empty() || p.choices.iter().any(|c| c.1 == value);
+            if !self.params.iter().any(|p| p.name == name && p.kind == kind && allowed(p)) {
                 return Err(ConstructError::InvalidParams { field: name });
             }
         }
@@ -429,7 +436,7 @@ const fn either(
 }
 
 /// The support table, ascending by operation, kinds and algorithm ID.
-pub static SUPPORT: [SupportRow; 30] = [
+pub static SUPPORT: &[SupportRow] = &[
     row(Op::Bisect, &[LINE, LINE], mid::ALG_BISECT_LINES, ANGLE, runner!(plain mid::BisectLines, [a, b])),
     row(Op::Bisect, &[PLANE, PLANE], mid::ALG_BISECT_PLANES, ANGLE, runner!(plain mid::BisectPlanes, [a, b])),
     row(
@@ -617,6 +624,20 @@ pub fn lookup(op: Op, kinds: &[InputKind], variant: Option<&str>) -> Result<(&'s
     Ok((row, swapped))
 }
 
+/// The error of a call whose two inputs were swapped, with the input it names as the caller gave it.
+fn turned(error: OpsError) -> OpsError {
+    let other = |index: usize| if index < 2 { 1 - index } else { index };
+    match error {
+        OpsError::Construct { error: ConstructError::InvalidFeature { index: Some(i), code }, gap } => {
+            OpsError::Construct { error: ConstructError::InvalidFeature { index: Some(other(i)), code }, gap }
+        }
+        OpsError::Construct { error: ConstructError::WrongInputKind { index, expected, got }, gap } => {
+            OpsError::Construct { error: ConstructError::WrongInputKind { index: other(index), expected, got }, gap }
+        }
+        unchanged => unchanged,
+    }
+}
+
 /// Runs `op` on `inputs`. This is what the commands call: [`Constructed::evaluation`] gives the
 /// journal event for the commit, and a dry run drops it.
 pub fn construct(
@@ -633,7 +654,7 @@ pub fn construct(
         ids.reverse();
         geoms.reverse();
     }
-    let (evaluation, diagnostics) = (row.run)(&ids, &geoms, params)?;
+    let (evaluation, diagnostics) = (row.run)(&ids, &geoms, params).map_err(|e| if swapped { turned(e) } else { e })?;
     Ok(Constructed { evaluation, diagnostics, swapped })
 }
 
@@ -691,6 +712,8 @@ const R: Field = length("element.r");
 const A: Field = length("element.a");
 const B: Field = length("element.b");
 const ANGLE_OUT: Field = Field::new("diagnostics.angle", ValueType::Number, Some(QuantityKind::Angle), false);
+const NORMAL_OUT: Field =
+    Field::new("diagnostics.angle_to_normal", ValueType::Number, Some(QuantityKind::Angle), false);
 const SKEW_OUT: Field = length("diagnostics.skew_distance");
 const MARGIN_OUT: Field = length("diagnostics.tangency_margin");
 const SIGNED_OUT: Field = length("diagnostics.signed_distance");
@@ -731,7 +754,7 @@ pub fn command_rows() -> Result<Vec<CommandRow>, RowError> {
                 Op::Intersect => &[KIND, C, P, D, N, R, A, B, ANGLE_OUT, SKEW_OUT, MARGIN_OUT],
                 Op::Midpoint => &[KIND, C],
                 Op::Offset => &[KIND, C, P, D, N, R],
-                Op::Project => &[KIND, C, P, D, N, R, A, B, ANGLE_OUT, SIGNED_OUT],
+                Op::Project => &[KIND, C, P, D, N, R, A, B, NORMAL_OUT, SIGNED_OUT],
                 Op::Symmetry => &[KIND, C, P, D, N, R],
             };
             let command = CommandId::parse(op.command()).map_err(|_| RowError::Command)?;

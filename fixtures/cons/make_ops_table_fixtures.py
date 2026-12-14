@@ -2,10 +2,13 @@
 """Fixtures for `KRN.CONS.OPS.TABLE`: the support table as its own list, and a case for each row.
 
 The list below is written by hand from the specs of the operations (`spec/krn/cons/ops/`), not
-from the Rust table, so that a wrong row in either shows as a difference.
+from the Rust table, so that a wrong row in either shows as a difference. What the specs leave open
+comes from the code of the operations: which features have one location (an apex counts), the names
+of the parameters and the numbers behind their choices.
 
 - `table.json`: the canonical JSON that `fid_construct::ops_table::table_json` must give, byte for
   byte, and its SHA-256 in `table.sha256`.
+- `commands.jsonl`: the canonical JSON that `command_rows` must give, one command a line.
 - `cases.tsv`: one call for each row, and one more with the inputs the other way round for each row
   that allows it: operation, variant (`-` for none), inputs, named values, the algorithm that has to
   run and whether its inputs are swapped. The numbers are in SI units.
@@ -105,7 +108,7 @@ CASES = {
     ("intersect", "plane_plane"): [TILTED, "plane 0.01 0 0 1 0.1 0.2"],
     ("intersect", "plane3"): [TILTED, "plane 0.01 0 0 1 0.1 0.2", "plane 0 0.02 0 -0.1 1 0.3"],
     ("intersect", "plane_sphere"): [TILTED, "sphere 0.001 0 0.002 0.02"],
-    ("intersect", "plane_cylinder"): [TILTED, "cylinder 0.001 0 0.002 0.1 0.1 1 0.02"],
+    ("intersect", "plane_cylinder"): [TILTED, "cylinder 0.001 0 0.002 2 1 0 0.02"],
     ("intersect", "plane_cone"): [TILTED, "cone 0 0 -0.03 0.05 0 1 0.4"],
     ("intersect", "circle_circle", "circle2"): ["circle2 0 0 0.02", "circle2 0.025 0.004 0.015"],
     ("intersect", "circle_circle", "circle3"): ["circle3 0 0 0.01 0 0 1 0.02", "circle3 0.025 0.004 0.01 0 0 1 0.015"],
@@ -145,6 +148,68 @@ def table():
     return json.dumps(doc, sort_keys=True, separators=(",", ":"))
 
 
+def field(name, kind=None, quantity=None, required=False):
+    """A field: a vector or number of `quantity`, or another `kind`."""
+    unit = {"length": "m", "angle": "rad", "dimensionless": "1"}
+    out = {"name": name, "required": required, "type": kind or "number"}
+    if quantity:
+        out |= {"x-quantity": quantity, "x-unit": unit[quantity]}
+    return out
+
+
+def commands():
+    length, angle = {"quantity": "length"}, {"quantity": "angle"}
+    parts = {
+        "kind": field("element.kind", "string", required=True),
+        "c": field("element.c", "number_array", "length"),
+        "p": field("element.p", "number_array", "length"),
+        "d": field("element.d", "number_array", "dimensionless"),
+        "n": field("element.n", "number_array", "dimensionless"),
+        "r": field("element.r", **length),
+        "a": field("element.a", **length),
+        "b": field("element.b", **length),
+        "angle": field("diagnostics.angle", **angle),
+        "angle_to_normal": field("diagnostics.angle_to_normal", **angle),
+        "skew": field("diagnostics.skew_distance", **length),
+        "margin": field("diagnostics.tangency_margin", **length),
+        "signed": field("diagnostics.signed_distance", **length),
+    }
+    branch, text = "branch", "string"
+    own = {
+        "bisect": ([field(branch, text, required=True)], "kind p d n"),
+        "intersect": ([field("rule", text), field(branch, text)], "kind c p d n r a b angle skew margin"),
+        "midpoint": ([], "kind c"),
+        "offset": ([field("variant", text), field("distance", required=True, **length)], "kind c p d n r"),
+        "project": ([], "kind c p d n r a b angle_to_normal signed"),
+        "symmetry": ([field("allow_intersecting", "boolean")], "kind c p d n r"),
+    }
+    lines = []
+    for op, (params, result) in own.items():
+        row = {
+            "algorithms": sorted({f"construct.{o}.{v}@1.0.0" for o, _, v, _ in ROWS if o == op}),
+            "command": COMMAND[op],
+            "determinism": "D0",
+            "dry_run": "R1",
+            "params": [
+                field("inputs", "element_ref_array", required=True),
+                field("thresholds.angular", required=True, **angle),
+                field("thresholds.distance", required=True, **length),
+                *params,
+            ],
+            "result": [
+                field("algorithm", text, required=True),
+                field("inputs", "element_ref_array", required=True),
+                field("params_digest", text, required=True),
+                field("output_digest", text, required=True),
+                *(parts[name] for name in result.split()),
+            ],
+            "row": "construct.command_row@1",
+            "side_effect": "W2",
+        }
+        lines.append(json.dumps(row, sort_keys=True, separators=(",", ":")))
+    return "\n".join(lines) + "\n"
+
+
 def cases():
     lines = ["# op\tvariant\tinputs\tvalues\talgorithm\tswapped"]
     for op, kinds, variant, param in ROWS:
@@ -172,6 +237,7 @@ def main():
         "table.json": text,
         "table.sha256": "sha256:" + hashlib.sha256(text.encode()).hexdigest() + "\n",
         "cases.tsv": cases(),
+        "commands.jsonl": commands(),
     }
     if "--check" in sys.argv[1:]:
         for name, want in files.items():

@@ -15,8 +15,8 @@ intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; plane 0.01 0 0 1 0.1 0.2	-	co
 intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; plane 0.01 0 0 1 0.1 0.2; plane 0 0.02 0 -0.1 1 0.3	-	construct.intersect.plane3@1.0.0	no
 intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; sphere 0.001 0 0.002 0.02	-	construct.intersect.plane_sphere@1.0.0	no
 intersect	-	sphere 0.001 0 0.002 0.02; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.intersect.plane_sphere@1.0.0	yes
-intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; cylinder 0.001 0 0.002 0.1 0.1 1 0.02	branch=1	construct.intersect.plane_cylinder@1.0.0	no
-intersect	-	cylinder 0.001 0 0.002 0.1 0.1 1 0.02; plane 0.001 0.002 0.003 0.1 -0.2 0.95	branch=1	construct.intersect.plane_cylinder@1.0.0	yes
+intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; cylinder 0.001 0 0.002 2 1 0 0.02	branch=1	construct.intersect.plane_cylinder@1.0.0	no
+intersect	-	cylinder 0.001 0 0.002 2 1 0 0.02; plane 0.001 0.002 0.003 0.1 -0.2 0.95	branch=1	construct.intersect.plane_cylinder@1.0.0	yes
 intersect	-	plane 0.001 0.002 0.003 0.1 -0.2 0.95; cone 0 0 -0.03 0.05 0 1 0.4	-	construct.intersect.plane_cone@1.0.0	no
 intersect	-	cone 0 0 -0.03 0.05 0 1 0.4; plane 0.001 0.002 0.003 0.1 -0.2 0.95	-	construct.intersect.plane_cone@1.0.0	yes
 intersect	-	circle2 0 0 0.02; circle2 0.025 0.004 0.015	branch=1	construct.intersect.circle_circle@1.0.0	no

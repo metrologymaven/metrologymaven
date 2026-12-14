@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use fid_construct::contract::{
-    run, ConstructError, ConstructParams, Construction, ElementGeom, ElementId, Evaluation, InputKind, QuantityKind,
-    Scalar,
+    run, ConstructError, ConstructParams, Construction, ElementGeom, ElementId, Evaluation, InputKind, Inputs,
+    QuantityKind, Scalar,
 };
 use fid_construct::ops_intlin::*;
 use fid_construct::ops_intquad::*;
@@ -16,7 +16,7 @@ use fid_construct::ops_mid::{
 use fid_construct::ops_offs::*;
 use fid_construct::ops_proj::*;
 use fid_construct::ops_table::{
-    command_rows, construct, lookup, rows_for, table_digest, table_json, Op, OpsError, TableKind, SUPPORT,
+    command_rows, construct, lookup, rows_for, table_digest, table_json, Diagnostics, Op, OpsError, TableKind, SUPPORT,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_kci::parse_card;
@@ -24,6 +24,7 @@ use fid_types::CommandId;
 
 const TABLE: &str = include_str!("../../../fixtures/cons/ops-table-v1/table.json");
 const TABLE_SHA: &str = include_str!("../../../fixtures/cons/ops-table-v1/table.sha256");
+const COMMANDS: &str = include_str!("../../../fixtures/cons/ops-table-v1/commands.jsonl");
 const CASES: &str = include_str!("../../../fixtures/cons/ops-table-v1/cases.tsv");
 
 /// The sources that implement the operations.
@@ -167,6 +168,67 @@ fn direct(algorithm: &str, inputs: &[Input], params: &ConstructParams) -> Result
     run(c.as_ref(), &geoms, params)
 }
 
+/// What the algorithm itself reports: its diagnostics, or the gap of its error.
+fn measured(algorithm: &str, inputs: &[Input], params: &ConstructParams) -> Result<Diagnostics, Option<f64>> {
+    let ids: Vec<ElementId> = inputs.iter().map(|i| i.0).collect();
+    let geoms: Vec<ElementGeom<'_>> = inputs.iter().map(|i| i.1.clone()).collect();
+    let none = Diagnostics::default();
+    macro_rules! ask {
+        ($t:path, [$($i:literal),+], $seen:expr, $gap:expr) => {{
+            let c = <$t>::new($(ids[$i]),+).unwrap();
+            let decl = c.declare(params);
+            let bound = Inputs::bind(&decl, &geoms).unwrap();
+            c.evaluate_with_diagnostics(&bound, params).map(|(_, d)| $seen(d)).map_err($gap)
+        }};
+    }
+    macro_rules! angle {
+        ($t:path, $i:tt) => {
+            ask!($t, $i, |d: AngleDiagnostics| Diagnostics { angle: Some(d.angle), ..none }, |_| None)
+        };
+    }
+    macro_rules! margin {
+        ($t:path) => {
+            ask!($t, [0, 1], |d: IntQuadOutcome| Diagnostics { tangency_margin: d.tangency_margin, ..none }, |e| e.gap)
+        };
+    }
+    macro_rules! distance {
+        ($t:path) => {{
+            let seen = |d: ProjectionDiagnostics| Diagnostics {
+                signed_distance: Some(d.signed_distance),
+                angle_to_normal: d.angle,
+                ..none
+            };
+            ask!($t, [0, 1], seen, |_| None)
+        }};
+    }
+    match algorithm.strip_prefix("construct.").unwrap().strip_suffix("@1.0.0").unwrap() {
+        "intersect.line_line" => {
+            let seen = |d: LineLineDiagnostics| Diagnostics {
+                skew_distance: Some(d.skew_distance),
+                angle: Some(d.angle),
+                ..none
+            };
+            ask!(IntersectLineLine, [0, 1], seen, |_| None)
+        }
+        "intersect.line_plane" => angle!(IntersectLinePlane, [0, 1]),
+        "intersect.plane_plane" => angle!(IntersectPlanePlane, [0, 1]),
+        "intersect.plane3" => angle!(IntersectPlane3, [0, 1, 2]),
+        "intersect.circle_circle" => margin!(IntersectCircleCircle),
+        "intersect.line_cone" => margin!(IntersectLineCone),
+        "intersect.line_cylinder" => margin!(IntersectLineCylinder),
+        "intersect.line_sphere" => margin!(IntersectLineSphere),
+        "intersect.plane_cone" => margin!(IntersectPlaneCone),
+        "intersect.plane_cylinder" => margin!(IntersectPlaneCylinder),
+        "intersect.plane_sphere" => margin!(IntersectPlaneSphere),
+        "intersect.sphere_sphere" => margin!(IntersectSphereSphere),
+        "project.circle_plane" => distance!(ProjectCirclePlane),
+        "project.line_plane" => distance!(ProjectLinePlane),
+        "project.point_line" => distance!(ProjectPointLine),
+        "project.point_plane" => distance!(ProjectPointPlane),
+        _ => Ok(none),
+    }
+}
+
 /// A valid feature of each primitive, one of them not of use to any operation.
 fn one_of_each() -> Vec<FittedFeature> {
     let (c, n, d) = ([0.001, 0.002, 0.003], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
@@ -198,7 +260,7 @@ fn the_table_is_the_one_of_the_specs() {
     assert_eq!(String::from_utf8(table_json()).unwrap(), TABLE);
     assert_eq!(table_digest().as_str(), TABLE_SHA.trim());
     assert!(SUPPORT.windows(2).all(|w| (w[0].op, w[0].kinds, w[0].algorithm) < (w[1].op, w[1].kinds, w[1].algorithm)));
-    for row in &SUPPORT {
+    for row in SUPPORT {
         let two_kinds = row.kinds.len() == 2 && row.kinds[0] != row.kinds[1];
         assert_eq!(row.symmetric, row.op == Op::Intersect && two_kinds, "{}", row.algorithm);
         for p in row.params {
@@ -224,6 +286,9 @@ fn each_row_runs_its_algorithm() {
         assert_eq!(got.evaluation.decl().algorithm().to_string(), case.algorithm);
         assert_eq!(got.evaluation.decl().canonical_bytes(), want.decl().canonical_bytes(), "{}", case.algorithm);
         assert_eq!(got.evaluation.output().canonical_bytes(), want.output().canonical_bytes(), "{}", case.algorithm);
+        assert_eq!(Ok(got.diagnostics), measured(case.algorithm, &ordered, &case.params), "{}", case.algorithm);
+        let silent = ["bisect", "midpoint", "offset", "symmetry"].contains(&case.op.as_str());
+        assert_eq!(got.diagnostics == Diagnostics::default(), silent, "{}", case.algorithm);
 
         // The event names the algorithm, and holds the inputs in the order it got them.
         let command = CommandId::parse(case.op.command()).unwrap();
@@ -353,6 +418,7 @@ fn a_call_that_does_not_fit_is_refused() {
     let wrong = ConstructError::InvalidParams { field: "variant" };
     assert_eq!(code(Op::Offset, circle, Some("plane_normal"), &distance), wrong.into());
     assert_eq!(code(Op::Offset, "circle2 0 0 0.01", Some("circle_axial"), &distance), wrong.into());
+    assert_eq!(code(Op::Offset, circle, Some("circle_r"), &distance), wrong.into());
     let plane = "plane 0 0 0 0 0 1";
     assert!(construct(Op::Offset, &inputs(plane), Some("plane_normal"), &distance).is_ok());
 
@@ -365,6 +431,24 @@ fn a_call_that_does_not_fit_is_refused() {
     assert_eq!(code(Op::Intersect, sphere, None, &angle), ConstructError::InvalidParams { field: "branch" }.into());
     let third = bare.clone().with(PARAM_BRANCH, QuantityKind::Count, 2.0).unwrap();
     assert_eq!(code(Op::Intersect, sphere, None, &third), ConstructError::InvalidParams { field: "branch" }.into());
+
+    // The branch of an oblique plane and a cylinder has no effect, but is one of its choices all the same.
+    let oblique = "plane 0 0 0 0 0.6 0.8; cylinder 0 0 0 0 0 1 0.01";
+    let free = construct(Op::Intersect, &inputs(oblique), None, &bare).unwrap();
+    let held = construct(Op::Intersect, &inputs(oblique), None, &first).unwrap();
+    assert_eq!(free.evaluation.output_digest(), held.evaluation.output_digest());
+    assert_eq!(code(Op::Intersect, oblique, None, &third), ConstructError::InvalidParams { field: "branch" }.into());
+    let parallel = "plane 0 0 0 0 1 0; cylinder 0 0 0 0 0 1 0.01";
+    assert_eq!(code(Op::Intersect, parallel, None, &bare), ConstructError::MissingParam { name: "branch" }.into());
+
+    // An error names the input as the caller counts, whichever way round the inputs go in.
+    for (text, index) in [("sphere 0 0 0 -1; line3 0 0 0 1 0 0", 0), ("line3 0 0 0 1 0 0; sphere 0 0 0 -1", 1)] {
+        let error = code(Op::Intersect, text, None, &first);
+        let OpsError::Construct { error: ConstructError::InvalidFeature { index: Some(got), .. }, .. } = error else {
+            panic!("{error}")
+        };
+        assert_eq!(got, index, "{text}");
+    }
 
     // Too few, too many, and something that is no feature.
     let count = |expected, got| OpsError::from(ConstructError::InputCount { expected, got });
@@ -395,13 +479,71 @@ fn the_diagnostics_reach_the_caller() {
 
     let above = inputs("point 0 0 -0.005; plane 0 0 0 0 0 1");
     let d = construct(Op::Project, &above, None, &params()).unwrap().diagnostics;
-    assert_eq!((d.signed_distance, d.angle), (Some(-0.005), None));
+    assert_eq!((d.signed_distance, d.angle_to_normal), (Some(-0.005), None));
 
-    let miss = inputs("line3 0 0 0.011 1 0 0; sphere 0 0 0 0.01");
-    let error = construct(Op::Intersect, &miss, None, &first).unwrap_err();
-    assert_eq!(error.undefined_reason(), Some("no_intersection"));
-    let OpsError::Construct { gap: Some(gap), .. } = error else { panic!("{error}") };
-    assert!((gap - 0.001).abs() < 1e-15);
+    // A line at 30 degrees to the plane: that angle for the intersection, 60 to the normal for the projection.
+    let slope = inputs("line3 0 0 0.004 0.8660254037844386 0 0.5; plane 0 0 0 0 0 1");
+    let d = construct(Op::Intersect, &slope, None, &params()).unwrap().diagnostics;
+    assert!((d.angle.unwrap().to_degrees() - 30.0).abs() < 1e-12 && d.angle_to_normal.is_none());
+    let d = construct(Op::Project, &slope, None, &params()).unwrap().diagnostics;
+    assert!((d.angle_to_normal.unwrap().to_degrees() - 60.0).abs() < 1e-12 && d.angle.is_none());
+    assert_eq!(d.signed_distance, Some(0.004));
+
+    // Each pair 1 mm apart.
+    for (algorithm, text) in [
+        ("line_sphere", "line3 0 0 0.011 1 0 0; sphere 0 0 0 0.01"),
+        ("line_cylinder", "line3 0 0 0.011 1 0 0; cylinder 0 0 0 0 1 0 0.01"),
+        ("line_cone", "line3 -0.001 0 0 0 1 0; cone 0 0 0 1 0 0 0.5"),
+        ("plane_sphere", "plane 0 0 0.011 0 0 1; sphere 0 0 0 0.01"),
+        ("plane_cylinder", "plane 0 0 0.011 0 0 1; cylinder 0 0 0 0 1 0 0.01"),
+        ("plane_cone", "plane 0 0 -0.001 0 0 1; cone 0 0 0 0 0 1 0.5"),
+        ("circle_circle", "circle2 0 0 0.01; circle2 0.021 0 0.01"),
+        ("circle_circle", "circle3 0 0 0 0 0 1 0.01; circle3 0.021 0 0 0 0 1 0.01"),
+        ("sphere_sphere", "sphere 0 0 0 0.01; sphere 0.021 0 0 0.01"),
+    ] {
+        let algorithm = format!("construct.intersect.{algorithm}@1.0.0");
+        let row = SUPPORT.iter().find(|r| r.algorithm == algorithm).unwrap();
+        let given = if row.params.is_empty() { params() } else { first.clone() };
+        let error = construct(Op::Intersect, &inputs(text), None, &given).unwrap_err();
+        assert_eq!(error.undefined_reason(), Some("no_intersection"), "{algorithm}");
+        let OpsError::Construct { gap: Some(gap), .. } = error else { panic!("{algorithm} {error}") };
+        assert!((gap - 0.001).abs() < 1e-15, "{algorithm} {gap}");
+        assert_eq!(measured(&algorithm, &inputs(text), &given), Err(Some(gap)));
+        assert!(error.to_string().contains(", gap "));
+    }
+}
+
+/// Results worked out by hand for kinds that the fixtures of the operations do not hold.
+#[test]
+fn two_dimensional_circles_and_the_special_sections_of_a_cylinder() {
+    let of = |op, text: &str, name: &'static str, kind, value| {
+        let given = params().with(name, kind, value).unwrap();
+        construct(op, &inputs(text), None, &given).unwrap().evaluation.output().as_feature().unwrap().clone()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-15;
+    // The triangle 3, 4, 5. `second` is to the left when looking from the first centre to the second.
+    for (branch, y) in [(BRANCH_FIRST, -0.04), (BRANCH_SECOND, 0.04)] {
+        let text = "circle2 0 0 0.05; circle2 0.06 0 0.05";
+        let got = of(Op::Intersect, text, PARAM_BRANCH, QuantityKind::Count, branch);
+        let FittedFeature::Point { c } = got else { panic!("{got:?}") };
+        assert!(near(c[0], 0.03) && near(c[1], y) && c[2] == 0.0, "{c:?}");
+
+        // A plane parallel to the axis, 3 from it: lines 4 to each side; n x d = y x z = x.
+        let text = "plane 0 0.03 0 0 1 0; cylinder 0 0 0 0 0 1 0.05";
+        let got = of(Op::Intersect, text, PARAM_BRANCH, QuantityKind::Count, branch);
+        let FittedFeature::Line3 { p, d } = got else { panic!("{got:?}") };
+        assert!(near(p[0], y) && near(p[1], 0.03) && d == [0.0, 0.0, 1.0], "{p:?} {d:?}");
+    }
+    let got = of(Op::Offset, "circle2 0.01 0.02 0.05", PARAM_DISTANCE, QuantityKind::Length, -0.02);
+    let FittedFeature::Circle2 { c, r } = got else { panic!("{got:?}") };
+    assert!(c == [0.01, 0.02] && near(r, 0.03));
+
+    // A plane perpendicular to the axis.
+    let cut =
+        construct(Op::Intersect, &inputs("plane 1 2 0.07 0 0 1; cylinder 0.01 0.02 0 0 0 1 0.05"), None, &params());
+    let cut = cut.unwrap();
+    let Some(&FittedFeature::Circle3 { c, n, r }) = cut.evaluation.output().as_feature() else { panic!("{cut:?}") };
+    assert!(near(c[0], 0.01) && near(c[1], 0.02) && near(c[2], 0.07) && n == [0.0, 0.0, 1.0] && r == 0.05);
 }
 
 /// AC-4: each row has an implementation and a card, and each implementation has a row and a card.
@@ -414,7 +556,15 @@ fn rows_cards_and_implementations_are_the_same_set() {
     };
     let implemented: Vec<String> = SOURCES.iter().flat_map(|s| pinned(s)).collect();
     let structs: usize = SOURCES.iter().map(|s| s.matches("\nimpl Construction for ").count()).sum();
-    assert_eq!((implemented.len(), structs), (27, 27));
+    assert_eq!((implemented.len(), structs), (CARDS.len(), CARDS.len()));
+    // A new module of operations has to be added above.
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let folder = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap();
+        let names = folder.map(|f| f.unwrap().file_name().into_string().unwrap());
+        let modules: BTreeSet<String> = names.filter(|n| n.starts_with("ops_") && n != "ops_table.rs").collect();
+        assert_eq!(modules.len(), SOURCES.len(), "{modules:?}");
+    }
     assert_eq!(implemented.into_iter().collect::<BTreeSet<_>>(), rows);
 
     let mut cards = BTreeSet::new();
@@ -432,19 +582,12 @@ fn rows_cards_and_implementations_are_the_same_set() {
 #[test]
 fn the_six_command_rows_follow_the_table() {
     let rows = command_rows().unwrap();
+    let text: Vec<String> = rows.iter().map(|r| String::from_utf8(r.to_json()).unwrap()).collect();
+    assert_eq!(text, COMMANDS.lines().collect::<Vec<_>>());
     let commands: Vec<&str> = rows.iter().map(|r| r.command().as_str()).collect();
     assert_eq!(commands, Op::ALL.map(Op::command));
     let listed: usize = rows.iter().map(|r| r.algorithms().len()).sum();
     assert_eq!(listed, 27);
-    let own = |i: usize| -> Vec<(&str, &str, bool)> {
-        rows[i].params()[3..].iter().map(|f| (f.name, f.ty.as_str(), f.required)).collect()
-    };
-    assert_eq!(own(0), [("branch", "string", true)]);
-    assert_eq!(own(1), [("rule", "string", false), ("branch", "string", false)]);
-    assert_eq!(own(2), []);
-    assert_eq!(own(3), [("variant", "string", false), ("distance", "number", true)]);
-    assert_eq!(own(4), []);
-    assert_eq!(own(5), [("allow_intersecting", "boolean", false)]);
 
     // Every member of every result is a field of its command.
     for case in cases() {

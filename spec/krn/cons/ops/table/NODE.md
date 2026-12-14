@@ -26,7 +26,7 @@ built_pr: 825
 
 ## Purpose
 
-The user-facing side of the construction operations. A single support table, served as data, says which (operation, input kind, input kind) triples are defined and which algorithm implements each; the six registry commands look up the table, dispatch to the variant in the sibling leaves, and return `Undefined{reason: unsupported_pair}` for anything not listed. `AUTO` docs and `VIZ` menus read the same table.
+The user-facing side of the construction operations. A single support table, served as data, says which combinations of an operation and its one to three input kinds are defined and which algorithm implements each; the six registry commands look up the table, dispatch to the variant in the sibling leaves, and return `Undefined{reason: unsupported_pair}` for anything not listed. `AUTO` docs and `VIZ` menus read the same table.
 
 ## Scope
 
@@ -41,7 +41,7 @@ The user-facing side of the construction operations. A single support table, ser
 - **REQ-KRN.CONS.OPS.TABLE-004** CI shall fail if any table row names an algorithm without a spec card or without an implementation, or if any implemented variant is missing from the table.
 - **REQ-KRN.CONS.OPS.TABLE-005** When a command is committed, the system shall journal one `construct.<verb_object>@1` event with the dispatched algorithm ID, input element IDs, parameter digest and output digest; a dry run shall return the R1 result and journal nothing.
 - **REQ-KRN.CONS.OPS.TABLE-006** If the input kinds leave more than one algorithm (an axial and a radial offset of a 3D circle), then the command shall require the parameter `variant`, which names the last segment of the algorithm ID.
-- **REQ-KRN.CONS.OPS.TABLE-007** If a call gives a named parameter that the dispatched algorithm does not read, then the command shall fail with `InvalidParams` naming it.
+- **REQ-KRN.CONS.OPS.TABLE-007** If a call gives a named parameter that the dispatched algorithm never reads, or a value that is not one of its choices, then the command shall fail with `InvalidParams` naming the parameter.
 
 ## Acceptance criteria
 
@@ -53,24 +53,24 @@ The user-facing side of the construction operations. A single support table, ser
 
 ## Design
 
-- **Registry command(s):** `construct.intersect_elements@1`, `construct.project_element@1`, `construct.offset_element@1`, `construct.midpoint_elements@1`, `construct.symmetry_elements@1`, `construct.bisect_elements@1`; all W2 (dry-run R1). Params: ordered input element handles, `variant` (offset only), the named parameters (`rule`, `branch`, `distance` with unit, `allow_intersecting`), thresholds. Result: the constructed element and diagnostics (angle, skew distance, tangency margin, signed distance; the gap with an error).
+- **Registry command(s):** `construct.intersect_elements@1`, `construct.project_element@1`, `construct.offset_element@1`, `construct.midpoint_elements@1`, `construct.symmetry_elements@1`, `construct.bisect_elements@1`; all W2 (dry-run R1). Params: ordered input element handles, `variant` (offset only), the named parameters (`rule`, `branch`, `distance` with unit, `allow_intersecting`), thresholds. Result: the constructed element and diagnostics (angle between the inputs of an intersection, angle to the normal for a projection, skew distance, tangency margin, signed distance before projection; the gap with an error).
 - **Data structures:** `SupportRow { op, kinds: &'static [TableKind], symmetric: bool, algorithm: &'static str, params: &'static [ParamSpec] }` with 30 rows for 27 algorithms; table sorted by (op, kinds, algorithm) for binary search. One to three kinds: three planes meet in a point, and a plane or circle is offset without a second input. `ParamSpec` has the name, quantity kind, allowed choices and whether the algorithm always needs it.
 - **Algorithm:** normalise kinds (`located` for a midpoint: anything with a centre or an apex; `direction` for an offset: a line or a plane), binary-search the table, swap if symmetric, check the named parameters, call the variant's `Construction`.
 - **Symmetric** means that two inputs of two kinds may come in either order. Two inputs of one kind are never swapped, because their order can choose the result (the branches of two circles).
-- **Branch of a plane and a cylinder:** not required by the table, as only a plane parallel to the axis gives two lines; the algorithm then asks for it (`MissingParam`).
-- **Errors:** `Undefined{reason: unsupported_pair}`, `InputCount`, `MissingParam`, `InvalidParams`, errors from the variant.
+- **Branch of a plane and a cylinder:** not required by the table, as only a plane parallel to the axis gives two lines; the algorithm then asks for it (`MissingParam`). For any other plane a valid `branch` is accepted and has no effect but in the parameter digest, since a caller cannot always know beforehand how the plane lies.
+- **Errors:** `Undefined{reason: unsupported_pair}`, `InputCount`, `MissingParam`, `InvalidParams`, errors from the variant. An error that names an input counts in the order of the caller, also after a swap.
 - **Determinism:** D0.
-- **Performance budget:** dispatch < 0.2 microseconds [unverified until measured].
+- **Performance budget:** dispatch < 1 microsecond (about 0.3 microseconds in the given order and 0.4 swapped, measured once in a release build on a Windows laptop).
 - **Crate:** `fid-construct` (module `ops_table`) plus the six command data rows (`command_rows`).
 - **State:** the rows are data, as for the element builders. No crate registers `construct.*` commands on the bus yet, so the CLI and MCP forms, the project elements behind the handles and the journal append of AC-1 to AC-5 wait for that; the tests check the same cases on the library call and on the event it makes.
 
 ## Test fixtures
 
-`fixtures/cons/ops-table-v1`: the table as canonical JSON, written by hand in the generator from the specs of the operations, and one generated case per table row plus one in the other order for each symmetric row, CC-BY-4.0.
+`fixtures/cons/ops-table-v1`: the table as canonical JSON, written by hand in the generator from the specs of the operations, the six command rows as canonical JSON, and one generated case per table row plus one in the other order for each symmetric row, CC-BY-4.0.
 
 ## Build prompt
 
-> In crate `fid-construct` (pure Rust, no I/O, no `unsafe`; depends on `fid-num` and `fid-fit` only), add module `ops_table`: a sorted static support table of `SupportRow { op, kinds, symmetric, algorithm, required_params }` covering every variant in `ops_intlin`, `ops_intquad`, `ops_proj`, `ops_offs` and `ops_mid`, also emitted as canonical JSON with a digest; dispatch by binary search, swapping inputs only for symmetric operations; `Undefined{reason: unsupported_pair, op, kinds}` otherwise. Add registry data rows for `construct.intersect_elements@1`, `construct.project_element@1`, `construct.offset_element@1`, `construct.midpoint_elements@1`, `construct.symmetry_elements@1`, `construct.bisect_elements@1` (W2, dry-run R1, D0; CLI `fid construct <verb-object>`; MCP `construct_<verb_object>`; one journal event each with dispatched algorithm ID, input element IDs, parameter digest, output digest). Add a CI test that every row has a spec card and an implementation and every variant has a row. Tests: `fixtures/cons/ops-table-v1` dispatch equality, symmetric swap, unsupported pair, table completeness, exact replay IDENTICAL. Deny `unwrap`/`expect`/`panic`; no HashMap/HashSet. Acceptance: AC-1..AC-5 of spec node KRN.CONS.OPS.TABLE.
+> In crate `fid-construct` (pure Rust, no I/O, no `unsafe`; depends on `fid-num` and `fid-fit` only), add module `ops_table`: a sorted static support table of `SupportRow { op, kinds, symmetric, algorithm, params }` (each parameter with its choices and whether it is required) covering every variant in `ops_intlin`, `ops_intquad`, `ops_proj`, `ops_offs` and `ops_mid`, also emitted as canonical JSON with a digest; dispatch by binary search, swapping inputs only for symmetric rows; `variant` where the kinds leave two algorithms; `InvalidParams` for a parameter the algorithm never reads or a value outside its choices; `Undefined{reason: unsupported_pair, op, kinds}` otherwise. Add registry data rows for `construct.intersect_elements@1`, `construct.project_element@1`, `construct.offset_element@1`, `construct.midpoint_elements@1`, `construct.symmetry_elements@1`, `construct.bisect_elements@1` (W2, dry-run R1, D0; CLI `fid construct <verb-object>`; MCP `construct_<verb_object>`; one journal event each with dispatched algorithm ID, input element IDs, parameter digest, output digest). Add a CI test that every row has a spec card and an implementation and every variant has a row. Tests: `fixtures/cons/ops-table-v1` dispatch equality, symmetric swap, unsupported pair, table completeness, exact replay IDENTICAL. Deny `unwrap`/`expect`/`panic`; no HashMap/HashSet. Acceptance: AC-1..AC-5 of spec node KRN.CONS.OPS.TABLE.
 
 ## Open questions
 

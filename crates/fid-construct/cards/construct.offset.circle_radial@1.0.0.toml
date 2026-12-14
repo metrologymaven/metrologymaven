@@ -11,4 +11,4 @@ input_arity = "1"
 failure_modes = [
   "A radius that would not be positive fails with Undefined(zero_length).",
 ]
-validation = "1 000 seeded cases with closed-form references in fixtures/cons/offs-v1/circle_radial.tsv, checked on x86-64, ARM64 and wasm32."
+validation = "1 000 seeded cases of 3D circles with closed-form references in fixtures/cons/offs-v1/circle_radial.tsv, and one 2D circle worked out by hand in tests/ops_table.rs, checked on x86-64, ARM64 and wasm32."

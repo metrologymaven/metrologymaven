@@ -2,7 +2,7 @@
 id = "construct.intersect.circle_circle@1.0.0"
 title = "Intersection of two circles in one plane"
 method = "Returns one of the two points at the height of the triangle of the centres and the radii."
-applicability = "Two 2D circles, or two 3D circles in one plane. Two results exist, and the required parameter branch selects one. second lies on the side n x (c2 - c1) of the line of centres, so the order of the circles matters."
+applicability = "Two 2D circles, or two 3D circles in one plane. Two results exist, and the required parameter branch selects one. second lies on the side n x (c2 - c1) of the line of centres, with n the stored normal of the first circle (z for 2D circles), so the order of the circles matters."
 references = [
   "Metrology Maven spec node KRN.CONS.OPS.INTQUAD (intersections involving circles, spheres, cylinders and cones).",
 ]
@@ -13,4 +13,4 @@ failure_modes = [
   "Normals further apart than thresholds.angular fail with IllConditioned(angle); circles in parallel planes further apart than thresholds.distance fail with Undefined(no_intersection) and the gap.",
   "Inputs that do not meet fail with Undefined(no_intersection) and the gap; a tangency margin below thresholds.distance fails with IllConditioned(distance).",
 ]
-validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/circle_circle.tsv, checked on x86-64, ARM64 and wasm32."
+validation = "500 seeded cases of 3D circles with closed-form references in fixtures/cons/intquad-v1/circle_circle.tsv, and one pair of 2D circles worked out by hand in tests/ops_table.rs, checked on x86-64, ARM64 and wasm32."

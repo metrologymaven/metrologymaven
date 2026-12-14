@@ -13,4 +13,4 @@ failure_modes = [
   "A line steeper than the generators has one intersection, which is first; second fails with Undefined(no_intersection) without a gap.",
   "Inputs that do not meet fail with Undefined(no_intersection) and the gap; a tangency margin below thresholds.distance fails with IllConditioned(distance).",
 ]
-validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/line_cone.tsv and 600 close to the limits in line_cone_edge.tsv, checked on x86-64, ARM64 and wasm32."
+validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/line_cone.tsv, and 600 in line_cone_edge.tsv (steep lines, the mirror nappe, misses, points up to 1 km away) with references found by bisection, checked on x86-64, ARM64 and wasm32."
