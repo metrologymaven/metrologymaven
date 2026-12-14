@@ -104,6 +104,7 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 - No list of runs exists yet: any well-formed run ID is accepted. Whether the operator may measure in that run is not checked.
 - A reading with the wrong sign for its kind, such as a negative diameter, is not refused.
 - Replay reads the gauges, the characteristics and the status register as they were at the time of the events; a journal that changes them in between needs them in step.
+- A voided record is no longer the result of its characteristic, so a report that is generated afterwards does not find it. A value binding names a record by its digest, though. Nothing looks records up in that way yet; whoever builds it (`RPT.MODEL.BIND`) has to leave out the voided ones.
 - Voiding is made `human_only` here as well as entry, because it removes an operator's observation from reports; confirm with maintainers.
 
 ## Children
