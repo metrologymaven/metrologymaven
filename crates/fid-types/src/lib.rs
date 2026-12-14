@@ -6,7 +6,8 @@
 //! - [`Digest`]: `sha256:` followed by 64 lowercase hex digits;
 //! - [`CommandName`] and [`CommandId`]: registry command IDs `name@major` (CONSTITUTION §3);
 //! - [`text`]: the code points untrusted display text may not hold (one table for the bus and
-//!   the importers).
+//!   the importers);
+//! - [`Untrusted`]: taint wrapper for external/client data crossing the C6 trust boundary.
 //!
 //! No dependencies, no serde: every type has `as_str` / `parse` over its wire string.
 //! Errors are one small enum, [`TypesError`], with stable codes.
@@ -16,8 +17,10 @@ mod command;
 mod digest;
 mod error;
 pub mod text;
+mod untrusted;
 
 pub use class::{Determinism, PrincipalKind, SideEffect};
 pub use command::{CommandId, CommandName};
 pub use digest::Digest;
 pub use error::TypesError;
+pub use untrusted::Untrusted;

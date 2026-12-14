@@ -667,6 +667,25 @@ fn check_header(bytes: &[u8], len: u64) -> Result<(Obj, Digest), Found> {
     let CValue::Obj(mut o) = bare else {
         return Err(found(FailureKind::Hash, "schema", "header is not an object"));
     };
+    let is_ledger_stream = matches!(o.get("stream"), Some(CValue::Str(s)) if s == crate::ledger::ACCESS_LEDGER_STREAM);
+    let is_ledger_kind = matches!(o.get("kind"), Some(CValue::Str(k)) if k == crate::ledger::ACCESS_LEDGER_KIND);
+    if is_ledger_stream != is_ledger_kind {
+        return Err(found(FailureKind::Hash, "schema", "access_ledger stream and access_ledger kind must match"));
+    }
+    if is_ledger_stream {
+        match o.get("schema_version") {
+            Some(CValue::Num(v)) if *v == f64::from(crate::ledger::LEDGER_SCHEMA_VERSION) => {}
+            _ => return Err(found(FailureKind::Hash, "unknown_version", "access_ledger schema_version is not 1")),
+        }
+        o.insert("hash".to_string(), CValue::Str(recorded.to_string()));
+        let full = CValue::Obj(o);
+        crate::ledger::validate_ledger_entry_value(&full)
+            .map_err(|e| found(FailureKind::Hash, "schema", e.to_string()))?;
+        let CValue::Obj(o) = full else {
+            return Err(found(FailureKind::Hash, "schema", "header is not an object"));
+        };
+        return Ok((o, recorded));
+    }
     match o.get("schema_version") {
         Some(CValue::Num(v)) if *v == f64::from(SCHEMA_V1) || *v == f64::from(SCHEMA_V2) => {}
         _ => return Err(found(FailureKind::Hash, "unknown_version", "schema_version is not 1 or 2")),
@@ -765,7 +784,7 @@ fn echo(s: &str) -> String {
 
 /// The committed fields of a header: payload key and commitment.
 fn commitments(o: &Obj) -> BTreeMap<&'static str, Digest> {
-    const PATHS: [(&str, &str, Option<&str>); 6] = [
+    const RECORD_PATHS: [(&str, &str, Option<&str>); 6] = [
         ("identity", "principal", Some("commit")),
         ("on_behalf_of", "principal", Some("on_behalf_of_commit")),
         ("reason", "reason_commit", None),
@@ -773,8 +792,17 @@ fn commitments(o: &Obj) -> BTreeMap<&'static str, Digest> {
         ("events", "command", Some("events_commit")),
         ("upgrade_identity", "upgrade", Some("identity_commit")),
     ];
+    const LEDGER_PATHS: [(&str, &str, Option<&str>); 5] = [
+        ("identity", "principal", Some("commit")),
+        ("on_behalf_of", "principal", Some("on_behalf_of_commit")),
+        ("reason", "reason_commit", None),
+        ("args", "args_commit", None),
+        ("result", "result_commit", None),
+    ];
+    let paths: &[(&str, &str, Option<&str>)] =
+        if header_text(o, "kind") == crate::ledger::ACCESS_LEDGER_KIND { &LEDGER_PATHS } else { &RECORD_PATHS };
     let mut out = BTreeMap::new();
-    for (field, outer, inner) in PATHS {
+    for &(field, outer, inner) in paths {
         let v = match (o.get(outer), inner) {
             (Some(CValue::Obj(i)), Some(k)) => i.get(k),
             (v, None) => v,
@@ -813,6 +841,34 @@ fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<(), String> {
         match commitment(&salt, value) {
             Ok(got) if got == *c => {}
             _ => return Err(format!("payload.{field} does not reproduce its commitment")),
+        }
+    }
+    if header_text(o, "kind") == crate::ledger::ACCESS_LEDGER_KIND {
+        if p.get("identity") != o.get("principal_pseudonym") {
+            return Err("payload.identity must equal header.principal_pseudonym".into());
+        }
+        if let Some(obo) = p.get("on_behalf_of") {
+            let valid = match obo {
+                CValue::Str(s) => crate::ledger::Pseudonym::parse(s).is_ok(),
+                _ => false,
+            };
+            if !valid {
+                return Err("payload.on_behalf_of must be an hmac-sha256 pseudonym".into());
+            }
+        }
+        if let Some(reason) = p.get("reason") {
+            match reason {
+                CValue::Str(s) => {
+                    crate::ledger::validate_reason_text(s).map_err(|e| format!("payload.reason: {e}"))?;
+                }
+                _ => return Err("payload.reason must be a string".into()),
+            }
+        }
+        if let Some(args) = p.get("args") {
+            crate::ledger::validate_ledger_payload_value("payload.args", args).map_err(|e| e.to_string())?;
+        }
+        if let Some(result) = p.get("result") {
+            crate::ledger::validate_ledger_payload_value("payload.result", result).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -1255,17 +1311,21 @@ impl ListPlan {
             }
         }
         if let Some((name, major)) = &self.command {
-            match o.get("command") {
+            let matched = match o.get("command") {
                 Some(CValue::Obj(c)) => {
                     let m = match c.get("major") {
                         Some(CValue::Num(m)) => *m,
                         _ => return false,
                     };
-                    if header_text(c, "id") != name || m != f64::from(*major) {
-                        return false;
-                    }
+                    header_text(c, "id") == name && m == f64::from(*major)
                 }
-                _ => return false,
+                None if header_text(o, "kind") == crate::ledger::ACCESS_LEDGER_KIND => {
+                    parse_command(header_text(o, "inner_command")).is_some_and(|(n, m)| n == *name && m == *major)
+                }
+                _ => false,
+            };
+            if !matched {
+                return false;
             }
         }
         true

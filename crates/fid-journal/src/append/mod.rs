@@ -88,10 +88,15 @@ use crate::branch::{
     BranchEvent, BranchName, Branches, EntryOrigin, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET, CREATE_BRANCH,
     PROTECT_BRANCH, SET_BRANCH_COEDITING,
 };
-use crate::checkpoint::MAX_BRANCHES;
+use crate::checkpoint::{LedgerHead, MAX_BRANCHES};
 use crate::entry::{
     build, parse_digest, verify_commitment, verify_header_value, CommandHeader, DraftBody, EntryDraft, EntryError,
     EntryHeader, EntryPayload, EventSource, Field, HeaderBody, OsSalts, RecordedSalts, Salt, FIRST_SEQ, GENESIS_PREV,
+};
+use crate::ledger::json::value_depth_within;
+use crate::ledger::{
+    build_ledger, validate_ledger_payload_value, verify_ledger_entry_value, LedgerAppendRequest, LedgerError,
+    LedgerHeadProvider, ACCESS_LEDGER_KIND, ACCESS_LEDGER_STREAM,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_store::cas::{address_of, Address, BlobStore, CasError, CHUNK_SIZE};
@@ -232,6 +237,15 @@ impl From<EntryError> for JournalError {
     fn from(e: EntryError) -> Self {
         match e {
             EntryError::RngUnavailable => JournalError::AppendFailed(e.to_string()),
+            other => JournalError::Schema(other.to_string()),
+        }
+    }
+}
+
+impl From<LedgerError> for JournalError {
+    fn from(e: LedgerError) -> Self {
+        match e {
+            LedgerError::RngUnavailable => JournalError::AppendFailed(e.to_string()),
             other => JournalError::Schema(other.to_string()),
         }
     }
@@ -513,10 +527,14 @@ pub struct Durability {
     pub checkpoint_fullfsync: i64,
 }
 
+pub(crate) enum PendingBody {
+    Record { req: AppendRequest, idem: Option<IdempotencyWrite> },
+    Ledger(LedgerAppendRequest),
+}
+
 struct Pending {
     ticket: u64,
-    req: AppendRequest,
-    idem: Option<IdempotencyWrite>,
+    body: PendingBody,
 }
 
 type Outcome = Result<EntryHash, JournalError>;
@@ -542,6 +560,9 @@ pub struct Journal {
     pub(crate) gate: Mutex<()>,
     queue: Mutex<Queue>,
     changed: Condvar,
+    /// Optional attached Access Ledger provider queried when making Record Journal checkpoints
+    /// (`CORE.JRN.STREAM.LEDGER` REQ-005).
+    ledger: Mutex<Option<Arc<dyn LedgerHeadProvider>>>,
     #[cfg(feature = "test-hooks")]
     hook: Mutex<Option<FaultHook>>,
 }
@@ -619,6 +640,7 @@ impl Journal {
             gate: Mutex::new(()),
             queue: Mutex::new(Queue::default()),
             changed: Condvar::new(),
+            ledger: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             hook: Mutex::new(None),
         })
@@ -688,13 +710,45 @@ impl Journal {
 
     /// Appends one entry (see the module documentation for the pinned rules).
     pub fn append(&self, req: AppendRequest) -> Result<EntryHash, JournalError> {
-        self.append_inner(req, None)
+        self.append_inner(PendingBody::Record { req, idem: None })
     }
 
     /// Appends one entry and inserts its idempotency row into `idempotency` in the exact same
     /// SQLite transaction (`CORE.BUS.ROUTE` REQ-006..008).
     pub fn append_idempotent(&self, req: AppendRequest, idem: IdempotencyWrite) -> Result<EntryHash, JournalError> {
-        self.append_inner(req, Some(idem))
+        self.append_inner(PendingBody::Record { req, idem: Some(idem) })
+    }
+
+    /// Appends one Access Ledger entry through the shared chained append engine
+    /// (`CORE.JRN.STREAM.LEDGER` REQ-004). Refuses with `schema` unless this journal is
+    /// opened on [`ACCESS_LEDGER_STREAM`].
+    pub fn append_ledger(&self, req: LedgerAppendRequest) -> Result<EntryHash, JournalError> {
+        self.append_inner(PendingBody::Ledger(req))
+    }
+
+    /// Attaches (or detaches with `None`) an Access Ledger head provider so
+    /// [`Journal::checkpoint`] automatically anchors the ledger's `(seq, head)` into Record
+    /// Journal checkpoints (`CORE.JRN.STREAM.LEDGER` REQ-005).
+    pub fn attach_ledger(&self, ledger: Option<Arc<dyn LedgerHeadProvider>>) {
+        *guard(&self.ledger) = ledger;
+    }
+
+    pub(crate) fn attached_ledger_provider(&self) -> Option<Arc<dyn LedgerHeadProvider>> {
+        guard(&self.ledger).clone()
+    }
+
+    /// Returns the verified Access Ledger `(seq, head)` if this journal is the Access Ledger
+    /// itself or has an attached [`LedgerHeadProvider`], or `Ok(None)` when empty / unattached.
+    /// Fails closed if this journal or the attached ledger is poisoned or corrupt.
+    pub fn ledger_head(&self) -> Result<Option<LedgerHead>, JournalError> {
+        self.check_poison()?;
+        if self.stream == ACCESS_LEDGER_STREAM {
+            return Ok(self.tail()?.map(|t| LedgerHead { seq: t.seq, head: t.hash }));
+        }
+        match self.attached_ledger_provider() {
+            Some(provider) => provider.ledger_head(),
+            None => Ok(None),
+        }
     }
 
     /// Looks up a previously committed `(branch, key)` row in `idempotency` and checks its
@@ -743,8 +797,8 @@ impl Journal {
         self.core().for_each_verified_entry(visit)
     }
 
-    fn append_inner(&self, req: AppendRequest, idem: Option<IdempotencyWrite>) -> Result<EntryHash, JournalError> {
-        self.core().precheck(&req, idem.as_ref())?;
+    fn append_inner(&self, body: PendingBody) -> Result<EntryHash, JournalError> {
+        self.core().precheck(&body)?;
         self.core().at(CrashPoint::Prechecked)?;
         let mut q = guard(&self.queue);
         while q.waiting.len() >= MAX_QUEUE {
@@ -752,7 +806,7 @@ impl Journal {
         }
         let ticket = q.next;
         q.next = q.next.wrapping_add(1);
-        q.waiting.push_back(Pending { ticket, req, idem });
+        q.waiting.push_back(Pending { ticket, body });
         loop {
             if let Some(outcome) = q.done.remove(&ticket) {
                 drop(q);
@@ -1322,65 +1376,49 @@ impl Core<'_> {
     }
 
     /// Checks done before queueing: stream, blob list, and optional idempotency record.
-    pub(crate) fn precheck(&self, req: &AppendRequest, idem: Option<&IdempotencyWrite>) -> Result<(), JournalError> {
-        if req.draft.stream != self.stream {
-            return Err(JournalError::Schema(format!(
-                "draft.stream {:?} is not this journal's stream {:?}",
-                req.draft.stream, self.stream
-            )));
-        }
-        if req.blobs.len() > MAX_BLOBS {
-            return Err(JournalError::InputLimit(format!("{} referenced blobs, at most {MAX_BLOBS}", req.blobs.len())));
-        }
-        let mut seen = BTreeSet::new();
-        for d in &req.blobs {
-            if !seen.insert(d.0) {
-                return Err(JournalError::Schema(format!("blob {d} is listed twice")));
-            }
-        }
-        if let Some(idem) = idem {
-            if !matches!(req.draft.body, DraftBody::Command(_)) {
-                return Err(JournalError::Schema(format!(
-                    "append_idempotent accepts command entries only, not {}",
-                    req.draft.kind()
-                )));
-            }
-            if idem.key.is_empty() {
-                return Err(JournalError::Schema("idempotency key is empty".into()));
-            }
-            if idem.key.len() > MAX_IDEMPOTENCY_KEY_BYTES {
-                return Err(JournalError::InputLimit(format!(
-                    "idempotency key of {} bytes, at most {MAX_IDEMPOTENCY_KEY_BYTES}",
-                    idem.key.len()
-                )));
-            }
-            match &idem.result_json {
-                Some(bytes) => {
-                    if bytes.len() > MAX_IDEMPOTENCY_RESULT_BYTES {
-                        return Err(JournalError::InputLimit(format!(
-                            "idempotency result_json of {} bytes, at most {MAX_IDEMPOTENCY_RESULT_BYTES}",
-                            bytes.len()
+    pub(crate) fn precheck(&self, body: &PendingBody) -> Result<(), JournalError> {
+        let (blobs, idem) = match body {
+            PendingBody::Record { req, idem } => {
+                if self.stream == ACCESS_LEDGER_STREAM {
+                    return Err(JournalError::Schema(
+                        "stream \"access_ledger\" accepts Access Ledger entries only; use append_ledger".into(),
+                    ));
+                }
+                if req.draft.stream != self.stream {
+                    return Err(JournalError::Schema(format!(
+                        "draft.stream {:?} is not this journal's stream {:?}",
+                        req.draft.stream, self.stream
+                    )));
+                }
+                if let Some(idem) = idem {
+                    if !matches!(req.draft.body, DraftBody::Command(_)) {
+                        return Err(JournalError::Schema(format!(
+                            "append_idempotent accepts command entries only, not {}",
+                            req.draft.kind()
                         )));
                     }
-                    let parsed = parse_with_limits(bytes, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_DEPTH)
-                        .map_err(|e| JournalError::Schema(format!("idempotency result_json is not valid JSON: {e}")))?;
-                    if to_canonical_bytes(&parsed).ok().as_deref() != Some(bytes.as_slice()) {
-                        return Err(JournalError::Schema("idempotency result_json is not canonical RFC 8785".into()));
-                    }
-                    if digest_bytes(bytes) != idem.result_digest {
-                        return Err(JournalError::Schema(
-                            "idempotency result_json does not match result_digest".into(),
-                        ));
-                    }
+                    check_idempotency_write(idem)?;
                 }
-                None => {
-                    if idem.result_digest != idempotency_no_result_digest() {
-                        return Err(JournalError::Schema(
-                            "idempotency result_digest must equal idempotency_no_result_digest when result_json is None"
-                                .into(),
-                        ));
-                    }
+                (req.blobs.as_slice(), idem.as_ref())
+            }
+            PendingBody::Ledger(req) => {
+                if self.stream != ACCESS_LEDGER_STREAM {
+                    return Err(JournalError::Schema(format!(
+                        "append_ledger requires stream {:?}, journal is opened on {:?}",
+                        ACCESS_LEDGER_STREAM, self.stream
+                    )));
                 }
+                (req.blobs.as_slice(), None)
+            }
+        };
+        let _ = idem;
+        if blobs.len() > MAX_BLOBS {
+            return Err(JournalError::InputLimit(format!("{} referenced blobs, at most {MAX_BLOBS}", blobs.len())));
+        }
+        let mut seen = BTreeSet::new();
+        for d in blobs {
+            if !seen.insert(d.0) {
+                return Err(JournalError::Schema(format!("blob {d} is listed twice")));
             }
         }
         Ok(())
@@ -1405,7 +1443,7 @@ impl Core<'_> {
             if staged_bytes >= MAX_BATCH_BYTES {
                 break;
             }
-            match self.one(&mut txn, tail.as_ref(), &p.req, p.idem.as_ref(), &mut batch_idem)? {
+            match self.one(&mut txn, tail.as_ref(), &p.body, &mut batch_idem)? {
                 Ok((next, bytes)) => {
                     outcomes.push((p.ticket, Ok(next.hash)));
                     tail = Some(next);
@@ -1443,10 +1481,15 @@ impl Core<'_> {
         &self,
         txn: &mut Txn<'_>,
         tail: Option<&Tail>,
-        req: &AppendRequest,
-        idem: Option<&IdempotencyWrite>,
+        body: &PendingBody,
         batch_idem: &mut BTreeSet<(String, String)>,
     ) -> Result<Result<(Tail, usize), JournalError>, JournalError> {
+        let (expected_prev, entry_utc, blobs, idem) = match body {
+            PendingBody::Record { req, idem } => {
+                (req.expected_prev, req.draft.time.utc.as_str(), req.blobs.as_slice(), idem.as_ref())
+            }
+            PendingBody::Ledger(req) => (req.expected_prev, req.draft.time.utc.as_str(), req.blobs.as_slice(), None),
+        };
         let (seq, prev) = match tail {
             None => (FIRST_SEQ, GENESIS_PREV),
             Some(t) => match t.seq.checked_add(1) {
@@ -1454,29 +1497,26 @@ impl Core<'_> {
                 _ => return Ok(Err(JournalError::AppendFailed("sequence numbers exhausted".into()))),
             },
         };
-        if let Some(expected) = req.expected_prev {
+        if let Some(expected) = expected_prev {
             if expected != prev {
                 return Ok(Err(JournalError::HeadMoved { expected, found: prev }));
             }
         }
-        let Some(at) = utc_instant(&req.draft.time.utc) else {
+        let Some(at) = utc_instant(entry_utc) else {
             return Ok(Err(JournalError::Schema(format!(
                 "draft.time.utc {:?} is not a valid RFC 3339 UTC instant",
-                req.draft.time.utc
+                entry_utc
             ))));
         };
         let now = self.clock.now();
         if too_far_ahead(at, now) {
-            return Ok(Err(JournalError::TimeAhead { entry: req.draft.time.utc.clone(), now_unix: now.as_secs() }));
+            return Ok(Err(JournalError::TimeAhead { entry: entry_utc.to_string(), now_unix: now.as_secs() }));
         }
         if let Some(t) = tail {
-            match utc_order(&req.draft.time.utc, &t.utc) {
+            match utc_order(entry_utc, &t.utc) {
                 None => return Ok(Err(JournalError::ChainInvalid(format!("tail time {:?} is not valid", t.utc)))),
                 Some(Ordering::Less) => {
-                    return Ok(Err(JournalError::TimeRegressed {
-                        head: t.utc.clone(),
-                        entry: req.draft.time.utc.clone(),
-                    }))
+                    return Ok(Err(JournalError::TimeRegressed { head: t.utc.clone(), entry: entry_utc.to_string() }))
                 }
                 Some(_) => {}
             }
@@ -1484,17 +1524,50 @@ impl Core<'_> {
         if let Err(e) = self.at(CrashPoint::HeadChecked) {
             return Ok(Err(e));
         }
-        let built = match &req.salts {
-            Some(s) => build(&req.draft, seq, prev, &mut s.clone()),
-            None => build(&req.draft, seq, prev, &mut OsSalts),
-        };
-        let entry = match built {
-            Ok(e) => e,
-            Err(e) => return Ok(Err(e.into())),
-        };
-        let header = match to_canonical_bytes(&entry.header.to_value()) {
-            Ok(h) => h,
-            Err(e) => return Ok(Err(JournalError::Schema(e.to_string()))),
+        let (hash, stream_name, branch_name, kind_name, header, payload_value) = match body {
+            PendingBody::Record { req, .. } => {
+                let built = match &req.salts {
+                    Some(s) => build(&req.draft, seq, prev, &mut s.clone()),
+                    None => build(&req.draft, seq, prev, &mut OsSalts),
+                };
+                let entry = match built {
+                    Ok(e) => e,
+                    Err(e) => return Ok(Err(e.into())),
+                };
+                let header = match to_canonical_bytes(&entry.header.to_value()) {
+                    Ok(h) => h,
+                    Err(e) => return Ok(Err(JournalError::Schema(e.to_string()))),
+                };
+                let kind = entry.header.kind().as_str();
+                (entry.header.hash, entry.header.stream, entry.header.branch, kind, header, entry.payload.to_value())
+            }
+            PendingBody::Ledger(req) => {
+                if let Err(e) = validate_ledger_payload_value("ledger.args", &req.draft.args) {
+                    return Ok(Err(e.into()));
+                }
+                if let Err(e) = validate_ledger_payload_value("ledger.result", &req.draft.result) {
+                    return Ok(Err(e.into()));
+                }
+                let built = match &req.salts {
+                    Some(s) => build_ledger(&req.draft, seq, prev, &mut s.clone()),
+                    None => build_ledger(&req.draft, seq, prev, &mut OsSalts),
+                };
+                let built = match built {
+                    Ok(e) => e,
+                    Err(e) => return Ok(Err(e.into())),
+                };
+                let header = match to_canonical_bytes(&built.entry.to_value()) {
+                    Ok(h) => h,
+                    Err(e) => return Ok(Err(JournalError::Schema(e.to_string()))),
+                };
+                let payload_val = built.payload.to_value();
+                if !value_depth_within(&payload_val, MAX_DEPTH) {
+                    return Ok(Err(JournalError::Schema(format!(
+                        "ledger payload nesting depth exceeds limit of {MAX_DEPTH}"
+                    ))));
+                }
+                (built.entry.hash, built.entry.stream, built.entry.branch, ACCESS_LEDGER_KIND, header, payload_val)
+            }
         };
         if header.len() > MAX_HEADER_BYTES {
             return Ok(Err(JournalError::InputLimit(format!(
@@ -1506,7 +1579,7 @@ impl Core<'_> {
             return Ok(Err(e));
         }
         // Present and sound now; `Txn::commit` checks again and flushes them.
-        for d in &req.blobs {
+        for d in blobs {
             match txn.check_blob(&to_store(d)) {
                 Ok(()) => {}
                 Err(TxnError::DanglingBlob(m) | TxnError::CorruptBlob(m)) => {
@@ -1519,11 +1592,11 @@ impl Core<'_> {
             return Ok(Err(e));
         }
         if let Some(idem) = idem {
-            let pair = (entry.header.branch.clone(), idem.key.clone());
+            let pair = (branch_name.clone(), idem.key.clone());
             if batch_idem.contains(&pair) {
                 return Ok(Err(JournalError::Schema(format!(
                     "idempotency key {:?} already staged on branch {:?} in this batch",
-                    idem.key, entry.header.branch
+                    idem.key, branch_name
                 ))));
             }
             let exists: bool = self
@@ -1531,7 +1604,7 @@ impl Core<'_> {
                 .read(|conn| {
                     conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM idempotency WHERE branch = ?1 AND key = ?2)",
-                        [entry.header.branch.as_str(), idem.key.as_str()],
+                        [branch_name.as_str(), idem.key.as_str()],
                         |r| r.get::<_, i64>(0),
                     )
                     .map(|n| n != 0)
@@ -1540,11 +1613,11 @@ impl Core<'_> {
             if exists {
                 return Ok(Err(JournalError::Schema(format!(
                     "idempotency key {:?} already exists on branch {:?}",
-                    idem.key, entry.header.branch
+                    idem.key, branch_name
                 ))));
             }
         }
-        let payload = match to_canonical_bytes(&entry.payload.to_value()) {
+        let payload = match to_canonical_bytes(&payload_value) {
             Ok(p) => p,
             Err(e) => return Ok(Err(JournalError::Schema(e.to_string()))),
         };
@@ -1567,24 +1640,23 @@ impl Core<'_> {
         if let Err(e) = self.at(CrashPoint::PayloadPut) {
             return Ok(Err(e));
         }
-        let hash = entry.header.hash;
         let stage = || -> Result<Staged, JournalError> {
             self.at(CrashPoint::SavepointOpened)?;
             let seq_i = i64::try_from(seq).map_err(|_| JournalError::AppendFailed("sequence out of range".into()))?;
             let entry_row = vec![
                 ("seq", Value::Integer(seq_i)),
                 ("hash", Value::Text(hash.to_string())),
-                ("stream", Value::Text(entry.header.stream.clone())),
-                ("branch", Value::Text(entry.header.branch.clone())),
-                ("kind", Value::from(entry.header.kind().as_str())),
+                ("stream", Value::Text(stream_name.clone())),
+                ("branch", Value::Text(branch_name.clone())),
+                ("kind", Value::from(kind_name)),
                 ("prev_hash", Value::Text(prev.to_string())),
                 ("header", Value::Blob(header.clone())),
             ];
             self.at(CrashPoint::EntryInserted)?;
-            let mut refs = Vec::with_capacity(req.blobs.len().saturating_add(1));
+            let mut refs = Vec::with_capacity(blobs.len().saturating_add(1));
             refs.push((ROLE_PAYLOAD, payload_digest.as_str().to_string()));
             self.at(CrashPoint::PayloadRefInserted)?;
-            refs.extend(req.blobs.iter().map(|d| (ROLE_REF, d.to_string())));
+            refs.extend(blobs.iter().map(|d| (ROLE_REF, d.to_string())));
             self.at(CrashPoint::BlobRefsInserted)?;
             Ok(Staged { entry: entry_row, refs, hash: hash.to_string() })
         };
@@ -1618,7 +1690,7 @@ impl Core<'_> {
             txn.insert(
                 "idempotency",
                 &[
-                    ("branch", Value::Text(entry.header.branch.clone())),
+                    ("branch", Value::Text(branch_name.clone())),
                     ("key", Value::Text(idem.key.clone())),
                     ("args_digest", Value::Text(idem.args_digest.to_string())),
                     ("entry_hash", Value::Text(staged.hash.clone())),
@@ -1626,11 +1698,49 @@ impl Core<'_> {
                     ("result_json", result_val),
                 ],
             );
-            batch_idem.insert((entry.header.branch.clone(), idem.key.clone()));
+            batch_idem.insert((branch_name, idem.key.clone()));
         }
         self.at(CrashPoint::SavepointReleased)?;
-        Ok(Ok((Tail { seq, hash, utc: req.draft.time.utc.clone() }, bytes)))
+        Ok(Ok((Tail { seq, hash, utc: entry_utc.to_string() }, bytes)))
     }
+}
+
+fn check_idempotency_write(idem: &IdempotencyWrite) -> Result<(), JournalError> {
+    if idem.key.is_empty() {
+        return Err(JournalError::Schema("idempotency key is empty".into()));
+    }
+    if idem.key.len() > MAX_IDEMPOTENCY_KEY_BYTES {
+        return Err(JournalError::InputLimit(format!(
+            "idempotency key of {} bytes, at most {MAX_IDEMPOTENCY_KEY_BYTES}",
+            idem.key.len()
+        )));
+    }
+    match &idem.result_json {
+        Some(bytes) => {
+            if bytes.len() > MAX_IDEMPOTENCY_RESULT_BYTES {
+                return Err(JournalError::InputLimit(format!(
+                    "idempotency result_json of {} bytes, at most {MAX_IDEMPOTENCY_RESULT_BYTES}",
+                    bytes.len()
+                )));
+            }
+            let parsed = parse_with_limits(bytes, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_DEPTH)
+                .map_err(|e| JournalError::Schema(format!("idempotency result_json is not valid JSON: {e}")))?;
+            if to_canonical_bytes(&parsed).ok().as_deref() != Some(bytes.as_slice()) {
+                return Err(JournalError::Schema("idempotency result_json is not canonical RFC 8785".into()));
+            }
+            if digest_bytes(bytes) != idem.result_digest {
+                return Err(JournalError::Schema("idempotency result_json does not match result_digest".into()));
+            }
+        }
+        None => {
+            if idem.result_digest != idempotency_no_result_digest() {
+                return Err(JournalError::Schema(
+                    "idempotency result_digest must equal idempotency_no_result_digest when result_json is None".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether a verified `command` header may carry security-critical branch-table events
@@ -1937,7 +2047,11 @@ pub(crate) fn read_tail(store: &Store, stream: &str) -> Result<Option<Tail>, Jou
         return Err(bad("header over the size bound".into()));
     }
     let value = parse_with_limits(&header, MAX_HEADER_BYTES, MAX_DEPTH).map_err(|e| bad(format!("header: {e}")))?;
-    let recomputed = verify_header_value(&value).map_err(|e| bad(format!("header: {e}")))?;
+    let recomputed = if stream == ACCESS_LEDGER_STREAM {
+        verify_ledger_entry_value(&value).map_err(|e| bad(format!("header: {e}")))?
+    } else {
+        verify_header_value(&value).map_err(|e| bad(format!("header: {e}")))?
+    };
     let column_hash = parse_digest(&hash).ok_or_else(|| bad("hash column is not a digest".into()))?;
     if recomputed != column_hash {
         return Err(bad("hash column differs from the header hash".into()));
