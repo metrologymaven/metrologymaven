@@ -75,7 +75,7 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
   - `report.list_reading@1(run: Option<RunId>, char: Option<CharId>) -> { readings: Vec<ManualReading> }`: R0; at least one of the two.
 - **Data structures:** `ManualReading { id: ReadingId (UUIDv7), characteristic, run, value: Untrusted<Text> (as typed), gauge: GaugeId, flags: BTreeSet<ReadingFlag>, operator: PrincipalIdentity, entered_at: Utc, note }`; `Reading { reading: ManualReading, record: ResultRecord, void: Option<VoidInfo { reason, by, at }> }`; `ReadingFlag = GaugeCalibrationOverdue | ExceedsResolution`. A listed reading shows of its result the basis, digest, decision, class and interpretation.
 - **Result record:** the `DIRECT_READING` form of `GDT.CHAR.RECORD` (its REQ-008): no DMT row. The SI value is the one rounding of `CORE.BUS.UNIT` (a zero has no sign), which is also the record's algorithm; the input digest is that of the canonical `ManualReading`; the measurand is `reading(<kind>)`. A geometric deviation is a length. A characteristic that is neither a length nor an angle is `report.char_type_unsupported`. The record goes into the same result store as every other result.
-- **Typed value:** digits with an optional sign and point, then spaces or none, then one unit symbol. Nothing is cut off or corrected: `12.0O9 mm`, `12,009 mm` and `1.2e1 mm` are refused.
+- **Typed value:** digits with an optional sign and point (`.4727 in` and `120. um` are numbers), then spaces or none, then one unit symbol. Nothing is cut off or corrected: `12.0O9 mm`, `12,009 mm` and `1.2e1 mm` are refused.
 - **Event:** `{ kind, reading, record }`; `record` is the result record without `journal_entry`, which is the hash of the entry that holds the event. Entering is therefore two steps, plan and commit, as for the evaluations of GDT.
 - **Algorithm (enter):** bus authorises (`human_only`) → length and literal check, then `CORE.BUS.UNIT` parse and unit-quantity check → gauge check (`RPT.BALLOON.GAUGE`) on the UTC date of the entry time → build the ResultRecord with the `GDT.CHAR.RECORD` builder (basis `DIRECT_READING`, UEC from the gauge check, decision from UNC through the builder) → commit one event. Void: the record is voided in the result store (`GDT.CHAR.RECORD` REQ-009), so the characteristic can be read again; the reading stays in the list.
 - **Errors:** `report.reading_without_gauge`, `report.gauge_unknown`, `report.gauge_retired`, `report.reading_invalid { reason }`, `report.reading_exists`, `report.char_type_unsupported`, `report.uncertainty_mismatch`, `report.not_found`, `report.already_voided`, `report.text_invalid`, the codes of the gauge check and those of the governing spec; bus `policy` refusal for non-human principals, and `report.human_required` from the handler itself.
@@ -85,7 +85,7 @@ The core of manual entry: an operator types one reading taken with a hand gauge 
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/entry_run`: 51 calls with the event or the error each must give, from an independent Python reference; the characteristics of `fixtures/rpt/balloon/char` and the gauges of `fixtures/rpt/balloon/gauge_register`; CC-BY-4.0.
+- `fixtures/rpt/balloon/entry_run`: 54 calls with the event or the error each must give, from an independent Python reference; the characteristics of `fixtures/rpt/balloon/char` and the gauges of `fixtures/rpt/balloon/gauge_register`; CC-BY-4.0.
 
 ## Build prompt
 

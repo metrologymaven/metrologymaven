@@ -148,14 +148,23 @@ fn invalid(reason: &'static str) -> EntryError {
 }
 
 /// Splits `12.009 mm` into number and unit. What follows the number must be one word, so a letter or
-/// a comma inside the number is refused, not cut off.
+/// a comma inside the number is refused, not cut off. Inch gauges show `.4727`: a digit may be missing
+/// on one side of the point, where the number grammar of the bus wants both.
 fn split(value: &str) -> Result<AuthoredLiteral, EntryError> {
     if value.len() > MAX_VALUE_BYTES {
         return Err(invalid("more than 64 bytes"));
     }
     let end = value.find(|c: char| !matches!(c, '0'..='9' | '+' | '-' | '.')).ok_or(invalid("no unit"))?;
     let (number, unit) = value.split_at(end);
-    AuthoredLiteral::new(number, unit.trim_start_matches(' ')).map_err(|_| invalid("not a decimal number with a unit"))
+    let refused = || invalid("not a decimal number with a unit");
+    let (sign, digits) = number.split_at(number.len() - number.trim_start_matches(['+', '-']).len());
+    let whole = match digits.split_once('.') {
+        Some(("", "")) => return Err(refused()),
+        Some(("", decimals)) => format!("{sign}0.{decimals}"),
+        Some((integer, "")) => format!("{sign}{integer}"),
+        _ => number.to_string(),
+    };
+    AuthoredLiteral::new(&whole, unit.trim_start_matches(' ')).map_err(|_| refused())
 }
 
 /// The quantity kind of the values of a characteristic and its SI unit. A geometric deviation is a

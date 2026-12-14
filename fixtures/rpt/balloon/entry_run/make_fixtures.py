@@ -169,6 +169,7 @@ def main():
         ("nothing", ""), ("only_unit", "mm"), ("exponent", "1.2e1 mm"), ("two_numbers", "12 009 mm"),
         ("two_units", "12.009 mm mm"), ("degrees", "12.009 deg"), ("leading_space", " 12.009 mm"),
         ("trailing_space", "12.009 mm "), ("two_points", "12.0.09 mm"), ("tab", "12.009\tmm"),
+        ("only_point", ". mm"), ("signs", "+-1 mm"), ("sign_after", "1- mm"),
         ("long", "12.009" + "0" * 56 + " mm"),
     ):
         enter(name, "diameter", value, "G-02", run="r9", error="report.reading_invalid")
