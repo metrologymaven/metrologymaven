@@ -2,6 +2,7 @@
 //! extraction, the balloon register and characteristics from balloons (`RPT.BALLOON`).
 
 pub mod auto_parse;
+pub mod auto_propose;
 pub mod auto_text;
 pub mod char;
 pub mod gauge;

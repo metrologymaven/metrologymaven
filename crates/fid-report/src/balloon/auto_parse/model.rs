@@ -24,6 +24,7 @@ macro_rules! words {
         }
     };
 }
+pub(crate) use words;
 
 words!(
     /// How sure the parser is, in a word. There is no score: nothing here is a probability.

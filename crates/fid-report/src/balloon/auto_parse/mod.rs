@@ -21,6 +21,8 @@ pub use model::{
     Reason, Requirement, Toleranced, Unit, UnitSource,
 };
 
+pub(crate) use model::words;
+
 use super::auto_text::DrawingTextMap;
 use crate::doc::text::Untrusted;
 use crate::doc::ReportError;

@@ -5,6 +5,8 @@ Generates:
 - vector_bracket.pdf        (AC-1: A3 landscape vector PDF with 12 dimensions and 3 GD&T frames + ToUnicode CMap)
 - vector_bracket.truth.json (AC-1: ground-truth integer 0.01 mm SheetRect bounds for all 15 callouts)
 - scanned_only.pdf          (AC-2: A4 PDF containing a raster Image XObject and zero vector text runs)
+- two_sheets.pdf            (RPT.BALLOON.AUTO.PROPOSE: two sheets, and a text beyond the edge)
+- ocr_candidates_5.json     (RPT.BALLOON.AUTO.PROPOSE: texts read from scanned_only.pdf)
 
 Usage:
   python3 fixtures/rpt/balloon/auto/make_fixtures.py          # write fixtures
@@ -240,6 +242,56 @@ def make_scanned_only() -> bytes:
     return build_pdf(objs)
 
 
+def make_two_sheets() -> bytes:
+    """Two sheets of 210 x 148 mm without compression; the second text of the first one is beyond its edge."""
+    sheets = [
+        [(40.0, 50.0, "10.0 \u00b10.1"), (230.0, 50.0, "11.0 \u00b10.1"), (40.0, 100.0, "12.0 \u00b10.1")],
+        [(40.0, 50.0, "20.0 \u00b10.2")],
+    ]
+    width, height, font = 210.0 * PT_PER_MM, 148.0 * PT_PER_MM, 3.5 * PT_PER_MM
+    first = 5  # number of the first page object
+    kids = " ".join(f"{first + 2 * i} 0 R" for i in range(len(sheets)))
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {len(sheets)} >>".encode("ascii"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 4 0 R >>",
+        pdf_stream_obj("", TO_UNICODE_CMAP, compress=False),
+    ]
+    for i, texts in enumerate(sheets):
+        page = f"/MediaBox [0 0 {width:.6f} {height:.6f}] /Resources << /Font << /F1 3 0 R >> >>"
+        objs.append(f"<< /Type /Page /Parent 2 0 R {page} /Contents {first + 2 * i + 1} 0 R >>".encode("ascii"))
+        lines = [
+            f"BT /F1 {font:.4f} Tf {x * PT_PER_MM:.4f} {height - y * PT_PER_MM:.4f} Td {encode_pdf_hex_string(text)} Tj ET"
+            for x, y, text in texts
+        ]
+        objs.append(pdf_stream_obj("", ("\n".join(lines) + "\n").encode("ascii"), compress=False))
+    return build_pdf(objs)
+
+
+def make_ocr_candidates() -> bytes:
+    """Five callouts and a label, as a vision program could read them from `scanned_only.pdf`."""
+    rows = [
+        ("Ø10.00 ±0.02", 3000, 4000),
+        ("25.4 ±0.1", 9000, 4000),
+        ("⏥ 0.05", 3000, 9000),
+        ("R3.0 ±0.5", 9000, 9000),
+        ("2X Ø5.2 +0.1/0", 3000, 14000),
+        ("DRAWN BY", 15000, 27000),
+    ]
+    height = 350
+    candidates = [
+        {
+            "angle_mdeg": "0",
+            "bbox": {"x0": str(x), "x1": str(x + 210 * len(text)), "y0": str(y), "y1": str(y + height)},
+            "font_h_cmm": str(height),
+            "text": text,
+        }
+        for text, x, y in rows
+    ]
+    text = json.dumps({"ocr_candidates": candidates}, ensure_ascii=False, indent=1, sort_keys=True)
+    return (text + "\n").encode()
+
+
 def main() -> int:
     check = "--check" in sys.argv[1:]
     vec_pdf, truth_json = make_vector_bracket()
@@ -248,6 +300,8 @@ def main() -> int:
         "vector_bracket.pdf": vec_pdf,
         "vector_bracket.truth.json": truth_json,
         "scanned_only.pdf": scan_pdf,
+        "two_sheets.pdf": make_two_sheets(),
+        "ocr_candidates_5.json": make_ocr_candidates(),
     }
 
     bad = 0
