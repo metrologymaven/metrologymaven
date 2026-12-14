@@ -38,6 +38,7 @@ Evaluates cylindricity from points on a cylindrical surface: the radial width of
 - **REQ-GDT.FORM.CYL-003** Minimum-zone cylindricity shall match the synthetic fixtures within 1e-12 m and, when run, the TraCIM Chebyshev cylinder test within its stated MPE [unverified].
 - **REQ-GDT.FORM.CYL-004** If the resolved chain names a step, parameter or order that the command does not carry out, then the command shall fail with `unsupported_step{alg}` and journal nothing. Two things are left to the record, as for flatness: a chain may leave out every step but the association, and when no minimum zone is available a least-squares fit runs, which the algorithm field and the flag `conservative_upper_bound` say.
 - **REQ-GDT.FORM.CYL-005** If a least-squares fit marks its axis as suspect, then the command shall fail with `fit_refused{suspect_axis}` and journal nothing.
+- **REQ-GDT.FORM.CYL-006** If a least-squares cylinder is the reference, at most 64 points are given, and the minimum-zone cylinder has a smaller sum of squares, then the result shall carry `local_optimum_only`.
 
 ## Acceptance criteria
 
@@ -73,6 +74,10 @@ The evaluation, the command, its journal event and its replay are built. Open be
 - A part whose form deviation is above about a tenth of its size can be refused, because the least-squares cylinder the fit starts from is.
 - No tolerance is compared: the record's decision is empty until the UNC decision is bound.
 - The TraCIM data (AC-5) has not been run.
+
+## Least squares with few points
+
+Until 2026-12-13 `KRN.LSQ.AXIS.CYL` often ended at a wrong cylinder with few points or with points on two rings, and did not notice. It now searches 52 directions, which its node measures. That is no proof either, so the check of REQ-006 stays. Before the search it marked 65 of 65 scattered sets that were millimetres off, and 43 of 44 wrong sets of 6 to 9 points on two rings. It takes about 0.2 s. A mark that is missing proves nothing, and more than 64 points are not checked.
 
 ## Build prompt
 

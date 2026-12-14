@@ -412,7 +412,7 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// AC-5 (digests): output-bit pin of every case: feature, residuals, contacts, flags,
 /// certificate digest, certified per-start values, and every error code.
 ///
-/// Last re-recorded when the least-squares fit got its search over 16 directions (previous value
+/// Last re-recorded when the least-squares fit got its search over 52 directions (previous value
 /// `sha256:3fc61df5f48cf5b9a792562cbaf8da6cf7172d891ee5009237df28147c7923a0`). One case of 18
 /// changed: `twoaxes`, a slab that is no cylinder. The least-squares fit was refused as
 /// `implausible_fit`; it now ends at a better, flagged cylinder, and the circumscribed fit from
