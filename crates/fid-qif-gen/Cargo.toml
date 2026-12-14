@@ -24,5 +24,10 @@ sha2 = "0.10"
 # Reads qif-xsd.manifest.toml as an untyped table (no serde derive), as fid-knp1-lint does.
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
+[dev-dependencies]
+# tests/gdt_char_model.rs compares the characteristic model with the pinned schema
+# (GDT.CHAR.MODEL.TYPES). Only a tool may do that: no lower layer may depend on this crate.
+fid-gdt = { path = "../fid-gdt" }
+
 [lints]
 workspace = true
