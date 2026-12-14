@@ -6,6 +6,12 @@ licence_sha256 = "sha256:ca96a1e8b41230861f3b5f6eaea492c5c7735d706f9b2dd00e9e5c0
 url = "https://github.com/QualityInformationFramework/qif-community"
 rev = "a750c06d0284659b8d97d465f94a6ea1b723e63f"
 
+# Imported by QIFDocument.xsd for its `Signature` element; a W3C file, not in this set.
+[[external]]
+namespace = "http://www.w3.org/2000/09/xmldsig#"
+location = "http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd"
+types = ["SignatureType"]
+
 [[file]]
 path = "QIFApplications/QIFDocument.xsd"
 bytes = 308472

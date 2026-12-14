@@ -62,6 +62,8 @@ const BUILTIN_XML_ATTRS: &[&str] = &["lang", "space", "base", "id"];
 
 struct SymbolTable {
     types: BTreeSet<QName>,
+    /// Known by name only, so allowed as an element's type and nowhere else.
+    external_types: BTreeSet<QName>,
     elements: BTreeSet<QName>,
     attributes: BTreeSet<QName>,
     groups: BTreeSet<QName>,
@@ -73,6 +75,7 @@ impl SymbolTable {
     fn from_ir(ir: &RawIr) -> Self {
         let mut syms = SymbolTable {
             types: BTreeSet::new(),
+            external_types: ir.external_types.iter().cloned().collect(),
             elements: BTreeSet::new(),
             attributes: BTreeSet::new(),
             groups: BTreeSet::new(),
@@ -199,7 +202,7 @@ fn collect_keys_from_particle(p: &Particle, out: &mut BTreeSet<QName>) {
             }
         }
         Particle::Element(local) => collect_keys_from_element(&local.decl, out),
-        Particle::ElementRef { .. } | Particle::GroupRef { .. } => {}
+        Particle::ElementRef { .. } | Particle::GroupRef { .. } | Particle::Any { .. } => {}
     }
 }
 
@@ -278,6 +281,7 @@ fn check_element(syms: &SymbolTable, el: &ElementDecl) -> Result<(), ParseError>
         syms.check_element(sg, &el.pos)?;
     }
     match &el.ty {
+        ElementType::Named(q) if syms.external_types.contains(q) => {}
         ElementType::Named(q) => syms.check_type(q, &el.pos)?,
         ElementType::InlineComplex(ct) => check_complex_type(syms, ct)?,
         ElementType::InlineSimple(st) => check_simple_type(syms, st)?,
@@ -326,5 +330,6 @@ fn check_particle(syms: &SymbolTable, p: &Particle) -> Result<(), ParseError> {
         Particle::Element(local) => check_element(syms, &local.decl),
         Particle::ElementRef { target, pos, .. } => syms.check_element(target, pos),
         Particle::GroupRef { target, pos, .. } => syms.check_group(target, pos),
+        Particle::Any { .. } => Ok(()),
     }
 }

@@ -48,6 +48,7 @@ The first step of the generator: load the manifest that pins every DMSC QIF 3.0 
 - **REQ-IO.QIF.GEN.PIN-003** If the schema directory contains an `.xsd` or `.xsl` file that the manifest does not list, then verification shall fail with `xsd_unpinned_file` naming the file.
 - **REQ-IO.QIF.GEN.PIN-004** When a schema location is requested through `PinnedSet`, the leaf shall resolve it only to a manifest row and shall fail with `xsd_unpinned_reference` for any other location, including absolute paths, URLs and `..` components.
 - **REQ-IO.QIF.GEN.PIN-005** Verification shall read no file outside the schema directory and open no network connection.
+- **REQ-IO.QIF.GEN.PIN-006** If a pinned file imports a schema that is not in the set, then the manifest shall name that schema in an `[[external]]` row with its namespace, its exact address and the types the pinned files use from it.
 
 ## Acceptance criteria
 
@@ -56,11 +57,12 @@ The first step of the generator: load the manifest that pins every DMSC QIF 3.0 
 - **AC-3** (error path) Given `fixtures/io/qif/gen/pin/extra/` with an unlisted `c.xsd`, then it fails `xsd_unpinned_file`.
 - **AC-4** (error path) Given a request for `http://example.org/x.xsd` and for `../outside.xsd`, then both fail `xsd_unpinned_reference`.
 - **AC-5** Given the real pinned DMSC QIF 3.0 set in the implementation repository, when verification runs in CI on Windows, Linux and macOS, then it passes on all three.
+- **AC-6** Given the real pinned set, then the W3C XML signature schema is listed as external with the one type `SignatureType`, and a request for its address still fails `xsd_unpinned_reference`.
 
 ## Design
 
 - **Registry commands:** none (build-time library inside the generator).
-- **Data structures:** `Manifest { source: { url, rev }, licence_sha256, files: Vec<PinnedFile> }`; `PinnedFile { path: RelPath, bytes: u64, sha256: Digest, role: Xsd|Xslt }`; `PinnedSet` (BTreeMap by path to verified bytes).
+- **Data structures:** `Manifest { source: { url, rev }, licence_sha256, files: Vec<PinnedFile>, externals: Vec<ExternalSchema> }`; `ExternalSchema { namespace, location, types }`; `PinnedFile { path: RelPath, bytes: u64, sha256: Digest, role: Xsd|Xslt }`; `PinnedSet` (BTreeMap by path to verified bytes).
 - **Algorithm:** parse the TOML manifest with a bounded reader; list the directory (sorted); compare names; stream-hash each file; build the set. Path normalisation uses `/` separators and rejects `..`, absolute and drive-letter forms before lookup.
 - **Errors:** `xsd_digest_mismatch`, `xsd_unpinned_file`, `xsd_unpinned_reference`, `manifest_invalid`.
 - **Determinism:** D0.

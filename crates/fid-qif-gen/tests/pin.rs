@@ -324,6 +324,46 @@ fn well_formed_manifest_parses_sorted() {
     assert_eq!(m.source.url, "u");
 }
 
+const EXT: &str =
+    "[[external]]\nnamespace = \"urn:s\"\nlocation = \"http://example.org/s.xsd\"\ntypes = [\"T\", \"A\"]\n";
+
+#[test]
+fn external_schemas_are_named_and_give_no_bytes() {
+    let m = Manifest::parse(&manifest_text(LIC, &(row("a.xsd", "xsd") + EXT))).unwrap();
+    assert_eq!(m.externals.len(), 1);
+    assert_eq!(m.externals[0].types, ["A", "T"]);
+
+    let set = PinnedSet::verify(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3")).unwrap();
+    let (ns, at) = (
+        "http://www.w3.org/2000/09/xmldsig#",
+        "http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd",
+    );
+    assert_eq!(set.external(ns, at).unwrap().types, ["SignatureType"]);
+    assert!(set.external(ns, "http://www.w3.org/other.xsd").is_none());
+    assert!(set.external("urn:other", at).is_none());
+    assert_eq!(set.resolve(at).unwrap_err().code(), "xsd_unpinned_reference");
+}
+
+#[test]
+fn malformed_external_rows_fail_manifest_invalid() {
+    let cases = [
+        ("unknown key", EXT.to_string() + "extra = 1\n"),
+        ("no types", EXT.replace("types = [\"T\", \"A\"]\n", "")),
+        ("empty types", EXT.replace("\"T\", \"A\"", "")),
+        ("repeated type", EXT.replace("\"A\"", "\"T\"")),
+        ("prefixed type", EXT.replace("\"A\"", "\"s:A\"")),
+        ("type not text", EXT.replace("\"A\"", "1")),
+        ("relative location", EXT.replace("http://example.org/s.xsd", "lib/s.xsd")),
+        ("namespace twice", EXT.repeat(2)),
+        ("too many", (0..17).map(|i| EXT.replace("urn:s", &format!("urn:s{i}"))).collect()),
+        ("not an array", "[external]\n".to_string()),
+    ];
+    for (name, ext) in cases {
+        let err = Manifest::parse(&manifest_text(LIC, &(row("a.xsd", "xsd") + &ext))).expect_err(name);
+        assert_eq!(err.code(), "manifest_invalid", "{name}");
+    }
+}
+
 #[test]
 fn malformed_manifests_fail_manifest_invalid() {
     let good_row = row("a.xsd", "xsd");

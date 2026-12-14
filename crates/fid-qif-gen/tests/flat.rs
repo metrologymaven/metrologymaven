@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_qif_gen::flat::{encode_qif_ir, flatten_pinned, FlatError};
 use fid_qif_gen::pin::PinnedSet;
-use fid_qif_ir::{CountTarget, IrIdentityKind, IrQName, SchemaIr, MAX_IR_BYTES};
+use fid_qif_ir::{
+    CountTarget, IrIdentityKind, IrMaxOccurs, IrOccurs, IrParticle, IrProcessContents, IrQName, SchemaIr, MAX_IR_BYTES,
+};
 
 const NS: &str = "http://example.org/qif-flat";
 
@@ -180,7 +182,54 @@ fn base_type_cycle_and_identity_tables_and_bounded_decoder() {
 }
 
 #[test]
-#[ignore = "AC-6 deferred: the parser does not yet handle xs:any or the signature import, and some count attributes do not link"]
+fn wildcards_and_external_types_reach_the_ir_and_survive_json() {
+    use sha2::{Digest as _, Sha256};
+    let sha = |b: &[u8]| {
+        Sha256::digest(b).iter().fold(String::from("sha256:"), |mut s, x| {
+            use std::fmt::Write as _;
+            let _ = write!(s, "{x:02x}");
+            s
+        })
+    };
+    let dir = std::env::temp_dir().join(format!("fid_qif_flat_any_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let xsd = r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:s="urn:s" targetNamespace="urn:t">
+<xs:import namespace="urn:s" schemaLocation="http://example.org/s.xsd"/>
+<xs:complexType name="C"><xs:sequence>
+  <xs:element name="Sig" type="s:SigType"/>
+  <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+</xs:sequence></xs:complexType>
+</xs:schema>"###;
+    fs::write(dir.join("m.xsd"), xsd).unwrap();
+    fs::write(dir.join("L"), "L").unwrap();
+    let manifest = format!(
+        "manifest_version = 1\nlicence_path = \"L\"\nlicence_sha256 = \"{}\"\n[source]\nurl = \"u\"\nrev = \"r\"\n[[external]]\nnamespace = \"urn:s\"\nlocation = \"http://example.org/s.xsd\"\ntypes = [\"SigType\"]\n[[file]]\npath = \"m.xsd\"\nbytes = {}\nsha256 = \"{}\"\nrole = \"xsd\"\n",
+        sha(b"L"),
+        xsd.len(),
+        sha(xsd.as_bytes()),
+    );
+    fs::write(dir.join("qif-xsd.manifest.toml"), manifest).unwrap();
+    let ir = flatten_pinned(&PinnedSet::verify(&dir).unwrap()).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    let sig = IrQName::new(Some("urn:s".to_string()), "SigType");
+    assert_eq!(ir.external_types, std::slice::from_ref(&sig));
+    assert!(!ir.types.contains_key(&sig.canonical_key()), "nothing is known of an external type but its name");
+    let items = &ir.types["{urn:t}C"].particles;
+    assert!(matches!(&items[0], IrParticle::Element { ty, .. } if *ty == sig));
+    let want = IrParticle::Any {
+        namespace: "##other".to_string(),
+        process_contents: IrProcessContents::Lax,
+        occurs: IrOccurs { min: 0, max: IrMaxOccurs::Unbounded },
+    };
+    assert_eq!(items[1], want);
+    let (bytes, _) = encode_qif_ir(&ir).unwrap();
+    assert_eq!(SchemaIr::from_json(&bytes).unwrap(), ir);
+}
+
+#[test]
+#[ignore = "AC-6 deferred: 17 of the set's count attributes do not count one repeated child (see FLAT open questions)"]
 fn ac6_real_qif3_set_flattens_deterministically() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let pinned = PinnedSet::verify(&dir).expect("real QIF 3.0 pinned set must verify");

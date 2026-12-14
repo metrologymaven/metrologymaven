@@ -11,15 +11,16 @@ use std::fmt;
 
 use fid_qif_ir::{
     CountRule, CountTarget, ElementDef, IdentityTable, IrAttribute, IrAttributeUse, IrError, IrFacet, IrIdentityKind,
-    IrMaxOccurs, IrOccurs, IrParticle, IrPos, IrQName, IrWhiteSpace, SchemaIr, TypeDef, TypeKind, QIF_IR_SCHEMA,
+    IrMaxOccurs, IrOccurs, IrParticle, IrPos, IrProcessContents, IrQName, IrWhiteSpace, SchemaIr, TypeDef, TypeKind,
+    QIF_IR_SCHEMA,
 };
 use fid_types::Digest;
 
 use crate::parse::{
     parse_pinned, Annotation, AttributeDecl, AttributeGroupDecl, AttributeItem, AttributeType, AttributeUse,
     ComplexContentModel, ComplexTypeDecl, Decl, DerivationKind, ElementType, Facet, FacetKind, GroupDecl,
-    IdentityConstraint, IdentityKind, MaxOccurs, Occurs, ParseError, Particle, Pos, QName, RawIr, SimpleTypeDecl,
-    SimpleTypeVariety, WhiteSpaceMode, XS_NS,
+    IdentityConstraint, IdentityKind, MaxOccurs, Occurs, ParseError, Particle, Pos, ProcessContents, QName, RawIr,
+    SimpleTypeDecl, SimpleTypeVariety, WhiteSpaceMode, XS_NS,
 };
 use crate::pin::PinnedSet;
 
@@ -582,6 +583,15 @@ impl<'a> Promoter<'a> {
                     fixed: el.fixed.clone(),
                 })
             }
+            Particle::Any { namespace, process, occurs, .. } => Ok(IrParticle::Any {
+                namespace: namespace.clone(),
+                process_contents: match process {
+                    ProcessContents::Strict => IrProcessContents::Strict,
+                    ProcessContents::Lax => IrProcessContents::Lax,
+                    ProcessContents::Skip => IrProcessContents::Skip,
+                },
+                occurs: conv_occurs(*occurs),
+            }),
             Particle::ElementRef { target, occurs, .. } => {
                 Ok(IrParticle::ElementRef { target: conv_qname(target), occurs: conv_occurs(*occurs) })
             }
@@ -810,6 +820,7 @@ fn collect_direct_element_names(items: &[IrParticle], out: &mut Vec<IrQName>) {
         match p {
             IrParticle::Element { name, .. } => out.push(name.clone()),
             IrParticle::ElementRef { target, .. } => out.push(target.clone()),
+            IrParticle::Any { .. } => {}
             IrParticle::Sequence { items: sub, .. }
             | IrParticle::Choice { items: sub, .. }
             | IrParticle::All { items: sub, .. } => collect_direct_element_names(sub, out),
@@ -861,6 +872,8 @@ fn collect_repeated_candidates(particles: &[IrParticle], out: &mut Vec<CountTarg
                 }
             }
             IrParticle::All { items, .. } => collect_repeated_candidates(items, out),
+            // A wildcard has no element name that a count rule could point at.
+            IrParticle::Any { .. } => {}
         }
     }
 }
@@ -1186,6 +1199,7 @@ pub fn flatten(raw: &RawIr) -> Result<SchemaIr, FlatError> {
         count_rules,
         identity,
         names,
+        external_types: raw.external_types.iter().map(conv_qname).collect(),
     })
 }
 

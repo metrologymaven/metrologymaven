@@ -277,15 +277,66 @@ pub struct LocalElement {
     pub decl: ElementDecl,
 }
 
+/// `xs:any/@processContents`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessContents {
+    Strict,
+    Lax,
+    Skip,
+}
+
+impl ProcessContents {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProcessContents::Strict => "strict",
+            ProcessContents::Lax => "lax",
+            ProcessContents::Skip => "skip",
+        }
+    }
+}
+
 /// Content model particle tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Particle {
-    Sequence { occurs: Occurs, items: Vec<Particle>, annotation: Option<Annotation>, pos: Pos },
-    Choice { occurs: Occurs, items: Vec<Particle>, annotation: Option<Annotation>, pos: Pos },
-    All { occurs: Occurs, items: Vec<Particle>, annotation: Option<Annotation>, pos: Pos },
+    Sequence {
+        occurs: Occurs,
+        items: Vec<Particle>,
+        annotation: Option<Annotation>,
+        pos: Pos,
+    },
+    Choice {
+        occurs: Occurs,
+        items: Vec<Particle>,
+        annotation: Option<Annotation>,
+        pos: Pos,
+    },
+    All {
+        occurs: Occurs,
+        items: Vec<Particle>,
+        annotation: Option<Annotation>,
+        pos: Pos,
+    },
     Element(Box<LocalElement>),
-    ElementRef { target: QName, occurs: Occurs, annotation: Option<Annotation>, pos: Pos },
-    GroupRef { target: QName, occurs: Occurs, annotation: Option<Annotation>, pos: Pos },
+    ElementRef {
+        target: QName,
+        occurs: Occurs,
+        annotation: Option<Annotation>,
+        pos: Pos,
+    },
+    GroupRef {
+        target: QName,
+        occurs: Occurs,
+        annotation: Option<Annotation>,
+        pos: Pos,
+    },
+    /// `xs:any`. `namespace` is the attribute's value with single spaces (`##any` when absent).
+    Any {
+        namespace: String,
+        process: ProcessContents,
+        occurs: Occurs,
+        annotation: Option<Annotation>,
+        pos: Pos,
+    },
 }
 
 /// Content of a `xs:complexType`.
@@ -389,6 +440,9 @@ pub struct DeclCounts {
 pub struct RawIr {
     pub files: Vec<FileId>,
     pub target_namespaces: BTreeMap<FileId, Option<String>>,
+    /// Types named by the manifest's `[[external]]` rows whose schema a parsed file imports.
+    /// Only their names are known; sorted, usually empty.
+    pub external_types: Vec<QName>,
     pub decls: Vec<Decl>,
 }
 

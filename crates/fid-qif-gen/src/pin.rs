@@ -57,8 +57,12 @@ const MAX_TEXT: usize = 1024;
 /// Longest hostile input kept in an error message, in bytes.
 const KEEP: usize = 256;
 
-const TOP_KEYS: [&str; 5] = ["manifest_version", "licence_path", "licence_sha256", "source", "file"];
+const TOP_KEYS: [&str; 6] = ["manifest_version", "licence_path", "licence_sha256", "source", "file", "external"];
 const SOURCE_KEYS: [&str; 2] = ["url", "rev"];
+const EXTERNAL_KEYS: [&str; 3] = ["namespace", "location", "types"];
+/// Most `[[external]]` rows, and most `types` in one.
+const MAX_EXTERNALS: usize = 16;
+const MAX_EXTERNAL_TYPES: usize = 256;
 const FILE_KEYS: [&str; 4] = ["path", "bytes", "sha256", "role"];
 
 /// Role of a pinned file.
@@ -125,6 +129,18 @@ pub struct PinnedFile {
     pub role: Role,
 }
 
+/// A schema that a pinned file imports and that is known but not pinned (REQ-IO.QIF.GEN.PIN-006).
+/// Nothing of it is read; the pinned files may use only the listed types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalSchema {
+    /// `xs:import/@namespace`, compared exactly.
+    pub namespace: String,
+    /// `xs:import/@schemaLocation`, compared exactly (recorded only; never fetched).
+    pub location: String,
+    /// Local names of the types the pinned files may use, sorted.
+    pub types: Vec<String>,
+}
+
 /// A parsed and validated `qif-xsd.manifest.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -136,6 +152,8 @@ pub struct Manifest {
     pub licence_sha256: Digest,
     /// Rows, sorted by path, unique even ignoring ASCII case.
     pub files: Vec<PinnedFile>,
+    /// Known but unpinned schemas, in manifest order; usually empty.
+    pub externals: Vec<ExternalSchema>,
 }
 
 /// Details of an `xsd_digest_mismatch`: the file and both digests.
@@ -319,6 +337,37 @@ fn parse_row(i: usize, t: &toml::Table) -> Result<PinnedFile, PinError> {
     Ok(PinnedFile { path, bytes, sha256, role })
 }
 
+fn parse_external(i: usize, row: &toml::Value) -> Result<ExternalSchema, PinError> {
+    let ctx = format!("external #{}", i + 1);
+    let toml::Value::Table(t) = row else {
+        return Err(invalid(format!("{ctx}: not a table")));
+    };
+    check_keys(t, &EXTERNAL_KEYS, &ctx)?;
+    let namespace = string_field(t, "namespace", &ctx)?;
+    let location = string_field(t, "location", &ctx)?;
+    if !["http://", "https://"].iter().any(|scheme| location.starts_with(scheme)) {
+        // A relative location names a file of the set, which belongs in a [[file]] row.
+        return Err(invalid(format!("{ctx}: `location` must be an http or https address")));
+    }
+    let names = match t.get("types") {
+        Some(toml::Value::Array(a)) if !a.is_empty() && a.len() <= MAX_EXTERNAL_TYPES => a,
+        _ => return Err(invalid(format!("{ctx}: `types` must list 1 to {MAX_EXTERNAL_TYPES} type names"))),
+    };
+    let mut types = BTreeSet::new();
+    for n in names {
+        let name = n.as_str().filter(|s| {
+            s.len() <= MAX_PATH_BYTES
+                && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && s.chars().all(is_path_char)
+        });
+        match name {
+            Some(s) if types.insert(s.to_string()) => {}
+            _ => return Err(invalid(format!("{ctx}: `types` must hold distinct XML type names"))),
+        }
+    }
+    Ok(ExternalSchema { namespace, location, types: types.into_iter().collect() })
+}
+
 impl Manifest {
     /// Parses and validates manifest text. Every problem fails `manifest_invalid`.
     pub fn parse(text: &str) -> Result<Manifest, PinError> {
@@ -372,7 +421,19 @@ impl Manifest {
         // `licence_path` cannot collide with a row: rows are schema files and it is not.
         let mut files: Vec<PinnedFile> = files.into_values().collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Manifest { source, licence_path, licence_sha256, files })
+        let externals = match table.get("external") {
+            None => Vec::new(),
+            Some(toml::Value::Array(rows)) if rows.len() <= MAX_EXTERNALS => {
+                rows.iter().enumerate().map(|(i, r)| parse_external(i, r)).collect::<Result<Vec<_>, _>>()?
+            }
+            Some(_) => return Err(invalid(format!("manifest: needs at most {MAX_EXTERNALS} [[external]] rows"))),
+        };
+        for (i, e) in externals.iter().enumerate() {
+            if externals[..i].iter().any(|p| p.namespace == e.namespace) {
+                return Err(invalid(format!("external #{}: namespace listed twice", i + 1)));
+            }
+        }
+        Ok(Manifest { source, licence_path, licence_sha256, files, externals })
     }
 
     /// Reads and parses `dir/qif-xsd.manifest.toml` (bounded, UTF-8, regular file only).
@@ -532,6 +593,7 @@ pub struct PinnedSet {
     source: Source,
     licence_sha256: Digest,
     files: BTreeMap<String, VerifiedFile>,
+    externals: Vec<ExternalSchema>,
 }
 
 impl PinnedSet {
@@ -561,7 +623,12 @@ impl PinnedSet {
             );
         }
         read_checked(dir, &listing, &manifest.licence_path, manifest.licence_sha256, None)?;
-        Ok(PinnedSet { source: manifest.source.clone(), licence_sha256: manifest.licence_sha256, files })
+        Ok(PinnedSet {
+            source: manifest.source.clone(),
+            licence_sha256: manifest.licence_sha256,
+            files,
+            externals: manifest.externals.clone(),
+        })
     }
 
     /// Number of verified files (the licence file is not counted).
@@ -587,6 +654,12 @@ impl PinnedSet {
     /// SHA-256 of the verified upstream licence file.
     pub fn licence_sha256(&self) -> Digest {
         self.licence_sha256
+    }
+
+    /// The `[[external]]` row with exactly this import namespace and location, if any. It gives
+    /// no bytes: [`PinnedSet::resolve`] still refuses the location (REQ-IO.QIF.GEN.PIN-006).
+    pub fn external(&self, namespace: &str, location: &str) -> Option<&ExternalSchema> {
+        self.externals.iter().find(|e| e.namespace == namespace && e.location == location)
     }
 
     /// Resolves a location relative to the schema directory root to a verified file
