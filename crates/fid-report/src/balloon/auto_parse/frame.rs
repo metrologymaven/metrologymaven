@@ -42,6 +42,17 @@ fn thin(h: i64) -> i64 {
     (h / 10).max(2)
 }
 
+/// Whether a line goes along the text.
+fn is_level(s: &Area, h: i64) -> bool {
+    s.v1 - s.v0 <= thin(h)
+}
+
+/// Whether it is longer than a stroke of a letter, so that it can be an edge. The height of a font is more than
+/// the one of its letters, so the edge of a single compartment can be shorter.
+fn is_long(s: &Area, h: i64) -> bool {
+    s.u1 - s.u0 > h
+}
+
 fn texts(line: &Line<'_>) -> Vec<Area> {
     line.runs.iter().map(|r| Area::new(r.bbox, line.area.turn)).collect()
 }
@@ -58,15 +69,30 @@ pub fn near(frames: &[&Line<'_>], drawn: Drawn<'_>) -> Vec<Option<Near>> {
         v0: a.v0.saturating_sub(across),
         v1: a.v1.saturating_add(across),
     };
-    // First the lines that can be the upper or lower edge of a row. They say how far it goes, so that what is
-    // drawn beside it does not count.
+    let height = |i: usize| frames.get(i).map_or(0, |f| f.height);
+    // First the lines that can be the upper or lower edge of a row, then the short ones that go on with them.
+    // They say how far the row goes, so that what is drawn beside it does not count.
     let reach = |f: &&Line<'_>| Some(grown(f.area, LONGEST * f.height, 3 * f.height));
     let reach: Vec<Option<Area>> = frames.iter().map(reach).collect();
-    let is_level = |i: usize, s: &Area| {
-        let h = frames.get(i).map_or(0, |f| f.height);
-        s.v1 - s.v0 <= thin(h) && s.u1 - s.u0 > h
+    let mut level = lines_in(&reach, drawn.segments.iter(), |i, s| is_level(s, height(i)) && is_long(s, height(i)));
+    let edges: Vec<Option<Edges>> =
+        frames.iter().zip(&level).map(|(f, level)| Edges::new(&texts(f), level.as_ref()?, f.height)).collect();
+    let is_short = |i: usize, s: &Area| {
+        let h = height(i);
+        let on_edge = edges.get(i).and_then(Option::as_ref).is_some_and(|e| e.has(s, h));
+        on_edge && is_level(s, h) && !is_long(s, h) && (s.u1 - s.u0) * 10 >= h
     };
-    let level = lines_in(&reach, drawn.segments, is_level);
+    let at_edges = reach.iter().zip(&edges).map(|(r, e)| match e {
+        Some(e) => r.map(|r| grown(Area { v0: e.top, v1: e.bottom, ..r }, 0, r.v1 - r.v0)),
+        None => *r,
+    });
+    let at_edges: Vec<Option<Area>> = at_edges.collect();
+    let highest = frames.iter().map(|f| f.height).max().unwrap_or(0);
+    let short =
+        drawn.segments.iter().filter(|s| s.x0.abs_diff(s.x1).max(s.y0.abs_diff(s.y1)) <= highest.unsigned_abs());
+    for (level, short) in level.iter_mut().zip(lines_in(&at_edges, short, is_short)) {
+        *level = level.take().zip(short).map(|(level, short)| [level, short].concat());
+    }
     let rows = frames.iter().zip(&level).map(|(f, level)| {
         let (texts, h) = (texts(f), f.height);
         let row = Edges::new(&texts, level.as_ref()?, h).map(|e| {
@@ -76,14 +102,14 @@ pub fn near(frames: &[&Line<'_>], drawn: Drawn<'_>) -> Vec<Option<Near>> {
         Some(grown(row.unwrap_or(f.area), h, h / 2))
     });
     let rows: Vec<Option<Area>> = rows.collect();
-    let all = lines_in(&rows, drawn.segments, |_, _| true);
+    let all = lines_in(&rows, drawn.segments.iter(), |_, _| true);
     level.into_iter().zip(all).map(|(level, all)| Some(Near { level: level?, all: all? })).collect()
 }
 
 /// The lines in each of the areas that `keep` takes. `None` for an area with too many of them.
-fn lines_in(
+fn lines_in<'s>(
     areas: &[Option<Area>],
-    segments: &[SheetSegment],
+    segments: impl Iterator<Item = &'s SheetSegment>,
     keep: impl Fn(usize, &Area) -> bool,
 ) -> Vec<Option<Vec<Area>>> {
     let unknown = || areas.iter().map(|_| None).collect();
@@ -113,8 +139,11 @@ fn lines_in(
                 // A line through several bands counts in the first one that it shares with the area.
                 let first = *b == band(r.y0).max(band(q.y0));
                 let meet = r.x0 <= q.x1 && r.x1 >= q.x0 && r.y0 <= q.y1 && r.y1 >= q.y0;
+                if !first || !meet {
+                    continue;
+                }
                 let line = Area::new(r, a.turn);
-                if first && meet && keep(*i, &line) {
+                if keep(*i, &line) {
                     match found {
                         Some(v) if v.len() < MAX_STROKES => {
                             v.push(line);
@@ -156,7 +185,7 @@ impl Parts {
 
     /// The way from its beginning to its end, with all parts that go on from it.
     fn go_on(&self, (mut from, mut to): (i64, i64), gap: i64) -> (i64, i64) {
-        for (a, b) in self.0.iter().filter(|(a, _)| *a >= from) {
+        for (a, b) in self.0.iter().filter(|(_, b)| *b >= from) {
             if *a <= to + gap {
                 to = to.max(*b);
             }
@@ -184,7 +213,7 @@ impl Edges {
     fn new(texts: &[Area], level: &[Area], h: i64) -> Option<Edges> {
         let next = |t: &Area, above: bool| {
             let (u, v) = ((t.u0 + t.u1) / 2, t.middle());
-            let over = level.iter().filter(|s| s.u0 <= u && s.u1 >= u).map(|s| s.middle());
+            let over = level.iter().filter(|s| is_long(s, h) && s.u0 <= u && s.u1 >= u).map(|s| s.middle());
             let away = over.map(|s| if above { v - s } else { s - v }).filter(|d| *d * 3 > h && *d * 2 <= 5 * h).min();
             away.map(|d| if above { v - d } else { v + d })
         };
@@ -195,6 +224,11 @@ impl Edges {
             Parts::new(edge.map(|s| (s.u0, s.u1)))
         });
         Some(Edges { top, bottom, parts })
+    }
+
+    /// Whether a line lies on one of them.
+    fn has(&self, s: &Area, h: i64) -> bool {
+        [self.top, self.bottom].iter().any(|v| (s.middle() - v).abs() <= 2 * thin(h))
     }
 
     /// How far each edge goes on from a place, across gaps of up to a third of a letter height.
@@ -268,10 +302,12 @@ fn around(texts: &[Area], near: &Near, h: i64) -> Around {
         (inside > 0).then_some((inside, Row { top, bottom, u, walls }))
     });
     let Some((_, row)) = rows.max_by_key(|(inside, _)| *inside) else { return Around::Unclear };
-    // If both edges go on, there is another compartment that nothing closes.
+    // If both edges go on, there is another compartment that nothing closes. If one does and there is a wall
+    // further on, the other one has a gap.
     let [a, b] = edges.go_on(row.u, h);
-    let open = (row.u.0 - a.0.max(b.0)).max(a.1.min(b.1) - row.u.1);
-    if open * 2 > h {
+    let goes_on = |before: i64, after: i64| (row.u.0 - before).max(after - row.u.1) * 2 > h;
+    let more = || walls.iter().any(|w| w.1 < row.u.0 || w.0 > row.u.1);
+    if goes_on(a.0.max(b.0), a.1.min(b.1)) || (goes_on(a.0.min(b.0), a.1.max(b.1)) && more()) {
         return Around::Unclear;
     }
     Around::Row(row)

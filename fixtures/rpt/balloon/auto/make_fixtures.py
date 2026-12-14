@@ -430,6 +430,33 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
         for name, texts, clear in (("whole", whole, True), ("no B", without(3), False), ("no C", without(4), False)):
             sheets.append((placed(texts) + low, [], outer))
             expected.append({"clear": clear, "name": f"two rows, {name}, {size}"})
+    # A font is higher than its letters, so the box of a single letter can be narrower than the font is high.
+    f, top, bottom, base = 4.9, 40.0, 47.0, 45.2
+    walls = [40.0, 47.0, 57.0, 61.6]
+    whole_row = [(41.5, base, "\u2316", f), (48.5, base, "0.5", f), (57.7, base, "A", f)]
+    letter = path([(58.0, 45.0), (59.3, 42.0), (60.6, 45.0)], "S")
+    cells = lines_of("cells", walls, top, bottom)
+    apart = [path([(a + 0.05, v), (b - 0.05, v)], "S") for a, b in zip(walls, walls[1:]) for v in (top, bottom)]
+    apart += [path([(x, top), (x, bottom)], "S") for x in walls]
+    # Each edge is two lines that meet a little behind the third wall, and the first begins before its wall.
+    ends = ((39.95, 58.9), (59.1, 67.0))
+    longer = [path([(a, v), (b, v)], "S") for a, b in ends for v in (top, bottom)]
+    longer += [path([(x, top), (x, bottom)], "S") for x in (*walls[:3], 67.0)]
+    # The lower edge of the last compartment is there only in part.
+    gap = lines_of("single lines", walls[:3], top, bottom) + [path([(walls[3], top), (walls[3], bottom)], "S")]
+    gap += [path([(walls[2], top), (walls[3], top)], "S"), path([(walls[2], bottom), (walls[2] + 1.0, bottom)], "S")]
+    for name, texts, lines, clear in (
+        ("whole", whole_row, cells, True),
+        ("no A", whole_row[:2], cells, False),
+        ("drawn A", whole_row[:2], cells + [letter], False),
+        ("lines apart, whole", whole_row, apart, True),
+        ("lines apart, no A", whole_row[:2], apart, False),
+        ("edges in two lines, whole", whole_row[:2] + [(61.0, base, "A", f)], longer, True),
+        ("edges in two lines, no A", whole_row[:2], longer, False),
+        ("gap in an edge, no A", whole_row[:2], gap, False),
+    ):
+        sheets.append((texts, [], lines))
+        expected.append({"clear": clear, "name": f"narrow datum, {name}"})
     text = json.dumps({"sheets": expected}, ensure_ascii=False, indent=1, sort_keys=True)
     return make_sheets(sheets), (text + "\n").encode()
 

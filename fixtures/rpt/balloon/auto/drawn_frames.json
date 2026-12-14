@@ -759,6 +759,38 @@
   {
    "clear": false,
    "name": "two rows, no C, small"
+  },
+  {
+   "clear": true,
+   "name": "narrow datum, whole"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, no A"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, drawn A"
+  },
+  {
+   "clear": true,
+   "name": "narrow datum, lines apart, whole"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, lines apart, no A"
+  },
+  {
+   "clear": true,
+   "name": "narrow datum, edges in two lines, whole"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, edges in two lines, no A"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, gap in an edge, no A"
   }
  ]
 }

@@ -255,7 +255,7 @@ fn a_frame_is_read_as_it_is_drawn() {
         clear += usize::from(want);
     }
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
-    assert_eq!(clear, 70);
+    assert_eq!(clear, 73);
 }
 
 /// A compartment whose letter is not in the text makes the frame `low`, however the frame is drawn. The last
