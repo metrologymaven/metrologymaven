@@ -25,6 +25,18 @@
    "name": "no B in one text, cells, large"
   },
   {
+   "clear": true,
+   "name": "one text, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, cells, large"
+  },
+  {
    "clear": false,
    "name": "drawn M at the tolerance, cells, large"
   },
@@ -129,6 +141,18 @@
    "name": "no B in one text, single lines, large"
   },
   {
+   "clear": true,
+   "name": "one text, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, single lines, large"
+  },
+  {
    "clear": false,
    "name": "drawn M at the tolerance, single lines, large"
   },
@@ -210,6 +234,14 @@
   },
   {
    "clear": false,
+   "name": "no C, open, large"
+  },
+  {
+   "clear": true,
+   "name": "a view beside it"
+  },
+  {
+   "clear": false,
    "name": "two lines, large"
   },
   {
@@ -247,6 +279,18 @@
   {
    "clear": false,
    "name": "no B in one text, cells, narrow"
+  },
+  {
+   "clear": true,
+   "name": "one text, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, cells, narrow"
   },
   {
    "clear": false,
@@ -353,6 +397,18 @@
    "name": "no B in one text, single lines, narrow"
   },
   {
+   "clear": true,
+   "name": "one text, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, single lines, narrow"
+  },
+  {
    "clear": false,
    "name": "drawn M at the tolerance, single lines, narrow"
   },
@@ -434,6 +490,10 @@
   },
   {
    "clear": false,
+   "name": "no C, open, narrow"
+  },
+  {
+   "clear": false,
    "name": "two lines, narrow"
   },
   {
@@ -471,6 +531,18 @@
   {
    "clear": false,
    "name": "no B in one text, cells, small"
+  },
+  {
+   "clear": true,
+   "name": "one text, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, cells, small"
   },
   {
    "clear": false,
@@ -577,6 +649,18 @@
    "name": "no B in one text, single lines, small"
   },
   {
+   "clear": true,
+   "name": "one text, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, single lines, small"
+  },
+  {
    "clear": false,
    "name": "drawn M at the tolerance, single lines, small"
   },
@@ -655,6 +739,10 @@
   {
    "clear": true,
    "name": "with edges, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "no C, open, small"
   },
   {
    "clear": false,

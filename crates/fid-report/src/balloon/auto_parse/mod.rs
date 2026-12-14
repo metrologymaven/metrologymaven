@@ -26,7 +26,7 @@ pub use model::{
 
 pub(crate) use model::words;
 
-use super::auto_text::DrawingTextMap;
+use super::auto_text::{DrawingTextMap, PageKind};
 use crate::doc::text::Untrusted;
 use crate::doc::ReportError;
 use frame::as_drawn;
@@ -53,7 +53,7 @@ pub fn parse_sheet(map: &DrawingTextMap, drawn: Drawn<'_>, given: Option<Unit>) 
         .collect();
 
     let nearby = with_text_nearby(&lines, &read);
-    let not_as_drawn = not_as_drawn(&read, drawn);
+    let not_as_drawn = not_as_drawn(&read, drawn, map.page_kind);
     let units = read.iter().filter(|(_, _, r)| r.is_empty()).flat_map(|(_, t, _)| stated_units(t));
     let units: BTreeSet<Unit> = units.collect();
     let stated = if units.len() == 1 { units.first().copied() } else { None };
@@ -101,7 +101,7 @@ pub fn parse_sheet(map: &DrawingTextMap, drawn: Drawn<'_>, given: Option<Unit>) 
 type ReadLine<'l, 'm> = (&'l Line<'m>, Vec<Token>, Vec<Read>);
 
 /// The lines with frames that are drawn in another way than they were read.
-fn not_as_drawn(read: &[ReadLine<'_, '_>], drawn: Drawn<'_>) -> BTreeSet<usize> {
+fn not_as_drawn(read: &[ReadLine<'_, '_>], drawn: Drawn<'_>, page: PageKind) -> BTreeSet<usize> {
     // The symbol, the tolerance and the datums.
     let compartments = |r: &Read| match &r.requirement {
         Requirement::Frame(f) => 1 + usize::from(f.tolerance.is_some()) + f.datums.len(),
@@ -110,8 +110,9 @@ fn not_as_drawn(read: &[ReadLine<'_, '_>], drawn: Drawn<'_>) -> BTreeSet<usize> 
     let frames = read.iter().enumerate().map(|(i, (l, _, r))| (i, *l, r.iter().map(compartments).sum::<usize>()));
     let frames: Vec<(usize, &Line<'_>, usize)> = frames.filter(|(_, _, n)| *n > 0).collect();
     let lines: Vec<&Line<'_>> = frames.iter().map(|(_, l, _)| *l).collect();
-    let strokes = frame::strokes(&lines, drawn);
-    let wrong = frames.iter().zip(strokes).filter(|((_, l, n), s)| !s.as_ref().is_some_and(|s| as_drawn(l, *n, s)));
+    let near = frame::near(&lines, drawn);
+    let wrong = frames.iter().zip(near);
+    let wrong = wrong.filter(|((_, l, n), near)| !near.as_ref().is_some_and(|near| as_drawn(l, *n, near, drawn, page)));
     wrong.map(|((i, _, _), _)| *i).collect()
 }
 

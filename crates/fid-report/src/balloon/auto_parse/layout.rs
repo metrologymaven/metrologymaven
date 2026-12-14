@@ -58,6 +58,18 @@ impl Area {
         Area { turn, u0, u1, v0, v1 }
     }
 
+    /// The same on the sheet. What was slanted is taken as it was given.
+    pub fn rect(&self) -> SheetRect {
+        let (u0, u1, v0, v1) = (self.u0, self.u1, self.v0, self.v1);
+        let (x0, y0, x1, y1) = match self.turn {
+            1 => (v0, -u1, v1, -u0),
+            2 => (-u1, -v1, -u0, -v0),
+            3 => (-v1, u0, -v0, u1),
+            _ => (u0, v0, u1, v1),
+        };
+        SheetRect { x0, y0, x1, y1 }
+    }
+
     /// The place of a slanted text in its own directions, from the box around it on the sheet. Texts
     /// whose angles are about the same can be compared.
     fn along(r: SheetRect, angle_mdeg: i32, height: i64) -> Area {
@@ -476,8 +488,8 @@ pub fn lines<'a>(map: &'a DrawingTextMap, drawn: Drawn<'_>) -> Vec<Line<'a>> {
     let mut parts = stacks(words);
     let has_symbol = |l: &Line<'_>| l.tokens().iter().any(|t| matches!(t.tok, Tok::Symbol(_)));
     let frames: Vec<&Line<'_>> = parts.iter().filter(|l| has_symbol(l)).collect();
-    let of_lines = frames.iter().zip(frame::strokes(&frames, drawn));
-    let of_lines: Vec<Area> = of_lines.flat_map(|(l, s)| s.map(|s| frame::boxes(l, &s)).unwrap_or_default()).collect();
+    let of_lines = frames.iter().zip(frame::near(&frames, drawn));
+    let of_lines: Vec<Area> = of_lines.flat_map(|(l, n)| n.map(|n| frame::boxes(l, &n)).unwrap_or_default()).collect();
     let boxes = Boxes::new(&map.frame_boxes, of_lines);
     for p in &mut parts {
         p.own_number = p.begins_with_digit() && !goes_on(&p.tokens());

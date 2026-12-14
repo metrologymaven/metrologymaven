@@ -6,6 +6,7 @@ Generates:
 - vector_bracket.truth.json (AC-1: ground-truth integer 0.01 mm SheetRect bounds for all 15 callouts)
 - scanned_only.pdf          (AC-2: A4 PDF containing a raster Image XObject and zero vector text runs)
 - two_sheets.pdf            (RPT.BALLOON.AUTO.PROPOSE: two sheets, and a text beyond the edge)
+- empty_sheet.pdf           (RPT.BALLOON.AUTO.PROPOSE: a sheet without anything on it)
 - cut_off.pdf               (RPT.BALLOON.AUTO.PROPOSE: a frame whose last datum is beyond the edge of the sheet)
 - split_callouts.pdf        (RPT.BALLOON.AUTO.PROPOSE: a frame and a dimension in which each part is a text of its own)
 - drawn_frames.pdf          (RPT.BALLOON.AUTO.PARSE: one frame on each sheet, drawn in many ways, whole or not)
@@ -254,7 +255,7 @@ def make_two_sheets() -> bytes:
 
 def make_cut_off() -> bytes:
     """A frame without a box at the right edge, with its last datum beyond it, and a dimension far from it."""
-    texts = [(190.0, 50.0, "\u2316"), (193.0, 50.0, "\u00d80.5"), (201.5, 50.0, "A"), (205.0, 50.0, "B"), (209.5, 50.0, "C")]
+    texts = [(190.0, 50.0, "\u2316|\u00d80.5|A|B"), (209.5, 50.0, "|C")]
     return make_sheets([(texts + [(40.0, 100.0, "12.0 \u00b10.1")], [])])
 
 
@@ -377,6 +378,16 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
             # One text over all compartments; spaces stand for the missing letter.
             run = [(walls[0] + 0.2 * f, base, "\u2316 \u00d80.5  A      C", f)]
             add("no B in one text", run, [], False)
+            # A sign that is drawn into the space between two words of one text.
+            if style in ("cells", "single lines"):
+                at = walls[0] + 3.56 * f
+                run = [(walls[0] + 0.2 * f, base, "\u2316 \u00d80.5     A  B  C", f)]
+                add("one text", run, [], True)
+                add("drawn M in one text", run, [circle(at, middle, 0.5 * f), letter_m(at, middle, 0.9 * f)], False)
+                sign = walls[0] + 2.4 * f
+                run = [(walls[0] + 0.2 * f, base, "\u2316        0.5     A  B  C", f)]
+                drawn = [circle(sign, middle, 0.3 * f), path([(sign - 0.3 * f, middle + 0.4 * f), (sign + 0.3 * f, middle - 0.4 * f)], "S")]
+                add("drawn diameter sign in one text", run, drawn, False)
             # Signs that are drawn: a modifier after the tolerance, after a datum, and the diameter sign.
             r = 0.55 * f
             at = walls[2] - 1.2 * r
@@ -398,6 +409,16 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
             over = [letter_m(x + 0.3 * f, b - 0.35 * f, f) for x, b, _, _ in placed(whole)]
             add("with drawn letters", placed(whole), over, True)
             add("with edges", placed(whole), [b[:-1] + "W n" for b in behind], True)
+        # No line closes the last compartment, and its letter is missing.
+        open_end = [path([(walls[0], v), (walls[-1], v)], "S") for v in (top, bottom)]
+        open_end += [path([(x, top), (x, bottom)], "S") for x in walls[:-1]]
+        sheets.append((placed(without(4)), [], open_end))
+        expected.append({"clear": False, "name": f"no C, open, {size}"})
+        # A view with many lines at the height of the frame, but far from it.
+        if size == "large":
+            view = [circle(150.0 + i % 50, top + 1.2 * (i // 50), 0.5) for i in range(300)]
+            sheets.append((placed(whole), [], lines_of("cells", walls, top, bottom) + view))
+            expected.append({"clear": True, "name": "a view beside it"})
         # Between two lines, with nothing that shows where a compartment begins.
         line = [(walls[0] + 0.2 * f, base, "\u2316 \u00d80.5 A B C", f)]
         sheets.append((line, [], [path([(walls[0], v), (walls[-1], v)], "S") for v in (top, bottom)]))
@@ -447,6 +468,7 @@ def main() -> int:
         "vector_bracket.truth.json": truth_json,
         "scanned_only.pdf": scan_pdf,
         "two_sheets.pdf": make_two_sheets(),
+        "empty_sheet.pdf": make_sheets([([], [])]),
         "cut_off.pdf": make_cut_off(),
         "split_callouts.pdf": make_split_callouts(),
         "drawn_frames.pdf": frames_pdf,
