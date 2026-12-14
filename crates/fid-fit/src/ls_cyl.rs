@@ -2049,6 +2049,8 @@ impl Fit for CylinderLs {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use fid_num::NumError;
     use fid_solv::nlls::{Diagnostics, SolverError, Stage};
 
