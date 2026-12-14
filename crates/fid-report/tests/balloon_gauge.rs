@@ -12,7 +12,8 @@ use fid_canon::{parse, CValue};
 use fid_gdt::dmt_flow::roster::Date;
 use fid_registry::{Catalogue, QuantityCatalogue};
 use fid_report::balloon::gauge::{
-    command_defs, execute, max_decimals, GaugeError, GaugeRecordView, GaugeRegister, GaugeStatus, ModelLink, Resolution,
+    command_defs, execute, max_decimals, GaugeError, GaugeRecordView, GaugeRegister, GaugeStatus, ModelLink,
+    Resolution, CHECK_GAUGE,
 };
 use fid_report::bind::EvidenceClass;
 use fid_report::fmt::GaugeId;
@@ -103,10 +104,13 @@ fn ac1_to_ac5_oracle_calls() {
     let def = command_defs().unwrap().remove(0);
     let params_schema = Compiled::compile(&def.params_schema).unwrap();
     let result_schema = Compiled::compile(&def.result_schema).unwrap();
-    assert!(def.effects.is_empty());
+    assert_eq!((def.id.as_str(), def.major), ("report.check_gauge", 1));
+    assert_eq!(CHECK_GAUGE, "report.check_gauge@1");
+    assert_eq!(def.side_effect, fid_registry::SideEffect::R0);
+    assert!(def.effects.is_empty() && !def.human_only);
 
     let checks = arr(&obj(&fx)["checks"]);
-    assert_eq!(checks.len(), 19);
+    assert_eq!(checks.len(), 20);
     for c in checks {
         let c = obj(c);
         let call = &c["call"];
@@ -122,7 +126,32 @@ fn ac1_to_ac5_oracle_calls() {
     }
 }
 
-/// Every unit pair of both kinds for 22 resolutions.
+/// The unit may be left out, and an ID may be as long as a [`GaugeId`].
+#[test]
+fn optional_unit_long_id_and_every_class() {
+    let units = Catalogue::geo_frame().unwrap();
+    let def = command_defs().unwrap().remove(0);
+    let params_schema = Compiled::compile(&def.params_schema).unwrap();
+    let result_schema = Compiled::compile(&def.result_schema).unwrap();
+    for (class, name) in [(EvidenceClass::Uec2, "UEC-2"), (EvidenceClass::Uec3, "UEC-3")] {
+        let id = "g".repeat(GaugeId::MAX_BYTES);
+        let view = GaugeRecordView {
+            status: GaugeStatus::Active,
+            resolution: Resolution::new("0.01", "mm").unwrap(),
+            calibration_due: None,
+            model: Some(ModelLink { model_ref: Digest::from_bytes([7; 32]), accepted: Some(class) }),
+        };
+        let gauges = Gauges([(id.clone(), vec![(Date::parse("2026-01-01").unwrap(), view)])].into());
+        let call = parse(format!(r#"{{"date":"2026-01-01","gauge":"{id}"}}"#).as_bytes()).unwrap();
+        assert!(params_schema.evaluate(&call, &NoHooks).is_ok());
+        let got = execute(&call, &gauges, &units).unwrap();
+        assert!(result_schema.evaluate(&got, &NoHooks).is_ok());
+        assert_eq!(obj(&got)["max_decimals"], CValue::Null);
+        assert_eq!(st(&obj(&obj(&got)["uncertainty"])["class"]), name);
+    }
+}
+
+/// Every unit pair of both kinds for 27 resolutions.
 #[test]
 fn decimals_match_the_oracle_for_every_unit_pair() {
     let fx = fixture();
@@ -148,7 +177,7 @@ fn decimals_match_the_oracle_for_every_unit_pair() {
             pairs += 1;
         }
     }
-    assert_eq!(pairs, 22 * (8 * 8 + 5 * 5));
+    assert_eq!(pairs, 27 * (8 * 8 + 5 * 5));
 }
 
 #[test]
@@ -179,7 +208,13 @@ fn bad_parameters_are_refused() {
     let fx = fixture();
     let gauges = Gauges::read(&fx);
     let units = Catalogue::geo_frame().unwrap();
+    let schema = Compiled::compile(&command_defs().unwrap().remove(0).params_schema).unwrap();
+    let long = format!(r#"{{"date":"2026-01-01","gauge":"{}"}}"#, "g".repeat(GaugeId::MAX_BYTES + 1));
+    // The schema refuses a wrong form; the reader also refuses a date that is not in the calendar
+    // and an ID with a space at an end.
+    let form_only = [r#"{"date":"2026-02-29","gauge":"G-01"}"#, r#"{"date":"2026-01-01","gauge":" G-01"}"#];
     for bad in [
+        long.as_str(),
         r#"[]"#,
         r#"{}"#,
         r#"{"gauge":"G-01"}"#,
@@ -194,5 +229,7 @@ fn bad_parameters_are_refused() {
     ] {
         let e = execute(&parse(bad.as_bytes()).unwrap(), &gauges, &units).unwrap_err();
         assert_eq!(e.code(), "report.bad_params", "{bad}");
+        let form = schema.evaluate(&parse(bad.as_bytes()).unwrap(), &NoHooks).is_ok();
+        assert_eq!(form, form_only.contains(&bad), "{bad}");
     }
 }

@@ -229,8 +229,9 @@ pub fn check(
 
 /// The decimals `resolution` supports in `unit` (`REQ-003`).
 ///
-/// Where the two units differ by a power of ten, the resolution is a decimal in both and every
-/// one of its decimals counts: 0.25 mm supports two, because the gauge can show 1.25 mm.
+/// Where one unit is a whole multiple of the other (mm and m, in and ft, arcmin and deg) and the
+/// resolution has at most [`MAX_DECIMALS`] decimals in `unit`, every one of them counts: 0.25 mm
+/// supports two, because the gauge can show 1.25 mm, and so does 15 arcmin in degrees.
 /// Elsewhere it is the smallest `d` with 10^-d not larger than the resolution. Between radians
 /// and other angle units the resolution is compared with its upper bound, so one within 4 parts
 /// in 10^12 of 10^-d counts as 10^-d.
@@ -255,35 +256,22 @@ pub fn max_decimals(resolution: &Resolution, unit: &str, units: &dyn QuantityCat
     let product = |v: Vec<u128>| v.into_iter().try_fold(1u128, u128::checked_mul);
     let (num, den) = (product(num).ok_or_else(incompatible)?, product(den).ok_or_else(incompatible)?);
 
-    let decimal_shift = from.times_pi == to.times_pi && {
+    let whole = from.times_pi == to.times_pi && {
         let up = u128::from(from.ratio.num()) * u128::from(to.ratio.den());
         let down = u128::from(from.ratio.den()) * u128::from(to.ratio.num());
-        is_power_of_ten(up, down) || is_power_of_ten(down, up)
+        up != 0 && down != 0 && (up % down == 0 || down % up == 0)
     };
-    (0..=MAX_DECIMALS)
-        .find(|d| {
-            // An overflow is larger than any denominator.
-            let scaled = num.checked_mul(10u128.pow(u32::from(*d)));
-            scaled.map_or(!decimal_shift, |n| if decimal_shift { n % den == 0 } else { n >= den })
-        })
+    // An overflow is larger than any denominator.
+    let scaled = |d: &u8| num.checked_mul(10u128.pow(u32::from(*d)));
+    let exact = (0..=MAX_DECIMALS).find(|d| whole && scaled(d).is_some_and(|n| n % den == 0));
+    exact
+        .or_else(|| (0..=MAX_DECIMALS).find(|d| scaled(d).is_none_or(|n| n >= den)))
         .ok_or(GaugeError::ResolutionTooFine)
 }
 
 /// 10^exp, or 1 for a negative exponent. `exp` is bounded by [`RESOLUTION_EXPONENTS`].
 fn pow10(exp: i32) -> u128 {
     10u128.saturating_pow(u32::try_from(exp).unwrap_or(0))
-}
-
-/// Whether `a / b` is 10^k with k >= 0.
-fn is_power_of_ten(a: u128, b: u128) -> bool {
-    if b == 0 || a % b != 0 {
-        return false;
-    }
-    let mut q = a / b;
-    while q > 1 && q % 10 == 0 {
-        q /= 10;
-    }
-    q == 1
 }
 
 /// The factors of two units of the same kind.
@@ -340,7 +328,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ("type", text("string")),
             ("minLength", num(1)),
             ("maxLength", num(GaugeId::MAX_BYTES)),
-            ("description", text("Gauge ID in the instrument and gauge register.")),
+            ("description", text("Gauge ID in the instrument and gauge register: at most 128 bytes of UTF-8 without control characters or spaces at the ends.")),
         ])
     };
     let one_of = |values: &[&str]| obj([("type", text("string")), ("enum", strs(values))]);
@@ -363,7 +351,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         obj([
                             ("type", text("string")),
                             ("pattern", text("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")),
-                            ("description", text("Calendar date of the reading, YYYY-MM-DD.")),
+                            ("description", text("Date of the reading, YYYY-MM-DD; it must be in the calendar.")),
                         ]),
                     ),
                     ("gauge", gauge()),

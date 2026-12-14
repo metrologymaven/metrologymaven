@@ -12,9 +12,9 @@ Writes gauge_register.json:
 
 Decimals (REQ-003), computed with fractions:
 
-  - units that differ by a power of ten: the smallest d for which the resolution is a whole
-    multiple of 10^-d;
-  - other units: the smallest d with 10^-d <= resolution;
+  - one unit is a whole multiple of the other, and the resolution written in the reading's unit
+    ends after at most nine decimals: the number of those decimals;
+  - otherwise: the smallest d with 10^-d <= resolution;
   - d above 9: too fine.
 """
 import json
@@ -45,6 +45,7 @@ KINDS = {"angle": ANGLES, "length": LENGTHS}
 RESOLUTIONS = [
     "0.0001", "0.0005", "0.001", "0.002", "0.005", "0.01", "0.02", "0.025", "0.05", "0.1", "0.25", "0.5",
     "1", "5", "25.4", "0.0078125", "0.00000001", "0.000000001", "1000", "123.456789", "0.0254", "57.2957795",
+    "15", "1.5", "3", "0.0174532925", "0.0174532926",
 ]
 
 MODEL = "sha256:" + "5a" * 32
@@ -75,6 +76,7 @@ GAUGES = {
         state("2026-07-05", "0.0005", "in", "2027-06-30"),
         state("2026-11-01", "0.0005", "in", "2027-06-30", status="retired"),
     ],
+    "G-06": [state("2026-01-01", "0.25", "deg", "2026-12-31", model=MODEL, accepted="UEC-3")],
     "Bevel protractor 5'": [state("2026-01-01", "5", "arcmin", "2026-12-31")],
 }
 
@@ -83,12 +85,15 @@ def kind_of(unit):
     return next((units for units in KINDS.values() if unit in units), None)
 
 
-def power_of_ten(q):
-    while q >= 10:
-        q /= 10
-    while q < 1:
-        q *= 10
-    return q == 1
+def places(q):
+    """Decimals of q written out, or None if they do not end within nine."""
+    d = q.denominator
+    twos = fives = 0
+    while d % 2 == 0:
+        d, twos = d // 2, twos + 1
+    while d % 5 == 0:
+        d, fives = d // 5, fives + 1
+    return max(twos, fives) if d == 1 and max(twos, fives) <= 9 else None
 
 
 def decimals(value, unit, to):
@@ -97,9 +102,10 @@ def decimals(value, unit, to):
         return "report.unit_incompatible"
     ratio = units[unit] / units[to]
     size = Fraction(value) * ratio
+    if 1 in (ratio.numerator, ratio.denominator) and places(size) is not None:
+        return str(places(size))
     for d in range(10):
-        scaled = size * 10**d
-        if (scaled.denominator == 1) if power_of_ten(ratio) else scaled >= 1:
+        if size * 10**d >= 1:
             return str(d)
     return "report.resolution_too_fine"
 
@@ -111,15 +117,15 @@ def check(gauge, date, unit):
         return {"call": call, "error": "report.gauge_unknown"}
     s = states[-1]
     due = s["calibration_due"]
-    places = None if unit is None else decimals(*s["resolution"], unit)
-    if places is not None and not places.isdigit():
-        return {"call": call, "error": places}
+    shown = None if unit is None else decimals(*s["resolution"], unit)
+    if shown is not None and not shown.isdigit():
+        return {"call": call, "error": shown}
     return {
         "call": call,
         "result": {
             "calibration": "no_due_date" if due is None else "overdue" if date > due else "current",
             "gauge": gauge,
-            "max_decimals": places,
+            "max_decimals": shown,
             "status": s["status"],
             "uncertainty": {
                 "class": s["accepted"] or "UEC-0",
@@ -149,6 +155,7 @@ CALLS = [
     ("Bevel protractor 5'", "2026-12-31", "deg"),
     ("Bevel protractor 5'", "2026-12-31", "rad"),
     ("Bevel protractor 5'", "2026-12-31", "mm"),
+    ("G-06", "2026-12-31", "arcmin"),
 ]
 
 
@@ -157,8 +164,8 @@ def table():
     for kind, units in sorted(KINDS.items()):
         for unit in sorted(units):
             for value in RESOLUTIONS:
-                places = [decimals(value, unit, to) for to in sorted(units)]
-                rows.append([value, unit, "".join(p if p.isdigit() else "x" for p in places)])
+                row = [decimals(value, unit, to) for to in sorted(units)]
+                rows.append([value, unit, "".join(p if p.isdigit() else "x" for p in row)])
     return rows
 
 
@@ -175,6 +182,8 @@ def build():
     assert result(2) == ("active", "current", "5", "UEC-1")
     assert checks[2]["result"]["uncertainty"]["model_ref"] == MODEL
     assert result(4)[0] == "retired"
+    assert decimals("0.25", "mm", "mm") == "2" and decimals("15", "arcmin", "deg") == "2"
+    assert decimals("0.0005", "in", "mm") == "2" and decimals("0.01", "mm", "in") == "4"
     assert checks[5]["error"] == "report.gauge_unknown"
 
     doc = {
