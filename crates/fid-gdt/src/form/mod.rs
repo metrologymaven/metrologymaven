@@ -6,11 +6,14 @@
 //! - roundness (`GDT.FORM.ROUND`): `check.eval_roundness@1`, CLI `fid check eval-roundness`, MCP
 //!   `check_eval_roundness`;
 //! - cylindricity (`GDT.FORM.CYL`): `check.eval_cylindricity@1`, CLI `fid check eval-cylindricity`,
-//!   MCP `check_eval_cylindricity`.
+//!   MCP `check_eval_cylindricity`;
+//! - straightness (`GDT.FORM.STRAIGHT`): `check.eval_straightness@1`, CLI
+//!   `fid check eval-straightness`, MCP `check_eval_straightness`. Of line elements so far; a chain
+//!   with a reduction, which is how a derived median line is asked for, is refused.
 //!
 //! An evaluation passes the governing-spec gate, resolves the characteristic's operator chain,
 //! runs it on a stored point set through `fid_gps::form`, and ends in a ResultRecord and one
-//! journal event. The record has no field for caveats, so its measurand names the association
+//! journal event. The record has no field for caveats, so its measurand names the path, the association
 //! used and every flag: an upper bound cannot be read as the minimum-zone value
 //! (`REQ-GDT.FORM-002`, `-003`).
 //!
@@ -22,8 +25,8 @@ pub mod event;
 
 pub use command::{
     cylindricity_command_def, flatness_command_def, invoke_cli, invoke_mcp, roundness_command_def,
-    EVAL_CYLINDRICITY_CLI, EVAL_CYLINDRICITY_MCP, EVAL_FLATNESS_CLI, EVAL_FLATNESS_MCP, EVAL_ROUNDNESS_CLI,
-    EVAL_ROUNDNESS_MCP,
+    straightness_command_def, EVAL_CYLINDRICITY_CLI, EVAL_CYLINDRICITY_MCP, EVAL_FLATNESS_CLI, EVAL_FLATNESS_MCP,
+    EVAL_ROUNDNESS_CLI, EVAL_ROUNDNESS_MCP, EVAL_STRAIGHTNESS_CLI, EVAL_STRAIGHTNESS_MCP,
 };
 pub use event::{replay, Replayed};
 
@@ -39,10 +42,11 @@ use crate::dmt_flow::roster::Dialect;
 use crate::dmt_flow::status::Purpose;
 use crate::resolve::{resolve_chain, CommandError};
 use fid_canon::CValue;
-use fid_gps::dmt::{DmtTable, OperatorChain};
+use fid_gps::dmt::{DmtTable, OperatorChain, OperatorKind};
 use fid_gps::form::cyl::evaluate_cylindricity;
 use fid_gps::form::flat::evaluate_flatness;
 use fid_gps::form::round::{evaluate_roundness, evaluate_roundness_3d, RoundError, RoundPayload, MAX_SECTIONS};
+use fid_gps::form::straightness::line_elements::{evaluate_line_elements, LineElementError, LineElementPayload};
 use fid_gps::form::{FitProvider, FormError, FormFlag, FormPayload};
 use fid_gps::resolve::Resolution;
 use fid_io_reg::Principal;
@@ -56,6 +60,8 @@ pub const EVAL_FLATNESS_COMMAND: &str = "check.eval_flatness@1";
 pub const EVAL_ROUNDNESS_COMMAND: &str = "check.eval_roundness@1";
 /// Registry command ID of the cylindricity check.
 pub const EVAL_CYLINDRICITY_COMMAND: &str = "check.eval_cylindricity@1";
+/// Registry command ID of the straightness check.
+pub const EVAL_STRAIGHTNESS_COMMAND: &str = "check.eval_straightness@1";
 /// Schema of the command result JSON object.
 pub const RESULT_SCHEMA: &str = "fid.check-form-result/1";
 /// Unit of every form value.
@@ -67,6 +73,7 @@ pub(crate) enum Check {
     Flatness,
     Roundness,
     Cylindricity,
+    Straightness,
 }
 
 impl Check {
@@ -75,11 +82,14 @@ impl Check {
             Check::Flatness => EVAL_FLATNESS_COMMAND,
             Check::Roundness => EVAL_ROUNDNESS_COMMAND,
             Check::Cylindricity => EVAL_CYLINDRICITY_COMMAND,
+            Check::Straightness => EVAL_STRAIGHTNESS_COMMAND,
         }
     }
 
     fn of_command(command: &str) -> Option<Check> {
-        [Check::Flatness, Check::Roundness, Check::Cylindricity].into_iter().find(|c| c.command() == command)
+        [Check::Flatness, Check::Roundness, Check::Cylindricity, Check::Straightness]
+            .into_iter()
+            .find(|c| c.command() == command)
     }
 
     /// The characteristic's name in the rows of `dialect`.
@@ -89,6 +99,7 @@ impl Check {
             (Check::Roundness, Dialect::Asme) => "circularity",
             (Check::Roundness, Dialect::Iso) => "roundness",
             (Check::Cylindricity, _) => "cylindricity",
+            (Check::Straightness, _) => "straightness",
         }
     }
 }
@@ -102,6 +113,7 @@ pub enum EvalError {
     ChainNotResolved { outcome: &'static str },
     Form(FormError),
     Round(RoundError),
+    Lines(LineElementError),
     Record(RecordError),
 }
 
@@ -114,6 +126,7 @@ impl EvalError {
             EvalError::ChainNotResolved { .. } => "chain_not_resolved",
             EvalError::Form(e) => e.code(),
             EvalError::Round(e) => e.code(),
+            EvalError::Lines(e) => e.code(),
             EvalError::Record(e) => e.code(),
         }
     }
@@ -138,6 +151,7 @@ impl fmt::Display for EvalError {
             EvalError::ChainNotResolved { outcome } => write!(f, "chain_not_resolved{{{outcome}}}"),
             EvalError::Form(e) => e.fmt(f),
             EvalError::Round(e) => e.fmt(f),
+            EvalError::Lines(e) => e.fmt(f),
             EvalError::Record(e) => e.fmt(f),
         }
     }
@@ -198,6 +212,7 @@ enum Outcome {
     /// One evaluation of the whole point set.
     Whole(FormPayload),
     Round(RoundPayload),
+    Lines(LineElementPayload),
 }
 
 impl Outcome {
@@ -218,14 +233,31 @@ impl Outcome {
                 evaluate_roundness_3d(first, chain, krn).map(Outcome::Round).map_err(EvalError::Round)
             }
             Check::Roundness => evaluate_roundness(sets, chain, krn).map(Outcome::Round).map_err(EvalError::Round),
+            Check::Straightness => {
+                // A reduction asks for the derived median line. Its evaluation needs the tolerance and the
+                // material condition, which this layer does not read yet.
+                if let Some(step) = chain.steps().iter().find(|s| s.kind() == OperatorKind::Reduction) {
+                    return Err(EvalError::Form(FormError::UnsupportedStep { alg: step.alg().as_str().to_owned() }));
+                }
+                evaluate_line_elements(first, chain, krn).map(Outcome::Lines).map_err(EvalError::Lines)
+            }
         }
     }
 
-    /// The evaluation that gives the value: of a roundness result, the worst section's.
+    /// The evaluation that gives the value: that of the worst section or line element.
     fn payload(&self) -> Option<&FormPayload> {
         match self {
             Outcome::Whole(p) => Some(p),
             Outcome::Round(r) => r.worst().map(|s| &s.form),
+            Outcome::Lines(l) => l.worst().map(|e| &e.form),
+        }
+    }
+
+    /// What was evaluated, for a characteristic that has more than one way.
+    const fn path(&self) -> Option<&'static str> {
+        match self {
+            Outcome::Lines(_) => Some("line_elements"),
+            Outcome::Whole(_) | Outcome::Round(_) => None,
         }
     }
 
@@ -233,24 +265,33 @@ impl Outcome {
         match self {
             Outcome::Whole(p) => p.flags.iter().copied().map(FormFlag::as_str).collect(),
             Outcome::Round(r) => r.flags(),
+            Outcome::Lines(l) => l.flags(),
         }
     }
 
-    /// The result's `form` field, and the event's. The full result of many sections is too long
-    /// for an event, which holds its summary and its digest (`form_digest`).
+    /// The result's `form` field, and the event's. The full result of many sections or line elements
+    /// is too long for an event, which holds its summary and its digest (`form_digest`).
     fn values(&self) -> Result<(CValue, CValue), EvalError> {
-        match self {
-            Outcome::Whole(p) => p.to_cvalue().map(|v| (v.clone(), v)).map_err(EvalError::Form),
-            Outcome::Round(r) => {
-                let full = r.to_cvalue().map_err(EvalError::Form)?;
-                let digest = Digest::from_bytes(fid_canon::digest_bytes(&canonical(&full)?).0);
-                let mut summary = r.summary();
-                if let CValue::Obj(fields) = &mut summary {
-                    fields.insert("form_digest".to_owned(), CValue::Str(digest.as_str().to_owned()));
-                }
-                Ok((full, summary))
+        let (full, summary) = match self {
+            Outcome::Whole(p) => return p.to_cvalue().map(|v| (v.clone(), v)).map_err(EvalError::Form),
+            Outcome::Round(r) => (r.to_cvalue(), r.summary()),
+            Outcome::Lines(l) => (l.to_cvalue(), l.summary()),
+        };
+        let (mut full, mut summary) = (full.map_err(EvalError::Form)?, summary);
+        if let Some(path) = self.path() {
+            for v in [&mut full, &mut summary] {
+                put(v, "path", path);
             }
         }
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(&canonical(&full)?).0);
+        put(&mut summary, "form_digest", digest.as_str());
+        Ok((full, summary))
+    }
+}
+
+fn put(object: &mut CValue, field: &str, text: &str) {
+    if let CValue::Obj(fields) = object {
+        fields.insert(field.to_owned(), CValue::Str(text.to_owned()));
     }
 }
 
@@ -278,7 +319,7 @@ pub struct Evaluated {
 }
 
 impl Evaluated {
-    /// The evaluation that gives the value: of a roundness result, the worst section's.
+    /// The evaluation that gives the value: that of the worst section or line element.
     pub fn payload(&self) -> &FormPayload {
         &self.payload
     }
@@ -287,7 +328,15 @@ impl Evaluated {
     pub fn roundness(&self) -> Option<&RoundPayload> {
         match &self.outcome {
             Outcome::Round(r) => Some(r),
-            Outcome::Whole(_) => None,
+            _ => None,
+        }
+    }
+
+    /// Every line element of a straightness result.
+    pub fn line_elements(&self) -> Option<&LineElementPayload> {
+        match &self.outcome {
+            Outcome::Lines(l) => Some(l),
+            _ => None,
         }
     }
 
@@ -383,6 +432,17 @@ pub fn eval_cylindricity(
     eval_for(Check::Cylindricity, results, inp, principal, req, dry_run, Purpose::Evaluate)
 }
 
+/// Evaluates `check.eval_straightness@1` (`REQ-GDT.FORM.STRAIGHT.CMD-002`, `-003`).
+pub fn eval_straightness(
+    results: &ResultStore,
+    inp: &EvalInputs<'_>,
+    principal: Principal,
+    req: &FormRequest<'_>,
+    dry_run: bool,
+) -> Result<Evaluated, EvalError> {
+    eval_for(Check::Straightness, results, inp, principal, req, dry_run, Purpose::Evaluate)
+}
+
 fn eval_for(
     check: Check,
     results: &ResultStore,
@@ -457,10 +517,10 @@ fn eval_for(
         FormInput::Points(name) => (*name).to_owned(),
         FormInput::Sections(names) => format!("{} sections", names.len()),
     };
-    let mut measurand = format!("{characteristic}({of}, {}", payload.association.as_str());
-    for flag in outcome.flags() {
+    let mut measurand = format!("{characteristic}({of}");
+    for part in outcome.path().into_iter().chain([payload.association.as_str()]).chain(outcome.flags()) {
         measurand.push_str(", ");
-        measurand.push_str(flag);
+        measurand.push_str(part);
     }
     measurand.push(')');
 
@@ -522,5 +582,6 @@ mod tests {
         assert_eq!(names(Check::Flatness), ["flatness", "flatness"]);
         assert_eq!(names(Check::Roundness), ["circularity", "roundness"]);
         assert_eq!(names(Check::Cylindricity), ["cylindricity", "cylindricity"]);
+        assert_eq!(names(Check::Straightness), ["straightness", "straightness"]);
     }
 }
