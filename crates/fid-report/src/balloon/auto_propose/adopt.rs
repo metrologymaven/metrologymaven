@@ -73,7 +73,9 @@ pub fn adopt(
         let number = a.number;
         let proposal =
             proposals.proposals.iter().find(|p| p.number == number).ok_or(ProposeError::NotFound("proposal"))?;
-        if is_stale(register, proposals, proposal) {
+        let sheet = proposals.sheets.iter().find(|s| s.sheet == proposal.sheet);
+        let same_size = sheet.is_some_and(|s| s.size == env.sheets.bounds(s.sheet));
+        if !same_size || is_stale(register, proposals, proposal) {
             return Err(ProposeError::Stale { number });
         }
         let refused = |error| ProposeError::Balloon { number, error: Box::new(error) };
@@ -101,14 +103,13 @@ pub fn adopt(
     Ok(done)
 }
 
-/// Whether the callout got a balloon after the list was made that is not from the list. Another list, made
-/// later, can have the same callout with another number.
+/// Whether the callout got a balloon after the list was made that is not from the list. Another list can have
+/// the same callout with another number, and a person can put a balloon there with any free number.
 fn is_stale(register: &BalloonRegister, list: &Proposals, p: &Proposal) -> bool {
-    let first = list.proposals.iter().map(|p| p.number).min().unwrap_or(0);
     let of_list =
         |b: &Balloon| list.proposals.iter().any(|p| (p.number, p.sheet, p.anchor) == (b.number, b.sheet, b.anchor));
     let balloons = register.list(list.drawing_rev);
-    let mut later = balloons.iter().filter(|b| b.number >= first && b.sheet == p.sheet);
+    let mut later = balloons.iter().filter(|b| b.sheet == p.sheet && !p.balloons.contains(&b.id));
     later.any(|b| is_on(p.callout.bbox, b.anchor) && !of_list(b))
 }
 

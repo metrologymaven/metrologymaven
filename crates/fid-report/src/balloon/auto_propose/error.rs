@@ -26,7 +26,7 @@ pub enum ProposeError {
     HumanRequired,
     /// `report.proposal_incomplete`: the proposal has no ready characteristic and none was given.
     Incomplete { number: u32 },
-    /// `report.proposal_stale`: the callout got a balloon after the list was made.
+    /// `report.proposal_stale`: after the list was made, the callout got a balloon or the sheet another size.
     Stale { number: u32 },
     /// The balloon command refused this proposal, with its code.
     Balloon { number: u32, error: Box<CharBalloonError> },

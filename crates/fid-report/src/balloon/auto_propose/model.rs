@@ -4,7 +4,7 @@ use super::error::ProposeError;
 use super::zone::ZoneGrid;
 use crate::balloon::auto_parse::{words, DrawingNote, ParsedCallout, Unit};
 use crate::balloon::auto_text::{PageKind, SheetRect};
-use crate::balloon::sheet::{DrawingRevId, SheetId, SheetPoint};
+use crate::balloon::sheet::{BalloonId, DrawingRevId, SheetId, SheetPoint};
 use crate::doc::model::obj;
 use crate::doc::text::{Text, Untrusted};
 use fid_canon::CValue;
@@ -244,6 +244,8 @@ pub struct Proposal {
     pub characteristic: Option<CharacteristicInput>,
     /// Sorted.
     pub remarks: Vec<Remark>,
+    /// The balloons that were on the callout when the list was made, in the order of their numbers.
+    pub balloons: Vec<BalloonId>,
 }
 
 impl Proposal {
@@ -251,6 +253,7 @@ impl Proposal {
     pub fn to_value(&self) -> CValue {
         obj([
             ("anchor", self.anchor.to_value()),
+            ("balloons", list(&self.balloons, |b| s(&b.to_string()))),
             ("callout", self.callout.to_value()),
             ("characteristic", self.characteristic.as_ref().map_or(CValue::Null, Wire::to_value)),
             ("label", self.label.to_value()),
@@ -267,6 +270,8 @@ impl Proposal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SheetSummary {
     pub sheet: SheetId,
+    /// Width and height when the list was made, in 0.01 mm. `None` for a scan whose size is not stated.
+    pub size: Option<(i64, i64)>,
     pub page_kind: PageKind,
     /// Every line that is not a callout. A person has to read those on units and general tolerances, and
     /// any other may hold a requirement that the parser does not know.
@@ -288,6 +293,7 @@ pub struct SheetSummary {
 impl SheetSummary {
     fn to_value(&self) -> CValue {
         let n = |n: u32| s(&n.to_string());
+        let cmm = |n: i64| s(&n.to_string());
         obj([
             ("already_ballooned", n(self.already_ballooned)),
             ("diagnostics", list(&self.diagnostics, |d| s(d))),
@@ -296,6 +302,7 @@ impl SheetSummary {
             ("page_kind", s(self.page_kind.as_str())),
             ("repeated_candidates", n(self.repeated_candidates)),
             ("sheet", s(&self.sheet.to_string())),
+            ("size", self.size.map_or(CValue::Null, |(w, h)| obj([("height", cmm(h)), ("width", cmm(w))]))),
             ("stated_unit", opt(self.stated_unit.map(Unit::as_str))),
             ("warnings", list(&self.warnings, |w| s(w))),
         ])

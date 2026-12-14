@@ -109,6 +109,7 @@ fn summary() -> CValue {
             ("tag", words(&all!(NoteTag), "What the note is about.")),
         ]),
     );
+    let size = object(&["height", "width"], obj([("height", n("In 0.01 mm.")), ("width", n("In 0.01 mm."))]));
     let members = obj([
         ("already_ballooned", n("Callouts that have their balloons already.")),
         ("diagnostics", array(words(&[super::RASTER_NEEDS_OCR], "A code."), "What is missing on this sheet.")),
@@ -117,6 +118,7 @@ fn summary() -> CValue {
         ("page_kind", words(&["vector", "mixed", "raster_only"], "What the sheet consists of.")),
         ("repeated_candidates", n("OCR candidates that lie on a text of the PDF or repeat another one.")),
         ("sheet", id("Sheet ID (UUIDv7).")),
+        ("size", or_null(size)),
         ("stated_unit", or_null(words(&all!(Unit), "The unit that a note on the sheet states."))),
         ("warnings", array(pattern("^[a-z_]{1,64}$", "A code."), "What the file has that was not read.")),
     ]);
@@ -128,6 +130,7 @@ fn summary() -> CValue {
         "page_kind",
         "repeated_candidates",
         "sheet",
+        "size",
         "stated_unit",
         "warnings",
     ];
@@ -186,6 +189,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let zone = or_null(pattern("^[A-HJ-NP-Z][1-9][0-9]?$", "The drawing zone of the callout."));
     let proposal = obj([
         ("anchor", point("Where the leader line ends, on the callout.")),
+        ("balloons", array(id("Balloon ID (UUIDv7)."), "The balloons that were on the callout already.")),
         ("callout", callout()),
         ("characteristic", or_null(CharacteristicInput::schema(&mut defs))),
         ("label", point("The middle of the balloon.")),
@@ -195,7 +199,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("sheet", id("Sheet ID (UUIDv7).")),
         ("zone", zone),
     ]);
-    let names = ["anchor", "callout", "characteristic", "label", "number", "origin", "remarks", "sheet", "zone"];
+    let names =
+        ["anchor", "balloons", "callout", "characteristic", "label", "number", "origin", "remarks", "sheet", "zone"];
     let mut proposals = array(object(&names, proposal), "Ascending by number.");
     if let CValue::Obj(m) = &mut proposals {
         m.insert("maxItems".to_string(), num(MAX_PROPOSALS));

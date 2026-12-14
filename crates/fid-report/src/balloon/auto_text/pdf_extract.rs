@@ -29,7 +29,7 @@ const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 500_000;
 const MAX_GSTATE_DEPTH: usize = 64;
 const MAX_FRAME_BOXES: usize = 50_000;
-const MAX_SEGMENTS: usize = 100_000;
+const MAX_SEGMENTS: usize = 300_000;
 const MAX_FORM_DEPTH: usize = 16;
 /// Most bytes of content streams read for one page, a form counted each time it is drawn.
 const MAX_CONTENT_BYTES: usize = 4 * MAX_DECODED_STREAM_BYTES;
@@ -66,6 +66,8 @@ const MAX_RUN_BYTES: usize = 4096;
 pub struct ExtractedPage {
     pub map: DrawingTextMap,
     pub segments: Vec<SheetSegment>,
+    /// Whether there are more lines than [`ExtractedPage::segments`] holds.
+    pub segments_cut: bool,
     pub sheet_bounds_cmm: (i64, i64),
 }
 
@@ -261,6 +263,7 @@ pub fn extract_pdf_page(
     Ok(ExtractedPage {
         map: DrawingTextMap { sheet, page_kind, runs, frame_boxes, warnings },
         segments: interp.segments,
+        segments_cut: interp.segments_cut,
         sheet_bounds_cmm: (mapper.sheet_w_cmm, mapper.sheet_h_cmm),
     })
 }
@@ -555,6 +558,9 @@ struct StreamInterpreter<'a> {
     total_text_bytes: usize,
     frame_boxes: Vec<SheetRect>,
     segments: Vec<SheetSegment>,
+    segments_cut: bool,
+    /// Where the lines of the path that is being built begin in `segments`.
+    path_from: usize,
     saw_image_do: bool,
     saw_unknown_char: bool,
     saw_damaged_font: bool,
@@ -591,6 +597,8 @@ impl<'a> StreamInterpreter<'a> {
             total_text_bytes: 0,
             frame_boxes: Vec::new(),
             segments: Vec::new(),
+            segments_cut: false,
+            path_from: 0,
             saw_image_do: false,
             saw_unknown_char: false,
             saw_damaged_font: false,
@@ -717,6 +725,7 @@ impl<'a> StreamInterpreter<'a> {
         self.path_pts.clear();
         self.path_cur = None;
         self.path_start = None;
+        self.path_from = self.segments.len();
     }
 
     fn run(&mut self, stream: &[u8]) -> Result<(), AutoTextError> {
@@ -934,10 +943,28 @@ impl<'a> StreamInterpreter<'a> {
                     self.push_path_pt(p);
                 }
             }
-            // A curve: only its ends count, and it is no straight segment.
+            // A curve: its ends count for the box, and as a line it is bent once, in its middle.
             "c" | "v" | "y" => {
                 if ops.len() >= 2 {
                     let p = (as_fix(&ops[ops.len() - 2]), as_fix(&ops[ops.len() - 1]));
+                    if let Some(from) = self.path_cur {
+                        let at = |i: usize| (as_fix(&ops[ops.len() - i]), as_fix(&ops[ops.len() - i + 1]));
+                        let controls = match op {
+                            "c" if ops.len() >= 6 => Some((at(6), at(4))),
+                            "v" if ops.len() >= 4 => Some((from, at(4))),
+                            "y" if ops.len() >= 4 => Some((at(4), p)),
+                            _ => None,
+                        };
+                        let middle = |a: Fix, b: Fix, c: Fix, d: Fix| {
+                            let inner = b.add(c);
+                            Fix(a.add(d).add(inner).add(inner).add(inner).0 / 8)
+                        };
+                        if let Some((b, c)) = controls {
+                            let bend = (middle(from.0, b.0, c.0, p.0), middle(from.1, b.1, c.1, p.1));
+                            self.push_segment(from, bend);
+                            self.push_segment(bend, p);
+                        }
+                    }
                     self.path_cur = Some(p);
                     self.push_path_pt(p);
                 }
@@ -976,6 +1003,9 @@ impl<'a> StreamInterpreter<'a> {
                         self.push_segment(cur, st);
                     }
                 }
+                if matches!(op, "f" | "F" | "f*") && self.is_background() {
+                    self.segments.truncate(self.path_from);
+                }
                 if self.include_frame_boxes && self.path_pts.len() >= 2 && self.frame_boxes.len() < MAX_FRAME_BOXES {
                     if let Some(rect) = self.current_path_bbox() {
                         // Record callout-sized rectangles (filter out full-sheet borders > 80% of page width).
@@ -989,7 +1019,9 @@ impl<'a> StreamInterpreter<'a> {
                 }
                 self.drop_path();
             }
+            // Not drawn, for example the edge of an area to draw in.
             "n" => {
+                self.segments.truncate(self.path_from);
                 self.drop_path();
             }
             _ => {}
@@ -1005,6 +1037,7 @@ impl<'a> StreamInterpreter<'a> {
 
     fn push_segment(&mut self, a: (Fix, Fix), b: (Fix, Fix)) {
         if self.segments.len() >= MAX_SEGMENTS {
+            self.segments_cut = true;
             return;
         }
         let pa = self.gs.ctm.apply(a.0, a.1);
@@ -1012,6 +1045,17 @@ impl<'a> StreamInterpreter<'a> {
         let (x0, y0) = self.mapper.point_to_sheet_cmm(pa.0, pa.1);
         let (x1, y1) = self.mapper.point_to_sheet_cmm(pb.0, pb.1);
         self.segments.push(SheetSegment { x0, y0, x1, y1 });
+    }
+
+    /// Whether the path is one rectangle of at least 1 mm by 1 mm. Filled, it is an area behind something
+    /// and not the lines around it.
+    fn is_background(&self) -> bool {
+        let lines = self.segments.get(self.path_from..).unwrap_or(&[]);
+        let Some(b) = self.current_path_bbox().filter(|b| b.width() >= 100 && b.height() >= 100) else { return false };
+        let on_edge = |s: &SheetSegment| {
+            (s.x0 == s.x1 && (s.x0 == b.x0 || s.x0 == b.x1)) || (s.y0 == s.y1 && (s.y0 == b.y0 || s.y0 == b.y1))
+        };
+        lines.iter().all(on_edge)
     }
 
     fn current_path_bbox(&self) -> Option<SheetRect> {

@@ -565,6 +565,8 @@ def layouts():
     cells = [(4850, 4850, 5500, 5500), (5500, 4850, 7350, 5500), (7350, 4850, 8050, 5500), (8050, 4850, 8800, 5500)]
     frame = fcf("Position", "0.05", "A B", zone="diameter", mods=["maximum"])
     yield case("frame_of_cells", runs, [([0, 1, 2, 3, 4], [frame])], cells)
+    # Nothing shows where the compartments end, and whether one of them is empty.
+    frame = fcf("Position", "0.05", "A B", "unparsed_text", zone="diameter", mods=["maximum"])
     yield case("frame_in_one_box", runs, [([0, 1, 2, 3, 4], [frame])], [(4850, 4850, 8800, 5500)])
     runs = at(("⌖", 5000, 5000), ("0.05", 6000, 5000), ("M", 8000, 5000), ("A", 9000, 5000))
     cells = [(4850, 4850, 5900, 5500), (5900, 4850, 7900, 5500), (7900, 4850, 8900, 5500), (8900, 4850, 9900, 5500)]

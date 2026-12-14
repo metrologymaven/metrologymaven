@@ -861,8 +861,23 @@ fn a_curve_ends_where_the_next_line_begins() {
     let got = extract(&page("", "10 10 m 20 10 20 20 30 30 c 60 30 l 70 40 80 50 v 80 90 l S", &[])).unwrap();
     let ends: Vec<[i64; 4]> =
         got.segments.iter().map(|s| [s.x0, s.y0, s.x1, s.y1].map(|c| (c * 72 + 1270) / 2540)).collect();
-    assert_eq!(ends, [[30, 270, 60, 270], [80, 250, 80, 210]]);
+    // Each curve is two lines through its middle.
+    let curves = [[10, 290, 20, 284], [20, 284, 30, 270], [60, 270, 66, 264], [66, 264, 80, 250]];
+    let want = [curves[0], curves[1], [30, 270, 60, 270], curves[2], curves[3], [80, 250, 80, 210]];
+    assert_eq!(ends, want);
     assert_eq!(got.map.frame_boxes.len(), 1);
+}
+
+/// What is not drawn, such as the edge of an area to draw in, and an area behind something are no lines.
+#[test]
+fn only_what_is_drawn_is_a_line() {
+    let lines = |content: &str| extract(&page("", content, &[])).unwrap().segments.len();
+    assert_eq!(lines("10 10 50 20 re W n 10 50 m 60 50 l S"), 1);
+    assert_eq!(lines("10 10 50 20 re f 10 50 m 60 50 l S"), 1);
+    assert_eq!(lines("10 10 50 20 re B"), 4);
+    // A thin area is a line, and a filled shape can be a letter.
+    assert_eq!(lines("10 10 50 0.5 re f"), 4);
+    assert_eq!(lines("10 10 m 20 30 l 30 10 l h f"), 3);
 }
 
 // ------------------------------------------------------------------ filters
