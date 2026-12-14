@@ -18,7 +18,7 @@ cli: [fid report add-drawing-balloon, fid report list-drawing-balloon, fid repor
 mcp: [report_add_drawing_balloon, report_list_drawing_balloon, report_set_size_drawing_balloon]
 journal: [report.add_drawing_balloon@1, report.list_drawing_balloon@1, report.set_size_drawing_balloon@1]
 built_in: [fid-report]
-updated: 2026-11-22
+updated: 2026-12-14
 ---
 
 # RPT.BALLOON.SHEET.IMPORT: Drawing revision import and sheet coordinates
@@ -52,6 +52,7 @@ Brings a 2D drawing file into the project as a drawing revision made of sheets, 
 - **REQ-RPT.BALLOON.SHEET.IMPORT-006** For an agent or script principal, the command shall accept the file only as an approved import-root handle (`IO.REG.ROOTS`), never a raw path.
 - **REQ-RPT.BALLOON.SHEET.IMPORT-007** Reader warnings (ignored PDF actions, JavaScript, embedded files, forms) shall be stored with the drawing revision and returned by the import command.
 - **REQ-RPT.BALLOON.SHEET.IMPORT-008** If the same part revision already has a drawing revision with the same drawing number and revision label, then the import shall fail with error `report.drawing_revision_exists` and journal nothing.
+- **REQ-RPT.BALLOON.SHEET.IMPORT-009** If `report.set_size_drawing_balloon@1` would change the size of a sheet that has balloons, then the command shall fail with error `report.sheet_has_balloons` and journal nothing.
 
 ## Acceptance criteria
 
@@ -61,6 +62,7 @@ Brings a 2D drawing file into the project as a drawing revision made of sheets, 
 - **AC-4** (error path) Given an agent principal passing a raw path, then the command is refused by root resolution and journals nothing; given the same drawing number and revision label twice, then `report.drawing_revision_exists`.
 - **AC-5** Given `js_action.pdf`, then the import succeeds and returns warning `pdf_javascript_ignored`, which `list-drawing-balloon` also shows.
 - **AC-6** (replay) Given the journal after AC-2, when replayed in exact mode, then the outcome is `IDENTICAL` and the sheet IDs are unchanged.
+- **AC-7** (error path) Given a raster sheet with a size and balloons, when another size is stated, then the command fails with `report.sheet_has_balloons` and nothing changes; when the balloons of that sheet are removed, then the size can be stated.
 
 ## Design
 
@@ -70,8 +72,8 @@ Brings a 2D drawing file into the project as a drawing revision made of sheets, 
   - `report.set_size_drawing_balloon@1(sheet: SheetId, size: Width{cmm: i64} | Dpi{x: u32, y: u32}) -> DrawingSheet`: W2.
 - **Data structures:** `DrawingRevision { id, part_rev, drawing_number, revision_label, title, source_digest: Sha256, sheets: Vec<SheetId>, warnings, carried_from: BTreeMap<BalloonId, BalloonId> }` (the carry map is filled by `RPT.BALLOON.SHEET.CARRY`); `DrawingSheet { id, drawing_rev, index: u32, width_cmm: i64, height_cmm: i64, status: Ready | NeedsSize, image: Option<BlobRef>, px: Option<(u32, u32)> }`.
 - **Trait offered:** `SheetInfo { fn bounds(&self, s: SheetId) -> Option<(i64, i64)>; fn revision(&self, s: SheetId) -> Option<DrawingRevId>; fn image(&self, s: SheetId) -> Option<BlobRef>; fn ready(&self, s: SheetId) -> bool; }`.
-- **Algorithm:** resolve the handle → read bytes with the reader (pure, bounded) → store source and raster blobs in the CAS → build entities → commit one event. Raster size from dpi: `px × 2540 / dpi`, half-even; from a stated width, height keeps the pixel aspect ratio.
-- **Errors:** `report.drawing_unreadable { code, offset }`, `report.drawing_revision_exists`, `report.text_invalid`, `report.not_found`, `report.size_invalid`.
+- **Algorithm:** resolve the handle → read bytes with the reader (pure, bounded) → store source and raster blobs in the CAS → build entities → commit one event. Raster size from dpi: `px × 2540 / dpi`, half-even; from a stated width, height keeps the pixel aspect ratio. The size of a sheet with balloons stays, because their places are in 0.01 mm on the sheet and would be on other features of the scan. A journal from before this rule still replays.
+- **Errors:** `report.drawing_unreadable { code, offset }`, `report.drawing_revision_exists`, `report.text_invalid`, `report.not_found`, `report.size_invalid`, `report.sheet_has_balloons { balloons }`.
 - **Determinism:** D0; the reader is D0 and all geometry is integer.
 - **Performance budget:** import of a 50-page PDF in under 2 s including blob writes [unverified until measured].
 - **Crate:** `fid-report` (module `balloon::sheet`).
