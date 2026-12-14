@@ -111,7 +111,10 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
 /// The six document commands of RPT.MODEL.DOC, the four template commands of
 /// RPT.MODEL.TMPL.VER (`report.save_template@1`, `report.apply_template@1`,
 /// `report.show_template@1`, `report.list_template@1`), the six balloon register commands
-/// of RPT.BALLOON.REG (`report.add_balloon@1` ... `report.list_balloon@1`), the two
+/// of RPT.BALLOON.REG (`report.add_balloon@1` ... `report.list_balloon@1`), the four
+/// drawing commands of RPT.BALLOON.SHEET (`report.add_drawing_balloon@1`,
+/// `report.list_drawing_balloon@1`, `report.set_size_drawing_balloon@1`,
+/// `report.carry_drawing_balloon@1`), `report.check_gauge@1` of RPT.BALLOON.GAUGE, the two
 /// page-setup commands of RPT.DESIGN.PAGE (`report.set_page_layout@1`,
 /// `report.show_page_layout@1`) and the block placement command of RPT.DESIGN.PLACE.FRAME
 /// (`report.move_block_layout@1`).
@@ -119,6 +122,8 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
     defs.extend(fid_report::tmpl::ver::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
+    defs.extend(fid_report::balloon::sheet::command_defs()?);
+    defs.extend(fid_report::balloon::gauge::command_defs()?);
     defs.extend(fid_report::layout::page::command_defs()?);
     defs.extend(fid_report::layout::frame::command_defs()?);
     Ok(defs)
