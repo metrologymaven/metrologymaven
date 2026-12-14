@@ -6,10 +6,10 @@ fn malformed(detail: &str) -> AutoTextError {
     AutoTextError::PdfMalformed { at: 0, detail: detail.to_string() }
 }
 
-/// `ASCII85Decode`.
-pub(super) fn ascii85(data: &[u8]) -> Result<Vec<u8>, AutoTextError> {
+/// `ASCII85Decode`, with at most `most` bytes as its result.
+pub(super) fn ascii85(data: &[u8], most: usize) -> Result<Vec<u8>, AutoTextError> {
     let data = data.strip_prefix(b"<~").unwrap_or(data);
-    let mut out = Vec::with_capacity(data.len() / 5 * 4);
+    let mut out = Vec::with_capacity((data.len() / 5 * 4).min(most));
     let mut group: Vec<u8> = Vec::with_capacity(5);
     let word = |group: &[u8]| {
         // A short last group is filled up with the highest digit.
@@ -17,6 +17,12 @@ pub(super) fn ascii85(data: &[u8]) -> Result<Vec<u8>, AutoTextError> {
         digits.fold(0u64, |v, &d| v * 85 + u64::from(d)).to_be_bytes()
     };
     for &b in data {
+        if out.len() > most {
+            return Err(AutoTextError::LimitExceeded {
+                limit: "stream_bytes",
+                detail: format!("ASCII85 stream exceeds {most} bytes"),
+            });
+        }
         match b {
             b'~' => break,
             b'z' if group.is_empty() => out.extend([0; 4]),
