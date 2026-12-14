@@ -35,13 +35,15 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 
 ## Requirements
 
-- **REQ-RPT.OUTPUT.PDF.WRITE-001** When the same resolved report is rendered twice with the same renderer version, the writer shall produce byte-identical PDF files.
+- **REQ-RPT.OUTPUT.PDF.WRITE-001** When the same resolved report is rendered twice with the same page set-up and the same renderer version, the writer shall produce byte-identical PDF files.
 - **REQ-RPT.OUTPUT.PDF.WRITE-002** The PDF shall contain no creation or modification time, host name, user name or random value, and its `/ID` entries shall both be the first 16 bytes of the resolved-report digest.
 - **REQ-RPT.OUTPUT.PDF.WRITE-003** The writer shall embed the canonical `ExportMeta` record from `RPT.OUTPUT.META` in the document metadata, with renderer ID `pdf` and the renderer version.
-- **REQ-RPT.OUTPUT.PDF.WRITE-004** `report.export_pdf@1` shall be side-effect class W1 with `fs_effect: write_root`, write only through the export sink, and journal one event holding the resolved-report digest and the sink's `ExportReceipt`.
+- **REQ-RPT.OUTPUT.PDF.WRITE-004** `report.export_pdf@1` shall be side-effect class W1 with `fs_effect: write_root`, write only through the export sink, and journal one event holding the resolved-report digest, the page set-up, the renderer version and the sink's `ExportReceipt`.
 - **REQ-RPT.OUTPUT.PDF.WRITE-005** If the painter check reports `report.unsupported_block`, then the command shall fail with that error naming the block ID, write no file and journal nothing.
 - **REQ-RPT.OUTPUT.PDF.WRITE-006** With `--dry-run`, the command shall render fully and return the byte count and SHA-256 it would write, without writing or journaling.
 - **REQ-RPT.OUTPUT.PDF.WRITE-007** Rendering and writing a 50-page report with 20 images shall complete in under 10 s on reference hardware [unverified].
+- **REQ-RPT.OUTPUT.PDF.WRITE-008** If the file name does not end with `.pdf`, then the export shall fail with error `report.export_name_invalid`.
+- **REQ-RPT.OUTPUT.PDF.WRITE-009** If the page set-up names a page that the report does not have, then the export shall fail with error `report.layout_invalid`.
 
 ## Acceptance criteria
 
@@ -55,9 +57,9 @@ Serialises laid-out, painted pages into PDF bytes that are identical every time 
 
 ## Design
 
-- **Registry command:** `report.export_pdf@1(resolved: Sha256 | ReportId, root: ExportRootHandle, name: ExportName, overwrite: bool, dry_run: bool) -> ExportResult` (W1, `fs_effect: write_root`).
-- **Algorithm:** load the resolved report -> layout, which checks every block -> paint -> write objects in fixed order (catalog, page tree, information dictionary, fonts in font-ID order, images in digest order, then each page with its content stream) -> xref -> trailer with derived `/ID` -> hand bytes to `ExportSink::write`.
-- **Errors:** `report.unsupported_block`, errors from the sink (`raw_path_forbidden`, `report.export_root_not_local`, `report.export_name_invalid`, `report.export_exists`), `report.resolved_not_found`.
+- **Registry command:** `report.export_pdf@1(resolved: Sha256 | ReportId, page_setup: Setup, root: ExportRootHandle, name: ExportName, overwrite: bool, dry_run: bool) -> ExportResult` (W1, `fs_effect: write_root`).
+- **Algorithm:** load the resolved report -> layout, which checks every block -> paint -> write objects in fixed order (catalog, page tree, information dictionary, fonts in font-ID order, images in digest order, then each page with its content stream) -> xref -> trailer with derived `/ID` -> write the file under a temporary name (`ExportSink::prepare`) -> journal the event -> move the file to its name (`place`). If the move fails after the event is journaled, the command has to say so.
+- **Errors:** of the layout and the writer `report.unsupported_block`, `report.layout_invalid`, `report.resolved_invalid`, `report.too_many_pages`, `report.text_limit` and `report.font_invalid`; of the sink `raw_path_forbidden`, `root_not_found`, `report.export_root_not_local`, `report.export_name_invalid`, `report.export_exists` and `report.export_io`; of the command `report.resolved_not_found`.
 - **Determinism:** D0; renderer version recorded.
 - **Performance budget:** REQ-007 [unverified until measured].
 - **Warnings:** the dry run and the export return the warnings of the layout, `report.column_absent` and `report.glyph_missing`.
@@ -76,7 +78,7 @@ Golden resolved reports from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/pdf/perf
 
 `fixtures/rpt/output/pdf/check_pdf.py` reads the recorded file with the Python standard library only. It compares every text and every rule of each page, with its place, with the recorded layout, counts the values and decisions against the report, and checks the cross-reference table, the page sizes, the tables of the embedded fonts, the ID and the metadata. On 2026-12-13 qpdf (through pikepdf), pypdf and MuPDF also read it without a complaint. It was not opened in Adobe Reader.
 
-The file does not hold the warnings of the layout, such as a character without a glyph: the export returns them. The ID comes from the report alone (REQ-002), so files of one report with different page set-ups have the same ID.
+The file does not hold the warnings of the layout, such as a character without a glyph: the export returns them. The ID comes from the report alone (REQ-002), so files of one report with different page set-ups have the same ID and the same metadata record; the event tells them apart.
 
 ## Build prompt
 

@@ -7,7 +7,7 @@ use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
-use fid_report_pdf::layout::{lay_out, LayoutError, LayoutWarning, Setup};
+use fid_report_pdf::layout::{lay_out, LayoutError, LayoutWarning, PageSetup, Setup};
 use fid_report_pdf::text::{FontSet, TextError};
 use fid_report_pdf::write::write;
 use fid_types::Digest;
@@ -67,6 +67,7 @@ impl From<ExportError> for PdfExportError {
 #[derive(Debug, Clone, Copy)]
 pub struct PdfRequest<'a> {
     pub report: &'a ResolvedReport,
+    /// Every page that it names has to be in the report.
     pub setup: &'a Setup,
     /// `root://<root-id>`.
     pub root: &'a str,
@@ -77,6 +78,13 @@ pub struct PdfRequest<'a> {
 
 /// The PDF of `report`, and what its pages do not show as it is.
 pub fn pdf(report: &ResolvedReport, setup: &Setup) -> Result<(Vec<u8>, Vec<LayoutWarning>), PdfExportError> {
+    if !setup.pages.keys().all(|id| report.pages.iter().any(|page| page.id.to_string() == *id)) {
+        return Err(LayoutError::Invalid {
+            field: "pages",
+            reason: "a set-up of a page that the report does not have",
+        }
+        .into());
+    }
     let fonts = FontSet::bundled()?;
     let layout = lay_out(&report.to_value(), setup, &fonts)?;
     let meta = ExportMeta::new(report, RendererVersion::new(RENDERER.0, RENDERER.1)?);
@@ -109,13 +117,37 @@ pub fn prepare(
 ) -> Result<PreparedPdf, PdfExportError> {
     let (bytes, warnings) = bytes(request)?;
     let file = sink.prepare(principal, request.root, request.name, &bytes, request.overwrite)?;
-    Ok(PreparedPdf { report: request.report.digest, overwrite: request.overwrite, file, warnings })
+    let setup = setup_value(request.setup);
+    Ok(PreparedPdf { report: request.report.digest, setup, overwrite: request.overwrite, file, warnings })
+}
+
+/// The lengths in 0.01 mm.
+fn setup_value(setup: &Setup) -> CValue {
+    let object = |members: Vec<(&str, CValue)>| {
+        CValue::Obj(members.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+    };
+    let page = |&PageSetup { width, height, top, right, bottom, left, header, footer }: &PageSetup| {
+        let lengths = [
+            ("width", width),
+            ("height", height),
+            ("top", top),
+            ("right", right),
+            ("bottom", bottom),
+            ("left", left),
+            ("header", header),
+            ("footer", footer),
+        ];
+        object(lengths.map(|(key, length)| (key, CValue::I64(length))).into())
+    };
+    let pages = setup.pages.iter().map(|(id, own)| (id.as_str(), page(own))).collect();
+    object(vec![("default", page(&setup.default)), ("pages", object(pages))])
 }
 
 /// An export that is complete but for the name of its file.
 #[derive(Debug)]
 pub struct PreparedPdf {
     report: Digest,
+    setup: CValue,
     overwrite: bool,
     file: PreparedFile,
     warnings: Vec<LayoutWarning>,
@@ -131,9 +163,17 @@ impl PreparedPdf {
         &self.warnings
     }
 
-    /// The one journal event of the export.
+    /// The one journal event of the export. It has all that the bytes of the file come from: the report, the
+    /// page set-up and the renderer.
     pub fn event(&self) -> CValue {
-        event(EXPORT_PDF, &self.report, self.overwrite, std::slice::from_ref(self.receipt()))
+        let mut event = event(EXPORT_PDF, &self.report, self.overwrite, std::slice::from_ref(self.receipt()));
+        if let CValue::Obj(members) = &mut event {
+            let renderer = [("id", RENDERER.0), ("version", RENDERER.1)];
+            let renderer = renderer.map(|(key, value)| (key.to_owned(), CValue::Str(value.to_owned())));
+            members.insert("page_setup".to_owned(), self.setup.clone());
+            members.insert("renderer".to_owned(), CValue::Obj(renderer.into()));
+        }
+        event
     }
 
     /// Moves the file to its name. After an error that name is as it was.
