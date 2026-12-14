@@ -18,7 +18,7 @@ cli: [fid report extract-drawing-text]
 mcp: [report_extract_drawing_text]
 journal: [report.extract_drawing_text@1]
 built_in: [fid-report]
-updated: 2026-11-22
+updated: 2026-12-14
 ---
 
 # RPT.BALLOON.AUTO.TEXT: Bounded PDF text runs, sheet bounding boxes and display tiles
@@ -55,6 +55,7 @@ Extracts vector text runs, their exact integer 0.01 mm sheet bounding boxes, and
 - **AC-2** Given `fixtures/rpt/balloon/auto/scanned_only.pdf` (raster-only page), then `page_kind` equals `raster_only` and `text_runs` is empty.
 - **AC-3** (error path) Given a hostile PDF with 100 000 synthetic text runs or nested stream bombs, then extraction fails closed with `limit_exceeded` and zero panics.
 - **AC-4** Given two runs on `vector_bracket.pdf`, then the canonical JSON outputs are byte-identical.
+- **AC-5** Given a page with `/Rotate` 0, 90, 180 or 270 (clockwise), whose box does or does not begin at the origin, then texts and frame boxes are at the places, and the texts at the angle, at which a viewer shows them.
 
 ## Design
 

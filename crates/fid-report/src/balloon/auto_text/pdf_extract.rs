@@ -283,11 +283,12 @@ impl SheetMapper {
     fn point_to_sheet_cmm(&self, px: Fix, py: Fix) -> (i64, i64) {
         let rx = px.sub(self.x0);
         let ry = py.sub(self.y0);
-        // Apply /Rotate around the page box, then invert Y to top-left origin.
+        // /Rotate turns the page clockwise: at 90 the lower left corner of the box comes to the
+        // top left corner of the sheet, at 270 the upper right corner does.
         let (sx_pt, sy_top_pt) = match self.rotation {
-            90 => (self.h_pt.sub(ry), self.w_pt.sub(rx)),
+            90 => (ry, rx),
             180 => (self.w_pt.sub(rx), ry),
-            270 => (ry, rx),
+            270 => (self.h_pt.sub(ry), self.w_pt.sub(rx)),
             _ => (rx, self.h_pt.sub(ry)),
         };
         (pt_to_cmm(sx_pt.mul(self.user_unit)), pt_to_cmm(sy_top_pt.mul(self.user_unit)))
