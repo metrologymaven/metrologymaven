@@ -250,6 +250,56 @@ fn ac3_hostile_100k_runs_and_gstate_bomb_fail_closed_no_panic() {
     }
 }
 
+// ------------------------------------------------------------------ page rotation
+
+/// `/Rotate` turns the page clockwise. The places are worked out by hand from the page, and two
+/// other PDF programs (MuPDF and PDFium) put the text there too. The second page box does not
+/// begin at the origin.
+#[test]
+fn a_turned_page_is_read_as_it_is_seen() {
+    let sheet =
+        SheetId::new(Uuid::from_bytes([0x01, 0x90, 0x00, 0x00, 0x00, 0x09, 0x70, 0x00, 0x80, 0x00, 0, 0, 0, 0, 0, 3]))
+            .expect("uuidv7");
+    // Tenths of a point. The text begins at (300, 200) on a page of 4000 x 3000, is 216 wide and goes
+    // from 24 below its line to 96 above; the box is 800 x 200 at (1000, 500).
+    let seen = [
+        (0, (4000, 3000), 0, [300, 2704, 516, 2824], [1000, 2300, 1800, 2500]),
+        (90, (3000, 4000), 270_000, [176, 300, 296, 516], [500, 1000, 700, 1800]),
+        (180, (4000, 3000), 180_000, [3484, 176, 3700, 296], [2200, 500, 3000, 700]),
+        (270, (3000, 4000), 90_000, [2704, 3484, 2824, 3700], [2300, 2200, 2500, 3000]),
+    ];
+    let cmm = |tenths: i64| (tenths * 2540 + 360) / 720;
+    let rect = |[x0, y0, x1, y1]: [i64; 4]| SheetRect::new(cmm(x0), cmm(y0), cmm(x1), cmm(y1));
+    for (x, y) in [(0, 0), (10, 5)] {
+        for (rotate, (w, h), angle, text, frame) in seen {
+            let content = format!(
+                "BT /F1 12 Tf {} {} Td (LOW) Tj ET\n{} {} 80 20 re S\n",
+                x + 30,
+                y + 20,
+                x + 100,
+                y + 50
+            );
+            let page = format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [{x} {y} {} {}] /Rotate {rotate} /Contents 4 0 R >>",
+                x + 400,
+                y + 300
+            );
+            let pdf = build_pdf(&[
+                (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+                (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+                (3, page.into_bytes()),
+                (4, format!("<< /Length {} >>\nstream\n{content}endstream", content.len()).into_bytes()),
+            ]);
+            let got = extract_pdf_page(sheet, &pdf, 0, true).expect("a page");
+            assert_eq!(got.sheet_bounds_cmm, (cmm(w), cmm(h)), "{rotate}");
+            assert_eq!(got.map.runs.len(), 1);
+            assert_eq!(got.map.runs[0].angle_mdeg, angle, "{rotate}");
+            assert_eq!(got.map.runs[0].bbox, rect(text), "{rotate}");
+            assert_eq!(got.map.frame_boxes, [rect(frame)], "{rotate}");
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 20-page performance check
 
 #[test]
