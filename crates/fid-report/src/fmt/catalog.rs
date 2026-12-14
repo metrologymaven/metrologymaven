@@ -19,6 +19,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("report.outcome.indeterminate", "indeterminate"),
     ("report.outcome.nonconforms", "nonconforms"),
     ("report.outcome.not_decidable", "not decidable"),
+    ("report.outcome.not_evaluated", "not evaluated"),
     ("report.uec.not_evaluated", "not evaluated"),
 ];
 
