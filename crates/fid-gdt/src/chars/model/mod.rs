@@ -1,8 +1,14 @@
 //! Characteristic and feature-control-frame types (spec node `GDT.CHAR.MODEL.TYPES`).
 //!
 //! Data only: nothing here evaluates a tolerance or knows a rule of a standard. The types follow
-//! the pinned QIF 3.0 schema, and constructors refuse only what that schema cannot express. Every
-//! authored number keeps its text and unit ([`Length`], [`Angle`], [`Decimal`]).
+//! the pinned QIF 3.0 schema: constructors refuse what that schema cannot express. Every authored
+//! number keeps its text and unit ([`Length`], [`Angle`], [`Decimal`], [`PlainDecimal`]).
+//!
+//! The model has some limits that QIF does not have, so that a value of any size can be read back:
+//! the lengths of texts and lists ([`MAX_TEXT_CHARS`], [`MAX_NOTE_CHARS`], [`MAX_LIST`]), the depth
+//! of compound datums ([`fcf::MAX_COMPOUND_DEPTH`]), no control characters in texts, and for a
+//! length or an angle the number grammar of `fid-geo-frame`, which demands a digit on both sides
+//! of the point and has at most 40 significant digits.
 //!
 //! Each type has one strict JSON form ([`Wire`]) and a JSON Schema 2020-12 ([`json_schema`]), both
 //! made from the same definition. [`CharacteristicKind`] has one case per concrete QIF
@@ -23,8 +29,8 @@ pub use charac::{Characteristic, CharacteristicParts, Definition, DimensionSpec,
 pub use fcf::{CompositeSegment, DatumReference, FcfParts, FeatureControlFrame, SimultaneousGroup};
 pub use kind::{CharacteristicKind, ExtOwner, Extension, Family, Payload, QifKind};
 pub use wire::{
-    Angle, DatumRefLabel, Decimal, Defs, ExtKind, Field, Length, Note, Text, Wire, MAX_LIST, MAX_NOTE_CHARS,
-    MAX_TEXT_CHARS,
+    Angle, BasicSize, DatumRefLabel, Decimal, Defs, ExtKind, Field, Length, Note, PlainDecimal, Text, ThreeDimensional,
+    Wire, MAX_LIST, MAX_NOTE_CHARS, MAX_TEXT_CHARS,
 };
 
 /// Why a value is refused. `reason` is stable text for programs.
@@ -65,8 +71,10 @@ impl fmt::Display for ModelError {
 
 impl std::error::Error for ModelError {}
 
-/// The JSON Schema 2020-12 document of `T`. It checks form; the rules that depend on the kind of
-/// tolerance ([`fcf::segment_rule`]) are checked by the constructors only.
+/// The JSON Schema 2020-12 document of `T`. Everything a constructor accepts is valid. The schema
+/// also accepts what only a constructor can judge: rules that depend on the kind of characteristic
+/// ([`fcf::segment_rule`]) or on another member, the significant digits of a quantity, the depth of
+/// compound datums and the form of a payload.
 pub fn json_schema<T: Wire>(title: &str) -> CValue {
     let mut defs = Defs::new();
     let root = T::schema(&mut defs);

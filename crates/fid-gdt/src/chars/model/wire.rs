@@ -27,6 +27,10 @@ pub trait Wire: Sized {
     fn from_value(v: &CValue) -> Result<Self, ModelError>;
     /// The JSON Schema of the form; named types go to `defs` and are referenced.
     fn schema(defs: &mut Defs) -> CValue;
+    /// Refuses a value that was built in code and that [`Wire::from_value`] would refuse.
+    fn check(&self) -> Result<(), ModelError> {
+        Ok(())
+    }
 }
 
 /// A member of a record: a value, or an optional one or a list, which are left out when empty.
@@ -37,6 +41,8 @@ pub trait Field: Sized {
     fn take(key: &'static str, from: &Map) -> Result<Self, ModelError>;
     /// The member's schema and whether it is required.
     fn field_schema(defs: &mut Defs) -> (CValue, bool);
+    /// As [`Wire::check`]; `key` names the member.
+    fn check_field(&self, key: &'static str) -> Result<(), ModelError>;
 }
 
 pub(super) fn invalid(at: &'static str, reason: &'static str) -> ModelError {
@@ -103,6 +109,9 @@ impl<T: Wire> Field for T {
     fn field_schema(defs: &mut Defs) -> (CValue, bool) {
         (T::schema(defs), true)
     }
+    fn check_field(&self, _: &'static str) -> Result<(), ModelError> {
+        self.check()
+    }
 }
 
 impl<T: Wire> Field for Option<T> {
@@ -116,6 +125,9 @@ impl<T: Wire> Field for Option<T> {
     }
     fn field_schema(defs: &mut Defs) -> (CValue, bool) {
         (T::schema(defs), false)
+    }
+    fn check_field(&self, _: &'static str) -> Result<(), ModelError> {
+        self.as_ref().map_or(Ok(()), Wire::check)
     }
 }
 
@@ -143,6 +155,12 @@ impl<T: Wire> Field for Vec<T> {
         ]);
         (schema, false)
     }
+    fn check_field(&self, key: &'static str) -> Result<(), ModelError> {
+        if self.len() > MAX_LIST {
+            return Err(invalid(key, "list_too_long"));
+        }
+        self.iter().try_for_each(Wire::check)
+    }
 }
 
 impl Wire for bool {
@@ -160,12 +178,77 @@ impl Wire for bool {
     }
 }
 
-fn text_schema(max: usize) -> CValue {
-    obj([("type", s("string")), ("minLength", CValue::Num(1.0)), ("maxLength", CValue::Num(max as f64))])
+/// Sets how many entries the schema of a list asks for. A list that may be empty is left out
+/// when it is, so its least length stays 1.
+pub(super) fn limit_items((schema, required): (CValue, bool), (min, max): (u32, u32)) -> (CValue, bool) {
+    let CValue::Obj(mut m) = schema else { return (schema, required) };
+    m.insert("minItems".to_owned(), CValue::Num(f64::from(min.max(1))));
+    m.insert("maxItems".to_owned(), CValue::Num(f64::from(max)));
+    (CValue::Obj(m), min > 0)
+}
+
+fn text_schema(max: usize, pattern: &str) -> CValue {
+    obj([
+        ("type", s("string")),
+        ("minLength", CValue::Num(1.0)),
+        ("maxLength", CValue::Num(max as f64)),
+        ("pattern", s(pattern)),
+    ])
+}
+
+/// Neither a control character nor one of the two that XML cannot carry.
+fn is_plain(c: char) -> bool {
+    !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')
+}
+
+/// [`is_plain`] for a whole text.
+const PLAIN: &str = r"^[^\x00-\x1F\x7F-\x9F\uFFFE\uFFFF]*$";
+/// The same with line breaks and tabs.
+const PLAIN_LINES: &str = r"^[^\x00-\x08\x0B-\x1F\x7F-\x9F\uFFFE\uFFFF]*$";
+
+/// The characters of an `xs:NMTOKEN`: `NameChar` of XML 1.0, fifth edition.
+const NAME_CHARS: &[(char, char)] = &[
+    ('-', '.'),
+    ('0', ':'),
+    ('A', 'Z'),
+    ('_', '_'),
+    ('a', 'z'),
+    ('\u{B7}', '\u{B7}'),
+    ('\u{C0}', '\u{D6}'),
+    ('\u{D8}', '\u{F6}'),
+    ('\u{F8}', '\u{37D}'),
+    ('\u{37F}', '\u{1FFF}'),
+    ('\u{200C}', '\u{200D}'),
+    ('\u{203F}', '\u{2040}'),
+    ('\u{2070}', '\u{218F}'),
+    ('\u{2C00}', '\u{2FEF}'),
+    ('\u{3001}', '\u{D7FF}'),
+    ('\u{F900}', '\u{FDCF}'),
+    ('\u{FDF0}', '\u{FFFD}'),
+    ('\u{10000}', '\u{EFFFF}'),
+];
+
+fn name_pattern() -> String {
+    let one = |c: char| if c < '\u{10000}' { format!("\\u{:04X}", u32::from(c)) } else { c.to_string() };
+    let ranges: String = NAME_CHARS.iter().map(|(a, b)| format!("{}-{}", one(*a), one(*b))).collect();
+    format!("^[{ranges}]+$")
+}
+
+/// Whether the text is an `xs:decimal`: digits with at most one point and a sign, no exponent.
+fn is_decimal(t: &str) -> bool {
+    let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
+    let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+    !(whole.is_empty() && part.is_empty()) && whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit())
+}
+
+/// Whether the text is a finite `xs:double`.
+fn is_double(t: &str) -> bool {
+    let Some((mantissa, exponent)) = t.split_once(['e', 'E']) else { return is_decimal(t) };
+    is_decimal(mantissa) && !exponent.contains('.') && is_decimal(exponent)
 }
 
 macro_rules! text_type {
-    ($(#[$m:meta])* $name:ident, $max:expr, $field:literal, $bad:expr, $ok:expr) => {
+    ($(#[$m:meta])* $name:ident, $max:expr, $field:literal, $bad:expr, $pattern:expr, $ok:expr) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
         pub struct $name(String);
@@ -197,15 +280,20 @@ macro_rules! text_type {
                 $name::parse(as_text(v, $field)?)
             }
             fn schema(_: &mut Defs) -> CValue {
-                text_schema($max)
+                text_schema($max, &$pattern)
             }
         }
     };
 }
 
 text_type!(
-    /// Free text of 1 to [`MAX_TEXT_CHARS`] characters without control characters.
-    Text, MAX_TEXT_CHARS, "text", invalid("text", "bad_text"), |t| !t.chars().any(char::is_control)
+    /// Free text of 1 to [`MAX_TEXT_CHARS`] characters on one line, without control characters.
+    Text,
+    MAX_TEXT_CHARS,
+    "text",
+    invalid("text", "bad_text"),
+    PLAIN,
+    |t| t.chars().all(is_plain)
 );
 text_type!(
     /// Text of 1 to [`MAX_NOTE_CHARS`] characters that may have line breaks and tabs.
@@ -213,28 +301,79 @@ text_type!(
     MAX_NOTE_CHARS,
     "note",
     invalid("note", "bad_text"),
-    |t| !t.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    PLAIN_LINES,
+    |t| t.chars().all(|c| is_plain(c) || matches!(c, '\n' | '\t'))
 );
 text_type!(
-    /// A datum label as a tolerance frame cites it: 1 to 64 characters without spaces or control
-    /// characters (QIF stores it as `xs:NMTOKEN`). Which labels a standard allows is not checked.
+    /// A datum label as a tolerance frame cites it: an `xs:NMTOKEN`, as in QIF, of at most 64
+    /// characters. Which labels a standard allows is not checked.
     DatumRefLabel,
     64,
     "datum_label",
     ModelError::InvalidFcf { reason: "datum_label" },
-    |t| !t.chars().any(|c| c.is_whitespace() || c.is_control())
+    name_pattern(),
+    |t| t.chars().all(|c| NAME_CHARS.iter().any(|(a, b)| (*a..=*b).contains(&c)))
 );
 text_type!(
     /// The kind of an extension characteristic: 1 to 64 characters without control characters.
-    ExtKind, 64, "extension_kind", invalid("extension_kind", "bad_text"), |t| !t.chars().any(char::is_control)
+    ExtKind,
+    64,
+    "extension_kind",
+    invalid("extension_kind", "bad_text"),
+    PLAIN,
+    |t| t.chars().all(is_plain)
 );
 text_type!(
-    /// A plain decimal number as authored, for example `-0.5`. It is never converted here.
-    Decimal, 64, "decimal", invalid("decimal", "bad_number"), |t| {
-        let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
-        let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
-        !(whole.is_empty() && part.is_empty()) && whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit())
-    }
+    /// A component of a direction as authored, for example `-0.5` or `6.1e-17` (QIF: `xs:double`).
+    /// It is never converted here.
+    Decimal,
+    64,
+    "decimal",
+    invalid("decimal", "bad_number"),
+    r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$",
+    is_double
+);
+text_type!(
+    /// A number as authored, without an exponent (QIF: `xs:decimal`). Only for values in a unit
+    /// that the unit catalogue does not know; all others are a [`Length`] or an [`Angle`].
+    PlainDecimal,
+    64,
+    "plain_decimal",
+    invalid("plain_decimal", "bad_number"),
+    r"^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$",
+    is_decimal
+);
+
+/// Defines a type with one value, for an element that QIF fixes.
+macro_rules! fixed_text {
+    ($(#[$m:meta])* $name:ident = $text:literal) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct $name;
+
+        impl Wire for $name {
+            fn to_value(&self) -> CValue {
+                s($text)
+            }
+            fn from_value(v: &CValue) -> Result<Self, ModelError> {
+                match as_text(v, stringify!($name))? {
+                    $text => Ok($name),
+                    _ => Err(invalid(stringify!($name), "unknown_value")),
+                }
+            }
+            fn schema(_: &mut Defs) -> CValue {
+                obj([("enum", CValue::Arr(vec![s($text)]))])
+            }
+        }
+    };
+}
+fixed_text!(
+    /// The one dimensionality that QIF lets a spherical zone state.
+    ThreeDimensional = "THREEDIMENSIONAL"
+);
+fixed_text!(
+    /// The size of a datum feature simulator is the basic size.
+    BasicSize = "BASIC"
 );
 
 macro_rules! id_type {
@@ -282,8 +421,10 @@ fn quantity_from_value(v: &CValue) -> Result<AuthoredQuantity, ModelError> {
 }
 
 fn quantity_schema(units: Vec<CValue>) -> CValue {
-    let props =
-        [("text".to_owned(), text_schema(MAX_TEXT_CHARS)), ("unit".to_owned(), obj([("enum", CValue::Arr(units))]))];
+    let props = [
+        ("text".to_owned(), text_schema(MAX_TEXT_CHARS, r"^[+-]?[0-9]+(\.[0-9]+)?$")),
+        ("unit".to_owned(), obj([("enum", CValue::Arr(units))])),
+    ];
     object_schema(props.into(), vec![s("text"), s("unit")])
 }
 
@@ -294,8 +435,12 @@ macro_rules! quantity_type {
         pub struct $name(AuthoredQuantity);
 
         impl $name {
-            /// Wraps a quantity of the right dimension.
+            /// Wraps a quantity of the right dimension. Its text must have no exponent, because
+            /// a QIF quantity (`xs:decimal`) cannot.
             pub fn new(q: AuthoredQuantity) -> Result<$name, ModelError> {
+                if q.text().contains(['e', 'E']) {
+                    return Err(invalid("quantity", "exponent"));
+                }
                 match q.unit() {
                     Unit::$variant(_) => Ok($name(q)),
                     _ => Err(invalid("unit", $reason)),
@@ -325,16 +470,23 @@ macro_rules! quantity_type {
 }
 quantity_type!(
     /// An authored length.
-    Length, Length, LengthUnit::ALL, "not_a_length"
+    Length,
+    Length,
+    LengthUnit::ALL,
+    "not_a_length"
 );
 quantity_type!(
     /// An authored angle.
-    Angle, Angle, AngleUnit::ALL, "not_an_angle"
+    Angle,
+    Angle,
+    AngleUnit::ALL,
+    "not_an_angle"
 );
 
-/// Defines a record: every member is public data; readers refuse unknown members.
+/// Defines a record: every member is public data; readers refuse unknown members. A list may
+/// state its least and most entries for the JSON Schema; the owner's constructor checks them.
 macro_rules! record {
-    ($(#[$m:meta])* $name:ident { $($(#[$fm:meta])* $f:ident: $t:ty,)* }) => {
+    ($(#[$m:meta])* $name:ident { $($(#[$fm:meta])* $f:ident: $t:ty $([$min:expr, $max:expr])?),* $(,)? }) => {
         $(#[$m])*
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name { $($(#[$fm])* pub $f: $t,)* }
@@ -352,12 +504,18 @@ macro_rules! record {
                 }
                 Ok($name { $($f: $crate::chars::model::Field::take(stringify!($f), m)?,)* })
             }
+            fn check(&self) -> Result<(), $crate::chars::model::ModelError> {
+                $($crate::chars::model::Field::check_field(&self.$f, stringify!($f))?;)*
+                Ok(())
+            }
             fn schema(defs: &mut $crate::chars::model::Defs) -> fid_canon::CValue {
                 $crate::chars::model::wire::define(defs, stringify!($name), |defs| {
                     let mut props = std::collections::BTreeMap::new();
                     let mut required = Vec::new();
                     $(
-                        let (schema, must) = <$t as $crate::chars::model::Field>::field_schema(defs);
+                        let field = <$t as $crate::chars::model::Field>::field_schema(defs);
+                        $(let field = $crate::chars::model::wire::limit_items(field, ($min, $max));)?
+                        let (schema, must) = field;
                         props.insert(stringify!($f).to_owned(), schema);
                         if must {
                             required.push($crate::chars::model::wire::s(stringify!($f)));
@@ -390,6 +548,11 @@ macro_rules! choice {
                         <$t as $crate::chars::model::Wire>::from_value(x).map($name::$v)
                     })*
                     _ => Err($crate::chars::model::wire::invalid(stringify!($name), "unknown_case")),
+                }
+            }
+            fn check(&self) -> Result<(), $crate::chars::model::ModelError> {
+                match self {
+                    $($name::$v(x) => $crate::chars::model::Wire::check(x),)*
                 }
             }
             fn schema(defs: &mut $crate::chars::model::Defs) -> fid_canon::CValue {

@@ -1,5 +1,5 @@
-//! Enumerations of the QIF 3.0 schema that the characteristic model uses. `tests/char_model.rs`
-//! compares every one with the pinned schema files.
+//! Enumerations of the QIF 3.0 schema that the characteristic model uses. A test of `fid-qif-gen`
+//! (`tests/gdt_char_model.rs`) compares every one with the pinned schema files.
 
 qif_enum!(
     /// Material condition of a tolerance or material boundary of a datum reference.
@@ -271,8 +271,51 @@ qif_enum!(
     }
 );
 
-/// Every enumeration here: its QIF type and its values.
-pub const QIF_ENUMS: &[(&str, fn() -> Vec<&'static str>)] = &[
+qif_enum!(
+    /// The coordinate that a linear coordinate characteristic is about.
+    LinearCoordinateDirection = "LinearCoordinateDirectionEnumType" {
+        XAxis = "XAXIS",
+        YAxis = "YAXIS",
+        ZAxis = "ZAXIS",
+        Radial = "RADIAL",
+    }
+);
+
+qif_enum!(
+    /// The coordinate that an angular coordinate characteristic is about.
+    AngularCoordinateDirection = "AngularCoordinateDirectionEnumType" {
+        Angular = "ANGULAR",
+        Azimuth = "AZIMUTH",
+        Polar = "POLAR",
+    }
+);
+
+qif_enum!(
+    /// Whether an angle between features is taken in a plane or in space.
+    AngleAnalysisMode = "AngleBetweenAnalysisModeEnumType" {
+        TwoDimensional = "TWODIMENSIONAL",
+        ThreeDimensional = "THREEDIMENSIONAL",
+    }
+);
+
+qif_enum!(
+    /// Whether a distance is taken along a line, in a plane or in space.
+    DistanceAnalysisMode = "DistanceBetweenAnalysisModeEnumType" {
+        OneDimensional = "ONEDIMENSIONAL",
+        TwoDimensional = "TWODIMENSIONAL",
+        ThreeDimensional = "THREEDIMENSIONAL",
+    }
+);
+
+/// The QIF type of an enumeration and a function that lists its values.
+pub type EnumRow = (&'static str, fn() -> Vec<&'static str>);
+
+/// Every enumeration here.
+pub const QIF_ENUMS: &[EnumRow] = &[
+    (LinearCoordinateDirection::QIF_TYPE, || LinearCoordinateDirection::ALL.iter().map(|v| v.as_str()).collect()),
+    (AngularCoordinateDirection::QIF_TYPE, || AngularCoordinateDirection::ALL.iter().map(|v| v.as_str()).collect()),
+    (AngleAnalysisMode::QIF_TYPE, || AngleAnalysisMode::ALL.iter().map(|v| v.as_str()).collect()),
+    (DistanceAnalysisMode::QIF_TYPE, || DistanceAnalysisMode::ALL.iter().map(|v| v.as_str()).collect()),
     (FitZone::QIF_TYPE, || FitZone::ALL.iter().map(|v| v.as_str()).collect()),
     (MaterialModifier::QIF_TYPE, || MaterialModifier::ALL.iter().map(|v| v.as_str()).collect()),
     (Dimensionality::QIF_TYPE, || Dimensionality::ALL.iter().map(|v| v.as_str()).collect()),

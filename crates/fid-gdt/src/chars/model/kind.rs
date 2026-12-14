@@ -3,7 +3,7 @@
 use super::wire::{as_text, define, invalid, obj, s};
 use super::{Defs, ExtKind, ModelError, Wire};
 use crate::chars::dprof::SemVer;
-use fid_canon::CValue;
+use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_INPUT_BYTES};
 
 /// What a kind's tolerance is, read from its QIF base type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,21 @@ impl QifKind {
     /// Whether a target value of this kind may be given in two unit systems.
     pub const fn has_dual_target(self) -> bool {
         matches!(self.family(), Family::Linear) && !matches!(self, QifKind::LinearCoordinate)
+    }
+
+    /// The member that QIF demands of the nominal of this kind, as `member` or `member/case`. A
+    /// nominal of another kind has none of these members.
+    pub const fn nominal_member(self) -> Option<&'static str> {
+        match self {
+            QifKind::LinearCoordinate => Some("coordinate_direction/linear"),
+            QifKind::AngularCoordinate => Some("coordinate_direction/angular"),
+            QifKind::AngleFrom | QifKind::AngleBetween => Some("analysis_mode/angle"),
+            QifKind::DistanceFrom | QifKind::DistanceBetween => Some("analysis_mode/distance"),
+            QifKind::ConicalTaper | QifKind::FlatTaper => Some("distance"),
+            QifKind::LineProfile => Some("vector"),
+            QifKind::UserDefinedUnit => Some("user_unit"),
+            _ => None,
+        }
     }
 
     /// Whether QIF demands a description of what to measure for this kind.
@@ -202,14 +217,24 @@ impl Wire for ExtOwner {
     }
 }
 
+/// Deepest nesting of a payload. It leaves room for the records around it below the limit of the
+/// JSON reader.
+pub const MAX_PAYLOAD_DEPTH: usize = 64;
+
 /// JSON that belongs to another domain. This crate stores it and gives it back unread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Payload(CValue);
 
 impl Payload {
-    /// Wraps a payload.
-    pub fn new(value: CValue) -> Payload {
-        Payload(value)
+    /// Wraps a payload. Refuses one that would not come back equal from its canonical JSON (a
+    /// number that is not finite, an integer not held as `Num`) or that is too deep.
+    pub fn new(value: CValue) -> Result<Payload, ModelError> {
+        let bytes = to_canonical_bytes(&value).map_err(|_| invalid("payload", "not_canonical_json"))?;
+        match parse_with_limits(&bytes, MAX_INPUT_BYTES, MAX_PAYLOAD_DEPTH) {
+            Ok(again) if again == value => Ok(Payload(value)),
+            Ok(_) => Err(invalid("payload", "not_canonical_json")),
+            Err(_) => Err(invalid("payload", "too_deep_or_large")),
+        }
     }
 
     /// Gives the payload back, for its owner.
@@ -223,7 +248,7 @@ impl Wire for Payload {
         self.0.clone()
     }
     fn from_value(v: &CValue) -> Result<Self, ModelError> {
-        Ok(Payload(v.clone()))
+        Payload::new(v.clone())
     }
     fn schema(_: &mut Defs) -> CValue {
         CValue::Bool(true)

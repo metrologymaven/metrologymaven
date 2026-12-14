@@ -1,38 +1,29 @@
 //! The characteristic: definition, nominal, item and measurement, as QIF splits it.
 
 use super::enums::{
-    DimensionDetermination, DimensionType, FitZone, IntersectionRelation, NonTolerance, PlaneRelation,
-    ReferenceAssociation, ReferenceParameter, SectionModifier, SignificantDimension, StatusValue,
-    TolerancedAssociation,
+    AngleAnalysisMode, AngularCoordinateDirection, DimensionDetermination, DimensionType, DistanceAnalysisMode,
+    FitZone, IntersectionRelation, LinearCoordinateDirection, NonTolerance, PlaneRelation, ReferenceAssociation,
+    ReferenceParameter, SectionModifier, SignificantDimension, StatusValue, TolerancedAssociation,
 };
-use super::fcf::{Algorithm, FeatureControlFrame};
+use super::fcf::{Algorithm, Direction, FeatureControlFrame};
 use super::kind::{CharacteristicKind, Family, QifKind};
 use super::wire::invalid;
-use super::{Angle, DatumRefLabel, Defs, Length, ModelError, Note, Text, Wire};
+use super::{Angle, DatumRefLabel, Defs, Length, ModelError, Note, PlainDecimal, Text, Wire};
 use crate::chars::dprof::CharId;
 use crate::drf::datum::RefId;
 use fid_canon::CValue;
 
 record!(
     /// A plane or direction that modifies a tolerance (ISO), given by its relation to a datum.
-    PlaneReference {
-        relation: PlaneRelation,
-        datum: DatumRefLabel,
-    }
+    PlaneReference { relation: PlaneRelation, datum: DatumRefLabel }
 );
 record!(
     /// An intersection plane (ISO).
-    IntersectionReference {
-        relation: IntersectionRelation,
-        datum: DatumRefLabel,
-    }
+    IntersectionReference { relation: IntersectionRelation, datum: DatumRefLabel }
 );
 record!(
     /// The reference feature of a form tolerance (ISO). The filter QIF allows here is not modelled.
-    ReferenceElement {
-        association: ReferenceAssociation,
-        parameter: ReferenceParameter,
-    }
+    ReferenceElement { association: ReferenceAssociation, parameter: ReferenceParameter }
 );
 
 record!(
@@ -103,18 +94,11 @@ record!(
 );
 record!(
     /// A fit, for example a hole with form `H` and grade `7`.
-    LimitsAndFits {
-        zone: FitZone,
-        form: Text,
-        grade: Text,
-    }
+    LimitsAndFits { zone: FitZone, form: Text, grade: Text }
 );
 record!(
     /// Limits that are defined once elsewhere in the document.
-    DefinedLimits {
-        definition: RefId,
-        as_limits: bool,
-    }
+    DefinedLimits { definition: RefId, as_limits: bool }
 );
 choice!(
     /// How a dimension is limited.
@@ -151,13 +135,54 @@ choice!(
         Angle(Angle) = "angle",
     }
 );
+choice!(
+    /// The coordinate that a coordinate characteristic is about.
+    CoordinateDirection {
+        /// Of a linear coordinate.
+        Linear(LinearCoordinateDirection) = "linear",
+        /// Of an angular coordinate.
+        Angular(AngularCoordinateDirection) = "angular",
+    }
+);
+choice!(
+    /// In how many dimensions a distance or an angle between features is taken.
+    AnalysisMode {
+        /// Of an angle.
+        Angle(AngleAnalysisMode) = "angle",
+        /// Of a distance.
+        Distance(DistanceAnalysisMode) = "distance",
+    }
+);
 record!(
-    /// The characteristic applied to nominal features.
+    /// A value in a unit that only the document defines.
+    UserUnitValue { text: PlainDecimal, unit: Text, }
+);
+record!(
+    /// The target and limits of a characteristic with its own unit (QIF keeps both in the nominal).
+    UserUnitTarget {
+        value: UserUnitValue,
+        max: Option<UserUnitValue>,
+        min: Option<UserUnitValue>,
+        as_limits: bool,
+    }
+);
+record!(
+    /// The characteristic applied to nominal features. The members from `coordinate_direction`
+    /// to `user_unit` belong to the kinds that QIF demands them of ([`QifKind::nominal_member`]).
     #[derive(Default)]
     Nominal {
+        /// The id of the nominal itself, if a document gave it one.
+        id: Option<RefId>,
         target: Option<Target>,
         /// The same length in the other unit system, as drawn.
         target_dual: Option<Length>,
+        coordinate_direction: Option<CoordinateDirection>,
+        analysis_mode: Option<AnalysisMode>,
+        /// The distance a taper is given over.
+        distance: Option<Length>,
+        /// The direction that a line profile is taken along.
+        vector: Option<Direction>,
+        user_unit: Option<UserUnitTarget>,
         features: Vec<RefId>,
         algorithm: Option<Algorithm>,
     }
@@ -166,9 +191,12 @@ record!(
     /// One instance to inspect.
     #[derive(Default)]
     Item {
+        /// The id of the item itself, if a document gave it one.
+        id: Option<RefId>,
         name: Option<Text>,
         designator: Option<Text>,
         features: Vec<RefId>,
+        algorithm: Option<Algorithm>,
         devices: Vec<RefId>,
     }
 );
@@ -183,19 +211,24 @@ choice!(
 );
 record!(
     /// What a QIF document says about a measured instance. Results of this software are
-    /// ResultRecords (`GDT.CHAR.RECORD`), never this.
+    /// ResultRecords (`GDT.CHAR.RECORD`), never this. Measured values are not held.
     Measurement {
+        /// The id of the measurement itself, if the document gave it one.
+        id: Option<RefId>,
         status: Status,
         features: Vec<RefId>,
+        algorithm: Option<Algorithm>,
         devices: Vec<RefId>,
         nonconformance: Option<Note>,
     }
 );
 record!(
-    /// A named text that travels with the characteristic (a QIF `Attributes` entry).
+    /// A named text that travels with the characteristic (a QIF `Attributes` entry). Names may
+    /// repeat, as in QIF.
     ExtAttribute {
         name: Text,
-        value: Text,
+        /// Left out for an empty text.
+        value: Option<Note>,
     }
 );
 
@@ -215,6 +248,9 @@ record!(
         nominal: Option<Nominal>,
         item: Option<Item>,
         measurement: Option<Measurement>,
+        /// The [`super::SimultaneousGroup`]s the characteristic belongs to. A composite tolerance
+        /// can be in one group with its first segment and in others with its lower segments.
+        simultaneous_groups: Vec<RefId>,
         ext_attrs: Vec<ExtAttribute>,
     }
 );
@@ -267,12 +303,11 @@ impl Characteristic {
                 None => true,
             };
             ensure(fits, "target", "not_for_this_kind")?;
-            let dual = kind.is_some_and(QifKind::has_dual_target) && nominal.target.is_some();
+            let dual = kind.is_some_and(QifKind::has_dual_target);
             ensure(dual || nominal.target_dual.is_none(), "target_dual", "not_for_this_kind")?;
+            check_nominal_members(nominal, kind.and_then(QifKind::nominal_member))?;
         }
-        for (i, a) in parts.ext_attrs.iter().enumerate() {
-            ensure(parts.ext_attrs[..i].iter().all(|b| b.name != a.name), "ext_attrs", "name_twice")?;
-        }
+        parts.check()?;
         Ok(Characteristic(parts))
     }
 
@@ -285,6 +320,26 @@ impl Characteristic {
     pub fn into_parts(self) -> CharacteristicParts {
         self.0
     }
+}
+
+/// The nominal has the one member its kind must have and no such member of another kind.
+fn check_nominal_members(nominal: &Nominal, must: Option<&str>) -> Result<(), ModelError> {
+    let direction = nominal.coordinate_direction.as_ref().map(|d| match d {
+        CoordinateDirection::Linear(_) => "coordinate_direction/linear",
+        CoordinateDirection::Angular(_) => "coordinate_direction/angular",
+    });
+    let mode = nominal.analysis_mode.as_ref().map(|m| match m {
+        AnalysisMode::Angle(_) => "analysis_mode/angle",
+        AnalysisMode::Distance(_) => "analysis_mode/distance",
+    });
+    let distance = nominal.distance.as_ref().map(|_| "distance");
+    let vector = nominal.vector.as_ref().map(|_| "vector");
+    let unit = nominal.user_unit.as_ref().map(|_| "user_unit");
+    let present = [direction, mode, distance, vector, unit];
+    ensure(present.iter().flatten().all(|m| Some(*m) == must), "nominal", "member_not_for_this_kind")?;
+    ensure(must.is_none() || present.contains(&must), "nominal", "member_missing")?;
+    let limited = nominal.user_unit.as_ref().is_none_or(|u| u.max.is_some() || u.min.is_some());
+    ensure(limited, "user_unit", "no_limit")
 }
 
 fn check_limits(limits: &ToleranceLimits, family: Family, kind: Option<QifKind>) -> Result<(), ModelError> {

@@ -4,11 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, CValue};
-use fid_gdt::chars::model::charac::{AngleLimits, DimensionModifiers, LengthLimits, LimitsAndFits};
+use fid_gdt::chars::model::charac::{
+    AngleLimits, DimensionModifiers, Item, LengthLimits, LimitsAndFits, Measurement, Nominal, UserUnitTarget,
+};
 use fid_gdt::chars::model::enums::QIF_ENUMS;
 use fid_gdt::chars::model::fcf::{
-    max_segments, segment_rule, CompoundDatum, DatumUse, MeasuredDatum, RectanglePatch, ZoneDetail, MAX_DATUMS,
-    MAX_DEGREES_OF_FREEDOM,
+    max_segments, segment_rule, CompoundDatum, DatumUse, MeasuredDatum, RectanglePatch, SphericalZone, ZoneDetail,
+    MAX_DATUMS, MAX_DEGREES_OF_FREEDOM,
 };
 use fid_gdt::chars::model::{json_schema, CompositeSegment, Definition, Family, FeatureControlFrame, QifKind, Wire};
 use fid_qif_gen::counts::QIF3_NS;
@@ -40,6 +42,11 @@ fn find(name: &str) -> &'static TypeDef {
 
 fn definition_of(kind: QifKind) -> &'static TypeDef {
     find(&format!("{}{DEFINITION}", kind.as_str()))
+}
+
+/// The nominal, item or measurement type of a kind.
+fn aspect_of(kind: QifKind, aspect: &str) -> &'static TypeDef {
+    find(&format!("{}Characteristic{aspect}Type", kind.as_str()))
 }
 
 fn geometric() -> impl Iterator<Item = QifKind> {
@@ -192,6 +199,9 @@ const ENUMS_LEFT_OUT: &[&str] = &[
     "CriticalityLevelEnumType",
     "DualNestingIndexFilterSymbolEnumType",
     "SingleNestingIndexFilterSymbolEnumType",
+    // Of nominal elements in `NOMINAL_LEFT_OUT`.
+    "MeasurementDirectiveEnumType",
+    "PositionCoordinateMethodEnumType",
     // An attribute of every number.
     "ValidityEnumType",
 ];
@@ -201,25 +211,58 @@ fn req002_every_enumeration_a_tolerance_reaches_is_mirrored() {
     for (name, values) in QIF_ENUMS {
         assert_eq!(enum_values(find(name)), values(), "{name}");
     }
+    let reached = reachable().into_iter().filter(|t| !enum_values(t).is_empty());
+    let reached: Set = reached.map(|t| t.name.local.clone()).collect();
+    let mirrored: Set = QIF_ENUMS.iter().map(|(n, _)| n.to_string()).collect();
+    assert_eq!(&reached - &mirrored, set(ENUMS_LEFT_OUT));
+}
+
+/// Every value that the schema fixes is known here, so that the model can enforce it.
+#[test]
+fn req002_fixed_values_are_known() {
+    fn fixed(items: &[IrParticle], out: &mut BTreeSet<(String, String)>) {
+        for p in items {
+            match p {
+                IrParticle::Sequence { items, .. }
+                | IrParticle::Choice { items, .. }
+                | IrParticle::All { items, .. } => fixed(items, out),
+                IrParticle::Element { name, fixed: Some(v), .. } => {
+                    out.insert((name.local.clone(), v.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut got = BTreeSet::new();
+    for t in reachable() {
+        fixed(&t.particles, &mut got);
+        got.extend(t.attributes.iter().filter_map(|a| Some((a.name.local.clone(), a.fixed.clone()?))));
+    }
+    let want = [("BasicSize", "BASIC"), ("Dimensionality", "THREEDIMENSIONAL")];
+    assert_eq!(got, want.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect());
+}
+
+/// Every type that a tolerance, a dimension or their nominal reaches.
+fn reachable() -> Vec<&'static TypeDef> {
+    let mut out = Vec::new();
     let mut todo: Vec<&TypeDef> =
         ["DatumReferenceFrameType", "SimultaneousRequirementGroupType", "CharacteristicStatusType"].map(find).to_vec();
-    todo.extend(QifKind::ALL.iter().filter(|k| k.family() != Family::Other).map(|k| definition_of(*k)));
-    let (mut seen, mut reached) = (Set::new(), Set::new());
+    for kind in QifKind::ALL.iter().copied().filter(|k| k.family() != Family::Other) {
+        todo.extend([definition_of(kind), aspect_of(kind, "Nominal")]);
+    }
+    let mut seen = Set::new();
     while let Some(t) = todo.pop() {
         if !seen.insert(t.name.local.clone()) {
             continue;
         }
-        if !enum_values(t).is_empty() {
-            reached.insert(t.name.local.clone());
-        }
+        out.push(t);
         let names = elements(&t.particles).into_values().map(|e| e.0);
         let names = names.chain(t.attributes.iter().map(|a| a.ty.local.clone()));
         for name in names {
             todo.extend(ir().types.get(&IrQName::new(Some(QIF3_NS.to_string()), name).canonical_key()));
         }
     }
-    let mirrored: Set = QIF_ENUMS.iter().map(|(n, _)| n.to_string()).collect();
-    assert_eq!(&reached - &mirrored, set(ENUMS_LEFT_OUT));
+    out
 }
 
 /// The QIF elements of a tolerance and the member that holds each. An empty name marks the lower
@@ -389,6 +432,7 @@ fn req002_zones_have_exactly_the_details_the_schema_allows() {
         ("ZoneOrientationVector", "direction"),
     ]);
     assert_eq!(members_of::<ZoneDetail>().0, details.values().map(|d| d.to_string()).collect());
+    assert_eq!(members_of::<SphericalZone>().0, set(&["dimensionality"]));
     let mut zoned = 0;
     for kind in geometric() {
         for (lower, t) in [(false, Some(definition_of(kind))), (true, lower_type(kind))] {
@@ -458,9 +502,12 @@ fn req002_records_mirror_their_qif_types() {
         ("SubstituteFeatureAlgorithm", "algorithm"),
     ];
     mirrors("DatumType", members_of::<DatumUse>(), &datum, &["iso_degrees_of_freedom"]);
-    // The JSON Schema does not mark a list as required; the constructor demands two members.
-    let compound = (members_of::<CompoundDatum>().0, set(&["members"]));
-    mirrors("CompoundDatumType", compound, &[("Datum", "members"), ("ReducedDatum", "reduced")], &[]);
+    mirrors(
+        "CompoundDatumType",
+        members_of::<CompoundDatum>(),
+        &[("Datum", "members"), ("ReducedDatum", "reduced")],
+        &[],
+    );
     let measured = [
         ("FeatureNominalId", "feature"),
         ("MaterialModifier", "material"),
@@ -558,7 +605,7 @@ fn dimensions_hold_what_the_schema_allows() {
 #[test]
 fn targets_are_what_the_schema_allows() {
     for kind in QifKind::ALL.iter().copied() {
-        let all = elements(&find(&format!("{}CharacteristicNominalType", kind.as_str())).particles);
+        let all = elements(&aspect_of(kind, "Nominal").particles);
         let target = match all.get("TargetValue").map(|e| e.0.as_str()) {
             Some("LinearValueType") => Family::Linear,
             Some("AngularValueType") => Family::Angular,
@@ -567,6 +614,199 @@ fn targets_are_what_the_schema_allows() {
         assert_eq!(kind.target(), target, "{kind:?}");
         assert_eq!(kind.has_dual_target(), all.contains_key("TargetDualValue"), "{kind:?}");
     }
+}
+
+/// The QIF elements of a nominal and the member that holds each.
+const NOMINAL_HELD: &[(&str, &str)] = &[
+    ("AnalysisMode", "analysis_mode"),
+    ("DefinedAsLimit", "user_unit"),
+    ("Direction", "coordinate_direction"),
+    ("Distance", "distance"),
+    ("FeatureNominalIds", "features"),
+    ("MaxValue", "user_unit"),
+    ("MinValue", "user_unit"),
+    ("SubstituteFeatureAlgorithm", "algorithm"),
+    ("TargetDualValue", "target_dual"),
+    ("TargetValue", "target"),
+    ("Vector", "vector"),
+];
+/// The elements of a nominal that the model leaves out.
+const NOMINAL_LEFT_OUT: &[&str] = &[
+    // Those of every kind. The definition is a part of the same characteristic.
+    "Attributes",
+    "CharacteristicDefinitionId",
+    "CharacteristicDesignator",
+    "Description",
+    "EntityExternalIds",
+    "EntityInternalIds",
+    "FeatureZoneIds",
+    "Name",
+    // Angles, distances, coordinates and geometric tolerances.
+    "AnalysisVector",
+    "Angle",
+    "CoordinateMethod",
+    "CoordinateSystemId",
+    "DirectionCurveId",
+    "FeatureNominalPairs",
+    "MeasurementDirective",
+    "OriginReference",
+    "ProfileCurveId",
+    "Vertex",
+    "ZoneDirection",
+    // User-defined attributes.
+    "FailValues",
+    "PassValues",
+    // Surface texture.
+    "Applicability",
+    "Cutoff",
+    "DirectionOfLay",
+    "MinimumMaterialRemoval",
+    "Obtention",
+    "OtherSurfaceParameter",
+    "ProductionMethod",
+    "SecondaryRoughnessParameter",
+    // Welds.
+    "AllAround",
+    "ArrowSideParameters",
+    "BothSides",
+    "Field",
+    "LocationSignificance",
+    "NonDestructiveTesting",
+    "OneSide",
+    "Projection",
+    "SideParameters",
+    "Specification",
+    "WeldCharacteristicNominalIds",
+    "WeldingProcess",
+];
+const ITEM_HELD: &[(&str, &str)] = &[
+    ("CharacteristicDesignator", "designator"),
+    ("FeatureItemIds", "features"),
+    ("MeasurementDeviceIds", "devices"),
+    ("Name", "name"),
+    ("SubstituteFeatureAlgorithm", "algorithm"),
+];
+const ITEM_LEFT_OUT: &[&str] = &[
+    "Attributes",
+    "CharacteristicNominalId",
+    "Description",
+    "LocationOnDrawing",
+    "NotableEventIds",
+    "VirtualMeasurement",
+    "WeldCharacteristicItemIds",
+];
+const MEASUREMENT_HELD: &[(&str, &str)] = &[
+    ("FeatureMeasurementIds", "features"),
+    ("MeasurementDeviceIds", "devices"),
+    ("NonConformanceDesignator", "nonconformance"),
+    ("Status", "status"),
+    ("SubstituteFeatureAlgorithm", "algorithm"),
+];
+const MEASUREMENT_LEFT_OUT: &[&str] = &[
+    "ActualComponentId",
+    "Attributes",
+    "CharacteristicItemId",
+    "Description",
+    "ManufacturingProcessId",
+    "NotedEventIds",
+    "TimeStamp",
+    // Measured values and what belongs to them.
+    "AnalysisVector",
+    "Bonus",
+    "DRFTransformActualId",
+    "DatumsOk",
+    "Distance",
+    "FourthCompositeSegmentPositionMeasurement",
+    "FourthCompositeSegmentProfileMeasurement",
+    "FunctionalSize",
+    "MaxCircularity",
+    "MaxCylindricity",
+    "MaxFlatness",
+    "MaxStraightness",
+    "MaxValue",
+    "MinValue",
+    "PitchDiameter",
+    "PointDeviations",
+    "ReferenceLength",
+    "RoughnessAverageValue",
+    "SecondCompositeSegmentPositionMeasurement",
+    "SecondCompositeSegmentProfileMeasurement",
+    "SecondCompositeSegmentSymmetryMeasurement",
+    "ThirdCompositeSegmentPositionMeasurement",
+    "ThirdCompositeSegmentProfileMeasurement",
+    "ThirdCompositeSegmentSymmetryMeasurement",
+    "TypeOfCoordinates",
+    "Value",
+    "Vertex",
+    "WorstNegativeDeviation",
+    "WorstPositiveDeviation",
+    "ZoneAxis",
+    "ZoneDataSet",
+    "ZoneLine",
+    "ZoneOrientation",
+    "ZonePlane",
+    "ZonePoint",
+    "ZoneRadii",
+    // Welds.
+    "ArrowSideParameters",
+    "BothSides",
+    "LocationSignificance",
+    "OneSide",
+    "Projection",
+    "SideParameters",
+    "WeldCharacteristicMeasurementIds",
+];
+
+/// Every element of a nominal, an item and a measurement is held by a member or listed as left
+/// out, so an importer can tell which ones it has to report.
+#[test]
+fn aspects_hold_or_list_every_element() {
+    for (aspect, held, left_out, members) in [
+        ("Nominal", NOMINAL_HELD, NOMINAL_LEFT_OUT, members_of::<Nominal>().0),
+        ("Item", ITEM_HELD, ITEM_LEFT_OUT, members_of::<Item>().0),
+        ("Measurement", MEASUREMENT_HELD, MEASUREMENT_LEFT_OUT, members_of::<Measurement>().0),
+    ] {
+        let all: Set =
+            QifKind::ALL.iter().flat_map(|k| elements(&aspect_of(*k, aspect).particles).into_keys()).collect();
+        let names: Set = held.iter().map(|h| h.0.to_owned()).collect();
+        assert!(names.is_disjoint(&set(left_out)), "{aspect}");
+        assert_eq!(all, &names | &set(left_out), "{aspect}");
+        let mut mapped: Set = held.iter().map(|h| h.1.to_owned()).collect();
+        mapped.insert("id".to_owned());
+        assert_eq!(members, mapped, "{aspect}");
+    }
+}
+
+/// A nominal of each kind has the member for what its QIF type demands; welds are left out.
+#[test]
+fn nominals_demand_what_the_schema_demands() {
+    for kind in QifKind::ALL.iter().copied().filter(|k| !k.as_str().starts_with("Weld")) {
+        let t = aspect_of(kind, "Nominal");
+        let all = contents(&t.particles);
+        let types = elements(&t.particles);
+        let mut must: Set = types.keys().filter(|e| all.iter().all(|c| c.contains(*e))).cloned().collect();
+        assert!(must.remove("CharacteristicDefinitionId"), "{kind:?}");
+        let (want, ty): (Set, &str) = match kind.nominal_member() {
+            None => (Set::new(), ""),
+            Some("coordinate_direction/linear") => (set(&["Direction"]), "LinearCoordinateDirectionEnumType"),
+            Some("coordinate_direction/angular") => (set(&["Direction"]), "AngularCoordinateDirectionEnumType"),
+            Some("analysis_mode/angle") => (set(&["AnalysisMode"]), "AngleBetweenAnalysisModeEnumType"),
+            Some("analysis_mode/distance") => (set(&["AnalysisMode"]), "DistanceBetweenAnalysisModeEnumType"),
+            Some("distance") => (set(&["Distance"]), "LinearValueType"),
+            Some("vector") => (set(&["Vector"]), "UnitVectorType"),
+            Some("user_unit") => {
+                assert!(all.iter().all(|c| c.contains("MaxValue") || c.contains("MinValue")));
+                (set(&["TargetValue", "DefinedAsLimit"]), "")
+            }
+            Some(other) => panic!("{other}"),
+        };
+        assert_eq!(must, want, "{kind:?}");
+        if !ty.is_empty() {
+            assert_eq!(types[want.first().unwrap()].0, ty, "{kind:?}");
+        }
+    }
+    let (members, must) = members_of::<UserUnitTarget>();
+    assert_eq!((members, must), (set(&["value", "max", "min", "as_limits"]), set(&["value", "as_limits"])));
 }
 
 /// One element for each lower segment, plus the first.

@@ -7,17 +7,13 @@ use super::enums::{
 };
 use super::kind::{Family, QifKind};
 use super::wire::Map;
-use super::{Angle, DatumRefLabel, Decimal, Defs, Length, ModelError, Text, Wire};
+use super::{Angle, BasicSize, DatumRefLabel, Decimal, Defs, Length, ModelError, Text, ThreeDimensional, Wire};
 use crate::drf::datum::RefId;
 use fid_canon::CValue;
 
 record!(
     /// A direction given by three authored components.
-    Direction {
-        x: Decimal,
-        y: Decimal,
-        z: Decimal,
-    }
+    Direction { x: Decimal, y: Decimal, z: Decimal }
 );
 
 record!(
@@ -34,11 +30,17 @@ record!(
     }
 );
 
+record!(
+    /// What QIF says about a spherical zone.
+    #[derive(Default)]
+    SphericalZone { dimensionality: Option<ThreeDimensional>, }
+);
+
 choice!(
     /// Shape of a tolerance zone.
     ZoneShape {
         /// Spherical (the tolerance value is a spherical diameter).
-        Spherical(ZoneDetail) = "spherical",
+        Spherical(SphericalZone) = "spherical",
         /// Cylindrical or circular (the tolerance value is a diameter).
         Diametrical(ZoneDetail) = "diametrical",
         /// Any other shape of a position, straightness, coaxiality or concentricity zone.
@@ -50,25 +52,15 @@ choice!(
 
 record!(
     /// A tolerance for each stretch of the given length.
-    LengthUnitZone {
-        tolerance: Length,
-        length: Length,
-    }
+    LengthUnitZone { tolerance: Length, length: Length }
 );
 record!(
     /// A tolerance for each sector of the given angle.
-    AngleUnitZone {
-        tolerance: Length,
-        angle: Angle,
-    }
+    AngleUnitZone { tolerance: Length, angle: Angle }
 );
 record!(
     /// A tolerance for each cylinder patch of the given angle and length.
-    PolarUnitZone {
-        tolerance: Length,
-        angle: Angle,
-        length: Length,
-    }
+    PolarUnitZone { tolerance: Length, angle: Angle, length: Length }
 );
 record!(
     /// A rectangular patch.
@@ -89,10 +81,7 @@ choice!(
 );
 record!(
     /// A tolerance for each patch of the given size.
-    AreaUnitZone {
-        tolerance: Length,
-        patch: Patch,
-    }
+    AreaUnitZone { tolerance: Length, patch: Patch }
 );
 choice!(
     /// A tolerance per unit of the feature.
@@ -139,8 +128,8 @@ choice!(
         Linear(Length) = "linear",
         /// A diameter.
         Diametrical(Length) = "diametrical",
-        /// The basic size, by its symbol.
-        Basic(Text) = "basic",
+        /// The basic size.
+        Basic(BasicSize) = "basic",
     }
 );
 
@@ -154,8 +143,8 @@ record!(
         algorithm: Option<Algorithm>,
         simulator_size: Option<SimulatorSize>,
         translation: Option<bool>,
-        degrees_of_freedom: Vec<DegreeOfFreedom>,
-        iso_degrees_of_freedom: Vec<IsoDegreeOfFreedom>,
+        degrees_of_freedom: Vec<DegreeOfFreedom> [0, 6],
+        iso_degrees_of_freedom: Vec<IsoDegreeOfFreedom> [0, 6],
         projected: Option<Length>,
         diameter: Option<DiameterModifier>,
         section: Option<SectionModifier>,
@@ -181,7 +170,7 @@ choice!(
 record!(
     /// Two or more datums used as one, in order.
     CompoundDatum {
-        members: Vec<CompoundMember>,
+        members: Vec<CompoundMember> [2, 4096],
         reduced: Option<ReducedDatum>,
     }
 );
@@ -221,10 +210,7 @@ choice!(
 
 record!(
     /// One datum box of the frame.
-    DatumReference {
-        precedence: DatumPrecedence,
-        datum: DatumTarget,
-    }
+    DatumReference { precedence: DatumPrecedence, datum: DatumTarget }
 );
 
 record!(
@@ -256,7 +242,7 @@ record!(
         not_convex: Option<bool>,
         extent: Option<Extent>,
         /// In frame order.
-        datums: Vec<DatumReference>,
+        datums: Vec<DatumReference> [0, 5],
         /// The designator of a lower segment.
         designator: Option<Text>,
     }
@@ -266,6 +252,8 @@ record!(
 pub const MAX_DATUMS: usize = 5;
 /// Most degrees of freedom listed for one datum.
 pub const MAX_DEGREES_OF_FREEDOM: usize = 6;
+/// Deepest nesting of compound datums. QIF has no limit.
+pub const MAX_COMPOUND_DEPTH: usize = 8;
 
 /// What the schema says about the segments of one kind of tolerance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,9 +455,7 @@ record!(
         /// The geometric tolerance.
         symbol: QifKind,
         /// The segments, top to bottom.
-        segments: Vec<CompositeSegment>,
-        /// The [`SimultaneousGroup`] the characteristic belongs to.
-        simultaneous_group: Option<RefId>,
+        segments: Vec<CompositeSegment> [1, 4],
     }
 );
 
@@ -497,6 +483,7 @@ impl FeatureControlFrame {
                 .ok_or(ModelError::InvalidFcf { reason: "composite_segment_limit" })?;
             check_segment(segment, &rule)?;
         }
+        parts.check()?;
         Ok(FeatureControlFrame(parts))
     }
 
@@ -524,6 +511,8 @@ fn case(v: CValue) -> (String, CValue) {
 }
 
 fn check_segment(segment: &CompositeSegment, rule: &SegmentRule) -> Result<(), ModelError> {
+    // First, so that a deep compound datum ends here and not in the writer.
+    check_datums(&segment.datums)?;
     let present = members(segment.to_value());
     let allowed = |k: &String| rule.must.contains(&k.as_str()) || rule.may.contains(&k.as_str());
     ensure(present.keys().all(allowed), "member_not_for_this_tolerance")?;
@@ -542,10 +531,14 @@ fn check_segment(segment: &CompositeSegment, rule: &SegmentRule) -> Result<(), M
         let fits = may.is_some_and(|may| detail.keys().all(|k| may.contains(&k.as_str())));
         ensure(fits, "zone_not_for_this_tolerance")?;
     }
-    ensure(segment.datums.len() <= MAX_DATUMS, "datum_limit")?;
-    segment.datums.iter().try_for_each(|d| match &d.datum {
+    Ok(())
+}
+
+fn check_datums(datums: &[DatumReference]) -> Result<(), ModelError> {
+    ensure(datums.len() <= MAX_DATUMS, "datum_limit")?;
+    datums.iter().try_for_each(|d| match &d.datum {
         DatumTarget::Datum(d) => check_datum(d),
-        DatumTarget::Compound(c) => check_compound(c),
+        DatumTarget::Compound(c) => check_compound(c, 1),
         DatumTarget::NominalFeature(_) | DatumTarget::MeasuredFeature(_) => Ok(()),
     })
 }
@@ -556,12 +549,12 @@ fn check_datum(d: &DatumUse) -> Result<(), ModelError> {
     ensure(dof.len().max(iso.len()) <= MAX_DEGREES_OF_FREEDOM, "degree_of_freedom_limit")
 }
 
-/// Nesting is bounded by the JSON reader, or by whoever built the value.
-fn check_compound(c: &CompoundDatum) -> Result<(), ModelError> {
+fn check_compound(c: &CompoundDatum, depth: usize) -> Result<(), ModelError> {
+    ensure(depth <= MAX_COMPOUND_DEPTH, "compound_datum_too_deep")?;
     ensure(c.members.len() >= 2, "compound_datum_needs_two")?;
     c.members.iter().try_for_each(|m| match m {
         CompoundMember::Datum(d) => check_datum(d),
-        CompoundMember::Compound(c) => check_compound(c),
+        CompoundMember::Compound(c) => check_compound(c, depth + 1),
     })
 }
 
@@ -578,7 +571,8 @@ impl Wire for FeatureControlFrame {
 }
 
 record!(
-    /// Characteristics that are evaluated together, or explicitly apart.
+    /// Characteristics that are evaluated together, or explicitly apart. A characteristic names
+    /// its groups (`CharacteristicParts::simultaneous_groups`).
     SimultaneousGroup {
         id: RefId,
         requirement: SimultaneousRequirement,

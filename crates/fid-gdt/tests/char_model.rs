@@ -7,11 +7,16 @@ use fid_bus::error::{BusError, Detail, ValidationReason};
 use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_gdt::chars::model::charac::{ExtAttribute, Nominal};
 use fid_gdt::chars::model::enums::QIF_ENUMS;
-use fid_gdt::chars::model::fcf::{max_segments, MAX_DATUMS};
-use fid_gdt::chars::model::{
-    json_schema, Characteristic, CharacteristicKind, Family, FeatureControlFrame, QifKind, SimultaneousGroup, Wire,
+use fid_gdt::chars::model::fcf::{
+    max_segments, CompoundDatum, CompoundMember, DatumTarget, MAX_COMPOUND_DEPTH, MAX_DATUMS,
 };
+use fid_gdt::chars::model::{
+    json_schema, Characteristic, CharacteristicKind, DatumRefLabel, Decimal, ExtKind, Family, FeatureControlFrame,
+    Length, Note, Payload, PlainDecimal, QifKind, SimultaneousGroup, Text, Wire, MAX_LIST,
+};
+use fid_geo_frame::units::{AuthoredQuantity, Unit};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -139,7 +144,19 @@ fn req004_structures_the_schema_forbids_are_refused() {
         (simple("", ""), "invalid_fcf: datum_label"),
         (simple("A B", ""), "invalid_fcf: datum_label"),
         (simple(&"A".repeat(65), ""), "field_too_long: datum_label"),
+        (simple("A/B", ""), "invalid_fcf: datum_label"),
         (simple("A", both), "invalid_fcf: alternatives_together"),
+        (
+            simple(
+                "A",
+                &seven
+                    .replace("degrees", "iso_degrees")
+                    .replace(r#"["#, r#"["Tx","#)
+                    .replace(r#""X","Y","Z","U","V","W","X""#, r#""Ty","Tz","Rx","Ry","Rz","Tx""#),
+            ),
+            "invalid_fcf: degree_of_freedom_limit",
+        ),
+        (format!(r#"{{"compound":{{"members":[{a},{}]}}}}"#, simple("B", both)), "invalid_fcf: alternatives_together"),
         (simple("A", seven), "invalid_fcf: degree_of_freedom_limit"),
         (one.clone(), "invalid_fcf: compound_datum_needs_two"),
         (format!(r#"{{"compound":{{"members":[{a},{one}]}}}}"#), "invalid_fcf: compound_datum_needs_two"),
@@ -153,6 +170,29 @@ fn req004_structures_the_schema_forbids_are_refused() {
         assert_eq!(frame(&boxed(&inner)).unwrap_err(), want, "{inner}");
     }
 
+    // Every datum box and every segment is checked.
+    let two = format!("{},{}", boxed(&a), boxed(&simple("B", both)));
+    assert_eq!(frame(&two).unwrap_err(), "invalid_fcf: alternatives_together");
+    let plain = r#"{"tolerance":{"text":"1","unit":"mm"}}"#;
+    for at in 0..4 {
+        let mut segments = [plain; 4];
+        segments[at] = r#"{"tolerance":{"text":"1","unit":"mm"},"not_convex":true}"#;
+        let e = read_frame(&format!(r#"{{"symbol":"PointProfile","segments":[{}]}}"#, segments.join(",")));
+        assert_eq!(e.unwrap_err(), "invalid_fcf: member_not_for_this_tolerance", "segment {at}");
+    }
+
+    // What QIF fixes: a spherical zone has three dimensions, a basic size is `BASIC`.
+    let sphere = |d: &str| {
+        let zone = format!(r#""zone_shape":{{"spherical":{{"dimensionality":"{d}"}}}}"#);
+        let segment = format!(r#"{{"tolerance":{{"text":"1","unit":"mm"}},"material":"NONE",{zone}}}"#);
+        read_frame(&format!(r#"{{"symbol":"Position","segments":[{segment}]}}"#))
+    };
+    assert_eq!(sphere("THREEDIMENSIONAL").err(), None);
+    assert_eq!(sphere("TWODIMENSIONAL").unwrap_err(), "invalid_characteristic: unknown_value at ThreeDimensional");
+    let basic = |v: &str| frame(&boxed(&simple("A", &format!(r#","simulator_size":{{"basic":"{v}"}}"#))));
+    assert_eq!(basic("BASIC").err(), None);
+    assert_eq!(basic("BSC").unwrap_err(), "invalid_characteristic: unknown_value at BasicSize");
+
     let flat = |segment: &str| read_frame(&format!(r#"{{"symbol":"Flatness","segments":[{segment}]}}"#)).unwrap_err();
     assert_eq!(flat(""), "invalid_characteristic: empty_list at segments");
     for (segment, want) in [
@@ -160,6 +200,7 @@ fn req004_structures_the_schema_forbids_are_refused() {
         (r#"{"tolerance":{"text":"1","unit":"deg"}}"#, "invalid_characteristic: not_a_length at unit"),
         (r#"{"tolerance":{"text":"1 mm","unit":"mm"}}"#, "invalid_characteristic: bad_number at quantity"),
         (r#"{"tolerance":{"text":"1","unit":"mm","v":1}}"#, "invalid_characteristic: needs_text_and_unit at quantity"),
+        (r#"{"tolerance":{"text":"1e-3","unit":"mm"}}"#, "invalid_characteristic: exponent at quantity"),
         (r#"{"tolerance":1}"#, "invalid_characteristic: not_an_object at quantity"),
     ] {
         assert_eq!(flat(segment), want, "{segment}");
@@ -169,6 +210,91 @@ fn req004_structures_the_schema_forbids_are_refused() {
         read_frame(r#"{"symbol":"Diameter","segments":[{}]}"#).unwrap_err(),
         "invalid_fcf: not_a_geometric_tolerance"
     );
+}
+
+/// Compound datums nested `depth` deep.
+fn nested(depth: usize) -> CompoundDatum {
+    let mut v = json(r#"{"members":[{"datum":{"component":"ACTUAL","label":"A","material":"NONE"}}]}"#);
+    let leaf = match &object(&v)["members"] {
+        CValue::Arr(m) => m[0].clone(),
+        _ => panic!("members"),
+    };
+    v = with(&v, "members", CValue::Arr(vec![leaf.clone(), leaf.clone()]));
+    for _ in 1..depth {
+        let inner = CValue::Obj([("compound".to_owned(), v)].into());
+        v = CValue::Obj([("members".to_owned(), CValue::Arr(vec![inner, leaf.clone()]))].into());
+    }
+    CompoundDatum::from_value(&v).unwrap()
+}
+
+/// What a constructor accepts can be read back, so it refuses what the reader would.
+#[test]
+fn req004_constructors_and_readers_have_the_same_limits() {
+    let runout = r#"{"symbol":"TotalRunout","segments":[{"tolerance":{"text":"1","unit":"mm"},"datums":[
+        {"precedence":{"known":"PRIMARY"},"datum":{"nominal_feature":"f1"}}]}]}"#;
+    let with_compound = |c: CompoundDatum| {
+        let mut parts = read_frame(runout).unwrap().into_parts();
+        parts.segments[0].datums[0].datum = DatumTarget::Compound(c);
+        FeatureControlFrame::new(parts).map_err(|e| e.to_string())
+    };
+    let again = |f: &FeatureControlFrame| {
+        FeatureControlFrame::from_value(&parse(&to_canonical_bytes(&f.to_value()).unwrap()).unwrap()).unwrap()
+    };
+    let deepest = with_compound(nested(MAX_COMPOUND_DEPTH)).unwrap();
+    assert_eq!(again(&deepest), deepest);
+    let schema = Compiled::compile(&json_schema::<FeatureControlFrame>("f")).unwrap();
+    assert!(schema.evaluate(&deepest.to_value(), &NoHooks).is_ok());
+    let deep = with_compound(nested(MAX_COMPOUND_DEPTH + 1));
+    assert_eq!(deep.unwrap_err(), "invalid_fcf: compound_datum_too_deep");
+
+    let mut wide = nested(1);
+    wide.members = vec![wide.members[0].clone(); MAX_LIST];
+    let widest = with_compound(wide.clone()).unwrap();
+    assert_eq!(again(&widest), widest);
+    wide.members.push(wide.members[0].clone());
+    let too_wide = CompoundDatum { members: vec![CompoundMember::Compound(wide); 2], reduced: None };
+    assert_eq!(with_compound(too_wide).unwrap_err(), "invalid_characteristic: list_too_long at members");
+
+    let mut c = read_char(r#"{"definition":{},"id":"c1","kind":{"qif":"Thread"}}"#).unwrap().into_parts();
+    let attribute = ExtAttribute { name: Text::parse("a").unwrap(), value: None };
+    c.ext_attrs = vec![attribute; MAX_LIST + 1];
+    let e = Characteristic::new(c.clone()).unwrap_err();
+    assert_eq!(e.to_string(), "invalid_characteristic: list_too_long at ext_attrs");
+    c.ext_attrs.pop();
+    assert!(Characteristic::new(c.clone()).is_ok());
+    let reference = fid_gdt::drf::datum::RefId::parse("f").unwrap();
+    c.nominal = Some(Nominal { features: vec![reference; MAX_LIST + 1], ..Nominal::default() });
+    assert!(Characteristic::new(c).is_err());
+}
+
+#[test]
+fn texts_and_numbers_are_checked() {
+    for bad in ["", "a\nb", "a\tb", "\u{7f}", "\u{9b}", "\u{fffe}", "\u{ffff}"] {
+        assert!(Text::parse(bad).is_err() && ExtKind::parse(bad).is_err(), "{bad:?}");
+    }
+    for bad in ["", "a\rb", "\0", "\u{1b}[0m", "\u{85}", "\u{ffff}"] {
+        assert!(Note::parse(bad).is_err(), "{bad:?}");
+    }
+    assert!(Note::parse("a\n\tb").is_ok() && Text::parse("Ø 10 ± 0.1 \u{1F4CF}").is_ok());
+    for ok in ["A", "A-B", "a1.2_", "Ä", "基準", "A:1", "\u{10000}"] {
+        assert!(DatumRefLabel::parse(ok).is_ok(), "{ok:?}");
+    }
+    for bad in ["A/B", "(A)", "A#1", "A B", "A\u{200b}", "\u{ffff}", "×", "A,B", "\u{f0000}"] {
+        assert!(DatumRefLabel::parse(bad).is_err(), "{bad:?}");
+    }
+    // `xs:decimal`, and with an exponent `xs:double`.
+    for ok in ["0", "-0.50", "+1", ".5", "1.", "007"] {
+        assert!(PlainDecimal::parse(ok).is_ok() && Decimal::parse(ok).is_ok(), "{ok}");
+    }
+    for ok in ["6.1e-17", "5E2", "-.5e+03"] {
+        assert!(PlainDecimal::parse(ok).is_err() && Decimal::parse(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", ".", "-", "e5", "1e", "1e1.5", "1e.", "1 ", "1,5", "nan", "INF", "0x1", "1e5e5", "--1", "٣"] {
+        assert!(PlainDecimal::parse(bad).is_err() && Decimal::parse(bad).is_err(), "{bad}");
+    }
+    let mm = Unit::from_symbol("mm").unwrap();
+    assert!(Length::new(AuthoredQuantity::parse("5E2", mm).unwrap()).is_err());
+    assert!(Length::new(AuthoredQuantity::parse("500", mm).unwrap()).is_ok());
 }
 
 // ------------------------------------------------------------------ AC-4
@@ -218,6 +344,18 @@ fn ac5_an_extension_keeps_its_payload_and_needs_a_known_owner() {
     assert!(read_char(&ext("scan.cmp", "k", "1.2")).is_err());
 }
 
+/// A payload comes back equal or is refused.
+#[test]
+fn req005_a_payload_is_canonical_json() {
+    let list = |depth: usize| (0..depth).fold(CValue::Null, |v, _| CValue::Arr(vec![v]));
+    for ok in [CValue::Null, CValue::Num(1.5), json(r#"{"a":[1,"b",{}]}"#), list(60)] {
+        assert_eq!(Payload::new(ok.clone()).unwrap().into_inner(), ok);
+    }
+    for bad in [CValue::Num(f64::NAN), CValue::I64(5), list(100)] {
+        assert!(Payload::new(bad.clone()).is_err(), "{bad:?}");
+    }
+}
+
 #[test]
 fn a_characteristic_agrees_with_its_kind() {
     let of = |kind: &str, definition: &str, more: &str| {
@@ -239,10 +377,54 @@ fn a_characteristic_agrees_with_its_kind() {
     assert_eq!(of("Radius", "", &controlled).err(), None);
     let length = r#"{"length":{"text":"1","unit":"mm"}}"#;
     let flat_target = format!(r#"{frame},"nominal":{{"target":{length}}}"#);
+    let dual_alone = format!(r#"{linear},"nominal":{{"target_dual":{{"text":"1","unit":"in"}}}}"#);
+    assert_eq!(of("Width", "", &dual_alone).err(), None);
+    let max_lost =
+        size(r#"{"linear":{"as_limits":true,"min":{"text":"1","unit":"mm"},"max_dual":{"text":"1","unit":"in"}}}"#);
+    let no_angle = size(r#"{"angular":{"as_limits":true}}"#);
+    let nominal = |body: &str, members: &str| format!(r#"{body},"nominal":{{{members}}}"#);
+    let x_axis = r#""coordinate_direction":{"linear":"XAXIS"}"#;
+    let azimuth = r#""coordinate_direction":{"angular":"AZIMUTH"}"#;
+    let plane_angle = r#""analysis_mode":{"angle":"TWODIMENSIONAL"}"#;
+    let plane_distance = r#""analysis_mode":{"distance":"TWODIMENSIONAL"}"#;
+    let over = r#""distance":{"text":"1","unit":"mm"}"#;
+    let along = r#""vector":{"x":"1","y":"0","z":"0"}"#;
+    let line = frame.replace("Flatness", "LineProfile");
+    let unit =
+        |limits: &str| format!(r#""user_unit":{{"as_limits":true,{limits}"value":{{"text":"1","unit":"grit"}}}}"#);
+    let grit = unit(r#""max":{"text":"2","unit":"grit"},"#);
+    let own = [
+        ("LinearCoordinate", linear.as_str(), x_axis),
+        ("AngularCoordinate", angular.as_str(), azimuth),
+        ("AngleFrom", angular.as_str(), plane_angle),
+        ("AngleBetween", angular.as_str(), plane_angle),
+        ("DistanceFrom", linear.as_str(), plane_distance),
+        ("DistanceBetween", linear.as_str(), plane_distance),
+        ("ConicalTaper", linear.as_str(), over),
+        ("FlatTaper", linear.as_str(), over),
+        ("LineProfile", line.as_str(), along),
+        ("UserDefinedUnit", r#""ext_attrs":[{"name":"a"}]"#, grit.as_str()),
+    ];
+    let members: BTreeSet<&str> = own.iter().map(|o| o.2).collect();
+    for (kind, body, member) in own {
+        assert_eq!(of(kind, "", body).err(), None, "{kind} without a nominal");
+        for m in &members {
+            let want = (*m != member).then(|| "invalid_characteristic: member_not_for_this_kind at nominal".to_owned());
+            assert_eq!(of(kind, "", &nominal(body, m)).err(), want, "{kind} {m}");
+        }
+        let e = of(kind, "", &nominal(body, r#""features":["f1"]"#)).unwrap_err();
+        assert_eq!(e, "invalid_characteristic: member_missing at nominal", "{kind}");
+    }
+    for m in &members {
+        assert!(of("Diameter", "", &nominal(&linear, m)).is_err(), "{m}");
+    }
+    let e = of("UserDefinedUnit", "", &format!(r#""nominal":{{{}}}"#, unit(""))).unwrap_err();
+    assert_eq!(e, "invalid_characteristic: no_limit at user_unit");
+
     let dual = format!(r#"{linear},"nominal":{{"target":{length},"target_dual":{{"text":"1","unit":"in"}}}}"#);
     assert_eq!(of("Width", "", &dual).err(), None);
     let target = format!(r#"{linear},"nominal":{{"target":{{"angle":{{"text":"1","unit":"deg"}}}}}}"#);
-    let twice = r#""ext_attrs":[{"name":"a","value":"1"},{"name":"a","value":"2"}]"#;
+    let oriented = r#""orientation_plane":{"datum":"A","relation":"PARALLEL"}"#;
     let association = r#""toleranced_association":"C""#;
     let alternatives = format!(r#"{association},"reference_element":{{"association":"C","parameter":"P"}}"#);
     for (kind, definition, more, want) in [
@@ -259,7 +441,9 @@ fn a_characteristic_agrees_with_its_kind() {
         ("Diameter", "", &target, "not_for_this_kind at target"),
         ("Diameter", association, &linear, "not_for_this_kind at definition"),
         ("Flatness", &alternatives, frame, "alternatives at definition"),
-        ("Thread", "", twice, "name_twice at ext_attrs"),
+        ("Diameter", oriented, &linear, "not_for_this_kind at definition"),
+        ("Diameter", "", &max_lost, "dual_without_limit at limits"),
+        ("Angle", "", &no_angle, "no_limit at limits"),
         ("UserDefinedMass", "", "", "missing at what_to_measure"),
         ("Thread", "", r#""what_to_measure":"x""#, "not_for_this_kind at what_to_measure"),
         ("Flatness", "", &flat_target, "not_for_this_kind at target"),
@@ -268,6 +452,26 @@ fn a_characteristic_agrees_with_its_kind() {
     ] {
         assert_eq!(of(kind, definition, more).unwrap_err(), format!("invalid_characteristic: {want}"), "{kind}");
     }
+}
+
+/// A choice has one case, and a list has an upper limit, wherever they stand.
+#[test]
+fn malformed_parts_are_refused() {
+    let of = |kind: &str, more: &str| read_char(&format!(r#"{{"definition":{{}},"id":"c1","kind":{kind}{more}}}"#));
+    assert_eq!(of(r#"{"qif":"Thread"}"#, "").err(), None);
+    let extension = r#""extension":{"kind":"k","owner":"scan.cmp","payload":1,"schema_version":"1.0.0"}"#;
+    assert_eq!(
+        of(&format!(r#"{{{extension},"qif":"Thread"}}"#), "").unwrap_err(),
+        "invalid_characteristic: unknown_case at CharacteristicKind"
+    );
+    assert!(of("{}", "").is_err());
+    let groups = |n: usize| format!(r#","simultaneous_groups":[{}]"#, vec![r#""g""#; n].join(","));
+    assert_eq!(of(r#"{"qif":"Thread"}"#, &groups(MAX_LIST)).err(), None);
+    assert_eq!(
+        of(r#"{"qif":"Thread"}"#, &groups(MAX_LIST + 1)).unwrap_err(),
+        "invalid_characteristic: list_too_long at simultaneous_groups"
+    );
+    assert!(of(r#"{"qif":"Thread"}"#, r#","item":{"name":"a\nb"}"#).is_err());
 }
 
 // ------------------------------------------------------------------ AC-6
@@ -286,8 +490,8 @@ impl Hooks for NoHooks {
 /// SHA-256 of each schema's canonical bytes, the same on every platform. A change of the wire
 /// form changes these on purpose.
 const SCHEMA_DIGESTS: [&str; 3] = [
-    "sha256:5227ead5a932458737ef047c0361ff0d0b158d27bfe2a411c0c92f1fd8be1c5a",
-    "sha256:00b7035c79122177644862d537d2c00c86239c7306e0749a15a2912da8d8e8f6",
+    "sha256:ae211da48cdf47dbea5028cd3f0ee0223bfe4f8cad05007cbcc756ea6294cc81",
+    "sha256:27462537380d88d44ee031f0f7164c51997387229bb39ba4276084e144345e0f",
     "sha256:d472cfa424a344570ceb64db2ad1e8d50d187da16d7c2d583cf499d15313a405",
 ];
 
@@ -305,6 +509,55 @@ fn ac6_the_schemas_accept_the_fixtures_and_keep_their_bytes() {
             assert!(compiled.evaluate(&with(&v, "extra", CValue::Null), &NoHooks).is_err(), "{name}");
         }
         assert!(compiled.evaluate(&CValue::Obj(BTreeMap::new()), &NoHooks).is_err(), "{name}");
+    }
+    // What the reader refuses whatever the kind, the schema refuses too.
+    let frame = |datums: &str| {
+        let segment = format!(r#"{{"tolerance":{{"text":"1","unit":"mm"}},"datums":[{datums}]}}"#);
+        format!(r#"{{"symbol":"TotalRunout","segments":[{segment}]}}"#)
+    };
+    let boxed = |inner: &str| format!(r#"{{"precedence":{{"known":"PRIMARY"}},"datum":{inner}}}"#);
+    let label = |l: &str| format!(r#"{{"datum":{{"component":"ACTUAL","label":"{l}","material":"NONE"}}}}"#);
+    let length =
+        |t: &str| format!(r#"{{"symbol":"Flatness","segments":[{{"tolerance":{{"text":"{t}","unit":"mm"}}}}]}}"#);
+    let toward = |x: &str| {
+        let zone = format!(r#"{{"planar":{{"direction":{{"x":"{x}","y":"0","z":"0"}}}}}}"#);
+        let segment = format!(r#"{{"material":"NONE","tolerance":{{"text":"1","unit":"mm"}},"zone_shape":{zone}}}"#);
+        format!(r#"{{"symbol":"Angularity","segments":[{segment}]}}"#)
+    };
+    let a = boxed(&label("A"));
+    let datum_use = |more: &str| boxed(&label("A").replace(r#""label""#, &format!(r#"{more},"label""#)));
+    let seven = datum_use(r#""degrees_of_freedom":["X","X","X","X","X","X","X"]"#);
+    let compiled = Compiled::compile(&schemas[0].1).unwrap();
+    for (text, ok) in [
+        (frame(&vec![a.as_str(); 5].join(",")), true),
+        (frame(&vec![a.as_str(); 6].join(",")), false),
+        (frame(&seven), false),
+        (frame(&seven.replacen(r#""X","#, "", 1)), true),
+        (frame(&boxed(&label("A-基\u{10000}"))), true),
+        (frame(&boxed(&label("A B"))), false),
+        (frame(&boxed(&label("A/B"))), false),
+        (frame(&boxed(&label("A\u{200b}"))), false),
+        (frame(&boxed(&format!(r#"{{"compound":{{"members":[{}]}}}}"#, label("A")))), false),
+        (frame(&boxed(&format!(r#"{{"compound":{{"members":[{0},{0}]}}}}"#, label("A")))), true),
+        (frame(&boxed(r#"{"compound":{}}"#)), false),
+        (r#"{"symbol":"Flatness"}"#.to_owned(), false),
+        (length("0.50"), true),
+        (length(".5"), false),
+        (length("1."), false),
+        (length("1e3"), false),
+        (toward("6.1e-17"), true),
+        (toward(".5"), true),
+        (toward("abc"), false),
+        (toward("1e"), false),
+    ] {
+        assert_eq!(compiled.evaluate(&json(&text), &NoHooks).is_ok(), ok, "schema {text}");
+        assert_eq!(read_frame(&text).is_ok(), ok, "reader {text}");
+    }
+    let compiled = Compiled::compile(&schemas[1].1).unwrap();
+    for (name, ok) in [("A 1", true), (r"a\nb", false), (r"\u009b", false), (r"\uffff", false)] {
+        let text = format!(r#"{{"definition":{{"name":"{name}"}},"id":"c1","kind":{{"qif":"Thread"}}}}"#);
+        assert_eq!(compiled.evaluate(&json(&text), &NoHooks).is_ok(), ok, "schema {text}");
+        assert_eq!(read_char(&text).is_ok(), ok, "reader {text}");
     }
     let digests = schemas.map(|(_, s)| fid_canon::digest(&s).unwrap().to_string());
     assert_eq!(digests, SCHEMA_DIGESTS);
