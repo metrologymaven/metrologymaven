@@ -19,7 +19,11 @@ const ARC: i64 = 5523;
 pub fn ballooned_pdf(source: &[u8], sheets: &[(u32, DrawingContent)]) -> Result<Vec<u8>, AutoTextError> {
     let drawings: Vec<PageDrawing> = sheets
         .iter()
-        .map(|(page, sheet)| PageDrawing { page: *page, content: operators(&sheet.glyphs, &sheet.style).into_bytes() })
+        .map(|(page, sheet)| PageDrawing {
+            page: *page,
+            size: (sheet.region.x1, sheet.region.y1),
+            content: operators(&sheet.glyphs, &sheet.style).into_bytes(),
+        })
         .collect();
     overlay_pages(source, &drawings, |first| SharedObjects {
         objects: vec![b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec()],

@@ -3,7 +3,7 @@
 //! Numbers are the authored texts, never parsed or calculated. What has no cell of its own is listed in
 //! words, so that nothing the characteristic asks for is left out without notice.
 
-use fid_canon::CValue;
+use fid_canon::{to_canonical_bytes, CValue};
 use fid_gdt::chars::model::{Characteristic, Wire};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -209,8 +209,11 @@ fn list(v: &CValue, at: &str, out: &mut Vec<String>) {
         CValue::Bool(b) => out.push(format!("{at}: {}", if *b { "yes" } else { "no" })),
         CValue::I64(n) => out.push(format!("{at}: {n}")),
         CValue::U64(n) => out.push(format!("{at}: {n}")),
-        // The model has neither.
-        _ => out.push(at.to_string()),
+        // Only a kind that an extension defines has such a value.
+        v => match to_canonical_bytes(v).ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
+            Some(written) => out.push(format!("{at}: {written}")),
+            None => out.push(at.to_string()),
+        },
     }
 }
 

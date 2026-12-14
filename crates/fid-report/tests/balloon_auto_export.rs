@@ -23,7 +23,7 @@ fn content(glyphs: Vec<Glyph>) -> DrawingContent {
     DrawingContent {
         sheet: sheet_id(),
         image: None,
-        region: SheetRect::new(0, 0, 1, 1),
+        region: SheetRect::new(0, 0, 42_000, 29_700),
         frame: (1, 1),
         transform: Transform { num: 1, den: 1, dx: 0, dy: 0 },
         style: GlyphStyle::DEFAULT,
@@ -158,4 +158,19 @@ fn decisions_differ_without_colour() {
         seen.push(outline);
     }
     assert_eq!(drawn(None), seen[0], "without marking: a closed line");
+    let want = [("[] 0", 0), ("[] 0", 1), ("[120 80] 0", 0), ("[120 70 1 70] 0", 0), ("[1 70] 0", 0)];
+    assert_eq!(seen, want.map(|(line, second)| (line.to_string(), second)));
+}
+
+/// A number can be read: black on white, and the form shows all of the sheet.
+#[test]
+fn the_number_is_black_on_white() {
+    let out = ballooned_pdf(&bracket(), &[(0, content(balloons()))]).unwrap();
+    let text = String::from_utf8_lossy(&out[bracket().len()..]).into_owned();
+    assert_eq!(text.matches("/BBox [0 0 42000 29700]").count(), 1);
+    let filled: Vec<&str> = text.lines().filter(|l| l.ends_with("B Q")).collect();
+    let numbers: Vec<&str> = text.lines().filter(|l| l.ends_with(" Tj ET")).collect();
+    assert_eq!((filled.len(), numbers.len()), (7, 7));
+    assert!(filled.iter().all(|l| l.contains(" 1 g [")), "{filled:?}");
+    assert!(numbers.iter().all(|l| l.starts_with("BT 0 g /N ")), "{numbers:?}");
 }

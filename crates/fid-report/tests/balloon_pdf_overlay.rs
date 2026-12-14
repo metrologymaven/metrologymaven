@@ -3,7 +3,7 @@
 
 use fid_project::Uuid;
 use fid_report::balloon::auto_text::{
-    extract_pdf_page, overlay_pages, ExtractedPage, PageDrawing, SharedObjects, SheetRect,
+    extract_pdf_page, overlay_pages, AutoTextError, ExtractedPage, PageDrawing, SharedObjects, SheetRect,
 };
 use fid_report::balloon::sheet::SheetId;
 use std::path::PathBuf;
@@ -23,11 +23,19 @@ fn shared(first: u32) -> SharedObjects {
 fn mark(page: u32, x: i64, y: i64, text: &str) -> PageDrawing {
     let (tx, ty) = (x + 100, y + 400);
     let content = format!("20 w {x} {y} 1000 600 re S BT /N 300 Tf 1 0 0 -1 {tx} {ty} Tm ({text}) Tj ET");
-    PageDrawing { page, content: content.into_bytes() }
+    PageDrawing { page, size: (0, 0), content: content.into_bytes() }
+}
+
+/// Draws on sheets that are as large as the pages.
+fn draw(pdf: &[u8], drawings: &[PageDrawing]) -> Result<Vec<u8>, AutoTextError> {
+    let id = SheetId::parse("01900000-0009-7000-8000-000000000001").unwrap();
+    let size = |page| extract_pdf_page(id, pdf, page, true).map_or((0, 0), |p| p.sheet_bounds_cmm);
+    let sized = drawings.iter().map(|d| PageDrawing { page: d.page, size: size(d.page), content: d.content.clone() });
+    overlay_pages(pdf, &sized.collect::<Vec<_>>(), shared)
 }
 
 fn over(pdf: &[u8], drawings: &[PageDrawing]) -> Vec<u8> {
-    let out = overlay_pages(pdf, drawings, shared).unwrap();
+    let out = draw(pdf, drawings).unwrap();
     assert_eq!(&out[..pdf.len()], pdf, "the drawing's own bytes stay");
     out
 }
@@ -148,14 +156,149 @@ fn contents_that_do_not_clean_up() {
         "q 2 0 0 2 5 5 cm q 3 0 0 3 1 1 cm",
         "Q Q 2 0 0 2 5 5 cm q q Q",
         "q Q Q 2 0 0 2 5 5 cm Q 3 0 0 3 1 1 cm q q q Q",
+        "q 2 0 0 2 5 5 cm Q Q q 0 0 9 9 re f Q",
+        "BT /N 12 Tf 30 60 Td (LOW) Tj",
+        "/OC /MC0 BDC /P << /MCID 1 >> BDC",
+        "0 0 m 400 300 l",
         "q BI /W 5 /H 1 /BPC 8 /CS /G ID Q Q q EI 2 0 0 2 5 5 cm",
         "",
     ] {
         check(&page_file(&format!("{own} /Contents 4 0 R"), "", content), 0, 700, 1500, content);
         check(&page_file(&format!("{own} /Contents [4 0 R 4 0 R]"), "", content), 0, 700, 1500, content);
     }
+    // A state that is restored once too often, where that changes nothing that is seen. Twice it would.
+    for content in ["Q BT /N 12 Tf 30 60 Td (LOW) Tj ET", "0 0 9 9 re f .5 0 0 .5 9 9 cm Q"] {
+        let twice = page_file(&format!("{own} /Contents [4 0 R 4 0 R]"), "", content);
+        assert_eq!(draw(&twice, &[mark(0, 700, 1500, "1")]).unwrap_err().code(), "report.pdf_malformed", "{content}");
+        check(&page_file(&format!("{own} /Contents 4 0 R"), "", content), 0, 700, 1500, content);
+    }
     check(&page_file(own, "", ""), 0, 700, 1500, "no content");
     check(&page_file("/MediaBox [0 0 400 300]", "", ""), 0, 700, 1500, "no resources");
+}
+
+/// Contents after which a mark would not be seen, or on which readers do not agree.
+#[test]
+fn contents_that_are_refused() {
+    let own = "/MediaBox [0 0 400 300] /Contents 4 0 R /Resources 6 0 R";
+    for content in [
+        "BT (abc",
+        "BT (abc) Tj [(a) 5",
+        "BT <4142",
+        "BI /W 5 /H 1 /BPC 8 /CS /G ID abcde",
+        "/Span << /A (x",
+        // A reader that takes no notice of the `Q` shows this at half the size.
+        ".5 0 0 .5 100 50 cm Q BT /N 12 Tf 30 60 Td (LOW) Tj ET",
+        "q Q 0 0 9 9 re W n Q 0 0 99 99 re f",
+        "1 0 0 rg Q 0 0 99 99 re f",
+    ] {
+        assert!(draw(&page_file(own, "", content), &[mark(0, 700, 1500, "1")]).is_err(), "{content}");
+    }
+}
+
+/// What is left open is closed before the mark: a text, a layer that may be hidden, and a path.
+#[test]
+fn what_is_left_open_is_closed() {
+    let own = "/MediaBox [0 0 400 300] /Contents 4 0 R /Resources 6 0 R";
+    for (content, closed) in [
+        ("BT /OC /MC0 BDC q", "\nET\nEMC\nQ\nQ\nq "),
+        ("/OC /MC0 BDC /A BMC EMC /B BMC", "\nEMC\nEMC\nQ\nq "),
+        ("0 0 m 9 9 l", "\nn\nQ\nq "),
+        ("EMC 0 0 m 9 9 l S", "\nQ\nq "),
+    ] {
+        let out = over(&page_file(own, "", content), &[mark(0, 700, 1500, "1")]);
+        let text = String::from_utf8_lossy(&out).into_owned();
+        let update = &text[text.find("%%EOF").unwrap()..];
+        assert!(update.contains(&format!("stream\n{closed}")), "{content}: {update}");
+    }
+}
+
+/// A name may have any byte. One that is not UTF-8 stays as it is, or the form with the drawing is lost.
+#[test]
+fn names_stay_as_they_are_written() {
+    let drawing = "BT /N 12 Tf 30 60 Td (LOW) Tj ET";
+    let objects = |name: &str| {
+        file(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 3 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Contents 4 0 R /Resources 6 0 R >>".into(),
+                stream(&format!("/{name} Do")),
+                "null".into(),
+                format!("<< /Font << /N 7 0 R >> /XObject << /{name} 8 0 R /FidOverlay null >> >>"),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+                format!(
+                    "<< /Type /XObject /Subtype /Form /BBox [0 0 400 300] /Length {} >>\nstream\n{drawing}\nendstream",
+                    drawing.len()
+                ),
+            ],
+            "",
+        )
+    };
+    for name in ["Zeichn#FCng", "a#20b", "a#23b", "Z#C3#BC"] {
+        let pdf = objects(name);
+        assert_eq!(extract(&pdf, 0).map.runs.len(), 1, "{name}");
+        let out = check(&pdf, 0, 700, 1500, name);
+        let update = String::from_utf8_lossy(&out[pdf.len()..]).into_owned();
+        assert!(update.contains(&format!(" /{name} 8 0 R")), "{update}");
+    }
+    // The byte itself instead of its number.
+    let put = |pdf: Vec<u8>| -> Vec<u8> {
+        let mut pdf = pdf;
+        while let Some(at) = pdf.windows(3).position(|w| w == b"~~~") {
+            pdf.splice(at..at + 3, [b'x', 0xFC, b'y']);
+        }
+        pdf
+    };
+    let pdf = put(objects("~~~"));
+    let out = check(&pdf, 0, 700, 1500, "the byte FC");
+    assert!(out[pdf.len()..].windows(8).any(|w| w == b"/x\xFCy 8 0"));
+}
+
+/// The place of a mark is one of the sheet, so the page has to be as large as the sheet.
+#[test]
+fn a_page_of_another_size_is_refused() {
+    let pdf = page_file("/MediaBox [0 0 600 400] /Contents 4 0 R", "", "");
+    let at = |size| {
+        let drawing = PageDrawing { size, ..mark(0, 700, 1500, "1") };
+        overlay_pages(&pdf, &[drawing], shared).is_ok()
+    };
+    // 600 x 400 points.
+    assert_eq!([at((21_167, 14_111)), at((21_166, 14_112))], [true, true]);
+    assert_eq!([at((21_165, 14_111)), at((21_167, 14_113)), at((63_500, 42_333))], [false; 3]);
+}
+
+/// Many names take little time, and the last one of two that are the same counts.
+#[test]
+fn a_page_with_many_names() {
+    let names: String = (0..60_000).map(|i| format!("/X{i} 9 0 R ")).collect();
+    let page = format!("/MediaBox [0 0 400 300] /Contents 4 0 R /Resources << /XObject << /X7 8 0 R {names} >> >>");
+    let pdf = page_file(&page, "", "");
+    let began = std::time::Instant::now();
+    let out = draw(&pdf, &[mark(0, 0, 0, "1")]).unwrap();
+    assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
+    let update = String::from_utf8_lossy(&out[pdf.len()..]).into_owned();
+    assert!(update.contains("/X7 9 0 R") && !update.contains("/X7 8 0 R") && update.contains("/X59999 9 0 R"));
+}
+
+/// `null` is the same as no entry, so the one of the parent counts.
+#[test]
+fn entries_without_a_value() {
+    let page = "/MediaBox [0 0 400 300] /Contents 4 0 R /Resources null";
+    let pdf = page_file(page, "/Resources 6 0 R", "");
+    let out = over(&pdf, &[mark(0, 700, 1500, "1")]);
+    assert!(String::from_utf8_lossy(&out[pdf.len()..]).contains("/Font << /N 7 0 R >>"));
+}
+
+/// Readers do not take object numbers above 8 388 607, whatever the file says is free.
+#[test]
+fn a_wrong_number_of_objects() {
+    for (size, first) in [("10", 10), ("500", 500), ("10000000", 10), ("4294967290", 10), ("-3", 10)] {
+        let pdf = page_file("/MediaBox [0 0 400 300] /Contents 4 0 R", "", "");
+        let text = String::from_utf8(pdf).unwrap().replace("/Size 10 ", &format!("/Size {size} "));
+        let out = over(text.as_bytes(), &[mark(0, 700, 1500, "1")]);
+        let update = String::from_utf8_lossy(&out[text.len()..]).into_owned();
+        assert!(update.starts_with(&format!("\n{first} 0 obj")), "{size}: {update}");
+    }
 }
 
 #[test]
@@ -177,7 +320,7 @@ fn the_update_keeps_what_it_does_not_change() {
 #[test]
 fn what_cannot_be_drawn_over() {
     let pdf = page_file("/MediaBox [0 0 400 300]", "", "");
-    let code = |pdf: &[u8], drawings: &[PageDrawing]| overlay_pages(pdf, drawings, shared).unwrap_err().code();
+    let code = |pdf: &[u8], drawings: &[PageDrawing]| draw(pdf, drawings).unwrap_err().code();
     assert_eq!(code(&pdf, &[mark(1, 0, 0, "1")]), "report.not_found");
     assert_eq!(code(&pdf, &[mark(0, 0, 0, "1"), mark(0, 0, 0, "2")]), "report.pdf_malformed");
     let locked = file(&["<< /Type /Catalog /Pages 2 0 R >>".into()], "/Encrypt 2 0 R");

@@ -186,15 +186,17 @@ fn add_notes(notes: &mut Vec<String>, labels: &[LabelText]) {
     }
 }
 
-/// Result, unit, decision and notes. A value with a marker is a text that holds the marker.
+/// Result, unit, decision and notes. A value with a marker is a text that holds the marker, and so is an angle in
+/// degrees, minutes and seconds with its unit.
 fn result_cells(result: Option<&Form3Result>) -> [Cell; 4] {
     let Some(result) = result else { return [Cell::Empty, Cell::Empty, text(NOT_EVALUATED), Cell::Empty] };
     let (value, outcome) = (result.value.text(), result.outcome.text());
     let shown = if value.markers.is_empty() && value.unit != Unit::Dms {
         number(value.canonical)
     } else {
+        let unit = (value.unit == Unit::Dms).then(|| value.unit.symbol());
         let marks = value.markers.iter().map(|m| m.text.as_str());
-        text(&std::iter::once(value.canonical).chain(marks).collect::<Vec<_>>().join(" "))
+        text(&std::iter::once(value.canonical).chain(unit).chain(marks).collect::<Vec<_>>().join(" "))
     };
     let mut notes = Vec::new();
     add_notes(&mut notes, value.labels);
@@ -307,10 +309,15 @@ pub fn prepare(
     let file = |name: &str, bytes: &[u8]| sink.prepare(principal, &request.out_dir, name, bytes, false);
     let (pdf, csv) = (file(&pdf, &made.pdf)?, file(&csv, form3_csv(&made.rows).as_bytes())?);
     let result = BalloonPackResult::new(&made, pdf.receipt().clone(), csv.receipt().clone());
+    let record = |row: &Form3Row| {
+        let record = row.result.as_ref()?.value.record().to_owned();
+        Some(object([("balloon", CValue::Str(row.number.to_string())), ("record", CValue::Str(record))]))
+    };
     let event = object([
         ("files", CValue::Arr([&pdf, &csv].map(|f| f.receipt().to_value()).into())),
         ("params", request.params()),
         ("renderer", object([("id", CValue::Str(RENDERER.0.into())), ("version", CValue::Str(RENDERER.1.into()))])),
+        ("results", CValue::Arr(made.rows.iter().filter_map(record).collect())),
         ("source", CValue::Str(made.source.as_str().to_owned())),
         ("type", CValue::Str(EXPORT_BALLOON_PACK.to_owned())),
     ]);
@@ -332,7 +339,7 @@ impl PreparedPack {
     }
 
     /// The one journal event of the export: the parameters, the digest of the drawing and of both files,
-    /// and the renderer.
+    /// the record of each result that is shown, and the renderer.
     pub const fn event(&self) -> &CValue {
         &self.event
     }

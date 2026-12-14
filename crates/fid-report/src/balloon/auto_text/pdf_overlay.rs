@@ -4,7 +4,8 @@
 
 use super::model::AutoTextError;
 use super::pdf_extract::{
-    collect_pages, count_saves, parse_pdf_val, skip_pdf_ws, PageInfo, PdfDoc, PdfVal, SheetMapper, XrefKind,
+    collect_pages, content_end, parse_pdf_val, skip_pdf_ws, PageInfo, PdfDoc, PdfVal, SheetMapper, XrefKind,
+    MAX_OBJECT_NUMBER,
 };
 use fid_canon::digest_bytes;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +18,8 @@ const MAX_PARENTS: usize = 64;
 pub struct PageDrawing {
     /// Index of the page, from 0.
     pub page: u32,
+    /// Width and height of the sheet that the content is made for, in 0.01 mm. The page has to be as large.
+    pub size: (i64, i64),
     /// PDF operators in the coordinates of the sheet: 0.01 mm, from the upper left corner of the page
     /// as it is seen, y downwards. Text has to be turned over in y by its own matrix.
     pub content: Vec<u8>,
@@ -47,7 +50,7 @@ pub fn overlay_pages(
         return Err(malformed("two drawings for one page"));
     }
 
-    let mut out = Update { bytes: source.to_vec(), next: doc.first_free()?, entries: BTreeMap::new() };
+    let mut out = Update { bytes: source.to_vec(), next: doc.first_free(), entries: BTreeMap::new() };
     out.bytes.push(b'\n');
     let first = out.next;
     let shared = shared(first);
@@ -68,6 +71,11 @@ pub fn overlay_pages(
 /// The drawing as a form, whose space is the sheet.
 fn form(page: &PageInfo, drawing: &PageDrawing, resources: &[u8]) -> Result<Vec<u8>, AutoTextError> {
     let sheet = SheetMapper::of_page(page)?;
+    let (w, h) = drawing.size;
+    // Both are rounded.
+    if w.abs_diff(sheet.sheet_w_cmm) > 1 || h.abs_diff(sheet.sheet_h_cmm) > 1 {
+        return Err(malformed("the page is not as large as its sheet"));
+    }
     let head = format!(
         "<< /Type /XObject /Subtype /Form /BBox [0 0 {} {}] /Length {} /Resources ",
         sheet.sheet_w_cmm,
@@ -93,9 +101,10 @@ fn draw_over(doc: &PdfDoc<'_>, page: &PageInfo, over: u32, out: &mut Update) -> 
     };
     let parts = Entries::of(&resources)?;
     let forms = match parts.value("XObject") {
-        Some(v) => follow(doc, v)?,
-        None => b"<< >>".to_vec(),
+        Some(v) => present(follow(doc, v)?)?,
+        None => None,
     };
+    let forms = forms.unwrap_or_else(|| b"<< >>".to_vec());
     let known = Entries::of(&forms)?;
     let mut name = "FidOverlay".to_string();
     let mut n = 1;
@@ -107,11 +116,11 @@ fn draw_over(doc: &PdfDoc<'_>, page: &PageInfo, over: u32, out: &mut Update) -> 
     let resources = parts.with(&[("XObject", Some(&forms))], "");
 
     // The page's own content may leave the graphics state changed, and may restore more states than it
-    // saved. Enough states are saved before it, and all restored after it.
-    let (missing, open) = count_saves(doc, page)?;
-    let before = out.stream("q\n".repeat(missing + 1).as_bytes())?;
+    // saved. Enough states are saved before it, and all restored after it. What it leaves open is closed.
+    let end = content_end(doc, page)?;
+    let before = out.stream("q\n".repeat(end.missing + 1).as_bytes())?;
     let matrix = SheetMapper::of_page(page)?.sheet_to_page();
-    let after = format!("\n{}q {matrix} cm /{name} Do Q\n", "Q\n".repeat(open + 1));
+    let after = format!("\n{}{}q {matrix} cm /{name} Do Q\n", end.closing, "Q\n".repeat(end.open + 1));
     let after = out.stream(after.as_bytes())?;
     let mut contents = format!("[{before} 0 R").into_bytes();
     if let Some(own) = dict.value("Contents") {
@@ -144,12 +153,20 @@ fn inherited(doc: &PdfDoc<'_>, page: &[u8], key: &str) -> Result<Option<Vec<u8>>
     for _ in 0..MAX_PARENTS {
         let entries = Entries::of(&node)?;
         if let Some(v) = entries.value(key) {
-            return follow(doc, v).map(Some);
+            let found = present(follow(doc, v)?)?;
+            if found.is_some() {
+                return Ok(found);
+            }
         }
         let Some(parent) = entries.value("Parent") else { return Ok(None) };
         node = follow(doc, parent)?;
     }
     Err(malformed("page tree too deep"))
+}
+
+/// A value that is `null` is the same as none.
+fn present(raw: Vec<u8>) -> Result<Option<Vec<u8>>, AutoTextError> {
+    Ok(if matches!(parse_value(&raw)?, PdfVal::Null) { None } else { Some(raw) })
 }
 
 fn parse_value(raw: &[u8]) -> Result<PdfVal, AutoTextError> {
@@ -171,7 +188,16 @@ fn follow(doc: &PdfDoc<'_>, raw: &[u8]) -> Result<Vec<u8>, AutoTextError> {
 /// The entries of a dictionary as they are written in the file, so that what is not changed is copied
 /// and not written anew.
 struct Entries<'a> {
-    list: Vec<(String, &'a [u8])>,
+    list: Vec<Entry<'a>>,
+    /// The place of each key in the list.
+    places: BTreeMap<String, usize>,
+}
+
+/// A key as it is written, with its slash, and its value. To write the key anew would change one that is not
+/// UTF-8.
+struct Entry<'a> {
+    key: &'a [u8],
+    value: &'a [u8],
 }
 
 impl<'a> Entries<'a> {
@@ -182,39 +208,53 @@ impl<'a> Entries<'a> {
             return Err(malformed("expected a dictionary"));
         }
         pos += 2;
-        let mut list: Vec<(String, &[u8])> = Vec::new();
+        let (mut list, mut places) = (Vec::new(), BTreeMap::new());
         loop {
             skip_pdf_ws(raw, &mut pos);
             match raw.get(pos) {
                 Some(b'/') => {
-                    let PdfVal::Name(key) = parse_pdf_val(raw, &mut pos, 0)? else {
+                    let start = pos;
+                    let PdfVal::Name(name) = parse_pdf_val(raw, &mut pos, 0)? else {
                         return Err(malformed("expected a key"));
                     };
+                    let key = &raw[start..pos];
                     skip_pdf_ws(raw, &mut pos);
                     let from = pos;
                     parse_pdf_val(raw, &mut pos, 0)?;
                     // Of two entries with one key, the reader takes the last.
-                    list.retain(|(k, _)| *k != key);
-                    list.push((key, &raw[from..pos]));
+                    let entry = Entry { key, value: &raw[from..pos] };
+                    match places.get(&name).and_then(|at: &usize| list.get_mut(*at)) {
+                        Some(earlier) => *earlier = entry,
+                        None => {
+                            places.insert(name, list.len());
+                            list.push(entry);
+                        }
+                    }
                 }
-                Some(b'>') => return Ok(Entries { list }),
+                Some(b'>') => return Ok(Entries { list, places }),
                 _ => return Err(malformed("unterminated dictionary")),
             }
         }
     }
 
     fn value(&self, key: &str) -> Option<&'a [u8]> {
-        self.list.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+        self.list.get(*self.places.get(key)?).map(|e| e.value)
     }
 
     /// The dictionary with other values for some keys (`None` leaves a key as it is), and `more` at
-    /// its end.
+    /// its end. The keys of `changes` have only letters.
     fn with(&self, changes: &[(&str, Option<&[u8]>)], more: &str) -> Vec<u8> {
-        let changed = |key: &str| changes.iter().any(|(k, v)| *k == key && v.is_some());
-        let kept = self.list.iter().filter(|(k, _)| !changed(k)).map(|(k, v)| (k.as_str(), *v));
+        let changed = |(k, v): &(&str, Option<&[u8]>)| v.and_then(|_| self.places.get(*k).copied());
+        let changed: Vec<usize> = changes.iter().filter_map(changed).collect();
         let mut out = b"<<".to_vec();
-        for (key, value) in kept.chain(changes.iter().filter_map(|(k, v)| v.map(|v| (*k, v)))) {
-            out.extend_from_slice(format!(" /{} ", escaped(key)).as_bytes());
+        for (_, Entry { key, value }) in self.list.iter().enumerate().filter(|(i, _)| !changed.contains(i)) {
+            out.push(b' ');
+            out.extend_from_slice(key);
+            out.push(b' ');
+            out.extend_from_slice(value);
+        }
+        for (key, value) in changes.iter().filter_map(|(k, v)| Some((k, (*v)?))) {
+            out.extend_from_slice(format!(" /{key} ").as_bytes());
             out.extend_from_slice(value);
         }
         out.push(b' ');
@@ -222,18 +262,6 @@ impl<'a> Entries<'a> {
         out.extend_from_slice(b" >>");
         out
     }
-}
-
-/// A name with its special characters as `#xx`.
-fn escaped(name: &str) -> String {
-    name.bytes().fold(String::new(), |mut out, b| {
-        if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+') {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "#{b:02X}");
-        }
-        out
-    })
 }
 
 /// The file with what is appended to it.
@@ -247,7 +275,11 @@ struct Update {
 impl Update {
     fn add(&mut self, body: &[u8]) -> Result<u32, AutoTextError> {
         let num = self.next;
-        self.next = num.checked_add(1).ok_or_else(|| malformed("no object numbers left"))?;
+        // One number stays for the cross-reference stream.
+        if num >= MAX_OBJECT_NUMBER {
+            return Err(malformed("no object numbers left"));
+        }
+        self.next = num + 1;
         self.replace(num, 0, body)?;
         Ok(num)
     }
@@ -325,11 +357,11 @@ impl Update {
     }
 }
 
-type Entry = (u32, (usize, u16));
+type Row = (u32, (usize, u16));
 
 /// The entries in groups of consecutive numbers.
-fn sections(entries: &BTreeMap<u32, (usize, u16)>) -> Vec<Vec<Entry>> {
-    let mut out: Vec<Vec<Entry>> = Vec::new();
+fn sections(entries: &BTreeMap<u32, (usize, u16)>) -> Vec<Vec<Row>> {
+    let mut out: Vec<Vec<Row>> = Vec::new();
     for (&num, &entry) in entries {
         match out.last_mut() {
             Some(group) if group.last().is_some_and(|(last, _)| last + 1 == num) => group.push((num, entry)),

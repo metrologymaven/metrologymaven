@@ -25,6 +25,8 @@ use std::rc::Rc;
 
 const MICRO: i128 = 1_000_000;
 const MAX_XREF_OBJECTS: usize = 200_000;
+/// Readers take no higher number for an object (ISO 32000-1, Annex C).
+pub(super) const MAX_OBJECT_NUMBER: u32 = 8_388_607;
 const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 500_000;
 const MAX_GSTATE_DEPTH: usize = 64;
@@ -268,24 +270,67 @@ fn page_content(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<Vec<u8>, AutoTextEr
     Ok(combined_stream)
 }
 
-/// How many more graphics states the content of a page restores than it saved, at the place where that
-/// is the most; and how many are open at its end if so many are saved before it.
-pub(super) fn count_saves(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<(usize, usize), AutoTextError> {
-    let content = page_content(doc, page)?;
+/// What the content of a page leaves behind.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ContentEnd {
+    /// How many more graphics states it restores than it saved, at the place where that is the most.
+    pub(super) missing: usize,
+    /// How many are open at its end if so many are saved before it.
+    pub(super) open: usize,
+    /// Operators that close a text, marked content and a path that is not painted.
+    pub(super) closing: String,
+}
+
+/// An operator that no content has.
+const END: &[u8] = b" FidEnd";
+
+/// Reads the content of a page to its end. It is refused if what is appended to it would not be read as
+/// operators, or if readers disagree on what it shows: a state that is restored but was never saved has no
+/// effect in some of them, so a drawing after it would change if a state were saved before it.
+pub(super) fn content_end(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<ContentEnd, AutoTextError> {
+    let refused = |detail: &str| Err(AutoTextError::PdfMalformed { at: 0, detail: detail.into() });
+    let mut content = page_content(doc, page)?;
+    content.extend_from_slice(END);
     let (mut depth, mut least, mut pos) = (0i64, 0i64, 0);
+    // States that are really open; whether the first one was changed; and whether it was restored after that.
+    let (mut level, mut changed, mut undone) = (0usize, false, false);
+    let (mut text, mut marks, mut path, mut whole) = (false, 0usize, false, false);
     while let Some(tok) = next_cs_tok(&content, &mut pos, 0)? {
-        if let CsTok::Op(op) = tok {
-            match op.as_str() {
-                "q" => depth += 1,
-                "Q" => depth -= 1,
-                "ID" => skip_inline_image(&content, &mut pos),
-                _ => {}
+        let CsTok::Op(op) = tok else { continue };
+        match op.as_str() {
+            "q" => (depth, level) = (depth + 1, level + 1),
+            "Q" => {
+                depth -= 1;
+                undone |= level == 0 && changed;
+                level = level.saturating_sub(1);
             }
-            least = least.min(depth);
+            "ID" => skip_inline_image(&content, &mut pos),
+            "BT" => text = true,
+            "ET" => text = false,
+            "BMC" | "BDC" => marks += 1,
+            "EMC" => marks = marks.saturating_sub(1),
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => path = true,
+            "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => path = false,
+            "FidEnd" => whole = pos == content.len(),
+            "Tj" | "TJ" | "'" | "\"" | "sh" | "Do" | "BI" | "EI" | "Td" | "Tm" | "T*" | "MP" | "DP" | "BX" | "EX" => {}
+            _ => changed |= level == 0,
         }
+        let paints = matches!(
+            op.as_str(),
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "Tj" | "TJ" | "'" | "\"" | "sh" | "Do" | "BI"
+        );
+        if paints && undone {
+            return refused("the page restores a graphics state that it did not save, and goes on drawing");
+        }
+        least = least.min(depth);
+    }
+    if !whole {
+        return refused("the content of the page ends within a string, a list or an image");
     }
     let count = |n: i64| usize::try_from(n).unwrap_or(0);
-    Ok((count(-least), count(depth - least)))
+    let closing =
+        format!("{}{}{}", if text { "ET\n" } else { "" }, "EMC\n".repeat(marks), if path { "n\n" } else { "" });
+    Ok(ContentEnd { missing: count(-least), open: count(depth - least), closing })
 }
 
 // ------------------------------------------------------------------ coordinate mapping (integer 0.01 mm)
@@ -1550,12 +1595,12 @@ impl<'a> PdfDoc<'a> {
         pages.ok_or_else(|| missing("missing /Pages in /Catalog"))
     }
 
-    /// The first number above those of all objects.
-    pub(super) fn first_free(&self) -> Result<u32, AutoTextError> {
-        let stated = self.trailer.get("Size").and_then(PdfVal::as_int).and_then(|s| u32::try_from(s).ok()).unwrap_or(1);
-        let used = self.xref.keys().next_back().copied().unwrap_or(0).checked_add(1);
-        used.map(|used| used.max(stated))
-            .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "no object numbers left".into() })
+    /// The first number above those of all objects. `Size` can say that there are free ones above them; it is
+    /// wrong if it leaves no room below [`MAX_OBJECT_NUMBER`].
+    pub(super) fn first_free(&self) -> u32 {
+        let stated = self.trailer.get("Size").and_then(PdfVal::as_int).and_then(|s| u32::try_from(s).ok());
+        let used = self.xref.keys().next_back().copied().unwrap_or(0).saturating_add(1);
+        used.max(stated.filter(|s| *s <= MAX_OBJECT_NUMBER / 2).unwrap_or(1))
     }
 
     pub(super) fn generation(&self, num: u32) -> Result<u16, AutoTextError> {

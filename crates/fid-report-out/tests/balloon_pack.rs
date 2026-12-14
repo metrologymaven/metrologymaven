@@ -94,6 +94,7 @@ struct Project {
     rev: DrawingRevId,
     sheet: SheetId,
     second: Option<SheetId>,
+    dialect: &'static str,
     /// Balloons placed so far, so that no two get the same ID.
     placed: u64,
     dir: PathBuf,
@@ -149,6 +150,7 @@ impl Project {
             rev: added.drawing_rev.id,
             sheet: added.sheets[0].id,
             second: added.sheets.get(1).map(|s| s.id),
+            dialect: "ASME",
             placed: 0,
             drawings,
             blobs,
@@ -190,7 +192,7 @@ impl Project {
             let params = object([
                 ("anchor", get(b, "anchor").clone()),
                 ("characteristic", get(b, "characteristic").clone()),
-                ("dialect", text("ASME")),
+                ("dialect", text(self.dialect)),
                 ("drawing_rev", text(&self.rev.to_string())),
                 ("label", get(b, "label").clone()),
                 ("number", get(b, "number").clone()),
@@ -248,6 +250,17 @@ impl Project {
 
     /// Gives balloon `number` this length as its result, in metres.
     fn measure(&mut self, number: u32, metres: f64, outcome: Outcome, limits: (&str, &str)) {
+        self.measure_as(number, metres, outcome, (Some(limits.0), Some(limits.1)), (ValueKind::Length, Unit::Mm));
+    }
+
+    fn measure_as(
+        &mut self,
+        number: u32,
+        value: f64,
+        outcome: Outcome,
+        limits: (Option<&str>, Option<&str>),
+        (kind, unit): (ValueKind, Unit),
+    ) {
         let b = self.register.list(self.rev).into_iter().find(|b| b.number == number).unwrap();
         let statement = fs::read(fixtures().join("unc/stmt/valid/uec1_lpu.json")).unwrap();
         let statement = UncertaintyStatement::parse_canonical(&statement).unwrap();
@@ -260,7 +273,7 @@ impl Project {
         let stored = b"{}";
         let record = ValueRecord {
             id: format!("r-{number}"),
-            value: SiValue::new(metres),
+            value: SiValue::new(value),
             basis: EvaluationBasis::Points,
             decision: &decision,
             statement: &statement,
@@ -270,13 +283,17 @@ impl Project {
             record_digest: Digest::from_bytes(digest_bytes(stored).0),
             interpretation: InterpretationStatus::test_of_record_bytes(stored),
         };
-        let limit = |s: &str| Some(Decimal::parse(s).unwrap());
+        let limit = |s: Option<&str>| s.map(|s| Decimal::parse(s).unwrap());
         let characteristic = FmtCharacteristic {
             id: b.characteristic.as_str().to_string(),
-            kind: Some(ValueKind::Length),
-            unit: Unit::Mm,
+            kind: Some(kind),
+            unit,
             decimals: Some(2),
-            limits: Some(LimitSet { lower: limit(limits.0), upper: limit(limits.1), unit: LimitUnit::Si }),
+            limits: (limits != (None, None)).then(|| LimitSet {
+                lower: limit(limits.0),
+                upper: limit(limits.1),
+                unit: LimitUnit::Si,
+            }),
             nominal: None,
         };
         let context = FmtContext {
@@ -470,34 +487,155 @@ fn results_are_shown_as_the_formatter_wrote_them() {
     assert_eq!((second_lines("root/ballooned.pdf"), second_lines("root/plain-ballooned.pdf")), (1, 0));
 }
 
+/// A number that says less than was found is a text with the marker, and so is an angle with its unit: a
+/// spreadsheet takes `12:30:00` for a time. Both labels of a decision are in the notes.
+#[test]
+fn results_that_are_not_only_a_number() {
+    let mut p = Project::bracket("marked");
+    p.measure_as(
+        1,
+        0.1 + 0.2,
+        Outcome::Nonconforms,
+        (None, Some("0.30000000000000004")),
+        (ValueKind::Scalar, Unit::One),
+    );
+    p.measure_as(2, 12.5f64.to_radians(), Outcome::Conforms, (None, None), (ValueKind::Angle, Unit::Dms));
+    p.measure_as(3, 12.5f64.to_radians(), Outcome::Indeterminate, (None, None), (ValueKind::Angle, Unit::Deg));
+    let prepared =
+        prepare(&p.request(&[("include_unmeasured", CValue::Bool(false))]), p.from(), &p.sink(), Principal::Agent)
+            .unwrap();
+    // The event says which result each balloon shows.
+    let named = |r: &CValue| format!("{} {}", st(get(r, "balloon")), st(get(r, "record")));
+    let named: Vec<String> = list(get(prepared.event(), "results")).iter().map(named).collect();
+    assert_eq!(named, ["1 r-1", "2 r-2", "3 r-3"]);
+    prepared.place().unwrap();
+    let rows = records(std::str::from_utf8(&p.files()[1].1).unwrap());
+    let got: Vec<[&str; 3]> = rows[1..].iter().map(|r| [&*r[13], &*r[14], &*r[15]]).collect();
+    let rule = "(dr:simple-acceptance@1)";
+    assert!(got[0][0].ends_with(" nonconforming rounded toward the violated limit at maximum precision"), "{got:?}");
+    assert_eq!(got[0][2], format!("nonconforms {rule}"));
+    assert_eq!(got[1], ["12:30:00.00 dms", "dms", &format!("conforms {rule}")]);
+    assert_eq!(got[2], ["12.50", "deg", &format!("indeterminate {rule}")]);
+    for row in &rows[1..] {
+        assert_eq!(row[16].matches("UEC-1").count(), 1, "the class of the evidence, once: {}", row[16]);
+    }
+}
+
+/// ISO standards are cited with a colon before the year, those of ASME with a hyphen.
+#[test]
+fn standards_are_written_as_they_are_cited() {
+    let mut p = Project::new("iso", "vector_bracket.pdf");
+    let vocabulary = read("gdt/dprof/vocabulary.json");
+    let vocabulary = KeyVocabulary::new(list(get(&vocabulary, "keys")).iter().map(st)).unwrap();
+    let mut project = read("gdt/spec/plan_asme.fidproj");
+    let CValue::Obj(m) = &mut project else { unreachable!() };
+    let Some(CValue::Obj(plans)) = m.get_mut("plan_defaults") else { unreachable!() };
+    let iso = object([
+        (
+            "defaults_profile",
+            text("dp:iso-1101-2017@1.0.0#sha256:7eebd00016813701914b86334f28591a9bd965beb5a91734c32305e20c0020e9"),
+        ),
+        ("dialect", text("ISO")),
+        ("inherited_from", text("explicit")),
+        ("standards", CValue::Arr(vec![text("std:iso:1101:2017"), text("std:iso:14405-1:2016")])),
+    ]);
+    plans.insert("plan-1".into(), iso);
+    let (specs, profiles) = load_project(&to_canonical_bytes(&project).unwrap(), &vocabulary).unwrap();
+    p.gdt = GdtState::new(specs, profiles);
+    p.dialect = "ISO";
+    p.add(&[balloon_at(1, 5000, 5000)]);
+    p.run(&[]).unwrap();
+    let rows = records(std::str::from_utf8(&p.files()[1].1).unwrap());
+    assert_eq!(rows[1][12], "ISO 1101:2017; ISO 14405-1:2016");
+}
+
+/// A balloon that is not on its sheet any more stops the export instead of being left out.
+#[test]
+fn a_balloon_outside_its_sheet_is_not_left_out() {
+    let mut big = Project::of("big", "own", "own.pdf", &two_pages());
+    // Half as wide as the sheet of `big`, with the same ID.
+    let small = String::from_utf8(two_pages()).unwrap().replace("[0 0 500 400]", "[0 0 250 400]");
+    let small = Project::of("small", "own", "own.pdf", small.as_bytes());
+    assert_eq!(big.sheet, small.sheet);
+    for (number, x, label) in [(3, 12_000, 12_000), (4, 8000, 12_000)] {
+        let mut b = balloon_at(number, x, 3000);
+        let CValue::Obj(m) = &mut b else { unreachable!() };
+        m.insert("label".into(), object([("x", text(&label.to_string())), ("y", text("3000"))]));
+        big.register = BalloonRegister::new();
+        big.add(&[b]);
+        assert_eq!(big.run(&[("base", text(&format!("b{number}")))]).unwrap().balloon_count, 1);
+        let from = PackSources { drawings: &small.drawings, blobs: &small.blobs, ..big.from() };
+        let e = check(&big.request(&[]), from, &big.sink(), Principal::Human).unwrap_err();
+        assert_eq!(
+            (e.code(), e.to_string()),
+            ("report.balloon_outside_sheet", format!("report.balloon_outside_sheet{{{number}}}"))
+        );
+    }
+}
+
 /// Whatever a characteristic asks for is in its row, be it in a column or in words.
 #[test]
 fn nothing_that_is_asked_for_is_left_out() {
-    fn leaves<'a>(v: &'a CValue, out: &mut Vec<&'a str>) {
+    fn leaves(v: &CValue, out: &mut Vec<String>) {
         match v {
             CValue::Obj(m) => m.values().for_each(|v| leaves(v, out)),
             CValue::Arr(a) => a.iter().for_each(|v| leaves(v, out)),
-            CValue::Str(s) => out.push(s),
-            _ => {}
+            CValue::Str(s) => out.push(s.clone()),
+            CValue::Bool(b) => out.push(if *b { ": yes" } else { ": no" }.into()),
+            other => out.push(String::from_utf8(to_canonical_bytes(other).unwrap()).unwrap()),
         }
     }
     // Shown by a sign or by their place in the frame, or the usual case.
-    const IN_OTHER_WORDS: [&str; 8] =
-        ["NONE", "MAXIMUM", "REGARDLESS", "PRIMARY", "SECONDARY", "TERTIARY", "ACTUAL", "Position"];
+    const IN_OTHER_WORDS: [&str; 10] = [
+        "NONE",
+        "MAXIMUM",
+        "LEAST",
+        "MAXIMUM_RPR",
+        "LEAST_RPR",
+        "REGARDLESS",
+        "PRIMARY",
+        "SECONDARY",
+        "TERTIARY",
+        "ACTUAL",
+    ];
     let pack = read("rpt/balloon/auto/export/pack.json");
-    for b in list(get(&pack, "balloons")) {
+    let with_id = |b: &CValue| {
         let mut c = get(b, "characteristic").clone();
-        let mut texts = Vec::new();
-        leaves(&c, &mut texts);
-        let texts: Vec<String> =
-            texts.into_iter().filter(|t| !IN_OTHER_WORDS.contains(t)).map(str::to_string).collect();
         let CValue::Obj(m) = &mut c else { unreachable!() };
         m.insert("id".into(), text("c-1"));
-        let shown = format!("{:?}", Requirement::of(&Characteristic::from_value(&c).unwrap()));
-        for t in texts {
-            assert!(shown.contains(&format!("{t:?}")[1..format!("{t:?}").len() - 1]), "{t} is not in {shown}");
+        c
+    };
+    // Those of the bracket, and one of every kind of the model with every field that it can have.
+    let mut all: Vec<CValue> = list(get(&pack, "balloons")).iter().map(with_id).collect();
+    all.extend(list(&read("gdt/model/characteristics.json")).iter().cloned());
+    assert_eq!(all.len(), 15 + 173);
+    let mut missing = BTreeSet::new();
+    for c in &all {
+        let asked = Requirement::of(&Characteristic::from_value(c).unwrap());
+        let mut shown = format!("{asked:?}");
+        match asked.limits {
+            Some("size") => shown += ": yes",
+            Some("deviation") => shown += ": no",
+            _ => {}
+        }
+        let CValue::Obj(mut fields) = c.clone() else { unreachable!() };
+        // Who it is and what was measured.
+        for key in ["id", "item", "measurement", "ext_attrs"] {
+            fields.remove(key);
+        }
+        if let Some(CValue::Obj(nominal)) = fields.get_mut("nominal") {
+            nominal.retain(|key, _| !["id", "features"].contains(&key.as_str()));
+        }
+        let mut texts = Vec::new();
+        leaves(&CValue::Obj(fields), &mut texts);
+        for t in texts.iter().filter(|t| !IN_OTHER_WORDS.contains(&t.as_str())) {
+            let escaped = format!("{t:?}");
+            if !shown.contains(&escaped[1..escaped.len() - 1]) {
+                missing.insert((t.clone(), st(get(c, "id")).to_string()));
+            }
         }
     }
+    assert!(missing.is_empty(), "{missing:?}");
 }
 
 #[test]
@@ -623,6 +761,16 @@ fn signs_and_remarks_of_a_frame() {
     let round = r#""zone_shape":{"diametrical":{}}"#;
     for (json, tolerance, more) in [
         (frame(&format!(r#""material":"LEAST",{round}"#), &datum("A", "PRIMARY", "")), "dia 0.1 (L) | A", vec![]),
+        (
+            frame(&format!(r#""material":"LEAST_RPR",{round}"#), &datum("A", "PRIMARY", "")),
+            "dia 0.1 (L)(R) | A",
+            vec![],
+        ),
+        (
+            frame(&format!(r#""material":"MAXIMUM_RPR",{round}"#), &datum("A", "PRIMARY", "")),
+            "dia 0.1 (M)(R) | A",
+            vec![],
+        ),
         (
             frame(r#""material":"NONE","zone_shape":{"spherical":{}}"#, &datum("A", "PRIMARY", "")),
             "spherical dia 0.1 | A",
