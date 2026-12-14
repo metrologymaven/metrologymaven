@@ -220,6 +220,9 @@ def main():
     refused("five_segments", "create", {"plan": "plan-1", "characteristic": five}, "invalid_fcf")
     no_limits = {k: v for k, v in DIAMETER.items() if k != "dimension"}
     refused("no_limits", "create", {"plan": "plan-1", "characteristic": no_limits}, "invalid_characteristic")
+    swapped = deepcopy(DIAMETER)
+    swapped["dimension"]["limits"]["linear"].update(max=mm("0"), min=mm("0.018"))
+    refused("lower_limit_above_upper", "create", {"plan": "plan-1", "characteristic": swapped}, "invalid_characteristic")
     with_id = {**DIAMETER, "id": kept}
     refused("id_in_input", "create", {"plan": "plan-1", "characteristic": with_id}, "invalid_characteristic")
     refused("no_such_plan", "create", {"plan": "plan-9", "characteristic": DIAMETER}, "plan_not_found")
@@ -239,6 +242,7 @@ def main():
     refused_edit("no_frame_there", dia, [("fcf/segments/0/tolerance", mm("0.1"))], "field_absent")
     refused_edit("gap_in_list", pos, [("fcf/segments/3", lower)], "field_absent")
     refused_edit("kind_alone", pos, [("kind", {"qif": "Flatness"})], "invalid_characteristic")
+    refused_edit("lower_limit_raised", dia, [("dimension/limits/linear/min", mm("12.2"))], "invalid_characteristic")
     refused_edit("frame_removed", pos, [("fcf", None)], "invalid_characteristic")
     refused_edit("last_segment_removed", pos, [("fcf/segments/1", None), ("fcf/segments/0", None)], "invalid_fcf")
     refused_edit("fields_after_a_bad_one", pos, [("item", {"name": "x"}), ("item/x", 1)], "unknown_field")

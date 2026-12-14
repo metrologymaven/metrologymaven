@@ -122,6 +122,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
     defs.extend(fid_report::tmpl::ver::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
+    defs.extend(fid_report::balloon::char::command_defs()?);
     defs.extend(fid_report::balloon::sheet::command_defs()?);
     defs.extend(fid_report::balloon::gauge::command_defs()?);
     defs.extend(fid_report::layout::page::command_defs()?);
