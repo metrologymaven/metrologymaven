@@ -2,5 +2,6 @@
 //! extraction and the balloon register (`RPT.BALLOON`).
 
 pub mod auto_text;
+pub mod gauge;
 pub mod register;
 pub mod sheet;

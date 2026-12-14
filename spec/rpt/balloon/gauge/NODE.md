@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: 807
 satisfies: [REQ-RPT.BALLOON-006, REQ-RPT.BALLOON-007, REQ-RPT.BALLOON-008]
 covers: []
 depends_on: [UNC.INST.LIB, UNC.INST.SCHEMA]
@@ -17,7 +19,7 @@ determinism: D0
 cli: [fid report check-gauge]
 mcp: [report_check_gauge]
 journal: [report.check_gauge@1]
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # RPT.BALLOON.GAUGE: Gauge citation checks for manual readings
@@ -43,9 +45,9 @@ Manual readings must cite the gauge they were taken with. The gauge register its
 
 ## Requirements
 
-- **REQ-RPT.BALLOON.GAUGE-001** When asked about a gauge ID, the library shall resolve it in the `UNC.INST.LIB` register, including retired gauges, and if the ID is unknown, then it shall return error `report.gauge_unknown`.
+- **REQ-RPT.BALLOON.GAUGE-001** When asked about a gauge ID on a date, the library shall resolve the state in force on that date in the `UNC.INST.LIB` register, including retired gauges, and if the ID is unknown on that date, then it shall return error `report.gauge_unknown`.
 - **REQ-RPT.BALLOON.GAUGE-002** The library shall report calibration status `overdue` for a date strictly later than the gauge's calibration due date, `current` for a date on or before it, and `no_due_date` when the register holds none.
-- **REQ-RPT.BALLOON.GAUGE-003** The library shall report the maximum supported decimal places in a unit as the smallest integer d ≥ 0 for which 10^−d of that unit is not larger than the gauge resolution expressed in that unit, computed with exact rational unit factors.
+- **REQ-RPT.BALLOON.GAUGE-003** The library shall report the maximum supported decimal places in a unit as the smallest integer d ≥ 0 for which 10^−d of that unit is not larger than the gauge resolution expressed in that unit, computed with exact rational unit factors; where one of the two units is a whole multiple of the other and the resolution has at most nine decimals in the requested unit, it is instead the number of those decimals.
 - **REQ-RPT.BALLOON.GAUGE-004** The library shall report uncertainty class UEC-0 for a gauge's readings unless the gauge links an instrument model that `UNC.INST.SCHEMA` reports as accepted, in which case it shall report the model reference and the class that UNC assigns to it.
 - **REQ-RPT.BALLOON.GAUGE-005** The library shall report whether the gauge is retired, so that entry can refuse new readings with a retired gauge while past readings still resolve.
 - **REQ-RPT.BALLOON.GAUGE-006** `report.check_gauge@1` shall be side-effect class R0 and return, for a gauge ID, a date and an optional unit, the status, calibration status, maximum decimals and uncertainty class.
@@ -61,23 +63,25 @@ Manual readings must cite the gauge they were taken with. The gauge register its
 ## Design
 
 - **Registry command:** `report.check_gauge@1(gauge: GaugeId, date: Date, unit: Option<UnitId>) -> GaugeCheckResult` (R0, `--json`).
-- **Library:** `trait GaugeRegister { fn get(&self, id: &GaugeId) -> Option<GaugeRecordView>; }` implemented over the `UNC.INST.LIB` register; `fn check(reg, id, date, unit) -> Result<GaugeCheckResult, GaugeError>`.
-- **Data structures:** `GaugeCheckResult { gauge, status: Active | Retired, calibration: Current | Overdue | NoDueDate, max_decimals: Option<u8>, uncertainty: Uec0 | Model { model_ref, uec } }`. `GaugeRecordView` is the read view of the UNC-owned record (resolution as an authored decimal with unit, due date, certificate reference, status, model link).
-- **Algorithm:** convert resolution to the requested unit as an exact rational using the unit catalogue factors; increase d from 0 until 10^−d ≤ resolution; cap at 9 (`report.resolution_too_fine` if exceeded). Dates are calendar dates; the caller supplies the entry date.
-- **Errors:** `report.gauge_unknown`, `report.unit_incompatible` (unit not a length or angle compatible with the gauge's resolution), `report.resolution_too_fine`.
+- **Library:** `trait GaugeRegister { fn get(&self, id: &GaugeId, date: Date) -> Option<GaugeRecordView>; }` implemented over the `UNC.INST.LIB` register (its `entry_at`); `fn check(reg, units: &dyn QuantityCatalogue, id, date, unit) -> Result<GaugeCheckResult, GaugeError>`. The date selects the state: a reading taken before a later calibration or retirement is judged by the state it was taken in.
+- **Data structures:** `GaugeCheckResult { gauge, status: Active | Retired, calibration: Current | Overdue | NoDueDate, max_decimals: Option<u8>, uncertainty: Uec0 | Model { model_ref, uec } }`. `GaugeRecordView { status, resolution, calibration_due, model }` is the read view of the UNC-owned record; the certificate reference is not read, because no answer depends on it. A `Resolution` is a positive decimal with at most nine significant digits and a last digit between 10^−12 and 10^3, with its unit.
+- **Algorithm:** convert resolution to the requested unit as an exact rational using the unit catalogue factors; increase d from 0 until the rule of REQ-003 holds; cap at 9 (`report.resolution_too_fine` if exceeded). Between radians and another angle unit the factor holds π: the resolution is compared with its upper bound from 3.14159265358 < π < 3.14159265359.
+- **Why two rules for decimals:** a gauge with resolution 0.25 mm shows 1.25 mm, so it supports two decimals in mm, while the smallest d with 10^−d ≤ 0.25 is 1 and would mark that reading as too fine. In the same way 15 arcmin is exactly 0.25 deg and supports two decimals in degrees, so the rule covers all units that are whole multiples of each other (mm and m, in and ft, arcsec, arcmin and deg). Between millimetres and inches, or where the converted decimals do not end (1 arcmin = 0.01666… deg), the size decides: 0.0005 in is 0.0127 mm, and nobody reads such a gauge in steps of 0.0001 mm.
+- **Too fine:** `report.resolution_too_fine` fails the whole check, so the status and calibration are not returned. A caller that only needs those leaves out the unit. Dates are calendar dates; the caller supplies the entry date.
+- **Errors:** `report.bad_params`, `report.gauge_unknown`, `report.unit_incompatible` (unit not a length or angle compatible with the gauge's resolution), `report.resolution_too_fine`.
 - **Determinism:** D0; rational integer arithmetic only.
 - **Performance budget:** under 0.1 ms per check [unverified until measured].
 - **Crate:** `fid-report` (module `balloon::gauge`).
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/gauge_register`: three synthetic gauge records in the `UNC.INST.LIB` register format plus one accepted synthetic instrument model; authored in-project, CC-BY-4.0. Until `UNC.INST.LIB` publishes the gauge record format, tests use a stub `GaugeRegister`.
+- `fixtures/rpt/balloon/gauge_register`: `make_fixture.py` writes seven invented gauges (three with an instrument model, two of them accepted; one calibrated again and later retired), the expected result of 20 calls, and the decimals of 27 resolutions for every pair of units of a kind, computed in Python with fractions; CC-BY-4.0. Until `UNC.INST.LIB.REG` is built, tests read it through a stub `GaugeRegister`.
 
 ## Build prompt
 
 > In crate `fid-report`, module `balloon::gauge`, implement gauge citation checks over the gauge register owned by the UNC instrument library (do not create a second register).
 >
-> Provide a `GaugeRegister` read trait (implemented over the UNC register; stub it in tests) and `check(reg, gauge_id, date, unit)` returning: active or retired; calibration `current` (date on or before due date), `overdue` (date after it) or `no_due_date`; maximum decimals d = smallest d ≥ 0 with 10^−d (in the requested unit) ≤ resolution, using exact rational unit factors (1 in = 25.4 mm exactly), capped at 9; uncertainty UEC-0 unless the gauge links an instrument model the UNC schema module reports as accepted, then that model reference and its UNC-assigned class. Expose it as `report.check_gauge@1` (R0, `--json`; CLI `fid report check-gauge`). Errors: `report.gauge_unknown`, `report.unit_incompatible`, `report.resolution_too_fine`.
+> Provide a `GaugeRegister` read trait (implemented over the UNC register; stub it in tests) and `check(reg, gauge_id, date, unit)` returning: active or retired; calibration `current` (date on or before due date), `overdue` (date after it) or `no_due_date`; maximum decimals by REQ-003, using the exact unit factors of the catalogue (1 in = 25.4 mm exactly), capped at 9; uncertainty UEC-0 unless the gauge links an instrument model the UNC schema module reports as accepted, then that model reference and its UNC-assigned class. Expose it as `report.check_gauge@1` (R0, `--json`; CLI `fid report check-gauge`). Errors: `report.gauge_unknown`, `report.unit_incompatible`, `report.resolution_too_fine`.
 >
 > **Acceptance tests:** AC-1 to AC-5 (fixture `fixtures/rpt/balloon/gauge_register`).
 >
@@ -86,6 +90,10 @@ Manual readings must cite the gauge they were taken with. The gauge register its
 ## Open questions
 
 - **Cross-domain:** `UNC.INST.LIB` (status open) must add gauge records to its register (ID, type, resolution with unit, range, calibration due date, certificate reference, active or retired, optional model link) and the commands to maintain them; this leaf assumes those fields. The former `report.add_gauge@1`, `report.update_gauge@1` and `report.retire_gauge@1` commands are dropped from RPT.
+- `UNC.INST.LIB.REG` is not built, so no real register implements `GaugeRegister` yet, and the command has no handler in `fid-compose` and is not in the command registry.
+- `UNC.INST.LIB.REG` REQ-005 describes its own `resolution_decimals`. One of the two should go when that leaf is built; its rule asks for a whole multiple in every unit, which no inch value of a millimetre gauge meets.
+- `UNC.INST.LIB.REG` REQ-001 stores the resolution "as an SI quantity". This check needs the decimal and unit as authored, as the parent `UNC.INST.LIB` REQ-005 says: from 0.000635 m nobody can tell that the gauge reads 0.025 in. The register leaf has to keep both.
+- `unc.add_instrument@1` has no date from which an entry holds, so a reading taken before its gauge was registered is `report.gauge_unknown`. A shop that registers its gauges late needs a way to say since when the entry is true.
 - Calendar date of an entry: the UTC date of the entry timestamp is assumed; a site time-zone setting may be needed for shops near midnight UTC.
 
 ## Children
