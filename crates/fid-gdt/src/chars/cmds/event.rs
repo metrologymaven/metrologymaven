@@ -34,7 +34,7 @@ pub enum CharEvent {
         identity: CharIdentity,
         characteristic: Characteristic,
         /// What the plan or the tenant handed down.
-        governing_spec: Option<GoverningSpec>,
+        governing_spec: Option<Box<GoverningSpec>>,
     },
     /// `gdt.edit_characteristic@1`.
     Edit { principal: Principal, characteristic: Characteristic },
@@ -68,8 +68,10 @@ fn identity(v: Option<&CValue>) -> Result<CharIdentity, CharError> {
     let qpid = Qpid::parse(text(m, "text")?).map_err(|_| bad("bad_qpid"))?;
     let source = match text(m, "source")? {
         "imported" => IdSource::Imported,
-        // An assigned identity has one spelling.
-        "assigned" if qpid.as_str() == qpid.uuid().to_string() => IdSource::Assigned,
+        // An assigned identity is a UUIDv7 in its one spelling.
+        "assigned" if qpid.as_str() == qpid.uuid().to_string() && qpid.as_str().as_bytes().get(14) == Some(&b'7') => {
+            IdSource::Assigned
+        }
         _ => return Err(bad("bad_qpid")),
     };
     if m.len() != 2 {
@@ -115,7 +117,7 @@ impl CharEvent {
         if let CharEvent::Create { plan, identity, governing_spec, .. } = self {
             let qpid = [("source", source_name(identity.source())), ("text", identity.as_str())];
             let qpid = qpid.into_iter().map(|(k, v)| (k.to_owned(), s(v))).collect();
-            m.insert("governing_spec".to_owned(), opt_cvalue(governing_spec.as_ref()));
+            m.insert("governing_spec".to_owned(), opt_cvalue(governing_spec.as_deref()));
             m.insert("plan".to_owned(), s(plan.as_str()));
             m.insert("qpid".to_owned(), CValue::Obj(qpid));
         }
@@ -144,10 +146,10 @@ impl CharEvent {
                 let plan = PlanId::parse(text(m, "plan")?).ok_or_else(|| bad("bad_plan_id"))?;
                 let governing_spec = match m.get("governing_spec") {
                     Some(CValue::Null) => None,
-                    Some(v) => Some(
-                        GoverningSpec::from_cvalue(v, |reason| SpecError::Event { reason })
-                            .map_err(|_| bad("bad_spec"))?,
-                    ),
+                    Some(v) => {
+                        let spec = GoverningSpec::from_cvalue(v, |reason| SpecError::Event { reason });
+                        Some(Box::new(spec.map_err(|_| bad("bad_spec"))?))
+                    }
                     None => return Err(bad("fields")),
                 };
                 let identity = identity(m.get("qpid"))?;
