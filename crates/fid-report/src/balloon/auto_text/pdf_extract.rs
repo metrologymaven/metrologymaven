@@ -1,8 +1,8 @@
 //! Bounded pure-integer PDF content-stream extractor for `RPT.BALLOON.AUTO.TEXT`.
 //!
 //! Extracts visible vector text runs (`BT`/`ET`, `Tf`, `Tm`, `Td`, `TD`, `T*`, `TL`, `Tc`, `Tw`,
-//! `Tz`, `Tr`, `Ts`, `Tj`, `TJ`, `'`, `"`, `q`/`Q`/`cm`, `ToUnicode` CMap) and vector callout
-//! frame boxes (`m`, `l`, `re`, `h`, `S`, `s`, `f`, `F`, `B`, `b`, `n`) into top-left origin
+//! `Tz`, `Tr`, `Ts`, `Tj`, `TJ`, `'`, `"`, `q`/`Q`/`cm`), also in form XObjects, and vector callout
+//! frame boxes (`m`, `l`, `c`, `v`, `y`, `re`, `h`, `S`, `s`, `f`, `F`, `B`, `b`, `n`) into top-left origin
 //! integer `0.01 mm` `SheetRect` bounds.
 //!
 //! - Zero floating-point types or operations (RPT float rule, `i128` fixed-point micro-units).
@@ -10,14 +10,18 @@
 //! - Never executes PDF actions, JavaScript, forms, or external references (`REQ-002`).
 //! - Hard caps: 50,000 runs, 10 MiB text, 500,000 operators, 64 gstate depth, 16 MiB streams (`AC-3`).
 
+use super::filter::{ascii85, ascii_hex, undo_predictor, Predictor};
 use super::flate::{decompress_zlib, MAX_DECODED_STREAM_BYTES};
+use super::font::{GlyphTable, PdfFont, UNKNOWN};
 use super::model::{
     AutoTextError, DrawingTextMap, PageKind, SheetRect, TextRun, MAX_TEXT_BYTES_PER_SHEET, MAX_TEXT_RUNS_PER_SHEET,
 };
 use super::tile::SheetSegment;
 use crate::balloon::sheet::SheetId;
 use crate::doc::text::Untrusted;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 const MICRO: i128 = 1_000_000;
 const MAX_XREF_OBJECTS: usize = 200_000;
@@ -26,6 +30,11 @@ const MAX_OPERATORS: usize = 500_000;
 const MAX_GSTATE_DEPTH: usize = 64;
 const MAX_FRAME_BOXES: usize = 50_000;
 const MAX_SEGMENTS: usize = 100_000;
+const MAX_FORM_DEPTH: usize = 16;
+/// Most bytes of content streams read for one page, a form counted each time it is drawn.
+const MAX_CONTENT_BYTES: usize = 4 * MAX_DECODED_STREAM_BYTES;
+/// Most bytes decoded from one file, so that no chain of small objects takes long.
+const MAX_FILE_DECODED_BYTES: usize = 16 * MAX_DECODED_STREAM_BYTES;
 
 /// Full extraction result including vector path segments for display-tile rendering (`REQ-005`).
 #[derive(Debug, Clone)]
@@ -37,17 +46,22 @@ pub struct ExtractedPage {
 
 /// Pure-integer fixed-point number scaled by `1_000_000`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Fix(i128);
+pub(super) struct Fix(i128);
 
 impl Fix {
-    const ZERO: Fix = Fix(0);
-    const ONE: Fix = Fix(MICRO);
+    pub(super) const ZERO: Fix = Fix(0);
+    pub(super) const ONE: Fix = Fix(MICRO);
+
+    /// `v` / 1000.
+    pub(super) fn per_mille(v: i64) -> Fix {
+        Fix(i128::from(v).saturating_mul(MICRO / 1000))
+    }
 
     fn from_int(v: i64) -> Fix {
         Fix(i128::from(v).saturating_mul(MICRO))
     }
 
-    fn mul(self, rhs: Fix) -> Fix {
+    pub(super) fn mul(self, rhs: Fix) -> Fix {
         Fix(self.0.saturating_mul(rhs.0) / MICRO)
     }
 
@@ -59,7 +73,7 @@ impl Fix {
         Fix(self.0.saturating_sub(rhs.0))
     }
 
-    fn abs(self) -> Fix {
+    pub(super) fn abs(self) -> Fix {
         Fix(self.0.saturating_abs())
     }
 }
@@ -145,40 +159,6 @@ pub fn extract_pdf_page(
     let rotation = page.rotation;
     let mapper = SheetMapper::new(box_rect, rotation, user_unit)?;
 
-    // Resolve resources: /Font (ToUnicode CMaps) and /XObject (Image presence).
-    let mut font_cmaps: BTreeMap<String, FontCMap> = BTreeMap::new();
-    let mut image_xobjects: BTreeSet<String> = BTreeSet::new();
-    if let Some(res_dict) = &page.resources {
-        if let Some(fonts_val) = res_dict.get("Font") {
-            let fonts_resolved = doc.resolve_val(fonts_val, 0)?;
-            if let Some(fdict) = fonts_resolved.as_dict() {
-                for (fname, fval) in fdict {
-                    let fobj = doc.resolve_val(fval, 0)?;
-                    if let Some(fd) = fobj.as_dict() {
-                        if let Some(tu) = fd.get("ToUnicode").and_then(PdfVal::as_ref) {
-                            if let Ok(cmap_bytes) = doc.decode_stream(tu, 0) {
-                                font_cmaps.insert(fname.clone(), FontCMap::parse(&cmap_bytes));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(xobj_val) = res_dict.get("XObject") {
-            let xobj_resolved = doc.resolve_val(xobj_val, 0)?;
-            if let Some(xdict) = xobj_resolved.as_dict() {
-                for (xname, xval) in xdict {
-                    let xobj = doc.resolve_val(xval, 0)?;
-                    if let Some(xd) = xobj.as_dict() {
-                        if xd.get("Subtype").and_then(PdfVal::as_name) == Some("Image") {
-                            image_xobjects.insert(xname.clone());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     // Collect page content streams (single ref or array of refs).
     let mut combined_stream = Vec::new();
     if let Some(contents_val) = &page.contents {
@@ -207,8 +187,13 @@ pub fn extract_pdf_page(
         }
     }
 
-    let mut interp = StreamInterpreter::new(&mapper, &font_cmaps, &image_xobjects, include_frame_boxes);
+    let resources = Resources::new(&doc, page.resources.as_ref())?;
+    let has_image = resources.has_image(&doc)?;
+    let mut interp = StreamInterpreter::new(&doc, &mapper, resources, include_frame_boxes)?;
     interp.run(&combined_stream)?;
+    if interp.saw_unknown_char {
+        warnings.push("pdf_text_unreadable".to_string());
+    }
 
     // Sort runs deterministically by (y0, x0, original_order) and assign 1-based sequential IDs.
     let mut raw_runs = interp.runs;
@@ -232,7 +217,7 @@ pub fn extract_pdf_page(
     frame_boxes.dedup();
 
     let has_text = !runs.is_empty();
-    let has_raster = interp.saw_image_do || (!has_text && !image_xobjects.is_empty());
+    let has_raster = interp.saw_image_do || (!has_text && has_image);
     let page_kind = match (has_text, has_raster) {
         (true, false) => PageKind::Vector,
         (true, true) => PageKind::Mixed,
@@ -342,6 +327,29 @@ fn isqrt_u128(n: u128) -> u128 {
     }
 }
 
+/// atan(2^-i) in 0.000001 degrees.
+const ARC_TANGENTS: [i32; 24] = [
+    45_000_000, 26_565_051, 14_036_243, 7_125_016, 3_576_334, 1_789_911, 895_174, 447_614, 223_811, 111_906, 55_953,
+    27_976, 13_988, 6_994, 3_497, 1_749, 874, 437, 219, 109, 55, 27, 14, 7,
+];
+
+/// The angle of `(x, y)` above the x axis in 0.001 degrees, both above 0, to about that much. The
+/// vector is turned onto the axis by the angles of [`ARC_TANGENTS`] (CORDIC).
+fn quadrant_angle(x: u128, y: u128) -> i32 {
+    // As large as possible below 2^60, so that the shifts keep enough digits.
+    let used = 128 - x.max(y).leading_zeros();
+    let sized = |v: u128| i128::try_from(if used > 60 { v >> (used - 60) } else { v << (60 - used) }).unwrap_or(0);
+    let (mut x, mut y, mut angle) = (sized(x), sized(y), 0i32);
+    for (i, turn) in ARC_TANGENTS.iter().enumerate() {
+        if y > 0 {
+            (x, y, angle) = (x + (y >> i), y - (x >> i), angle + turn);
+        } else {
+            (x, y, angle) = (x - (y >> i), y + (x >> i), angle - turn);
+        }
+    }
+    (angle + 500) / 1000
+}
+
 /// Pure-integer counter-clockwise angle in millidegrees (`0..360_000`) from vector `(dx, dy)` in
 /// PDF user space (Y-up), adjusted for page `/Rotate`.
 fn angle_mdeg_from_vec(dx: Fix, dy: Fix, page_rotation: u16) -> i32 {
@@ -361,21 +369,7 @@ fn angle_mdeg_from_vec(dx: Fix, dy: Fix, page_rotation: u16) -> i32 {
             270_000
         }
     } else {
-        // First-octant integer atan approximation: atan(t) ≈ (45° * t) + 15.65° * t * (1 - t)
-        // Accurate to ~0.2° across all angles and exact at 0°/45°/90°, zero floats.
-        let ax = dx.0.unsigned_abs();
-        let ay = dy.0.unsigned_abs();
-        let oct = if ay <= ax {
-            let t = (ay.saturating_mul(1_000_000)) / ax; // 0..=1_000_000
-            let lin = (45_000u128 * t) / 1_000_000;
-            let corr = (15_650u128 * t / 1_000_000) * (1_000_000 - t) / 1_000_000;
-            (lin + corr) as i32
-        } else {
-            let t = (ax.saturating_mul(1_000_000)) / ay;
-            let lin = (45_000u128 * t) / 1_000_000;
-            let corr = (15_650u128 * t / 1_000_000) * (1_000_000 - t) / 1_000_000;
-            90_000 - ((lin + corr) as i32)
-        };
+        let oct = quadrant_angle(dx.0.unsigned_abs(), dy.0.unsigned_abs());
         match (dx.0 >= 0, dy.0 >= 0) {
             (true, true) => oct,
             (false, true) => 180_000 - oct,
@@ -385,113 +379,6 @@ fn angle_mdeg_from_vec(dx: Fix, dy: Fix, page_rotation: u16) -> i32 {
     };
     let rot_adj = i32::from(page_rotation) * 1000;
     (raw - rot_adj).rem_euclid(360_000)
-}
-
-// ------------------------------------------------------------------ ToUnicode CMap
-
-#[derive(Debug, Clone, Default)]
-struct FontCMap {
-    map: BTreeMap<u32, String>,
-}
-
-impl FontCMap {
-    fn parse(bytes: &[u8]) -> Self {
-        let mut map = BTreeMap::new();
-        let text = String::from_utf8_lossy(bytes);
-        let tokens: Vec<&str> = text.split_whitespace().collect();
-        let mut i = 0usize;
-        while i < tokens.len() {
-            if tokens[i] == "beginbfchar" {
-                i += 1;
-                while i + 1 < tokens.len() && tokens[i] != "endbfchar" {
-                    if let (Some(src), Some(dst)) = (parse_hex_u32(tokens[i]), parse_hex_utf16(tokens[i + 1])) {
-                        map.insert(src, dst);
-                    }
-                    i += 2;
-                }
-            } else if tokens[i] == "beginbfrange" {
-                i += 1;
-                while i + 2 < tokens.len() && tokens[i] != "endbfrange" {
-                    if let (Some(lo), Some(hi)) = (parse_hex_u32(tokens[i]), parse_hex_u32(tokens[i + 1])) {
-                        let span = hi.saturating_sub(lo).min(4096);
-                        if let Some(dst_start) = parse_hex_u32(tokens[i + 2]) {
-                            for off in 0..=span {
-                                if let Some(ch) = char::from_u32(dst_start.saturating_add(off)) {
-                                    map.insert(lo + off, ch.to_string());
-                                }
-                            }
-                        }
-                    }
-                    i += 3;
-                }
-            } else {
-                i += 1;
-            }
-        }
-        FontCMap { map }
-    }
-
-    fn decode(&self, raw: &[u8]) -> String {
-        let mut out = String::with_capacity(raw.len());
-        for &b in raw {
-            if let Some(s) = self.map.get(&u32::from(b)) {
-                out.push_str(s);
-            } else {
-                out.push(win_ansi_char(b));
-            }
-        }
-        out
-    }
-}
-
-fn parse_hex_u32(tok: &str) -> Option<u32> {
-    let inner = tok.strip_prefix('<')?.strip_suffix('>')?;
-    u32::from_str_radix(inner, 16).ok()
-}
-
-fn parse_hex_utf16(tok: &str) -> Option<String> {
-    let inner = tok.strip_prefix('<')?.strip_suffix('>')?;
-    if inner.is_empty() || inner.len() % 2 != 0 {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(inner.len() / 2);
-    for chunk in inner.as_bytes().chunks_exact(2) {
-        let hi = hex_nibble(chunk[0])?;
-        let lo = hex_nibble(chunk[1])?;
-        bytes.push((hi << 4) | lo);
-    }
-    if bytes.len() % 2 == 0 {
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-        Some(String::from_utf16_lossy(&units))
-    } else {
-        Some(bytes.into_iter().map(char::from).collect())
-    }
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn win_ansi_char(b: u8) -> char {
-    match b {
-        0x20..=0x7E | 0xA0..=0xFF => char::from(b),
-        0x80 => '\u{20AC}',
-        0x85 => '\u{2026}',
-        0x91 => '\u{2018}',
-        0x92 => '\u{2019}',
-        0x93 => '\u{201C}',
-        0x94 => '\u{201D}',
-        0x95 => '\u{2022}',
-        0x96 => '\u{2013}',
-        0x97 => '\u{2014}',
-        0x99 => '\u{2122}',
-        _ => ' ',
-    }
 }
 
 // ------------------------------------------------------------------ content stream interpreter
@@ -508,7 +395,7 @@ struct RawRun {
 #[derive(Debug, Clone)]
 struct GState {
     ctm: Mat,
-    font: String,
+    font: Rc<PdfFont>,
     font_size: Fix,
     leading: Fix,
     char_space: Fix,
@@ -518,11 +405,11 @@ struct GState {
     render_mode: i64,
 }
 
-impl Default for GState {
-    fn default() -> Self {
+impl GState {
+    fn new(font: Rc<PdfFont>) -> Self {
         GState {
             ctm: Mat::ID,
-            font: String::new(),
+            font,
             font_size: Fix::from_int(12),
             leading: Fix::ZERO,
             char_space: Fix::ZERO,
@@ -543,11 +430,74 @@ enum CsTok {
     Op(String),
 }
 
+/// The fonts and XObjects that the names in a content stream stand for.
+#[derive(Debug, Default)]
+struct Resources {
+    fonts: PdfDict,
+    xobjects: PdfDict,
+    /// The fonts that were used, by name.
+    used_fonts: RefCell<BTreeMap<String, Rc<PdfFont>>>,
+}
+
+type PdfDict = BTreeMap<String, PdfVal>;
+
+impl Resources {
+    fn new(doc: &PdfDoc<'_>, dict: Option<&PdfDict>) -> Result<Rc<Resources>, AutoTextError> {
+        let part = |key: &str| -> Result<PdfDict, AutoTextError> {
+            match dict.and_then(|d| d.get(key)) {
+                Some(v) => Ok(doc.resolve_val(v, 0)?.as_dict().cloned().unwrap_or_default()),
+                None => Ok(PdfDict::new()),
+            }
+        };
+        Ok(Rc::new(Resources { fonts: part("Font")?, xobjects: part("XObject")?, used_fonts: RefCell::default() }))
+    }
+
+    fn has_image(&self, doc: &PdfDoc<'_>) -> Result<bool, AutoTextError> {
+        for v in self.xobjects.values() {
+            if doc.member(&doc.resolve_val(v, 0)?, "Subtype")?.as_name() == Some("Image") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// What `Do` draws.
+#[derive(Debug, Clone)]
+enum XObject {
+    Image,
+    Form(Rc<Form>),
+    Other,
+}
+
+#[derive(Debug)]
+struct Form {
+    matrix: Mat,
+    /// Its own resources; a form without them uses those of the page.
+    resources: Option<Rc<Resources>>,
+    content: Vec<u8>,
+}
+
+/// A text that is being put together from the strings of one operator. `start` and `end` are on the
+/// baseline, in text space.
+struct Piece {
+    text: String,
+    start: Fix,
+    end: Fix,
+}
+
 struct StreamInterpreter<'a> {
+    doc: &'a PdfDoc<'a>,
     mapper: &'a SheetMapper,
-    cmaps: &'a BTreeMap<String, FontCMap>,
-    image_xobjects: &'a BTreeSet<String>,
     include_frame_boxes: bool,
+    glyph_table: GlyphTable,
+    plain_font: Rc<PdfFont>,
+    /// What was read already, by object number.
+    fonts: BTreeMap<u32, Rc<PdfFont>>,
+    xobjects: BTreeMap<u32, XObject>,
+    resources: Rc<Resources>,
+    form_depth: usize,
+    content_bytes: usize,
     gstack: Vec<GState>,
     gs: GState,
     in_text: bool,
@@ -561,23 +511,32 @@ struct StreamInterpreter<'a> {
     frame_boxes: Vec<SheetRect>,
     segments: Vec<SheetSegment>,
     saw_image_do: bool,
+    saw_unknown_char: bool,
     op_count: usize,
 }
 
 impl<'a> StreamInterpreter<'a> {
     fn new(
+        doc: &'a PdfDoc<'a>,
         mapper: &'a SheetMapper,
-        cmaps: &'a BTreeMap<String, FontCMap>,
-        image_xobjects: &'a BTreeSet<String>,
+        resources: Rc<Resources>,
         include_frame_boxes: bool,
-    ) -> Self {
-        StreamInterpreter {
+    ) -> Result<Self, AutoTextError> {
+        let glyph_table = GlyphTable::new();
+        let plain_font = Rc::new(PdfFont::read(doc, &PdfVal::Null, &glyph_table)?);
+        Ok(StreamInterpreter {
+            doc,
             mapper,
-            cmaps,
-            image_xobjects,
             include_frame_boxes,
+            gs: GState::new(Rc::clone(&plain_font)),
+            glyph_table,
+            plain_font,
+            fonts: BTreeMap::new(),
+            xobjects: BTreeMap::new(),
+            resources,
+            form_depth: 0,
+            content_bytes: 0,
             gstack: Vec::new(),
-            gs: GState::default(),
             in_text: false,
             tm: Mat::ID,
             tlm: Mat::ID,
@@ -589,13 +548,98 @@ impl<'a> StreamInterpreter<'a> {
             frame_boxes: Vec::new(),
             segments: Vec::new(),
             saw_image_do: false,
+            saw_unknown_char: false,
             op_count: 0,
+        })
+    }
+
+    /// The font of a name; text in a font that the page does not have is read as plain Latin text.
+    fn font(&mut self, name: &str) -> Result<Rc<PdfFont>, AutoTextError> {
+        let resources = Rc::clone(&self.resources);
+        let Some(entry) = resources.fonts.get(name) else { return Ok(Rc::clone(&self.plain_font)) };
+        let known = resources.used_fonts.borrow().get(name).cloned();
+        if let Some(font) = known.or_else(|| self.fonts.get(&entry.as_ref()?).cloned()) {
+            return Ok(font);
         }
+        let dict = self.doc.resolve_val(entry, 0)?;
+        let font = Rc::new(PdfFont::read(self.doc, &dict, &self.glyph_table)?);
+        if let Some(num) = entry.as_ref() {
+            self.fonts.insert(num, Rc::clone(&font));
+        }
+        resources.used_fonts.borrow_mut().insert(name.to_string(), Rc::clone(&font));
+        Ok(font)
+    }
+
+    fn xobject(&mut self, name: &str) -> Result<XObject, AutoTextError> {
+        let Some(num) = self.resources.xobjects.get(name).and_then(PdfVal::as_ref) else { return Ok(XObject::Other) };
+        if let Some(known) = self.xobjects.get(&num) {
+            return Ok(known.clone());
+        }
+        let dict = self.doc.resolve_val(&PdfVal::Ref(num, 0), 0)?;
+        let found = match self.doc.member(&dict, "Subtype")?.as_name() {
+            Some("Image") => XObject::Image,
+            Some("Form") => {
+                let matrix = self.doc.member(&dict, "Matrix")?;
+                let matrix: Vec<Fix> = matrix.as_arr().unwrap_or_default().iter().filter_map(PdfVal::as_fix).collect();
+                let resources = match self.doc.member(&dict, "Resources")? {
+                    PdfVal::Dict(d) => Some(Resources::new(self.doc, Some(&d))?),
+                    _ => None,
+                };
+                XObject::Form(Rc::new(Form {
+                    matrix: <[Fix; 6]>::try_from(matrix).map_or(Mat::ID, Mat),
+                    resources,
+                    content: self.doc.decode_stream(num, 0)?,
+                }))
+            }
+            _ => XObject::Other,
+        };
+        self.xobjects.insert(num, found.clone());
+        Ok(found)
+    }
+
+    fn draw_form(&mut self, form: &Form) -> Result<(), AutoTextError> {
+        if self.form_depth >= MAX_FORM_DEPTH {
+            return Err(AutoTextError::LimitExceeded {
+                limit: "form_depth",
+                detail: format!("form XObjects nested deeper than {MAX_FORM_DEPTH}"),
+            });
+        }
+        // A form cannot change the state of what draws it.
+        let state = self.gs.clone();
+        let stack = std::mem::take(&mut self.gstack);
+        let text = (self.in_text, self.tm, self.tlm);
+        let resources = form.resources.clone().unwrap_or_else(|| Rc::clone(&self.resources));
+        let outer = std::mem::replace(&mut self.resources, resources);
+        self.form_depth += 1;
+        self.gs.ctm = form.matrix.concat(self.gs.ctm);
+        self.in_text = false;
+        self.drop_path();
+        self.run(&form.content)?;
+        self.drop_path();
+        self.form_depth -= 1;
+        self.resources = outer;
+        (self.in_text, self.tm, self.tlm) = text;
+        self.gstack = stack;
+        self.gs = state;
+        Ok(())
+    }
+
+    fn drop_path(&mut self) {
+        self.path_pts.clear();
+        self.path_cur = None;
+        self.path_start = None;
     }
 
     fn run(&mut self, stream: &[u8]) -> Result<(), AutoTextError> {
         let mut pos = 0usize;
         let mut operands: Vec<CsTok> = Vec::new();
+        self.content_bytes = self.content_bytes.saturating_add(stream.len());
+        if self.content_bytes > MAX_CONTENT_BYTES {
+            return Err(AutoTextError::LimitExceeded {
+                limit: "stream_bytes",
+                detail: "content streams of the page exceed 64 MiB".into(),
+            });
+        }
         while let Some(tok) = next_cs_tok(stream, &mut pos, 0)? {
             match tok {
                 CsTok::Op(op) => {
@@ -606,7 +650,12 @@ impl<'a> StreamInterpreter<'a> {
                             detail: format!("content stream exceeds {MAX_OPERATORS} operators"),
                         });
                     }
-                    self.exec_op(&op, &operands)?;
+                    if op == "ID" {
+                        skip_inline_image(stream, &mut pos);
+                        self.saw_image_do = true;
+                    } else {
+                        self.exec_op(&op, &operands)?;
+                    }
                     operands.clear();
                 }
                 other => {
@@ -659,7 +708,7 @@ impl<'a> StreamInterpreter<'a> {
             "Tf" => {
                 if ops.len() >= 2 {
                     if let CsTok::Name(n) = &ops[ops.len() - 2] {
-                        self.gs.font = n.clone();
+                        self.gs.font = self.font(n)?;
                     }
                     self.gs.font_size = as_fix(&ops[ops.len() - 1]);
                 }
@@ -733,16 +782,16 @@ impl<'a> StreamInterpreter<'a> {
                 self.tm = self.tlm;
             }
             "Tj" => {
-                if let Some(CsTok::Str(bytes)) = ops.last() {
-                    self.emit_text_run(bytes)?;
+                if let Some(text) = ops.last() {
+                    self.show_text(std::slice::from_ref(text))?;
                 }
             }
             "'" => {
                 let trans = Mat([Fix::ONE, Fix::ZERO, Fix::ZERO, Fix::ONE, Fix::ZERO, Fix(-self.gs.leading.0)]);
                 self.tlm = trans.concat(self.tlm);
                 self.tm = self.tlm;
-                if let Some(CsTok::Str(bytes)) = ops.last() {
-                    self.emit_text_run(bytes)?;
+                if let Some(text) = ops.last() {
+                    self.show_text(std::slice::from_ref(text))?;
                 }
             }
             "\"" => {
@@ -752,35 +801,20 @@ impl<'a> StreamInterpreter<'a> {
                     let trans = Mat([Fix::ONE, Fix::ZERO, Fix::ZERO, Fix::ONE, Fix::ZERO, Fix(-self.gs.leading.0)]);
                     self.tlm = trans.concat(self.tlm);
                     self.tm = self.tlm;
-                    if let CsTok::Str(bytes) = &ops[ops.len() - 1] {
-                        self.emit_text_run(bytes)?;
-                    }
+                    self.show_text(&ops[ops.len() - 1..])?;
                 }
             }
             "TJ" => {
                 if let Some(CsTok::Arr(items)) = ops.last() {
-                    let mut combined = Vec::new();
-                    for it in items {
-                        match it {
-                            CsTok::Str(b) => combined.extend_from_slice(b),
-                            CsTok::Fixed(adj) => {
-                                // Large negative kerning adjustment (>= 250/1000 em) separates words with space.
-                                if adj.0 <= -250 * MICRO && !combined.is_empty() && combined.last() != Some(&b' ') {
-                                    combined.push(b' ');
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    if !combined.is_empty() {
-                        self.emit_text_run(&combined)?;
-                    }
+                    self.show_text(items)?;
                 }
             }
             "Do" => {
                 if let Some(CsTok::Name(name)) = ops.last() {
-                    if self.image_xobjects.contains(name) {
-                        self.saw_image_do = true;
+                    match self.xobject(name)? {
+                        XObject::Image => self.saw_image_do = true,
+                        XObject::Form(form) => self.draw_form(&form)?,
+                        XObject::Other => {}
                     }
                 }
             }
@@ -799,6 +833,14 @@ impl<'a> StreamInterpreter<'a> {
                     if let Some(prev) = self.path_cur {
                         self.push_segment(prev, p);
                     }
+                    self.path_cur = Some(p);
+                    self.push_path_pt(p);
+                }
+            }
+            // A curve: only its ends count, and it is no straight segment.
+            "c" | "v" | "y" => {
+                if ops.len() >= 2 {
+                    let p = (as_fix(&ops[ops.len() - 2]), as_fix(&ops[ops.len() - 1]));
                     self.path_cur = Some(p);
                     self.push_path_pt(p);
                 }
@@ -844,14 +886,10 @@ impl<'a> StreamInterpreter<'a> {
                         }
                     }
                 }
-                self.path_pts.clear();
-                self.path_cur = None;
-                self.path_start = None;
+                self.drop_path();
             }
             "n" => {
-                self.path_pts.clear();
-                self.path_cur = None;
-                self.path_start = None;
+                self.drop_path();
             }
             _ => {}
         }
@@ -889,27 +927,71 @@ impl<'a> StreamInterpreter<'a> {
         Some(SheetRect::new(min_x, min_y, max_x, max_y))
     }
 
-    fn emit_text_run(&mut self, raw: &[u8]) -> Result<(), AutoTextError> {
-        if !self.in_text || self.gs.render_mode == 3 {
-            // Render mode 3 is invisible text (e.g. hidden OCR layer).
+    /// Shows the strings of one operator and moves on by their widths. Numbers between them move back
+    /// by thousandths of an em: a gap of a quarter em is a space, and one of a whole em or a step back
+    /// begins a new run (the next column of a table).
+    fn show_text(&mut self, items: &[CsTok]) -> Result<(), AutoTextError> {
+        if !self.in_text {
             return Ok(());
         }
-        let decoded = match self.cmaps.get(&self.gs.font) {
-            Some(cmap) => cmap.decode(raw),
-            None => raw.iter().map(|&b| win_ansi_char(b)).collect(),
-        };
-        let cleaned: String = decoded.chars().filter(|&c| c != '\0').collect();
-        let trimmed = cleaned.trim();
-        if trimmed.is_empty() {
+        let font = Rc::clone(&self.gs.font);
+        let h_ratio = Fix(self.gs.h_scale.0 / 100);
+        let em = self.gs.font_size.mul(h_ratio);
+        let mut x = Fix::ZERO;
+        let mut kern = Fix::ZERO;
+        let mut piece: Option<Piece> = None;
+        for item in items {
+            match item {
+                CsTok::Fixed(back) => {
+                    let gap = Fix(-back.0 / 1000);
+                    kern = kern.add(gap);
+                    x = x.add(gap.mul(em));
+                }
+                CsTok::Str(raw) => {
+                    for glyph in font.glyphs(raw) {
+                        let apart = std::mem::replace(&mut kern, Fix::ZERO);
+                        if apart.0 >= MICRO || apart.0 <= -MICRO / 2 {
+                            self.emit_piece(piece.take())?;
+                        } else if let Some(p) = piece.as_mut().filter(|_| apart.0 >= MICRO / 4) {
+                            if !p.text.ends_with(' ') {
+                                p.text.push(' ');
+                            }
+                        }
+                        let end = x.add(glyph.width.mul(em));
+                        if !glyph.text.trim().is_empty() {
+                            let p = piece.get_or_insert_with(|| Piece { text: String::new(), start: x, end });
+                            p.text.push_str(&glyph.text);
+                            p.end = end;
+                        } else if let Some(p) = &mut piece {
+                            p.text.push_str(&glyph.text);
+                        }
+                        let word = if glyph.is_space_code { self.gs.word_space } else { Fix::ZERO };
+                        x = end.add(self.gs.char_space.add(word).mul(h_ratio));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.emit_piece(piece)?;
+        self.tm = Mat([Fix::ONE, Fix::ZERO, Fix::ZERO, Fix::ONE, x, Fix::ZERO]).concat(self.tm);
+        Ok(())
+    }
+
+    fn emit_piece(&mut self, piece: Option<Piece>) -> Result<(), AutoTextError> {
+        let Some(Piece { text, start, end }) = piece else { return Ok(()) };
+        if matches!(self.gs.render_mode, 3 | 7) {
+            // Invisible text (e.g. a hidden OCR layer).
             return Ok(());
         }
+        let text = text.trim();
+        self.saw_unknown_char |= text.contains(UNKNOWN);
         if self.runs.len() >= MAX_TEXT_RUNS_PER_SHEET {
             return Err(AutoTextError::LimitExceeded {
                 limit: "text_runs",
                 detail: format!("extracted text runs exceed {MAX_TEXT_RUNS_PER_SHEET}"),
             });
         }
-        self.total_text_bytes = self.total_text_bytes.saturating_add(trimmed.len());
+        self.total_text_bytes = self.total_text_bytes.saturating_add(text.len());
         if self.total_text_bytes > MAX_TEXT_BYTES_PER_SHEET {
             return Err(AutoTextError::LimitExceeded {
                 limit: "text_bytes",
@@ -917,66 +999,44 @@ impl<'a> StreamInterpreter<'a> {
             });
         }
 
-        // Combined text rendering matrix: TRM = [Tfs*Th, 0, 0, Tfs, 0, Trise] * Tm * CTM
-        let tfs = self.gs.font_size;
-        let h_ratio = Fix(self.gs.h_scale.0 / 100);
-        let text_scale = Mat([tfs.mul(h_ratio), Fix::ZERO, Fix::ZERO, tfs, Fix::ZERO, self.gs.rise]);
-        let trm = text_scale.concat(self.tm).concat(self.gs.ctm);
+        let size = self.gs.font_size;
+        let to_page = self.tm.concat(self.gs.ctm);
+        let top = self.gs.rise.add(Fix::per_mille(800).mul(size));
+        let bottom = self.gs.rise.add(Fix::per_mille(-200).mul(size));
+        let corners = [(start, bottom), (end, bottom), (end, top), (start, top)].map(|(x, y)| {
+            let (px, py) = to_page.apply(x, y);
+            self.mapper.point_to_sheet_cmm(px, py)
+        });
+        let bbox = SheetRect::new(
+            corners.iter().fold(i64::MAX, |m, c| m.min(c.0)),
+            corners.iter().fold(i64::MAX, |m, c| m.min(c.1)),
+            corners.iter().fold(i64::MIN, |m, c| m.max(c.0)),
+            corners.iter().fold(i64::MIN, |m, c| m.max(c.1)),
+        );
 
-        let n_chars = trimmed.chars().count() as i64;
-        // Standard Helvetica-like mean advance width: 0.60 em per glyph.
-        let adv_em = Fix(i128::from(n_chars).saturating_mul(600_000));
-        let ascent_em = Fix(800_000);
-        let descent_em = Fix(-200_000);
+        // The vectors of one em up and along the text give the font height (0.01 mm) and the angle.
+        let origin = to_page.apply(Fix::ZERO, Fix::ZERO);
+        let up = to_page.apply(Fix::ZERO, size);
+        let along = to_page.apply(size.mul(Fix(self.gs.h_scale.0 / 100)), Fix::ZERO);
+        let font_h_cmm = self.mapper.length_to_cmm(fix_hypot(up.0.sub(origin.0), up.1.sub(origin.1)));
+        let angle_mdeg = angle_mdeg_from_vec(along.0.sub(origin.0), along.1.sub(origin.1), self.mapper.rotation);
 
-        let corners = [
-            trm.apply(Fix::ZERO, descent_em),
-            trm.apply(adv_em, descent_em),
-            trm.apply(adv_em, ascent_em),
-            trm.apply(Fix::ZERO, ascent_em),
-        ];
-        let mut min_x = i64::MAX;
-        let mut min_y = i64::MAX;
-        let mut max_x = i64::MIN;
-        let mut max_y = i64::MIN;
-        for (px, py) in corners {
-            let (sx, sy) = self.mapper.point_to_sheet_cmm(px, py);
-            min_x = min_x.min(sx);
-            max_x = max_x.max(sx);
-            min_y = min_y.min(sy);
-            max_y = max_y.max(sy);
-        }
-
-        // Font height in 0.01 mm from the transformed Y basis vector of TRM.
-        let origin = trm.apply(Fix::ZERO, Fix::ZERO);
-        let top = trm.apply(Fix::ZERO, Fix::ONE);
-        let font_h_pt = fix_hypot(top.0.sub(origin.0), top.1.sub(origin.1));
-        let font_h_cmm = self.mapper.length_to_cmm(font_h_pt);
-
-        // Baseline direction angle in millidegrees from the transformed X basis vector of TRM.
-        let right = trm.apply(Fix::ONE, Fix::ZERO);
-        let angle_mdeg = angle_mdeg_from_vec(right.0.sub(origin.0), right.1.sub(origin.1), self.mapper.rotation);
-
-        // Advance text matrix along baseline so consecutive Tj calls don't collapse to the same point.
-        let adv_pt = adv_em.mul(tfs).mul(h_ratio);
-        let adv_mat = Mat([Fix::ONE, Fix::ZERO, Fix::ZERO, Fix::ONE, adv_pt, Fix::ZERO]);
-        self.tm = adv_mat.concat(self.tm);
-
-        let text = Untrusted::text(trimmed).map_err(|_| AutoTextError::LimitExceeded {
+        let text = Untrusted::text(text).map_err(|_| AutoTextError::LimitExceeded {
             limit: "run_length",
             detail: "text run > 4096 bytes".into(),
         })?;
-
         let order = self.runs.len() as u32;
-        self.runs.push(RawRun {
-            order,
-            text,
-            bbox: SheetRect::new(min_x, min_y, max_x, max_y),
-            font_h_cmm,
-            angle_mdeg,
-        });
+        self.runs.push(RawRun { order, text, bbox, font_h_cmm, angle_mdeg });
         Ok(())
     }
+}
+
+/// Moves past the data of an inline image, which ends at an `EI` between white space.
+fn skip_inline_image(stream: &[u8], pos: &mut usize) {
+    let rest = &stream[(*pos).min(stream.len())..];
+    let is_end = |w: &[u8]| is_ws(w[0]) && &w[1..3] == b"EI" && w.get(3).is_none_or(|&b| is_ws(b));
+    let found = (0..rest.len().saturating_sub(2)).find(|&i| is_end(&rest[i..rest.len().min(i + 4)]));
+    *pos += found.map_or(rest.len(), |i| i + 3);
 }
 
 fn as_fix(t: &CsTok) -> Fix {
@@ -1051,7 +1111,7 @@ fn next_cs_tok(data: &[u8], pos: &mut usize, depth: usize) -> Result<Option<CsTo
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
-enum PdfVal {
+pub(super) enum PdfVal {
     Null,
     Bool(bool),
     Int(i64),
@@ -1064,19 +1124,19 @@ enum PdfVal {
 }
 
 impl PdfVal {
-    fn as_dict(&self) -> Option<&BTreeMap<String, PdfVal>> {
+    pub(super) fn as_dict(&self) -> Option<&BTreeMap<String, PdfVal>> {
         match self {
             PdfVal::Dict(d) => Some(d),
             _ => None,
         }
     }
-    fn as_arr(&self) -> Option<&[PdfVal]> {
+    pub(super) fn as_arr(&self) -> Option<&[PdfVal]> {
         match self {
             PdfVal::Arr(a) => Some(a),
             _ => None,
         }
     }
-    fn as_name(&self) -> Option<&str> {
+    pub(super) fn as_name(&self) -> Option<&str> {
         match self {
             PdfVal::Name(s) => Some(s),
             _ => None,
@@ -1088,13 +1148,13 @@ impl PdfVal {
             _ => None,
         }
     }
-    fn as_int(&self) -> Option<i64> {
+    pub(super) fn as_int(&self) -> Option<i64> {
         match self {
             PdfVal::Int(i) => Some(*i),
             _ => None,
         }
     }
-    fn as_fix(&self) -> Option<Fix> {
+    pub(super) fn as_fix(&self) -> Option<Fix> {
         match self {
             PdfVal::Int(i) => Some(Fix::from_int(*i)),
             PdfVal::Fixed(f) => Some(*f),
@@ -1109,13 +1169,54 @@ enum XrefEntry {
     Compressed { objstm: u32, index: usize },
 }
 
-struct PdfDoc<'a> {
+/// A decoded stream of objects.
+struct ObjectStream {
+    count: usize,
+    first: usize,
+    content: Vec<u8>,
+}
+
+pub(super) struct PdfDoc<'a> {
     data: &'a [u8],
     xref: BTreeMap<u32, XrefEntry>,
     trailer_root: Option<u32>,
+    /// Decoded object streams.
+    object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
+    decoded_bytes: Cell<usize>,
 }
 
 impl<'a> PdfDoc<'a> {
+    /// A member of a dictionary, with references followed; `Null` if there is none.
+    pub(super) fn member(&self, dict: &PdfVal, key: &str) -> Result<PdfVal, AutoTextError> {
+        match dict.as_dict().and_then(|d| d.get(key)) {
+            Some(v) => self.resolve_val(v, 0),
+            None => Ok(PdfVal::Null),
+        }
+    }
+
+    /// The content of a member that is a stream; `None` if it is not or is damaged.
+    pub(super) fn member_stream(&self, dict: &PdfVal, key: &str) -> Result<Option<Vec<u8>>, AutoTextError> {
+        let Some(num) = dict.as_dict().and_then(|d| d.get(key)).and_then(PdfVal::as_ref) else { return Ok(None) };
+        match self.decode_stream(num, 0) {
+            Ok(content) => Ok(Some(content)),
+            Err(AutoTextError::PdfMalformed { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn decode(&self, dict: &PdfDict, raw: &[u8]) -> Result<Vec<u8>, AutoTextError> {
+        let out = decode_stream_bytes(dict, raw)?;
+        let all = self.decoded_bytes.get().saturating_add(out.len());
+        self.decoded_bytes.set(all);
+        if all > MAX_FILE_DECODED_BYTES {
+            return Err(AutoTextError::LimitExceeded {
+                limit: "stream_bytes",
+                detail: "decoded streams of the PDF exceed 256 MiB".into(),
+            });
+        }
+        Ok(out)
+    }
+
     fn parse(data: &'a [u8]) -> Result<Self, AutoTextError> {
         if data.len() < 8 || !data[..data.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
             return Err(AutoTextError::PdfMalformed { at: 0, detail: "missing %PDF- header".into() });
@@ -1173,10 +1274,10 @@ impl<'a> PdfDoc<'a> {
             }
         }
 
-        Ok(PdfDoc { data, xref, trailer_root })
+        Ok(PdfDoc { data, xref, trailer_root, object_streams: RefCell::default(), decoded_bytes: Cell::new(0) })
     }
 
-    fn resolve_val(&self, v: &PdfVal, depth: usize) -> Result<PdfVal, AutoTextError> {
+    pub(super) fn resolve_val(&self, v: &PdfVal, depth: usize) -> Result<PdfVal, AutoTextError> {
         if depth > MAX_NESTING {
             return Err(AutoTextError::LimitExceeded {
                 limit: "nesting",
@@ -1202,23 +1303,17 @@ impl<'a> PdfDoc<'a> {
                 Ok((v, s.map(|b| b.to_vec())))
             }
             XrefEntry::Compressed { objstm, index } => {
-                let (stm_val, raw) = self.resolve_obj(objstm, depth + 1)?;
-                let dict = stm_val
-                    .as_dict()
-                    .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "ObjStm is not a dict".into() })?;
-                let raw_bytes =
-                    raw.ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "ObjStm missing stream".into() })?;
-                let decoded = decode_stream_bytes(dict, &raw_bytes)?;
-                let n = dict.get("N").and_then(PdfVal::as_int).unwrap_or(0) as usize;
-                let first = dict.get("First").and_then(PdfVal::as_int).unwrap_or(0) as usize;
+                let stream = self.object_stream(objstm, depth + 1)?;
+                let ObjectStream { count: n, first, content: decoded } = &*stream;
+                let (n, first) = (*n, *first);
                 if index >= n || first > decoded.len() {
                     return Err(AutoTextError::PdfMalformed { at: 0, detail: "ObjStm index out of range".into() });
                 }
                 let mut pos = 0usize;
                 let mut target_rel = None;
                 for i in 0..n {
-                    let _num = read_uint_tok(&decoded, &mut pos)?;
-                    let rel = read_uint_tok(&decoded, &mut pos)?;
+                    let _num = read_uint_tok(decoded, &mut pos)?;
+                    let rel = read_uint_tok(decoded, &mut pos)?;
                     if i == index {
                         target_rel = Some(rel as usize);
                         break;
@@ -1229,10 +1324,27 @@ impl<'a> PdfDoc<'a> {
                     return Err(AutoTextError::PdfMalformed { at: 0, detail: "ObjStm offset out of bounds".into() });
                 }
                 let mut p = obj_pos;
-                let val = parse_pdf_val(&decoded, &mut p, depth + 1)?;
+                let val = parse_pdf_val(decoded, &mut p, depth + 1)?;
                 Ok((val, None))
             }
         }
+    }
+
+    fn object_stream(&self, num: u32, depth: usize) -> Result<Rc<ObjectStream>, AutoTextError> {
+        if let Some(known) = self.object_streams.borrow().get(&num) {
+            return Ok(Rc::clone(known));
+        }
+        let (val, raw) = self.resolve_obj(num, depth)?;
+        let dict = val
+            .as_dict()
+            .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "ObjStm is not a dict".into() })?;
+        let raw = raw.ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "ObjStm missing stream".into() })?;
+        let size =
+            |key: &str| dict.get(key).and_then(PdfVal::as_int).and_then(|v| usize::try_from(v).ok()).unwrap_or(0);
+        let stream =
+            Rc::new(ObjectStream { count: size("N"), first: size("First"), content: self.decode(dict, &raw)? });
+        self.object_streams.borrow_mut().insert(num, Rc::clone(&stream));
+        Ok(stream)
     }
 
     fn decode_stream(&self, obj_num: u32, depth: usize) -> Result<Vec<u8>, AutoTextError> {
@@ -1242,7 +1354,20 @@ impl<'a> PdfDoc<'a> {
             .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "stream object is not a dict".into() })?;
         let raw_bytes =
             raw.ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "missing stream bytes".into() })?;
-        decode_stream_bytes(dict, &raw_bytes)
+        // The filters may be objects of their own.
+        let mut dict = dict.clone();
+        for key in ["Filter", "DecodeParms"] {
+            if let Some(v) = dict.get(key) {
+                let v = match self.resolve_val(v, depth)? {
+                    PdfVal::Arr(a) => {
+                        PdfVal::Arr(a.iter().map(|v| self.resolve_val(v, depth)).collect::<Result<_, _>>()?)
+                    }
+                    v => v,
+                };
+                dict.insert(key.to_string(), v);
+            }
+        }
+        self.decode(&dict, &raw_bytes)
     }
 }
 
@@ -1344,57 +1469,46 @@ fn extract_rect(doc: &PdfDoc<'_>, v: Option<&PdfVal>) -> Result<Option<[Fix; 4]>
     Ok(Some([a, b, c, d]))
 }
 
-fn decode_stream_bytes(dict: &BTreeMap<String, PdfVal>, raw: &[u8]) -> Result<Vec<u8>, AutoTextError> {
-    let filter_name = match dict.get("Filter") {
-        None => None,
-        Some(PdfVal::Name(n)) => Some(n.as_str()),
-        Some(PdfVal::Arr(arr)) if arr.len() == 1 => arr[0].as_name(),
-        _ => {
-            return Err(AutoTextError::PdfMalformed { at: 0, detail: "unsupported multi-filter PDF stream".into() });
-        }
+fn decode_stream_bytes(dict: &PdfDict, raw: &[u8]) -> Result<Vec<u8>, AutoTextError> {
+    let list = |key: &str| match dict.get(key) {
+        None | Some(PdfVal::Null) => Vec::new(),
+        Some(PdfVal::Arr(a)) => a.clone(),
+        Some(one) => vec![one.clone()],
     };
-    let mut data = match filter_name {
-        None => {
-            if raw.len() > MAX_DECODED_STREAM_BYTES {
-                return Err(AutoTextError::LimitExceeded {
-                    limit: "stream_bytes",
-                    detail: "raw PDF stream exceeds 16 MiB".into(),
-                });
-            }
-            raw.to_vec()
-        }
-        Some("FlateDecode") => decompress_zlib(raw, MAX_DECODED_STREAM_BYTES)?,
-        Some(other) => {
-            return Err(AutoTextError::PdfMalformed { at: 0, detail: format!("unsupported stream filter /{other}") });
-        }
-    };
-
-    // Handle PNG Up predictor for PDF 1.5 XRef streams if present.
-    if let Some(dp) = dict.get("DecodeParms").and_then(PdfVal::as_dict) {
-        let pred = dp.get("Predictor").and_then(PdfVal::as_int).unwrap_or(1);
-        if pred >= 10 {
-            let cols = dp.get("Columns").and_then(PdfVal::as_int).unwrap_or(1).max(1) as usize;
-            let stride = cols + 1;
-            if data.len() % stride == 0 {
-                let rows = data.len() / stride;
-                let mut out = vec![0u8; rows * cols];
-                for r in 0..rows {
-                    let f = data[r * stride];
-                    for c in 0..cols {
-                        let x = data[r * stride + 1 + c];
-                        let left = if c > 0 { out[r * cols + c - 1] } else { 0 };
-                        let up = if r > 0 { out[(r - 1) * cols + c] } else { 0 };
-                        out[r * cols + c] = match f {
-                            0 => x,
-                            1 => x.wrapping_add(left),
-                            2 => x.wrapping_add(up),
-                            _ => x,
+    let params = list("DecodeParms");
+    let mut data = raw.to_vec();
+    for (i, filter) in list("Filter").iter().enumerate() {
+        data = match filter.as_name() {
+            Some("FlateDecode" | "Fl") => {
+                let plain = decompress_zlib(&data, MAX_DECODED_STREAM_BYTES)?;
+                let int = |key: &str| params.get(i).and_then(PdfVal::as_dict).and_then(|d| d.get(key)?.as_int());
+                let size = |key: &str, usual| int(key).map_or(usual, |v| usize::try_from(v).unwrap_or(0));
+                match int("Predictor").unwrap_or(1) {
+                    1 => plain,
+                    10..=15 => {
+                        let p = Predictor {
+                            colors: size("Colors", 1),
+                            bits: size("BitsPerComponent", 8),
+                            columns: size("Columns", 1),
                         };
+                        undo_predictor(&plain, &p)?
+                    }
+                    other => {
+                        let detail = format!("unsupported stream predictor {other}");
+                        return Err(AutoTextError::PdfMalformed { at: 0, detail });
                     }
                 }
-                data = out;
             }
-        }
+            Some("ASCII85Decode" | "A85") => ascii85(&data)?,
+            Some("ASCIIHexDecode" | "AHx") => ascii_hex(&data),
+            other => {
+                let detail = format!("unsupported stream filter /{}", other.unwrap_or("?"));
+                return Err(AutoTextError::PdfMalformed { at: 0, detail });
+            }
+        };
+    }
+    if data.len() > MAX_DECODED_STREAM_BYTES {
+        return Err(AutoTextError::LimitExceeded { limit: "stream_bytes", detail: "PDF stream exceeds 16 MiB".into() });
     }
     Ok(data)
 }
@@ -1854,6 +1968,10 @@ fn skip_pdf_ws(data: &[u8], pos: &mut usize) {
             break;
         }
     }
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    char::from(b).to_digit(16).and_then(|d| u8::try_from(d).ok())
 }
 
 fn is_ws(b: u8) -> bool {
