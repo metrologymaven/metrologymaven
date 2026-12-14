@@ -16,6 +16,7 @@ use fid_qif_ir::{
 };
 use fid_types::Digest;
 
+use crate::counts::table_target;
 use crate::parse::{
     parse_pinned, Annotation, AttributeDecl, AttributeGroupDecl, AttributeItem, AttributeType, AttributeUse,
     ComplexContentModel, ComplexTypeDecl, Decl, DerivationKind, ElementType, Facet, FacetKind, GroupDecl,
@@ -878,6 +879,64 @@ fn collect_repeated_candidates(particles: &[IrParticle], out: &mut Vec<CountTarg
     }
 }
 
+/// The type whose declaration gives `td` the attribute: `td` itself or the farthest base type
+/// that has it. What the attribute counts is settled there and inherited.
+fn declaring_type<'a>(td: &'a TypeDef, attribute: &IrQName, types: &'a BTreeMap<String, TypeDef>) -> &'a TypeDef {
+    let mut found = td;
+    let mut at = td;
+    // Base edges have no cycle: `topo_sort_types` has refused those.
+    while let Some(base) = at.base.as_ref().and_then(|b| types.get(&b.canonical_key())) {
+        if base.attributes.iter().any(|a| a.name == *attribute) {
+            found = base;
+        }
+        at = base;
+    }
+    found
+}
+
+/// Links one count attribute: by its `count-of:` note, else by the table of exceptions, else by
+/// structure when the type is a plain list: one repeated child, and no other child that the type
+/// itself adds to what it inherits.
+fn link_count(owner: &TypeDef, am: &AttrMeta, types: &BTreeMap<String, TypeDef>) -> Result<CountTarget, String> {
+    let mut candidates = Vec::new();
+    collect_repeated_candidates(&owner.particles, &mut candidates);
+
+    if let Some(hint) = annotation_count_target(am.annotation.as_deref()) {
+        let mut matched = candidates
+            .into_iter()
+            .filter(|c| matches!(c, CountTarget::Element(q) if q.local == hint || q.canonical_key() == hint));
+        return match (matched.next(), matched.next()) {
+            (Some(only), None) => Ok(only),
+            _ => Err(format!("annotation target `{hint}` did not match a unique repeated child")),
+        };
+    }
+    if let Some(target) = table_target(owner, &am.attr.name, types) {
+        return target;
+    }
+    let mut children = Vec::new();
+    collect_direct_element_names(&owner.particles, &mut children);
+    let mut inherited = Vec::new();
+    if let Some(base) = owner.base.as_ref().and_then(|b| types.get(&b.canonical_key())) {
+        collect_direct_element_names(&base.particles, &mut inherited);
+    }
+    let mut repeated = candidates.into_iter();
+    match (repeated.next(), repeated.next()) {
+        (None, _) => Err("no repeated child particle in complex type".to_string()),
+        (Some(_), Some(_)) => Err(format!("ambiguous: {} repeated child particles", repeated.count() + 2)),
+        (Some(only), None) => {
+            let covered = match &only {
+                CountTarget::Choice(m) | CountTarget::Sequence(m) => m.len(),
+                _ => 1,
+            };
+            if covered + inherited.len() == children.len() {
+                Ok(only)
+            } else {
+                Err("one repeated child among others: whether the count covers the others is not stated".to_string())
+            }
+        }
+    }
+}
+
 fn derive_count_rules(
     types: &BTreeMap<String, TypeDef>,
     attr_metas: &BTreeMap<String, Vec<AttrMeta>>,
@@ -890,58 +949,23 @@ fn derive_count_rules(
             continue;
         }
         let Some(metas) = attr_metas.get(key) else { continue };
-        let mut candidates = Vec::new();
-        collect_repeated_candidates(&td.particles, &mut candidates);
-
         for am in metas {
-            let explicit = annotation_count_target(am.annotation.as_deref());
-            let by_name = is_count_attr_name(&am.attr.name);
-            if explicit.is_none() && !by_name {
+            if annotation_count_target(am.annotation.as_deref()).is_none() && !is_count_attr_name(&am.attr.name) {
                 continue;
             }
-
-            if let Some(target_hint) = explicit {
-                let matched: Vec<&CountTarget> = candidates
-                    .iter()
-                    .filter(|c| match c {
-                        CountTarget::Element(q) => q.local == target_hint || q.canonical_key() == target_hint,
-                        _ => false,
-                    })
-                    .collect();
-                if matched.len() == 1 {
-                    rules.push(CountRule {
-                        owner_type: td.name.clone(),
-                        attribute: am.attr.name.clone(),
-                        target: matched[0].clone(),
-                        source: am.source.clone(),
-                    });
-                } else {
-                    unlinked.push(UnlinkedCountAttr {
-                        owner_type: td.name.clone(),
-                        attribute: am.attr.name.clone(),
-                        source: am.source.clone(),
-                        reason: format!("annotation target `{target_hint}` did not match a unique repeated child"),
-                    });
-                }
-            } else if candidates.len() == 1 {
-                rules.push(CountRule {
+            match link_count(declaring_type(td, &am.attr.name, types), am, types) {
+                Ok(target) => rules.push(CountRule {
                     owner_type: td.name.clone(),
                     attribute: am.attr.name.clone(),
-                    target: candidates[0].clone(),
+                    target,
                     source: am.source.clone(),
-                });
-            } else {
-                let reason = if candidates.is_empty() {
-                    "no repeated child particle in complex type".to_string()
-                } else {
-                    format!("ambiguous: {} repeated child particles", candidates.len())
-                };
-                unlinked.push(UnlinkedCountAttr {
+                }),
+                Err(reason) => unlinked.push(UnlinkedCountAttr {
                     owner_type: td.name.clone(),
                     attribute: am.attr.name.clone(),
                     source: am.source.clone(),
                     reason,
-                });
+                }),
             }
         }
     }

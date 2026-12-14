@@ -229,7 +229,6 @@ fn wildcards_and_external_types_reach_the_ir_and_survive_json() {
 }
 
 #[test]
-#[ignore = "AC-6 deferred: 17 of the set's count attributes do not count one repeated child (see FLAT open questions)"]
 fn ac6_real_qif3_set_flattens_deterministically() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("xsd/qif3");
     let pinned = PinnedSet::verify(&dir).expect("real QIF 3.0 pinned set must verify");
