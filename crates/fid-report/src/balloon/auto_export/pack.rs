@@ -134,6 +134,7 @@ fn standard(s: &StdRef) -> String {
 /// Makes both parts. Nothing is written, and nothing is made if one of them cannot be made whole.
 pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackError> {
     let revision = from.drawings.get_revision(options.drawing_rev).ok_or(PackError::NotFound("drawing_rev"))?;
+    // By number.
     let balloons = from.register.list(revision.id);
     if balloons.is_empty() {
         return Err(PackError::NoBalloons);
@@ -163,7 +164,6 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
             result,
         });
     }
-    rows.sort_by_key(|r| r.number);
 
     let outcomes = from.results.iter().map(|(id, r)| (id.clone(), r.outcome.outcome())).collect();
     let sources =

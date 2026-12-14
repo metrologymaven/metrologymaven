@@ -93,6 +93,9 @@ struct Project {
     catalog: fid_report::fmt::Catalog,
     rev: DrawingRevId,
     sheet: SheetId,
+    second: Option<SheetId>,
+    /// Balloons placed so far, so that no two get the same ID.
+    placed: u64,
     dir: PathBuf,
     roots: RootSet,
     local: BTreeSet<RootId>,
@@ -101,14 +104,24 @@ struct Project {
 impl Project {
     /// `test` names the folder of the export root.
     fn new(test: &str, drawing: &str) -> Project {
+        Project::of(test, "auto", drawing, &[])
+    }
+
+    /// With the drawing `drawing` of an import root; `own` is one with the file `own.pdf`, which has the
+    /// content `own`.
+    fn of(test: &str, import: &str, drawing: &str, own: &[u8]) -> Project {
         let dir = std::env::temp_dir().join(format!("fid-balloon-pack-{}-{test}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("root")).unwrap();
+        fs::create_dir_all(dir.join("own")).unwrap();
+        fs::write(dir.join("own/own.pdf"), own).unwrap();
         let mut roots = RootSet::new();
         let id = RootId::new("exports").unwrap();
         roots.insert(id.clone(), RootAccess::Export, dir.join("root"));
         roots.insert(RootId::new("shared").unwrap(), RootAccess::Export, dir.join("root"));
         roots.insert(RootId::new("auto").unwrap(), RootAccess::Import, fixtures().join("rpt/balloon/auto"));
+        roots.insert(RootId::new("sheets").unwrap(), RootAccess::Import, fixtures().join("io/reg/plugin/draw"));
+        roots.insert(RootId::new("own").unwrap(), RootAccess::Import, dir.join("own"));
 
         let (mut drawings, mut blobs) = (DrawingStore::new(), MemoryDrawingBlobs::default());
         let mut ids = DeterministicV7Gen::new(1_765_600_000_000);
@@ -119,7 +132,7 @@ impl Project {
             &mut env,
             &AddDrawingParams {
                 part_rev: RevisionId::new(Uuid::from_bytes(part)).unwrap(),
-                file: format!("root://auto/{drawing}"),
+                file: format!("root://{import}/{drawing}"),
                 drawing_number: "BRK-01".into(),
                 revision_label: "A".into(),
                 title: None,
@@ -135,6 +148,8 @@ impl Project {
         Project {
             rev: added.drawing_rev.id,
             sheet: added.sheets[0].id,
+            second: added.sheets.get(1).map(|s| s.id),
+            placed: 0,
             drawings,
             blobs,
             register: BalloonRegister::new(),
@@ -156,9 +171,14 @@ impl Project {
     }
 
     fn add(&mut self, balloons: &[CValue]) {
+        self.add_as(Principal::Human, self.sheet, balloons);
+    }
+
+    fn add_as(&mut self, who: Principal, sheet: SheetId, balloons: &[CValue]) {
         let plans: BTreeSet<PlanId> = [PlanId::parse("plan-1").unwrap()].into();
-        let mut rng = CounterRng::new(809, 1_765_600_000_000);
-        let mut balloon_ids = DeterministicV7Gen::new(1_765_700_000_000);
+        let mut rng = CounterRng::new(809 + self.placed, 1_765_600_000_000 + self.placed);
+        let mut balloon_ids = DeterministicV7Gen::new(1_765_700_000_000 + self.placed * 1000);
+        self.placed += 1;
         for b in balloons {
             let taken: Vec<Uuid> = Vec::new();
             let mut ids = QpidAssigner::new(Uuid::NIL, &mut rng, &taken);
@@ -175,10 +195,10 @@ impl Project {
                 ("label", get(b, "label").clone()),
                 ("number", get(b, "number").clone()),
                 ("plan", text("plan-1")),
-                ("sheet", text(&self.sheet.to_string())),
+                ("sheet", text(&sheet.to_string())),
                 ("zone", get(b, "zone").clone()),
             ]);
-            execute(&mut self.gdt, &mut self.register, &mut env, Principal::Human, &params, false)
+            execute(&mut self.gdt, &mut self.register, &mut env, who, &params, false)
                 .unwrap_or_else(|e| panic!("balloon {}: {e}", st(get(b, "number"))));
         }
     }
@@ -508,6 +528,120 @@ fn what_cannot_be_exported() {
         let CValue::Obj(m) = &mut params else { unreachable!() };
         m.insert(key.into(), value);
         assert_eq!(PackRequest::from_value(&params).unwrap_err().code(), "report.bad_params", "{key}");
+    }
+}
+
+/// Two pages, the second wider than the first.
+fn two_pages() -> Vec<u8> {
+    let page = |w: u32| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} 400] /Contents 5 0 R >>");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string(),
+        page(500),
+        page(700),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    let mut table = String::from("xref\n0 6\n0000000000 65535 f \n");
+    for (n, body) in (1..).zip(&objects) {
+        table += &format!("{:010} 00000 n \n", out.len());
+        out += &format!("{n} 0 obj\n{body}\nendobj\n");
+    }
+    let at = out.len();
+    (out + &table + &format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n")).into_bytes()
+}
+
+/// The bracket's balloon 1 with another number and place.
+fn balloon_at(number: u32, x: u32, y: u32) -> CValue {
+    let pack = read("rpt/balloon/auto/export/pack.json");
+    let mut b = list(get(&pack, "balloons"))[0].clone();
+    let CValue::Obj(m) = &mut b else { unreachable!() };
+    let at = object([("x", text(&x.to_string())), ("y", text(&y.to_string()))]);
+    m.extend([("number".into(), text(&number.to_string())), ("anchor".into(), at.clone()), ("label".into(), at)]);
+    b
+}
+
+#[test]
+fn each_balloon_is_on_the_page_of_its_sheet() {
+    let mut p = Project::of("pages", "own", "own.pdf", &two_pages());
+    let (first, second) = (p.sheet, p.second.unwrap());
+    // By number, whatever the sheet; 4 and 6 go over an edge.
+    p.add_as(Principal::Human, second, &[balloon_at(2, 20_000, 3000), balloon_at(4, 100, 3000)]);
+    p.add_as(
+        Principal::Human,
+        first,
+        &[balloon_at(6, 5000, 100), balloon_at(1, 5000, 3000), balloon_at(5, 9000, 3000)],
+    );
+    let result = p.run(&[]).unwrap();
+    assert_eq!((result.balloon_count, result.over_edge), (5, vec![4, 6]));
+    let files = p.files();
+    let rows = records(std::str::from_utf8(&files[1].1).unwrap());
+    let cells: Vec<[&str; 2]> = rows[1..].iter().map(|r| [&*r[0], &*r[1]]).collect();
+    assert_eq!(cells, [["1", "1"], ["2", "2"], ["4", "2"], ["5", "1"], ["6", "1"]]);
+    let on = |page: u32| {
+        let runs = extract_pdf_page(first, &files[0].1, page, true).unwrap().map.runs;
+        let mut texts: Vec<String> = runs.iter().map(|r| r.text.untrusted_value().as_str().to_string()).collect();
+        texts.sort();
+        texts
+    };
+    assert_eq!((on(0), on(1)), (vec!["1".into(), "5".into(), "6".into()], vec!["2".to_string(), "4".into()]));
+}
+
+#[test]
+fn an_image_cannot_be_drawn_on() {
+    let mut p = Project::of("image", "sheets", "scan_300dpi.png", &[]);
+    p.add(&[balloon_at(1, 300, 300)]);
+    let e = p.run(&[]).unwrap_err();
+    assert_eq!((e.code(), &e), ("report.drawing_not_pdf", &BalloonPackError::Pack(PackError::NotPdf)));
+    assert_eq!(p.files(), []);
+}
+
+/// A characteristic that an agent proposes is on the agent's branch only.
+#[test]
+fn the_pack_is_of_one_branch() {
+    let mut p = Project::new("branch", "vector_bracket.pdf");
+    p.add_as(Principal::Agent, p.sheet, &[balloon_at(1, 5000, 5000)]);
+    assert_eq!(p.run(&[]).unwrap_err().to_string(), "report.not_found{characteristic}");
+    let from = PackSources { branch: Branch::Agent, ..p.from() };
+    let made = check(&p.request(&[]), from, &p.sink(), Principal::Agent).unwrap();
+    assert_eq!(made.row_count, 1);
+}
+
+/// What the bracket does not have: the cells by hand.
+#[test]
+fn signs_and_remarks_of_a_frame() {
+    let datum = |label: &str, rank: &str, more: &str| {
+        format!(
+            r#"{{"datum":{{"datum":{{"component":"ACTUAL","label":"{label}","material":"NONE"{more}}}}},"precedence":{{"known":"{rank}"}}}}"#
+        )
+    };
+    let frame = |segment: &str, datums: &str| {
+        format!(
+            r#"{{"definition":{{}},"fcf":{{"segments":[{{"datums":[{datums}],"tolerance":{{"text":"0.1","unit":"mm"}},{segment}}}],"symbol":"Position"}},"id":"c-1","kind":{{"qif":"Position"}},"simultaneous_groups":["sim-7"]}}"#
+        )
+    };
+    let round = r#""zone_shape":{"diametrical":{}}"#;
+    for (json, tolerance, more) in [
+        (frame(&format!(r#""material":"LEAST",{round}"#), &datum("A", "PRIMARY", "")), "dia 0.1 (L) | A", vec![]),
+        (
+            frame(r#""material":"NONE","zone_shape":{"spherical":{}}"#, &datum("A", "PRIMARY", "")),
+            "spherical dia 0.1 | A",
+            vec![],
+        ),
+        // Not the datum of the part itself, and not in the usual order: said in words.
+        (
+            frame(&format!(r#""material":"NONE",{round}"#), &datum("A", "SECONDARY", "").replace("ACTUAL", "NOMINAL")),
+            "dia 0.1 | A",
+            vec!["component: NOMINAL", "precedence.known: SECONDARY"],
+        ),
+    ] {
+        let value = parse(json.as_bytes()).unwrap();
+        let asked = Requirement::of(&Characteristic::from_value(&value).unwrap_or_else(|e| panic!("{json}: {e:?}")));
+        assert_eq!(asked.tolerance.as_deref(), Some(tolerance), "{json}");
+        for part in more.iter().chain(&["simultaneous_groups.1: sim-7"]) {
+            assert!(asked.more.iter().any(|m| m.ends_with(part)), "{part} is not in {:?}", asked.more);
+        }
+        assert_eq!(asked.more.len(), more.len() + 1, "{:?}", asked.more);
     }
 }
 
