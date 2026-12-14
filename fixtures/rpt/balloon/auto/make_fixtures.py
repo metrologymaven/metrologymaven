@@ -6,6 +6,7 @@ Generates:
 - vector_bracket.truth.json (AC-1: ground-truth integer 0.01 mm SheetRect bounds for all 15 callouts)
 - scanned_only.pdf          (AC-2: A4 PDF containing a raster Image XObject and zero vector text runs)
 - two_sheets.pdf            (RPT.BALLOON.AUTO.PROPOSE: two sheets, and a text beyond the edge)
+- empty_sheet.pdf           (RPT.BALLOON.AUTO.PROPOSE: a sheet without anything on it)
 - cut_off.pdf               (RPT.BALLOON.AUTO.PROPOSE: a frame whose last datum is beyond the edge of the sheet)
 - split_callouts.pdf        (RPT.BALLOON.AUTO.PROPOSE: a frame and a dimension in which each part is a text of its own)
 - drawn_frames.pdf          (RPT.BALLOON.AUTO.PARSE: one frame on each sheet, drawn in many ways, whole or not)
@@ -18,6 +19,7 @@ Usage:
 """
 
 import json
+import math
 import pathlib
 import sys
 import zlib
@@ -254,7 +256,7 @@ def make_two_sheets() -> bytes:
 
 def make_cut_off() -> bytes:
     """A frame without a box at the right edge, with its last datum beyond it, and a dimension far from it."""
-    texts = [(190.0, 50.0, "\u2316"), (193.0, 50.0, "\u00d80.5"), (201.5, 50.0, "A"), (205.0, 50.0, "B"), (209.5, 50.0, "C")]
+    texts = [(190.0, 50.0, "\u2316|\u00d80.5|A|B"), (209.5, 50.0, "|C")]
     return make_sheets([(texts + [(40.0, 100.0, "12.0 \u00b10.1")], [])])
 
 
@@ -326,6 +328,14 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
         a, b = 0.25 * f, 0.3 * f
         return path([(cx - a, cy + b), (cx - a, cy - b), (cx, cy), (cx + a, cy - b), (cx + a, cy + b)], "S")
 
+    def fine(*corners):
+        """A line in pieces of at most a fifth of a millimetre, as CAD programs write curves and letters."""
+        out = [corners[0]]
+        for (x0, y0), (x1, y1) in zip(corners, corners[1:]):
+            n = max(1, math.ceil(math.hypot(x1 - x0, y1 - y0) / 0.2))
+            out += [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(1, n + 1)]
+        return path(out, "S")
+
     def lines_of(style, walls, top, bottom):
         pairs = list(zip(walls, walls[1:]))
         if style == "cells":
@@ -373,10 +383,29 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
             add("whole", placed(whole), [], True)
             for i, name in ((2, "A"), (3, "B"), (4, "C")):
                 add(f"no {name}", placed(without(i)), [], False)
-            add("only A", placed(["\u2316", "\u00d80.5", "A", "", ""]), [], False)
+            if style == "cells":
+                add("only A", placed(["\u2316", "\u00d80.5", "A", "", ""]), [], False)
+                # A modifier so close to the wall that it could be taken for a part of it.
+                r = 0.4 * f
+                at = walls[2] - r - 0.1 * f
+                ring = [(at + r * math.cos(math.tau * i / 48), middle + r * math.sin(math.tau * i / 48)) for i in range(49)]
+                m = [(-0.2, 0.2), (-0.2, -0.2), (0.0, 0.1), (0.2, -0.2), (0.2, 0.2)]
+                round_m = fine(*ring) + " " + fine(*((at + x * f, middle + y * f) for x, y in m))
+                shifted = [(walls[1] + 0.05 * f if i == 1 else x, b, t, h) for i, (x, b, t, h) in enumerate(placed(whole))]
+                add("drawn M close to the wall", shifted, [round_m], False)
             # One text over all compartments; spaces stand for the missing letter.
             run = [(walls[0] + 0.2 * f, base, "\u2316 \u00d80.5  A      C", f)]
             add("no B in one text", run, [], False)
+            # A sign that is drawn into the space between two words of one text.
+            if style in ("cells", "single lines"):
+                at = walls[0] + 3.56 * f
+                run = [(walls[0] + 0.2 * f, base, "\u2316 \u00d80.5     A  B  C", f)]
+                add("one text", run, [], True)
+                add("drawn M in one text", run, [circle(at, middle, 0.5 * f), letter_m(at, middle, 0.9 * f)], False)
+                sign = walls[0] + 2.4 * f
+                run = [(walls[0] + 0.2 * f, base, "\u2316        0.5     A  B  C", f)]
+                drawn = [circle(sign, middle, 0.3 * f), path([(sign - 0.3 * f, middle + 0.4 * f), (sign + 0.3 * f, middle - 0.4 * f)], "S")]
+                add("drawn diameter sign in one text", run, drawn, False)
             # Signs that are drawn: a modifier after the tolerance, after a datum, and the diameter sign.
             r = 0.55 * f
             at = walls[2] - 1.2 * r
@@ -398,6 +427,16 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
             over = [letter_m(x + 0.3 * f, b - 0.35 * f, f) for x, b, _, _ in placed(whole)]
             add("with drawn letters", placed(whole), over, True)
             add("with edges", placed(whole), [b[:-1] + "W n" for b in behind], True)
+        # No line closes the last compartment, and its letter is missing.
+        open_end = [path([(walls[0], v), (walls[-1], v)], "S") for v in (top, bottom)]
+        open_end += [path([(x, top), (x, bottom)], "S") for x in walls[:-1]]
+        sheets.append((placed(without(4)), [], open_end))
+        expected.append({"clear": False, "name": f"no C, open, {size}"})
+        # A view with many lines at the height of the frame, but far from it.
+        if size == "large":
+            view = [circle(150.0 + i % 50, top + 1.2 * (i // 50), 0.5) for i in range(300)]
+            sheets.append((placed(whole), [], lines_of("cells", walls, top, bottom) + view))
+            expected.append({"clear": True, "name": "a view beside it"})
         # Between two lines, with nothing that shows where a compartment begins.
         line = [(walls[0] + 0.2 * f, base, "\u2316 \u00d80.5 A B C", f)]
         sheets.append((line, [], [path([(walls[0], v), (walls[-1], v)], "S") for v in (top, bottom)]))
@@ -409,6 +448,36 @@ def make_drawn_frames() -> tuple[bytes, bytes]:
         for name, texts, clear in (("whole", whole, True), ("no B", without(3), False), ("no C", without(4), False)):
             sheets.append((placed(texts) + low, [], outer))
             expected.append({"clear": clear, "name": f"two rows, {name}, {size}"})
+    # A font is higher than its letters, so the box of a single letter can be narrower than the font is high.
+    f, top, bottom, base = 4.9, 40.0, 47.0, 45.2
+    walls = [40.0, 47.0, 57.0, 61.6]
+    whole_row = [(41.5, base, "\u2316", f), (48.5, base, "0.5", f), (57.7, base, "A", f)]
+    letter = path([(58.0, 45.0), (59.3, 42.0), (60.6, 45.0)], "S")
+    cells = lines_of("cells", walls, top, bottom)
+    # A letter that fills its compartment, so that it is close to both walls.
+    tight = [fine((57.4, 45.0), (59.3, 42.0), (61.2, 45.0)), fine((58.0, 44.0), (60.6, 44.0))]
+    apart = [path([(a + 0.05, v), (b - 0.05, v)], "S") for a, b in zip(walls, walls[1:]) for v in (top, bottom)]
+    apart += [path([(x, top), (x, bottom)], "S") for x in walls]
+    # Each edge is two lines that meet a little behind the third wall, and the first begins before its wall.
+    ends = ((39.95, 58.9), (59.1, 67.0))
+    longer = [path([(a, v), (b, v)], "S") for a, b in ends for v in (top, bottom)]
+    longer += [path([(x, top), (x, bottom)], "S") for x in (*walls[:3], 67.0)]
+    # The lower edge of the last compartment is there only in part.
+    gap = lines_of("single lines", walls[:3], top, bottom) + [path([(walls[3], top), (walls[3], bottom)], "S")]
+    gap += [path([(walls[2], top), (walls[3], top)], "S"), path([(walls[2], bottom), (walls[2] + 1.0, bottom)], "S")]
+    for name, texts, lines, clear in (
+        ("whole", whole_row, cells, True),
+        ("no A", whole_row[:2], cells, False),
+        ("drawn A", whole_row[:2], cells + [letter], False),
+        ("drawn letter close to the walls", whole_row[:2], cells + tight, False),
+        ("lines apart, whole", whole_row, apart, True),
+        ("lines apart, no A", whole_row[:2], apart, False),
+        ("edges in two lines, whole", whole_row[:2] + [(61.0, base, "A", f)], longer, True),
+        ("edges in two lines, no A", whole_row[:2], longer, False),
+        ("gap in an edge, no A", whole_row[:2], gap, False),
+    ):
+        sheets.append((texts, [], lines))
+        expected.append({"clear": clear, "name": f"narrow datum, {name}"})
     text = json.dumps({"sheets": expected}, ensure_ascii=False, indent=1, sort_keys=True)
     return make_sheets(sheets), (text + "\n").encode()
 
@@ -447,6 +516,7 @@ def main() -> int:
         "vector_bracket.truth.json": truth_json,
         "scanned_only.pdf": scan_pdf,
         "two_sheets.pdf": make_two_sheets(),
+        "empty_sheet.pdf": make_sheets([([], [])]),
         "cut_off.pdf": make_cut_off(),
         "split_callouts.pdf": make_split_callouts(),
         "drawn_frames.pdf": frames_pdf,

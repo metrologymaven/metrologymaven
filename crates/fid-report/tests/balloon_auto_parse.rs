@@ -7,12 +7,17 @@ use std::path::Path;
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_report::balloon::auto_parse::{self, Confidence, Drawn, ParsedCallout, ParsedSheet, Reason, Requirement, Unit};
-use fid_report::balloon::auto_text::{extract_pdf_page, DrawingTextMap, PageKind, SheetRect, SheetSegment, TextRun};
+use fid_report::balloon::auto_text::{
+    extract_pdf_page, DrawingTextMap, ExtractedPage, PageKind, SheetRect, SheetSegment, TextRun,
+};
 use fid_report::balloon::sheet::SheetId;
 use fid_report::doc::text::Untrusted;
 use fid_report::doc::ReportError;
 
 type Map = BTreeMap<String, CValue>;
+type Words = BTreeMap<u32, Vec<SheetRect>>;
+/// Where the text with a number is, and what is drawn with lines around it.
+type Crowd<'a> = (fn(i64) -> (i64, i64), &'a dyn Fn(i64) -> SheetSegment);
 
 fn obj(v: &CValue) -> &Map {
     match v {
@@ -55,7 +60,7 @@ fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSheet,
         })
     };
     let segments: Vec<SheetSegment> = map.frame_boxes.iter().flat_map(sides).collect();
-    auto_parse::parse_sheet(map, Drawn { segments: &segments, complete: true }, given)
+    auto_parse::parse_sheet(map, Drawn { segments: &segments, words: &BTreeMap::new(), complete: true }, given)
 }
 
 fn run(id: usize, text: &str, bbox: SheetRect, font_h_cmm: i64, angle_mdeg: i32) -> TextRun {
@@ -139,7 +144,7 @@ fn the_bracket_drawing() {
 }
 
 /// The same sheet, read from another side: turned by quarter turns counter-clockwise.
-fn turned(map: &DrawingTextMap, lines: &[SheetSegment], turns: i32) -> (DrawingTextMap, Vec<SheetSegment>) {
+fn turned(page: &ExtractedPage, turns: i32) -> (DrawingTextMap, Vec<SheetSegment>, Words) {
     let at = |x: i64, y: i64| match turns {
         0 => (x, y),
         1 => (y, -x),
@@ -150,14 +155,60 @@ fn turned(map: &DrawingTextMap, lines: &[SheetSegment], turns: i32) -> (DrawingT
         let ((ax, ay), (bx, by)) = (at(r.x0, r.y0), at(r.x1, r.y1));
         SheetRect::new(ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
     };
-    let mut map = map.clone();
+    let mut map = page.map.clone();
     map.frame_boxes.iter_mut().for_each(|b| *b = area(*b));
     map.runs.iter_mut().for_each(|r| (r.bbox, r.angle_mdeg) = (area(r.bbox), turns * 90_000));
     let line = |s: &SheetSegment| {
         let ((x0, y0), (x1, y1)) = (at(s.x0, s.y0), at(s.x1, s.y1));
         SheetSegment { x0, y0, x1, y1 }
     };
-    (map, lines.iter().map(line).collect())
+    let words = page.words.iter().map(|(id, w)| (*id, w.iter().map(|w| area(*w)).collect()));
+    (map, page.segments.iter().map(line).collect(), words.collect())
+}
+
+/// With more than 2,048 lines at a frame it is not certain, whatever they are.
+#[test]
+fn a_frame_under_too_many_lines_is_not_certain() {
+    let at = |x: i64| SheetRect::new(x, 5000, x + 300, 5350);
+    let map = sheet(vec![run(1, "⏥", at(5100), 350, 0), run(2, "0.1", at(5800), 350, 0)], Vec::new());
+    let line = |x0: i64, y0: i64, x1: i64, y1: i64| SheetSegment { x0, y0, x1, y1 };
+    let walls = [5000, 5600, 6300].map(|x| line(x, 4800, x, 5500));
+    let edges = [4800, 5500].map(|y| line(5000, y, 6300, y));
+    for (n, want) in [(5, Confidence::High), (2048, Confidence::High), (2049, Confidence::Low)] {
+        // The first side again and again.
+        let mut segments = [walls.as_slice(), &edges].concat();
+        segments.resize(n, walls[0]);
+        let drawn = Drawn { segments: &segments, words: &BTreeMap::new(), complete: true };
+        let got = auto_parse::parse_sheet(&map, drawn, Some(Unit::Mm)).unwrap().callouts;
+        assert_eq!((got.len(), got[0].confidence), (1, want), "{n}");
+    }
+}
+
+/// What is drawn on a word is the word, and what is drawn between two words is something else. If the places of
+/// the words are not known, as in a text from a vision program, anything drawn in the row makes it uncertain.
+#[test]
+fn the_space_between_words_is_not_text() {
+    let map = sheet(vec![run(1, "⏥ 0.1", SheetRect::new(5100, 5000, 6600, 5350), 350, 0)], Vec::new());
+    let words =
+        BTreeMap::from([(1, vec![SheetRect::new(5100, 5000, 5400, 5350), SheetRect::new(6000, 5000, 6600, 5350)])]);
+    let unknown = BTreeMap::new();
+    let line = |x0: i64, y0: i64, x1: i64, y1: i64| SheetSegment { x0, y0, x1, y1 };
+    let frame = [line(5000, 4800, 6800, 4800), line(5000, 5500, 6800, 5500)].into_iter();
+    let frame: Vec<SheetSegment> = frame.chain([5000, 5550, 6800].map(|x| line(x, 4800, x, 5500))).collect();
+    for (x, words, want) in [
+        (None, &words, Confidence::High),
+        (None, &unknown, Confidence::High),
+        (Some(6200), &words, Confidence::High),
+        (Some(6200), &unknown, Confidence::Low),
+        (Some(5700), &words, Confidence::Low),
+        (Some(5700), &unknown, Confidence::Low),
+    ] {
+        let mut segments = frame.clone();
+        segments.extend(x.map(|x| line(x, 5100, x + 100, 5250)));
+        let got = auto_parse::parse_sheet(&map, Drawn { segments: &segments, words, complete: true }, Some(Unit::Mm));
+        let got = got.unwrap().callouts;
+        assert_eq!((got.len(), got[0].confidence), (1, want), "{x:?}");
+    }
 }
 
 /// `drawn_frames.pdf` has a frame on each sheet, and the generator says which texts have all that is drawn. A
@@ -173,8 +224,8 @@ fn a_frame_is_read_as_it_is_drawn() {
     for (i, case) in arr(&obj(&names)["sheets"]).iter().map(obj).enumerate() {
         let page = extract_pdf_page(id, &pdf, u32::try_from(i).unwrap(), true).unwrap();
         let read = |complete, turns| {
-            let (map, segments) = turned(&page.map, &page.segments, turns);
-            let drawn = Drawn { segments: &segments, complete };
+            let (map, segments, words) = turned(&page, turns);
+            let drawn = Drawn { segments: &segments, words: &words, complete };
             let got = auto_parse::parse_sheet(&map, drawn, Some(Unit::Mm)).unwrap().callouts;
             let frames = got.into_iter().filter(|c| matches!(c.requirement, Requirement::Frame(_)));
             frames.collect::<Vec<_>>()
@@ -204,7 +255,7 @@ fn a_frame_is_read_as_it_is_drawn() {
         clear += usize::from(want);
     }
     assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
-    assert_eq!(clear, 63);
+    assert_eq!(clear, 73);
 }
 
 /// A compartment whose letter is not in the text makes the frame `low`, however the frame is drawn. The last
@@ -508,8 +559,7 @@ fn a_full_sheet_takes_seconds_at_most() {
         |i: i64| SheetSegment { x0: i % 500 * 100, y0: i / 500 * 200, x1: i % 500 * 100 + 90, y1: i / 500 * 200 };
     let pile = |i: i64| SheetSegment { x0: i % 2000, y0: -100, x1: i % 2000, y1: 450 };
     let long = |i: i64| SheetSegment { x0: i, y0: 0, x1: i, y1: 1_000_000 };
-    let kinds: [(fn(i64) -> (i64, i64), &dyn Fn(i64) -> SheetSegment); 3] =
-        [(places[0], &mesh), (places[1], &pile), (places[2], &long)];
+    let kinds: [Crowd<'_>; 3] = [(places[0], &mesh), (places[1], &pile), (places[2], &long)];
     for (n, (place, line)) in kinds.into_iter().enumerate() {
         let at = |i: usize| {
             let (x, y) = place(i as i64);
@@ -518,7 +568,9 @@ fn a_full_sheet_takes_seconds_at_most() {
         let map = sheet((0..N).map(|i| run(i + 1, "⌖|0.1|A", at(i), 350, 0)).collect(), Vec::new());
         let segments: Vec<SheetSegment> = (0..300_000).map(line).collect();
         let began = std::time::Instant::now();
-        let got = auto_parse::parse_sheet(&map, Drawn { segments: &segments, complete: true }, None).unwrap();
+        let got =
+            auto_parse::parse_sheet(&map, Drawn { segments: &segments, words: &BTreeMap::new(), complete: true }, None)
+                .unwrap();
         assert_eq!(ids(&got).len(), N);
         let took = began.elapsed();
         assert!(took.as_secs() < 60, "lines {n} {took:?}");

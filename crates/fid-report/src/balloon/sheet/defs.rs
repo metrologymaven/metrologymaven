@@ -301,7 +301,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let set_size = def(Spec {
         name: "report.set_size_drawing_balloon",
         title: "Set physical size or resolution on a raster drawing sheet",
-        description: "States physical width in 0.01 mm or DPI on a raster sheet and transitions it to ready.",
+        description: "States physical width in 0.01 mm or DPI on a raster sheet and transitions it to ready. A sheet that has balloons keeps its size.",
         params: object(
             &["sheet", "size"],
             obj([

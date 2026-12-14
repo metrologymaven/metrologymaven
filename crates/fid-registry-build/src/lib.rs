@@ -114,7 +114,8 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
 /// of RPT.BALLOON.REG (`report.add_balloon@1` ... `report.list_balloon@1`), the four
 /// drawing commands of RPT.BALLOON.SHEET (`report.add_drawing_balloon@1`,
 /// `report.list_drawing_balloon@1`, `report.set_size_drawing_balloon@1`,
-/// `report.carry_drawing_balloon@1`), `report.check_gauge@1` of RPT.BALLOON.GAUGE, the two
+/// `report.carry_drawing_balloon@1`), `report.check_gauge@1` of RPT.BALLOON.GAUGE,
+/// `report.set_drawing_balloon@1` of RPT.BALLOON.BLOCK, the two
 /// page-setup commands of RPT.DESIGN.PAGE (`report.set_page_layout@1`,
 /// `report.show_page_layout@1`) and the block placement command of RPT.DESIGN.PLACE.FRAME
 /// (`report.move_block_layout@1`).
@@ -127,6 +128,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(fid_report::balloon::entry::command_defs()?);
     defs.extend(fid_report::balloon::sheet::command_defs()?);
     defs.extend(fid_report::balloon::gauge::command_defs()?);
+    defs.extend(fid_report::balloon::block::command_defs()?);
     defs.extend(fid_report::layout::page::command_defs()?);
     defs.extend(fid_report::layout::frame::command_defs()?);
     Ok(defs)

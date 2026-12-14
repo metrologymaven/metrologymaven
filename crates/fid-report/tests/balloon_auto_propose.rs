@@ -430,7 +430,10 @@ fn a_scanned_sheet_needs_candidates() {
     assert_eq!(texts, ["Ø10.00 ±0.02", "25.4 ±0.1", "⏥ 0.05", "R3.0 ±0.5", "2X Ø5.2 +0.1/0"]);
     for p in &got.proposals {
         assert_eq!(p.origin, Origin::OcrCandidate);
-        assert!(p.remarks.contains(&Remark::OcrText) && p.characteristic.is_some(), "{}", raw(p));
+        // The lines of the frame are in the picture: nobody knows whether something is missing in it.
+        let frame = raw(p) == "⏥ 0.05";
+        assert!(p.remarks.contains(&Remark::OcrText), "{}", raw(p));
+        assert_eq!((p.characteristic.is_none(), p.remarks.contains(&Remark::Unclear)), (frame, frame), "{}", raw(p));
     }
     assert!(got.sheets[0].diagnostics.is_empty());
     let notes: Vec<&str> = got.sheets[0].notes.iter().map(|n| n.raw_text.untrusted_value().as_str()).collect();
@@ -514,6 +517,24 @@ fn a_unit_from_a_note_is_marked() {
     assert!(ocr[0].remarks.contains(&Remark::UnitFromSheet) && ocr[0].remarks.contains(&Remark::OcrText));
 }
 
+/// A frame on a scan is never ready, however its words were read. On a sheet without a picture one needs lines
+/// or bars between its compartments.
+#[test]
+fn a_frame_without_known_lines_is_not_ready() {
+    for (file, bars) in [("scanned_only.pdf", false), ("empty_sheet.pdf", true)] {
+        let p = Project::new(file);
+        let mut params = p.asme();
+        // One candidate per word, in compartments 7 mm wide.
+        let words = [("⌖", 5000), ("Ø0.5", 5500), ("A", 6750), ("B", 7450), ("C", 8150)];
+        params.ocr_candidates = words.map(|(t, x)| p.ocr(t, x, 5000)).into();
+        let got = p.propose(&params).proposals;
+        assert!(got.len() == 1 && got[0].characteristic.is_none(), "{file}: {got:?}");
+        assert!(got[0].remarks.contains(&Remark::Unclear));
+        assert!(p.one("⌖ Ø0.5 A B", Some(Dialect::Asme)).characteristic.is_none());
+        assert_eq!(p.one("⌖|Ø0.5|A|B", Some(Dialect::Asme)).characteristic.is_some(), bars, "{file}");
+    }
+}
+
 /// Two readings of one place are both left to a person; the same reading twice is one.
 #[test]
 fn candidates_on_each_other() {
@@ -532,7 +553,7 @@ fn candidates_on_each_other() {
 /// A text that may belong to a ready callout is in the notes, and the callout has a remark.
 #[test]
 fn a_text_next_to_a_callout_is_pointed_out() {
-    let p = Project::new("scanned_only.pdf");
+    let p = Project::new("empty_sheet.pdf");
     let near = |text: &str, dy: i64| {
         let mut params = p.asme();
         params.ocr_candidates = vec![p.ocr("⌓|0.1|A", 5000, 5000), p.ocr(text, 5000, 5350 + dy)];
@@ -725,7 +746,7 @@ fn a_callout_at_the_edge_may_be_cut_off() {
     let got = p.propose(&p.asme());
     assert_eq!(got.sheets[0].off_sheet, 1);
     let ready: Vec<(&str, bool)> = got.proposals.iter().map(|p| (raw(p), p.characteristic.is_some())).collect();
-    assert_eq!(ready, [("⌖ Ø0.5 A B", false), ("12.0 ±0.1", true)]);
+    assert_eq!(ready, [("⌖|Ø0.5|A|B", false), ("12.0 ±0.1", true)]);
     assert!(got.proposals[0].remarks.contains(&Remark::Unclear));
 }
 
@@ -733,7 +754,7 @@ fn a_callout_at_the_edge_may_be_cut_off() {
 #[test]
 fn only_what_the_model_can_hold_is_ready() {
     use Remark::{DialectNeeded, KindNotSupported, MissingLimits, NotCarried, NotMeasured, Unclear, UnitDoubtful};
-    let p = Project::new("scanned_only.pdf");
+    let p = Project::new("empty_sheet.pdf");
     let (asme, iso) = (Some(Dialect::Asme), Some(Dialect::Iso));
     let cases: &[(&str, Option<Dialect>, Result<&str, Remark>)] = &[
         ("12.0 ±0.1", asme, Ok("Length")),
@@ -782,7 +803,7 @@ fn only_what_the_model_can_hold_is_ready() {
         }
         // Every ready one is accepted by the command that it is meant for.
         if want.is_ok() && *dialect == asme {
-            let mut p = Project::new("scanned_only.pdf");
+            let mut p = Project::new("empty_sheet.pdf");
             let mut params = p.asme();
             params.ocr_candidates = vec![p.ocr(text, 5000, 5000)];
             let proposals = p.propose(&params);
@@ -797,7 +818,7 @@ fn only_what_the_model_can_hold_is_ready() {
 /// The members of a ready characteristic.
 #[test]
 fn ready_characteristics_say_what_is_drawn() {
-    let p = Project::new("scanned_only.pdf");
+    let p = Project::new("empty_sheet.pdf");
     let value = |t: &str| p.one(t, Some(Dialect::Asme)).characteristic.unwrap().to_value();
     let fit = at(&value("Ø12.0 g6"), &["dimension", "limits", "fit"]);
     assert_eq!(fit, json(r#"{"form":"g","grade":"6","zone":"SHAFT"}"#));

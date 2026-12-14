@@ -112,7 +112,7 @@ fn propose_sheet(
 ) -> Result<SheetSummary, ProposeError> {
     let read = ExtractDrawingTextParams { sheet, include_frame_boxes: true };
     let page = extract_drawing_page(env.drawings, env.blobs, &read)?;
-    let drawn = Drawn { segments: &page.segments, complete: !page.segments_cut };
+    let drawn = Drawn { segments: &page.segments, words: &page.words, complete: !page.segments_cut };
     let mut map = page.map;
     let bounds = env.drawings.bounds(sheet);
     let (on_sheet, off_sheet): (Vec<TextRun>, Vec<TextRun>) =
