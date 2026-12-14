@@ -13,13 +13,13 @@ built_in: [fid-gdt]
 built_pr: 241
 satisfies: [REQ-GDT.CHAR-001, REQ-GDT.CHAR-002, REQ-GDT.CHAR-003]
 covers: [GOM.GDT.17, PCD.DIM.05, PW.GDT.08]
-depends_on: [GDT.CHAR.MODEL, GDT.CHAR.DPROF]
+depends_on: [GDT.CHAR.DPROF]
 side_effect: W2
 determinism: D0
 cli: [fid gdt set-governing-spec]
 mcp: [gdt_set_governing_spec]
 journal: [gdt.set_governing_spec@1]
-updated: 2026-11-19
+updated: 2026-12-13
 ---
 
 # GDT.CHAR.SPEC: Governing spec, dialect selection and refusal
@@ -68,7 +68,7 @@ Every characteristic must say which rulebook governs it: one dialect (`ASME` or 
   - *Set command order:* `bad_request{bad_char_id}`, dialect (`governing_spec_missing{dialect}` when empty, `bad_dialect`), standards (`governing_spec_missing{standards}`, `too_many_standards`, `bad_std_ref` in the order given, `duplicate_standard`, `conflicting_editions`), profile (`governing_spec_missing{defaults_profile}`, `bad_profile_ref`), consistency, the characteristic (`char_case_conflict`, `char_unknown`), then the store on the principal's branch (`defaults_profile_digest_mismatch` when that version is selectable with another digest, else `defaults_profile_unknown`). Everything is checked before anything changes.
   - *Branches (DPROF's rule):* humans write the working branch; agents and scripts write an overlay that sees the working branch beneath it. The working branch selects only working-branch profiles, so an agent-published profile is `defaults_profile_unknown` there until a human adopts it (DPROF AC-6, now tested through this command). Agent-created characteristics and agent-set specs live only in the overlay, and the working branch is checked on its own, so agent work never blocks a human. Plan and tenant defaults are human only (`human_only`), must be `explicit` (`bad_request{default_not_explicit}`) and must resolve on the working branch.
   - *Case-only duplicates:* characteristic and plan IDs keep DPROF's grammar (upper case allowed); an ID equal to another ignoring ASCII case on a visible branch is refused (`char_case_conflict`, `bad_request{plan_case_conflict}`, `project_invalid{case_duplicate}`).
-  - *Inheritance:* `create_characteristic(plan, char)` stands in for the `SpecInheritor` call of `GDT.CHAR.MODEL.CMDS` (not built yet; `SpecState::inherit` is the pure body): the plan default copied as `plan`, else the tenant default as `tenant`, else no spec. It journals a `gdt.set_governing_spec@1` event with `old: null` and the plan only when something was inherited.
+  - *Inheritance:* `gdt.create_characteristic@1` (`GDT.CHAR.MODEL.CMDS`) calls `SpecState::create_characteristic(plan, char)`: the plan default copied as `plan`, else the tenant default as `tenant`, else no spec. Called on its own it gives a `gdt.set_governing_spec@1` event with `old: null` and the plan, only when something was inherited. `gdt.create_characteristic@1` does not journal that event: its own event holds the spec, with `inherited_from: plan` or `tenant`.
   - *Event:* `{command, principal, branch, char, plan, inherited_from, old, new}` in RFC 8785 form; `plan` is set and `old` is null exactly for `plan`/`tenant`; `inherited_from` equals `new.inherited_from`. Replay takes the characteristic journal in order, mixing these events with DPROF's `gdt.publish_defaults_profile@1` and `gdt.repoint_defaults_profile@1` (publish fetches content by digest with its pinned vocabulary digest and re-checks it against that vocabulary, `NOT_REPLAYABLE` when it is missing; re-point runs through the wrapper below, so specs move with bindings). It re-runs each step and compares bytes (`IDENTICAL` / `DIVERGENT` / `NOT_REPLAYABLE`), stopping at the first step that is not identical.
   - *Bindings:* the governing spec is the authority and DPROF's per-characteristic binding its mirror. Create and set write the binding; `SpecState::repoint_defaults_profile` wraps DPROF's re-point and moves the specs with it, refusing a target whose edition no listed standard names. A re-pointed spec records `inherited_from: explicit`: the characteristic no longer follows the plan or tenant default. The gate refuses a characteristic whose binding differs from its spec (`defaults_profile_binding_mismatch`), which catches a re-point that bypassed the wrapper.
   - *Gate:* `require_governing_spec(principal, char, store)` derives the branch from the principal (`Branch::for_principal`: humans see the working branch only, agents and scripts their overlay over it), never from the caller, and checks, in order, the ID, `char_case_conflict`, `char_unknown`, no spec (`governing_spec_missing{dialect}`), the profile in the given store (`defaults_profile_digest_mismatch`, `defaults_profile_unknown`), then the binding. `evaluate` runs the caller's ResultRecord builder only after the gate passes.

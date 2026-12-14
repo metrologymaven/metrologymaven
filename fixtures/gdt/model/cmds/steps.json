@@ -1,0 +1,4972 @@
+{
+ "clock_ms": "1765600000000",
+ "plans": [
+  "plan-1",
+  "plan-2"
+ ],
+ "seed": "805",
+ "steps": [
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": true,
+   "name": "dry_run",
+   "params": {
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.25",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "plan": "plan-1"
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.25",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7dc5-ac4f-c6aa1f5625c3",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": true,
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1"
+   }
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.25",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.create_characteristic@1",
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1",
+    "principal": "human",
+    "qpid": {
+     "source": "assigned",
+     "text": "019b15f5-f800-7d89-a157-73ce054bc78b"
+    }
+   },
+   "name": "position_mmc",
+   "params": {
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.25",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "plan": "plan-1"
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.25",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false,
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1"
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": true,
+   "name": "tolerance_dry_run",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/0/tolerance",
+      "value": {
+       "text": "0.10",
+       "unit": "mm"
+      }
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": true
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "tolerance",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/0/tolerance",
+      "value": {
+       "text": "0.10",
+       "unit": "mm"
+      }
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "add_segment",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/1",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "definition/designator",
+      "value": "12.1"
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "B",
+            "material": "MAXIMUM"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "TERTIARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "remove_datum_and_name",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/0/datums/1",
+      "value": null
+     },
+     {
+      "path": "fcf/segments/0/datums/1/precedence/known",
+      "value": "SECONDARY"
+     },
+     {
+      "path": "definition/name",
+      "value": null
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1"
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "remove_last_attribute",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "ext_attrs/0",
+      "value": null
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1"
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "command": "gdt.create_characteristic@1",
+    "governing_spec": null,
+    "plan": "plan-2",
+    "principal": "human",
+    "qpid": {
+     "source": "assigned",
+     "text": "019b15f5-f800-7ea6-ac7f-2c756468088f"
+    }
+   },
+   "name": "diameter_without_default",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-2"
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "dry_run": false,
+    "governing_spec": null,
+    "plan": "plan-2"
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": true,
+        "max": {
+         "text": "12.1",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "11.9",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+     "item": {
+      "designator": "7"
+     },
+     "kind": {
+      "qif": "Width"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "kind_limits_and_item",
+   "params": {
+    "char": "019B15F5-F800-7EA6-AC7F-2C756468088F",
+    "set": [
+     {
+      "path": "kind",
+      "value": {
+       "qif": "Width"
+      }
+     },
+     {
+      "path": "dimension/limits/linear/max",
+      "value": {
+       "text": "12.1",
+       "unit": "mm"
+      }
+     },
+     {
+      "path": "dimension/limits/linear/min",
+      "value": {
+       "text": "11.9",
+       "unit": "mm"
+      }
+     },
+     {
+      "path": "dimension/limits/linear/as_limits",
+      "value": true
+     },
+     {
+      "path": "item",
+      "value": {
+       "designator": "7"
+      }
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": true,
+        "max": {
+         "text": "12.1",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "11.9",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+     "item": {
+      "designator": "7"
+     },
+     "kind": {
+      "qif": "Width"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": true,
+        "max": {
+         "text": "12.1",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "11.9",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+     "item": {
+      "designator": "7"
+     },
+     "kind": {
+      "qif": "Width"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "same_id_has_no_effect",
+   "params": {
+    "char": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+    "set": [
+     {
+      "path": "id",
+      "value": "019B15F5-F800-7EA6-AC7F-2C756468088F"
+     },
+     {
+      "path": "item/designator",
+      "value": "7"
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": true,
+        "max": {
+         "text": "12.1",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "11.9",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+     "item": {
+      "designator": "7"
+     },
+     "kind": {
+      "qif": "Width"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "id": "019b15f5-f800-70b2-9f06-f9a48046a719",
+     "kind": {
+      "extension": {
+       "kind": "comparison_point",
+       "owner": "scan.cmp",
+       "payload": {
+        "point": [
+         1,
+         2.5,
+         null
+        ]
+       },
+       "schema_version": "1.0.0"
+      }
+     }
+    },
+    "command": "gdt.create_characteristic@1",
+    "governing_spec": null,
+    "plan": "plan-2",
+    "principal": "human",
+    "qpid": {
+     "source": "assigned",
+     "text": "019b15f5-f800-70b2-9f06-f9a48046a719"
+    }
+   },
+   "name": "extension",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "kind": {
+      "extension": {
+       "kind": "comparison_point",
+       "owner": "scan.cmp",
+       "payload": {
+        "point": [
+         1,
+         2.5,
+         null
+        ]
+       },
+       "schema_version": "1.0.0"
+      }
+     }
+    },
+    "plan": "plan-2"
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "id": "019b15f5-f800-70b2-9f06-f9a48046a719",
+     "kind": {
+      "extension": {
+       "kind": "comparison_point",
+       "owner": "scan.cmp",
+       "payload": {
+        "point": [
+         1,
+         2.5,
+         null
+        ]
+       },
+       "schema_version": "1.0.0"
+      }
+     }
+    },
+    "dry_run": false,
+    "governing_spec": null,
+    "plan": "plan-2"
+   }
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "4f2a9c3e-1b7d-4e8a-9c21-7d3b5e6f8a10",
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "command": "gdt.create_characteristic@1",
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1",
+    "principal": "human",
+    "qpid": {
+     "source": "imported",
+     "text": "4F2A9C3E-1B7D-4E8A-9C21-7D3B5E6F8A10"
+    }
+   },
+   "name": "imported_qpid",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1",
+    "qpid": "4F2A9C3E-1B7D-4E8A-9C21-7D3B5E6F8A10"
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "4f2a9c3e-1b7d-4e8a-9c21-7d3b5e6f8a10",
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "dry_run": false,
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1"
+   }
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "id_collision",
+   "name": "qpid_taken",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1",
+    "qpid": "4f2a9c3e-1b7d-4e8a-9c21-7d3b5e6f8a10"
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "malformed_qpid",
+   "name": "bad_qpid",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1",
+    "qpid": "12"
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "agent",
+    "characteristic": {
+     "definition": {
+      "description": "Seen from side B.\nCheck the datum.",
+      "designator": "12.1"
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "agent"
+   },
+   "name": "agent_edit",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "definition/description",
+      "value": "Seen from side B.\nCheck the datum."
+     }
+    ]
+   },
+   "principal": "agent",
+   "result": {
+    "branch": "agent",
+    "characteristic": {
+     "definition": {
+      "description": "Seen from side B.\nCheck the datum.",
+      "designator": "12.1"
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "agent",
+    "characteristic": {
+     "definition": {
+      "description": "Seen from side B.\nCheck the datum.",
+      "designator": "12.1"
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "agent"
+   },
+   "name": "agent_edits_its_own_copy",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/1",
+      "value": null
+     }
+    ]
+   },
+   "principal": "agent",
+   "result": {
+    "branch": "agent",
+    "characteristic": {
+     "definition": {
+      "description": "Seen from side B.\nCheck the datum.",
+      "designator": "12.1"
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1",
+      "free_state": true
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "command": "gdt.edit_characteristic@1",
+    "principal": "human"
+   },
+   "name": "human_sees_no_agent_edit",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "definition/free_state",
+      "value": true
+     }
+    ]
+   },
+   "principal": "human",
+   "result": {
+    "branch": "working",
+    "characteristic": {
+     "definition": {
+      "designator": "12.1",
+      "free_state": true
+     },
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         },
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "C",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "SECONDARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.10",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "id": "019b15f5-f800-7d89-a157-73ce054bc78b",
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "dry_run": false
+   }
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "event": {
+    "branch": "agent",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7133-baa9-84e4f825670f",
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "command": "gdt.create_characteristic@1",
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1",
+    "principal": "agent",
+    "qpid": {
+     "source": "assigned",
+     "text": "019b15f5-f800-7133-baa9-84e4f825670f"
+    }
+   },
+   "name": "agent_create",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1"
+   },
+   "principal": "agent",
+   "result": {
+    "branch": "agent",
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "019b15f5-f800-7133-baa9-84e4f825670f",
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "dry_run": false,
+    "governing_spec": {
+     "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+     "dialect": "ASME",
+     "inherited_from": "plan",
+     "standards": [
+      "std:asme:y14.5:2018"
+     ]
+    },
+    "plan": "plan-1"
+   }
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "not_found",
+   "name": "human_sees_no_agent_characteristic",
+   "params": {
+    "char": "019b15f5-f800-7133-baa9-84e4f825670f",
+    "set": [
+     {
+      "path": "item",
+      "value": {
+       "designator": "1"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_fcf",
+   "name": "five_segments",
+   "params": {
+    "characteristic": {
+     "definition": {
+      "designator": "12",
+      "name": "Bolt circle"
+     },
+     "ext_attrs": [
+      {
+       "name": "note",
+       "value": "4x"
+      }
+     ],
+     "fcf": {
+      "segments": [
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       },
+       {
+        "datums": [
+         {
+          "datum": {
+           "datum": {
+            "component": "ACTUAL",
+            "label": "A",
+            "material": "NONE"
+           }
+          },
+          "precedence": {
+           "known": "PRIMARY"
+          }
+         }
+        ],
+        "material": "MAXIMUM",
+        "tolerance": {
+         "text": "0.05",
+         "unit": "mm"
+        },
+        "zone_shape": {
+         "diametrical": {}
+        }
+       }
+      ],
+      "symbol": "Position"
+     },
+     "kind": {
+      "qif": "Position"
+     }
+    },
+    "plan": "plan-1"
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_characteristic",
+   "name": "no_limits",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1"
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_characteristic",
+   "name": "id_in_input",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "id": "4f2a9c3e-1b7d-4e8a-9c21-7d3b5e6f8a10",
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1"
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "plan_not_found",
+   "name": "no_such_plan",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-9"
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "bad_request",
+   "name": "bad_plan_id",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": ""
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.create_characteristic@1",
+   "dry_run": false,
+   "error": "bad_request",
+   "name": "unknown_parameter",
+   "params": {
+    "characteristic": {
+     "definition": {},
+     "dimension": {
+      "limits": {
+       "linear": {
+        "as_limits": false,
+        "max": {
+         "text": "0.018",
+         "unit": "mm"
+        },
+        "min": {
+         "text": "0",
+         "unit": "mm"
+        }
+       }
+      }
+     },
+     "kind": {
+      "qif": "Diameter"
+     },
+     "nominal": {
+      "target": {
+       "length": {
+        "text": "12.000",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "plan": "plan-1",
+    "x": 1
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "not_found",
+   "name": "no_such_characteristic",
+   "params": {
+    "char": "00000000-0000-7000-8000-000000000001",
+    "set": [
+     {
+      "path": "item",
+      "value": {
+       "designator": "1"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "bad_request",
+   "name": "bad_char_id",
+   "params": {
+    "char": "flat-1",
+    "set": [
+     {
+      "path": "item",
+      "value": {
+       "designator": "1"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "identity_immutable",
+   "name": "new_id",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "id",
+      "value": "00000000-0000-7000-8000-000000000001"
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "malformed_qpid",
+   "name": "id_removed",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "id",
+      "value": null
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "unknown_field",
+   "name": "misspelt_field",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/0/toleranse",
+      "value": {
+       "text": "0.1",
+       "unit": "mm"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "unknown_field",
+   "name": "field_of_no_list",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/first",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "unknown_field",
+   "name": "index_with_zero",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/00",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "unknown_field",
+   "name": "below_a_text",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "definition/designator/x",
+      "value": "1"
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "field_absent",
+   "name": "nothing_to_remove",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "definition/name",
+      "value": null
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "field_absent",
+   "name": "no_frame_there",
+   "params": {
+    "char": "019b15f5-f800-7ea6-ac7f-2c756468088f",
+    "set": [
+     {
+      "path": "fcf/segments/0/tolerance",
+      "value": {
+       "text": "0.1",
+       "unit": "mm"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "field_absent",
+   "name": "gap_in_list",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/3",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_characteristic",
+   "name": "kind_alone",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "kind",
+      "value": {
+       "qif": "Flatness"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_characteristic",
+   "name": "frame_removed",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf",
+      "value": null
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "invalid_fcf",
+   "name": "last_segment_removed",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/1",
+      "value": null
+     },
+     {
+      "path": "fcf/segments/0",
+      "value": null
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "unknown_field",
+   "name": "fields_after_a_bad_one",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "item",
+      "value": {
+       "name": "x"
+      }
+     },
+     {
+      "path": "item/x",
+      "value": 1
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "bad_request",
+   "name": "repeated_path",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "item",
+      "value": {
+       "name": "x"
+      }
+     },
+     {
+      "path": "item",
+      "value": {
+       "name": "y"
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "bad_request",
+   "name": "no_fields",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": []
+   },
+   "principal": "human"
+  },
+  {
+   "command": "gdt.edit_characteristic@1",
+   "dry_run": false,
+   "error": "bad_request",
+   "name": "too_many_fields",
+   "params": {
+    "char": "019b15f5-f800-7d89-a157-73ce054bc78b",
+    "set": [
+     {
+      "path": "fcf/segments/0",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/1",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/2",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/3",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/4",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/5",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/6",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/7",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/8",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/9",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/10",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/11",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/12",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/13",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/14",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/15",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/16",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/17",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/18",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/19",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/20",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/21",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/22",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/23",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/24",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/25",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/26",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/27",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/28",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/29",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/30",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/31",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/32",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/33",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/34",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/35",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/36",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/37",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/38",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/39",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/40",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/41",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/42",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/43",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/44",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/45",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/46",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/47",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/48",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/49",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/50",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/51",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/52",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/53",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/54",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/55",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/56",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/57",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/58",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/59",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/60",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/61",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/62",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/63",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     },
+     {
+      "path": "fcf/segments/64",
+      "value": {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     }
+    ]
+   },
+   "principal": "human"
+  }
+ ]
+}

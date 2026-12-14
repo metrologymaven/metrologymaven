@@ -220,6 +220,16 @@ pub struct CharIdentity {
 }
 
 impl CharIdentity {
+    /// An identity that no entity can have (the max UUID), to try a command before it draws one.
+    pub(crate) fn placeholder() -> CharIdentity {
+        CharIdentity { qpid: Qpid::from_uuid(Uuid::MAX), source: IdSource::Assigned }
+    }
+
+    /// An identity as a journal event recorded it.
+    pub(crate) fn recorded(qpid: Qpid, source: IdSource) -> CharIdentity {
+        CharIdentity { qpid, source }
+    }
+
     /// The UUID value.
     pub fn uuid(&self) -> Uuid {
         self.qpid.uuid
