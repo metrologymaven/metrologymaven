@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid gdt get-result]
 mcp: [gdt_get_result]
 journal: [gdt.get_result@1]
-updated: 2026-11-16
+updated: 2026-12-14
 ---
 
 # GDT.CHAR.RECORD: ResultRecord assembly and decision binding
@@ -35,13 +35,15 @@ Every GDT evaluation ends in exactly one ResultRecord. This leaf owns the builde
 
 ## Requirements
 
-- **REQ-GDT.CHAR.RECORD-001** The builder shall refuse to finish a ResultRecord that lacks any CONSTITUTION §5 minimum field or any of DMT row ID, operator-chain digest and DMT digest, returning `incomplete_result{field}`.
+- **REQ-GDT.CHAR.RECORD-001** The builder shall refuse to finish a ResultRecord that lacks any CONSTITUTION §5 minimum field or any of DMT row ID, operator-chain digest and DMT digest, returning `incomplete_result{field}`; REQ-008 is the only exception.
 - **REQ-GDT.CHAR.RECORD-002** The builder shall accept a decision only as a value returned by a UNC decision rule (a typed `UncDecision` carrying the rule ID); it shall expose no API that sets an outcome directly.
 - **REQ-GDT.CHAR.RECORD-003** If no decision rule is bound to the characteristic, or UNC returns no decision, then the builder shall set outcome `NOT_DECIDABLE` with reason code `no_rule_bound` or `unc_no_decision`.
 - **REQ-GDT.CHAR.RECORD-004** If UEC is UEC-0, then the record shall carry UEC-0 and no uncertainty value; the builder shall reject an uncertainty value paired with UEC-0.
 - **REQ-GDT.CHAR.RECORD-005** The builder shall store `evaluation_basis` exactly as declared by the caller and shall reject a later attempt to change it within the same build.
 - **REQ-GDT.CHAR.RECORD-006** If a second ResultRecord is committed for the same characteristic in the same run, then the system shall reject it with `duplicate_result`.
 - **REQ-GDT.CHAR.RECORD-007** `gdt.get_result@1` shall return the stored ResultRecord for (run, characteristic) in canonical JSON, or `not_found`.
+- **REQ-GDT.CHAR.RECORD-008** If the evaluation basis is `DIRECT_READING` and none of DMT row ID, operator-chain digest and DMT digest is given, then the builder shall finish a record in which the three are null and whose only interpretation rule is the defaults profile.
+- **REQ-GDT.CHAR.RECORD-009** When a direct reading is voided, the store shall keep its record apart, no longer return it as the result, and accept another record for the same (run, characteristic); a record with any other basis shall be refused with `not_voidable`.
 
 ## Acceptance criteria
 
@@ -52,6 +54,8 @@ Every GDT evaluation ends in exactly one ResultRecord. This leaf owns the builde
 - **AC-5** (error path) Given a record already committed for (run R, char C), when a second is committed, then it fails with `duplicate_result`.
 - **AC-6** Given AC-1 committed, when `fid gdt get-result --run R --char C --json` runs, then the output is byte-identical to the stored canonical JSON.
 - **AC-7** (compile-time) A test crate that tries to construct a decision outcome without `UncDecision` does not compile (trybuild test).
+- **AC-8** Given the inputs of AC-1 with the basis `DIRECT_READING` and without DMT row, chain digest and DMT digest, then the record equals `expected/direct_reading.json` with the schema `fid.gdt-result/3`; given only one or two of the three, then the build fails with `incomplete_result`.
+- **AC-9** Given a committed direct reading, when it is voided, then `gdt.get_result@1` returns `not_found`, the voided record can still be listed, and a second reading is committed; given a record with the basis `POINTS`, then voiding fails with `not_voidable`.
 
 ## Design
 
@@ -60,7 +64,9 @@ Every GDT evaluation ends in exactly one ResultRecord. This leaf owns the builde
 - **Algorithm:** collect fields, validate, canonicalise (RFC 8785), return; commit is done by the evaluating command, which checks uniqueness per (run, characteristic).
 - **Branches (pinned).** A record is committed on the branch derived from the principal (person: working; agent or script: agent), with the overlay rule of `GDT.CHAR.DPROF`. A person's commit checks only the working branch and a person's read sees only the working branch, so agent work never reaches it; a person may commit for a (run, characteristic) an agent already proposed, and the agent record stays on the agent branch, shadowed. An agent or script commit is `duplicate_result` when the agent or the working branch already holds that (run, characteristic); an agent or script read looks at the agent branch first, then the working branch.
 - **Surfaces.** `gdt.get_result@1` has a registry definition (`CommandDef`, R0, D0, exposure CLI and MCP) and library entry points for `fid gdt get-result --run R --char C [--json]` and the MCP tool `gdt_get_result`, in the pattern of the `fid-align` reads; both return the stored canonical bytes.
-- **Errors:** `incomplete_result{field}`, `uec0_with_value`, `basis_changed`, `duplicate_result`, `not_found`.
+- **Direct readings:** a value read from a caliper or an indicator is not the result of an operator chain, so there is no DMT row to name, and naming one would claim an evaluation that did not happen. Such a record has the schema `fid.gdt-result/3`: the fields of `/2`, with null for the three. All other records keep `/2` and their bytes. If a reading is evaluated through a row all the same, all three are required.
+- **Voiding** (`ResultStore::void`): on the principal's own branch only. An evaluation is not voided but repeated in a new run, because the same inputs give the same result. Who may void, the reason and the journal entry belong to the calling command (`RPT.BALLOON.ENTRY.RECORD`).
+- **Errors:** `incomplete_result{field}`, `uec0_with_value`, `basis_changed`, `duplicate_result`, `not_voidable`, `not_found`.
 - **Determinism:** D0.
 - **Performance budget:** < 20 µs per record excluding I/O [unverified].
 - **Crate:** `fid-gdt`.

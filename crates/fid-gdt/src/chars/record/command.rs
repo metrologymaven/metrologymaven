@@ -9,7 +9,7 @@
 //! provisional record always shows the label `interpretation: provisional`
 //! (`GDT.CHAR.INTERP` REQ-009).
 
-use super::builder::{ResultRecord, RECORD_SCHEMA};
+use super::builder::{ResultRecord, READING_SCHEMA, RECORD_SCHEMA};
 use super::store::{get_record, get_result, ResultStore, GET_RESULT_COMMAND};
 use super::RecordError;
 use fid_canon::{CValue, CanonError};
@@ -63,7 +63,7 @@ pub fn render_text(record: &ResultRecord) -> String {
     };
     line("run", record.run().as_str());
     line("characteristic", record.characteristic().as_str());
-    line("dmt_row", record.dmt_row().as_str());
+    line("dmt_row", record.dmt_row().map_or("none (direct reading)", |k| k.as_str()));
     let d = record.decision();
     match d.reason() {
         Some(r) => line("outcome", &format!("{} ({r})", d.outcome())),
@@ -237,7 +237,7 @@ fn result_schema() -> CValue {
         (
             "properties",
             obj([
-                ("schema", obj([("type", text("string")), ("enum", strs(&[RECORD_SCHEMA]))])),
+                ("schema", obj([("type", text("string")), ("enum", strs(&[RECORD_SCHEMA, READING_SCHEMA]))])),
                 ("run", typed("string")),
                 ("characteristic", typed("string")),
                 ("measurand", typed("string")),
@@ -250,9 +250,9 @@ fn result_schema() -> CValue {
                 ("kernel_version", typed("string")),
                 ("input_digests", typed("array")),
                 ("journal_entry", typed("string")),
-                ("dmt_row", typed("string")),
-                ("operator_chain_digest", typed("string")),
-                ("dmt_digest", typed("string")),
+                ("dmt_row", obj([("type", strs(&["string", "null"]))])),
+                ("operator_chain_digest", obj([("type", strs(&["string", "null"]))])),
+                ("dmt_digest", obj([("type", strs(&["string", "null"]))])),
                 ("interpretation", obj([("type", text("string")), ("enum", strs(&["provisional", "signed_off"]))])),
                 ("interpretation_register", obj([("type", text("string")), ("pattern", text(REGISTER_FIELD_PATTERN))])),
                 ("interpretation_rules", obj([("type", text("array")), ("items", rule)])),
