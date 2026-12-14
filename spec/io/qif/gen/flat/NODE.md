@@ -82,6 +82,7 @@ Hand-written XSDs and golden JSON under `fixtures/io/qif/gen/flat/` (CC-BY-4.0);
 ## Open questions
 
 - On the real set, 208 of 225 type declarations with a `count` or `n` attribute have exactly one repeated child, as REQ-004 expects. 17 do not: 11 count the values (or groups of 2 or 3 values, or bytes) in the type's own text, 3 count the values in a child element's text, and 3 count children of several different kinds. They need rules of their own before AC-6 can pass, so `ac6_real_qif3_set_flattens_deterministically` stays `#[ignore]`.
+- An element with a substitution group and no type of its own takes the type of its head in XSD; the step gives it `xs:anyType`. The DMSC set has no untyped element.
 
 ## Children
 

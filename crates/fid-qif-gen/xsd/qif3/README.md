@@ -39,9 +39,9 @@ proprietary rights. A person (the project owner) approved adding the set on 2026
 
 - **The W3C XML signature schema.** `QIFDocument.xsd` imports it by web address
   (`http://www.w3.org/TR/2002/REC-xmldsig-core-20020212/xmldsig-core-schema.xsd`) for one
-  element, `Signature`. It is a W3C file under W3C terms, not part of the approved set. No pinned
-  file answers that address, so the parser stops there with `xsd_unpinned_reference`; how the
-  generator treats this import is open in IO.QIF.GEN.PARSE.
+  element, `Signature`. It is a W3C file under W3C terms, not part of the approved set. The
+  manifest names it in an `[[external]]` row with the one type used from it, so the parser keeps
+  that type by name and reads nothing else of it.
 - **XSLT checks.** The archive has none. The checks in DMSC's `qif-validation-tools` repository
   are labelled a QIF3plus preview, so they are not pinned as normative for QIF 3.0.
 
