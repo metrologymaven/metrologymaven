@@ -2259,6 +2259,9 @@ fn prescan_schema_depth(root: &CValue, max_depth: usize) -> Result<(), FormError
 
 type SchemaMap = BTreeMap<String, CValue>;
 
+/// Most schemas that `allOf` merges in one form.
+const MAX_INLINED: usize = 4 * MAX_FORM_FIELDS;
+
 /// Most schema nodes that one form looks at to find the types that contain themselves.
 const MAX_REF_WALK: usize = 1 << 20;
 
@@ -3150,7 +3153,7 @@ impl<'a> SchemaCompiler<'a> {
 
     /// Whether the schema that `target` names has `target` in it, directly or through other references.
     /// Only such a schema has no end. After [`MAX_REF_WALK`] nodes the answer is yes, with which a form
-    /// always ends: at worst it has a JSON field where it could have had another form.
+    /// always ends: a type that is no recursive one may then get a JSON field or be refused as cyclic.
     fn contains_itself(&mut self, target: &str) -> bool {
         if let Some(&known) = self.self_containing.get(target) {
             return known;
@@ -3200,29 +3203,36 @@ impl<'a> SchemaCompiler<'a> {
         field.kind = kind;
     }
 
-    /// The annotations of a schema and of those it refers to, by the same precedence as when they are
-    /// merged: `$ref`, then its own, then `allOf`. Each reference is followed once.
+    /// The annotations of a schema and of those it refers to, with the same precedence as in
+    /// [`merge_ref_siblings`] and [`Self::resolve_inline_schema`]: the last target of `$ref`, then each
+    /// schema that refers to it, then the `allOf` of all of them in the same order. Each target is
+    /// looked at once.
     fn annotations(&self, obj: &SchemaMap, seen: &mut BTreeSet<String>, depth: usize) -> SchemaMap {
         let mut out = SchemaMap::new();
         if depth > MAX_SCHEMA_DEPTH {
             return out;
         }
-        if let Some(target) = obj.get("$ref").and_then(CValue::as_str_opt) {
-            if seen.insert(target.to_string()) {
-                if let Some(CValue::Obj(map)) = resolve_json_pointer(self.root_schema, target) {
-                    out = self.annotations(map, seen, depth + 1);
+        let mut chain = vec![obj];
+        while let Some(target) = chain.last().and_then(|map| map.get("$ref")).and_then(CValue::as_str_opt) {
+            match resolve_json_pointer(self.root_schema, target) {
+                Some(CValue::Obj(map)) if seen.insert(target.to_string()) => chain.push(map),
+                _ => break,
+            }
+        }
+        chain.reverse();
+        for map in &chain {
+            for key in ANNOTATIONS {
+                if let Some(value) = map.get(key) {
+                    out.insert(key.to_string(), value.clone());
                 }
             }
         }
-        for key in ANNOTATIONS {
-            if let Some(value) = obj.get(key) {
-                out.insert(key.to_string(), value.clone());
-            }
-        }
-        if let Some(CValue::Arr(branches)) = obj.get("allOf") {
-            for branch in branches {
-                if let CValue::Obj(map) = branch {
-                    out.extend(self.annotations(map, seen, depth + 1));
+        for map in chain {
+            if let Some(CValue::Arr(branches)) = map.get("allOf") {
+                for branch in branches {
+                    if let CValue::Obj(map) = branch {
+                        out.extend(self.annotations(map, seen, depth + 1));
+                    }
                 }
             }
         }
@@ -3239,9 +3249,11 @@ impl<'a> SchemaCompiler<'a> {
         if site.depth > MAX_SCHEMA_DEPTH {
             return Err(Box::new(self.record_unsupported(pointer, "allOf", "schema nesting exceeded depth limit")));
         }
-        // Each level may name the next one more than once.
-        self.inlined_count = self.inlined_count.saturating_add(1);
-        if self.inlined_count > MAX_FORM_FIELDS {
+        // Each level may name the next one more than once. A reference and its target count once.
+        if matches!(schema, CValue::Obj(map) if !map.contains_key("$ref")) {
+            self.inlined_count = self.inlined_count.saturating_add(1);
+        }
+        if self.inlined_count > MAX_INLINED {
             return Err(Box::new(self.record_unsupported(pointer, "allOf", "too many schemas merged by allOf")));
         }
         match schema {

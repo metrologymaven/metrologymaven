@@ -379,6 +379,20 @@ fn ac6_an_inner_value_keeps_its_annotations() {
         assert_eq!((a.read_only, a.secret, a.value_of_record), (true, true, false), "{inner}");
         assert_eq!(to_canonical_bytes(a.default_value.as_ref().unwrap()).unwrap(), b"{}", "{inner}");
     }
+    // A chain of references and `allOf`: as for a type that is not recursive.
+    let chain = |end: &str| {
+        let raw = format!(
+            r##"{{"$defs":{{"g":{{"type":"object","title":"Type","value_of_record":true,"properties":{{{end}}}}},
+                "h0":{{"allOf":[{{"$ref":"#/$defs/g"}}]}},"h1":{{"$ref":"#/$defs/h0","value_of_record":false,"title":"Place"}},
+                "h2":{{"allOf":[{{"$ref":"#/$defs/h1"}}]}}}},"type":"object",
+                "properties":{{"a":{{"$ref":"#/$defs/h2"}},"top":{{"$ref":"#/$defs/g"}}}}}}"##
+        );
+        FormSpec::from_schema(cmd.clone(), &parse(raw.as_bytes()).unwrap(), &cat).expect("compile")
+    };
+    let (finite, recursive) = (chain(""), chain(r##""b":{"$ref":"#/$defs/h2"}"##));
+    let (finite, inner) = (finite.field_at("a").unwrap(), recursive.field_at("top/b").unwrap());
+    assert!(matches!(inner.kind, FieldKind::JsonValue));
+    assert_eq!((&inner.fallback_label, inner.read_only), (&finite.fallback_label, finite.read_only));
     // What the type says about itself, and what the place says against it.
     let of_record = r#""value_of_record":true,"title":"Group","#;
     let a = compile(of_record, r##"{"$ref":"#/$defs/h"}"##);
@@ -427,11 +441,20 @@ fn ac6_only_types_that_contain_themselves_end_in_json() {
         defs.join(",")
     ));
     assert_eq!(spec.unsupported_constructs()[0].construct, "allOf");
+    // Many members that take over two types each are no such case.
+    let members: Vec<String> =
+        (0..4000).map(|i| format!(r##""m{i}":{{"allOf":[{{"$ref":"#/$defs/a"}},{{"$ref":"#/$defs/b"}}]}}"##)).collect();
+    let spec = compile(&format!(
+        r##"{{"$defs":{{"a":{{"type":"string"}},"b":{{"maxLength":9}}}},"type":"object","properties":{{{}}}}}"##,
+        members.join(",")
+    ));
+    assert!(spec.is_fully_supported());
 }
 
-/// A copy of a schema for each name in `type` would need more than a gigabyte here.
+/// One copy of the schema for each name in `type`, all at once, would need more than a gigabyte here.
+/// The test does not measure that; it keeps the case in the suite.
 #[test]
-fn a_long_list_of_types_needs_little_memory() {
+fn a_long_list_of_types_compiles() {
     let cat = QuantityCatalog::geo_frame();
     let types = vec![r#""string""#; 1500].join(",");
     let raw = format!(r#"{{"type":[{types}],"$comment":"{}"}}"#, "x".repeat(800_000));
