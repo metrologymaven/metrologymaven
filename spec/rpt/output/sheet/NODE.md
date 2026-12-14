@@ -15,7 +15,7 @@ depends_on: [RPT.OUTPUT.META, RPT.MODEL.BIND]
 cli: [fid report export-spreadsheet, fid report export-csv]
 mcp: [report_export_spreadsheet, report_export_csv]
 journal: [report.export_spreadsheet@1, report.export_csv@1]
-updated: 2026-11-17
+updated: 2026-12-13
 ---
 
 # RPT.OUTPUT.SHEET: Spreadsheet and CSV export of report tables
@@ -41,7 +41,7 @@ Exports the table blocks of a resolved report as a spreadsheet workbook (one she
 ## Requirements
 
 - **REQ-RPT.OUTPUT.SHEET-001** The system shall export each table block to one spreadsheet sheet and one CSV file, in block order, plus a metadata sheet holding the `RPT.OUTPUT.META` record.
-- **REQ-RPT.OUTPUT.SHEET-002** Numeric values shall be written as numeric cells in the authored unit, or in SI when requested, with the unit stated in the column header.
+- **REQ-RPT.OUTPUT.SHEET-002** Numeric values shall be written as numeric cells in the authored unit, or in SI when requested (an angle with limits in degrees stays in degrees), with the unit stated in the column header.
 - **REQ-RPT.OUTPUT.SHEET-003** The displayed text of every numeric cell shall equal the formatter output used in the PDF for the same value.
 - **REQ-RPT.OUTPUT.SHEET-004** If a text cell begins with `=`, `+`, `-`, `@`, tab or carriage return, then the exporter shall neutralise it so that no spreadsheet application evaluates it as a formula (CONSTITUTION C6).
 - **REQ-RPT.OUTPUT.SHEET-005** Exporting the same resolved report twice with the same exporter version shall give byte-identical files.
