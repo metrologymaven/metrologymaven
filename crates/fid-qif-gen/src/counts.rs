@@ -1,4 +1,4 @@
-//! What each `n` and `count` attribute counts (REQ-IO.QIF.GEN.FLAT-004, -007).
+//! What each `n` and `count` attribute counts (REQ-IO.QIF.GEN.FLAT-004, -008).
 //!
 //! Most QIF types with such an attribute are a plain list: one repeated child and nothing else.
 //! Those link by themselves. [`QIF3_RULES`] states the rest, each as the attribute's
@@ -261,4 +261,65 @@ fn has_attribute(t: &TypeDef, name: &str) -> bool {
 fn holds_list(t: &TypeDef, types: &BTreeMap<String, TypeDef>) -> bool {
     t.kind == TypeKind::List
         || t.simple_base.as_ref().and_then(|b| types.get(&b.canonical_key())).is_some_and(|b| b.kind == TypeKind::List)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use fid_qif_ir::{IrOccurs, IrPos};
+
+    fn ty(name: &str, kind: TypeKind, particles: Vec<IrParticle>) -> TypeDef {
+        TypeDef {
+            name: qif(name),
+            kind,
+            is_abstract: false,
+            mixed: false,
+            base: None,
+            particles,
+            attributes: Vec::new(),
+            facets: Vec::new(),
+            simple_base: None,
+            item_type: None,
+            member_types: Vec::new(),
+            source: IrPos { file: "t.xsd".to_string(), line: 1, col: 1 },
+        }
+    }
+
+    fn el(name: &str, of: &str) -> IrParticle {
+        IrParticle::Element {
+            name: qif(name),
+            ty: qif(of),
+            occurs: IrOccurs::ONE,
+            nillable: false,
+            default: None,
+            fixed: None,
+        }
+    }
+
+    #[test]
+    fn rows_that_do_not_fit_the_schema_are_refused() {
+        let nested = IrParticle::Choice { occurs: IrOccurs::ONE, items: vec![el("A", "L"), el("B", "C")] };
+        let owner = ty("O", TypeKind::Complex, vec![nested]);
+        let types = [ty("L", TypeKind::List, Vec::new()), ty("C", TypeKind::Complex, Vec::new())]
+            .into_iter()
+            .map(|t| (t.name.canonical_key(), t))
+            .collect();
+        let get = |spec| resolve(&owner, spec, &types);
+
+        assert_eq!(get(RuleSpec::Children(&["A", "B"])).unwrap(), CountTarget::Children(vec![qif("A"), qif("B")]));
+        let one = CountedSize { path: vec![qif("A")], attribute: None, per: 3 };
+        assert_eq!(get(RuleSpec::Sizes(&[(&["A"], None, 3)])).unwrap(), CountTarget::Sizes(vec![one]));
+        for bad in [
+            RuleSpec::Children(&["A", "X"]),
+            RuleSpec::Text { per: 1 },
+            RuleSpec::Bytes { size_attribute: None },
+            RuleSpec::Sizes(&[(&["X"], None, 1)]),
+            RuleSpec::Sizes(&[(&["A", "X"], None, 1)]),
+            RuleSpec::Sizes(&[(&["B"], None, 1)]),
+            RuleSpec::Sizes(&[(&["A"], Some("n"), 1)]),
+        ] {
+            assert!(get(bad).is_err(), "{bad:?}");
+        }
+    }
 }

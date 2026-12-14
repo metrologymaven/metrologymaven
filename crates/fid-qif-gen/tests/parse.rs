@@ -1,4 +1,4 @@
-//! Integration tests for `IO.QIF.GEN.PARSE` (AC-1..AC-6 and error paths).
+//! Integration tests for `IO.QIF.GEN.PARSE` (AC-1..AC-7 and error paths).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
@@ -394,7 +394,23 @@ fn assert_independent_counts(ir: &RawIr, file: &str) {
         ("simpleType", sum(&["list", "restriction", "union"])),
         ("unique", sum(&["unique"])),
     ];
+    let facets = [
+        "fractionDigits",
+        "length",
+        "maxExclusive",
+        "maxInclusive",
+        "maxLength",
+        "minExclusive",
+        "minInclusive",
+        "minLength",
+        "pattern",
+        "totalDigits",
+        "whiteSpace",
+    ];
     let want = field(&expected, "nodes");
+    for key in facets {
+        assert_eq!(sum(&[key]), n(&field(&want, key)), "{file}: nodes.{key}");
+    }
     for (key, got) in nodes {
         assert_eq!(got, n(&field(&want, key)), "{file}: nodes.{key}");
     }
@@ -422,11 +438,15 @@ const SIG_AT: &str = "http://example.org/sig.xsd";
 /// Parses one file that imports `SIG_NS` from `location` and holds `body`, under a manifest that
 /// lists `SIG_AT` as external with the type `SigType`.
 fn parse_with_external(tag: &str, location: &str, body: &str) -> Result<RawIr, ParseError> {
+    parse_external_schema(tag, "targetNamespace=\"urn:t\"", location, body)
+}
+
+fn parse_external_schema(tag: &str, target: &str, location: &str, body: &str) -> Result<RawIr, ParseError> {
     let tmp = std::env::temp_dir().join(format!("fid_qif_gen_parse_ext_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).expect("create temp dir");
     let xsd = format!(
-        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:s=\"{SIG_NS}\" targetNamespace=\"urn:t\">\n<xs:import namespace=\"{SIG_NS}\" schemaLocation=\"{location}\"/>\n{body}\n</xs:schema>\n"
+        "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:s=\"{SIG_NS}\" {target}>\n<xs:import namespace=\"{SIG_NS}\" schemaLocation=\"{location}\"/>\n{body}\n</xs:schema>\n"
     );
     write_pinned_single(&tmp, "m.xsd", &xsd);
     let path = tmp.join("qif-xsd.manifest.toml");
@@ -453,12 +473,29 @@ fn external_types_are_names_only_and_only_as_element_types() {
         ),
         ("attr", "<xs:attribute name=\"a\" type=\"s:SigType\"/>"),
         ("item", "<xs:simpleType name=\"L\"><xs:list itemType=\"s:SigType\"/></xs:simpleType>"),
+        ("member", "<xs:simpleType name=\"U\"><xs:union memberTypes=\"s:SigType xs:int\"/></xs:simpleType>"),
     ];
     for (tag, body) in refused {
         let err = parse_with_external(tag, SIG_AT, body).expect_err(tag);
         assert_eq!(err.code(), "xsd_unresolved_ref", "{tag}");
         assert_eq!(err.pos().map(|p| p.line), Some(3), "{tag}");
     }
+
+    // A value of a type whose content is unknown cannot be checked.
+    for (tag, attr) in [("default", "default"), ("fixed", "fixed")] {
+        let body = format!("<xs:element name=\"E\" type=\"s:SigType\" {attr}=\"x\"/>");
+        let err = parse_with_external(tag, SIG_AT, &body).expect_err(tag);
+        assert_eq!(err.code(), "xsd_construct_unsupported", "{tag}");
+    }
+
+    // Only what the files use is listed, not all that the manifest allows.
+    let unused = parse_with_external("unused", SIG_AT, "<xs:element name=\"E\" type=\"xs:int\"/>").unwrap();
+    assert!(unused.external_types.is_empty());
+
+    // A namespace that the set declares itself cannot also be external.
+    let own = format!("targetNamespace=\"{SIG_NS}\"");
+    let err = parse_external_schema("own", &own, SIG_AT, "").expect_err("own namespace");
+    assert_eq!(err.code(), "malformed");
 
     // The same namespace from an address the manifest does not name.
     let err = parse_with_external("addr", "http://example.org/other.xsd", "").expect_err("other address");

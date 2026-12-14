@@ -586,6 +586,7 @@ impl<'a> Promoter<'a> {
             }
             Particle::Any { namespace, process, occurs, .. } => Ok(IrParticle::Any {
                 namespace: namespace.clone(),
+                target_namespace: ns.clone(),
                 process_contents: match process {
                     ProcessContents::Strict => IrProcessContents::Strict,
                     ProcessContents::Lax => IrProcessContents::Lax,
@@ -816,6 +817,16 @@ fn is_count_attr_name(name: &IrQName) -> bool {
     name.local == "n" || name.local == "count"
 }
 
+fn has_wildcard(particles: &[IrParticle]) -> bool {
+    particles.iter().any(|p| match p {
+        IrParticle::Any { .. } => true,
+        IrParticle::Element { .. } | IrParticle::ElementRef { .. } => false,
+        IrParticle::Sequence { items, .. } | IrParticle::Choice { items, .. } | IrParticle::All { items, .. } => {
+            has_wildcard(items)
+        }
+    })
+}
+
 fn collect_direct_element_names(items: &[IrParticle], out: &mut Vec<IrQName>) {
     for p in items {
         match p {
@@ -913,22 +924,28 @@ fn link_count(owner: &TypeDef, am: &AttrMeta, types: &BTreeMap<String, TypeDef>)
     if let Some(target) = table_target(owner, &am.attr.name, types) {
         return target;
     }
+    if has_wildcard(&owner.particles) {
+        return Err("a wildcard is among the children: whether the count covers it is not stated".to_string());
+    }
     let mut children = Vec::new();
     collect_direct_element_names(&owner.particles, &mut children);
     let mut inherited = Vec::new();
     if let Some(base) = owner.base.as_ref().and_then(|b| types.get(&b.canonical_key())) {
         collect_direct_element_names(&base.particles, &mut inherited);
     }
+    // Inherited children come first; a restriction may have none of them.
+    let own = children.strip_prefix(inherited.as_slice()).unwrap_or(&children);
     let mut repeated = candidates.into_iter();
     match (repeated.next(), repeated.next()) {
         (None, _) => Err("no repeated child particle in complex type".to_string()),
         (Some(_), Some(_)) => Err(format!("ambiguous: {} repeated child particles", repeated.count() + 2)),
         (Some(only), None) => {
-            let covered = match &only {
-                CountTarget::Choice(m) | CountTarget::Sequence(m) => m.len(),
-                _ => 1,
+            let covers_own = match &only {
+                CountTarget::Element(e) => own == std::slice::from_ref(e),
+                CountTarget::Choice(m) => own == m.as_slice(),
+                _ => false,
             };
-            if covered + inherited.len() == children.len() {
+            if covers_own {
                 Ok(only)
             } else {
                 Err("one repeated child among others: whether the count covers the others is not stated".to_string())

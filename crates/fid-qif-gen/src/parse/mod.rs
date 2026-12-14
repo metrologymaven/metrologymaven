@@ -2,8 +2,8 @@
 //!
 //! Reads verified XSD bytes from a [`PinnedSet`] via the hardened [`fid_xml::XmlReader`] under
 //! [`fid_io_reg`] limits, resolves `xs:include` and `xs:import` strictly through the pinned set
-//! (each file processed at most once; imports the manifest lists as external are not read), validates every symbol reference in source order, and
-//! produces a deterministic [`RawIr`] serialisable as RFC 8785 canonical JSON.
+//! (each file processed at most once; imports the manifest lists as external are not read),
+//! validates every symbol reference in source order, and produces a deterministic [`RawIr`] serialisable as RFC 8785 canonical JSON.
 
 mod ir;
 mod json;
@@ -32,6 +32,7 @@ pub fn parse_pinned_with_limits(pinned: &PinnedSet, limits: &LimitRequest) -> Re
     let mut visited: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
     let mut external_types: BTreeSet<QName> = BTreeSet::new();
+    let mut external_namespaces: BTreeMap<String, FileId> = BTreeMap::new();
     let mut parsed_by_file: BTreeMap<FileId, reader::ParsedFile> = BTreeMap::new();
 
     for f in pinned.files() {
@@ -51,6 +52,7 @@ pub fn parse_pinned_with_limits(pinned: &PinnedSet, limits: &LimitRequest) -> Re
         for (namespace, loc) in &parsed.schema_locations {
             // A schema the manifest names as external is not read: only the listed types are known.
             if let Some(ext) = namespace.as_deref().and_then(|ns| pinned.external(ns, loc)) {
+                external_namespaces.entry(ext.namespace.clone()).or_insert_with(|| file_id.clone());
                 external_types.extend(ext.types.iter().map(|t| QName::new(Some(ext.namespace.clone()), t.as_str())));
                 continue;
             }
@@ -71,7 +73,17 @@ pub fn parse_pinned_with_limits(pinned: &PinnedSet, limits: &LimitRequest) -> Re
         decls.extend(parsed.decls);
     }
 
-    let ir = RawIr { files, target_namespaces, external_types: external_types.into_iter().collect(), decls };
-    resolve::check_references(&ir)?;
+    // A namespace is either declared by the set or external: in both, a name could mean two things.
+    for (file, ns) in &target_namespaces {
+        if let Some(importer) = ns.as_ref().and_then(|n| external_namespaces.get(n)) {
+            return Err(ParseError::Malformed {
+                detail: format!("`{importer}` imports as external the namespace that `{file}` declares"),
+                pos: Pos { file: file.clone(), line: 1, col: 1 },
+            });
+        }
+    }
+
+    let mut ir = RawIr { files, target_namespaces, external_types: external_types.into_iter().collect(), decls };
+    ir.external_types = resolve::check_references(&ir)?.into_iter().collect();
     Ok(ir)
 }
