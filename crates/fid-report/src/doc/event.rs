@@ -14,6 +14,7 @@
 //! report.remove_block@1   {type, report, block, report_digest}
 //! report.bind_block@1     {type, report, block, payload, report_digest}
 //! report.set_chart_block@1 {type, report, block, payload, report_digest}
+//! report.set_view_block@1  {type, report, block, payload, report_digest}
 //! ```
 //!
 //! `report.bind_block@1` (spec node `RPT.MODEL.BIND.RESOLVE`) holds the block's whole new
@@ -46,6 +47,8 @@ pub const SET_CHART_BLOCK: &str = "report.set_chart_block@1";
 pub const SET_TEXT_BLOCK: &str = "report.set_text_block@1";
 /// `report.set_image_block@1` (`RPT.MODEL.BLOCKS.TEXT`).
 pub const SET_IMAGE_BLOCK: &str = "report.set_image_block@1";
+/// `report.set_view_block@1` (`RPT.MODEL.BLOCKS.VIEW`).
+pub const SET_VIEW_BLOCK: &str = "report.set_view_block@1";
 /// `report.set_drawing_balloon@1` (`RPT.BALLOON.BLOCK`).
 pub const SET_DRAWING_BALLOON: &str = "report.set_drawing_balloon@1";
 /// The read-only command; it journals nothing.
@@ -113,6 +116,12 @@ pub enum Op {
         block: BlockId,
         payload: CanonicalJson,
     },
+    /// Pins a `view` block's NamedView, snapshot and capture manifest (`report.set_view_block@1`).
+    SetViewBlock {
+        report: ReportId,
+        block: BlockId,
+        payload: CanonicalJson,
+    },
     /// Replaces what a `drawing` block shows (`report.set_drawing_balloon@1`).
     SetDrawingBalloon {
         report: ReportId,
@@ -135,6 +144,7 @@ impl Op {
             Op::SetChartBlock { .. } => SET_CHART_BLOCK,
             Op::SetTextBlock { .. } => SET_TEXT_BLOCK,
             Op::SetImageBlock { .. } => SET_IMAGE_BLOCK,
+            Op::SetViewBlock { .. } => SET_VIEW_BLOCK,
             Op::SetDrawingBalloon { .. } => SET_DRAWING_BALLOON,
         }
     }
@@ -151,6 +161,7 @@ impl Op {
             | Op::SetChartBlock { report, .. }
             | Op::SetTextBlock { report, .. }
             | Op::SetImageBlock { report, .. }
+            | Op::SetViewBlock { report, .. }
             | Op::SetDrawingBalloon { report, .. } => *report,
         }
     }
@@ -221,6 +232,20 @@ impl Op {
                         "not_image_block",
                     )));
                 }
+                check_block(kinds, b.kind(), b.kind_version(), payload)?;
+                r.set_block_payload(&block.uuid(), payload.clone())?;
+            }
+            Op::SetViewBlock { block, payload, .. } => {
+                let b = r.block(&block.uuid()).ok_or(ReportError::NotFound(block.uuid()))?;
+                if b.kind().as_str() != "view" {
+                    return Err(ReportError::InvalidBlockPayload(super::kind::PayloadError::new(
+                        "/kind",
+                        "not_view_block",
+                    )));
+                }
+                // The registry also reads legacy views. This event must always pin all three digests.
+                crate::blocks::view::ViewPayload::from_value(payload.value())
+                    .map_err(ReportError::InvalidBlockPayload)?;
                 check_block(kinds, b.kind(), b.kind_version(), payload)?;
                 r.set_block_payload(&block.uuid(), payload.clone())?;
             }
@@ -309,6 +334,7 @@ impl ReportEvent {
             | Op::SetChartBlock { block, payload, .. }
             | Op::SetTextBlock { block, payload, .. }
             | Op::SetImageBlock { block, payload, .. }
+            | Op::SetViewBlock { block, payload, .. }
             | Op::SetDrawingBalloon { block, payload, .. } => {
                 put("block", id(block.uuid()));
                 put("payload", payload_value(payload));
@@ -340,9 +366,8 @@ impl ReportEvent {
                 &["type", "report", "page", "after", "block", "kind", "kind_version", "payload", "report_digest"]
             }
             REMOVE_BLOCK => &["type", "report", "block", "report_digest"],
-            BIND_BLOCK | SET_TABLE_BLOCK | SET_CHART_BLOCK | SET_TEXT_BLOCK | SET_IMAGE_BLOCK | SET_DRAWING_BALLOON => {
-                &["type", "report", "block", "payload", "report_digest"]
-            }
+            BIND_BLOCK | SET_TABLE_BLOCK | SET_CHART_BLOCK | SET_TEXT_BLOCK | SET_IMAGE_BLOCK | SET_VIEW_BLOCK
+            | SET_DRAWING_BALLOON => &["type", "report", "block", "payload", "report_digest"],
             _ => return Err(ReportError::StoreInvalid("unknown event type")),
         };
         let o = exact_obj(v, keys)?;
@@ -396,6 +421,9 @@ impl ReportEvent {
             }
             SET_IMAGE_BLOCK => {
                 Op::SetImageBlock { report, block: block()?, payload: payload_from_value(field(o, "payload")?)? }
+            }
+            SET_VIEW_BLOCK => {
+                Op::SetViewBlock { report, block: block()?, payload: payload_from_value(field(o, "payload")?)? }
             }
             SET_DRAWING_BALLOON => {
                 Op::SetDrawingBalloon { report, block: block()?, payload: payload_from_value(field(o, "payload")?)? }

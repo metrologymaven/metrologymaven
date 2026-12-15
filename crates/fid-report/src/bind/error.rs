@@ -44,6 +44,8 @@ pub enum BindError {
     ChartTypeMismatch { block: BlockId },
     /// Preserve the contract's stable unsupported/invalid codes.
     ChartSeries(fid_chart_series::ChartSeriesError),
+    /// A saved view, matching capture, or one of their CAS objects was unavailable.
+    ViewNotFound { block: BlockId },
     /// `report.policy`: the caller may not write on this branch (agents write to their agent
     /// branch only; a person never writes on an agent branch).
     Policy(&'static str),
@@ -80,6 +82,7 @@ impl BindError {
             BindError::SeriesUnavailable { .. } => "report.series_unavailable",
             BindError::ChartTypeMismatch { .. } => "report.chart_type_mismatch",
             BindError::ChartSeries(e) => e.code(),
+            BindError::ViewNotFound { .. } => "report.view_not_found",
             BindError::Policy(_) => "report.policy",
             BindError::BadParams(_) => "report.bad_params",
             BindError::StoreInvalid(_) => "report.store_invalid",
@@ -118,7 +121,9 @@ impl BindError {
                 put("binding", binding.clone());
                 put("digest", (*digest).to_string());
             }
-            BindError::SeriesUnavailable { block } | BindError::ChartTypeMismatch { block } => {
+            BindError::ViewNotFound { block }
+            | BindError::SeriesUnavailable { block }
+            | BindError::ChartTypeMismatch { block } => {
                 put("block", block.uuid().to_string());
             }
             BindError::BindingFieldNotValue { block, binding } => {
@@ -150,7 +155,9 @@ impl fmt::Display for BindError {
             BindError::BindingDigestMismatch { block, binding, digest } => {
                 write!(f, "{}: block {} binding {binding} ({digest})", self.code(), block.uuid())
             }
-            BindError::SeriesUnavailable { block } | BindError::ChartTypeMismatch { block } => {
+            BindError::ViewNotFound { block }
+            | BindError::SeriesUnavailable { block }
+            | BindError::ChartTypeMismatch { block } => {
                 write!(f, "{}: block {}", self.code(), block.uuid())
             }
             BindError::BindingFieldNotValue { block, binding } => {

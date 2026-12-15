@@ -30,6 +30,7 @@ use crate::blocks::table::{resolve_table_cells, CellText, TablePayload, TableRow
 use crate::blocks::text::{
     resolve_chrome_runs, resolve_text_runs, ImagePayload, ResolvedRun, RunBlockKind, RunBlockPayload,
 };
+use crate::blocks::view::ViewPayload;
 use crate::doc::defs::ID_PATTERN;
 use crate::doc::kind::{BlockKind, PayloadError};
 use crate::doc::model::parse_canonical_uuid;
@@ -100,6 +101,8 @@ const EMBEDDED_BYTES_KEYS: [&str; 6] =
 pub enum GenError {
     /// `report.resolved_not_found`: scratch holds no resolved report with this digest (`REQ-005`).
     ResolvedNotFound(Digest),
+    /// The pinned PNG could not be retrieved and verified in this project.
+    SnapshotMissing(Digest),
     /// `report.not_found`: named report, template, or journal head does not exist.
     NotFound(String),
     /// `report.embedded_bytes_refused`: a block payload or layout tried to embed raw image/snapshot bytes (`REQ-006`).
@@ -157,6 +160,7 @@ impl GenError {
     pub fn code(&self) -> &'static str {
         match self {
             GenError::ResolvedNotFound(_) => "report.resolved_not_found",
+            GenError::SnapshotMissing(_) => "report.snapshot_missing",
             GenError::NotFound(_) => "report.not_found",
             GenError::EmbeddedBytesRefused(_) => "report.embedded_bytes_refused",
             GenError::BadParams(_) => "report.bad_params",
@@ -180,7 +184,7 @@ impl GenError {
                 let mut o = BTreeMap::new();
                 o.insert("code".to_string(), CValue::Str(other.code().to_string()));
                 match other {
-                    GenError::ResolvedNotFound(d) => {
+                    GenError::ResolvedNotFound(d) | GenError::SnapshotMissing(d) => {
                         o.insert("digest".to_string(), CValue::Str(d.as_str().to_string()));
                     }
                     GenError::NotFound(id) => {
@@ -209,7 +213,9 @@ impl GenError {
 impl fmt::Display for GenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GenError::ResolvedNotFound(d) => write!(f, "{}: {}", self.code(), d.as_str()),
+            GenError::ResolvedNotFound(d) | GenError::SnapshotMissing(d) => {
+                write!(f, "{}: {}", self.code(), d.as_str())
+            }
             GenError::NotFound(id) => write!(f, "{}: {id}", self.code()),
             GenError::EmbeddedBytesRefused(field) => write!(f, "{}: {field}", self.code()),
             GenError::BadParams(r) | GenError::StoreInvalid(r) | GenError::LimitExceeded(r) => {
@@ -695,6 +701,9 @@ impl BlockKind for ViewBlockKind {
     }
 
     fn validate(&self, payload: &CanonicalJson) -> Result<(), PayloadError> {
+        if ViewPayload::is_pinned(payload.value()) {
+            return ViewPayload::from_value(payload.value()).map(|_| ());
+        }
         let CValue::Obj(o) = payload.value() else {
             return Err(PayloadError::new("", "not_object"));
         };
@@ -711,6 +720,8 @@ impl BlockKind for ViewBlockKind {
             _ => return Err(PayloadError::new("/view_id", "invalid_uuid")),
         }
         if let Some(cap) = o.get("caption") {
+            // The reference-only schema predates pinned captures and their
+            // caption bound. Preserve exact replay of existing documents.
             if !matches!(cap, CValue::Null | CValue::Str(_)) {
                 return Err(PayloadError::new("/caption", "not_string"));
             }
@@ -738,6 +749,9 @@ impl BlockResolver for ViewBlockResolver {
         binding: &Binding,
         _values: &[ValueBinding],
     ) -> Result<CValue, PayloadError> {
+        if ViewPayload::is_pinned(payload.value()) {
+            return Err(PayloadError::new("/binding", "pinned_view_requires_capture"));
+        }
         let CValue::Obj(mut o) = payload.value().clone() else {
             return Err(PayloadError::new("", "not_object"));
         };
@@ -749,6 +763,9 @@ impl BlockResolver for ViewBlockResolver {
     }
 
     fn resolve(&self, view: &Resolved, _ctx: &ResolveContext<'_>, _lookup: &dyn Lookup) -> Result<CValue, BindError> {
+        if let Some(pinned) = view.pinned_view() {
+            return Ok(pinned.to_value());
+        }
         let refs: Vec<CValue> = view
             .refs()
             .iter()
@@ -779,6 +796,18 @@ pub fn view_block_payload(view_id: Uuid, caption: Option<&str>) -> Result<Canoni
 /// Extra per-record and per-view metadata consulted during generation (transcriptions for
 /// `RESULTS_ONLY`, gauges for `DIRECT_READING`, snapshot digests for `view` blocks).
 pub trait GenMetadata {
+    /// State digest in a NamedView record at the generation head. A journal
+    /// that stores raw ViewState bytes uses the entity digest directly.
+    fn view_state_digest(&self, _view_id: &Uuid) -> Option<Digest> {
+        None
+    }
+
+    /// True only after checking the pinned image bytes against their digest.
+    /// Without a project store, a pinned snapshot cannot be verified.
+    fn has_snapshot(&self, _digest: &Digest) -> bool {
+        false
+    }
+
     /// Transcription record for a `RESULTS_ONLY` ResultRecord, if available.
     fn transcription(&self, _record_id: &Uuid) -> Option<&TranscriptionRecord> {
         None
@@ -1170,6 +1199,26 @@ fn resolve_view_block(
         _ => return Err(GenError::StoreInvalid("view_id missing")),
     };
     let vid = parse_canonical_uuid(vid_str).ok_or(GenError::StoreInvalid("view_id invalid"))?;
+    if ViewPayload::is_pinned(payload) {
+        let pinned = ViewPayload::from_value(payload).map_err(ReportError::InvalidBlockPayload)?;
+        if !metadata.has_snapshot(&pinned.snapshot_digest) {
+            return Err(GenError::SnapshotMissing(pinned.snapshot_digest));
+        }
+        // A newly saved revision under the same ID cannot replace the original
+        // scene. Keep the authorized image and warn as for a deleted revision.
+        let available = match lookup.named_view(&vid) {
+            Ok(ev) => metadata.view_state_digest(&vid).unwrap_or_else(|| ev.digest()) == pinned.view_digest,
+            Err(LookupFault::NotFound) => false,
+            Err(other) => return Err(map_lookup_fault(source_block, vid_str, other)),
+        };
+        if !available {
+            warnings.push(GenWarning { block_id, code: WARN_VIEW_MISSING.to_string(), detail: Some(vid.to_string()) });
+        }
+        let mut resolved = o.clone();
+        resolved.insert("schema".into(), CValue::Str(RESOLVED_VIEW_SCHEMA.into()));
+        resolved.insert("name".into(), CValue::Str(String::new()));
+        return Ok(CValue::Obj(resolved));
+    }
     let caption = match o.get("caption") {
         Some(CValue::Str(s)) => Some(s.clone()),
         _ => None,
@@ -1684,7 +1733,9 @@ fn generate_from_template(
     let mut tmpl_blocks: BTreeMap<BlockId, (&BlockKindId, u32, &CValue)> = BTreeMap::new();
     for p in &template.pages {
         for b in &p.blocks {
-            if b.kind.as_str() == CHART_KIND_ID {
+            if b.kind.as_str() == CHART_KIND_ID
+                || (b.kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(b.payload.value()))
+            {
                 let payload = CanonicalJson::new(b.payload.value())
                     .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
                 crate::doc::model::check_block(kinds, &b.kind, b.kind_version, &payload)?;
@@ -1722,6 +1773,9 @@ fn generate_from_template(
             // with a synthetic table payload, skipping the series provider.
             if kind.as_str() == CHART_KIND_ID && !matches!(eb.role, Role::Copy) {
                 return Err(GenError::BadParams("chart_slot_requires_copy"));
+            }
+            if kind.as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(src_payload) && !matches!(eb.role, Role::Copy) {
+                return Err(GenError::BadParams("view_slot_requires_copy"));
             }
             match eb.role {
                 Role::Copy => {

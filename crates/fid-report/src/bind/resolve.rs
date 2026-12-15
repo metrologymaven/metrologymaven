@@ -39,6 +39,7 @@ use super::error::BindError;
 use super::journal::{EntityView, Evidence, HeadLookup, JournalReads, Lookup, LookupFault, StatementBytes};
 use super::model::{Binding, FieldId, JournalHead, Quantity, Ref, ValueBinding, BINDING_KEY};
 use crate::blocks::chart::{self, ChartPayload, ProvidedSeries, SeriesProviders, CHART_KIND_ID};
+use crate::blocks::view::{ViewPayload, VIEW_KIND_ID};
 use crate::doc::kind::PayloadError;
 use crate::doc::value::resolve_pointer;
 use crate::doc::{Block, BlockId, BlockKindId, CanonicalJson, KindRegistry, ReportError, Text, Untrusted};
@@ -148,6 +149,7 @@ pub struct Resolved {
     refs: Vec<ResolvedRef>,
     values: Vec<ResolvedValue>,
     chart_payload: Option<Box<ChartPayload>>,
+    pinned_view: Option<Box<ViewPayload>>,
 }
 
 impl Resolved {
@@ -166,6 +168,10 @@ impl Resolved {
     /// Authored options only. Series values never enter the resolver's layout.
     pub fn chart_payload(&self) -> Option<&ChartPayload> {
         self.chart_payload.as_deref()
+    }
+
+    pub(crate) fn pinned_view(&self) -> Option<&ViewPayload> {
+        self.pinned_view.as_deref()
     }
 }
 
@@ -515,7 +521,12 @@ pub(crate) fn resolve_block_with_fmt(
     let values =
         fields.iter().map(|p| resolve_value(id, p, payload, &binding, &lookup)).collect::<Result<Vec<_>, _>>()?;
     let chart_payload = if is_chart { Some(Box::new(ChartPayload::from_value(payload)?)) } else { None };
-    let view = Resolved { block: id, kind: block.kind().clone(), refs, values, chart_payload };
+    let pinned_view = if block.kind().as_str() == VIEW_KIND_ID && ViewPayload::is_pinned(payload) {
+        Some(Box::new(ViewPayload::from_value(payload).map_err(ReportError::InvalidBlockPayload)?))
+    } else {
+        None
+    };
+    let view = Resolved { block: id, kind: block.kind().clone(), refs, values, chart_payload, pinned_view };
     let layout = resolver.resolve(&view, ctx, &lookup)?;
     let mut result = ResolvedBlock::new(view, layout, bound)?;
     if let Some(opts) = result.view().chart_payload() {
