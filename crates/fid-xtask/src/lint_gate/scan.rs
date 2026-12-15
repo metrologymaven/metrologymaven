@@ -92,7 +92,7 @@ fn tokens(ts: TokenStream) -> Vec<TokenTree> {
 
 /// Whether `t` is the keyword `name`: `r#unsafe` is a name.
 fn is_keyword(t: Option<&TokenTree>, name: &str) -> bool {
-    matches!(t, Some(TokenTree::Ident(i)) if i.to_string() == name)
+    matches!(t, Some(TokenTree::Ident(i)) if i == name)
 }
 
 /// Every token of `ts`, groups opened.
