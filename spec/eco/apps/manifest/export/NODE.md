@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-app-manifest]
 satisfies: [REQ-ECO.APPS.MANIFEST-005, REQ-ECO.APPS.MANIFEST-007]
 covers: []
 depends_on: [ECO.APPS.MANIFEST.SCHEMA, CORE.JRN.CANON]

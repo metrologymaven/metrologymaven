@@ -6,6 +6,12 @@
 //! check `fid-app-manifest check --manifest <file> --catalogues <dir> [--seeds <dir>]` runs
 //! the same validation from catalogue files in CI ([`cli`]).
 //!
+//! `fid-app-manifest export-status --manifests <dir> --apps <file> --registry-manifest <file> --out <dir>`
+//! validates flat TOML manifests or per-app `app.toml` files. Put the auxiliary settings,
+//! panels, layouts, templates and optional quantities catalogues beside the registry file.
+//! The generated `apps-status.json` lists every app in the app list, with effective
+//! versioned command IDs and the verified definition digests for implemented apps.
+//!
 //! # Schema `app.toml` v1
 //!
 //! The top level holds only these keys (REQ-001); any other key is `MAN-SCHEMA <key>`. No key
@@ -40,6 +46,7 @@
 mod catalogue;
 mod check;
 pub mod cli;
+mod export;
 mod schema;
 
 pub use catalogue::{
