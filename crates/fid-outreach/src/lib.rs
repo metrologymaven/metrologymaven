@@ -4,6 +4,7 @@
 //!   validator hook (spec node `OUTR.BENCH.RUN.RECIPE`).
 //! - [`asset_check`]: outreach attribution and font-origin check (spec node
 //!   `OUTR.BRAND.ASSET.ATTR`).
+//! - [`cap_check`]: page claims against release parity rows (spec node `OUTR.SITE.CLAIM`).
 //! - [`metrics::def`]: adoption metric definitions, source list and no-telemetry guard (spec node
 //!   `OUTR.COMM.METRIC.DEF`).
 //! - [`metrics::snap`]: append-only metric snapshot store and quarterly values (spec node
@@ -38,6 +39,7 @@
 
 pub mod asset_check;
 pub mod bench;
+pub mod cap_check;
 pub mod copy_guard;
 pub mod doc_run;
 pub mod docs_build;
