@@ -657,15 +657,15 @@ fn command_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError
 type Containers = BTreeMap<Uuid, (EntityId, String, CValue)>;
 
 /// The values of elements that came in events, by digest. A value with the digest of an element's
-/// slot is what that element is in that stage.
-type Values = BTreeMap<EntityId, (&'static str, CValue)>;
+/// slot is what that element is in that stage. A copy of the map shares the values.
+type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
     if kind == POINT_SET_CREATED {
         let (digest, value) = given::value_of(body).map_err(|e| invariant(&format!("{kind}: {e}")))?;
         let id = EntityId::new(digest.as_str())?;
-        values.entry(id).or_insert_with(|| (POINT_SET_VALUE_KIND, value.clone()));
+        values.entry(id).or_insert_with(|| (POINT_SET_VALUE_KIND, Arc::new(value.clone())));
     }
     Ok(())
 }
@@ -1384,10 +1384,27 @@ mod tests {
             Folded { containers: Containers::new(), tree, identified: false }.held(namespace)
         };
         let replayed = replay(body(&digest)).unwrap();
+        // What a handler gets that looks up the digest.
+        let there = |held: &Held, digest: &str, value: &CValue| {
+            let view = ProjectView { held: held.clone(), head: GENESIS_PREV };
+            let id = EntityId::new(digest).unwrap();
+            let found = view.entity(&id).unwrap();
+            assert_eq!((found.id, found.kind, found.body), (&id, POINT_SET_VALUE_KIND, value));
+        };
         for held in [&after, &replayed] {
-            let found = held.values.get(&EntityId::new(&digest).unwrap()).unwrap();
-            assert_eq!(*found, (POINT_SET_VALUE_KIND, value.clone()));
+            there(held, &digest, &value);
         }
+        // Two commits: the value of the first one stays.
+        let other = given::point_set_value(&[[1.0, 0.0, 0.0]]);
+        let second = fid_project::value_digest(&to_canonical_bytes(&other).unwrap()).as_str().to_string();
+        let CValue::Obj(mut more) = body(&second) else { panic!() };
+        more.insert("id".to_string(), CValue::Str(ID.replace('1', "2")));
+        more.insert("value".to_string(), other.clone());
+        let commits = [body(&digest), CValue::Obj(more)].map(|b| vec![TreeEvent::new(POINT_SET_CREATED, b)]);
+        let both = Folded { containers: Containers::new(), tree: commits.to_vec(), identified: false };
+        let both = both.held(namespace).unwrap();
+        there(&both, &digest, &value);
+        there(&both, &second, &other);
         let wrong = format!("sha256:{}", "0".repeat(64));
         assert!(replay(body(&wrong)).is_err());
         assert!(held.clone().apply(&[Event::new(event.type_id().clone(), body(&wrong))]).is_err());

@@ -7,7 +7,7 @@ use fid_bus::error::BusError;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_geo_cmd::given::{
     command_defs, create_point_set, parse_coordinates, point_set_value, points_of, register_types, value_of,
-    GivenError, MAX_GIVEN_POINTS, POINT_SET_TYPE,
+    GivenError, MAX_COORDINATES_BYTES, MAX_GIVEN_POINTS, POINT_SET_TYPE,
 };
 use fid_geo_frame::units::LengthUnit;
 use fid_project::{
@@ -88,7 +88,9 @@ fn ac1_ac2_both_forms_give_the_nearest_numbers() {
     );
 
     // There is one zero: -0 is 0 to whoever reads the points.
-    assert_eq!(bits(parse_coordinates("-0 0 -0.0", LengthUnit::Mm).unwrap()), [0; 3]);
+    for zeros in ["-0 0 -0.0", "0e5 -0.0E-3 0e-400"] {
+        assert_eq!(bits(parse_coordinates(zeros, LengthUnit::Mm).unwrap()), [0; 3], "{zeros}");
+    }
     let mut minus = value.clone();
     if let CValue::Obj(o) = &mut minus {
         o.insert("points".to_string(), rows(&[[-0.0; 3]]));
@@ -97,6 +99,11 @@ fn ac1_ac2_both_forms_give_the_nearest_numbers() {
 
     let inch = parse_coordinates("1 10 1e-1", LengthUnit::In).unwrap();
     assert_eq!(inch, [[0.0254, 0.254, 0.00254]]);
+    // The call takes the unit that it names.
+    for (unit, x) in [("in", 0.0254), ("ft", 0.3048), ("mm", 0.001), ("m", 1.0)] {
+        let made = create(&tree(), &with_text("1 0 0\r\n", unit)).unwrap();
+        assert_eq!(points_of(value_of(&made.body).unwrap().1).unwrap(), [[x, 0.0, 0.0]], "{unit}");
+    }
 }
 
 /// REQ-001, REQ-002: the element in its group, with the slot of the active stage.
@@ -141,6 +148,16 @@ fn ac3_refusals_name_the_point() {
         ("1 2", "schema", "point 1 has 2 values"),
         ("0 0 0\n1 2 3 4", "schema", "point 2 has 4 values"),
         ("1,2,3", "schema", "point 1 has 1 values"),
+        ("1,, 2,, 3", "literal_syntax", "x of point 1: not_decimal"),
+        // Not zero, but nearer to zero than to any other number.
+        ("0 0 0; 1 2 1e-400", "literal_syntax", "z of point 2: rounds_to_zero"),
+        ("-2.4e-321 0 0", "literal_syntax", "x of point 1: rounds_to_zero"),
+        // Spaces that stand inside of numbers, and other ends of lines.
+        ("1\u{a0}000 2 3", "literal_syntax", "x of point 1: not_decimal"),
+        ("1\u{202f}000.5 2", "schema", "point 1 has 2 values"),
+        ("1\u{2009}0 2 3", "literal_syntax", "x of point 1"),
+        ("1 2 3\u{2028}4 5 6", "schema", "point 1 has 5 values"),
+        ("\u{a0}", "schema", "point 1 has 1 values"),
         (" ;\n", "schema", "at least one point"),
     ] {
         let (r, t) = refusal(&with_text(text, "mm"));
@@ -183,6 +200,14 @@ fn ac3_the_limit_counts_both_forms() {
     assert_eq!(parse_coordinates(&"0 0 1;".repeat(MAX_GIVEN_POINTS), LengthUnit::M).unwrap(), most);
     let e = parse_coordinates(&"0 0 1;".repeat(MAX_GIVEN_POINTS + 1), LengthUnit::M).unwrap_err();
     assert!(e.to_string().contains("more than 10000 points"), "{e}");
+
+    // Blanks count as well.
+    let wide = |n: usize| parse_coordinates(&format!("1 2 3{}", " ".repeat(n - 5)), LengthUnit::M);
+    assert_eq!(wide(MAX_COORDINATES_BYTES).unwrap(), [[1.0, 2.0, 3.0]]);
+    assert!(wide(MAX_COORDINATES_BYTES + 1).unwrap_err().to_string().contains("longer than 1048576 bytes"));
+
+    // The limit is for calls. A value with more points is read.
+    assert_eq!(points_of(&point_set_value(&more)).unwrap().len(), MAX_GIVEN_POINTS + 1);
 }
 
 /// AC-6: an event that does not say the truth about its value changes nothing.
@@ -193,11 +218,18 @@ fn ac6_an_event_with_another_value_is_refused() {
     let other = point_set_value(&[[0.001, 0.002, 0.004]]);
     let CValue::Obj(mut frame) = point_set_value(&[[0.001, 0.002, 0.003]]) else { panic!() };
     frame.insert("frame".to_string(), s(ID));
+    let with = |key: &str, v: CValue| {
+        let CValue::Obj(mut o) = point_set_value(&[[0.001, 0.002, 0.003]]) else { panic!() };
+        o.insert(key.to_string(), v);
+        CValue::Obj(o)
+    };
     let no_points = point_set_value(&[]);
     for (key, value, says) in [
         ("value", other, "digest"),
         ("value", CValue::Obj(frame), "world frame"),
         ("value", no_points, "at least one point"),
+        ("value", with("kind", s("mesh")), "not a point set"),
+        ("value", with("more", CValue::Null), "not a point set"),
         ("value", CValue::Null, "not an object"),
         ("digest", CValue::Null, "digest"),
         ("extra", CValue::Null, "exactly the keys"),

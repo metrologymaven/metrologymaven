@@ -71,6 +71,38 @@ fn described(t: &mut Track, id: &str) -> Option<(String, Vec<String>)> {
     Some((kind, slots.values().map(slot).collect()))
 }
 
+/// REQ-002: the slot is that of the active stage, not of the first or the last one.
+#[test]
+fn a_point_set_is_made_in_the_active_stage() {
+    let base = temp_dir("point-set-stage");
+    new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let made = |t: &mut Track, command: &str, field: &str, params: &[(&str, CValue)]| {
+        let envelope = send(t, command, obj(params));
+        assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
+        text_at(&envelope.result.unwrap(), &[field]).unwrap()
+    };
+    let part = made(&mut t, "project.create_part@1", "part", &[("label", s("P"))]);
+    let revision = made(&mut t, "project.create_revision@1", "revision", &[("part", s(&part)), ("label", s("A"))]);
+    let plan = made(&mut t, "project.create_plan@1", "plan", &[("revision", s(&revision))]);
+    let run = made(&mut t, "project.create_run@1", "run", &[("plan", s(&plan)), ("revision", s(&revision))]);
+    let mut stage =
+        |label: &str| made(&mut t, "project.add_stage@1", "stage", &[("run", s(&run)), ("label", s(label))]);
+    let (one, two) = (stage("1"), stage("2"));
+    let three = stage("3");
+    let params = [("name", s("n")), ("coordinates", s("1 2 3")), ("unit", s("in"))];
+    for active in [&two, &one, &three] {
+        let set = send(&mut t, "project.set_active_stage@1", obj(&[("stage", s(active))]));
+        assert_eq!(set.outcome, Outcome::Committed, "{set:?}");
+        let id = made(&mut t, CREATE, "element", &params);
+        let envelope = send(&mut t, "project.describe_element@1", obj(&[("id", s(&id))]));
+        let CValue::Obj(result) = envelope.result.unwrap() else { panic!() };
+        let CValue::Obj(slots) = &result["slots"] else { panic!() };
+        let filled = slots.iter().filter(|(_, v)| text_at(v, &["digest"]).is_some()).map(|(k, _)| k);
+        assert_eq!(filled.collect::<Vec<_>>(), [active]);
+    }
+}
+
 /// AC-1 to AC-5.
 #[test]
 fn a_point_set_is_kept_undone_and_redone() {
