@@ -20,8 +20,9 @@ use fid_project_cmd::query::{self, QueryOp};
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
-use crate::reads;
+use crate::reads::{self, Commands};
 
 /// The detail of every no-project stub (REQ-005).
 pub const NO_PROJECT_OPEN: &str = "no project open";
@@ -40,6 +41,8 @@ pub struct ProjectParts {
     pub ids: SharedSource,
     /// The working branch calls commit to.
     pub branch: String,
+    /// What the reads get, with a project as without one.
+    pub free: FreeParts,
 }
 
 impl fmt::Debug for ProjectParts {
@@ -51,10 +54,12 @@ impl fmt::Debug for ProjectParts {
     }
 }
 
-/// What an entry's `free` registration gets when no project is open. Empty: the reads that run
-/// without a project ([`crate::reads`]) need only what is built into the program.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FreeParts;
+/// What an entry's `free` registration gets when no project is open: the composition's own
+/// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
+#[derive(Debug, Clone)]
+pub struct FreeParts {
+    pub commands: Arc<Commands>,
+}
 
 /// Registers a crate's handlers for an open project.
 pub type ProjectRegister = fn(&mut HandlerSet, &ProjectParts) -> Result<(), BusError>;
@@ -139,7 +144,11 @@ const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
 /// A crate whose handlers are reads of what is built into the program, with a project or without.
 macro_rules! reads {
     ($krate:literal, $register:expr) => {
-        HandlerSource { krate: $krate, project: |set, _| $register(set), free: Some(|set, _| $register(set)) }
+        HandlerSource {
+            krate: $krate,
+            project: |set, parts| $register(set, &parts.free),
+            free: Some(|set, parts| $register(set, parts)),
+        }
     };
 }
 
@@ -154,18 +163,18 @@ pub const HANDLER_SOURCES: [HandlerSource; 22] = [
     src("fid-hal-runtime", none),
     src("fid-jobs", none),
     src("fid-journal", none),
-    reads!("fid-mig", reads::mig),
+    reads!("fid-mig", |set, _| reads::mig(set)),
     src("fid-ors", none),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
     src("fid-project-cmd", project_cmd),
     src("fid-qual", none),
-    reads!("fid-registry", reads::registry),
+    reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", none),
     src("fid-scan-mesh-cmd", none),
     src("fid-store", none),
-    reads!("fid-unc", reads::unc),
+    reads!("fid-unc", |set, _| reads::unc(set)),
     src("fid-unc-inst", none),
 ];
 

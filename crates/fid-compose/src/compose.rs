@@ -23,6 +23,7 @@
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
 
+use crate::reads::Commands;
 use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
     NO_PROJECT_OPEN,
@@ -46,6 +47,7 @@ use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{ElementTypeRegistry, Tree, Uuid, CONTAINER_CREATED};
 use fid_project_cmd::tree::TreeState;
+use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use std::collections::{BTreeMap, BTreeSet};
@@ -174,6 +176,7 @@ pub struct Composition {
     manifests: Manifests,
     sources: Vec<HandlerSource>,
     unwired: Vec<(String, String)>,
+    free: FreeParts,
 }
 
 impl fmt::Debug for Composition {
@@ -193,31 +196,28 @@ impl Composition {
     pub fn workspace() -> Result<Composition, BusError> {
         let build = |e: fid_registry_build::BuildError| invariant(&format!("registry build: {e}"));
         let catalogue = fid_registry_build::workspace_catalogue().map_err(build)?;
-        let manifest = fid_registry_build::manifest_in_force(catalogue.clone()).map_err(build)?;
-        let defs = workspace_defs()?;
-        Composition::new(
-            Digest(manifest.digest().to_bytes()),
-            defs,
-            catalogue,
-            HANDLER_SOURCES.to_vec(),
-            unwired_list(),
-        )
+        Composition::new(workspace_defs()?, catalogue, HANDLER_SOURCES.to_vec(), unwired_list())
     }
 
-    /// A composition of `defs` (the manifest with digest `manifest_digest` and quantity
-    /// catalogue `catalogue`), `sources` and `unwired`. Tests use it with extra sources.
+    /// A composition of `defs`, `sources` and `unwired`. The manifest in force is that of `defs`
+    /// over the quantity catalogue `catalogue`: its digest is in every entry, and the registry
+    /// commands show it. Tests use it with extra sources.
     pub fn new(
-        manifest_digest: Digest,
         defs: Vec<CommandDef>,
         catalogue: Catalogue,
         sources: Vec<HandlerSource>,
         unwired: Vec<(String, String)>,
     ) -> Result<Composition, BusError> {
+        let decls: Vec<_> = defs.iter().map(fid_registry::validate::CommandDecl::from_def).collect();
+        let manifest = ManifestInForce::new(&decls, catalogue.clone())
+            .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
+        let manifest_digest = Digest(manifest.digest().to_bytes());
+        let free = FreeParts { commands: Arc::new(Commands::new(manifest)) };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
-        Ok(Composition { table: Arc::new(table), defs, manifests, sources, unwired })
+        Ok(Composition { table: Arc::new(table), defs, manifests, sources, unwired, free })
     }
 
     /// Every major of the manifest, as `name@major`.
@@ -246,6 +246,7 @@ impl Composition {
             namespace: Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
+            free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
         for s in &self.sources {
@@ -260,6 +261,11 @@ impl Composition {
         Ok(self.defs.keys().filter(|id| set.get(id).is_ok()).cloned().collect())
     }
 
+    /// What the reads of this composition get.
+    pub fn free_parts(&self) -> &FreeParts {
+        &self.free
+    }
+
     /// The coverage findings of this composition ([`coverage`]); empty when covered.
     pub fn coverage(&self) -> Result<Vec<String>, BusError> {
         Ok(coverage(&self.majors(), &self.wired()?, &self.unwired))
@@ -269,7 +275,7 @@ impl Composition {
         let mut set = HandlerSet::new();
         for s in &self.sources {
             if let Some(free) = s.free {
-                free(&mut set, &FreeParts)?;
+                free(&mut set, &self.free)?;
             }
         }
         Ok(set)
@@ -337,8 +343,12 @@ impl Composition {
         let (containers, identified) = fold_containers(scan, WORKING_BRANCH)?;
         let namespace = namespace_of(scan, identified)?;
         let root = scan.location().root().to_path_buf();
-        let parts =
-            ProjectParts { namespace, ids: Arc::new(Mutex::new(SystemSource)), branch: WORKING_BRANCH.to_string() };
+        let parts = ProjectParts {
+            namespace,
+            ids: Arc::new(Mutex::new(SystemSource)),
+            branch: WORKING_BRANCH.to_string(),
+            free: self.free.clone(),
+        };
         let handlers = self.project_handlers(&parts)?;
         let tree = Tree::new(namespace, Arc::new(ElementTypeRegistry::new()))
             .map_err(|e| invariant(&format!("element tree: {e}")))?;

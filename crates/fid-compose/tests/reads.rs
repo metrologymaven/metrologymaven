@@ -115,8 +115,13 @@ fn ac10_the_manifest_shown_is_that_of_the_bus() {
     assert_eq!(text(&agent, "view"), "agent");
     assert_ne!(text(&agent, "digest"), of_bus.to_string());
     assert!(!text(&agent, "bytes").contains("sign.set_profile"));
-    let (code, _) = error_of(ask(PortKind::Cli, "registry.show_manifest@1", r#"{"check":"{}"}"#));
-    assert_eq!(code, ErrorCode::ValidationError);
+    // What is wrong is the manifest handed in, not the shape of the parameters.
+    for (params, reason) in [(r#"{"check":"{}"}"#, "bad_artifact"), (r#"{"full":1}"#, "schema")] {
+        let refusal = ask(PortKind::Cli, "registry.show_manifest@1", params);
+        let details = refusal.error.clone().unwrap().details.unwrap();
+        assert_eq!(text(&details, "bus_reason"), reason, "{refusal:?}");
+        assert_eq!(error_of(refusal).0, ErrorCode::ValidationError);
+    }
 }
 
 /// Every file of `crates/fid-unc/contributors/` is in the library.
@@ -140,8 +145,9 @@ fn ac10_the_contributors_are_the_shipped_files() {
     assert_eq!(body.remove("digest"), Some(CValue::Str(text(&one, "digest").to_string())));
     let body = to_canonical_bytes(&CValue::Obj(body)).unwrap();
     assert_eq!(text(&one, "digest"), digest_bytes(&body).to_string());
-    let (code, _) = error_of(ask(PortKind::Cli, "unc.show_contributor@1", r#"{"id":"uc:no_such@1.0.0"}"#));
+    let (code, message) = error_of(ask(PortKind::Cli, "unc.show_contributor@1", r#"{"id":"uc:no_such@1.0.0"}"#));
     assert_eq!(code, ErrorCode::NotFound);
+    assert!(!message.contains("no_such@"), "{message}");
 }
 
 #[test]
@@ -161,12 +167,14 @@ fn ac10_the_migration_sources_are_the_register() {
 fn ac10_the_same_with_a_project() {
     let base = temp_dir("reads");
     let dir = new_project(&base);
-    for command in READS {
-        let params = match command {
-            "registry.describe_command@1" => r#"{"id":"project.create_part"}"#,
-            "unc.show_contributor@1" => r#"{"id":"uc:no_such@1.0.0"}"#,
-            _ => "{}",
-        };
+    let contributors = computed(ask(PortKind::Cli, "unc.list_contributor@1", "{}"));
+    let contributor = format!(r#"{{"id":"{}"}}"#, ids(&contributors, "contributors")[0]);
+    let asked = READS.map(|command| match command {
+        "registry.describe_command@1" => (command, r#"{"id":"project.create_part"}"#),
+        "unc.show_contributor@1" => (command, contributor.as_str()),
+        _ => (command, "{}"),
+    });
+    for (command, params) in asked.into_iter().chain([("unc.show_contributor@1", r#"{"id":"uc:no_such@1.0.0"}"#)]) {
         let mut open = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
         open.open_project(fid_compose::ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).unwrap();
         let with = send(&mut tracker(open.into_transport()), command, json(params));
