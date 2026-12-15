@@ -1,0 +1,31 @@
+# D-004 established these four apps before the RFC comment-period field.
+# Release status and enabled commands live in each app's manifest.
+grandfathered = ["D-004"]
+
+[[app]]
+id = "inspect"
+job = "Compare scanned parts with their CAD models."
+owner = "vacant"
+phase = "P1b"
+decision = "D-004"
+
+[[app]]
+id = "network"
+job = "Combine measurements from several instruments in a large-volume network."
+owner = "vacant"
+phase = "P3"
+decision = "D-004"
+
+[[app]]
+id = "probe"
+job = "Program, simulate and run coordinate measuring machine inspections."
+owner = "vacant"
+phase = "P2"
+decision = "D-004"
+
+[[app]]
+id = "report"
+job = "Build inspection reports and track statistical process control."
+owner = "vacant"
+phase = "P1a"
+decision = "D-004"
