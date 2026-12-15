@@ -10,6 +10,7 @@ use fid_journal::{
     AiAssistance, AppendRequest, Clock, CommandDraft, ConfirmMethod, DraftBody, EntryDraft, EntryTime, Journal,
     Manifests, PrincipalDraft, PrincipalKind, SessionInfo, UpgradeDraft, VerifyOptions,
 };
+use fid_store::schema::open_write;
 use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_types::{Determinism, Digest, SideEffect};
 use std::collections::BTreeMap;
@@ -513,6 +514,36 @@ fn head_path_agrees_with_the_tree() {
         let over = undo_store_upto(&reader, STREAM, 39, is_undoable_policy).unwrap_err();
         assert_eq!(over, UndoError::InputLimit("the journal has more than 39 entries".into()));
     }
+}
+
+/// A forged move that leads to itself is refused. Without a limit the way back would have no end.
+#[test]
+fn head_path_refuses_an_entry_that_leads_to_itself() {
+    let (_dir, root, j) = new_journal("loop");
+    let append = |draft: EntryDraft| {
+        let request = AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None };
+        Digest::from_bytes(j.append(request).unwrap().0)
+    };
+    let one = append(cmd_draft("main", None, "feature.fit_plane", SideEffect::W2, 1));
+    let parent = Some(CanonDigest(one.to_bytes()));
+    let two = append(cmd_draft("main", parent, "feature.fit_plane", SideEffect::W2, 2));
+    append(head_move_draft("main", two, one, 3));
+    drop(j);
+    let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+    let lock = lock.unwrap();
+    let db = open_write(&loc, &lock).unwrap();
+    let forged = format!("sha256:{}", "ab".repeat(32));
+    let ends = |from: &str, to: &str| format!("\"head_move\":{{\"from\":\"{from}\",\"to\":\"{to}\"}}");
+    let sql = "INSERT INTO entries (seq, hash, stream, branch, kind, prev_hash, header) \
+               SELECT 4, ?1, stream, branch, kind, hash, CAST(replace(CAST(header AS TEXT), ?2, ?3) AS BLOB) \
+               FROM entries WHERE seq = 3 AND instr(CAST(header AS TEXT), ?2) > 0";
+    let (was, is) = (ends(&two.to_string(), &one.to_string()), ends(&one.to_string(), &forged));
+    assert_eq!(db.connection().execute(sql, (&forged, was, is)).unwrap(), 1);
+    drop(db);
+    drop(lock);
+    let reader = Store::open(&root, OpenMode::Read).unwrap();
+    let refused = head_path(&reader, STREAM, "main").unwrap_err();
+    assert!(matches!(&refused, UndoError::Tampered(m) if m.contains("leads to a later one")), "{refused:?}");
 }
 
 #[test]
