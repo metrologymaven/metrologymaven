@@ -2,8 +2,8 @@
 //! `journal.show_undo_tree@1` (feature `store`, `CORE.JRN.UNDO.MOVE`).
 
 use super::{
-    undo_rows, UndoError, UndoTree, BRANCH_NAME_PATTERN, HEAD_MOVED, MAX_STEPS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_NODES,
-    MIN_STEPS, REDO, SHOW_UNDO_TREE, UNDO,
+    undo_rows, UndoError, UndoTree, BRANCH_NAME_PATTERN, HEAD_MOVED, MAX_STEPS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES,
+    MAX_TREE_NODES, MIN_STEPS, REDO, SHOW_UNDO_TREE, UNDO,
 };
 use crate::append::Journal;
 use crate::entry::DIGEST_PATTERN;

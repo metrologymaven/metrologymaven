@@ -106,9 +106,9 @@
 //! [`BusEnv`], salts from the journal's OS salt source).
 
 mod egress;
+mod head_move;
 mod hooks;
 mod jobs;
-mod head_move;
 mod outputs;
 mod rebuild;
 
