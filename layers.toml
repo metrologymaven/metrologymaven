@@ -88,7 +88,7 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Standalone verifier replay (TRUST.REPLAY.COMPARE, SELECT): over fid-rep (kernel), fid-canon, fid-num and
 # fid-types (fid-pkg for tests only); model, beside fid-pkg, so fid-verify can link it.
 "fid-vreplay" = "model"
-# Standalone verifier (TRUST.VERIFY.REPORT): composes the checks of fid-pkg, fid-sign-core, fid-chain
+# Standalone verifier (TRUST.VERIFY.REPORT, TRUST.VERIFY.CLI): composes the checks of fid-pkg, fid-sign-core, fid-chain
 # and fid-vreplay into one report; model, so it cannot reach project-store or GUI crates.
 "fid-verify" = "model"
 "fid-uuid" = "model"

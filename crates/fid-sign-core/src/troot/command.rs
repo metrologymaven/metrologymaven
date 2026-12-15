@@ -220,7 +220,14 @@ impl SignatureReport {
 
 /// Checks the package in `src` against already parsed trust inputs.
 pub fn check_package<R: Read + Seek>(src: R, inputs: &TrustInputs<'_>) -> Result<SignatureReport, CheckError> {
-    let mut reader = PackageReader::open(src).map_err(CheckError::Package)?;
+    check_reader(&mut PackageReader::open(src).map_err(CheckError::Package)?, inputs)
+}
+
+/// [`check_package`] on an opened package.
+pub fn check_reader<R: Read + Seek>(
+    reader: &mut PackageReader<R>,
+    inputs: &TrustInputs<'_>,
+) -> Result<SignatureReport, CheckError> {
     let statement = reader.statement_sha256().map(|d| d.hex().to_owned());
     let names: Vec<String> =
         reader.entry_names().into_iter().filter(|n| n.starts_with("signatures/")).map(str::to_owned).collect();
@@ -272,7 +279,10 @@ fn handle(h: &str) -> Result<(), CheckError> {
 /// Reads at most [`MAX_FILE_BYTES`] + 1 bytes of a trust file through the opener.
 fn read_file(ctx: &dyn PackageOpener, h: &str, what: &str) -> Result<Vec<u8>, CheckError> {
     let io = |m: String| CheckError::Trust(TrootError { reason: "io", detail: format!("{what}: {m}") });
-    let src = ctx.open_package(h).map_err(|e| io(e.to_string()))?;
+    let src = ctx.open_package(h).map_err(|e| match e {
+        ReadError::Io(m) => io(m),
+        e => io(e.to_string()),
+    })?;
     let limit = u64::try_from(MAX_FILE_BYTES).unwrap_or(u64::MAX).saturating_add(1);
     let mut buf = Vec::new();
     src.take(limit).read_to_end(&mut buf).map_err(|e| io(e.to_string()))?;
@@ -283,6 +293,59 @@ fn read_file(ctx: &dyn PackageOpener, h: &str, what: &str) -> Result<Vec<u8>, Ch
         }));
     }
     Ok(buf)
+}
+
+/// The trust inputs a command names in its parameters, read and parsed.
+#[derive(Debug, Clone, Default)]
+pub struct TrustFiles {
+    trust_root: TrustRoot,
+    revocations: Revocations,
+    keyring: Keyring,
+    as_of: Option<UtcTime>,
+}
+
+impl TrustFiles {
+    /// Opens and parses the files named by handles; one that is not named is empty.
+    pub fn load(
+        ctx: &dyn PackageOpener,
+        trust_root: Option<&str>,
+        revoked: Option<&str>,
+        keys: Option<&str>,
+        as_of: Option<&str>,
+    ) -> Result<TrustFiles, CheckError> {
+        for h in [trust_root, revoked, keys].into_iter().flatten() {
+            handle(h)?;
+        }
+        let as_of = match as_of {
+            Some(t) => Some(UtcTime::parse(t).ok_or(CheckError::Params("as_of must be an RFC 3339 UTC time"))?),
+            None => None,
+        };
+        Ok(TrustFiles {
+            trust_root: match trust_root {
+                Some(h) => TrustRoot::parse(&read_file(ctx, h, "trust root")?).map_err(CheckError::Trust)?,
+                None => TrustRoot::default(),
+            },
+            revocations: match revoked {
+                Some(h) => Revocations::parse(&read_file(ctx, h, "revocations")?).map_err(CheckError::Trust)?,
+                None => Revocations::default(),
+            },
+            keyring: match keys {
+                Some(h) => Keyring::parse(&read_file(ctx, h, "keyring")?).map_err(CheckError::Trust)?,
+                None => Keyring::default(),
+            },
+            as_of,
+        })
+    }
+
+    /// The form the checks take.
+    pub fn inputs(&self) -> TrustInputs<'_> {
+        TrustInputs {
+            trust_root: &self.trust_root,
+            revocations: &self.revocations,
+            keyring: &self.keyring,
+            as_of: self.as_of.as_ref(),
+        }
+    }
 }
 
 #[fid_command(
@@ -306,27 +369,15 @@ fn read_file(ctx: &dyn PackageOpener, h: &str, what: &str) -> Result<Vec<u8>, Ch
 )]
 pub fn check_signature(ctx: &dyn PackageOpener, params: CheckParams) -> Result<SignatureReport, CheckError> {
     handle(&params.package)?;
-    handle(&params.trust_root)?;
-    for h in [&params.revoked, &params.keys].into_iter().flatten() {
-        handle(h)?;
-    }
-    let as_of = match &params.as_of {
-        Some(t) => Some(UtcTime::parse(t).ok_or(CheckError::Params("as_of must be an RFC 3339 UTC time"))?),
-        None => None,
-    };
-    let trust_root = TrustRoot::parse(&read_file(ctx, &params.trust_root, "trust root")?).map_err(CheckError::Trust)?;
-    let revocations = match &params.revoked {
-        Some(h) => Revocations::parse(&read_file(ctx, h, "revocations")?).map_err(CheckError::Trust)?,
-        None => Revocations::default(),
-    };
-    let keyring = match &params.keys {
-        Some(h) => Keyring::parse(&read_file(ctx, h, "keyring")?).map_err(CheckError::Trust)?,
-        None => Keyring::default(),
-    };
-    let inputs =
-        TrustInputs { trust_root: &trust_root, revocations: &revocations, keyring: &keyring, as_of: as_of.as_ref() };
+    let trust = TrustFiles::load(
+        ctx,
+        Some(&params.trust_root),
+        params.revoked.as_deref(),
+        params.keys.as_deref(),
+        params.as_of.as_deref(),
+    )?;
     let src = ctx.open_package(&params.package).map_err(CheckError::Package)?;
-    check_package(src, &inputs)
+    check_package(src, &trust.inputs())
 }
 
 fid_commands![check_signature];

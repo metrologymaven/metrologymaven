@@ -3,7 +3,10 @@
 //!
 //! - [`report`]: the verification report, its verdict and its exit code (spec node
 //!   `TRUST.VERIFY.REPORT`).
-//!
-//! The program itself (`TRUST.VERIFY.CLI`) is not built yet.
+//! - [`command`]: `verify.package@1`, which runs the checks on a package (spec node
+//!   `TRUST.VERIFY.CLI`).
+//! - [`cli`]: the command line of the program `fid-verify` and of `fid verify package`.
 
+pub mod cli;
+pub mod command;
 pub mod report;

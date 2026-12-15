@@ -55,7 +55,7 @@ pub struct FileOpener;
 
 impl PackageOpener for FileOpener {
     fn open_package(&self, handle: &str) -> Result<Box<dyn PackageSource>, ReadError> {
-        let f = File::open(handle).map_err(|e| ReadError::Io(format!("cannot open the package: {e}")))?;
+        let f = File::open(handle).map_err(|e| ReadError::Io(format!("cannot open: {e}")))?;
         Ok(Box::new(f))
     }
 }
@@ -81,7 +81,7 @@ impl HandleTable {
 impl PackageOpener for HandleTable {
     fn open_package(&self, handle: &str) -> Result<Box<dyn PackageSource>, ReadError> {
         let path = self.map.get(handle).ok_or_else(|| ReadError::Io("unknown package handle".into()))?;
-        let f = File::open(path).map_err(|e| ReadError::Io(format!("cannot open the package: {e}")))?;
+        let f = File::open(path).map_err(|e| ReadError::Io(format!("cannot open: {e}")))?;
         Ok(Box::new(f))
     }
 }
@@ -235,7 +235,11 @@ impl PackageInventory {
 
 /// Opens `src` with the bounded reader and builds the inventory.
 pub fn inspect<R: Read + Seek>(src: R) -> Result<PackageInventory, ReadError> {
-    let mut reader = PackageReader::open(src)?;
+    Ok(inspect_reader(&mut PackageReader::open(src)?))
+}
+
+/// [`inspect`] on an opened package.
+pub fn inspect_reader<R: Read + Seek>(reader: &mut PackageReader<R>) -> PackageInventory {
     let results = reader.member_results();
     let signature_count = u32::try_from(reader.signature_count()).unwrap_or(u32::MAX);
     let m = reader.manifest();
@@ -251,13 +255,13 @@ pub fn inspect<R: Read + Seek>(src: R) -> Result<PackageInventory, ReadError> {
             status: MemberState::of(r),
         })
         .collect();
-    Ok(PackageInventory {
+    PackageInventory {
         format_version: m.format_version.to_string(),
         evidence_tier: InventoryTier::of(m.evidence_tier),
         profile_digest: m.profile_digest.as_str().to_string(),
         members,
         signature_count,
-    })
+    }
 }
 
 #[fid_command(

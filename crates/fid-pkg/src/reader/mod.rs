@@ -60,9 +60,9 @@ mod names;
 pub(crate) mod sha256x4;
 
 pub use command::{
-    declarations, inspect, inspect_package, invoke_cli, invoke_mcp, CliOutput, FileOpener, HandleTable, InspectParams,
-    InventoryTier, MemberReport, MemberState, PackageInventory, PackageOpener, PackageSource, CLI_GROUP, CLI_INSPECT,
-    COMMAND_ID, MCP_INSPECT,
+    declarations, inspect, inspect_package, inspect_reader, invoke_cli, invoke_mcp, CliOutput, FileOpener, HandleTable,
+    InspectParams, InventoryTier, MemberReport, MemberState, PackageInventory, PackageOpener, PackageSource, CLI_GROUP,
+    CLI_INSPECT, COMMAND_ID, MCP_INSPECT,
 };
 pub use error::{ReadError, LIMIT_REASONS, MALFORMED_REASONS};
 

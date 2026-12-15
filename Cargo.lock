@@ -2386,6 +2386,7 @@ dependencies = [
  "fid-unc",
  "fid-unc-inst",
  "fid-uuid",
+ "fid-verify",
 ]
 
 [[package]]
