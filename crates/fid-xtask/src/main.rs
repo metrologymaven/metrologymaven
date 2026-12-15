@@ -123,6 +123,12 @@ fn main() -> ExitCode {
         {
             qual_vap_check_protocols(&args[3..])
         }
+        Some("qual")
+            if args.get(1).map(String::as_str) == Some("evidence")
+                && args.get(2).map(String::as_str) == Some("anomalies") =>
+        {
+            fid_xtask::qual::evid::anom::cli(&args[3..])
+        }
         Some("apps-policy") => apps_policy_check(&args[1..]),
         Some("study-tasks-check") => study_tasks_check(&args[1..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("version-check") => version_check(&args[2..]),
@@ -149,6 +155,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::convergence::DOC_USAGE);
             eprintln!("{GEN_SURFACES_USAGE}");
             eprintln!("{QUAL_VAP_TPL_USAGE}");
+            eprintln!("{}", fid_xtask::qual::evid::anom::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
             eprintln!("{}", fid_xtask::ci_plan::USAGE);

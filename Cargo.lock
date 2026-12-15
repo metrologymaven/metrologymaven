@@ -2948,6 +2948,7 @@ version = "0.0.1"
 dependencies = [
  "fid-accept",
  "fid-canon",
+ "fid-kci",
  "fid-mig",
  "fid-qual",
  "fid-registry",

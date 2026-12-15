@@ -1,0 +1,45 @@
+[
+ {
+  "number": 31,
+  "state": "open",
+  "labels": [
+   "bug",
+   "affects-values-of-record"
+  ],
+  "title": "Plane fit drops the last point of a very long list"
+ },
+ {
+  "number": 7,
+  "state": "open",
+  "labels": [
+   "bug",
+   "affects-values-of-record"
+  ],
+  "title": "Cylinder radius off by 2 nm <img src=x> @someone"
+ },
+ {
+  "number": 102,
+  "state": "open",
+  "labels": [
+   "bug",
+   "affects-values-of-record"
+  ],
+  "title": "Roundness of `closed` profiles counts one point twice"
+ },
+ {
+  "number": 5,
+  "state": "open",
+  "labels": [
+   "bug"
+  ],
+  "title": "Crash on start"
+ },
+ {
+  "number": 6,
+  "state": "closed",
+  "labels": [
+   "affects-values-of-record"
+  ],
+  "title": "Old fault, fixed"
+ }
+]

@@ -371,6 +371,15 @@ pub fn escape_title(raw: &str) -> String {
         Some((i, _)) => (clean.get(..i).unwrap_or(clean), true),
         None => (clean, false),
     };
+    let mut out = code_span(text);
+    if cut {
+        out.push_str(TRUNCATED);
+    }
+    out
+}
+
+/// `text`, one line that is not empty, as a CommonMark code span (see [`escape_title`]).
+pub fn code_span(text: &str) -> String {
     let (mut longest, mut run) = (0usize, 0usize);
     for c in text.chars() {
         run = if c == '`' { run + 1 } else { 0 };
@@ -378,11 +387,7 @@ pub fn escape_title(raw: &str) -> String {
     }
     let fence = "`".repeat(longest + 1);
     let pad = if text.starts_with('`') || text.ends_with('`') { " " } else { "" };
-    let mut out = format!("{fence}{pad}{text}{pad}{fence}");
-    if cut {
-        out.push_str(TRUNCATED);
-    }
-    out
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 /// Checks that `rel` under `dir` is a regular file and hashes it. `Ok(None)` when absent.

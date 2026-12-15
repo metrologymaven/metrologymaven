@@ -49,6 +49,9 @@
 //! `ECO.REPO.ALLOW`), in [`kernel_allow`]; it reuses the layer map and the resolved graph
 //! built here.
 //!
+//! `qual evidence anomalies`: the list of known defects that affect values of record, checked
+//! against the issues of the repository (spec node `QUAL.EVID.ANOM`), in [`qual::evid::anom`].
+//!
 //! `qual vap check-protocols`: the IQ and OQ protocol templates checked against the Registry
 //! Manifest and the `qual-record/1` schema (spec node `QUAL.VAP.PROTO`), in [`qual::vap::proto`].
 //!
