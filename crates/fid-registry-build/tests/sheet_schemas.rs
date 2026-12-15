@@ -37,12 +37,15 @@ fn table_exports_are_bounded_root_writes_with_closed_receipts() {
         assert_eq!(def.effects, [format!("report.{name}@1")]);
         let params = Compiled::compile(&def.params_schema).unwrap();
         let request = |id: &str, root: &str, file: &str, extra: &str| {
-            let raw = format!(r#"{{"resolved":"{id}","root":"{root}","{field}":"{file}","dry_run":true{extra}}}"#);
+            let raw = format!(r#"{{"resolved":"{id}","root":"{root}","{field}":"{file}"{extra}}}"#);
             params.evaluate(&parse(raw.as_bytes()).unwrap(), &NoHooks).is_ok()
         };
         for id in [&digest[..], report] {
             assert!(request(id, "root://out", target, ""));
+            assert!(request(id, "root://out", target, r#","preview":true"#));
         }
+        assert!(!request(report, "root://out", target, r#","preview":"yes""#));
+        assert!(!request(report, "root://out", target, r#","dry_run":true"#));
         for root in ["/tmp", "root://out/subdir", "root://../outside", "root://"] {
             assert!(!request(report, root, target, ""));
         }
