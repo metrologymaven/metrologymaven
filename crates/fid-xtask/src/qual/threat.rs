@@ -32,6 +32,8 @@
 //! can stand in the page as they are. Output is a pure function of the inputs (D0). Nothing is
 //! written when a check fails. The tool uses no network and no clock.
 
+pub mod trigger;
+
 use crate::qual::input::{read, text, write_files};
 use crate::rel::notes::{THREAT_FILE, THREAT_SCHEMA};
 use crate::rel::sbom::REPO;
@@ -489,13 +491,14 @@ pub fn run_render(register: &Path, preamble: &Path, out: &Path) -> Result<usize,
 /// input that cannot be read or an output that cannot be written.
 pub fn cli(args: &[String]) -> ExitCode {
     let usage = || {
-        eprintln!("{USAGE}");
+        eprintln!("{USAGE}\n{}", trigger::USAGE);
         ExitCode::from(2)
     };
     let Some((verb, rest)) = args.split_first() else { return usage() };
     let names: &[&str] = match verb.as_str() {
         "check" => &["--register", "--spec", "--advisories", "--out"],
         "render" => &["--register", "--preamble", "--out"],
+        "trigger" => return trigger::cli(rest),
         _ => return usage(),
     };
     let mut given: BTreeMap<&str, PathBuf> = BTreeMap::new();

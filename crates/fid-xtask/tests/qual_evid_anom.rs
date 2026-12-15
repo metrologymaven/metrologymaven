@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_xtask::qual::evid::anom::{
-    check, parse_issues, parse_list, AnomError, VersionRange, JSON_FILE, MAX_TITLE_CHARS, MAX_WORKAROUND_CHARS, MD_FILE,
+    check, parse_issues, parse_list, AnomError, VersionRange, JSON_FILE, LABEL, MAX_TITLE_CHARS, MAX_WORKAROUND_CHARS, MD_FILE,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -143,7 +143,7 @@ fn what_is_no_list_and_no_export_is_refused() {
     }
     assert!(parse_list(b"schema = \"\xff\"").is_err());
     let good = r#"{"number":7,"state":"open","labels":[],"title":"t"}"#;
-    assert_eq!(parse_issues(format!("[{good}]").as_bytes()).unwrap().len(), 1);
+    assert_eq!(parse_issues(format!("[{good}]").as_bytes(), LABEL).unwrap().len(), 1);
     for (from, to) in [
         ("7", "\"7\""),
         ("7", "0"),
@@ -155,11 +155,11 @@ fn what_is_no_list_and_no_export_is_refused() {
         ("[]", "[{}]"),
         ("\"t\"", "null"),
     ] {
-        let e = parse_issues(format!("[{}]", good.replace(from, to)).as_bytes()).unwrap_err();
+        let e = parse_issues(format!("[{}]", good.replace(from, to)).as_bytes(), LABEL).unwrap_err();
         assert!(matches!(e, AnomError::Parse(_)) && e.exit_code() == 2, "{from} -> {to}: {e}");
     }
     for text in [good.to_string(), format!("[{good},{good}]"), "[1]".into(), "[".into()] {
-        assert!(parse_issues(text.as_bytes()).is_err(), "{text}");
+        assert!(parse_issues(text.as_bytes(), LABEL).is_err(), "{text}");
     }
 }
 
@@ -167,7 +167,7 @@ fn what_is_no_list_and_no_export_is_refused() {
 #[test]
 fn the_issues_decide() {
     let entries = || parse_list(&list(ENTRY)).unwrap();
-    let issues = |text: &str| parse_issues(text.as_bytes()).unwrap();
+    let issues = |text: &str| parse_issues(text.as_bytes(), LABEL).unwrap();
     for (state, labels) in [
         ("OPEN", r#"[{"id":"x","name":"affects-values-of-record","color":"red"}]"#),
         ("open", r#"["bug","Affects-Values-Of-Record"]"#),

@@ -53,7 +53,8 @@
 //! against the issues of the repository (spec node `QUAL.EVID.ANOM`), in [`qual::evid::anom`].
 //!
 //! `qual threat check|render`: the threat register and the public threat model (spec node
-//! `QUAL.THREAT.REG`), in [`qual::threat`].
+//! `QUAL.THREAT.REG`), in [`qual::threat`]. `qual threat trigger`: whether a pull request needs a
+//! change to it (spec node `QUAL.THREAT.TRIGGER`), in [`qual::threat::trigger`].
 //!
 //! `qual vap check-protocols`: the IQ and OQ protocol templates checked against the Registry
 //! Manifest and the `qual-record/1` schema (spec node `QUAL.VAP.PROTO`), in [`qual::vap::proto`].

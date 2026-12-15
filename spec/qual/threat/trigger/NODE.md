@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 879
 satisfies: [REQ-QUAL.THREAT-005]
 covers: []
 depends_on: []
@@ -18,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # QUAL.THREAT.TRIGGER: PR-level threat-model review trigger
@@ -30,10 +32,10 @@ A CI check on every PR that detects architecture changes the threat model must a
 ## Scope
 
 **In:**
-- Command trigger: compare the Registry Manifest of the PR's base and head; any command added, or whose class changed, to M1, S1, W3, X1 or A0 triggers
-- Listener trigger: a change to `security/listeners.toml` (inventory of crates that open listening sockets), plus a scan of changed Rust files for a fixed list of listening-socket API names not covered by the inventory
+- Command trigger: compare the Registry Manifest of the PR's base and head; any command added, or whose class changed, to M1, S1, W3, X1 or A0 triggers; a new major counts as a new command
+- Listener trigger: a change to `security/listeners.toml` (inventory of crates that open listening sockets), plus a scan of the changed Rust files of the product for a fixed list of listening-socket API names in crates that the inventory does not have
 - Boundary trigger: a change to `security/threat/boundaries.toml`
-- Satisfaction: the PR changes `security/threat/register.toml`, or its body links an issue carrying the label `threat-model`
+- Satisfaction: the PR changes `security/threat/register.toml`, or its text links an issue of this repository with the label `threat-model`
 - Registration of the check in `ci-gates.toml` for the relevant globs
 
 **Out** (and which node owns it instead):
@@ -44,23 +46,26 @@ A CI check on every PR that detects architecture changes the threat model must a
 ## Requirements
 
 - **REQ-QUAL.THREAT.TRIGGER-001** When a PR's head manifest contains a command of class M1, S1, W3, X1 or A0 that is absent from the base manifest or had another class there, the check shall report a `command` trigger naming the command.
-- **REQ-QUAL.THREAT.TRIGGER-002** When a PR changes `security/listeners.toml` or `security/threat/boundaries.toml`, or adds a call to a listed listening-socket API in a crate not in the listener inventory, the check shall report a `listener` or `boundary` trigger.
+- **REQ-QUAL.THREAT.TRIGGER-002** When a PR changes `security/listeners.toml` or `security/threat/boundaries.toml`, or contains a listed listening-socket API in a changed product file of a crate not in the listener inventory, the check shall report a `listener` or `boundary` trigger.
 - **REQ-QUAL.THREAT.TRIGGER-003** If a trigger fires and the PR neither changes `security/threat/register.toml` nor links an issue labelled `threat-model`, then the check shall fail and list every trigger.
-- **REQ-QUAL.THREAT.TRIGGER-004** The check shall treat the PR body and issue labels as untrusted data and read them only from the CI-provided event file.
+- **REQ-QUAL.THREAT.TRIGGER-004** The check shall treat the PR body and the issues as untrusted data, and read the body only from the CI-provided event file and the labels only from an export of the issues.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/qual/threat/trigger/new-x1/` (head manifest adds `demo.upload@1` of class X1, no register change, no link), when `cargo xtask qual threat trigger --base base-manifest.json --head head-manifest.json --changed changed.txt --event event.json` runs, then it exits 1 and names `demo.upload@1`.
+- **AC-1** Given fixture `fixtures/qual/threat/trigger/new-x1/` (head manifest adds `demo.upload@1` of class X1, no register change, no link), when `cargo xtask qual threat trigger --base base-manifest.json --head head-manifest.json --changed changed.txt --event event.json --issues issues.json --root tree` runs, then it exits 1 and names `demo.upload@1`.
 - **AC-2** Given the same with `security/threat/register.toml` in `changed.txt`, then it exits 0.
-- **AC-3** Given the same with an event linking issue 42 labelled `threat-model`, then it exits 0.
+- **AC-3** Given the same with an event linking issue 42, which has the label `threat-model` in the export, then it exits 0; linked issues without the label do not answer.
 - **AC-4** Given `listener/` (a changed file in crate `fid-demo` calls `TcpListener::bind`, crate absent from `listeners.toml`), then it exits 1 with a `listener` trigger.
 - **AC-5** Given `w2-only/` (new W2 command), then it exits 0 with no trigger.
 
 ## Design
 
-- **Registry command(s):** none; repository tool `cargo xtask qual threat trigger --base <manifest> --head <manifest> --changed <file> --event <json> [--json]` (R0: reads only).
-- **Data structures:** `Trigger { kind: Command|Listener|Boundary, subject }`; listener API list in `security/listener-apis.txt` (for example `TcpListener::bind`, `UdpSocket::bind`, `UnixListener::bind`) [heuristic].
-- **Algorithm:** load both manifests (Registry Manifest JSON from `CORE.REG.MAN`), map command ID to class; diff; scan added lines of changed `.rs` files for listed API names and map files to crates by path prefix; read linked issues and labels from the event file.
+- **Registry command(s):** none; repository tool `cargo xtask qual threat trigger --base <manifest> --head <manifest> --changed <file> --event <json> --issues <json> [--root <dir>]` (R0: reads only).
+- **Data structures:** `Trigger::{Command(id@major, class), Listener(text), Boundary(text)}`; listener API list in `security/listener-apis.txt` (for example `TcpListener::bind`, `UdpSocket::bind`, `UnixListener::bind`) [heuristic].
+- **Issues:** the event of GitHub has the text of the PR but not the labels of the issues that it links. So the labels come from an export, in the form that `QUAL.EVID.ANOM` reads.
+- **Content, not diff:** the changed files are read as they are now. A test keeps every crate that listens today in the inventory, so a name found elsewhere is new, and no diff has to be parsed. Tests, benches, examples and comment lines are left out.
+- **Manifests:** `fid-registry-build` writes the manifest of a commit.
+- **Algorithm:** load both manifests (Registry Manifest JSON from `CORE.REG.MAN`), map command ID to class; diff; scan changed `.rs` files for listed API names and map files to crates by path prefix; read the linked numbers (`#42`, or the address of an issue of this repository) from the event file and look up their labels.
 - **Errors:** `TRIGGER-PARSE(file)`; exit 0 pass, 1 unanswered trigger, 2 bad input.
 - **Determinism:** D0.
 - **Performance budget:** under 2 s.
@@ -72,12 +77,12 @@ A CI check on every PR that detects architecture changes the threat model must a
 
 ## Build prompt
 
-> In `fid-xtask` module `qual::threat`, add `qual threat trigger --base <manifest.json> --head <manifest.json> --changed <file> --event <json>`. Triggers: a command in head of class M1, S1, W3, X1 or A0 that is new or changed class versus base (Registry Manifest JSON, commands with id and side-effect class); a change to `security/listeners.toml` or `security/threat/boundaries.toml`; an added line in a changed `.rs` file using an API from `security/listener-apis.txt` in a crate not listed in `security/listeners.toml`. Satisfied if `security/threat/register.toml` is in the changed list or the event links an issue labelled `threat-model`. Treat PR body and labels as untrusted. Exit 0/1/2. Add a gate entry to `ci-gates.toml` (globs: manifest sources, `security/**`, `**/*.rs`). No panics, deny unwrap/expect. Tests: AC-1..AC-5 of spec node QUAL.THREAT.TRIGGER.
+> In `fid-xtask` module `qual::threat`, add `qual threat trigger --base <manifest.json> --head <manifest.json> --changed <file> --event <json> --issues <json> [--root <dir>]`. Triggers: a command in head of class M1, S1, W3, X1 or A0 that is new or changed class versus base (Registry Manifest JSON, commands with id and side-effect class); a change to `security/listeners.toml` or `security/threat/boundaries.toml`; a changed `.rs` file of the product using an API from `security/listener-apis.txt` in a crate not listed in `security/listeners.toml`. Satisfied if `security/threat/register.toml` is in the changed list or the event links an issue that has the label `threat-model` in the export. Treat PR body and labels as untrusted. Exit 0/1/2. Add a gate entry to `ci-gates.toml` (globs: manifest sources, `security/**`, `**/*.rs`). No panics, deny unwrap/expect. Tests: AC-1..AC-5 of spec node QUAL.THREAT.TRIGGER.
 
 ## Open questions
 
 - The listening-socket API scan is a heuristic; a listener opened through a third-party crate is caught only through the inventory.
-- `ECO.CI.GATES` must add this gate to its default `ci-gates.toml` (cross-domain).
+- The gate is in `ci-gates.toml`, which CI does not run yet (`ECO.CI.WF`). The job has to make the manifests and the export first.
 
 ## Children
 

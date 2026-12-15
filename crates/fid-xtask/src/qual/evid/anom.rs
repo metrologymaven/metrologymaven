@@ -256,7 +256,7 @@ fn number(v: Option<&CValue>) -> Option<u64> {
     }
 }
 
-fn label(v: &CValue) -> Option<&str> {
+fn label_name(v: &CValue) -> Option<&str> {
     match v {
         CValue::Str(s) => Some(s),
         CValue::Obj(o) => match o.get("name") {
@@ -267,8 +267,8 @@ fn label(v: &CValue) -> Option<&str> {
     }
 }
 
-/// Reads the export of the issues.
-pub fn parse_issues(bytes: &[u8]) -> Result<BTreeMap<u64, Issue>, AnomError> {
+/// Reads an export of issues. [`Issue::labelled`] tells which of them have `label`.
+pub fn parse_issues(bytes: &[u8], label: &str) -> Result<BTreeMap<u64, Issue>, AnomError> {
     let bad = |m: String| AnomError::Parse(format!("the issues: {m}"));
     let CValue::Arr(items) = parse_with_limits(bytes, MAX_INPUT_BYTES, MAX_DEPTH).map_err(|e| bad(e.to_string()))?
     else {
@@ -285,10 +285,10 @@ pub fn parse_issues(bytes: &[u8]) -> Result<BTreeMap<u64, Issue>, AnomError> {
             _ => return Err(at("state is neither open nor closed")),
         };
         let Some(CValue::Arr(labels)) = o.get("labels") else { return Err(at("labels is not a list")) };
-        let names: Option<Vec<&str>> = labels.iter().map(label).collect();
+        let names: Option<Vec<&str>> = labels.iter().map(label_name).collect();
         let names = names.ok_or_else(|| at("a label has no name"))?;
         let Some(CValue::Str(title)) = o.get("title") else { return Err(at("title is not a text")) };
-        let issue = Issue { open, labelled: names.iter().any(|l| l.eq_ignore_ascii_case(LABEL)), title: title.clone() };
+        let issue = Issue { open, labelled: names.iter().any(|l| l.eq_ignore_ascii_case(label)), title: title.clone() };
         if out.insert(n, issue).is_some() {
             return Err(at(&format!("#{n} is there twice")));
         }
@@ -379,7 +379,7 @@ impl Checked {
 pub fn run(list: &Path, issues: &Path, out: &Path) -> Result<Vec<String>, Vec<AnomError>> {
     let one = |e: AnomError| vec![e];
     let open = |path: &Path| read(path).map_err(|m| one(AnomError::Parse(m)));
-    let issues = parse_issues(&open(issues)?).map_err(one)?;
+    let issues = parse_issues(&open(issues)?, LABEL).map_err(one)?;
     let checked = check(parse_list(&open(list)?)?, &issues)?;
     let files = [(JSON_FILE, checked.json().map_err(one)?), (MD_FILE, checked.markdown().into_bytes())];
     write_files(out, &files).map_err(|m| one(AnomError::Io(m)))?;

@@ -66,3 +66,19 @@ id = "spec"
 # The spec-tree check and the milestone report (ECO.COMM.SCOPE), as spec-check.yml runs them.
 run = "python tools/scope.py check && python tools/scope.py milestone milestones/launch-1.md"
 globs = ["spec/**", "seeds/**", "decisions/**", "milestones/**", "tools/scope.py"]
+
+[[gate]]
+id = "threat-register"
+# The threat register is whole and names requirements that exist (QUAL.THREAT.REG).
+run = "cargo xtask qual threat check --register security/threat/register.toml --spec spec --advisories advisories/feed.json --out target/threat"
+globs = ["security/threat/**", "advisories/feed.json"]
+
+[[gate]]
+id = "threat-trigger"
+# A risky command, a listening socket or a new boundary needs a look at the threat model
+# (QUAL.THREAT.TRIGGER). The job makes the five files first: each manifest with
+# `fid-registry-build` of that commit, the issues with
+# `gh issue list --state all --label threat-model --json number,state,title,labels`. Until it
+# does, this command exits with 2: the gate fails closed.
+run = "cargo xtask qual threat trigger --base target/gate/base-manifest.json --head target/gate/head-manifest.json --changed target/gate/changed.txt --event \"$GITHUB_EVENT_PATH\" --issues target/gate/issues.json"
+globs = ["crates/**/*.rs", "apps/**/*.rs", "security/**"]

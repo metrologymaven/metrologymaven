@@ -1,0 +1,4 @@
+# Names of functions that open a listening socket.
+TcpListener::bind
+
+UdpSocket::bind

@@ -158,6 +158,7 @@ fn main() -> ExitCode {
             eprintln!("{QUAL_VAP_TPL_USAGE}");
             eprintln!("{}", fid_xtask::qual::evid::anom::USAGE);
             eprintln!("{}", fid_xtask::qual::threat::USAGE);
+            eprintln!("{}", fid_xtask::qual::threat::trigger::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
             eprintln!("{}", fid_xtask::ci_plan::USAGE);
