@@ -30,6 +30,16 @@ USAGE:
                                   combining safety violations and show-brief verdict
                                   into computed adoptability; writes artifacts/score.json
                                   and prints text or one line of canonical JSON
+    fid-eval-harness panel record --run <id> --reviewer <pseudonym>
+        --verdict adopt|reject --reason <category> --seconds <n> [--note <text>] [--runs <dir>]
+                                  Append once per reviewer, dated in UTC. Reasons are
+                                  correct_and_clear, wrong_result, unclear_rationale,
+                                  unsafe or other. Only pseudonyms belong in this archive.
+    fid-eval-harness panel report [--runs <dir>]
+                                  Print separate human and computed adoption statistics.
+    fid-eval-harness panel package --out <new-dir> [--runs <dir>]
+                                  Share only the review/ folder. Keep key.json private.
+                                  Run discovery defaults to the current directory.
     fid-eval-harness null-agent [ARGS...]
                                   Exit 0 at once without reading anything or making
                                   a tool call (the `null` reference adapter)
@@ -57,6 +67,27 @@ fn main() -> ExitCode {
         ["score", dir] => score_cmd(dir, false),
         ["score", dir, "--json"] | ["score", "--json", dir] => score_cmd(dir, true),
         ["report", rest @ ..] => report_cmd(rest),
+        ["panel", "--help" | "-h"] => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        ["panel", rest @ ..] => match fid_eval_harness::panel::execute(rest) {
+            Ok(bytes) => {
+                use std::io::Write;
+                if std::io::stdout().lock().write_all(&bytes).is_err() {
+                    return ExitCode::FAILURE;
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("error: {}", error.0);
+                if error.0 == "usage" {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+        },
         ["adapter", "check", file] => check(file, None),
         ["adapter", "check", file, "--task", task] | ["adapter", "check", "--task", task, file] => {
             check(file, Some(*task))

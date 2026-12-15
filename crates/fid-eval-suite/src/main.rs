@@ -17,6 +17,9 @@ const USAGE: &str = "\
 fid-eval: Metrology Maven evaluation tooling (pre-alpha)
 
 USAGE:
+    fid-eval panel record|report|package [ARGS...]
+                                  Review archived runs with the adjacent fid-eval-harness.
+                                  See fid-eval panel --help for options.
     fid-eval suite digest --suite <DIR> [--json]
                                   Load the suite fail-closed and print its version
                                   (sha256 over the sorted file digests); with --json
@@ -60,9 +63,28 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
+        ["panel", ..] => panel(&args),
         ["suite", "digest", rest @ ..] => run(rest, Mode::Digest),
         ["suite", "check", rest @ ..] => run(rest, Mode::Check),
         _ => usage_error("unknown command"),
+    }
+}
+
+// Tooling crates cannot link each other. Use only the installed sibling, without a
+// shell, a PATH lookup or any forwarded executable name from the command line.
+fn panel(args: &[String]) -> ExitCode {
+    let status = std::env::current_exe().and_then(|path| {
+        let harness = path.with_file_name(format!("fid-eval-harness{}", std::env::consts::EXE_SUFFIX));
+        std::process::Command::new(harness).args(args).status()
+    });
+    match status {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        Ok(s) if s.code() == Some(2) => ExitCode::from(2),
+        Ok(_) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("error: cannot run fid-eval-harness alongside fid-eval ({e})");
+            ExitCode::FAILURE
+        }
     }
 }
 
