@@ -16,7 +16,7 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
-use crate::dispatch::{flag_of, has_flag};
+use crate::dispatch::{flag_of, has_flag, params_only};
 
 /// Surface name owned by the CLI emitter.
 pub const SURFACE: &str = "cli";
@@ -679,8 +679,10 @@ pub fn resolve_args(tree: &CliTree, args: &[String]) -> ResolveOutcome {
             Some(m) => m,
             None => {
                 let valid: Vec<String> = cmd.majors.iter().map(|m| m.major.to_string()).collect();
+                let named = cmd.majors.iter().any(|m| m.params.iter().any(|p| p.name == "major"));
+                let hint = if named { params_only("major") } else { String::new() };
                 return ResolveOutcome::UsageError {
-                    message: format!("`{domain} {verb}` has no major {n} (available: {})", valid.join(", ")),
+                    message: format!("`{domain} {verb}` has no major {n} (available: {}){hint}", valid.join(", ")),
                     suggestion: None,
                     json,
                 };

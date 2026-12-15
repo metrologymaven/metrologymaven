@@ -23,7 +23,8 @@ use fid_types::{CommandId, SideEffect};
 
 use crate::args::escaped;
 use crate::dispatch::{
-    deliver, prepare, resolve_visible, usage_detail, visible_view, Dispatch, Prepared, ReservedFlags, TargetTransport,
+    deliver, hinted, params_only_hint, prepare, resolve_visible, usage_detail, visible_view, Dispatch, Prepared,
+    ReservedFlags, TargetTransport,
 };
 use crate::tree::ResolveOutcome;
 use crate::{ExitCode, Output};
@@ -305,10 +306,10 @@ pub fn run<C: MonotonicClock, K: KeySource>(
         let envelope = usage_detail(invocation.command_id.as_str(), "ambiguous_flag", m);
         return Output::new(json, stdout, stderr).finish(&envelope);
     }
-    let majors = view.domains.values().flatten().flat_map(|c| &c.majors);
-    let class = majors.filter(|m| m.command_id == invocation.command_id).map(|m| m.side_effect).next();
-    let opened = match class {
-        Some(class) => connect(connector, &reserved, variable, kind, &invocation.command_id, class),
+    let major = view.domains.values().flatten().flat_map(|c| &c.majors).find(|m| m.command_id == invocation.command_id);
+    let opened = match major {
+        Some(m) => connect(connector, &reserved, variable, kind, &invocation.command_id, m.side_effect)
+            .map_err(|e| Box::new(hinted(*e, &params_only_hint(m, argv, &invocation.params)))),
         None => {
             let (id, m) = (invocation.command_id.as_str(), "the command is not in the tree; nothing was run");
             Err(Box::new(Envelope::failed(id, ErrorCode::InternalError, m, None)))

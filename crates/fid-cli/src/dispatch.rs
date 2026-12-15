@@ -221,6 +221,29 @@ pub fn has_flag(property: &str) -> bool {
     !RESERVED_FLAGS.contains(&flag_of(property).as_str())
 }
 
+/// What to add to a refusal of `args` for `major`: a parameter named like a shared flag that was
+/// given is probably what was meant, unless `params` sets it (REQ-018). Empty if there is none.
+pub(crate) fn params_only_hint(major: &CliMajor, args: &[String], params: &CValue) -> String {
+    let given = |name: &str| matches!(params, CValue::Obj(o) if o.contains_key(name));
+    let flags: Vec<&str> = args.iter().map(|a| a.split_once('=').map_or(a.as_str(), |(flag, _)| flag)).collect();
+    let unset = |p: &&CliParam| !has_flag(&p.name) && !given(&p.name);
+    let meant = major.params.iter().find(|p| unset(p) && flags.contains(&flag_of(&p.name).as_str()));
+    meant.map_or_else(String::new, |p| params_only(&p.name))
+}
+
+/// `params_only_hint` for the parameter `name`.
+pub(crate) fn params_only(name: &str) -> String {
+    format!("; the parameter `{name}` is given through `--params`")
+}
+
+/// `envelope` with `hint` at the end of its message.
+pub(crate) fn hinted(mut envelope: Envelope, hint: &str) -> Envelope {
+    if let Some(error) = envelope.error.as_mut() {
+        error.message.push_str(hint);
+    }
+    envelope
+}
+
 impl FlagTable {
     /// Builds the table of `major`, failing on the first collision in property order.
     pub fn build(major: &CliMajor) -> Result<FlagTable, FlagCollision> {
@@ -555,7 +578,7 @@ pub fn prepare(
     };
     let (reserved, mut values) = match map_flags(&major, &table, &rest, parser, &path) {
         Ok(x) => x,
-        Err(e) => return refused(*e),
+        Err(e) => return refused(hinted(*e, &params_only_hint(&major, args, &CValue::Null))),
     };
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
@@ -582,6 +605,16 @@ pub fn prepare(
         if let Some(name) = table.required_params_only.iter().find(|name| !given.contains_key(*name)) {
             let msg = format!("missing required parameter `{name}` for `{path}`; it is given through `--params`");
             return refused(usage(&command_id, msg));
+        }
+        // REQ-017. Taken for the parameter, `--major` would pick another version of this command and
+        // `--version` would do nothing; both would look like an answer to the question asked.
+        for name in ["major", "version"] {
+            let flag = flag_of(name);
+            let used = args.iter().any(|a| a.split_once('=').map_or(a.as_str(), |(f, _)| f) == flag);
+            if used && !given.contains_key(name) && major.params.iter().any(|p| p.name == name) {
+                let msg = format!("`{flag}` does not set the parameter `{name}` of `{path}`{}", params_only(name));
+                return refused(usage(&command_id, msg));
+            }
         }
     }
     Prepared::Send { invocation: Invocation { command_id, params, dry_run }, reserved, json, view }
