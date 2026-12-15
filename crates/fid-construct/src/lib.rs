@@ -14,3 +14,4 @@ pub mod ops_intquad;
 pub mod ops_mid;
 pub mod ops_offs;
 pub mod ops_proj;
+pub mod ops_table;

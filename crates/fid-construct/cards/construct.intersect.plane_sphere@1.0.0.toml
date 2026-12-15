@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.INTQUAD). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.plane_sphere@1.0.0"
+title = "Intersection of a plane and a sphere"
+method = "Returns the circle around the foot of the centre on the plane."
+applicability = "A plane that cuts a sphere."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTQUAD (intersections involving circles, spheres, cylinders and cones).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Inputs that do not meet fail with Undefined(no_intersection) and the gap; a tangency margin below thresholds.distance fails with IllConditioned(distance).",
+]
+validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/plane_sphere.tsv, checked on x86-64, ARM64 and wasm32."

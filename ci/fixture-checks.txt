@@ -59,6 +59,7 @@ python fixtures/cons/make_intlin_fixtures.py --check
 python fixtures/cons/make_intquad_fixtures.py --check
 python fixtures/cons/make_mid_fixtures.py --check
 python fixtures/cons/make_offs_fixtures.py --check
+python fixtures/cons/make_ops_table_fixtures.py --check
 python fixtures/cons/make_proj_fixtures.py --check
 python fixtures/core/bus/api/make_cases.py --check
 python fixtures/core/bus/pipe/stage/make_fixtures.py --check
