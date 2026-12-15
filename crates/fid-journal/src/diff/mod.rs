@@ -80,7 +80,6 @@ use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem::size_of;
-use std::sync::Arc;
 
 /// Command ID of the diff command.
 pub const DIFF_BRANCH: &str = "journal.diff_branch";
@@ -98,8 +97,7 @@ pub const MAP_ENTRY_OVERHEAD: usize = 64;
 
 // ------------------------------------------------------------------ options and errors
 
-/// A cancel flag the diff reads once per row.
-pub type CancelFlag = Arc<dyn Fn() -> bool + Send + Sync>;
+pub use crate::verify::CancelFlag;
 
 /// Bounds, trusted head and cancellation of one diff.
 #[derive(Clone)]

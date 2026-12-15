@@ -22,6 +22,10 @@
 //!   result comes from the caller's principal or from an event body: principal kinds are the
 //!   verified entry headers', owners the origin-bound branch table's.
 //!
+//! - [`HistoryHandler`], [`run_history`] and [`register_history`] (module `history`):
+//!   `journal.verify_chain@1` and `journal.list_entries@1` (spec node `CORE.JRN.CHAIN.VERIFY`, R0),
+//!   reading the journal from a [`HistorySource`]; [`read_bus_error`] maps their refusals.
+//!
 //! - [`PromoteHandler`], [`run_promote`] and [`register_promote`] (module `promote`):
 //!   `journal.promote_branch@1`, `journal.promote_protected_branch@1` and
 //!   `journal.request_promote_branch@1` (spec node `CORE.JRN.BR.PROMO`), the person/agent
@@ -44,7 +48,6 @@ use fid_journal::branch::{
     EventSource, CREATE_BRANCH, LIST_BRANCHES, MAIN, PROTECT_BRANCH, SET_BRANCH_COEDITING,
 };
 use fid_journal::diff::{BranchDiff, CancelFlag, DiffError, DiffOptions};
-use fid_journal::verify::ReadError;
 use fid_types::Digest;
 use fid_types::SideEffect;
 use std::cell::RefCell;
@@ -52,10 +55,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+mod history;
 mod promote;
 mod supersede;
 mod undo;
 
+pub use history::{read_bus_error, register_history, run_history, HistoryHandler, HistoryOp, HistorySource};
 pub use promote::{parse_params, promote_bus_error, register_promote, run_promote, PromoteHandler, PromoteWiring};
 pub use supersede::{
     entry_for_call, parse_supersede, register_supersede, run_supersede, supersede_bus_error, SupersedeHandler,
@@ -291,18 +296,7 @@ pub fn diff_bus_error(e: &DiffError) -> BusError {
         DiffError::Corrupt(_) | DiffError::Tampered(_) => BusError::Internal(InternalReason::InvariantViolated, d),
         DiffError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         DiffError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),
-        DiffError::Read(r) => match r {
-            ReadError::UnknownStream(_) => BusError::NotFound(NotFoundReason::UnknownStream, d),
-            ReadError::UnknownBranch(_) => BusError::NotFound(NotFoundReason::UnknownBranch, d),
-            ReadError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
-            ReadError::BadParam(_) => BusError::Validation(ValidationReason::Schema, d),
-            ReadError::BadToken => BusError::Validation(ValidationReason::BadToken, d),
-            ReadError::StaleToken => BusError::Validation(ValidationReason::StaleToken, d),
-            ReadError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
-            ReadError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),
-            ReadError::Storage(_) => BusError::Internal(InternalReason::Storage, d),
-            ReadError::Corrupt(_) => BusError::Internal(InternalReason::InvariantViolated, d),
-        },
+        DiffError::Read(r) => read_bus_error(r),
     }
 }
 

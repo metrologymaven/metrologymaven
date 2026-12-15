@@ -14,7 +14,7 @@
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_journal_cmd::{BranchSource, DiffSource};
+use fid_journal_cmd::{BranchSource, DiffSource, HistorySource};
 use fid_project::Uuid;
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
@@ -44,6 +44,8 @@ pub struct ProjectParts {
     pub branches: Arc<dyn BranchSource>,
     /// What two branches of that journal differ in.
     pub diffs: Arc<dyn DiffSource>,
+    /// The entries of that journal.
+    pub history: Arc<dyn HistorySource>,
     /// What the reads get, with a project as without one.
     pub free: FreeParts,
 }
@@ -98,11 +100,13 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_project_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-/// `fid-journal`: its branch commands and the diff, whose handlers are in `fid-journal-cmd`.
+/// `fid-journal`: its branch commands, the diff and the two reads of the whole journal, whose
+/// handlers are in `fid-journal-cmd`.
 /// Promotion and superseding lack their sources.
 fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_journal_cmd::register(set, &parts.branches)?;
-    fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)
+    fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)?;
+    fid_journal_cmd::register_history(set, &parts.history)
 }
 
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {

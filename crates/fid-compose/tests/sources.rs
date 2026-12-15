@@ -7,6 +7,7 @@ use fid_canon::parse;
 use fid_compose::{coverage, unwired_list, Composition, HANDLER_SOURCES, UNWIRED};
 use fid_journal::branch::Branches;
 use fid_journal::diff::{BranchDiff, DiffError, DiffOptions};
+use fid_journal::verify::{ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_registry::CommandDef;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,6 +103,16 @@ impl fid_journal_cmd::BranchSource for NoHistory {
     }
 }
 
+impl fid_journal_cmd::HistorySource for NoHistory {
+    fn verify(&self, _: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+        Err(ReadError::Cancelled)
+    }
+
+    fn list(&self, _: &ListQuery) -> Result<ListPage, ReadError> {
+        Err(ReadError::Cancelled)
+    }
+}
+
 impl fid_journal_cmd::DiffSource for NoHistory {
     fn diff(&self, _: &Branches, _: &str, _: &str, _: &DiffOptions) -> Result<BranchDiff, DiffError> {
         Err(DiffError::Cancelled)
@@ -125,6 +136,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         branch: "main".to_string(),
         branches: std::sync::Arc::new(NoHistory),
         diffs: std::sync::Arc::new(NoHistory),
+        history: std::sync::Arc::new(NoHistory),
         free: comp.free_parts().clone(),
     };
     let err = comp.project_handlers(&parts).unwrap_err();

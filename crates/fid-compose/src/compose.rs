@@ -46,11 +46,12 @@ use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
+use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_journal::{
     parse_digest, replay_branches_store, AppendRequest, EntryDraft, EntryHash, EntryTime, Journal, Manifests,
     OutputDigest, GENESIS_PREV,
 };
-use fid_journal_cmd::{BranchSource, DiffSource};
+use fid_journal_cmd::{BranchSource, DiffSource, HistorySource};
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{
@@ -259,6 +260,7 @@ impl Composition {
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::new(NoProjectJournal),
             diffs: Arc::new(NoProjectJournal),
+            history: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
@@ -384,7 +386,8 @@ impl Composition {
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
-            diffs: history,
+            diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
+            history,
             free: self.free.clone(),
         };
         let handlers = self.project_handlers(&parts)?;
@@ -732,6 +735,16 @@ impl BranchSource for History {
     }
 }
 
+impl HistorySource for History {
+    fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+        verify_store(&self.store, RECORD_STREAM, opts)
+    }
+
+    fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {
+        list_store(&self.store, RECORD_STREAM, query)
+    }
+}
+
 impl DiffSource for History {
     fn diff(
         &self,
@@ -1036,6 +1049,16 @@ impl RecordJournal for NoProjectJournal {
 }
 
 /// Stands for a project's history where handlers are only counted ([`Composition::wired`]).
+impl HistorySource for NoProjectJournal {
+    fn verify(&self, _: &VerifyOptions) -> Result<VerifyReport, ReadError> {
+        Err(ReadError::Storage(NO_PROJECT_OPEN.to_string()))
+    }
+
+    fn list(&self, _: &ListQuery) -> Result<ListPage, ReadError> {
+        Err(ReadError::Storage(NO_PROJECT_OPEN.to_string()))
+    }
+}
+
 impl DiffSource for NoProjectJournal {
     fn diff(&self, _: &Branches, _: &str, _: &str, _: &DiffOptions) -> Result<BranchDiff, DiffError> {
         Err(DiffError::Tampered(NO_PROJECT_OPEN.to_string()))

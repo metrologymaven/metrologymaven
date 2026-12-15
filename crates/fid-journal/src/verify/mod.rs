@@ -111,7 +111,6 @@ use crate::entry::{
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Largest stored header read, in bytes (the append bound).
@@ -401,8 +400,11 @@ pub struct TrustedHead {
     pub exact: bool,
 }
 
+/// A cancel flag that a long walk over the journal reads once per row.
+pub type CancelFlag = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// Parameters and bounds of a verification.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VerifyOptions {
     /// The stream to verify; `None` for the journal's own.
     pub stream: Option<String>,
@@ -413,8 +415,21 @@ pub struct VerifyOptions {
     pub trusted: Option<TrustedHead>,
     pub max_entries: u64,
     pub max_blobs: usize,
-    /// Set to stop the walk with [`ReadError::Cancelled`].
-    pub cancel: Option<Arc<AtomicBool>>,
+    /// Stops the walk with [`ReadError::Cancelled`] once it answers `true`.
+    pub cancel: Option<CancelFlag>,
+}
+
+impl fmt::Debug for VerifyOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifyOptions")
+            .field("stream", &self.stream)
+            .field("from_seq", &self.from_seq)
+            .field("trusted", &self.trusted)
+            .field("max_entries", &self.max_entries)
+            .field("max_blobs", &self.max_blobs)
+            .field("cancel", &self.cancel.is_some())
+            .finish()
+    }
 }
 
 impl Default for VerifyOptions {
@@ -853,7 +868,7 @@ fn decode_checkpoint(row: &CheckpointRow, stream: &str) -> Result<Cp, Found> {
 }
 
 fn cancelled(opts: &VerifyOptions) -> bool {
-    opts.cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst))
+    opts.cancel.as_ref().is_some_and(|c| c())
 }
 
 /// Verifies `rows` (stored order, starting at `start.seq`) of `stream` with their
