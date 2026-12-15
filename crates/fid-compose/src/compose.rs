@@ -19,7 +19,8 @@
 //! through the rules of `fid_project::Tree`. What is not applied yet is refused, at open and at
 //! commit, because a view without it would give wrong answers: elements ([`UNFOLDED_EVENTS`]; no
 //! element type is registered here), metadata and tags, and a branch whose head was moved by an
-//! undo. No wired handler emits any of it.
+//! undo. A commit that changes project state on another branch is refused too. No wired handler
+//! emits any of it.
 //!
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
@@ -816,9 +817,13 @@ struct StagedState<'a> {
 
 impl StagedFold for StagedState<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
-        // Every view is of the working branch, so what another branch commits is not in it.
-        if record.header().branch != self.state.branch {
-            return Ok(());
+        // The only state here is that of the working branch: nothing could judge the commit.
+        let branch = &record.header().branch;
+        if *branch != self.state.branch {
+            return Err(invariant(&format!(
+                "the project state of {branch} is not held, only that of {}",
+                self.state.branch
+            )));
         }
         let mut tree = Vec::new();
         for e in events {

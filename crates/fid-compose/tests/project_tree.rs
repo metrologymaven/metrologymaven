@@ -256,28 +256,29 @@ fn ac13_an_unknown_state_is_not_opened() {
     assert!(not_opened(&base, &dir).contains("is a container and an entity"));
 }
 
-/// A handler that returns two events: the group and the one that its parameter names.
+/// A handler that returns the event that its parameters name, after the group if they have one.
 struct Two;
 
 impl Handler for Two {
     fn run(&self, _: &dyn StateView, params: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        let of = |name: &str| {
-            let CValue::Obj(p) = params.value() else { panic!() };
-            p[name].clone()
-        };
-        let CValue::Str(kind) = of("kind") else { panic!() };
-        let group = Event::new(EventType::new("GroupCreated")?, of("group"));
-        Ok(vec![group, Event::new(EventType::new(&kind)?, of("body"))])
+        let CValue::Obj(p) = params.value() else { panic!() };
+        let CValue::Str(kind) = &p["kind"] else { panic!() };
+        let mut events = Vec::new();
+        if let Some(group) = p.get("group") {
+            events.push(Event::new(EventType::new("GroupCreated")?, group.clone()));
+        }
+        events.push(Event::new(EventType::new(kind)?, p["body"].clone()));
+        Ok(events)
     }
 }
 
 fn demo_def() -> CommandDef {
     let json = r#"{"id":"demo.write","major":1,"title":"Demo","description":"A test-only command.",
-"params_schema":{"type":"object","additionalProperties":false,"required":["body","group","kind"],
+"params_schema":{"type":"object","additionalProperties":false,"required":["body","kind"],
 "properties":{"body":{"type":"object"},"group":{"type":"object"},"kind":{"type":"string"}}},
 "result_schema":{"type":"object"},"side_effect":"W2","mcp_projection":"exposed","determinism":"D0",
 "idempotency":"none","fs_effect":"none","undo":"head_move","preconditions":[],
-"effects":["ContainerCreated","ElementCreated","GroupCreated","Renamed"],
+"effects":["ContainerCreated","ElementCreated","ElementSlotSet","GroupCreated","MetadataSet","Renamed","TagsSet"],
 "algorithms":[],"exposure":["cli","gui","mcp"],"human_only":false,"network":"none","cli_bare":false,
 "lifecycle":{"state":"active","since":"2026-12-15"},"web":"available"}"#;
     CommandDef::from_value(parse(json.as_bytes()).unwrap()).unwrap()
@@ -298,6 +299,10 @@ fn ac13_a_commit_that_is_not_applied_is_not_written() {
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
     let mut t = tracker(h.into_transport());
 
+    for kind in ["ElementCreated", "ElementSlotSet", "MetadataSet", "TagsSet"] {
+        let envelope = send(&mut t, "demo.write@1", obj(&[("kind", s(kind)), ("body", obj(&[]))]));
+        assert_eq!(envelope.outcome, Outcome::Failed, "{kind}: {envelope:?}");
+    }
     let group = obj(&[("id", s(GROUP)), ("name", s("g")), ("parent", s(&root_group(&dir)))]);
     let mut write = |kind: &str, body: CValue| -> Envelope {
         send(&mut t, "demo.write@1", obj(&[("group", group.clone()), ("kind", s(kind)), ("body", body)]))
