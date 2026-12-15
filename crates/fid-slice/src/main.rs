@@ -29,15 +29,17 @@ USAGE:
     fid-slice --input <job.json> [--out <dir>] [--json]
     fid-slice --verify <package.zip> [--json]
     fid-slice --balloon <drawing.pdf> [--dialect asme|iso] [--unit mm|in] [--json]
-    fid-slice --balloon <drawing.pdf> --dialect asme|iso [--unit mm|in] --accept <which> --out <dir> [--json]
+    fid-slice --balloon <drawing.pdf> --dialect asme|iso [--unit mm|in] --list <id>
+              --accept <which> --out <dir> [--json]
     fid-slice --balloon-demo --out <dir> [--json]
     fid-slice --help
 
 BALLOONS:
     Without --accept, --balloon only lists what it proposes. Read the list: a program made it, and
     each requirement is shown as it was read. --accept then says which ones you accept: numbers such
-    as 1,3-5, or all for every one that is ready. This writes ballooned.pdf and form3-starter.csv.
-    --balloon-demo does both with a sample drawing, and accepts all of it.";
+    as 1,3-5, or all for every one that is ready. --list says which list you read: its name is in the
+    last lines of it. This writes ballooned.pdf and form3-starter.csv.
+    --balloon-demo does both with a sample drawing. It accepts all that is ready, without asking.";
 
 /// What `--balloon` or `--balloon-demo` is asked to do.
 struct BalloonArgs {
@@ -45,6 +47,7 @@ struct BalloonArgs {
     drawing: Option<PathBuf>,
     dialect: Option<String>,
     unit: Option<String>,
+    list: Option<String>,
     accept: Option<String>,
     out: Option<PathBuf>,
 }
@@ -95,6 +98,10 @@ fn main() -> ExitCode {
                 verify = Some(PathBuf::from(p));
                 i += 2;
             }
+            option @ ("--balloon" | "--balloon-demo") if balloon.is_some() => {
+                let m = format!("{option}: only one drawing at a time");
+                return fail(want_json, CMD_BALLOON, ErrorCode::UsageError, &m);
+            }
             "--balloon-demo" => {
                 balloon = Some(None);
                 i += 1;
@@ -106,7 +113,7 @@ fn main() -> ExitCode {
                 balloon = Some(Some(PathBuf::from(p)));
                 i += 2;
             }
-            option @ ("--dialect" | "--unit" | "--accept") => {
+            option @ ("--dialect" | "--unit" | "--list" | "--accept") => {
                 let Some(v) = args.get(i + 1) else {
                     return fail(want_json, CMD_BALLOON, ErrorCode::UsageError, &format!("{option} needs a value"));
                 };
@@ -127,8 +134,8 @@ fn main() -> ExitCode {
         return fail(want_json, CMD_BALLOON, ErrorCode::UsageError, m);
     }
     if let Some(drawing) = balloon {
-        let [accept, dialect, unit] = ["--accept", "--dialect", "--unit"].map(|k| texts.remove(k));
-        return match run_balloon(BalloonArgs { drawing, dialect, unit, accept, out: out_dir }, want_json) {
+        let [list, accept, dialect, unit] = ["--list", "--accept", "--dialect", "--unit"].map(|k| texts.remove(k));
+        return match run_balloon(BalloonArgs { drawing, dialect, unit, list, accept, out: out_dir }, want_json) {
             Ok(code) => code,
             Err(e) => {
                 let code = match &e {
@@ -187,13 +194,16 @@ fn main() -> ExitCode {
 
 fn run_balloon(args: BalloonArgs, want_json: bool) -> Result<ExitCode, BalloonError> {
     let wrong = |m: &str| BalloonError::Request(m.to_owned());
-    let (drawing, accept, out) = match (args.drawing, args.out) {
+    let is_demo = args.drawing.is_none();
+    let (drawing, decision) = match (args.drawing, args.out) {
         (None, Some(out)) => {
-            if args.dialect.is_some() || args.unit.is_some() || args.accept.is_some() {
+            if [&args.dialect, &args.unit, &args.list, &args.accept].into_iter().any(Option::is_some) {
                 return Err(wrong("--balloon-demo takes only --out and --json"));
             }
             let sample = write_sample(&out)?;
-            (Drawing::read(&sample, parse_dialect_wire("ASME"), None)?, Some(Accept::AllReady), Some(out))
+            let drawing = Drawing::read(&sample, parse_dialect_wire("ASME"), None)?;
+            let list = drawing.list_id().to_owned();
+            (drawing, Some((list, Accept::AllReady, out)))
         }
         (None, None) => return Err(wrong("--balloon-demo needs --out")),
         (Some(file), out) => {
@@ -201,35 +211,48 @@ fn run_balloon(args: BalloonArgs, want_json: bool) -> Result<ExitCode, BalloonEr
                 Some(None) => return Err(wrong("--accept needs all, or numbers such as 1,3-5")),
                 other => other.flatten(),
             };
-            if accept.is_some() != out.is_some() {
-                return Err(wrong("--accept and --out go together: which balloons, and where to write them"));
-            }
+            let decision = match (args.list, accept, out) {
+                (None, None, None) => None,
+                (Some(list), Some(accept), Some(out)) => Some((list, accept, out)),
+                _ => {
+                    let m = "--list, --accept and --out go together: which list you read, which balloons of it, and \
+                             where to write them";
+                    return Err(wrong(m));
+                }
+            };
             let dialect = match args.dialect {
                 Some(d) => {
                     Some(parse_dialect_wire(&d.to_ascii_uppercase()).ok_or_else(|| wrong("--dialect is asme or iso"))?)
                 }
                 None => None,
             };
-            let unit = match args.unit.as_deref() {
+            let unit = match args.unit.map(|u| u.to_ascii_lowercase()).as_deref() {
                 None => None,
                 Some("mm") => Some(Unit::Mm),
                 Some("in") => Some(Unit::Inch),
                 Some(_) => return Err(wrong("--unit is mm or in")),
             };
-            (Drawing::read(&file, dialect, unit)?, accept, out)
+            (Drawing::read(&file, dialect, unit)?, decision)
         }
     };
     let (value, listing) = (drawing.to_value(), drawing.listing());
-    let (Some(accept), Some(out)) = (accept, out) else {
-        return Ok(answer(want_json, value, &listing));
+    let Some((list, accept, out)) = decision else {
+        let then = format!("Nothing is accepted yet. To accept, add --list {} --accept … --out …\n", drawing.list_id());
+        return Ok(answer(want_json, value, &(listing + &then)));
     };
-    let made = drawing.balloon(&accept, &out)?;
+    let made = drawing.balloon(&list, &accept, &out)?;
     if want_json {
         let members = [("list", value), ("result", made.to_value())];
         let value = CValue::Obj(members.map(|(k, v)| (k.to_owned(), v)).into());
         return Ok(answer(true, value, ""));
     }
-    Ok(answer(false, value, &made.summary()))
+    let summary = made.summary();
+    let text = if is_demo {
+        format!("{listing}\nWith your own drawing you decide here. The demo accepts all that is ready.\n\n{summary}")
+    } else {
+        summary
+    };
+    Ok(answer(false, value, &text))
 }
 
 /// Prints the result. The exit code says if that failed.

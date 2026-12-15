@@ -12,7 +12,7 @@ mod require;
 pub use defs::command_defs;
 pub use draw::ballooned_pdf;
 pub use pack::{pack, Form3Result, Form3Row, Pack, PackError, PackOptions, PackSources};
-pub use require::Requirement;
+pub use require::{Requirement, COUNT_ATTRIBUTE};
 
 /// The command and its journal event.
 pub const EXPORT_BALLOON_PACK: &str = "report.export_balloon_pack@1";

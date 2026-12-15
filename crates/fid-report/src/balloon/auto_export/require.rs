@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Members = BTreeMap<String, CValue>;
 
+/// Name of the attribute with the number of features that a callout on the drawing stands for.
+pub const COUNT_ATTRIBUTE: &str = "drawing_count";
+
 /// The requirement of one characteristic. The texts come from a drawing or a document: data, never
 /// instructions, and not safe to write into a spreadsheet as they are.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -229,8 +232,14 @@ impl Requirement {
         Requirement::read(characteristic.to_value())
     }
 
+    /// For how many features the callout on the drawing stands, such as 4 for `4X`.
+    pub fn features(count: &str) -> String {
+        format!("number of features: {count}")
+    }
+
     fn read(characteristic: CValue) -> Requirement {
         let CValue::Obj(mut rest) = characteristic else { return Requirement::default() };
+        let count = rest.get("ext_attrs").and_then(drawing_count);
         // Who it is and where it came from, not what is asked for.
         for key in ["id", "item", "measurement", "ext_attrs"] {
             rest.remove(key);
@@ -285,8 +294,20 @@ impl Requirement {
             }
         }
         list_all(&rest, &mut out.more);
+        out.more.extend(count.as_deref().map(Requirement::features));
         out
     }
+}
+
+/// The attribute that adopting a proposal adds for a callout such as `4X`.
+fn drawing_count(attributes: &CValue) -> Option<String> {
+    let CValue::Arr(attributes) = attributes else { return None };
+    attributes.iter().find_map(|a| match a {
+        CValue::Obj(a) if matches!(a.get("name"), Some(CValue::Str(name)) if name == COUNT_ATTRIBUTE) => {
+            a.get("value").cloned().and_then(text)
+        }
+        _ => None,
+    })
 }
 
 /// As [`list`], without a word about a part that is empty from the start.

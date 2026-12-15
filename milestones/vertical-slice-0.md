@@ -16,7 +16,7 @@ Give real metrologists, machine shops and contributors a **runnable, end-to-end 
 1. **Deterministic KNP-1 Fitting & 3-2-1 DRF (`fid-fit`, `fid-gps`)**: certified tangential datum planes (`A|B|C`), least-squares plane & cylinder fits, closed-form GD&T tolerance zones (`TwoPlanes`, `Cylinder`).
 2. **Side-Preserving Formatting & Decision Rules (`fid-num::fmt`, `fid-kdec`)**: exact decimal specification limits and honest 4-valued conformance outcomes.
 3. **Canonical Hash-Chained Journal & Verifiable Result Package (`fid-canon`, `fid-pkg`)**: RFC 8785 canonical JSON events, AS9102 Form 3 CSV export, deterministic `.zip` Result Package with in-toto statement, verified fail-closed by `PackageReader`.
-4. **2D PDF Drawing Ballooning Wedge (`RPT.BALLOON.AUTO`)**: drop a 2D PDF drawing in, extract text + bounding boxes, list the proposed balloons with how each requirement was read, place those that a person names with `--accept` (H2 adoption), and export a ballooned PDF + Form 3 starter CSV.
+4. **2D PDF Drawing Ballooning Wedge (`RPT.BALLOON.AUTO`)**: drop a 2D PDF drawing in, extract text + bounding boxes, list the proposed balloons with how each requirement was read, place those that a person names with `--list <id> --accept` after reading that list (H2 adoption), and export a ballooned PDF + Form 3 starter CSV.
 
 ## Exit criteria
 

@@ -2,15 +2,17 @@
 //!
 //! 1. [`Drawing::read`] imports the drawing, reads its text and proposes a balloon for each callout.
 //!    It writes nothing.
-//! 2. A person reads the list and says which proposals they accept ([`Accept`]).
-//! 3. [`Drawing::balloon`] places these and writes the ballooned PDF and the Form 3 starter table.
+//! 2. A person reads the list and says which proposals they accept ([`Accept`]), and of which list
+//!    ([`Drawing::list_id`]).
+//! 3. [`Drawing::balloon`] places these and writes the ballooned PDF and the Form 3 starter table. The drawing is
+//!    read anew for this, so it refuses if what the person saw is not what would be written.
 //!
 //! The state is in memory only. Nothing accepts a proposal that the caller has not named: proposals are
 //! guesses of a program about an untrusted document (CONSTITUTION C5, C6).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fid_canon::CValue;
 use fid_gdt::chars::cmds::{CreateEnv, GdtState};
@@ -40,6 +42,8 @@ use fid_report_out::ExportSink;
 pub const SAMPLE_DRAWING: &[u8] = include_bytes!("../../../fixtures/slice/sample-drawing.pdf");
 /// The name that [`write_sample`] gives it.
 pub const SAMPLE_NAME: &str = "sample-drawing.pdf";
+/// Digits of [`Drawing::list_id`]. It tells lists apart that differ by mistake; nothing is protected by it.
+const LIST_ID_DIGITS: usize = 16;
 /// IDs stay in memory and reach no file, so a fixed time is enough for them.
 const ID_TIME_MS: u64 = 1_765_600_000_000;
 const PART: [u8; 16] = [0x01, 0x90, 0, 0, 0, 0x50, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1];
@@ -110,6 +114,7 @@ pub struct Drawing {
     ids: DeterministicV7Gen,
     rev: DrawingRevId,
     digest: String,
+    list_id: String,
     event: ProposeEvent,
     proposals: Proposals,
 }
@@ -124,8 +129,8 @@ impl Drawing {
     /// that need it say so.
     pub fn read(file: &Path, dialect: Option<Dialect>, unit: Option<Unit>) -> Result<Drawing, BalloonError> {
         let name = file.file_name().and_then(|n| n.to_str());
-        let name = name.ok_or_else(|| BalloonError::File(format!("{}: not the name of a file", file.display())))?;
-        std::fs::metadata(file).map_err(|e| BalloonError::File(format!("{}: {e}", file.display())))?;
+        let name = name.ok_or_else(|| file_error(file, "not the name of a file"))?;
+        std::fs::metadata(file).map_err(|e| file_error(file, e))?;
         let folder = file.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let mut roots = RootSet::new();
         roots.insert(root("drawings")?, RootAccess::Import, folder);
@@ -153,7 +158,12 @@ impl Drawing {
         let proposals = propose_balloons(&env, &params).map_err(BalloonError::Propose)?;
         let event = ProposeEvent::new(params, &proposals).map_err(BalloonError::Propose)?;
         let digest = added.drawing_rev.source_digest.as_str().to_owned();
-        Ok(Drawing { drawings, blobs, ids, rev, digest, event, proposals })
+        // The event holds the dialect, the unit and the digest of all proposals.
+        let shown = [("drawing_digest", CValue::Str(digest.clone())), ("event", event.to_value())];
+        let shown = CValue::Obj(shown.map(|(k, v)| (k.to_owned(), v)).into());
+        let list_id = fid_canon::digest(&shown).map_err(|_| BalloonError::Internal("list"))?;
+        let list_id = list_id.to_string().trim_start_matches("sha256:").chars().take(LIST_ID_DIGITS).collect();
+        Ok(Drawing { drawings, blobs, ids, rev, digest, list_id, event, proposals })
     }
 
     pub const fn proposals(&self) -> &Proposals {
@@ -165,10 +175,22 @@ impl Drawing {
         &self.digest
     }
 
+    /// Names this list. Another drawing, dialect or unit, or a program that reads anything differently, gives
+    /// another one.
+    pub fn list_id(&self) -> &str {
+        &self.list_id
+    }
+
     /// Places the balloons of the proposals that a person accepts, and writes `ballooned.pdf` and
     /// `form3-starter.csv` into the local folder `out`, which is created if it is missing. Files that are
-    /// there already are not replaced.
-    pub fn balloon(&self, accept: &Accept, out: &Path) -> Result<Ballooned, BalloonError> {
+    /// there already are not replaced. `list` is the [`Drawing::list_id`] of the list that the person read.
+    pub fn balloon(&self, list: &str, accept: &Accept, out: &Path) -> Result<Ballooned, BalloonError> {
+        if list != self.list_id {
+            let m =
+                "this is not the list that --list names: the drawing, --dialect, --unit or this program is not the \
+                     same. Run it without --accept and read the new list";
+            return Err(BalloonError::Request(m.into()));
+        }
         let Some(dialect) = self.proposals.dialect else {
             let m = "state the standard of the drawing with --dialect asme or --dialect iso before you accept";
             return Err(BalloonError::Request(m.into()));
@@ -209,7 +231,8 @@ impl Drawing {
         adopt(&mut gdt, &mut register, &mut env, Principal::Human, (&self.event, &self.proposals), adoption)
             .map_err(BalloonError::Propose)?;
 
-        std::fs::create_dir_all(out).map_err(|e| BalloonError::File(format!("{}: {e}", out.display())))?;
+        let is_new = !out.exists();
+        std::fs::create_dir_all(out).map_err(|e| file_error(out, e))?;
         let exports = root("exports")?;
         let mut roots = RootSet::new();
         roots.insert(exports.clone(), RootAccess::Export, out);
@@ -229,14 +252,24 @@ impl Drawing {
             catalog: &Catalog::english(),
         };
         let prepared = prepare(&request, sources, &ExportSink::new(&roots, &local), Principal::Agent);
-        let pack = prepared.and_then(|p| p.place()).map_err(BalloonError::Export)?;
+        let pack = prepared.and_then(|p| p.place()).map_err(|e| {
+            if is_new {
+                // Only an empty folder can be removed like this.
+                let _ = std::fs::remove_dir(out);
+            }
+            BalloonError::Export(e)
+        })?;
         let (accepted, left_out) = self.proposals.proposals.iter().cloned().partition(|p| taken_in.contains(&p.number));
-        Ok(Ballooned { pack, accepted, left_out })
+        Ok(Ballooned { pack, accepted, left_out, folder: out.to_owned() })
     }
 
     /// The machine form.
     pub fn to_value(&self) -> CValue {
-        let members = [("drawing_digest", CValue::Str(self.digest.clone())), ("proposals", self.proposals.to_value())];
+        let members = [
+            ("drawing_digest", CValue::Str(self.digest.clone())),
+            ("list_id", CValue::Str(self.list_id.clone())),
+            ("proposals", self.proposals.to_value()),
+        ];
         CValue::Obj(members.map(|(k, v)| (k.to_owned(), v)).into())
     }
 
@@ -257,13 +290,13 @@ impl Drawing {
             for w in &sheet.warnings {
                 line(format!("  ! not read: {}", shown(w)));
             }
+            if sheet.off_sheet > 0 {
+                line(format!("  ! texts outside of the sheet, not listed here: {}", sheet.off_sheet));
+            }
             for p in p.proposals.iter().filter(|p| p.sheet == sheet.sheet) {
                 let zone = p.zone.as_deref().map(|z| format!(" zone {}", shown(z))).unwrap_or_default();
                 line(format!("  {:>3}{zone}  {}", p.number, quoted(p)));
-                line(match &p.characteristic {
-                    Some(c) => format!("       read as: {}", reading(&Requirement::of_input(c))),
-                    None => "       NOT READY: cannot be accepted here".to_owned(),
-                });
+                line(read_as(p));
                 let reasons = p.callout.reasons.iter().map(|r| r.as_str());
                 let why: Vec<&str> = p.remarks.iter().map(|r| r.as_str()).chain(reasons).collect();
                 if !why.is_empty() {
@@ -285,7 +318,7 @@ impl Drawing {
             }
         }
         let ready = p.proposals.iter().filter(|p| p.characteristic.is_some()).count();
-        line(format!("\n{} proposals, {ready} ready. Nothing is accepted yet.", p.proposals.len()));
+        line(format!("\nList {}: {} proposals, {ready} ready.", self.list_id, p.proposals.len()));
         if p.proposals.iter().any(|p| p.callout.reasons.contains(&Reason::MissingUnit)) {
             line("Numbers without a unit: look up the unit on the drawing and state it with --unit.".into());
         }
@@ -305,6 +338,23 @@ fn quoted(p: &Proposal) -> String {
     }
 }
 
+/// How the program read it, as it is in the table.
+fn read_as(p: &Proposal) -> String {
+    let Some(c) = &p.characteristic else {
+        return "       NOT READY: cannot be accepted here".to_owned();
+    };
+    let mut r = Requirement::of_input(c);
+    if p.callout.count > 1 {
+        // Adopting the proposal adds this to the characteristic.
+        r.more.push(Requirement::features(&p.callout.count.to_string()));
+    }
+    format!("       read as: {}", reading(&r))
+}
+
+fn file_error(path: &Path, why: impl fmt::Display) -> BalloonError {
+    BalloonError::File(format!("{}: {why}", shown(&path.display().to_string())))
+}
+
 /// What [`Drawing::balloon`] did.
 #[derive(Debug)]
 pub struct Ballooned {
@@ -312,6 +362,8 @@ pub struct Ballooned {
     pub accepted: Vec<Proposal>,
     /// These are on the drawing but have no balloon and no row.
     pub left_out: Vec<Proposal>,
+    /// Where the files are.
+    pub folder: PathBuf,
 }
 
 impl Ballooned {
@@ -326,9 +378,12 @@ impl Ballooned {
         CValue::Obj(members.map(|(k, v)| (k.to_owned(), v)).into())
     }
 
-    /// For a person: above all what is still to do.
+    /// For a person: what was accepted, and what is still to do.
     pub fn summary(&self) -> String {
-        let mut out = format!("{} balloons placed.\n", self.pack.balloon_count);
+        let mut out = format!("Balloons placed: {}\n", self.pack.balloon_count);
+        for p in &self.accepted {
+            let _ = writeln!(out, "  {:>3}  {}\n{}", p.number, quoted(p), read_as(p));
+        }
         let mut part = |title: &str, of: Vec<&Proposal>| {
             if !of.is_empty() {
                 let _ = writeln!(out, "{title}");
@@ -340,11 +395,16 @@ impl Ballooned {
         part("LEFT OUT, without a balloon and without a row:", self.left_out.iter().collect());
         let several = self.accepted.iter().filter(|p| p.remarks.contains(&Remark::SeveralFeatures));
         part("The table has one row for several features:", several.collect());
+        if !self.pack.over_edge.is_empty() {
+            let cut: Vec<String> = self.pack.over_edge.iter().map(u32::to_string).collect();
+            let _ = writeln!(out, "CUT OFF by the edge of the sheet: {}", cut.join(", "));
+        }
         let _ = writeln!(
             out,
-            "Wrote {} and {}. The table has the requirements only; nothing has been measured.",
+            "Wrote {} and {} into {}\nThe table has the requirements only; nothing has been measured.",
             self.pack.pdf.name.as_str(),
-            self.pack.csv.name.as_str()
+            self.pack.csv.name.as_str(),
+            shown(&self.folder.display().to_string())
         );
         out
     }
@@ -378,15 +438,15 @@ fn shown(s: &str) -> String {
 
 /// Writes the sample drawing into the folder `out` and returns its path. It is left there, so that both
 /// can be compared. A file of this name with another content is not replaced.
-pub fn write_sample(out: &Path) -> Result<std::path::PathBuf, BalloonError> {
+pub fn write_sample(out: &Path) -> Result<PathBuf, BalloonError> {
     let path = out.join(SAMPLE_NAME);
-    let error = |e: std::io::Error| BalloonError::File(format!("{}: {e}", path.display()));
+    let error = |e: std::io::Error| file_error(&path, e);
     std::fs::create_dir_all(out).map_err(error)?;
     match std::fs::File::create_new(&path) {
         Ok(mut f) => std::io::Write::write_all(&mut f, SAMPLE_DRAWING).map_err(error)?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             if std::fs::read(&path).map_err(error)? != SAMPLE_DRAWING {
-                return Err(BalloonError::File(format!("{}: there is another file of this name", path.display())));
+                return Err(file_error(&path, "there is another file of this name"));
             }
         }
         Err(e) => return Err(error(e)),

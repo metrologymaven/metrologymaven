@@ -123,7 +123,12 @@ class Sheet:
         shown = " ".join(f"{font} {size * PT:.2f} Tf <{bytes(b).hex()}> Tj" for font, b in parts)
         self.ops.append(f"BT {x * PT:.2f} {(HEIGHT - y) * PT:.2f} Td {shown} ET")
 
-    def across(self, x0, x1, y, text, edge):
+    def basic(self, x, y, text):
+        """A basic dimension: its text from (x, y) on, in a box."""
+        self.text(x, y, text)
+        self.box(x - 1, y - 4.3, x + self.width(text, 3.5) + 1, y + 1.5)
+
+    def across(self, x0, x1, y, text, edge, basic=False):
         """A horizontal dimension with its text in the line, and extension lines from the height `edge`."""
         for x in (x0, x1):
             self.line((x, edge + (1 if y > edge else -1)), (x, y + (2 if y > edge else -2)), width=0.18)
@@ -133,18 +138,31 @@ class Sheet:
         self.line((middle + w / 2 + 1.5, y), (x1, y), width=0.18)
         self.arrow(x0, y, -1, 0)
         self.arrow(x1, y, 1, 0)
-        self.text(middle - w / 2, y + 1.3, text)
+        (self.basic if basic else self.text)(middle - w / 2, y + 1.3, text)
 
-    def upright(self, y0, y1, x, text, edge):
+    def upright(self, y0, y1, x, text, edge, basic=False):
+        out = 1 if x > edge else -1
         for y in (y0, y1):
-            self.line((edge - 1, y), (x - 2, y), width=0.18)
+            self.line((edge + out, y), (x + 2 * out, y), width=0.18)
         w = self.width(text, 3.5)
         middle = (y0 + y1) / 2
         self.line((x, y0), (x, middle - 3.5), width=0.18)
         self.line((x, middle + 3.5), (x, y1), width=0.18)
         self.arrow(x, y0, 0, -1)
         self.arrow(x, y1, 0, 1)
-        self.text(x - w / 2, middle + 1.3, text)
+        (self.basic if basic else self.text)(x - w / 2, middle + 1.3, text)
+
+    def datum(self, x, y, dx, dy, letter, length=6):
+        """The sign of a datum feature on the surface at (x, y), from which it points along (dx, dy)."""
+        a, b = (x + 1.75 * dy, y + 1.75 * dx), (x - 1.75 * dy, y - 1.75 * dx)
+        p = [f"{u * PT:.2f} {(HEIGHT - v) * PT:.2f}" for u, v in (a, b, (x + 3 * dx, y + 3 * dy))]
+        self.ops.append(f"{p[0]} m {p[1]} l {p[2]} l f")
+        ex, ey = x + length * dx, y + length * dy
+        self.line((x, y), (ex, ey), width=0.18)
+        # The box touches the line with the middle of one side.
+        bx, by = ex - 3 + 3 * dx, ey - 3.5 + 3.5 * dy
+        self.box(bx, by, bx + 6, by + 7)
+        self.text(bx + 1.8, by + 4.8, letter)
 
     def leader(self, x, y, dx, dy, length, shelf):
         ex, ey = x + dx * length, y + dy * length
@@ -178,11 +196,16 @@ def draw():
     s.circle(75, 90, 3.25)
     s.circle(165, 90, 3.25)
     s.across(x0, x1, 140, "120.0 ±0.1", y1)
-    s.across(75, 165, 128, "90.00 ±0.05", 94)
+    # Where the holes are is basic. All three are on one line.
+    for a, b, text in ((x0, 75, "15"), (75, 120, "45"), (120, 165, "45")):
+        s.across(a, b, 128, text, 97, basic=True)
+    s.upright(90, y1, 193, "30", x1, basic=True)
+    s.line((x0 - 4, 90), (x1 + 2, 90), width=0.13, dash="6 2 1 2")
     s.upright(y0, y1, 34, "60.00 ±0.05", x0)
-    x, y = s.leader(120 + 6 * 0.6, 90 - 6 * 0.8, 0.6, -0.8, 52, 4)
+    x, y = s.leader(120 + 6 * 0.6, 90 - 6 * 0.8, 0.6, -0.8, 64, 4)
     s.text(x + 1, y + 1.2, "Ø12.00 +0.02/-0.01")
-    s.frame(x + 1, y + 4, ["⊥", "Ø0.02", "A"])
+    s.frame(x + 1, y + 4, ["⌖", "Ø0.1Ⓜ", "A", "B", "C"])
+    s.frame(x + 1, y + 11, ["⊥", "Ø0.02", "A"])
     x, y = s.leader(75 - 3.25 * 0.28, 90 - 3.25 * 0.96, -0.28, -0.96, 48, -3)
     s.text(x - 25.5, y + 1.2, "2X Ø6.50 ±0.05")
     s.frame(x - 37, y + 4, ["⌖", "Ø0.1Ⓜ", "A", "B", "C"])
@@ -198,13 +221,10 @@ def draw():
     end = s.frame(252, 70, ["⏥", "0.01"])
     s.line((243.5, 73.5), (252, 73.5), width=0.18)
     s.arrow(243.5, 73.5, -1, 0)
-    # Datum features.
-    for x, y, letter, at in ((252, 100, "A", (243.5, 103.5)), (100, 146, "B", None), (40, 108, "C", (60, 111.5))):
-        s.box(x, y, x + 6, y + 7)
-        s.text(x + 1.8, y + 4.8, letter)
-        if at:
-            s.line((x if at[0] < x else x + 6, at[1]), at, width=0.18)
-    s.line((103, 120), (103, 146), width=0.18)
+    # Datum features: the back of the plate, its lower and its left edge.
+    s.datum(243.5, 103.5, 1, 0, "A")
+    s.datum(173, y1, 0, 1, "B", 4)
+    s.datum(x0, 111.5, -1, 0, "C", 8)
     # Notes and title block.
     for i, note in enumerate(
         [
