@@ -177,8 +177,9 @@ jobs:
             --tests "$RUNNER_TEMP/test-inventory.txt" --check docs/dmis
       - name: Crate layering (ECO.REPO.LAYERS)
         run: cargo xtask layers
-      # The formatter runs in the job `fmt` and clippy in its own step. The scan reads all shipped code,
-      # also when the tests are limited to the crates that a pull request changes.
+      # The scan reads all shipped code, also when the tests are limited to the crates that a pull request
+      # changes. It finds no `unwrap` or `expect`: the clippy step does, in each crate that inherits the
+      # lints of the workspace. The formatter runs in the job `fmt`.
       - name: No lowered lints, panics or unsafe code in shipped code (ECO.CI.LINT)
         run: cargo xtask lint-gate --scan-only
       - name: Kernel-graph dependency allowlist (ECO.REPO.ALLOW)
