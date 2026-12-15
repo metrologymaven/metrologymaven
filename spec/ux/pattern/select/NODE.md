@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [design/patterns]
+built_pr: 846
 satisfies: [REQ-UX.PATTERN-001, REQ-UX.PATTERN-002]
 covers: []
 depends_on: [UX.PATTERN.SCHEMA, UX.COMP.DATA]
