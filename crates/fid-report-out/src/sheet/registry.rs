@@ -4,7 +4,7 @@ use super::{csv, xlsx};
 use crate::MAX_EXPORT_NAME_BYTES;
 use fid_canon::CValue;
 use fid_io_reg::env::export::command::U64_PATTERN;
-use fid_registry::{CommandDef, DefError};
+use fid_registry::{decl::rt::number, CommandDef, DefError};
 use fid_types::Digest;
 use std::collections::BTreeMap;
 
@@ -34,7 +34,7 @@ fn pattern(s: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(s))])
 }
 fn name(s: &str, max: usize) -> CValue {
-    obj([("type", text("string")), ("pattern", text(s)), ("maxLength", CValue::Num(max as f64))])
+    obj([("type", text("string")), ("pattern", text(s)), ("maxLength", number(max))])
 }
 fn params(workbook: bool) -> CValue {
     let flag = || obj([("type", text("boolean")), ("default", CValue::Bool(false))]);
@@ -73,8 +73,8 @@ fn result(workbook: bool) -> CValue {
     let files = obj([
         ("type", text("array")),
         ("items", receipt),
-        ("minItems", CValue::Num(if workbook { 1.0 } else { 2.0 })),
-        ("maxItems", CValue::Num(max as f64)),
+        ("minItems", number(if workbook { 1 } else { 2 })),
+        ("maxItems", number(max)),
     ]);
     closed(
         BTreeMap::from([
@@ -98,7 +98,7 @@ fn export(workbook: bool) -> Result<CommandDef, DefError> {
     };
     CommandDef::from_value(obj([
         ("id", text(id.trim_end_matches("@1"))),
-        ("major", CValue::Num(1.0)),
+        ("major", number(1)),
         ("title", text(title)),
         ("description", text(description)),
         ("params_schema", params(workbook)),
