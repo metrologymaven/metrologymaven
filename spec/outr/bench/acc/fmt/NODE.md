@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-outreach]
+built_pr: 868
 satisfies: [REQ-OUTR.BENCH.ACC-001, REQ-OUTR.BENCH.ACC-002, REQ-OUTR.BENCH.ACC-003, REQ-OUTR.BENCH.ACC-004]
 covers: []
 depends_on: [OUTR.BENCH.RUN.RECIPE]
