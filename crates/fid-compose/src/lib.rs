@@ -38,6 +38,7 @@ pub use host::{
     port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostTransport,
     InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
+pub use reads::Commands;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,

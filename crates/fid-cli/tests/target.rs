@@ -417,3 +417,22 @@ fn a_human_only_major_is_absent_before_the_confirmation() {
     let with = fid_over(&tree, fake(), None, "--help --json --confirm-human");
     assert_eq!((with.exit, with.log.len(), with.out), (ExitCode::Success, 0, without.out));
 }
+
+/// DISPATCH AC-15: `--project true`, meant for the parameter `project` of the command, is refused
+/// as a raw path; the message says how to give the parameter. Given, it is not mentioned.
+#[test]
+fn dispatch_ac15_the_refused_project_may_have_been_the_parameter() {
+    let mut tree = tree("cli-dispatch-collision.json");
+    for command in tree.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
+        command.majors[0].params[0].name = "project".to_string();
+    }
+    let refusal = |tree: &CliTree, command: &str| {
+        let run = fid_over(tree, Fake::default(), None, &format!("demo {command} --project true --json"));
+        assert_eq!((run.exit, run.log.len()), (ExitCode::PolicyRefused, 0));
+        run.refusal().1
+    };
+    let message = refusal(&tree, "bad-flags");
+    assert!(message.contains("the parameter `project` is given through `--params`"), "{message}");
+    let message = refusal(&self::tree("cli-dispatch.json"), "show-thing");
+    assert!(!message.contains("--params"), "{message}");
+}

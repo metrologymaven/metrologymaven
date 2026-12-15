@@ -3,7 +3,7 @@
 //! Expected values are hand-labelled from the leaf.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_canon::{parse, Digest};
+use fid_canon::parse;
 use fid_compose::{coverage, unwired_list, Composition, HANDLER_SOURCES, UNWIRED};
 use fid_journal::branch::Branches;
 use fid_registry::CommandDef;
@@ -27,7 +27,7 @@ fn workspace_defs() -> Vec<CommandDef> {
 
 fn composition(defs: Vec<CommandDef>, unwired: Vec<(String, String)>) -> Composition {
     let catalogue = fid_registry_build::workspace_catalogue().unwrap();
-    Composition::new(Digest([9; 32]), defs, catalogue, HANDLER_SOURCES.to_vec(), unwired).unwrap()
+    Composition::new(defs, catalogue, HANDLER_SOURCES.to_vec(), unwired).unwrap()
 }
 
 /// AC-1: `HANDLER_SOURCES` and `fid_registry_build::SOURCES` name the same crates in the same
@@ -117,6 +117,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         ids: std::sync::Arc::new(std::sync::Mutex::new(fid_project::id::SystemSource)),
         branch: "main".to_string(),
         branches: std::sync::Arc::new(NoHistory),
+        free: comp.free_parts().clone(),
     };
     let err = comp.project_handlers(&parts).unwrap_err();
     assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));

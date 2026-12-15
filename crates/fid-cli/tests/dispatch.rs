@@ -656,9 +656,19 @@ fn ac14_a_property_named_like_a_reserved_flag_is_given_through_params() {
     assert_eq!((r.exit, sent), (ExitCode::Success, vec![r#"{"dry_run":true}"#.to_string()]));
     let (r, sent) = run(&tree, &[], b"");
     assert_eq!((r.exit, sent), (ExitCode::Success, vec!["{}".to_string()]));
-    // `--dry-run` asks for a dry run, which a read does not have; it does not set the property.
+    // `--dry-run` asks for a dry run, which a read does not have.
     let (r, sent) = run(&tree, &["--dry-run"], b"");
     assert_eq!((one_envelope(&r).error.unwrap().code, sent.len()), (ErrorCode::DryRunUnsupported, 0));
+    // A write has one, and the property stays unset.
+    let mut write = tree.clone();
+    for command in write.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
+        command.majors[0].side_effect = SideEffect::W2;
+        command.majors[0].dry_run = true;
+    }
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    run_on(&write, &["demo", "bad-flags", "--json", "--dry-run"], &mut bus);
+    let sent: Vec<(bool, String)> = bus.submits().iter().map(|s| (s.dry_run, canon(&s.params))).collect();
+    assert_eq!(sent, vec![(true, "{}".to_string())]);
 
     for command in tree.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
         command.majors[0].params[0].required = true;
@@ -673,4 +683,49 @@ fn ac14_a_property_named_like_a_reserved_flag_is_given_through_params() {
     let help = run_on(&tree, &["demo", "bad-flags", "--help"], &mut bus).stdout;
     assert!(help.contains("    dry_run (boolean, required; only through --params)\n"), "{help}");
     assert!(!help.contains("    --dry-run"), "{help}");
+}
+
+/// AC-15: a shared flag that was probably meant for the parameter of its name. `--major` and
+/// `--version` would be taken for the parameter without a word, so they are refused; every other
+/// refusal says how to give the parameter.
+#[test]
+fn ac15_a_shared_flag_meant_for_the_parameter_is_not_taken_silently() {
+    let named = |name: &str| {
+        let mut tree = tree_of("fixtures/manifest/cli-dispatch-collision.json");
+        for command in tree.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
+            command.majors[0].params[0].name = name.to_string();
+        }
+        tree
+    };
+    let run = |name: &str, extra: &[&str], stdin: &[u8]| {
+        let mut bus = FakeTarget::new(PrincipalKind::Script);
+        let mut args = TestArgs::new();
+        args.stdin = stdin.to_vec();
+        let r = run_with(&named(name), &[&["demo", "bad-flags", "--json"], extra].concat(), &mut bus, &mut args);
+        (r, bus.submits().len())
+    };
+    for (name, extra) in [
+        ("major", &["--major", "1"][..]),
+        ("major", &["--major=1"]),
+        ("major", &["--major", "2"]),
+        ("version", &["--version"]),
+        ("version", &["--version", "3"]),
+        ("version", &["--version=3"]),
+        ("project", &["--project", "root:work/p", "true"]),
+    ] {
+        let (r, sent) = run(name, extra, b"");
+        let message = usage_message(&r);
+        assert!(message.contains(&format!("`{name}` is given through `--params`")), "{extra:?}: {message}");
+        assert_eq!(sent, 0, "{extra:?}");
+    }
+    // With the parameter given, the flag has its own meaning and there is no doubt.
+    for (name, extra) in [("major", &["--major", "1"][..]), ("version", &["--version"])] {
+        let doc = format!(r#"{{"{name}":true}}"#);
+        let (r, sent) = run(name, &[extra, &["--params", "-"]].concat(), doc.as_bytes());
+        assert_eq!((r.exit, sent), (ExitCode::Success, 1), "{extra:?}: {r:?}");
+    }
+    // A command without such a parameter says nothing of it.
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    let r = run_on(&named("major"), &["demo", "twin-flags", "--major", "2", "--json"], &mut bus);
+    assert!(!usage_message(&r).contains("--params"), "{r:?}");
 }
