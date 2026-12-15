@@ -18,9 +18,19 @@ use std::path::Path;
 const COMMAND: &str = "demo.set_offset@1";
 
 fn tree() -> CliTree {
+    tree_with(&[])
+}
+
+/// The tree of the fixture, with each text of its JSON replaced that stands there once.
+fn tree_with(changes: &[(&str, &str)]) -> CliTree {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/manifest/cli-args.json");
     let projection = project(&std::fs::read(file).unwrap()).unwrap();
-    parse_tree(&emit(&projection).unwrap().bytes).unwrap()
+    let mut text = String::from_utf8(emit(&projection).unwrap().bytes).unwrap();
+    for (from, to) in changes {
+        assert_eq!(text.matches(from).count(), 1, "{from} in {text}");
+        text = text.replace(from, to);
+    }
+    parse_tree(text.as_bytes()).unwrap()
 }
 
 /// Opens one handle.
@@ -50,11 +60,15 @@ impl Gate for OpenGate {
 
 /// The parameters sent for `args` and `stdin`, as canonical JSON, or the refusal's message.
 fn sent(args: &[&str], stdin: &[u8]) -> Result<String, String> {
+    sent_by(&tree(), args, stdin)
+}
+
+fn sent_by(tree: &CliTree, args: &[&str], stdin: &[u8]) -> Result<String, String> {
     let argv: Vec<String> = ["demo", "set-offset"].iter().chain(args).map(|a| (*a).to_string()).collect();
     let mut stdin = stdin;
     let mut files = OneFile("root:in/params.json", br#"{"count":7}"#.to_vec());
     let mut parser = Args { stdin: &mut stdin, handles: &mut files };
-    match prepare(&tree(), PrincipalKind::Script, &argv, &mut parser, &OpenGate) {
+    match prepare(tree, PrincipalKind::Script, &argv, &mut parser, &OpenGate) {
         Prepared::Send { invocation, .. } => {
             Ok(String::from_utf8(to_canonical_bytes(&invocation.params).unwrap()).unwrap())
         }
@@ -101,6 +115,41 @@ fn a_quantity_is_sent_as_typed() {
         assert_eq!(sent(&["--offset", raw], b""), Ok(want.clone()), "{raw}");
         assert_eq!(sent(&[&format!("--offset={raw}")], b""), Ok(want), "{raw}");
     }
+}
+
+/// AC-7, REQ-007: a pure number may leave out its unit `1`, alone and in an array. The digits stay as
+/// typed, and a unit that is there is sent as it is, for the bus to judge.
+#[test]
+fn a_pure_number_needs_no_unit() {
+    let tree = tree_with(&[
+        (r#""quantity_kind":"mass""#, r#""quantity_kind":"dimensionless""#),
+        (
+            r#""items":{"accepts":["number"],"quantity_kind":"length"}"#,
+            r#""items":{"accepts":["number"],"quantity_kind":"dimensionless"}"#,
+        ),
+    ]);
+    for (raw, value, unit) in [
+        ("0.50", "0.50", "1"),
+        ("-1", "-1", "1"),
+        ("+007.10E-03 ", "+007.10E-03", "1"),
+        ("0.50 1", "0.50", "1"),
+        ("5%", "5", "%"),
+        ("3mm", "3", "mm"),
+    ] {
+        let want = format!(r#"{{"load":{{"unit":"{unit}","value":"{value}"}}}}"#);
+        assert_eq!(sent_by(&tree, &["--load", raw], b""), Ok(want.clone()), "{raw}");
+        assert_eq!(sent_by(&tree, &[&format!("--load={raw}")], b""), Ok(want), "{raw}");
+    }
+    let normal = ["--corner", "0", "--corner", "-1.0", "--corner", "0 1"];
+    let each = |value: &str| format!(r#"{{"unit":"1","value":"{value}"}}"#);
+    let want = format!(r#"{{"corner":[{},{},{}]}}"#, each("0"), each("-1.0"), each("0"));
+    assert_eq!(sent_by(&tree, &normal, b""), Ok(want));
+    for raw in ["", ".5", "5.", "1,5", "1 2", "x"] {
+        let message = sent_by(&tree, &["--load", raw], b"").unwrap_err();
+        assert!(message.contains("parameter `load`") && message.contains("is not a decimal number"), "{message}");
+    }
+    // Every other quantity still needs its unit.
+    assert!(sent_by(&tree, &["--offset", "0"], b"").unwrap_err().contains("has no unit"));
 }
 
 /// AC-3, REQ-002.
@@ -151,6 +200,9 @@ fn a_quantity_without_a_unit_is_refused_with_the_accepted_ones() {
 fn the_units_in_messages_are_those_of_the_catalogue() {
     let CValue::Obj(catalogue) = fid_registry_build::workspace_catalogue().unwrap().to_value() else { panic!() };
     let CValue::Arr(kinds) = &catalogue["kinds"] else { panic!("{catalogue:?}") };
+    // REQ-007 rests on this: no other kind has the unit `1`, and pure numbers have no other unit.
+    let pure: Vec<_> = UNITS.iter().filter(|(_, units)| units.contains(&"1")).collect();
+    assert_eq!(pure, [&("dimensionless", &["1"][..])]);
     let text = |v: &CValue| if let CValue::Str(s) = v { s.clone() } else { panic!("{v:?}") };
     let mut published = BTreeMap::new();
     for kind in kinds {

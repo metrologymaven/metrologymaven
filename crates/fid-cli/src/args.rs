@@ -6,6 +6,7 @@
 //! | Declared | Text |
 //! |---|---|
 //! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm` |
+//! | `x-quantity` of kind `dimensionless` | a decimal; its one unit, `1`, may be left out |
 //! | text only | taken as it is |
 //! | boolean only | `true` or `false` |
 //! | integer or number only | a decimal without a unit |
@@ -37,6 +38,9 @@ pub const UNITS: [(&str, &[&str]); 4] = [
     ("length", &["cm", "ft", "in", "m", "mm", "nm", "thou", "um"]),
     ("time", &["h", "min", "ms", "s"]),
 ];
+
+/// The kind of pure numbers. It has one unit, so a number without one can mean nothing else (REQ-007).
+const PURE: (&str, &str) = ("dimensionless", "1");
 
 /// Longest part of a typed text that a message repeats, in characters.
 const SHOWN_CHARS: usize = 60;
@@ -160,7 +164,9 @@ fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<
         (None, Some(unit)) => format!("declared unit: {unit}"),
         (None, None) => "its declaration names no unit".to_string(),
     };
-    match split_quantity(raw) {
+    match split_quantity(raw)
+        .map(|(value, unit)| (value, if unit.is_empty() && kind == PURE.0 { PURE.1 } else { unit }))
+    {
         Some((value, "")) => Err(format!("{} has no unit ({kind}; {})", shown(value), accepted())),
         Some((value, unit)) => Ok(CValue::Obj(BTreeMap::from([
             ("unit".to_string(), CValue::Str(unit.to_string())),
