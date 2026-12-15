@@ -21,6 +21,8 @@ use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
 use std::fmt;
 
+use crate::reads;
+
 /// The detail of every no-project stub (REQ-005).
 pub const NO_PROJECT_OPEN: &str = "no project open";
 
@@ -49,8 +51,8 @@ impl fmt::Debug for ProjectParts {
     }
 }
 
-/// What an entry's `free` registration gets when no project is open. Empty: no crate
-/// registers a handler without a project yet.
+/// What an entry's `free` registration gets when no project is open. Empty: the reads that run
+/// without a project ([`crate::reads`]) need only what is built into the program.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FreeParts;
 
@@ -134,6 +136,13 @@ const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
     HandlerSource { krate, project, free: None }
 }
 
+/// A crate whose handlers are reads of what is built into the program, with a project or without.
+macro_rules! reads {
+    ($krate:literal, $register:expr) => {
+        HandlerSource { krate: $krate, project: |set, _| $register(set), free: Some(|set, _| $register(set)) }
+    };
+}
+
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
 pub const HANDLER_SOURCES: [HandlerSource; 22] = [
     src("fid-agent", none),
@@ -145,18 +154,18 @@ pub const HANDLER_SOURCES: [HandlerSource; 22] = [
     src("fid-hal-runtime", none),
     src("fid-jobs", none),
     src("fid-journal", none),
-    src("fid-mig", none),
+    reads!("fid-mig", reads::mig),
     src("fid-ors", none),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
     src("fid-project-cmd", project_cmd),
     src("fid-qual", none),
-    src("fid-registry", none),
+    reads!("fid-registry", reads::registry),
     src("fid-report", none),
     src("fid-scan-mesh-cmd", none),
     src("fid-store", none),
-    src("fid-unc", none),
+    reads!("fid-unc", reads::unc),
     src("fid-unc-inst", none),
 ];
 
@@ -202,7 +211,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("journal.supersede_record@1", "no handler in fid-journal"),
     ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
-    ("migrate.list_sources@1", "no handler in fid-mig"),
     ("program.adopt_steps@1", "no handler in fid-program-rec"),
     ("program.check@1", "no handler in fid-program"),
     ("program.deprecate@1", "no handler in fid-program-rec"),
@@ -223,10 +231,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("project.show_dependencies@1", "no handler in fid-dep"),
     ("rdl.check_suite@1", "no handler in fid-ors"),
     ("rdl.list_suite@1", "no handler in fid-ors"),
-    ("registry.describe_command@1", "no handler in fid-registry"),
     ("registry.diff_manifests@1", "no handler in fid-registry"),
-    ("registry.list_commands@1", "no handler in fid-registry"),
-    ("registry.show_manifest@1", "no handler in fid-registry"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_block@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
@@ -280,8 +285,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("unc.bind_instrument_model@1", "no handler in fid-unc-inst"),
     ("unc.create_model@1", "no handler in fid-unc"),
     ("unc.import_instrument_model@1", "no handler in fid-unc-inst"),
-    ("unc.list_contributor@1", "no handler in fid-unc"),
-    ("unc.show_contributor@1", "no handler in fid-unc"),
     ("unc.show_instrument_model@1", "no handler in fid-unc-inst"),
     ("unc.show_model@1", "no handler in fid-unc"),
     ("unc.validate_model@1", "no handler in fid-unc"),

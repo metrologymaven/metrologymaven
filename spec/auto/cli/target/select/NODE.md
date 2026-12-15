@@ -77,7 +77,7 @@ Turns the global flags `--project` and `--app` and the environment variable `FID
 
 ## Open questions
 
-- **Which command needs a project (maintainer decision 2026-12-15):** every command that has no handler on the no-project bus of the composition root (`AUTO.SURF.COMPOSE`). `Connector::runs_without_project` says so. The registry needs no field that could disagree with the handlers. Today no command has such a handler.
+- **Which command needs a project (maintainer decision 2026-12-15):** every command that has no handler on the no-project bus of the composition root (`AUTO.SURF.COMPOSE`). `Connector::runs_without_project` says so. The registry needs no field that could disagree with the handlers. Those that have one are in AC-10 of that node.
 - **`--app`** is selected, and refused with `precondition_failed` until `AUTO.CLI.TARGET.APP` is built.
 
 ## Children

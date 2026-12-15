@@ -20,6 +20,9 @@ fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # The CLI library (argv, help, rendering) the moved `fid` main calls, unchanged. Layer app.
 fid-cli = { path = "../fid-cli" }
+# The reads of what is built into the program (module `reads`): the register of migration sources
+# and the shipped uncertainty contributors. Layers services and engine.
+fid-mig = { path = "../fid-mig" }
 # The Record Journal of a writable project (owns the write lock) and its entry types.
 fid-journal = { path = "../fid-journal", features = ["store"] }
 # The element tree, observation sources and UUIDs of the project state view.
@@ -34,6 +37,7 @@ fid-store = { path = "../fid-store" }
 # AUTO.SURF.INPROC: the InProcTransport handed to the surface.
 fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
+fid-unc = { path = "../fid-unc" }
 
 # The OS user of the process (REQ-AUTO.SURF.COMPOSE-007), with no `unsafe` here.
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these

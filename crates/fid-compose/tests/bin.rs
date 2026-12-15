@@ -83,6 +83,16 @@ fn plain_errors_keep_stdout_empty() {
     assert_eq!(r.stdout, "");
 }
 
+/// What is built into the program is answered without a project.
+#[test]
+fn a_read_of_the_program_itself_needs_no_project() {
+    let r = fid(&["registry", "list-commands", "--domain", "project", "--json"], b"");
+    assert_eq!(r.code, 0, "stderr: {}", r.stderr);
+    let env = one_envelope(&r.stdout);
+    assert_eq!((env.command_id.as_str(), env.outcome), ("registry.list_commands@1", Outcome::Computed));
+    assert!(r.stdout.contains("project.create_part"), "{}", r.stdout);
+}
+
 /// A registry command reaches the in-process host, which opens nothing it may not.
 #[test]
 fn a_command_needs_a_project_it_may_open() {

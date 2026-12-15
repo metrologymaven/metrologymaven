@@ -26,6 +26,7 @@ mod cli;
 mod compose;
 mod host;
 pub mod presence;
+mod reads;
 mod sources;
 
 pub use cli::{workspace_tree, HostConnector};
