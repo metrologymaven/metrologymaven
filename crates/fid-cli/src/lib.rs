@@ -2,6 +2,7 @@
 //!
 //! Spec node AUTO.CLI.OUT: JSON and human output with exit codes. Module [`dispatch`] is
 //! AUTO.CLI.DISPATCH: visibility, the flag table and one invocation through the tracker.
+//! Module [`args`] is AUTO.CLI.ARGS: command-line text as typed values.
 //! The exit-code table is
 //! [`ExitCode`] (defined once, rendered to `docs/cli/exit-codes.md`); [`Output`] is the
 //! single sink that keeps stdout for the final envelope. [`invoke`] runs one
@@ -9,6 +10,7 @@
 //! acceptance tests drive until the generated command tree (AUTO.CLI.TREE) and the bus
 //! API crate land.
 
+pub mod args;
 pub mod ctrl;
 pub mod dispatch;
 pub mod exit;

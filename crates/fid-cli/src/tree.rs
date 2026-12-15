@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_surface::{ParamSpec, Projection};
+use fid_surface::{ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
 /// Surface name owned by the CLI emitter.
@@ -23,7 +23,8 @@ pub const SURFACE: &str = "cli";
 pub const TREE_FILE: &str = "cli-tree.json";
 /// Schema tag carried inside `cli-tree.json`.
 /// v2 (AUTO.CLI.DISPATCH) added the required per-major `lifecycle` and `root_config` fields.
-pub const TREE_SCHEMA: &str = "cli-tree-v2";
+/// v3 (AUTO.CLI.ARGS) added `accepts`, `items` and `path_like` to each parameter.
+pub const TREE_SCHEMA: &str = "cli-tree-v3";
 /// Maximum accepted size of `cli-tree.json`, in bytes.
 pub const MAX_TREE_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum JSON nesting depth accepted in `cli-tree.json`.
@@ -44,6 +45,12 @@ pub struct CliParam {
     pub unit: Option<String>,
     pub default: Option<CValue>,
     pub required: bool,
+    /// Takes a root handle or, from a human, a path.
+    pub path_like: bool,
+    /// The JSON types the parameter may have.
+    pub accepts: JsonTypes,
+    /// The elements, when the parameter is an array.
+    pub items: Option<ItemSpec>,
 }
 
 impl CliParam {
@@ -55,11 +62,17 @@ impl CliParam {
             unit: spec.unit.clone(),
             default: spec.default.clone(),
             required: spec.required,
+            path_like: spec.path_like,
+            accepts: spec.accepts,
+            items: spec.items.clone(),
         }
     }
 
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
+        o.insert("accepts".to_string(), self.accepts.to_value());
+        o.insert("items".to_string(), self.items.as_ref().map_or(CValue::Null, ItemSpec::to_value));
+        o.insert("path_like".to_string(), CValue::Bool(self.path_like));
         o.insert("default".to_string(), self.default.clone().unwrap_or(CValue::Null));
         o.insert("name".to_string(), CValue::Str(self.name.clone()));
         o.insert("quantity_kind".to_string(), opt_str(&self.quantity_kind));
@@ -82,7 +95,16 @@ impl CliParam {
             None | Some(CValue::Null) => None,
             Some(other) => Some(other.clone()),
         };
-        Ok(Self { name, ty, quantity_kind, unit, default, required })
+        let path_like = req_bool(o, "path_like", at)?;
+        let accepts = req_types(o, at)?;
+        let items = match o.get("items") {
+            Some(CValue::Null) => None,
+            Some(CValue::Obj(i)) => {
+                Some(ItemSpec { accepts: req_types(i, at)?, quantity_kind: opt_str_val(i, "quantity_kind", at)? })
+            }
+            _ => return Err(CliTreeError::Parse(format!("{at}: items must be an object or null"))),
+        };
+        Ok(Self { name, ty, quantity_kind, unit, default, required, path_like, accepts, items })
     }
 }
 
@@ -745,6 +767,14 @@ fn opt_str_val(o: &BTreeMap<String, CValue>, key: &str, at: &str) -> Result<Opti
         Some(CValue::Str(s)) => Ok(Some(s.clone())),
         Some(_) => Err(CliTreeError::Parse(format!("{at}: {key:?} must be string or null"))),
     }
+}
+
+fn req_types(o: &BTreeMap<String, CValue>, at: &str) -> Result<JsonTypes, CliTreeError> {
+    let names = match o.get("accepts") {
+        Some(CValue::Arr(names)) => names.iter().map(|n| if let CValue::Str(n) = n { n.as_str() } else { "" }),
+        _ => return Err(CliTreeError::Parse(format!("{at}: accepts must be an array"))),
+    };
+    JsonTypes::from_names(names).ok_or_else(|| CliTreeError::Parse(format!("{at}: accepts holds an unknown type")))
 }
 
 fn req_bool(o: &BTreeMap<String, CValue>, key: &str, at: &str) -> Result<bool, CliTreeError> {

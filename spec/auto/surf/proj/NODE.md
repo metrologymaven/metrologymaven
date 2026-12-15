@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-15
 ---
 
 # AUTO.SURF.PROJ: Surface projection model and name derivation
@@ -65,7 +65,7 @@ A pure function from the registry manifest to one `SurfaceProjection` per regist
 ## Design
 
 - **Registry command(s):** none; library function `project(manifest: &[u8]) -> Result<Projection, ProjError>`.
-- **Data structures:** `Projection { manifest_digest: Sha256, commands: Vec<SurfaceProjection> }`; `SurfaceProjection { command_id, major, cli_path: Vec<String>, mcp_name, py_module, py_name, mcp_projection: Exposed|Named|RequestOnly|None, side_effect, determinism, params: Vec<ParamSpec>, result: TypeRef, long_running: bool, dry_run: bool, help: DocText }`. `ParamSpec` carries name, type, quantity kind, unit, optional default and a `path_like` flag (consumed by `AUTO.SURF.ROOTS`).
+- **Data structures:** `Projection { manifest_digest: Sha256, commands: Vec<SurfaceProjection> }`; `SurfaceProjection { command_id, major, cli_path: Vec<String>, mcp_name, py_module, py_name, mcp_projection: Exposed|Named|RequestOnly|None, side_effect, determinism, params: Vec<ParamSpec>, result: TypeRef, long_running: bool, dry_run: bool, help: DocText }`. `ParamSpec` carries name, type, quantity kind, unit, optional default, a `path_like` flag (consumed by `AUTO.SURF.ROOTS`), the JSON types that the schema accepts and, for an array, those of its elements (consumed by `AUTO.CLI.ARGS`).
 - **Algorithm:** parse manifest with a bounded JSON reader (max 64 MiB, max depth 64); validate ID grammar; derive names; map classes; check collisions with ordered maps (`BTreeMap`); serialise with an RFC 8785 serializer.
 - **Errors:** `manifest_parse`, `bad_command_id`, `projection_mismatch`, `name_collision`, `name_too_long`, `bad_name_chars` (an MCP name outside `[a-z0-9_]`; a reserved word is escaped, never refused).
 - **Reserved words:** only the Python surface turns names into identifiers; CLI paths are argv strings and MCP tool names are JSON strings. The escape (keyword → `keyword_`) is injective: segments end with a letter or digit and `_vN` ends with a digit, so no unescaped Python name ends with `_`, and a real `x.import_` is refused by the name grammar (`bad_command_id`); REQ-007 still checks every derived Python name for collisions.

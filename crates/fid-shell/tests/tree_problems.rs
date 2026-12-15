@@ -21,7 +21,9 @@ use fid_shell::{
     ShellBus, StateKind, StaticPreconditionEvaluator, ThemeDiagnostic, ThemeId, TokenPackage, UiText, WidgetId,
     BUILD_TIME_PANELS_JSON, DEFAULT_MAX_VISIBLE_PROBLEMS, PROBLEMS_PANEL_ID,
 };
-use fid_surface::{DocText, Envelope, ErrorCode, McpProjection, Outcome, ParamSpec, Projection, SurfaceProjection};
+use fid_surface::{
+    DocText, Envelope, ErrorCode, JsonTypes, McpProjection, Outcome, ParamSpec, Projection, SurfaceProjection,
+};
 use fid_types::{CommandId, Determinism, Digest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -217,6 +219,8 @@ fn make_surface_projection(
                 default: None,
                 required: true,
                 path_like: false,
+                accepts: JsonTypes::ALL,
+                items: None,
             })
             .collect(),
         result: "object".to_string(),

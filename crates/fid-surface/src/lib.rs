@@ -11,18 +11,21 @@
 //! Module [`roots`] is the surface-side gate for file roots: raw-path refusal and the
 //! root-changing command predicate (spec node `AUTO.SURF.ROOTS`). Module [`inproc`] is the
 //! in-process bus transport and the one bus-error to envelope-code table (spec node
-//! `AUTO.SURF.INPROC`).
+//! `AUTO.SURF.INPROC`). Module [`value_types`] names the JSON types a parameter takes.
 
 pub mod inproc;
 pub mod jobs;
 pub mod names;
 pub mod projection;
 pub mod roots;
+pub mod value_types;
 
 pub use names::{derive as derive_names, DerivedNames, MCP_NAME_MAX};
 pub use projection::{
     project, DeclaredProjection, DocText, McpProjection, NameKind, ParamSpec, ProjError, Projection, SurfaceProjection,
 };
+
+pub use value_types::{ItemSpec, JsonTypes};
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_types::{CommandId, Digest};

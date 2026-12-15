@@ -59,6 +59,64 @@ def type_of(schema: dict) -> str:
     return "any"
 
 
+def accepts(schema, defs):
+    """JSON types that `schema` lets through. A number is split into `integer` and `fraction`."""
+    every = {"array", "boolean", "integer", "fraction", "null", "object", "string"}
+
+    def named(t):
+        return {"integer", "fraction"} if t == "number" else {t}
+
+    def of_value(v):
+        if v is None:
+            return "null"
+        if isinstance(v, bool):
+            return "boolean"
+        if isinstance(v, (int, float)):
+            return "integer" if v == int(v) else "fraction"
+        return {str: "string", list: "array", dict: "object"}[type(v)]
+
+    if schema is True:
+        return every
+    if schema is False:
+        return set()
+    sets = [every]
+    if "type" in schema:
+        t = schema["type"]
+        sets.append(set().union(*(named(x) for x in ([t] if isinstance(t, str) else t))))
+    if "const" in schema:
+        sets.append({of_value(schema["const"])})
+    if "enum" in schema:
+        sets.append({of_value(v) for v in schema["enum"]})
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            sets.append(set().union(*(accepts(s, defs) for s in schema[key])))
+    sets += [accepts(s, defs) for s in schema.get("allOf", [])]
+    ref = schema.get("$ref", "")
+    if ref.startswith("#/$defs/") and ref[8:] in defs:
+        sets.append(accepts(defs[ref[8:]], defs))
+    return set.intersection(*sets)
+
+
+def type_names(types):
+    names = set(types)
+    if "fraction" in names:
+        names = (names - {"fraction", "integer"}) | {"number"}
+    return sorted(names)
+
+
+def items_of(schema, defs):
+    """What the elements hold, if the parameter is an array or null; else None."""
+    if accepts(schema, defs) - {"null"} != {"array"}:
+        return None
+    choices = schema.get("anyOf", schema.get("oneOf")) if "items" not in schema else None
+    arrays = [s for s in (choices or [schema]) if accepts(s, defs) - {"null"}]
+    if len(arrays) != 1 or "prefixItems" in arrays[0] or "items" not in arrays[0]:
+        return {"accepts": type_names(accepts(True, defs)), "quantity_kind": None}
+    items = arrays[0]["items"]
+    kind = items.get("x-quantity") if isinstance(items, dict) else None
+    return {"accepts": type_names(accepts(items, defs)), "quantity_kind": kind}
+
+
 def stamp_json_member(header_text: str, body: bytes) -> bytes:
     assert body.startswith(b"{")
     prefix = ('{"_header":' + json.dumps(header_text, ensure_ascii=False) + ",").encode("utf-8")
@@ -130,13 +188,17 @@ def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
         path = ["fid", domain, verb]
         props = c.get("params_schema", {}).get("properties", {})
         req_set = set(c.get("params_schema", {}).get("required", []))
+        defs = c.get("params_schema", {}).get("$defs", {})
         params = []
         for pname in sorted(props.keys()):
             ps = props[pname]
             params.append(
                 {
+                    "accepts": type_names(accepts(ps, defs)),
                     "default": ps["default"] if "default" in ps else None,
+                    "items": items_of(ps, defs),
                     "name": pname,
+                    "path_like": ps.get("path_like", False),
                     "quantity_kind": ps.get("x-quantity"),
                     "required": pname in req_set,
                     "ty": type_of(ps),
@@ -168,7 +230,7 @@ def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
         cmd_obj["majors"].sort(key=lambda m: m["major"])
         domains.setdefault(domain, []).append(cmd_obj)
 
-    tree = {"domains": domains, "manifest_digest": manifest_digest, "schema": "cli-tree-v2"}
+    tree = {"domains": domains, "manifest_digest": manifest_digest, "schema": "cli-tree-v3"}
     return manifest_digest, tree
 
 

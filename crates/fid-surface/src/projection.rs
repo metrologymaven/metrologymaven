@@ -15,6 +15,7 @@
 //! error is as deterministic as the output.
 
 use crate::names::{derive, DerivedNames};
+use crate::value_types::{ItemSpec, JsonTypes};
 use fid_canon::{digest as canon_digest, digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 use std::collections::BTreeMap;
@@ -158,6 +159,10 @@ pub struct ParamSpec {
     pub required: bool,
     /// `"path_like": true` (convention shared with AGENT.REDTEAM.SCRIPT; read by AUTO.SURF.ROOTS).
     pub path_like: bool,
+    /// The JSON types the schema lets through.
+    pub accepts: JsonTypes,
+    /// The elements, when the only type but `null` is `array`.
+    pub items: Option<ItemSpec>,
 }
 
 /// Help text of a command, from the definition's `title` and `description`.
@@ -385,6 +390,7 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
     // BTreeMap iteration is key byte order.
     for (name, p) in props {
         let pat = format!("{at}.properties.{name}");
+        let accepts = JsonTypes::of(p, schema);
         let CValue::Obj(p) = p else {
             return Err(parse_err(format!("{pat} must be an object")));
         };
@@ -401,6 +407,8 @@ fn params_of(schema: &CValue, command: &str) -> Result<Vec<ParamSpec>, ProjError
             default: p.get("default").cloned(),
             required: required.contains(&name.as_str()),
             path_like,
+            accepts,
+            items: (accepts.without_null().names() == ["array"]).then(|| ItemSpec::of(p, schema)),
         });
     }
     Ok(out)
@@ -747,6 +755,8 @@ impl ParamSpec {
         }
         o.insert("required".into(), CValue::Bool(self.required));
         o.insert("path_like".into(), CValue::Bool(self.path_like));
+        o.insert("accepts".into(), self.accepts.to_value());
+        o.insert("items".into(), self.items.as_ref().map_or(CValue::Null, ItemSpec::to_value));
         CValue::Obj(o)
     }
 }

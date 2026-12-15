@@ -1,0 +1,323 @@
+//! Acceptance tests of spec node `AUTO.CLI.ARGS`, through `dispatch::prepare`: the step that
+//! makes the invocation, or a refusal, from the argv. `tests/dispatch.rs` runs the same parser
+//! against the fake bus and shows that a refusal sends nothing. The expected documents are
+//! written by hand. Input: `fixtures/manifest/cli-args.json`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_cli::args::{raw_paths, Args, HandleReader, RawPath, UNITS};
+use fid_cli::dispatch::{prepare, Gate, Prepared};
+use fid_cli::tree::{emit, parse_tree, CliMajor, CliTree};
+use fid_surface::roots::PrincipalKind;
+use fid_surface::{project, Envelope, ErrorCode, JsonTypes};
+use fid_types::CommandId;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::Path;
+
+const COMMAND: &str = "demo.set_offset@1";
+
+fn tree() -> CliTree {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/manifest/cli-args.json");
+    let projection = project(&std::fs::read(file).unwrap()).unwrap();
+    parse_tree(&emit(&projection).unwrap().bytes).unwrap()
+}
+
+/// Opens one handle.
+struct OneFile(&'static str, Vec<u8>);
+
+impl HandleReader for OneFile {
+    fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        if handle == self.0 {
+            Ok(Box::new(self.1.as_slice()))
+        } else {
+            Err("no such file".to_string())
+        }
+    }
+}
+
+struct OpenGate;
+
+impl Gate for OpenGate {
+    fn class_and_dry_run(&self, _: &CliMajor, _: bool) -> Result<(), Box<Envelope>> {
+        Ok(())
+    }
+
+    fn raw_paths(&self, _: PrincipalKind, _: &CliMajor, _: &CValue) -> Result<(), Box<Envelope>> {
+        Ok(())
+    }
+}
+
+/// The parameters sent for `args` and `stdin`, as canonical JSON, or the refusal's message.
+fn sent(args: &[&str], stdin: &[u8]) -> Result<String, String> {
+    let argv: Vec<String> = ["demo", "set-offset"].iter().chain(args).map(|a| (*a).to_string()).collect();
+    let mut stdin = stdin;
+    let mut files = OneFile("root:in/params.json", br#"{"count":7}"#.to_vec());
+    let mut parser = Args { stdin: &mut stdin, handles: &mut files };
+    match prepare(&tree(), PrincipalKind::Script, &argv, &mut parser, &OpenGate) {
+        Prepared::Send { invocation, .. } => {
+            Ok(String::from_utf8(to_canonical_bytes(&invocation.params).unwrap()).unwrap())
+        }
+        Prepared::Refused { envelope, .. } => {
+            assert_eq!(envelope.command_id, COMMAND);
+            let error = envelope.error.unwrap();
+            assert_eq!(error.code, ErrorCode::UsageError, "{}", error.message);
+            Err(error.message)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The refusal of `--<flag> <raw>`, which names the parameter.
+fn refused(flag: &str, raw: &str) -> String {
+    let message = sent(&[flag, raw], b"").unwrap_err();
+    let name = flag.trim_start_matches('-').replace('-', "_");
+    assert!(message.contains(&format!("parameter `{name}`")), "{message}");
+    message
+}
+
+/// AC-1, AC-2, REQ-003: the digits and the unit arrive as typed, with or without a space.
+#[test]
+fn a_quantity_is_sent_as_typed() {
+    for (raw, value, unit) in [
+        ("12.700mm", "12.700", "mm"),
+        ("12.700 mm", "12.700", "mm"),
+        ("1.2700e1 mm", "1.2700e1", "mm"),
+        ("-0.50in", "-0.50", "in"),
+        ("+007.10E-03\t um", "+007.10E-03", "um"),
+        (".5mm", ".5", "mm"),
+        ("5.mm", "5.", "mm"),
+        ("3 \u{b5}m", "3", "\u{b5}m"),
+        // An `e` that no exponent follows belongs to the unit.
+        ("3ell", "3", "ell"),
+        ("3e-x", "3", "e-x"),
+        ("1234567890.12345678901234567890mm", "1234567890.12345678901234567890", "mm"),
+        // The unit of a pure number.
+        ("0.50 1", "0.50", "1"),
+        // The bus knows the units; here they are not checked.
+        ("1 furlong", "1", "furlong"),
+    ] {
+        let want = format!(r#"{{"offset":{{"unit":"{unit}","value":"{value}"}}}}"#);
+        assert_eq!(sent(&["--offset", raw], b""), Ok(want.clone()), "{raw}");
+        assert_eq!(sent(&[&format!("--offset={raw}")], b""), Ok(want), "{raw}");
+    }
+}
+
+/// AC-3, REQ-002.
+#[test]
+fn a_quantity_without_a_unit_is_refused_with_the_accepted_ones() {
+    for raw in ["12.7", "12.7 ", "1e3", "-4", "5."] {
+        let message = refused("--offset", raw);
+        assert!(message.contains("has no unit"), "{message}");
+        assert!(message.contains("length; accepted units: cm, ft, in, m, mm, nm, thou, um"), "{message}");
+    }
+    // The catalogue has no unit of mass: the declared one is named.
+    assert!(refused("--load", "30").contains("(mass; declared unit: kg)"));
+    for raw in ["", "mm", "12,7mm", "1.2.3mm", "12 7mm", "12 11", "--12mm", ".mm", "-", "e3mm", "\u{663}mm"] {
+        let message = refused("--offset", raw);
+        assert!(message.contains("is not a decimal number with a unit"), "{raw}: {message}");
+    }
+}
+
+#[test]
+fn the_units_in_messages_are_those_of_the_catalogue() {
+    let CValue::Obj(catalogue) = fid_registry_build::workspace_catalogue().unwrap().to_value() else { panic!() };
+    let CValue::Arr(kinds) = &catalogue["kinds"] else { panic!("{catalogue:?}") };
+    let text = |v: &CValue| if let CValue::Str(s) = v { s.clone() } else { panic!("{v:?}") };
+    let mut published = BTreeMap::new();
+    for kind in kinds {
+        let CValue::Obj(kind) = kind else { panic!() };
+        let CValue::Arr(units) = &kind["units"] else { panic!() };
+        let symbol = |u: &CValue| if let CValue::Obj(u) = u { text(&u["symbol"]) } else { panic!() };
+        let mut symbols: Vec<String> = units.iter().map(symbol).collect();
+        symbols.sort();
+        published.insert(text(&kind["kind"]), symbols);
+    }
+    let ours: BTreeMap<String, Vec<String>> =
+        UNITS.iter().map(|(k, us)| ((*k).to_string(), us.iter().map(|u| (*u).to_string()).collect())).collect();
+    assert_eq!(ours, published);
+}
+
+/// The declaration decides what a text means, not its looks.
+#[test]
+fn each_declaration_reads_its_own_way() {
+    for (flag, raw, want) in [
+        ("--label", "true", r#"{"label":"true"}"#),
+        ("--label", "12.70", r#"{"label":"12.70"}"#),
+        ("--label", "", r#"{"label":""}"#),
+        ("--mode", "fast", r#"{"mode":"fast"}"#),
+        ("--note", "null", r#"{"note":"null"}"#),
+        ("--frame", "0012", r#"{"frame":"0012"}"#),
+        ("--file", "root:in/a.stl", r#"{"file":"root:in/a.stl"}"#),
+        ("--deep", "false", r#"{"deep":false}"#),
+        ("--count", "-12", r#"{"count":-12}"#),
+        ("--count", "9007199254740992", r#"{"count":9007199254740992}"#),
+        ("--ratio", "0.25", r#"{"ratio":0.25}"#),
+        ("--ratio", "-1.50e-3", r#"{"ratio":-0.0015}"#),
+        ("--ratio", "0.30000000000000004", r#"{"ratio":0.30000000000000004}"#),
+        ("--ratio", "-0.0", r#"{"ratio":0}"#),
+        ("--anchor", r#"{"x":[1,"a"]}"#, r#"{"anchor":{"x":[1,"a"]}}"#),
+        ("--place", r#""mm""#, r#"{"place":"mm"}"#),
+        ("--payload", "[1, null]", r#"{"payload":[1,null]}"#),
+        ("--payload", "12", r#"{"payload":12}"#),
+    ] {
+        assert_eq!(sent(&[flag, raw], b""), Ok(want.to_string()), "{flag} {raw}");
+    }
+    for (flag, raw, why) in [
+        ("--deep", "True", "neither `true` nor `false`"),
+        ("--deep", "1", "neither"),
+        ("--count", "1.5", "not a whole number"),
+        ("--count", "12mm", "not a decimal number without a unit"),
+        ("--count", "NaN", "not a decimal number"),
+        ("--ratio", "inf", "not a decimal number"),
+        ("--ratio", "0x10", "not a decimal number"),
+        ("--ratio", "1 2", "not a decimal number"),
+        ("--place", "mm", "in which a text has quotes"),
+        ("--payload", "", "not valid JSON"),
+    ] {
+        let message = refused(flag, raw);
+        assert!(message.contains(why), "{flag} {raw}: {message}");
+    }
+}
+
+/// REQ-006: a number that JSON cannot carry is refused, not rounded, wherever it stands.
+#[test]
+fn a_number_is_never_rounded() {
+    for (flag, raw) in [
+        ("--count", "9007199254740993"),
+        ("--ratio", "0.1234567890123456789"),
+        ("--ratio", "1e400"),
+        ("--ratio", "1e-400"),
+        ("--ratio", "1e99999999999999999999"),
+        ("--payload", r#"{"a":["\"1.5",{"b":9007199254740993}]}"#),
+    ] {
+        let message = refused(flag, raw);
+        assert!(message.contains("without changing its value") || message.contains("decimal"), "{raw}: {message}");
+    }
+    let anchor = sent(&["--anchor", r#"{"x":0.1234567890123456789}"#], b"").unwrap_err();
+    assert!(anchor.starts_with("params_parse: ") && anchor.contains("`0.1234567890123456789`"), "{anchor}");
+    let document = sent(&["--params", "-"], br#"{"ratio":0.1234567890123456789}"#).unwrap_err();
+    assert!(document.contains("without changing its value"), "{document}");
+    // Digits in a text are no numbers, and a text ends at its own quote.
+    let text = r#"{"payload":{"a\\":"9007199254740993","b\"9007199254740993":1.0}}"#;
+    let want = r#"{"payload":{"a\\":"9007199254740993","b\"9007199254740993":1}}"#;
+    assert_eq!(sent(&["--params", "-"], text.as_bytes()), Ok(want.to_string()));
+}
+
+#[test]
+fn an_array_takes_one_element_per_flag() {
+    for (args, want) in [
+        (&["--tags", "a,b", "--tags", "1"][..], r#"{"tags":["a,b","1"]}"#),
+        (&["--steps=3", "--steps", "4"], r#"{"steps":[3,4]}"#),
+        (
+            &["--corner", "1.0mm", "--corner", "2in"],
+            r#"{"corner":[{"unit":"mm","value":"1.0"},{"unit":"in","value":"2"}]}"#,
+        ),
+        (&["--points", "[1,2]", "--points", "[3,4]"], r#"{"points":[[1,2],[3,4]]}"#),
+        // What an element is cannot be told here, so it is JSON and a text has its quotes.
+        (&["--pair", r#""a""#, "--pair", "1"], r#"{"pair":["a",1]}"#),
+        (&["--names", r#""7""#, "--names", "7"], r#"{"names":["7",7]}"#),
+    ] {
+        assert_eq!(sent(args, b""), Ok(want.to_string()), "{args:?}");
+    }
+    assert!(refused("--corner", "1.0").contains("has no unit"));
+    assert!(refused("--steps", "x").contains("not a decimal number"));
+    refused("--pair", "a");
+    refused("--names", "a");
+}
+
+/// AC-4: flags win over the document, name by name.
+#[test]
+fn flags_go_over_the_params_document() {
+    let stdin = br#"{"offset":{"value":"3","unit":"in"},"label":"a"}"#;
+    let want = r#"{"label":"b","offset":{"unit":"in","value":"3"}}"#;
+    assert_eq!(sent(&["--params", "-", "--label", "b"], stdin), Ok(want.to_string()));
+    assert_eq!(sent(&["--label", "b", "--params=-"], stdin), Ok(want.to_string()));
+    for source in ["@root:in/params.json", "root:in/params.json"] {
+        assert_eq!(sent(&["--params", source], b""), Ok(r#"{"count":7}"#.to_string()));
+    }
+}
+
+/// AC-5 and the other refusals of a document.
+#[test]
+fn a_bad_params_document_is_refused() {
+    let nested = |n: usize| format!(r#"{{"payload":{}{}}}"#, "[".repeat(n), "]".repeat(n)).into_bytes();
+    let filled = |n: usize| format!(r#"{{"label":"{}"}}"#, "a".repeat(n - 12)).into_bytes();
+    assert!(sent(&["--params", "-"], &nested(31)).is_ok());
+    assert_eq!(filled(1 << 20).len(), 1 << 20);
+    assert!(sent(&["--params", "-"], &filled(1 << 20)).is_ok());
+    for (stdin, start) in [
+        (filled((1 << 20) + 1), "params_too_large: "),
+        (vec![b' '; 2 << 20], "params_too_large: "),
+        (nested(32), "params_parse: "),
+        (b"".to_vec(), "params_parse: "),
+        (b"[1]".to_vec(), "params_parse: the value of `--params` must be a JSON object"),
+        (br#"{"a":1,"a":2}"#.to_vec(), "params_parse: "),
+        (b"{\"a\":\"\xff\"}".to_vec(), "params_parse: "),
+    ] {
+        let message = sent(&["--params", "-"], &stdin).unwrap_err();
+        assert!(message.starts_with(start), "{message}");
+    }
+    for (source, why) in [
+        ("params.json", "takes `-` for standard input or a file handle"),
+        ("@C:\\params.json", "takes `-` for standard input or a file handle"),
+        ("@root:in/other.json", "cannot read `@root:in/other.json` for `--params`: no such file"),
+    ] {
+        let message = sent(&["--params", source], b"").unwrap_err();
+        assert!(message.contains(why), "{message}");
+    }
+}
+
+/// Messages repeat a typed text escaped and cut.
+#[test]
+fn a_message_shows_a_text_safely() {
+    let message = refused("--offset", &format!("\u{1b}[2J\u{202e}{}", "x".repeat(5000)));
+    assert!(message.contains(r"\u{1b}[2J\u{202e}xxx") && message.contains('…'), "{message}");
+    assert!(message.len() < 300 && !message.contains(['\u{1b}', '\u{202e}']), "{message}");
+}
+
+/// REQ-005: raw paths are found in what will be sent, whether a flag or the document gave them.
+#[test]
+fn raw_paths_are_marked() {
+    let tree = tree();
+    let major = tree.find("demo", "set-offset").unwrap().major(1).unwrap();
+    assert_eq!(major.command_id, CommandId::parse(COMMAND).unwrap());
+    let marked = |params: &str| {
+        let params = parse(params.as_bytes()).unwrap();
+        let found = raw_paths(major, &params);
+        found.iter().map(|RawPath { param, value }| format!("{param}={value}")).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        marked(r#"{"file":"a.stl","label":"b.stl","other_file":"ROOT:in/c"}"#),
+        ["file=a.stl", "other_file=ROOT:in/c"]
+    );
+    assert_eq!(marked(r#"{"file":"root:in/a.stl","other_file":null}"#), [""; 0]);
+    assert_eq!(marked(r#"{"file":""}"#), ["file="]);
+}
+
+/// Every parameter of the program's own commands can be read: none accepts nothing, and each
+/// path is a single text.
+#[test]
+fn every_parameter_of_the_workspace_can_be_read() {
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let tree = parse_tree(&emit(&project(&manifest.bytes).unwrap()).unwrap().bytes).unwrap();
+    let (mut params, mut as_json) = (0, Vec::new());
+    for major in tree.domains.values().flatten().flat_map(|c| &c.majors) {
+        for p in &major.params {
+            params += 1;
+            assert_ne!(p.accepts, JsonTypes::NONE, "{} {}", major.command_id, p.name);
+            let types = p.accepts.without_null().names();
+            assert!(!p.path_like || types == ["string"], "{} {}", major.command_id, p.name);
+            if types.len() > 1 && p.quantity_kind.is_none() {
+                as_json.push(format!("{} {}", major.command_id, p.name));
+            }
+        }
+    }
+    assert!(params > 300, "{params}");
+    // These take any JSON value by design. A new entry here needs quotes around a text.
+    assert_eq!(
+        as_json,
+        ["report.add_block@1 payload", "settings.set_admin_value@1 value", "settings.set_value@1 value"]
+    );
+}
