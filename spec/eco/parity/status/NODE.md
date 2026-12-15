@@ -9,6 +9,8 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 861
 satisfies: [REQ-ECO.PARITY-005]
 covers: []
 depends_on: [ECO.PARITY.TRACE, ECO.PARITY.GEN]
