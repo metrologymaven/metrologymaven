@@ -3,9 +3,7 @@
 //! are for plotting. They are never a source of display text here.
 
 use crate::bind::BindError;
-use crate::fmt::{
-    fmt_limit, fmt_requirement, fmt_value, Characteristic, FmtContext, FmtError, LimitUnit, ValueRecord, ValueText,
-};
+use crate::fmt::{self as rpt_fmt, Characteristic, FmtContext, FmtError, LimitUnit, ValueRecord, ValueText};
 use fid_canon::CValue;
 use fid_chart_series::ChartSeries;
 use fid_num::kdec::Decimal;
@@ -59,7 +57,7 @@ impl SeriesBindings {
         characteristic: &Characteristic,
         ctx: &FmtContext<'_>,
     ) -> Result<(), FmtError> {
-        self.insert(role, fmt_value(record, characteristic, ctx)?)
+        self.insert(role, rpt_fmt::fmt_value(record, characteristic, ctx)?)
     }
 
     /// Bind a tick, bin count or other provider-supplied number with no
@@ -70,7 +68,7 @@ impl SeriesBindings {
         characteristic: &Characteristic,
         ctx: &FmtContext<'_>,
     ) -> Result<(), FmtError> {
-        self.insert(role, fmt_requirement(characteristic, ctx)?)
+        self.insert(role, rpt_fmt::fmt_requirement(characteristic, ctx)?)
     }
 
     /// Bind an exact limit with FMT's limit precision and rounding marker.
@@ -82,7 +80,7 @@ impl SeriesBindings {
         unit: LimitUnit,
         ctx: &FmtContext<'_>,
     ) -> Result<(), FmtError> {
-        self.insert(role, fmt_limit(characteristic, limit, unit, ctx)?)
+        self.insert(role, rpt_fmt::fmt_limit(characteristic, limit, unit, ctx)?)
     }
 
     fn insert(&mut self, role: LabelRole, value: ValueText) -> Result<(), FmtError> {
@@ -215,7 +213,7 @@ mod tests {
             let role = LabelRole::Data(i);
             bindings.bind_record(role, &record, &ch, &ctx)?;
             let value = bindings.get(role).ok_or("missing data label")?;
-            assert_eq!(value, &fmt_value(&record, &ch, &ctx)?);
+            assert_eq!(value, &rpt_fmt::fmt_value(&record, &ch, &ctx)?);
             for label in [Label::Claimed, Label::DeclaredInput] {
                 assert!(value
                     .text()
@@ -235,14 +233,14 @@ mod tests {
             limits: None,
         };
         bindings.bind_number(LabelRole::XTick(0), &ordinal, &ctx)?;
-        assert_eq!(bindings.get(LabelRole::XTick(0)), Some(&fmt_requirement(&ordinal, &ctx)?));
+        assert_eq!(bindings.get(LabelRole::XTick(0)), Some(&rpt_fmt::fmt_requirement(&ordinal, &ctx)?));
         for role in [LabelRole::Legend(0), LabelRole::Annotation(0), LabelRole::YTick(0)] {
             bindings.bind_number(role, &ch, &ctx)?;
-            assert_eq!(bindings.get(role), Some(&fmt_requirement(&ch, &ctx)?));
+            assert_eq!(bindings.get(role), Some(&rpt_fmt::fmt_requirement(&ch, &ctx)?));
         }
         let limit = Decimal::parse("0.009975").map_err(|_| "LSL")?;
         bindings.bind_limit(LabelRole::Reference(1), &ch, limit, LimitUnit::Si, &ctx)?;
-        assert_eq!(bindings.get(LabelRole::Reference(1)), Some(&fmt_limit(&ch, limit, LimitUnit::Si, &ctx)?));
+        assert_eq!(bindings.get(LabelRole::Reference(1)), Some(&rpt_fmt::fmt_limit(&ch, limit, LimitUnit::Si, &ctx)?));
         bindings.validate(&series)?;
         let printed = bindings.to_value_with(true, |v| CValue::Str(v.text().display.to_owned()));
         let CValue::Arr(rows) = printed else { return Err("expected labels".into()) };
@@ -283,7 +281,7 @@ mod tests {
         let shown = bindings.get(role).ok_or("missing reference")?;
         assert_eq!(shown.unit(), Unit::In);
         assert!(shown.has_marker(crate::fmt::Marker::RoundedLimit));
-        assert_eq!(shown, &fmt_limit(&length(), limit, LimitUnit::Si, &ctx)?);
+        assert_eq!(shown, &rpt_fmt::fmt_limit(&length(), limit, LimitUnit::Si, &ctx)?);
         Ok(())
     }
 
