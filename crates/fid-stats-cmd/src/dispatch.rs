@@ -4,9 +4,11 @@
 //! journals, so repeated reads never implicitly switch projects.
 
 use crate::analysis::{capability_json, summary_json};
+use crate::chart::{chart_json, parse_rule, ChartKind};
 use crate::compare::{compare_existing_reference_json, compare_json, step_json, CompareError};
+use crate::dashboard::{Dashboard, DashboardStore};
 use crate::dataset::{DataError, Materialised, Snapshot, DEFAULT_MAX_CANDIDATES};
-use crate::definition::{DataSetDef, DefinitionStore};
+use crate::definition::{DataSetDef, DefinitionStore, OrderKey};
 use crate::freeze::FrozenStore;
 use crate::invoke::{obj, response, subgroup_mode, text};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
@@ -51,6 +53,9 @@ forward_error!(
     DataError,
     crate::definition::DefError,
     crate::compare::CompareError,
+    crate::chart::ChartError,
+    crate::control::ControlError,
+    crate::dashboard::DashboardError,
     crate::freeze::FreezeError,
     crate::invoke::CommandError,
     fid_stats::StatsError,
@@ -105,6 +110,10 @@ fn limits_request(p: &Params) -> Result<ComputeLimits<'_>, DispatchError> {
 
 fn allowed(command: &str) -> Result<&'static [&'static str], DispatchError> {
     Ok(match command {
+        "build_chart" => &["dataset", "char", "kind", "order", "rule"],
+        "build_control_chart" => &["dataset", "char", "chart", "subgroup", "rule_set", "ignore_frozen"],
+        "list_dashboard" => &[],
+        "save_dashboard" | "open_dashboard" => &["dashboard"],
         "save_dataset" => &["def"],
         "list_dataset" => &[],
         "exclude_dataset" => &["dataset", "record", "reason"],
@@ -136,10 +145,17 @@ fn cli_params(command: &str, args: &[&str]) -> Result<Params, DispatchError> {
             continue;
         }
         let key = flag.strip_prefix("--").filter(|s| !s.contains('_')).ok_or_else(|| bad("flag"))?.replace('-', "_");
+        if command == "build_control_chart" && key == "ignore_frozen" {
+            if params.insert(key, CValue::Bool(true)).is_some() {
+                return Err(bad("repeated option"));
+            }
+            continue;
+        }
         let v = options.next().filter(|v| !v.starts_with("--")).ok_or_else(|| bad("missing option value"))?;
         let value = match key.as_str() {
             "min_subgroups" | "min_n" => CValue::Num(f64::from(v.parse::<u32>().map_err(|_| bad("integer"))?)),
             "def" => parse_with_limits(v.as_bytes(), MAX_REQUEST, MAX_DEPTH)?,
+            "dashboard" if command == "save_dashboard" => parse_with_limits(v.as_bytes(), MAX_REQUEST, MAX_DEPTH)?,
             "dataset" if command == "compute_dataset" && v.trim_start().starts_with('{') => {
                 parse_with_limits(v.as_bytes(), MAX_REQUEST, MAX_DEPTH)?
             }
@@ -188,6 +204,7 @@ fn cli_params(command: &str, args: &[&str]) -> Result<Params, DispatchError> {
 pub struct StatsSession {
     pub definitions: DefinitionStore,
     pub frozen: FrozenStore,
+    pub dashboards: DashboardStore,
 }
 
 impl StatsSession {
@@ -202,12 +219,32 @@ impl StatsSession {
         args: &[&str],
         writer: Option<WriteContext<'_>>,
     ) -> Result<Vec<u8>, DispatchError> {
+        self.invoke_cli_with_file(source, args, writer, |_| None)
+    }
+
+    /// The host resolves an import inside its approved roots, reads at most
+    /// MAX_REQUEST bytes and supplies the content. MCP never accepts a path.
+    pub fn invoke_cli_with_file(
+        &mut self,
+        source: &Snapshot,
+        args: &[&str],
+        writer: Option<WriteContext<'_>>,
+        read_import: impl FnOnce(&str) -> Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, DispatchError> {
         let (&name, rest) = args.split_first().ok_or_else(|| bad("subcommand"))?;
         if name.len() > 64 || name.contains('_') {
             return Err(bad("subcommand"));
         }
         let command = name.replace('-', "_");
-        let params = cli_params(&command, rest)?;
+        let mut params = cli_params(&command, rest)?;
+        if command == "save_dashboard" && params.contains_key("file") {
+            if params.len() != 1 || writer.is_none_or(|w| w.principal.trim().is_empty()) {
+                return Err(bad("file"));
+            }
+            let bytes = read_import(string(&params, "file")?).ok_or_else(|| bad("file"))?;
+            let dashboard = parse_with_limits(&bytes, MAX_REQUEST, MAX_DEPTH)?;
+            params = Params::from([("dashboard".into(), dashboard)]);
+        }
         self.run(source, &command, &params, writer)
     }
 
@@ -245,6 +282,39 @@ impl StatsSession {
         let id = || string(p, "dataset");
         let data = || self.read(source, id()?);
         let result = match command {
+            "save_dashboard" => {
+                let w = write()?;
+                let dashboard = Dashboard::parse(p.get("dashboard").ok_or_else(|| bad("dashboard"))?)?;
+                self.dashboards.save(dashboard, &self.definitions, w.new_id, w.principal)?
+            }
+            "list_dashboard" => self.dashboards.list(),
+            "open_dashboard" => crate::view::open_dashboard(self, source, string(p, "dashboard")?)?.into_json(),
+            "build_chart" => {
+                let kind = ChartKind::parse(string(p, "kind")?)?;
+                let rule = optional(p, "rule")?.map(parse_rule).transpose()?;
+                let data = match optional(p, "order")? {
+                    None => data()?,
+                    Some(order) => {
+                        let mut def = self.definitions.get(id()?)?.clone();
+                        def.order = match order {
+                            "stage" => OrderKey::Stage,
+                            "run-time" => OrderKey::RunTime,
+                            "part-sequence" => OrderKey::PartSequence,
+                            _ => return Err(bad("order")),
+                        };
+                        source.materialise(&def, DEFAULT_MAX_CANDIDATES)?
+                    }
+                };
+                chart_json(&data, string(p, "char")?, kind, rule)?
+            }
+            "build_control_chart" => {
+                let ignore = match p.get("ignore_frozen") {
+                    None => false,
+                    Some(CValue::Bool(b)) => *b,
+                    _ => return Err(bad("ignore_frozen")),
+                };
+                crate::control::control_json(self, &data()?, &limits_request(p)?, optional(p, "rule_set")?, ignore)?
+            }
             "save_dataset" => {
                 let w = write()?;
                 let def = DataSetDef::parse(p.get("def").ok_or_else(|| bad("def"))?)?;

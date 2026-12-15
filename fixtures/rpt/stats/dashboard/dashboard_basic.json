@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "name": "Inspection overview",
+  "dataset": "01932ce1-0a01-7000-8000-00000000000a",
+  "tiles": [
+    { "title": "Summary", "kind": "SUMMARY_TABLE", "params": {} },
+    { "title": "C1 by part", "kind": "TREND", "chars": ["C1"], "params": { "order": "part-sequence" } },
+    { "title": "C1 distribution", "kind": "HISTOGRAM", "chars": ["C1"], "params": { "rule": "sturges@1" } },
+    {
+      "title": "Individual readings",
+      "kind": "CONTROL_CHART",
+      "chars": ["C1"],
+      "params": { "chart": "imr", "subgroup": "individuals", "rules": "beyond_limits@1" }
+    },
+    {
+      "title": "Capability",
+      "kind": "CAPABILITY_TABLE",
+      "chars": ["C1"],
+      "params": { "subgroup": "individuals", "estimator": "mrbar_d2@1", "min_n": 25 }
+    },
+    { "title": "Decisions", "kind": "OUTCOME_COUNTS", "params": {} }
+  ]
+}
