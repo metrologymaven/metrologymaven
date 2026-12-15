@@ -105,8 +105,8 @@ pub use store::{command_defs, list_store, verify_store, LIST_ENTRIES, VERIFY_CHA
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
-    commitment, parse_digest, validate_header_value, KernelAttestation, Salt, FIRST_SEQ, GENESIS_PREV, SCHEMA_V1,
-    SCHEMA_V2,
+    commitment, parse_digest, validate_header_value, KernelAttestation, PrincipalKind, Salt, FIRST_SEQ, GENESIS_PREV,
+    SCHEMA_V1, SCHEMA_V2,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +125,11 @@ pub const MAX_ENTRY_REFS: usize = 4097;
 pub const DEFAULT_MAX_ENTRIES: u64 = 100_000_000;
 /// Default bound on distinct referenced blobs remembered.
 pub const DEFAULT_MAX_BLOBS: usize = 1_000_000;
+/// Lower bound on entries walked for a call from an agent (MCP), as for the branch diff.
+pub const AGENT_MAX_ENTRIES: u64 = 1_000_000;
+/// Lower bound on distinct blobs for a call from an agent (MCP). A digest takes 71 bytes, so this
+/// stays below the memory that the branch diff of an agent may use.
+pub const AGENT_MAX_BLOBS: usize = 500_000;
 /// Most headers of one list page (REQ-005).
 pub const MAX_PAGE: usize = 1000;
 /// Most rows one list page scans.
@@ -417,6 +422,21 @@ pub struct VerifyOptions {
     pub max_blobs: usize,
     /// Stops the walk with [`ReadError::Cancelled`] once it answers `true`.
     pub cancel: Option<CancelFlag>,
+}
+
+impl VerifyOptions {
+    /// The default bounds for a call on the bus by this principal kind (as the bus derived it): an
+    /// agent, whose calls arrive over MCP, gets [`AGENT_MAX_ENTRIES`] and [`AGENT_MAX_BLOBS`];
+    /// every other caller the bound of the branch diff on entries and the default one on blobs.
+    /// Every entry of a whole journal has a payload of its own, so the bound on blobs is the one
+    /// that is reached first.
+    pub fn for_caller(kind: PrincipalKind) -> VerifyOptions {
+        let (max_entries, max_blobs) = match kind {
+            PrincipalKind::Agent => (AGENT_MAX_ENTRIES, AGENT_MAX_BLOBS),
+            _ => (crate::diff::DEFAULT_MAX_ENTRIES, DEFAULT_MAX_BLOBS),
+        };
+        VerifyOptions { max_entries, max_blobs, ..VerifyOptions::default() }
+    }
 }
 
 impl fmt::Debug for VerifyOptions {
