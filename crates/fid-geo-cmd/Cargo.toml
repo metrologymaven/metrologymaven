@@ -11,6 +11,10 @@ repository.workspace = true
 # RFC 8785 canonical JSON for the describe result, the command parameters and the UUIDv5
 # derivation names (CORE.JRN.CANON). Layer model.
 fid-canon = { path = "../fid-canon" }
+# The handler of geo.create_point_set@1 (GEO.TYPES.GIVEN): the bus contract and the adapters
+# between the state view and the element tree. Layer engine, the same layer as this crate.
+fid-bus = { path = "../fid-bus" }
+fid-project-cmd = { path = "../fid-project-cmd" }
 # Dependency edges of a registered element and change propagation on replacement
 # (CORE.DEP.EDGE, CORE.DEP.PROP). Layer engine, the same layer as this crate.
 fid-dep = { path = "../fid-dep" }

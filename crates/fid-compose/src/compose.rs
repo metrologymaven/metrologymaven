@@ -13,12 +13,13 @@
 //!   project's Record Journal and, for a writable project, its upgrade journal on the working
 //!   branch.
 //!
-//! **Project state.** The state view of a call holds the containers, the groups and the stages
-//! committed on the working branch, and the branch head read from the journal. They are replayed
+//! **Project state.** The state view of a call holds the containers, the element tree (groups,
+//! stages and point sets) with the values of its elements, each committed on the working branch, and
+//! the branch head read from the journal. They are replayed
 //! from the journal when the project is opened, then kept current by a commit hook, in both cases
 //! through the rules of `fid_project::Tree`. What is not applied yet is refused, at open and at
-//! commit, because a view without it would give wrong answers: elements ([`UNFOLDED_EVENTS`]; no
-//! element type is registered here), metadata and tags, and a branch whose head was moved by an
+//! commit, because a view without it would give wrong answers: the plain events of elements
+//! ([`UNFOLDED_EVENTS`]; only the event of a point set is), metadata and tags, and a branch whose head was moved by an
 //! undo. A commit that changes project state on another branch is refused too. No wired handler
 //! emits any of it.
 //!
@@ -42,6 +43,7 @@ use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
 use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
+use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
@@ -78,11 +80,12 @@ pub const WORKING_BRANCH: &str = "main";
 /// Largest entry payload read while folding a project.
 const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The events that change the groups and the stages of the element tree.
-const TREE_EVENTS: [&str; 8] = [
+/// The events that change the element tree: its groups, its stages and the point sets.
+const TREE_EVENTS: [&str; 9] = [
     ACTIVE_STAGE_SET,
     ELEMENTS_MOVED,
     GROUP_CREATED,
+    POINT_SET_CREATED,
     RENAMED,
     STAGES_REORDERED,
     STAGE_ADDED,
@@ -653,6 +656,20 @@ fn command_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError
 
 type Containers = BTreeMap<Uuid, (EntityId, String, CValue)>;
 
+/// The values of elements that came in events, by digest. A value with the digest of an element's
+/// slot is what that element is in that stage.
+type Values = BTreeMap<EntityId, (&'static str, CValue)>;
+
+/// Adds the value that an event brings, if it brings one.
+fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
+    if kind == POINT_SET_CREATED {
+        let (digest, value) = given::value_of(body).map_err(|e| invariant(&format!("{kind}: {e}")))?;
+        let id = EntityId::new(digest.as_str())?;
+        values.entry(id).or_insert_with(|| (POINT_SET_VALUE_KIND, value.clone()));
+    }
+    Ok(())
+}
+
 /// One `ContainerCreated` body as a container entity.
 fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), BusError> {
     let CValue::Obj(o) = body else { return Err(invariant("ContainerCreated body is not an object")) };
@@ -676,7 +693,11 @@ impl Folded {
     fn held(self, namespace: Uuid) -> Result<Held, BusError> {
         let tree = replay_tree(namespace, &self.tree)?;
         distinct(&self.containers, &tree)?;
-        Ok(Held { containers: Arc::new(self.containers), tree: Arc::new(tree) })
+        let mut values = Values::new();
+        for e in self.tree.iter().flatten() {
+            add_value(&mut values, &e.event_type, &e.body)?;
+        }
+        Ok(Held { containers: Arc::new(self.containers), tree: Arc::new(tree), values: Arc::new(values) })
     }
 }
 
@@ -738,8 +759,10 @@ fn fold(store: &Store, payloads: Vec<String>) -> Result<Folded, BusError> {
 
 /// The element tree after `commits`, each applied whole or not at all.
 fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState, BusError> {
-    let mut tree = Tree::new(namespace, Arc::new(ElementTypeRegistry::new()))
-        .map_err(|e| invariant(&format!("element tree: {e}")))?;
+    let bad = |e| invariant(&format!("element tree: {e}"));
+    let mut types = ElementTypeRegistry::new();
+    given::register_types(&mut types).map_err(bad)?;
+    let mut tree = Tree::new(namespace, Arc::new(types)).map_err(bad)?;
     for events in commits {
         // Whatever the code of the refusal says of a parameter, here the journal is wrong.
         tree.apply_commit(events).map_err(|e| invariant(&format!("element tree: {}: {e}", e.code())))?;
@@ -835,11 +858,12 @@ impl DiffSource for History {
 
 // ------------------------------------------------------------------ project state and view
 
-/// The containers, groups and stages of the working branch. A copy shares what it leaves as it is.
+/// The containers, the element tree and the values of the working branch. A copy shares what it leaves as it is.
 #[derive(Clone)]
 struct Held {
     containers: Arc<Containers>,
     tree: Arc<TreeState>,
+    values: Arc<Values>,
 }
 
 impl Held {
@@ -862,6 +886,12 @@ impl Held {
         }
         if !tree.is_empty() {
             Arc::make_mut(&mut self.tree).apply_commit(&tree)?;
+        }
+        if tree.iter().any(|e| e.type_id().as_str() == POINT_SET_CREATED) {
+            let values = Arc::make_mut(&mut self.values);
+            for e in &tree {
+                add_value(values, e.type_id().as_str(), e.body())?;
+            }
         }
         distinct(&self.containers, &self.tree)
     }
@@ -1028,7 +1058,7 @@ impl CallParts for ProjectState {
     }
 }
 
-/// One call's view: the containers, the element tree and the branch head.
+/// One call's view: the containers, the element tree, the values by digest and the branch head.
 struct ProjectView {
     held: Held,
     head: Digest,
@@ -1040,6 +1070,9 @@ impl StateView for ProjectView {
             if eid.as_str() == id.as_str() {
                 return Some(EntityRef { id: eid, kind: kind.as_str(), body });
             }
+        }
+        if let Some((id, (kind, body))) = self.held.values.get_key_value(id) {
+            return Some(EntityRef { id, kind, body });
         }
         self.held.tree.entity(id)
     }
@@ -1277,7 +1310,11 @@ mod tests {
         let tree = replay_tree(Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001), &[]).unwrap();
         ProjectState {
             cell: Mutex::new(Cell {
-                held: Held { containers: Arc::new(Containers::new()), tree: Arc::new(tree) },
+                held: Held {
+                    containers: Arc::new(Containers::new()),
+                    tree: Arc::new(tree),
+                    values: Arc::new(Values::new()),
+                },
                 pending: 0,
                 at: GENESIS_PREV,
             }),
@@ -1313,5 +1350,46 @@ mod tests {
         let mut after = before.clone();
         after.apply(&events).unwrap();
         assert_eq!(before.changed_from(&after).unwrap(), [OutputDigest::deleted(ID)]);
+    }
+
+    /// GEO.TYPES.GIVEN: a commit and a replay of it give the same value under the same digest. It is
+    /// no output of its own, and one with another digest than its own stops the replay (AC-6).
+    #[test]
+    fn the_value_of_a_point_set_is_found_by_its_digest() {
+        let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
+        let s = state();
+        let held = s.cell.lock().unwrap().held.clone();
+        let (root, stage) = (held.tree.tree().root().to_string(), held.tree.tree().active_stage().to_string());
+        let value = given::point_set_value(&[[0.0021, 0.0, 1.0]]);
+        let digest = fid_project::value_digest(&to_canonical_bytes(&value).unwrap()).as_str().to_string();
+        let body = |digest: &str| {
+            let text = [("digest", digest), ("id", ID), ("name", "p"), ("parent", &root), ("stage", &stage)];
+            let mut o: BTreeMap<String, CValue> =
+                text.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect();
+            o.insert("value".to_string(), value.clone());
+            CValue::Obj(o)
+        };
+        let event = Event::new(fid_bus::handler::EventType::new(POINT_SET_CREATED).unwrap(), body(&digest));
+
+        let mut after = held.clone();
+        after.apply(std::slice::from_ref(&event)).unwrap();
+        let changed = after.changed_from(&held).unwrap();
+        // The element, and the list of the stages: the first stage that is added no longer takes the
+        // place of the default stage, which holds data now.
+        let list = held.tree.tree().stage_list_id().to_string();
+        let changed: Vec<_> = changed.iter().filter_map(|o| o.entity.as_deref()).collect();
+        assert!(changed.len() == 2 && changed.contains(&ID) && changed.contains(&list.as_str()), "{changed:?}");
+        let replay = |body: CValue| {
+            let tree = vec![vec![TreeEvent::new(POINT_SET_CREATED, body)]];
+            Folded { containers: Containers::new(), tree, identified: false }.held(namespace)
+        };
+        let replayed = replay(body(&digest)).unwrap();
+        for held in [&after, &replayed] {
+            let found = held.values.get(&EntityId::new(&digest).unwrap()).unwrap();
+            assert_eq!(*found, (POINT_SET_VALUE_KIND, value.clone()));
+        }
+        let wrong = format!("sha256:{}", "0".repeat(64));
+        assert!(replay(body(&wrong)).is_err());
+        assert!(held.clone().apply(&[Event::new(event.type_id().clone(), body(&wrong))]).is_err());
     }
 }
