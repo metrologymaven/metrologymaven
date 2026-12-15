@@ -40,9 +40,16 @@ fn workspace_manifest_projects() {
     assert!(p.commands.len() >= 30, "expected the workspace's commands, found {}", p.commands.len());
     assert!(p.commands.iter().any(|c| c.mcp_projection != McpProjection::None), "no command reaches MCP");
     let find = |id: &str| p.commands.iter().find(|c| c.command_id.as_str() == id).unwrap();
-    for (verb, class) in
-        [("export_csv", "W1"), ("export_spreadsheet", "W1"), ("set_chart_block", "W2"), ("set_view_block", "W2")]
-    {
+    for (verb, class) in [
+        ("export_csv", "W1"),
+        ("export_spreadsheet", "W1"),
+        ("set_chart_block", "W2"),
+        ("set_view_block", "W2"),
+        ("align_block_layout", "W2"),
+        ("group_block_layout", "W2"),
+        ("order_block_layout", "W2"),
+        ("set_break_block_layout", "W2"),
+    ] {
         let cmd = find(&format!("report.{verb}@1"));
         assert_eq!(cmd.cli_path.join(" "), format!("fid report {}", verb.replace('_', "-")));
         assert_eq!(cmd.mcp_name, format!("report_{verb}"));

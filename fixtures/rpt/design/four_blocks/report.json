@@ -1,0 +1,10 @@
+{
+  "project": "019a9a9a-0000-7000-8000-00000000c0de",
+  "title": "Bracket inspection",
+  "blocks": [
+    {"text": "Part number", "x": "10mm", "y": "10mm", "w": "10mm", "h": "10mm"},
+    {"text": "Setup", "x": "31mm", "y": "37mm", "w": "10mm", "h": "10.01mm"},
+    {"text": "Bore", "x": "50mm", "y": "64mm", "w": "10mm", "h": "10mm"},
+    {"text": "Face", "x": "90mm", "y": "90.04mm", "w": "10mm", "h": "10.01mm"}
+  ]
+}

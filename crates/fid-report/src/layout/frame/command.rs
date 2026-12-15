@@ -4,8 +4,8 @@
 //! The command checks everything that can fail before it commits, in this order: the
 //! lengths (`x`, `y`, `w`, `h`, `dx`, `dy`, `dw`, `dh`; REQ-001), the grid pitch when
 //! snapping is on (REQ-002), the report, the block and the target page (`report.not_found`),
-//! the target frame, snapping (REQ-002) and the frame bounds (REQ-004). Then it commits the
-//! new frame, and for a page move the report with the block moved, with one event (REQ-003).
+//! the target frame, snapping (REQ-002) and the bounds of all affected frames (REQ-004).
+//! Then it commits the frames and, for a page move, the report with one event (REQ-003).
 //! A failed command commits nothing and journals nothing.
 //!
 //! The target is either absolute (`x`, `y`, `w`, `h`) or a delta (`dx`, `dy`, `dw`, `dh`)
@@ -19,7 +19,7 @@ use super::event::{FrameEvent, MOVE_BLOCK_LAYOUT};
 use super::model::{BlockFrame, ReportFrames};
 use super::pitch::PitchSetting;
 use crate::doc::model::{obj, parse_canonical_uuid};
-use crate::doc::{BlockId, KindRegistry, PageId, ReportId, StoredReport};
+use crate::doc::{BlockId, KindRegistry, PageId, Report, ReportId, StoredReport};
 use crate::layout::page::{parse_length, LayoutError, Length, LengthFault};
 use fid_canon::CValue;
 use fid_project::Uuid;
@@ -169,6 +169,63 @@ fn target_frame(given: [Option<Length>; 4], delta: bool, base: Option<BlockFrame
     Ok(BlockFrame { x, y, w, h })
 }
 
+/// Whether the live anchor has at least one live peer. Removed blocks may still
+/// have frame and group records, so check membership against the document.
+pub(crate) fn has_live_group(frames: &ReportFrames, report: &Report, block: BlockId) -> bool {
+    let Some(group) = frames.groups.values().find(|members| members.contains(&block)) else { return false };
+    report.pages().iter().flat_map(|p| p.blocks()).any(|b| b.id() != block && group.contains(&b.id()))
+}
+
+/// Apply a resolved placement to the working copy used by the command and exact replay.
+/// For a grouped delta, translate live peers by the anchor's actual displacement after
+/// snapping. Snapping peers separately would change the gaps. Only the anchor resizes.
+pub(crate) fn apply_placement(
+    frames: &mut ReportFrames,
+    report: &Report,
+    block: BlockId,
+    frame: BlockFrame,
+    delta: bool,
+    changing_page: bool,
+) -> Result<(), LayoutError> {
+    frame.check()?;
+    let mut groups = frames.groups.values().filter(|members| members.contains(&block));
+    if let Some(members) = groups.next() {
+        if groups.next().is_some() {
+            return Err(LayoutError::StoreInvalid("block belongs to multiple groups"));
+        }
+        if changing_page {
+            return Err(invalid("page", "grouped_block"));
+        }
+        if delta {
+            let base = frames.get(&block).ok_or(invalid("block", "no_frame"))?;
+            let dx = frame.x.checked_sub(base.x).ok_or(invalid("x", "too_large"))?;
+            let dy = frame.y.checked_sub(base.y).ok_or(invalid("y", "too_large"))?;
+            let origin = report.page_of_block(&block.uuid()).ok_or(LayoutError::NotFound(block.uuid()))?;
+            let mut translated = Vec::new();
+            // Scan the live blocks once. A removed member can still have a stored frame.
+            for page in report.pages() {
+                for peer in page.blocks() {
+                    let id = peer.id();
+                    if id == block || !members.contains(&id) {
+                        continue;
+                    }
+                    if page.id() != origin {
+                        return Err(invalid("blocks", "different_pages"));
+                    }
+                    let mut moved = frames.get(&id).ok_or(invalid("block", "no_frame"))?;
+                    moved.x = moved.x.checked_add(dx).ok_or(invalid("x", "too_large"))?;
+                    moved.y = moved.y.checked_add(dy).ok_or(invalid("y", "too_large"))?;
+                    moved.check()?;
+                    translated.push((id, moved));
+                }
+            }
+            frames.frames.extend(translated);
+        }
+    }
+    frames.frames.insert(block, frame);
+    Ok(())
+}
+
 /// Everything a successful move commits.
 struct Plan {
     report: ReportId,
@@ -198,15 +255,13 @@ fn plan(
         }
     };
 
-    let current = backend.load_frames(&rid)?.unwrap_or_default();
-    let mut frame = target_frame(given, delta, current.get(&block))?;
+    let mut frames = backend.load_frames(&rid)?.unwrap_or_default();
+    let mut frame = target_frame(given, delta, frames.get(&block))?;
     if let Some(g) = pitch {
         frame = frame.snapped(g.units()).ok_or(invalid("x", "too_large"))?;
     }
-    frame.check()?;
-
-    let mut frames = current;
-    frames.frames.insert(block, frame);
+    let grouped_delta = delta && has_live_group(&frames, &report, block);
+    apply_placement(&mut frames, &report, block, frame, grouped_delta, page != from_page)?;
     let moved = if page == from_page {
         None
     } else {
@@ -215,8 +270,16 @@ fn plan(
         Some(StoredReport::of(&r)?)
     };
     let report_digest = moved.as_ref().map_or(stored.digest, |s| s.digest);
-    let event =
-        FrameEvent { report: rid, block, from_page, page, frame, frames_digest: frames.digest()?, report_digest };
+    let event = FrameEvent {
+        report: rid,
+        block,
+        from_page,
+        page,
+        frame,
+        grouped_delta,
+        frames_digest: frames.digest()?,
+        report_digest,
+    };
     Ok(Plan { report: rid, moved, frames, event })
 }
 
@@ -253,8 +316,9 @@ fn outcome(plan: &Plan) -> MoveOutcome {
 }
 
 /// `report.move_block_layout@1` (W2): sets a block's frame, optionally snapped to `pitch`
-/// and optionally on another page, and journals one event (REQ-003). `pitch` is read only
-/// when snapping is on.
+/// and optionally on another page, and journals one event (REQ-003). A delta moves the
+/// block's group with it (RPT.DESIGN.PLACE.ARRANGE REQ-003). Ungroup before changing
+/// pages. `pitch` is read only when snapping is on.
 pub fn move_block_layout(
     backend: &mut dyn FrameBackend,
     kinds: &KindRegistry,

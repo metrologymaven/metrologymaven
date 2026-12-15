@@ -21,6 +21,7 @@
 use super::event::{is_frame_event, FrameEvent};
 use super::model::ReportFrames;
 use crate::doc::{KindRegistry, Report, ReportId, StoredReport, MAX_REPLAY_EVENTS};
+use crate::layout::edit;
 use crate::layout::page::replay::{layout_step, report_step, Step};
 use crate::layout::page::{is_layout_event, ReportLayout};
 use fid_canon::CValue;
@@ -51,6 +52,8 @@ pub fn replay_exact(events: &[CValue], kinds: &KindRegistry, project: Uuid) -> F
     for (i, v) in events.iter().enumerate() {
         let step = if i >= MAX_REPLAY_EVENTS {
             Step::NotReplayable
+        } else if edit::is_edit_event(v) {
+            edit::replay_step(v, &reports, &layouts, &mut frames)
         } else if is_frame_event(v) {
             frame_step(v, &mut reports, &mut frames)
         } else if is_layout_event(v) {
@@ -97,14 +100,26 @@ fn frame_step(
     if digest != ev.report_digest {
         return Step::Divergent;
     }
+    // The event chooses one operation. An altered digest can never turn a
+    // grouped delta into an isolated move of just the anchor.
     let mut next = frames.get(&ev.report).cloned().unwrap_or_default();
-    next.frames.insert(ev.block, ev.frame);
-    match next.digest() {
-        Ok(d) if d == ev.frames_digest => {
-            frames.insert(ev.report, next);
-            reports.insert(ev.report, (report, digest));
-            Step::Ok
-        }
-        _ => Step::Divergent,
+    if ev.grouped_delta && !super::command::has_live_group(&next, &report, ev.block) {
+        return Step::Divergent;
     }
+    if super::command::apply_placement(
+        &mut next,
+        &report,
+        ev.block,
+        ev.frame,
+        ev.grouped_delta,
+        ev.page != ev.from_page,
+    )
+    .is_err()
+        || next.digest() != Ok(ev.frames_digest)
+    {
+        return Step::Divergent;
+    }
+    frames.insert(ev.report, next);
+    reports.insert(ev.report, (report, digest));
+    Step::Ok
 }
