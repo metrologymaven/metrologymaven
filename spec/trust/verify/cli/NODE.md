@@ -19,6 +19,7 @@ mcp: [verify_package]
 journal: [verify.package@1]
 updated: 2026-12-14
 built_in: [fid-verify]
+built_pr: 835
 ---
 
 # TRUST.VERIFY.CLI: fid-verify binary and verify-package command
