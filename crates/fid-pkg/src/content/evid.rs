@@ -12,7 +12,7 @@
 //!   with [`PkgError::PointsCorrupt`] on mismatch.
 //! - **REQ-006 (D-045):** at every tier, gathers one `interp/registers/<sha256>.json`
 //!   member per distinct `interpretation_register` digest (excluding literal `"none"`) and
-//!   one `interp/rosters/<sha256>.json` member per roster digest those registers name,
+//!   one `interp/rosters/<sha256>.json` member per roster digest those registers were built from,
 //!   failing with [`PkgError::RegisterMissing`] if any register or roster blob is absent,
 //!   malformed or fails its SHA-256 check.
 
@@ -207,7 +207,7 @@ pub fn extension_for_media_type(media_type: &str) -> &'static str {
 ///   members and records `tier` in [`GatherResult::evidence_tier`].
 /// - At **every** tier (D-045 / REQ-006): gathers each distinct non-`none`
 ///   `interpretation_register` blob (`interp/registers/<hex>.json`) and each distinct
-///   roster digest those registers name (`interp/rosters/<hex>.json`), failing with
+///   roster digest those registers were built from (`interp/rosters/<hex>.json`), failing with
 ///   [`PkgError::RegisterMissing`] if any blob is absent, malformed or corrupt.
 pub fn gather(cas: &dyn BlobStore, records: &[ResultRecord], tier: EvidenceTier) -> Result<GatherResult, PkgError> {
     let mut buf = vec![0u8; STREAM_BUFFER_BYTES];
@@ -277,8 +277,7 @@ pub fn gather(cas: &dyn BlobStore, records: &[ResultRecord], tier: EvidenceTier)
         if actual != reg_digest {
             return Err(PkgError::RegisterMissing(reg_digest));
         }
-        let roster_digest = extract_roster_digest(&bytes).ok_or(PkgError::RegisterMissing(reg_digest))?;
-        wanted_rosters.insert(roster_digest);
+        wanted_rosters.extend(roster_digests(&bytes).ok_or(PkgError::RegisterMissing(reg_digest))?);
 
         let path_str = format!("interp/registers/{}.json", reg_digest.hex());
         let path = PkgPath::parse(&path_str)?;
@@ -362,22 +361,25 @@ fn read_bounded_and_hash(
     Ok((out, Digest::from_bytes(hasher.finalize().into())))
 }
 
-/// Extracts `roster_digest` (either top-level `"roster_digest": "sha256:..."` or nested
-/// `"roster": { "digest": "sha256:..." }`) from an interpretation register JSON document.
-fn extract_roster_digest(bytes: &[u8]) -> Option<Digest> {
-    let v = parse_with_limits(bytes, MAX_REGISTER_BYTES, MAX_REGISTER_DEPTH).ok()?;
-    let CValue::Obj(map) = v else {
+/// The rosters that a register (`gdt-rule-status/v1`, written by `fid-gdt`) was built from: its
+/// own, `built_from.roster_digest`, and those that its earlier reviews were checked against,
+/// `built_from.trusted_rosters`. The register can only be checked with all of them.
+fn roster_digests(bytes: &[u8]) -> Option<BTreeSet<Digest>> {
+    let digest = |v: &CValue| match v {
+        CValue::Str(s) => Digest::parse(s).ok(),
+        _ => None,
+    };
+    let CValue::Obj(mut register) = parse_with_limits(bytes, MAX_REGISTER_BYTES, MAX_REGISTER_DEPTH).ok()? else {
         return None;
     };
-    if let Some(CValue::Str(s)) = map.get("roster_digest") {
-        return Digest::parse(s).ok();
-    }
-    if let Some(CValue::Obj(roster)) = map.get("roster") {
-        if let Some(CValue::Str(s)) = roster.get("digest") {
-            return Digest::parse(s).ok();
-        }
-    }
-    None
+    let CValue::Obj(built_from) = register.remove("built_from")? else {
+        return None;
+    };
+    let CValue::Arr(trusted) = built_from.get("trusted_rosters")? else {
+        return None;
+    };
+    let own = digest(built_from.get("roster_digest")?)?;
+    trusted.iter().map(digest).chain([Some(own)]).collect()
 }
 
 fn sha256_bytes(bytes: &[u8]) -> Digest {
