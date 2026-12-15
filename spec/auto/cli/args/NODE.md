@@ -18,7 +18,7 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-cli, fid-surface]
-built_pr: 852
+built_pr: 853
 updated: 2026-12-15
 ---
 
