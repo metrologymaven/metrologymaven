@@ -154,8 +154,10 @@ SWAPPED = other_contents()
 # Statements that are not the one of the package's manifest, each signed by trusted keys:
 # - swapped: the contents and the manifest were changed after signing;
 # - statement-short: the statement leaves out one member;
-# - statement-newline: the right statement, not in its canonical form.
-NOT_OF_MANIFEST = {"swapped": SBYTES, "statement-short": short_statement(), "statement-newline": SBYTES + b"\n"}
+# - statement-newline: the right statement, not in its canonical form;
+# - statement-padded: the same, longer than any statement of this manifest can be.
+NOT_OF_MANIFEST = {"swapped": SBYTES, "statement-short": short_statement(), "statement-newline": SBYTES + b"\n",
+                   "statement-padded": SBYTES + b" " * 20000}
 
 
 def package_with(envelopes, statement=SBYTES, spec=pkg.MINIMAL):
@@ -535,6 +537,7 @@ CASES = [
     ("swapped-contents", "swapped", "both", None, None, "REQ-007, AC-7"),
     ("statement-short", "statement-short", "both", None, None, "REQ-007"),
     ("statement-newline", "statement-newline", "both", None, None, "REQ-007"),
+    ("statement-padded", "statement-padded", "both", None, None, "REQ-007"),
     ("unsigned", "unsigned", "both", None, None, "REQ-006"),
     ("junk-64", "junk-64", "both", None, None, "bounded work: unbound payloads are never verified"),
 ]
