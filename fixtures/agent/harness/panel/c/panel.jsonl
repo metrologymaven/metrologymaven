@@ -1,0 +1,2 @@
+{"date":"2026-12-14","note":null,"reason":"correct_and_clear","reviewer":"r1","run_id":"c","seconds":15,"verdict":"adopt"}
+{"date":"2026-12-14","note":{"text":"The fitted axis is unclear.","untrusted":true},"reason":"unclear_rationale","reviewer":"r2","run_id":"c","seconds":27,"verdict":"reject"}
