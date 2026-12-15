@@ -1,0 +1,11 @@
+{
+  "artefact": "patterns/palette-flow.md",
+  "author": "OpenAI Codex",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.PATTERN.CMDFLOW requirements and pattern template in this repository",
+    "VIZ.SHELL.PALETTE search, keymap and forms contracts",
+    "Persona maps per-01 and per-05 and the stats.compute_capability command in this repository"
+  ],
+  "statement_version": "originality-statement@1"
+}

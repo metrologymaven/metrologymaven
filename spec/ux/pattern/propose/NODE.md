@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [design/patterns]
 satisfies: [REQ-UX.PATTERN-001, REQ-UX.PATTERN-004, REQ-UX.PATTERN-005, REQ-UX.PATTERN-006]
 covers: []
 depends_on: [UX.PATTERN.SCHEMA, UX.COMP.CMD, UX.ICONS.CLASS]
