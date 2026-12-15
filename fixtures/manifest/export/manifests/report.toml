@@ -1,0 +1,22 @@
+schema = 1
+id = "report"
+status = "alpha"
+status_scope = "Preview of single-stage FAI reports with µm deviations"
+known_gaps = [
+  { seed = "PW.RPT.01" },
+  { text = 'No "SPC" chart preview', node = "RPT.MODEL" },
+]
+namespaces = ["report", "project"]
+forbidden_classes = ["M1", "S1"]
+panels = ["report.outline", "report.preview"]
+layout = "report.default"
+templates = ["0193a5b0-7c1e-7d2a-9f00-3b5c6d7e8f90"]
+
+[defaults]
+"report.decimal_places" = 3
+
+[branding]
+name = "placeholder-report"
+icon = "placeholder-report-icon"
+colours = ["placeholder-accent"]
+internal = true
