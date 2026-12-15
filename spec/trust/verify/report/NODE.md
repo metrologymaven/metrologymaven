@@ -19,7 +19,7 @@ mcp: []
 journal: []
 updated: 2026-12-14
 built_in: [fid-verify]
-built_pr: 0
+built_pr: 830
 ---
 
 # TRUST.VERIFY.REPORT: Verification report schema, verdict and exit codes
