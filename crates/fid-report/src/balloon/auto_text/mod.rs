@@ -15,6 +15,7 @@ pub(crate) mod flate;
 mod font;
 pub mod model;
 pub mod pdf_extract;
+pub mod pdf_overlay;
 pub mod tile;
 
 pub use command::{
@@ -27,4 +28,5 @@ pub use model::{
     MAX_TEXT_BYTES_PER_SHEET, MAX_TEXT_RUNS_PER_SHEET, MAX_TILE_DPI, MAX_TILE_PIXELS_PER_SHEET,
 };
 pub use pdf_extract::{extract_pdf_page, ExtractedPage};
+pub use pdf_overlay::{overlay_pages, PageDrawing, SharedObjects};
 pub use tile::{render_display_tile, SheetSegment};

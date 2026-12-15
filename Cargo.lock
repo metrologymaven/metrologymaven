@@ -2476,8 +2476,12 @@ name = "fid-report-out"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-gdt",
  "fid-io-reg",
+ "fid-kdec",
+ "fid-kunc",
  "fid-num",
+ "fid-project",
  "fid-report",
  "fid-report-pdf",
  "fid-store",

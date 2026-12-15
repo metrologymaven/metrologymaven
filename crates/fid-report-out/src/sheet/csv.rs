@@ -159,24 +159,26 @@ impl PreparedCsv {
     /// they are complete, and with `overwrite` the older ones are gone. Nothing is moved later than
     /// [`MAX_PREPARED_AGE`] after the preparation, because a clean-up may have removed the files.
     pub fn place(self) -> Result<Vec<ExportReceipt>, SheetExportError> {
-        if self.prepared.elapsed() > MAX_PREPARED_AGE {
-            return Err(ExportError::Io { kind: "prepared_expired" }.into());
-        }
-        let mut placed: Vec<ExportReceipt> = Vec::new();
-        for file in self.files {
-            match file.place() {
-                Ok(receipt) => placed.push(receipt),
-                Err(cause) if placed.is_empty() => return Err(cause.into()),
-                Err(cause) => {
-                    return Err(SheetExportError::Partial {
-                        placed: placed.into_iter().map(|r| r.name).collect(),
-                        cause,
-                    })
-                }
+        place_all(self.files, self.prepared)
+    }
+}
+
+/// Moves `files` to their names, in this order, unless `prepared` is too long ago.
+pub(crate) fn place_all(files: Vec<PreparedFile>, prepared: Instant) -> Result<Vec<ExportReceipt>, SheetExportError> {
+    if prepared.elapsed() > MAX_PREPARED_AGE {
+        return Err(ExportError::Io { kind: "prepared_expired" }.into());
+    }
+    let mut placed: Vec<ExportReceipt> = Vec::new();
+    for file in files {
+        match file.place() {
+            Ok(receipt) => placed.push(receipt),
+            Err(cause) if placed.is_empty() => return Err(cause.into()),
+            Err(cause) => {
+                return Err(SheetExportError::Partial { placed: placed.into_iter().map(|r| r.name).collect(), cause })
             }
         }
-        Ok(placed)
     }
+    Ok(placed)
 }
 
 #[cfg(test)]

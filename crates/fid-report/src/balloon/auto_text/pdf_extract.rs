@@ -25,6 +25,8 @@ use std::rc::Rc;
 
 const MICRO: i128 = 1_000_000;
 const MAX_XREF_OBJECTS: usize = 200_000;
+/// Readers take no higher number for an object (ISO 32000-1, Annex C).
+pub(super) const MAX_OBJECT_NUMBER: u32 = 8_388_607;
 const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 500_000;
 const MAX_GSTATE_DEPTH: usize = 64;
@@ -100,6 +102,12 @@ impl Fix {
 
     pub(super) fn abs(self) -> Fix {
         Fix(self.0.saturating_abs())
+    }
+
+    fn decimal(self) -> String {
+        let size = self.0.unsigned_abs();
+        let unit = MICRO.unsigned_abs();
+        format!("{}{}.{:06}", if self.0 < 0 { "-" } else { "" }, size / unit, size % unit)
     }
 
     /// `self` / `rhs`, or 0 if there is no quotient.
@@ -180,43 +188,9 @@ pub fn extract_pdf_page(
     let pages = collect_pages(&doc, pages_ref)?;
     let page = pages.get(page_index as usize).ok_or(AutoTextError::NotFound("page_index"))?;
 
-    // Determine page geometry (CropBox else MediaBox), Rotate, and UserUnit.
-    let box_rect = page
-        .crop_box
-        .or(page.media_box)
-        .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "page has neither CropBox nor MediaBox".into() })?;
-    let user_unit = page.user_unit.unwrap_or(Fix::ONE);
-    let rotation = page.rotation;
-    let mapper = SheetMapper::new(box_rect, rotation, user_unit)?;
+    let mapper = SheetMapper::of_page(page)?;
 
-    // Collect page content streams (single ref or array of refs).
-    let mut combined_stream = Vec::new();
-    if let Some(contents_val) = &page.contents {
-        let mut stream_refs = Vec::new();
-        match contents_val {
-            PdfVal::Ref(num, _) => stream_refs.push(*num),
-            PdfVal::Arr(arr) => {
-                for item in arr {
-                    if let Some(r) = item.as_ref() {
-                        stream_refs.push(r);
-                    }
-                }
-            }
-            _ => {}
-        }
-        for sr in stream_refs {
-            let decoded = doc.decode_stream(sr, 0)?;
-            if combined_stream.len().saturating_add(decoded.len()) > MAX_DECODED_STREAM_BYTES {
-                return Err(AutoTextError::LimitExceeded {
-                    limit: "stream_bytes",
-                    detail: "combined page content streams exceed 16 MiB".into(),
-                });
-            }
-            combined_stream.extend_from_slice(&decoded);
-            combined_stream.push(b'\n');
-        }
-    }
-
+    let combined_stream = page_content(&doc, page)?;
     let resources = Resources::new(&doc, page.resources.as_ref().map(|r| &r.members))?;
     let has_image = resources.has_image(&doc)?;
     let mut interp = StreamInterpreter::new(&doc, &mapper, resources, include_frame_boxes);
@@ -265,20 +239,142 @@ pub fn extract_pdf_page(
     })
 }
 
+/// The content streams of a page (one, or a list of them), one after the other.
+fn page_content(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<Vec<u8>, AutoTextError> {
+    let mut combined_stream = Vec::new();
+    if let Some(contents_val) = &page.contents {
+        let mut stream_refs = Vec::new();
+        match contents_val {
+            PdfVal::Ref(num, _) => stream_refs.push(*num),
+            PdfVal::Arr(arr) => {
+                for item in arr {
+                    if let Some(r) = item.as_ref() {
+                        stream_refs.push(r);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for sr in stream_refs {
+            let decoded = doc.decode_stream(sr, 0)?;
+            if combined_stream.len().saturating_add(decoded.len()) > MAX_DECODED_STREAM_BYTES {
+                return Err(AutoTextError::LimitExceeded {
+                    limit: "stream_bytes",
+                    detail: "combined page content streams exceed 16 MiB".into(),
+                });
+            }
+            combined_stream.extend_from_slice(&decoded);
+            combined_stream.push(b'\n');
+        }
+    }
+    Ok(combined_stream)
+}
+
+/// What the content of a page leaves behind.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ContentEnd {
+    /// How many more graphics states it restores than it saved, at the place where that is the most.
+    pub(super) missing: usize,
+    /// How many are open at its end if so many are saved before it.
+    pub(super) open: usize,
+    /// Operators that close a text, marked content and a path that is not painted.
+    pub(super) closing: String,
+}
+
+/// An operator that no content has.
+const END: &[u8] = b" FidEnd";
+
+/// Reads the content of a page to its end. It is refused if what is appended to it would not be read as
+/// operators, or if readers disagree on what it shows: a state that is restored but was never saved has no
+/// effect in some of them, so a drawing after it would change if a state were saved before it.
+pub(super) fn content_end(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<ContentEnd, AutoTextError> {
+    let refused = |detail: &str| Err(AutoTextError::PdfMalformed { at: 0, detail: detail.into() });
+    let mut content = page_content(doc, page)?;
+    content.extend_from_slice(END);
+    let (mut depth, mut least, mut pos) = (0i64, 0i64, 0);
+    // States that are really open; whether the first one was changed; and whether it was restored after that.
+    let (mut level, mut changed, mut undone) = (0usize, false, false);
+    let (mut text, mut marks, mut path, mut whole) = (false, 0usize, false, false);
+    while let Some(tok) = next_cs_tok(&content, &mut pos, 0)? {
+        let CsTok::Op(op) = tok else { continue };
+        match op.as_str() {
+            "q" => (depth, level) = (depth + 1, level + 1),
+            "Q" => {
+                depth -= 1;
+                undone |= level == 0 && changed;
+                level = level.saturating_sub(1);
+            }
+            "ID" => skip_inline_image(&content, &mut pos),
+            "BT" => text = true,
+            "ET" => text = false,
+            "BMC" | "BDC" => marks += 1,
+            "EMC" => marks = marks.saturating_sub(1),
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => path = true,
+            "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => path = false,
+            "FidEnd" => whole = pos == content.len(),
+            // `"` is not among them: it sets the spacing of words and letters.
+            "Tj" | "TJ" | "'" | "sh" | "Do" | "BI" | "EI" | "Td" | "Tm" | "T*" | "MP" | "DP" | "BX" | "EX" => {}
+            _ => changed |= level == 0,
+        }
+        let paints = matches!(
+            op.as_str(),
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "Tj" | "TJ" | "'" | "\"" | "sh" | "Do" | "BI"
+        );
+        if paints && undone {
+            return refused("the page restores a graphics state that it did not save, and goes on drawing");
+        }
+        least = least.min(depth);
+    }
+    if !whole {
+        return refused("the content of the page ends within a string, a list or an image");
+    }
+    let count = |n: i64| usize::try_from(n).unwrap_or(0);
+    let closing =
+        format!("{}{}{}", if text { "ET\n" } else { "" }, "EMC\n".repeat(marks), if path { "n\n" } else { "" });
+    Ok(ContentEnd { missing: count(-least), open: count(depth - least), closing })
+}
+
 // ------------------------------------------------------------------ coordinate mapping (integer 0.01 mm)
 
-struct SheetMapper {
+pub(super) struct SheetMapper {
     x0: Fix,
     y0: Fix,
     w_pt: Fix,
     h_pt: Fix,
     rotation: u16,
     user_unit: Fix,
-    sheet_w_cmm: i64,
-    sheet_h_cmm: i64,
+    pub(super) sheet_w_cmm: i64,
+    pub(super) sheet_h_cmm: i64,
 }
 
 impl SheetMapper {
+    /// The sheet of a page: its CropBox, else its MediaBox, with Rotate and UserUnit.
+    pub(super) fn of_page(page: &PageInfo) -> Result<Self, AutoTextError> {
+        let box_rect = page.crop_box.or(page.media_box).ok_or_else(|| AutoTextError::PdfMalformed {
+            at: 0,
+            detail: "page has neither CropBox nor MediaBox".into(),
+        })?;
+        SheetMapper::new(box_rect, page.rotation, page.user_unit.unwrap_or(Fix::ONE))
+    }
+
+    /// The matrix from the sheet to the user space of the page, as the operands of `cm`: the inverse of
+    /// [`SheetMapper::point_to_sheet_cmm`] without its rounding.
+    pub(super) fn sheet_to_page(&self) -> String {
+        // Points in 0.01 mm, in units of 10^-12; over an A0 sheet that is less than 10^-6 points off.
+        let scale = 72 * MICRO * MICRO * MICRO / (2540 * self.user_unit.0.max(1));
+        let s = |sign: i128| {
+            let v = sign * scale;
+            format!("{}{}.{:012}", if v < 0 { "-" } else { "" }, v.abs() / (MICRO * MICRO), v.abs() % (MICRO * MICRO))
+        };
+        let (x1, y1) = (self.x0.add(self.w_pt), self.y0.add(self.h_pt));
+        match self.rotation {
+            90 => format!("0 {} {} 0 {} {}", s(1), s(1), self.x0.decimal(), self.y0.decimal()),
+            180 => format!("{} 0 0 {} {} {}", s(-1), s(1), x1.decimal(), self.y0.decimal()),
+            270 => format!("0 {} {} 0 {} {}", s(-1), s(-1), x1.decimal(), y1.decimal()),
+            _ => format!("{} 0 0 {} {} {}", s(1), s(-1), self.x0.decimal(), y1.decimal()),
+        }
+    }
+
     fn new(box_rect: [Fix; 4], rotation: u16, user_unit: Fix) -> Result<Self, AutoTextError> {
         let x0 = Fix(box_rect[0].0.min(box_rect[2].0));
         let x1 = Fix(box_rect[0].0.max(box_rect[2].0));
@@ -1300,10 +1396,34 @@ struct ObjectStream {
     content: Vec<u8>,
 }
 
+impl ObjectStream {
+    /// Where the object begins in the content that the table of the file gives this place.
+    fn place(&self, index: usize, object: u32) -> Result<usize, AutoTextError> {
+        let malformed = |detail: String| AutoTextError::PdfMalformed { at: 0, detail };
+        let &(num, at) = self.index.get(index).ok_or_else(|| malformed("ObjStm index out of range".into()))?;
+        if num != u64::from(object) {
+            return Err(malformed(format!("object {num} in the stream where the table has object {object}")));
+        }
+        let start = self.first.checked_add(at).filter(|start| *start < self.content.len());
+        start.ok_or_else(|| malformed("ObjStm offset out of bounds".into()))
+    }
+}
+
+/// How a file writes its cross-reference section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum XrefKind {
+    Table,
+    Stream,
+}
+
 pub(super) struct PdfDoc<'a> {
     data: &'a [u8],
     xref: BTreeMap<u32, XrefEntry>,
     trailer_root: Option<u32>,
+    /// Offset and kind of the newest cross-reference section, and its trailer.
+    pub(super) last_xref: usize,
+    pub(super) xref_kind: XrefKind,
+    pub(super) trailer: PdfDict,
     /// Decoded object streams.
     object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
     /// Dictionaries that several others share.
@@ -1388,7 +1508,7 @@ impl<'a> PdfDoc<'a> {
         Ok(())
     }
 
-    fn parse(data: &'a [u8]) -> Result<Self, AutoTextError> {
+    pub(super) fn parse(data: &'a [u8]) -> Result<Self, AutoTextError> {
         if data.len() < 8 || !data[..data.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
             return Err(AutoTextError::PdfMalformed { at: 0, detail: "missing %PDF- header".into() });
         }
@@ -1396,6 +1516,7 @@ impl<'a> PdfDoc<'a> {
         let mut xref = BTreeMap::new();
         let mut visited_xrefs = BTreeSet::new();
         let mut trailer_root = None;
+        let mut newest: Option<(XrefKind, PdfDict)> = None;
         let mut cur = Some(startxref);
         let decoded = Budget::default();
 
@@ -1421,6 +1542,7 @@ impl<'a> PdfDoc<'a> {
                     trailer_root = td.get("Root").and_then(PdfVal::as_ref);
                 }
                 cur = td.get("Prev").and_then(PdfVal::as_int).and_then(|p| usize::try_from(p).ok());
+                newest.get_or_insert((XrefKind::Table, td));
             } else {
                 let mut at = off;
                 let mut room = MAX_OBJECT_BYTES;
@@ -1445,19 +1567,84 @@ impl<'a> PdfDoc<'a> {
                 let table = decode_stream_bytes(dict, raw_stream, &decoded)?;
                 parse_xref_stream(dict, &table, &mut xref)?;
                 cur = dict.get("Prev").and_then(PdfVal::as_int).and_then(|p| usize::try_from(p).ok());
+                newest.get_or_insert_with(|| (XrefKind::Stream, dict.clone()));
             }
         }
 
+        let (xref_kind, trailer) = newest.unwrap_or((XrefKind::Table, PdfDict::new()));
         Ok(PdfDoc {
             data,
             xref,
             trailer_root,
+            last_xref: startxref,
+            xref_kind,
+            trailer,
             object_streams: RefCell::default(),
             dicts: RefCell::default(),
             decoded,
             parsed: Cell::new(0),
             font_entries: Cell::new(0),
         })
+    }
+
+    /// The root of the page tree.
+    pub(super) fn page_tree(&self) -> Result<u32, AutoTextError> {
+        let missing = |detail: &str| AutoTextError::PdfMalformed { at: 0, detail: detail.into() };
+        let root = self.trailer_root.ok_or_else(|| missing("missing /Root in PDF trailer"))?;
+        let (catalog, _) = self.resolve_obj(root, 0)?;
+        let pages = catalog.as_dict().and_then(|c| c.get("Pages")).and_then(PdfVal::as_ref);
+        pages.ok_or_else(|| missing("missing /Pages in /Catalog"))
+    }
+
+    /// Whether the file has an object with this number.
+    pub(super) fn has_object(&self, num: u32) -> bool {
+        self.xref.contains_key(&num)
+    }
+
+    /// The first number above those of all objects. `Size` can say that there are free ones above them; it is
+    /// wrong if it leaves no room below [`MAX_OBJECT_NUMBER`].
+    pub(super) fn first_free(&self) -> u32 {
+        let stated = self.trailer.get("Size").and_then(PdfVal::as_int).and_then(|s| u32::try_from(s).ok());
+        let used = self.xref.keys().next_back().copied().unwrap_or(0).saturating_add(1);
+        used.max(stated.filter(|s| *s <= MAX_OBJECT_NUMBER / 2).unwrap_or(1))
+    }
+
+    pub(super) fn generation(&self, num: u32) -> Result<u16, AutoTextError> {
+        let Some(XrefEntry::Offset(mut pos)) = self.xref.get(&num).copied() else { return Ok(0) };
+        read_uint_tok(self.data, &mut pos)?;
+        let generation = read_uint_tok(self.data, &mut pos)?;
+        u16::try_from(generation)
+            .map_err(|_| AutoTextError::PdfMalformed { at: pos as u64, detail: "generation".into() })
+    }
+
+    /// The value of an object as it is written in the file; of a stream, its dictionary.
+    pub(super) fn raw_object(&self, num: u32) -> Result<Vec<u8>, AutoTextError> {
+        let malformed = || AutoTextError::PdfMalformed { at: 0, detail: format!("object {num} not found") };
+        let (data, mut pos) = match self.xref.get(&num).copied().ok_or_else(malformed)? {
+            XrefEntry::Offset(mut pos) => {
+                if read_uint_tok(self.data, &mut pos)? != u64::from(num) {
+                    return Err(malformed());
+                }
+                read_uint_tok(self.data, &mut pos)?;
+                skip_pdf_ws(self.data, &mut pos);
+                if self.data.get(pos..pos + 3) != Some(b"obj") {
+                    return Err(malformed());
+                }
+                (None, pos + 3)
+            }
+            XrefEntry::Compressed { objstm, index } => {
+                let stream = self.object_stream(objstm, 1)?;
+                let pos = stream.place(index, num)?;
+                (Some(stream), pos)
+            }
+        };
+        let data = data.as_ref().map_or(self.data, |s| s.content.as_slice());
+        skip_pdf_ws(data, &mut pos);
+        let from = pos;
+        let mut room = MAX_OBJECT_BYTES;
+        let read = parse_value(data, &mut pos, 0, &mut room);
+        self.charge_object(pos - from, room)?;
+        read.map(|_| data[from..pos].to_vec())
     }
 
     pub(super) fn resolve_val(&self, v: &PdfVal, depth: usize) -> Result<PdfVal, AutoTextError> {
@@ -1499,17 +1686,7 @@ impl<'a> PdfDoc<'a> {
             }
             XrefEntry::Compressed { objstm, index } => {
                 let stream = self.object_stream(objstm, depth + 1)?;
-                let Some(&(num, at)) = stream.index.get(index) else {
-                    return Err(AutoTextError::PdfMalformed { at: 0, detail: "ObjStm index out of range".into() });
-                };
-                if num != u64::from(obj_num) {
-                    let detail = format!("object {num} in the stream where the table has object {obj_num}");
-                    return Err(AutoTextError::PdfMalformed { at: 0, detail });
-                }
-                let start = stream.first.saturating_add(at);
-                if start >= stream.content.len() {
-                    return Err(AutoTextError::PdfMalformed { at: 0, detail: "ObjStm offset out of bounds".into() });
-                }
+                let start = stream.place(index, obj_num)?;
                 let (mut end, mut room) = (start, MAX_OBJECT_BYTES);
                 let val = parse_value(&stream.content, &mut end, depth + 1, &mut room);
                 self.charge_object(end - start, room)?;
@@ -1578,7 +1755,8 @@ fn quarter_turns(rotate: &PdfVal) -> u16 {
     }
 }
 
-struct PageInfo {
+pub(super) struct PageInfo {
+    pub(super) object: u32,
     media_box: Option<[Fix; 4]>,
     crop_box: Option<[Fix; 4]>,
     rotation: u16,
@@ -1587,7 +1765,7 @@ struct PageInfo {
     contents: Option<PdfVal>,
 }
 
-fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>, AutoTextError> {
+pub(super) fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>, AutoTextError> {
     struct Frame {
         obj_num: u32,
         media: Option<[Fix; 4]>,
@@ -1650,6 +1828,7 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
                 None => None,
             };
             pages.push(PageInfo {
+                object: frame.obj_num,
                 media_box: media,
                 crop_box: crop,
                 rotation: rot,
@@ -1925,7 +2104,7 @@ fn objects_too_large() -> AutoTextError {
     }
 }
 
-fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, AutoTextError> {
+pub(super) fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, AutoTextError> {
     let mut room = MAX_OBJECT_BYTES;
     parse_value(data, pos, depth, &mut room)
 }
@@ -2216,7 +2395,7 @@ fn read_uint_tok(data: &[u8], pos: &mut usize) -> Result<u64, AutoTextError> {
         .ok_or_else(|| AutoTextError::PdfMalformed { at: start as u64, detail: "integer overflow".into() })
 }
 
-fn skip_pdf_ws(data: &[u8], pos: &mut usize) {
+pub(super) fn skip_pdf_ws(data: &[u8], pos: &mut usize) {
     while *pos < data.len() {
         let b = data[*pos];
         if is_ws(b) {
