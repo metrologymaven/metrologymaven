@@ -10,6 +10,8 @@ repository.workspace = true
 [dependencies]
 # RFC 8785 canonical JSON, bounded parsing and SHA-256 of stored reports and events (CORE.JRN.CANON).
 fid-canon = { path = "../fid-canon" }
+# Typed series supplied by STATS and LVM to the chart block.
+fid-chart-series = { path = "../fid-chart-series" }
 # UUIDv7 construction and the observation sources that record or replay its clock and random
 # bits (CORE.PRJ.CONT.ID); also re-exports the Uuid value type. Layer model.
 fid-project = { path = "../fid-project" }

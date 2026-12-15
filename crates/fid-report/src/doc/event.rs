@@ -13,6 +13,7 @@
 //! report.add_block@1      {type, report, page, after, block, kind, kind_version, payload, report_digest}
 //! report.remove_block@1   {type, report, block, report_digest}
 //! report.bind_block@1     {type, report, block, payload, report_digest}
+//! report.set_chart_block@1 {type, report, block, payload, report_digest}
 //! ```
 //!
 //! `report.bind_block@1` (spec node `RPT.MODEL.BIND.RESOLVE`) holds the block's whole new
@@ -39,6 +40,8 @@ pub const REMOVE_BLOCK: &str = "report.remove_block@1";
 pub const BIND_BLOCK: &str = "report.bind_block@1";
 /// `report.set_table_block@1` (`RPT.MODEL.BLOCKS.TABLE`).
 pub const SET_TABLE_BLOCK: &str = "report.set_table_block@1";
+/// `report.set_chart_block@1` (`RPT.MODEL.BLOCKS.CHART`).
+pub const SET_CHART_BLOCK: &str = "report.set_chart_block@1";
 /// `report.set_text_block@1` (`RPT.MODEL.BLOCKS.TEXT`).
 pub const SET_TEXT_BLOCK: &str = "report.set_text_block@1";
 /// `report.set_image_block@1` (`RPT.MODEL.BLOCKS.TEXT`).
@@ -92,6 +95,12 @@ pub enum Op {
         block: BlockId,
         payload: CanonicalJson,
     },
+    /// Replaces a `chart` block's series reference and display options (`report.set_chart_block@1`).
+    SetChartBlock {
+        report: ReportId,
+        block: BlockId,
+        payload: CanonicalJson,
+    },
     /// Replaces a `text`, `header` or `footer` block's runs (`report.set_text_block@1`).
     SetTextBlock {
         report: ReportId,
@@ -123,6 +132,7 @@ impl Op {
             Op::RemoveBlock { .. } => REMOVE_BLOCK,
             Op::BindBlock { .. } => BIND_BLOCK,
             Op::SetTableBlock { .. } => SET_TABLE_BLOCK,
+            Op::SetChartBlock { .. } => SET_CHART_BLOCK,
             Op::SetTextBlock { .. } => SET_TEXT_BLOCK,
             Op::SetImageBlock { .. } => SET_IMAGE_BLOCK,
             Op::SetDrawingBalloon { .. } => SET_DRAWING_BALLOON,
@@ -138,6 +148,7 @@ impl Op {
             | Op::RemoveBlock { report, .. }
             | Op::BindBlock { report, .. }
             | Op::SetTableBlock { report, .. }
+            | Op::SetChartBlock { report, .. }
             | Op::SetTextBlock { report, .. }
             | Op::SetImageBlock { report, .. }
             | Op::SetDrawingBalloon { report, .. } => *report,
@@ -175,6 +186,17 @@ impl Op {
                     return Err(ReportError::InvalidBlockPayload(super::kind::PayloadError::new(
                         "/kind",
                         "not_table_block",
+                    )));
+                }
+                check_block(kinds, b.kind(), b.kind_version(), payload)?;
+                r.set_block_payload(&block.uuid(), payload.clone())?;
+            }
+            Op::SetChartBlock { block, payload, .. } => {
+                let b = r.block(&block.uuid()).ok_or(ReportError::NotFound(block.uuid()))?;
+                if b.kind().as_str() != "chart" {
+                    return Err(ReportError::InvalidBlockPayload(super::kind::PayloadError::new(
+                        "/kind",
+                        "not_chart_block",
                     )));
                 }
                 check_block(kinds, b.kind(), b.kind_version(), payload)?;
@@ -284,6 +306,7 @@ impl ReportEvent {
             Op::RemoveBlock { block, .. } => put("block", id(block.uuid())),
             Op::BindBlock { block, payload, .. }
             | Op::SetTableBlock { block, payload, .. }
+            | Op::SetChartBlock { block, payload, .. }
             | Op::SetTextBlock { block, payload, .. }
             | Op::SetImageBlock { block, payload, .. }
             | Op::SetDrawingBalloon { block, payload, .. } => {
@@ -317,7 +340,7 @@ impl ReportEvent {
                 &["type", "report", "page", "after", "block", "kind", "kind_version", "payload", "report_digest"]
             }
             REMOVE_BLOCK => &["type", "report", "block", "report_digest"],
-            BIND_BLOCK | SET_TABLE_BLOCK | SET_TEXT_BLOCK | SET_IMAGE_BLOCK | SET_DRAWING_BALLOON => {
+            BIND_BLOCK | SET_TABLE_BLOCK | SET_CHART_BLOCK | SET_TEXT_BLOCK | SET_IMAGE_BLOCK | SET_DRAWING_BALLOON => {
                 &["type", "report", "block", "payload", "report_digest"]
             }
             _ => return Err(ReportError::StoreInvalid("unknown event type")),
@@ -364,6 +387,9 @@ impl ReportEvent {
             BIND_BLOCK => Op::BindBlock { report, block: block()?, payload: payload_from_value(field(o, "payload")?)? },
             SET_TABLE_BLOCK => {
                 Op::SetTableBlock { report, block: block()?, payload: payload_from_value(field(o, "payload")?)? }
+            }
+            SET_CHART_BLOCK => {
+                Op::SetChartBlock { report, block: block()?, payload: payload_from_value(field(o, "payload")?)? }
             }
             SET_TEXT_BLOCK => {
                 Op::SetTextBlock { report, block: block()?, payload: payload_from_value(field(o, "payload")?)? }
