@@ -23,15 +23,15 @@ pub(in crate::balloon) fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|s| text(s)).collect())
 }
 
-fn num(n: usize) -> CValue {
+pub(in crate::balloon) fn num(n: usize) -> CValue {
     crate::json_num::num_usize(n)
 }
 
-fn pattern(p: &str, description: &str) -> CValue {
+pub(in crate::balloon) fn pattern(p: &str, description: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(p)), ("description", text(description))])
 }
 
-fn nullable(p: &str, description: &str) -> CValue {
+pub(in crate::balloon) fn nullable(p: &str, description: &str) -> CValue {
     obj([
         ("type", strs(&["string", "null"])),
         ("pattern", text(p)),
@@ -40,7 +40,7 @@ fn nullable(p: &str, description: &str) -> CValue {
     ])
 }
 
-fn id(description: &str) -> CValue {
+pub(in crate::balloon) fn id(description: &str) -> CValue {
     pattern(ID_PATTERN, description)
 }
 
@@ -53,7 +53,7 @@ pub(in crate::balloon) fn object(required: &[&str], properties: CValue) -> CValu
     ])
 }
 
-fn point(description: &str) -> CValue {
+pub(in crate::balloon) fn point(description: &str) -> CValue {
     let mut v = object(
         &["x", "y"],
         obj([
@@ -139,6 +139,12 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
 }
 
 pub(in crate::balloon) fn def_since(s: Spec, since: &str) -> Result<CommandDef, DefError> {
+    let class = if s.write { "W2" } else { "R0" };
+    def_of_class(s, class, since)
+}
+
+/// A definition with a side-effect class other than the usual one, for example `W1`.
+pub(in crate::balloon) fn def_of_class(s: Spec, class: &str, since: &str) -> Result<CommandDef, DefError> {
     let event = format!("{}@1", s.name);
     CommandDef::from_value(obj([
         ("id", text(s.name)),
@@ -147,7 +153,7 @@ pub(in crate::balloon) fn def_since(s: Spec, since: &str) -> Result<CommandDef, 
         ("description", text(s.description)),
         ("params_schema", s.params),
         ("result_schema", s.result),
-        ("side_effect", text(if s.write { "W2" } else { "R0" })),
+        ("side_effect", text(class)),
         ("mcp_projection", text("exposed")),
         ("determinism", text("D0")),
         ("idempotency", text(if s.write { "none" } else { "natural" })),
