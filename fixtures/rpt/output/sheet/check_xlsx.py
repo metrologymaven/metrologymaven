@@ -5,7 +5,9 @@ and compares it with the tables that make_csv_fixtures.py builds without the Rus
 (RPT.OUTPUT.SHEET.XLSX AC-2).
 
     python check_xlsx.py
+    python check_xlsx.py --readers  # also compare with the golden PDF using openpyxl and pypdf
 """
+import argparse
 import json
 import re
 import zipfile
@@ -61,7 +63,56 @@ def structure(parts):
             assert text is None or text.get(SPACE) == "preserve", cell.attrib
 
 
+def check_readers(meta, numeric_count):
+    """AC-2 and AC-3. Compare each cell by characteristic, stage and statistic, including trailing zeros."""
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+
+    book = load_workbook(expected.HERE / "bracket.xlsx", data_only=False)
+    assert book.sheetnames == ["T01", "T02", "meta"]
+    assert book["meta"]["A1"].value.encode() == expected.canonical(meta)
+    assert not any(cell.data_type == "f" for sheet in book for row in sheet for cell in row)
+    pdf = PdfReader(expected.HERE.parent / "pdf" / "bracket_3stage.pdf")
+    text = "\n".join(page.extract_text() for page in pdf.pages)
+
+    def digits(cell):
+        assert cell.data_type == "n" and cell.value is not None, cell
+        assert re.fullmatch(r"0(?:\.0+)?", cell.number_format), cell.number_format
+        places = len(cell.number_format.partition(".")[2])
+        shown = format(cell.value, f".{places}f")
+        assert cell.parent.column_dimensions[cell.column_letter].width > len(shown), cell
+        return shown
+
+    # The column-group table has one numeric index for each stage ID.
+    stages = re.findall(r"^(\d+) stage (\S+)$", text, re.M)
+    assert stages == [(digits(n), ident.value) for n, _, ident in book["T01"].iter_rows(min_row=2)]
+    compared = len(stages)
+    sheet = book["T02"]
+    headings = {cell.value: cell.column for cell in sheet[1]}
+    pattern = r"^(C\d+) (.+) Measured (.+)\nDeviation (.+)\nUncertainty (.+)$"
+    records = re.findall(pattern, text, re.M)
+    assert len(records) == sheet.max_row - 1
+    for row, (name, nominal, measured, deviation, uncertainty) in enumerate(records, 2):
+        assert sheet.cell(row, headings["Name"]).value == name
+        values = {"Nominal [mm]": nominal}
+        for label, line in [("Measured", measured), ("Deviation", deviation), ("Uncertainty", uncertainty)]:
+            labels = re.split(r" \[[a-z]+\] ?", line)
+            assert len(labels) == len(stages) + 1 and not labels[-1], (name, label, line)
+            for (index, _), value in zip(stages, labels):
+                values[f"Stage {index} {label} [mm]"] = value
+        for heading, value in values.items():
+            cell = sheet.cell(row, headings[heading])
+            assert digits(cell) + " mm" == value, (name, heading, cell.coordinate, value)
+            compared += 1
+    assert compared == numeric_count
+    print(f"openpyxl and pypdf agree on all {compared} numeric cells across {len(pdf.pages)} pages")
+    book.close()
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--readers", action="store_true", help="cross-check with openpyxl and pypdf")
+    args = parser.parse_args()
     with zipfile.ZipFile(expected.HERE / "bracket.xlsx") as book:
         assert book.testzip() is None and book.comment == b""
         for info in book.infolist():
@@ -110,6 +161,8 @@ def main():
     meta = json.loads(expected.files()["bracket-meta.json"])
     meta["renderer"] = {"id": "xlsx", "version": "1.0.0"}
     assert "".join(sheets["meta"].itertext()).encode() == expected.canonical(meta)
+    if args.readers:
+        check_readers(meta, numbers)
 
 
 if __name__ == "__main__":

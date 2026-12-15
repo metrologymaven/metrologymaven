@@ -8,7 +8,7 @@
 //! temporary names, and [`PreparedCsv::place`] moves them to their own.
 
 use crate::meta::{ExportMeta, RendererVersion};
-use crate::sheet::cell::{is_invisible, starts_formula, tables, Cell, SheetError, SheetTable};
+use crate::sheet::cell::{is_invisible, starts_formula, tables, valid_number, Cell, SheetError, SheetTable};
 use crate::sheet::{event, SheetExportError};
 use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
@@ -61,18 +61,37 @@ pub fn files(report: &ResolvedReport, base: &str, si: bool) -> Result<Vec<(Strin
 /// If a row starts with a negative number, all rows get their number in front. A program that splits
 /// at semicolons takes a line as one cell, and one that starts with `-` as a formula, with whatever the
 /// texts after the number hold.
+///
+/// [`tables`] rejects malformed numbers. A caller can also construct a table directly,
+/// so this infallible renderer writes any invalid number as apostrophe-prefixed text.
 pub fn render(table: &SheetTable) -> String {
+    render_table(table, false)
+}
+
+/// Form 3 quantities are authored on a drawing and can carry an explicit plus.
+/// Keep that sign only on a numeric cell whose magnitude is a plain unsigned decimal.
+pub(crate) fn render_form3(table: &SheetTable) -> String {
+    render_table(table, true)
+}
+
+fn render_table(table: &SheetTable, allow_plus: bool) -> String {
     let mut out = String::new();
-    let negative =
-        |row: &Vec<Cell>| matches!(row.first(), Some(Cell::Number { canonical, .. }) if canonical.starts_with('-'));
-    let numbered = table.rows.iter().any(negative);
+    let numbered = table.rows.iter().any(|row| {
+        matches!(row.first(), Some(Cell::Number { canonical, .. })
+            if canonical.starts_with('-') || (allow_plus && canonical.starts_with('+')))
+    });
+    let numeric = |s: &str, decimals| match s.strip_prefix('+') {
+        Some(magnitude) => allow_plus && !magnitude.starts_with('-') && valid_number(magnitude, decimals),
+        None => valid_number(s, decimals),
+    };
     let mut header: Vec<String> = if numbered { vec!["Row".to_owned()] } else { Vec::new() };
     header.extend(table.header.iter().map(|h| field(h.text.safe())));
     line(&mut out, &header);
     for (i, cells) in table.rows.iter().enumerate() {
         let mut row: Vec<String> = if numbered { vec![(i + 1).to_string()] } else { Vec::new() };
         row.extend(cells.iter().map(|cell| match cell {
-            Cell::Number { canonical, .. } => canonical.clone(),
+            Cell::Number { canonical, decimals } if numeric(canonical, *decimals) => canonical.clone(),
+            Cell::Number { canonical, .. } => field(&format!("'{canonical}")),
             Cell::Text(text) => field(text.safe()),
             Cell::Empty => String::new(),
         }));
