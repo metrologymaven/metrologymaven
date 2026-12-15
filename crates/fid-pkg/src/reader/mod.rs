@@ -419,7 +419,7 @@ impl<R: Read + Seek> PackageReader<R> {
     ///
     /// Signatures cover the statement only. Whoever trusts the package because of one has to ask
     /// this too: otherwise the statement and the signatures of one package would vouch for the
-    /// contents of another.
+    /// contents of another. The result count is not compared with the records.
     pub fn statement_is_for_manifest(&mut self) -> Result<Option<bool>, ReadError> {
         // The statement repeats path and digest of each member, so this is a loose upper bound.
         let names: usize = self.manifest.members.iter().map(|m| m.path.as_str().len()).sum();

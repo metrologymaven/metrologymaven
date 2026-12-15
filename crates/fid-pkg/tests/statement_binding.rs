@@ -46,6 +46,12 @@ fn only_the_statement_of_the_manifest_is_accepted() {
             b.splice(count..count, before.bytes());
             assert_eq!(ours(&b), ok, "{name}: {before:?} before the count");
         }
+        // The largest count the writer can give, and one more.
+        for (digits, ok) in [(u64::MAX.to_string(), true), ("18446744073709551616".to_string(), false)] {
+            let mut b = good.clone();
+            b.splice(count..=count, digits.bytes());
+            assert_eq!(ours(&b), ok, "{name}: count {digits}");
+        }
         assert!(!ours(&[good.as_slice(), b"\n"].concat()) && !ours(b"") && !ours(&good[..count]));
     }
 }
@@ -53,7 +59,7 @@ fn only_the_statement_of_the_manifest_is_accepted() {
 #[test]
 fn a_package_without_a_statement_or_with_a_foreign_one() {
     assert_eq!(open("troot/packages/no-statement.zip").statement_is_for_manifest().unwrap(), None);
-    for name in ["swapped", "statement-short", "statement-newline"] {
+    for name in ["swapped", "statement-short", "statement-newline", "statement-padded"] {
         let mut r = open(&format!("troot/packages/{name}.zip"));
         assert_eq!(r.statement_is_for_manifest().unwrap(), Some(false), "{name}");
     }

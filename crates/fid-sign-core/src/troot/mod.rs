@@ -430,7 +430,8 @@ pub enum PackageStatement<'a> {
     /// It does not describe the manifest of the package, so no signature over it says anything
     /// about the contents: it was taken from another package, or the contents were changed.
     Mismatch,
-    /// The statement of the package's manifest; its SHA-256, lowercase hex.
+    /// The statement of the package's manifest; its SHA-256, lowercase hex. The caller has
+    /// checked that it is (`PackageReader::statement_is_for_manifest`).
     Sha256(&'a str),
 }
 
