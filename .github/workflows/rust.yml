@@ -177,6 +177,10 @@ jobs:
             --tests "$RUNNER_TEMP/test-inventory.txt" --check docs/dmis
       - name: Crate layering (ECO.REPO.LAYERS)
         run: cargo xtask layers
+      # The formatter runs in the job `fmt` and clippy in its own step. The scan reads all shipped code,
+      # also when the tests are limited to the crates that a pull request changes.
+      - name: No lowered lints, panics or unsafe code in shipped code (ECO.CI.LINT)
+        run: cargo xtask lint-gate --scan-only
       - name: Kernel-graph dependency allowlist (ECO.REPO.ALLOW)
         run: cargo xtask kernel-allow
       - name: Fuzz harnesses compile on stable
