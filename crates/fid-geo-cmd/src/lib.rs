@@ -25,6 +25,7 @@ pub mod given;
 pub mod index_cmds;
 pub mod register;
 pub mod sel_cmds;
+#[cfg(not(target_family = "wasm"))]
 pub mod valued;
 
 use fid_registry::{CommandDef, DefError};
