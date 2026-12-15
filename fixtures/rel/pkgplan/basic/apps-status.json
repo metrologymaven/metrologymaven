@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "apps": [
+    {"id": "inspect", "status": "planned"},
+    {"id": "report", "status": "beta", "branding_placeholder": false}
+  ]
+}
