@@ -11,7 +11,7 @@ use fid_io_reg::Principal;
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
 
-/// Largest event, in bytes. A test keeps the longest series below half of it.
+/// Largest event, in bytes. [`super::SeriesEvent::canonical_bytes`] makes none that is longer.
 pub const MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
 
 /// An event as the journal has it.

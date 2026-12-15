@@ -63,15 +63,15 @@ In a multi-part run (several parts measured as stages of one run, `CORE.PRJ.STAG
 - **Values:** each is `STAGE=VALUE`, for example `S1=12.004 mm`. The stage is what stands before the first `=`, which the ID of a stage cannot contain. One string for each reading is what the CLI can take (the flag is repeated), and a comma stays part of the value, so `12,011mm` is refused and not read as two.
 - **Algorithm:** first what all readings share, refused once with the error of a single reading: a person, at least one value and at most 500, the characteristic, the gauge on the day of the entry, the governing spec. Then each value: its form, its stage, and the single-entry validation function from `RPT.BALLOON.ENTRY.RECORD`; all errors are collected. A stage that was named before is refused also if the earlier value is invalid. If there is none, build all records and commit one event.
 - **Records:** the reading and its result both name the stage (`GDT.CHAR.RECORD` REQ-010). All results of a series name the same journal entry. A characteristic that has a result for the whole run is refused for every stage, and the other way round (`report.reading_exists`).
-- **Event:** `{ kind, readings: [{ reading, record }] }`, each pair as in the event of a single reading. The entry lists the digest of each `record` among its outputs, and `TRUST.CHAIN.RESLINK` links a result by that. Replay reads events of up to 4 MiB; the longest series that the bounds allow stays below half of that.
-- **Errors:** `report.series_invalid { failures: Vec<(usize, EntryError)> }`, with `report.stage_not_in_run`, `report.stage_repeated` and `report.bad_params` (no `=`, or the stage is not an ID) besides the errors of a single reading; `report.series_too_long`; bus `policy` refusal for non-human principals. The text of the error names the first five failures and counts the rest.
+- **Event:** `{ kind, readings: [{ reading, record }] }`, each pair as in the event of a single reading. The entry lists the digest of each `record` among its outputs, and `TRUST.CHAIN.RESLINK` links a result by that. Replay reads events of up to 4 MiB, and no longer one is made: the command then fails and journals nothing. 500 readings with the longest run, stages and values take 1.2 MB.
+- **Errors:** `report.series_invalid { failures: Vec<(usize, EntryError)> }`, with `report.stage_not_in_run`, `report.stage_repeated` and `report.bad_params` (no `=`, or the stage is not an ID) besides the errors of a single reading; `report.series_too_long`; `report.store_invalid` when the event would be too long to replay or the bus gives a wrong number of IDs; bus `policy` refusal for non-human principals. The text of the error names the first five failures and counts the rest.
 - **Determinism:** D0; output order is the input stage order.
 - **Performance budget:** a 500-element series in under 100 ms excluding journal I/O [unverified until measured].
 - **Crate:** `fid-report` (module `balloon::entry::series`).
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/entry_five_parts`: 30 calls with the event, the warnings or the failures each must give, from an independent Python reference; synthetic runs with stages, built on `fixtures/rpt/balloon/entry_run`; CC-BY-4.0.
+- `fixtures/rpt/balloon/entry_five_parts`: 30 calls with the event, the warnings or the failures each must give; an independent Python reference computes events and warnings, and the failures are stated by hand; synthetic runs with stages, built on `fixtures/rpt/balloon/entry_run`; CC-BY-4.0.
 
 ## Build prompt
 

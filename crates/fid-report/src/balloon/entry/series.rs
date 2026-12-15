@@ -241,6 +241,7 @@ fn stage_and_value(typed: &str) -> Result<(StageId, &str), EntryError> {
 
 /// Puts the readings and their results into the stores, all or none, and returns the readings.
 /// `journal_entry` is the hash of the entry that has the event of `entered`. A dry run is refused.
+/// The IDs of `entered` differ from each other: only [`enter_series`] makes one, and it checks that.
 pub fn commit_series<'s>(
     readings: &'s mut ReadingStore,
     results: &mut ResultStore,

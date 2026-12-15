@@ -170,8 +170,8 @@ fn ac1_five_parts_give_five_results_in_one_event() {
     assert_eq!(got, want.map(|(stage, value)| (stage, value, direct)));
 }
 
-/// REQ-005: 500 readings are taken, 501 are not. Two tests follow from the longest: the event is far
-/// below what a replay reads, and it replays.
+/// REQ-005: 500 readings are taken, 501 are not. With the run, the stages and the values as long as they
+/// may be, the event replays. An event that a replay would not read is not made at all.
 #[test]
 fn ac3_at_most_500_readings() {
     let mut p = project();
@@ -189,8 +189,14 @@ fn ac3_at_most_500_readings() {
     assert_eq!(p.state(), before);
 
     set(&mut step, "values", CValue::Arr((0..MAX_SERIES).map(value).collect()));
-    assert_eq!(p.series_with(Principal::Human, &step, ids(MAX_SERIES)).unwrap().1.len(), MAX_SERIES);
-    assert!(p.journal[0].event.len() < MAX_EVENT_BYTES / 2, "{}", p.journal[0].event.len());
+    let (entered, stored) = p.series_with(Principal::Human, &step, ids(MAX_SERIES)).unwrap();
+    assert_eq!(stored.len(), MAX_SERIES);
+    let mut event = entered.event().unwrap().unwrap();
+    let once = event.readings.clone();
+    while event.canonical_bytes().is_ok_and(|bytes| bytes.len() <= MAX_EVENT_BYTES) {
+        event.readings.extend(once.iter().cloned());
+    }
+    assert_eq!(event.canonical_bytes(), Err(EntryError::Event("longer than a replay reads")));
     let out = replay(&p.journal, p.env());
     assert_eq!((out.outcome, out.readings), (ReplayOutcome::Identical, p.readings));
 }

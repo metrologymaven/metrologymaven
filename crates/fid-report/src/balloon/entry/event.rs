@@ -2,6 +2,7 @@
 
 use super::error::EntryError;
 use super::model::{members, string, text, ManualReading, ReadingId, VoidInfo};
+use super::replay::MAX_EVENT_BYTES;
 use super::{ENTER_READING, ENTER_SERIES_READING, VOID_READING};
 use crate::doc::model::obj;
 use fid_canon::CValue;
@@ -40,9 +41,14 @@ impl SeriesEvent {
         obj([("kind", text(ENTER_SERIES_READING)), ("readings", readings)])
     }
 
-    /// Canonical bytes.
+    /// Canonical bytes. An event that [`super::replay`] would not read is refused, so that none gets
+    /// into a journal.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, EntryError> {
-        bytes(&self.to_value())
+        let bytes = bytes(&self.to_value())?;
+        if bytes.len() > MAX_EVENT_BYTES {
+            return Err(EntryError::Event("longer than a replay reads"));
+        }
+        Ok(bytes)
     }
 }
 
