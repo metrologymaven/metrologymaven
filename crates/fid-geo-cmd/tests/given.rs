@@ -87,6 +87,14 @@ fn ac1_ac2_both_forms_give_the_nearest_numbers() {
          \"points\":[[0.0021,0,-0.0005],[0,0.0254,0.0042]]}"
     );
 
+    // There is one zero: -0 is 0 to whoever reads the points.
+    assert_eq!(bits(parse_coordinates("-0 0 -0.0", LengthUnit::Mm).unwrap()), [0; 3]);
+    let mut minus = value.clone();
+    if let CValue::Obj(o) = &mut minus {
+        o.insert("points".to_string(), rows(&[[-0.0; 3]]));
+    }
+    assert_eq!(bits(points_of(&minus).unwrap()), [0; 3]);
+
     let inch = parse_coordinates("1 10 1e-1", LengthUnit::In).unwrap();
     assert_eq!(inch, [[0.0254, 0.254, 0.00254]]);
 }
