@@ -168,13 +168,16 @@ impl Ran {
 
 /// Runs `fid <argv>` over `cli-gate.json`, which has one command of every class.
 fn fid(fake: Fake, variable: Option<&str>, argv: &str) -> Ran {
+    fid_over(&tree("cli-gate.json"), fake, variable, argv)
+}
+
+fn fid_over(tree: &CliTree, fake: Fake, variable: Option<&str>, argv: &str) -> Ran {
     let argv: Vec<String> = argv.split(' ').map(str::to_string).collect();
     let log = Log::default();
     let connector = Box::new(FakeConnector { fake, asked: false, log: Rc::clone(&log) });
     let mut parser = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
-    let tree = tree("cli-gate.json");
     let timeout = Duration::from_secs(5);
-    let d = Dispatch { tree: &tree, version: "0.0.1", args: &mut parser, gate: &PreSend, timeout };
+    let d = Dispatch { tree, version: "0.0.1", args: &mut parser, gate: &PreSend, timeout };
     let (mut out, mut err) = (vec![], vec![]);
     let keys = CountingKeySource::new(0x0190_0000_0000);
     let exit = run(d, &argv, variable, connector, ManualClock::new(), keys, &mut (), &mut out, &mut err);
@@ -225,9 +228,12 @@ fn select_ac2_ac3_nothing_is_opened_without_one_target() {
     let run = fid(free(), None, "demo run-r0 --json");
     assert_eq!((run.exit, run.envelope().outcome), (ExitCode::Success, Outcome::Computed));
     assert_eq!(run.log, ["no project", "send demo.run_r0@1", "close"]);
-    // A project that is named is used, also by a command that needs none.
-    let run = fid(free(), Some("root:p/a.fid"), "demo run-r0 --json");
+    // A project named by the flag is used, also by a command that needs none; the variable is for
+    // the commands that need one.
+    let run = fid(free(), None, "demo run-r0 --project root:p/a.fid --json");
     assert_eq!(run.log[0], r#"open Handle("root:p/a.fid") Read"#);
+    let run = fid(free(), Some("root:p/a.fid"), "demo run-r0 --json");
+    assert_eq!((run.exit, run.log[0].as_str()), (ExitCode::Success, "no project"));
 
     let run = fid(Fake::default(), None, "demo run-w2 --app --json");
     assert_eq!((run.exit, run.log.len()), (ExitCode::Failed, 0));
@@ -346,6 +352,19 @@ fn headless_ac6_a_person_confirms_before_the_project_is_opened() {
     assert!(!run.log.iter().any(|l| l.starts_with("send")), "{:?}", run.log);
 }
 
+/// HEADLESS REQ-009, REQ-010: a confirmation needs a project open for writing, which records it.
+#[test]
+fn headless_ac7_a_confirmation_needs_a_project_to_record_it() {
+    let fake = || Fake { free: vec!["demo.run_r0@1"], confirms: true, upgraded: true, ..Fake::default() };
+    let run = fid(fake(), None, r"demo run-r0 --project C:\data\min.fid --confirm-human --json");
+    assert_eq!(run.exit, ExitCode::Success, "{}", run.out);
+    assert_eq!(run.log[..2], ["confirm", r#"open RawPath("C:\\data\\min.fid") Write"#]);
+    // Nobody is asked when there is nowhere to record the answer.
+    let run = fid(fake(), Some("root:p/a.fid"), "demo run-r0 --confirm-human --json");
+    assert_eq!((run.exit, run.log.len()), (ExitCode::Usage, 0));
+    assert_eq!(run.refusal().2.as_deref(), Some("confirmation_needs_project"));
+}
+
 /// The flag changes what is checked, so it may not hide in a value.
 #[test]
 fn confirm_human_as_a_value_is_refused() {
@@ -364,4 +383,37 @@ fn a_human_only_command_is_absent_before_the_confirmation() {
     let run = fid(fake, None, "demo run-a0 --project root:p/a.fid --confirm-human --json");
     assert_eq!((run.exit, run.log.len()), (ExitCode::Usage, 0));
     assert!(run.refusal().1.contains("unknown"), "{}", run.out);
+}
+
+/// The same for a newer major that only a person may see: the answers are those of the major that
+/// is visible without the flag, whatever is typed.
+#[test]
+fn a_human_only_major_is_absent_before_the_confirmation() {
+    let mut tree = tree("cli-gate.json");
+    let commands = tree.domains.get_mut("demo").unwrap();
+    let file = commands.iter().find(|c| c.command_id == "demo.read_file").unwrap().majors[0].params.clone();
+    let command = commands.iter_mut().find(|c| c.command_id == "demo.run_w2").unwrap();
+    let mut second = command.majors[0].clone();
+    second.major = 2;
+    second.command_id = CommandId::parse("demo.run_w2@2").unwrap();
+    second.root_config = true;
+    second.params = file;
+    second.params.iter_mut().for_each(|p| p.required = true);
+    command.majors.push(second);
+
+    let fake = || Fake { confirms: true, upgraded: true, ..Fake::default() };
+    let run = fid_over(&tree, fake(), None, "demo run-w2 --project root:p/a.fid --confirm-human --json");
+    assert_eq!(run.exit, ExitCode::Success, "{}", run.out);
+    assert_eq!(run.log[2], "send demo.run_w2@1");
+    for argv in ["--label x", "--major 2", "--fil x"] {
+        let argv = format!("demo run-w2 {argv} --project root:p/a.fid");
+        let without = fid_over(&tree, fake(), None, &format!("{argv} --json"));
+        let with = fid_over(&tree, fake(), None, &format!("{argv} --confirm-human --json"));
+        assert_eq!((with.exit, with.log.len()), (ExitCode::Usage, 0), "{argv}");
+        assert_eq!(with.out, without.out, "{argv}");
+    }
+    // Help is not the answer to a command, so it reads the same too.
+    let without = fid_over(&tree, fake(), None, "--help --json");
+    let with = fid_over(&tree, fake(), None, "--help --json --confirm-human");
+    assert_eq!((with.exit, with.log.len(), with.out), (ExitCode::Success, 0, without.out));
 }
