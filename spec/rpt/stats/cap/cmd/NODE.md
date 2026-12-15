@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-stats-cmd]
+built_pr: 832
 satisfies: [REQ-RPT.STATS.CAP-001, REQ-RPT.STATS.CAP-002, REQ-RPT.STATS.CAP-003, REQ-RPT.STATS.CAP-005]
 covers: [GOM.TRD.03]
 depends_on: [RPT.STATS.CAP.INDEX, RPT.STATS.CAP.SIGMA, RPT.STATS.DESC, RPT.STATS.SPC.SUB, RPT.STATS.DSET.MAT, GDT.CHAR]
