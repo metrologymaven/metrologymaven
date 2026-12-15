@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid project list-templates]
 mcp: [project_list_templates]
 journal: [project.list_templates@1]
-updated: 2026-11-17
+built_in: [fid-project, fid-project-cmd]
+updated: 2026-12-14
 ---
 
 # CORE.PRJ.TPL.PKG: Template package format, digest, integrity and listing

@@ -42,6 +42,7 @@ pub mod meta;
 pub mod query;
 pub mod stage;
 pub mod stage_switch;
+pub mod template_pkg;
 pub mod tree;
 pub mod tree_cmds;
 
