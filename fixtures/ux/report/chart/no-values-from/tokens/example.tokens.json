@@ -1,0 +1,12 @@
+{
+  "ink": {"$type": "color", "$value": "#262626"},
+  "font": {"$type": "typography", "$value": {"fontFamily":"IBM Plex Sans","fontWeight":400,"fontSize":"14px","lineHeight":1.43}},
+  "line": {"$type": "strokeStyle", "$value": {"ink":"{ink}","width":"1pt","dash":"solid"}},
+  "label": {"$type": "typography", "$value": {"ink":"{ink}","size":"9pt","face":"{font}"}},
+  "point": {"$type": "chartMarker", "$value": {"ink":"{ink}","size":"4pt","shape":"circle"}},
+  "outside": {"$type": "chartMarker", "$value": {"ink":"{ink}","size":"5pt","shape":"square"}},
+  "control": {"$type": "strokeStyle", "$value": {"ink":"{ink}","width":"1pt","dash":"dashed","label":"Control"}},
+  "spec": {"$type": "strokeStyle", "$value": {"ink":"{ink}","width":"1pt","dash":"dash-dot","label":"Specification"}},
+  "nominal": {"$type": "strokeStyle", "$value": {"ink":"{ink}","width":"1pt","dash":"dotted","label":"Nominal"}},
+  "legend": {"$type": "chartLegend", "$value": {"palette_id":"palette.id","palette_version":"palette.version","unit":"rpt.unit","bin_edges":"rpt.bin_edges","under_swatch":"palette.under","over_swatch":"palette.over"}}
+}

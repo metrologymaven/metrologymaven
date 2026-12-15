@@ -1,0 +1,11 @@
+{
+  "artefact": "report/style.json",
+  "author": "OpenAI Codex, agent author of UX.REPORT.STYLE",
+  "date": "2026-12-14",
+  "references": [
+    "UX.REPORT.STYLE and UX.REPORT in this repository",
+    "Typography and semantic colour tokens in design/tokens",
+    "Outcome glyphs and localisation keys in design/tokens/status.json"
+  ],
+  "statement_version": "originality-statement@1"
+}

@@ -1,0 +1,50 @@
+{
+  "format": "report-style@1",
+  "roles": {
+    "title": { "font": "{type.body.light}", "size": "{print.size.body}", "colour": "{sem.ink}" },
+    "heading": { "font": "{type.body.light}", "size": "{print.size.body}", "colour": "{sem.ink}" },
+    "body": { "font": "{type.body.light}", "size": "{print.size.body}", "colour": "{sem.ink}" },
+    "table.header": { "font": "{type.body.light}", "size": "{print.size.body}", "colour": "{sem.ink}" },
+    "table.body": { "font": "{type.body.light}", "size": "{print.size.table-body}", "colour": "{sem.ink}" },
+    "footnote": { "font": "{type.body.light}", "size": "{print.size.body}", "colour": "{sem.ink}" },
+    "balloon.number": { "font": "{type.body.light}", "size": "{print.size.body}", "colour": "{sem.ink}" },
+    "characteristic.id": { "font": "{type.body.light}", "size": "{print.size.body}", "colour": "{sem.ink}" }
+  },
+  "table": {
+    "rule": "{print.rule.standard}",
+    "header_rule": "{print.rule.standard}",
+    "rule_colour": "{sem.ink}",
+    "header_fill": "{sem.shade}",
+    "zebra": "{sem.paper}"
+  },
+  "outcomes": {
+    "CONFORMS": {
+      "glyph": "{print.glyph.conforms}",
+      "text": "{print.text.conforms}",
+      "pattern": "{print.pattern.conforms}",
+      "fill": "#000000",
+      "ink": "{sem.paper}"
+    },
+    "NONCONFORMS": {
+      "glyph": "{print.glyph.nonconforms}",
+      "text": "{print.text.nonconforms}",
+      "pattern": "{print.pattern.nonconforms}",
+      "fill": "{sem.status.nonconforms}",
+      "ink": "{sem.paper}"
+    },
+    "INDETERMINATE": {
+      "glyph": "{print.glyph.indeterminate}",
+      "text": "{print.text.indeterminate}",
+      "pattern": "{print.pattern.indeterminate}",
+      "fill": "{sem.status.indeterminate}",
+      "ink": "{sem.paper}"
+    },
+    "NOT_DECIDABLE": {
+      "glyph": "{print.glyph.not-decidable}",
+      "text": "{print.text.not-decidable}",
+      "pattern": "{print.pattern.not-decidable}",
+      "fill": "{sem.status.not-decidable}",
+      "ink": "{sem.paper}"
+    }
+  }
+}

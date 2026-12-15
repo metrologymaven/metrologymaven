@@ -1,0 +1,19 @@
+{
+  "format": "chart-style@1",
+  "kind": "cmap-snapshot",
+  "values_from": "rpt",
+  "elements": {
+    "axis": "{chart.stroke.axis}",
+    "tick": "{chart.stroke.tick}",
+    "label": "{chart.label}",
+    "grid": "{chart.stroke.grid}",
+    "data_line": "{chart.stroke.outline}",
+    "point_marker": "{chart.marker.sample}",
+    "out_of_limit_marker": "{chart.marker.outside}",
+    "control_limit": "{chart.stroke.control}",
+    "specification_limit": "{chart.stroke.specification}",
+    "nominal": "{chart.stroke.nominal}",
+    "legend": "{chart.legend}"
+  },
+  "palette": "pal.step.cvd@1"
+}
