@@ -4,11 +4,11 @@
 mod common;
 
 use common::*;
-use fid_bus_api::{ErrorCode, PortKind};
+use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::ProjectRef;
 use fid_store::{OpenMode, Store};
-use fid_surface::Outcome;
+use fid_surface::{ErrorCode, Outcome};
 use std::path::{Path, PathBuf};
 
 const VERIFY: &str = "journal.verify_chain@1";
@@ -102,7 +102,7 @@ fn ac15_the_chain_verifies_and_its_entries_are_listed() {
         assert_eq!(refused.error.unwrap().code, ErrorCode::NotFound);
         // Only a head that the caller trusts could anchor a later start, and no parameter names one.
         let refused = send(&mut t, VERIFY, obj(&[("from_seq", s("2"))]));
-        assert_eq!(refused.error.unwrap().code, ErrorCode::Validation);
+        assert_eq!(refused.error.unwrap().code, ErrorCode::ValidationError);
     }
     assert_eq!(journal_headers(&dir), before);
 }
