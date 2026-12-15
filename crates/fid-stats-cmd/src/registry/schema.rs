@@ -32,7 +32,7 @@ pub(super) fn record<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
     closed(fields, &[])
 }
 
-fn kind(name: &str) -> CValue {
+pub(super) fn kind(name: &str) -> CValue {
     obj([("type", text(name))])
 }
 
@@ -40,7 +40,7 @@ pub(super) fn choice(names: &[&str]) -> CValue {
     obj([("type", text("string")), ("enum", strings(names))])
 }
 
-fn pattern(p: &str) -> CValue {
+pub(super) fn pattern(p: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(p))])
 }
 
@@ -75,7 +75,7 @@ fn count() -> CValue {
     obj([("type", text("integer")), ("minimum", CValue::Num(0.0))])
 }
 
-fn array(items: CValue) -> CValue {
+pub(super) fn array(items: CValue) -> CValue {
     obj([("type", text("array")), ("items", items)])
 }
 
@@ -87,7 +87,7 @@ fn nullable(schema: CValue) -> CValue {
     either(schema, kind("null"))
 }
 
-fn selection() -> CValue {
+pub(super) fn selection() -> CValue {
     obj([
         ("type", text("array")),
         ("minItems", CValue::Num(1.0)),
@@ -119,7 +119,7 @@ pub(super) fn definition() -> CValue {
     )
 }
 
-fn order() -> CValue {
+pub(super) fn order() -> CValue {
     choice(&["stage", "run-time", "part-sequence"])
 }
 
@@ -128,7 +128,7 @@ pub(super) fn dataset_arg() -> CValue {
     obj([("type", strings(&["string", "object"])), ("anyOf", CValue::Arr(vec![id(), definition()]))])
 }
 
-pub(super) fn dataset_ref() -> CValue {
+pub(super) fn definition_ref() -> CValue {
     record([("id", id()), ("def_digest", digest())])
 }
 
@@ -268,7 +268,13 @@ pub(super) fn summaries() -> CValue {
     measured([("summaries", array(analysis_row(fields)))])
 }
 
-pub(super) fn capability_params() -> CValue {
+pub(super) fn subgroup() -> CValue {
+    pattern("^(individuals|(fixed|piece):[1-9][0-9]*)$")
+}
+
+/// A saved capability tile pins all three parameters. On the command
+/// surface they are optional, with the same estimator choices and limits.
+pub(super) fn capability_fields() -> [(&'static str, CValue); 3] {
     let min_n = obj([
         ("type", text("integer")),
         ("minimum", CValue::Num(2.0)),
@@ -276,15 +282,11 @@ pub(super) fn capability_params() -> CValue {
         ("default", CValue::Num(fid_stats::DEFAULT_MIN_N as f64)),
     ]);
     let estimator = choice(&["rbar_d2@1", "sbar_c4@1", "mrbar_d2@1", "pooled_sd@1"]);
-    closed(
-        [
-            ("dataset", id()),
-            ("subgroup", pattern("^(individuals|(fixed|piece):[1-9][0-9]*)$")),
-            ("estimator", estimator),
-            ("min_n", min_n),
-        ],
-        &["subgroup", "estimator", "min_n"],
-    )
+    [("subgroup", subgroup()), ("estimator", estimator), ("min_n", min_n)]
+}
+
+pub(super) fn capability_params() -> CValue {
+    closed([("dataset", id())].into_iter().chain(capability_fields()), &["subgroup", "estimator", "min_n"])
 }
 
 pub(super) fn indices() -> CValue {

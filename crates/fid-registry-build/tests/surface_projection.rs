@@ -48,6 +48,8 @@ fn workspace_manifest_projects() {
     assert_eq!(limits.cli_path, ["fid", "stats", fid_stats_cmd::CLI_COMPUTE_LIMITS]);
     assert_eq!(limits.mcp_name, fid_stats_cmd::MCP_COMPUTE_LIMITS);
     for (verb, class) in [
+        ("build_chart", "R1"),
+        ("build_control_chart", "R1"),
         ("compare_parts", "R1"),
         ("compare_reference", "R1"),
         ("compute_capability", "R1"),
@@ -56,8 +58,11 @@ fn workspace_manifest_projects() {
         ("compute_summary", "R1"),
         ("exclude_dataset", "W2"),
         ("freeze_limits", "W2"),
+        ("list_dashboard", "R0"),
         ("list_dataset", "R0"),
+        ("open_dashboard", "R1"),
         ("reinclude_dataset", "W2"),
+        ("save_dashboard", "W2"),
         ("save_dataset", "W2"),
         ("step_dataset", "R0"),
         ("unfreeze_limits", "W2"),

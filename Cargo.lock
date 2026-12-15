@@ -2726,7 +2726,10 @@ name = "fid-stats-cmd"
 version = "0.0.1"
 dependencies = [
  "fid-canon",
+ "fid-chart-series",
+ "fid-num",
  "fid-registry",
+ "fid-report",
  "fid-stats",
  "fid-types",
  "fid-uuid",
