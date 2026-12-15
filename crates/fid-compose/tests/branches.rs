@@ -86,7 +86,10 @@ fn ac11_a_branch_is_created_listed_and_kept() {
     assert_eq!(listed(&mut t), both);
 
     // The name is taken now, and a head must be an entry of this journal.
-    assert_eq!(refused(ask(&mut t, "journal.create_branch@1", &trial)), ErrorCode::ValidationError);
+    for name in ["trial", "Trial A", "agent/x/1"] {
+        let envelope = ask(&mut t, "journal.create_branch@1", &[("name", name), ("from", &head)]);
+        assert_eq!(refused(envelope), ErrorCode::ValidationError, "{name}");
+    }
     let nowhere = format!("sha256:{}", "7".repeat(64));
     let envelope = ask(&mut t, "journal.create_branch@1", &[("name", "lost"), ("from", &nowhere)]);
     assert_eq!(refused(envelope), ErrorCode::NotFound);
@@ -129,9 +132,10 @@ fn ac11_only_a_person_protects_a_branch() {
     assert!(listed(&mut script(&base, OpenMode::Read))[0].3);
 }
 
-/// A journal whose older entries do not verify is refused at open, for reading too.
+/// A journal whose older entries do not verify is not opened for writing. It opens for reading, so
+/// that the damage can be looked for, but has no branch table to show.
 #[test]
-fn ac11_a_damaged_journal_is_not_opened() {
+fn ac11_a_damaged_journal_is_for_reading_only() {
     let base = temp_dir("damaged");
     let dir = new_project(&base);
     let mut t = script(&base, OpenMode::Write);
@@ -144,9 +148,11 @@ fn ac11_a_damaged_journal_is_not_opened() {
     let at = bytes.windows(old.len()).position(|w| w == old).expect("the header of the first entry");
     bytes[at..at + new.len()].copy_from_slice(new);
     std::fs::write(&file, bytes).unwrap();
-    for mode in [OpenMode::Read, OpenMode::Write] {
-        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
-        assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), mode).is_err(), "{mode:?}");
-        assert_eq!(lock_record(&dir).trim(), "", "{mode:?}");
-    }
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).is_err());
+    assert_eq!(lock_record(&dir).trim(), "");
+
+    let mut reader = script(&base, OpenMode::Read);
+    assert_eq!(ask(&mut reader, "project.list_elements@1", &[]).outcome, Outcome::Computed);
+    assert_eq!(refused(ask(&mut reader, "journal.list_branches@1", &[])), ErrorCode::InternalError);
 }

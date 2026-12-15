@@ -92,12 +92,12 @@ fn ac2_a_major_with_no_handler_and_no_entry_fails() {
 struct NoHistory;
 
 impl fid_journal_cmd::BranchSource for NoHistory {
-    fn branches(&self) -> Result<Branches, String> {
-        Err("no project".to_string())
+    fn branches(&self) -> Result<Branches, fid_bus::error::BusError> {
+        Ok(Branches::default())
     }
 
-    fn is_head(&self, _: &fid_types::Digest) -> bool {
-        false
+    fn is_head(&self, _: &fid_types::Digest) -> Result<bool, fid_bus::error::BusError> {
+        Ok(false)
     }
 }
 

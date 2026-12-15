@@ -47,6 +47,7 @@ use fid_journal::diff::{BranchDiff, CancelFlag, DiffError, DiffOptions};
 use fid_journal::verify::ReadError;
 use fid_types::Digest;
 use fid_types::SideEffect;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
@@ -67,20 +68,21 @@ pub use undo::{register_undo, run_undo, undo_bus_error, UndoHandler, UndoOp, Und
 /// Contract: [`BranchSource::branches`] is `Branches::replay` over the branch events of every
 /// committed entry, in append order, each with its entry's origin (`EntryOrigin`: the entry's
 /// principal kind, command, class, branch and adding stage, as the entry records them), and
-/// the heads from the head cache. It covers every committed entry whatever later head moves
+/// each branch's head is its last entry. It covers every committed entry whatever later head moves
 /// or undo did: a branch, once created or protected, stays.
 ///
 /// Every replayed event must be one of its entry's committed events: the bus wiring must check
 /// the payload's events against the verified header's `events_commit` (`CORE.JRN.ENTRY`)
 /// before folding them, and must refuse (`internal/invariant_violated`) an entry whose payload
-/// does not reproduce it. `fid_journal::replay_branches_store` does all of this. An entry whose payload was removed contributes no events, so after
-/// payload removal the table keeps only what the wiring can prove (`CORE.JRN.BR.DIFF` AC-3 is
-/// met for the diff's own reads, not yet for this table; follow-up with the bus wiring).
+/// does not reproduce it. `fid_journal::replay_branches_store` does all of this. An entry whose payload was
+/// removed contributes no events, so after payload removal the table keeps only what can be proved
+/// (`CORE.JRN.BR.DIFF` AC-3 is met for the diff's own reads, not for this table).
 pub trait BranchSource: Send + Sync {
     /// The current branch table.
-    fn branches(&self) -> Result<Branches, String>;
-    /// Whether `head` is an entry hash of this project.
-    fn is_head(&self, head: &Digest) -> bool;
+    fn branches(&self) -> Result<Branches, BusError>;
+    /// Whether `head` is an entry hash of this project. A journal that cannot be read is an error,
+    /// not an unknown head.
+    fn is_head(&self, head: &Digest) -> Result<bool, BusError>;
 }
 
 /// The bus error of a planner refusal: same code, same reason (catalogue v3).
@@ -161,13 +163,20 @@ pub fn run(
 ) -> Result<(Vec<Event>, CValue), BusError> {
     let kind = ctx.principal().kind();
     let actor = Actor::of(kind);
-    let mut b = source.branches().map_err(|e| invariant(&format!("branch table: {e}")))?;
-    let is_head = |d: &Digest| source.is_head(d);
+    let mut b = source.branches()?;
+    let unread = RefCell::new(None);
+    let is_head = |d: &Digest| {
+        source.is_head(d).unwrap_or_else(|e| {
+            *unread.borrow_mut() = Some(e);
+            false
+        })
+    };
     let (event, name) = match op {
         Op::List => return Ok((Vec::new(), b.to_value())),
         Op::Create => {
             let name = text(params, "name")?;
-            (Some(plan_create(&b, actor, name, text(params, "from")?, &is_head).map_err(|e| to_bus_error(&e))?), name)
+            let planned = plan_create(&b, actor, name, text(params, "from")?, &is_head);
+            (Some(planned.map_err(|e| unread.take().unwrap_or_else(|| to_bus_error(&e)))?), name)
         }
         Op::Protect => {
             let name = text(params, "branch")?;
@@ -307,7 +316,7 @@ pub fn run_diff(
 ) -> Result<CValue, BusError> {
     let source = text(params, "source")?;
     let target = text(params, "target")?;
-    let table = branches.branches().map_err(|e| invariant(&format!("branch table: {e}")))?;
+    let table = branches.branches()?;
     let token = ctx.cancel().clone();
     let cancel: CancelFlag = Arc::new(move || token.is_cancelled());
     // Agents (MCP) get lower bounds; the kind is the principal the bus derived for the call.

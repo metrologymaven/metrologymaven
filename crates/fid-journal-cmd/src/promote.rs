@@ -117,7 +117,7 @@ pub fn run_promote(
 ) -> Result<(Vec<Event>, CValue), BusError> {
     let kind = ctx.principal().kind();
     let p = parse_params(op, params)?;
-    let table = branches.branches().map_err(|e| invariant(&format!("branch table: {e}")))?;
+    let table = branches.branches()?;
     let token = ctx.cancel().clone();
     let cancel_flag: CancelFlag = Arc::new(move || token.is_cancelled());
     let cancel = {

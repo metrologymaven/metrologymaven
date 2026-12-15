@@ -124,11 +124,11 @@ fn journal() -> Arc<Journal> {
 }
 
 impl BranchSource for Journal {
-    fn branches(&self) -> Result<Branches, String> {
+    fn branches(&self) -> Result<Branches, BusError> {
         Ok(self.table.lock().unwrap().clone())
     }
-    fn is_head(&self, head: &Digest) -> bool {
-        self.rows.iter().any(|r| r.hash == head.as_str())
+    fn is_head(&self, head: &Digest) -> Result<bool, BusError> {
+        Ok(self.rows.iter().any(|r| r.hash == head.as_str()))
     }
 }
 

@@ -309,7 +309,7 @@ impl Composition {
         Ok(set)
     }
 
-    /// `branches` is the branch table of the project; a bus without a project has none.
+    /// `branches` is the branch table of the project; a bus that commits nothing needs none.
     fn bus(
         &self,
         handlers: HandlerSet,
@@ -359,12 +359,18 @@ impl Composition {
         let (containers, identified) = fold_containers(&scan, WORKING_BRANCH)?;
         let namespace = namespace_of(&scan, identified)?;
         let root = scan.location().root().to_path_buf();
-        let table = replay_branches_store(&scan, RECORD_STREAM).map_err(|e| journal_error(&e))?;
+        let history = Arc::new(History { store: scan, seen: Mutex::new(None) });
+        // A project open for reading commits nothing, so nothing is routed by the table. A journal
+        // that does not verify still opens that way, or nobody could look for the damage.
+        let table = match &project.inner {
+            Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
+            Inner::ReadOnly { .. } => None,
+        };
         let parts = ProjectParts {
             namespace,
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
-            branches: Arc::new(History(scan)),
+            branches: history,
         };
         let handlers = self.project_handlers(&parts)?;
         let tree = Tree::new(namespace, Arc::new(ElementTypeRegistry::new()))
@@ -394,7 +400,6 @@ impl Composition {
             journal: Arc::clone(&record),
             branch: WORKING_BRANCH.to_string(),
         });
-        let table = Some(Arc::new(BranchHook::new(table)));
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(ContainerHook(Arc::clone(&state))));
         let parts: Arc<dyn CallParts> = state;
@@ -638,22 +643,35 @@ fn fold_containers(store: &Store, branch: &str) -> Result<(Containers, bool), Bu
     Ok((out, identified))
 }
 
-/// The committed history of an open project, for the branch commands. Each call reads the journal
-/// anew, also what another process has written since this one opened the project for reading.
-struct History(Arc<Store>);
+/// The committed history of an open project, for the branch commands. The journal only grows and
+/// its entries are chained, so the hash of the newest one stands for all of it: the table is
+/// replayed, with every check, when that has changed, also by what another process has written.
+struct History {
+    store: Arc<Store>,
+    /// The newest entry that was there before the replay, and the table.
+    seen: Mutex<Option<(Option<String>, Branches)>>,
+}
 
 impl BranchSource for History {
-    fn branches(&self) -> Result<Branches, String> {
-        replay_branches_store(&self.0, RECORD_STREAM).map_err(|e| e.to_string())
+    fn branches(&self) -> Result<Branches, BusError> {
+        let mut seen = self.seen.lock().map_err(|_| poisoned())?;
+        let newest = last_row(&self.store, None)?.map(|(_, hash)| hash);
+        if let Some((at, table)) = seen.as_ref() {
+            if *at == newest {
+                return Ok(table.clone());
+            }
+        }
+        let table = replay_branches_store(&self.store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
+        *seen = Some((newest, table.clone()));
+        Ok(table)
     }
 
-    /// A journal that cannot be read knows no head, so nothing is built on it.
-    fn is_head(&self, head: &fid_types::Digest) -> bool {
-        let found = self.0.read(|conn| {
+    fn is_head(&self, head: &fid_types::Digest) -> Result<bool, BusError> {
+        let found = self.store.read(|conn| {
             let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND hash = ?2")?;
             st.exists([RECORD_STREAM, head.to_string().as_str()])
         });
-        found.unwrap_or(false)
+        found.map_err(storage)
     }
 }
 
@@ -871,12 +889,12 @@ impl RecordJournal for NoProjectJournal {
 
 /// Stands for a project's history where handlers are only counted ([`Composition::wired`]).
 impl BranchSource for NoProjectJournal {
-    fn branches(&self) -> Result<Branches, String> {
-        Err(NO_PROJECT_OPEN.to_string())
+    fn branches(&self) -> Result<Branches, BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
     }
 
-    fn is_head(&self, _head: &fid_types::Digest) -> bool {
-        false
+    fn is_head(&self, _head: &fid_types::Digest) -> Result<bool, BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
     }
 }
 
