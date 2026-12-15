@@ -1,0 +1,9 @@
+fid-verify 0.0.0-test, report 1.0.0
+FAIL (exit code 1)
+package     format 1.0.0, tier points, 3 files, intact
+signatures  0 of 1 valid and trusted
+  REVOKED: key "Test key", signatures/all.dsse.json
+chain       skipped
+replay      skipped
+limitations
+  - signing time is signer-asserted

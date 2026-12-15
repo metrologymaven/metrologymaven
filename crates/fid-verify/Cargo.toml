@@ -1,0 +1,31 @@
+[package]
+name = "fid-verify"
+description = "Metrology Maven standalone offline verifier of Result Packages: verification report, verdict and exit codes (TRUST.VERIFY.REPORT)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Layer model, beside the checks it composes. Only workspace crates, and none of the GUI, GPU,
+# device or project-store ones (REQ-TRUST.VERIFY-009):
+# - fid-pkg: the package inventory;
+# - fid-sign-core, fid-chain, fid-vreplay (with fid-rep): the results of the three checks;
+# - fid-canon, fid-trust-canon: canonical JSON, and the value type of fid-chain's report;
+# - fid-registry: the schema derive; fid-types: digests.
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+fid-chain = { path = "../fid-chain" }
+fid-pkg = { path = "../fid-pkg" }
+fid-registry = { path = "../fid-registry" }
+fid-rep = { path = "../fid-rep" }
+fid-sign-core = { path = "../fid-sign-core" }
+fid-trust-canon = { path = "../fid-trust-canon" }
+fid-types = { path = "../fid-types" }
+fid-vreplay = { path = "../fid-vreplay" }
+
+[dev-dependencies]
+fid-testkit = { path = "../fid-testkit" }
+
+[lints]
+workspace = true
