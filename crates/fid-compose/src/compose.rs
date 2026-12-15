@@ -860,9 +860,9 @@ impl Held {
         self.containers.get(id).map(|(_, _, body)| body).or_else(|| self.tree.tree().entity(id).map(|(_, body)| body))
     }
 
-    /// Every entity with its body ([`Tree::entities`]).
-    fn entities(&self) -> impl Iterator<Item = (Uuid, &CValue)> {
-        self.containers.iter().map(|(id, (_, _, body))| (*id, body)).chain(self.tree.tree().entities())
+    /// Every container with its body.
+    fn contained(&self) -> impl Iterator<Item = (Uuid, &CValue)> {
+        self.containers.iter().map(|(id, (_, _, body))| (*id, body))
     }
 
     /// The outputs of a commit that leads from `before` to this: the digest of every entity with
@@ -870,14 +870,21 @@ impl Held {
     /// In ascending order of ID, which is the order of their texts.
     fn changed_from(&self, before: &Held) -> Result<Vec<OutputDigest>, BusError> {
         let mut out = BTreeMap::new();
-        for (id, body) in self.entities() {
+        // A commit that leaves the tree or the containers alone shares them with the state before.
+        let containers = (!Arc::ptr_eq(&self.containers, &before.containers)).then_some([self, before]);
+        let tree = (!Arc::ptr_eq(&self.tree, &before.tree)).then_some([self, before]);
+        let of = |i: usize| {
+            let containers = containers.iter().flat_map(move |h| h[i].contained());
+            containers.chain(tree.iter().flat_map(move |h| h[i].tree.tree().entities()))
+        };
+        for (id, body) in of(0) {
             if before.body(&id) != Some(body) {
                 let bytes = to_canonical_bytes(body)
                     .map_err(|e| invariant(&format!("the body of {id} is not canonical: {e}")))?;
                 out.insert(id, OutputDigest { entity: Some(id.to_string()), digest: digest_bytes(&bytes) });
             }
         }
-        for (id, _) in before.entities() {
+        for (id, _) in of(1) {
             if self.body(&id).is_none() {
                 out.insert(id, OutputDigest::deleted(id.to_string()));
             }
@@ -1185,7 +1192,6 @@ impl RecordJournal for NoProjectJournal {
     }
 }
 
-/// Stands for a project's history where handlers are only counted ([`Composition::wired`]).
 impl UndoSource for NoProjectJournal {
     fn tree(&self) -> Result<UndoTree, UndoError> {
         Err(UndoError::Storage(NO_PROJECT_OPEN.to_string()))
@@ -1212,6 +1218,7 @@ impl DiffSource for NoProjectJournal {
     }
 }
 
+/// Stands for a project's history where handlers are only counted ([`Composition::wired`]).
 impl BranchSource for NoProjectJournal {
     fn branches(&self) -> Result<Branches, BusError> {
         Err(invariant(NO_PROJECT_OPEN))
