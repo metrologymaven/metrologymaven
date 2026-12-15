@@ -25,7 +25,7 @@
 mod defs;
 
 #[cfg(feature = "store")]
-pub use defs::{command_defs, undo_store};
+pub use defs::{command_defs, head_path, undo_store, undo_store_upto};
 
 use crate::branch::NAME_PATTERN;
 use crate::entry::{parse_digest, EntryHeader, HeadMove, HeaderBody, GENESIS_PREV};
@@ -134,7 +134,7 @@ impl UndoError {
             | UndoError::InputLimit(m)
             | UndoError::Storage(m)
             | UndoError::Tampered(m) => m.clone(),
-            UndoError::UnknownBranch(b) => format!("unknown branch {:?}", truncate(b)),
+            UndoError::UnknownBranch(b) => format!("no command was committed on a branch {:?}", truncate(b)),
             UndoError::UnknownState(d) => format!("unknown state {d}"),
             UndoError::Corrupt(f) => f.to_string(),
         }
@@ -368,11 +368,20 @@ impl UndoTree {
 
         match &entry.kind {
             UndoEntryKind::SessionHeader | UndoEntryKind::PrincipalUpgrade => {
-                let head = match (self.heads.get(&entry.branch), entry.logical_parent) {
-                    (Some(head), _) => Some(*head),
-                    (None, Some(parent)) => self.resolve_state(parent),
-                    (None, None) => None,
+                let head = self.head(&entry.branch);
+                let parent = match entry.logical_parent {
+                    None => None,
+                    Some(p) => self.resolve_entry(p).ok_or_else(|| {
+                        UndoError::Tampered(format!("entry {} logical_parent {p} names no prior entry", entry.hash))
+                    })?,
                 };
+                if entry.logical_parent.is_some() && head.is_some() && parent != head {
+                    return Err(UndoError::Tampered(format!(
+                        "entry {} logical_parent is not at the head of branch {}",
+                        entry.hash, entry.branch
+                    )));
+                }
+                let head = head.or(parent);
                 self.stands_for.insert(entry.hash, head);
                 Ok(())
             }
@@ -491,10 +500,7 @@ impl UndoTree {
                 return Err(UndoError::NotUndoable { entry: cur, command: node.command.clone() });
             }
             let Some(parent) = node.parent else {
-                return Err(UndoError::NothingToUndo(format!(
-                    "state {cur} on branch {:?} has no logical parent to undo to",
-                    truncate(branch)
-                )));
+                return Err(UndoError::NothingToUndo(format!("nothing to undo: {cur} is the first state")));
             };
             cur = parent;
         }
@@ -626,7 +632,8 @@ fn check_steps(steps: u32) -> Result<(), UndoError> {
 
 /// Walks and verifies stored journal rows (in `seq` order from sequence 1) of `stream` and builds
 /// their [`UndoTree`], checking every entry hash and chain link via [`check_linked`].
-pub fn undo_rows<R, F>(stream: &str, rows: R, is_undoable: F) -> Result<UndoTree, UndoError>
+/// More than `max` rows are refused.
+pub fn undo_rows<R, F>(stream: &str, rows: R, max: u64, is_undoable: F) -> Result<UndoTree, UndoError>
 where
     R: IntoIterator<Item = Result<StoredEntry, ReadError>>,
     F: Fn(&str, u32) -> bool,
@@ -636,8 +643,8 @@ where
     let mut seq: u64 = 1;
     for row in rows {
         let row = row?;
-        if seq > MAX_TREE_ENTRIES {
-            return Err(UndoError::InputLimit(format!("the journal has more than {MAX_TREE_ENTRIES} entries")));
+        if seq > max {
+            return Err(UndoError::InputLimit(format!("the journal has more than {max} entries")));
         }
         let (o, hash) = check_linked(&row, seq, stream, &prev).map_err(UndoError::Corrupt)?;
         let branch = str_field(&o, "branch")?.to_string();

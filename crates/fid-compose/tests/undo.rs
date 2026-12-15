@@ -159,12 +159,17 @@ fn ac16_a_refused_move_writes_nothing() {
         assert_eq!(envelope.outcome, Outcome::Failed, "{envelope:?}");
         envelope.error.unwrap()
     };
+    let entries = || journal_headers(&dir).len();
     // No state yet, then no state before the first.
-    assert_eq!(refused(&mut t, UNDO, obj(&[])).code, ErrorCode::NotFound);
+    let none = refused(&mut t, UNDO, obj(&[]));
+    assert_eq!((&none.code, entries()), (&ErrorCode::NotFound, 0), "{none:?}");
+    assert!(none.message.contains("no command was committed"), "{none:?}");
     let (_, head) = group(&mut t, "a");
-    assert_eq!(refused(&mut t, UNDO, obj(&[])).code, ErrorCode::PreconditionFailed);
+    let first = refused(&mut t, UNDO, obj(&[]));
+    assert_eq!((&first.code, entries()), (&ErrorCode::PreconditionFailed, 1), "{first:?}");
+    assert!(first.message.contains("nothing to undo"), "{first:?}");
     group(&mut t, "b");
-    assert_eq!(refused(&mut t, UNDO, steps(2.0)).code, ErrorCode::PreconditionFailed);
+    assert_eq!((refused(&mut t, UNDO, steps(2.0)).code, entries()), (ErrorCode::PreconditionFailed, 2));
     let params = obj(&[("name", s("trial/a")), ("from", s(&head))]);
     commit(&mut t, "journal.create_branch@1", params);
     let before = journal_headers(&dir).len();

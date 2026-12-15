@@ -46,7 +46,7 @@ use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
-use fid_journal::undo::{undo_store, UndoError, UndoTree, HEAD_MOVED};
+use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
 use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_journal::{
     parse_digest, replay_branches_store, AppendRequest, EntryDraft, EntryHash, EntryTime, HeaderBody, Journal,
@@ -604,7 +604,8 @@ fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
 }
 
 /// The payload digests of the commands that lead to the head of `branch`, in their order. Without
-/// a moved head they are all commands of the branch.
+/// a moved head they are all commands of the branch. Nothing is verified here: a damaged journal
+/// still opens for reading, so that `journal.verify_chain@1` can name the damage.
 fn head_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError> {
     let moved = store.read(|conn| {
         let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind = 'head_move'")?;
@@ -613,9 +614,7 @@ fn head_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError> {
     if !moved.map_err(storage)? {
         return command_payloads(store, branch);
     }
-    let tree = undo_tree(store)?;
-    let head = tree.head(branch).ok_or_else(|| invariant(&format!("{branch} has a moved head and no command")))?;
-    path_payloads(store, &tree, &head)
+    payloads_of(store, &head_path(store, RECORD_STREAM, branch).map_err(|e| undo_bus_error(&e))?)
 }
 
 /// The undo tree of the Record Journal. What may be undone plays no part in where a head is.
@@ -623,9 +622,8 @@ fn undo_tree(store: &Store) -> Result<UndoTree, BusError> {
     undo_store(store, RECORD_STREAM, |_, _| false).map_err(|e| undo_bus_error(&e))
 }
 
-/// The payload digests of the commands from the first one to `state`.
-fn path_payloads(store: &Store, tree: &UndoTree, state: &fid_types::Digest) -> Result<Vec<String>, BusError> {
-    let path = tree.path(state).map_err(|e| undo_bus_error(&e))?;
+/// The payload digests of the commands in `path`.
+fn payloads_of(store: &Store, path: &[fid_types::Digest]) -> Result<Vec<String>, BusError> {
     store
         .read(|conn| {
             let mut st = conn.prepare("SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'")?;
@@ -954,9 +952,13 @@ impl Past {
         if tree.head(branch) != Some(state(from)) {
             return Err(invariant(&format!("{from} is not the state at the head of {branch}")));
         }
-        let folded = fold(&self.store, path_payloads(&self.store, &tree, &state(to))?)?;
+        let path = tree.path(&state(to)).map_err(|e| undo_bus_error(&e))?;
+        let folded = fold(&self.store, payloads_of(&self.store, &path)?)?;
         if folded.identified != self.identified {
-            return Err(invariant("the identity of an open project cannot be undone or redone"));
+            return Err(BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new("the project got its identity in between; that cannot be undone or redone"),
+            ));
         }
         folded.held(self.namespace)
     }
