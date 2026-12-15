@@ -14,12 +14,13 @@ use fid_journal::{
     AiAssistance, AppendRequest, CommandDraft, DraftBody, EntryDraft, HeadMove, Journal, Manifests, PrincipalDraft,
     PrincipalKind,
 };
-use fid_project::{tree_root_id, Uuid};
+use fid_project::{tree_root_id, ElementTypeRegistry, Tree, Uuid};
 use fid_registry::CommandDef;
 use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use fid_types::{Determinism, SideEffect};
 use std::path::Path;
+use std::sync::Arc;
 
 fn s(text: &str) -> CValue {
     CValue::Str(text.to_string())
@@ -205,6 +206,21 @@ fn with_events(events: Vec<CValue>) -> DraftBody {
     })
 }
 
+/// The body of a first stage that the tree of the project in `dir` takes, with `metadata`.
+fn stage_added(dir: &Path, metadata: &[(&str, CValue)]) -> CValue {
+    let store = Store::open(dir, OpenMode::Read).unwrap();
+    let namespace = Uuid::parse(store.location().uuid()).unwrap();
+    let tree = Tree::new(namespace, Arc::new(ElementTypeRegistry::new())).unwrap();
+    obj(&[
+        ("adopts", s(&tree.default_stage_id().to_string())),
+        ("id", s(GROUP)),
+        ("label", s("1")),
+        ("metadata", obj(metadata)),
+        ("run", s(GROUP)),
+        ("serial", CValue::Null),
+    ])
+}
+
 /// The detail of the refusal to open the project in `base`, the same in both modes. The lock of
 /// the write mode is free again.
 fn not_opened(base: &Path, dir: &Path) -> String {
@@ -245,6 +261,24 @@ fn ac13_an_unknown_state_is_not_opened() {
     append(&dir, with_events(vec![event("Renamed", obj(&[("id", s(GROUP)), ("name", s("x"))]))]));
     assert!(not_opened(&base, &dir).contains(GROUP));
 
+    // An error of the journal, whatever the rule says of the parameter of a call.
+    let base = temp_dir("no-parent");
+    let dir = new_project(&base);
+    let orphan = obj(&[("id", s(GROUP)), ("name", s("g")), ("parent", s(GROUP))]);
+    append(&dir, with_events(vec![event("GroupCreated", orphan)]));
+    assert!(not_opened(&base, &dir).contains(GROUP));
+
+    // A stage whose metadata nothing has checked.
+    let base = temp_dir("stage-plain");
+    let dir = new_project(&base);
+    let plain = event("StageAdded", stage_added(&dir, &[]));
+    append(&dir, with_events(vec![plain]));
+    open(&base, OpenMode::Read);
+    let base = temp_dir("stage-metadata");
+    let dir = new_project(&base);
+    append(&dir, with_events(vec![event("StageAdded", stage_added(&dir, &[("note", s("x"))]))]));
+    assert!(not_opened(&base, &dir).contains("metadata in StageAdded"));
+
     // One ID for a container and a group.
     let base = temp_dir("both");
     let dir = new_project(&base);
@@ -278,7 +312,7 @@ fn demo_def() -> CommandDef {
 "properties":{"body":{"type":"object"},"group":{"type":"object"},"kind":{"type":"string"}}},
 "result_schema":{"type":"object"},"side_effect":"W2","mcp_projection":"exposed","determinism":"D0",
 "idempotency":"none","fs_effect":"none","undo":"head_move","preconditions":[],
-"effects":["ContainerCreated","ElementCreated","ElementSlotSet","GroupCreated","MetadataSet","Renamed","TagsSet"],
+"effects":["ContainerCreated","ElementCreated","ElementSlotSet","GroupCreated","MetadataSet","Renamed","StageAdded","TagsSet"],
 "algorithms":[],"exposure":["cli","gui","mcp"],"human_only":false,"network":"none","cli_bare":false,
 "lifecycle":{"state":"active","since":"2026-12-15"},"web":"available"}"#;
     CommandDef::from_value(parse(json.as_bytes()).unwrap()).unwrap()
@@ -303,6 +337,8 @@ fn ac13_a_commit_that_is_not_applied_is_not_written() {
         let envelope = send(&mut t, "demo.write@1", obj(&[("kind", s(kind)), ("body", obj(&[]))]));
         assert_eq!(envelope.outcome, Outcome::Failed, "{kind}: {envelope:?}");
     }
+    let stage = [("kind", s("StageAdded")), ("body", stage_added(&dir, &[("note", s("x"))]))];
+    assert_eq!(send(&mut t, "demo.write@1", obj(&stage)).outcome, Outcome::Failed);
     let group = obj(&[("id", s(GROUP)), ("name", s("g")), ("parent", s(&root_group(&dir)))]);
     let mut write = |kind: &str, body: CValue| -> Envelope {
         send(&mut t, "demo.write@1", obj(&[("group", group.clone()), ("kind", s(kind)), ("body", body)]))
@@ -320,4 +356,35 @@ fn ac13_a_commit_that_is_not_applied_is_not_written() {
     commit(&mut t, "project.rename_element@1", &[("id", s(GROUP)), ("name", s("z"))]);
     drop(t);
     commit(&mut open(&base, OpenMode::Write), "project.rename_element@1", &[("id", s(GROUP)), ("name", s("w"))]);
+}
+
+/// A session that only reads shows what another one has written since, also after its own calls.
+#[test]
+fn ac12_a_reader_follows_a_writer() {
+    let base = temp_dir("reader");
+    new_project(&base);
+    let mut writer = open(&base, OpenMode::Write);
+    let mut reader = open(&base, OpenMode::Read);
+    let stages = |t: &mut Track| {
+        let listed = send(t, "project.list_stages@1", obj(&[]));
+        assert_eq!(listed.outcome, Outcome::Computed, "{listed:?}");
+        listed.result.unwrap()
+    };
+    let none = stages(&mut reader);
+    assert_eq!(none, stages(&mut writer));
+    let mut made = |command: &str, field: &str, params: &[(&str, CValue)]| {
+        let envelope = send(&mut writer, command, obj(params));
+        assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
+        text_at(&envelope.result.unwrap(), &[field]).unwrap()
+    };
+    let part = made("project.create_part@1", "part", &[("label", s("P"))]);
+    let revision = made("project.create_revision@1", "revision", &[("part", s(&part)), ("label", s("A"))]);
+    let plan = made("project.create_plan@1", "plan", &[("revision", s(&revision))]);
+    let run = made("project.create_run@1", "run", &[("plan", s(&plan)), ("revision", s(&revision))]);
+    made("project.add_stage@1", "stage", &[("run", s(&run)), ("label", s("1"))]);
+    let one = stages(&mut reader);
+    assert_ne!(one, none);
+    assert_eq!(one, stages(&mut writer));
+    let of_run = send(&mut reader, "project.list_stages@1", obj(&[("run", s(&run))]));
+    assert_eq!(of_run.outcome, Outcome::Computed, "{of_run:?}");
 }
