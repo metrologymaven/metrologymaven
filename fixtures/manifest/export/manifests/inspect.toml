@@ -1,0 +1,19 @@
+# Stable scope may be omitted. The namespace list is deliberately out of order.
+schema = 1
+id = "inspect"
+status = "stable"
+known_gaps = []
+namespaces = ["view", "project"]
+forbidden_classes = ["M1", "S1"]
+panels = ["view.viewport"]
+layout = "inspect.default"
+templates = []
+
+[defaults]
+"ui.show_tips" = true
+
+[branding]
+name = "placeholder-inspect"
+icon = "placeholder-inspect-icon"
+colours = ["placeholder-accent"]
+internal = true
