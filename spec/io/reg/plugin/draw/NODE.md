@@ -18,7 +18,7 @@ cli: []
 mcp: []
 journal: []
 built_in: [fid-io-draw]
-updated: 2026-11-22
+updated: 2026-12-14
 ---
 
 # IO.REG.PLUGIN.DRAW: Bounded drawing reader for PDF pages and raster images
@@ -56,6 +56,7 @@ The IO-owned reader that `RPT.BALLOON.SHEET` needs to bring 2D drawings into a p
 - **AC-1** Given `fixtures/io/reg/plugin/draw/a3_landscape.pdf` (one page, 420 × 297 mm MediaBox), then one page record with width 42000 and height 29700.
 - **AC-2** Given `rotated.pdf` (A4 portrait MediaBox, `/Rotate 90`), then width 29700 and height 21000.
 - **AC-3** Given `three_pages.pdf` with a CropBox on page 2, then three records in order and page 2 sized from the CropBox.
+  The same page with a CropBox that goes beyond its MediaBox has the size of the part that both have.
 - **AC-4** Given `scan_300dpi.png` (3508 × 2480 px, `pHYs` 300 dpi) and `nodpi.png`, then the first has resolution 300 dpi and the second `resolution: none`.
 - **AC-5** Given `g4_two_pages.tif` (CCITT G4), then two pages decoded to Gray8 with pixel checksums equal to `g4_two_pages.sha256`.
 - **AC-6** (error path) Given `encrypted.pdf`, then `pdf_encrypted`; given `js_action.pdf`, then success with warning `pdf_javascript_ignored`.
@@ -66,7 +67,7 @@ The IO-owned reader that `RPT.BALLOON.SHEET` needs to bring 2D drawings into a p
 
 - **Registry commands:** none (contract reader registered with `IO.REG.DETECT` as formats `pdf-drawing` and `raster-drawing`, origin `first_party`).
 - **Data structures:** `Record::DrawingPage { index, width_cmm: i64, height_cmm: i64, rotation, box_used: Crop|Media, raster: Option<Raster { w, h, format, dpi: Option<(u32,u32)>, pixels_blob }> }`.
-- **Algorithm:** PDF: locate `startxref`, parse xref tables and streams with object-count and nesting limits, walk the page tree iteratively with a visited set (cycle → `malformed`), inherit boxes per page-tree rules, convert PDF units (1/72 inch × UserUnit) to 0.01 mm with one rounding (half-even). PNG and TIFF: pure-Rust decoders with explicit size checks before allocation [unverified: decoder crates and D-001 allowlist]. Pixels go to a CORE blob through the staging sink.
+- **Algorithm:** PDF: locate `startxref`, parse xref tables and streams with object-count and nesting limits, walk the page tree iteratively with a visited set (cycle → `malformed`) and at most 2,000 nodes (`limit_exceeded`), inherit the boxes and `/Rotate` per page-tree rules (`/UserUnit` is only of the page itself), take the part of the CropBox that is within the MediaBox (none → `malformed`), take a `/Rotate` that is no multiple of 90 as 0 and `null` as no entry, convert PDF units (1/72 inch × UserUnit) to 0.01 mm with one rounding (half-even). PNG and TIFF: pure-Rust decoders with explicit size checks before allocation [unverified: decoder crates and D-001 allowlist]. Pixels go to a CORE blob through the staging sink.
 - **Errors:** `pdf_encrypted`, `limit_exceeded`, `malformed{at}`, `truncated_file{at}`, `format_unknown`.
 - **Determinism:** D0.
 - **Performance budget:** 50-page PDF structure in < 1 s; 300 dpi A0 TIFF G4 decoded in < 2 s [unverified until measured].

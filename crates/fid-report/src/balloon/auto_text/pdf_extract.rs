@@ -1873,8 +1873,10 @@ pub(super) fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec
             Some(rv) => doc.dict(rv)?.or(frame.res),
             None => frame.res,
         };
-        let node_type = dict.get("Type").and_then(PdfVal::as_name);
-        if node_type == Some("Pages") {
+        // As in the importer, a node that does not say what it is but has kids is no page.
+        let node_type = doc.member(&val, "Type")?;
+        let has_kids = || node_type.as_name().is_none() && dict.contains_key("Kids");
+        if node_type.as_name() == Some("Pages") || has_kids() {
             let kids_val = dict
                 .get("Kids")
                 .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "/Pages missing /Kids".into() })?;
@@ -1891,7 +1893,11 @@ pub(super) fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec
             if pages.len() >= 200 {
                 return Err(AutoTextError::LimitExceeded { limit: "pages", detail: "PDF exceeds 200 pages".into() });
             }
-            let user_unit = doc.member(&val, "UserUnit")?.as_fix();
+            let user_unit = doc.member(&val, "UserUnit")?.as_fix().filter(|u| u.0 > 0);
+            let crop = match (crop, media) {
+                (Some(crop), Some(media)) => Some(overlap(crop, media)?),
+                (crop, _) => crop,
+            };
             let contents = match dict.get("Contents") {
                 Some(c @ PdfVal::Ref(_, _)) => {
                     // Contents may be an indirect reference to either a stream or an array of streams.
@@ -1917,6 +1923,20 @@ pub(super) fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec
         }
     }
     Ok(pages)
+}
+
+/// The part of the CropBox that is within the MediaBox, which is what is seen of the page. The importer of
+/// drawings does the same, so that a sheet is as large as its page.
+fn overlap(crop: [Fix; 4], media: [Fix; 4]) -> Result<[Fix; 4], AutoTextError> {
+    let side = |a: usize, b: usize| {
+        let low = crop[a].0.min(crop[b].0).max(media[a].0.min(media[b].0));
+        (low, crop[a].0.max(crop[b].0).min(media[a].0.max(media[b].0)))
+    };
+    let ((x0, x1), (y0, y1)) = (side(0, 2), side(1, 3));
+    if x0 >= x1 || y0 >= y1 {
+        return Err(AutoTextError::PdfMalformed { at: 0, detail: "CropBox is not within the MediaBox".into() });
+    }
+    Ok([x0, y0, x1, y1].map(Fix))
 }
 
 fn extract_rect(doc: &PdfDoc<'_>, v: Option<&PdfVal>) -> Result<Option<[Fix; 4]>, AutoTextError> {
