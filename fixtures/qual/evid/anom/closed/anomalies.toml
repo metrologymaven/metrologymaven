@@ -5,7 +5,7 @@ issue = 31
 title = "Plane fit drops the last point of a very long list"
 algorithm_ids = ["fit.plane.mz@1.0.0", "fit.plane.ls@1.0.0"]
 versions = ["0.2.0"]
-workaround = "Split the list."
+workaround = "Split [the](https://example.org) list, @someone."
 reviewed_on = "2026-12-01"
 
 [[anomaly]]

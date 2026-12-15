@@ -11,7 +11,7 @@ owners: []
 claimed_by:
 satisfies: [REQ-QUAL.EVID-007]
 covers: []
-depends_on: []
+depends_on: [KRN.MAN.CARD]
 uses_artifacts: []
 side_effect: W1
 determinism: D0
@@ -33,7 +33,7 @@ Keeps the list of known defects that affect values of record as reviewed data, o
 
 **In:**
 - `release/anomalies.toml` schema `qual-anomalies/1`: issue number, title (untrusted), affected algorithm IDs, affected versions, workaround (or "none"), review date
-- Check against an issue export (open issues with labels) taken at the release commit
+- Check against an export of all issues, open and closed, with their labels, taken at the release commit
 - Rendered `anomalies.json` (bundle member) and Markdown
 
 **Out** (and which node owns it instead):
@@ -61,10 +61,10 @@ Keeps the list of known defects that affect values of record as reviewed data, o
 - **Registry command(s):** none; repository tool `cargo xtask qual evidence anomalies --list <toml> --issues <json> --out <dir>` (W1).
 - **Data structures:** `Anomaly { issue, title: Untrusted<String>, algorithm_ids, versions, workaround, reviewed_on }`; issue export `[{number, state, labels, title}]`.
 - **Algorithm:** set difference by issue number.
-- **Errors:** `ANOM-UNLISTED(issue)` and `ANOM-FIELD(issue)` with exit code 1; `ANOM-PARSE` and `ANOM-IO` with exit code 2, because then nothing was checked. A check that fails writes nothing.
-- **Versions.** Each item of `versions` is one release (`0.2.0`), a range with both ends (`0.1.0..0.2.1`) or a range that is still open (`0.3.0..`). `anomalies.json` gives each as `{from, to}`, with null for an open end.
-- **Export.** It holds the closed issues too, so that a closed one can be told from one that does not exist. `gh issue list` gives only open ones, and only 30, unless told otherwise; REQ-005 finds that when the list has an entry that the export lacks. An unlisted issue that a cut export leaves out is not found here: the step that makes the export has to fetch all pages. Labels are names or objects with a `name`, so the export of `gh` and that of the REST API both work.
-- **Label taken away.** An entry whose issue is open without the label is a warning; the entry stays in the list.
+- **Errors:** `ANOM-UNLISTED(issue)` and `ANOM-FIELD(issue)` with exit code 1; `ANOM-PARSE` and `ANOM-IO` with exit code 2, because then nothing was checked. A check that fails writes nothing and removes the files of an earlier run from `--out`, so that an old list is not taken for its result.
+- **Versions.** Each item of `versions` is one release (`0.2.0`), a range with both ends (`0.1.0..0.2.1`) or a range that is still open (`0.3.0..`). `anomalies.json` gives each as `{from, to}`, with null for an open end. Order is that of Semantic Versioning. A range from a beta to a nightly, or the other way round, is refused, because they are different channels.
+- **Export.** It holds the closed issues too, so that a closed one can be told from one that does not exist. `gh issue list` gives only open ones, and only 30, unless told otherwise; REQ-005 finds that when the list has an entry that the export lacks. An unlisted issue that a cut export leaves out is not found here: the step that makes the export has to fetch all pages. With an empty list nothing in the export can show that it is cut; an export without any issue is a warning. Labels are names or objects with a `name`, so the export of `gh` and that of the REST API both work.
+- **Issue changed.** An entry whose issue is open without the label, or has another title now, is a warning; the entry stays in the list.
 - **Untrusted text.** A title or workaround with a line break, a control or a format character is refused. In the Markdown page both stand in code spans.
 - **Not checked:** whether an algorithm ID exists, because no reference kernel manifest exists yet to compare with, and whether the review is recent, because the tool reads no clock.
 - **Determinism:** D0.
@@ -81,6 +81,7 @@ Keeps the list of known defects that affect values of record as reviewed data, o
 
 ## Open questions
 
+- **Maintainer waiver, 2026-12-15 (AGENTS rule 1):** spec and code in one PR, because REQ-005, AC-5 and the Design notes record what the code does.
 - The release workflow does not run the check yet. That is for `QUAL.EVID.ASSEMBLE`, with the step that makes the export.
 - The label name `affects-values-of-record` must be added to the repository label set (ECO.CI.BOTS or maintainers).
 

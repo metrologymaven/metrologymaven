@@ -29,13 +29,13 @@
 
 use crate::rel::keys::is_date;
 use crate::rel::notes::{code_span, escape_title, is_unsafe_char};
-use crate::rel::version::parse_version;
+use crate::rel::version::{parse_version, Pre};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kci::AlgorithmId;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use toml::{Table, Value};
@@ -97,14 +97,15 @@ impl fmt::Display for AnomError {
 }
 
 /// Releases with the defect, both ends included. Without `to` every later one has it too.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VersionRange {
     pub from: String,
     pub to: Option<String>,
 }
 
 impl VersionRange {
-    /// `"1.2.0"`, `"1.2.0..1.4.1"` or `"1.2.0.."`.
+    /// `"1.2.0"`, `"1.2.0..1.4.1"` or `"1.2.0.."`. The two ends may not be a beta and a nightly:
+    /// those come from different channels, so nothing lies between them.
     pub fn parse(s: &str) -> Option<VersionRange> {
         let (from, to) = match s.split_once("..") {
             None => (s, Some(s)),
@@ -113,7 +114,12 @@ impl VersionRange {
         };
         let first = parse_version(from).ok()?;
         if let Some(to) = to {
-            if first.precedence(&parse_version(to).ok()?) == Ordering::Greater {
+            let last = parse_version(to).ok()?;
+            let channels = matches!(
+                (first.pre, last.pre),
+                (Some(Pre::Beta(_)), Some(Pre::Nightly(_))) | (Some(Pre::Nightly(_)), Some(Pre::Beta(_)))
+            );
+            if channels || first.precedence(&last) == Ordering::Greater {
                 return None;
             }
         }
@@ -174,8 +180,8 @@ fn text(v: Option<&Value>, max: usize) -> Result<String, String> {
     Ok(s.clone())
 }
 
-/// The texts of a list with at least one item, each read by `item`, none twice.
-fn items<T>(v: Option<&Value>, what: &str, item: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
+/// The texts of a list with at least one item, each read by `item`, none twice in any spelling.
+fn items<T: Clone + Ord>(v: Option<&Value>, what: &str, item: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
     let Some(Value::Array(a)) = v else { return Err(format!("must be a list, each item: {what}")) };
     if a.is_empty() {
         return Err(format!("must have at least one item: {what}"));
@@ -183,9 +189,8 @@ fn items<T>(v: Option<&Value>, what: &str, item: impl Fn(&str) -> Option<T>) -> 
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for (i, v) in a.iter().enumerate() {
-        let read = v.as_str().and_then(|s| Some((s, item(s)?)));
-        let Some((s, t)) = read else { return Err(format!("item {} must be: {what}", i + 1)) };
-        if !seen.insert(s) {
+        let Some(t) = v.as_str().and_then(&item) else { return Err(format!("item {} must be: {what}", i + 1)) };
+        if !seen.insert(t.clone()) {
             return Err(format!("item {} is there twice", i + 1));
         }
         out.push(t);
@@ -321,6 +326,9 @@ pub fn check(list: Vec<Anomaly>, issues: &BTreeMap<u64, Issue>) -> Result<Checke
         .map(|(n, i)| AnomError::Unlisted(*n, i.title.clone()))
         .collect();
     let (mut entries, mut warnings) = (Vec::new(), Vec::new());
+    if issues.is_empty() {
+        warnings.push("the export holds no issue at all; is it whole?".to_string());
+    }
     for a in list {
         let Some(issue) = issues.get(&a.issue) else {
             let m = "the export has no such issue; it must hold the closed ones too";
@@ -331,6 +339,9 @@ pub fn check(list: Vec<Anomaly>, issues: &BTreeMap<u64, Issue>) -> Result<Checke
             warnings.push(format!("#{} was closed since the review; remove the entry or review it again", a.issue));
         } else if !issue.labelled {
             warnings.push(format!("#{} is in the list, but does not have the label {LABEL}", a.issue));
+        }
+        if issue.title != a.title {
+            warnings.push(format!("#{} now has the title {}", a.issue, escape_title(&issue.title)));
         }
         entries.push((a, !issue.open));
     }
@@ -371,7 +382,7 @@ impl Checked {
     /// [`MD_FILE`]. Text from the list is shown as code, so nothing in it becomes a link, a
     /// picture or a mention.
     pub fn markdown(&self) -> String {
-        let mut s = String::from("# Known anomalies\n\nOpen defects that affect values of record.\n");
+        let mut s = String::from("# Known anomalies\n\nDefects that affect values of record.\n");
         if self.entries.is_empty() {
             s.push_str("\nNone is known.\n");
         }
@@ -403,9 +414,25 @@ fn read(path: &Path) -> Result<Vec<u8>, AnomError> {
     Ok(bytes)
 }
 
+fn remove(out: &Path) -> Result<(), Vec<AnomError>> {
+    for path in [out.join(JSON_FILE), out.join(MD_FILE)] {
+        match std::fs::remove_file(&path) {
+            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Err(vec![AnomError::Io(format!("{}: {e}", path.display()))]);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Checks `list` against `issues` and writes the two files to `out`. Gives the warnings.
+///
+/// The files of an earlier run are removed first, so that a list which is no longer right is not
+/// taken for the result of a check that failed.
 pub fn run(list: &Path, issues: &Path, out: &Path) -> Result<Vec<String>, Vec<AnomError>> {
     let one = |e: AnomError| vec![e];
+    remove(out)?;
     let issues = parse_issues(&read(issues).map_err(one)?).map_err(one)?;
     let checked = check(parse_list(&read(list).map_err(one)?)?, &issues)?;
     let files = [(JSON_FILE, checked.json().map_err(one)?), (MD_FILE, checked.markdown().into_bytes())];
@@ -415,6 +442,7 @@ pub fn run(list: &Path, issues: &Path, out: &Path) -> Result<Vec<String>, Vec<An
         let (tmp, dest) = (out.join(format!(".{name}.tmp")), out.join(name));
         if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &dest)) {
             let _ = std::fs::remove_file(&tmp);
+            let _ = remove(out); // not one file without the other
             return Err(io(&dest, e));
         }
     }
