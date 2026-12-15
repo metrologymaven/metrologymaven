@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-xtask]
+built_pr: 861
 satisfies: [REQ-ECO.PARITY-001, REQ-ECO.PARITY-003, REQ-ECO.PARITY-006, REQ-ECO.PARITY-007]
 covers: []
 depends_on: [ECO.PARITY.TRACE]
