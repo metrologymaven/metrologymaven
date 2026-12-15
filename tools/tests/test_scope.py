@@ -149,6 +149,27 @@ class ScopeFixtureTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("VEND.ALN.99", out)
 
+    def test_req001_wildcards_in_covers(self) -> None:
+        tree = self.copy_fixture("valid")
+        child = tree / "spec" / "alpha" / "one" / "NODE.md"
+        text = child.read_text(encoding="utf-8")
+        for covers, want in [("[VEND.*]", 0), ("[VEND.ALN.0?, VEND.ALN.01]", 0), ("[VEND.ALN.0[2-9]]", 1), ("[vend.*]", 1)]:
+            child.write_text(text.replace("covers: [VEND.ALN.01]", f"covers: {covers}"), encoding="utf-8", newline="\n")
+            code, out, err = run_scope("check", "--root", str(tree))
+            self.assertEqual(code, want, f"{covers}: {out}{err}")
+            self.assertEqual("VEND.ALN.01 dropped by all children" in out, want == 1, out)
+
+    def test_req002_a_list_where_one_value_belongs(self) -> None:
+        tree = self.copy_fixture("valid")
+        child = tree / "spec" / "alpha" / "one" / "NODE.md"
+        text = child.read_text(encoding="utf-8")
+        for field in ("id", "parent", "level", "title", "status", "kind", "phase", "size", "determinism", "claimed_by"):
+            line = next(x for x in text.splitlines() if x.startswith(f"{field}:"))
+            child.write_text(text.replace(line, f"{field}: [a, b]", 1), encoding="utf-8", newline="\n")
+            code, out, err = run_scope("check", "--root", str(tree))
+            self.assertEqual((code, err), (1, ""), f"{field}: {out}")
+            self.assertIn(f"alpha/one/NODE.md: field '{field}' must be one value, not a list", out)
+
     def test_req002_feature_leaf_and_decision_and_leaf_size_errors(self) -> None:
         tree = self.copy_fixture("valid")
         # Remove cli from feature leaf ALPHA.ONE, change BETA.ONE to size L, set BETA.TWO to decision without file.
