@@ -1,0 +1,388 @@
+{
+  "format": "synthetic-fai-rows@1",
+  "license": "CC-BY-4.0",
+  "description": "Independent synthetic extension of the bracket example. Each value and decision is a supplied observation. SI values are binary64 bit strings. BIND reads provisional projections only. C12 retains a genuine transcribed source ID, UEC-0 and label-only decision.",
+  "project": "019a9f20-0001-7000-8000-000000000001",
+  "drawing": "019a9f20-0002-7000-8000-000000000001",
+  "sheet": "019a9f20-0003-7000-8000-000000000001",
+  "part": "019a9f20-0004-7000-8000-000000000001",
+  "fai": "019a9f20-0005-7000-8000-000000000001",
+  "run": "019a9f20-0010-7000-8000-000000000001",
+  "source_csv": "characteristic,measurand,value,unit,lower_limit,upper_limit\nC12,diameter,10.012,mm,9.98,10.02\n",
+  "transcription": {
+    "schema": "transcription-rows@1",
+    "source": {
+      "software": "FixtureLab",
+      "version": "4.2.1",
+      "file_sha256": "sha256:1a5b19076e51bcab74a839865fc0606197f7223c7f3baeb6a36f56675722f92f",
+      "imported_at": "2026-11-17T10:00:00Z",
+      "format": "csv"
+    },
+    "rows": [
+      {
+        "characteristic": "C12",
+        "measurand": "diameter",
+        "value": "10.012",
+        "unit": "mm",
+        "lower_limit": "9.98",
+        "upper_limit": "10.02"
+      }
+    ]
+  },
+  "balloons": [
+    {
+      "number": "10",
+      "id": "019a9f20-0020-7000-8000-000000000010",
+      "characteristic": "C10",
+      "callout": "Rear bore",
+      "nominal_bits": "0x3f8cac083126e979",
+      "lower_si": "0.013980",
+      "upper_si": "0.014020"
+    },
+    {
+      "number": "9",
+      "id": "019a9f20-0020-7000-8000-000000000009",
+      "characteristic": "C9",
+      "callout": "Outside width",
+      "nominal_bits": "0x3fb26e978d4fdf3b",
+      "lower_si": "0.0719",
+      "upper_si": "0.0721"
+    },
+    {
+      "number": "8",
+      "id": "019a9f20-0020-7000-8000-000000000008",
+      "characteristic": "C8",
+      "callout": "Rib height",
+      "nominal_bits": "0x3f8eb851eb851eb8",
+      "lower_si": "0.014950",
+      "upper_si": "0.015050"
+    },
+    {
+      "number": "4",
+      "id": "019a9f20-0020-7000-8000-000000000004",
+      "characteristic": "C4",
+      "callout": "Locating bore",
+      "nominal_bits": "0x3f889374bc6a7efa",
+      "lower_si": "0.011980",
+      "upper_si": "0.012020"
+    },
+    {
+      "number": "6",
+      "id": "019a9f20-0020-7000-8000-000000000006",
+      "characteristic": "C6",
+      "callout": "Bushing length",
+      "nominal_bits": "0x3f926e978d4fdf3b",
+      "lower_si": "0.017990",
+      "upper_si": "0.018010"
+    },
+    {
+      "number": "7",
+      "id": "019a9f20-0020-7000-8000-000000000007",
+      "characteristic": "C7",
+      "callout": "Shoulder height",
+      "nominal_bits": "0x3f847ae147ae147b",
+      "lower_si": "0.009975",
+      "upper_si": "0.010025"
+    },
+    {
+      "number": "2",
+      "id": "019a9f20-0020-7000-8000-000000000002",
+      "characteristic": "C2",
+      "callout": "Boss spacing",
+      "nominal_bits": "0x3fa999999999999a",
+      "lower_si": "0.049950",
+      "upper_si": "0.050050"
+    },
+    {
+      "number": "1",
+      "id": "019a9f20-0020-7000-8000-000000000001",
+      "characteristic": "C1",
+      "callout": "Pilot bore",
+      "nominal_bits": "0x3f9999999999999a",
+      "lower_si": "0.024975",
+      "upper_si": "0.025025"
+    },
+    {
+      "number": "3",
+      "id": "019a9f20-0020-7000-8000-000000000003",
+      "characteristic": "C3",
+      "callout": "Plate thickness",
+      "nominal_bits": "0x3f80624dd2f1a9fc",
+      "lower_si": "0.007975",
+      "upper_si": "0.008025"
+    },
+    {
+      "number": "12",
+      "id": "019a9f20-0020-7000-8000-000000000012",
+      "characteristic": "C12",
+      "callout": "Insert diameter",
+      "nominal_bits": "0x3f847ae147ae147b",
+      "lower_si": "0.00998",
+      "upper_si": "0.01002"
+    },
+    {
+      "number": "11",
+      "id": "019a9f20-0020-7000-8000-000000000011",
+      "characteristic": "C11",
+      "callout": "Flange spacing",
+      "nominal_bits": "0x3fa374bc6a7ef9db",
+      "lower_si": "0.03795",
+      "upper_si": "0.03805"
+    },
+    {
+      "number": "5",
+      "id": "019a9f20-0020-7000-8000-000000000005",
+      "characteristic": "C5",
+      "callout": "Slot width",
+      "nominal_bits": "0x3f789374bc6a7efa",
+      "lower_si": "0.005950",
+      "upper_si": "0.006050"
+    }
+  ],
+  "records": [
+    {
+      "id": "019a9f20-0030-7000-8000-000000000001",
+      "characteristic": "C1",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.size.distance@1.0.0",
+      "evaluation_basis": "POINTS",
+      "program_or_plan": "CMM-01 / BRK-C",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f999aa60913a4f8"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "25.004"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000002",
+      "characteristic": "C2",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "scan.fit.distance@1.0.0",
+      "evaluation_basis": "FEATURES",
+      "program_or_plan": "Scan plan B",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3fa9988d2a1f8e3b"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "49.992"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000003",
+      "characteristic": "C3",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.gauge.read@1.0.0",
+      "evaluation_basis": "DIRECT_READING",
+      "gauge": "G-17",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f806573215fcc18"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "8.006"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000004",
+      "characteristic": "C4",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.size.distance@1.0.0",
+      "evaluation_basis": "POINTS",
+      "program_or_plan": "CMM-01 / BRK-C",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f8884c6a3bddfca"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "NONCONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "11.972"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000005",
+      "characteristic": "C5",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "scan.fit.distance@1.0.0",
+      "evaluation_basis": "FEATURES",
+      "program_or_plan": "Scan plan B",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f78ac9f2fdb8fde"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "6.024"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000006",
+      "characteristic": "C6",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.gauge.read@1.0.0",
+      "evaluation_basis": "DIRECT_READING",
+      "gauge": "G-20",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f92702a3486f04a"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "18.006"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000007",
+      "characteristic": "C7",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.size.distance@1.0.0",
+      "evaluation_basis": "POINTS",
+      "program_or_plan": "CMM-01 / BRK-C",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f847e8ccdd93c47"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "10.007"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000008",
+      "characteristic": "C8",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "scan.fit.distance@1.0.0",
+      "evaluation_basis": "FEATURES",
+      "program_or_plan": "Scan plan B",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f8ebe9c886162f1"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "15.012"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000009",
+      "characteristic": "C9",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.gauge.read@1.0.0",
+      "evaluation_basis": "DIRECT_READING",
+      "gauge": "G-23",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3fb267e846a5d6bf"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "NONCONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "71.898"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000010",
+      "characteristic": "C10",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.size.distance@1.0.0",
+      "evaluation_basis": "POINTS",
+      "program_or_plan": "CMM-01 / BRK-C",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f8cb1cc96462802"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "14.011"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000011",
+      "characteristic": "C11",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "scan.fit.distance@1.0.0",
+      "evaluation_basis": "FEATURES",
+      "program_or_plan": "Scan plan B",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3fa37110e453d20f"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "37.972"
+    },
+    {
+      "characteristic": "C12",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "io.results.transcribe@1.0.0",
+      "evaluation_basis": "RESULTS_ONLY",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f84812be48a58b4"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:as-reported-by-source@1",
+        "outcome": "NOT_DECIDABLE",
+        "reason": "label_only",
+        "basis": null
+      },
+      "expected_mm": "10.012"
+    }
+  ],
+  "expected_digests": [
+    "sha256:3cd44a98762cc8d5da39fcd7a6f0137ed4644b51808472577a953f0b72ca0b17",
+    "sha256:593922dab1c5cee30fa31417f4dc63f4167751de2fc67995a03081e5e770aebb",
+    "sha256:51040eb6093521059bad27c25535d7951fd5db37c78a495bf118a21f19d2a26f",
+    "sha256:fcfd3d7c21dc25366886df5f41eb0d5b41a8469e6c62e88432566e5eb35ef2aa"
+  ]
+}

@@ -1106,7 +1106,9 @@ fn load_result(
     })
 }
 
-fn value_text_to_value(
+/// Project a formatted value into a resolved block, retaining its labels,
+/// markers, formatter version and any warnings from the formatter.
+pub fn value_text_to_value(
     vt: &ValueText,
     block_id: Uuid,
     formatters: &mut BTreeSet<FormatterVersion>,
@@ -1134,7 +1136,8 @@ fn value_text_to_value(
     ])
 }
 
-fn outcome_text_to_value(ot: &OutcomeText) -> CValue {
+/// Project an outcome and its evidence labels into a resolved block.
+pub fn outcome_text_to_value(ot: &OutcomeText) -> CValue {
     let shown = ot.text();
     let labels: Vec<CValue> = shown.labels.iter().map(|l| CValue::Str(l.text.clone())).collect();
     obj([

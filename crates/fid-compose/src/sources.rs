@@ -135,7 +135,7 @@ const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 24] = [
+pub const HANDLER_SOURCES: [HandlerSource; 25] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
@@ -154,6 +154,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 24] = [
     src("fid-qual", none),
     src("fid-registry", none),
     src("fid-report", none),
+    src("fid-report-forms", none),
     src("fid-report-out", none),
     src("fid-scan-mesh-cmd", none),
     src("fid-stats-cmd", none),
@@ -242,6 +243,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.export_balloon_pack@1", "no handler in fid-report"),
     ("report.export_csv@1", "no project report resolver and export journal adapter yet"),
     ("report.export_spreadsheet@1", "no project report resolver and export journal adapter yet"),
+    ("report.generate_fai@1", "no project FAI, balloon register and run snapshot adapter yet"),
     ("report.group_block_layout@1", "no project report layout adapter yet"),
     ("report.list_balloon@1", "no handler in fid-report"),
     ("report.list_drawing_balloon@1", "no handler in fid-report"),

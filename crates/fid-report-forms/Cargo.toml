@@ -24,6 +24,9 @@ fid-report = { path = "../fid-report" }
 fid-types = { path = "../fid-types" }
 
 [dev-dependencies]
+# Journaled external readings and uncertainty evidence in the FAI row fixtures.
+fid-io-res = { path = "../fid-io-res" }
+fid-kunc = { path = "../fid-kunc" }
 # IO principal & roots for AC-2 locked template save rejection test.
 fid-io-reg = { path = "../fid-io-reg" }
 # Kernel decision and unit formatting types for AC-4 RPT.MODEL.FMT integration tests only.
