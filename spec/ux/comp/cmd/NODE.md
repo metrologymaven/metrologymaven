@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [design/components]
 satisfies: [REQ-UX.COMP-001, REQ-UX.COMP-002, REQ-UX.COMP-003, REQ-UX.COMP-006, REQ-UX.COMP-008]
 covers: []
 depends_on: [UX.COMP.SCHEMA, UX.ICONS.CLASS]
