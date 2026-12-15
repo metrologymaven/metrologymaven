@@ -200,7 +200,10 @@ fn entry(t: &Table, issue: u64) -> Result<Anomaly, Vec<String>> {
     let reviewed_on = match t.get("reviewed_on") {
         Some(Value::String(s)) if is_date(s) => Ok(s.clone()),
         Some(Value::Datetime(d)) if is_date(&d.to_string()) => Ok(d.to_string()),
-        _ => Err(note("reviewed_on", "must be a day, YYYY-MM-DD".into())),
+        _ => {
+            note("reviewed_on", "must be a day, YYYY-MM-DD".into());
+            Err(())
+        }
     };
     match (title, algorithm_ids, versions, workaround, reviewed_on) {
         (Ok(title), Ok(mut algorithm_ids), Ok(versions), Ok(workaround), Ok(reviewed_on)) if wrong.is_empty() => {
