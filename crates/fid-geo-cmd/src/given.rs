@@ -22,9 +22,10 @@
 //! # Coordinates as text
 //!
 //! One point per line or per `;`, each three decimals with a point, `12.5 0 -3e-2`, all in `unit`.
-//! Blanks stand between them, also after a comma: `1, 2, 3`. A comma without a blank after it is
-//! refused, because `1,5` may mean one and a half. Each decimal is converted with one rounding
-//! (`fid_geo_frame::units`).
+//! Blanks and tabs stand between them, also after a comma: `1, 2, 3`. A comma without a blank after
+//! it is refused, because `1,5` may mean one and a half. Other white space is refused too: a narrow
+//! or a no-break space may stand inside of a number, as in `1 000`. Each decimal is converted with one
+//! rounding (`fid_geo_frame::units`), and one that is not zero but would become zero is refused.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -56,6 +57,8 @@ pub const POINT_SET_TYPE: &str = "element.point_set";
 pub const POINT_SET_VALUE_KIND: &str = "value.point_set";
 /// Most points of one call.
 pub const MAX_GIVEN_POINTS: usize = 10_000;
+/// Most bytes of a text with coordinates: over 100 for each of [`MAX_GIVEN_POINTS`].
+pub const MAX_COORDINATES_BYTES: usize = 1024 * 1024;
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 
@@ -117,24 +120,32 @@ const AXES: [char; 3] = ['x', 'y', 'z'];
 
 /// The points in a text, in metres (module docs).
 pub fn parse_coordinates(s: &str, unit: LengthUnit) -> Result<Vec<[f64; 3]>, GivenError> {
+    if s.len() > MAX_COORDINATES_BYTES {
+        return Err(params(format!("coordinates are longer than {MAX_COORDINATES_BYTES} bytes")));
+    }
     let mut out = Vec::new();
-    for line in s.split(['\n', ';']).filter(|l| !l.trim().is_empty()) {
+    for line in s.split(['\n', ';']) {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+        if words.is_empty() {
+            continue;
+        }
         let point = out.len() + 1;
         if point > MAX_GIVEN_POINTS {
             return Err(params(format!("more than {MAX_GIVEN_POINTS} points; import a file instead")));
         }
-        let words: Vec<&str> = line.split_whitespace().collect();
         let [x, y, z] = words[..] else {
             return Err(params(format!("point {point} has {} values, not 3 with blanks between them", words.len())));
         };
         let decimal = |axis: usize, word: &str| {
             let word = if axis < 2 { word.strip_suffix(',').unwrap_or(word) } else { word };
-            let si = to_si(word, Unit::Length(unit)).map_err(|e| GivenError::Coordinate {
-                point,
-                axis: AXES[axis % 3],
-                why: e.code(),
-            })?;
-            Ok::<f64, GivenError>(si + 0.0) // -0 becomes 0
+            let wrong = |why| GivenError::Coordinate { point, axis: AXES[axis % 3], why };
+            let si = to_si(word, Unit::Length(unit)).map_err(|e| wrong(e.code()))?;
+            let digits = word.split(['e', 'E']).next().unwrap_or(word);
+            if si == 0.0 && digits.contains(|c| matches!(c, '1'..='9')) {
+                return Err(wrong("rounds_to_zero"));
+            }
+            Ok(si + 0.0) // -0 becomes 0
         };
         out.push([decimal(0, x)?, decimal(1, y)?, decimal(2, z)?]);
     }
@@ -159,13 +170,19 @@ fn read_points(v: &CValue) -> Result<Vec<[f64; 3]>, GivenError> {
     Ok(out)
 }
 
+fn some(points: Vec<[f64; 3]>) -> Result<Vec<[f64; 3]>, GivenError> {
+    if points.is_empty() {
+        return Err(params("a point set needs at least one point"));
+    }
+    Ok(points)
+}
+
 fn counted(points: Vec<[f64; 3]>) -> Result<Vec<[f64; 3]>, GivenError> {
     match points.len() {
-        0 => Err(params("a point set needs at least one point")),
         n if n > MAX_GIVEN_POINTS => {
             Err(params(format!("{n} points, but at most {MAX_GIVEN_POINTS}; import a file instead")))
         }
-        _ => Ok(points),
+        _ => some(points),
     }
 }
 
@@ -182,9 +199,11 @@ pub fn point_set_value(points: &[[f64; 3]]) -> CValue {
 }
 
 /// The points of a value, in metres. `Err` when it is not exactly what [`point_set_value`] gives.
+/// [`MAX_GIVEN_POINTS`] is a rule for calls and not checked here, so that a project opens also when a
+/// later version allows fewer.
 pub fn points_of(value: &CValue) -> Result<Vec<[f64; 3]>, GivenError> {
     let CValue::Obj(o) = value else { return Err(params("the value is not an object")) };
-    let points = counted(read_points(o.get("points").unwrap_or(&CValue::Null))?)?;
+    let points = some(read_points(o.get("points").unwrap_or(&CValue::Null))?)?;
     if point_set_value(&points) != *value {
         return Err(params("the value is not a point set in the world frame"));
     }
@@ -432,11 +451,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         obj([
             (
                 "coordinates",
-                described(
-                    "string",
-                    "The points as text: one per line or semicolon, each x y z with blanks between them, \
-                     decimals with a point, all in unit. Example: 0 0 0.012; 50 0 0.009",
-                ),
+                obj([
+                    ("type", text("string")),
+                    ("maxLength", CValue::Num(MAX_COORDINATES_BYTES as f64)),
+                    (
+                        "description",
+                        text(
+                            "The points as text: one per line or semicolon, each x y z with blanks between them, \
+                             decimals with a point, all in unit. Example: 0 0 0.012; 50 0 0.009",
+                        ),
+                    ),
+                ]),
             ),
             ("id", id("Imported ID, kept unchanged; omit it to get a new UUIDv7.")),
             (
