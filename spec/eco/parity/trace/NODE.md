@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
 satisfies: [REQ-ECO.PARITY-002]
 covers: []
 depends_on: [ECO.COMM.SCOPE, ECO.CI.WF, CORE.REG]
