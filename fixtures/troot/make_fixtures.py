@@ -32,8 +32,10 @@ Run:  python fixtures/troot/make_fixtures.py          (write)
 """
 
 import base64
+import copy
 import hashlib
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -133,16 +135,39 @@ MBYTES, SBYTES, _ = pkg.build_package(pkg.MINIMAL)
 STATEMENT_HEX = hashlib.sha256(SBYTES).hexdigest()
 
 
-def package_with(envelopes, statement=True):
-    """The `minimal` package with `signatures/<name>` entries added after statement.json
-    (or without statement.json when `statement` is false)."""
+def other_contents():
+    """The `minimal` package with another value in one result, and a manifest that fits it."""
+    spec = copy.deepcopy(pkg.MINIMAL)
+    m = next(m for m in spec["members"] if m["path"] == "results/records.json")
+    assert m["body"].count("0x4000") == 1
+    m["body"] = m["body"].replace("0x4000", "0x4010")
+    return spec
+
+
+def short_statement():
+    st = json.loads(SBYTES)
+    del st["subject"][-1]
+    return cb(st)
+
+
+SWAPPED = other_contents()
+# Statements that are not the one of the package's manifest, each signed by trusted keys:
+# - swapped: the contents and the manifest were changed after signing;
+# - statement-short: the statement leaves out one member;
+# - statement-newline: the right statement, not in its canonical form.
+NOT_OF_MANIFEST = {"swapped": SBYTES, "statement-short": short_statement(), "statement-newline": SBYTES + b"\n"}
+
+
+def package_with(envelopes, statement=SBYTES, spec=pkg.MINIMAL):
+    """The package `spec` with `signatures/<name>` entries added after statement.json
+    (or without statement.json when `statement` is None)."""
     members = sorted(
-        ((m["path"], m["media_type"], pkg.body_of(m)) for m in pkg.MINIMAL["members"]),
+        ((m["path"], m["media_type"], pkg.body_of(m)) for m in spec["members"]),
         key=lambda t: t[0].encode("utf-8"),
     )
-    entries = [("manifest.json", "application/json", MBYTES)] + members
-    if statement:
-        entries.append(("statement.json", "application/json", SBYTES))
+    entries = [("manifest.json", "application/json", pkg.build_package(spec)[0])] + members
+    if statement is not None:
+        entries.append(("statement.json", "application/json", statement))
     for name, data in envelopes:
         entries.append(("signatures/" + name, "application/json", data))
     return pkg.build_zip(entries)
@@ -266,6 +291,14 @@ def build_packages():
     p = sig_statement(STATEMENT_HEX, predicate(P_TIME, P_FP))
     sig, info = make_sig("p256", p)
     pkgs["no-statement"] = [("0.dsse.json", envelope(p, [sig]), [info])]
+
+    # One envelope over a signature statement, one over the statement itself.
+    for name, st in NOT_OF_MANIFEST.items():
+        p = sig_statement(hashlib.sha256(st).hexdigest(), predicate(P_TIME, P_FP))
+        sigs = [make_sig("p256", p), make_sig("ed25519", st)]
+        pkgs[name] = [
+            ("%d.dsse.json" % i, envelope(pl, [s]), [info]) for i, (pl, (s, info)) in enumerate(zip((p, st), sigs))
+        ]
     return pkgs
 
 
@@ -438,8 +471,6 @@ def binding_of(payload, payload_type, has_statement=True):
         return {}
     if len(payload) > MAX_SIGNATURE_STATEMENT_BYTES:
         return {"unbound": "payload_too_large"}
-    import json
-
     try:
         st = json.loads(payload)
     except ValueError:
@@ -465,12 +496,15 @@ def binding_of(payload, payload_type, has_statement=True):
     return b
 
 
-def report(envelopes, root, revoked, keyring, has_statement=True, as_of=None):
+def report(envelopes, root, revoked, keyring, has_statement=True, as_of=None, other=None):
+    """`other`: the bytes of a statement.json that is not the one of the package's manifest."""
     if not envelopes:
         return {"package_status": "UNSIGNED", "signatures": [], "statement_sha256": STATEMENT_HEX}
     sigs = []
     for name, _, infos in envelopes:
         b = binding_of(infos[0]["payload"], infos[0]["payload_type"], has_statement)
+        if other is not None:
+            b = {"unbound": "statement_mismatch"}
         for info in infos:
             entry = classify(info, b, root, revoked, keyring, as_of)
             entry["index"] = len(sigs)
@@ -478,7 +512,7 @@ def report(envelopes, root, revoked, keyring, has_statement=True, as_of=None):
             sigs.append(entry)
     out = {"package_status": "SIGNED", "signatures": sigs}
     if has_statement:
-        out["statement_sha256"] = STATEMENT_HEX
+        out["statement_sha256"] = STATEMENT_HEX if other is None else hashlib.sha256(other).hexdigest()
     return out
 
 
@@ -498,6 +532,9 @@ CASES = [
     ("faults-keyring", "faults", "empty", None, "keyring", "REQ-003"),
     ("faults-one", "faults", "one", None, None, "REQ-003, key search"),
     ("no-statement", "no-statement", "both", None, None, "REQ-001"),
+    ("swapped-contents", "swapped", "both", None, None, "REQ-007, AC-7"),
+    ("statement-short", "statement-short", "both", None, None, "REQ-007"),
+    ("statement-newline", "statement-newline", "both", None, None, "REQ-007"),
     ("unsigned", "unsigned", "both", None, None, "REQ-006"),
     ("junk-64", "junk-64", "both", None, None, "bounded work: unbound payloads are never verified"),
 ]
@@ -513,7 +550,9 @@ def build():
     files = {}
     pkgs = build_packages()
     for name, envs in sorted(pkgs.items()):
-        files["packages/%s.zip" % name] = package_with([(n, data) for n, data, _ in envs], name not in NO_STATEMENT)
+        statement = None if name in NO_STATEMENT else NOT_OF_MANIFEST.get(name, SBYTES)
+        contents = SWAPPED if name == "swapped" else pkg.MINIMAL
+        files["packages/%s.zip" % name] = package_with([(n, data) for n, data, _ in envs], statement, contents)
     pkgs["unsigned"] = []
     files["packages/unsigned.zip"] = package_with([])
     for name, v in ROOTS.items():
@@ -528,7 +567,8 @@ def build():
 
     cases = []
     for name, p, root, rev, ring, ref in CASES:
-        rep = report(pkgs[p], ROOTS[root], REVOKED.get(rev), KEYRINGS.get(ring), p not in NO_STATEMENT)
+        rep = report(pkgs[p], ROOTS[root], REVOKED.get(rev), KEYRINGS.get(ring), p not in NO_STATEMENT,
+                     other=NOT_OF_MANIFEST.get(p))
         files["expected/%s.json" % name] = cb(rep)
         c = {"name": name, "package": "packages/%s.zip" % p, "trust_root": "roots/%s.json" % root,
              "expect": "expected/%s.json" % name, "spec": ref}
