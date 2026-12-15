@@ -9,6 +9,7 @@ phase: P0
 size: S
 owners: []
 claimed_by:
+built_in: [fid-xtask]
 satisfies: [REQ-ECO.DATA.BENCH-004, REQ-ECO.DATA.BENCH-005]
 covers: []
 depends_on: [ECO.DATA.BENCH.RUN, ECO.PARITY.DRIFT]

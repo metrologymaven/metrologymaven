@@ -6,11 +6,15 @@
 //!   [--catalogue <toml>] [--cache <dir>] [--offline] [--revision <40-hex>]
 //!   [--build-profile <name>]`
 //! - `cargo xtask bench compare <recordA> <recordB>`
+//! - `cargo xtask bench bundle --release <tag> --revision <40-hex> --history <dir>
+//!   --fidelity <dir> --out <dir>`
 //!
 //! Links no product crate: invokes the built `fid` binary (`fid doctor run-benchmark`)
 //! and `fid-data` (`data path`) as subprocesses, validates suites/profiles/results with
 //! bounded parsers, writes `bench-record.json` (schema 1) atomically without ever
 //! overwriting an existing history file.
+
+pub mod bundle;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -49,7 +53,9 @@ const BENCH_USAGE: &str = "usage: cargo xtask bench run --suite <toml> [--worklo
                            --machine-profile <id> --profiles <toml> --fid <path> --reps <n>=3 \
                            --history <dir> [--catalogue <toml>] [--cache <dir>] [--offline] \
                            [--revision <40-hex>] [--build-profile <name>]\n       \
-                           cargo xtask bench compare <recordA> <recordB>";
+                           cargo xtask bench compare <recordA> <recordB>\n       \
+                           cargo xtask bench bundle --release <tag> --revision <40-hex> --history <dir> \
+                           --fidelity <dir> --out <dir>";
 
 /// Typed error carrying a stable `BENCH-*` code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -923,6 +929,7 @@ pub fn cli(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("run") => cli_run(&args[1..]),
         Some("compare") => cli_compare(&args[1..]),
+        Some("bundle") => bundle::cli(&args[1..]),
         _ => {
             eprintln!("{BENCH_USAGE}");
             ExitCode::from(2)
