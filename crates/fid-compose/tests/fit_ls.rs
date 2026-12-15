@@ -246,6 +246,11 @@ fn a_plane_as_typed() {
     let shown = format!("{:?}", there(&mut t));
     let digest = text_at(&result, &["digest"]).unwrap();
     assert!(shown.contains("feature.plane") && shown.contains(&digest), "{shown}");
+    // The stored value is the one that the dry run showed, whole.
+    let stored = send(&mut t, "project.show_value@1", obj(&[("id", s(&feature))])).result.unwrap();
+    assert_eq!(member(&stored, &["value"]), member(&events[0], &["body", "value"]));
+    assert_eq!(text_at(&stored, &["digest"]).as_ref(), Some(&digest));
+    assert_eq!(numbers(&member(&stored, &["value", "residuals"])).len(), 4);
     // It is no point set.
     let (code, shown) = refused(fit(&mut t, "plane", &feature, &[]));
     assert_eq!(code, ErrorCode::ValidationError, "{shown}");
