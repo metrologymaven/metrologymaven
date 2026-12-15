@@ -25,11 +25,15 @@ use std::rc::Rc;
 
 const MICRO: i128 = 1_000_000;
 const MAX_XREF_OBJECTS: usize = 200_000;
+/// Readers take no higher number for an object (ISO 32000-1, Annex C).
+pub(super) const MAX_OBJECT_NUMBER: u32 = 8_388_607;
 const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 500_000;
 const MAX_GSTATE_DEPTH: usize = 64;
 const MAX_FRAME_BOXES: usize = 50_000;
-const MAX_SEGMENTS: usize = 100_000;
+const MAX_SEGMENTS: usize = 300_000;
+/// Most places of words kept for one page.
+const MAX_WORDS: usize = 300_000;
 const MAX_FORM_DEPTH: usize = 16;
 /// Most bytes of content streams read for one page, a form counted each time it is drawn.
 const MAX_CONTENT_BYTES: usize = 4 * MAX_DECODED_STREAM_BYTES;
@@ -66,6 +70,10 @@ const MAX_RUN_BYTES: usize = 4096;
 pub struct ExtractedPage {
     pub map: DrawingTextMap,
     pub segments: Vec<SheetSegment>,
+    /// The places of the words of each text that has more than one, by the ID of the text.
+    pub words: BTreeMap<u32, Vec<SheetRect>>,
+    /// Whether there are more lines or words than these.
+    pub segments_cut: bool,
     pub sheet_bounds_cmm: (i64, i64),
 }
 
@@ -100,6 +108,12 @@ impl Fix {
 
     pub(super) fn abs(self) -> Fix {
         Fix(self.0.saturating_abs())
+    }
+
+    fn decimal(self) -> String {
+        let size = self.0.unsigned_abs();
+        let unit = MICRO.unsigned_abs();
+        format!("{}{}.{:06}", if self.0 < 0 { "-" } else { "" }, size / unit, size % unit)
     }
 
     /// `self` / `rhs`, or 0 if there is no quotient.
@@ -180,43 +194,9 @@ pub fn extract_pdf_page(
     let pages = collect_pages(&doc, pages_ref)?;
     let page = pages.get(page_index as usize).ok_or(AutoTextError::NotFound("page_index"))?;
 
-    // Determine page geometry (CropBox else MediaBox), Rotate, and UserUnit.
-    let box_rect = page
-        .crop_box
-        .or(page.media_box)
-        .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "page has neither CropBox nor MediaBox".into() })?;
-    let user_unit = page.user_unit.unwrap_or(Fix::ONE);
-    let rotation = page.rotation;
-    let mapper = SheetMapper::new(box_rect, rotation, user_unit)?;
+    let mapper = SheetMapper::of_page(page)?;
 
-    // Collect page content streams (single ref or array of refs).
-    let mut combined_stream = Vec::new();
-    if let Some(contents_val) = &page.contents {
-        let mut stream_refs = Vec::new();
-        match contents_val {
-            PdfVal::Ref(num, _) => stream_refs.push(*num),
-            PdfVal::Arr(arr) => {
-                for item in arr {
-                    if let Some(r) = item.as_ref() {
-                        stream_refs.push(r);
-                    }
-                }
-            }
-            _ => {}
-        }
-        for sr in stream_refs {
-            let decoded = doc.decode_stream(sr, 0)?;
-            if combined_stream.len().saturating_add(decoded.len()) > MAX_DECODED_STREAM_BYTES {
-                return Err(AutoTextError::LimitExceeded {
-                    limit: "stream_bytes",
-                    detail: "combined page content streams exceed 16 MiB".into(),
-                });
-            }
-            combined_stream.extend_from_slice(&decoded);
-            combined_stream.push(b'\n');
-        }
-    }
-
+    let combined_stream = page_content(&doc, page)?;
     let resources = Resources::new(&doc, page.resources.as_ref().map(|r| &r.members))?;
     let has_image = resources.has_image(&doc)?;
     let mut interp = StreamInterpreter::new(&doc, &mapper, resources, include_frame_boxes);
@@ -233,6 +213,8 @@ pub fn extract_pdf_page(
     raw_runs.sort_by(|a, b| {
         a.bbox.y0.cmp(&b.bbox.y0).then_with(|| a.bbox.x0.cmp(&b.bbox.x0)).then_with(|| a.order.cmp(&b.order))
     });
+    let words = (1_u32..).zip(&mut raw_runs).map(|(id, r)| (id, std::mem::take(&mut r.words)));
+    let words: BTreeMap<u32, Vec<SheetRect>> = words.filter(|(_, w)| !w.is_empty()).collect();
     let runs: Vec<TextRun> = raw_runs
         .into_iter()
         .enumerate()
@@ -261,24 +243,148 @@ pub fn extract_pdf_page(
     Ok(ExtractedPage {
         map: DrawingTextMap { sheet, page_kind, runs, frame_boxes, warnings },
         segments: interp.segments,
+        words,
+        segments_cut: interp.segments_cut,
         sheet_bounds_cmm: (mapper.sheet_w_cmm, mapper.sheet_h_cmm),
     })
 }
 
+/// The content streams of a page (one, or a list of them), one after the other.
+fn page_content(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<Vec<u8>, AutoTextError> {
+    let mut combined_stream = Vec::new();
+    if let Some(contents_val) = &page.contents {
+        let mut stream_refs = Vec::new();
+        match contents_val {
+            PdfVal::Ref(num, _) => stream_refs.push(*num),
+            PdfVal::Arr(arr) => {
+                for item in arr {
+                    if let Some(r) = item.as_ref() {
+                        stream_refs.push(r);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for sr in stream_refs {
+            let decoded = doc.decode_stream(sr, 0)?;
+            if combined_stream.len().saturating_add(decoded.len()) > MAX_DECODED_STREAM_BYTES {
+                return Err(AutoTextError::LimitExceeded {
+                    limit: "stream_bytes",
+                    detail: "combined page content streams exceed 16 MiB".into(),
+                });
+            }
+            combined_stream.extend_from_slice(&decoded);
+            combined_stream.push(b'\n');
+        }
+    }
+    Ok(combined_stream)
+}
+
+/// What the content of a page leaves behind.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ContentEnd {
+    /// How many more graphics states it restores than it saved, at the place where that is the most.
+    pub(super) missing: usize,
+    /// How many are open at its end if so many are saved before it.
+    pub(super) open: usize,
+    /// Operators that close a text, marked content and a path that is not painted.
+    pub(super) closing: String,
+}
+
+/// An operator that no content has.
+const END: &[u8] = b" FidEnd";
+
+/// Reads the content of a page to its end. It is refused if what is appended to it would not be read as
+/// operators, or if readers disagree on what it shows: a state that is restored but was never saved has no
+/// effect in some of them, so a drawing after it would change if a state were saved before it.
+pub(super) fn content_end(doc: &PdfDoc<'_>, page: &PageInfo) -> Result<ContentEnd, AutoTextError> {
+    let refused = |detail: &str| Err(AutoTextError::PdfMalformed { at: 0, detail: detail.into() });
+    let mut content = page_content(doc, page)?;
+    content.extend_from_slice(END);
+    let (mut depth, mut least, mut pos) = (0i64, 0i64, 0);
+    // States that are really open; whether the first one was changed; and whether it was restored after that.
+    let (mut level, mut changed, mut undone) = (0usize, false, false);
+    let (mut text, mut marks, mut path, mut whole) = (false, 0usize, false, false);
+    while let Some(tok) = next_cs_tok(&content, &mut pos, 0)? {
+        let CsTok::Op(op) = tok else { continue };
+        match op.as_str() {
+            "q" => (depth, level) = (depth + 1, level + 1),
+            "Q" => {
+                depth -= 1;
+                undone |= level == 0 && changed;
+                level = level.saturating_sub(1);
+            }
+            "ID" => skip_inline_image(&content, &mut pos),
+            "BT" => text = true,
+            "ET" => text = false,
+            "BMC" | "BDC" => marks += 1,
+            "EMC" => marks = marks.saturating_sub(1),
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => path = true,
+            "n" | "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => path = false,
+            "FidEnd" => whole = pos == content.len(),
+            // `"` is not among them: it sets the spacing of words and letters.
+            "Tj" | "TJ" | "'" | "sh" | "Do" | "BI" | "EI" | "Td" | "Tm" | "T*" | "MP" | "DP" | "BX" | "EX" => {}
+            _ => changed |= level == 0,
+        }
+        let paints = matches!(
+            op.as_str(),
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "Tj" | "TJ" | "'" | "\"" | "sh" | "Do" | "BI"
+        );
+        if paints && undone {
+            return refused("the page restores a graphics state that it did not save, and goes on drawing");
+        }
+        least = least.min(depth);
+    }
+    if !whole {
+        return refused("the content of the page ends within a string, a list or an image");
+    }
+    let count = |n: i64| usize::try_from(n).unwrap_or(0);
+    let closing =
+        format!("{}{}{}", if text { "ET\n" } else { "" }, "EMC\n".repeat(marks), if path { "n\n" } else { "" });
+    Ok(ContentEnd { missing: count(-least), open: count(depth - least), closing })
+}
+
 // ------------------------------------------------------------------ coordinate mapping (integer 0.01 mm)
 
-struct SheetMapper {
+pub(super) struct SheetMapper {
     x0: Fix,
     y0: Fix,
     w_pt: Fix,
     h_pt: Fix,
     rotation: u16,
     user_unit: Fix,
-    sheet_w_cmm: i64,
-    sheet_h_cmm: i64,
+    pub(super) sheet_w_cmm: i64,
+    pub(super) sheet_h_cmm: i64,
 }
 
 impl SheetMapper {
+    /// The sheet of a page: its CropBox, else its MediaBox, with Rotate and UserUnit.
+    pub(super) fn of_page(page: &PageInfo) -> Result<Self, AutoTextError> {
+        let box_rect = page.crop_box.or(page.media_box).ok_or_else(|| AutoTextError::PdfMalformed {
+            at: 0,
+            detail: "page has neither CropBox nor MediaBox".into(),
+        })?;
+        SheetMapper::new(box_rect, page.rotation, page.user_unit.unwrap_or(Fix::ONE))
+    }
+
+    /// The matrix from the sheet to the user space of the page, as the operands of `cm`: the inverse of
+    /// [`SheetMapper::point_to_sheet_cmm`] without its rounding.
+    pub(super) fn sheet_to_page(&self) -> String {
+        // Points in 0.01 mm, in units of 10^-12; over an A0 sheet that is less than 10^-6 points off.
+        let scale = 72 * MICRO * MICRO * MICRO / (2540 * self.user_unit.0.max(1));
+        let s = |sign: i128| {
+            let v = sign * scale;
+            format!("{}{}.{:012}", if v < 0 { "-" } else { "" }, v.abs() / (MICRO * MICRO), v.abs() % (MICRO * MICRO))
+        };
+        let (x1, y1) = (self.x0.add(self.w_pt), self.y0.add(self.h_pt));
+        match self.rotation {
+            90 => format!("0 {} {} 0 {} {}", s(1), s(1), self.x0.decimal(), self.y0.decimal()),
+            180 => format!("{} 0 0 {} {} {}", s(-1), s(1), x1.decimal(), self.y0.decimal()),
+            270 => format!("0 {} {} 0 {} {}", s(-1), s(-1), x1.decimal(), y1.decimal()),
+            _ => format!("{} 0 0 {} {} {}", s(1), s(-1), self.x0.decimal(), y1.decimal()),
+        }
+    }
+
     fn new(box_rect: [Fix; 4], rotation: u16, user_unit: Fix) -> Result<Self, AutoTextError> {
         let x0 = Fix(box_rect[0].0.min(box_rect[2].0));
         let x1 = Fix(box_rect[0].0.max(box_rect[2].0));
@@ -421,6 +527,8 @@ struct RawRun {
     order: u32,
     text: Untrusted<crate::doc::text::Text>,
     bbox: SheetRect,
+    /// Its words, if there are more than one.
+    words: Vec<SheetRect>,
     font_h_cmm: i64,
     angle_mdeg: i32,
 }
@@ -527,6 +635,8 @@ struct Piece {
     text: String,
     start: Fix,
     end: Fix,
+    /// From where to where each word goes.
+    words: Vec<(Fix, Fix)>,
 }
 
 struct StreamInterpreter<'a> {
@@ -555,6 +665,10 @@ struct StreamInterpreter<'a> {
     total_text_bytes: usize,
     frame_boxes: Vec<SheetRect>,
     segments: Vec<SheetSegment>,
+    segments_cut: bool,
+    word_count: usize,
+    /// Where the lines of the path that is being built begin in `segments`.
+    path_from: usize,
     saw_image_do: bool,
     saw_unknown_char: bool,
     saw_damaged_font: bool,
@@ -591,6 +705,9 @@ impl<'a> StreamInterpreter<'a> {
             total_text_bytes: 0,
             frame_boxes: Vec::new(),
             segments: Vec::new(),
+            segments_cut: false,
+            word_count: 0,
+            path_from: 0,
             saw_image_do: false,
             saw_unknown_char: false,
             saw_damaged_font: false,
@@ -717,6 +834,7 @@ impl<'a> StreamInterpreter<'a> {
         self.path_pts.clear();
         self.path_cur = None;
         self.path_start = None;
+        self.path_from = self.segments.len();
     }
 
     fn run(&mut self, stream: &[u8]) -> Result<(), AutoTextError> {
@@ -934,10 +1052,28 @@ impl<'a> StreamInterpreter<'a> {
                     self.push_path_pt(p);
                 }
             }
-            // A curve: only its ends count, and it is no straight segment.
+            // A curve: its ends count for the box, and as a line it is bent once, in its middle.
             "c" | "v" | "y" => {
                 if ops.len() >= 2 {
                     let p = (as_fix(&ops[ops.len() - 2]), as_fix(&ops[ops.len() - 1]));
+                    if let Some(from) = self.path_cur {
+                        let at = |i: usize| (as_fix(&ops[ops.len() - i]), as_fix(&ops[ops.len() - i + 1]));
+                        let controls = match op {
+                            "c" if ops.len() >= 6 => Some((at(6), at(4))),
+                            "v" if ops.len() >= 4 => Some((from, at(4))),
+                            "y" if ops.len() >= 4 => Some((at(4), p)),
+                            _ => None,
+                        };
+                        let middle = |a: Fix, b: Fix, c: Fix, d: Fix| {
+                            let inner = b.add(c);
+                            Fix(a.add(d).add(inner).add(inner).add(inner).0 / 8)
+                        };
+                        if let Some((b, c)) = controls {
+                            let bend = (middle(from.0, b.0, c.0, p.0), middle(from.1, b.1, c.1, p.1));
+                            self.push_segment(from, bend);
+                            self.push_segment(bend, p);
+                        }
+                    }
                     self.path_cur = Some(p);
                     self.push_path_pt(p);
                 }
@@ -976,6 +1112,9 @@ impl<'a> StreamInterpreter<'a> {
                         self.push_segment(cur, st);
                     }
                 }
+                if matches!(op, "f" | "F" | "f*") && self.is_background() {
+                    self.segments.truncate(self.path_from);
+                }
                 if self.include_frame_boxes && self.path_pts.len() >= 2 && self.frame_boxes.len() < MAX_FRAME_BOXES {
                     if let Some(rect) = self.current_path_bbox() {
                         // Record callout-sized rectangles (filter out full-sheet borders > 80% of page width).
@@ -989,7 +1128,9 @@ impl<'a> StreamInterpreter<'a> {
                 }
                 self.drop_path();
             }
+            // Not drawn, for example the edge of an area to draw in.
             "n" => {
+                self.segments.truncate(self.path_from);
                 self.drop_path();
             }
             _ => {}
@@ -1005,6 +1146,7 @@ impl<'a> StreamInterpreter<'a> {
 
     fn push_segment(&mut self, a: (Fix, Fix), b: (Fix, Fix)) {
         if self.segments.len() >= MAX_SEGMENTS {
+            self.segments_cut = true;
             return;
         }
         let pa = self.gs.ctm.apply(a.0, a.1);
@@ -1012,6 +1154,17 @@ impl<'a> StreamInterpreter<'a> {
         let (x0, y0) = self.mapper.point_to_sheet_cmm(pa.0, pa.1);
         let (x1, y1) = self.mapper.point_to_sheet_cmm(pb.0, pb.1);
         self.segments.push(SheetSegment { x0, y0, x1, y1 });
+    }
+
+    /// Whether the path is one rectangle of at least 1 mm by 1 mm. Filled, it is an area behind something
+    /// and not the lines around it.
+    fn is_background(&self) -> bool {
+        let lines = self.segments.get(self.path_from..).unwrap_or(&[]);
+        let Some(b) = self.current_path_bbox().filter(|b| b.width() >= 100 && b.height() >= 100) else { return false };
+        let on_edge = |s: &SheetSegment| {
+            (s.x0 == s.x1 && (s.x0 == b.x0 || s.x0 == b.x1)) || (s.y0 == s.y1 && (s.y0 == b.y0 || s.y0 == b.y1))
+        };
+        lines.iter().all(on_edge)
     }
 
     fn current_path_bbox(&self) -> Option<SheetRect> {
@@ -1076,9 +1229,18 @@ impl<'a> StreamInterpreter<'a> {
                         }
                         let end = x.add(glyph.width.mul(em));
                         if !glyph.text.trim().is_empty() {
-                            let p = piece.get_or_insert_with(|| Piece { text: String::new(), start: x, end });
+                            let p = piece.get_or_insert_with(|| Piece {
+                                text: String::new(),
+                                start: x,
+                                end,
+                                words: Vec::new(),
+                            });
                             if p.text.len() > MAX_RUN_BYTES {
                                 return Err(run_too_long());
+                            }
+                            match p.words.last_mut().filter(|_| !p.text.ends_with(char::is_whitespace)) {
+                                Some(word) => word.1 = end,
+                                None => p.words.push((x, end)),
                             }
                             p.text.push_str(&glyph.text);
                             p.end = end;
@@ -1098,7 +1260,7 @@ impl<'a> StreamInterpreter<'a> {
     }
 
     fn emit_piece(&mut self, piece: Option<Piece>) -> Result<(), AutoTextError> {
-        let Some(Piece { text, start, end }) = piece else { return Ok(()) };
+        let Some(Piece { text, start, end, words }) = piece else { return Ok(()) };
         if matches!(self.gs.render_mode, 3 | 7) {
             // Invisible text (e.g. a hidden OCR layer).
             return Ok(());
@@ -1125,16 +1287,28 @@ impl<'a> StreamInterpreter<'a> {
         let above = if self.gs.font.upside_down { Fix::ZERO.sub(size) } else { size };
         let top = self.gs.rise.add(Fix::per_mille(800).mul(above));
         let bottom = self.gs.rise.add(Fix::per_mille(-200).mul(above));
-        let corners = [(start, bottom), (end, bottom), (end, top), (start, top)].map(|(x, y)| {
-            let (px, py) = to_page.apply(x, y);
-            self.mapper.point_to_sheet_cmm(px, py)
-        });
-        let bbox = SheetRect::new(
-            corners.iter().fold(i64::MAX, |m, c| m.min(c.0)),
-            corners.iter().fold(i64::MAX, |m, c| m.min(c.1)),
-            corners.iter().fold(i64::MIN, |m, c| m.max(c.0)),
-            corners.iter().fold(i64::MIN, |m, c| m.max(c.1)),
-        );
+        let area = |start: Fix, end: Fix| {
+            let corners = [(start, bottom), (end, bottom), (end, top), (start, top)].map(|(x, y)| {
+                let (px, py) = to_page.apply(x, y);
+                self.mapper.point_to_sheet_cmm(px, py)
+            });
+            SheetRect::new(
+                corners.iter().fold(i64::MAX, |m, c| m.min(c.0)),
+                corners.iter().fold(i64::MAX, |m, c| m.min(c.1)),
+                corners.iter().fold(i64::MIN, |m, c| m.max(c.0)),
+                corners.iter().fold(i64::MIN, |m, c| m.max(c.1)),
+            )
+        };
+        let bbox = area(start, end);
+        let mut places = Vec::new();
+        if words.len() > 1 {
+            self.word_count = self.word_count.saturating_add(words.len());
+            if self.word_count <= MAX_WORDS {
+                places = words.into_iter().map(|(start, end)| area(start, end)).collect();
+            } else {
+                self.segments_cut = true;
+            }
+        }
 
         // The vectors of one em up and along the text give the font height (0.01 mm) and the angle.
         let origin = to_page.apply(Fix::ZERO, Fix::ZERO);
@@ -1145,7 +1319,7 @@ impl<'a> StreamInterpreter<'a> {
 
         let text = Untrusted::text(text).map_err(|_| run_too_long())?;
         let order = self.runs.len() as u32;
-        self.runs.push(RawRun { order, text, bbox, font_h_cmm, angle_mdeg });
+        self.runs.push(RawRun { order, text, bbox, words: places, font_h_cmm, angle_mdeg });
         Ok(())
     }
 }
@@ -1300,10 +1474,34 @@ struct ObjectStream {
     content: Vec<u8>,
 }
 
+impl ObjectStream {
+    /// Where the object begins in the content that the table of the file gives this place.
+    fn place(&self, index: usize, object: u32) -> Result<usize, AutoTextError> {
+        let malformed = |detail: String| AutoTextError::PdfMalformed { at: 0, detail };
+        let &(num, at) = self.index.get(index).ok_or_else(|| malformed("ObjStm index out of range".into()))?;
+        if num != u64::from(object) {
+            return Err(malformed(format!("object {num} in the stream where the table has object {object}")));
+        }
+        let start = self.first.checked_add(at).filter(|start| *start < self.content.len());
+        start.ok_or_else(|| malformed("ObjStm offset out of bounds".into()))
+    }
+}
+
+/// How a file writes its cross-reference section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum XrefKind {
+    Table,
+    Stream,
+}
+
 pub(super) struct PdfDoc<'a> {
     data: &'a [u8],
     xref: BTreeMap<u32, XrefEntry>,
     trailer_root: Option<u32>,
+    /// Offset and kind of the newest cross-reference section, and its trailer.
+    pub(super) last_xref: usize,
+    pub(super) xref_kind: XrefKind,
+    pub(super) trailer: PdfDict,
     /// Decoded object streams.
     object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
     /// Dictionaries that several others share.
@@ -1388,7 +1586,7 @@ impl<'a> PdfDoc<'a> {
         Ok(())
     }
 
-    fn parse(data: &'a [u8]) -> Result<Self, AutoTextError> {
+    pub(super) fn parse(data: &'a [u8]) -> Result<Self, AutoTextError> {
         if data.len() < 8 || !data[..data.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
             return Err(AutoTextError::PdfMalformed { at: 0, detail: "missing %PDF- header".into() });
         }
@@ -1396,6 +1594,7 @@ impl<'a> PdfDoc<'a> {
         let mut xref = BTreeMap::new();
         let mut visited_xrefs = BTreeSet::new();
         let mut trailer_root = None;
+        let mut newest: Option<(XrefKind, PdfDict)> = None;
         let mut cur = Some(startxref);
         let decoded = Budget::default();
 
@@ -1421,6 +1620,7 @@ impl<'a> PdfDoc<'a> {
                     trailer_root = td.get("Root").and_then(PdfVal::as_ref);
                 }
                 cur = td.get("Prev").and_then(PdfVal::as_int).and_then(|p| usize::try_from(p).ok());
+                newest.get_or_insert((XrefKind::Table, td));
             } else {
                 let mut at = off;
                 let mut room = MAX_OBJECT_BYTES;
@@ -1445,19 +1645,84 @@ impl<'a> PdfDoc<'a> {
                 let table = decode_stream_bytes(dict, raw_stream, &decoded)?;
                 parse_xref_stream(dict, &table, &mut xref)?;
                 cur = dict.get("Prev").and_then(PdfVal::as_int).and_then(|p| usize::try_from(p).ok());
+                newest.get_or_insert_with(|| (XrefKind::Stream, dict.clone()));
             }
         }
 
+        let (xref_kind, trailer) = newest.unwrap_or((XrefKind::Table, PdfDict::new()));
         Ok(PdfDoc {
             data,
             xref,
             trailer_root,
+            last_xref: startxref,
+            xref_kind,
+            trailer,
             object_streams: RefCell::default(),
             dicts: RefCell::default(),
             decoded,
             parsed: Cell::new(0),
             font_entries: Cell::new(0),
         })
+    }
+
+    /// The root of the page tree.
+    pub(super) fn page_tree(&self) -> Result<u32, AutoTextError> {
+        let missing = |detail: &str| AutoTextError::PdfMalformed { at: 0, detail: detail.into() };
+        let root = self.trailer_root.ok_or_else(|| missing("missing /Root in PDF trailer"))?;
+        let (catalog, _) = self.resolve_obj(root, 0)?;
+        let pages = catalog.as_dict().and_then(|c| c.get("Pages")).and_then(PdfVal::as_ref);
+        pages.ok_or_else(|| missing("missing /Pages in /Catalog"))
+    }
+
+    /// Whether the file has an object with this number.
+    pub(super) fn has_object(&self, num: u32) -> bool {
+        self.xref.contains_key(&num)
+    }
+
+    /// The first number above those of all objects. `Size` can say that there are free ones above them; it is
+    /// wrong if it leaves no room below [`MAX_OBJECT_NUMBER`].
+    pub(super) fn first_free(&self) -> u32 {
+        let stated = self.trailer.get("Size").and_then(PdfVal::as_int).and_then(|s| u32::try_from(s).ok());
+        let used = self.xref.keys().next_back().copied().unwrap_or(0).saturating_add(1);
+        used.max(stated.filter(|s| *s <= MAX_OBJECT_NUMBER / 2).unwrap_or(1))
+    }
+
+    pub(super) fn generation(&self, num: u32) -> Result<u16, AutoTextError> {
+        let Some(XrefEntry::Offset(mut pos)) = self.xref.get(&num).copied() else { return Ok(0) };
+        read_uint_tok(self.data, &mut pos)?;
+        let generation = read_uint_tok(self.data, &mut pos)?;
+        u16::try_from(generation)
+            .map_err(|_| AutoTextError::PdfMalformed { at: pos as u64, detail: "generation".into() })
+    }
+
+    /// The value of an object as it is written in the file; of a stream, its dictionary.
+    pub(super) fn raw_object(&self, num: u32) -> Result<Vec<u8>, AutoTextError> {
+        let malformed = || AutoTextError::PdfMalformed { at: 0, detail: format!("object {num} not found") };
+        let (data, mut pos) = match self.xref.get(&num).copied().ok_or_else(malformed)? {
+            XrefEntry::Offset(mut pos) => {
+                if read_uint_tok(self.data, &mut pos)? != u64::from(num) {
+                    return Err(malformed());
+                }
+                read_uint_tok(self.data, &mut pos)?;
+                skip_pdf_ws(self.data, &mut pos);
+                if self.data.get(pos..pos + 3) != Some(b"obj") {
+                    return Err(malformed());
+                }
+                (None, pos + 3)
+            }
+            XrefEntry::Compressed { objstm, index } => {
+                let stream = self.object_stream(objstm, 1)?;
+                let pos = stream.place(index, num)?;
+                (Some(stream), pos)
+            }
+        };
+        let data = data.as_ref().map_or(self.data, |s| s.content.as_slice());
+        skip_pdf_ws(data, &mut pos);
+        let from = pos;
+        let mut room = MAX_OBJECT_BYTES;
+        let read = parse_value(data, &mut pos, 0, &mut room);
+        self.charge_object(pos - from, room)?;
+        read.map(|_| data[from..pos].to_vec())
     }
 
     pub(super) fn resolve_val(&self, v: &PdfVal, depth: usize) -> Result<PdfVal, AutoTextError> {
@@ -1499,17 +1764,7 @@ impl<'a> PdfDoc<'a> {
             }
             XrefEntry::Compressed { objstm, index } => {
                 let stream = self.object_stream(objstm, depth + 1)?;
-                let Some(&(num, at)) = stream.index.get(index) else {
-                    return Err(AutoTextError::PdfMalformed { at: 0, detail: "ObjStm index out of range".into() });
-                };
-                if num != u64::from(obj_num) {
-                    let detail = format!("object {num} in the stream where the table has object {obj_num}");
-                    return Err(AutoTextError::PdfMalformed { at: 0, detail });
-                }
-                let start = stream.first.saturating_add(at);
-                if start >= stream.content.len() {
-                    return Err(AutoTextError::PdfMalformed { at: 0, detail: "ObjStm offset out of bounds".into() });
-                }
+                let start = stream.place(index, obj_num)?;
                 let (mut end, mut room) = (start, MAX_OBJECT_BYTES);
                 let val = parse_value(&stream.content, &mut end, depth + 1, &mut room);
                 self.charge_object(end - start, room)?;
@@ -1578,7 +1833,8 @@ fn quarter_turns(rotate: &PdfVal) -> u16 {
     }
 }
 
-struct PageInfo {
+pub(super) struct PageInfo {
+    pub(super) object: u32,
     media_box: Option<[Fix; 4]>,
     crop_box: Option<[Fix; 4]>,
     rotation: u16,
@@ -1587,7 +1843,7 @@ struct PageInfo {
     contents: Option<PdfVal>,
 }
 
-fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>, AutoTextError> {
+pub(super) fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>, AutoTextError> {
     struct Frame {
         obj_num: u32,
         media: Option<[Fix; 4]>,
@@ -1617,8 +1873,10 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
             Some(rv) => doc.dict(rv)?.or(frame.res),
             None => frame.res,
         };
-        let node_type = dict.get("Type").and_then(PdfVal::as_name);
-        if node_type == Some("Pages") {
+        // As in the importer, a node that does not say what it is but has kids is no page.
+        let node_type = doc.member(&val, "Type")?;
+        let has_kids = || node_type.as_name().is_none() && dict.contains_key("Kids");
+        if node_type.as_name() == Some("Pages") || has_kids() {
             let kids_val = dict
                 .get("Kids")
                 .ok_or_else(|| AutoTextError::PdfMalformed { at: 0, detail: "/Pages missing /Kids".into() })?;
@@ -1635,7 +1893,11 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
             if pages.len() >= 200 {
                 return Err(AutoTextError::LimitExceeded { limit: "pages", detail: "PDF exceeds 200 pages".into() });
             }
-            let user_unit = doc.member(&val, "UserUnit")?.as_fix();
+            let user_unit = doc.member(&val, "UserUnit")?.as_fix().filter(|u| u.0 > 0);
+            let crop = match (crop, media) {
+                (Some(crop), Some(media)) => Some(overlap(crop, media)?),
+                (crop, _) => crop,
+            };
             let contents = match dict.get("Contents") {
                 Some(c @ PdfVal::Ref(_, _)) => {
                     // Contents may be an indirect reference to either a stream or an array of streams.
@@ -1650,6 +1912,7 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
                 None => None,
             };
             pages.push(PageInfo {
+                object: frame.obj_num,
                 media_box: media,
                 crop_box: crop,
                 rotation: rot,
@@ -1660,6 +1923,20 @@ fn collect_pages(doc: &PdfDoc<'_>, root_pages_ref: u32) -> Result<Vec<PageInfo>,
         }
     }
     Ok(pages)
+}
+
+/// The part of the CropBox that is within the MediaBox, which is what is seen of the page. The importer of
+/// drawings does the same, so that a sheet is as large as its page.
+fn overlap(crop: [Fix; 4], media: [Fix; 4]) -> Result<[Fix; 4], AutoTextError> {
+    let side = |a: usize, b: usize| {
+        let low = crop[a].0.min(crop[b].0).max(media[a].0.min(media[b].0));
+        (low, crop[a].0.max(crop[b].0).min(media[a].0.max(media[b].0)))
+    };
+    let ((x0, x1), (y0, y1)) = (side(0, 2), side(1, 3));
+    if x0 >= x1 || y0 >= y1 {
+        return Err(AutoTextError::PdfMalformed { at: 0, detail: "CropBox is not within the MediaBox".into() });
+    }
+    Ok([x0, y0, x1, y1].map(Fix))
 }
 
 fn extract_rect(doc: &PdfDoc<'_>, v: Option<&PdfVal>) -> Result<Option<[Fix; 4]>, AutoTextError> {
@@ -1925,7 +2202,7 @@ fn objects_too_large() -> AutoTextError {
     }
 }
 
-fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, AutoTextError> {
+pub(super) fn parse_pdf_val(data: &[u8], pos: &mut usize, depth: usize) -> Result<PdfVal, AutoTextError> {
     let mut room = MAX_OBJECT_BYTES;
     parse_value(data, pos, depth, &mut room)
 }
@@ -2216,7 +2493,7 @@ fn read_uint_tok(data: &[u8], pos: &mut usize) -> Result<u64, AutoTextError> {
         .ok_or_else(|| AutoTextError::PdfMalformed { at: start as u64, detail: "integer overflow".into() })
 }
 
-fn skip_pdf_ws(data: &[u8], pos: &mut usize) {
+pub(super) fn skip_pdf_ws(data: &[u8], pos: &mut usize) {
     while *pos < data.len() {
         let b = data[*pos];
         if is_ws(b) {

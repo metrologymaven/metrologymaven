@@ -93,6 +93,54 @@ fn build_pdf(objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
 
 // ------------------------------------------------------------------ AC-1 & AC-4
 
+/// What the importer and the extraction say of the size of a page whose page tree and which itself have these
+/// entries, and where its text begins.
+fn both_readers(tree: &str, page: &str) -> [Option<(i64, i64, i64)>; 2] {
+    let content = "BT /F1 10 Tf 60 10 Td (X) Tj ET";
+    let pdf = build_pdf(&[
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, format!("<< /Kids [3 0 R] /Count 1 {tree} >>").into_bytes()),
+        (3, format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page} >>").into_bytes()),
+        (4, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes()),
+        (5, b"2.5".to_vec()),
+    ]);
+    let id = SheetId::new(Uuid::from_bytes([1, 0x90, 0, 0, 0, 9, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1])).unwrap();
+    let read = extract_pdf_page(id, &pdf, 0, false).ok();
+    let read = read.map(|p| (p.sheet_bounds_cmm.0, p.sheet_bounds_cmm.1, p.map.runs[0].bbox.x0));
+    let x = read.map_or(0, |r| r.2);
+    let sheet = fid_io_draw::read_drawing_bytes(None, &pdf).ok();
+    [sheet.map(|d| (d.pages[0].width_cmm, d.pages[0].height_cmm, x)), read]
+}
+
+/// A sheet is as large as its page, whichever of the two readers says how large that is, and a text stays at its
+/// distance from the edge that is seen.
+#[test]
+fn the_page_is_as_large_as_its_sheet() {
+    for (tree, page, want) in [
+        ("/UserUnit 2 /MediaBox [0 0 200 100]", "", (7056, 3528, 2117)),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 2", (14_111, 7056, 4233)),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 5 0 R", (17_639, 8819, 5292)),
+        ("/MediaBox [0 0 200 100]", "/UserUnit 0", (7056, 3528, 2117)),
+        ("/MediaBox [0 0 200 100]", "/CropBox [50 0 250 80]", (5292, 2822, 353)),
+        ("/CropBox [-50 -50 250 80]", "/MediaBox [200 100 0 0]", (7056, 2822, 2117)),
+        ("", "/CropBox [50 0 200 100]", (5292, 3528, 353)),
+        // Turned, with its line on the edge: the box of a text begins a fifth of its height below the line.
+        ("/Rotate 90 /MediaBox [0 0 200 100]", "/Rotate null /CropBox [0 10 900 900]", (3175, 7056, -71)),
+        ("/MediaBox [0 0 200 100]", "/Rotate 45", (7056, 3528, 2117)),
+    ] {
+        // A node of the tree need not say that it is one.
+        for tree in [format!("/Type /Pages {tree}"), tree.to_string()] {
+            assert_eq!(both_readers(&tree, page), [Some(want); 2], "{tree} {page}");
+        }
+    }
+    // Nothing of the page is seen, or it has no size.
+    for crop in ["[200 0 300 100]", "[900 900 950 950]", "[0 0 0 0]"] {
+        let page = format!("/MediaBox [0 0 200 100] /CropBox {crop}");
+        assert_eq!(both_readers("/Type /Pages", &page), [None; 2], "{crop}");
+    }
+    assert_eq!(both_readers("/Type /Pages", ""), [None; 2]);
+}
+
 #[test]
 fn ac1_and_ac4_vector_bracket_ground_truth_and_determinism() {
     let mut store = DrawingStore::new();

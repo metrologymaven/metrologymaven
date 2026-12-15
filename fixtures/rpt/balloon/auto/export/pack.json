@@ -1,0 +1,710 @@
+{
+ "balloons": [
+  {
+   "anchor": {
+    "x": "33000",
+    "y": "10200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "linear": {
+       "as_limits": false,
+       "max": {
+        "text": "0.02",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Width"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "8.00",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "32100",
+    "y": "9100"
+   },
+   "number": "8",
+   "zone": "B4"
+  },
+  {
+   "anchor": {
+    "x": "4500",
+    "y": "15200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "controlled_radius": true,
+     "limits": {
+      "linear": {
+       "as_limits": true,
+       "max": {
+        "text": "4.2",
+        "unit": "mm"
+       },
+       "min": {
+        "text": "3.8",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Radius"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "4.0",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "3600",
+    "y": "14100"
+   },
+   "number": "9",
+   "zone": "C1"
+  },
+  {
+   "anchor": {
+    "x": "14000",
+    "y": "15200"
+   },
+   "characteristic": {
+    "definition": {
+     "designator": "KC1",
+     "name": "M6x1.0-6H"
+    },
+    "dimension": {
+     "limits": {
+      "linear": {
+       "as_limits": true,
+       "max": {
+        "text": "5.153",
+        "unit": "mm"
+       },
+       "min": {
+        "text": "4.917",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "UserDefinedLinear"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "4.917",
+       "unit": "mm"
+      }
+     }
+    },
+    "what_to_measure": "Minor diameter, by gauge"
+   },
+   "label": {
+    "x": "13100",
+    "y": "14100"
+   },
+   "number": "10",
+   "zone": "C2"
+  },
+  {
+   "anchor": {
+    "x": "23500",
+    "y": "15200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "angular": {
+       "as_limits": false,
+       "max": {
+        "text": "0.5",
+        "unit": "deg"
+       },
+       "min": {
+        "text": "-0.5",
+        "unit": "deg"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Angle"
+    },
+    "nominal": {
+     "target": {
+      "angle": {
+       "text": "45",
+       "unit": "deg"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "22600",
+    "y": "14100"
+   },
+   "number": "11",
+   "zone": "C3"
+  },
+  {
+   "anchor": {
+    "x": "33000",
+    "y": "15200"
+   },
+   "characteristic": {
+    "definition": {
+     "description": "Line one\nline \"two\"",
+     "name": "Top, all over"
+    },
+    "fcf": {
+     "segments": [
+      {
+       "tolerance": {
+        "text": "0.0500",
+        "unit": "mm"
+       }
+      }
+     ],
+     "symbol": "Flatness"
+    },
+    "kind": {
+     "qif": "Flatness"
+    }
+   },
+   "label": {
+    "x": "32100",
+    "y": "14100"
+   },
+   "number": "12",
+   "zone": "C4"
+  },
+  {
+   "anchor": {
+    "x": "4500",
+    "y": "20200"
+   },
+   "characteristic": {
+    "definition": {},
+    "fcf": {
+     "segments": [
+      {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        },
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "B",
+           "material": "MAXIMUM"
+          }
+         },
+         "precedence": {
+          "known": "SECONDARY"
+         }
+        },
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "C",
+           "material": "REGARDLESS"
+          }
+         },
+         "precedence": {
+          "known": "TERTIARY"
+         }
+        }
+       ],
+       "material": "MAXIMUM",
+       "tolerance": {
+        "text": "0.20",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     ],
+     "symbol": "Position"
+    },
+    "kind": {
+     "qif": "Position"
+    }
+   },
+   "label": {
+    "x": "3600",
+    "y": "19100"
+   },
+   "number": "13",
+   "zone": "=1+1"
+  },
+  {
+   "anchor": {
+    "x": "14000",
+    "y": "20200"
+   },
+   "characteristic": {
+    "definition": {},
+    "fcf": {
+     "segments": [
+      {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        },
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "B",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "SECONDARY"
+         }
+        },
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "C",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "TERTIARY"
+         }
+        }
+       ],
+       "material": "NONE",
+       "projected_zone": {
+        "text": "12",
+        "unit": "mm"
+       },
+       "tolerance": {
+        "text": "0.5",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      },
+      {
+       "datums": [
+        {
+         "datum": {
+          "datum": {
+           "component": "ACTUAL",
+           "label": "A",
+           "material": "NONE"
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "material": "NONE",
+       "tolerance": {
+        "text": "0.1",
+        "unit": "mm"
+       },
+       "zone_shape": {
+        "diametrical": {}
+       }
+      }
+     ],
+     "symbol": "Position"
+    },
+    "kind": {
+     "qif": "Position"
+    }
+   },
+   "label": {
+    "x": "13100",
+    "y": "19100"
+   },
+   "number": "14",
+   "zone": "D2"
+  },
+  {
+   "anchor": {
+    "x": "23500",
+    "y": "20200"
+   },
+   "characteristic": {
+    "definition": {
+     "free_state": true,
+     "name": "=CMD|'/C calc'!A0"
+    },
+    "fcf": {
+     "segments": [
+      {
+       "datums": [
+        {
+         "datum": {
+          "compound": {
+           "members": [
+            {
+             "datum": {
+              "component": "ACTUAL",
+              "label": "A",
+              "material": "NONE"
+             }
+            },
+            {
+             "datum": {
+              "component": "ACTUAL",
+              "label": "B",
+              "material": "NONE",
+              "translation": true
+             }
+            }
+           ]
+          }
+         },
+         "precedence": {
+          "known": "PRIMARY"
+         }
+        }
+       ],
+       "tolerance": {
+        "text": "0.1",
+        "unit": "mm"
+       },
+       "unequal_zone": {
+        "text": "0.03",
+        "unit": "mm"
+       }
+      }
+     ],
+     "symbol": "SurfaceProfile"
+    },
+    "kind": {
+     "qif": "SurfaceProfile"
+    }
+   },
+   "label": {
+    "x": "22600",
+    "y": "19100"
+   },
+   "number": "15",
+   "zone": "=CMD|'/C c'!A0"
+  },
+  {
+   "anchor": {
+    "x": "4500",
+    "y": "5200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "linear": {
+       "as_limits": false,
+       "max": {
+        "text": "+0.1",
+        "unit": "mm"
+       },
+       "min": {
+        "text": "-0.1",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Length"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "120.0",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "3600",
+    "y": "4100"
+   },
+   "number": "1",
+   "zone": "A1"
+  },
+  {
+   "anchor": {
+    "x": "14000",
+    "y": "5200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "linear": {
+       "as_limits": true,
+       "max": {
+        "text": "60.05",
+        "unit": "mm"
+       },
+       "min": {
+        "text": "59.95",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Length"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "60.00",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "13100",
+    "y": "4100"
+   },
+   "number": "2",
+   "zone": "A2"
+  },
+  {
+   "anchor": {
+    "x": "23500",
+    "y": "5200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "linear": {
+       "as_limits": false,
+       "max": {
+        "text": "0.05",
+        "unit": "mm"
+       },
+       "min": {
+        "text": "-0.050",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Diameter"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "12.00",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "22600",
+    "y": "4100"
+   },
+   "number": "3",
+   "zone": "A3"
+  },
+  {
+   "anchor": {
+    "x": "33000",
+    "y": "5200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "fit": {
+       "form": "H",
+       "grade": "7",
+       "zone": "HOLE"
+      }
+     }
+    },
+    "kind": {
+     "qif": "Diameter"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "6.50",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "32100",
+    "y": "4100"
+   },
+   "number": "4",
+   "zone": null
+  },
+  {
+   "anchor": {
+    "x": "4500",
+    "y": "10200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "linear": {
+       "as_limits": false,
+       "max": {
+        "text": "0.02",
+        "unit": "mm"
+       },
+       "min": {
+        "text": "-0.01",
+        "unit": "mm"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Length"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "45.00",
+       "unit": "mm"
+      }
+     },
+     "target_dual": {
+      "text": "1.7717",
+      "unit": "in"
+     }
+    }
+   },
+   "label": {
+    "x": "3600",
+    "y": "9100"
+   },
+   "number": "5",
+   "zone": "B1"
+  },
+  {
+   "anchor": {
+    "x": "14000",
+    "y": "10200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "not_toleranced": "SET"
+     }
+    },
+    "kind": {
+     "qif": "Length"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "30.00",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "13100",
+    "y": "9100"
+   },
+   "number": "6",
+   "zone": "B2"
+  },
+  {
+   "anchor": {
+    "x": "23500",
+    "y": "10200"
+   },
+   "characteristic": {
+    "definition": {},
+    "dimension": {
+     "limits": {
+      "linear": {
+       "as_limits": false,
+       "max": {
+        "text": "+50",
+        "unit": "um"
+       },
+       "min": {
+        "text": "-50",
+        "unit": "um"
+       }
+      }
+     }
+    },
+    "kind": {
+     "qif": "Height"
+    },
+    "nominal": {
+     "target": {
+      "length": {
+       "text": "18.50",
+       "unit": "mm"
+      }
+     }
+    }
+   },
+   "label": {
+    "x": "22600",
+    "y": "9100"
+   },
+   "number": "7",
+   "zone": "B3"
+  }
+ ]
+}

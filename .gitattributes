@@ -268,5 +268,7 @@ fixtures/viz/palette/** -text
 fixtures/viz/layout/** -text
 # VIZ.SHELL.TREE.RESULTS fixtures: canonical RFC 8785 500-record results table fixture, expected oracle, and SHA-256 digest compared byte for byte by make_fixtures.py --check.
 fixtures/viz/results-500/** -text
+# RPT.BALLOON.AUTO.EXPORT expected table: CRLF, compared byte for byte by make_fixture.py --check.
+fixtures/rpt/balloon/auto/export/** -text
 # RPT.OUTPUT.SHEET.CSV expected files: CRLF and canonical JSON, compared byte for byte by make_csv_fixtures.py --check.
 fixtures/rpt/output/sheet/** -text

@@ -139,7 +139,7 @@ SINGLE = {
         f"Ø25 {w}": [dim("diameter", "25", None, None, fit=w)]
         for w in "A11 C11 D10 E9 F7 G6 JS6 K7 M7 N9 P7 R7 S7 a11 c11 m6 r6 h5".split()
     },
-    "⌒ 0.1 A B": [fcf("LineProfile", "0.1", "A B")],
+    "⌒ 0.1 A B": [fcf("LineProfile", "0.1", "A B", "unparsed_text")],
     "25.4 (REF.)": [plain("linear", "25.4", t="reference")],
     "25.4 REFERENCE": [plain("linear", "25.4", t="reference")],
     "R3.0 MAXIMUM": [dim("radius", None, "3.0", t="limits")],
@@ -222,9 +222,9 @@ SINGLE = {
     "◎ | Ø0.02 | A": [fcf("Concentricity", "0.02", "A", zone="diameter")],
     "⌯ | 0.04 | A": [fcf("Symmetry", "0.04", "A")],
     "⌖ | 0.1 | A | AA": [fcf("Position", "0.1", "A AA")],
-    "⌖ 0.1 D E F": [fcf("Position", "0.1", "D E F")],
-    "⏥ 0.1": [fcf("Flatness", "0.1")],
-    "⊥ 0.02 A": [fcf("Perpendicularity", "0.02", "A")],
+    "⌖ 0.1 D E F": [fcf("Position", "0.1", "D E F", "unparsed_text")],
+    "⏥ 0.1": [fcf("Flatness", "0.1", "", "unparsed_text")],
+    "⊥ 0.02 A": [fcf("Perpendicularity", "0.02", "A", "unparsed_text")],
 }
 
 # Texts that say too little or can be read in two ways. Nothing may be made up.
@@ -263,7 +263,7 @@ UNCLEAR = {
         f"Ø{n} {w}": [plain("diameter", n, "missing_tolerance", "ambiguous_letter")]
         for n, w in [x.split() for x in "5.0 M6|6.8 M8|8.5 M10|20 C1|25 C2|40 R2|10.0 R5|40 R6|25 A4|25 B5|20 H4".split("|")]
     },
-    "⌒ 25.4": [fcf("LineProfile", "25.4", "", "ambiguous_symbol")],
+    "⌒ 25.4": [fcf("LineProfile", "25.4", "", "ambiguous_symbol", "unparsed_text")],
     "12.00 - 12.015": [dim("linear", None, "12.015", "12.00", "ambiguous_tolerance", t="limits")],
     # A class of ISO 286, or another callout, a steel, a format?
     "25.0 R5": [plain("linear", "25.0", "missing_tolerance", "ambiguous_letter")],
@@ -292,14 +292,14 @@ UNCLEAR = {
     "⌓ 0.2 UZ": [fcf("SurfaceProfile", "0.2", "", "unparsed_text")],
     "⌖ | Ø0.1 S | A": [fcf("Position", "0.1", "A", "unparsed_text", zone="diameter")],
     "∥ | 0.1 T | A": [fcf("Parallelism", "0.1", "A", "unparsed_text")],
-    "⌖ 0.1 S A": [fcf("Position", "0.1", "S A", "ambiguous_letter")],
+    "⌖ 0.1 S A": [fcf("Position", "0.1", "S A", "ambiguous_letter", "unparsed_text")],
     "⌖ | 0.1 | A | B MD | C": [fcf("Position", "0.1", "A B C", "unparsed_text")],
     "⌓ | 0.1 | A TO B": [fcf("SurfaceProfile", "0.1", "A", "unparsed_text")],
     "⌓ | 1.0 Ⓤ | A": [fcf("SurfaceProfile", "1.0", "A", "missing_value", mods=["unequal"])],
     "⌓ | 1.0 Ⓤ 0.3 | A": [fcf("SurfaceProfile", "1.0", "A", "unparsed_text", mods=["unequal"])],
     "⏥ | 0.02 | A": [fcf("Flatness", "0.02", "A", "unexpected_datum")],
     "⌖ | 0.02 | A | A": [fcf("Position", "0.02", "A A", "unexpected_datum")],
-    "⌖ 0.05 M A": [fcf("Position", "0.05", "A", "ambiguous_letter")],
+    "⌖ 0.05 M A": [fcf("Position", "0.05", "A", "ambiguous_letter", "unparsed_text")],
     "⌖ | 0.1 | A | B | C | D | E | F": [fcf("Position", "0.1", "A B C D E", "unparsed_text")],
     "12.00 mm ±0.1 in": [dim("linear", "12.00", "+0.1", "-0.1", "unit_conflict", unit=("mm", "callout"))],
     "⌖ | 0.05 | A | ?": [fcf("Position", "0.05", "A", "unparsed_text")],
@@ -565,10 +565,12 @@ def layouts():
     cells = [(4850, 4850, 5500, 5500), (5500, 4850, 7350, 5500), (7350, 4850, 8050, 5500), (8050, 4850, 8800, 5500)]
     frame = fcf("Position", "0.05", "A B", zone="diameter", mods=["maximum"])
     yield case("frame_of_cells", runs, [([0, 1, 2, 3, 4], [frame])], cells)
+    # Nothing shows where the compartments end, and whether one of them is empty.
+    frame = fcf("Position", "0.05", "A B", "unparsed_text", zone="diameter", mods=["maximum"])
     yield case("frame_in_one_box", runs, [([0, 1, 2, 3, 4], [frame])], [(4850, 4850, 8800, 5500)])
     runs = at(("⌖", 5000, 5000), ("0.05", 6000, 5000), ("M", 8000, 5000), ("A", 9000, 5000))
     cells = [(4850, 4850, 5900, 5500), (5900, 4850, 7900, 5500), (7900, 4850, 8900, 5500), (8900, 4850, 9900, 5500)]
-    frame = fcf("Position", "0.05", "A", "ambiguous_letter")
+    frame = fcf("Position", "0.05", "A", "ambiguous_letter", "unparsed_text")
     yield case("a_letter_in_its_own_cell", runs, [([0, 1, 2, 3], [fcf("Position", "0.05", "M A")])], cells)
     runs = at(("⌖", 5000, 5000), ("0.05", 5500, 5000), ("M", 6500, 5000), ("A", 7000, 5000))
     yield case("a_letter_without_cells", runs, [([0, 1, 2, 3], [frame])])

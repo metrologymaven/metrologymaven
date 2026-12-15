@@ -124,8 +124,10 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(fid_report::tmpl::ver::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
     defs.extend(fid_report::balloon::char::command_defs()?);
+    defs.extend(fid_report::balloon::auto_propose::command_defs()?);
     defs.extend(fid_report::balloon::sheet::command_defs()?);
     defs.extend(fid_report::balloon::gauge::command_defs()?);
+    defs.extend(fid_report::balloon::auto_export::command_defs()?);
     defs.extend(fid_report::balloon::block::command_defs()?);
     defs.extend(fid_report::layout::page::command_defs()?);
     defs.extend(fid_report::layout::frame::command_defs()?);
