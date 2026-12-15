@@ -346,6 +346,7 @@ python fixtures/rpt/balloon/auto/make_fixtures.py --check
 python fixtures/rpt/balloon/ballooned_a3/make_fixture.py --check
 python fixtures/rpt/balloon/carry_two_revs/make_fixtures.py --check
 python fixtures/rpt/balloon/char/make_fixtures.py --check
+python fixtures/rpt/balloon/entry_run/make_fixtures.py --check
 python fixtures/rpt/balloon/gauge_register/make_fixture.py --check
 python fixtures/rpt/balloon/two_sheet_drawing/make_fixture.py --check
 python fixtures/rpt/catalog/check/make_cases.py --check
@@ -390,6 +391,7 @@ python fixtures/scan/reg/make_ctgt_fixtures.py --check
 python fixtures/scan/reg/make_graph_fixtures.py --check
 python fixtures/scan/reg/make_rrep_fixtures.py --check
 python fixtures/scan/sect/def/make_def_cases.py --check
+python fixtures/slice/make_sample_drawing.py --check
 python fixtures/solv/cert/as-ties-v1/make_cases.py --check
 python fixtures/solv/cert/as-v1/make_cases.py --check
 python fixtures/solv/cert/ct-v1/make_cases.py --check

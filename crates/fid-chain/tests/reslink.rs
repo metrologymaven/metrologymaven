@@ -287,6 +287,51 @@ fn explicit_output_digest_and_session_header_checks() {
     );
 }
 
+/// A record of a reading that a person entered links to the entry that entered it, and to no other report
+/// command. An evaluation does not link to it.
+#[test]
+fn an_entered_reading_is_linked() {
+    let digest = |b: u8| Digest::from_bytes([b; 32]);
+    let entry = |command: &str| VerifiedEntry {
+        hash: digest(1),
+        index: 0,
+        kind: EntryKind::Command,
+        command_id: Some(command.into()),
+        algorithms: vec!["core.unit.normalise@1.0.0".into()],
+        input_digests: vec![digest(2)],
+        output_digests: vec![digest(3)],
+    };
+    let record = |basis: &str| ParsedRecord {
+        id: "reading".into(),
+        evaluation_basis: basis.into(),
+        algorithm: "core.unit.normalise@1.0.0".into(),
+        journal_entry: digest(1),
+        input_digests: vec![digest(2)],
+        output_digest: None,
+        canonical_digest: digest(4),
+        digest_without_journal_entry: digest(3),
+    };
+    let refused = Some(MislinkReason::NotResultProducingCommand);
+    for (command, basis, reason) in [
+        ("report.enter_reading", "DIRECT_READING", None),
+        ("report.enter_reading", "POINTS", refused),
+        ("report.enter_reading", "RESULTS_ONLY", refused),
+        ("report.enter_readings", "DIRECT_READING", refused),
+        ("report.void_reading", "DIRECT_READING", refused),
+    ] {
+        let got = link_records(&[record(basis)], &VerifiedSegment::new(vec![entry(command)], None));
+        assert_eq!(got[0].reason, reason, "{command} {basis}");
+    }
+    // A record that the entry does not name is not linked, whatever else agrees.
+    let segment = VerifiedSegment::new(vec![entry("report.enter_reading")], None);
+    let changed = ParsedRecord { digest_without_journal_entry: digest(8), ..record("DIRECT_READING") };
+    let no_inputs = ParsedRecord { input_digests: vec![], ..changed.clone() };
+    let says_so = ParsedRecord { output_digest: Some(digest(3)), ..changed.clone() };
+    for forged in [changed, no_inputs, says_so] {
+        assert_eq!(link_records(&[forged], &segment)[0].reason, Some(MislinkReason::OutputDigestMissing));
+    }
+}
+
 /// Package reader errors pass through with their `pkg.*` code intact.
 #[test]
 fn package_errors_pass_through_unchanged() {

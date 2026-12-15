@@ -140,6 +140,12 @@ impl Quantity {
         Ok(Quantity { value, unit })
     }
 
+    /// The SI value of a typed literal, in `unit`: the one rounding of `CORE.BUS.UNIT`. A zero has
+    /// no sign here, so `-0.00 mm` is zero.
+    pub fn from_normalised(n: &fid_bus::unit::Normalised, unit: &str) -> Result<Quantity, RecordError> {
+        Quantity::new(if n.literal().value().is_zero() { 0.0 } else { n.si() }, unit)
+    }
+
     /// The value.
     pub fn value(&self) -> f64 {
         self.value

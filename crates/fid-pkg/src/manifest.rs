@@ -686,6 +686,18 @@ impl Statement {
         }
     }
 
+    /// Whether `bytes` are the canonical statement for `manifest`, whose bytes are
+    /// `manifest_bytes`, with any result count: the manifest does not hold that one. Everything
+    /// else has one possible form, so the bytes are compared, not parsed.
+    pub fn is_for_manifest(bytes: &[u8], manifest: &Manifest, manifest_bytes: &[u8]) -> bool {
+        const COUNT: &[u8] = b"\",\"result_count\":\"";
+        // Ahead of the count are only constants, the tier, the version and a digest.
+        let Some(at) = bytes.windows(COUNT.len()).position(|w| w == COUNT) else { return false };
+        let digits = bytes.iter().skip(at + COUNT.len()).take_while(|b| b.is_ascii_digit()).take(20);
+        let Ok(count) = digits.map(|b| char::from(*b)).collect::<String>().parse::<u64>() else { return false };
+        Statement::for_manifest(manifest, manifest_bytes, count).to_canonical_bytes().is_ok_and(|want| want == bytes)
+    }
+
     /// The JSON value of the statement.
     pub fn to_value(&self) -> CValue {
         let subject = self

@@ -137,5 +137,7 @@ licence. No third-party font, font tool or outline was used.
 | `MavenReportMono-Regular.ttf` | Maven Report Mono, weight 400 | `MIT OR Apache-2.0` |
 | `MavenReportMono-Bold.ttf` | Maven Report Mono, weight 700 | `MIT OR Apache-2.0` |
 
+`fixtures/slice/sample-drawing.pdf` holds a copy of `MavenReportSans-Regular.ttf`, under the same licence.
+
 The test fonts `fixtures/rpt/output/text/script-test.ttf` and `composite-test.ttf` come
 from the same script and carry the same licence.

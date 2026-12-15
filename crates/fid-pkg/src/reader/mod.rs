@@ -71,7 +71,7 @@ use crate::container::crc32_update;
 use crate::error::PkgError;
 use crate::manifest::{
     check_media_type, first_ascii_folder_conflict, hash_bytes, parse_hex_digest_raw, parse_length_str, EvidenceTier,
-    Manifest, Member, FORMAT_NAME, MANIFEST_PATH, MEMBER_DIRS, STATEMENT_PATH,
+    Manifest, Member, Statement, FORMAT_NAME, MANIFEST_PATH, MEMBER_DIRS, STATEMENT_PATH,
 };
 use crate::path::PkgPath;
 use crate::version::{check_compatible, SemVer};
@@ -412,6 +412,25 @@ impl<R: Read + Seek> PackageReader<R> {
     /// SHA-256 of `statement.json` as read at open, if the package has one.
     pub fn statement_sha256(&self) -> Option<Digest> {
         self.statement_sha256
+    }
+
+    /// Whether `statement.json` is the statement of this package's manifest
+    /// ([`Statement::is_for_manifest`]); `None` without a `statement.json`.
+    ///
+    /// Signatures cover the statement only. Whoever trusts the package because of one has to ask
+    /// this too: otherwise the statement and the signatures of one package would vouch for the
+    /// contents of another. The result count is not compared with the records.
+    pub fn statement_is_for_manifest(&mut self) -> Result<Option<bool>, ReadError> {
+        // The statement repeats path and digest of each member, so this is a loose upper bound.
+        let names: usize = self.manifest.members.iter().map(|m| m.path.as_str().len()).sum();
+        let most = names.saturating_mul(6).saturating_add(self.manifest.members.len().saturating_mul(128));
+        let cap = u64::try_from(most.saturating_add(4096)).unwrap_or(u64::MAX);
+        match self.read_member(STATEMENT_PATH, cap) {
+            Ok(Some(bytes)) => Ok(Some(Statement::is_for_manifest(&bytes, &self.manifest, &self.manifest_bytes))),
+            Ok(None) => Ok(None),
+            Err(ReadError::Limit { reason: "buffer_cap", .. }) => Ok(Some(false)),
+            Err(e) => Err(e),
+        }
     }
 
     /// The parsed, validated manifest.

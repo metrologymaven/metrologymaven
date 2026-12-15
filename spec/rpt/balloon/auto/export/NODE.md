@@ -79,7 +79,7 @@ Gives job shops immediate Day-1 output from 2D drawing ballooning in a single co
 - **CSV:** the file format of `RPT.OUTPUT.SHEET.CSV`, with the columns Balloon, Sheet, Zone, Characteristic, Type, Nominal, Lower limit, Upper limit, Limits are (`size` or `deviation`), Tolerance, Unit, Also required, Standards, Result, Result unit, Decision, Notes.
   - Numbers are the authored texts. If the numbers of a row have different units, each is written with its own and Unit is empty.
   - Tolerance is the frame in plain letters, for example `dia 0.20 (M) | A | B (M) | C`, with ` / ` between the segments of a composite frame, or a fit such as `H7`.
-  - Also required lists everything else the characteristic holds as `member: value`. Only its identity, the inspected item, an imported measurement, the features and named attributes are left out.
+  - Also required lists everything else the characteristic holds as `member: value`. Only its identity, the inspected item, an imported measurement, the features and named attributes are left out. One attribute is kept: the number of features of a callout such as `4X`, as `number of features: 4`.
   - A result with a marker is a text with the marker, and an angle in degrees, minutes and seconds is a text with its unit.
   - CSV has no types. A spreadsheet that opens the file directly can still take a text such as `10-32` for a date. Importing the columns as text avoids that.
   - A characteristic without a result has the decision `not_evaluated`, or no row if `include_unmeasured` is false.

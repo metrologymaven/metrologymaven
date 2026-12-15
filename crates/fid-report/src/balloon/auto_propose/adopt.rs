@@ -3,6 +3,7 @@
 use super::command::{is_on, ProposeEvent};
 use super::error::ProposeError;
 use super::model::{Proposal, Proposals};
+use crate::balloon::auto_export::COUNT_ATTRIBUTE;
 use crate::balloon::char::{add_char_balloon, AddCharBalloon, CharBalloon, CharBalloonEnv, CharBalloonError};
 use crate::balloon::register::{Balloon, BalloonRegister, Placement};
 use crate::balloon::sheet::SheetPoint;
@@ -123,7 +124,7 @@ fn source(p: &Proposal) -> Vec<ExtAttribute> {
         ("drawing_origin", p.origin.as_str().to_string()),
     ];
     if p.callout.count > 1 {
-        out.push(("drawing_count", p.callout.count.to_string()));
+        out.push((COUNT_ATTRIBUTE, p.callout.count.to_string()));
     }
     let attribute = |(name, value): (&str, String)| {
         // A text with control characters is kept in its escaped form.

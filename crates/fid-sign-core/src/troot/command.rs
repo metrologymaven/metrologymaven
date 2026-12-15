@@ -29,8 +29,8 @@ use fid_pkg::reader::{PackageOpener, PackageReader, ReadError};
 use fid_registry::{fid_command, fid_commands, FidSchema};
 
 use super::{
-    check_envelope, Keyring, Revocations, SignatureEntry, SignatureStatus, TrootError, TrustInputs, TrustRoot, UtcTime,
-    MAX_FILE_BYTES, MAX_SIGNATURES_PER_PACKAGE, MAX_VERIFIED_BYTES,
+    check_envelope, Keyring, PackageStatement, Revocations, SignatureEntry, SignatureStatus, TrootError, TrustInputs,
+    TrustRoot, UtcTime, MAX_FILE_BYTES, MAX_SIGNATURES_PER_PACKAGE, MAX_VERIFIED_BYTES,
 };
 use crate::{Envelope, SigError, MAX_ENVELOPE_BYTES};
 
@@ -231,6 +231,15 @@ pub fn check_package<R: Read + Seek>(src: R, inputs: &TrustInputs<'_>) -> Result
         });
     }
     let package_status = if names.is_empty() { PackageStatus::Unsigned } else { PackageStatus::Signed };
+    let bound = match (&statement, names.is_empty()) {
+        (None, _) => PackageStatement::Missing,
+        // Nothing is checked against it then.
+        (Some(digest), true) => PackageStatement::Sha256(digest),
+        (Some(digest), false) => match reader.statement_is_for_manifest().map_err(CheckError::Package)? {
+            Some(true) => PackageStatement::Sha256(digest),
+            _ => PackageStatement::Mismatch,
+        },
+    };
     let cap = u64::try_from(MAX_ENVELOPE_BYTES).unwrap_or(u64::MAX);
     let mut signatures = Vec::new();
     let mut budget = MAX_VERIFIED_BYTES;
@@ -246,7 +255,7 @@ pub fn check_package<R: Read + Seek>(src: R, inputs: &TrustInputs<'_>) -> Result
             });
         }
         let first = u32::try_from(signatures.len()).unwrap_or(u32::MAX);
-        let checked = check_envelope(&envelope, &name, statement.as_deref(), inputs, first, &mut budget)
+        let checked = check_envelope(&envelope, &name, bound, inputs, first, &mut budget)
             .map_err(|b| CheckError::Budget { entry: name.clone(), needed: b.needed, left: b.left })?;
         signatures.extend(checked);
     }

@@ -272,3 +272,4 @@ fixtures/viz/results-500/** -text
 fixtures/rpt/balloon/auto/export/** -text
 # RPT.OUTPUT.SHEET.CSV expected files: CRLF and canonical JSON, compared byte for byte by make_csv_fixtures.py --check.
 fixtures/rpt/output/sheet/** -text
+fixtures/slice/*.pdf binary
