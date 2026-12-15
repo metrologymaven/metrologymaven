@@ -154,6 +154,8 @@ commands:
   gdt-template-check <file> [--json]
   gdt-route --kind <post|case> --id <id> --channel <id> --date <date> [--json]
   site build --site <dir> --out <dir> --revision <sha> --revision-date <YYYY-MM-DD>
+  mig-map gen --guide <file> --inventory <file> --oos <file> --trace <file> --coverage <file>
+  mig-map check --root <dir> --trace <file> --coverage <file> --seeds <dir> [--json]
   cap-check --parity <file> --src <dir> [--json] [--out <file>]
   copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]
   review-gate --record <file> --release <id> --author <id>... --roster <file> --checklist <file> [--bots <file>] [--json]
@@ -212,6 +214,7 @@ fn main() -> ExitCode {
             }
             ExitCode::from(result.code)
         }
+        (Some("mig-map"), _) => fid_outreach::mig_map::run(args.get(1..).unwrap_or(&[])),
         (Some("copy-guard"), _) => copy_guard_cmd(args.get(1..).unwrap_or(&[])),
         (Some("review-gate"), _) => review_gate_cmd(args.get(1..).unwrap_or(&[])),
         (Some("metric-def"), Some("check")) => metric_def_check(args.get(2..).unwrap_or(&[])),
