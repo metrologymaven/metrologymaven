@@ -16,6 +16,7 @@ import json
 import fnmatch
 import re
 import sys
+import tomllib
 from collections import defaultdict
 from pathlib import Path
 
@@ -571,12 +572,25 @@ def expert_queue(nodes: list[Node]) -> dict[str, list[Node]]:
 
 def check_threats(nodes: list[Node], rep: Report) -> None:
     """Every requirement that the threat register names exists. The register has a check of its own
-    (QUAL.THREAT.REG), but that one does not run for a pull request that changes the spec only."""
+    (QUAL.THREAT.REG), but that one does not run for a pull request that changes the spec only.
+    Like that one, this takes only lines that start with the requirement, outside of code blocks."""
     register = ROOT / "security" / "threat" / "register.toml"
     if not register.is_file():
         return
-    reqs = {r for n in nodes for r in n.reqs}
-    for r in sorted(set(re.findall(r'"(REQ-[^"]*)"', register.read_text(encoding="utf-8"))) - reqs):
+    reqs = set()
+    for n in nodes:
+        fenced = False
+        for line in n.body.splitlines():
+            fenced ^= line.lstrip().startswith("```")
+            if not fenced and line.startswith("- **") and (m := REQ_RE.match(line)):
+                reqs.add(m[1])
+    try:
+        threats = tomllib.loads(register.read_text(encoding="utf-8"))["threat"]
+        named = {r for t in threats for c in t["controls"] for r in c["requirements"]}
+    except (ValueError, KeyError, TypeError) as e:
+        rep.err(rel(register), f"cannot be read: {type(e).__name__}: {e}")
+        return
+    for r in sorted(named - reqs, key=str):
         rep.err(rel(register), f"names {r}, which no node has")
 
 

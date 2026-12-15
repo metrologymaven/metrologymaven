@@ -34,14 +34,19 @@ end at the command bus, which decides by who calls and by what the command can d
 
 ## How to read the register
 
-- **Controls** are requirements of the spec. Not all of them are built. The spec node of a
-  requirement says in `built_in` whether it is.
+- **Controls** are requirements of the spec, and most are not built yet. On 2026-12-15, 19 of the 31
+  spec nodes named here were not marked as built, among them every one for plugins, driver hosts,
+  motion and its approval, and the build and supply chain. A node that is built names its crates in
+  `built_in`.
 - **Residual risk** is what is left when all controls of the entry are in place, in the judgement of
   the maintainers. Until a control is built, the risk is higher than stated. `low`: needs a fault in
   the program itself. `medium`: a person can be misled, or somebody who is trusted can do it. `high`:
   possible with the controls in place; such an entry links an issue.
 - **Every area has an entry.** `cargo xtask qual threat check` fails if one is missing, or if a
   requirement that an entry names does not exist.
+- **A gap that is known:** nothing in the spec says how the code of a dependency is looked at before it
+  is used. The lock file fixes which code it is and the licences are checked, but neither finds code
+  that does harm. There is no entry for this, because there is no control to name.
 - **Not in the register:** a program that already runs with the rights of the user. It can do what the
   user can, so nothing in this program can stop it.
 
@@ -70,7 +75,8 @@ end at the command bus, which decides by who calls and by what the command can d
 - **Threat:** A part name, a drawing note or a device message holds an instruction. The agent takes it for one from its user and calls tools.
 - **Controls:**
   - Text from outside is marked as data in each result, and it cannot close its own marking. (`REQ-AUTO.MCP.TAINT-001`, `REQ-AUTO.MCP.TAINT-002`, `REQ-AUTO.MCP.TAINT-003`, `REQ-AUTO.MCP.TAINT-004`)
-  - No tool starts motion, signs or administers. A tool that releases or sends only files a request for a person. (`REQ-AUTO.MCP.PROJ-002`, `REQ-AUTO.MCP.PROJ-003`, `REQ-AUTO.MCP.PROJ-004`)
+  - There is no tool that starts motion, signs or administers. A tool that only files a request for a person says so. (`REQ-AUTO.MCP.PROJ-002`, `REQ-AUTO.MCP.PROJ-003`, `REQ-AUTO.MCP.PROJ-004`)
+  - An agent that wants to send a file only files a request. The file is sent when a person approves it. (`REQ-CORE.BUS.POL.EGRESS-002`)
 - **Residual risk:** medium
 - **Owner:** maintainers
 
@@ -118,7 +124,7 @@ end at the command bus, which decides by who calls and by what the command can d
 - **Boundary:** The process that runs a device driver, on this or another computer, to the engine
 - **Threat:** A changed driver is started, or a foreign host connects, and reports false measurements.
 - **Controls:**
-  - Only a driver whose signature and digest are on the allowlist is started or may connect. If it crashes, the engine goes on. (`REQ-HAL.HOST.SUPER-001`, `REQ-HAL.HOST.SUPER-002`, `REQ-HAL.HOST.SUPER-005`)
+  - A driver on this computer is started only if its signature and digest are on the allowlist. A host on another computer has to report such a digest, for which there is only its word. If a driver crashes, the engine goes on. (`REQ-HAL.HOST.SUPER-001`, `REQ-HAL.HOST.SUPER-002`, `REQ-HAL.HOST.SUPER-005`)
   - Only an administrator installs a driver, never through MCP, and the digest of the package is journaled. (`REQ-HAL.HOST.PKG-002`, `REQ-HAL.HOST.PKG-003`)
   - A host on another computer is accepted only with the key that was pinned when it was paired. (`REQ-HAL.HOST.PROTO-004`)
 - **Residual risk:** medium
@@ -171,15 +177,17 @@ end at the command bus, which decides by who calls and by what the command can d
 - **Controls:**
   - Only an administrator creates a key, never through MCP. The journal names the key and whether it is in hardware, and holds no key material. (`REQ-TRUST.SIGN.KEYSTORE.CMDS-001`)
   - On Linux a key on a token cannot be taken out of it, and a key in software is stored encrypted. (`REQ-TRUST.SIGN.KEYSTORE.LINUX-001`, `REQ-TRUST.SIGN.KEYSTORE.LINUX-002`)
+  - On Windows the system refuses to export the key. A P-256 key is in hardware where there is some. (`REQ-TRUST.SIGN.KEYSTORE.WIN-001`, `REQ-TRUST.SIGN.KEYSTORE.WIN-002`)
+  - On macOS the system refuses to export the key, and each use needs the user to be there. A P-256 key is in hardware where there is some. (`REQ-TRUST.SIGN.KEYSTORE.MAC-001`, `REQ-TRUST.SIGN.KEYSTORE.MAC-002`, `REQ-TRUST.SIGN.KEYSTORE.MAC-003`)
 - **Residual risk:** medium
 - **Owner:** maintainers
 
 ### TM-012: Build and supply chain
 
 - **Boundary:** Code and tools of others to the build of the project
-- **Threat:** A dependency, a build action or a pull request brings in code that ends up in a release.
+- **Threat:** A build action or a pull request brings in code that ends up in a release.
 - **Controls:**
-  - Build actions of others are named by the full hash of a commit. (`REQ-ECO.CI.WF.CALL-001`, `REQ-ECO.CI.WF.CALL-005`)
+  - Build actions of others are named by the full hash of a commit, and what the build of a fork has cached never gets into the build of the project. (`REQ-ECO.CI.WF.CALL-001`, `REQ-ECO.CI.WF.CALL-005`)
   - The build of a pull request from a fork has no secrets and cannot write. (`REQ-ECO.CI.WF-004`)
   - Anybody can build a release again from the published recipe and compare. (`REQ-ECO.REL.REPRO-004`)
 - **Residual risk:** medium
@@ -191,7 +199,8 @@ end at the command bus, which decides by who calls and by what the command can d
 - **Threat:** Somebody with full rights changes or removes entries of the journal, or writes a new journal in its place.
 - **Controls:**
   - Each entry holds the hash of the one before it, and the check computes every hash again. (`REQ-TRUST.CHAIN.LINKS-001`)
-  - A signature, an export and a close make a checkpoint that can be kept elsewhere. The check compares the journal with it. (`REQ-TRUST.CHAIN.CKPT-001`, `REQ-TRUST.CHAIN.CKPT-002`)
+  - A signature, an export and a close make a checkpoint of the journal. (`REQ-CORE.JRN.CHAIN.CKPT-001`)
+  - The check compares the journal with the checkpoints that it is given, so one that is kept elsewhere shows a change. (`REQ-TRUST.CHAIN.CKPT-001`, `REQ-TRUST.CHAIN.CKPT-002`)
 - **Residual risk:** medium
 - **Owner:** maintainers
 
@@ -200,7 +209,7 @@ end at the command bus, which decides by who calls and by what the command can d
 - **Boundary:** A project with export-controlled data to an AI service or another computer
 - **Threat:** Geometry or results leave the computer through an agent, or with a file that is sent.
 - **Controls:**
-  - The geometry, points and journal of a project with such a tag are not given to MCP unless an administrator has allowed it. (`REQ-QUAL.CRA-007`)
+  - The policy has to say that the geometry, points and journal of a project with such a tag are not given to MCP unless an administrator has allowed it. No requirement says yet that the program enforces this. (`REQ-QUAL.CRA-007`)
   - A file is sent only with the approval of a person for this file and this destination, which has to be configured. Only a running command of the right class may open a connection. (`REQ-CORE.BUS.POL.EGRESS-001`, `REQ-CORE.BUS.POL.EGRESS-002`, `REQ-CORE.BUS.POL.EGRESS-003`, `REQ-CORE.BUS.POL.EGRESS-004`)
 - **Residual risk:** medium
 - **Owner:** maintainers

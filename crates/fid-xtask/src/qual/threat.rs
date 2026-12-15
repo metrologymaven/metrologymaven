@@ -26,10 +26,11 @@
 //! `check` compares it with the spec tree and the feed of published advisories and writes
 //! [`SUMMARY_FILE`]. `render` writes [`MODEL_FILE`]: the text of the preamble and the register for
 //! people. An embargoed entry shows its ID, area and residual risk there and nothing else. An entry
-//! that names an advisory which is not published has to be embargoed.
+//! that names an advisory which is not published has to be embargoed; `check` says so and `render`,
+//! which does not read the feed, does not.
 //!
-//! Texts are plain: what could become a link, a picture, a mention or markup is refused, so they
-//! can stand in the page as they are. Output is a pure function of the inputs (D0). Nothing is
+//! Texts are plain: what Markdown or GitHub makes a link, a picture, a mention, a formula or markup of
+//! is refused, so they can stand in the page as they are. Output is a pure function of the inputs (D0). Nothing is
 //! written when a check fails. The tool uses no network and no clock.
 
 pub mod trigger;
@@ -110,7 +111,7 @@ impl fmt::Display for ThreatError {
             ThreatError::Parse(m) => write!(f, "THREAT-PARSE: {m}"),
             ThreatError::Area(a) => write!(f, "THREAT-AREA {a}: no entry for this area"),
             ThreatError::Field(e, field, m) => write!(f, "THREAT-FIELD {e} {field}: {m}"),
-            ThreatError::Req(e, id) => write!(f, "THREAT-REQ {e} {id}: the node named with it has no such requirement"),
+            ThreatError::Req(e, id) => write!(f, "THREAT-REQ {e} {id}: no node of the spec tree has this requirement"),
             ThreatError::Issue(e) => write!(f, "THREAT-ISSUE {e}: a high residual risk needs an issue"),
             ThreatError::Leak(e, a) => {
                 write!(f, "THREAT-LEAK {e}: {a} is not published, so the entry must be embargoed")
@@ -157,12 +158,28 @@ impl Threat {
 }
 
 /// Characters and strings from which Markdown or the pages of GitHub make something else than text.
-const ACTIVE: [&str; 13] = ["`", "*", "[", "]", "<", ">", "\\", "|", "@", "#", "&", "://", "www."];
+const ACTIVE: [&str; 16] = ["`", "*", "[", "]", "<", ">", "\\", "|", "@", "#", "&", "://", "www.", "_", "~", "$"];
+
+/// What else GitHub makes something of: `:name:` a picture, `GH-12` an issue, and the start of a
+/// commit's hash a link to it.
+fn is_reference(s: &str) -> bool {
+    let picture = s.split(':').skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_alphanumeric()));
+    let mut words = s.split(|c: char| !c.is_ascii_alphanumeric());
+    let commit = words.any(|w| {
+        (7..=40).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_hexdigit()) && w.bytes().any(|b| b.is_ascii_digit())
+    });
+    let issue = s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| {
+        let w = w.to_ascii_lowercase();
+        w.strip_prefix("gh-").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    picture || commit || issue
+}
 
 fn plain(v: Option<&Value>) -> Result<String, String> {
     let s = text(v, MAX_TEXT_CHARS)?;
     match ACTIVE.iter().find(|a| s.to_ascii_lowercase().contains(*a)) {
         Some(a) => Err(format!("must be plain text, without {a:?}")),
+        None if is_reference(&s) => Err("must be plain text, without :name:, GH-1 or a hash".into()),
         None => Ok(s),
     }
 }
@@ -285,7 +302,7 @@ fn threat(t: &Table, id: String) -> Result<Threat, Wrong> {
     }
 }
 
-/// Reads the register, sorted by ID. All faults of all entries are given.
+/// Reads the register, sorted by ID. All faults of all fields are given.
 pub fn parse_register(bytes: &[u8]) -> Result<Vec<Threat>, Vec<ThreatError>> {
     let bad = |m: String| vec![ThreatError::Parse(format!("the register: {m}"))];
     let s = std::str::from_utf8(bytes).map_err(|e| bad(e.to_string()))?;
@@ -306,11 +323,12 @@ pub fn parse_register(bytes: &[u8]) -> Result<Vec<Threat>, Vec<ThreatError>> {
         let place = format!("entry {}", i + 1);
         let Value::Table(t) = v else { return Err(bad(format!("{place} is no table"))) };
         let id = t.get("id").and_then(Value::as_str).filter(|s| s.strip_prefix("TM-").is_some_and(|n| digits(n, 3)));
-        let Some(id) = id else {
-            errors.push(ThreatError::Field(place, "id".into(), "must be TM-NNN".into()));
-            continue;
-        };
-        if !seen.insert(id) {
+        // Without an ID the other faults of the entry go by its place.
+        let id = id.unwrap_or_else(|| {
+            errors.push(ThreatError::Field(place.clone(), "id".into(), "must be TM-NNN".into()));
+            &place
+        });
+        if !seen.insert(id.to_string()) {
             errors.push(ThreatError::Field(id.to_string(), "id".into(), "is there twice".into()));
         }
         match threat(t, id.to_string()) {
@@ -509,9 +527,10 @@ pub fn cli(args: &[String]) -> ExitCode {
         given.insert(name, PathBuf::from(v));
     }
     let get = |n: &str| given.get(n);
+    // `names` lets no option of the other command through.
     let done = match (get("--register"), get("--spec"), get("--advisories"), get("--preamble"), get("--out")) {
-        (Some(r), Some(spec), Some(a), None, Some(out)) => run_check(r, spec, a, out),
-        (Some(r), None, None, Some(p), Some(out)) => run_render(r, p, out),
+        (Some(r), Some(spec), Some(a), _, Some(out)) => run_check(r, spec, a, out),
+        (Some(r), _, _, Some(p), Some(out)) => run_render(r, p, out),
         _ => return usage(),
     };
     match done {

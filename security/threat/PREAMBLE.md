@@ -34,13 +34,18 @@ end at the command bus, which decides by who calls and by what the command can d
 
 ## How to read the register
 
-- **Controls** are requirements of the spec. Not all of them are built. The spec node of a
-  requirement says in `built_in` whether it is.
+- **Controls** are requirements of the spec, and most are not built yet. On 2026-12-15, 19 of the 31
+  spec nodes named here were not marked as built, among them every one for plugins, driver hosts,
+  motion and its approval, and the build and supply chain. A node that is built names its crates in
+  `built_in`.
 - **Residual risk** is what is left when all controls of the entry are in place, in the judgement of
   the maintainers. Until a control is built, the risk is higher than stated. `low`: needs a fault in
   the program itself. `medium`: a person can be misled, or somebody who is trusted can do it. `high`:
   possible with the controls in place; such an entry links an issue.
 - **Every area has an entry.** `cargo xtask qual threat check` fails if one is missing, or if a
   requirement that an entry names does not exist.
+- **A gap that is known:** nothing in the spec says how the code of a dependency is looked at before it
+  is used. The lock file fixes which code it is and the licences are checked, but neither finds code
+  that does harm. There is no entry for this, because there is no control to name.
 - **Not in the register:** a program that already runs with the rights of the user. It can do what the
   user can, so nothing in this program can stop it.

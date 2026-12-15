@@ -104,6 +104,7 @@ residual = "low"
 owner = "team 6"
 advisory = "FID-2027-0003"
 embargoed = true
+issue = "https://github.com/metrologymaven/metrologymaven/issues/106"
 
 [[threat.controls]]
 text = "Control 6a."

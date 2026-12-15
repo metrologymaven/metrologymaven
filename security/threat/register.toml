@@ -22,9 +22,14 @@ node = "AUTO.MCP.TAINT"
 requirements = ["REQ-AUTO.MCP.TAINT-001", "REQ-AUTO.MCP.TAINT-002", "REQ-AUTO.MCP.TAINT-003", "REQ-AUTO.MCP.TAINT-004"]
 
 [[threat.controls]]
-text = "No tool starts motion, signs or administers. A tool that releases or sends only files a request for a person."
+text = "There is no tool that starts motion, signs or administers. A tool that only files a request for a person says so."
 node = "AUTO.MCP.PROJ"
 requirements = ["REQ-AUTO.MCP.PROJ-002", "REQ-AUTO.MCP.PROJ-003", "REQ-AUTO.MCP.PROJ-004"]
+
+[[threat.controls]]
+text = "An agent that wants to send a file only files a request. The file is sent when a person approves it."
+node = "CORE.BUS.POL.EGRESS"
+requirements = ["REQ-CORE.BUS.POL.EGRESS-002"]
 
 [[threat]]
 id = "TM-002"
@@ -102,7 +107,7 @@ residual = "medium"
 owner = "maintainers"
 
 [[threat.controls]]
-text = "Only a driver whose signature and digest are on the allowlist is started or may connect. If it crashes, the engine goes on."
+text = "A driver on this computer is started only if its signature and digest are on the allowlist. A host on another computer has to report such a digest, for which there is only its word. If a driver crashes, the engine goes on."
 node = "HAL.HOST.SUPER"
 requirements = ["REQ-HAL.HOST.SUPER-001", "REQ-HAL.HOST.SUPER-002", "REQ-HAL.HOST.SUPER-005"]
 
@@ -206,16 +211,26 @@ text = "On Linux a key on a token cannot be taken out of it, and a key in softwa
 node = "TRUST.SIGN.KEYSTORE.LINUX"
 requirements = ["REQ-TRUST.SIGN.KEYSTORE.LINUX-001", "REQ-TRUST.SIGN.KEYSTORE.LINUX-002"]
 
+[[threat.controls]]
+text = "On Windows the system refuses to export the key. A P-256 key is in hardware where there is some."
+node = "TRUST.SIGN.KEYSTORE.WIN"
+requirements = ["REQ-TRUST.SIGN.KEYSTORE.WIN-001", "REQ-TRUST.SIGN.KEYSTORE.WIN-002"]
+
+[[threat.controls]]
+text = "On macOS the system refuses to export the key, and each use needs the user to be there. A P-256 key is in hardware where there is some."
+node = "TRUST.SIGN.KEYSTORE.MAC"
+requirements = ["REQ-TRUST.SIGN.KEYSTORE.MAC-001", "REQ-TRUST.SIGN.KEYSTORE.MAC-002", "REQ-TRUST.SIGN.KEYSTORE.MAC-003"]
+
 [[threat]]
 id = "TM-012"
 area = "build_supply_chain"
 boundary = "Code and tools of others to the build of the project"
-vector = "A dependency, a build action or a pull request brings in code that ends up in a release."
+vector = "A build action or a pull request brings in code that ends up in a release."
 residual = "medium"
 owner = "maintainers"
 
 [[threat.controls]]
-text = "Build actions of others are named by the full hash of a commit."
+text = "Build actions of others are named by the full hash of a commit, and what the build of a fork has cached never gets into the build of the project."
 node = "ECO.CI.WF.CALL"
 requirements = ["REQ-ECO.CI.WF.CALL-001", "REQ-ECO.CI.WF.CALL-005"]
 
@@ -243,7 +258,12 @@ node = "TRUST.CHAIN.LINKS"
 requirements = ["REQ-TRUST.CHAIN.LINKS-001"]
 
 [[threat.controls]]
-text = "A signature, an export and a close make a checkpoint that can be kept elsewhere. The check compares the journal with it."
+text = "A signature, an export and a close make a checkpoint of the journal."
+node = "CORE.JRN.CHAIN.CKPT"
+requirements = ["REQ-CORE.JRN.CHAIN.CKPT-001"]
+
+[[threat.controls]]
+text = "The check compares the journal with the checkpoints that it is given, so one that is kept elsewhere shows a change."
 node = "TRUST.CHAIN.CKPT"
 requirements = ["REQ-TRUST.CHAIN.CKPT-001", "REQ-TRUST.CHAIN.CKPT-002"]
 
@@ -256,7 +276,7 @@ residual = "medium"
 owner = "maintainers"
 
 [[threat.controls]]
-text = "The geometry, points and journal of a project with such a tag are not given to MCP unless an administrator has allowed it."
+text = "The policy has to say that the geometry, points and journal of a project with such a tag are not given to MCP unless an administrator has allowed it. No requirement says yet that the program enforces this."
 node = "QUAL.CRA"
 requirements = ["REQ-QUAL.CRA-007"]
 
