@@ -81,6 +81,7 @@ A CI check on every PR that detects architecture changes the threat model must a
 
 ## Open questions
 
+- **Maintainer waiver of AGENTS rule 1, 2026-12-15:** this page and its code are one change, because the page records what the code does.
 - The listening-socket API scan is a heuristic; a listener opened through a third-party crate is caught only through the inventory.
 - The gate is in `ci-gates.toml`, which CI does not run yet (`ECO.CI.WF`). The job has to make the manifests and the export first.
 

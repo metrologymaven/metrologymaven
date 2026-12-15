@@ -87,7 +87,7 @@ fn only_issues_of_this_repository_are_linked() {
     let numbers = |text: &str| linked(text).into_iter().collect::<Vec<_>>();
     assert_eq!(numbers(&format!("Fixes #12, see ({here}7) and #12; also #3.")), [3, 7, 12]);
     assert_eq!(numbers("#5"), [5]);
-    for other in ["other/repo#5", "repo-#5", "a#5", "&#5;", "# 5", "#x", "#", "", "#99999999999999999999999"] {
+    for other in ["other/repo#5", "docs/#5", "repo-#5", "a#5", "&#5;", "# 5", "#x", "#", "", "#99999999999999999999999"] {
         assert_eq!(numbers(other), [0; 0], "{other}");
     }
     assert_eq!(numbers("https://github.com/other/repo/issues/5"), [0; 0]);
