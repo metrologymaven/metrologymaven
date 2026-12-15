@@ -76,9 +76,13 @@ fn ac16_undo_and_redo_lead_through_the_states() {
     }
     let full = stages(&mut t);
     assert_eq!(full.len(), 2, "{full:?}");
+    // Open all the time: it sees every move that this session makes.
+    let mut reader = open(&base, OpenMode::Read);
+    assert_eq!(stages(&mut reader), full);
 
     let (moved, _) = commit(&mut t, UNDO, obj(&[]));
     assert_eq!(stages(&mut t).len(), 1);
+    assert_eq!(stages(&mut reader), stages(&mut t));
     let headers = journal_headers(&dir);
     let last = headers.last().unwrap();
     assert_eq!(kinds(&dir).iter().filter(|k| *k == "head_move").count(), 1);
@@ -96,8 +100,10 @@ fn ac16_undo_and_redo_lead_through_the_states() {
     }
 
     let mut t = open(&base, OpenMode::Write);
+    assert_eq!(stages(&mut reader), []);
     commit(&mut t, REDO, steps(2.0));
     assert_eq!(stages(&mut t), full);
+    assert_eq!(stages(&mut reader), full);
     assert_eq!(send(&mut t, REDO, obj(&[])).error.unwrap().code, ErrorCode::PreconditionFailed);
     // Nothing was taken out of the journal, and it still verifies.
     assert_eq!(kinds(&dir).iter().filter(|k| *k == "command").count(), 6);

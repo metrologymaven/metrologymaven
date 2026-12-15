@@ -7,8 +7,8 @@
 //! # Pinned rules
 //!
 //! - **Undo tree.** Every committed `command` entry is a state node keyed by its verified entry hash,
-//!   linked to its `logical_parent` (an entry of another kind stands for the state before it, a `head_move` for its `to`). A command
-//!   committed after an undo sets `logical_parent` to the branch's current logical head, becoming a
+//!   linked to its `logical_parent` (an entry of another kind stands for the state before it, a
+//!   `head_move` for its `to`). A command committed after an undo sets `logical_parent` to the branch's current logical head, becoming a
 //!   sibling of the undone state (`REQ-004`).
 //! - **Most recently visited child.** Each state records `visited_at`, initialised to its commit
 //!   sequence and updated to the sequence of any `head_move` entry whose `to` is that state. Redo
