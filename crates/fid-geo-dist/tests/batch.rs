@@ -730,3 +730,95 @@ fn records_have_the_pinned_layout() {
     assert_eq!(out[50], 1);
     assert_eq!(&out[59..67], &0.75f64.to_bits().to_le_bytes());
 }
+
+// ------------------------------------------------------------------ the block loop on its own
+
+#[test]
+fn map_indexed_order_errors_and_refusals() {
+    use fid_geo_dist::{map_indexed, MapError};
+    let go = AtomicBool::new(false);
+    let cfg = |threads, block| BatchConfig { threads, block };
+    let double = |i: usize| -> Result<u64, u8> { Ok(2 * i as u64) };
+    for c in [cfg(1, 64), cfg(5, 64), cfg(3, 4096)] {
+        let got = map_indexed(1_000, 7, &c, &go, double).unwrap();
+        assert!(got.len() == 1_000 && got.iter().enumerate().all(|(i, v)| *v == 2 * i as u64));
+        // Of several failing items the lowest index is named, whoever meets it first.
+        let fail = |i: usize| if i % 100 == 77 || i == 900 { Err(i) } else { Ok(0u8) };
+        assert_eq!(map_indexed(1_000, 0, &c, &go, fail), Err(MapError::Item { index: 77, error: 77 }));
+    }
+    assert_eq!(map_indexed(0, 0, &cfg(2, 64), &go, double), Ok(Vec::new()));
+    for threads in [0, 257] {
+        assert_eq!(map_indexed(9, 0, &cfg(threads, 64), &go, double), Err(MapError::InvalidThreads { threads }));
+    }
+    for block in [0, 65, 2 << 20] {
+        assert_eq!(map_indexed(9, 0, &cfg(1, block), &go, double), Err(MapError::InvalidBlockSize { block }));
+    }
+    let stop = AtomicBool::new(true);
+    assert_eq!(map_indexed(9, 0, &cfg(2, 64), &stop, double), Err(MapError::Cancelled));
+}
+
+/// Two threads that fail at items 10 and 100, in both orders: the lower index is returned.
+/// Not on wasm, which runs one thread, so the second block never starts.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn map_indexed_lowest_index_from_either_thread() {
+    use fid_geo_dist::{map_indexed, MapError};
+    use std::time::{Duration, Instant};
+    let go = AtomicBool::new(false);
+    let cfg = BatchConfig { threads: 2, block: 64 };
+    let wait_for = |flag: &AtomicBool| {
+        let start = Instant::now();
+        while !flag.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+    };
+    // Item 10 fails after item 100.
+    let high_done = AtomicBool::new(false);
+    let lower_last = |i: usize| -> Result<u8, usize> {
+        match i {
+            100 => {
+                high_done.store(true, Ordering::Release);
+                Err(i)
+            }
+            10 => {
+                wait_for(&high_done);
+                Err(i)
+            }
+            _ => Ok(0),
+        }
+    };
+    assert_eq!(map_indexed(200, 0, &cfg, &go, lower_last), Err(MapError::Item { index: 10, error: 10 }));
+    assert!(high_done.load(Ordering::Acquire), "item 100 ran while item 10 waited");
+    // Item 100 fails after item 10 (its block had started before): the later error must not
+    // replace the earlier, lower one. Item 0 waits until the other thread is in block 64..128.
+    let low_done = AtomicBool::new(false);
+    let second_in = AtomicBool::new(false);
+    let higher_last = |i: usize| -> Result<u8, usize> {
+        match i {
+            0 => {
+                wait_for(&second_in);
+                Ok(0)
+            }
+            10 => {
+                low_done.store(true, Ordering::Release);
+                Err(i)
+            }
+            64 => {
+                second_in.store(true, Ordering::Release);
+                wait_for(&low_done);
+                Ok(0)
+            }
+            100 => {
+                std::thread::sleep(Duration::from_millis(50));
+                Err(i)
+            }
+            _ => Ok(0),
+        }
+    };
+    for _ in 0..5 {
+        low_done.store(false, Ordering::Release);
+        second_in.store(false, Ordering::Release);
+        assert_eq!(map_indexed(200, 0, &cfg, &go, higher_last), Err(MapError::Item { index: 10, error: 10 }));
+        assert!(second_in.load(Ordering::Acquire), "the second thread took block 64..128");
+    }
+}

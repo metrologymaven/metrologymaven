@@ -339,6 +339,7 @@ python fixtures/replay/sandbox/make_fixtures.py --check
 python fixtures/replay/select/make_cases.py --check
 python fixtures/repo/tpl/promote/make_fixtures.py --check
 python fixtures/repo/tpl/selftest/make_fixtures.py --check
+python fixtures/rpt/balloon/auto/export/make_fixture.py --check
 python fixtures/rpt/balloon/auto/make_corpus.py --check
 python fixtures/rpt/balloon/auto/make_fixtures.py --check
 python fixtures/rpt/balloon/ballooned_a3/make_fixture.py --check
@@ -370,6 +371,7 @@ python fixtures/rpt/stats/make_cap_cases.py --check
 python fixtures/rpt/stats/make_hist_cases.py --check
 python fixtures/rpt/stats/make_rule_cases.py --check
 python fixtures/rpt/stats/make_spc_constants.py --check
+python fixtures/scan/cmp/make_dev_prim_fixtures.py --check
 python fixtures/scan/cmp/make_field_golden.py --check
 python fixtures/scan/edge/make_efix_truths.py --check
 python fixtures/scan/edge/meshbnd/make_meshbnd_fixtures.py --check

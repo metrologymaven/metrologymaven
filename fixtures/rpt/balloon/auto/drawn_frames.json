@@ -1,0 +1,776 @@
+{
+ "sheets": [
+  {
+   "clear": true,
+   "name": "whole, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "no A, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "no B, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "no C, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "only A, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M close to the wall, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, cells, large"
+  },
+  {
+   "clear": true,
+   "name": "one text, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, cells, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, cells, large"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, cells, large"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, cells, large"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, cells, large"
+  },
+  {
+   "clear": true,
+   "name": "with edges, cells, large"
+  },
+  {
+   "clear": true,
+   "name": "whole, one path, large"
+  },
+  {
+   "clear": false,
+   "name": "no A, one path, large"
+  },
+  {
+   "clear": false,
+   "name": "no B, one path, large"
+  },
+  {
+   "clear": false,
+   "name": "no C, one path, large"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, one path, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, one path, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, one path, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, one path, large"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, one path, large"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, one path, large"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, one path, large"
+  },
+  {
+   "clear": true,
+   "name": "with edges, one path, large"
+  },
+  {
+   "clear": true,
+   "name": "whole, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "no A, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "no B, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "no C, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, single lines, large"
+  },
+  {
+   "clear": true,
+   "name": "one text, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, single lines, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, single lines, large"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, single lines, large"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, single lines, large"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, single lines, large"
+  },
+  {
+   "clear": true,
+   "name": "with edges, single lines, large"
+  },
+  {
+   "clear": true,
+   "name": "whole, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "no A, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "no B, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "no C, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, thin areas, large"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, thin areas, large"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, thin areas, large"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, thin areas, large"
+  },
+  {
+   "clear": true,
+   "name": "with edges, thin areas, large"
+  },
+  {
+   "clear": false,
+   "name": "no C, open, large"
+  },
+  {
+   "clear": true,
+   "name": "a view beside it"
+  },
+  {
+   "clear": false,
+   "name": "two lines, large"
+  },
+  {
+   "clear": true,
+   "name": "two rows, whole, large"
+  },
+  {
+   "clear": false,
+   "name": "two rows, no B, large"
+  },
+  {
+   "clear": false,
+   "name": "two rows, no C, large"
+  },
+  {
+   "clear": true,
+   "name": "whole, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no A, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no C, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "only A, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M close to the wall, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, cells, narrow"
+  },
+  {
+   "clear": true,
+   "name": "one text, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, cells, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, cells, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, cells, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, cells, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, cells, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with edges, cells, narrow"
+  },
+  {
+   "clear": true,
+   "name": "whole, one path, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no A, one path, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B, one path, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no C, one path, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, one path, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, one path, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, one path, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, one path, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, one path, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, one path, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, one path, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with edges, one path, narrow"
+  },
+  {
+   "clear": true,
+   "name": "whole, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no A, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no C, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, single lines, narrow"
+  },
+  {
+   "clear": true,
+   "name": "one text, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, single lines, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, single lines, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, single lines, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, single lines, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, single lines, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with edges, single lines, narrow"
+  },
+  {
+   "clear": true,
+   "name": "whole, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no A, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no C, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, thin areas, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, thin areas, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, thin areas, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, thin areas, narrow"
+  },
+  {
+   "clear": true,
+   "name": "with edges, thin areas, narrow"
+  },
+  {
+   "clear": false,
+   "name": "no C, open, narrow"
+  },
+  {
+   "clear": false,
+   "name": "two lines, narrow"
+  },
+  {
+   "clear": true,
+   "name": "two rows, whole, narrow"
+  },
+  {
+   "clear": false,
+   "name": "two rows, no B, narrow"
+  },
+  {
+   "clear": false,
+   "name": "two rows, no C, narrow"
+  },
+  {
+   "clear": true,
+   "name": "whole, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "no A, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "no B, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "no C, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "only A, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M close to the wall, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, cells, small"
+  },
+  {
+   "clear": true,
+   "name": "one text, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, cells, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, cells, small"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, cells, small"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, cells, small"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, cells, small"
+  },
+  {
+   "clear": true,
+   "name": "with edges, cells, small"
+  },
+  {
+   "clear": true,
+   "name": "whole, one path, small"
+  },
+  {
+   "clear": false,
+   "name": "no A, one path, small"
+  },
+  {
+   "clear": false,
+   "name": "no B, one path, small"
+  },
+  {
+   "clear": false,
+   "name": "no C, one path, small"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, one path, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, one path, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, one path, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, one path, small"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, one path, small"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, one path, small"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, one path, small"
+  },
+  {
+   "clear": true,
+   "name": "with edges, one path, small"
+  },
+  {
+   "clear": true,
+   "name": "whole, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "no A, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "no B, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "no C, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, single lines, small"
+  },
+  {
+   "clear": true,
+   "name": "one text, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M in one text, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign in one text, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, single lines, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, single lines, small"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, single lines, small"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, single lines, small"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, single lines, small"
+  },
+  {
+   "clear": true,
+   "name": "with edges, single lines, small"
+  },
+  {
+   "clear": true,
+   "name": "whole, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "no A, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "no B, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "no C, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "no B in one text, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at the tolerance, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn M at B, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "drawn diameter sign, thin areas, small"
+  },
+  {
+   "clear": true,
+   "name": "with a leader line, thin areas, small"
+  },
+  {
+   "clear": true,
+   "name": "with areas behind, thin areas, small"
+  },
+  {
+   "clear": true,
+   "name": "with drawn letters, thin areas, small"
+  },
+  {
+   "clear": true,
+   "name": "with edges, thin areas, small"
+  },
+  {
+   "clear": false,
+   "name": "no C, open, small"
+  },
+  {
+   "clear": false,
+   "name": "two lines, small"
+  },
+  {
+   "clear": true,
+   "name": "two rows, whole, small"
+  },
+  {
+   "clear": false,
+   "name": "two rows, no B, small"
+  },
+  {
+   "clear": false,
+   "name": "two rows, no C, small"
+  },
+  {
+   "clear": true,
+   "name": "narrow datum, whole"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, no A"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, drawn A"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, drawn letter close to the walls"
+  },
+  {
+   "clear": true,
+   "name": "narrow datum, lines apart, whole"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, lines apart, no A"
+  },
+  {
+   "clear": true,
+   "name": "narrow datum, edges in two lines, whole"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, edges in two lines, no A"
+  },
+  {
+   "clear": false,
+   "name": "narrow datum, gap in an edge, no A"
+  }
+ ]
+}

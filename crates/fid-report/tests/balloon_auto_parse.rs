@@ -6,12 +6,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_report::balloon::auto_parse::{parse_sheet, Confidence, ParsedCallout, ParsedSheet, Reason, Requirement, Unit};
-use fid_report::balloon::auto_text::{extract_pdf_page, DrawingTextMap, PageKind, SheetRect, TextRun};
+use fid_report::balloon::auto_parse::{self, Confidence, Drawn, ParsedCallout, ParsedSheet, Reason, Requirement, Unit};
+use fid_report::balloon::auto_text::{
+    extract_pdf_page, DrawingTextMap, ExtractedPage, PageKind, SheetRect, SheetSegment, TextRun,
+};
 use fid_report::balloon::sheet::SheetId;
 use fid_report::doc::text::Untrusted;
+use fid_report::doc::ReportError;
 
 type Map = BTreeMap<String, CValue>;
+type Words = BTreeMap<u32, Vec<SheetRect>>;
+/// Where the text with a number is, and what is drawn with lines around it.
+type Crowd<'a> = (fn(i64) -> (i64, i64), &'a dyn Fn(i64) -> SheetSegment);
 
 fn obj(v: &CValue) -> &Map {
     match v {
@@ -42,6 +48,19 @@ fn corpus() -> Map {
 fn sheet(runs: Vec<TextRun>, frame_boxes: Vec<SheetRect>) -> DrawingTextMap {
     let sheet = SheetId::parse("01930000-0000-7000-8000-000000000001").unwrap();
     DrawingTextMap { sheet, page_kind: PageKind::Vector, runs, frame_boxes, warnings: Vec::new() }
+}
+
+/// Parses a sheet on which the boxes are drawn with their four sides.
+fn parse_sheet(map: &DrawingTextMap, given: Option<Unit>) -> Result<ParsedSheet, ReportError> {
+    let sides = |b: &SheetRect| {
+        let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)];
+        (0..4).map(move |i| {
+            let ((x0, y0), (x1, y1)) = (corners[i], corners[(i + 1) % 4]);
+            SheetSegment { x0, y0, x1, y1 }
+        })
+    };
+    let segments: Vec<SheetSegment> = map.frame_boxes.iter().flat_map(sides).collect();
+    auto_parse::parse_sheet(map, Drawn { segments: &segments, words: &BTreeMap::new(), complete: true }, given)
 }
 
 fn run(id: usize, text: &str, bbox: SheetRect, font_h_cmm: i64, angle_mdeg: i32) -> TextRun {
@@ -122,6 +141,188 @@ fn the_bracket_drawing() {
     ];
     let got: Vec<_> = got.callouts.iter().map(show).collect();
     assert_eq!(got, want.map(|(t, n, c)| (t.to_string(), n, c)));
+}
+
+/// The same sheet, read from another side: turned by quarter turns counter-clockwise.
+fn turned(page: &ExtractedPage, turns: i32) -> (DrawingTextMap, Vec<SheetSegment>, Words) {
+    let at = |x: i64, y: i64| match turns {
+        0 => (x, y),
+        1 => (y, -x),
+        2 => (-x, -y),
+        _ => (-y, x),
+    };
+    let area = |r: SheetRect| {
+        let ((ax, ay), (bx, by)) = (at(r.x0, r.y0), at(r.x1, r.y1));
+        SheetRect::new(ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
+    };
+    let mut map = page.map.clone();
+    map.frame_boxes.iter_mut().for_each(|b| *b = area(*b));
+    map.runs.iter_mut().for_each(|r| (r.bbox, r.angle_mdeg) = (area(r.bbox), turns * 90_000));
+    let line = |s: &SheetSegment| {
+        let ((x0, y0), (x1, y1)) = (at(s.x0, s.y0), at(s.x1, s.y1));
+        SheetSegment { x0, y0, x1, y1 }
+    };
+    let words = page.words.iter().map(|(id, w)| (*id, w.iter().map(|w| area(*w)).collect()));
+    (map, page.segments.iter().map(line).collect(), words.collect())
+}
+
+/// With more than 2,048 lines at a frame it is not certain, whatever they are.
+#[test]
+fn a_frame_under_too_many_lines_is_not_certain() {
+    let at = |x: i64| SheetRect::new(x, 5000, x + 300, 5350);
+    let map = sheet(vec![run(1, "⏥", at(5100), 350, 0), run(2, "0.1", at(5800), 350, 0)], Vec::new());
+    let line = |x0: i64, y0: i64, x1: i64, y1: i64| SheetSegment { x0, y0, x1, y1 };
+    let walls = [5000, 5600, 6300].map(|x| line(x, 4800, x, 5500));
+    let edges = [4800, 5500].map(|y| line(5000, y, 6300, y));
+    for (n, want) in [(5, Confidence::High), (2048, Confidence::High), (2049, Confidence::Low)] {
+        // The first side again and again.
+        let mut segments = [walls.as_slice(), &edges].concat();
+        segments.resize(n, walls[0]);
+        let drawn = Drawn { segments: &segments, words: &BTreeMap::new(), complete: true };
+        let got = auto_parse::parse_sheet(&map, drawn, Some(Unit::Mm)).unwrap().callouts;
+        assert_eq!((got.len(), got[0].confidence), (1, want), "{n}");
+    }
+}
+
+/// What is drawn on a word is the word, and what is drawn between two words is something else. If the places of
+/// the words are not known, as in a text from a vision program, anything drawn in the row makes it uncertain.
+#[test]
+fn the_space_between_words_is_not_text() {
+    let map = sheet(vec![run(1, "⏥ 0.1", SheetRect::new(5100, 5000, 6600, 5350), 350, 0)], Vec::new());
+    let words =
+        BTreeMap::from([(1, vec![SheetRect::new(5100, 5000, 5400, 5350), SheetRect::new(6000, 5000, 6600, 5350)])]);
+    let unknown = BTreeMap::new();
+    let line = |x0: i64, y0: i64, x1: i64, y1: i64| SheetSegment { x0, y0, x1, y1 };
+    let frame = [line(5000, 4800, 6800, 4800), line(5000, 5500, 6800, 5500)].into_iter();
+    let frame: Vec<SheetSegment> = frame.chain([5000, 5550, 6800].map(|x| line(x, 4800, x, 5500))).collect();
+    for (x, words, want) in [
+        (None, &words, Confidence::High),
+        (None, &unknown, Confidence::High),
+        (Some(6200), &words, Confidence::High),
+        (Some(6200), &unknown, Confidence::Low),
+        (Some(5700), &words, Confidence::Low),
+        (Some(5700), &unknown, Confidence::Low),
+    ] {
+        let mut segments = frame.clone();
+        segments.extend(x.map(|x| line(x, 5100, x + 100, 5250)));
+        let got = auto_parse::parse_sheet(&map, Drawn { segments: &segments, words, complete: true }, Some(Unit::Mm));
+        let got = got.unwrap().callouts;
+        assert_eq!((got.len(), got[0].confidence), (1, want), "{x:?}");
+    }
+}
+
+/// `drawn_frames.pdf` has a frame on each sheet, and the generator says which texts have all that is drawn. A
+/// frame with a letter that is not in the text, or with a sign drawn as lines, is `low` in every size and
+/// style of drawing; lines that do not belong to the frame change nothing.
+#[test]
+fn a_frame_is_read_as_it_is_drawn() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rpt/balloon/auto");
+    let pdf = std::fs::read(dir.join("drawn_frames.pdf")).unwrap();
+    let names = parse(&std::fs::read(dir.join("drawn_frames.json")).unwrap()).unwrap();
+    let id = SheetId::parse("01930000-0000-7000-8000-000000000001").unwrap();
+    let (mut wrong, mut clear) = (Vec::new(), 0);
+    for (i, case) in arr(&obj(&names)["sheets"]).iter().map(obj).enumerate() {
+        let page = extract_pdf_page(id, &pdf, u32::try_from(i).unwrap(), true).unwrap();
+        let read = |complete, turns| {
+            let (map, segments, words) = turned(&page, turns);
+            let drawn = Drawn { segments: &segments, words: &words, complete };
+            let got = auto_parse::parse_sheet(&map, drawn, Some(Unit::Mm)).unwrap().callouts;
+            let frames = got.into_iter().filter(|c| matches!(c.requirement, Requirement::Frame(_)));
+            frames.collect::<Vec<_>>()
+        };
+        let want = case["clear"] == CValue::Bool(true);
+        let frames = read(!page.segments_cut, 0);
+        let is_low = |c: &&ParsedCallout| c.confidence == Confidence::Low;
+        if frames.is_empty() || want == frames.iter().any(|c| is_low(&c)) {
+            wrong.push(format!("{}: {:?}", st(&case["name"]), frames));
+        }
+        // The lower one of two rows is whole in each case.
+        if frames.len() == 2 {
+            assert!(!is_low(&&frames[1]), "{}", st(&case["name"]));
+        }
+        // If some lines of the sheet are not known, no frame is certain.
+        assert!(read(false, 0).iter().all(|c| is_low(&c)));
+        // From each side the same is read.
+        let said = |frames: &[ParsedCallout]| {
+            let one = |c: &ParsedCallout| (c.raw_text.clone(), c.requirement.clone(), c.reasons.clone());
+            let mut all: Vec<_> = frames.iter().map(one).map(|c| format!("{c:?}")).collect();
+            all.sort_unstable();
+            all
+        };
+        for turns in 1..4 {
+            assert_eq!(said(&read(true, turns)), said(&frames), "{} turned {turns}", st(&case["name"]));
+        }
+        clear += usize::from(want);
+    }
+    assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+    assert_eq!(clear, 73);
+}
+
+/// A compartment whose letter is not in the text makes the frame `low`, however the frame is drawn. The last
+/// case of each drawing is the frame with nothing missing. If only the lines between the compartments are
+/// drawn as such, the texts are too far apart to be joined, and in a box without them nothing shows where the
+/// compartments end. Both are always `low`.
+#[test]
+fn a_compartment_without_a_text_is_noticed() {
+    // Compartments of 7 mm, the second one 14 mm wide.
+    let walls = [1000, 1700, 3100, 3800, 4500, 5200];
+    let texts = ["⌖", "Ø0.05", "A", "B", "C"];
+    let cell = |i: usize| SheetRect::new(walls[i], 2000, walls[i + 1], 2700);
+    let cells: Vec<SheetRect> = (0..5).map(cell).collect();
+    let wall = |x: i64| SheetRect::new(x, 2000, x, 2700);
+    let whole = SheetRect::new(1000, 2000, 5200, 2700);
+    let with_lines: Vec<SheetRect> = [whole].into_iter().chain(walls[1..5].iter().map(|x| wall(*x))).collect();
+    let lines: Vec<SheetRect> = walls.iter().map(|x| wall(*x)).collect();
+    let with_whole: Vec<SheetRect> = cells.iter().copied().chain([whole]).collect();
+    let drawings = [("cells", cells), ("cells and frame", with_whole), ("frame and lines", with_lines)];
+    let drawings = drawings.into_iter().chain([("lines", lines), ("frame", vec![whole])]);
+    for (name, boxes) in drawings {
+        for missing in [Some(2), Some(3), Some(4), None] {
+            let shown = (0..5).filter(|i| Some(*i) != missing).map(|i| {
+                let width = 210 * i64::try_from(texts[i].chars().count()).unwrap();
+                let x = (walls[i] + walls[i + 1] - width) / 2;
+                run(i + 1, texts[i], SheetRect::new(x, 2175, x + width, 2525), 350, 0)
+            });
+            let got = parse_sheet(&sheet(shown.collect(), boxes.clone()), Some(Unit::Mm)).unwrap();
+            let frame = got.callouts.iter().find(|c| matches!(c.requirement, Requirement::Frame(_))).unwrap();
+            let is_low = frame.confidence == Confidence::Low;
+            assert_eq!(
+                is_low,
+                missing.is_some() || ["lines", "frame"].contains(&name),
+                "{name}, {missing:?}: {frame:?}"
+            );
+        }
+    }
+}
+
+/// A letter in a circle that is drawn is a modifier, and the text does not say so. Such a frame is never read
+/// as one with another datum.
+#[test]
+fn a_letter_in_a_drawn_circle_is_not_a_datum() {
+    let walls = [1000, 1700, 3600, 4300, 5000, 5700];
+    let cell = |i: usize| SheetRect::new(walls[i], 2000, walls[i + 1], 2700);
+    let cells: Vec<SheetRect> = (0..5).map(cell).collect();
+    let mut with_lines: Vec<SheetRect> = walls.iter().map(|x| SheetRect::new(*x, 2000, *x, 2700)).collect();
+    with_lines.push(SheetRect::new(1000, 2000, 5700, 2700));
+    let letters = [("M", 2950), ("F", 2950), ("M", 4750), ("L", 5450), ("", 0)];
+    // Without a frame the datums are too far off to belong to it, so only the first two are in question.
+    for (name, frame, n) in [("cells", cells, 5), ("frame and lines", with_lines, 5), ("no frame", Vec::new(), 2)] {
+        for (letter, x) in letters.into_iter().take(n) {
+            let width = |t: &str| 210 * i64::try_from(t.chars().count()).unwrap();
+            let mut texts = vec![("⌖", 1245), ("Ø0.05", 1750), ("A", 3700), ("B", 4400), ("C", 5200)];
+            let mut boxes = frame.clone();
+            if !letter.is_empty() {
+                texts.push((letter, x));
+                boxes.push(SheetRect::new(x - 60, 2140, x + 270, 2560));
+            }
+            let runs = texts.iter().enumerate();
+            let runs = runs.map(|(i, (t, x))| run(i + 1, t, SheetRect::new(*x, 2175, x + width(t), 2525), 350, 0));
+            let got = parse_sheet(&sheet(runs.collect(), boxes), Some(Unit::Mm)).unwrap();
+            let frame = got.callouts.iter().find(|c| matches!(c.requirement, Requirement::Frame(_))).unwrap();
+            let is_low = frame.confidence == Confidence::Low;
+            assert_eq!(is_low, !letter.is_empty(), "{name}, {letter} at {x}: {frame:?}");
+        }
+    }
 }
 
 /// The texts of every case, each once.
@@ -351,5 +552,28 @@ fn a_full_sheet_takes_seconds_at_most() {
         let took = began.elapsed();
         assert!(took.as_secs() < 60, "{text} {took:?}");
         println!("{text} {took:?}");
+    }
+    // As many lines as the extraction gives, with frames between them: a mesh over the sheet, frames on each
+    // other, and lines that all go past each frame.
+    let mesh =
+        |i: i64| SheetSegment { x0: i % 500 * 100, y0: i / 500 * 200, x1: i % 500 * 100 + 90, y1: i / 500 * 200 };
+    let pile = |i: i64| SheetSegment { x0: i % 2000, y0: -100, x1: i % 2000, y1: 450 };
+    let long = |i: i64| SheetSegment { x0: i, y0: 0, x1: i, y1: 1_000_000 };
+    let kinds: [Crowd<'_>; 3] = [(places[0], &mesh), (places[1], &pile), (places[2], &long)];
+    for (n, (place, line)) in kinds.into_iter().enumerate() {
+        let at = |i: usize| {
+            let (x, y) = place(i as i64);
+            SheetRect::new(x, y, x + 300, y + 350)
+        };
+        let map = sheet((0..N).map(|i| run(i + 1, "⌖|0.1|A", at(i), 350, 0)).collect(), Vec::new());
+        let segments: Vec<SheetSegment> = (0..300_000).map(line).collect();
+        let began = std::time::Instant::now();
+        let got =
+            auto_parse::parse_sheet(&map, Drawn { segments: &segments, words: &BTreeMap::new(), complete: true }, None)
+                .unwrap();
+        assert_eq!(ids(&got).len(), N);
+        let took = began.elapsed();
+        assert!(took.as_secs() < 60, "lines {n} {took:?}");
+        println!("lines {n} {took:?}");
     }
 }

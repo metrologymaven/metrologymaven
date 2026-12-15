@@ -7,6 +7,7 @@
 //! [`MAX_LOOK_BOXES`] boxes are looked at, so the work grows with the number of runs and not with its
 //! square.
 
+use super::frame::{self, Drawn};
 use super::grammar::{above, close_to, goes_on};
 use super::model::Reason;
 use super::token::{tokens, Gap, Number, Tok, Token};
@@ -35,18 +36,18 @@ const SLANTED: usize = 4;
 
 /// A rectangle in the directions of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Area {
+pub struct Area {
     /// Quarter turns counter-clockwise. [`SLANTED`] for a text at any other angle, which is not
     /// joined with others; more than that for [`Area::along`].
-    turn: usize,
-    u0: i64,
-    u1: i64,
-    v0: i64,
-    v1: i64,
+    pub turn: usize,
+    pub u0: i64,
+    pub u1: i64,
+    pub v0: i64,
+    pub v1: i64,
 }
 
 impl Area {
-    fn new(r: SheetRect, turn: usize) -> Area {
+    pub fn new(r: SheetRect, turn: usize) -> Area {
         let [x0, y0, x1, y1] = [r.x0, r.y0, r.x1, r.y1].map(|c| c.clamp(-FAR, FAR));
         let (u0, u1, v0, v1) = match turn {
             1 => (-y1, -y0, x0, x1),
@@ -55,6 +56,18 @@ impl Area {
             _ => (x0, x1, y0, y1),
         };
         Area { turn, u0, u1, v0, v1 }
+    }
+
+    /// The same on the sheet. What was slanted is taken as it was given.
+    pub fn rect(&self) -> SheetRect {
+        let (u0, u1, v0, v1) = (self.u0, self.u1, self.v0, self.v1);
+        let (x0, y0, x1, y1) = match self.turn {
+            1 => (v0, -u1, v1, -u0),
+            2 => (-u1, -v1, -u0, -v0),
+            3 => (-v1, u0, -v0, u1),
+            _ => (u0, v0, u1, v1),
+        };
+        SheetRect { x0, y0, x1, y1 }
     }
 
     /// The place of a slanted text in its own directions, from the box around it on the sheet. Texts
@@ -77,7 +90,7 @@ impl Area {
         Area { turn, u0: u - length / 2, u1: u + length / 2, v0: v - height / 2, v1: v + height / 2 }
     }
 
-    fn middle(&self) -> i64 {
+    pub fn middle(&self) -> i64 {
         (self.v0 + self.v1) / 2
     }
 
@@ -125,9 +138,9 @@ fn turn(angle_mdeg: i32) -> usize {
 /// A text with everything found so far to belong to it.
 #[derive(Debug, Clone)]
 pub struct Line<'a> {
-    area: Area,
+    pub area: Area,
     /// Height of the letters, the largest.
-    height: i64,
+    pub height: i64,
     pieces: Vec<(Gap, &'a str)>,
     /// In reading order.
     pub runs: Vec<&'a TextRun>,
@@ -140,6 +153,8 @@ pub struct Line<'a> {
     frame: Option<Area>,
     /// In a box of its own.
     pub boxed: bool,
+    /// For a frame, whether a letter has a circle of its own.
+    pub circled_letter: bool,
     /// Begins with a number that is no part of the dimension before it.
     own_number: bool,
     /// For a frame, the place of the line above it in the result of [`continuations`].
@@ -390,8 +405,8 @@ struct Boxes {
 }
 
 impl Boxes {
-    fn new(frame_boxes: &[SheetRect]) -> Boxes {
-        let turned = frame_boxes.iter().flat_map(|b| (0..4).map(|turn| Area::new(*b, turn)));
+    fn new(frame_boxes: &[SheetRect], more: Vec<Area>) -> Boxes {
+        let turned = frame_boxes.iter().flat_map(|b| (0..4).map(|turn| Area::new(*b, turn))).chain(more);
         let areas: Vec<Area> = turned.filter(|a| a.u1 - a.u0 <= MAX_BOX.0 && a.v1 - a.v0 <= MAX_BOX.1).collect();
         let mut bands: BTreeMap<(usize, i64), Vec<(i64, usize)>> = BTreeMap::new();
         for (i, a) in areas.iter().enumerate() {
@@ -404,8 +419,7 @@ impl Boxes {
     }
 
     /// The smallest and the largest box around a text that are about as high as one line.
-    fn around(&self, line: &Line<'_>) -> Option<(Area, Area)> {
-        let (a, h) = (&line.area, line.height);
+    fn around(&self, a: &Area, h: i64) -> Option<(Area, Area)> {
         let band = self.bands.get(&(a.turn, a.middle().div_euclid(BAND)))?;
         let end = band.partition_point(|(u0, _)| *u0 <= a.u0 + h / 10);
         let most = (3 * h).max(a.v1 - a.v0 + 2 * h);
@@ -417,6 +431,19 @@ impl Boxes {
             .collect();
         let order = |(size, b): &&(i64, Area)| (*size, b.u0, b.v0, b.u1);
         Some((fitting.iter().min_by_key(order)?.1, fitting.iter().max_by_key(order)?.1))
+    }
+
+    /// Whether a frame has a letter with a box of its own that is lower than the one around another text. It is
+    /// the circle of a modifier: `B Ⓜ` with a drawn circle is not the datums B and M.
+    fn circled_letter(&self, line: &Line<'_>) -> bool {
+        let boxes = line.runs.iter().map(|r| {
+            let letter = r.text.untrusted_value().as_str().trim().chars().count() == 1;
+            let around = self.around(&Area::new(r.bbox, line.area.turn), line.height);
+            (letter, around.map(|(b, _)| b.v1 - b.v0))
+        });
+        let boxes: Vec<(bool, Option<i64>)> = boxes.collect();
+        let lower = |h: i64| boxes.iter().any(|(_, other)| other.is_none_or(|o| h * 10 < o * 9));
+        boxes.iter().any(|(letter, h)| *letter && h.is_some_and(lower))
     }
 }
 
@@ -430,7 +457,7 @@ fn is_count(line: &Line<'_>) -> bool {
 }
 
 /// The lines of a sheet. Every run is in exactly one of them.
-pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
+pub fn lines<'a>(map: &'a DrawingTextMap, drawn: Drawn<'_>) -> Vec<Line<'a>> {
     let single = |r| -> Line<'_> {
         let r: &TextRun = r;
         let height = if r.font_h_cmm > 0 { r.font_h_cmm } else { r.bbox.height() };
@@ -444,6 +471,7 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
             cell: None,
             frame: None,
             boxed: false,
+            circled_letter: false,
             own_number: false,
             above: None,
         }
@@ -458,15 +486,19 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
         (same && gap * 10 >= -2 * h && gap * 10 <= 3 * h).then_some(gap.abs())
     });
     let mut parts = stacks(words);
-    let boxes = Boxes::new(&map.frame_boxes);
+    let has_symbol = |l: &Line<'_>| l.tokens().iter().any(|t| matches!(t.tok, Tok::Symbol(_)));
+    let frames: Vec<&Line<'_>> = parts.iter().filter(|l| has_symbol(l)).collect();
+    let of_lines = frames.iter().zip(frame::near(&frames, drawn));
+    let of_lines: Vec<Area> = of_lines.flat_map(|(l, n)| n.map(|n| frame::boxes(l, &n)).unwrap_or_default()).collect();
+    let boxes = Boxes::new(&map.frame_boxes, of_lines);
     for p in &mut parts {
         p.own_number = p.begins_with_digit() && !goes_on(&p.tokens());
-        if let Some((cell, frame)) = boxes.around(p) {
+        if let Some((cell, frame)) = boxes.around(&p.area, p.height) {
             (p.cell, p.frame, p.boxed) = (Some(cell), Some(frame), cell.fits_tightly(p.area, p.height));
         }
     }
     // Compartments of one frame may be far apart, other things may not.
-    join(parts, 5, |a, b| {
+    let mut lines = join(parts, 5, |a, b| {
         let (gap, h) = (b.area.u0 - a.area.u1, a.height.max(b.height));
         let touching = matches!((a.cell, b.cell), (Some(x), Some(y)) if (y.u0 - x.u1).abs() * 10 <= 3 * h && x.v0 < y.v1 && y.v0 < x.v1);
         let together = touching || (a.frame.is_some() && a.frame == b.frame);
@@ -477,7 +509,13 @@ pub fn lines(map: &DrawingTextMap) -> Vec<Line<'_>> {
         let sizes = a.height * 5 >= b.height * 2 && b.height * 5 >= a.height * 2;
         let most = if together { 50 } else { 12 };
         (sizes && level(a, b, 35) && gap * 10 >= -3 * h && gap * 10 <= most * h).then_some(gap.abs())
-    })
+    });
+    for l in &mut lines {
+        if has_symbol(l) {
+            l.circled_letter = boxes.circled_letter(l);
+        }
+    }
+    lines
 }
 
 /// Puts a line that goes on with the hole of the line above it, such as `⌴ Ø11 ↧ 6.8` under
