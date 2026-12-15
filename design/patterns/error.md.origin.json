@@ -1,0 +1,11 @@
+{
+  "artefact": "patterns/error.md",
+  "author": "OpenAI Codex, agent author of UX.PATTERN.ERROR",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.PATTERN.ERROR specification, pattern template, status palette and component specifications in this project",
+    "The FLOW fix catalogue and the UNC.DEC.BIND and UNC.DEC.DEFAULT command specifications in this project",
+    "The per-04 journey in this project and an original illustrative bore example"
+  ],
+  "statement_version": "originality-statement@1"
+}
