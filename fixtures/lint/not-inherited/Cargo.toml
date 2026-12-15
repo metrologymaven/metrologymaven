@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["lint-inherits", "lint-none", "lint-own", "lint-some"]
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = { level = "forbid", priority = 1 }
+todo = "warn"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
