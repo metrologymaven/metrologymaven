@@ -77,8 +77,10 @@ fn first_diff(a: &[u8], b: &[u8]) -> Option<usize> {
 
 pub(super) fn check(dir: &Path, source: &Path) -> Result<(), String> {
     let mut documents = Vec::new();
+    let mut differences = Vec::new();
     let mut wanted = BTreeSet::new();
-    for name in ["parity.json", "parity.md", "status.json", "status.md"] {
+    let mut found_bundle = false;
+    for name in ["parity.json", "parity.md", "status.json", "status.md", "release-numbers.json"] {
         let path = dir.join(name);
         if let Err(e) = fs::symlink_metadata(&path) {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -87,6 +89,16 @@ pub(super) fn check(dir: &Path, source: &Path) -> Result<(), String> {
             return Err(format!("DRIFT-IO {name}: {e}"));
         }
         let raw = read(&path).map_err(|e| format!("DRIFT-IO {name}: {e}"))?;
+        // Bundles pin the full directory inventory as well as the input
+        // digests. Renaming, adding or removing a record changes that inventory.
+        if name == "release-numbers.json" {
+            found_bundle = true;
+            let expected = fid_xtask::bench::bundle::regenerate(&raw, source)?;
+            if let Some(line) = first_diff(&raw, &expected) {
+                differences.push(format!("DRIFT-DIFF {name}:{line}"));
+            }
+            continue;
+        }
         let h = header(&raw, name).map_err(|e| format!("DRIFT-HEADER {name}: {e}"))?;
         for (k, v) in &h {
             if let CValue::Str(value) = v {
@@ -97,11 +109,10 @@ pub(super) fn check(dir: &Path, source: &Path) -> Result<(), String> {
         }
         documents.push((name, raw, h));
     }
-    if documents.is_empty() {
+    if documents.is_empty() && !found_bundle {
         return Err("DRIFT-HEADER no reports".into());
     }
-    let blobs = inputs(source, wanted)?;
-    let mut differences = Vec::new();
+    let blobs = if wanted.is_empty() { BTreeMap::new() } else { inputs(source, wanted)? };
     for (name, raw, h) in documents {
         let get = |k: &str| -> Result<&[u8], String> {
             let id = hash(&h, k).map_err(|_| format!("DRIFT-HEADER {name}"))?;
