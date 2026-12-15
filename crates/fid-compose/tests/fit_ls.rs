@@ -119,6 +119,9 @@ fn lines_and_planes_are_those_of_the_reference() {
         let given = [("fixed", "direction"), ("plane_p", "plane_point"), ("plane_n", "plane_normal")];
         let more: Vec<(&str, CValue)> =
             given.iter().filter_map(|(from, to)| c.get(*from).map(|v| (*to, nums(&hex(v))))).collect();
+        // Without a plane the reference takes xy, which a call has to say.
+        let xy = c["primitive"] == "line2" && !c.contains_key("plane_n");
+        let more = [more, if xy { vec![("plane_normal", nums(&[0.0, 0.0, 1.0]))] } else { vec![] }].concat();
         let envelope = fit(&mut t, &c["primitive"], id, &more);
         if c["expect"] == "ok" {
             let result = fitted(envelope);
@@ -154,6 +157,8 @@ fn circles_and_spheres_are_near_the_reference() {
         if let Some(plane) = c.get("plane") {
             let v = hex(plane);
             more.extend([("plane_point", nums(&v[..3])), ("plane_normal", nums(&v[3..]))]);
+        } else if kind == "circle2" {
+            more.push(("plane_normal", nums(&[0.0, 0.0, 1.0])));
         }
         if let Some(r) = c.get("fixed_r") {
             more.push(("radius", CValue::Num(hex(r)[0])));
@@ -262,6 +267,46 @@ fn a_plane_as_typed() {
     for k in ["algorithm", "diagnostics", "digest", "feature", "output_digest", "stats"] {
         assert_eq!(member(&again, &[k]), member(&result, &[k]), "{k}");
     }
+}
+
+/// REQ-009 as typed: the plane has to be named, its point has a unit and its normal has none, and a
+/// radius that no part has is refused as a fault of the call.
+#[test]
+fn a_circle_in_a_plane_as_typed() {
+    let base = temp_dir("fit-typed-circle");
+    new_project(&base);
+    let ring = "10 0 5; 0 10 5; -10 0 5; 0 -10 5.5";
+    let (_, made) = typed(&base, &["geo", "create-point-set", "--name", "p", "--coordinates", ring, "--unit", "mm"]);
+    let id = text_at(&made.result.unwrap(), &["element"]).unwrap();
+    let circle = ["fit", "ls-circle2", "--element", &id, "--name", "B"];
+    let (exit, _) = typed(&base, &circle);
+    assert_eq!(exit, ExitCode::Usage);
+    let normal = ["--plane-normal", "0 1", "--plane-normal", "0 1", "--plane-normal", "1 1"];
+    let point = ["--plane-point", "0 mm", "--plane-point", "0 mm", "--plane-point", "4 mm"];
+    let (exit, envelope) = typed(&base, &[&circle[..], &normal, &point].concat());
+    assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+    let result = envelope.result.unwrap();
+    let is = |path: &[&str], expected: f64| {
+        let x = numbers(&member(&result, path))[0];
+        assert!((x - expected).abs() < 1e-12, "{path:?}: {x}");
+    };
+    is(&["feature", "r"], 0.01);
+    is(&["off_plane", "min"], 0.001);
+    is(&["off_plane", "max"], 0.0015);
+    assert_eq!(numbers(&member(&result, &["frame", "origin"])), [0.0, 0.0, 0.004]);
+
+    let mut t = open(&base, OpenMode::Write);
+    let up = ("plane_normal", nums(&[0.0, 0.0, 1.0]));
+    for far in [("radius", CValue::Num(1e300)), ("plane_point", nums(&[1e300, 0.0, 0.0]))] {
+        let (code, shown) = refused(fit(&mut t, "circle2", &id, &[up.clone(), far]));
+        assert_eq!(code, ErrorCode::ValidationError, "{shown}");
+    }
+    // A feature is there for the session that made it, not only for the next one.
+    let made = fitted(fit(&mut t, "circle2", &id, &[up]));
+    let feature = text_at(&made, &["element"]).unwrap();
+    let shown = send(&mut t, "project.show_value@1", obj(&[("id", s(&feature))])).result.unwrap();
+    assert_eq!(member(&shown, &["value", "off_plane"]), member(&made, &["off_plane"]));
+    assert_eq!(text_at(&shown, &["type"]).as_deref(), Some("feature.circle2"));
 }
 
 /// REQ-002: a point set has a value only in the stage in which it was made.

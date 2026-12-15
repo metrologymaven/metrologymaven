@@ -1412,6 +1412,21 @@ mod tests {
         let both = both.held(namespace).unwrap();
         there(&both, &digest, &value);
         there(&both, &second, &other);
+        // A fit of them has a value of its own kind (KRN.LSQ.CMD).
+        let view = ProjectView { held: both.clone(), head: GENESIS_PREV };
+        let call = [("element", ID), ("id", &ID.replace('1', "3")), ("name", "c")];
+        let call = call.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect();
+        let mut none = fid_project::ReplaySource::new(Vec::new());
+        let made =
+            fid_fit_cmd::run_fit(&fid_fit_cmd::FITS[0], &view, &CValue::Obj(call), namespace, &mut none).unwrap();
+        let mut fitted = both.clone();
+        let fit = fid_bus::handler::EventType::new(&made.event_type).unwrap();
+        fitted.apply(&[Event::new(fit, made.body.clone())]).unwrap();
+        let (digest_of_fit, stored) = fid_fit_cmd::value_of(&made.body).unwrap();
+        let view = ProjectView { held: fitted, head: GENESIS_PREV };
+        let id = EntityId::new(digest_of_fit.as_str()).unwrap();
+        let found = view.entity(&id).unwrap();
+        assert_eq!((found.kind, found.body), (FEATURE_VALUE_KIND, stored));
         let wrong = format!("sha256:{}", "0".repeat(64));
         assert!(replay(body(&wrong)).is_err());
         assert!(held.clone().apply(&[Event::new(event.type_id().clone(), body(&wrong))]).is_err());

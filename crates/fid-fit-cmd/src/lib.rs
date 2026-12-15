@@ -26,11 +26,19 @@
 //! | `residuals`, `stats`, `diagnostics` | one residual for each point, in their order, and what follows |
 //! | `output_digest` | the digest of the exact result, every bit of each number (`contract::encode`) |
 //!
-//! The numbers of a `line2` and a `circle2` are coordinates in the projection plane. Their values have
-//! one member more, `frame`: the `origin` and the unit vectors `u` and `v` of those coordinates
-//! (`fid_fit::ls_lin::projection_frame`). `[a, b]` is the point `origin + a u + b v`.
+//! The numbers of a `line2` and a `circle2` are coordinates in the projection plane, which the call
+//! has to name. Their values have two members more:
+//!
+//! | member | what |
+//! |---|---|
+//! | `frame` | the `origin` and the unit vectors `u` and `v` of those coordinates (`fid_fit::ls_lin::projection_frame`): `[a, b]` is the point `origin + a u + b v` |
+//! | `off_plane` | how far the points lie from that plane, `min` to `max`, positive on the side of `u x v`. The fit does not see these distances, so a wrong plane shows here |
+//!
+//! The stage is not in the value: the slot of the element has it, and the same fit gives the same
+//! digest in every stage. [`shape::check`] says what a value has to look like.
 
 pub mod defs;
+pub mod shape;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -147,13 +155,22 @@ fn internal(m: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(m))
 }
 
-/// The bus error of a fit that gives no result. A parameter out of range is a fault of the call. The
-/// rest says that these points do not determine the feature.
+/// The bus error of a fit that gives no result: a parameter out of range is a fault of the call, points
+/// that do not determine the feature are one of the state, and the rest is a fault of the computation.
 fn fit_error(e: &FitError) -> BusError {
     let m = format!("{}: {e}", e.code());
     match e {
         FitError::InvalidParams { .. } | FitError::InvalidDirection => schema(&m),
-        _ => unmet(&m),
+        FitError::NonFinite { .. }
+        | FitError::Subnormal { .. }
+        | FitError::TooLarge { .. }
+        | FitError::TooFewPoints { .. }
+        | FitError::Collinear { .. }
+        | FitError::Coplanar { .. }
+        | FitError::InsufficientCoverage { .. }
+        | FitError::IllConditioned { .. }
+        | FitError::NotConverged { .. } => unmet(&m),
+        _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
     }
 }
 
@@ -178,9 +195,10 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
         params.constraints.extend(vector(o, "direction")?.map(Constraint::FixedAxisDirection));
     }
     if c.plane {
-        // The plane stands in the value also when the call leaves it out.
+        // A plane that nobody named would give a wrong circle without a word. The point only moves the
+        // origin of the coordinates; it stands in the value also when the call leaves it out.
+        let n = vector(o, "plane_normal")?.ok_or_else(|| schema("plane_normal must be given"))?;
         let p = vector(o, "plane_point")?.unwrap_or([0.0; 3]);
-        let n = vector(o, "plane_normal")?.unwrap_or([0.0, 0.0, 1.0]);
         params.constraints.push(Constraint::ProjectionPlane { p, n });
     }
     match o.get("radius") {
@@ -268,18 +286,20 @@ fn digest_of(v: &CValue) -> Result<Digest, BusError> {
 
 fn result_value(
     c: &FitCommand,
+    pts: &PointsView<'_>,
     r: &FitResult,
     params: &FitParams,
     element: &Uuid,
     input: &Digest,
 ) -> Result<CValue, BusError> {
     let exact = encode(r).map_err(|e| fit_error(&e))?;
-    let frame = if c.plane {
+    let mut projection = Vec::new();
+    if c.plane {
         let (origin, u, v) = ls_lin::projection_frame(params).map_err(|e| fit_error(&e))?;
-        Some(obj([("origin", nums(&origin)), ("u", nums(&u)), ("v", nums(&v))]))
-    } else {
-        None
-    };
+        projection.push(("frame", obj([("origin", nums(&origin)), ("u", nums(&u)), ("v", nums(&v))])));
+        let (min, max) = ls_lin::off_plane(pts, params).map_err(|e| fit_error(&e))?;
+        projection.push(("off_plane", obj([("max", num(max)), ("min", num(min))])));
+    }
     let params = params_value(params);
     let (s, d) = (&r.stats, &r.diagnostics);
     let mut value = obj([
@@ -313,8 +333,8 @@ fn result_value(
             ]),
         ),
     ]);
-    if let (CValue::Obj(o), Some(frame)) = (&mut value, frame) {
-        o.insert("frame".to_string(), frame);
+    if let CValue::Obj(o) = &mut value {
+        o.extend(projection.into_iter().map(|(k, v)| (k.to_string(), v)));
     }
     Ok(value)
 }
@@ -341,7 +361,7 @@ pub fn run_fit(
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
     let result = c.fit.fit(&pts, &params, None).map_err(|e| fit_error(&e))?;
-    let value = result_value(c, &result, &params, &element, &input)?;
+    let value = result_value(c, &pts, &result, &params, &element, &input)?;
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
     place.event(FEATURE_FITTED, value).map_err(tree_error)
@@ -350,31 +370,16 @@ pub fn run_fit(
 // ------------------------------------------------------------------ what the event means
 
 /// The digest and the value that a [`FEATURE_FITTED`] event brings. `schema` when the digest is not
-/// that of the value, or when the value does not say which of the features here it is.
+/// that of the value, or when the value is not that of one of the features here ([`shape::check`]).
 pub fn value_of(body: &CValue) -> Result<(Digest, &CValue), TreeError> {
     let (digest, value) = valued::read(FEATURE_FITTED, body)?;
-    primitive_of(value)?;
+    shape::check(value)?;
     Ok((digest, value))
 }
 
-fn primitive_of(value: &CValue) -> Result<Primitive, TreeError> {
-    let kind = match value {
-        CValue::Obj(o) => match o.get("feature") {
-            Some(CValue::Obj(f)) => f.get("kind"),
-            _ => None,
-        },
-        _ => None,
-    };
-    let Some(CValue::Str(kind)) = kind else {
-        return Err(TreeError::Schema("the value has no feature".to_string()));
-    };
-    let known = FITS.iter().map(|c| c.primitive).find(|p| p.slug() == kind);
-    known.ok_or_else(|| TreeError::Schema("the value has a feature of an unknown kind".to_string()))
-}
-
 fn translate(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
-    let (_, value) = value_of(body)?;
-    valued::tree_events(FEATURE_FITTED, body, &element_type(primitive_of(value)?))
+    let (_, value) = valued::read(FEATURE_FITTED, body)?;
+    valued::tree_events(FEATURE_FITTED, body, &element_type(shape::check(value)?))
 }
 
 /// Registers the element types and the event with the element tree.
@@ -411,8 +416,10 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    if let Some(frame) = value.get("frame") {
-        out.insert("frame".to_string(), frame.clone());
+    for k in ["frame", "off_plane"] {
+        if let Some(v) = value.get(k) {
+            out.insert(k.to_string(), v.clone());
+        }
     }
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), get(body, "id"));
@@ -448,4 +455,36 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
         set.register(def, Box::new(FitHandler { command, namespace, source: Arc::clone(source) }))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use fid_fit::contract::NotConvergedReason;
+
+    /// REQ-005: whose fault a refusal is.
+    #[test]
+    fn each_fit_error_has_its_class() {
+        let reason = NotConvergedReason::MaxIter;
+        for (e, code, class) in [
+            (FitError::InvalidDirection, "invalid_direction", "schema"),
+            (FitError::InvalidParams { field: "x" }, "invalid_params", "schema"),
+            (FitError::NonFinite { index: 0 }, "non_finite", "false"),
+            (FitError::Subnormal { index: 0 }, "subnormal", "false"),
+            (FitError::TooLarge { n: 2, max: 1 }, "too_large", "false"),
+            (FitError::TooFewPoints { n: 1, need: 2 }, "too_few_points", "false"),
+            (FitError::Collinear { n: 3, rank: 1, cond: 1e20 }, "collinear", "false"),
+            (FitError::Coplanar { n: 4, rank: 2, cond: 1e20 }, "coplanar", "false"),
+            (FitError::InsufficientCoverage { n: 4, coverage: 0.1, need: 0.5 }, "insufficient_coverage", "false"),
+            (FitError::IllConditioned { cond: None }, "ill_conditioned", "false"),
+            (FitError::NotConverged { iterations: 200, reason, last: None }, "not_converged", "false"),
+            (FitError::BadLength { len: 2 }, "bad_length", "handler_failed"),
+            (FitError::SeqFailed { cause: "cert", starts: 1 }, "solver", "handler_failed"),
+        ] {
+            let b = fit_error(&e);
+            assert_eq!(b.reason(), class, "{code}");
+            assert!(b.detail().as_untrusted_str().starts_with(&format!("{code}: ")), "{b:?}");
+        }
+    }
 }

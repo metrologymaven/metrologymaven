@@ -3,14 +3,18 @@
 //! determinism class. The rest, a title and a description among it, is here, since a row has none.
 
 use fid_canon::CValue;
-use fid_fit::contract::CommandRow;
+use fid_fit::contract::{CommandRow, Primitive, StopReason};
 use fid_fit::{ls_lin, ls_rnd};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
+use crate::shape::feature_keys;
 use crate::{obj, text, FitCommand, FEATURE_FITTED, FITS};
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
+/// Largest radius and largest coordinate of a vector in a call, in metres: far beyond any part, and
+/// far below what the arithmetic of a fit could not hold.
+pub const MAX_GIVEN: f64 = 1e6;
 
 fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|s| text(s)).collect())
@@ -52,24 +56,40 @@ fn saying(schema: CValue, d: &str) -> CValue {
     }
 }
 
+/// `schema` with the limits [`MAX_GIVEN`].
+fn limited(schema: CValue) -> CValue {
+    match schema {
+        CValue::Obj(mut o) => {
+            o.insert("minimum".to_string(), CValue::Num(-MAX_GIVEN));
+            o.insert("maximum".to_string(), CValue::Num(MAX_GIVEN));
+            CValue::Obj(o)
+        }
+        other => other,
+    }
+}
+
 fn three(items: CValue, d: &str) -> CValue {
     coordinates(3.0, items, d)
 }
 
-/// At least `fewest` coordinates, and three at most.
-fn coordinates(fewest: f64, items: CValue, d: &str) -> CValue {
+fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
     obj([
         ("type", text("array")),
         ("items", items),
-        ("minItems", CValue::Num(fewest)),
-        ("maxItems", CValue::Num(3.0)),
+        ("minItems", CValue::Num(len)),
+        ("maxItems", CValue::Num(len)),
         ("description", text(d)),
     ])
 }
 
+/// A `sha256:` digest. With the pattern an agent gets it as trusted text.
+fn digest(d: &str) -> CValue {
+    obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(d))])
+}
+
 /// What a command is called, and what it says about itself.
 fn words(c: &FitCommand) -> (&'static str, &'static str) {
-    use fid_fit::contract::Primitive as P;
+    use Primitive as P;
     match c.primitive {
         P::Point => ("Fit point", "Fits a point to a point set by least squares: their centroid."),
         P::Line2 => (
@@ -86,6 +106,26 @@ fn words(c: &FitCommand) -> (&'static str, &'static str) {
         _ => ("Fit sphere", "Fits a sphere to a point set by least squares of the distances."),
     }
 }
+
+/// What a residual of the fit is (`fid_fit::ls_lin` rule 6, `fid_fit::ls_rnd` rule 6).
+pub fn residual(p: Primitive) -> &'static str {
+    match p {
+        Primitive::Point => "the distance of a point from the fitted point, never negative",
+        Primitive::Line2 => {
+            "the distance of a point from the line in the plane, positive to the left of d (u to the right, v up)"
+        }
+        Primitive::Line3 => "the distance of a point from the line, never negative",
+        Primitive::Plane => "the distance of a point from the plane, positive on the side to which n points",
+        Primitive::Circle2 => "the distance of a point from the circle in the plane, positive outside of it",
+        Primitive::Circle3 => {
+            "the distance of a point from the circle in space, negative when the point is nearer to the axis than r"
+        }
+        _ => "the distance of a point from the sphere, positive outside of it",
+    }
+}
+
+/// The sign of a direction is not kept (`fid_fit::contract::normalize_direction`).
+const SIGN: &str = "Only its direction counts, neither its length nor its sign";
 
 fn params_schema(c: &FitCommand) -> CValue {
     let mut p = vec![
@@ -114,61 +154,81 @@ fn params_schema(c: &FitCommand) -> CValue {
     ];
     if c.direction {
         let d = match c.primitive {
-            fid_fit::contract::Primitive::Plane => "Fixed normal [x, y, z] of any length; only the offset is fitted.",
-            _ => "Fixed direction [x, y, z] of any length; only the position is fitted.",
+            Primitive::Plane => "Fixed normal [x, y, z]; only the offset is fitted.",
+            _ => "Fixed direction [x, y, z]; only the position is fitted.",
         };
-        p.push(("direction", three(ratio(), d)));
+        p.push(("direction", three(limited(ratio()), &format!("{d} {SIGN}: see the result."))));
     }
     if c.plane {
-        p.push(("plane_normal", three(ratio(), "Normal [x, y, z] of the projection plane; z if omitted.")));
-        p.push(("plane_point", three(length(), "A point [x, y, z] of the projection plane; the origin if omitted.")));
+        let d = format!("Normal [x, y, z] of the projection plane. {SIGN}: see `frame` of the result.");
+        p.push(("plane_normal", three(limited(ratio()), &d)));
+        let d =
+            "A point [x, y, z] of the projection plane, the origin of its coordinates; the world origin if omitted.";
+        p.push(("plane_point", three(limited(length()), d)));
     }
     if c.radius {
-        p.push(("radius", saying(length(), "Fixed radius; fitted too if omitted.")));
+        p.push(("radius", saying(limited(length()), "Fixed radius, positive; fitted too if omitted.")));
     }
-    object(&["element", "name"], p)
+    object(if c.plane { &["element", "name", "plane_normal"] } else { &["element", "name"] }, p)
 }
 
 fn result_schema(c: &FitCommand) -> CValue {
-    let feature = object(
-        &["kind"],
-        vec![
-            ("c", coordinates(2.0, length(), "Centre; two coordinates in `frame` if there is one.")),
-            ("d", coordinates(2.0, ratio(), "Unit direction; two coordinates in `frame` if there is one.")),
-            ("kind", described("string", "The kind of feature.")),
-            ("n", three(ratio(), "Unit normal.")),
-            ("p", coordinates(2.0, length(), "A point on it; two coordinates in `frame` if there is one.")),
-            ("r", saying(length(), "Radius.")),
-        ],
-    );
+    let p = c.primitive;
+    let (n, place) = if c.plane { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
+    let sign = "The first component that is not 0 is positive.";
+    let part = |key: &'static str| match key {
+        "c" => coordinates(n, length(), &format!("Centre.{place}")),
+        "d" => coordinates(n, ratio(), &format!("Unit direction. {sign}{place}")),
+        "n" => three(ratio(), &format!("Unit normal. {sign}")),
+        "p" => coordinates(n, length(), &format!("The point of it at the centroid of the points.{place}")),
+        "r" => saying(length(), "Radius."),
+        _ => obj([("type", text("string")), ("const", text(p.slug())), ("description", text("The kind of feature."))]),
+    };
+    let keys = feature_keys(p);
+    let feature = object(&keys, keys.iter().map(|k| (*k, part(k))).collect());
+    let cond = if c.radius {
+        "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
+    } else {
+        "Ratio of the two spreads (second moments) of the points that decide the direction. 0 is best, and above 0.9 the fit is refused. It is 0 when no direction is fitted."
+    };
+    let stops =
+        [StopReason::ClosedForm, StopReason::ZeroResidual, StopReason::Gradient, StopReason::Step, StopReason::Cost];
     let diagnostics = object(
         &["cond", "grad_norm", "iterations", "rank", "stop"],
         vec![
-            ("cond", saying(ratio(), "Condition of the fit in scaled coordinates.")),
+            ("cond", saying(ratio(), cond)),
             ("grad_norm", saying(ratio(), "Gradient left at the end, in scaled coordinates.")),
             ("iterations", described("integer", "Steps of the solver; 0 for a direct fit.")),
-            ("rank", described("integer", "Rank of the fit.")),
-            ("stop", described("string", "Why the fit ended.")),
+            ("rank", described("integer", "Number of quantities that were fitted.")),
+            (
+                "stop",
+                obj([
+                    ("type", text("string")),
+                    ("enum", strs(&stops.map(StopReason::as_str))),
+                    ("description", text("Why the fit ended.")),
+                ]),
+            ),
         ],
     );
+    let residual = residual(p);
     let stats = object(
         &["max", "mean", "min", "n", "rms", "std_dev"],
         vec![
-            ("max", saying(length(), "Largest residual, with its sign.")),
-            ("mean", saying(length(), "Mean residual.")),
-            ("min", saying(length(), "Smallest residual, with its sign.")),
+            ("max", saying(length(), &format!("Largest residual. A residual is {residual}."))),
+            ("mean", saying(length(), "Mean residual, with the signs.")),
+            ("min", saying(length(), &format!("Smallest residual. A residual is {residual}."))),
             ("n", described("integer", "Number of points.")),
             ("rms", saying(length(), "Root mean square of the residuals.")),
-            ("std_dev", saying(length(), "Standard deviation of the residuals.")),
+            ("std_dev", saying(length(), "Standard deviation of the residuals about their mean, with the divisor n.")),
         ],
     );
     let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", diagnostics),
-        ("digest", described("string", "The digest of the stored value, residuals and parameters included.")),
+        ("digest", digest("The digest of the stored value, residuals and parameters included.")),
         ("element", id("The new feature's ID.")),
         ("feature", feature),
-        ("output_digest", described("string", "The digest of the exact result of the kernel.")),
+        ("output_digest", digest("The digest of the exact result of the kernel.")),
         ("stats", stats),
     ];
     if c.plane {
@@ -178,6 +238,9 @@ fn result_schema(c: &FitCommand) -> CValue {
             ("v", three(ratio(), "Unit vector of the second coordinate.")),
         ];
         members.push(("frame", object(&["origin", "u", "v"], frame)));
+        let off = vec![("max", saying(length(), "Largest distance.")), ("min", saying(length(), "Smallest distance."))];
+        let d = "How far the points lie from the projection plane, positive on the side of u x v. The fit does not use these distances: when they differ by more than the points should, the plane does not suit them.";
+        members.push(("off_plane", saying(object(&["max", "min"], off), d)));
     }
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
     object(&required, members)

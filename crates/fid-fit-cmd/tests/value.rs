@@ -6,10 +6,14 @@ use std::sync::Arc;
 use fid_bus::error::BusError;
 use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_fit::contract::{
+    encode, AlgorithmId, FitDiagnostics, FitResult, FittedFeature, Primitive, ResidualStats, StopReason,
+};
 use fid_fit_cmd::{command_defs, run_fit, value_of, FitCommand, FEATURE_FITTED, FITS};
 use fid_geo_cmd::given::{create_point_set, point_set_value, POINT_SET_TYPE, POINT_SET_VALUE_KIND};
 use fid_project::{
-    value_digest, Bits, ElementTypeRegistry, Observation, ReplaySource, Tree, TreeEvent, Uuid, V7_RANDOM_BITS,
+    value_digest, Bits, ElementTypeRegistry, Observation, ReplaySource, Tree, TreeEvent, Uuid, ELEMENT_SLOT_SET,
+    V7_RANDOM_BITS,
 };
 use fid_project_cmd::tree::TreeState;
 use fid_project_cmd::BusView;
@@ -125,17 +129,150 @@ fn the_value_says_what_it_was_computed_from() {
     assert_eq!(residuals.len(), 4);
 }
 
-/// The constraints of a call stand in the value, and the plane of a projection also when the call
-/// leaves it out.
+fn numbers(v: &CValue) -> Vec<f64> {
+    match v {
+        CValue::Arr(a) => a.iter().flat_map(numbers).collect(),
+        CValue::Num(x) => vec![*x],
+        _ => panic!("{v:?}"),
+    }
+}
+
+fn triple(x: f64, y: f64, z: f64) -> CValue {
+    CValue::Arr([x, y, z].map(CValue::Num).to_vec())
+}
+
+/// Fourteen points near an arc of 25 mm in a tilted plane, far from the origin; or near a sphere.
+fn arc(sphere: bool) -> Vec<[f64; 3]> {
+    let (u, v, w) = ([0.8, 0.0, -0.6], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8]);
+    (0..14)
+        .map(|i| {
+            let t = f64::from(i) * 0.37;
+            let wave = 2e-6 * (f64::from(i) * 1.9).sin();
+            let lift = if sphere { 0.4 * f64::from(i % 4) } else { 1e-4 * wave };
+            let (r, h) = ((0.025 + wave) * lift.cos(), 0.025 * lift.sin());
+            let at = |k: usize| [0.3, -0.2, 1.1][k] + r * (t.cos() * u[k] + t.sin() * v[k]) + h * w[k];
+            [at(0), at(1), at(2)]
+        })
+        .collect()
+}
+
+/// The result of the kernel, read back from a stored value.
+fn kernel_result(value: &CValue) -> FitResult {
+    let get = |path: &[&str]| numbers(&at(value, path));
+    let one = |path: &[&str]| get(path)[0];
+    let v3 = |k: &str| -> [f64; 3] { get(&["feature", k]).try_into().unwrap() };
+    let v2 = |k: &str| -> [f64; 2] { get(&["feature", k]).try_into().unwrap() };
+    let r = || one(&["feature", "r"]);
+    let CValue::Str(kind) = at(value, &["feature", "kind"]) else { panic!() };
+    let feature = match Primitive::parse(&kind).unwrap() {
+        Primitive::Point => FittedFeature::Point { c: v3("c") },
+        Primitive::Line2 => FittedFeature::Line2 { p: v2("p"), d: v2("d") },
+        Primitive::Line3 => FittedFeature::Line3 { p: v3("p"), d: v3("d") },
+        Primitive::Plane => FittedFeature::Plane { p: v3("p"), n: v3("n") },
+        Primitive::Circle2 => FittedFeature::Circle2 { c: v2("c"), r: r() },
+        Primitive::Circle3 => FittedFeature::Circle3 { c: v3("c"), n: v3("n"), r: r() },
+        _ => FittedFeature::Sphere { c: v3("c"), r: r() },
+    };
+    let CValue::Str(algorithm) = at(value, &["algorithm"]) else { panic!() };
+    let CValue::Str(stop) = at(value, &["diagnostics", "stop"]) else { panic!() };
+    let stops = [StopReason::ClosedForm, StopReason::ZeroResidual, StopReason::Gradient, StopReason::Step];
+    FitResult {
+        feature,
+        residuals: get(&["residuals"]),
+        stats: ResidualStats {
+            n: one(&["stats", "n"]) as usize,
+            rms: one(&["stats", "rms"]),
+            max: one(&["stats", "max"]),
+            min: one(&["stats", "min"]),
+            mean: one(&["stats", "mean"]),
+            std_dev: one(&["stats", "std_dev"]),
+        },
+        diagnostics: FitDiagnostics {
+            grad_norm: one(&["diagnostics", "grad_norm"]),
+            rank: one(&["diagnostics", "rank"]) as usize,
+            cond: one(&["diagnostics", "cond"]),
+            iterations: one(&["diagnostics", "iterations"]) as usize,
+            stop: stops.into_iter().chain([StopReason::Cost]).find(|s| s.as_str() == stop).unwrap(),
+        },
+        certificate: None,
+        algorithm: AlgorithmId::parse(&algorithm).unwrap(),
+    }
+}
+
+/// REQ-003: the stored numbers are those of the kernel, every bit of each. `output_digest` is that of
+/// the exact result, so what is read back from the value has to give it again.
+#[test]
+fn the_stored_numbers_are_those_of_the_kernel() {
+    for c in &FITS {
+        let kind = c.primitive.slug();
+        let state = state(&arc(kind == "sphere"));
+        let more = if c.plane { vec![("plane_normal", triple(0.6, 0.0, 0.8))] } else { vec![] };
+        let body = fit(kind, &state, &more).unwrap();
+        let value = at(&body, &["value"]);
+        let result = kernel_result(&value);
+        assert_eq!(result.residuals.len(), 14, "{kind}");
+        assert_eq!(at(&value, &["output_digest"]), s(value_digest(&encode(&result).unwrap()).as_str()), "{kind}");
+        if kind == "plane" {
+            // `p` is the centroid, as the schema says.
+            let points = arc(false);
+            for (k, p) in numbers(&at(&value, &["feature", "p"])).iter().enumerate() {
+                let mean = points.iter().map(|q| q[k]).sum::<f64>() / 14.0;
+                assert!((p - mean).abs() < 1e-15, "{p} {mean}");
+            }
+        }
+    }
+}
+
+/// REQ-009: a plane that does not suit the points shows in `off_plane`, and no plane is assumed.
+#[test]
+fn a_fit_in_a_plane_says_how_far_the_points_are_from_it() {
+    let state = state(&arc(false));
+    let e = fit("circle2", &state, &[]).unwrap_err();
+    assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains("plane_normal must be given"), "{e:?}");
+    let off = |normal: CValue| {
+        let given = [("plane_normal", normal), ("plane_point", triple(0.3, -0.2, 1.1))];
+        let value = at(&fit("circle2", &state, &given).unwrap(), &["value"]);
+        // The origin of the coordinates is the given point.
+        assert_eq!(at(&value, &["frame", "origin"]), triple(0.3, -0.2, 1.1));
+        (["min", "max"].map(|k| numbers(&at(&value, &["off_plane", k]))[0]), numbers(&at(&value, &["feature", "r"]))[0])
+    };
+    let ([min, max], r) = off(triple(0.6, 0.0, 0.8));
+    assert!(min.abs() < 1e-9 && max.abs() < 1e-9 && (r - 0.025).abs() < 2e-6, "{min} {max} {r}");
+    // Seen along z, the circle looks smaller, and its points are up to 15 mm off.
+    let ([min, max], r) = off(triple(0.0, 0.0, 3.0));
+    assert!((min + 0.015).abs() < 2e-4 && (max - 0.015).abs() < 3e-4 && r < 0.024, "{min} {max} {r}");
+}
+
+/// The sign of a given direction is not kept, as the schema says: residuals and frame follow the
+/// normal of the result.
+#[test]
+fn the_sign_of_a_direction_does_not_count() {
+    let state = state(&CORNERS);
+    let of = |kind: &str, key: &str, z: f64| {
+        let given: Vec<(&str, CValue)> = vec![(key, triple(0.0, 0.0, z))];
+        at(&fit(kind, &state, &given).unwrap(), &["value"])
+    };
+    let [up, down] = [1.0, -1.0].map(|z| of("plane", "direction", z));
+    assert_eq!(at(&down, &["feature", "n"]), triple(0.0, 0.0, 1.0));
+    assert_eq!(at(&up, &["residuals"]), at(&down, &["residuals"]));
+    // The corner that is higher is on the side of the normal.
+    assert!(numbers(&at(&down, &["residuals"]))[2] > 8e-6);
+    let [up, down] = [1.0, -1.0].map(|z| of("circle2", "plane_normal", z));
+    for k in ["frame", "off_plane"] {
+        assert_eq!(at(&up, &[k]), at(&down, &[k]), "{k}");
+    }
+    assert_eq!(at(&up, &["off_plane"]), obj(&[("max", CValue::Num(1.2e-5)), ("min", CValue::Num(0.0))]));
+}
+
+/// The constraints of a call stand in the value.
 #[test]
 fn the_value_has_the_constraints() {
     let state = state(&CORNERS);
-    let triple = |x: f64, y: f64, z: f64| CValue::Arr([x, y, z].map(CValue::Num).to_vec());
     let up = triple(0.0, 0.0, 2.0);
     let of = |body: CValue| at(&body, &["value", "params", "constraints"]);
     assert_eq!(of(fit("plane", &state, &[("direction", up.clone())]).unwrap()), obj(&[("direction", up.clone())]));
     let xy = obj(&[("normal", triple(0.0, 0.0, 1.0)), ("point", triple(0.0, 0.0, 0.0))]);
-    let flat = fit("circle2", &state, &[]).unwrap();
+    let flat = fit("circle2", &state, &[("plane_normal", triple(0.0, 0.0, 1.0))]).unwrap();
     let axes = [("origin", triple(0.0, 0.0, 0.0)), ("u", triple(1.0, 0.0, 0.0)), ("v", triple(0.0, 1.0, 0.0))];
     assert_eq!(at(&flat, &["value", "frame"]), obj(&axes));
     assert_eq!(of(flat), obj(&[("plane", xy)]));
@@ -164,6 +301,110 @@ fn refusals_say_whose_fault_it_is() {
     }
 }
 
+/// REQ-002: only a current value is fitted.
+#[test]
+fn an_outdated_point_set_is_refused() {
+    let mut state = state(&CORNERS);
+    let mut tree = state.tree.tree().clone();
+    let slot = obj(&[
+        ("digest", s(state.id.as_str())),
+        ("element", s(POINTS)),
+        ("stage", s(&tree.active_stage().to_string())),
+        ("state", s("outdated")),
+    ]);
+    tree.apply_commit(&[TreeEvent::new(ELEMENT_SLOT_SET, slot)]).unwrap();
+    state.tree = TreeState::new(tree, fid_canon::Digest([0; 32])).unwrap();
+    let e = fit("plane", &state, &[]).unwrap_err();
+    assert!(e.reason() == "false" && e.detail().as_untrusted_str().contains("no current value"), "{e:?}");
+}
+
+/// `v` with `to` in the place of the member at `path`, or without it.
+fn with(v: &CValue, path: &[&str], to: Option<CValue>) -> CValue {
+    let CValue::Obj(o) = v else { panic!("{path:?}") };
+    let (mut o, key) = (o.clone(), path[0].to_string());
+    match (path.len(), to) {
+        (1, None) => {
+            o.remove(&key);
+        }
+        (1, Some(to)) => {
+            o.insert(key, to);
+        }
+        (_, to) => {
+            let inner = with(&o[&key], &path[1..], to);
+            o.insert(key, inner);
+        }
+    }
+    CValue::Obj(o)
+}
+
+/// REQ-008: a value that cannot be the result of a fit is refused, though its digest is right.
+#[test]
+fn a_forged_value_is_refused() {
+    let state = state(&CORNERS);
+    let up = [("plane_normal", triple(0.0, 0.0, 1.0))];
+    let (plane, circle) = (fit("plane", &state, &[]).unwrap(), fit("circle2", &state, &up).unwrap());
+    let forged = |body: &CValue, path: &[&str], to: Option<CValue>| {
+        let value = with(&at(body, &["value"]), path, to);
+        with(&with(body, &["digest"], Some(s(&digest(&value)))), &["value"], Some(value))
+    };
+    let n = CValue::Num;
+    for body in [&plane, &circle] {
+        value_of(&forged(body, &["seed"], Some(CValue::Null))).unwrap();
+    }
+    let sphere = obj(&[("kind", s("sphere"))]);
+    for (body, path, to, says) in [
+        (&plane, &["residuals"][..], Some(CValue::Arr(vec![n(0.0)])), "one residual for each point"),
+        (&plane, &["residuals"], Some(s("none")), "residuals is not a list of numbers"),
+        (&plane, &["extra"], Some(CValue::Null), "exactly the keys"),
+        (&plane, &["seed"], None, "exactly the keys"),
+        (&plane, &["seed"], Some(n(1.0)), "seed is not null"),
+        (&plane, &["frame"], Some(CValue::Null), "exactly the keys"),
+        (&plane, &["stats"], Some(obj(&[("rms", n(0.0))])), "stats must have exactly"),
+        (&plane, &["stats", "max"], Some(n(1.0)), "max and min"),
+        (&plane, &["stats", "min"], Some(n(-1.0)), "max and min"),
+        (&plane, &["stats", "n"], Some(n(3.5)), "n is not a count"),
+        (&plane, &["stats", "rms"], Some(CValue::Null), "rms is not a number"),
+        (&plane, &["feature", "n"], Some(CValue::Arr(vec![n(1.0)])), "n does not have 3 numbers"),
+        (&plane, &["feature", "r"], Some(n(1.0)), "feature must have exactly"),
+        (&plane, &["feature"], Some(sphere), "another kind"),
+        (&plane, &["algorithm"], Some(s("fit.sphere.ls@1.0.0")), "another kind"),
+        (&plane, &["algorithm"], Some(s("plane")), "algorithm is not an ID"),
+        (&plane, &["input", "digest"], Some(s("sha256:0")), "digest is not a digest"),
+        (&plane, &["input", "element"], Some(s("x")), "not a UUID"),
+        (&plane, &["output_digest"], Some(s("x")), "output_digest is not a digest"),
+        (&plane, &["params", "method"], Some(s("mz")), "params_digest is not"),
+        (&plane, &["params", "weights"], None, "params must have exactly"),
+        (&plane, &["diagnostics", "cond"], Some(n(-1.0)), "cond is negative"),
+        (&plane, &["diagnostics", "rank"], Some(n(-1.0)), "rank is not a count"),
+        (&plane, &["diagnostics", "iterations"], Some(n(0.5)), "iterations is not a count"),
+        (&plane, &["diagnostics", "stop"], Some(n(0.0)), "stop is not a text"),
+        (&circle, &["feature", "r"], Some(n(0.0)), "the radius is not positive"),
+        (&circle, &["off_plane"], None, "exactly the keys"),
+        (&circle, &["off_plane", "min"], Some(n(1.0)), "wrong way round"),
+        (&circle, &["frame", "u"], Some(CValue::Arr(vec![n(1.0), n(0.0)])), "u does not have 3 numbers"),
+        (&circle, &["feature", "c"], Some(triple(0.0, 0.0, 0.0)), "c does not have 2 numbers"),
+    ] {
+        let bad = forged(body, path, to);
+        let e = value_of(&bad).unwrap_err().to_string();
+        assert!(e.contains(says), "{path:?}: {e}");
+        let mut tree = state.tree.tree().clone();
+        tree.apply_commit(&[TreeEvent::new(FEATURE_FITTED, bad)]).unwrap_err();
+    }
+}
+
+/// REQ-002: only a point set is fitted, not another element that has a value.
+#[test]
+fn a_feature_is_no_point_set() {
+    let mut state = state(&CORNERS);
+    let body = fit("plane", &state, &[]).unwrap();
+    let mut tree = state.tree.tree().clone();
+    tree.apply_commit(&[TreeEvent::new(FEATURE_FITTED, body)]).unwrap();
+    state.tree = TreeState::new(tree, fid_canon::Digest([0; 32])).unwrap();
+    let params = obj(&[("element", s(FEATURE)), ("name", s("g"))]);
+    let e = run_fit(&command("plane"), &state, &params, ns(), &mut source()).unwrap_err();
+    assert!(e.detail().as_untrusted_str().contains("is not an element of type element.point_set"), "{e:?}");
+}
+
 /// REQ-004, and an event that does not say the truth changes nothing.
 #[test]
 fn the_event_makes_a_feature() {
@@ -184,7 +425,7 @@ fn the_event_makes_a_feature() {
     assert_eq!(other.entity(&Uuid::parse(FEATURE).unwrap()).unwrap().0, "feature.point");
 
     let CValue::Obj(good) = &body else { panic!() };
-    let other = obj(&[("feature", obj(&[("kind", s("cone"))]))]);
+    let of_kind = |kind: &str| obj(&[("feature", obj(&[("kind", s(kind))]))]);
     for (key, value, says) in [
         ("value", point_set_value(&CORNERS), "the digest"),
         ("digest", CValue::Null, "the digest"),
@@ -197,7 +438,11 @@ fn the_event_makes_a_feature() {
         assert!(e.to_string().contains(says), "{e}");
         assert_eq!(tree.elements().count(), 1);
     }
-    for (value, says) in [(point_set_value(&CORNERS), "no feature"), (other, "unknown kind")] {
+    for (value, says) in [
+        (point_set_value(&CORNERS), "there is no feature"),
+        (of_kind("cone"), "unknown kind"),
+        (of_kind("sphere"), "exactly the keys"),
+    ] {
         let mut bad = good.clone();
         bad.insert("digest".to_string(), s(&digest(&value)));
         bad.insert("value".to_string(), value);
@@ -211,6 +456,7 @@ fn the_definitions_follow_the_rows() {
     let defs = command_defs().unwrap();
     let said: Vec<String> =
         defs.iter().map(|d| format!("{}@{} {} {}", d.id, d.major, d.algorithms[0], d.side_effect.as_str())).collect();
+    assert!(defs.iter().all(|d| at(&d.to_value(), &["determinism"]) == s("D0")));
     let kinds = ["point", "line2", "line3", "plane", "circle2", "circle3", "sphere"];
     assert_eq!(said, kinds.map(|k| format!("fit.ls_{k}@1 fit.{k}.ls@1.0.0 W2")));
     for (c, d) in FITS.iter().zip(&defs) {
@@ -226,5 +472,31 @@ fn the_definitions_follow_the_rows() {
             (c.direction, c.plane, c.plane, c.radius)
         );
         assert_eq!(at(&d.params_schema, &["properties", "element", "x-ref"]), s("element"), "{}", d.id);
+        let required =
+            at(&d.params_schema, &["required"]) == CValue::Arr(["element", "name", "plane_normal"].map(s).to_vec());
+        assert_eq!(required, c.plane, "{}", d.id);
+        // What is a length and what has no unit, and what is too far.
+        for (name, quantity) in [
+            ("direction", "dimensionless"),
+            ("plane_normal", "dimensionless"),
+            ("plane_point", "length"),
+            ("radius", "length"),
+        ] {
+            if !has(name) {
+                continue;
+            }
+            let p = at(&d.params_schema, &["properties", name]);
+            let p = if name == "radius" { p } else { at(&p, &["items"]) };
+            assert_eq!(
+                (at(&p, &["x-quantity"]), at(&p, &["maximum"]), at(&p, &["minimum"])),
+                (s(quantity), CValue::Num(1e6), CValue::Num(-1e6)),
+                "{name}"
+            );
+        }
+        // The schema says what the members of the result are.
+        let said = |path: &[&str]| format!("{:?}", at(&d.result_schema, &[&["properties"], path].concat()));
+        let residual = fid_fit_cmd::defs::residual(c.primitive);
+        assert!(["max", "min"].iter().all(|k| said(&["stats", "properties", k]).contains(residual)));
+        assert_eq!(said(&["diagnostics", "properties", "cond"]).contains("Jacobian"), c.radius, "{}", d.id);
     }
 }
