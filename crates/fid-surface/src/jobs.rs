@@ -30,7 +30,7 @@
 use crate::{Envelope, Outcome};
 use fid_canon::CValue;
 use fid_types::CommandId;
-use fid_uuid::Uuid;
+pub use fid_uuid::{Uuid, UuidError};
 use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::collections::BTreeMap;
