@@ -36,7 +36,8 @@ def spec_tree():
         text = f"# {node}\n\n- **REQ-{node}-001** The system shall do one thing.\n"
         text += f"- **REQ-{node}-002** If it cannot, then the system shall say so.\n"
         if n == 0:
-            text += "\n```markdown\n- **REQ-SYN00-003** Only an example.\n```\n\nSee **REQ-SYN00-004**.\n"
+            text += "\n```markdown\n- **REQ-SYN00-003** Only an example.\n```\n"
+            text += "\n  ```\n- **REQ-SYN00-005** Another one.\n  ```\n\nSee **REQ-SYN00-004**.\n"
         files["spec/" + node.replace(".", "/") + "/NODE.md"] = text
     return files
 
@@ -133,7 +134,7 @@ def files():
     bad = threats()
     bad[2]["controls"][0] = ("Control 2a.", "CORE.BUS", ["REQ-CORE.BUS-999"])
     # A requirement that stands only in a code block of the spec is none.
-    bad[5]["controls"][0] = ("Control 5a.", "SYN00", ["REQ-SYN00-001", "REQ-SYN00-003"])
+    bad[5]["controls"][0] = ("Control 5a.", "SYN00", ["REQ-SYN00-001", "REQ-SYN00-003", "REQ-SYN00-005"])
     out["bad-req/register.toml"] = toml(bad)
     high = threats()
     del high[3]["issue"]
@@ -143,6 +144,7 @@ def files():
     leak[6]["embargoed"] = False
     out["leak/register.toml"] = toml(leak)
     leak[6]["embargoed"] = True
+    leak[6]["issue"] = f"{ISSUES}106"  # hidden like the rest
     out["embargoed/register.toml"] = toml(leak)
     out["embargoed/expected-model.md"] = model(leak)
     return out

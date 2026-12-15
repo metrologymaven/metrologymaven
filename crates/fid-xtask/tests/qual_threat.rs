@@ -80,8 +80,9 @@ fn ac2_an_area_without_a_threat_fails() {
 fn ac3_a_requirement_that_does_not_exist_fails() {
     assert_eq!(
         fails("bad-req"),
-        "THREAT-REQ TM-005 REQ-SYN00-003: the node named with it has no such requirement\n\
-         THREAT-REQ TM-008 REQ-CORE.BUS-999: the node named with it has no such requirement\n"
+        "THREAT-REQ TM-005 REQ-SYN00-003: no node of the spec tree has this requirement\n\
+         THREAT-REQ TM-005 REQ-SYN00-005: no node of the spec tree has this requirement\n\
+         THREAT-REQ TM-008 REQ-CORE.BUS-999: no node of the spec tree has this requirement\n"
     );
 }
 
@@ -169,7 +170,9 @@ fn a_field_that_is_missing_or_wrong_is_named() {
     one("\"SYN00\"", "\"syn00\"", "controls[1].node");
     one("\"SYN00\"", "\"SYN01\"", "controls[1].requirements");
     one("[\"REQ-SYN00-001\"]", "[]", "controls[1].requirements");
-    one("[\"REQ-SYN00-001\"]", "[\"REQ-SYN00-001\", \"REQ-SYN00-1\"]", "controls[1].requirements");
+    for wrong in ["REQ-SYN00-1", "REQ-SYN00-0001", "REQ-SYN00-00a"] {
+        one("[\"REQ-SYN00-001\"]", &format!("[\"REQ-SYN00-001\", \"{wrong}\"]"), "controls[1].requirements");
+    }
     let controls = &ENTRY[ENTRY.find("[[threat.controls]]").unwrap()..];
     one(controls, "", "controls");
     one(controls, "controls = []\n", "controls");
@@ -210,6 +213,16 @@ fn a_text_that_is_more_than_text_is_refused() {
         "ftp://x",
         "WWW.example.com",
         "a\\b",
+        "a ] b",
+        "a > b",
+        "_a_",
+        "~~a~~",
+        "$a$",
+        "a :warning: b",
+        "see GH-12",
+        "(gh-1)",
+        "as in 0a1b2c3",
+        "as in DEADBEEF1",
     ] {
         assert_eq!(text(active), 1, "{active}");
     }
@@ -219,7 +232,13 @@ fn a_text_that_is_more_than_text_is_refused() {
     assert_eq!(text("a\u{202e}b"), 1);
     assert_eq!(text(&"a".repeat(MAX_TEXT_CHARS)), 0);
     assert_eq!(text(&"a".repeat(MAX_TEXT_CHARS + 1)), 1);
-    assert_eq!(text("Ångström, 50 % (half); it's \"so\"."), 0);
+    for plain in [
+        "Ångström, 50 % (half); it's \"so\".",
+        "It says: no, defaced 123456 times; TM-001, high-1, a GH-file and 8f3a1:",
+        &format!("{}1", "a".repeat(40)),
+    ] {
+        assert_eq!(text(plain), 0, "{plain}");
+    }
 }
 
 #[test]
@@ -229,6 +248,18 @@ fn ids_are_well_formed_and_differ() {
         [ThreatError::Field("entry 1".into(), "id".into(), "must be TM-NNN".into())]
     );
     let twice = format!("{ENTRY}{}", &ENTRY[ENTRY.find("[[threat]]").unwrap()..]);
+    // A fault of the ID hides no other fault of the entry.
+    let fields = |text: &str| -> Vec<String> {
+        let all = parse_register(text.as_bytes()).unwrap_err();
+        all.iter().map(|e| e.to_string().split(':').next().unwrap().to_string()).collect()
+    };
+    let no_owner = |text: &str| text.replace("owner = \"team\"\n", "");
+    assert_eq!(
+        fields(&no_owner(&ENTRY.replace("TM-001", "x"))),
+        ["THREAT-FIELD entry 1 id", "THREAT-FIELD entry 1 owner"]
+    );
+    let owner = "THREAT-FIELD TM-001 owner";
+    assert_eq!(fields(&no_owner(&twice)), [owner, "THREAT-FIELD TM-001 id", owner]);
     assert_eq!(
         parse_register(twice.as_bytes()).unwrap_err(),
         [ThreatError::Field("TM-001".into(), "id".into(), "is there twice".into())]
@@ -276,6 +307,11 @@ fn what_cannot_be_read_is_exit_2() {
     assert!(code == 2 && printed.starts_with("THREAT-PARSE: the spec tree: "), "{printed}");
     assert_eq!(check(p("no-such-file"), &out).0, 2);
     assert_eq!(tool(&args[..7]).0, 2);
+    // An option of the other command is bad usage, which prints nothing on the output.
+    let (bad, text) = ((2, String::new()), fixture("ok/preamble.md"));
+    assert_eq!(tool(&[&args[..], &[p("--preamble"), &text]].concat()), bad);
+    let render = [p("render"), p("--register"), &ok, p("--preamble"), &text, p("--out"), &out];
+    assert_eq!(tool(&[&render[..], &[p("--spec"), &empty]].concat()), bad);
     assert_eq!(tool(&[p("look")]).0, 2);
     assert_eq!(tool(&[]).0, 2);
     assert!(!out.exists());
@@ -318,4 +354,9 @@ fn output_files_come_together() {
     std::fs::remove_dir_all(out.join("b.md")).unwrap();
     write_files(&out, &files("2")).unwrap();
     assert_eq!(std::fs::read(out.join("sub/a.json")).unwrap(), b"2");
+    // The new version of the second file cannot be written: its old one stays.
+    std::fs::create_dir_all(out.join(".b.md.tmp/in-the-way")).unwrap();
+    assert!(write_files(&out, &files("3")).unwrap_err().contains("b.md"));
+    assert_eq!(std::fs::read(out.join("b.md")).unwrap(), b"b");
+    assert!(!out.join("sub/a.json").exists());
 }
