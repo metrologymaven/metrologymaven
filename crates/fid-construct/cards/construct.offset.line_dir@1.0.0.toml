@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.OFFS). Cite designators and clause numbers only; never paste standards text.
+id = "construct.offset.line_dir@1.0.0"
+title = "Offset of a line along a direction"
+method = "Moves the line by the signed distance along the stored direction of a line or normal of a plane."
+applicability = "A 3D line, a 3D line or a plane for the direction, and the required parameter distance."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.OFFS (offsets of points, lines, planes and circles).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "A direction along the line itself gives the same line.",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/offs-v1/line_dir.tsv, checked on x86-64, ARM64 and wasm32."

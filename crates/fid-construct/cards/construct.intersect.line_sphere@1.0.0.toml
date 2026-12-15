@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.INTQUAD). Cite designators and clause numbers only; never paste standards text.
+id = "construct.intersect.line_sphere@1.0.0"
+title = "Intersection of a line and a sphere"
+method = "Solves the quadratic in the line parameter from the foot of the centre on the line."
+applicability = "A 3D line that cuts a sphere. Two results exist, and the required parameter branch selects one. first comes before second along the stored direction of the line."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.INTQUAD (intersections involving circles, spheres, cylinders and cones).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Inputs that do not meet fail with Undefined(no_intersection) and the gap; a tangency margin below thresholds.distance fails with IllConditioned(distance).",
+]
+validation = "500 seeded cases with closed-form references in fixtures/cons/intquad-v1/line_sphere.tsv, checked on x86-64, ARM64 and wasm32."

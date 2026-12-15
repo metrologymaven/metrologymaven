@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.OFFS). Cite designators and clause numbers only; never paste standards text.
+id = "construct.offset.circle_radial@1.0.0"
+title = "Offset of a circle in its radius"
+method = "Adds the signed distance to the radius and keeps centre and normal."
+applicability = "A 2D or 3D circle and the required parameter distance."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.OFFS (offsets of points, lines, planes and circles).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A radius that would not be positive fails with Undefined(zero_length).",
+]
+validation = "1 000 seeded cases of 3D circles with closed-form references in fixtures/cons/offs-v1/circle_radial.tsv, and one 2D circle worked out by hand in tests/ops_table.rs, checked on x86-64, ARM64 and wasm32."

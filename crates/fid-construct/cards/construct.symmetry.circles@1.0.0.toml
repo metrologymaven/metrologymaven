@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.MID). Cite designators and clause numbers only; never paste standards text.
+id = "construct.symmetry.circles@1.0.0"
+title = "Mid-circle of two coaxial circles"
+method = "Averages the centres, the aligned normals and the radii."
+applicability = "Two 3D circles with one axis, within thresholds.angular and thresholds.distance."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.MID (midpoint, mid-plane, symmetry element and bisector).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "Normals that are not parallel fail with IllConditioned(angle); axes further apart than thresholds.distance fail with IllConditioned(ratio).",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/mid-v1/symmetry_circles.tsv, checked on x86-64, ARM64 and wasm32."

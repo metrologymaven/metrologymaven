@@ -59,6 +59,7 @@ python fixtures/cons/make_intlin_fixtures.py --check
 python fixtures/cons/make_intquad_fixtures.py --check
 python fixtures/cons/make_mid_fixtures.py --check
 python fixtures/cons/make_offs_fixtures.py --check
+python fixtures/cons/make_ops_table_fixtures.py --check
 python fixtures/cons/make_proj_fixtures.py --check
 python fixtures/core/bus/api/make_cases.py --check
 python fixtures/core/bus/pipe/stage/make_fixtures.py --check
@@ -371,6 +372,7 @@ python fixtures/rpt/stats/make_cap_cases.py --check
 python fixtures/rpt/stats/make_hist_cases.py --check
 python fixtures/rpt/stats/make_rule_cases.py --check
 python fixtures/rpt/stats/make_spc_constants.py --check
+python fixtures/scan/cmp/make_dev_prim_fixtures.py --check
 python fixtures/scan/cmp/make_field_golden.py --check
 python fixtures/scan/edge/make_efix_truths.py --check
 python fixtures/scan/edge/meshbnd/make_meshbnd_fixtures.py --check

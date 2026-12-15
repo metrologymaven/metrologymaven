@@ -2533,6 +2533,10 @@ dependencies = [
 name = "fid-scan-cmp"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-cad",
+ "fid-geo-dist",
+ "fid-geo-frame",
+ "fid-geo-index",
  "fid-geo-types",
  "fid-kci",
  "fid-num",

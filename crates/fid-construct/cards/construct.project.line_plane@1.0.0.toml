@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.OPS.PROJ). Cite designators and clause numbers only; never paste standards text.
+id = "construct.project.line_plane@1.0.0"
+title = "Projection of a line onto a plane"
+method = "Projects the point and the direction of the line along the normal of the plane."
+applicability = "A 3D line that is not perpendicular to the plane."
+references = [
+  "Metrology Maven spec node KRN.CONS.OPS.PROJ (projections onto planes and lines).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "A line perpendicular to the plane within thresholds.angular projects to a point and fails with Undefined(not_supported).",
+]
+validation = "1 000 seeded cases with closed-form references in fixtures/cons/proj-v1/line_plane.tsv, checked on x86-64, ARM64 and wasm32."
