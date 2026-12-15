@@ -4,7 +4,7 @@ title: Exact geometric predicates
 level: 3
 parent: KRN.NUM
 kind: module
-status: open
+status: split
 phase: P0
 size: L
 owners: []
@@ -16,7 +16,7 @@ uses_artifacts: []
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # KRN.NUM.PRED: Exact geometric predicates
@@ -45,7 +45,7 @@ One shared, deterministic implementation of exact-sign geometric predicates for 
 
 ## Interfaces
 
-`fid_num::pred::{orient2d, orient3d, incircle, insphere}` returning `Sign` (`Neg | Zero | Pos`) or `NumError::NonFinite`.
+`fid_num::pred::{Sign, orient2d, orient2d_value, orient3d, plane_side, incircle, insphere}` returning `Result<Sign, NumError>` (with `Sign::{Neg, Zero, Pos}`) or `Result<f64, NumError>` for `orient2d_value`, using live `fid_num::NumError::NotANumber { op, index }` and `fid_num::NumError::Infinite { op, index }` from `KRN.NUM.ERR`.
 
 ## Decomposition hints
 
@@ -53,8 +53,13 @@ Likely a single leaf (size M), or FILTER + EXACT + TESTS.
 
 ## Open questions
 
-- Port an established exact-predicate method in clean-room Rust, or vendor a crate that passes the KNP-1 audit? Check licences against ECO.RULES.SPDX.
+- Resolved at split (D-040, D-052): implement in clean-room pure Rust inside `fid-num` from published Shewchuk (1997), Knuth (1969) and Dekker (1971) mathematics plus an exact dyadic sign-magnitude big-integer final tier. This adds zero third-party dependencies and requires no vendoring exception, matching the empty `kernel-allowlist.toml` and `ECO.RULES.SPDX`. Also aligned error types with live `KRN.NUM.ERR`: `fid_num::NumError` distinguishes `NotANumber { op, index }` and `Infinite { op, index }` rather than a combined non-finite variant.
 
 ## Children
 
-_None yet: status `open`._
+| ID | Title | Satisfies | Covers |
+|---|---|---|---|
+| `KRN.NUM.PRED.EXPAN` | Error-free transforms, floating-point expansions and exact integer fallback | REQ-KRN.NUM.PRED-001, REQ-KRN.NUM.PRED-002 | — |
+| `KRN.NUM.PRED.ORIENT` | Adaptive exact 2D/3D orientation and plane-side predicates | REQ-KRN.NUM.PRED-001, REQ-KRN.NUM.PRED-002 | — |
+| `KRN.NUM.PRED.SPHERE` | Adaptive exact in-circle and in-sphere predicates | REQ-KRN.NUM.PRED-001, REQ-KRN.NUM.PRED-002 | — |
+| `KRN.NUM.PRED.ADOPT` | Cross-target predicate self-test, caller migration and single-owner guard | REQ-KRN.NUM.PRED-002, REQ-KRN.NUM.PRED-003 | — |
