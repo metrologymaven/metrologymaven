@@ -45,6 +45,10 @@ fid-io-draw = { path = "../fid-io-draw" }
 # decoded raster blobs by SHA-256 digest (RPT.BALLOON.SHEET.IMPORT). Layer model; already in
 # this crate's transitive tree through fid-io-reg.
 fid-store = { path = "../fid-store" }
+# Reading a typed number with its unit and its one rounding to SI (CORE.BUS.UNIT), for
+# RPT.BALLOON.ENTRY.RECORD; in tests also `fid_bus::validate::Compiled`, which checks params and
+# results against the registered schemas. Layer engine; already in this crate's tree through fid-gdt.
+fid-bus = { path = "../fid-bus" }
 
 [features]
 # Test-only block kinds `text` and `image` (module `doc::stub`), and `table` with its resolver
@@ -62,10 +66,6 @@ test-interpretation = []
 
 [dev-dependencies]
 fid-report = { path = ".", features = ["test-kinds", "test-formatter", "test-interpretation"] }
-# `fid_bus::validate::Compiled`: the template commands' params and results are checked
-# against their registered schemas in tests (tmpl_ver.rs). Engine layer, below services;
-# already in this crate's tree through fid-gdt.
-fid-bus = { path = "../fid-bus" }
 
 [lints]
 workspace = true
