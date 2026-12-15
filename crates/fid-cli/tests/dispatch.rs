@@ -5,12 +5,13 @@
 //! `min-classes.json`, `roots-config.json` and `fixtures/cli/dispatch/outcomes.json`, all
 //! written by `fixtures/manifest/make_fixtures.py`. Expected parameter documents and messages
 //! are hand-labelled from the leaf's acceptance criteria; expected exit codes come from the
-//! fixture (hand-labelled from REQ-AUTO.CLI.OUT-002). `AUTO.CLI.ARGS` and `AUTO.CLI.GATE` are
-//! not built: [`TestArgs`] and [`TestGate`] are minimal doubles of their specs, so AC-1, AC-7
-//! and AC-12 test DISPATCH's side of those steps only (see the leaf's Open questions).
+//! fixture (hand-labelled from REQ-AUTO.CLI.OUT-002). `AUTO.CLI.GATE` is not built: [`TestGate`]
+//! is a minimal double of its spec, so AC-7 and AC-12 test DISPATCH's side of that step only (see
+//! the leaf's Open questions).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_canon::{parse, parse_with_limits, to_canonical_bytes, CValue};
+use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_cli::args::{Args, HandleReader};
 use fid_cli::dispatch::{
     check_tree_flags, run, ArgParser, Channel, ChannelKind, Dispatch, Gate, TargetKind, TargetTransport,
     IDENTITY_FIELDS,
@@ -24,6 +25,7 @@ use fid_surface::roots::PrincipalKind;
 use fid_surface::{project, Envelope, ErrorCode, Outcome};
 use fid_types::SideEffect;
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -162,9 +164,7 @@ impl TargetTransport for FakeTarget {
 
 // ------------------------------------------------------------------ ARGS and GATE doubles
 
-/// Minimal double of `AUTO.CLI.ARGS`: a quantity is `<decimal><unit>` with the digits and the
-/// unit kept as typed (REQ-AUTO.CLI.ARGS-001); everything else is the token as a string.
-/// `--params -` reads `stdin`.
+/// The parser of `AUTO.CLI.ARGS`, reading `--params -` from `stdin`; no root handle opens.
 struct TestArgs {
     stdin: Vec<u8>,
 }
@@ -175,37 +175,21 @@ impl TestArgs {
     }
 }
 
-fn split_quantity(raw: &str) -> Option<(&str, &str)> {
-    let end = raw.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'e' | 'E')))?;
-    let (num, unit) = raw.split_at(end);
-    let unit = unit.trim_start();
-    if num.is_empty() || unit.is_empty() {
-        return None;
+struct NoFiles;
+
+impl HandleReader for NoFiles {
+    fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
+        Err(format!("{handle}: no files in this test"))
     }
-    Some((num, unit))
 }
 
 impl ArgParser for TestArgs {
     fn parse_value(&self, param: &CliParam, raw: &str) -> Result<CValue, Box<Envelope>> {
-        if param.quantity_kind.is_some() {
-            let Some((value, unit)) = split_quantity(raw) else {
-                let msg = format!("`{}` needs a unit", param.name);
-                return Err(Box::new(Envelope::failed("cli.invoke@1", ErrorCode::UsageError, &msg, None)));
-            };
-            let mut o = BTreeMap::new();
-            o.insert("unit".to_string(), CValue::Str(unit.to_string()));
-            o.insert("value".to_string(), CValue::Str(value.to_string()));
-            return Ok(CValue::Obj(o));
-        }
-        Ok(CValue::Str(raw.to_string()))
+        Args { stdin: &mut std::io::empty(), handles: &mut NoFiles }.parse_value(param, raw)
     }
 
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
-        assert_eq!(source, "-", "tests read --params from stdin only");
-        match parse_with_limits(&self.stdin, 1024 * 1024, 32) {
-            Ok(CValue::Obj(o)) => Ok(o),
-            other => panic!("bad test stdin: {other:?}"),
-        }
+        Args { stdin: &mut self.stdin.as_slice(), handles: &mut NoFiles }.read_params(source)
     }
 }
 
@@ -313,6 +297,22 @@ fn ac1_set_offset_sends_one_invocation_and_prints_the_bus_envelope() {
     let ch = bus.channel();
     assert_eq!((ch.kind, ch.identity.as_str()), (ChannelKind::Cli, TEST_USER));
     assert_eq!(r.stdout, format!("{}\n", String::from_utf8(reply.encode().unwrap()).unwrap()));
+}
+
+/// AUTO.CLI.ARGS AC-3 and AC-5: a refused value or document sends nothing.
+#[test]
+fn what_the_parser_refuses_is_never_sent() {
+    let tree = dispatch_tree();
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    let r = run_on(&tree, &["demo", "set-offset", "--offset", "12.7", "--json"], &mut bus);
+    let message = usage_message(&r);
+    assert!(message.contains("`offset`") && message.contains("cm, ft, in, m, mm"), "{message}");
+    assert_eq!(one_envelope(&r).command_id, "demo.set_offset@1");
+
+    let mut args = TestArgs { stdin: vec![b' '; 2 * 1024 * 1024] };
+    let r = run_with(&tree, &["demo", "set-offset", "--params", "-", "--json"], &mut bus, &mut args);
+    assert!(usage_message(&r).starts_with("params_too_large: "), "{r:?}");
+    assert!(bus.sent.is_empty());
 }
 
 /// AC-2: every outcome and error code of AUTO.SURF.ENV passes through unchanged with its

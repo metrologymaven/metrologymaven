@@ -34,14 +34,15 @@ use std::fmt;
 use std::io::Write;
 use std::time::Duration;
 
-use fid_canon::{parse_with_limits, CValue};
+use fid_canon::CValue;
 use fid_surface::jobs::{
     BusEvent, BusRequest, BusTransport, KeySource, MonotonicClock, ProgressSubscriber, SendError, State, Tracker,
 };
 use fid_surface::roots::PrincipalKind;
-use fid_surface::{Envelope, ErrorCode};
+use fid_surface::{Envelope, ErrorCode, JsonTypes};
 use fid_types::CommandId;
 
+use crate::args::{read_json, Fault};
 use crate::exit::ExitCode;
 use crate::output::Output;
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
@@ -147,8 +148,8 @@ fn absent_refusal(view: &CliTree, id: &CommandId, args: &[String]) -> (ResolveOu
 pub struct FlagSpec {
     /// The params-schema property name.
     pub property: String,
-    /// The property's schema type as the tree records it (`string`, `null|object`, ...).
-    pub schema_type: String,
+    /// The JSON types the property may have.
+    pub accepts: JsonTypes,
     /// Listed in the schema's `required`.
     pub required: bool,
     /// Declares `x-quantity`.
@@ -156,18 +157,14 @@ pub struct FlagSpec {
 }
 
 impl FlagSpec {
-    fn types(&self) -> impl Iterator<Item = &str> {
-        self.schema_type.split('|').filter(|t| *t != "null")
-    }
-
     /// Repeats append one element each (REQ-004).
     pub fn is_array(&self) -> bool {
-        self.types().any(|t| t == "array")
+        self.accepts.without_null().names() == ["array"]
     }
 
     /// The value is one bounded JSON object (REQ-007).
     pub fn is_object(&self) -> bool {
-        !self.quantity && self.types().eq(["object"])
+        !self.quantity && self.accepts.without_null().names() == ["object"]
     }
 }
 
@@ -234,7 +231,7 @@ impl FlagTable {
             }
             let spec = FlagSpec {
                 property: p.name.clone(),
-                schema_type: p.ty.clone(),
+                accepts: p.accepts,
                 required: p.required,
                 quantity: p.quantity_kind.is_some(),
             };
@@ -380,24 +377,23 @@ fn usage_box(id: &CommandId, msg: String) -> Box<Envelope> {
     Box::new(usage(id, msg))
 }
 
-fn usage_detail(id: &CommandId, cli_error: &str, msg: String) -> Box<Envelope> {
+pub(crate) fn usage_detail(id: &str, cli_error: &str, msg: String) -> Box<Envelope> {
     let details = CValue::Obj(BTreeMap::from([("cli_error".to_string(), CValue::Str(cli_error.to_string()))]));
-    Box::new(Envelope::failed(id.as_str(), ErrorCode::UsageError, &format!("{cli_error}: {msg}"), Some(details)))
+    Box::new(Envelope::failed(id, ErrorCode::UsageError, &format!("{cli_error}: {msg}"), Some(details)))
+}
+
+/// A refusal of the [`ArgParser`], which does not know the command, as an answer to `id`.
+fn answering(id: &CommandId, mut refusal: Box<Envelope>) -> Box<Envelope> {
+    refusal.command_id = id.as_str().to_string();
+    refusal
 }
 
 /// REQ-007: one object value with the bounded reader.
 fn read_object(id: &CommandId, flag: &str, raw: &str) -> Result<CValue, Box<Envelope>> {
-    if raw.len() > MAX_OBJECT_BYTES {
-        return Err(usage_detail(
-            id,
-            "params_too_large",
-            format!("the value of `{flag}` is larger than {MAX_OBJECT_BYTES} bytes"),
-        ));
-    }
-    match parse_with_limits(raw.as_bytes(), MAX_OBJECT_BYTES, MAX_OBJECT_DEPTH) {
+    match read_json(raw.as_bytes()) {
         Ok(v @ CValue::Obj(_)) => Ok(v),
-        Ok(_) => Err(usage_detail(id, "params_parse", format!("the value of `{flag}` must be a JSON object"))),
-        Err(e) => Err(usage_detail(id, "params_parse", format!("the value of `{flag}` is not valid JSON ({e})"))),
+        Ok(_) => Err(Fault::Parse("must be a JSON object".to_string()).refusal(id.as_str(), flag)),
+        Err(fault) => Err(fault.refusal(id.as_str(), flag)),
     }
 }
 
@@ -484,7 +480,7 @@ fn map_flags(
                     None,
                 )));
             };
-            args.parse_value(param, &raw)?
+            args.parse_value(param, &raw).map_err(|e| answering(id, e))?
         };
         if array {
             let slot = values.entry(spec.property.clone()).or_insert_with(|| CValue::Arr(Vec::new()));
@@ -551,7 +547,7 @@ pub fn prepare(
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
             Ok(d) => d,
-            Err(e) => return refused(*e),
+            Err(e) => return refused(*answering(&command_id, e)),
         };
         for (k, v) in doc {
             if IDENTITY_FIELDS.contains(&k.as_str()) && !major.params.iter().any(|p| p.name == k) {

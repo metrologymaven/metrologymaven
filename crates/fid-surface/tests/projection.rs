@@ -69,6 +69,15 @@ fn ac1_min_classes_golden() {
     assert_eq!(p.manifest_digest.as_str(), digest_bytes(&manifest).to_string());
 }
 
+/// The JSON types behind `enum`, `anyOf`, `oneOf`, `$ref` and the elements of an array, which a
+/// surface that reads text needs (AUTO.CLI.ARGS). Golden from the Python reference.
+#[test]
+fn accepted_types_golden() {
+    let p = project(&read("fixtures/manifest/cli-args.json")).unwrap();
+    let golden = read("fixtures/projection/cli-args.golden.json");
+    assert_eq!(String::from_utf8(p.to_canonical_bytes().unwrap()).unwrap(), String::from_utf8(golden).unwrap());
+}
+
 /// AC-2: the three names of `align.run_bestfit@1`.
 #[test]
 fn ac2_run_bestfit_names() {

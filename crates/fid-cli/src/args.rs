@@ -1,0 +1,332 @@
+//! Command-line text as typed parameter values (spec node `AUTO.CLI.ARGS`).
+//!
+//! [`Args`] is the [`ArgParser`] of [`crate::dispatch`]. What a text means follows from the
+//! parameter's declaration alone, never from how the text looks:
+//!
+//! | Declared | Text |
+//! |---|---|
+//! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm` |
+//! | text only | taken as it is |
+//! | boolean only | `true` or `false` |
+//! | integer or number only | a decimal without a unit |
+//! | array only | one element per occurrence, read by the declaration of the elements |
+//! | anything else | JSON, so a text needs its quotes: `"mm"` |
+//!
+//! `null` beside another type does not change the reading; to pass `null`, use `--params`.
+//!
+//! A quantity goes to the bus as typed, digits and unit, as `{"unit": "mm", "value": "12.700"}`
+//! (REQ-001, REQ-003). Its one rounding is made and journaled there. A number without a unit is
+//! a JSON number on the bus; one that cannot carry the typed value is refused (REQ-006).
+
+use std::collections::BTreeMap;
+use std::io::Read;
+
+use fid_canon::{format_number, parse_with_limits, CValue, CanonError};
+use fid_surface::roots::is_handle;
+use fid_surface::{Envelope, ErrorCode, JsonTypes};
+
+use crate::dispatch::{usage_detail, ArgParser, MAX_OBJECT_BYTES, MAX_OBJECT_DEPTH};
+use crate::output::CLI_COMMAND_ID;
+use crate::tree::{CliMajor, CliParam};
+
+/// The units of each quantity kind, for messages only: the bus decides what it accepts.
+/// `fid-cli` may not link the unit catalogue (REQ-CORE.BUS.LINT-004); a test compares the two.
+pub const UNITS: [(&str, &[&str]); 4] = [
+    ("angle", &["arcmin", "arcsec", "deg", "gon", "rad"]),
+    ("dimensionless", &["1"]),
+    ("length", &["cm", "ft", "in", "m", "mm", "nm", "thou", "um"]),
+    ("time", &["h", "min", "ms", "s"]),
+];
+
+/// Longest part of a typed text that a message repeats, in characters.
+const SHOWN_CHARS: usize = 60;
+/// Longest reason of the system or the target that a message repeats, in characters.
+const REASON_CHARS: usize = 300;
+
+/// Opens the file behind a root handle (`root:in/params.json`) for reading.
+pub trait HandleReader {
+    /// The file's content, or why it cannot be read.
+    fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String>;
+}
+
+/// The parser, with the two places a `--params` document can come from.
+pub struct Args<'a> {
+    pub stdin: &'a mut dyn Read,
+    pub handles: &'a mut dyn HandleReader,
+}
+
+impl ArgParser for Args<'_> {
+    fn parse_value(&self, param: &CliParam, raw: &str) -> Result<CValue, Box<Envelope>> {
+        let (accepts, quantity) = match &param.items {
+            Some(items) => (items.accepts, items.quantity_kind.as_deref()),
+            None => (param.accepts, param.quantity_kind.as_deref()),
+        };
+        let value = match quantity {
+            Some(kind) => quantity_value(raw, kind, param.unit.as_deref()),
+            None => plain_value(raw, accepts),
+        };
+        value.map_err(|why| usage(format!("parameter `{}`: {why}", param.name)))
+    }
+
+    fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
+        let mut file;
+        let from: &mut dyn Read = if source == "-" {
+            &mut *self.stdin
+        } else {
+            let handle = source.strip_prefix('@').unwrap_or(source);
+            if !is_handle(handle) {
+                return Err(usage(format!(
+                    "`--params` takes `-` for standard input or a file handle such as `@root:in/params.json`, not {}",
+                    shown(source)
+                )));
+            }
+            file = self.handles.open(handle).map_err(|why| cannot_read(source, &why))?;
+            &mut file
+        };
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(MAX_OBJECT_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        from.take(limit).read_to_end(&mut bytes).map_err(|e| cannot_read(source, &e.to_string()))?;
+        match read_json(&bytes) {
+            Ok(CValue::Obj(document)) => Ok(document),
+            Ok(_) => Err(Fault::Parse("must be a JSON object".to_string()).refusal(CLI_COMMAND_ID, "--params")),
+            Err(fault) => Err(fault.refusal(CLI_COMMAND_ID, "--params")),
+        }
+    }
+}
+
+fn usage(message: String) -> Box<Envelope> {
+    Box::new(Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &message, None))
+}
+
+fn cannot_read(source: &str, why: &str) -> Box<Envelope> {
+    usage(format!("cannot read {} for `--params`: {}", shown(source), escaped(why, REASON_CHARS)))
+}
+
+/// A typed text for a message: quoted, escaped and cut.
+fn shown(raw: &str) -> String {
+    format!("`{}`", escaped(raw, SHOWN_CHARS))
+}
+
+/// At most `most` characters of `text`, escaped.
+fn escaped(text: &str, most: usize) -> String {
+    let cut = if text.chars().nth(most).is_some() { "…" } else { "" };
+    text.chars().take(most).flat_map(char::escape_debug).chain(cut.chars()).collect()
+}
+
+// ------------------------------------------------------------------ quantities
+
+/// The decimal and the unit of `raw`, both exactly as typed. The number is read as far as it
+/// goes: `[+-]?\d+(\.\d+)?([eE][+-]?\d+)?`, the grammar of the bus, then spaces, then the unit.
+fn split_quantity(raw: &str) -> Option<(&str, &str)> {
+    let bytes = raw.as_bytes();
+    let digits = |from: usize| bytes.iter().skip(from).take_while(|b| b.is_ascii_digit()).count();
+    let sign = |at: usize| usize::from(matches!(bytes.get(at), Some(b'+' | b'-')));
+    let mut end = sign(0);
+    let whole = digits(end);
+    if whole == 0 {
+        return None;
+    }
+    end += whole;
+    if bytes.get(end) == Some(&b'.') {
+        // No number on the bus ends with the point, so `5.mm` is refused below.
+        let fraction = digits(end + 1);
+        end += if fraction > 0 { 1 + fraction } else { 0 };
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let start = end + 1 + sign(end + 1);
+        let exponent = digits(start);
+        if exponent > 0 {
+            end = start + exponent;
+        }
+    }
+    let (value, rest) = raw.split_at_checked(end)?;
+    let unit = rest.trim_start();
+    // `12,7mm`, `5.mm`, `12-3mm` and `12 7mm` are not a number and a unit. `0.5 1` is: the unit of
+    // a pure number is `1`.
+    let goes_on = unit.starts_with(|c: char| c.is_numeric() || matches!(c, '.' | ',' | '+' | '-'));
+    let broken = (goes_on && unit != "1") || unit.chars().any(|c| c.is_whitespace() || is_invisible(c));
+    (!broken).then_some((value, unit))
+}
+
+/// A character that does not show in a terminal as itself, for example a control character or a
+/// change of the writing direction.
+fn is_invisible(c: char) -> bool {
+    !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1
+}
+
+fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
+    let accepted = || match (UNITS.iter().find(|(k, _)| *k == kind), declared_unit) {
+        (Some((_, units)), _) => format!("accepted units: {}", units.join(", ")),
+        (None, Some(unit)) => format!("declared unit: {unit}"),
+        (None, None) => "its declaration names no unit".to_string(),
+    };
+    match split_quantity(raw) {
+        Some((value, "")) => Err(format!("{} has no unit ({kind}; {})", shown(value), accepted())),
+        Some((value, unit)) => Ok(CValue::Obj(BTreeMap::from([
+            ("unit".to_string(), CValue::Str(unit.to_string())),
+            ("value".to_string(), CValue::Str(value.to_string())),
+        ]))),
+        None => Err(format!("{} is not a decimal number with a unit ({kind}; {})", shown(raw), accepted())),
+    }
+}
+
+// ------------------------------------------------------------------ values without a unit
+
+fn plain_value(raw: &str, accepts: JsonTypes) -> Result<CValue, String> {
+    match accepts.without_null().names().as_slice() {
+        ["string"] => Ok(CValue::Str(raw.to_string())),
+        ["boolean"] => match raw {
+            "true" => Ok(CValue::Bool(true)),
+            "false" => Ok(CValue::Bool(false)),
+            _ => Err(format!("{} is neither `true` nor `false`", shown(raw))),
+        },
+        ["integer"] => match number(raw)? {
+            x if x.fract() == 0.0 => Ok(CValue::Num(x)),
+            _ => Err(format!("{} is not a whole number", shown(raw))),
+        },
+        ["number"] => number(raw).map(CValue::Num),
+        _ => read_json(raw.as_bytes()).map_err(|fault| match fault {
+            Fault::Parse(why) => {
+                format!("{} {why}; this parameter takes JSON, in which a text has quotes: `\"mm\"`", shown(raw))
+            }
+            Fault::TooLarge(why) => format!("the value {why}"),
+        }),
+    }
+}
+
+/// `raw` as a number, if a JSON number has the same value.
+fn number(raw: &str) -> Result<f64, String> {
+    if decimal(raw).is_none() {
+        return Err(format!("{} is not a decimal number without a unit", shown(raw)));
+    }
+    match raw.parse::<f64>() {
+        Ok(x) if keeps_value(raw, x) => Ok(x),
+        _ => Err(format!("{} cannot be passed without changing its value", shown(raw))),
+    }
+}
+
+/// Whether the JSON form of `x` is the same decimal number as `raw`.
+fn keeps_value(raw: &str, x: f64) -> bool {
+    let sent = format_number(x).ok().and_then(|text| decimal(&text));
+    sent.is_some() && sent == decimal(raw)
+}
+
+/// A decimal text as sign, digits without zeros at either end, and the power of ten of the
+/// last digit. Zero has no sign. `None`: not a decimal number, or an exponent beyond `i32`.
+fn decimal(raw: &str) -> Option<(bool, String, i64)> {
+    let (negative, rest) = match raw.as_bytes().first()? {
+        b'-' => (true, raw.get(1..)?),
+        b'+' => (false, raw.get(1..)?),
+        _ => (false, raw),
+    };
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((m, e)) => (m, i64::from(e.parse::<i32>().ok()?)),
+        None => (rest, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{whole}{fraction}");
+    if all.is_empty() || !all.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let significant = all.trim_end_matches('0');
+    let dropped = i64::try_from(all.len() - significant.len()).ok()?;
+    let places = i64::try_from(fraction.len()).ok()?;
+    let digits = significant.trim_start_matches('0');
+    if digits.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    Some((negative, digits.to_string(), exponent - places + dropped))
+}
+
+// ------------------------------------------------------------------ JSON
+
+/// Why a JSON text is refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Fault {
+    TooLarge(String),
+    Parse(String),
+}
+
+impl Fault {
+    /// The refusal of the value of `flag` (REQ-004).
+    pub(crate) fn refusal(&self, command_id: &str, flag: &str) -> Box<Envelope> {
+        let (code, why) = match self {
+            Fault::TooLarge(why) => ("params_too_large", why),
+            Fault::Parse(why) => ("params_parse", why),
+        };
+        usage_detail(command_id, code, format!("the value of `{flag}` {why}"))
+    }
+}
+
+/// Reads one JSON text of at most 1 MiB and depth 32 whose numbers all keep their value.
+pub(crate) fn read_json(bytes: &[u8]) -> Result<CValue, Fault> {
+    if bytes.len() > MAX_OBJECT_BYTES {
+        return Err(Fault::TooLarge(format!("is larger than {MAX_OBJECT_BYTES} bytes")));
+    }
+    let value = parse_with_limits(bytes, MAX_OBJECT_BYTES, MAX_OBJECT_DEPTH).map_err(|e| match e {
+        CanonError::InputLimit => Fault::TooLarge(format!("is nested deeper than {MAX_OBJECT_DEPTH} levels")),
+        e => Fault::Parse(format!("is not valid JSON ({e})")),
+    })?;
+    match changed_number(bytes) {
+        Some(number) => Err(Fault::Parse(format!(
+            "has the number {}, which cannot be passed without changing its value",
+            shown(&number)
+        ))),
+        None => Ok(value),
+    }
+}
+
+/// The first number in `json`, which is valid, that a JSON number on the bus cannot carry.
+fn changed_number(json: &[u8]) -> Option<String> {
+    let mut rest = json;
+    while let Some(&first) = rest.first() {
+        let len = match first {
+            b'"' => string_len(rest),
+            b'-' | b'0'..=b'9' => {
+                let in_number = |b: &&u8| matches!(b, b'+' | b'-' | b'.' | b'0'..=b'9' | b'e' | b'E');
+                let len = rest.iter().take_while(in_number).count();
+                let text = String::from_utf8_lossy(rest.get(..len)?);
+                if !text.parse::<f64>().is_ok_and(|x| keeps_value(&text, x)) {
+                    return Some(text.into_owned());
+                }
+                len
+            }
+            _ => 1,
+        };
+        rest = rest.get(len..)?;
+    }
+    None
+}
+
+/// Length of the JSON string that `json` starts with, quotes included.
+fn string_len(json: &[u8]) -> usize {
+    let mut escaped = false;
+    let inside = json.iter().skip(1).take_while(|b| {
+        let end = !escaped && **b == b'"';
+        escaped = !escaped && **b == b'\\';
+        !end
+    });
+    inside.count() + 2
+}
+
+// ------------------------------------------------------------------ raw paths
+
+/// A value of a `path_like` parameter that is not a root handle (REQ-005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawPath<'a> {
+    pub param: &'a str,
+    pub value: &'a str,
+}
+
+/// The raw paths in the assembled parameters of `major`, from flags and from `--params` alike,
+/// in the order of the parameter names. The gate decides on them (`AUTO.CLI.GATE`).
+pub fn raw_paths<'a>(major: &'a CliMajor, params: &'a CValue) -> Vec<RawPath<'a>> {
+    let CValue::Obj(given) = params else { return Vec::new() };
+    let path_like = major.params.iter().filter(|p| p.path_like);
+    path_like
+        .filter_map(|p| match given.get(&p.name) {
+            Some(CValue::Str(value)) if !is_handle(value) => Some(RawPath { param: &p.name, value }),
+            _ => None,
+        })
+        .collect()
+}

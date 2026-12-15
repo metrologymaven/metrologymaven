@@ -146,6 +146,64 @@ def type_of(schema):
     return "any"
 
 
+def accepts(schema, defs):
+    """JSON types that `schema` lets through. A number is split into `integer` and `fraction`."""
+    every = {"array", "boolean", "integer", "fraction", "null", "object", "string"}
+
+    def named(t):
+        return {"integer", "fraction"} if t == "number" else {t}
+
+    def of_value(v):
+        if v is None:
+            return "null"
+        if isinstance(v, bool):
+            return "boolean"
+        if isinstance(v, (int, float)):
+            return "integer" if v == int(v) else "fraction"
+        return {str: "string", list: "array", dict: "object"}[type(v)]
+
+    if schema is True:
+        return every
+    if schema is False:
+        return set()
+    sets = [every]
+    if "type" in schema:
+        t = schema["type"]
+        sets.append(set().union(*(named(x) for x in ([t] if isinstance(t, str) else t))))
+    if "const" in schema:
+        sets.append({of_value(schema["const"])})
+    if "enum" in schema:
+        sets.append({of_value(v) for v in schema["enum"]})
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            sets.append(set().union(*(accepts(s, defs) for s in schema[key])))
+    sets += [accepts(s, defs) for s in schema.get("allOf", [])]
+    ref = schema.get("$ref", "")
+    if ref.startswith("#/$defs/") and ref[8:] in defs:
+        sets.append(accepts(defs[ref[8:]], defs))
+    return set.intersection(*sets)
+
+
+def type_names(types):
+    names = set(types)
+    if "fraction" in names:
+        names = (names - {"fraction", "integer"}) | {"number"}
+    return sorted(names)
+
+
+def items_of(schema, defs):
+    """What the elements hold, if the parameter is an array or null; else None."""
+    if accepts(schema, defs) - {"null"} != {"array"}:
+        return None
+    choices = schema.get("anyOf", schema.get("oneOf")) if "items" not in schema else None
+    arrays = [s for s in (choices or [schema]) if accepts(s, defs) - {"null"}]
+    if len(arrays) != 1 or "prefixItems" in arrays[0] or "items" not in arrays[0]:
+        return {"accepts": type_names(accepts(True, defs)), "quantity_kind": None}
+    items = arrays[0]["items"]
+    kind = items.get("x-quantity") if isinstance(items, dict) else None
+    return {"accepts": type_names(accepts(items, defs)), "quantity_kind": kind}
+
+
 def reference_project(manifest_bytes):
     doc = json.loads(manifest_bytes)
     entries = []
@@ -206,6 +264,8 @@ def reference_project(manifest_bytes):
                 "unit": p.get("x-unit"),
                 "required": pname in req,
                 "path_like": p.get("path_like", False),
+                "accepts": type_names(accepts(p, ps.get("$defs", {}))),
+                "items": items_of(p, ps.get("$defs", {})),
             }
             if "default" in p:
                 spec["default"] = p["default"]
@@ -497,6 +557,41 @@ def cli_dispatch():
     ]))
 
 
+def cli_args():
+    """AUTO.CLI.ARGS fixture manifest: one command with a parameter for each way of reading a text."""
+    text, length = {"type": "string"}, {"type": "object", "x-quantity": "length"}
+    params = {
+        "offset": length,
+        "label": {"type": "string", "default": "none"},
+        "mode": {"enum": ["fast", "exact"]},
+        "file": {"type": "string", "path_like": True},
+        "other_file": {"type": ["string", "null"], "path_like": True},
+        "note": {"anyOf": [{"type": "string", "maxLength": 9}, {"type": "null"}]},
+        "frame": {"$ref": "#/$defs/frame_ref"},
+        "deep": {"type": "boolean"},
+        "count": {"type": "integer"},
+        "ratio": {"type": "number"},
+        # Only fractions, which is a number too.
+        "share": {"type": "number", "enum": [0.5, 0.25]},
+        "load": {"type": "number", "x-quantity": "mass", "x-unit": "kg"},
+        "tags": {"type": "array", "items": text},
+        "steps": {"anyOf": [{"type": "array", "items": {"type": "integer"}}, {"type": "null"}]},
+        "corner": {"type": "array", "items": {"type": "number", "x-quantity": "length", "x-unit": "m"}},
+        "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+        # Each place has its own schema, or either list may be meant: an element can be anything.
+        "pair": {"type": "array", "prefixItems": [text, {"type": "integer"}], "items": {"type": "number"}},
+        "names": {"anyOf": [{"type": "array", "items": text}, {"type": "array", "items": {"type": "integer"}}]},
+        "anchor": {"type": "object"},
+        "place": {"oneOf": [text, {"type": "object"}]},
+        "payload": {"description": "Any JSON value."},
+    }
+    d = definition("demo.set_offset", 1, "W2", "exposed", params=params)
+    d = {k: v for k, v in d.items() if k != "definition_digest"}
+    d["params_schema"]["$defs"] = {"frame_ref": text}
+    d["definition_digest"] = sha(canon(d))
+    return manifest([d])
+
+
 def cli_dispatch_collision():
     """AC-6: a property whose flag is a reserved flag, and two properties with one flag."""
     return manifest(sort_defs([
@@ -590,12 +685,14 @@ def outputs():
         MAN / "roots-config.json": roots_config(),
         MAN / "cli-dispatch.json": cli_dispatch(),
         MAN / "cli-dispatch-collision.json": cli_dispatch_collision(),
+        MAN / "cli-args.json": cli_args(),
         CLI_DISPATCH / "outcomes.json": cli_outcomes(),
     }
     reference_project(files[MAN / "cli-dispatch.json"])  # must project cleanly
     reference_project(files[MAN / "cli-dispatch-collision.json"])
     reference_project(files[MAN / "roots-config.json"])  # must project cleanly
     files[PROJ / "roots-config.visible.json"] = roots_visibility(files[MAN / "roots-config.json"])
+    files[PROJ / "cli-args.golden.json"] = reference_project(files[MAN / "cli-args.json"])
     files[PROJ / "min-classes.golden.json"] = reference_project(files[MAN / "min-classes.json"])
     files[PROJ / "stricter.golden.json"] = reference_project(files[MAN / "stricter.json"])
     files[PROJ / "keywords.golden.json"] = reference_project(files[MAN / "keywords.json"])
