@@ -21,7 +21,7 @@ LABEL = "affects-values-of-record"
 ENTRIES = [
     (31, "Plane fit drops the last point of a very long list",
      ["fit.plane.mz@1.0.0", "fit.plane.ls@1.0.0"],
-     ["0.2.0"], [("0.2.0", "0.2.0")], "Split the list.", "2026-12-01"),
+     ["0.2.0"], [("0.2.0", "0.2.0")], "Split [the](https://example.org) list, @someone.", "2026-12-01"),
     (7, "Cylinder radius off by 2 nm <img src=x> @someone",
      ["fit.cylinder.ls@1.0.0"],
      ["0.1.0..0.2.1", "0.3.0.."], [("0.1.0", "0.2.1"), ("0.3.0", None)], "none", "2026-12-02"),

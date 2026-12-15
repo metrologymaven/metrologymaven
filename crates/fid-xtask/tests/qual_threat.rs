@@ -302,3 +302,20 @@ fn the_register_of_the_repository_is_whole_and_rendered() {
     assert!(parse_register(read(&register).as_bytes()).unwrap().iter().all(|t| !t.embargoed));
     assert_eq!(AREAS.len(), 10);
 }
+
+/// Several files are written all or none, and a file that was there before stays when its new
+/// version cannot be written.
+#[test]
+fn output_files_come_together() {
+    use fid_xtask::qual::input::write_files;
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("threat-write-files");
+    let _ = std::fs::remove_dir_all(&out);
+    // A folder that is not empty stands where the second file belongs.
+    std::fs::create_dir_all(out.join("b.md/in-the-way")).unwrap();
+    let files = |a: &str| [("sub/a.json", a.as_bytes().to_vec()), ("b.md", b"b".to_vec())];
+    assert!(write_files(&out, &files("1")).unwrap_err().contains("b.md"));
+    assert!(!out.join("sub/a.json").exists());
+    std::fs::remove_dir_all(out.join("b.md")).unwrap();
+    write_files(&out, &files("2")).unwrap();
+    assert_eq!(std::fs::read(out.join("sub/a.json")).unwrap(), b"2");
+}
