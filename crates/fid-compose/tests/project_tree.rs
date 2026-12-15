@@ -172,10 +172,14 @@ fn event(kind: &str, body: CValue) -> CValue {
 fn append(dir: &Path, body: DraftBody) -> Digest {
     let (location, lock) = ProjectLocation::open(dir, OpenMode::Write).unwrap();
     let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
+    let logical_parent = match &body {
+        DraftBody::HeadMove(moved) => Some(moved.to),
+        _ => RecordJournal::branch_head(&journal, "main").unwrap(),
+    };
     let draft = EntryDraft {
         stream: "record".into(),
         branch: "main".into(),
-        logical_parent: RecordJournal::branch_head(&journal, "main").unwrap(),
+        logical_parent,
         time: host_time(),
         principal: PrincipalDraft { kind: PrincipalKind::Script, identity: s("test"), on_behalf_of: None },
         ai_assistance: AiAssistance::None,
@@ -221,8 +225,8 @@ fn not_opened(base: &Path, dir: &Path) -> String {
     detail
 }
 
-/// A journal with what the state cannot show is not opened: an element, metadata, tags, a moved
-/// head, and an event that the tree refuses.
+/// A journal with what the state cannot show is not opened: an element, metadata, tags, a head
+/// moved from where it was not, and an event that the tree refuses.
 #[test]
 fn ac13_an_unknown_state_is_not_opened() {
     for kind in ["ElementCreated", "ElementSlotSet", "MetadataSet", "TagsSet"] {
@@ -236,9 +240,10 @@ fn ac13_an_unknown_state_is_not_opened() {
     let dir = new_project(&base);
     let first = append(&dir, with_events(Vec::new()));
     let second = append(&dir, with_events(Vec::new()));
+    append(&dir, DraftBody::HeadMove(HeadMove { from: second, to: first }));
     open(&base, OpenMode::Read);
     append(&dir, DraftBody::HeadMove(HeadMove { from: second, to: first }));
-    assert!(not_opened(&base, &dir).contains("head of main was moved"));
+    assert!(not_opened(&base, &dir).contains("does not match branch main head"));
 
     let base = temp_dir("no-group");
     let dir = new_project(&base);

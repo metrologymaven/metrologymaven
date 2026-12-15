@@ -4,11 +4,11 @@
 mod common;
 
 use common::*;
-use fid_bus_api::{ErrorCode, PortKind};
+use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::ProjectRef;
 use fid_store::{OpenMode, Store};
-use fid_surface::Outcome;
+use fid_surface::{ErrorCode, Outcome};
 use std::path::{Path, PathBuf};
 
 const VERIFY: &str = "journal.verify_chain@1";

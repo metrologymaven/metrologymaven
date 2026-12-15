@@ -7,7 +7,7 @@
 //! # Pinned rules
 //!
 //! - **Undo tree.** Every committed `command` entry is a state node keyed by its verified entry hash,
-//!   linked to its `logical_parent` (resolved through any `head_move` entry if needed). A command
+//!   linked to its `logical_parent` (an entry of another kind stands for the state before it, a `head_move` for its `to`). A command
 //!   committed after an undo sets `logical_parent` to the branch's current logical head, becoming a
 //!   sibling of the undone state (`REQ-004`).
 //! - **Most recently visited child.** Each state records `visited_at`, initialised to its commit
@@ -54,6 +54,10 @@ pub const MAX_TREE_NODES: usize = 1_000;
 /// Maximum `depth` argument for `journal.show_undo_tree@1` (`REQ-007`).
 pub const MAX_TREE_DEPTH: u32 = 1_000;
 
+/// Most journal entries that [`undo_rows`] builds a tree of. A longer journal is refused: the tree
+/// of its first part would name a head that is not the head.
+pub const MAX_TREE_ENTRIES: u64 = 1_000_000;
+
 /// Re-exported branch name pattern for parameter validation.
 pub const BRANCH_NAME_PATTERN: &str = NAME_PATTERN;
 
@@ -79,6 +83,8 @@ pub enum UndoError {
     BadRange(String),
     /// Malformed parameter (`validation/schema`).
     Schema(String),
+    /// The journal is over [`MAX_TREE_ENTRIES`] (`validation/input_limit`).
+    InputLimit(String),
     /// Storage read failure (`internal/storage`).
     Storage(String),
     /// Corrupt or forged journal entry (`internal/invariant_violated`).
@@ -99,6 +105,7 @@ impl UndoError {
             UndoError::UnknownState(_) => ("not_found", "unknown_entity"),
             UndoError::BadRange(_) => ("validation", "bad_range"),
             UndoError::Schema(_) => ("validation", "schema"),
+            UndoError::InputLimit(_) => ("validation", "input_limit"),
             UndoError::Storage(_) => ("internal", "storage"),
             UndoError::Tampered(_) | UndoError::Corrupt(_) => ("internal", "invariant_violated"),
         }
@@ -124,6 +131,7 @@ impl UndoError {
             | UndoError::NothingToUndo(m)
             | UndoError::BadRange(m)
             | UndoError::Schema(m)
+            | UndoError::InputLimit(m)
             | UndoError::Storage(m)
             | UndoError::Tampered(m) => m.clone(),
             UndoError::UnknownBranch(b) => format!("unknown branch {:?}", truncate(b)),
@@ -308,9 +316,11 @@ impl UndoTreeView {
 pub struct UndoTree {
     nodes: BTreeMap<Digest, UndoNode>,
     heads: BTreeMap<String, Digest>,
-    /// Maps a `head_move` entry hash to its target logical state `to`, so a subsequent command
-    /// whose `logical_parent` points at either `to` or the `head_move` entry resolves identically.
-    head_move_targets: BTreeMap<Digest, Digest>,
+    /// The state that each entry without a state of its own stands for, because the next command
+    /// names the newest entry of its branch as its `logical_parent`: for a `head_move` its `to`,
+    /// for a session header or a principal upgrade the head of the branch, `None` before the first
+    /// command.
+    stands_for: BTreeMap<Digest, Option<Digest>>,
     seen_entries: BTreeSet<Digest>,
     last_seq: u64,
 }
@@ -330,14 +340,17 @@ impl UndoTree {
         Ok(tree)
     }
 
-    /// Resolves an entry hash that may be either a command state or a `head_move` entry to its
-    /// underlying logical state hash.
-    fn resolve_state(&self, h: Digest) -> Option<Digest> {
+    /// The state that the entry `h` is or stands for; `None` if there is no such entry.
+    fn resolve_entry(&self, h: Digest) -> Option<Option<Digest>> {
         if self.nodes.contains_key(&h) {
-            Some(h)
+            Some(Some(h))
         } else {
-            self.head_move_targets.get(&h).copied()
+            self.stands_for.get(&h).copied()
         }
+    }
+
+    fn resolve_state(&self, h: Digest) -> Option<Digest> {
+        self.resolve_entry(h).flatten()
     }
 
     /// Folds one verified entry in sequence order.
@@ -354,16 +367,21 @@ impl UndoTree {
         self.last_seq = entry.seq;
 
         match &entry.kind {
-            UndoEntryKind::SessionHeader | UndoEntryKind::PrincipalUpgrade => Ok(()),
+            UndoEntryKind::SessionHeader | UndoEntryKind::PrincipalUpgrade => {
+                let head = match (self.heads.get(&entry.branch), entry.logical_parent) {
+                    (Some(head), _) => Some(*head),
+                    (None, Some(parent)) => self.resolve_state(parent),
+                    (None, None) => None,
+                };
+                self.stands_for.insert(entry.hash, head);
+                Ok(())
+            }
             UndoEntryKind::Command { command, major, class, undoable } => {
                 let parent = match entry.logical_parent {
                     None => None,
-                    Some(p) => {
-                        let resolved = self.resolve_state(p).ok_or_else(|| {
-                            UndoError::Tampered(format!("entry {} logical_parent {p} names no prior state", entry.hash))
-                        })?;
-                        Some(resolved)
-                    }
+                    Some(p) => self.resolve_entry(p).ok_or_else(|| {
+                        UndoError::Tampered(format!("entry {} logical_parent {p} names no prior state", entry.hash))
+                    })?,
                 };
                 if let Some(p) = parent {
                     if let Some(pnode) = self.nodes.get_mut(&p) {
@@ -416,7 +434,7 @@ impl UndoTree {
                 if let Some(target) = self.nodes.get_mut(&to_state) {
                     target.visited_at = entry.seq;
                 }
-                self.head_move_targets.insert(entry.hash, to_state);
+                self.stands_for.insert(entry.hash, Some(to_state));
                 self.heads.insert(entry.branch.clone(), to_state);
                 Ok(())
             }
@@ -426,6 +444,19 @@ impl UndoTree {
     /// Current logical head of `branch`, or `None` if no command has committed on it.
     pub fn head(&self, branch: &str) -> Option<Digest> {
         self.heads.get(branch).copied()
+    }
+
+    /// The states from the first one to `state`, each the logical parent of the next: the commands
+    /// whose events make up the project at `state`.
+    pub fn path(&self, state: &Digest) -> Result<Vec<Digest>, UndoError> {
+        let mut path = Vec::new();
+        let mut at = Some(*state);
+        while let Some(state) = at {
+            path.push(state);
+            at = self.nodes.get(&state).ok_or(UndoError::UnknownState(state))?.parent;
+        }
+        path.reverse();
+        Ok(path)
     }
 
     /// The `logical_parent` the next command committed on `branch` must carry (`REQ-004`).
@@ -605,6 +636,9 @@ where
     let mut seq: u64 = 1;
     for row in rows {
         let row = row?;
+        if seq > MAX_TREE_ENTRIES {
+            return Err(UndoError::InputLimit(format!("the journal has more than {MAX_TREE_ENTRIES} entries")));
+        }
         let (o, hash) = check_linked(&row, seq, stream, &prev).map_err(UndoError::Corrupt)?;
         let branch = str_field(&o, "branch")?.to_string();
         let logical_parent = match o.get("logical_parent") {

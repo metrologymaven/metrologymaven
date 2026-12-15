@@ -31,7 +31,7 @@ use crate::sources::{
     NO_PROJECT_OPEN,
 };
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, PreconditionReason};
-use fid_bus::handler::{EntityId, EntityRef, Event, HandlerSet, SettingKey, StateView};
+use fid_bus::handler::{EntityId, EntityRef, Event, HandlerCtx, HandlerSet, SettingKey, StateView};
 use fid_bus::pipeline::{
     journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
     RecordJournal, StagedFold, Watch,
@@ -46,12 +46,13 @@ use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
+use fid_journal::undo::{undo_store, UndoError, UndoTree, HEAD_MOVED};
 use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_journal::{
-    parse_digest, replay_branches_store, AppendRequest, EntryDraft, EntryHash, EntryTime, Journal, Manifests,
+    parse_digest, replay_branches_store, AppendRequest, EntryDraft, EntryHash, EntryTime, HeaderBody, Journal, Manifests,
     OutputDigest, GENESIS_PREV,
 };
-use fid_journal_cmd::{BranchSource, DiffSource, HistorySource};
+use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, HistorySource, UndoSource};
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{
@@ -61,7 +62,7 @@ use fid_project::{
 };
 use fid_project_cmd::tree::{to_replay_error, TreeState};
 use fid_registry::manifest::ManifestInForce;
-use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext};
+use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext, Undo};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -261,6 +262,7 @@ impl Composition {
             branches: Arc::new(NoProjectJournal),
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
+            undo: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
@@ -371,10 +373,11 @@ impl Composition {
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
         let scan = project.scan_store();
-        let folded = fold_branch(&scan, WORKING_BRANCH)?;
+        let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
         let namespace = namespace_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
-        let history = Arc::new(History { store: scan, seen: Mutex::new(None) });
+        let undoable = self.defs.iter().filter(|(_, def)| def.undo == Undo::HeadMove).map(|(id, _)| id.clone()).collect();
+        let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None), undoable });
         // A project open for reading commits nothing, so nothing is routed by the table. A journal
         // that does not verify still opens that way, or nobody could look for the damage.
         let table = match &project.inner {
@@ -387,12 +390,13 @@ impl Composition {
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
             diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
-            history,
+            history: Arc::clone(&history) as Arc<dyn HistorySource>,
+            undo: Arc::clone(&history) as Arc<dyn UndoSource>,
             free: self.free.clone(),
         };
         let handlers = self.project_handlers(&parts)?;
-        let tree = replay_tree(namespace, &folded.tree)?;
-        distinct(&folded.containers, &tree)?;
+        let identified = folded.identified;
+        let held = folded.held(namespace)?;
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -412,12 +416,10 @@ impl Composition {
                 }
             };
         let state = Arc::new(ProjectState {
-            cell: Mutex::new(Cell {
-                held: Held { containers: Arc::new(folded.containers), tree: Arc::new(tree) },
-                pending: 0,
-            }),
+            cell: Mutex::new(Cell { held, pending: 0 }),
             journal: Arc::clone(&record),
             branch: WORKING_BRANCH.to_string(),
+            past: Some(Past { store: scan, namespace, identified }),
         });
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(StateHook(Arc::clone(&state))));
@@ -595,6 +597,37 @@ fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
     Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))
 }
 
+/// The payload digests of the commands that lead to the head of `branch`, in their order. Without
+/// a moved head they are all commands of the branch.
+fn head_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError> {
+    let moved = store.read(|conn| {
+        let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind = 'head_move'")?;
+        st.exists([RECORD_STREAM, branch])
+    });
+    if !moved.map_err(storage)? {
+        return command_payloads(store, branch);
+    }
+    let tree = undo_tree(store)?;
+    let head = tree.head(branch).ok_or_else(|| invariant(&format!("{branch} has a moved head and no command")))?;
+    path_payloads(store, &tree, &head)
+}
+
+/// The undo tree of the Record Journal. What may be undone plays no part in where a head is.
+fn undo_tree(store: &Store) -> Result<UndoTree, BusError> {
+    undo_store(store, RECORD_STREAM, |_, _| false).map_err(|e| undo_bus_error(&e))
+}
+
+/// The payload digests of the commands from the first one to `state`.
+fn path_payloads(store: &Store, tree: &UndoTree, state: &fid_types::Digest) -> Result<Vec<String>, BusError> {
+    let path = tree.path(state).map_err(|e| undo_bus_error(&e))?;
+    store
+        .read(|conn| {
+            let mut st = conn.prepare("SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'")?;
+            path.iter().map(|hash| st.query_row([hash.as_str()], |r| r.get::<_, String>(0))).collect()
+        })
+        .map_err(storage)
+}
+
 /// The payload digests of the command entries of `branch`, in sequence order.
 fn command_payloads(store: &Store, branch: &str) -> Result<Vec<String>, BusError> {
     store
@@ -626,13 +659,21 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
     Ok((uuid, (EntityId::new(&uuid.to_string())?, kind.clone(), body.clone())))
 }
 
-/// What the entries of a branch say about the project.
+/// What the commands up to a state say about the project.
 struct Folded {
     containers: Containers,
     /// The [`TREE_EVENTS`] of each commit that has any, in commit order.
     tree: Vec<Vec<TreeEvent>>,
-    /// Whether the branch holds a `ProjectIdentified` event.
+    /// Whether a `ProjectIdentified` event is among them.
     identified: bool,
+}
+
+impl Folded {
+    fn held(self, namespace: Uuid) -> Result<Held, BusError> {
+        let tree = replay_tree(namespace, &self.tree)?;
+        distinct(&self.containers, &tree)?;
+        Ok(Held { containers: Arc::new(self.containers), tree: Arc::new(tree) })
+    }
 }
 
 /// The refusal of what [`UNFOLDED_EVENTS`] names.
@@ -640,18 +681,11 @@ fn unfolded(kind: &str) -> BusError {
     invariant(&format!("{kind} events are not applied to the project state yet"))
 }
 
-/// Reads the state events of `branch`; refuses one with an event of [`UNFOLDED_EVENTS`], a moved
-/// head or a container created twice.
-fn fold_branch(store: &Store, branch: &str) -> Result<Folded, BusError> {
+/// Reads the state events in `payloads`, one of each command in commit order; refuses an event of
+/// [`UNFOLDED_EVENTS`] and a container created twice.
+fn fold(store: &Store, payloads: Vec<String>) -> Result<Folded, BusError> {
     let mut out = Folded { containers: Containers::new(), tree: Vec::new(), identified: false };
-    let moved = store.read(|conn| {
-        let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind = 'head_move'")?;
-        st.exists([RECORD_STREAM, branch])
-    });
-    if moved.map_err(storage)? {
-        return Err(invariant(&format!("the head of {branch} was moved, and undo is not applied to the state yet")));
-    }
-    for digest in command_payloads(store, branch)? {
+    for digest in payloads {
         let d = parse_digest(&digest).ok_or_else(|| invariant("malformed payload digest"))?;
         let bytes = store
             .blobs()
@@ -668,7 +702,7 @@ fn fold_branch(store: &Store, branch: &str) -> Result<Folded, BusError> {
             if kind == CONTAINER_CREATED {
                 let (id, entity) = container_of(event.body())?;
                 if out.containers.insert(id, entity).is_some() {
-                    return Err(invariant(&format!("container {id} is created twice on {branch}")));
+                    return Err(invariant(&format!("container {id} is created twice")));
                 }
             } else if kind == PROJECT_IDENTIFIED {
                 out.identified = true;
@@ -710,6 +744,8 @@ struct History {
     store: Arc<Store>,
     /// The newest entry that was there before the replay, and the table.
     seen: Mutex<Option<(Option<String>, Branches)>>,
+    /// The commands (`name@major`) that an undo may cross.
+    undoable: BTreeSet<String>,
 }
 
 impl BranchSource for History {
@@ -732,6 +768,17 @@ impl BranchSource for History {
             st.exists([RECORD_STREAM, head.to_string().as_str()])
         });
         found.map_err(storage)
+    }
+}
+
+impl UndoSource for History {
+    fn tree(&self) -> Result<UndoTree, UndoError> {
+        undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))
+    }
+
+    /// Every session works on this branch.
+    fn default_branch(&self, _: &HandlerCtx) -> Result<String, String> {
+        Ok(WORKING_BRANCH.to_string())
     }
 }
 
@@ -831,6 +878,32 @@ struct ProjectState {
     cell: Mutex<Cell>,
     journal: Arc<dyn RecordJournal>,
     branch: String,
+    /// Where an earlier state is read back from.
+    past: Option<Past>,
+}
+
+/// The entries of an open project and what never changes while it is open.
+struct Past {
+    store: Arc<Store>,
+    namespace: Uuid,
+    identified: bool,
+}
+
+impl Past {
+    /// The project after the move `from` one state `to` another on `branch`, read again from the
+    /// first command on. The caller holds the commit lock, so the journal stands still.
+    fn after(&self, branch: &str, from: &Digest, to: &Digest) -> Result<Held, BusError> {
+        let tree = undo_tree(&self.store)?;
+        let state = |d: &Digest| fid_types::Digest::from_bytes(d.0);
+        if tree.head(branch) != Some(state(from)) {
+            return Err(invariant(&format!("{from} is not the state at the head of {branch}")));
+        }
+        let folded = fold(&self.store, path_payloads(&self.store, &tree, &state(to))?)?;
+        if folded.identified != self.identified {
+            return Err(invariant("the identity of an open project cannot be undone or redone"));
+        }
+        folded.held(self.namespace)
+    }
 }
 
 impl ProjectState {
@@ -918,7 +991,13 @@ impl CommitHook for StateHook {
     }
 
     fn watch(&self) -> Watch {
-        state_events()
+        match state_events() {
+            Watch::Effects(mut kinds) => {
+                kinds.insert(HEAD_MOVED.to_string());
+                Watch::Effects(kinds)
+            }
+            all => all,
+        }
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
@@ -936,8 +1015,12 @@ struct StagedState<'a> {
 
 impl StagedFold for StagedState<'_> {
     fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
-        self.state.on_branch(&record.header().branch)?;
-        self.held.apply(events)
+        let header = record.header();
+        self.state.on_branch(&header.branch)?;
+        let HeaderBody::HeadMove(moved) = &header.body else { return self.held.apply(events) };
+        let past = self.state.past.as_ref().ok_or_else(|| invariant("the project has no earlier states"))?;
+        self.held = past.after(&header.branch, &moved.from, &moved.to)?;
+        Ok(())
     }
 
     fn install(self: Box<Self>) -> Result<(), BusError> {
@@ -1049,6 +1132,16 @@ impl RecordJournal for NoProjectJournal {
 }
 
 /// Stands for a project's history where handlers are only counted ([`Composition::wired`]).
+impl UndoSource for NoProjectJournal {
+    fn tree(&self) -> Result<UndoTree, UndoError> {
+        Err(UndoError::Storage(NO_PROJECT_OPEN.to_string()))
+    }
+
+    fn default_branch(&self, _: &HandlerCtx) -> Result<String, String> {
+        Err(NO_PROJECT_OPEN.to_string())
+    }
+}
+
 impl HistorySource for NoProjectJournal {
     fn verify(&self, _: &VerifyOptions) -> Result<VerifyReport, ReadError> {
         Err(ReadError::Storage(NO_PROJECT_OPEN.to_string()))
@@ -1114,6 +1207,7 @@ mod tests {
             }),
             journal: Arc::new(NoProjectJournal),
             branch: WORKING_BRANCH.to_string(),
+            past: None,
         }
     }
 

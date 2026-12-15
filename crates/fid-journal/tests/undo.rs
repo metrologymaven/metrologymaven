@@ -400,6 +400,44 @@ fn ac4_barriers_and_bounds() {
     );
 }
 
+/// The bus names the newest entry of the branch as the logical parent, whatever its kind: a
+/// session header or a principal upgrade stands for the state before it, and is none itself.
+#[test]
+fn an_entry_without_a_state_stands_for_the_one_before_it() {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    let command =
+        || UndoEntryKind::Command { command: "t.write".into(), major: 1, class: SideEffect::W2, undoable: true };
+    let entry = |n: u8, branch: &str, parent: Option<u8>, kind: UndoEntryKind| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: branch.into(),
+        logical_parent: parent.map(hash),
+        kind,
+    };
+    let entries = [
+        entry(1, "main", None, UndoEntryKind::SessionHeader),
+        entry(2, "main", Some(1), command()),
+        entry(3, "main", Some(2), UndoEntryKind::PrincipalUpgrade),
+        entry(4, "main", Some(3), command()),
+        entry(5, "main", Some(2), UndoEntryKind::HeadMove { from: hash(4), to: hash(2) }),
+        entry(6, "main", Some(5), UndoEntryKind::PrincipalUpgrade),
+        entry(7, "main", Some(6), command()),
+        // The first entry of a branch stands for the state that the branch was made from.
+        entry(8, "trial", Some(4), UndoEntryKind::PrincipalUpgrade),
+        entry(9, "trial", Some(8), command()),
+    ];
+    let tree = UndoTree::fold(&entries).unwrap();
+    assert_eq!(tree.state_count(), 4);
+    assert_eq!(tree.node(&hash(2)).unwrap().parent, None);
+    assert_eq!(tree.path(&hash(7)).unwrap(), [hash(2), hash(7)]);
+    assert_eq!(tree.path(&hash(9)).unwrap(), [hash(2), hash(4), hash(9)]);
+    assert_eq!(tree.path(&hash(3)), Err(UndoError::UnknownState(hash(3))));
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(2));
+    assert_eq!(tree.plan_undo("main", 2).unwrap_err().bus_code(), ("precondition", "false"));
+    let unknown = entry(10, "main", Some(99), command());
+    assert!(matches!(tree.clone().apply(&unknown), Err(UndoError::Tampered(_))));
+}
+
 #[test]
 fn command_defs_match_spec_contract() {
     let defs = command_defs().unwrap();

@@ -134,6 +134,32 @@ fn headless_the_history_as_typed() {
     assert_eq!((headers.len(), text_at(&headers[0], &["seq"])), (1, Some("2".to_string())));
 }
 
+/// CORE.JRN.UNDO.MOVE: undo and redo as typed, each in a session of its own.
+#[test]
+fn headless_undo_and_redo_as_typed() {
+    let base = temp_dir("cli-undo");
+    new_project(&base);
+    let run = |argv: &[&str]| {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        fid(script, &[argv, &["--project", "root:work/p"]].concat())
+    };
+    let done = |argv: &[&str]| -> fid_canon::CValue {
+        let (exit, envelope) = run(argv);
+        assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+        envelope.result.unwrap()
+    };
+    done(&["project", "create-group", "--name", "a"]);
+    let group = text_at(&done(&["project", "create-group", "--name", "b"]), &["group"]).unwrap();
+    let rename = ["project", "rename-element", "--id", &group, "--name", "c"];
+    let moved = done(&["journal", "undo"]);
+    assert_eq!(run(&rename).0, ExitCode::Failed);
+    let child = text_at(&moved, &["from"]).unwrap();
+    assert_eq!(text_at(&done(&["journal", "redo", "--child", &child]), &["to"]), Some(child));
+    done(&rename);
+    let tree = done(&["journal", "show-undo-tree", "--depth", "5"]);
+    assert!(format!("{tree:?}").contains("project.rename_element@1"), "{tree:?}");
+}
+
 /// AC-2, AC-3: while another process has the project open for writing, a write is refused with
 /// who that is, and a read goes on.
 #[test]

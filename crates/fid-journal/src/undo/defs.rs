@@ -2,13 +2,13 @@
 //! `journal.show_undo_tree@1` (feature `store`, `CORE.JRN.UNDO.MOVE`).
 
 use super::{
-    undo_rows, UndoError, UndoTree, BRANCH_NAME_PATTERN, HEAD_MOVED, MAX_STEPS, MAX_TREE_DEPTH, MAX_TREE_NODES,
+    undo_rows, UndoError, UndoTree, BRANCH_NAME_PATTERN, HEAD_MOVED, MAX_STEPS, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_TREE_NODES,
     MIN_STEPS, REDO, SHOW_UNDO_TREE, UNDO,
 };
 use crate::append::Journal;
 use crate::entry::DIGEST_PATTERN;
 use crate::verify::store::{check_stream, storage, stored, to_i64, ROWS_SQL};
-use crate::verify::{MAX_HEADER_BYTES, MAX_SCAN};
+use crate::verify::MAX_HEADER_BYTES;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
 use fid_store::Store;
@@ -22,7 +22,7 @@ where
     F: Fn(&str, u32) -> bool,
 {
     check_stream(stream, None)?;
-    let max_entries = to_i64(u64::try_from(MAX_SCAN).unwrap_or(u64::MAX).saturating_add(1));
+    let max_entries = to_i64(MAX_TREE_ENTRIES.saturating_add(1));
     let header_cap = to_i64(u64::try_from(MAX_HEADER_BYTES).unwrap_or(1 << 20));
     store
         .read(|conn| {
