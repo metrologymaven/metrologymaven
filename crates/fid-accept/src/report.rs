@@ -1693,16 +1693,26 @@ pub fn run_cli(args: &[String]) -> (i32, String, String) {
     }
 }
 
+const CLI_USAGE: &str = "usage: fid-accept show-report (--digest <sha256:...> | --trend <job> [--last N]) [--json]\n";
+const CLI_HELP: &str = "
+Shows a stored acceptance report, or the newest records of a job.
+
+  --digest <sha256:...>  the report with this digest
+  --trend <job>          the records of this job, newest first
+  --last <N>             at most N records, 1 to 365 (30 if left out)
+  --json                 canonical JSON
+  -h, --help             this text
+";
+
 /// [`run_cli`] with the project search starting at `start`.
 fn run_cli_in(start: &Path, args: &[String]) -> (i32, String, String) {
     let mut iter = args.iter();
     let Some(sub) = iter.next() else {
-        return (
-            2,
-            String::new(),
-            "usage: fid-accept show-report (--digest <sha256:...> | --trend <job> [--last N]) [--json]\n".to_string(),
-        );
+        return (2, String::new(), CLI_USAGE.to_string());
     };
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return (0, format!("{CLI_USAGE}{CLI_HELP}"), String::new());
+    }
     if sub != "show-report" {
         return (2, String::new(), format!("unknown subcommand `{sub}`; expected `show-report`\n"));
     }
