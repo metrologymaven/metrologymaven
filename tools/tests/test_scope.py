@@ -4,6 +4,7 @@ Run from the repository root:  python -m unittest discover -s tools/tests -v
 """
 
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -183,6 +184,20 @@ class ScopeFixtureTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("depends_on 'NO.SUCH.NODE' does not exist yet", out)
         self.assertIn("covers pattern 'NO.MATCH.*' matches no seed row", out)
+
+    def test_threat_register_names_requirements_that_exist(self) -> None:
+        tree = self.copy_fixture("valid")
+        spec = "\n".join(p.read_text(encoding="utf-8") for p in sorted((tree / "spec").rglob("NODE.md")))
+        there = re.search(r"^- \*\*(REQ-[A-Z0-9.]+-\d{3})\*\*", spec, re.M)[1]
+        register = tree / "security" / "threat" / "register.toml"
+        register.parent.mkdir(parents=True)
+        register.write_text(f'requirements = ["{there}"]\n', encoding="utf-8")
+        code, out, err = run_scope("--root", str(tree), "check")
+        self.assertEqual(code, 0, out + err)
+        register.write_text(f'requirements = ["{there}", "REQ-GONE-001"]\n', encoding="utf-8")
+        code, out, _ = run_scope("--root", str(tree), "check")
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR security/threat/register.toml: names REQ-GONE-001, which no node has", out)
 
     def test_stats_subcommand(self) -> None:
         tree = self.copy_fixture("valid")

@@ -32,7 +32,7 @@
 //! can stand in the page as they are. Output is a pure function of the inputs (D0). Nothing is
 //! written when a check fails. The tool uses no network and no clock.
 
-use crate::qual::input::{read, text, write_files};
+use crate::qual::input::{read, remove_files, text, write_files};
 use crate::rel::notes::{THREAT_FILE, THREAT_SCHEMA};
 use crate::rel::sbom::REPO;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
@@ -462,6 +462,7 @@ fn open(path: &Path) -> Result<Vec<u8>, Vec<ThreatError>> {
 
 /// `qual threat check`. Gives the number of entries.
 pub fn run_check(register: &Path, spec: &Path, advisories: &Path, out: &Path) -> Result<usize, Vec<ThreatError>> {
+    remove_files(out, &[SUMMARY_FILE]).map_err(|m| one(ThreatError::Io(m)))?;
     let bytes = open(register)?;
     let published = parse_feed(&open(advisories)?).map_err(one)?;
     let reqs = requirements(spec).map_err(one)?;

@@ -2,7 +2,7 @@
 //! are whole or not there.
 
 use crate::rel::notes::is_unsafe_char;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use toml::Value;
 
@@ -35,6 +35,22 @@ pub fn text(v: Option<&Value>, max: usize) -> Result<String, String> {
         return Err(format!("must have at most {max} characters"));
     }
     Ok(s.clone())
+}
+
+/// Removes files of an earlier run from `out`. One that is not there is no error.
+///
+/// A check does this before it reads anything, so that an old result is not taken for the result
+/// of a check that failed.
+pub fn remove_files(out: &Path, names: &[&str]) -> Result<(), String> {
+    for path in names.iter().map(|n| out.join(n)) {
+        match std::fs::remove_file(&path) {
+            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                return Err(format!("{}: {e}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Writes files under `out`, each by its name with `/`, and makes the folders that they need.
