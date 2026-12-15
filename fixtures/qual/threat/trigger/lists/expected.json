@@ -1,1 +1,1 @@
-{"exit":1,"printed":"listener security/listeners.toml changes\nboundary security/threat/boundaries.toml changes\nthreat trigger: change security/threat/register.toml, or link an issue with the label threat-model\n"}
+{"exit":1,"printed":"listener security/listener-apis.txt changes\nlistener security/listeners.toml changes\nboundary security/threat/boundaries.toml changes\ncheck crates/fid-xtask/src/qual/threat/trigger.rs changes\nthreat trigger: change security/threat/register.toml, or link an open issue with the label threat-model\n"}

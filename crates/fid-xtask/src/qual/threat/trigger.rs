@@ -6,12 +6,16 @@
 //! - `command`: a command of a class in [`CLASSES`] that the base does not have, or has with another
 //!   class;
 //! - `listener`: a changed file of the product that calls one of [`APIS_FILE`] in a crate which
-//!   [`LISTENERS_FILE`] does not list, or a change to that list;
-//! - `boundary`: a change to [`BOUNDARIES_FILE`].
+//!   [`LISTENERS_FILE`] does not list, or a change to one of the two lists;
+//! - `boundary`: a change to [`BOUNDARIES_FILE`];
+//! - `check`: a change to this check itself ([`CHECK_DIR`]).
 //!
-//! The answer is a change to [`REGISTER_FILE`] in the same pull request, or an issue with the label
-//! [`LABEL`] that its text links. The text and the labels are data: they are only searched for the
-//! number of an issue and for that one label.
+//! The answer is a change to [`REGISTER_FILE`] in the same pull request, or an open issue with the
+//! label [`LABEL`] that its text links. The text and the labels are data: they are only searched for
+//! the number of an issue and for that one label.
+//!
+//! This reminds people who mean well. The pull request brings its own lists, its own manifest of the
+//! head and its own copy of this check, so it does not stop anybody who wants to get past it.
 //!
 //! What the changed files call is read from their present content, not from a diff. All callers that
 //! are there already are in the list, so a call outside of it is new. The search for names is a
@@ -38,6 +42,8 @@ pub const BOUNDARIES_FILE: &str = "security/threat/boundaries.toml";
 pub const LISTENERS_FILE: &str = "security/listeners.toml";
 /// The names of the functions that open one, one in each line.
 pub const APIS_FILE: &str = "security/listener-apis.txt";
+/// The source of this check and of the register's.
+pub const CHECK_DIR: &str = "crates/fid-xtask/src/qual/threat/";
 /// The schema of [`LISTENERS_FILE`].
 pub const LISTENERS_SCHEMA: &str = "qual-listeners/1";
 /// Commands of these classes can move a machine, sign, release, send or administer.
@@ -49,32 +55,36 @@ pub const USAGE: &str = "usage: cargo xtask qual threat trigger --base <manifest
 /// One change that needs an answer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Trigger {
-    /// A command, `id@major`, and its class.
-    Command(String, String),
+    /// A command, `id@major`, its class and the one that it had.
+    Command(String, SideEffect, Option<SideEffect>),
     /// A crate and what it calls, or the changed list.
     Listener(String),
     /// The changed file.
     Boundary(String),
+    /// The changed file.
+    Check(String),
 }
 
 impl fmt::Display for Trigger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Trigger::Command(c, class) => write!(f, "command {c}: class {class} is new"),
+            Trigger::Command(c, class, None) => write!(f, "command {c}: new, class {class:?}"),
+            Trigger::Command(c, class, Some(was)) => write!(f, "command {c}: class {class:?}, was {was:?}"),
             Trigger::Listener(what) => write!(f, "listener {what}"),
             Trigger::Boundary(what) => write!(f, "boundary {what}"),
+            Trigger::Check(what) => write!(f, "check {what}"),
         }
     }
 }
 
 /// The commands that are new in one of [`CLASSES`] (REQ-QUAL.THREAT.TRIGGER-001).
 pub fn commands(base: &Manifest, head: &Manifest) -> BTreeSet<Trigger> {
-    let new = head.commands.iter().filter(|(key, def)| {
-        let before = base.commands.get(key).map(|d| d.side_effect);
-        CLASSES.contains(&def.side_effect) && before != Some(def.side_effect)
+    let new = head.commands.iter().filter_map(|(key, def)| {
+        let (class, before) = (def.side_effect, base.commands.get(key).map(|d| d.side_effect));
+        let asks = CLASSES.contains(&class) && before != Some(class);
+        asks.then(|| Trigger::Command(format!("{}@{}", key.id, key.major), class, before))
     });
-    new.map(|(key, def)| Trigger::Command(format!("{}@{}", key.id, key.major), format!("{:?}", def.side_effect)))
-        .collect()
+    new.collect()
 }
 
 /// The crates of [`LISTENERS_FILE`]: `[[listener]]` with `crate` and `why`.
@@ -113,7 +123,8 @@ pub fn parse_apis(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// `crates/fid-ctrl/src/server.rs`. Tests, benches and examples are no part of it.
 pub fn product_crate(path: &str) -> Option<&str> {
     let mut parts = path.split('/');
-    let (Some("crates" | "apps"), Some(name), Some(next)) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some("crates" | "apps" | "vendor"), Some(name), Some(next)) = (parts.next(), parts.next(), parts.next())
+    else {
         return None;
     };
     let product = path.ends_with(".rs") && !matches!(next, "tests" | "benches" | "examples");
@@ -125,6 +136,41 @@ pub fn calls<'a>(source: &str, apis: &'a [String]) -> Vec<&'a str> {
     let code = |l: &&str| !l.trim_start().starts_with("//");
     let there = |api: &&String| source.lines().filter(code).any(|l| l.contains(api.as_str()));
     apis.iter().filter(there).map(String::as_str).collect()
+}
+
+/// `text` without comments, fenced code, quotes and code in a line: a number there is no link that a
+/// reader sees.
+pub fn visible(text: &str) -> String {
+    let (mut shown, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once("<!--") {
+        shown.push_str(before);
+        shown.push(' ');
+        rest = after.split_once("-->").map_or("", |(_, r)| r);
+    }
+    shown.push_str(rest);
+    let mut out = String::new();
+    // The character and the length of the fence that is open.
+    let mut fence: Option<(char, usize)> = None;
+    for line in shown.lines() {
+        let l = line.trim_start();
+        let first = l.chars().next().unwrap_or(' ');
+        let run = l.chars().take_while(|c| *c == first).count();
+        let mark = matches!(first, '`' | '~') && run >= 3;
+        match fence {
+            Some((c, n)) => {
+                if mark && c == first && run >= n {
+                    fence = None;
+                }
+            }
+            None if mark => fence = Some((first, run)),
+            None if first == '>' => {}
+            None => {
+                out.extend(l.split('`').step_by(2).flat_map(|part| [part, " "]));
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 /// The numbers of the issues of this repository that `text` names, as `#42` or by address.
@@ -169,13 +215,24 @@ pub struct Inputs<'a> {
 pub fn run(i: &Inputs<'_>) -> Result<(BTreeSet<Trigger>, bool), String> {
     let of = |path: &Path, m: String| format!("{}: {m}", path.display());
     let manifest = |p: &Path| load_declarations(p).map_err(|e| e.detail);
-    let mut triggers = commands(&manifest(i.base)?, &manifest(i.head)?);
+    let (base, head) = (manifest(i.base)?, manifest(i.head)?);
+    for (path, m) in [(i.base, &base), (i.head, &head)] {
+        if m.commands.is_empty() {
+            return Err(of(path, "the manifest has no command".into()));
+        }
+    }
+    let mut triggers = commands(&base, &head);
     let changed = parse_changed(&read(i.changed)?).map_err(|e| of(i.changed, e.to_string()))?;
 
-    for file in [LISTENERS_FILE, BOUNDARIES_FILE].into_iter().filter(|f| changed.contains(*f)) {
+    triggers.extend(changed.iter().filter_map(|file| {
         let what = format!("{file} changes");
-        triggers.insert(if file == LISTENERS_FILE { Trigger::Listener(what) } else { Trigger::Boundary(what) });
-    }
+        match file.as_str() {
+            LISTENERS_FILE | APIS_FILE => Some(Trigger::Listener(what)),
+            BOUNDARIES_FILE => Some(Trigger::Boundary(what)),
+            f if f.starts_with(CHECK_DIR) => Some(Trigger::Check(what)),
+            _ => None,
+        }
+    }));
     let (list, names) = (i.root.join(LISTENERS_FILE), i.root.join(APIS_FILE));
     let listed = parse_listeners(&read(&list)?).map_err(|m| of(&list, m))?;
     let apis = parse_apis(&read(&names)?).map_err(|m| of(&names, m))?;
@@ -183,16 +240,16 @@ pub fn run(i: &Inputs<'_>) -> Result<(BTreeSet<Trigger>, bool), String> {
         let Some(name) = product_crate(path).filter(|c| !listed.contains(*c)) else { continue };
         let file = i.root.join(path);
         if !file.exists() {
-            continue; // deleted
+            continue; // deleted; the two lists were read from the same root
         }
         let source = read(&file)?;
         let found = calls(&String::from_utf8_lossy(&source), &apis);
         triggers.extend(found.into_iter().map(|api| Trigger::Listener(format!("{name}: {path} calls {api}"))));
     }
 
-    let links = linked(&body(&read(i.event)?).map_err(|m| of(i.event, m))?);
+    let links = linked(&visible(&body(&read(i.event)?).map_err(|m| of(i.event, m))?));
     let issues = parse_issues(&read(i.issues)?, LABEL).map_err(|e| e.to_string())?;
-    let issue = links.iter().any(|n| issues.get(n).is_some_and(|i| i.labelled));
+    let issue = links.iter().any(|n| issues.get(n).is_some_and(|i| i.open && i.labelled));
     Ok((triggers, issue || changed.contains(REGISTER_FILE)))
 }
 
@@ -221,13 +278,14 @@ pub fn cli(args: &[String]) -> ExitCode {
         }
         Ok((triggers, answered)) => {
             for t in &triggers {
-                println!("{t}");
+                // A path can have characters that turn the text around.
+                println!("{}", t.to_string().escape_debug());
             }
             if triggers.is_empty() || answered {
                 println!("threat trigger: ok, {} to answer", triggers.len());
                 return ExitCode::SUCCESS;
             }
-            println!("threat trigger: change {REGISTER_FILE}, or link an issue with the label {LABEL}");
+            println!("threat trigger: change {REGISTER_FILE}, or link an open issue with the label {LABEL}");
             ExitCode::from(1)
         }
     }

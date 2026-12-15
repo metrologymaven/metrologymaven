@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ISSUES = "https://github.com/metrologymaven/metrologymaven/issues/"
-ASK = "threat trigger: change security/threat/register.toml, or link an issue with the label threat-model\n"
+ASK = "threat trigger: change security/threat/register.toml, or link an open issue with the label threat-model\n"
 
 
 def canon(v):
@@ -56,7 +56,7 @@ def manifest(*commands):
     return {"format": 1, "quantity_catalogue_digest": "sha256:" + "ab" * 32, "commands": entries}
 
 
-BASE = [("demo.show", 1, "R0"), ("demo.send", 1, "X1"), ("demo.edit", 1, "W2")]
+BASE = [("demo.show", 1, "R0"), ("demo.send", 1, "X1"), ("demo.edit", 1, "W2"), ("demo.push", 1, "X1")]
 LISTENERS = 'schema = "qual-listeners/1"\n\n[[listener]]\ncrate = "fid-listed"\nwhy = "Synthetic."\n'
 APIS = "# Names of functions that open a listening socket.\nTcpListener::bind\n\nUdpSocket::bind\n"
 CALL = "pub fn open() {\n    let _ = std::net::TcpListener::bind(\"127.0.0.1:0\");\n}\n"
@@ -83,7 +83,7 @@ def case(commands, changed, want, body="No link.", issues=(), files=None):
 
 def cases():
     new = BASE + [("demo.upload", 1, "X1")]
-    upload = "command demo.upload@1: class X1 is new\n"
+    upload = "command demo.upload@1: new, class X1\n"
     source = ["crates/fid-demo/src/lib.rs"]
     answered = (0, upload + "threat trigger: ok, 1 to answer\n")
     quiet = (0, "threat trigger: ok, 0 to answer\n")
@@ -92,34 +92,53 @@ def cases():
         "crates/fid-demo/src/quiet.rs": NO_CALL,
         "crates/fid-demo/tests/open.rs": CALL,
         "crates/fid-listed/src/lib.rs": CALL,
+        # Another crate, although its name starts like that of the listed one.
+        "crates/fid-listed-more/src/lib.rs": CALL,
+        "vendor/fid-dep/src/lib.rs": CALL,
     }
-    listener = "listener fid-demo: crates/fid-demo/src/lib.rs calls TcpListener::bind\n"
-    labels = [(41, "open", ["bug"]), (42, "closed", ["bug", "threat-model"])]
+    listener = (
+        "listener fid-demo: crates/fid-demo/src/lib.rs calls TcpListener::bind\n"
+        "listener fid-dep: vendor/fid-dep/src/lib.rs calls TcpListener::bind\n"
+        "listener fid-listed-more: crates/fid-listed-more/src/lib.rs calls TcpListener::bind\n"
+    )
+    labels = [(41, "open", ["bug"]), (42, "open", ["bug", "Threat-Model"]), (44, "closed", ["threat-model"])]
+    hidden = "<!-- #42 -->\n> #42\n\n```\n#42\n```\nSee `#42`."
     plain = {"crates/fid-demo/src/lib.rs": NO_CALL}
     return {
-        "new-x1": case(new, source, (1, upload + ASK), files=plain),
+        # The last file is not the register of this repository.
+        "new-x1": case(new, source + ["other/security/threat/register.toml"], (1, upload + ASK), files=plain),
         "new-x1-register": case(new, source + ["security/threat/register.toml"], answered, files=plain),
         "new-x1-issue": case(new, source, answered, f"Answers {ISSUES}42.", labels, files=plain),
         # 41 has another label, and 43 is not among the issues.
         "new-x1-other-issue": case(new, source, (1, upload + ASK), "See #41 and #43.", labels, files=plain),
+        "new-x1-closed-issue": case(new, source, (1, upload + ASK), "See #44.", labels, files=plain),
+        "new-x1-hidden-issue": case(new, source, (1, upload + ASK), hidden, labels, files=plain),
         "new-classes": case(
-            # A new major, and a command whose class goes up. One that goes down to R0 asks nothing.
-            [("demo.show", 1, "A0"), ("demo.send", 1, "R0"), ("demo.send", 2, "S1"), ("demo.edit", 1, "W3"), ("demo.move", 1, "M1")],
+            # A new major, and commands with another class. One that goes down to R0 asks nothing.
+            [("demo.show", 1, "A0"), ("demo.send", 1, "R0"), ("demo.send", 2, "S1"), ("demo.edit", 1, "W3"), ("demo.move", 1, "M1"), ("demo.push", 1, "W3")],
             source,
             (
                 1,
-                "command demo.edit@1: class W3 is new\ncommand demo.move@1: class M1 is new\n"
-                "command demo.send@2: class S1 is new\ncommand demo.show@1: class A0 is new\n" + ASK,
+                "command demo.edit@1: class W3, was W2\ncommand demo.move@1: new, class M1\n"
+                "command demo.push@1: class W3, was X1\ncommand demo.send@2: new, class S1\n"
+                "command demo.show@1: class A0, was R0\n" + ASK,
             ),
             files=plain,
         ),
         "listener": case(BASE, sorted(files) + ["crates/fid-gone/src/lib.rs"], (1, listener + ASK), files=files),
         "lists": case(
             BASE,
-            ["security/listeners.toml", "security/threat/boundaries.toml"],
+            [
+                "security/listeners.toml",
+                "security/listener-apis.txt",
+                "security/threat/boundaries.toml",
+                "crates/fid-xtask/src/qual/threat/trigger.rs",
+            ],
             (
                 1,
-                "listener security/listeners.toml changes\nboundary security/threat/boundaries.toml changes\n" + ASK,
+                "listener security/listener-apis.txt changes\nlistener security/listeners.toml changes\n"
+                "boundary security/threat/boundaries.toml changes\n"
+                "check crates/fid-xtask/src/qual/threat/trigger.rs changes\n" + ASK,
             ),
         ),
         "w2-only": case(BASE + [("demo.group", 1, "W2")], source, quiet, files=plain),
