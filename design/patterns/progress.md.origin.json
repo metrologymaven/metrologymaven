@@ -1,0 +1,11 @@
+{
+  "artefact": "patterns/progress.md",
+  "author": "OpenAI Codex, agent author of UX.PATTERN.ERROR",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.PATTERN.ERROR specification, pattern template, status bar and notification specifications in this project",
+    "The project CORE.JOB, CORE.JOB.CMD and CORE.JOB.SCHED specifications and the fid-jobs command implementation",
+    "The per-02 and per-04 journeys in this project with illustrative timing and progress values"
+  ],
+  "statement_version": "originality-statement@1"
+}

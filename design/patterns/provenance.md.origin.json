@@ -1,0 +1,11 @@
+{
+  "artefact": "patterns/provenance.md",
+  "author": "OpenAI Codex",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.PATTERN.PROPOSE requirements and pattern template in this repository",
+    "UX.COMP.DATA, the constitution and the CMM.EXEC.STATION accessibility requirements",
+    "Persona journeys per-01, per-02 and per-04"
+  ],
+  "statement_version": "originality-statement@1"
+}
