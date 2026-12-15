@@ -1,0 +1,17 @@
+schema = 1
+id = "inspect"
+status = "stable"
+known_gaps = []
+namespaces = ["view"]
+forbidden_classes = []
+panels = ["view.viewport"]
+layout = "report.default"
+templates = []
+
+[defaults]
+"units.length" = "in"
+
+[branding]
+name = "placeholder-inspect"
+icon = "placeholder-inspect-icon"
+internal = true

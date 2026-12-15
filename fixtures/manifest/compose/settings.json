@@ -1,0 +1,8 @@
+{
+  "format": "fid-settings-manifest/1",
+  "settings": [
+    {"admin":false,"default":2,"key":"report.decimal_places","owner":"report","schema":{"maximum":9,"minimum":0,"type":"integer"},"scopes":["project","user"]},
+    {"admin":false,"default":true,"key":"ui.show_tips","owner":"ui","schema":{"type":"boolean"},"scopes":["user"]},
+    {"admin":false,"default":"mm","key":"units.length","owner":"units","schema":{"maxLength":2,"type":"string"},"scopes":["project"]}
+  ]
+}
