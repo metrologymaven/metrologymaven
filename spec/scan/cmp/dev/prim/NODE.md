@@ -19,7 +19,7 @@ mcp: []
 journal: []
 updated: 2026-12-14
 built_in: [fid-scan-cmp]
-built_pr: 0
+built_pr: 827
 ---
 
 # SCAN.CMP.DEV.PRIM: Signed deviation primitive and its batch form
