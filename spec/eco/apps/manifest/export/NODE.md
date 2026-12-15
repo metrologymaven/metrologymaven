@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-app-manifest]
+built_pr: 852
 satisfies: [REQ-ECO.APPS.MANIFEST-005, REQ-ECO.APPS.MANIFEST-007]
 covers: []
 depends_on: [ECO.APPS.MANIFEST.SCHEMA, CORE.JRN.CANON]
