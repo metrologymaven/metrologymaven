@@ -583,6 +583,8 @@ fn both_record_schema_versions_are_read_and_others_refused() {
         (staged(with_block("provisional"), Some("")), Some("record stage")),
         (staged(reading("POINTS", CValue::Null), Some("s1")), Some("record stage")),
         (staged(r1.to_owned(), Some("s1")), Some("record interpretation")),
+        // Not as the result of the whole run.
+        (staged(with_block("provisional"), Some("s1")).replace("result/4", "result/2"), Some("record stage")),
     ];
     for (n, (record, refused)) in cases.into_iter().enumerate() {
         let head = commit_result(&mut w, project, of_stage, record, 0xd0 + u8::try_from(n).unwrap());

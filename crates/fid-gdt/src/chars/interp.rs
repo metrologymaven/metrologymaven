@@ -42,7 +42,7 @@
 //!   never a re-labelled record (REQ-007).
 //! - [`requires_provisional_label`] (on a record) and [`requires_provisional_label_bytes`] (on
 //!   stored canonical bytes) are the predicates reports, exports and the release queue call
-//!   (REQ-009); the bytes form says true for anything but a `fid.gdt-result/2` or `/3` record whose
+//!   (REQ-009); the bytes form says true for anything but a `fid.gdt-result/2` to `/4` record whose
 //!   `interpretation` and every rule are `signed_off` (an older `/1` record, a missing or
 //!   unreadable field all count as provisional). The label text comes from catalog key
 //!   [`PROVISIONAL_LABEL_KEY`].
@@ -142,7 +142,7 @@ pub fn requires_provisional_label(record: &ResultRecord) -> bool {
 /// `interpretation_rules` are non-empty and all `signed_off`; true for anything else: bytes
 /// that do not parse, are not RFC 8785 canonical (a round trip must give the same bytes) or
 /// exceed [`MAX_RECORD_BYTES`], another schema (a `/1` record has no
-/// interpretation block), a `/3` or `/4` record that does not fit together
+/// interpretation block), a record that does not fit together
 /// ([`reading_is_whole`]), or a missing, mistyped or other `interpretation`.
 pub fn requires_provisional_label_bytes(record: &[u8]) -> bool {
     let signed = CValue::Str(Interpretation::SignedOff.as_str().to_owned());

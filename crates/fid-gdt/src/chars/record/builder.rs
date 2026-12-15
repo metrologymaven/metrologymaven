@@ -26,7 +26,8 @@ pub const STAGE_SCHEMA: &str = "fid.gdt-result/4";
 /// Whether a parsed record fits together as the builder makes it, so that a reader can refuse any
 /// other. A [`READING_SCHEMA`] record is a direct reading without an operator chain, with null for
 /// each of the three DMT fields. A [`STAGE_SCHEMA`] record names its stage, and is such a reading or
-/// has all three. True for any other schema.
+/// has all three. A record of any other schema has no `stage`, so that the result of a stage never
+/// passes for that of the whole run.
 pub fn reading_is_whole(record: &BTreeMap<String, CValue>) -> bool {
     let is = |key: &str, want: &str| matches!(record.get(key), Some(CValue::Str(s)) if s == want);
     let chain = ["dmt_row", "operator_chain_digest", "dmt_digest"];
@@ -36,7 +37,7 @@ pub fn reading_is_whole(record: &BTreeMap<String, CValue>) -> bool {
         let stage = matches!(record.get("stage"), Some(CValue::Str(s)) if StageId::parse(s).is_ok());
         return stage && (no_chain || chain.iter().all(|key| matches!(record.get(*key), Some(CValue::Str(_)))));
     }
-    !is("schema", READING_SCHEMA) || no_chain
+    !record.contains_key("stage") && (!is("schema", READING_SCHEMA) || no_chain)
 }
 
 /// `decision.source` of a decision UNC returned.

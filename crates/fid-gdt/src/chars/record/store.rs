@@ -101,7 +101,9 @@ impl ResultStore {
         self.get_stage(principal, run, char, None)
     }
 
-    /// [`ResultStore::get`] for one stage of the run, or for the whole run without one.
+    /// [`ResultStore::get`] for one stage of the run, or for the whole run without one. A record of
+    /// the working branch that cannot stand beside one of the agent branch, because one of them is
+    /// for a stage and the other for the whole run, is `not_found` to an agent or a script.
     pub fn get_stage(
         &self,
         principal: Principal,
@@ -109,24 +111,33 @@ impl ResultStore {
         char: &CharId,
         stage: Option<&StageId>,
     ) -> Result<&ResultRecord, RecordError> {
-        let found = |b: &Branch| self.records.get(&(*b, run.clone(), char.clone(), stage.cloned()));
-        seen_by(Branch::for_principal(principal)).iter().find_map(found).ok_or(RecordError::NotFound)
+        for b in seen_by(Branch::for_principal(principal)) {
+            if let Some(record) = self.records.get(&(*b, run.clone(), char.clone(), stage.cloned())) {
+                return Ok(record);
+            }
+            if self.in_the_way(*b, run, char, stage) {
+                break;
+            }
+        }
+        Err(RecordError::NotFound)
     }
 
     /// Whether a record that `principal` sees is in the way of one for (run, characteristic) and
     /// `stage`, so that [`ResultStore::commit`] would answer `duplicate_result`.
     pub fn is_taken(&self, principal: Principal, run: &RunId, char: &CharId, stage: Option<&StageId>) -> bool {
-        seen_by(Branch::for_principal(principal)).iter().any(|b| {
-            let at = |stage: Option<&StageId>| (*b, run.clone(), char.clone(), stage.cloned());
-            match stage {
-                Some(_) => self.records.contains_key(&at(None)) || self.records.contains_key(&at(stage)),
-                // The stages sort right after the whole run.
-                None => {
-                    let next = self.records.range(at(None)..).next();
-                    next.is_some_and(|((branch, r, c, _), _)| (branch, r, c) == (b, run, char))
-                }
+        seen_by(Branch::for_principal(principal)).iter().any(|b| self.in_the_way(*b, run, char, stage))
+    }
+
+    fn in_the_way(&self, branch: Branch, run: &RunId, char: &CharId, stage: Option<&StageId>) -> bool {
+        let at = |stage: Option<&StageId>| (branch, run.clone(), char.clone(), stage.cloned());
+        match stage {
+            Some(_) => self.records.contains_key(&at(None)) || self.records.contains_key(&at(stage)),
+            // The stages sort right after the whole run.
+            None => {
+                let next = self.records.range(at(None)..).next();
+                next.is_some_and(|((b, r, c, _), _)| (b, r, c) == (&branch, run, char))
             }
-        })
+        }
     }
 
     /// Number of records on all branches, without the voided ones.

@@ -527,8 +527,10 @@ def read_record(objects, d):
     reading = v.get("evaluation_basis") == "DIRECT_READING" and chain == [None] * 3
     if schema == "fid.gdt-result/3" and not reading:
         raise bad
+    if schema != "fid.gdt-result/4" and "stage" in v:
+        raise bad
+    stage = v.get("stage")
     if schema == "fid.gdt-result/4":
-        stage = v.get("stage")
         if not (isinstance(stage, str) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", stage)):
             raise bad
         if not (reading or ("missing" not in chain and all(isinstance(c, str) for c in chain))):
@@ -552,7 +554,7 @@ def read_record(objects, d):
     rules = v.get("interpretation_rules")
     signed = (schema != "fid.gdt-result/1" and v.get("interpretation") == "signed_off" and isinstance(rules, list)
               and len(rules) > 0 and all(isinstance(r, dict) and r.get("status") == "signed_off" for r in rules))
-    return {"characteristic": char, "value": {"unit": unit, "value": val}, "uec": uec, "outcome": outcome,
+    return {"characteristic": char, "stage": stage, "value": {"unit": unit, "value": val}, "uec": uec, "outcome": outcome,
             "evidence": evidence, "interpretation": "signed_off" if signed else "provisional"}
 
 
@@ -599,7 +601,7 @@ def impact(m, branch):
         interpretation_changed = absent or old["interpretation"] != new["interpretation"]
         evidence_changed = absent or old["evidence"] != new["evidence"]
         if not (absent or value_changed or interpretation_changed or evidence_changed
-                or old["outcome"] != new["outcome"] or old["uec"] != new["uec"]):
+                or any(old[k] != new[k] for k in ("outcome", "uec", "stage"))):
             continue
         if change == "added":
             added += 1
@@ -623,6 +625,9 @@ def impact(m, branch):
             "old_evidence": g(old, "evidence"), "new_evidence": g(new, "evidence"),
             "evidence_changed": evidence_changed,
         })
+        # Only a row with a result of a stage names stages.
+        if g(old, "stage") or g(new, "stage"):
+            rows[-1].update(old_stage=g(old, "stage"), new_stage=g(new, "stage"))
     count = 0
     classes = set()
     for h in headers:
@@ -792,9 +797,21 @@ def cases():
     p.branch("agent/s1", 3)
     p.add(5, "agent/s1", "agent", "command", "gdt.eval_flatness", 3,
           [(C2, p.put(cbytes(evaluated))), (C3, p.put(cbytes(read)))])
-    assert "result" in case("records_of_stages", p, "agent/s1")
+    r = case("records_of_stages", p, "agent/s1")["result"]["characteristics"]
+    assert [(x["old_stage"], x["new_stage"]) for x in r] == [(None, "S1")] * 2
+    # A record of the same facts for a stage in place of the whole run, or for another stage.
+    p = Project()
+    base_main(p)
+    same = {**json.loads(record("C2", "CONFORMS", "UEC-2", 2.0e-5)), "schema": "fid.gdt-result/4"}
+    p.add(5, "main", "human", "command", "gdt.eval_flatness", 4, [(C2, p.put(cbytes({**same, "stage": "S1"})))])
+    p.branch("agent/s1", 5)
+    p.add(6, "agent/s1", "agent", "command", "gdt.eval_flatness", 5, [(C2, p.put(cbytes({**same, "stage": "S2"})))])
+    (moved,) = case("only_the_stage_changes", p, "agent/s1")["result"]["characteristics"]
+    assert (moved["change"], moved["old_stage"], moved["new_stage"]) == ("changed", "S1", "S2")
+    assert not (moved["value_changed"] or moved["interpretation_changed"] or moved["evidence_changed"])
     for name, change in (("stage_missing", {"stage": None}), ("stage_not_an_id", {"stage": "S 1"}),
-                         ("stage_with_part_of_a_chain", {"dmt_row": None})):
+                         ("stage_with_part_of_a_chain", {"dmt_row": None}),
+                         ("stage_in_a_record_of_the_run", {"schema": "fid.gdt-result/2"})):
         p = Project()
         base_main(p)
         p.branch("agent/s1", 3)
