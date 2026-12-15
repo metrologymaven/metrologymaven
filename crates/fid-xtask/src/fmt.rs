@@ -368,9 +368,12 @@ pub fn unformatted(workspace: &Path, max_batch_bytes: usize) -> Result<Vec<PathB
         let out = cmd.args(["--check", "-l"]).output().map_err(|e| format!("cannot run: {e}"))?;
         let before = files.len();
         files.extend(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from));
-        if !out.status.success() && files.len() == before {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed without a reason").to_string());
+        // It also fails when it only names files. An error of its own must not get lost among them.
+        let err = String::from_utf8_lossy(&out.stderr);
+        let error = err.lines().find(|l| l.starts_with("error"));
+        if !out.status.success() && (files.len() == before || error.is_some()) {
+            let why = error.or_else(|| err.lines().find(|l| !l.trim().is_empty()));
+            return Err(why.unwrap_or("failed without a reason").to_string());
         }
     }
     files.sort();

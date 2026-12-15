@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["lint-a"]
+
+[workspace.lints.clippy]
+panic = "allow"
+needless_return = "allow"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

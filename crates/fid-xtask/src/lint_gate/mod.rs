@@ -1,21 +1,25 @@
 //! Format and never-crash lint gate (`cargo xtask lint-gate`, spec node `ECO.CI.LINT`,
 //! CONSTITUTION §8).
 //!
-//! Four checks over the members of a Cargo workspace:
+//! Five checks over the members of a Cargo workspace:
 //!
 //! - the formatter in check mode (`LINT-FMT`);
 //! - clippy with the denied lints over library and program targets (`LINT-DENIED`);
 //! - a token scan of the shipped code ([`scan`]): the macros `panic!`, `todo!`, `unimplemented!`,
-//!   `unreachable!` and the word `unsafe` (`LINT-DENIED`), and attributes that lower a denied lint
-//!   (`LINT-LOCAL-ALLOW`);
+//!   `unreachable!`, also imported under another name, and what `unsafe_code` is about
+//!   (`LINT-DENIED`), attributes that lower a denied lint (`LINT-LOCAL-ALLOW`), and code that the
+//!   scan cannot follow to its file (`LINT-UNSCANNED`);
+//! - the `[lints]` tables of the manifests, for a denied lint at `allow` (`LINT-LOCAL-ALLOW`);
 //! - the exception list `lint-exceptions.toml` (`LINT-EXCEPTION-SCHEMA`, `LINT-KERNEL-EXCEPTION`).
 //!
-//! A finding of a crate and lint on the list is printed as a notice and does not fail the gate.
+//! A finding of a crate and lint on the list is printed as a notice and does not fail the gate. An
+//! entry that excuses nothing is a notice too.
 //! A formatter or clippy that is missing or fails is a finding too (`LINT-TOOL`).
 //!
 //! Shipped code is every `.rs` file of a member outside `tests/`, `benches/` and `examples/`,
 //! without the items under `#[cfg(test)]` or `#[test]` and the files of `#[cfg(test)] mod name;`.
-//! A test module behind `#[path]` is checked like shipped code.
+//! A file that a library has for its tests and a program of the same package ships is shipped code.
+//! So is a test module behind `#[path]`, and a function under a test attribute other than `#[test]`.
 //!
 //! `--scan-only` leaves the formatter and clippy out, for a place where both ran already, and
 //! says so in its output.
@@ -55,6 +59,27 @@ fn lint_of(name: &str) -> Option<&'static str> {
     DENIED.iter().find(|l| **l == name).copied()
 }
 
+/// The entries of [`DENIED`] that lowering `name` lowers: itself, a group that holds some, or the
+/// former name of one, which clippy still takes.
+fn lints_of(name: &str) -> &'static [&'static str] {
+    const ALL: &[&str] = &DENIED;
+    const CLIPPY: &[&str] = &[
+        "clippy::expect_used",
+        "clippy::panic",
+        "clippy::todo",
+        "clippy::unimplemented",
+        "clippy::unreachable",
+        "clippy::unwrap_used",
+    ];
+    match name {
+        "warnings" => ALL,
+        "clippy::restriction" => CLIPPY,
+        "clippy::option_expect_used" | "clippy::result_expect_used" => &["clippy::expect_used"],
+        "clippy::option_unwrap_used" | "clippy::result_unwrap_used" => &["clippy::unwrap_used"],
+        _ => ALL.iter().position(|l| *l == name).and_then(|i| ALL.get(i..=i)).unwrap_or_default(),
+    }
+}
+
 /// Kind of a finding, in the order of its printed name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Code {
@@ -64,6 +89,7 @@ pub enum Code {
     KernelException,
     LocalAllow,
     Tool,
+    Unscanned,
 }
 
 impl Code {
@@ -75,6 +101,7 @@ impl Code {
             Code::KernelException => "LINT-KERNEL-EXCEPTION",
             Code::LocalAllow => "LINT-LOCAL-ALLOW",
             Code::Tool => "LINT-TOOL",
+            Code::Unscanned => "LINT-UNSCANNED",
         }
     }
 }
@@ -228,6 +255,8 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// Findings that an exception allows, with its reason.
     pub notices: Vec<(Finding, String)>,
+    /// Exceptions that excused nothing, as crate and lint. With `scan_only`, not those for clippy.
+    pub unused: Vec<(String, String)>,
     pub crates: usize,
     pub files: usize,
 }
@@ -246,6 +275,7 @@ pub fn run(opts: &Options) -> Result<Report, String> {
 
     let dirs: Vec<(PathBuf, &str)> = packages.iter().map(|p| (relative(&root, &p.pkg_dir), p.name.as_str())).collect();
     let (mut scanned, files) = scan_packages(&root, &packages)?;
+    scanned.extend(check_manifests(&root, &packages)?);
     if !opts.scan_only {
         found.extend(check_format(&root));
         for f in run_clippy(&root, opts.target_dir.as_deref()) {
@@ -265,6 +295,14 @@ pub fn run(opts: &Options) -> Result<Report, String> {
             None => found.push(f),
         }
     }
+    let only_clippy = ["clippy::expect_used", "clippy::unwrap_used"];
+    for e in &exceptions {
+        let used = report.notices.iter().any(|(f, _)| f.lint == e.lint && crate_of(&dirs, &f.file) == Some(&e.krate));
+        if !used && !(opts.scan_only && only_clippy.contains(&e.lint.as_str())) {
+            report.unused.push((e.krate.clone(), e.lint.clone()));
+        }
+    }
+    report.unused.sort();
     found.sort();
     found.dedup();
     report.notices.sort();
@@ -300,7 +338,7 @@ fn relative_real(root: &Path, path: &Path) -> PathBuf {
 }
 
 /// The member whose directory holds `file`: the deepest, for a member inside another one.
-fn crate_of<'a>(dirs: &[(PathBuf, &'a str)], file: &Path) -> Option<&'a str> {
+pub fn crate_of<'a>(dirs: &[(PathBuf, &'a str)], file: &Path) -> Option<&'a str> {
     dirs.iter().filter(|(d, _)| file.starts_with(d)).max_by_key(|(d, _)| d.components().count()).map(|(_, n)| *n)
 }
 
@@ -329,6 +367,9 @@ fn scan_some<'a>(
     for p in packages {
         let mut of_crate = Vec::new();
         let mut test_modules = Vec::new();
+        let mut shipped = BTreeSet::new();
+        let mut read = BTreeSet::new();
+        let mut linked = Vec::new();
         for path in &p.files {
             let first = path.strip_prefix(&p.pkg_dir).ok().and_then(|r| r.components().next());
             if matches!(first, Some(Component::Normal(d)) if d == "tests" || d == "benches" || d == "examples") {
@@ -340,11 +381,51 @@ fn scan_some<'a>(
             files += 1;
             of_crate.extend(s.findings);
             test_modules.extend(s.test_modules);
+            shipped.extend(s.shipped_modules);
+            linked.extend(s.linked.into_iter().map(|(to, line)| (file.clone(), line, without_dots(&to))));
+            read.insert(file);
         }
+        for (file, line, to) in linked {
+            if read.contains(&to) {
+                shipped.insert(to.with_extension(""));
+            } else {
+                let text = scan::UNFOLLOWED.to_string();
+                of_crate.push(Finding { line, ..Finding::of_file(&file, Code::Unscanned, text) });
+            }
+        }
+        test_modules.retain(|m| !shipped.contains(m));
         of_crate.retain(|f| !test_modules.iter().any(|m| f.file.with_extension("") == *m || f.file.starts_with(m)));
         findings.extend(of_crate);
     }
     Ok((findings, files))
+}
+
+/// The denied lints that a manifest sets to `allow`: the members', and the workspace's own.
+fn check_manifests(root: &Path, packages: &[PackageFmtInfo]) -> Result<Vec<Finding>, String> {
+    let mut manifests: BTreeSet<PathBuf> = packages.iter().map(|p| p.pkg_dir.join("Cargo.toml")).collect();
+    manifests.insert(root.join("Cargo.toml"));
+    let mut out = Vec::new();
+    for path in manifests {
+        let file = relative(root, &path);
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", slashes(&file)))?;
+        let table: toml::Table = text.parse().map_err(|e| format!("{}: {e}", slashes(&file)))?;
+        let of_workspace = table.get("workspace").and_then(|w| w.get("lints"));
+        for lints in [table.get("lints"), of_workspace].into_iter().flatten() {
+            for (tool, prefix) in [("rust", ""), ("clippy", "clippy::")] {
+                for (name, level) in lints.get(tool).and_then(toml::Value::as_table).into_iter().flatten() {
+                    if level.get("level").unwrap_or(level).as_str() != Some("allow") {
+                        continue;
+                    }
+                    let full = format!("{prefix}{}", name.replace('-', "_"));
+                    for lint in lints_of(&full) {
+                        let text = format!("`{full} = \"allow\"` in a manifest");
+                        out.push(Finding { lint: lint.to_string(), ..Finding::of_file(&file, Code::LocalAllow, text) });
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn check_format(root: &Path) -> Vec<Finding> {
@@ -432,6 +513,9 @@ fn clippy_findings(root: &Path, output: &str) -> Result<Vec<Finding>, String> {
 pub fn render(r: &Report, scan_only: bool) -> String {
     let mut lines: Vec<String> = r.findings.iter().map(Finding::to_string).collect();
     lines.extend(r.notices.iter().map(|(f, why)| format!("notice: {f} (allowed: {why})")));
+    for (krate, lint) in &r.unused {
+        lines.push(format!("notice: {EXCEPTIONS_FILE}: the exception for {krate} and {lint} excuses nothing"));
+    }
     if scan_only {
         lines.push("notice: --scan-only: the formatter and clippy did not run".into());
     }

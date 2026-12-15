@@ -6,7 +6,7 @@
 
 use fid_xtask::fmt::{unformatted, DEFAULT_MAX_BATCH_BYTES};
 use fid_xtask::lint_gate::scan::scan;
-use fid_xtask::lint_gate::{read_exceptions, render, run, Code, Options, Report, DENIED};
+use fid_xtask::lint_gate::{crate_of, read_exceptions, render, run, Code, Options, Report, DENIED};
 use fid_xtask::parse_layer_map;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -106,6 +106,56 @@ fn an_exception_is_no_wider_than_it_says() {
     assert_eq!(gate("excepted-other", true).notices.len(), 1);
 }
 
+/// An exception helps against what clippy finds too, and one that helps against nothing is said.
+#[test]
+fn an_exception_for_clippy_and_an_unused_one() {
+    assert_eq!(found("excepted-unwrap"), Vec::<String>::new());
+    let unused = vec![("lint-a".to_string(), "clippy::unwrap_used".to_string())];
+    let r = gate("excepted-unwrap", false);
+    let expected = if has("clippy") { (1, vec![]) } else { (0, unused) };
+    assert_eq!((r.notices.len(), r.unused), expected);
+    // The scan cannot tell, so it does not say so.
+    assert_eq!(gate("excepted-unwrap", true).unused, []);
+    let r = Report { unused: vec![("a".into(), "unsafe_code".into())], ..Report::default() };
+    let line = "notice: lint-exceptions.toml: the exception for a and unsafe_code excuses nothing\n";
+    assert!(render(&r, false).starts_with(line), "{}", render(&r, false));
+}
+
+/// A file that the library has for its tests and the program ships is shipped.
+#[test]
+fn a_file_that_one_target_ships_is_checked() {
+    let found: Vec<String> = gate("shared-file", true).findings.iter().map(|f| f.to_string()).collect();
+    assert_eq!(
+        found,
+        [
+            "lint-a/src/linked.rs:2: LINT-DENIED clippy::todo: `todo!` in shipped code",
+            "lint-a/src/main.rs:7: LINT-UNSCANNED: a module behind `#[path]`: the scan does not follow it",
+            "lint-a/src/util.rs:2: LINT-DENIED clippy::panic: `panic!` in shipped code"
+        ]
+    );
+}
+
+#[test]
+fn a_manifest_may_not_allow_a_denied_lint() {
+    let found: Vec<String> = gate("manifest-allow", true).findings.iter().map(|f| f.to_string()).collect();
+    assert_eq!(
+        found,
+        [
+            "Cargo.toml: LINT-LOCAL-ALLOW clippy::panic: `clippy::panic = \"allow\"` in a manifest",
+            "lint-a/Cargo.toml: LINT-LOCAL-ALLOW clippy::unwrap_used: \
+             `clippy::result_unwrap_used = \"allow\"` in a manifest"
+        ]
+    );
+}
+
+#[test]
+fn a_file_belongs_to_the_innermost_member() {
+    let dirs = [(PathBuf::from("a"), "a"), (PathBuf::from("a/fuzz"), "fuzz"), (PathBuf::from("ab"), "ab")];
+    let of = |file: &str| crate_of(&dirs, Path::new(file));
+    assert_eq!((of("a/src/lib.rs"), of("a/fuzz/src/lib.rs")), (Some("a"), Some("fuzz")));
+    assert_eq!((of("ab/x.rs"), of("Cargo.toml")), (Some("ab"), None));
+}
+
 #[test]
 fn an_unformatted_file_is_named() {
     // AC-7
@@ -129,6 +179,11 @@ fn the_formatter_refuses_a_broken_file() {
     if has("fmt") {
         assert_eq!(check("fn f() {}\n"), Ok(Vec::new()));
         assert!(check("fn f( {\n").is_err());
+        // The fault is named also when another file is only not formatted.
+        std::fs::write(dir.join("src/main.rs"), "fn  main() {}\n").unwrap();
+        let e = check("fn f( {\n");
+        std::fs::remove_file(dir.join("src/main.rs")).unwrap();
+        assert!(e.as_ref().is_err_and(|e| e.starts_with("error")), "{e:?}");
     }
 }
 
@@ -191,6 +246,34 @@ fn the_scan_finds_every_form() {
         ("fn f() { let x = { #[allow(clippy::panic)] 1 }; }", &["1 *clippy::panic"]),
         ("macro_rules! m { ($a:ident) => { #[$a(clippy::panic)] fn f() {} } }", &["1 *clippy::panic"]),
         ("m!(allow, clippy::panic);", &["1 *clippy::panic"]),
+        ("m!(allow, unsafe_code);", &["1 *unsafe_code"]),
+        // The former names, which clippy still takes.
+        ("#[allow(clippy::result_unwrap_used)]\nfn f() {}", &["1 *clippy::unwrap_used"]),
+        ("#[allow(clippy::option_expect_used)]\nfn f() {}", &["1 *clippy::expect_used"]),
+        // Each attribute of a `cfg_attr` for itself, and only its condition decides.
+        ("#[cfg_attr(windows, test, allow(clippy::panic))]\nfn f() {}", &["1 *clippy::panic"]),
+        ("#[cfg_attr(windows, deny(clippy::todo), allow(clippy::panic))]\nfn f() {}", &["1 *clippy::panic"]),
+        ("#[cfg_attr(windows, cfg_attr(unix, allow(clippy::panic)))]\nfn f() {}", &["1 *clippy::panic"]),
+        // The attribute of the file stays when the next one is of a test.
+        ("#![allow(clippy::panic)]\n#[cfg(test)]\nmod t {}", &["1 *clippy::panic"]),
+        // Another name for a macro.
+        ("use core::panic as boom;", &["1 clippy::panic"]),
+        ("pub use std::{fmt, todo as later};", &["1 clippy::todo"]),
+        // What `unsafe_code` is about besides the word.
+        ("#[no_mangle]\npub fn f() {}", &["1 unsafe_code"]),
+        ("#[unsafe(no_mangle)]\npub fn f() {}", &["1 unsafe_code"]),
+        ("#[cfg_attr(windows, export_name = \"x\")]\npub fn f() {}", &["1 unsafe_code"]),
+        ("#[link_section = \".x\"]\nstatic A: u8 = 1;", &["1 unsafe_code"]),
+        ("core::arch::global_asm!(\"nop\");", &["1 unsafe_code"]),
+        // Code in a file that the scan does not know.
+        ("include!(\"x.in\");", &["1 LINT-UNSCANNED"]),
+        ("#[path = r\"x.rs\"]\npub(crate) mod a;", &["2 LINT-UNSCANNED"]),
+        ("#[path = \"b\\\\x.rs\"]\nmod a;", &["2 LINT-UNSCANNED"]),
+        ("mod b { #[path = \"x.rs\"] mod a; }", &["1 LINT-UNSCANNED"]),
+        ("#[path = \"x\"]\nmod a { mod b; }", &["2 LINT-UNSCANNED"]),
+        // An inner attribute in a macro call may belong to one item of several.
+        ("keep! { #![cfg(test)] fn f() { panic!() } }", &["1 clippy::panic"]),
+        ("fn a() {}\nkeep! { #![cfg(test)] } fn f() { panic!() }", &["2 clippy::panic"]),
         ("fn f() { \"open }", &["1 LINT-TOOL"]),
         // Only `test` itself is a test.
         ("#[cfg(any(test, feature = \"x\"))]\nfn f() { panic!() }", &["2 clippy::panic"]),
@@ -221,6 +304,9 @@ fn the_scan_finds_every_form() {
     let group = lints("#![allow(clippy::restriction)]");
     let all: Vec<String> = DENIED.iter().filter(|l| l.contains("::")).map(|l| format!("1 *{l}")).collect();
     assert_eq!(group, all);
+    for text in ["#![allow(warnings)]", "m!(allow, warnings);"] {
+        assert_eq!(lints(text), DENIED.map(|l| format!("1 *{l}")), "{text}");
+    }
 }
 
 #[test]
@@ -230,6 +316,12 @@ fn the_scan_leaves_test_code_and_other_words_alone() {
         "#![forbid(unsafe_code)]\n#![deny(clippy::panic)]",
         "fn panic() {}\nfn f() { panic(); a.unreachable(); std::panic::catch_unwind(panic) }",
         "fn f() { if todo != 1 {} }",
+        "fn r#unsafe() { let warnings = allow(todo as u8); }",
+        "use std::panic;\nuse std::panic::catch_unwind as c;\nfn f() { let x = todo as u8; }",
+        "fn f() -> impl Sized + use<'_> { todo as u8 }",
+        "#![deny(warnings)]\n#[cfg_attr(windows, deny(clippy::panic), allow(dead_code))]\nfn f() {}",
+        "fn f() { m!(warnings); n!(allow, dead_code); }",
+        "//! Tests.\n#![cfg(test)]\nfn f() { panic!() }",
         "#[allow(dead_code)]\nfn f() {}",
         "#[should_panic]\nfn f() {}",
         "#[expect(dead_code, reason = \"clippy::panic\")]\nfn f() {}",
@@ -258,8 +350,18 @@ fn files_of_test_modules_are_found() {
     assert_eq!(of("a/src/b/mod.rs", decl), p("a/src/b/tests"));
     assert_eq!(of("a/src/b.rs", decl), p("a/src/b/tests"));
     assert_eq!(of("a/src/b.rs", "mod c { #[cfg(test)] pub(crate) mod tests; }"), p("a/src/b/c/tests"));
+    assert_eq!(of("a/build.rs", decl), p("a/tests"));
+    assert_eq!(scan(Path::new("a/src/lib.rs"), decl).shipped_modules, p("a/src/shipped"));
+    let linked = scan(Path::new("a/src/b/c.rs"), "#[path = \"../x.rs\"]\n#[allow(dead_code)]\npub(crate) mod d;");
+    assert_eq!((linked.linked, linked.findings.len()), (vec![(PathBuf::from("a/src/b/../x.rs"), 3)], 0));
     assert_eq!(of("a/src/lib.rs", "fn f() { #[cfg(test)] mod tests; }"), Vec::<PathBuf>::new());
+    assert_eq!(of("a/src/lib.rs", "#[path = \"x.rs\"]\n#[cfg(test)]\nmod tests;"), Vec::<PathBuf>::new());
     assert_eq!(of("a/src/lib.rs", "#[cfg(test)]\n#[path = \"x.rs\"]\nmod tests;"), Vec::<PathBuf>::new());
+    // The path of a test module is not that of the next module.
+    for next in ["mod a;", "#[allow(dead_code)]\nmod a;", "pub mod a;"] {
+        let both = scan(Path::new("a/src/lib.rs"), &format!("#[path = \"x.rs\"]\n#[cfg(test)]\nmod tests;\n{next}"));
+        assert_eq!((both.shipped_modules, both.linked), (p("a/src/a"), vec![]), "{next}");
+    }
 }
 
 #[test]

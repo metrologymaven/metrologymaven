@@ -1,0 +1,5 @@
+[[exception]]
+crate = "lint-a"
+lint = "clippy::unwrap_used"
+reason = "fixture: a list that is never empty"
+owner = "maintainers"
