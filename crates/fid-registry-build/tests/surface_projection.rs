@@ -40,12 +40,13 @@ fn workspace_manifest_projects() {
     assert!(p.commands.len() >= 30, "expected the workspace's commands, found {}", p.commands.len());
     assert!(p.commands.iter().any(|c| c.mcp_projection != McpProjection::None), "no command reaches MCP");
     let find = |id: &str| p.commands.iter().find(|c| c.command_id.as_str() == id).unwrap();
-    for verb in ["export_csv", "export_spreadsheet"] {
+    for (verb, class) in [("export_csv", "W1"), ("export_spreadsheet", "W1"), ("set_chart_block", "W2")] {
         let cmd = find(&format!("report.{verb}@1"));
         assert_eq!(cmd.cli_path.join(" "), format!("fid report {}", verb.replace('_', "-")));
         assert_eq!(cmd.mcp_name, format!("report_{verb}"));
         assert_eq!(cmd.mcp_projection, McpProjection::Named);
-        assert_eq!(cmd.side_effect.as_str(), "W1");
+        assert_eq!(cmd.side_effect.as_str(), class);
+        assert_eq!(cmd.determinism.as_str(), "D0");
     }
     assert_eq!(find("request.reject_request@1").mcp_projection, McpProjection::None);
     assert_eq!(find("request.file_request@1").mcp_projection, McpProjection::None);

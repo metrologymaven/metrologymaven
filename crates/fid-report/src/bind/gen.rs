@@ -21,7 +21,11 @@ use super::expand::{
 };
 use super::journal::{AtHead, HeadLookup, JournalReads, Lookup, LookupFault, Outcome as RecordOutcome};
 use super::model::{Binding, JournalHead, QuantityUnit, Ref, ValueBinding};
-use super::resolve::{resolve_block, BlockResolver, FieldSource, ResolveContext, Resolved, ResolverRegistry};
+use super::resolve::{
+    resolve_block, resolve_block_with_fmt, BlockResolver, FieldSource, ResolveContext, Resolved, ResolvedBlock,
+    ResolverRegistry,
+};
+use crate::blocks::chart::CHART_KIND_ID;
 use crate::blocks::table::{resolve_table_cells, CellText, TablePayload, TableRowInput};
 use crate::blocks::text::{
     resolve_chrome_runs, resolve_text_runs, ImagePayload, ResolvedRun, RunBlockKind, RunBlockPayload,
@@ -1635,11 +1639,26 @@ fn resolve_authored_block(
             }
         }
         _ => {
-            let rb = resolve_block(block, resolve_ctx, kinds, resolvers, journal)?;
-            reject_embedded_bytes(rb.layout())?;
-            Ok(rb.layout().clone())
+            let rb = resolve_block_with_fmt(block, resolve_ctx, kinds, resolvers, journal, Some(fmt_ctx))?;
+            generated_payload(&rb, block.id().uuid(), formatters, warnings)
         }
     }
+}
+
+/// Authored and expanded charts use the same series contract and FMT evidence.
+fn generated_payload(
+    rb: &ResolvedBlock,
+    block_id: Uuid,
+    formatters: &mut BTreeSet<FormatterVersion>,
+    warnings: &mut Vec<GenWarning>,
+) -> Result<CValue, GenError> {
+    reject_embedded_bytes(rb.layout())?;
+    let Some(chart) = rb.chart() else { return Ok(rb.layout().clone()) };
+    let opts = rb.view().chart_payload().ok_or(GenError::StoreInvalid("missing chart options"))?;
+    let labels = chart.bindings.to_value_with(opts.legend, |v| value_text_to_value(v, block_id, formatters, warnings));
+    let series = chart.series_value()?;
+    reject_embedded_bytes(&series)?;
+    Ok(obj([("layout", rb.layout().clone()), ("series", series), ("labels", labels)]))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1665,6 +1684,11 @@ fn generate_from_template(
     let mut tmpl_blocks: BTreeMap<BlockId, (&BlockKindId, u32, &CValue)> = BTreeMap::new();
     for p in &template.pages {
         for b in &p.blocks {
+            if b.kind.as_str() == CHART_KIND_ID {
+                let payload = CanonicalJson::new(b.payload.value())
+                    .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
+                crate::doc::model::check_block(kinds, &b.kind, b.kind_version, &payload)?;
+            }
             tmpl_blocks.insert(b.id, (&b.kind, b.kind_version, b.payload.value()));
         }
     }
@@ -1694,6 +1718,11 @@ fn generate_from_template(
                 .get(&eb.source_block)
                 .copied()
                 .ok_or(GenError::StoreInvalid("expanded source block missing"))?;
+            // Table and column expansion would otherwise silently replace a chart
+            // with a synthetic table payload, skipping the series provider.
+            if kind.as_str() == CHART_KIND_ID && !matches!(eb.role, Role::Copy) {
+                return Err(GenError::BadParams("chart_slot_requires_copy"));
+            }
             match eb.role {
                 Role::Copy => {
                     let payload = match kind.as_str() {
@@ -1718,12 +1747,21 @@ fn generate_from_template(
                             warnings,
                         )?,
                         _ => {
-                            if resolvers.get(kind).is_ok() && kinds.get(kind).is_some() {
+                            if kind.as_str() == CHART_KIND_ID
+                                || (resolvers.get(kind).is_ok() && kinds.get(kind).is_some())
+                            {
                                 let cj = CanonicalJson::new(src_payload)
                                     .ok_or(GenError::StoreInvalid("template block payload canonical"))?;
                                 let tmp_block = Block::new(eb.source_block, kind.clone(), kind_version, cj);
-                                let rb = resolve_block(&tmp_block, resolve_ctx, kinds, resolvers, journal)?;
-                                rb.layout().clone()
+                                let rb = resolve_block_with_fmt(
+                                    &tmp_block,
+                                    resolve_ctx,
+                                    kinds,
+                                    resolvers,
+                                    journal,
+                                    Some(fmt_ctx),
+                                )?;
+                                generated_payload(&rb, eb.id, formatters, warnings)?
                             } else {
                                 src_payload.clone()
                             }

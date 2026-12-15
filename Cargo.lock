@@ -2936,6 +2936,7 @@ version = "0.0.1"
 dependencies = [
  "fid-bus",
  "fid-canon",
+ "fid-chart-series",
  "fid-gdt",
  "fid-io-draw",
  "fid-io-reg",
