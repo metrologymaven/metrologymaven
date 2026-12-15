@@ -1,14 +1,103 @@
-//! Deviation method and per-point result types (spec node `SCAN.CMP.DEV.PRIM`, API part
-//! only). The primitive itself (`deviation`, `deviation_batch`) is not built yet; the
-//! builder of [`crate::field`] consumes [`DevResult`].
+//! The signed deviation of one actual point from a nominal surface, and its batch form (spec
+//! node `SCAN.CMP.DEV.PRIM`). This is the only definition of a deviation in the program and
+//! the only path that fills a [`DeviationField`].
+//!
+//! # The nominal
+//!
+//! A [`NominalRef`] is a mesh ([`SignTarget`]: GEO.DIST.MESH closest point with the
+//! GEO.DIST.SIGN pseudo-normals) or a set of faces of a CAD body ([`FaceSetTarget`],
+//! GEO.DIST.FACE.BODY; for a whole body or one face pass the target's `set()`).
+//!
+//! # The value
+//!
+//! Let `a` be the actual point, `f` its closest point on the nominal and `n_f` the outward
+//! unit normal there: the surface normal inside a triangle or face, the GEO.DIST.SIGN
+//! pseudo-normal (the sum of the incident faces' unit normals, weighted with their angles) on
+//! an edge or a vertex.
+//!
+//! - [`Method::Shortest`]: the distance `|a - f|`, positive on the material-outside side as
+//!   GEO.DIST.SIGN decides it.
+//! - [`Method::Normal`]: `(a - f) . n_f`. Inside a triangle or face this is the same number up
+//!   to rounding. At a convex edge it is smaller than the distance.
+//!
+//! # No value
+//!
+//! In this order, the first that applies:
+//!
+//! 1. [`NoMatchReason::BeyondDistance`]: nothing of the nominal lies within `max_distance`.
+//! 2. [`NoMatchReason::NoSide`]: the nominal has no outward side at `f` for another reason than
+//!    an open boundary (a non-manifold or misoriented mesh, a degenerate triangle, a cone
+//!    apex). A point there gets no value; a guessed sign would be a wrong value of record.
+//! 3. [`NoMatchReason::OffEdge`], method `normal` only: `f` lies on an **open boundary** of the
+//!    nominal. That is an edge with one face, a vertex touching such an edge, or, for a set of
+//!    some faces of a body, an edge or vertex that also touches a face outside the set.
+//! 4. [`NoMatchReason::Angle`]: the actual point has a normal and it makes an angle greater
+//!    than `max_angle` with `n_f`. Where `n_f` is not defined (an open boundary, method
+//!    `shortest`) the normal of the hit triangle or face is used.
+//! 5. [`NoMatchReason::NoSide`], method `shortest` only: rounding could change the sign and the
+//!    distance is more than [`UNSURE_MAX_M`]. Below that the sign of `(a - f) . n_f` is used,
+//!    which is wrong by at most twice that distance.
+//!
+//! **Method `shortest` on an open boundary** returns the distance without a sign, so never a
+//! negative value: a border has no inside. That holds for a set of some of a body's faces too.
+//! At its border the body's own sign rule cannot be used, because it is only proved for the
+//! closest point of the whole body: a point outside the body could get a negative value.
+//!
+//! **On the border or not** is GEO.DIST's answer. A point exactly above a border (the foot is
+//! both the end of the face and the foot of the perpendicular) counts as on the border for a
+//! mesh and as inside the face for CAD (GEO.DIST.FACE.ONE: within 1e-15 m, interior before
+//! edge).
+//!
+//! # Angle
+//!
+//! `acos` of the clamped dot product of the two unit normals. Near 0 and near pi it resolves
+//! about 2e-8 rad, so a smaller cutoff than that cannot be relied on.
+//!
+//! # Batch (REQ-SCAN.CMP.DEV.PRIM-005)
+//!
+//! Each point's result depends on that point, the nominal and the parameters only. The block
+//! loop is GEO.DIST.BATCH's [`map_indexed`], so thread count, block size and schedule cannot
+//! change a byte, and the error returned is that of the lowest failing index. The actual
+//! normals are the point set's own; its type has checked that they are unit vectors.
+//!
+//! The method, the distance and the angle are read from the [`FieldProvenance`], and its
+//! algorithm ID ([`Method::algorithm`]) and nominal kind are checked, so a field cannot record
+//! anything else than it was computed with.
+//!
+//! # Determinism (D0, KNP-1)
+//!
+//! Binary64 `+ - * /` one operation at a time, no FMA, `fid_num::f` for `sqrt`, `acos` and the
+//! clamp, no hash containers. Nothing panics.
 
+use core::f64::consts::PI;
 use core::fmt;
+use core::sync::atomic::AtomicBool;
+
+use fid_geo_dist::batch::{map_indexed, BatchConfig, MapError};
+use fid_geo_dist::mesh::COORD_LIMIT;
+use fid_geo_dist::{
+    cad_sign, FaceFeature, FaceHit, FaceSetTarget, Feature, MeshHit, MeshProjection, MeshQuery, ProjectionOptions,
+    ProjectionTarget, SignStatus, SignTarget, SignUndefined, Undefined, FOOT_ERROR_M,
+};
+use fid_geo_frame::require_same_frame_ref;
+use fid_geo_types::points::is_unit_normal;
+use fid_geo_types::{ElementKind, FrameRef, PointSet};
+
+use crate::error::{DevError, PointError};
+use crate::field::{DeviationField, FieldBuilder, FieldProvenance};
+
+type V3 = [f64; 3];
+
+/// The largest distance in metres at which a point keeps its value although rounding could
+/// change the sign (method `shortest`). Ten times the accuracy of a CAD foot
+/// ([`FOOT_ERROR_M`]), so that points on a CAD face keep their value.
+pub const UNSURE_MAX_M: f64 = 1e-8;
 
 /// How a deviation is measured (REQ-SCAN.CMP.DEV-001). Its wire name is recorded in the
 /// field provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Method {
-    /// `(a - f) . n_f` at the closest-point foot `f` (SCAN.CMP.DEV.PRIM).
+    /// `(a - f) . n_f` at the closest-point foot `f`.
     Normal,
     /// Signed Euclidean distance to the closest point.
     Shortest,
@@ -23,6 +112,15 @@ impl Method {
         match self {
             Method::Normal => "normal",
             Method::Shortest => "shortest",
+        }
+    }
+
+    /// The algorithm ID a field computed with this method records. Its version goes up with
+    /// every change that can change a value.
+    pub fn algorithm(self) -> &'static str {
+        match self {
+            Method::Normal => "scan.cmp_dev.normal@1.0.0",
+            Method::Shortest => "scan.cmp_dev.shortest@1.0.0",
         }
     }
 }
@@ -43,6 +141,8 @@ pub enum NoMatchReason {
     Angle,
     /// Method `normal` and the foot point lies on an open boundary of the nominal.
     OffEdge,
+    /// The nominal has no certain outward side at the foot point.
+    NoSide,
 }
 
 /// The result of the deviation primitive for one actual point: a signed deviation in
@@ -54,6 +154,441 @@ pub enum DevResult {
     /// No value (REQ-SCAN.CMP.DEV-002).
     NoMatch(NoMatchReason),
     /// Not compared, for example a vertex used only by synthesized triangles
-    /// (REQ-SCAN.CMP.DEV-004).
+    /// (REQ-SCAN.CMP.DEV-004). The primitive never returns it; a caller sets it.
     Excluded,
+}
+
+/// The parameters of a deviation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DevParams {
+    /// Measurement method.
+    pub method: Method,
+    /// Maximum search distance in metres, finite and above zero.
+    pub max_distance: f64,
+    /// Largest angle in radians between the actual and the nominal normal, in `[0, PI]`.
+    pub max_angle: f64,
+}
+
+impl DevParams {
+    /// The parameters a field with this provenance is computed with.
+    pub fn of(p: &FieldProvenance) -> DevParams {
+        DevParams { method: p.method, max_distance: p.max_distance_m, max_angle: p.max_angle_rad }
+    }
+
+    fn check(&self) -> Result<(), DevError> {
+        if !(self.max_distance.is_finite() && self.max_distance > 0.0) {
+            return Err(DevError::InvalidParameter { name: "max_distance" });
+        }
+        if !(0.0..=PI).contains(&self.max_angle) {
+            return Err(DevError::InvalidParameter { name: "max_angle" });
+        }
+        Ok(())
+    }
+}
+
+/// The nominal surface. More kinds follow (an oriented cloud with SCAN.CMP.ACT, a planar curve
+/// with SCAN.SECT.WHISK).
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum NominalRef<'r, 'n> {
+    /// Faces of a CAD body.
+    Cad(&'r FaceSetTarget<'n>),
+    /// A triangle mesh with its pseudo-normals.
+    Mesh(&'r SignTarget<'n>),
+}
+
+impl NominalRef<'_, '_> {
+    /// The frame of the nominal's coordinates.
+    pub fn frame(&self) -> FrameRef {
+        match self {
+            NominalRef::Cad(c) => ProjectionTarget::frame(*c),
+            NominalRef::Mesh(m) => ProjectionTarget::frame(*m),
+        }
+    }
+
+    /// The element kind a field's provenance records for this nominal.
+    pub fn kind(&self) -> ElementKind {
+        match self {
+            NominalRef::Cad(_) => ElementKind::CadBodyRef,
+            NominalRef::Mesh(_) => ElementKind::Mesh,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ vectors
+
+fn sub(a: &V3, b: &V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: &V3, b: &V3) -> f64 {
+    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
+}
+
+fn cross(a: &V3, b: &V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// `v / |v|`, or `None` for a zero or non-finite vector. Scaled by exact powers of two first,
+/// so that the squares neither overflow nor underflow.
+fn unit(v: &V3) -> Option<V3> {
+    if !v.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let mut m = 0.0;
+    for x in v {
+        if x.abs() > m {
+            m = x.abs();
+        }
+    }
+    if m == 0.0 {
+        return None;
+    }
+    let mut w = *v;
+    // Each loop is bounded by the exponent range.
+    while m >= 2.0 {
+        w = [w[0] * 0.5, w[1] * 0.5, w[2] * 0.5];
+        m *= 0.5;
+    }
+    while m < 1.0 {
+        w = [w[0] * 2.0, w[1] * 2.0, w[2] * 2.0];
+        m *= 2.0;
+    }
+    let len = fid_num::f::sqrt(dot(&w, &w)).ok()?;
+    Some([w[0] / len, w[1] / len, w[2] / len])
+}
+
+// ------------------------------------------------------------------ the foot
+
+/// What the nominal says about the foot point.
+enum Side {
+    /// The outward unit normal.
+    Normal(V3),
+    /// An open boundary; the unit normal of the hit triangle or face.
+    Border(V3),
+    /// No side.
+    None,
+}
+
+/// The closest point and the side there.
+struct Foot {
+    point: V3,
+    distance: f64,
+    side: Side,
+}
+
+fn mesh_side(t: &SignTarget<'_>, hit: &MeshHit) -> Result<Side, PointError> {
+    let (mesh, normals) = (t.target().mesh(), t.normals());
+    let tri = mesh.triangle(hit.tri).ok_or(PointError::Inconsistent)?;
+    let corner = |k: usize| tri.get(k).copied().ok_or(PointError::Inconsistent);
+    let face = || -> Result<Option<V3>, PointError> {
+        if normals.triangle(hit.tri).ok_or(PointError::Inconsistent)?.is_some() {
+            return Ok(None);
+        }
+        let at = |k: usize| corner(k).and_then(|v| mesh.vertex(v).ok_or(PointError::Inconsistent));
+        let (a, b, c) = (at(0)?, at(1)?, at(2)?);
+        Ok(unit(&cross(&sub(&b, &a), &sub(&c, &a))))
+    };
+    let feature = match hit.feature {
+        Feature::Interior => {
+            return Ok(face()?.map_or(Side::None, Side::Normal));
+        }
+        Feature::Edge(e) => {
+            let k = usize::from(e);
+            let (a, b) = (corner(k)?, corner((k + 1) % 3)?);
+            normals.edge(a, b).ok_or(PointError::Inconsistent)?.feature
+        }
+        Feature::Vertex(v) => *normals.vertex(corner(usize::from(v))?).ok_or(PointError::Inconsistent)?,
+    };
+    Ok(match feature.status {
+        None => unit(&feature.normal).map_or(Side::None, Side::Normal),
+        Some(SignUndefined::Boundary) => face()?.map_or(Side::None, Side::Border),
+        Some(_) => Side::None,
+    })
+}
+
+/// The incident faces' unit normals and angles at a CAD foot.
+type Incidents = Vec<(V3, f64)>;
+
+fn weighted(list: &[(V3, f64)]) -> Option<V3> {
+    let mut s = [0.0; 3];
+    for (n, a) in list {
+        s = [s[0] + a * n[0], s[1] + a * n[1], s[2] + a * n[2]];
+    }
+    unit(&s)
+}
+
+/// Whether the foot's edge or vertex also touches a face of the body that is not in the set.
+fn touches_other_face(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<bool, PointError> {
+    let adj = c.incidence().adjacency();
+    let faces = match &hit.feature {
+        FaceFeature::Interior => return Ok(false),
+        FaceFeature::Edge(e) => adj.faces_of_edge(e),
+        FaceFeature::Vertex(v) => adj.faces_of_vertex(v),
+    }
+    .map_err(|_| PointError::Inconsistent)?;
+    for id in &faces {
+        match c.body().lookup(id) {
+            Some(fid_geo_cad::EntityIx::Face(f)) if c.holds(f) => {}
+            Some(fid_geo_cad::EntityIx::Face(_)) => return Ok(true),
+            _ => return Err(PointError::Inconsistent),
+        }
+    }
+    Ok(false)
+}
+
+fn cad_side(c: &FaceSetTarget<'_>, hit: &FaceHit) -> Result<(Side, Incidents), PointError> {
+    let incid = c.incidence();
+    let list = |h: &FaceHit| -> Result<Result<Incidents, SignUndefined>, PointError> {
+        match incid.incident_at(h) {
+            Ok(v) => Ok(Ok(v.iter().map(|i| (i.normal, i.angle)).collect())),
+            Err(Undefined::Sign { reason, .. }) => Ok(Err(reason)),
+            Err(Undefined::Error(e)) => Err(PointError::Incid(e)),
+        }
+    };
+    match list(hit)? {
+        Ok(v) if !touches_other_face(c, hit)? => Ok((weighted(&v).map_or(Side::None, Side::Normal), v)),
+        Ok(_) | Err(SignUndefined::Boundary) => {
+            // The hit face's own normal at the foot: the same query for an interior foot.
+            let inner = FaceHit { feature: FaceFeature::Interior, ..hit.clone() };
+            let face = list(&inner)?.ok().and_then(|v| weighted(&v));
+            Ok((face.map_or(Side::None, Side::Border), Vec::new()))
+        }
+        Err(_) => Ok((Side::None, Vec::new())),
+    }
+}
+
+// ------------------------------------------------------------------ one point
+
+/// The value of method `shortest` where the nominal has a side at the foot.
+fn signed(d: f64, off: &V3, normal: &V3, status: SignStatus) -> DevResult {
+    match status {
+        SignStatus::Outside | SignStatus::OnSurface => DevResult::Valid(d),
+        SignStatus::Inside => DevResult::Valid(-d),
+        // The foot is within rounding of a border.
+        SignStatus::Undefined(SignUndefined::Boundary) => DevResult::Valid(d),
+        SignStatus::Undecidable if d <= UNSURE_MAX_M => DevResult::Valid(if dot(off, normal) < 0.0 { -d } else { d }),
+        SignStatus::Undecidable | SignStatus::Undefined(_) => DevResult::NoMatch(NoMatchReason::NoSide),
+    }
+}
+
+/// The result at a foot. `sign` gives the GEO.DIST.SIGN status; only method `shortest` asks
+/// for it, and only where the nominal has a side.
+fn at_foot(
+    p: &V3,
+    normal: Option<&V3>,
+    foot: &Foot,
+    params: &DevParams,
+    sign: impl FnOnce() -> Result<SignStatus, PointError>,
+) -> Result<DevResult, PointError> {
+    let (n_f, border) = match &foot.side {
+        Side::Normal(n) => (n, false),
+        Side::Border(n) => (n, true),
+        Side::None => return Ok(DevResult::NoMatch(NoMatchReason::NoSide)),
+    };
+    if border && params.method == Method::Normal {
+        return Ok(DevResult::NoMatch(NoMatchReason::OffEdge));
+    }
+    if let Some(n) = normal {
+        // The type of the point set allows a small error of the length, the angle must not.
+        let n = unit(n).ok_or(PointError::Inconsistent)?;
+        let c = fid_num::f::total_clamp(dot(&n, n_f), -1.0, 1.0).map_err(|_| PointError::Inconsistent)?;
+        if fid_num::f::acos(c).map_err(|_| PointError::Inconsistent)? > params.max_angle {
+            return Ok(DevResult::NoMatch(NoMatchReason::Angle));
+        }
+    }
+    let off = sub(p, &foot.point);
+    Ok(match params.method {
+        Method::Normal => DevResult::Valid(dot(&off, n_f)),
+        Method::Shortest if border => DevResult::Valid(foot.distance),
+        Method::Shortest => signed(foot.distance, &off, n_f, sign()?),
+    })
+}
+
+fn evaluate(
+    p: &V3,
+    normal: Option<&V3>,
+    nominal: &NominalRef<'_, '_>,
+    params: &DevParams,
+) -> Result<DevResult, PointError> {
+    let beyond = DevResult::NoMatch(NoMatchReason::BeyondDistance);
+    let result = match nominal {
+        NominalRef::Mesh(t) => {
+            let query = MeshQuery { max_distance: Some(params.max_distance), subset: None };
+            let hit = match t.target().closest(*p, &query).map_err(PointError::Dist)? {
+                MeshProjection::NoHit => return Ok(beyond),
+                MeshProjection::Hit(h) => h,
+            };
+            let foot = Foot { point: hit.foot, distance: hit.dist, side: mesh_side(t, &hit)? };
+            at_foot(p, normal, &foot, params, || t.signed(*p, &hit).map(|s| s.status).map_err(PointError::Sign))?
+        }
+        NominalRef::Cad(c) => {
+            let opts = ProjectionOptions { max_distance: Some(params.max_distance), ..ProjectionOptions::default() };
+            let Some((_, hit)) = c.closest(*p, &opts).map_err(PointError::Body)? else { return Ok(beyond) };
+            let (side, list) = cad_side(c, &hit)?;
+            let foot = Foot { point: hit.foot, distance: hit.distance, side };
+            at_foot(p, normal, &foot, params, || {
+                cad_sign(*p, hit.foot, FOOT_ERROR_M, &list).map(|s| s.status).map_err(PointError::Sign)
+            })?
+        }
+    };
+    Ok(match result {
+        DevResult::Valid(v) if !v.is_finite() => return Err(PointError::NonFinite),
+        DevResult::Valid(v) if v == 0.0 => DevResult::Valid(0.0),
+        r => r,
+    })
+}
+
+fn in_range(p: &V3) -> bool {
+    p.iter().all(|x| (-COORD_LIMIT..=COORD_LIMIT).contains(x))
+}
+
+/// The signed deviation of one actual point. `point` is in the nominal's frame; `normal`, when
+/// the point has one, is a unit vector (GEO.TYPES.POINTS) pointing out of the material.
+///
+/// # Errors
+///
+/// `scan.cmp.invalid_parameter` for parameters out of their domain, `scan.cmp.non_finite`,
+/// `scan.cmp.query_out_of_range` and `scan.cmp.invalid_normal` for the point, and
+/// `scan.cmp.projection_failed` when the nominal cannot be projected onto.
+pub fn deviation(
+    point: [f64; 3],
+    normal: Option<[f64; 3]>,
+    nominal: NominalRef<'_, '_>,
+    params: &DevParams,
+) -> Result<DevResult, DevError> {
+    params.check()?;
+    if !point.iter().all(|x| x.is_finite()) {
+        return Err(DevError::NonFinite { index: 0 });
+    }
+    if !in_range(&point) {
+        return Err(DevError::QueryOutOfRange { index: 0 });
+    }
+    if normal.is_some_and(|n| !is_unit_normal(n)) {
+        return Err(DevError::InvalidNormal);
+    }
+    evaluate(&point, normal.as_ref(), &nominal, params).map_err(|error| DevError::of_point(0, error))
+}
+
+// ------------------------------------------------------------------ batch
+
+/// The batch form: one result per point of `points`, in index order, in a [`FieldBuilder`].
+pub(crate) fn deviation_batch(
+    points: &PointSet,
+    nominal: NominalRef<'_, '_>,
+    provenance: FieldProvenance,
+    config: &BatchConfig,
+    cancel: &AtomicBool,
+) -> Result<FieldBuilder, DevError> {
+    require_same_frame_ref(points.frame(), nominal.frame()).map_err(DevError::FrameMismatch)?;
+    provenance.validate().map_err(DevError::Field)?;
+    let params = DevParams::of(&provenance);
+    params.check()?;
+    if provenance.nominal_kind != nominal.kind() {
+        return Err(DevError::InvalidParameter { name: "nominal_kind" });
+    }
+    if provenance.algorithm_id.to_string() != params.method.algorithm() {
+        return Err(DevError::InvalidParameter { name: "algorithm_id" });
+    }
+    let n = usize::try_from(points.len()).map_err(|_| DevError::InvalidParameter { name: "points" })?;
+    for i in 0..points.len() {
+        match points.point(i) {
+            Some(p) if in_range(&p) => {}
+            Some(_) => return Err(DevError::QueryOutOfRange { index: i }),
+            None => return Err(DevError::WorkerFailed),
+        }
+    }
+    let each = |i: usize| -> Result<DevResult, PointError> {
+        let p = points.point(i as u64).ok_or(PointError::Inconsistent)?;
+        evaluate(&p, points.attributes().normal_at(i as u64).as_ref(), &nominal, &params)
+    };
+    let results = map_indexed(n, DevResult::Excluded, config, cancel, each).map_err(|e| match e {
+        MapError::InvalidThreads { .. } => DevError::InvalidParameter { name: "threads" },
+        MapError::InvalidBlockSize { .. } => DevError::InvalidParameter { name: "block" },
+        MapError::AllocationFailed { bytes } => DevError::AllocationFailed { needed: bytes },
+        MapError::Cancelled => DevError::Cancelled,
+        MapError::Item { index, error } => DevError::of_point(index, error),
+        MapError::WorkerFailed => DevError::WorkerFailed,
+    })?;
+    let mut builder = FieldBuilder::new(n, provenance).map_err(DevError::Field)?;
+    for (i, r) in results.into_iter().enumerate() {
+        builder.set(i, r).map_err(DevError::Field)?;
+    }
+    Ok(builder)
+}
+
+/// The deviation field of `points` against `nominal`, computed on the CPU with the method,
+/// distance and angle of `provenance`. The points' own normals, when the set has them, are
+/// tested against the angle. An empty point set gives an empty field.
+///
+/// # Errors
+///
+/// Checked in this order: the frames (`geo.frame.mismatch`), the provenance with its
+/// `nominal_kind` and `algorithm_id` (`scan.cmp.invalid_parameter`), every coordinate within `2^250` m
+/// (`scan.cmp.query_out_of_range`), threads and block size (`scan.cmp.invalid_parameter`).
+/// Then `scan.cmp.cancelled`, or `scan.cmp.projection_failed` with the lowest failing index. No
+/// partial field is ever returned.
+pub fn deviation_field(
+    points: &PointSet,
+    nominal: NominalRef<'_, '_>,
+    provenance: FieldProvenance,
+    config: &BatchConfig,
+    cancel: &AtomicBool,
+) -> Result<DeviationField, DevError> {
+    deviation_batch(points, nominal, provenance, config, cancel)?.finish().map_err(DevError::Field)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What method `shortest` makes of every status, for a point on the inner side.
+    #[test]
+    fn signs() {
+        let (n, off) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+        let at = |d, status| signed(d, &off, &n, status);
+        let (far, near) = (2.0 * UNSURE_MAX_M, UNSURE_MAX_M);
+        let no_side = DevResult::NoMatch(NoMatchReason::NoSide);
+        assert_eq!(at(far, SignStatus::Outside), DevResult::Valid(far));
+        assert_eq!(at(far, SignStatus::Inside), DevResult::Valid(-far));
+        assert_eq!(at(0.0, SignStatus::OnSurface), DevResult::Valid(0.0));
+        // Rounding could change the sign: the computed one counts for a very small distance.
+        assert_eq!(at(near, SignStatus::Undecidable), DevResult::Valid(-near));
+        assert_eq!(signed(near, &n, &n, SignStatus::Undecidable), DevResult::Valid(near));
+        assert_eq!(at(far, SignStatus::Undecidable), no_side);
+        assert_eq!(at(far, SignStatus::Undefined(SignUndefined::Boundary)), DevResult::Valid(far));
+        for r in [
+            SignUndefined::Degenerate,
+            SignUndefined::NonManifold,
+            SignUndefined::Misoriented,
+            SignUndefined::NonManifoldVertex,
+        ] {
+            assert_eq!(at(near, SignStatus::Undefined(r)), no_side);
+        }
+    }
+
+    /// The incident faces count with their angles: a corner where a face meets two others at
+    /// half its angle.
+    #[test]
+    fn weights() {
+        let w = weighted(&[([1.0, 0.0, 0.0], PI), ([0.0, 1.0, 0.0], PI / 2.0), ([0.0, 0.0, 1.0], PI / 2.0)]);
+        let w = w.unwrap_or_default();
+        let s = 6.0_f64.sqrt();
+        assert!((w[0] - 2.0 / s).abs() <= 1e-15 && (w[1] - 1.0 / s).abs() <= 1e-15 && (w[2] - 1.0 / s).abs() <= 1e-15);
+        assert_eq!(weighted(&[([1.0, 0.0, 0.0], PI), ([-1.0, 0.0, 0.0], PI)]), None);
+    }
+
+    #[test]
+    fn unit_vectors() {
+        assert_eq!(unit(&[0.0; 3]), None);
+        assert_eq!(unit(&[f64::NAN, 0.0, 1.0]), None);
+        assert_eq!(unit(&[0.0, f64::INFINITY, 1.0]), None);
+        for k in [1.0, 1e-300, 1e300, 5e-324] {
+            assert_eq!(unit(&[0.0, -k, 0.0]), Some([0.0, -1.0, 0.0]));
+        }
+        for k in [1e-200, 1.0, 1e200] {
+            let u = unit(&[3.0 * k, 0.0, 4.0 * k]).unwrap_or_default();
+            assert!((u[0] - 0.6).abs() <= 1e-15 && u[1] == 0.0 && (u[2] - 0.8).abs() <= 1e-15, "{u:?}");
+        }
+    }
 }

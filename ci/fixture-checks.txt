@@ -370,6 +370,7 @@ python fixtures/rpt/stats/make_cap_cases.py --check
 python fixtures/rpt/stats/make_hist_cases.py --check
 python fixtures/rpt/stats/make_rule_cases.py --check
 python fixtures/rpt/stats/make_spc_constants.py --check
+python fixtures/scan/cmp/make_dev_prim_fixtures.py --check
 python fixtures/scan/cmp/make_field_golden.py --check
 python fixtures/scan/edge/make_efix_truths.py --check
 python fixtures/scan/edge/meshbnd/make_meshbnd_fixtures.py --check

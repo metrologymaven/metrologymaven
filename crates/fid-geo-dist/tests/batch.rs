@@ -730,3 +730,49 @@ fn records_have_the_pinned_layout() {
     assert_eq!(out[50], 1);
     assert_eq!(&out[59..67], &0.75f64.to_bits().to_le_bytes());
 }
+
+// ------------------------------------------------------------------ the block loop on its own
+
+#[test]
+fn map_indexed_order_errors_and_refusals() {
+    use fid_geo_dist::{map_indexed, MapError};
+    let go = AtomicBool::new(false);
+    let cfg = |threads, block| BatchConfig { threads, block };
+    let double = |i: usize| -> Result<u64, u8> { Ok(2 * i as u64) };
+    for c in [cfg(1, 64), cfg(5, 64), cfg(3, 4096)] {
+        let got = map_indexed(1_000, 7, &c, &go, double).unwrap();
+        assert!(got.len() == 1_000 && got.iter().enumerate().all(|(i, v)| *v == 2 * i as u64));
+        // Of several failing items the lowest index is named, whoever meets it first.
+        let fail = |i: usize| if i % 100 == 77 || i == 900 { Err(i) } else { Ok(0u8) };
+        assert_eq!(map_indexed(1_000, 0, &c, &go, fail), Err(MapError::Item { index: 77, error: 77 }));
+    }
+    assert_eq!(map_indexed(0, 0, &cfg(2, 64), &go, double), Ok(Vec::new()));
+    for threads in [0, 257] {
+        assert_eq!(map_indexed(9, 0, &cfg(threads, 64), &go, double), Err(MapError::InvalidThreads { threads }));
+    }
+    for block in [0, 65, 2 << 20] {
+        assert_eq!(map_indexed(9, 0, &cfg(1, block), &go, double), Err(MapError::InvalidBlockSize { block }));
+    }
+    let stop = AtomicBool::new(true);
+    assert_eq!(map_indexed(9, 0, &cfg(2, 64), &stop, double), Err(MapError::Cancelled));
+
+    // Item 10 fails only after item 100 has failed on the other thread: the lower index is
+    // still the one returned.
+    let late = AtomicBool::new(false);
+    let order = |i: usize| -> Result<u8, usize> {
+        if i == 100 {
+            late.store(true, Ordering::Release);
+            return Err(i);
+        }
+        if i == 10 {
+            let start = std::time::Instant::now();
+            while !late.load(Ordering::Acquire) && start.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::yield_now();
+            }
+            return Err(i);
+        }
+        Ok(0)
+    };
+    assert_eq!(map_indexed(200, 0, &cfg(2, 64), &go, order), Err(MapError::Item { index: 10, error: 10 }));
+    assert!(late.load(Ordering::Acquire), "item 100 ran while item 10 waited");
+}
