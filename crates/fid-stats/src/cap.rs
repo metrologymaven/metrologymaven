@@ -281,12 +281,26 @@ pub enum StatsError {
     },
     /// `stats.too_many_points`: more points than a `u32` index can name.
     TooManyPoints,
+    /// Group membership is inconsistent with the supplied values or grouping mode.
+    InvalidSubgrouping,
+    /// A range or standard deviation chart was requested for individuals.
+    ChartNeedsSubgroups,
+    /// An individuals chart was requested for subgroups.
+    ChartNeedsIndividuals,
+    /// The supplied constants do not belong to the requested chart and subgroup size.
+    ConstantsMismatch,
+    /// The chosen spread estimator is incompatible with the grouping mode.
+    EstimatorMismatch,
+    /// Finite inputs produced an unrepresentable statistic.
+    NonFiniteResult,
+    /// The characteristic does not exist in the selected data set.
+    CharNotInDataset,
+    /// The requested data set is unavailable to the reader.
+    DatasetNotFound,
 }
 
 impl StatsError {
-    /// The error code: `stats.bad_capability_input`, `stats.subgroup_size_unsupported`,
-    /// `stats.bad_binning`, `stats.non_finite`, `stats.insufficient_data`,
-    /// `stats.ruleset_invalid`, `stats.bad_lines` or `stats.too_many_points`.
+    /// Stable diagnostic code shared by the statistics kernels and their callers.
     pub fn code(self) -> &'static str {
         match self {
             StatsError::BadCapabilityInput { .. } => "stats.bad_capability_input",
@@ -297,6 +311,14 @@ impl StatsError {
             StatsError::RulesetInvalid { .. } => "stats.ruleset_invalid",
             StatsError::BadLines { .. } => "stats.bad_lines",
             StatsError::TooManyPoints => "stats.too_many_points",
+            StatsError::InvalidSubgrouping => "stats.invalid_subgrouping",
+            StatsError::ChartNeedsSubgroups => "stats.chart_needs_subgroups",
+            StatsError::ChartNeedsIndividuals => "stats.chart_needs_individuals",
+            StatsError::ConstantsMismatch => "stats.constants_mismatch",
+            StatsError::EstimatorMismatch => "stats.estimator_mismatch",
+            StatsError::NonFiniteResult => "stats.non_finite_result",
+            StatsError::CharNotInDataset => "stats.char_not_in_dataset",
+            StatsError::DatasetNotFound => "stats.dataset_not_found",
         }
     }
 }
@@ -308,7 +330,16 @@ impl fmt::Display for StatsError {
             StatsError::SubgroupSizeUnsupported { n } => write!(f, "{}: n = {n}", self.code()),
             StatsError::BadBinning { reason } => write!(f, "{}: {}", self.code(), reason.as_str()),
             StatsError::NonFinite { index } => write!(f, "{}: index {index}", self.code()),
-            StatsError::InsufficientData | StatsError::TooManyPoints => f.write_str(self.code()),
+            StatsError::InsufficientData
+            | StatsError::TooManyPoints
+            | StatsError::InvalidSubgrouping
+            | StatsError::ChartNeedsSubgroups
+            | StatsError::ChartNeedsIndividuals
+            | StatsError::ConstantsMismatch
+            | StatsError::EstimatorMismatch
+            | StatsError::NonFiniteResult
+            | StatsError::CharNotInDataset
+            | StatsError::DatasetNotFound => f.write_str(self.code()),
             StatsError::RulesetInvalid { reason } => write!(f, "{}: {}", self.code(), reason.as_str()),
             StatsError::BadLines { reason } => write!(f, "{}: {}", self.code(), reason.as_str()),
         }

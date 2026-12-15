@@ -154,6 +154,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `sign.set_profile@1` and `sign.show_profile@1` of TRUST.PROFILE.SELECT. `fid-mig` declares
 /// `migrate.list_sources@1` of MIG.SRC.REG and `migrate.generate_coverage@1` of MIG.COVER.GEN.
 /// `fid-scan-mesh-cmd` declares `mesh.invert_normals@1` of SCAN.MESHOP.CUT.INVERT.
+/// `fid-stats-cmd` declares `stats.compute_limits@1` of RPT.STATS.SPC.LIM.
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
@@ -208,6 +209,7 @@ pub const SOURCES: [Source; 38] = [
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },
+    Source { krate: "fid-stats-cmd", defs: fid_stats_cmd::command_defs },
     Source { krate: "fid-store", defs: store_defs },
     Source { krate: "fid-unc", defs: unc_defs },
     Source { krate: "fid-unc-inst", defs: fid_unc_inst::command_defs },

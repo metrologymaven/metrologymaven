@@ -1,0 +1,111 @@
+{
+  "id": "stats.compute_limits",
+  "major": 1,
+  "title": "Compute control limits",
+  "description": "Compute three-sigma control limits for one characteristic on X-bar and range, X-bar and standard deviation, or individuals and moving range charts.",
+  "side_effect": "R1",
+  "determinism": "D0",
+  "exposure": ["cli", "mcp"],
+  "mcp_projection": "exposed",
+  "cli_bare": false,
+  "human_only": false,
+  "idempotency": "none",
+  "undo": "not_undoable",
+  "fs_effect": "none",
+  "network": "none",
+  "web": "available",
+  "preconditions": [],
+  "effects": [],
+  "algorithms": ["stats.spc.limits@1.0.0"],
+  "lifecycle": {"since": "2026-12-14", "state": "active"},
+  "params_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["char", "chart", "dataset"],
+    "properties": {
+      "char": {"type": "string", "minLength": 1},
+      "chart": {"type": "string", "enum": ["xbar-r", "xbar-s", "imr"]},
+      "dataset": {"type": "string", "minLength": 1},
+      "min_subgroups": {"type": "integer", "minimum": 1, "maximum": 4294967295, "default": 20},
+      "subgroup": {
+        "type": "string",
+        "pattern": "^(individuals|(fixed|piece):[1-9][0-9]*)$",
+        "description": "Defaults to individuals for imr. X-bar requires a size such as fixed:5 or piece:5."
+      }
+    },
+    "if": {"properties": {"chart": {"enum": ["xbar-r", "xbar-s"]}}},
+    "then": {"required": ["subgroup"]}
+  },
+  "result_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "algorithm", "char", "chart", "constants", "dataset_digest", "k_used", "kernel_version",
+      "n", "status", "subgroups_excluded", "subgroups_used", "unit", "values"
+    ],
+    "properties": {
+      "algorithm": {"type": "string", "const": "stats.spc.limits@1.0.0"},
+      "char": {"type": "string"},
+      "chart": {"type": "string", "enum": ["XBAR_R", "XBAR_S", "IMR"]},
+      "constants": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "status", "version"],
+        "properties": {
+          "id": {"type": "string"},
+          "status": {"type": "string"},
+          "version": {"type": "string"}
+        }
+      },
+      "dataset_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+      "k_used": {"type": "integer", "minimum": 0},
+      "kernel_version": {"type": "string"},
+      "n": {"type": "integer", "minimum": 1},
+      "status": {"type": "string", "enum": ["OK", "INSUFFICIENT_DATA"]},
+      "subgroups_excluded": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["indices", "reason"],
+          "properties": {
+            "indices": {"$ref": "#/$defs/indices"},
+            "reason": {"type": "string"}
+          }
+        }
+      },
+      "subgroups_used": {"type": "array", "items": {"$ref": "#/$defs/indices"}},
+      "unit": {"type": "string"},
+      "values": {
+        "type": ["object", "null"],
+        "additionalProperties": false,
+        "required": ["dispersion", "location"],
+        "properties": {
+          "dispersion": {"$ref": "#/$defs/lines"},
+          "location": {"$ref": "#/$defs/lines"}
+        }
+      }
+    },
+    "if": {"properties": {"status": {"const": "INSUFFICIENT_DATA"}}},
+    "then": {"properties": {"values": {"type": "null"}}},
+    "else": {"properties": {"values": {"type": "object"}}},
+    "$defs": {
+      "indices": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+      "coefficient": {
+        "type": "number",
+        "x-quantity": "dimensionless",
+        "description": "Multiply this coefficient by the characteristic unit given in the result."
+      },
+      "lines": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["centre", "lcl", "ucl"],
+        "properties": {
+          "centre": {"$ref": "#/$defs/coefficient"},
+          "lcl": {"$ref": "#/$defs/coefficient"},
+          "ucl": {"$ref": "#/$defs/coefficient"}
+        }
+      }
+    }
+  }
+}
