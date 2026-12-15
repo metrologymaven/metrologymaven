@@ -386,13 +386,13 @@ where
 
 /// The [`Runner`] of a construction: `measured` for one with diagnostics, `plain` for one without.
 macro_rules! runner {
-    (@new $t:path, $ids:ident, [$($id:ident),+]) => {{
+    (@new $t:ty, $ids:ident, [$($id:ident),+]) => {{
         let [$($id),+] = $ids else {
             return Err(ConstructError::InvalidDecl { field: "inputs" }.into());
         };
         <$t>::new($(*$id),+)?
     }};
-    (measured $t:path, $args:tt) => {
+    (measured $t:ty, $args:tt) => {
         |ids, geoms, params| {
             observe(runner!(@new $t, ids, $args), geoms, params, |c, inputs, params| {
                 let (element, d) = c.evaluate_with_diagnostics(inputs, params)?;
@@ -400,7 +400,7 @@ macro_rules! runner {
             })
         }
     };
-    (plain $t:path, $args:tt) => {
+    (plain $t:ty, $args:tt) => {
         |ids, geoms, params| Ok((run(&runner!(@new $t, ids, $args), geoms, params)?, Diagnostics::default()))
     };
 }
