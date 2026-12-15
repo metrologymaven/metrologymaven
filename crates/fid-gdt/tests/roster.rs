@@ -157,7 +157,7 @@ fn malformed_values_are_refused() {
     let wrap = |e: String| format!(r#"{{"version":"dmt-reviewers/v1","entries":[{e}]}}"#);
     let cases: Vec<(String, &str)> = vec![
         (r#"{"version":"dmt-reviewers/v2","entries":[]}"#.to_string(), "roster_invalid{version}"),
-        (r#"{"version":"dmt-reviewers/v1","entries":{}}"#.to_string(), "roster_invalid{entries}"),
+        (r#"{"version":"dmt-reviewers/v1","entries":{}}"#.to_string(), "roster_invalid{$}"),
         (r#"{"version":"dmt-reviewers/v1","entries":[1]}"#.to_string(), "roster_invalid{entries}"),
         (r#"[]"#.to_string(), "roster_invalid{$}"),
         (r#"{"version":"dmt-reviewers/v1","entries":["#.to_string(), "roster_invalid{$}"),
@@ -347,15 +347,24 @@ fn the_normalised_form_loads_as_the_same_roster() {
     };
     assert!(Roster::load(keyed(&format!(r#""a":{}"#, one(r#""human:a","human:b""#, ""))).as_bytes()).is_ok());
     for (bytes, why) in [
-        (format!("{normal}\n"), "roster_invalid{entries}"),
-        (normal.replacen(':', ": ", 1), "roster_invalid{entries}"),
-        (keyed(&format!(r#""a":{}"#, one(r#""human:b","human:a""#, ""))), "roster_invalid{entries}"),
+        (format!("{normal}\n"), "roster_invalid{$}"),
+        (normal.replacen(':', ": ", 1), "roster_invalid{$}"),
+        (keyed(&format!(r#""a":{}"#, one(r#""human:b","human:a""#, ""))), "roster_invalid{$}"),
+        (keyed(&format!(r#""a":{0},"a":{0}"#, one(r#""human:a""#, ""))), "roster_invalid{a}"),
         (keyed(&format!(r#""a":{}"#, one(r#""human:a""#, r#","id":"a""#))), "roster_invalid{id}"),
         (keyed(&format!(r#""a":{0},"b":{0}"#, one(r#""human:a""#, ""))), "roster_duplicate{human:a}"),
         (keyed(r#""a":[]"#), "roster_invalid{entries}"),
     ] {
         assert_eq!(err(bytes.as_bytes()), why, "{bytes}");
     }
+
+    let many = |n: usize| {
+        let entries: Vec<String> =
+            (0..n).map(|i| format!(r#""r{i:04}":{}"#, one(&format!(r#""human:p{i}""#), ""))).collect();
+        keyed(&entries.join(","))
+    };
+    assert_eq!(Roster::load(many(MAX_ENTRIES).as_bytes()).unwrap().len(), MAX_ENTRIES);
+    assert_eq!(err(many(MAX_ENTRIES + 1).as_bytes()), "roster_invalid{entries}");
 }
 
 #[test]

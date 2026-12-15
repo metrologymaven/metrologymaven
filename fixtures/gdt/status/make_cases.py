@@ -128,7 +128,10 @@ ROSTER = {
 }
 
 ROSTER_FOREIGN = copy.deepcopy(ROSTER)
-ROSTER_FOREIGN["entries"].append(roster_entry("r9", "rev-nine", "Fictional reviewer nine"))
+# Not in the order of the normalised form, and with a name outside of ASCII.
+ROSTER_FOREIGN["entries"].insert(0, {
+    **roster_entry("r9", "rev-nine", "Fictional réviewer 九"),
+    "principals": ["human:rev-nine", "human:nine-alt"], "dialects": ["iso", "asme"], "valid_until": "2030-01-01"})
 
 
 def normalised_roster(doc):
@@ -139,7 +142,9 @@ def normalised_roster(doc):
         o["principals"] = sorted(e["principals"])
         o["dialects"] = sorted(e["dialects"])
         entries[e["id"]] = o
-    return canon({"entries": entries, "version": doc["version"]})
+    # Names may be outside of ASCII. All keys are ASCII, so code point order is the order of RFC 8785.
+    return json.dumps({"entries": entries, "version": doc["version"]}, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
 
 
 def roster_digest(doc):

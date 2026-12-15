@@ -59,7 +59,7 @@ pub const MAX_PRINCIPAL_CHARS: usize = 128;
 /// The only principal kind accepted in a reviewer roster.
 pub const PRINCIPAL_KIND: &str = "human:";
 
-/// JSON nesting the format needs: object > array > object > array.
+/// JSON nesting that both forms need: object > array or object > object > array.
 const MAX_JSON_DEPTH: usize = 4;
 /// Longest unknown key echoed back in an error.
 const MAX_ERROR_FIELD_CHARS: usize = 64;
@@ -408,7 +408,7 @@ impl Roster {
         }
         let canonical = to_canonical_bytes(&normalised(&entries)).map_err(|_| invalid(DOCUMENT_FIELD))?;
         if normal && canonical != bytes {
-            return Err(invalid("entries"));
+            return Err(invalid(DOCUMENT_FIELD));
         }
         let digest = Digest::from_bytes(digest_bytes(&canonical).0);
         Ok(Roster { entries, principals, canonical, digest })
