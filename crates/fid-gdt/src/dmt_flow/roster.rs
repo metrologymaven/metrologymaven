@@ -32,6 +32,9 @@
 //! The roster digest is the SHA-256 of the RFC 8785 canonical JSON of the *normalised* roster:
 //! `{"entries": {<id>: {...}}, "version": ...}` with principals and dialects sorted, so neither
 //! the order of entries in the file nor the order inside an entry's lists changes it (AC-3).
+//!
+//! The loader reads these bytes too, and then only exactly them. A signed package carries a
+//! roster in this form, named by its digest (`TRUST.PKG.CONTENT.EVID` REQ-006).
 
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_types::Digest;
@@ -65,6 +68,8 @@ pub const DOCUMENT_FIELD: &str = "$";
 
 const TOP_KEYS: [&str; 2] = ["entries", "version"];
 const ENTRY_KEYS: [&str; 7] = ["basis", "dialects", "display_name", "id", "principals", "valid_from", "valid_until"];
+/// The keys of an entry of the normalised form, where the ID is the key of the entry.
+const KEYED_ENTRY_KEYS: [&str; 6] = ["basis", "dialects", "display_name", "principals", "valid_from", "valid_until"];
 
 // ------------------------------------------------------------------ errors
 
@@ -366,7 +371,8 @@ pub trait RosterView {
 }
 
 impl Roster {
-    /// Loads a roster file. Strict and bounded; see the module documentation.
+    /// Loads a roster file, or a roster as [`Roster::canonical_bytes`] gives it. Strict and bounded;
+    /// see the module documentation.
     pub fn load(bytes: &[u8]) -> Result<Roster, RosterError> {
         let doc = parse_with_limits(bytes, MAX_ROSTER_BYTES, MAX_JSON_DEPTH).map_err(|e| match e {
             CanonError::DuplicateKey(k) => invalid(&k),
@@ -377,14 +383,18 @@ impl Roster {
         if req_str(top, "version")? != FORMAT {
             return Err(invalid("version"));
         }
-        let list = match top.get("entries") {
-            Some(CValue::Arr(a)) if a.len() <= MAX_ENTRIES => a,
+        let (list, normal) = match top.get("entries") {
+            Some(CValue::Arr(a)) if a.len() <= MAX_ENTRIES => {
+                (a.iter().map(parse_entry).collect::<Result<Vec<_>, _>>()?, false)
+            }
+            Some(CValue::Obj(o)) if o.len() <= MAX_ENTRIES => {
+                (o.iter().map(parse_keyed_entry).collect::<Result<Vec<_>, _>>()?, true)
+            }
             _ => return Err(invalid("entries")),
         };
         let mut entries: BTreeMap<ReviewerId, Entry> = BTreeMap::new();
         let mut principals: BTreeMap<PrincipalIdentity, ReviewerId> = BTreeMap::new();
-        for item in list {
-            let (id, entry) = parse_entry(item)?;
+        for (id, entry) in list {
             if entries.contains_key(&id) {
                 return Err(RosterError::Duplicate { id: id.0 });
             }
@@ -397,6 +407,9 @@ impl Roster {
             entries.insert(id, entry);
         }
         let canonical = to_canonical_bytes(&normalised(&entries)).map_err(|_| invalid(DOCUMENT_FIELD))?;
+        if normal && canonical != bytes {
+            return Err(invalid("entries"));
+        }
         let digest = Digest::from_bytes(digest_bytes(&canonical).0);
         Ok(Roster { entries, principals, canonical, digest })
     }
@@ -546,7 +559,18 @@ fn is_format_char(c: char) -> bool {
 fn parse_entry(v: &CValue) -> Result<(ReviewerId, Entry), RosterError> {
     let m = as_obj(v, "entries")?;
     check_keys(m, &ENTRY_KEYS)?;
-    let id = ReviewerId::parse(req_str(m, "id")?)?;
+    entry_of(req_str(m, "id")?, m)
+}
+
+/// An entry of the normalised form.
+fn parse_keyed_entry((id, v): (&String, &CValue)) -> Result<(ReviewerId, Entry), RosterError> {
+    let m = as_obj(v, "entries")?;
+    check_keys(m, &KEYED_ENTRY_KEYS)?;
+    entry_of(id, m)
+}
+
+fn entry_of(id: &str, m: &BTreeMap<String, CValue>) -> Result<(ReviewerId, Entry), RosterError> {
+    let id = ReviewerId::parse(id)?;
     let display_name = parse_display_name(req_str(m, "display_name")?)?;
 
     let mut principals = req_str_list(m, "principals", MAX_PRINCIPALS_PER_ENTRY)?

@@ -131,14 +131,19 @@ ROSTER_FOREIGN = copy.deepcopy(ROSTER)
 ROSTER_FOREIGN["entries"].append(roster_entry("r9", "rev-nine", "Fictional reviewer nine"))
 
 
-def roster_digest(doc):
+def normalised_roster(doc):
+    """The bytes that the roster digest covers (REQ-GDT.RES.ROWFLOW.ROSTER-004)."""
     entries = {}
     for e in doc["entries"]:
         o = {k: e[k] for k in ("basis", "display_name", "valid_from", "valid_until") if k in e}
         o["principals"] = sorted(e["principals"])
         o["dialects"] = sorted(e["dialects"])
         entries[e["id"]] = o
-    return sha(canon({"entries": entries, "version": doc["version"]}).encode("utf-8"))
+    return canon({"entries": entries, "version": doc["version"]})
+
+
+def roster_digest(doc):
+    return sha(normalised_roster(doc).encode("utf-8"))
 
 
 ROSTER_DIGEST = roster_digest(ROSTER)
@@ -540,6 +545,8 @@ def files():
     out = {
         "roster.json": pretty(ROSTER),
         "roster_foreign.json": pretty(ROSTER_FOREIGN),
+        "roster.normalised.json": normalised_roster(ROSTER).encode("utf-8"),
+        "roster_foreign.normalised.json": normalised_roster(ROSTER_FOREIGN).encode("utf-8"),
         "reviewers.toml": toml_reviewers().encode("utf-8"),
         "profiles.toml": toml_profiles().encode("utf-8"),
         "rows.json": pretty({"rows": ROWS, "content_digests": {k: content_digest(v) for k, v in ROWS.items()},
