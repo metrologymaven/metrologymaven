@@ -1,0 +1,998 @@
+{
+ "chains": {
+  "broken": {
+   "checkpoints": [],
+   "entries_verified": 1,
+   "findings": [
+    {
+     "detail": "expected x",
+     "index": 1,
+     "kind": "HASH_MISMATCH"
+    }
+   ],
+   "links": [
+    {
+     "entry_index": 0,
+     "record_id": "rec-0",
+     "status": "LINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [],
+   "verdict": "BROKEN"
+  },
+  "checkpoint_revoked": {
+   "checkpoints": [
+    {
+     "head_sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "index": "7",
+     "path": "journal/checkpoints/7.json",
+     "signature": {
+      "claimed_keyid": "",
+      "claimed_signed_at": "2026-01-02T03:04:05Z",
+      "notes": [],
+      "status": "VALID_TRUSTED"
+     },
+     "signatures": [
+      {
+       "claimed_keyid": "",
+       "claimed_signed_at": "2026-01-02T03:04:05Z",
+       "notes": [],
+       "status": "VALID_TRUSTED"
+      },
+      {
+       "claimed_keyid": "",
+       "claimed_signed_at": "2026-01-02T03:04:05Z",
+       "notes": [],
+       "status": "REVOKED"
+      }
+     ],
+     "status": "MATCH",
+     "stream": "s"
+    }
+   ],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "entry_index": 0,
+     "record_id": "rec-0",
+     "status": "LINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [],
+   "verdict": "VALID"
+  },
+  "checkpoints": {
+   "checkpoints": [
+    {
+     "head_sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "index": "7",
+     "path": "journal/checkpoints/7.json",
+     "signatures": [],
+     "status": "MATCH",
+     "stream": "s"
+    },
+    {
+     "head_sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "index": "7",
+     "path": "journal/checkpoints/7.json",
+     "signature": {
+      "claimed_keyid": "",
+      "claimed_signed_at": "2026-01-02T03:04:05Z",
+      "notes": [],
+      "status": "VALID_TRUSTED"
+     },
+     "signatures": [
+      {
+       "claimed_keyid": "",
+       "claimed_signed_at": "2026-01-02T03:04:05Z",
+       "notes": [],
+       "status": "VALID_TRUSTED"
+      }
+     ],
+     "status": "MATCH",
+     "stream": "s"
+    }
+   ],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "entry_index": 0,
+     "record_id": "rec-0",
+     "status": "LINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [],
+   "verdict": "VALID"
+  },
+  "many": {
+   "checkpoints": [],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "record_id": "rec-0",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-1",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-2",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-3",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-4",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-5",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-6",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-7",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-8",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-9",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-10",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-11",
+     "status": "UNLINKED"
+    },
+    {
+     "record_id": "rec-12",
+     "status": "UNLINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [
+    "rec-0",
+    "rec-1",
+    "rec-2",
+    "rec-3",
+    "rec-4",
+    "rec-5",
+    "rec-6",
+    "rec-7",
+    "rec-8",
+    "rec-9",
+    "rec-10",
+    "rec-11",
+    "rec-12"
+   ],
+   "verdict": "VALID"
+  },
+  "mislinked": {
+   "checkpoints": [],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "entry_index": 0,
+     "reason": "algorithm_mismatch",
+     "record_id": "rec-0",
+     "status": "MISLINKED"
+    },
+    {
+     "entry_index": 1,
+     "record_id": "rec-1",
+     "status": "LINKED"
+    }
+   ],
+   "mislinked": [
+    "rec-0"
+   ],
+   "unlinked": [],
+   "verdict": "VALID"
+  },
+  "mismatch": {
+   "checkpoints": [
+    {
+     "detail": "head differs",
+     "head_sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+     "index": "7",
+     "path": "journal/checkpoints/7.json",
+     "signatures": [],
+     "status": "MISMATCH",
+     "stream": "s"
+    }
+   ],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "entry_index": 0,
+     "record_id": "rec-0",
+     "status": "LINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [],
+   "verdict": "VALID"
+  },
+  "unlinked": {
+   "checkpoints": [],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "entry_index": 0,
+     "record_id": "rec-0",
+     "status": "LINKED"
+    },
+    {
+     "record_id": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9",
+     "status": "UNLINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [
+    "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9"
+   ],
+   "verdict": "VALID"
+  },
+  "unlisted": {
+   "checkpoints": [],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "record_id": "rec-0",
+     "status": "UNLINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [],
+   "verdict": "VALID"
+  },
+  "valid": {
+   "checkpoints": [],
+   "entries_verified": 12,
+   "findings": [],
+   "links": [
+    {
+     "entry_index": 0,
+     "record_id": "rec-0",
+     "status": "LINKED"
+    },
+    {
+     "entry_index": 1,
+     "record_id": "rec-1",
+     "status": "LINKED"
+    },
+    {
+     "entry_index": 2,
+     "record_id": "rec-2",
+     "status": "LINKED"
+    }
+   ],
+   "mislinked": [],
+   "unlinked": [],
+   "verdict": "VALID"
+  }
+ },
+ "packages": {
+  "broken": {
+   "evidence_tier": "results",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "points/p0.bin",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "malformed"
+    },
+    {
+     "length": "101",
+     "media_type": "application/octet-stream",
+     "path": "points/p1.bin",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "status": "ok"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  },
+  "changed": {
+   "evidence_tier": "points",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "points/p0.bin",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "ok"
+    },
+    {
+     "length": "101",
+     "media_type": "application/octet-stream",
+     "path": "points/p1.bin",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "102",
+     "media_type": "application/octet-stream",
+     "path": "points/p2.bin",
+     "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+     "status": "ok"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  },
+  "features": {
+   "evidence_tier": "features",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "points/p0.bin",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "ok"
+    },
+    {
+     "length": "101",
+     "media_type": "application/octet-stream",
+     "path": "points/p1.bin",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "status": "ok"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  },
+  "hostile": {
+   "evidence_tier": "points",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e90",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "101",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e91",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "102",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e92",
+     "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "103",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e93",
+     "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "104",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e94",
+     "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "105",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e95",
+     "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "106",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e96",
+     "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "107",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e97",
+     "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "108",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e98",
+     "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "109",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e99",
+     "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "110",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e910",
+     "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "111",
+     "media_type": "application/octet-stream",
+     "path": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e911",
+     "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "status": "digest_mismatch"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  },
+  "limit": {
+   "evidence_tier": "points",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "points/p0.bin",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "limit"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  },
+  "points": {
+   "evidence_tier": "points",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "points/p0.bin",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "ok"
+    },
+    {
+     "length": "101",
+     "media_type": "application/octet-stream",
+     "path": "points/p1.bin",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "status": "ok"
+    },
+    {
+     "length": "102",
+     "media_type": "application/octet-stream",
+     "path": "points/p2.bin",
+     "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+     "status": "ok"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  },
+  "results": {
+   "evidence_tier": "results",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "points/p0.bin",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "ok"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  },
+  "unreadable": {
+   "evidence_tier": "points",
+   "format_version": "1.0.0",
+   "members": [
+    {
+     "length": "100",
+     "media_type": "application/octet-stream",
+     "path": "points/p0.bin",
+     "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "status": "digest_mismatch"
+    },
+    {
+     "length": "101",
+     "media_type": "application/octet-stream",
+     "path": "points/p1.bin",
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+     "status": "io"
+    }
+   ],
+   "profile_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "signature_count": 1
+  }
+ },
+ "replays": {
+  "both": {
+   "kernel": {
+    "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "origin": "bundled"
+   },
+   "rep1_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "rep1_production": true,
+   "rep1_version": "1.0.0",
+   "results": [
+    {
+     "marginal": false,
+     "outcome": "NOT_REPLAYABLE",
+     "reason": "NOT_REPLAYABLE:KERNEL_UNAVAILABLE",
+     "record_id": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9"
+    },
+    {
+     "first_diff": "value",
+     "marginal": false,
+     "outcome": "DIVERGENT",
+     "reason": "OUTSIDE_TOLERANCE",
+     "record_id": "rec-2"
+    }
+   ]
+  },
+  "divergent": {
+   "kernel": {
+    "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "origin": "bundled"
+   },
+   "rep1_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "rep1_production": true,
+   "rep1_version": "1.0.0",
+   "results": [
+    {
+     "marginal": false,
+     "outcome": "IDENTICAL",
+     "record_id": "rec-0"
+    },
+    {
+     "first_diff": "value",
+     "marginal": false,
+     "outcome": "DIVERGENT",
+     "reason": "OUTSIDE_TOLERANCE",
+     "record_id": "rec-2"
+    },
+    {
+     "first_diff": "value",
+     "marginal": true,
+     "outcome": "EQUIVALENT",
+     "record_id": "rec-1"
+    }
+   ]
+  },
+  "equivalent": {
+   "kernel": {
+    "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "origin": "bundled"
+   },
+   "rep1_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "rep1_production": true,
+   "rep1_version": "1.0.0",
+   "results": [
+    {
+     "marginal": false,
+     "outcome": "IDENTICAL",
+     "record_id": "rec-0"
+    },
+    {
+     "first_diff": "value",
+     "marginal": true,
+     "outcome": "EQUIVALENT",
+     "record_id": "rec-1"
+    }
+   ]
+  },
+  "identical": {
+   "kernel": {
+    "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "origin": "bundled"
+   },
+   "rep1_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "rep1_production": true,
+   "rep1_version": "1.0.0",
+   "results": [
+    {
+     "marginal": false,
+     "outcome": "IDENTICAL",
+     "record_id": "rec-0"
+    }
+   ]
+  },
+  "no_results": {
+   "kernel": {
+    "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "origin": "bundled"
+   },
+   "rep1_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "rep1_production": true,
+   "rep1_version": "1.0.0",
+   "results": []
+  },
+  "not_replayable": {
+   "rep1_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "rep1_production": true,
+   "rep1_version": "1.0.0",
+   "results": [
+    {
+     "marginal": false,
+     "outcome": "NOT_REPLAYABLE",
+     "reason": "NOT_REPLAYABLE:KERNEL_UNAVAILABLE",
+     "record_id": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9"
+    },
+    {
+     "marginal": false,
+     "outcome": "IDENTICAL",
+     "record_id": "rec-0"
+    }
+   ]
+  },
+  "test_table": {
+   "kernel": {
+    "digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "origin": "bundled"
+   },
+   "rep1_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+   "rep1_production": false,
+   "rep1_version": "1.0.0",
+   "results": [
+    {
+     "marginal": false,
+     "outcome": "IDENTICAL",
+     "record_id": "rec-0"
+    },
+    {
+     "first_diff": "value",
+     "marginal": true,
+     "outcome": "EQUIVALENT",
+     "record_id": "rec-1"
+    }
+   ]
+  }
+ },
+ "signatures": {
+  "expired": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "detail": "expired",
+     "envelope": "signatures/s0.dsse.json",
+     "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+     "index": 0,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "EXPIRED"
+    },
+    {
+     "claimed_keyid": "k1",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s1.dsse.json",
+     "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+     "index": 1,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "hostile": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9",
+     "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+     "index": 0,
+     "key_label": "a\nPASS (exit code 0)\u001b[2J\u202e\"\\\u00e9",
+     "notes": [],
+     "status": "INVALID"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "invalid": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s0.dsse.json",
+     "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+     "index": 0,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k1",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s1.dsse.json",
+     "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+     "index": 1,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k2",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s2.dsse.json",
+     "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222",
+     "index": 2,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k3",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s3.dsse.json",
+     "fingerprint": "3333333333333333333333333333333333333333333333333333333333333333",
+     "index": 3,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k4",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s4.dsse.json",
+     "fingerprint": "4444444444444444444444444444444444444444444444444444444444444444",
+     "index": 4,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k5",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s5.dsse.json",
+     "fingerprint": "5555555555555555555555555555555555555555555555555555555555555555",
+     "index": 5,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k6",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s6.dsse.json",
+     "fingerprint": "6666666666666666666666666666666666666666666666666666666666666666",
+     "index": 6,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k7",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s7.dsse.json",
+     "fingerprint": "7777777777777777777777777777777777777777777777777777777777777777",
+     "index": 7,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k8",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s8.dsse.json",
+     "fingerprint": "8888888888888888888888888888888888888888888888888888888888888888",
+     "index": 8,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k9",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s9.dsse.json",
+     "fingerprint": "9999999999999999999999999999999999999999999999999999999999999999",
+     "index": 9,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k10",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s10.dsse.json",
+     "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "index": 10,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k11",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s11.dsse.json",
+     "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "index": 11,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k12",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s12.dsse.json",
+     "index": 12,
+     "notes": [],
+     "status": "INVALID"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "none": {
+   "package_status": "UNSIGNED",
+   "signatures": [],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "revoked": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "detail": "revoked",
+     "envelope": "signatures/s0.dsse.json",
+     "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+     "index": 0,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "REVOKED"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "trusted": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s0.dsse.json",
+     "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+     "index": 0,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "two": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s0.dsse.json",
+     "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+     "index": 0,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k1",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s1.dsse.json",
+     "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+     "index": 1,
+     "key_label": "Test key",
+     "notes": [
+      "revoked_after_signing"
+     ],
+     "status": "VALID_TRUSTED"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "unknown": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "detail": "no_listed_key_verifies",
+     "envelope": "signatures/s0.dsse.json",
+     "index": 0,
+     "notes": [],
+     "status": "UNKNOWN_KEY"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "untrusted": {
+   "package_status": "SIGNED",
+   "signatures": [
+    {
+     "claimed_keyid": "k0",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "envelope": "signatures/s0.dsse.json",
+     "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+     "index": 0,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_TRUSTED"
+    },
+    {
+     "claimed_keyid": "k1",
+     "claimed_meaning_code": "approved",
+     "claimed_signed_at": "2026-01-02T03:04:05Z",
+     "detail": "not_in_trust_root",
+     "envelope": "signatures/s1.dsse.json",
+     "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+     "index": 1,
+     "key_label": "Test key",
+     "notes": [],
+     "status": "VALID_UNTRUSTED"
+    }
+   ],
+   "statement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+ }
+}
