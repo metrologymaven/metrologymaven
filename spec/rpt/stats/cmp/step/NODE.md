@@ -9,6 +9,8 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-stats-cmd]
+built_pr: 832
 satisfies: [REQ-RPT.STATS.CMP-004, REQ-RPT.STATS.CMP-005]
 covers: [PW.MSP.05]
 depends_on: [RPT.STATS.DSET.MAT]

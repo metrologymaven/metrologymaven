@@ -297,6 +297,8 @@ pub enum StatsError {
     CharNotInDataset,
     /// The requested data set is unavailable to the reader.
     DatasetNotFound,
+    /// The selected readings disagree on unit or quantity kind.
+    MixedUnits,
 }
 
 impl StatsError {
@@ -319,6 +321,7 @@ impl StatsError {
             StatsError::NonFiniteResult => "stats.non_finite_result",
             StatsError::CharNotInDataset => "stats.char_not_in_dataset",
             StatsError::DatasetNotFound => "stats.dataset_not_found",
+            StatsError::MixedUnits => "stats.mixed_units",
         }
     }
 }
@@ -339,7 +342,8 @@ impl fmt::Display for StatsError {
             | StatsError::EstimatorMismatch
             | StatsError::NonFiniteResult
             | StatsError::CharNotInDataset
-            | StatsError::DatasetNotFound => f.write_str(self.code()),
+            | StatsError::DatasetNotFound
+            | StatsError::MixedUnits => f.write_str(self.code()),
             StatsError::RulesetInvalid { reason } => write!(f, "{}: {}", self.code(), reason.as_str()),
             StatsError::BadLines { reason } => write!(f, "{}: {}", self.code(), reason.as_str()),
         }

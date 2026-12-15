@@ -1,0 +1,4 @@
+project,run,record,status
+A,r1,first,CURRENT
+B,r1,second,STALE
+B,r2,third,CURRENT
