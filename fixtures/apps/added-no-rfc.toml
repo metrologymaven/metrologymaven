@@ -1,0 +1,35 @@
+grandfathered = ["D-004"]
+
+[[app]]
+id = "inspect"
+job = "Scan-to-CAD inspection"
+owner = "fixture-inspect"
+phase = "P1b"
+decision = "D-004"
+
+[[app]]
+id = "probe"
+job = "CMM programming, simulation and execution"
+owner = "fixture-probe"
+phase = "P2"
+decision = "D-004"
+
+[[app]]
+id = "network"
+job = "Large-volume, multi-instrument networks"
+owner = "fixture-network"
+phase = "P3"
+decision = "D-004"
+
+[[app]]
+id = "report"
+job = "Reporting and SPC"
+owner = "fixture-report"
+phase = "P1a"
+decision = "D-004"
+
+[[app]]
+id = "gauge"
+job = "Track gauge calibration intervals"
+owner = "fixture-gauge"
+phase = "later"
