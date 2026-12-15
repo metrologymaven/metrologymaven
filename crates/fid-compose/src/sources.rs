@@ -253,6 +253,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.remove_page@1", "no handler in fid-report"),
     ("report.renumber_balloon@1", "no handler in fid-report"),
     ("report.save_template@1", "no handler in fid-report"),
+    ("report.set_chart_block@1", "no project chart provider and report backend adapter yet"),
     ("report.set_drawing_balloon@1", "no handler in fid-report"),
     ("report.set_page_layout@1", "no handler in fid-report"),
     ("report.set_size_drawing_balloon@1", "no handler in fid-report"),

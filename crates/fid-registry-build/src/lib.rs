@@ -118,9 +118,10 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `report.set_drawing_balloon@1` of RPT.BALLOON.BLOCK, the two
 /// page-setup commands of RPT.DESIGN.PAGE (`report.set_page_layout@1`,
 /// `report.show_page_layout@1`) and the block placement command of RPT.DESIGN.PLACE.FRAME
-/// (`report.move_block_layout@1`).
+/// (`report.move_block_layout@1`), plus `report.set_chart_block@1` of RPT.MODEL.BLOCKS.CHART.
 fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
+    defs.extend(fid_report::blocks::chart::command_defs()?);
     defs.extend(fid_report::tmpl::ver::command_defs()?);
     defs.extend(fid_report::balloon::register::command_defs()?);
     defs.extend(fid_report::balloon::char::command_defs()?);
