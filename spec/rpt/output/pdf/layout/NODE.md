@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-report-pdf]
+built_pr: 850
 satisfies: [REQ-RPT.OUTPUT.PDF-002]
 covers: [GOM.RPT.06]
 depends_on: [RPT.OUTPUT.PDF.TEXT, RPT.MODEL.BIND.GEN]
