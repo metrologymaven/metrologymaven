@@ -94,7 +94,7 @@ pub struct CapabilityIndex<'a> {
 
 // A request must have a valid combination even when no complete group
 // survives. With one option absent the spec asks for overall indices only.
-fn validate(mode: SubgroupMode, estimator: &EstimatorId) -> Result<(), StatsError> {
+pub(crate) fn validate(mode: SubgroupMode, estimator: &EstimatorId) -> Result<(), StatsError> {
     let individuals = mode.size()? == 1;
     let moving = match estimator.as_str() {
         "mrbar_d2@1" => true,

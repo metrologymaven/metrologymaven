@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-stats-cmd]
 satisfies: [REQ-RPT.STATS.TREND-001, REQ-RPT.STATS.TREND-002, REQ-RPT.STATS.TREND-003, REQ-RPT.STATS.TREND-004]
 covers: [GOM.TRD.02]
 depends_on: [RPT.STATS.TREND.CONTRACT, RPT.STATS.TREND.HIST, RPT.STATS.DSET.MAT, GDT.CHAR]

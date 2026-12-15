@@ -2,6 +2,7 @@
 //! Each W2 command can append its own versioned event on the principal's branch.
 
 mod schema;
+mod views;
 
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError, SideEffect};
@@ -43,13 +44,13 @@ fn command(
     ]))
 }
 
-/// Declarations for the statistics data-set, analysis and control-limit surfaces.
+/// Declarations for statistics data sets, analyses, control limits, charts and dashboards.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     use SideEffect::{R0, R1, W2};
     let limits = CommandDef::from_json(include_bytes!("compute_limits.json"))?;
     let freeze = schema::freeze_params(&limits.params_schema)?;
     let diff = &[crate::compare::DIFF_ALGORITHM_ID];
-    Ok(vec![
+    let mut defs = vec![
         limits,
         command(
             "save_dataset",
@@ -58,7 +59,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             W2,
             &[],
             record([("def", schema::definition())]),
-            schema::dataset_ref(),
+            schema::definition_ref(),
         )?,
         command(
             "list_dataset",
@@ -76,7 +77,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             W2,
             &[],
             record([("dataset", id()), ("record", id()), ("reason", schema::untrusted(500))]),
-            schema::dataset_ref(),
+            schema::definition_ref(),
         )?,
         command(
             "reinclude_dataset",
@@ -85,7 +86,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             W2,
             &[],
             record([("dataset", id()), ("record", id())]),
-            schema::dataset_ref(),
+            schema::definition_ref(),
         )?,
         command(
             "compute_dataset",
@@ -159,7 +160,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             record([("char", source_id()), ("chart", schema::choice(&["imr", "xbar-r", "xbar-s"]))]),
             record([]),
         )?,
-    ])
+    ];
+    defs.extend(views::definitions()?);
+    Ok(defs)
 }
 
 #[cfg(test)]
@@ -185,7 +188,7 @@ mod tests {
         let declarations: Vec<_> = defs.iter().map(CommandDecl::from_def).collect();
         let errors = validate_with(&declarations, &Limits::default(), &Coefficients);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(defs.len(), 13);
+        assert_eq!(defs.len(), 18);
         for command in &defs {
             let event = format!("{}@{}", command.id, command.major);
             if command.side_effect == SideEffect::W2 {
