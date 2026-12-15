@@ -46,14 +46,17 @@
 mod catalogue;
 mod check;
 pub mod cli;
+pub mod compose;
 mod export;
 mod schema;
+mod wire;
 
 pub use catalogue::{
     read_app_ids, read_id_list, seed_ids, Catalogues, RegistryView, APPS_FILE, LAYOUTS_FILE, PANELS_FILE,
     QUANTITIES_FILE, REGISTRY_FILE, SETTINGS_FILE, TEMPLATES_FILE,
 };
 pub use check::validate;
+pub use compose::compose;
 pub use schema::parse_manifest;
 
 use fid_canon::CValue;

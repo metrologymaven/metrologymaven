@@ -2,7 +2,8 @@
 //! alongside the given registry. Hash the exact bytes that passed validation.
 
 use crate::catalogue::{read_bounded, MAX_APPS_BYTES};
-use crate::{load_manifest_bytes, read_app_ids, sort_findings, Catalogues, Finding, Gap, LoadedManifest, RegistryView};
+use crate::wire::{gap, object, text};
+use crate::{load_manifest_bytes, read_app_ids, sort_findings, Catalogues, Finding, LoadedManifest, RegistryView};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_types::CommandId;
 use std::collections::BTreeMap;
@@ -21,14 +22,6 @@ enum Error {
 
 fn invalid(name: &str, why: &str) -> Error {
     Error::Invalid(vec![Finding::new("EXPORT-INVALID", name, why)])
-}
-
-fn object<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
-    CValue::Obj(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
-}
-
-fn text(s: &str) -> CValue {
-    CValue::Str(s.to_owned())
 }
 
 fn sha(bytes: &[u8]) -> CValue {
@@ -75,13 +68,6 @@ fn manifests(root: &Path) -> Result<Vec<PathBuf>, Error> {
     }
     paths.sort();
     Ok(paths)
-}
-
-fn gap(g: &Gap) -> CValue {
-    match g {
-        Gap::Seed(seed) => object([("seed", text(seed))]),
-        Gap::Text { text: value, node } => object([("text", text(value)), ("node", text(node))]),
-    }
 }
 
 fn app_row(
