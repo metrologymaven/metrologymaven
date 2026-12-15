@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-report-forms]
 satisfies: [REQ-RPT.FORMS-003, REQ-RPT.FORMS-004]
 covers: []
 depends_on: [RPT.BALLOON.REG, RPT.MODEL.FMT, RPT.MODEL.BIND.GEN, RPT.FORMS.HDR, RPT.FORMS.LAYOUT.MAP, GDT.CHAR.RECORD]

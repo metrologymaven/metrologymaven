@@ -208,7 +208,14 @@ pub const SOURCES: [Source; 40] = [
     Source { krate: "fid-qual", defs: fid_qual::command_defs },
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
-    Source { krate: "fid-report-forms", defs: fid_report_forms::ppap::command_defs },
+    Source {
+        krate: "fid-report-forms",
+        defs: || {
+            let mut defs = fid_report_forms::ppap::command_defs()?;
+            defs.extend(fid_report_forms::rows::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-report-out", defs: fid_report_out::sheet::command_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },

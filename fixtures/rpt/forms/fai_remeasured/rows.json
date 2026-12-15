@@ -1,0 +1,48 @@
+{
+  "format": "synthetic-fai-rows-variant@1",
+  "license": "CC-BY-4.0",
+  "base": "../fai_complete/rows.json",
+  "description": "Append a second C4 reading and then a newer observation in another run. The earlier head must still return the original C4 observation.",
+  "append": [
+    {
+      "id": "019a9f20-0030-7000-8000-000000000013",
+      "characteristic": "C4",
+      "run": "019a9f20-0010-7000-8000-000000000001",
+      "algorithm": "gdt.size.distance@1.0.0",
+      "evaluation_basis": "POINTS",
+      "program_or_plan": "CMM-01 / BRK-C",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f889acbc8c0ce92"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "CONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "12.014"
+    },
+    {
+      "id": "019a9f20-0030-7000-8000-000000000014",
+      "characteristic": "C4",
+      "run": "019a9f20-0010-7000-8000-000000000002",
+      "algorithm": "gdt.size.distance@1.0.0",
+      "evaluation_basis": "POINTS",
+      "program_or_plan": "CMM-01 / BRK-C",
+      "value": {
+        "unit": "si:m",
+        "value": "0x3f88a009f623076c"
+      },
+      "decision": {
+        "source": "unc",
+        "rule": "dr:simple-acceptance@1",
+        "outcome": "NONCONFORMS",
+        "reason": null,
+        "basis": null
+      },
+      "expected_mm": "12.024"
+    }
+  ]
+}
