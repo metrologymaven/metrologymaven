@@ -258,6 +258,8 @@ fn direct_render_cannot_use_a_number_to_bypass_text_quoting() {
     let csv = render(&table);
     assert_eq!(read_by(&csv, ','), ["Value", "1.250", "'1.250", "'=1+1", "'1,2;\"\u{200b}'＝1\t'@2\r\n'+3", ""]);
     assert!(csv.starts_with("Value\r\n1.250\r\n"));
+    let plus = SheetTable { rows: vec![vec![number("+0.1", 1)]], ..table };
+    assert_eq!(read_by(&render(&plus), ','), ["Value", "'+0.1", ""]);
 }
 
 /// AC-4: an existing file stops the export before anything is in place.
