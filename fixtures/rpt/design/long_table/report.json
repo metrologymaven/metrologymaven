@@ -1,0 +1,13 @@
+{
+  "fixture": "long_table",
+  "license": "CC-BY-4.0",
+  "title": "Part inspection table",
+  "header": "500",
+  "footer": "500",
+  "frame": {"x": "0", "y": "0", "w": "17000", "h": "15000"},
+  "rule": {"mode": "continue_on_next_page", "repeat_header_rows": "2"},
+  "rows": "120",
+  "row_height": "500",
+  "expected_body_height": "24700",
+  "expected_rows_inclusive": [["1", "30"], ["31", "77"], ["78", "120"]]
+}

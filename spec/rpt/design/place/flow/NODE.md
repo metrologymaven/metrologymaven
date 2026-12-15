@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-report]
 satisfies: [REQ-RPT.DESIGN.PLACE-004, REQ-RPT.DESIGN.PLACE-005, REQ-RPT.DESIGN.PLACE-006]
 covers: []
 depends_on: [RPT.DESIGN.PLACE.FRAME, RPT.DESIGN.PAGE]
