@@ -15,8 +15,8 @@ use fid_sign_core::troot::{PackageStatus, SignatureEntry, SignatureReport, Signa
 use fid_testkit::sha256_hex;
 use fid_types::Digest;
 use fid_verify::report::{
-    compose, schema, Checks, Mode, Options, ReplayRun, ReplayStatus, SectionStatus, Verdict, VerificationReport,
-    EXIT_SIGNATURES,
+    compose, schema, Checks, Limitation, Mode, Options, ReplayRun, ReplayStatus, SectionStatus, Verdict,
+    VerificationReport, EXIT_SIGNATURES, REPORT_VERSION,
 };
 use fid_vreplay::compare::{FieldPath, PackageOutcome, Reason, ResultOutcome};
 use fid_vreplay::kart::Origin;
@@ -298,7 +298,7 @@ fn every_combination() {
         exits.insert(r.exit_code);
         n += 1;
     }
-    assert_eq!(n, 1_626);
+    assert_eq!(n, 4_530);
     // 12 is not possible: one status per replay, and DIVERGENT outweighs NOT_REPLAYABLE.
     assert_eq!(exits, BTreeSet::from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 64, 70]));
 }
@@ -309,7 +309,8 @@ fn named_reports() {
     let sections = sections();
     for (name, mode, parts) in [
         ("all-pass", "full", ["points", "two", "checkpoints", "equivalent"]),
-        ("unsigned", "full", ["results", "none", "valid", "not_requested"]),
+        ("key-revoked", "full", ["points", "noted", "checkpoints", "identical"]),
+        ("unsigned", "full", ["no_signature", "none", "valid", "not_requested"]),
         ("all-fail", "full", ["points", "hostile", "unlinked", "both"]),
         ("fail-fast", "fail_fast", ["points", "revoked", "valid", "identical"]),
         ("damaged", "full", ["hostile", "trusted", "valid", "not_requested"]),
@@ -319,11 +320,27 @@ fn named_reports() {
         assert_eq!(json + "\n", read(&format!("{name}.json")), "{name}");
         assert_eq!(r.summary(), read(&format!("{name}.txt")), "{name}");
     }
-    let (r, _) = run(&sections, "full", ["results", "none", "valid", "not_requested"]);
+    let (r, _) = run(&sections, "full", ["no_signature", "none", "valid", "not_requested"]);
     assert_eq!((r.verdict, r.exit_code), (Verdict::Fail, EXIT_SIGNATURES));
-    assert!(r.limitations.iter().any(|l| l == "unsigned package"));
+    assert!(r.limitations.iter().any(|l| l.code == Limitation::UnsignedPackage && l.text == "unsigned package"));
     let (r, _) = run(&sections, "fail_fast", ["points", "revoked", "valid", "identical"]);
     assert_eq!((r.chain.status, r.replay.status), (SectionStatus::Skipped, ReplayStatus::Skipped));
+}
+
+/// A key revoked after the signing time, which a thief of the key can choose, is named in a
+/// passing report, before the signatures without a note.
+#[test]
+fn revoked_key_is_not_hidden() {
+    let (r, _) = run(&sections(), "full", ["points", "noted", "checkpoints", "identical"]);
+    assert_eq!(r.verdict, Verdict::Pass);
+    assert!(r.limitations.iter().any(|l| l.code == Limitation::KeyRevokedAfterSigning));
+    let s = r.summary();
+    let first = s.lines().find(|l| l.starts_with("  VALID_TRUSTED")).unwrap();
+    assert!(first.ends_with("[revoked_after_claimed_signing]"), "{s}");
+    assert!(s.contains("a signing key was revoked after the signing time"));
+    // The note strings are the ones the signature check writes.
+    let known = fid_sign_core::troot::NOTES;
+    assert_eq!(known, ["key_validity_ended_as_of", "revoked_after_claimed_signing"]);
 }
 
 /// Text from a package cannot add a line, a terminal code or a bidi mark to the summary.
@@ -350,6 +367,11 @@ fn published_schema() {
         std::fs::write(&path, &want).unwrap();
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), want, "regenerate with FID_UPDATE_SCHEMAS=1");
+    // A published version never changes: raise REPORT_VERSION first (the minor for a new optional
+    // or required field, the major for anything else), then write the new digest here.
+    let pinned = [("1.0.0", "sha256:df7e34cc24fece21abd2a33650852440ad994f2b78494a865205e386c11ccf39")];
+    let last = pinned[pinned.len() - 1];
+    assert_eq!((REPORT_VERSION, sha256_hex(want.as_bytes()).as_str()), last);
 }
 
 /// A check that cannot run ends the run without a report, and later checks are not called.

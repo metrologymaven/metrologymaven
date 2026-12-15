@@ -2,9 +2,9 @@ fid-verify 0.0.0-test, report 1.0.0
 PASS (exit code 0)
 package     format 1.0.0, tier points, 3 files, intact
 signatures  2 of 2 valid and trusted
-  VALID_TRUSTED: key "Test key", signatures/s0.dsse.json
-  VALID_TRUSTED: key "Test key", signatures/s1.dsse.json
-chain       VALID, 12 entries verified, 1 of 1 result linked, 2 checkpoints
-replay      EQUIVALENT, 2 results, REP-1 1.0.0
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
+chain       VALID, 12 entries verified, 3 of 3 results linked, 2 checkpoints
+replay      EQUIVALENT, 3 results, REP-1 1.0.0
 limitations
   - signing time is signer-asserted

@@ -13,7 +13,7 @@ package     format 1.0.0, tier points, 12 files, 12 not intact
   digest_mismatch: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}9
   ... and 2 more
 signatures  1 of 1 valid and trusted
-  VALID_TRUSTED: key "Test key", signatures/s0.dsse.json
+  VALID_TRUSTED: key "Test key", signatures/all.dsse.json
 chain       VALID, 12 entries verified, 3 of 3 results linked, 0 checkpoints
 replay      not requested
 limitations

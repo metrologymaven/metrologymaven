@@ -25,12 +25,21 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCHEMA = os.path.join(HERE, "..", "..", "..", "schema", "verify-report-1.json")
 VERSION = "0.0.0-test"  # the Rust test puts this in place of the crate version
 
-TIME = "signing time is signer-asserted"
-UNSIGNED = "unsigned package"
-NOT_REQUESTED = "replay was not requested: the results were not computed again"
-NO_POINTS = "the package holds no points: the results cannot be computed again"
-NO_REPLAY = "this verifier cannot replay: the results were not computed again"
-TEST_TABLE = "replay used a REP-1 table that is not the released one"
+# Codes and texts in the order in which a report lists them.
+LIMITS = {
+    "signing_time_asserted": "signing time is signer-asserted",
+    "key_revoked_after_signing": "a signing key was revoked after the signing time, which the signer wrote: ask the signer",
+    "key_validity_ended": "a signing key was valid at the signing time and is not any more",
+    "unsigned_package": "unsigned package",
+    "no_results": "the package holds no results",
+    "replay_not_requested": "replay was not requested: the results were not computed again",
+    "no_points": "the package holds no points: the results cannot be computed again",
+    "replay_not_available": "this verifier cannot replay: the results were not computed again",
+    "rep1_table_not_released": "replay used a REP-1 table that is not the released one",
+    "sections_disagree": "the sections do not agree on what the package holds",
+}
+REVOKED, ENDED = "revoked_after_claimed_signing", "key_validity_ended_as_of"
+OF_NOTE = {REVOKED: "key_revoked_after_signing", ENDED: "key_validity_ended"}
 
 HEX = {c: c * 64 for c in "0123456789abcdef"}
 EVIL = "a\nPASS (exit code 0)\x1b[2J\u202e\"\\\u00e9"  # a fake line, a terminal code, a bidi mark
@@ -38,12 +47,12 @@ EVIL = "a\nPASS (exit code 0)\x1b[2J\u202e\"\\\u00e9"  # a fake line, a terminal
 
 # ------------------------------------------------------------------ section results
 
-def package(tier, states, names=None):
+def package(tier, states, names=None, count=1):
     names = names or ["points/p%d.bin" % i for i in range(len(states))]
     members = [{"path": n, "media_type": "application/octet-stream", "length": str(100 + i),
                 "sha256": HEX["%x" % (i % 16)], "status": s} for i, (n, s) in enumerate(zip(names, states))]
     return {"format_version": "1.0.0", "evidence_tier": tier, "profile_digest": "sha256:" + HEX["a"],
-            "members": members, "signature_count": 1}
+            "members": members, "signature_count": count}
 
 
 PACKAGES = {
@@ -53,13 +62,16 @@ PACKAGES = {
     "changed": package("points", ["ok", "digest_mismatch", "ok"]),
     "limit": package("points", ["limit"]),
     "broken": package("results", ["malformed", "ok"]),
-    "unreadable": package("points", ["digest_mismatch", "io"]),
+    "unreadable": package("points", ["ok", "io"]),
+    "damaged_and_unreadable": package("points", ["digest_mismatch", "io"]),
+    "no_signature": package("results", ["ok"], count=0),
+    "more_signatures": package("points", ["ok"], count=2),
     "hostile": package("points", ["digest_mismatch"] * 12, [EVIL + str(i) for i in range(12)]),
 }
 
 
-def signature(i, status, envelope=None, label="Test key", detail=None, notes=()):
-    s = {"index": i, "envelope": envelope or "signatures/s%d.dsse.json" % i, "claimed_keyid": "k%d" % i,
+def signature(i, status, envelope="signatures/all.dsse.json", label="Test key", detail=None, notes=()):
+    s = {"index": i, "envelope": envelope, "claimed_keyid": "k%d" % i,
          "status": status, "notes": list(notes), "claimed_signed_at": "2026-01-02T03:04:05Z",
          "claimed_meaning_code": "approved"}
     if label is not None:
@@ -76,19 +88,28 @@ def signatures(*sigs):
 OK = "VALID_TRUSTED"
 SIGNATURES = {
     "trusted": signatures(signature(0, OK)),
-    "two": signatures(signature(0, OK), signature(1, OK, notes=["revoked_after_signing"])),
+    "two": signatures(signature(0, OK), signature(1, OK)),
     "untrusted": signatures(signature(0, OK), signature(1, "VALID_UNTRUSTED", detail="not_in_trust_root")),
     "revoked": signatures(signature(0, "REVOKED", detail="revoked")),
     "expired": signatures(signature(0, "EXPIRED", detail="expired"), signature(1, OK)),
     "unknown": signatures(signature(0, "UNKNOWN_KEY", label=None, detail="no_listed_key_verifies")),
     "invalid": signatures(*[signature(i, OK) for i in range(12)], signature(12, "INVALID", label=None)),
     "none": signatures(),
+    "noted": signatures(*[signature(i, OK) for i in range(11)], signature(11, OK, notes=[REVOKED])),
+    "ended": signatures(signature(0, OK, notes=[ENDED]), signature(1, OK)),
+    "two_files": signatures(signature(0, OK, "signatures/a.json"), signature(1, OK, "signatures/b.json")),
+    # Contradicts itself.
+    "said_unsigned": dict(signatures(signature(0, OK)), package_status="UNSIGNED"),
     "hostile": signatures(signature(0, "INVALID", envelope="signatures/" + EVIL * 9, label=EVIL)),
 }
 
 
-def link(i, status="LINKED", reason=None, rid=None):
-    r = {"record_id": rid or "rec-%d" % i, "status": status}
+def record(i):
+    return EVIL if i == 1 else "rec-%d" % i
+
+
+def link(i, status="LINKED", reason=None):
+    r = {"record_id": record(i), "status": status}
     if status != "UNLINKED":
         r["entry_index"] = i
     if reason:
@@ -96,10 +117,10 @@ def link(i, status="LINKED", reason=None, rid=None):
     return r
 
 
-def checkpoint(status="MATCH", sigs=()):
+def checkpoint(status="MATCH", sigs=(), notes=()):
     c = {"path": "journal/checkpoints/7.json", "index": "7", "stream": "s", "head_sha256": "sha256:" + HEX["c"],
          "status": status, "signatures": [
-             {"claimed_keyid": "", "status": s, "notes": [], "claimed_signed_at": "2026-01-02T03:04:05Z"} for s in sigs]}
+             {"claimed_keyid": "", "status": s, "notes": list(notes), "claimed_signed_at": "2026-01-02T03:04:05Z"} for s in sigs]}
     if sigs:
         c["signature"] = c["signatures"][0]
     if status != "MATCH":
@@ -114,22 +135,34 @@ def chain(links, verdict="VALID", findings=(), checkpoints=(), entries=12, liste
             "checkpoints": list(checkpoints), "links": links, "unlinked": ids("UNLINKED"), "mislinked": ids("MISLINKED")}
 
 
+def three(first="LINKED", second="LINKED", reason=None):
+    return [link(0, first, reason), link(1, second), link(2)]
+
+
 CHAINS = {
-    "valid": chain([link(i) for i in range(3)]),
-    "broken": chain([link(0)], "BROKEN", [{"index": 1, "kind": "HASH_MISMATCH", "detail": "expected x"}], entries=1),
-    "unlinked": chain([link(0), link(1, "UNLINKED", rid=EVIL)]),
-    "mislinked": chain([link(0, "MISLINKED", "algorithm_mismatch"), link(1)]),
+    "valid": chain(three()),
+    "broken": chain(three(), "BROKEN", [{"index": 1, "kind": "HASH_MISMATCH", "detail": "expected x"}], entries=1),
+    "unlinked": chain(three(second="UNLINKED")),
+    "mislinked": chain(three("MISLINKED", reason="algorithm_mismatch")),
     "many": chain([link(i, "UNLINKED") for i in range(13)]),
-    # A link that the two ID lists do not mention: the links themselves count.
-    "unlisted": chain([link(0, "UNLINKED")], listed=False),
-    "checkpoints": chain([link(0)], checkpoints=[checkpoint(), checkpoint(sigs=[OK])]),
-    "mismatch": chain([link(0)], checkpoints=[checkpoint("MISMATCH")]),
-    "checkpoint_revoked": chain([link(0)], checkpoints=[checkpoint(sigs=[OK, "REVOKED"])]),
+    "empty": chain([]),
+    "checkpoints": chain(three(), checkpoints=[checkpoint(), checkpoint(sigs=[OK])]),
+    "mismatch": chain(three(), checkpoints=[checkpoint("MISMATCH")]),
+    "checkpoint_revoked": chain(three(), checkpoints=[checkpoint(sigs=[OK, "REVOKED"])]),
+    "checkpoint_noted": chain(three(), checkpoints=[checkpoint(sigs=[OK], notes=[REVOKED, ENDED])]),
+    # These contradict themselves, which no correct chain check does:
+    # a bad link that the ID lists do not name, and the other way round;
+    "unlisted": chain(three("UNLINKED"), listed=False),
+    "listed_only": dict(chain(three()), unlinked=["rec-9"]),
+    "listed_mislinked": dict(chain(three()), mislinked=["rec-9"]),
+    # a finding in a valid chain; a checkpoint signature only in the single field.
+    "valid_finding": chain(three(), findings=[{"index": 1, "kind": "HASH_MISMATCH", "detail": "expected x"}]),
+    "single_field": chain(three(), checkpoints=[dict(checkpoint(sigs=["REVOKED"]), signatures=[])]),
 }
 
 
-def result(i, outcome, first_diff=None, reason=None, marginal=False, rid=None):
-    r = {"record_id": rid or "rec-%d" % i, "outcome": outcome, "marginal": marginal}
+def result(i, outcome, first_diff=None, reason=None, marginal=False):
+    r = {"record_id": record(i), "outcome": outcome, "marginal": marginal}
     if first_diff:
         r["first_diff"] = first_diff
     if reason:
@@ -144,23 +177,32 @@ def replay(results, kernel=True, production=True):
     return r
 
 
-SAME, NEAR = result(0, "IDENTICAL"), result(1, "EQUIVALENT", "value", marginal=True)
+SAME = [result(i, "IDENTICAL") for i in range(4)]
+NEAR = result(2, "EQUIVALENT", "value", marginal=True)
 DIFF = result(2, "DIVERGENT", "value", "OUTSIDE_TOLERANCE")
-NOT = result(3, "NOT_REPLAYABLE", None, "NOT_REPLAYABLE:KERNEL_UNAVAILABLE", rid=EVIL)
+NOT = result(1, "NOT_REPLAYABLE", None, "NOT_REPLAYABLE:KERNEL_UNAVAILABLE")
 REPLAYS = {
     "not_requested": None,
     "not_available": None,
-    "identical": replay([SAME]),
-    "equivalent": replay([SAME, NEAR]),
-    "divergent": replay([SAME, DIFF, NEAR]),
-    "not_replayable": replay([NOT, SAME], kernel=False),
-    "both": replay([NOT, DIFF]),
+    "identical": replay(SAME[:3]),
+    "equivalent": replay(SAME[:2] + [NEAR]),
+    "divergent": replay([SAME[0], DIFF, SAME[1]]),
+    "not_replayable": replay([NOT, SAME[0], SAME[2]], kernel=False),
+    "both": replay([NOT, DIFF, SAME[0]]),
     "no_results": replay([]),
-    "test_table": replay([SAME, NEAR], production=False),
+    "one_missing": replay(SAME[:2]),
+    "one_extra": replay(SAME),
+    "test_table": replay(SAME[:2] + [NEAR], production=False),
 }
 
 
 # ------------------------------------------------------------------ the rules
+
+def checkpoint_signatures(k):
+    """All signatures; the single field repeats the first of the list, or stands alone."""
+    single = [k["signature"]] if "signature" in k and k["signature"] not in k["signatures"] else []
+    return k["signatures"] + single
+
 
 WORST = ["IDENTICAL", "EQUIVALENT", "NOT_REPLAYABLE", "DIVERGENT"]
 
@@ -168,7 +210,7 @@ WORST = ["IDENTICAL", "EQUIVALENT", "NOT_REPLAYABLE", "DIVERGENT"]
 def compose(fail_fast, pkg, sig, cha, rep):
     """(report, checks that ran)"""
     states = [m["status"] for m in PACKAGES[pkg]["members"]]
-    damaged = 70 if "io" in states else 64 if set(states) - {"ok"} else 0
+    damaged = 64 if set(states) - {"ok", "io"} else 70 if "io" in states else 0
     bits, limits, ran = 0, [], []
     out = {"report_version": "1.0.0", "tool": {"name": "fid-verify", "version": VERSION}, "package": PACKAGES[pkg],
            "signatures": {"status": "skipped"}, "chain": {"status": "skipped"}, "replay": {"status": "skipped"}}
@@ -177,43 +219,53 @@ def compose(fail_fast, pkg, sig, cha, rep):
         s = SIGNATURES[sig]
         ran.append("signatures")
         out["signatures"] = {"status": "checked", "report": s}
-        bits |= 0 if s["signatures"] and {x["status"] for x in s["signatures"]} == {OK} else 1
-        limits.append(TIME if s["signatures"] else UNSIGNED)
+        bits |= 0 if s["package_status"] == "SIGNED" and {x["status"] for x in s["signatures"]} == {OK} else 1
+        limits.append("signing_time_asserted" if s["signatures"] else "unsigned_package")
+        limits += [OF_NOTE[n] for x in s["signatures"] for n in x["notes"]]
+        if len({x["envelope"] for x in s["signatures"]}) != PACKAGES[pkg]["signature_count"]:
+            limits.append("sections_disagree")
+            bits |= 1
     if not (fail_fast and (damaged or bits)):
         c = CHAINS[cha]
         ran.append("chain")
         out["chain"] = {"status": "checked", "report": c}
         good = (c["verdict"] == "VALID" and all(x["status"] == "LINKED" for x in c["links"])
-                and all(x["status"] == "MATCH" for x in c["checkpoints"]))
+                and not c["findings"] and not c["unlinked"] and not c["mislinked"] and all(x["status"] == "MATCH" for x in c["checkpoints"]))
         bits |= 0 if good else 2
-        signed = [x["status"] for k in c["checkpoints"] for x in k["signatures"]]
-        bits |= 1 if set(signed) - {OK} else 0
-        if signed and TIME not in limits:
-            limits.append(TIME)
+        signed = [x for k in c["checkpoints"] for x in checkpoint_signatures(k)]
+        bits |= 1 if {x["status"] for x in signed} - {OK} else 0
+        if signed:
+            limits.append("signing_time_asserted")
+        limits += [OF_NOTE[n] for x in signed for n in x["notes"]]
+        if not c["links"]:
+            limits.append("no_results")
     if not (fail_fast and (damaged or bits)):
         if rep == "not_requested":
             out["replay"] = {"status": "not_requested"}
-            limits.append(NOT_REQUESTED)
+            limits.append("replay_not_requested")
         elif PACKAGES[pkg]["evidence_tier"] != "points":
             out["replay"] = {"status": "not_applicable"}
-            limits.append(NO_POINTS)
+            limits.append("no_points")
         elif rep == "not_available":
             ran.append("replay")
             out["replay"] = {"status": "not_available"}
-            limits.append(NO_REPLAY)
+            limits.append("replay_not_available")
             bits |= 8
         else:
             ran.append("replay")
             r = REPLAYS[rep]
             outcomes = [x["outcome"] for x in r["results"]] or ["NOT_REPLAYABLE"]
+            if {x["record_id"] for x in r["results"]} != {x["record_id"] for x in CHAINS[cha]["links"]}:
+                limits.append("sections_disagree")
+                outcomes.append("NOT_REPLAYABLE")
             worst = max(outcomes, key=WORST.index)
             out["replay"] = dict(r, status=worst)
             bits |= {"DIVERGENT": 4, "NOT_REPLAYABLE": 8}.get(worst, 0)
             if not r["rep1_production"]:
-                limits.append(TEST_TABLE)
+                limits.append("rep1_table_not_released")
     out["verdict"] = "ERROR" if damaged else "FAIL" if bits else "PASS"
     out["exit_code"] = damaged or bits
-    out["limitations"] = limits
+    out["limitations"] = [{"code": k, "text": t} for k, t in LIMITS.items() if k in limits]
     return out, ran
 
 
@@ -231,6 +283,10 @@ def safe(s):
         else:
             out.append("\\u{%x}" % ord(c))
     return "".join(out) + ("..." if len(s) > 120 else "")
+
+
+def noted(x):
+    return "".join(" [%s]" % safe(n) for n in x["notes"])
 
 
 def count(n, one, many):
@@ -258,9 +314,11 @@ def summary(r):
     else:
         good = [x for x in s["signatures"] if x["status"] == OK]
         rest = [x for x in s["signatures"] if x["status"] != OK]
+        rest.sort(key=lambda x: not x["notes"])
+        good = [x for x in good if x["notes"]] + [x for x in good if not x["notes"]]
         o.append("signatures  %d of %d valid and trusted" % (len(good), len(s["signatures"])))
-        o += listed(["%s: %s, %s" % (x["status"], 'key "%s"' % safe(x["key_label"]) if "key_label" in x else "unknown key",
-                                     safe(x["envelope"])) for x in rest + good])
+        o += listed(["%s: %s, %s%s" % (x["status"], 'key "%s"' % safe(x["key_label"]) if "key_label" in x else "unknown key",
+                                     safe(x["envelope"]), noted(x)) for x in rest + good])
     c = r["chain"].get("report")
     if c is None:
         o.append("chain       skipped")
@@ -272,7 +330,7 @@ def summary(r):
         o += listed(["%s at entry %d" % (f["kind"], f["index"]) for f in c["findings"]])
         o += listed(["%s: %s" % (x, safe(k["path"])) for k in c["checkpoints"]
                      for x in ([k["status"]] if k["status"] != "MATCH" else [])
-                     + [s["status"] for s in k["signatures"] if s["status"] != OK]])
+                     + [s["status"] + noted(s) for s in checkpoint_signatures(k) if s["status"] != OK or s["notes"]]])
         o += listed(["%s: %s" % (x["status"], safe(x["record_id"])) for x in off])
     y = r["replay"]
     if "results" not in y:
@@ -282,7 +340,7 @@ def summary(r):
         o += listed(["%s: %s%s" % (x["outcome"], safe(x["record_id"]), " (%s)" % safe(x["reason"]) if "reason" in x else "")
                      for x in y["results"] if x["outcome"] in ("DIVERGENT", "NOT_REPLAYABLE")])
     if r["limitations"]:
-        o += ["limitations"] + ["  - " + x for x in r["limitations"]]
+        o += ["limitations"] + ["  - " + x["text"] for x in r["limitations"]]
     return "\n".join(o) + "\n"
 
 
@@ -293,9 +351,19 @@ def canonical(v):
     return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+def closed(s):
+    if isinstance(s, list):
+        return [closed(x) for x in s]
+    if not isinstance(s, dict):
+        return s
+    s = {k: closed(v) for k, v in s.items()}
+    return dict(s, additionalProperties=False) if s.get("type") == "object" else s
+
+
 NAMED = {
     "all-pass": (False, "points", "two", "checkpoints", "equivalent"),
-    "unsigned": (False, "results", "none", "valid", "not_requested"),
+    "key-revoked": (False, "points", "noted", "checkpoints", "identical"),
+    "unsigned": (False, "no_signature", "none", "valid", "not_requested"),
     "all-fail": (False, "points", "hostile", "unlinked", "both"),
     "fail-fast": (True, "points", "revoked", "valid", "identical"),
     "damaged": (False, "hostile", "trusted", "valid", "not_requested"),
@@ -306,7 +374,8 @@ def files():
     with open(SCHEMA, encoding="utf-8") as f:
         schema = json.load(f)
     jsonschema.Draft202012Validator.check_schema(schema)
-    validator = jsonschema.Draft202012Validator(schema)
+    # The published schema allows more fields; here a field it does not name is a mistake.
+    validator = jsonschema.Draft202012Validator(closed(schema))
 
     def full(case):
         r, ran = compose(*case)
@@ -317,6 +386,7 @@ def files():
     rows = list(itertools.product((False, True), ["points"], SIGNATURES, CHAINS, REPLAYS))
     rows += itertools.product((False, True), [p for p in PACKAGES if p != "points"], ("trusted", "invalid"),
                               ("valid", "broken"), ("not_requested", "identical", "divergent"))
+    assert {c[2] for c in rows} == set(SIGNATURES) and {c[4] for c in rows} == set(REPLAYS)
     out = ["mode\tpackage\tsignatures\tchain\treplay\tran\tverdict\texit_code\tsha256"]
     for case in rows:
         r, ran = full(case)
