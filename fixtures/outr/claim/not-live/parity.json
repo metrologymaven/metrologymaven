@@ -1,0 +1,8 @@
+{
+  "release": "v0.1.0",
+  "rows": [
+    {"seed_id": "GOM.ALN.04", "live": true},
+    {"seed_id": "PCD.MEAS.01", "live": true},
+    {"seed_id": "SA.NET.02", "live": false}
+  ]
+}

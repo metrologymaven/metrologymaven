@@ -1,5 +1,8 @@
 //! `fid-outreach <command> ...`: Metrology Maven outreach tooling (domain OUTR).
 //!
+//! `cap-check --parity <file> --src <dir> [--json] [--out <file>]` (OUTR.SITE.CLAIM):
+//! report unsupported page capability tags. Exit 1 on findings and 2 on invalid inputs.
+//!
 //! `copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]` (spec node
 //! `OUTR.BRAND.COPY`, D-013 option C): prints one line per finding (`<code> [<subject>]`), or the
 //! canonical JSON report with `--json`. Exits 0 with no findings, 1 with any, and 2 when an input
@@ -101,6 +104,7 @@
 
 use fid_outreach::asset_check;
 use fid_outreach::bench::recipe;
+use fid_outreach::cap_check;
 use fid_outreach::copy_guard;
 use fid_outreach::doc_run;
 use fid_outreach::docs_build;
@@ -123,6 +127,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: fid-outreach <command> [args]
 commands:
+  cap-check --parity <file> --src <dir> [--json] [--out <file>]
   copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]
   review-gate --record <file> --release <id> --author <id>... --roster <file> --checklist <file> [--bots <file>] [--json]
   metric-def check --defs <file> --sources <file> [--json]
@@ -148,6 +153,7 @@ commands:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("cap-check"), _) => cap_check_cmd(args.get(1..).unwrap_or(&[])),
         (Some("copy-guard"), _) => copy_guard_cmd(args.get(1..).unwrap_or(&[])),
         (Some("review-gate"), _) => review_gate_cmd(args.get(1..).unwrap_or(&[])),
         (Some("metric-def"), Some("check")) => metric_def_check(args.get(2..).unwrap_or(&[])),
@@ -179,6 +185,47 @@ fn emit(bytes: &[u8]) {
     let mut out = std::io::stdout().lock();
     // A closed stdout is not worth a different exit code; the exit status carries the result.
     let _ = out.write_all(bytes).and_then(|()| out.write_all(b"\n"));
+}
+
+fn cap_check_cmd(args: &[String]) -> ExitCode {
+    let mut opts = BTreeMap::new();
+    let mut json = false;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            key @ ("--parity" | "--src" | "--out") => {
+                let Some(value) = it.next().filter(|s| !s.is_empty() && !s.starts_with("--")) else { return usage() };
+                if opts.insert(key, Path::new(value)).is_some() {
+                    return usage();
+                }
+            }
+            _ => return usage(),
+        }
+    }
+    let (Some(&parity), Some(&src)) = (opts.get("--parity"), opts.get("--src")) else { return usage() };
+    let result = cap_check::check(parity, src).and_then(|report| {
+        let bytes = report.to_json()?;
+        if let Some(&path) = opts.get("--out") {
+            cap_check::write_report(path, parity, src, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if json {
+            emit(&bytes);
+        } else {
+            for f in &report.findings {
+                println!("{}:{} {} {} ({})", f.file, f.line, f.kind, f.id.escape_default(), f.release);
+            }
+            println!("cap-check: {} finding(s)", report.findings.len());
+        }
+        Ok(report.exit_code())
+    });
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(e) => {
+            eprintln!("cap-check: {e}");
+            ExitCode::from(2)
+        }
+    }
 }
 
 fn copy_guard_cmd(args: &[String]) -> ExitCode {
