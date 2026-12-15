@@ -856,13 +856,51 @@ fn an_image_in_the_content_is_no_text() {
     assert_eq!(got.map.page_kind, PageKind::RasterOnly);
 }
 
+/// Each word of a text has its place: from its first letter to its last one. With more words than are kept, the
+/// drawing is not known in whole.
+#[test]
+fn a_text_has_the_places_of_its_words() {
+    let font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >>";
+    let got =
+        extract(&page(font, "BT /F1 10 Tf 10 50 Td (AB  C D) Tj ET BT /F1 10 Tf 10 20 Td (ABC) Tj ET", &[])).unwrap();
+    assert_eq!(texts(&got), ["AB  C D", "ABC"]);
+    // Each letter is 6 points wide, which is 2.1167 mm.
+    let place = |w: &SheetRect| (w.x0, w.x1);
+    let at = |from: i64, to: i64| (353 + from * 2117 / 10, 353 + to * 2117 / 10);
+    let words: Vec<(i64, i64)> = got.words[&1].iter().map(place).collect();
+    let near = |(a, b): ((i64, i64), (i64, i64))| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1;
+    assert!(words.len() == 3 && words.iter().copied().zip([at(0, 2), at(4, 5), at(6, 7)]).all(near), "{words:?}");
+    assert!(got.words.len() == 1 && !got.segments_cut);
+
+    let many = |n: usize| {
+        let text = format!("({}) Tj ", "A ".repeat(1_000));
+        extract(&page(font, &format!("BT /F1 1 Tf 10 50 Td {} ET", text.repeat(n)), &[])).unwrap().segments_cut
+    };
+    assert_eq!([many(300), many(301)], [false, true]);
+}
+
 #[test]
 fn a_curve_ends_where_the_next_line_begins() {
     let got = extract(&page("", "10 10 m 20 10 20 20 30 30 c 60 30 l 70 40 80 50 v 80 90 l S", &[])).unwrap();
     let ends: Vec<[i64; 4]> =
         got.segments.iter().map(|s| [s.x0, s.y0, s.x1, s.y1].map(|c| (c * 72 + 1270) / 2540)).collect();
-    assert_eq!(ends, [[30, 270, 60, 270], [80, 250, 80, 210]]);
+    // Each curve is two lines through its middle.
+    let curves = [[10, 290, 20, 284], [20, 284, 30, 270], [60, 270, 66, 264], [66, 264, 80, 250]];
+    let want = [curves[0], curves[1], [30, 270, 60, 270], curves[2], curves[3], [80, 250, 80, 210]];
+    assert_eq!(ends, want);
     assert_eq!(got.map.frame_boxes.len(), 1);
+}
+
+/// What is not drawn, such as the edge of an area to draw in, and an area behind something are no lines.
+#[test]
+fn only_what_is_drawn_is_a_line() {
+    let lines = |content: &str| extract(&page("", content, &[])).unwrap().segments.len();
+    assert_eq!(lines("10 10 50 20 re W n 10 50 m 60 50 l S"), 1);
+    assert_eq!(lines("10 10 50 20 re f 10 50 m 60 50 l S"), 1);
+    assert_eq!(lines("10 10 50 20 re B"), 4);
+    // A thin area is a line, and a filled shape can be a letter.
+    assert_eq!(lines("10 10 50 0.5 re f"), 4);
+    assert_eq!(lines("10 10 m 20 30 l 30 10 l h f"), 3);
 }
 
 // ------------------------------------------------------------------ filters

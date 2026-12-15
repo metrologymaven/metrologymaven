@@ -5,6 +5,7 @@ use super::pdf_extract::{extract_pdf_page, ExtractedPage};
 use super::tile::render_display_tile;
 use crate::balloon::sheet::{DrawingBlobBackend, DrawingStore, SheetId};
 use fid_canon::CValue;
+use std::collections::BTreeMap;
 
 /// Canonical command ID for bounded drawing text extraction (`R1`, Activity Log only).
 pub const EXTRACT_DRAWING_TEXT: &str = "report.extract_drawing_text@1";
@@ -65,6 +66,8 @@ pub fn extract_drawing_page(
                 warnings: Vec::new(),
             },
             segments: Vec::new(),
+            words: BTreeMap::new(),
+            segments_cut: false,
             sheet_bounds_cmm: (sheet.width_cmm, sheet.height_cmm),
         });
     }

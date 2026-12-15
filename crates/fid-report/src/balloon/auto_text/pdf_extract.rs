@@ -31,7 +31,9 @@ const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 500_000;
 const MAX_GSTATE_DEPTH: usize = 64;
 const MAX_FRAME_BOXES: usize = 50_000;
-const MAX_SEGMENTS: usize = 100_000;
+const MAX_SEGMENTS: usize = 300_000;
+/// Most places of words kept for one page.
+const MAX_WORDS: usize = 300_000;
 const MAX_FORM_DEPTH: usize = 16;
 /// Most bytes of content streams read for one page, a form counted each time it is drawn.
 const MAX_CONTENT_BYTES: usize = 4 * MAX_DECODED_STREAM_BYTES;
@@ -68,6 +70,10 @@ const MAX_RUN_BYTES: usize = 4096;
 pub struct ExtractedPage {
     pub map: DrawingTextMap,
     pub segments: Vec<SheetSegment>,
+    /// The places of the words of each text that has more than one, by the ID of the text.
+    pub words: BTreeMap<u32, Vec<SheetRect>>,
+    /// Whether there are more lines or words than these.
+    pub segments_cut: bool,
     pub sheet_bounds_cmm: (i64, i64),
 }
 
@@ -207,6 +213,8 @@ pub fn extract_pdf_page(
     raw_runs.sort_by(|a, b| {
         a.bbox.y0.cmp(&b.bbox.y0).then_with(|| a.bbox.x0.cmp(&b.bbox.x0)).then_with(|| a.order.cmp(&b.order))
     });
+    let words = (1_u32..).zip(&mut raw_runs).map(|(id, r)| (id, std::mem::take(&mut r.words)));
+    let words: BTreeMap<u32, Vec<SheetRect>> = words.filter(|(_, w)| !w.is_empty()).collect();
     let runs: Vec<TextRun> = raw_runs
         .into_iter()
         .enumerate()
@@ -235,6 +243,8 @@ pub fn extract_pdf_page(
     Ok(ExtractedPage {
         map: DrawingTextMap { sheet, page_kind, runs, frame_boxes, warnings },
         segments: interp.segments,
+        words,
+        segments_cut: interp.segments_cut,
         sheet_bounds_cmm: (mapper.sheet_w_cmm, mapper.sheet_h_cmm),
     })
 }
@@ -517,6 +527,8 @@ struct RawRun {
     order: u32,
     text: Untrusted<crate::doc::text::Text>,
     bbox: SheetRect,
+    /// Its words, if there are more than one.
+    words: Vec<SheetRect>,
     font_h_cmm: i64,
     angle_mdeg: i32,
 }
@@ -623,6 +635,8 @@ struct Piece {
     text: String,
     start: Fix,
     end: Fix,
+    /// From where to where each word goes.
+    words: Vec<(Fix, Fix)>,
 }
 
 struct StreamInterpreter<'a> {
@@ -651,6 +665,10 @@ struct StreamInterpreter<'a> {
     total_text_bytes: usize,
     frame_boxes: Vec<SheetRect>,
     segments: Vec<SheetSegment>,
+    segments_cut: bool,
+    word_count: usize,
+    /// Where the lines of the path that is being built begin in `segments`.
+    path_from: usize,
     saw_image_do: bool,
     saw_unknown_char: bool,
     saw_damaged_font: bool,
@@ -687,6 +705,9 @@ impl<'a> StreamInterpreter<'a> {
             total_text_bytes: 0,
             frame_boxes: Vec::new(),
             segments: Vec::new(),
+            segments_cut: false,
+            word_count: 0,
+            path_from: 0,
             saw_image_do: false,
             saw_unknown_char: false,
             saw_damaged_font: false,
@@ -813,6 +834,7 @@ impl<'a> StreamInterpreter<'a> {
         self.path_pts.clear();
         self.path_cur = None;
         self.path_start = None;
+        self.path_from = self.segments.len();
     }
 
     fn run(&mut self, stream: &[u8]) -> Result<(), AutoTextError> {
@@ -1030,10 +1052,28 @@ impl<'a> StreamInterpreter<'a> {
                     self.push_path_pt(p);
                 }
             }
-            // A curve: only its ends count, and it is no straight segment.
+            // A curve: its ends count for the box, and as a line it is bent once, in its middle.
             "c" | "v" | "y" => {
                 if ops.len() >= 2 {
                     let p = (as_fix(&ops[ops.len() - 2]), as_fix(&ops[ops.len() - 1]));
+                    if let Some(from) = self.path_cur {
+                        let at = |i: usize| (as_fix(&ops[ops.len() - i]), as_fix(&ops[ops.len() - i + 1]));
+                        let controls = match op {
+                            "c" if ops.len() >= 6 => Some((at(6), at(4))),
+                            "v" if ops.len() >= 4 => Some((from, at(4))),
+                            "y" if ops.len() >= 4 => Some((at(4), p)),
+                            _ => None,
+                        };
+                        let middle = |a: Fix, b: Fix, c: Fix, d: Fix| {
+                            let inner = b.add(c);
+                            Fix(a.add(d).add(inner).add(inner).add(inner).0 / 8)
+                        };
+                        if let Some((b, c)) = controls {
+                            let bend = (middle(from.0, b.0, c.0, p.0), middle(from.1, b.1, c.1, p.1));
+                            self.push_segment(from, bend);
+                            self.push_segment(bend, p);
+                        }
+                    }
                     self.path_cur = Some(p);
                     self.push_path_pt(p);
                 }
@@ -1072,6 +1112,9 @@ impl<'a> StreamInterpreter<'a> {
                         self.push_segment(cur, st);
                     }
                 }
+                if matches!(op, "f" | "F" | "f*") && self.is_background() {
+                    self.segments.truncate(self.path_from);
+                }
                 if self.include_frame_boxes && self.path_pts.len() >= 2 && self.frame_boxes.len() < MAX_FRAME_BOXES {
                     if let Some(rect) = self.current_path_bbox() {
                         // Record callout-sized rectangles (filter out full-sheet borders > 80% of page width).
@@ -1085,7 +1128,9 @@ impl<'a> StreamInterpreter<'a> {
                 }
                 self.drop_path();
             }
+            // Not drawn, for example the edge of an area to draw in.
             "n" => {
+                self.segments.truncate(self.path_from);
                 self.drop_path();
             }
             _ => {}
@@ -1101,6 +1146,7 @@ impl<'a> StreamInterpreter<'a> {
 
     fn push_segment(&mut self, a: (Fix, Fix), b: (Fix, Fix)) {
         if self.segments.len() >= MAX_SEGMENTS {
+            self.segments_cut = true;
             return;
         }
         let pa = self.gs.ctm.apply(a.0, a.1);
@@ -1108,6 +1154,17 @@ impl<'a> StreamInterpreter<'a> {
         let (x0, y0) = self.mapper.point_to_sheet_cmm(pa.0, pa.1);
         let (x1, y1) = self.mapper.point_to_sheet_cmm(pb.0, pb.1);
         self.segments.push(SheetSegment { x0, y0, x1, y1 });
+    }
+
+    /// Whether the path is one rectangle of at least 1 mm by 1 mm. Filled, it is an area behind something
+    /// and not the lines around it.
+    fn is_background(&self) -> bool {
+        let lines = self.segments.get(self.path_from..).unwrap_or(&[]);
+        let Some(b) = self.current_path_bbox().filter(|b| b.width() >= 100 && b.height() >= 100) else { return false };
+        let on_edge = |s: &SheetSegment| {
+            (s.x0 == s.x1 && (s.x0 == b.x0 || s.x0 == b.x1)) || (s.y0 == s.y1 && (s.y0 == b.y0 || s.y0 == b.y1))
+        };
+        lines.iter().all(on_edge)
     }
 
     fn current_path_bbox(&self) -> Option<SheetRect> {
@@ -1172,9 +1229,18 @@ impl<'a> StreamInterpreter<'a> {
                         }
                         let end = x.add(glyph.width.mul(em));
                         if !glyph.text.trim().is_empty() {
-                            let p = piece.get_or_insert_with(|| Piece { text: String::new(), start: x, end });
+                            let p = piece.get_or_insert_with(|| Piece {
+                                text: String::new(),
+                                start: x,
+                                end,
+                                words: Vec::new(),
+                            });
                             if p.text.len() > MAX_RUN_BYTES {
                                 return Err(run_too_long());
+                            }
+                            match p.words.last_mut().filter(|_| !p.text.ends_with(char::is_whitespace)) {
+                                Some(word) => word.1 = end,
+                                None => p.words.push((x, end)),
                             }
                             p.text.push_str(&glyph.text);
                             p.end = end;
@@ -1194,7 +1260,7 @@ impl<'a> StreamInterpreter<'a> {
     }
 
     fn emit_piece(&mut self, piece: Option<Piece>) -> Result<(), AutoTextError> {
-        let Some(Piece { text, start, end }) = piece else { return Ok(()) };
+        let Some(Piece { text, start, end, words }) = piece else { return Ok(()) };
         if matches!(self.gs.render_mode, 3 | 7) {
             // Invisible text (e.g. a hidden OCR layer).
             return Ok(());
@@ -1221,16 +1287,28 @@ impl<'a> StreamInterpreter<'a> {
         let above = if self.gs.font.upside_down { Fix::ZERO.sub(size) } else { size };
         let top = self.gs.rise.add(Fix::per_mille(800).mul(above));
         let bottom = self.gs.rise.add(Fix::per_mille(-200).mul(above));
-        let corners = [(start, bottom), (end, bottom), (end, top), (start, top)].map(|(x, y)| {
-            let (px, py) = to_page.apply(x, y);
-            self.mapper.point_to_sheet_cmm(px, py)
-        });
-        let bbox = SheetRect::new(
-            corners.iter().fold(i64::MAX, |m, c| m.min(c.0)),
-            corners.iter().fold(i64::MAX, |m, c| m.min(c.1)),
-            corners.iter().fold(i64::MIN, |m, c| m.max(c.0)),
-            corners.iter().fold(i64::MIN, |m, c| m.max(c.1)),
-        );
+        let area = |start: Fix, end: Fix| {
+            let corners = [(start, bottom), (end, bottom), (end, top), (start, top)].map(|(x, y)| {
+                let (px, py) = to_page.apply(x, y);
+                self.mapper.point_to_sheet_cmm(px, py)
+            });
+            SheetRect::new(
+                corners.iter().fold(i64::MAX, |m, c| m.min(c.0)),
+                corners.iter().fold(i64::MAX, |m, c| m.min(c.1)),
+                corners.iter().fold(i64::MIN, |m, c| m.max(c.0)),
+                corners.iter().fold(i64::MIN, |m, c| m.max(c.1)),
+            )
+        };
+        let bbox = area(start, end);
+        let mut places = Vec::new();
+        if words.len() > 1 {
+            self.word_count = self.word_count.saturating_add(words.len());
+            if self.word_count <= MAX_WORDS {
+                places = words.into_iter().map(|(start, end)| area(start, end)).collect();
+            } else {
+                self.segments_cut = true;
+            }
+        }
 
         // The vectors of one em up and along the text give the font height (0.01 mm) and the angle.
         let origin = to_page.apply(Fix::ZERO, Fix::ZERO);
@@ -1241,7 +1319,7 @@ impl<'a> StreamInterpreter<'a> {
 
         let text = Untrusted::text(text).map_err(|_| run_too_long())?;
         let order = self.runs.len() as u32;
-        self.runs.push(RawRun { order, text, bbox, font_h_cmm, angle_mdeg });
+        self.runs.push(RawRun { order, text, bbox, words: places, font_h_cmm, angle_mdeg });
         Ok(())
     }
 }

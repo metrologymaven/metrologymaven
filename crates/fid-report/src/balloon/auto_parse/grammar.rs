@@ -40,6 +40,8 @@ pub struct Read {
     pub count: Option<u32>,
     /// The unit written with the numbers.
     pub unit: Option<Unit>,
+    /// The unit stands at the tolerance and not at the nominal.
+    pub unit_after: bool,
     /// A number without a digit before its point.
     pub bare_point: bool,
     pub reasons: BTreeSet<Reason>,
@@ -50,6 +52,7 @@ struct Reader<'a> {
     at: usize,
     reasons: BTreeSet<Reason>,
     unit: Option<Unit>,
+    unit_after: bool,
     bare_point: bool,
 }
 
@@ -93,7 +96,7 @@ pub fn is_inch_of(inch: &str, mm: &str) -> bool {
 /// Whether a text that begins with a digit goes on with the dimension before it: `0/-0.021`,
 /// `4 PLACES`, `12 DEEP`. Any other number is a dimension of its own.
 pub fn goes_on(tokens: &[Token]) -> bool {
-    let r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, bare_point: false };
+    let r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, unit_after: false, bare_point: false };
     r.peek_number(0).is_some_and(Number::is_zero) || r.is_word(1, &PLACES) || r.is_depth_in_words()
 }
 
@@ -111,7 +114,7 @@ pub enum Loose {
 /// Whether this line may be a part of the callout next to it. What reads as a callout of its own is
 /// none, unless it looks like a part.
 pub fn loose(tokens: &[Token], reads: &[Read]) -> Option<Loose> {
-    let r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, bare_point: false };
+    let r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, unit_after: false, bare_point: false };
     let alone = |n: usize| tokens.len() == n;
     if reads.is_empty() {
         return r.is_remark().then_some(Loose::Part);
@@ -135,7 +138,7 @@ pub fn loose(tokens: &[Token], reads: &[Read]) -> Option<Loose> {
 
 /// Reads a line. `boxed` is a line inside a drawn box.
 pub fn read_line(tokens: &[Token], boxed: bool) -> Vec<Read> {
-    let mut r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, bare_point: false };
+    let mut r = Reader { tokens, at: 0, reasons: BTreeSet::new(), unit: None, unit_after: false, bare_point: false };
     let count = r.count();
     if let Some(other) = r.recognised() {
         r.reasons.insert(Reason::DetailsInText);
@@ -310,6 +313,7 @@ impl<'a> Reader<'a> {
             requirement,
             count,
             unit: self.unit.take(),
+            unit_after: std::mem::take(&mut self.unit_after),
             bare_point: std::mem::take(&mut self.bare_point),
             reasons: std::mem::take(&mut self.reasons),
         }
@@ -461,7 +465,13 @@ impl<'a> Reader<'a> {
             }
             d.toleranced = toleranced;
         } else {
+            let at_nominal = self.unit.is_some();
             self.tolerance(nominal, prefixed, &mut d);
+            self.unit_after = !at_nominal && self.unit.is_some();
+            if self.unit_after && self.unit == Some(Unit::Um) {
+                // `12.0 ±50 µm`: the nominal is hardly in micrometres.
+                self.reasons.insert(Reason::UnitConflict);
+            }
             if d.form == Form::Linear && self.is_times(0) && self.peek(2) == Some(&Tok::Degree) {
                 if let Some(angle) = self.peek_number(1) {
                     self.at += 3;
@@ -790,7 +800,7 @@ impl<'a> Reader<'a> {
             self.skip_compartment();
         }
         loop {
-            while self.eat(&Tok::Bar) {}
+            self.bars();
             if self.at >= self.tokens.len() {
                 return datums;
             }
@@ -814,8 +824,19 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The end of a compartment. One with nothing in it has something that could not be read.
+    fn bars(&mut self) {
+        let mut found = 0;
+        while self.eat(&Tok::Bar) {
+            found += 1;
+        }
+        if found > 1 {
+            self.reasons.insert(Reason::UnparsedText);
+        }
+    }
+
     fn frame(&mut self, symbol: QifKind) -> Frame {
-        while self.eat(&Tok::Bar) {}
+        self.bars();
         let zone = match (self.peek(0), self.peek(1)) {
             (Some(Tok::Diameter), _) => Some(Form::Diameter),
             (Some(Tok::Word(w)), Some(Tok::Diameter)) if w == "S" => Some(Form::SphericalDiameter),
