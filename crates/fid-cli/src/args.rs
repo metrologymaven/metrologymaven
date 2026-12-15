@@ -40,6 +40,8 @@ pub const UNITS: [(&str, &[&str]); 4] = [
 
 /// Longest part of a typed text that a message repeats, in characters.
 const SHOWN_CHARS: usize = 60;
+/// Longest reason of the system or the target that a message repeats, in characters.
+const REASON_CHARS: usize = 300;
 
 /// Opens the file behind a root handle (`root:in/params.json`) for reading.
 pub trait HandleReader {
@@ -97,33 +99,38 @@ fn usage(message: String) -> Box<Envelope> {
 }
 
 fn cannot_read(source: &str, why: &str) -> Box<Envelope> {
-    usage(format!("cannot read {} for `--params`: {why}", shown(source)))
+    usage(format!("cannot read {} for `--params`: {}", shown(source), escaped(why, REASON_CHARS)))
 }
 
 /// A typed text for a message: quoted, escaped and cut.
 fn shown(raw: &str) -> String {
-    let cut = if raw.chars().nth(SHOWN_CHARS).is_some() { "…" } else { "" };
-    format!("`{}{cut}`", raw.chars().take(SHOWN_CHARS).flat_map(char::escape_debug).collect::<String>())
+    format!("`{}`", escaped(raw, SHOWN_CHARS))
+}
+
+/// At most `most` characters of `text`, escaped.
+fn escaped(text: &str, most: usize) -> String {
+    let cut = if text.chars().nth(most).is_some() { "…" } else { "" };
+    text.chars().take(most).flat_map(char::escape_debug).chain(cut.chars()).collect()
 }
 
 // ------------------------------------------------------------------ quantities
 
 /// The decimal and the unit of `raw`, both exactly as typed. The number is read as far as it
-/// goes: `[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?`, then spaces, then the unit.
+/// goes: `[+-]?\d+(\.\d+)?([eE][+-]?\d+)?`, the grammar of the bus, then spaces, then the unit.
 fn split_quantity(raw: &str) -> Option<(&str, &str)> {
     let bytes = raw.as_bytes();
     let digits = |from: usize| bytes.iter().skip(from).take_while(|b| b.is_ascii_digit()).count();
     let sign = |at: usize| usize::from(matches!(bytes.get(at), Some(b'+' | b'-')));
     let mut end = sign(0);
     let whole = digits(end);
-    end += whole;
-    let mut fraction = 0;
-    if bytes.get(end) == Some(&b'.') {
-        fraction = digits(end + 1);
-        end += 1 + fraction;
-    }
-    if whole + fraction == 0 {
+    if whole == 0 {
         return None;
+    }
+    end += whole;
+    if bytes.get(end) == Some(&b'.') {
+        // No number on the bus ends with the point, so `5.mm` is refused below.
+        let fraction = digits(end + 1);
+        end += if fraction > 0 { 1 + fraction } else { 0 };
     }
     if matches!(bytes.get(end), Some(b'e' | b'E')) {
         let start = end + 1 + sign(end + 1);
@@ -134,10 +141,17 @@ fn split_quantity(raw: &str) -> Option<(&str, &str)> {
     }
     let (value, rest) = raw.split_at_checked(end)?;
     let unit = rest.trim_start();
-    // `12,7mm`, `1.2.3mm` and `12 7mm` are not a number and a unit. `0.5 1` is: the unit of a
-    // pure number is `1`.
-    let broken = unit.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
-    (!broken || rest.trim() == "1").then_some((value, unit))
+    // `12,7mm`, `5.mm`, `12-3mm` and `12 7mm` are not a number and a unit. `0.5 1` is: the unit of
+    // a pure number is `1`.
+    let goes_on = unit.starts_with(|c: char| c.is_numeric() || matches!(c, '.' | ',' | '+' | '-'));
+    let broken = (goes_on && unit != "1") || unit.chars().any(|c| c.is_whitespace() || is_invisible(c));
+    (!broken).then_some((value, unit))
+}
+
+/// A character that does not show in a terminal as itself, for example a control character or a
+/// change of the writing direction.
+fn is_invisible(c: char) -> bool {
+    !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1
 }
 
 fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
@@ -249,8 +263,10 @@ pub(crate) fn read_json(bytes: &[u8]) -> Result<CValue, Fault> {
     if bytes.len() > MAX_OBJECT_BYTES {
         return Err(Fault::TooLarge(format!("is larger than {MAX_OBJECT_BYTES} bytes")));
     }
-    let value = parse_with_limits(bytes, MAX_OBJECT_BYTES, MAX_OBJECT_DEPTH)
-        .map_err(|e: CanonError| Fault::Parse(format!("is not valid JSON ({e})")))?;
+    let value = parse_with_limits(bytes, MAX_OBJECT_BYTES, MAX_OBJECT_DEPTH).map_err(|e| match e {
+        CanonError::InputLimit => Fault::TooLarge(format!("is nested deeper than {MAX_OBJECT_DEPTH} levels")),
+        e => Fault::Parse(format!("is not valid JSON ({e})")),
+    })?;
     match changed_number(bytes) {
         Some(number) => Err(Fault::Parse(format!(
             "has the number {}, which cannot be passed without changing its value",

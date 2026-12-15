@@ -73,7 +73,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 | array only | one element per occurrence, read by the declaration of the elements |
 | anything else | JSON, so a text needs its quotes: `"mm"` |
 
-- **Algorithm:** quantity grammar `^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*([^\s\d].*)$`; read greedily, without going back (`12.` has no unit); a unit that starts with `.` or `,` is refused, so `12,7mm` is not 12 of the unit `,7mm`; `1`, the unit of a pure number, is accepted after a space (`0.5 1`); unit symbol kept verbatim (including `µm` and `um`); booleans `true|false`; JSON merge is shallow by parameter name.
+- **Algorithm:** a quantity is `^[+-]?\d+(\.\d+)?([eE][+-]?\d+)?`, the number grammar of the bus (`CORE.BUS.UNIT`), so `.5mm` and `5.mm` are refused; it is read greedily, without going back; then optional spaces, then the unit. A unit is one word of visible characters and does not go on with the number: one that starts with a digit of any script, `.`, `,`, `+` or `-` is refused, so `12,7mm` is not 12 of the unit `,7mm`; `1`, the unit of a pure number, is accepted after a space (`0.5 1`); unit symbol kept verbatim (including `µm` and `um`); booleans `true|false`; JSON merge is shallow by parameter name.
 - **Errors:** `usage_error` (with parameter name), `params_too_large`, `params_parse`.
 - **Determinism:** D0.
 - **Performance budget:** negligible (< 1 ms per invocation) [unverified until measured].

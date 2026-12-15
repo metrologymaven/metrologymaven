@@ -36,12 +36,17 @@ impl JsonTypes {
         NAMES.iter().find(|(n, _)| *n == name).map(|(_, bits)| JsonTypes(*bits))
     }
 
-    /// The names in byte order, without `integer` where `number` is there.
+    /// The names in byte order, without `integer` where `number` is there. A set whose numbers are
+    /// all fractions is `number` too: there is no name for less.
     pub fn names(self) -> Vec<&'static str> {
         let fraction = self.0 & 16 != 0;
         NAMES
             .iter()
-            .filter(|(name, bits)| self.0 & bits == *bits && !(fraction && *name == "integer"))
+            .filter(|(name, bits)| match *name {
+                "number" => fraction,
+                "integer" => self.0 & bits != 0 && !fraction,
+                _ => self.0 & bits != 0,
+            })
             .map(|(name, _)| *name)
             .collect()
     }

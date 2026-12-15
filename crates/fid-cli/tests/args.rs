@@ -31,7 +31,7 @@ impl HandleReader for OneFile {
         if handle == self.0 {
             Ok(Box::new(self.1.as_slice()))
         } else {
-            Err("no such file".to_string())
+            Err("no such file\u{1b}[31m\n".to_string())
         }
     }
 }
@@ -85,8 +85,8 @@ fn a_quantity_is_sent_as_typed() {
         ("1.2700e1 mm", "1.2700e1", "mm"),
         ("-0.50in", "-0.50", "in"),
         ("+007.10E-03\t um", "+007.10E-03", "um"),
-        (".5mm", ".5", "mm"),
-        ("5.mm", "5.", "mm"),
+        ("007mm", "007", "mm"),
+        ("12\"", "12", r#"\""#),
         ("3 \u{b5}m", "3", "\u{b5}m"),
         // An `e` that no exponent follows belongs to the unit.
         ("3ell", "3", "ell"),
@@ -106,14 +106,42 @@ fn a_quantity_is_sent_as_typed() {
 /// AC-3, REQ-002.
 #[test]
 fn a_quantity_without_a_unit_is_refused_with_the_accepted_ones() {
-    for raw in ["12.7", "12.7 ", "1e3", "-4", "5."] {
+    for raw in ["12.7", "12.7 ", "1e3", "-4"] {
         let message = refused("--offset", raw);
         assert!(message.contains("has no unit"), "{message}");
         assert!(message.contains("length; accepted units: cm, ft, in, m, mm, nm, thou, um"), "{message}");
     }
     // The catalogue has no unit of mass: the declared one is named.
     assert!(refused("--load", "30").contains("(mass; declared unit: kg)"));
-    for raw in ["", "mm", "12,7mm", "1.2.3mm", "12 7mm", "12 11", "--12mm", ".mm", "-", "e3mm", "\u{663}mm"] {
+    for raw in [
+        "",
+        "mm",
+        "12,7mm",
+        "1.2.3mm",
+        "12 7mm",
+        "12 11",
+        "--12mm",
+        ".mm",
+        "-",
+        "e3mm",
+        "\u{663}mm",
+        // Not numbers of the bus.
+        ".5mm",
+        "5.mm",
+        "5.",
+        "5.e3mm",
+        "\u{2212}5mm",
+        // The number goes on, or the unit is not one word that can be seen.
+        "12-3mm",
+        "12+3mm",
+        "12\u{663}mm",
+        "12.7 mm ",
+        "12 mm\n",
+        "12 m m",
+        "12mm\u{202e}x",
+        "12\u{1b}[2Jmm",
+        "1e 1",
+    ] {
         let message = refused("--offset", raw);
         assert!(message.contains("is not a decimal number with a unit"), "{raw}: {message}");
     }
@@ -156,6 +184,8 @@ fn each_declaration_reads_its_own_way() {
         ("--ratio", "-1.50e-3", r#"{"ratio":-0.0015}"#),
         ("--ratio", "0.30000000000000004", r#"{"ratio":0.30000000000000004}"#),
         ("--ratio", "-0.0", r#"{"ratio":0}"#),
+        // Only fractions are allowed, which is still a number.
+        ("--share", "0.5", r#"{"share":0.5}"#),
         ("--anchor", r#"{"x":[1,"a"]}"#, r#"{"anchor":{"x":[1,"a"]}}"#),
         ("--place", r#""mm""#, r#"{"place":"mm"}"#),
         ("--payload", "[1, null]", r#"{"payload":[1,null]}"#),
@@ -249,7 +279,7 @@ fn a_bad_params_document_is_refused() {
     for (stdin, start) in [
         (filled((1 << 20) + 1), "params_too_large: "),
         (vec![b' '; 2 << 20], "params_too_large: "),
-        (nested(32), "params_parse: "),
+        (nested(32), "params_too_large: the value of `--params` is nested deeper than 32 levels"),
         (b"".to_vec(), "params_parse: "),
         (b"[1]".to_vec(), "params_parse: the value of `--params` must be a JSON object"),
         (br#"{"a":1,"a":2}"#.to_vec(), "params_parse: "),
@@ -261,7 +291,7 @@ fn a_bad_params_document_is_refused() {
     for (source, why) in [
         ("params.json", "takes `-` for standard input or a file handle"),
         ("@C:\\params.json", "takes `-` for standard input or a file handle"),
-        ("@root:in/other.json", "cannot read `@root:in/other.json` for `--params`: no such file"),
+        ("@root:in/other.json", "cannot read `@root:in/other.json` for `--params`: no such file\\u{1b}[31m\\n"),
     ] {
         let message = sent(&["--params", source], b"").unwrap_err();
         assert!(message.contains(why), "{message}");

@@ -571,6 +571,8 @@ def cli_args():
         "deep": {"type": "boolean"},
         "count": {"type": "integer"},
         "ratio": {"type": "number"},
+        # Only fractions, which is a number too.
+        "share": {"type": "number", "enum": [0.5, 0.25]},
         "load": {"type": "number", "x-quantity": "mass", "x-unit": "kg"},
         "tags": {"type": "array", "items": text},
         "steps": {"anyOf": [{"type": "array", "items": {"type": "integer"}}, {"type": "null"}]},
