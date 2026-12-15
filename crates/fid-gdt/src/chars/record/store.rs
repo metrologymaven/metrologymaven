@@ -78,12 +78,12 @@ impl ResultStore {
         Ok(())
     }
 
-    /// Voids `record` on `principal`'s own branch (REQ-GDT.CHAR.RECORD-009). Only a direct reading can be voided (`not_voidable`), also one
-    /// that was evaluated through a DMT row. The record is kept ([`ResultStore::voided`]), is no
-    /// longer read by [`ResultStore::get`], and another one can be committed in its place.
-    /// `not_found` when the branch has none for its run, characteristic and stage, also when an agent would void what a person committed;
-    /// `not_current` when another record is in place, such as the one entered after the first was
-    /// voided.
+    /// Voids `record` on `principal`'s own branch (REQ-GDT.CHAR.RECORD-009). Only a direct reading
+    /// can be voided (`not_voidable`), also one that was evaluated through a DMT row. The record is
+    /// kept ([`ResultStore::voided`]), is no longer read by [`ResultStore::get`], and another one can
+    /// be committed in its place. `not_found` when the branch has none for its run, characteristic and
+    /// stage, also when an agent would void what a person committed; `not_current` when another record
+    /// is in place, such as the one entered after the first was voided.
     pub fn void(&mut self, principal: Principal, record: &ResultRecord) -> Result<(), RecordError> {
         let key = key(Branch::for_principal(principal), record);
         let current = self.records.get(&key).ok_or(RecordError::NotFound)?;
@@ -101,9 +101,9 @@ impl ResultStore {
         Ok(())
     }
 
-    /// The voided records of (run, characteristic), of every stage, that `principal` sees, for each branch in the
-    /// order in which they were voided. A person sees those of the working branch; an agent or a
-    /// script those of the agent branch, then those of the working branch, as with
+    /// The voided records of (run, characteristic), of every stage, that `principal` sees, for each
+    /// branch in the order in which they were voided. A person sees those of the working branch; an
+    /// agent or a script those of the agent branch, then those of the working branch, as with
     /// [`ResultStore::get`].
     pub fn voided(&self, principal: Principal, run: &RunId, char: &CharId) -> Vec<&ResultRecord> {
         let of = |b: &Branch| self.voided.get(&(*b, run.clone(), char.clone()));
@@ -117,7 +117,9 @@ impl ResultStore {
         self.get_stage(principal, run, char, None)
     }
 
-    /// [`ResultStore::get`] for one stage of the run, or for the whole run without one.
+    /// [`ResultStore::get`] for one stage of the run, or for the whole run without one. A record of
+    /// the working branch that cannot stand beside one of the agent branch, because one of them is
+    /// for a stage and the other for the whole run, is `not_found` to an agent or a script.
     pub fn get_stage(
         &self,
         principal: Principal,
@@ -125,24 +127,33 @@ impl ResultStore {
         char: &CharId,
         stage: Option<&StageId>,
     ) -> Result<&ResultRecord, RecordError> {
-        let found = |b: &Branch| self.records.get(&(*b, run.clone(), char.clone(), stage.cloned()));
-        seen_by(Branch::for_principal(principal)).iter().find_map(found).ok_or(RecordError::NotFound)
+        for b in seen_by(Branch::for_principal(principal)) {
+            if let Some(record) = self.records.get(&(*b, run.clone(), char.clone(), stage.cloned())) {
+                return Ok(record);
+            }
+            if self.in_the_way(*b, run, char, stage) {
+                break;
+            }
+        }
+        Err(RecordError::NotFound)
     }
 
     /// Whether a record that `principal` sees is in the way of one for (run, characteristic) and
     /// `stage`, so that [`ResultStore::commit`] would answer `duplicate_result`.
     pub fn is_taken(&self, principal: Principal, run: &RunId, char: &CharId, stage: Option<&StageId>) -> bool {
-        seen_by(Branch::for_principal(principal)).iter().any(|b| {
-            let at = |stage: Option<&StageId>| (*b, run.clone(), char.clone(), stage.cloned());
-            match stage {
-                Some(_) => self.records.contains_key(&at(None)) || self.records.contains_key(&at(stage)),
-                // The stages sort right after the whole run.
-                None => {
-                    let next = self.records.range(at(None)..).next();
-                    next.is_some_and(|((branch, r, c, _), _)| (branch, r, c) == (b, run, char))
-                }
+        seen_by(Branch::for_principal(principal)).iter().any(|b| self.in_the_way(*b, run, char, stage))
+    }
+
+    fn in_the_way(&self, branch: Branch, run: &RunId, char: &CharId, stage: Option<&StageId>) -> bool {
+        let at = |stage: Option<&StageId>| (branch, run.clone(), char.clone(), stage.cloned());
+        match stage {
+            Some(_) => self.records.contains_key(&at(None)) || self.records.contains_key(&at(stage)),
+            // The stages sort right after the whole run.
+            None => {
+                let next = self.records.range(at(None)..).next();
+                next.is_some_and(|((b, r, c, _), _)| (b, r, c) == (&branch, run, char))
             }
-        })
+        }
     }
 
     /// Number of records on all branches, without the voided ones.

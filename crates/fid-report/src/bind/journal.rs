@@ -22,7 +22,7 @@
 //! Statements are looked up by (project, digest): the same statement bytes may be stored by
 //! two projects.
 //!
-//! ResultRecords are read in their `fid.gdt-result/1` wire form (GDT.CHAR.RECORD): the
+//! ResultRecords are read in their `fid.gdt-result/1` to `/4` wire form (GDT.CHAR.RECORD): the
 //! stored bytes must be canonical, and the record has one value field, `/value`, whose
 //! uncertainty statement is the digest at `/uncertainty/statement` (`null` for UEC-0). The
 //! record's evidence facts (evaluation basis, decision, evidence class and method, and the
@@ -614,7 +614,7 @@ fn read_record(bytes: &[u8]) -> Result<(Vec<ValueField>, Evidence), LookupFault>
     if reading && !(basis == EvaluationBasis::DirectReading && no_chain()) {
         return Err(LookupFault::Invalid("record reading"));
     }
-    if staged && !fid_gdt::chars::record::reading_is_whole(o) {
+    if !fid_gdt::chars::record::reading_is_whole(o) {
         return Err(LookupFault::Invalid("record stage"));
     }
     let Some(CValue::Obj(unc)) = o.get("uncertainty") else { return Err(bad) };

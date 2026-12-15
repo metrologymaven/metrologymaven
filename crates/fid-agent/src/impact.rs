@@ -457,6 +457,8 @@ impl Evidence {
 pub struct RecordFacts {
     pub digest: Digest,
     pub characteristic: String,
+    /// The stage of the run that it is the result of, `None` for the whole run.
+    pub stage: Option<String>,
     pub outcome: Outcome,
     pub uec: Uec,
     pub value: StoredValue,
@@ -561,6 +563,7 @@ fn read_record(objects: &dyn ObjectSource, digest: Digest) -> Result<Option<Reco
         Some(c) if !c.is_empty() => c.to_string(),
         _ => return Err(invalid(digest, "characteristic")),
     };
+    let stage = str_at(o, &["stage"]).map(str::to_string);
     let bits = str_at(o, &["value", "value"]).and_then(parse_bits).ok_or_else(|| invalid(digest, "value.value"))?;
     let unit = str_at(o, &["value", "unit"]).ok_or_else(|| invalid(digest, "value.unit"))?.to_string();
     let uec = str_at(o, &["uncertainty", "class"])
@@ -580,6 +583,7 @@ fn read_record(objects: &dyn ObjectSource, digest: Digest) -> Result<Option<Reco
     Ok(Some(RecordFacts {
         digest,
         characteristic,
+        stage,
         outcome,
         uec,
         value: StoredValue { bits, unit },
@@ -637,7 +641,12 @@ impl ImpactRow {
         let value = |r: Option<&RecordFacts>| r.map_or(CValue::Null, |r| r.value.to_value());
         let label = |r: Option<&RecordFacts>| opt_text(r.map(|r| r.interpretation.as_str()));
         let evidence = |r: Option<&RecordFacts>| r.map_or(CValue::Null, |r| r.evidence.to_value());
-        obj([
+        let stage = |r: Option<&RecordFacts>| opt_text(r.and_then(|r| r.stage.as_deref()));
+        let mut row = BTreeMap::from([("new_stage".to_string(), stage(n)), ("old_stage".to_string(), stage(o))]);
+        if row.values().all(|s| *s == CValue::Null) {
+            row.clear();
+        }
+        let always = [
             ("change", text(self.change.as_str())),
             ("characteristic", text(&self.characteristic)),
             ("evidence_changed", CValue::Bool(self.evidence_changed)),
@@ -656,7 +665,9 @@ impl ImpactRow {
             ("old_uec", uec(o)),
             ("old_value", value(o)),
             ("value_changed", CValue::Bool(self.value_changed)),
-        ])
+        ];
+        row.extend(always.map(|(k, v)| (k.to_string(), v)));
+        CValue::Obj(row)
     }
 }
 
@@ -809,7 +820,7 @@ fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactR
                 return Err(invalid(n.digest, "record names another characteristic than the one it replaces"));
             }
             let flags = (o.value != n.value, o.interpretation != n.interpretation, o.evidence != n.evidence);
-            if !(flags.0 || flags.1 || flags.2 || o.outcome != n.outcome || o.uec != n.uec) {
+            if !(flags.0 || flags.1 || flags.2 || o.outcome != n.outcome || o.uec != n.uec || o.stage != n.stage) {
                 return Ok(None);
             }
             (Change::Changed, flags, n.characteristic.clone())
@@ -1030,12 +1041,14 @@ fn row_schema() -> CValue {
             ("new_interpretation", or_null(one_of(&labels), "D-045 label of the new record; null when removed.")),
             ("new_outcome", or_null(one_of(&outcomes), "Stored decision outcome of the new record.")),
             ("new_record", or_null(pattern(DIGEST_PATTERN, 71.0), "Digest of the new record.")),
+            ("new_stage", or_null(untrusted(128.0, "A stage."), "Stage that the new record is the result of.")),
             ("new_uec", or_null(one_of(&uecs), "Stored UEC class of the new record.")),
             ("new_value", or_null(value_schema(), "Stored value of the new record.")),
             ("old_evidence", or_null(evidence_schema(), "Stored evidence facts of the old record.")),
             ("old_interpretation", or_null(one_of(&labels), "D-045 label of the old record; null when added.")),
             ("old_outcome", or_null(one_of(&outcomes), "Stored decision outcome of the old record.")),
             ("old_record", or_null(pattern(DIGEST_PATTERN, 71.0), "Digest of the old record.")),
+            ("old_stage", or_null(untrusted(128.0, "A stage."), "Stage that the old record is the result of.")),
             ("old_uec", or_null(one_of(&uecs), "Stored UEC class of the old record.")),
             ("old_value", or_null(value_schema(), "Stored value of the old record.")),
             (

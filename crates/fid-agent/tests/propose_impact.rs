@@ -251,7 +251,7 @@ fn ac4_two_runs_are_byte_identical() {
 fn every_oracle_case_matches() {
     let v = load("fixtures/agent/propose/impact-cases.json");
     let cases = arr(obj(&v), "cases");
-    assert_eq!(cases.len(), 30);
+    assert_eq!(cases.len(), 32);
     for c in cases {
         let c = obj(c);
         let name = st(c, "name");

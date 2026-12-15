@@ -627,10 +627,8 @@ pub(crate) fn eval_deviation_for(
     };
 
     // 4. Enforce one record per (run, characteristic).
-    match results.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if results.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     // 5. Build and validate ResultRecord.

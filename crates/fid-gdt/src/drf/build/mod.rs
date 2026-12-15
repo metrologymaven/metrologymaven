@@ -54,7 +54,7 @@
 //! **Label.** The document carries `interpretation` (`provisional` unless every rule is
 //! signed off) with its rules and register; every surface shows the line [`drf_label`]
 //! gives, which asks [`crate::requires_provisional_label_bytes`]. That predicate reads
-//! `fid.gdt-result/2` records only, so today every DRF shows `interpretation: provisional`
+//! `fid.gdt-result` records only, so today every DRF shows `interpretation: provisional`
 //! (fail closed; see the leaf's Open questions).
 //!
 //! **Branches.** As for datums: a person writes and reads the working branch only; an agent or
@@ -589,7 +589,7 @@ impl Built {
 
 /// The display line every surface shows for a stored DRF: the catalog text of the
 /// provisional label whenever [`crate::requires_provisional_label_bytes`] says so (which is
-/// every DRF today: the predicate signs off `fid.gdt-result/2` records only), else the
+/// every DRF today: the predicate signs off `fid.gdt-result` records only), else the
 /// signed-off line.
 pub fn drf_label(bytes: &[u8]) -> &'static str {
     if crate::requires_provisional_label_bytes(bytes) {

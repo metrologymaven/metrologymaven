@@ -496,10 +496,8 @@ fn eval_for(
         .ok_or(EvalError::ChainNotResolved { outcome: "UNRESOLVED" })?;
 
     // One record per run and characteristic; checked before the fit, which can be slow.
-    match results.get(principal, &run, &char) {
-        Ok(_) => return Err(EvalError::Record(RecordError::DuplicateResult)),
-        Err(RecordError::NotFound) => {}
-        Err(e) => return Err(EvalError::Record(e)),
+    if results.is_taken(principal, &run, &char, None) {
+        return Err(EvalError::Record(RecordError::DuplicateResult));
     }
 
     let mut sets: Vec<&[[f64; 3]]> = Vec::with_capacity(names.len());

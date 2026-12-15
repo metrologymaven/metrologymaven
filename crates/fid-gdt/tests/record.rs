@@ -548,6 +548,18 @@ fn ac10_one_result_for_each_stage_or_one_for_the_run() {
     store.commit(A, one.clone()).unwrap();
     store.commit(H, whole.clone()).unwrap();
     assert_eq!((store.get(H, &run, &ch), store.get_stage(A, &run, &ch, Some(&stage("1")))), (Ok(&whole), Ok(&one)));
+    // The agent sees its own form only, and the stages of both branches together.
+    assert_eq!(store.get(A, &run, &ch), Err(RecordError::NotFound));
+    store.void(H, &whole).unwrap();
+    store.commit(H, two.clone()).unwrap();
+    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("1"))), Ok(&one));
+    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("2"))), Ok(&two));
+    let mut store = ResultStore::new();
+    store.commit(A, whole.clone()).unwrap();
+    store.commit(H, one.clone()).unwrap();
+    assert_eq!(store.get(A, &run, &ch), Ok(&whole));
+    assert_eq!(store.get_stage(A, &run, &ch, Some(&stage("1"))), Err(RecordError::NotFound));
+    assert_eq!(store.get_stage(H, &run, &ch, Some(&stage("1"))), Ok(&one));
 }
 
 /// AC-10: both surfaces find the result of a stage, and only under its name.

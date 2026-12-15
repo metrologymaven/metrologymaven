@@ -728,6 +728,10 @@ fn the_bytes_predicate_is_provisional_unless_a_v2_record_is_signed_off() {
         }
         staged.insert("stage".to_owned(), CValue::Str("stage-1".to_owned()));
         assert!(!requires_provisional_label_bytes(&canon(&CValue::Obj(staged.clone()))));
+        // With the schema of the whole run it would pass for the result of the run.
+        let mut hidden = staged.clone();
+        hidden.insert("schema".to_owned(), whole["schema"].clone());
+        assert!(requires_provisional_label_bytes(&canon(&CValue::Obj(hidden))));
         // Part of an operator chain is neither form.
         let other = if staged.get("dmt_digest") == Some(&CValue::Null) { m.get("dmt_digest").cloned() } else { None };
         staged.insert("dmt_digest".to_owned(), other.unwrap_or(CValue::Null));
