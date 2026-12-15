@@ -535,8 +535,8 @@ fn same_digest_for_every_schedule(points: &[V3], nominal: NominalRef<'_, '_>) {
         for block in [64, 4096] {
             let f = field(points, nominal, BatchConfig { threads, block }).unwrap();
             assert_eq!(f.len(), points.len());
-            let d = f.digest().clone();
-            assert_eq!(first.get_or_insert_with(|| d.clone()), &d, "{threads} threads, block {block}");
+            let d = f.digest();
+            assert_eq!(first.get_or_insert(d), &d, "{threads} threads, block {block}");
         }
     }
 }
