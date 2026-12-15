@@ -10,7 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-report]
-built_pr: PRNUM
+built_pr: 874
 satisfies: [REQ-RPT.BALLOON.ENTRY-001, REQ-RPT.BALLOON.ENTRY-007]
 covers: []
 depends_on: [RPT.BALLOON.ENTRY.RECORD, CORE.PRJ.STAGE]
