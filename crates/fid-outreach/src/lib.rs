@@ -28,6 +28,7 @@
 //!   `OUTR.BRAND.GUIDE.DRESS`).
 //! - [`guide_check`]: brand-guideline family-name token check and publish guard (spec node
 //!   `OUTR.BRAND.GUIDE.NAME`).
+//! - [`mig_map`]: generate and verify migration guide tables against release traces (OUTR.CONTENT.MIG.MAP).
 //! - [`moderation`]: private moderation log check and quarterly counts (spec node
 //!   `OUTR.COMM.MOD`).
 //! - [`ref_pages`]: generated CLI, MCP and Python reference pages and their drift check (spec
@@ -49,6 +50,7 @@ pub mod launch_gate;
 pub mod launch_plan;
 pub mod link_check;
 pub mod metrics;
+pub mod mig_map;
 pub mod moderation;
 pub mod qa;
 pub mod ref_pages;
