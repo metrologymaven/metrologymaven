@@ -337,6 +337,47 @@ pub fn run(opts: &Options) -> Result<Summary, String> {
     Ok(Summary { passed: all_passed, packages: packages.len(), batches: batches.len() })
 }
 
+/// The files of `workspace` that the formatter would change, sorted. `Err` when it cannot run or
+/// refuses a file (a syntax error).
+pub fn unformatted(workspace: &Path, max_batch_bytes: usize) -> Result<Vec<PathBuf>, String> {
+    let packages = load_workspace_packages(workspace)?;
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let rustfmt = std::env::var("RUSTFMT").unwrap_or_else(|_| "rustfmt".into());
+    let mut files = Vec::new();
+    for batch in &plan_batches(&packages, max_batch_bytes) {
+        let mut cmd = match batch {
+            FmtBatch::CargoFmt { packages: batch_pkgs, .. } => {
+                let mut cmd = Command::new(&cargo);
+                cmd.arg("fmt").arg("--manifest-path").arg(workspace.join("Cargo.toml"));
+                for pkg in batch_pkgs {
+                    cmd.arg("-p").arg(pkg);
+                }
+                cmd.arg("--");
+                cmd
+            }
+            FmtBatch::DirectRustfmt { edition, pkg_dir, files, .. } => {
+                let mut cmd = Command::new(&rustfmt);
+                cmd.arg("--edition").arg(edition);
+                if let Some(cfg) = find_rustfmt_config_for_dir(pkg_dir, workspace) {
+                    cmd.arg("--config-path").arg(cfg);
+                }
+                cmd.args(files);
+                cmd
+            }
+        };
+        let out = cmd.args(["--check", "-l"]).output().map_err(|e| format!("cannot run: {e}"))?;
+        let before = files.len();
+        files.extend(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()).map(PathBuf::from));
+        if !out.status.success() && files.len() == before {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("failed without a reason").to_string());
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
 /// CLI entrypoint for `cargo xtask fmt`.
 pub fn cli(args: &[String]) -> ExitCode {
     let mut opts = Options::default();

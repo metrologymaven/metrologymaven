@@ -1,0 +1,5 @@
+order = ["kernel", "tool"]
+
+[crates]
+"lint-a" = "kernel"
+"lint-b" = "tool"
