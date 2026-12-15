@@ -44,7 +44,7 @@ impl fmt::Display for CommandError {
 }
 impl std::error::Error for CommandError {}
 
-fn subgroup_mode(s: &str) -> Result<SubgroupMode, CommandError> {
+pub(crate) fn subgroup_mode(s: &str) -> Result<SubgroupMode, CommandError> {
     if s == "individuals" {
         return Ok(SubgroupMode::Individuals);
     }
@@ -142,11 +142,11 @@ pub fn invoke_mcp(reader: &dyn DataSetReader, tool: &str, params: &[u8]) -> Resu
     }
 }
 
-fn text(s: &str) -> CValue {
+pub(crate) fn text(s: &str) -> CValue {
     CValue::Str(s.to_owned())
 }
 
-fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -158,7 +158,7 @@ fn indices(v: &[u32]) -> CValue {
     CValue::Arr(v.iter().map(|&i| CValue::Num(f64::from(i))).collect())
 }
 
-fn response(r: &ControlLimits) -> CValue {
+pub(crate) fn response(r: &ControlLimits) -> CValue {
     let (status, values) = match &r.values {
         LimitsOrInsufficient::InsufficientData => ("INSUFFICIENT_DATA", CValue::Null),
         LimitsOrInsufficient::Values(v) => {

@@ -168,7 +168,7 @@ fn check_partition(groups: &Subgrouping, count: u32, n: usize) -> Result<(), Sta
     Ok(())
 }
 
-fn mean(values: &[f64]) -> Result<f64, StatsError> {
+pub(crate) fn mean(values: &[f64]) -> Result<f64, StatsError> {
     // A sum rounded before division can move an identical observation by
     // one ulp (e.g. three copies of 0.1), inventing a nonzero spread.
     if let Some(&first) = values.first() {

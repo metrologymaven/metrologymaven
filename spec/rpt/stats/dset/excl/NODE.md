@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-stats-cmd]
 satisfies: [REQ-RPT.STATS.DSET-004, REQ-RPT.STATS.DSET-005]
 covers: []
 depends_on: [RPT.STATS.DSET.DEF, RPT.CATALOG.CHECK, RPT.BALLOON.ENTRY, GDT.CHAR.RECORD]
