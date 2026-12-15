@@ -1,0 +1,24 @@
+# The application IDs come from apps.toml. See registration.md for the install layout.
+[[app]]
+id = "inspect"
+bundle_id = "io.metrologymaven.inspect"
+win_key = 'Software\Metrology Maven\Apps\inspect'
+desktop_file = "io.metrologymaven.inspect.desktop"
+
+[[app]]
+id = "network"
+bundle_id = "io.metrologymaven.network"
+win_key = 'Software\Metrology Maven\Apps\network'
+desktop_file = "io.metrologymaven.network.desktop"
+
+[[app]]
+id = "probe"
+bundle_id = "io.metrologymaven.probe"
+win_key = 'Software\Metrology Maven\Apps\probe'
+desktop_file = "io.metrologymaven.probe.desktop"
+
+[[app]]
+id = "report"
+bundle_id = "io.metrologymaven.report"
+win_key = 'Software\Metrology Maven\Apps\report'
+desktop_file = "io.metrologymaven.report.desktop"
