@@ -18,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # QUAL.EVID.ASSEMBLE: Evidence bundle assembly and completeness gate
@@ -77,6 +77,7 @@ The CI step of the release workflow that collects the generated reports of other
 
 ## Open questions
 
+- The step that exports the issues for `QUAL.EVID.ANOM` must prove that the export is whole: fetch all pages and all states, and compare the number of issues with the number that GitHub gives. The check itself cannot see that issues are missing while its list is empty.
 - `KRN.MAN.VAL` and `KRN.MAN.MANI` are still open; the adapter field names for their reports are assumptions to confirm (cross-domain).
 - TraCIM report redistribution terms are unverified (also raised in `KRN.MAN.VAL`); the default class for the validation report is `restricted` until confirmed.
 

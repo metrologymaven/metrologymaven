@@ -41,8 +41,7 @@ pub const APIS_FILE: &str = "security/listener-apis.txt";
 /// The schema of [`LISTENERS_FILE`].
 pub const LISTENERS_SCHEMA: &str = "qual-listeners/1";
 /// Commands of these classes can move a machine, sign, release, send or administer.
-pub const CLASSES: [SideEffect; 5] =
-    [SideEffect::M1, SideEffect::S1, SideEffect::W3, SideEffect::X1, SideEffect::A0];
+pub const CLASSES: [SideEffect; 5] = [SideEffect::M1, SideEffect::S1, SideEffect::W3, SideEffect::X1, SideEffect::A0];
 
 pub const USAGE: &str = "usage: cargo xtask qual threat trigger --base <manifest.json> --head <manifest.json> \
                          --changed <file> --event <json> --issues <json> [--root <dir>]";

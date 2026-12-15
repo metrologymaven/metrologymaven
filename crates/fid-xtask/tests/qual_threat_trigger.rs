@@ -99,7 +99,8 @@ fn the_text_comes_from_the_event() {
     let of = |s: &str| body(s.as_bytes());
     assert_eq!(of(r##"{"pull_request":{"body":"see #1"}}"##).unwrap(), "see #1");
     assert_eq!(of(r#"{"pull_request":{"body":null}}"#).unwrap(), "");
-    for wrong in ["", "[]", "{}", r#"{"pull_request":{}}"#, r#"{"pull_request":{"body":1}}"#, r#"{"issue":{"body":""}}"#]
+    for wrong in
+        ["", "[]", "{}", r#"{"pull_request":{}}"#, r#"{"pull_request":{"body":1}}"#, r#"{"issue":{"body":""}}"#]
     {
         assert!(of(wrong).is_err(), "{wrong}");
     }

@@ -2,6 +2,7 @@
 //! written by `fixtures/qual/threat/reg/make_fixtures.py`, not by this crate.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fid_xtask::qual::input::{self, MAX_INPUT_BYTES};
 use fid_xtask::qual::threat::{
     parse_feed, parse_register, ThreatError, AREAS, MAX_TEXT_CHARS, MODEL_FILE, SUMMARY_FILE,
 };
@@ -63,6 +64,9 @@ fn ac1_ac7_a_whole_register_gives_the_summary() {
     let second = folder("ok-again");
     assert_eq!(check(&fixture("ok/register.toml"), &second).0, 0);
     assert_eq!(read(&second.join(SUMMARY_FILE)), summary);
+    // A check that fails does not leave the result of the check before it.
+    assert_eq!(check(&fixture("missing-area/register.toml"), &second).0, 1);
+    assert!(!second.join(SUMMARY_FILE).exists());
     // The release notes read it.
     assert_eq!(fid_xtask::rel::notes::parse_threat_summary(summary.as_bytes()).unwrap(), 2);
 }
@@ -209,7 +213,9 @@ fn a_text_that_is_more_than_text_is_refused() {
     ] {
         assert_eq!(text(active), 1, "{active}");
     }
-    assert_eq!(text("a\nb"), 1);
+    for hidden in ["a\nb", " a", "a ", ""] {
+        assert_eq!(text(hidden), 1, "{hidden:?}");
+    }
     assert_eq!(text("a\u{202e}b"), 1);
     assert_eq!(text(&"a".repeat(MAX_TEXT_CHARS)), 0);
     assert_eq!(text(&"a".repeat(MAX_TEXT_CHARS + 1)), 1);
@@ -227,6 +233,18 @@ fn ids_are_well_formed_and_differ() {
         parse_register(twice.as_bytes()).unwrap_err(),
         [ThreatError::Field("TM-001".into(), "id".into(), "is there twice".into())]
     );
+}
+
+#[test]
+fn an_input_has_a_largest_size() {
+    let dir = folder("size");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("input");
+    std::fs::write(&file, vec![b'#'; MAX_INPUT_BYTES]).unwrap();
+    assert_eq!(input::read(&file).unwrap().len(), MAX_INPUT_BYTES);
+    std::fs::write(&file, vec![b'#'; MAX_INPUT_BYTES + 1]).unwrap();
+    assert!(input::read(&file).unwrap_err().contains("larger than"));
+    std::fs::remove_file(&file).unwrap();
 }
 
 #[test]
@@ -283,4 +301,21 @@ fn the_register_of_the_repository_is_whole_and_rendered() {
     // Nothing that has no fix is in a public file.
     assert!(parse_register(read(&register).as_bytes()).unwrap().iter().all(|t| !t.embargoed));
     assert_eq!(AREAS.len(), 10);
+}
+
+/// Several files are written all or none, and a file that was there before stays when its new
+/// version cannot be written.
+#[test]
+fn output_files_come_together() {
+    use fid_xtask::qual::input::write_files;
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("threat-write-files");
+    let _ = std::fs::remove_dir_all(&out);
+    // A folder that is not empty stands where the second file belongs.
+    std::fs::create_dir_all(out.join("b.md/in-the-way")).unwrap();
+    let files = |a: &str| [("sub/a.json", a.as_bytes().to_vec()), ("b.md", b"b".to_vec())];
+    assert!(write_files(&out, &files("1")).unwrap_err().contains("b.md"));
+    assert!(!out.join("sub/a.json").exists());
+    std::fs::remove_dir_all(out.join("b.md")).unwrap();
+    write_files(&out, &files("2")).unwrap();
+    assert_eq!(std::fs::read(out.join("sub/a.json")).unwrap(), b"2");
 }

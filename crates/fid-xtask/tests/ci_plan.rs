@@ -303,7 +303,10 @@ fn io_and_usage_errors() {
 #[test]
 fn repository_config_implements_the_default_gate_set() {
     let cfg = Config::from_bytes(&std::fs::read(repo_root().join("ci-gates.toml")).unwrap()).unwrap();
-    assert_eq!(cfg.gates.keys().map(String::as_str).collect::<Vec<_>>(), ["apps", "layers", "rules", "spec", "threat-register", "threat-trigger"]);
+    assert_eq!(
+        cfg.gates.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["apps", "layers", "rules", "spec", "threat-register", "threat-trigger"]
+    );
     let one = |p: &str| -> Vec<String> {
         let Outcome::Plan(planned) = plan(&cfg, &parse_changed(format!("{p}\n").as_bytes()).unwrap()) else {
             panic!("{p}: mixed")

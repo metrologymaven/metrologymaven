@@ -10,7 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-xtask]
-built_pr: 876
+built_pr: 878
 satisfies: [REQ-QUAL.THREAT-001, REQ-QUAL.THREAT-002, REQ-QUAL.THREAT-003, REQ-QUAL.THREAT-006, REQ-QUAL.THREAT-007]
 covers: []
 depends_on: []
@@ -72,9 +72,10 @@ Defines the machine-readable threat register and the human threat-model document
 - **Files:** `security/threat/register.toml` and `PREAMBLE.md` are written by people, `security/threat/MODEL.md` is rendered from both, and a test fails when it is stale. The published advisories are `advisories/feed.json` (`QUAL.VULN.ADVIS`), empty so far.
 - **Residual risk** is stated with all controls of the entry in place; the preamble says that not all are built and that `built_in` of a node tells. `low`: needs a fault in the program itself. `medium`: a person can be misled, or somebody who is trusted can do it. `high`: possible with the controls in place.
 - **Texts** are one plain line. What Markdown or GitHub would turn into markup, a link, a mention or an issue reference is refused, so the page needs no escaping.
+- **PRs that change the spec only** do not run the Rust tests. So `tools/scope.py check` also fails when the register names a requirement that no node has.
 - **Embargo:** the register itself is public, so the flag protects `MODEL.md` only. An entry about a fault that is not fixed stays out of the repository (`QUAL.VULN`); the flag is for a register that is kept elsewhere.
 - **Algorithm:** parse register; collect requirement IDs from `spec/**/NODE.md` lines `- **REQ-<node>-NNN** …` outside of code blocks; check rules; render by sorting entries by ID.
-- **Errors:** `THREAT-PARSE`, `THREAT-AREA(area)`, `THREAT-FIELD(entry, field)`, `THREAT-REQ(entry, id)`, `THREAT-ISSUE(entry)`, `THREAT-LEAK(entry)`: exit 1; `THREAT-PARSE`, `THREAT-IO`: exit 2. A register that fails is told all its faults, and nothing is written.
+- **Errors:** `THREAT-AREA(area)`, `THREAT-FIELD(entry, field)`, `THREAT-REQ(entry, id)`, `THREAT-ISSUE(entry)`, `THREAT-LEAK(entry)`: exit 1; `THREAT-PARSE`, `THREAT-IO`: exit 2. A register that fails is told all its faults, and nothing is written; the summary of an earlier run is removed first.
 - **Determinism:** D0.
 - **Performance budget:** under 3 s with a 2,000-node spec tree.
 - **Crate:** `fid-xtask` (module `qual::threat`).
