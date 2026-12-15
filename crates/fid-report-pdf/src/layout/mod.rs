@@ -11,6 +11,7 @@
 //! it needs a database and this one also runs on wasm32.
 
 mod content;
+mod frames;
 mod lines;
 
 use crate::text::{DefaultStyle, FontSet, ShapedRun, TextError};
@@ -168,6 +169,8 @@ pub enum Item {
 pub struct LaidBox {
     pub block: String,
     pub rect: Rect,
+    /// A fixed designer frame cuts off any ink outside the rectangle.
+    pub clip: bool,
     pub items: Vec<Item>,
 }
 
@@ -182,6 +185,8 @@ pub struct LaidPage {
 /// Something that the reader of the report should know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayoutWarning {
+    /// A fixed frame clips its content or exceeds its permitted area.
+    BlockOverflow { block: String },
     /// The template of this table asks for a column that the report does not have. A note says so.
     ColumnAbsent { block: String, column: String },
     /// No font has this character, so a box stands for it. The block is the first one with it.
@@ -191,6 +196,7 @@ pub enum LayoutWarning {
 impl LayoutWarning {
     pub fn code(&self) -> &'static str {
         match self {
+            LayoutWarning::BlockOverflow { .. } => "report.block_overflow",
             LayoutWarning::ColumnAbsent { .. } => "report.column_absent",
             LayoutWarning::GlyphMissing { .. } => "report.glyph_missing",
         }
@@ -223,15 +229,18 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
 
     let mut shaper = Shaper::new(fonts);
     let mut warnings = Vec::new();
+    let mut overflow = std::collections::BTreeSet::new();
     let mut pages: Vec<(LaidPage, &Section, Margins)> = Vec::new();
     for section in &sections {
         // The areas have to be known before the pages are counted. No number is wider than these.
         let mut margins = Margins::default();
         let most = MAX_PAGES - 1;
         for (blocks, height) in [(&section.header, &mut margins.header), (&section.footer, &mut margins.footer)] {
-            if !blocks.is_empty() {
+            if blocks.iter().any(|b| b.frame.is_none()) {
                 let mut flow = Flow::endless(Rect { x: 0, y: 0, ..section.body(&Margins::default()) });
-                flow.chrome(blocks, most, most, &mut shaper)?;
+                for block in blocks.iter().filter(|b| b.frame.is_none()) {
+                    flow.chrome(block, most, most, &mut shaper)?;
+                }
                 *height = flow.y + GAP;
             }
         }
@@ -246,9 +255,19 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
         }
         let mut flow = Flow::new(body, MAX_PAGES - pages.len());
         for i in 0..section.blocks.len() {
-            flow.block(&section.blocks[i..], &mut shaper)?;
+            let block = &section.blocks[i];
+            if let Some(relative) = block.frame {
+                // Absolute placements belong to the section's first page even if earlier
+                // flow content has already continued onto another sheet.
+                let placed = frames::place(block, relative, section, None, &mut shaper, &mut overflow)?;
+                if let Some(first) = flow.pages.first_mut() {
+                    first.push(placed);
+                }
+            } else {
+                flow.block(&section.blocks[i..], &mut shaper)?;
+            }
         }
-        for Block { id, content } in &section.blocks {
+        for Block { id, content, .. } in &section.blocks {
             if let Content::Table(Table { absent, .. }) = content {
                 let warning = |c: &String| LayoutWarning::ColumnAbsent { block: id.clone(), column: c.clone() };
                 warnings.extend(absent.iter().map(warning));
@@ -265,10 +284,21 @@ pub fn lay_out(report: &CValue, setup: &Setup, fonts: &FontSet) -> Result<Layout
         let bottom = body.y + body.height + if section.footer.is_empty() { 0 } else { GAP };
         for (blocks, y) in [(&section.header, top), (&section.footer, bottom)] {
             let mut flow = Flow::endless(Rect { y, ..body });
-            flow.chrome(blocks, i + 1, count, &mut shaper)?;
+            for block in blocks {
+                if let Some(relative) = block.frame {
+                    let placed =
+                        frames::place(block, relative, section, Some((i + 1, count)), &mut shaper, &mut overflow)?;
+                    if let Some(first) = flow.pages.first_mut() {
+                        first.push(placed);
+                    }
+                } else {
+                    flow.chrome(block, i + 1, count, &mut shaper)?;
+                }
+            }
             page.boxes.extend(flow.pages.into_iter().flatten());
         }
     }
+    warnings.extend(overflow.into_iter().map(|block| LayoutWarning::BlockOverflow { block }));
     let missing = shaper.missing.into_iter();
     warnings.extend(missing.map(|(code_point, block)| LayoutWarning::GlyphMissing { block, code_point }));
     Ok(Layout { pages: pages.into_iter().map(|(page, ..)| page).collect(), warnings })
@@ -284,6 +314,7 @@ struct Section {
 
 struct Block {
     id: String,
+    frame: Option<Rect>,
     content: Content,
 }
 
@@ -311,9 +342,7 @@ impl Section {
             let [id, kind] = ["id", "kind"].map(|key| content::text(block, key).map_err(invalid));
             let (id, kind) = (id?.to_owned(), kind?);
             let refused = |reason| Err(LayoutError::UnsupportedBlock { block: id.clone(), reason });
-            if content::member(block, "frame").map_err(invalid)? != &CValue::Null {
-                return refused("a designer frame is not supported yet");
-            }
+            let frame = frames::read(&id, content::member(block, "frame").map_err(invalid)?)?;
             let content = content::read(&id, kind, content::member(block, "payload").map_err(invalid)?, digest)?;
             let blocks = match kind {
                 "header" => &mut section.header,
@@ -326,7 +355,7 @@ impl Section {
             {
                 return refused("a page number outside of a header or footer");
             }
-            blocks.push(Block { id, content });
+            blocks.push(Block { id, content, frame });
         }
         Ok(section)
     }
@@ -417,9 +446,9 @@ impl Flow {
         }
         let last = self.pages.len() - 1;
         let page = &mut self.pages[last];
-        if page.last().is_none_or(|b| b.block != block) {
+        if page.last().is_none_or(|b| b.clip || b.block != block) {
             let rect = Rect { y, height: 0, ..body };
-            page.push(LaidBox { block: block.to_owned(), rect, items: Vec::new() });
+            page.push(LaidBox { block: block.to_owned(), rect, clip: false, items: Vec::new() });
         }
         let last = page.len() - 1;
         page[last].rect.height = y + height - page[last].rect.y;
@@ -435,7 +464,7 @@ impl Flow {
 
     /// Lays out the first of these blocks.
     fn block(&mut self, blocks: &[Block], shaper: &mut Shaper) -> Result<(), LayoutError> {
-        let Some(Block { id, content }) = blocks.first() else { return Ok(()) };
+        let Some(Block { id, content, .. }) = blocks.first() else { return Ok(()) };
         self.gap();
         if matches!(content, Content::Text { heading: true, .. }) {
             let (all, least) = self.start(blocks, shaper)?;
@@ -479,7 +508,7 @@ impl Flow {
     /// them. Also the height with only the first line of that group.
     fn start(&self, blocks: &[Block], shaper: &mut Shaper) -> Result<(i64, i64), LayoutError> {
         let mut height = 0;
-        for Block { id, content } in blocks.iter().take(HEADINGS) {
+        for Block { id, content, .. } in blocks.iter().filter(|b| b.frame.is_none()).take(HEADINGS) {
             shaper.block.clone_from(id);
             match content {
                 Content::Text { parts, heading: true, .. } => {
@@ -508,16 +537,15 @@ impl Flow {
     }
 
     /// Headers or footers of page `n` of `count`.
-    fn chrome(&mut self, blocks: &[Block], n: usize, count: usize, shaper: &mut Shaper) -> Result<(), LayoutError> {
-        for Block { id, content } in blocks {
-            if let Content::Text { parts, notes, .. } = content {
-                shaper.block.clone_from(id);
-                let (text, whole) = fill(parts, n, count);
-                let lines = shaper.wrap(&text, &whole, &SMALL, self.body.width)?;
-                self.lines(id, lines, &SMALL)?;
-                let notes = self.notes(notes, shaper)?;
-                self.lines(id, notes, &SMALL)?;
-            }
+    fn chrome(&mut self, block: &Block, n: usize, count: usize, shaper: &mut Shaper) -> Result<(), LayoutError> {
+        let Block { id, content, .. } = block;
+        if let Content::Text { parts, notes, .. } = content {
+            shaper.block.clone_from(id);
+            let (text, whole) = fill(parts, n, count);
+            let lines = shaper.wrap(&text, &whole, &SMALL, self.body.width)?;
+            self.lines(id, lines, &SMALL)?;
+            let notes = self.notes(notes, shaper)?;
+            self.lines(id, notes, &SMALL)?;
         }
         Ok(())
     }
@@ -779,6 +807,9 @@ impl Layout {
             let boxes = p.boxes.iter().map(|b| {
                 let items = CValue::Arr(b.items.iter().map(Item::to_value).collect());
                 let mut o = rect_members(&b.rect);
+                if b.clip {
+                    o.push(("clip", CValue::Bool(true)));
+                }
                 o.extend([("block", text(&b.block)), ("items", items)]);
                 object(o)
             });
@@ -787,6 +818,7 @@ impl Layout {
         };
         let warning = |w: &LayoutWarning| {
             let (block, detail) = match w {
+                LayoutWarning::BlockOverflow { block } => (block, "frame".to_owned()),
                 LayoutWarning::ColumnAbsent { block, column } => (block, column.clone()),
                 LayoutWarning::GlyphMissing { block, code_point } => (block, format!("U+{code_point:04X}")),
             };
