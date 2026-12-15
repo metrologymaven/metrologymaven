@@ -311,7 +311,7 @@
   "foreign_roster": {
    "expect": {
     "interpretation": "provisional",
-    "interpretation_register": "sha256:8fbadce9506db7cb4266bb6166fccd7c146ef5f6e495c2697a88deacc6a41a14",
+    "interpretation_register": "sha256:acf7a1a603da2dd0f5686c39252a8c0a618d13a15d8a6e0dfbed5637669fc081",
     "interpretation_rules": [
      {
       "content_digest": "sha256:69859e58889ad4f8653df394579c6b0450b31af25cf2360694960c55551aea36",
