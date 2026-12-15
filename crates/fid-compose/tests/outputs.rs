@@ -59,7 +59,9 @@ fn ac14_an_entry_names_what_it_changed() {
     let mut t = open(&base, OpenMode::Write);
 
     let (part, _) = made(&mut t, "project.create_part@1", "part", &[("label", s("P"))]);
-    assert_eq!(outputs(&dir).into_iter().map(|o| o.0).collect::<Vec<_>>(), [part.clone()]);
+    let by = format!(r#"{{"id":"{}","kind":"script"}}"#, os_user().as_str());
+    let body = format!(r#"{{"created_by":{by},"id":"{part}","kind":"project.part","label":"P","parent":null}}"#);
+    assert_eq!(outputs(&dir), [(part.clone(), digest(&body))]);
     let (a, _) = made(&mut t, "project.create_group@1", "group", &[("name", s("a"))]);
     assert_eq!(outputs(&dir), [group(&a, "a", &root)]);
     let (b, _) = made(&mut t, "project.create_group@1", "group", &[("name", s("b"))]);
@@ -81,7 +83,11 @@ fn ac14_an_entry_names_what_it_changed() {
     for label in ["1", "2"] {
         let (stage, _) = made(&mut t, "project.add_stage@1", "stage", &[("run", s(&run)), ("label", s(label))]);
         let named: Vec<String> = outputs(&dir).into_iter().map(|o| o.0).collect();
-        assert!(named.len() == 2 && named.contains(&stage) && named.contains(&list), "{named:?}");
+        assert!(named.len() == 2 && named.contains(&list), "{named:?}");
+        let body = format!(
+            r#"{{"id":"{stage}","label":"{label}","metadata":{{}},"removed":false,"run":"{run}","serial":null}}"#
+        );
+        assert!(outputs(&dir).contains(&(stage.clone(), digest(&body))), "{stage}");
         stages.push(stage);
     }
     made(&mut t, "project.set_active_stage@1", "stage", &[("stage", s(&stages[1]))]);
@@ -130,19 +136,24 @@ fn ac14_the_diff_of_a_branch_and_main() {
     }
     made(&mut t, "project.rename_element@1", "id", &[("id", s(&old)), ("name", s("new"))]);
     let (added, _) = made(&mut t, "project.create_group@1", "group", &[("name", s("more"))]);
-    drop(t);
 
     let is = |id: &str, name: &str| Some(group(id, name, &root).1);
-    for mode in [OpenMode::Write, OpenMode::Read] {
-        let mut t = open(&base, mode);
-        let ahead = diff(&mut t, "main", "trial/a");
-        assert_eq!(rows(&ahead, "added"), [(added.clone(), None, is(&added, "more"))], "{mode:?}");
+    let judge = |t: &mut Track| {
+        let ahead = diff(t, "main", "trial/a");
+        assert_eq!(rows(&ahead, "added"), [(added.clone(), None, is(&added, "more"))]);
         assert_eq!(rows(&ahead, "changed"), [(old.clone(), is(&old, "old"), is(&old, "new"))]);
         assert_eq!(rows(&ahead, "removed"), []);
         assert!(!format!("{ahead:?}").contains(&kept));
-        let behind = diff(&mut t, "trial/a", "main");
-        let changed = rows(&behind, "changed");
-        assert!(changed.contains(&(old.clone(), is(&old, "new"), is(&old, "old"))), "{changed:?}");
-        assert_eq!(changed.len(), 2, "{changed:?}");
+        // What only the target has counts as changed on it, not as removed.
+        let mut both = vec![(old.clone(), is(&old, "new"), is(&old, "old")), (added.clone(), is(&added, "more"), None)];
+        both.sort();
+        let behind = diff(t, "trial/a", "main");
+        assert_eq!(rows(&behind, "changed"), both);
+        assert_eq!((rows(&behind, "added"), rows(&behind, "removed")), (vec![], vec![]));
+    };
+    judge(&mut t);
+    drop(t);
+    for mode in [OpenMode::Write, OpenMode::Read] {
+        judge(&mut open(&base, mode));
     }
 }
