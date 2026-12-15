@@ -3,7 +3,6 @@
 //! - [`emit`] builds canonical RFC 8785 `cli-tree.json` bytes from a [`Projection`].
 //! - [`parse_tree`] parses a `cli-tree.json` file (tolerating the generator's `_header` member)
 //!   with strict size and depth bounds.
-//! - [`embedded_tree`] loads the `cli-tree.json` embedded by `build.rs`.
 //! - [`resolve_args`] routes argv against the tree (newest major by default, older majors via
 //!   `--major <N>`, `--help`, `--help --json`, `--version`, reserved host subcommands `ctrl` and
 //!   `mcp`, and nearest-match `usage_error` suggestions within edit distance 2).
@@ -17,6 +16,8 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
+use crate::dispatch::{flag_of, has_flag, params_only};
+
 /// Surface name owned by the CLI emitter.
 pub const SURFACE: &str = "cli";
 /// Emitted tree filename inside the `cli` surface directory.
@@ -24,7 +25,8 @@ pub const TREE_FILE: &str = "cli-tree.json";
 /// Schema tag carried inside `cli-tree.json`.
 /// v2 (AUTO.CLI.DISPATCH) added the required per-major `lifecycle` and `root_config` fields.
 /// v3 (AUTO.CLI.ARGS) added `accepts`, `items` and `path_like` to each parameter.
-pub const TREE_SCHEMA: &str = "cli-tree-v3";
+/// v4 (AUTO.CLI.GATE) added `nested_path_like` to each major.
+pub const TREE_SCHEMA: &str = "cli-tree-v4";
 /// Maximum accepted size of `cli-tree.json`, in bytes.
 pub const MAX_TREE_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum JSON nesting depth accepted in `cli-tree.json`.
@@ -33,8 +35,6 @@ pub const MAX_TREE_DEPTH: usize = 32;
 pub const RESERVED_HOST_SUBCOMMANDS: [&str; 2] = ["ctrl", "mcp"];
 /// Maximum Levenshtein edit distance for nearest-match CLI suggestions.
 pub const MAX_SUGGEST_DISTANCE: usize = 2;
-
-const EMBEDDED_TREE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cli-tree.json"));
 
 /// One parameter entry in a [`CliMajor`].
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +126,8 @@ pub struct CliMajor {
     /// `fid_surface::roots::is_root_config` for this major: it changes the file roots, so it is
     /// absent for every principal but `human` (REQ-AUTO.SURF.ROOTS-006).
     pub root_config: bool,
+    /// Declares a path below the top level of its parameters, which no gate can check.
+    pub nested_path_like: bool,
 }
 
 impl CliMajor {
@@ -138,6 +140,7 @@ impl CliMajor {
         o.insert("human_only".to_string(), CValue::Bool(self.human_only));
         o.insert("lifecycle".to_string(), opt_str(&self.lifecycle));
         o.insert("major".to_string(), CValue::Num(f64::from(self.major)));
+        o.insert("nested_path_like".to_string(), CValue::Bool(self.nested_path_like));
         o.insert("params".to_string(), CValue::Arr(self.params.iter().map(CliParam::to_value).collect()));
         o.insert("root_config".to_string(), CValue::Bool(self.root_config));
         o.insert("side_effect".to_string(), CValue::Str(self.side_effect.as_str().to_string()));
@@ -173,6 +176,7 @@ impl CliMajor {
         }
         let lifecycle = opt_str_val(o, "lifecycle", at)?;
         let root_config = req_bool(o, "root_config", at)?;
+        let nested_path_like = req_bool(o, "nested_path_like", at)?;
         let Some(CValue::Arr(raw_params)) = o.get("params") else {
             return Err(CliTreeError::Parse(format!("{at}: params must be an array")));
         };
@@ -192,6 +196,7 @@ impl CliMajor {
             human_only,
             lifecycle,
             root_config,
+            nested_path_like,
         })
     }
 }
@@ -408,7 +413,12 @@ impl CliTree {
                         }
                     }
                 }
-                out.push_str(&format!("    --{} ({})\n", p.name.replace('_', "-"), meta.join(", ")));
+                let (flag, meta) = (flag_of(&p.name), meta.join(", "));
+                if has_flag(&p.name) {
+                    out.push_str(&format!("    {flag} ({meta})\n"));
+                } else {
+                    out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
+                }
             }
         }
         out
@@ -493,6 +503,7 @@ pub fn emit(p: &Projection) -> Result<CliEmitOutput, CliTreeError> {
             human_only: cmd.human_only,
             lifecycle: cmd.lifecycle.clone(),
             root_config: fid_surface::roots::is_root_config(cmd),
+            nested_path_like: cmd.nested_path_like,
         });
     }
 
@@ -537,11 +548,6 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         domains.insert(dom.clone(), cmds);
     }
     Ok(CliTree { schema, manifest_digest, domains })
-}
-
-/// Loads the `cli-tree.json` embedded into this `fid` binary at build time (REQ-AUTO.CLI.TREE-002).
-pub fn embedded_tree() -> Result<CliTree, CliTreeError> {
-    parse_tree(EMBEDDED_TREE_BYTES)
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].
@@ -673,8 +679,10 @@ pub fn resolve_args(tree: &CliTree, args: &[String]) -> ResolveOutcome {
             Some(m) => m,
             None => {
                 let valid: Vec<String> = cmd.majors.iter().map(|m| m.major.to_string()).collect();
+                let named = cmd.majors.iter().any(|m| m.params.iter().any(|p| p.name == "major"));
+                let hint = if named { params_only("major") } else { String::new() };
                 return ResolveOutcome::UsageError {
-                    message: format!("`{domain} {verb}` has no major {n} (available: {})", valid.join(", ")),
+                    message: format!("`{domain} {verb}` has no major {n} (available: {}){hint}", valid.join(", ")),
                     suggestion: None,
                     json,
                 };

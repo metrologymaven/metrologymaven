@@ -18,10 +18,11 @@
 //!    failure the bus raised as `hidden_command`, or `not_found` with reason `unknown_command`,
 //!    `unknown_major` or `removed_major`, becomes the step-1 refusal.
 //!
-//! **Seams.** `AUTO.CLI.ARGS`, `AUTO.CLI.GATE`, `AUTO.CLI.JOB` and `AUTO.CLI.TARGET` are not
-//! built yet, and no node specifies the bus API crate or the composition root that loads every
-//! domain's handlers. Each missing piece is a trait here ([`ArgParser`], [`Gate`],
-//! [`ProgressSubscriber`], [`TargetTransport`]); the leaf's Open questions list what remains.
+//! **Seams.** `AUTO.CLI.ARGS` is [`crate::args`] and `AUTO.CLI.GATE` is [`crate::gate`].
+//! [`crate::target`] opens the target and hands its [`TargetTransport`] to [`deliver`].
+//! `AUTO.CLI.JOB` and `AUTO.CLI.TARGET.APP` are not built yet. Each piece is a trait here
+//! ([`ArgParser`], [`Gate`], [`ProgressSubscriber`], [`TargetTransport`]); the leaf's Open
+//! questions list what remains.
 //!
 //! **Identity.** The principal kind is the one the session holds, as reported by the
 //! [`TargetTransport`] (the bus derives it from the channel, CORE.BUS.PRIN). Nothing in the
@@ -47,7 +48,8 @@ use crate::exit::ExitCode;
 use crate::output::Output;
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
 
-/// Flags every major shares (REQ-003). A property whose flag equals one is `flag_collision`.
+/// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
+/// given through `--params`.
 pub const RESERVED_FLAGS: [&str; 9] =
     ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--version"];
 
@@ -173,15 +175,17 @@ impl FlagSpec {
 pub struct FlagTable {
     pub major: CommandId,
     pub flags: BTreeMap<String, FlagSpec>,
+    /// The required properties that have no flag ([`has_flag`]).
+    pub required_params_only: Vec<String>,
 }
 
-/// REQ-003: a derived flag equals a reserved flag or the flag of another property.
+/// REQ-003: the flags of two properties of one major are equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagCollision {
     pub major: CommandId,
     pub property: String,
     pub flag: String,
-    /// The reserved flag, or the other property, it collides with.
+    /// The other property it collides with.
     pub with: String,
 }
 
@@ -211,23 +215,55 @@ pub fn flag_of(property: &str) -> String {
     format!("--{}", property.replace('_', "-"))
 }
 
+/// Whether a property has a flag of its own. One whose flag would be a reserved flag has none: the
+/// reserved flag keeps its one meaning for every command (REQ-015).
+pub fn has_flag(property: &str) -> bool {
+    !RESERVED_FLAGS.contains(&flag_of(property).as_str())
+}
+
+/// What to add to a refusal of `args` for `major`: a parameter named like a shared flag that was
+/// given is probably what was meant, unless `params` sets it (REQ-018). Empty if there is none.
+pub(crate) fn params_only_hint(major: &CliMajor, args: &[String], params: &CValue) -> String {
+    let given = |name: &str| matches!(params, CValue::Obj(o) if o.contains_key(name));
+    let flags: Vec<&str> = args.iter().map(|a| a.split_once('=').map_or(a.as_str(), |(flag, _)| flag)).collect();
+    let unset = |p: &&CliParam| !has_flag(&p.name) && !given(&p.name);
+    let meant = major.params.iter().find(|p| unset(p) && flags.contains(&flag_of(&p.name).as_str()));
+    meant.map_or_else(String::new, |p| params_only(&p.name))
+}
+
+/// `params_only_hint` for the parameter `name`.
+pub(crate) fn params_only(name: &str) -> String {
+    format!("; the parameter `{name}` is given through `--params`")
+}
+
+/// `envelope` with `hint` at the end of its message.
+pub(crate) fn hinted(mut envelope: Envelope, hint: &str) -> Envelope {
+    if let Some(error) = envelope.error.as_mut() {
+        error.message.push_str(hint);
+    }
+    envelope
+}
+
 impl FlagTable {
     /// Builds the table of `major`, failing on the first collision in property order.
     pub fn build(major: &CliMajor) -> Result<FlagTable, FlagCollision> {
         let mut flags: BTreeMap<String, FlagSpec> = BTreeMap::new();
+        let mut required_params_only = Vec::new();
         for p in &major.params {
-            let flag = flag_of(&p.name);
-            let clash = |with: String| FlagCollision {
-                major: major.command_id.clone(),
-                property: p.name.clone(),
-                flag: flag.clone(),
-                with,
-            };
-            if RESERVED_FLAGS.contains(&flag.as_str()) {
-                return Err(clash(format!("reserved flag `{flag}`")));
+            if !has_flag(&p.name) {
+                if p.required {
+                    required_params_only.push(p.name.clone());
+                }
+                continue;
             }
+            let flag = flag_of(&p.name);
             if let Some(other) = flags.get(&flag) {
-                return Err(clash(format!("property {:?}", other.property)));
+                return Err(FlagCollision {
+                    major: major.command_id.clone(),
+                    property: p.name.clone(),
+                    with: format!("property {:?}", other.property),
+                    flag,
+                });
             }
             let spec = FlagSpec {
                 property: p.name.clone(),
@@ -237,7 +273,7 @@ impl FlagTable {
             };
             flags.insert(flag, spec);
         }
-        Ok(FlagTable { major: major.command_id.clone(), flags })
+        Ok(FlagTable { major: major.command_id.clone(), flags, required_params_only })
     }
 }
 
@@ -542,7 +578,7 @@ pub fn prepare(
     };
     let (reserved, mut values) = match map_flags(&major, &table, &rest, parser, &path) {
         Ok(x) => x,
-        Err(e) => return refused(*e),
+        Err(e) => return refused(hinted(*e, &params_only_hint(&major, args, &CValue::Null))),
     };
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
@@ -566,12 +602,20 @@ pub fn prepare(
         if let Some((flag, _)) = table.flags.iter().find(|(_, s)| s.required && !given.contains_key(&s.property)) {
             return refused(usage(&command_id, format!("missing required flag `{flag}` for `{path}`")));
         }
-    }
-    // The tracker's `BusRequest` has no mode field, so a dry run cannot be sent as one. Refuse
-    // it here, whatever the gate decided, rather than send a normal invocation.
-    if dry_run {
-        let msg = "dry_run_unsupported: this build cannot send a dry-run invocation to the bus";
-        return refused(Envelope::failed(command_id.as_str(), ErrorCode::DryRunUnsupported, msg, None));
+        if let Some(name) = table.required_params_only.iter().find(|name| !given.contains_key(*name)) {
+            let msg = format!("missing required parameter `{name}` for `{path}`; it is given through `--params`");
+            return refused(usage(&command_id, msg));
+        }
+        // REQ-017. Taken for the parameter, `--major` would pick another version of this command and
+        // `--version` would do nothing; both would look like an answer to the question asked.
+        for name in ["major", "version"] {
+            let flag = flag_of(name);
+            let used = args.iter().any(|a| a.split_once('=').map_or(a.as_str(), |(f, _)| f) == flag);
+            if used && !given.contains_key(name) && major.params.iter().any(|p| p.name == name) {
+                let msg = format!("`{flag}` does not set the parameter `{name}` of `{path}`{}", params_only(name));
+                return refused(usage(&command_id, msg));
+            }
+        }
     }
     Prepared::Send { invocation: Invocation { command_id, params, dry_run }, reserved, json, view }
 }
@@ -638,6 +682,26 @@ pub fn run<C: MonotonicClock, K: KeySource>(
         Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
         Prepared::Send { invocation, json, view, .. } => (invocation, json, view),
     };
+    deliver(target, invocation, &view, json, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
+}
+
+/// The send and the answer of a prepared invocation over `target`, which is open. `of` is the
+/// version of the program and the deadline.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
+    target: &mut dyn TargetTransport,
+    invocation: Invocation,
+    view: &CliTree,
+    json: bool,
+    of: (&str, Duration),
+    argv: &[String],
+    clock: C,
+    keys: K,
+    progress: &mut dyn ProgressSubscriber,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    let (version, timeout) = of;
     let id = invocation.command_id.clone();
     // REQ-008: headless and target-free invocations go on the process's `cli` channel.
     if matches!(target.kind(), TargetKind::Headless | TargetKind::None) {
@@ -652,10 +716,10 @@ pub fn run<C: MonotonicClock, K: KeySource>(
             ));
         }
     }
-    let envelope = send(target, clock, keys, progress, invocation, d.timeout);
+    let envelope = send(target, clock, keys, progress, invocation, timeout);
     if is_absent_answer(&envelope) {
-        let (outcome, tree) = absent_refusal(&view, &id, argv);
-        return crate::render_outcome(&tree, d.version, outcome, stdout, stderr);
+        let (outcome, tree) = absent_refusal(view, &id, argv);
+        return crate::render_outcome(&tree, version, outcome, stdout, stderr);
     }
     Output::new(json, stdout, stderr).finish(&envelope)
 }
@@ -672,7 +736,12 @@ fn send<C: MonotonicClock, K: KeySource>(
     let id = inv.command_id.clone();
     let internal = |msg: &str| Envelope::failed(id.as_str(), ErrorCode::InternalError, msg, None);
     let mut tracker = Tracker::new(Lend(target), clock, keys);
-    let handle = match tracker.submit(inv.command_id, inv.params, timeout) {
+    let submitted = if inv.dry_run {
+        tracker.submit_dry_run(inv.command_id, inv.params, timeout)
+    } else {
+        tracker.submit(inv.command_id, inv.params, timeout)
+    };
+    let handle = match submitted {
         Ok(h) => h,
         Err(e) => return internal(&format!("the invocation could not be tracked: {e}")),
     };

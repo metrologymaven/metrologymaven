@@ -108,7 +108,7 @@ fn shown(raw: &str) -> String {
 }
 
 /// At most `most` characters of `text`, escaped.
-fn escaped(text: &str, most: usize) -> String {
+pub(crate) fn escaped(text: &str, most: usize) -> String {
     let cut = if text.chars().nth(most).is_some() { "…" } else { "" };
     text.chars().take(most).flat_map(char::escape_debug).chain(cut.chars()).collect()
 }

@@ -15,11 +15,15 @@
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
+use fid_journal_cmd::BranchSource;
 use fid_project::Uuid;
 use fid_project_cmd::query::{self, QueryOp};
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
+
+use crate::reads::{self, Commands};
 
 /// The detail of every no-project stub (REQ-005).
 pub const NO_PROJECT_OPEN: &str = "no project open";
@@ -38,6 +42,10 @@ pub struct ProjectParts {
     pub ids: SharedSource,
     /// The working branch calls commit to.
     pub branch: String,
+    /// The branch table of the project's journal.
+    pub branches: Arc<dyn BranchSource>,
+    /// What the reads get, with a project as without one.
+    pub free: FreeParts,
 }
 
 impl fmt::Debug for ProjectParts {
@@ -49,10 +57,12 @@ impl fmt::Debug for ProjectParts {
     }
 }
 
-/// What an entry's `free` registration gets when no project is open. Empty: no crate
-/// registers a handler without a project yet.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FreeParts;
+/// What an entry's `free` registration gets when no project is open: the composition's own
+/// manifest. The other reads ([`crate::reads`]) need only what is built into the program.
+#[derive(Debug, Clone)]
+pub struct FreeParts {
+    pub commands: Arc<Commands>,
+}
 
 /// Registers a crate's handlers for an open project.
 pub type ProjectRegister = fn(&mut HandlerSet, &ProjectParts) -> Result<(), BusError>;
@@ -130,8 +140,26 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_project_cmd::register_containers(set, parts.namespace, &parts.ids)
 }
 
+/// `fid-journal`: its branch commands, whose handlers are in `fid-journal-cmd`. Its diff counts the
+/// entities that the entries name as outputs, and the bus records none yet, so it would find no
+/// difference anywhere. Promotion and superseding lack their sources.
+fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_journal_cmd::register(set, &parts.branches)
+}
+
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
     HandlerSource { krate, project, free: None }
+}
+
+/// A crate whose handlers are reads of what is built into the program, with a project or without.
+macro_rules! reads {
+    ($krate:literal, $register:expr) => {
+        HandlerSource {
+            krate: $krate,
+            project: |set, parts| $register(set, &parts.free),
+            free: Some(|set, parts| $register(set, parts)),
+        }
+    };
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
@@ -144,19 +172,19 @@ pub const HANDLER_SOURCES: [HandlerSource; 22] = [
     src("fid-geo-cmd", none),
     src("fid-hal-runtime", none),
     src("fid-jobs", none),
-    src("fid-journal", none),
-    src("fid-mig", none),
+    src("fid-journal", journal_cmd),
+    reads!("fid-mig", |set, _| reads::mig(set)),
     src("fid-ors", none),
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
     src("fid-project-cmd", project_cmd),
     src("fid-qual", none),
-    src("fid-registry", none),
+    reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", none),
     src("fid-scan-mesh-cmd", none),
     src("fid-store", none),
-    src("fid-unc", none),
+    reads!("fid-unc", |set, _| reads::unc(set)),
     src("fid-unc-inst", none),
 ];
 
@@ -191,18 +219,13 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),
     ("job.wait_job@1", "no handler in fid-jobs"),
-    ("journal.create_branch@1", "no handler in fid-journal"),
-    ("journal.diff_branch@1", "no handler in fid-journal"),
-    ("journal.list_branches@1", "no handler in fid-journal"),
-    ("journal.promote_branch@1", "no handler in fid-journal"),
-    ("journal.promote_protected_branch@1", "no handler in fid-journal"),
-    ("journal.protect_branch@1", "no handler in fid-journal"),
-    ("journal.request_promote_branch@1", "no handler in fid-journal"),
-    ("journal.set_branch_coediting@1", "no handler in fid-journal"),
-    ("journal.supersede_record@1", "no handler in fid-journal"),
+    ("journal.diff_branch@1", "no entity outputs adapter yet"),
+    ("journal.promote_branch@1", "no promotion adapter yet"),
+    ("journal.promote_protected_branch@1", "no promotion adapter yet"),
+    ("journal.request_promote_branch@1", "no promotion adapter yet"),
+    ("journal.supersede_record@1", "no supersession adapter yet"),
     ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
-    ("migrate.list_sources@1", "no handler in fid-mig"),
     ("program.adopt_steps@1", "no handler in fid-program-rec"),
     ("program.check@1", "no handler in fid-program"),
     ("program.deprecate@1", "no handler in fid-program-rec"),
@@ -223,10 +246,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("project.show_dependencies@1", "no handler in fid-dep"),
     ("rdl.check_suite@1", "no handler in fid-ors"),
     ("rdl.list_suite@1", "no handler in fid-ors"),
-    ("registry.describe_command@1", "no handler in fid-registry"),
     ("registry.diff_manifests@1", "no handler in fid-registry"),
-    ("registry.list_commands@1", "no handler in fid-registry"),
-    ("registry.show_manifest@1", "no handler in fid-registry"),
     ("report.add_balloon@1", "no handler in fid-report"),
     ("report.add_block@1", "no handler in fid-report"),
     ("report.add_char_balloon@1", "no handler in fid-report"),
@@ -280,8 +300,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("unc.bind_instrument_model@1", "no handler in fid-unc-inst"),
     ("unc.create_model@1", "no handler in fid-unc"),
     ("unc.import_instrument_model@1", "no handler in fid-unc-inst"),
-    ("unc.list_contributor@1", "no handler in fid-unc"),
-    ("unc.show_contributor@1", "no handler in fid-unc"),
     ("unc.show_instrument_model@1", "no handler in fid-unc-inst"),
     ("unc.show_model@1", "no handler in fid-unc"),
     ("unc.validate_model@1", "no handler in fid-unc"),

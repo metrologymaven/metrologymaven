@@ -2,10 +2,11 @@
 //!
 //! Built only as the bin target `fid` of `fid-compose` (REQ-AUTO.SURF.COMPOSE-015): the process
 //! entry that may link both the CLI library and the bus lives in the composition root, never in a
-//! `[surfaces]` crate. It keeps the behaviour it had in `fid-cli` byte for byte until `fid-cli`
-//! takes transports through `AUTO.CLI.TARGET.SELECT` and `AUTO.CLI.TARGET.HEADLESS`.
+//! `[surfaces]` crate.
 //!
-//! First slice: `fid canon` exposes the canonical-JSON crate (CORE.JRN.CANON) so
+//! A registry command runs in this process on the project that `--project` or `FID_PROJECT` names
+//! (`AUTO.CLI.TARGET.HEADLESS`). What needs no project is answered without one: help, the version
+//! and the two diagnostics. `fid canon` exposes the canonical-JSON crate (CORE.JRN.CANON) so
 //! people, agents and CI can hash journal-style JSON exactly the way the kernel will.
 //! `fid ctrl status` / `fid ctrl ping` are control-channel diagnostics (AUTO.CTRL.CLIENT).
 //! The registry-driven command surface (AUTO.SURF) replaces this hand-written parser later.
@@ -13,13 +14,20 @@
 //! under `--json` every result, including usage and input errors, is one envelope on stdout.
 
 use fid_canon::CValue;
-use fid_cli::dispatch::resolve_visible;
-use fid_cli::{embedded_tree, ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
+use fid_cli::args::{Args, HandleReader};
+use fid_cli::dispatch::{resolve_visible, Dispatch};
+use fid_cli::gate::PreSend;
+use fid_cli::target::{self, PROJECT_VARIABLE};
+use fid_cli::tree::CliTree;
+use fid_cli::{ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
+use fid_compose::{port_kind_for, workspace_tree, HostConnector, InProcessHost};
+use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::ExitCode;
+use std::time::Duration;
 
 const CANON: &str = "canon.canonicalize@1";
 const MCP_HELP: &str = "\
@@ -34,18 +42,17 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
     }
-    let tree = match embedded_tree() {
+    let full = match workspace_tree() {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("error: embedded CLI tree is invalid: {e}");
+            eprintln!("error: the command tree could not be built: {e}");
             return Fx::Internal.into();
         }
     };
     let version = env!("CARGO_PKG_VERSION");
     // AUTO.CLI.DISPATCH visibility (D-035): hidden and removed majors, and root-configuration
-    // commands, are absent. This build has no bus API, so no session can hold a `--confirm-human`
-    // upgrade and the principal kind is `script` (fail closed).
-    let (outcome, tree) = resolve_visible(&tree, PrincipalKind::Script, &args);
+    // commands, are absent. Nobody has confirmed anything yet, so the principal kind is `script`.
+    let (outcome, tree) = resolve_visible(&full, PrincipalKind::Script, &args);
     match outcome {
         ResolveOutcome::Version => {
             println!("{}", tree.render_version(version));
@@ -114,21 +121,7 @@ fn main() -> ExitCode {
                 Fx::Usage.into()
             }
         },
-        ResolveOutcome::Invoke { command_id, json, .. } => {
-            // `fid_cli::dispatch::run` needs a `TargetTransport`; none exists until the bus API
-            // crate, the composition root and AUTO.CLI.TARGET are built.
-            let msg = format!(
-                "`{}`: this build has no bus transport (the in-process bus and the CLI targets are not built yet); nothing was sent",
-                command_id.as_str()
-            );
-            let env = Envelope::failed(command_id.as_str(), ErrorCode::PreconditionFailed, &msg, None);
-            if json {
-                emit(true, &env)
-            } else {
-                eprintln!("error: {msg}");
-                Fx::from_envelope(&env).into()
-            }
-        }
+        ResolveOutcome::Invoke { .. } => invoke(&full, version, &args),
         ResolveOutcome::UsageError { message, json, .. } => {
             if json {
                 emit(true, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::UsageError, &message, None))
@@ -138,6 +131,40 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// The deadline of one command. A call in this process has answered when it returns, so this only
+/// bounds a fault.
+const TIMEOUT: Duration = Duration::from_secs(3600);
+
+/// `--params` from a file: the program reads only standard input yet.
+struct NoHandles;
+
+impl HandleReader for NoHandles {
+    fn open(&mut self, _: &str) -> Result<Box<dyn Read + '_>, String> {
+        Err("this build reads parameters only from standard input (`--params -`)".to_owned())
+    }
+}
+
+/// Runs a registry command (`fid_cli::target::run`) over the in-process host.
+fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
+    let host = InProcessHost::for_process(port_kind_for(args)).and_then(HostConnector::new);
+    let connector = match host {
+        Ok(connector) => Box::new(connector),
+        Err(e) => {
+            let msg = format!("the session could not be opened ({e}); nothing was run");
+            let json = args.iter().any(|a| a == "--json");
+            return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::InternalError, &msg, None));
+        }
+    };
+    let project = std::env::var(PROJECT_VARIABLE).ok();
+    let mut stdin = std::io::stdin().lock();
+    let mut parser = Args { stdin: &mut stdin, handles: &mut NoHandles };
+    let dispatch = Dispatch { tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
+    let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
+    let mut stdout = std::io::stdout().lock();
+    let mut stderr = std::io::stderr().lock();
+    target::run(dispatch, args, project.as_deref(), connector, clock, keys, &mut (), &mut stdout, &mut stderr).into()
 }
 
 /// Writes the final envelope through the single output sink.

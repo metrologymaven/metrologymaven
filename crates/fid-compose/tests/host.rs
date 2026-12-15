@@ -11,7 +11,7 @@ use fid_bus::port::LocalPort;
 use fid_bus::principal::SessionId;
 use fid_bus::validate::Compiled;
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, PortKind, PrincipalKind};
-use fid_canon::{parse, CValue, Digest};
+use fid_canon::{parse, CValue};
 use fid_compose::{
     not_wired_detail, Composition, InProcessHost, OpenedProject, ProjectRef, HANDLER_SOURCES, NO_KERNEL_MANIFEST,
     UNWIRED,
@@ -287,7 +287,8 @@ fn d035_hidden_commands_read_as_unknown_end_to_end() {
     defs.push(demo_def(1, "hidden"));
     defs.push(demo_def(2, "active"));
     let catalogue = fid_registry_build::workspace_catalogue().unwrap();
-    let comp = Composition::new(Digest([5; 32]), defs, catalogue, HANDLER_SOURCES.to_vec(), Vec::new()).unwrap();
+    let comp = Composition::new(defs, catalogue, HANDLER_SOURCES.to_vec(), Vec::new()).unwrap();
+    let of_bus = comp.manifests().registry;
     let mut h = InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "import", &base), comp).unwrap();
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
     let mut t = tracker(h.into_transport());
@@ -307,6 +308,12 @@ fn d035_hidden_commands_read_as_unknown_end_to_end() {
     // major number.
     let absent = send(&mut t, "demo.thing@3", obj(&[]));
     assert_eq!(encoded(&hidden).replace("@1", "@3"), encoded(&absent));
+    // AC-10: the registry commands show the manifest of this composition, not the shipped one.
+    let shown = send(&mut t, "registry.show_manifest@1", obj(&[]));
+    assert!(encoded(&shown).contains(&of_bus.to_string()), "{shown:?}");
+    assert_ne!(of_bus, Composition::workspace().unwrap().manifests().registry);
+    let described = send(&mut t, "registry.describe_command@1", parse(br#"{"id":"demo.thing"}"#).unwrap());
+    assert_eq!(described.outcome, Outcome::Computed, "{described:?}");
 
     // An agent never sees a `never`-projected major.
     let comp = Composition::workspace().unwrap();

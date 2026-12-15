@@ -49,6 +49,8 @@ CLASS_PROJ = {
     "W3": "request_only", "X1": "request_only", "D1": "request_only",
     "M1": "none", "S1": "none", "A0": "none",
 }
+# REQ-AUTO.SURF.PROJ-009.
+DRY_RUN_CLASSES = {"W1", "W2", "W3", "X1"}
 VISIBILITY = ["exposed", "named", "request_only", "none"]  # most visible first
 DECLARED = {"exposed": "exposed", "named": "exposed", "request_only": "request_only", "none": "never"}
 PY_KEYWORDS = {
@@ -284,7 +286,7 @@ def reference_project(manifest_bytes):
             "params": params,
             "result": {"type": type_of(d["result_schema"])},
             "long_running": False,
-            "dry_run": False,
+            "dry_run": d["side_effect"] in DRY_RUN_CLASSES,
             "help": {"title": d["title"], "description": d["description"]},
         })
     return canon({"manifest_digest": sha(manifest_bytes), "commands": out})
@@ -592,6 +594,18 @@ def cli_args():
     return manifest([d])
 
 
+def cli_gate():
+    """AUTO.CLI.GATE fixture manifest: one command of every class, one with a path and one with a
+    path below the top level."""
+    path = {"type": "string", "path_like": True}
+    commands = [definition(f"demo.run_{c.lower()}", 1, c, DECLARED[CLASS_PROJ[c]]) for c in CLASSES]
+    return manifest(sort_defs(commands + [
+        definition("demo.read_file", 1, "R0", "exposed", params={"file": path, "label": {"type": "string"}}),
+        definition("demo.read_nested", 1, "R0", "exposed",
+                   params={"source": {"type": "object", "properties": {"file": path}}}),
+    ]))
+
+
 def cli_dispatch_collision():
     """AC-6: a property whose flag is a reserved flag, and two properties with one flag."""
     return manifest(sort_defs([
@@ -686,10 +700,12 @@ def outputs():
         MAN / "cli-dispatch.json": cli_dispatch(),
         MAN / "cli-dispatch-collision.json": cli_dispatch_collision(),
         MAN / "cli-args.json": cli_args(),
+        MAN / "cli-gate.json": cli_gate(),
         CLI_DISPATCH / "outcomes.json": cli_outcomes(),
     }
     reference_project(files[MAN / "cli-dispatch.json"])  # must project cleanly
     reference_project(files[MAN / "cli-dispatch-collision.json"])
+    reference_project(files[MAN / "cli-gate.json"])
     reference_project(files[MAN / "roots-config.json"])  # must project cleanly
     files[PROJ / "roots-config.visible.json"] = roots_visibility(files[MAN / "roots-config.json"])
     files[PROJ / "cli-args.golden.json"] = reference_project(files[MAN / "cli-args.json"])

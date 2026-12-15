@@ -1389,6 +1389,8 @@ dependencies = [
  "fid-ctrl",
  "fid-ctrl-acl",
  "fid-journal",
+ "fid-journal-cmd",
+ "fid-mig",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
@@ -1396,6 +1398,7 @@ dependencies = [
  "fid-store",
  "fid-surface",
  "fid-types",
+ "fid-unc",
  "rustix",
 ]
 

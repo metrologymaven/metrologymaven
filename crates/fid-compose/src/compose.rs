@@ -23,6 +23,7 @@
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
 
+use crate::reads::Commands;
 use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
     NO_PROJECT_OPEN,
@@ -36,16 +37,22 @@ use fid_bus::pipeline::{
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, JournalId, LocalBus, UpgradeJournal};
 use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
-use fid_bus::route::SessionRouter;
+use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{parse_with_limits, CValue, Digest, MAX_DEPTH};
 use fid_journal::branch::BranchName;
+use fid_journal::branch::Branches;
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
-use fid_journal::{parse_digest, AppendRequest, EntryDraft, EntryHash, EntryTime, Journal, Manifests, GENESIS_PREV};
+use fid_journal::{
+    parse_digest, replay_branches_store, AppendRequest, EntryDraft, EntryHash, EntryTime, Journal, Manifests,
+    GENESIS_PREV,
+};
+use fid_journal_cmd::BranchSource;
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{ElementTypeRegistry, Tree, Uuid, CONTAINER_CREATED};
 use fid_project_cmd::tree::TreeState;
+use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use std::collections::{BTreeMap, BTreeSet};
@@ -174,6 +181,7 @@ pub struct Composition {
     manifests: Manifests,
     sources: Vec<HandlerSource>,
     unwired: Vec<(String, String)>,
+    free: FreeParts,
 }
 
 impl fmt::Debug for Composition {
@@ -193,31 +201,28 @@ impl Composition {
     pub fn workspace() -> Result<Composition, BusError> {
         let build = |e: fid_registry_build::BuildError| invariant(&format!("registry build: {e}"));
         let catalogue = fid_registry_build::workspace_catalogue().map_err(build)?;
-        let manifest = fid_registry_build::manifest_in_force(catalogue.clone()).map_err(build)?;
-        let defs = workspace_defs()?;
-        Composition::new(
-            Digest(manifest.digest().to_bytes()),
-            defs,
-            catalogue,
-            HANDLER_SOURCES.to_vec(),
-            unwired_list(),
-        )
+        Composition::new(workspace_defs()?, catalogue, HANDLER_SOURCES.to_vec(), unwired_list())
     }
 
-    /// A composition of `defs` (the manifest with digest `manifest_digest` and quantity
-    /// catalogue `catalogue`), `sources` and `unwired`. Tests use it with extra sources.
+    /// A composition of `defs`, `sources` and `unwired`. The manifest in force is that of `defs`
+    /// over the quantity catalogue `catalogue`: its digest is in every entry, and the registry
+    /// commands show it. Tests use it with extra sources.
     pub fn new(
-        manifest_digest: Digest,
         defs: Vec<CommandDef>,
         catalogue: Catalogue,
         sources: Vec<HandlerSource>,
         unwired: Vec<(String, String)>,
     ) -> Result<Composition, BusError> {
+        let decls: Vec<_> = defs.iter().map(fid_registry::validate::CommandDecl::from_def).collect();
+        let manifest = ManifestInForce::new(&decls, catalogue.clone())
+            .map_err(|e| invariant(&format!("manifest in force: {e}")))?;
+        let manifest_digest = Digest(manifest.digest().to_bytes());
+        let free = FreeParts { commands: Arc::new(Commands::new(manifest)) };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
-        Ok(Composition { table: Arc::new(table), defs, manifests, sources, unwired })
+        Ok(Composition { table: Arc::new(table), defs, manifests, sources, unwired, free })
     }
 
     /// Every major of the manifest, as `name@major`.
@@ -246,6 +251,8 @@ impl Composition {
             namespace: Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001),
             ids: Arc::new(Mutex::new(SystemSource)),
             branch: WORKING_BRANCH.to_string(),
+            branches: Arc::new(NoProjectJournal),
+            free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
         for s in &self.sources {
@@ -260,6 +267,11 @@ impl Composition {
         Ok(self.defs.keys().filter(|id| set.get(id).is_ok()).cloned().collect())
     }
 
+    /// What the reads of this composition get.
+    pub fn free_parts(&self) -> &FreeParts {
+        &self.free
+    }
+
     /// The coverage findings of this composition ([`coverage`]); empty when covered.
     pub fn coverage(&self) -> Result<Vec<String>, BusError> {
         Ok(coverage(&self.majors(), &self.wired()?, &self.unwired))
@@ -269,7 +281,7 @@ impl Composition {
         let mut set = HandlerSet::new();
         for s in &self.sources {
             if let Some(free) = s.free {
-                free(&mut set, &FreeParts)?;
+                free(&mut set, &self.free)?;
             }
         }
         Ok(set)
@@ -303,28 +315,44 @@ impl Composition {
         Ok(set)
     }
 
-    fn bus(&self, handlers: HandlerSet, journal: Arc<dyn RecordJournal>, activity: PathBuf) -> Result<Bus, BusError> {
+    /// `branches` is the branch table of the project; a bus that commits nothing needs none.
+    fn bus(
+        &self,
+        handlers: HandlerSet,
+        journal: Arc<dyn RecordJournal>,
+        branches: Option<Arc<BranchHook>>,
+        activity: PathBuf,
+    ) -> Result<Bus, BusError> {
         let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
         // Recording is never switched on by this composition, so the Activity Log writes
         // nothing and its folder is never created.
         let activity = Arc::new(ActivityLog::new(activity, ActivityLogConfig::default(), self.manifests));
-        Ok(Bus::new(BusParts {
+        let router = match &branches {
+            Some(table) => SessionRouter::with_branches(branch, Arc::clone(table) as Arc<dyn BranchState>),
+            None => SessionRouter::new(branch),
+        };
+        let mut bus = Bus::new(BusParts {
             table: Arc::clone(&self.table),
             handlers,
-            router: Arc::new(SessionRouter::new(branch)),
+            router: Arc::new(router),
             journal,
             streams: Streams::new(activity),
             env: Arc::new(SystemEnv),
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,
-        }))
+        });
+        if let Some(table) = branches {
+            bus.register_hook(Arc::clone(&table) as Arc<dyn CommitHook>);
+            bus.set_branch_state(table);
+        }
+        Ok(bus)
     }
 
     /// The bus of a process with no project open (REQ-005, REQ-006): free handlers and
     /// no-project stubs, a Record Journal that refuses every append, no upgrade journal.
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
         let activity = std::env::temp_dir().join("fid-no-project-activity");
-        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), activity)?;
+        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
     }
 
@@ -334,11 +362,23 @@ impl Composition {
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
         let scan = project.scan_store();
-        let (containers, identified) = fold_containers(scan, WORKING_BRANCH)?;
-        let namespace = namespace_of(scan, identified)?;
+        let (containers, identified) = fold_containers(&scan, WORKING_BRANCH)?;
+        let namespace = namespace_of(&scan, identified)?;
         let root = scan.location().root().to_path_buf();
-        let parts =
-            ProjectParts { namespace, ids: Arc::new(Mutex::new(SystemSource)), branch: WORKING_BRANCH.to_string() };
+        let history = Arc::new(History { store: scan, seen: Mutex::new(None) });
+        // A project open for reading commits nothing, so nothing is routed by the table. A journal
+        // that does not verify still opens that way, or nobody could look for the damage.
+        let table = match &project.inner {
+            Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
+            Inner::ReadOnly { .. } => None,
+        };
+        let parts = ProjectParts {
+            namespace,
+            ids: Arc::new(Mutex::new(SystemSource)),
+            branch: WORKING_BRANCH.to_string(),
+            branches: history,
+            free: self.free.clone(),
+        };
         let handlers = self.project_handlers(&parts)?;
         let tree = Tree::new(namespace, Arc::new(ElementTypeRegistry::new()))
             .map_err(|e| invariant(&format!("element tree: {e}")))?;
@@ -367,7 +407,7 @@ impl Composition {
             journal: Arc::clone(&record),
             branch: WORKING_BRANCH.to_string(),
         });
-        let mut bus = self.bus(handlers, record, root.join("tmp").join("activity"))?;
+        let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(ContainerHook(Arc::clone(&state))));
         let parts: Arc<dyn CallParts> = state;
         let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
@@ -379,8 +419,8 @@ impl Composition {
 
 enum Inner {
     /// Opened with the write lock; the journal owns it. `scan` is a read-only store of the
-    /// same folder, used once to fold the project.
-    Writable { journal: Arc<Journal>, scan: Box<Store> },
+    /// same folder, to fold the project and for the commands that read its history.
+    Writable { journal: Arc<Journal>, scan: Arc<Store> },
     /// Opened read-only, without the lock.
     ReadOnly { store: Arc<Store> },
 }
@@ -437,7 +477,7 @@ impl OpenedProject {
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         let scan = Store::open(path, OpenMode::Read).map_err(store_error)?;
         scan.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
-        Ok(OpenedProject { inner: Inner::Writable { journal: Arc::new(journal), scan: Box::new(scan) } })
+        Ok(OpenedProject { inner: Inner::Writable { journal: Arc::new(journal), scan: Arc::new(scan) } })
     }
 
     /// The read-only form of an already opened store.
@@ -450,10 +490,10 @@ impl OpenedProject {
         matches!(self.inner, Inner::Writable { .. })
     }
 
-    fn scan_store(&self) -> &Store {
+    fn scan_store(&self) -> Arc<Store> {
         match &self.inner {
-            Inner::Writable { scan, .. } => scan,
-            Inner::ReadOnly { store } => store,
+            Inner::Writable { scan, .. } => Arc::clone(scan),
+            Inner::ReadOnly { store } => Arc::clone(store),
         }
     }
 }
@@ -608,6 +648,38 @@ fn fold_containers(store: &Store, branch: &str) -> Result<(Containers, bool), Bu
         }
     }
     Ok((out, identified))
+}
+
+/// The committed history of an open project, for the branch commands. The journal only grows and
+/// its entries are chained, so the hash of the newest one stands for all of it: the table is
+/// replayed, with every check, when that has changed, also by what another process has written.
+struct History {
+    store: Arc<Store>,
+    /// The newest entry that was there before the replay, and the table.
+    seen: Mutex<Option<(Option<String>, Branches)>>,
+}
+
+impl BranchSource for History {
+    fn branches(&self) -> Result<Branches, BusError> {
+        let mut seen = self.seen.lock().map_err(|_| poisoned())?;
+        let newest = last_row(&self.store, None)?.map(|(_, hash)| hash);
+        if let Some((at, table)) = seen.as_ref() {
+            if *at == newest {
+                return Ok(table.clone());
+            }
+        }
+        let table = replay_branches_store(&self.store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
+        *seen = Some((newest, table.clone()));
+        Ok(table)
+    }
+
+    fn is_head(&self, head: &fid_types::Digest) -> Result<bool, BusError> {
+        let found = self.store.read(|conn| {
+            let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND hash = ?2")?;
+            st.exists([RECORD_STREAM, head.to_string().as_str()])
+        });
+        found.map_err(storage)
+    }
 }
 
 // ------------------------------------------------------------------ project state and view
@@ -819,6 +891,17 @@ impl RecordJournal for NoProjectJournal {
             error: BusError::Precondition(PreconditionReason::False, Detail::new(NO_PROJECT_OPEN)),
             outcome: AppendOutcome::NotAppended,
         })
+    }
+}
+
+/// Stands for a project's history where handlers are only counted ([`Composition::wired`]).
+impl BranchSource for NoProjectJournal {
+    fn branches(&self) -> Result<Branches, BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
+    }
+
+    fn is_head(&self, _head: &fid_types::Digest) -> Result<bool, BusError> {
+        Err(invariant(NO_PROJECT_OPEN))
     }
 }
 

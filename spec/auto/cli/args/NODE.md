@@ -92,7 +92,6 @@ Fixture manifest `fixtures/manifest/cli-args.json` declaring `demo.set_offset@1`
 
 - **Numbers without a unit (decided with the code):** REQ-003 spoke of every numeric literal. On the bus a number without a unit is a JSON number, which has no trailing zeros, so `1.50` arrives as 1.5. REQ-003 now covers quantities, where the digits carry meaning, and REQ-006 refuses any other number whose value would change. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1.
 - **`--params` reads standard input or a root handle only.** A raw path is refused for every principal. Nothing implements `HandleReader` yet; that belongs to `AUTO.CLI.TARGET`.
-- **AC-1 with `--dry-run`** waits for `AUTO.CLI.DISPATCH`, whose tracker cannot send a dry run yet. The parameters are tested without it.
 
 ## Children
 

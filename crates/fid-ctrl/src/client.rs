@@ -22,6 +22,9 @@
 //! - [`Purpose::Submit`] and [`Purpose::Wait`] are sent as op `command.execute`,
 //!   [`Purpose::Cancel`] as op `job.cancel`, with `params = {command, params, key, attempt}`:
 //!   the command ID, its parameters, the idempotency key (UUID text) and the attempt number.
+//! - A submit that is a dry run is sent as op `command.dry_run` with the same `params`. It has its
+//!   own op, and not a field in `command.execute`, because a server that does not know the field
+//!   would run the command for real. One that does not know the op refuses it.
 //! - Replies with the request's ID: an event `{kind: "accepted", job}` when the bus accepts it;
 //!   events `{kind: "progress", fraction, stage}`; then exactly one envelope, the final state.
 //!   An `{kind: "error", code, ..}` event before acceptance means the server did not and will not
@@ -61,6 +64,8 @@ use std::time::{Duration, Instant};
 
 /// The execute operation (owned by `AUTO.CTRL.EXEC`).
 pub const EXECUTE_OP: &str = "command.execute";
+/// The operation that asks what a command would do, without a commit.
+pub const DRY_RUN_OP: &str = "command.dry_run";
 /// The job-cancel operation (owned by `AUTO.CTRL.EXEC`).
 pub const CANCEL_OP: &str = "job.cancel";
 /// Request ID of the handshake's `hello`.
@@ -251,6 +256,7 @@ fn hello_params() -> CValue {
 /// The operation and parameters a [`BusRequest`] is sent as (see the module documentation).
 fn op_request(r: &BusRequest) -> (&'static str, CValue) {
     let op = match r.purpose {
+        Purpose::Submit if r.dry_run => DRY_RUN_OP,
         Purpose::Submit | Purpose::Wait => EXECUTE_OP,
         Purpose::Cancel => CANCEL_OP,
     };

@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_bus::authorise_class;
-use fid_bus::error::{BusError, Code, Detail, ValidationReason};
+use fid_bus::error::{BusError, Code, Detail, InternalReason, ValidationReason};
 use fid_bus::handler::{
     effects_check, CancelToken, EntityId, EntityRef, Handler, HandlerCtx, SettingKey, StateView, ValidParams,
 };
@@ -75,11 +75,11 @@ struct Source {
 }
 
 impl BranchSource for Source {
-    fn branches(&self) -> Result<Branches, String> {
+    fn branches(&self) -> Result<Branches, BusError> {
         Ok(self.table.lock().unwrap().clone())
     }
-    fn is_head(&self, head: &Digest) -> bool {
-        self.entries.contains(head)
+    fn is_head(&self, head: &Digest) -> Result<bool, BusError> {
+        Ok(self.entries.contains(head))
     }
 }
 
@@ -405,4 +405,29 @@ fn refusals_map_to_v3() {
         let back = fid_bus::handler::HandlerError::Refused(b.clone()).into_bus_error();
         assert_eq!(back, b);
     }
+}
+
+/// A journal that cannot be read is reported as that, never as an unknown head.
+#[test]
+fn an_unreadable_journal_is_not_an_unknown_head() {
+    struct Unreadable(Arc<Source>);
+    impl BranchSource for Unreadable {
+        fn branches(&self) -> Result<Branches, BusError> {
+            self.0.branches()
+        }
+        fn is_head(&self, _: &Digest) -> Result<bool, BusError> {
+            Err(BusError::Internal(InternalReason::Storage, Detail::new("busy")))
+        }
+    }
+    let nowhere = format!("sha256:{}", "7".repeat(64));
+    let params = CValue::Obj(BTreeMap::from([
+        ("from".to_string(), CValue::Str(nowhere)),
+        ("name".to_string(), CValue::Str("lost".to_string())),
+    ]));
+    let ctx = ctx(channel_of("human"));
+    let refusal = |source: &dyn BranchSource| run(Op::Create, source, &params, &ctx).unwrap_err();
+    let src = source();
+    assert_eq!(refusal(src.as_ref()).reason(), "unknown_entity");
+    let error = refusal(&Unreadable(src));
+    assert_eq!((error.code().as_str(), error.reason()), ("internal", "storage"));
 }

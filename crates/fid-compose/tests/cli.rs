@@ -1,0 +1,188 @@
+//! `fid` commands on a real project: spec nodes `AUTO.CLI.TARGET.SELECT` and
+//! `AUTO.CLI.TARGET.HEADLESS`, from the typed arguments to the project's journal.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::{
+    confirming_host, detail, host, journal_headers, lock_record, new_project, plain_host, roots, temp_dir, text_at,
+};
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_cli::args::{Args, HandleReader};
+use fid_cli::dispatch::Dispatch;
+use fid_cli::gate::PreSend;
+use fid_cli::{target, ExitCode};
+use fid_compose::{workspace_tree, HostConnector, InProcessHost};
+use fid_store::{OpenMode, ProjectLocation};
+use fid_surface::jobs::{InstantClock, SystemKeySource};
+use fid_surface::{Envelope, ErrorCode, Outcome};
+use std::time::Duration;
+
+struct NoFiles;
+
+impl HandleReader for NoFiles {
+    fn open(&mut self, _: &str) -> Result<Box<dyn std::io::Read + '_>, String> {
+        Err("no files here".to_string())
+    }
+}
+
+fn fid(host: InProcessHost, argv: &[&str]) -> (ExitCode, Envelope) {
+    let argv: Vec<String> = argv.iter().chain(&["--json"]).map(|a| (*a).to_string()).collect();
+    let tree = workspace_tree().unwrap();
+    let mut args = Args { stdin: &mut std::io::empty(), handles: &mut NoFiles };
+    let d =
+        Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &PreSend, timeout: Duration::from_secs(60) };
+    let (mut out, mut err) = (vec![], vec![]);
+    let connector = Box::new(HostConnector::new(host).unwrap());
+    let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
+    let exit = target::run(d, &argv, None, connector, clock, keys, &mut (), &mut out, &mut err);
+    (exit, Envelope::decode(out.strip_suffix(b"\n").unwrap()).unwrap())
+}
+
+const PART: &str = "0190a3b2-0000-7000-8000-0000000000aa";
+
+/// AC-1: one command, one journal entry, and no lock afterwards. The second command, in another
+/// session, finds what the first one wrote. A dry run in between writes nothing.
+#[test]
+fn headless_ac1_a_command_is_committed_and_the_project_released() {
+    let base = temp_dir("cli-ac1");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let create = ["project", "create-part", "--project", "root:work/p", "--label", "P", "--id", PART];
+
+    let (exit, envelope) = fid(script(), &[&create[..], &["--dry-run"]].concat());
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::DryRun), "{envelope:?}");
+    assert_eq!((journal_headers(&dir).len(), lock_record(&dir).trim()), (0, ""));
+
+    let (exit, envelope) = fid(script(), &create);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Committed), "{envelope:?}");
+    let headers = journal_headers(&dir);
+    assert_eq!(headers.len(), 1);
+    assert_eq!(text_at(&headers[0], &["principal", "kind"]).as_deref(), Some("script"));
+    assert_eq!(lock_record(&dir).trim(), "");
+    drop(ProjectLocation::open(&dir, OpenMode::Write).unwrap());
+
+    let (exit, envelope) = fid(script(), &create);
+    assert_eq!((exit, envelope.error.unwrap().code), (ExitCode::Failed, ErrorCode::Conflict));
+    assert_eq!(journal_headers(&dir).len(), 1);
+}
+
+/// CORE.JRN.BR.NAME AC-1 as typed: a branch at the head that the list names.
+#[test]
+fn headless_a_branch_as_typed() {
+    let base = temp_dir("cli-branch");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let project = ["--project", "root:work/p"];
+    let run = |argv: &[&str]| fid(script(), &[argv, &project[..]].concat());
+    let (_, envelope) = run(&["project", "create-part", "--label", "P"]);
+    let head = envelope.journal_entry_hash.unwrap().to_string();
+    let (exit, envelope) = run(&["journal", "create-branch", "--name", "trial/a", "--from", &head]);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Committed), "{envelope:?}");
+    let (exit, envelope) = run(&["journal", "create-branch", "--name", "agent/x/1", "--from", &head]);
+    assert_eq!((exit, envelope.error.unwrap().code), (ExitCode::Failed, ErrorCode::ValidationError));
+    assert_eq!(journal_headers(&dir).len(), 2);
+}
+
+/// AC-2, AC-3: while another process has the project open for writing, a write is refused with
+/// who that is, and a read goes on.
+#[test]
+fn headless_ac2_ac3_a_project_in_use() {
+    let base = temp_dir("cli-ac2");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let held = ProjectLocation::open(&dir, OpenMode::Write).unwrap();
+    let record = lock_record(&dir);
+
+    let (exit, envelope) = fid(script(), &["project", "create-part", "--project", "root:work/p", "--label", "P"]);
+    let error = envelope.error.clone().unwrap();
+    assert_eq!((exit, error.code), (ExitCode::Failed, ErrorCode::Conflict), "{}", error.message);
+    assert!(error.message.contains(&format!("process {} on ", std::process::id())), "{}", error.message);
+    assert_eq!(detail(&envelope, "cli_error").as_deref(), Some("locked"));
+
+    let (exit, envelope) = fid(script(), &["project", "list-elements", "--project", "root:work/p"]);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Computed), "{envelope:?}");
+    assert_eq!((journal_headers(&dir).len(), lock_record(&dir)), (0, record));
+    drop(held);
+}
+
+/// AC-5, AC-6: a path is for a person who has confirmed, and their entry says so.
+#[test]
+fn headless_ac5_ac6_a_path_is_for_a_confirmed_person() {
+    let base = temp_dir("cli-ac6");
+    let dir = new_project(&base);
+    let path = dir.to_str().unwrap();
+    let create = ["project", "create-part", "--project", path, "--label", "P"];
+
+    let (exit, envelope) = fid(host(plain_host(), PortKind::Cli, Roots::default()), &create);
+    assert_eq!((exit, envelope.error.unwrap().code), (ExitCode::PolicyRefused, ErrorCode::RawPathRefused));
+
+    let confirmed = [&create[..], &["--confirm-human"]].concat();
+    // The shipped program lists no way to confirm a person yet.
+    let (exit, envelope) = fid(host(plain_host(), PortKind::Cli, Roots::default()), &confirmed);
+    assert_eq!(exit, ExitCode::PolicyRefused);
+    assert_eq!(detail(&envelope, "cli_error").as_deref(), Some("human_confirmation_failed"));
+    assert_eq!((journal_headers(&dir).len(), lock_record(&dir).trim()), (0, ""));
+
+    let (exit, envelope) = fid(host(confirming_host(), PortKind::Cli, Roots::default()), &confirmed);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Committed), "{envelope:?}");
+    let headers = journal_headers(&dir);
+    let kinds: Vec<_> = headers.iter().map(|h| text_at(h, &["kind"]).unwrap()).collect();
+    assert_eq!(kinds, ["principal_upgrade", "command"]);
+    assert_eq!(text_at(&headers[1], &["principal", "kind"]).as_deref(), Some("human"));
+    assert_eq!(lock_record(&dir).trim(), "");
+}
+
+/// AC-7: also a read opens the project for writing then, so that the confirmation is recorded.
+#[test]
+fn headless_ac7_a_confirmed_person_reads_by_handle_and_by_path() {
+    let base = temp_dir("cli-ac7");
+    let dir = new_project(&base);
+    let person = || host(confirming_host(), PortKind::Cli, roots("work", "export", &base));
+    for (project, entries) in [("root:work/p", 1), (dir.to_str().unwrap(), 2)] {
+        let argv = ["project", "list-elements", "--project", project, "--confirm-human"];
+        let (exit, envelope) = fid(person(), &argv);
+        assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Computed), "{envelope:?}");
+        let headers = journal_headers(&dir);
+        assert_eq!(headers.len(), entries, "{project}");
+        assert!(headers.iter().all(|h| text_at(h, &["kind"]).as_deref() == Some("principal_upgrade")));
+        assert_eq!(lock_record(&dir).trim(), "");
+    }
+}
+
+/// A relative path is taken from the current folder, that of this crate: `src` is found there and
+/// is no project, which is another answer than that for a folder that does not exist.
+#[test]
+fn headless_a_relative_path_is_taken_from_the_current_folder() {
+    let answer = |path: &str| {
+        let human = host(confirming_host(), PortKind::Cli, Roots::default());
+        let argv = ["project", "list-elements", "--project", path, "--confirm-human"];
+        let (exit, envelope) = fid(human, &argv);
+        assert_eq!(exit, ExitCode::Failed, "{envelope:?}");
+        detail(&envelope, "store_error")
+    };
+    assert_eq!(answer("src").as_deref(), Some("not_a_project"));
+    assert_ne!(answer("no-such-folder").as_deref(), Some("not_a_project"));
+}
+
+/// Projects that are not there, and handles that lead nowhere.
+#[test]
+fn headless_a_project_that_is_not_there() {
+    let base = temp_dir("cli-none");
+    std::fs::create_dir(base.join("empty")).unwrap();
+    for (project, code) in [
+        ("root:work/missing", ErrorCode::PreconditionFailed),
+        ("root:work/empty", ErrorCode::PreconditionFailed),
+        ("root:other/p", ErrorCode::PolicyRefused),
+        ("root:work/../p", ErrorCode::RootEscape),
+    ] {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let (exit, envelope) = fid(script, &["project", "list-elements", "--project", project]);
+        let error = envelope.error.unwrap();
+        assert_eq!(error.code, code, "{project}: {}", error.message);
+        assert!(exit == ExitCode::Failed || exit == ExitCode::PolicyRefused, "{project}");
+    }
+    let left: Vec<_> = std::fs::read_dir(base.join("empty")).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+}

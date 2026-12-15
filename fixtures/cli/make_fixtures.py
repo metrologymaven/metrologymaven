@@ -174,6 +174,13 @@ def make_two_majors_manifest() -> bytes:
     return canon({"commands": cmds, "format": 1, "quantity_catalogue_digest": QCD})
 
 
+def count_paths(node) -> int:
+    """How often `path_like: true` is in a schema, at any depth."""
+    if isinstance(node, dict):
+        return (node.get("path_like") is True) + sum(count_paths(v) for v in node.values())
+    return sum(count_paths(v) for v in node) if isinstance(node, list) else 0
+
+
 def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
     manifest_digest = sha256(manifest_bytes)
     doc = json.loads(manifest_bytes.decode("utf-8"))
@@ -210,13 +217,15 @@ def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
             {
                 "command_id": f"{cid}@{major}",
                 "determinism": c["determinism"],
-                "dry_run": False,
+                # REQ-AUTO.SURF.PROJ-009: the classes that write to the record, and egress.
+                "dry_run": c["side_effect"] in {"W1", "W2", "W3", "X1"},
                 "help": c["description"],
                 "human_only": bool(c.get("human_only", False)),
                 # AUTO.CLI.DISPATCH visibility metadata: the lifecycle record's state, and the
                 # AUTO.SURF.ROOTS root-configuration rule (class A0, or effect RootsChanged).
                 "lifecycle": c.get("lifecycle", {}).get("state"),
                 "major": major,
+                "nested_path_like": count_paths(c["params_schema"]) != sum(p["path_like"] for p in params),
                 "params": params,
                 "root_config": c["side_effect"] == "A0" or "RootsChanged" in c.get("effects", []),
                 "side_effect": c["side_effect"],
@@ -230,7 +239,7 @@ def build_tree_object(manifest_bytes: bytes) -> tuple[str, dict]:
         cmd_obj["majors"].sort(key=lambda m: m["major"])
         domains.setdefault(domain, []).append(cmd_obj)
 
-    tree = {"domains": domains, "manifest_digest": manifest_digest, "schema": "cli-tree-v3"}
+    tree = {"domains": domains, "manifest_digest": manifest_digest, "schema": "cli-tree-v4"}
     return manifest_digest, tree
 
 

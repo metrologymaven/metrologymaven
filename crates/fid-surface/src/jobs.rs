@@ -218,6 +218,10 @@ pub struct BusRequest {
     pub attempt: u32,
     pub command: CommandId,
     pub params: CValue,
+    /// Compute what the command would do and commit nothing. Only a [`Purpose::Submit`] sets it.
+    /// A transport that cannot ask its bus for that must not send the request
+    /// ([`SendError::NotSent`]).
+    pub dry_run: bool,
 }
 
 /// A failed send.
@@ -499,6 +503,7 @@ struct Inv {
     key: Uuid,
     command: CommandId,
     params: CValue,
+    dry_run: bool,
     state: State,
     evidence: Evidence,
     attempts: u32,
@@ -698,6 +703,27 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
         params: CValue,
         timeout: Duration,
     ) -> Result<InvocationId, TrackerError> {
+        self.start(command, params, false, timeout)
+    }
+
+    /// [`Tracker::submit`] as a dry run: the bus computes what the command would do and commits
+    /// nothing. A resend stays a dry run (REQ-AUTO.SURF.JOBS-007).
+    pub fn submit_dry_run(
+        &mut self,
+        command: CommandId,
+        params: CValue,
+        timeout: Duration,
+    ) -> Result<InvocationId, TrackerError> {
+        self.start(command, params, true, timeout)
+    }
+
+    fn start(
+        &mut self,
+        command: CommandId,
+        params: CValue,
+        dry_run: bool,
+        timeout: Duration,
+    ) -> Result<InvocationId, TrackerError> {
         if self.invs.len() >= MAX_INVOCATIONS {
             return Err(TrackerError::Full);
         }
@@ -717,6 +743,7 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
                 key,
                 command,
                 params,
+                dry_run,
                 state: State::Created,
                 evidence: Evidence::default(),
                 attempts: 0,
@@ -764,6 +791,7 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
             attempt,
             command: inv.command.clone(),
             params: inv.params.clone(),
+            dry_run: inv.dry_run,
         };
         match self.transport.send(&request) {
             Ok(()) | Err(SendError::Unknown) => inv.evidence.left |= bit(attempt),
@@ -834,7 +862,8 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
         inv.cancel_attempts += 1;
         let mut params = BTreeMap::new();
         params.insert("job".to_string(), CValue::Str(job.to_string()));
-        let request = BusRequest { purpose: Purpose::Cancel, key, attempt, command: cmd, params: CValue::Obj(params) };
+        let params = CValue::Obj(params);
+        let request = BusRequest { purpose: Purpose::Cancel, key, attempt, command: cmd, params, dry_run: false };
         match self.transport.send(&request) {
             Ok(()) => {
                 inv.cancel = CancelState::Sent;
@@ -869,7 +898,8 @@ impl<T: BusTransport, C: MonotonicClock, K: KeySource> Tracker<T, C, K> {
         let mut params = BTreeMap::new();
         params.insert("job".to_string(), CValue::Str(job.to_string()));
         params.insert("timeout".to_string(), CValue::Num(wait.as_millis() as f64 / 1000.0));
-        let request = BusRequest { purpose: Purpose::Wait, key, attempt: 0, command: cmd, params: CValue::Obj(params) };
+        let params = CValue::Obj(params);
+        let request = BusRequest { purpose: Purpose::Wait, key, attempt: 0, command: cmd, params, dry_run: false };
         match self.transport.send(&request) {
             Ok(()) | Err(SendError::Unknown) => {}
             Err(e) => return Err(TrackerError::Transport(e)),

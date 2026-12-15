@@ -194,7 +194,7 @@ pub struct SurfaceProjection {
     pub result: String,
     /// The registry does not declare this yet; always `false` (stated in the PR).
     pub long_running: bool,
-    /// The registry does not declare this yet; always `false`, so surfaces refuse `--dry-run`.
+    /// Whether a dry run says something: [`supports_dry_run`] of the class.
     pub dry_run: bool,
     pub help: DocText,
     /// Declared `effects` (journal event types), in manifest order. Registry metadata read by
@@ -721,7 +721,7 @@ pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
             params,
             result,
             long_running: false,
-            dry_run: false,
+            dry_run: supports_dry_run(def.side_effect),
             help: DocText { title: def.title, description: def.description },
             effects: def.effects,
             exposure: def.exposure,
@@ -732,6 +732,24 @@ pub fn project(manifest: &[u8]) -> Result<Projection, ProjError> {
         });
     }
     Ok(Projection { manifest_digest, commands })
+}
+
+/// Whether a surface offers a dry run for a command of this class (REQ-AUTO.SURF.PROJ-009): the
+/// classes that write to the record, and egress. The bus then returns the events it would commit,
+/// or the request it would file. A read or a computation commits nothing, so there is nothing to
+/// say beforehand; what a simulator or a device would answer cannot be known without asking it;
+/// and motion, signing and admin settings are on no surface. One arm per class, no wildcard.
+pub const fn supports_dry_run(class: SideEffect) -> bool {
+    match class {
+        SideEffect::W1 | SideEffect::W2 | SideEffect::W3 | SideEffect::X1 => true,
+        SideEffect::R0
+        | SideEffect::R1
+        | SideEffect::I1
+        | SideEffect::D1
+        | SideEffect::M1
+        | SideEffect::S1
+        | SideEffect::A0 => false,
+    }
 }
 
 fn s(x: &str) -> CValue {

@@ -497,8 +497,9 @@ impl<'a, 's> ExecCaps<'a, 's> {
         ExecCaps { dry_run, net_permit, handshake_permit }
     }
 
-    /// True when the invocation is a dry run (`REQ-008`, `REQ-011`). Handlers with
-    /// `fs_effect != none` MUST write neither temporary nor final files when this is true.
+    /// True when the invocation is a dry run (`REQ-008`, `REQ-011`, `REQ-012`). Then a handler
+    /// MUST have no effect but what it returns: it writes neither temporary nor final files, and
+    /// cancels, stores or sends nothing. The bus does not see effects that bypass it.
     pub fn dry_run(&self) -> bool {
         self.dry_run
     }

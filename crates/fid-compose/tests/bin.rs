@@ -14,8 +14,15 @@ struct Ran {
 }
 
 fn fid(args: &[&str], stdin: &[u8]) -> Ran {
+    fid_with(None, args, stdin)
+}
+
+/// Runs the program with `project` in `FID_PROJECT`.
+fn fid_with(project: Option<&str>, args: &[&str], stdin: &[u8]) -> Ran {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fid"))
         .args(args)
+        .env_remove("FID_PROJECT")
+        .envs(project.map(|p| ("FID_PROJECT", p)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -50,6 +57,15 @@ fn json_unknown_command_is_usage_envelope() {
     failed_with(&fid(&["nope", "--json"], b""), ErrorCode::UsageError, 2);
 }
 
+/// SELECT REQ-004 in the program itself: the variable names the project.
+#[test]
+fn the_variable_names_the_project() {
+    let list = ["project", "list-elements", "--json"];
+    failed_with(&fid(&list, b""), ErrorCode::UsageError, 2);
+    failed_with(&fid_with(Some("no/handle"), &list, b""), ErrorCode::RawPathRefused, 3);
+    failed_with(&fid_with(Some("root:no-such-root/p"), &list, b""), ErrorCode::PolicyRefused, 3);
+}
+
 #[test]
 fn json_canon_usage_errors_are_envelopes() {
     failed_with(&fid(&["canon", "--bogus", "--json"], b"{}"), ErrorCode::UsageError, 2);
@@ -80,4 +96,27 @@ fn plain_errors_keep_stdout_empty() {
     let r = fid(&["nope"], b"");
     assert_eq!(r.code, 2);
     assert_eq!(r.stdout, "");
+}
+
+/// What is built into the program is answered without a project.
+#[test]
+fn a_read_of_the_program_itself_needs_no_project() {
+    let r = fid(&["registry", "list-commands", "--domain", "project", "--json"], b"");
+    assert_eq!(r.code, 0, "stderr: {}", r.stderr);
+    let env = one_envelope(&r.stdout);
+    assert_eq!((env.command_id.as_str(), env.outcome), ("registry.list_commands@1", Outcome::Computed));
+    assert!(r.stdout.contains("project.create_part"), "{}", r.stdout);
+}
+
+/// A registry command reaches the in-process host, which opens nothing it may not.
+#[test]
+fn a_command_needs_a_project_it_may_open() {
+    let list = |more: &[&str]| fid(&[&["project", "list-elements", "--json"], more].concat(), b"");
+    failed_with(&list(&[]), ErrorCode::UsageError, 2);
+    failed_with(&list(&["--project", "part.fid"]), ErrorCode::RawPathRefused, 3);
+    // No machine setting has a root of this name.
+    failed_with(&list(&["--project", "root:no-such-root-here/p"]), ErrorCode::PolicyRefused, 3);
+    // No way to confirm a person is listed yet.
+    failed_with(&list(&["--project", "part.fid", "--confirm-human"]), ErrorCode::PolicyRefused, 3);
+    failed_with(&list(&["--project", "root:a/p", "--app"]), ErrorCode::UsageError, 2);
 }

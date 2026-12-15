@@ -247,6 +247,29 @@ fn empty() -> CValue {
     CValue::Obj(BTreeMap::new())
 }
 
+/// AC-6: a dry run has its own op. A server that does not know it refuses, so nothing can run for real.
+#[test]
+fn a_dry_run_is_another_op_that_an_older_server_refuses() {
+    let fake = Fake::new("dry-run");
+    let token = fake.token();
+    let instance = fake.instance.clone();
+    let server = fake.serve(move |c| {
+        c.login(&token, &instance);
+        let reqs: Vec<Request> = (0..2).map(|_| c.next().unwrap()).collect();
+        for r in &reqs {
+            c.send(r.id, coded_error_event("unknown_op", "no such operation"));
+        }
+        reqs.iter().map(|r| (r.op.as_str().to_string(), param_str(r, "command").to_string())).collect::<Vec<_>>()
+    });
+    let mut t = tracker(client::connect(&fake.target()).unwrap());
+    let dry = t.submit_dry_run(cmd(), empty(), T).unwrap();
+    let real = t.submit(cmd(), empty(), T).unwrap();
+    pump_until_done(&mut t, &[dry, real]);
+    let op = |op: &str| (op.to_string(), "test.run_long@1".to_string());
+    assert_eq!(server.join().unwrap(), [op("command.dry_run"), op("command.execute")]);
+    assert_eq!(t.report(dry).unwrap().envelope.outcome, Outcome::NotRun);
+}
+
 fn pump_until_done(
     t: &mut Tracker<CtrlClient, InstantClock, SystemKeySource>,
     ids: &[fid_surface::jobs::InvocationId],
