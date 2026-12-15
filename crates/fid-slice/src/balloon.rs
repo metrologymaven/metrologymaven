@@ -158,12 +158,18 @@ impl Drawing {
         let proposals = propose_balloons(&env, &params).map_err(BalloonError::Propose)?;
         let event = ProposeEvent::new(params, &proposals).map_err(BalloonError::Propose)?;
         let digest = added.drawing_rev.source_digest.as_str().to_owned();
-        // The event holds the dialect, the unit and the digest of all proposals.
-        let shown = [("drawing_digest", CValue::Str(digest.clone())), ("event", event.to_value())];
-        let shown = CValue::Obj(shown.map(|(k, v)| (k.to_owned(), v)).into());
-        let list_id = fid_canon::digest(&shown).map_err(|_| BalloonError::Internal("list"))?;
-        let list_id = list_id.to_string().trim_start_matches("sha256:").chars().take(LIST_ID_DIGITS).collect();
-        Ok(Drawing { drawings, blobs, ids, rev, digest, list_id, event, proposals })
+        let mut drawing = Drawing { drawings, blobs, ids, rev, digest, list_id: String::new(), event, proposals };
+        // The event holds the dialect, the unit and the digest of all proposals. The text holds each
+        // requirement as the table will say it.
+        let list = [
+            ("drawing_digest", CValue::Str(drawing.digest.clone())),
+            ("event", drawing.event.to_value()),
+            ("text", CValue::Str(drawing.sheets())),
+        ];
+        let list = CValue::Obj(list.map(|(k, v)| (k.to_owned(), v)).into());
+        let list_id = fid_canon::digest(&list).map_err(|_| BalloonError::Internal("list"))?.to_string();
+        drawing.list_id = list_id.trim_start_matches("sha256:").chars().take(LIST_ID_DIGITS).collect();
+        Ok(drawing)
     }
 
     pub const fn proposals(&self) -> &Proposals {
@@ -175,8 +181,7 @@ impl Drawing {
         &self.digest
     }
 
-    /// Names this list. Another drawing, dialect or unit, or a program that reads anything differently, gives
-    /// another one.
+    /// Names this list: another drawing, dialect or unit, or another text in the list, gives another one.
     pub fn list_id(&self) -> &str {
         &self.list_id
     }
@@ -273,9 +278,8 @@ impl Drawing {
         CValue::Obj(members.map(|(k, v)| (k.to_owned(), v)).into())
     }
 
-    /// The list for a person, who decides on nothing else. So every reading is shown as it would be in
-    /// the table, and every text that is not a callout is shown too.
-    pub fn listing(&self) -> String {
+    /// What was read on each sheet.
+    fn sheets(&self) -> String {
         let p = &self.proposals;
         let mut out = String::new();
         let mut line = |s: String| {
@@ -317,13 +321,32 @@ impl Drawing {
                 }
             }
         }
-        let ready = p.proposals.iter().filter(|p| p.characteristic.is_some()).count();
-        line(format!("\nList {}: {} proposals, {ready} ready.", self.list_id, p.proposals.len()));
+        out
+    }
+
+    /// Whether any proposal can be accepted as the drawing was read.
+    pub fn can_accept(&self) -> bool {
+        self.proposals.dialect.is_some() && self.ready() > 0
+    }
+
+    fn ready(&self) -> usize {
+        self.proposals.proposals.iter().filter(|p| p.characteristic.is_some()).count()
+    }
+
+    /// The list for a person, who decides on nothing else. So every reading is shown as it would be in
+    /// the table, and every text that is not a callout is shown too.
+    pub fn listing(&self) -> String {
+        let p = &self.proposals;
+        let mut out = self.sheets();
+        let mut line = |s: &str| {
+            let _ = writeln!(out, "{s}");
+        };
+        line(&format!("\nList {}: {} proposals, {} ready.", self.list_id, p.proposals.len(), self.ready()));
         if p.proposals.iter().any(|p| p.callout.reasons.contains(&Reason::MissingUnit)) {
-            line("Numbers without a unit: look up the unit on the drawing and state it with --unit.".into());
+            line("Numbers without a unit: look up the unit on the drawing and state it with --unit.");
         }
         if p.dialect.is_none() {
-            line("State the standard of the drawing with --dialect before you accept.".into());
+            line("State the standard of the drawing with --dialect before you accept.");
         }
         out
     }

@@ -237,7 +237,11 @@ fn run_balloon(args: BalloonArgs, want_json: bool) -> Result<ExitCode, BalloonEr
     };
     let (value, listing) = (drawing.to_value(), drawing.listing());
     let Some((list, accept, out)) = decision else {
-        let then = format!("Nothing is accepted yet. To accept, add --list {} --accept … --out …\n", drawing.list_id());
+        let then = if drawing.can_accept() {
+            format!("Nothing is accepted yet. To accept, add --list {} --accept … --out …\n", drawing.list_id())
+        } else {
+            "Nothing in this list can be accepted.\n".to_owned()
+        };
         return Ok(answer(want_json, value, &(listing + &then)));
     };
     let made = drawing.balloon(&list, &accept, &out)?;

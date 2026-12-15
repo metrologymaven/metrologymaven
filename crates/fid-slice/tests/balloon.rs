@@ -366,6 +366,9 @@ fn the_program_lists_first_and_writes_after_a_decision() {
     assert!(text(&list.stdout).ends_with(&end), "{}", text(&list.stdout));
     assert!(!out.exists());
 
+    // Without the standard nothing can be accepted, so no id is offered that would never be valid.
+    let bare = program(&["--balloon", &file]);
+    assert!(text(&bare.stdout).ends_with("before you accept.\nNothing in this list can be accepted.\n"));
     let decision = ["--list", &id, "--accept", "all", "--out", &dir, "--json"];
     // The person read mm. Inches would be in the table here.
     let other = program(&[&["--balloon", &file, "--dialect", "asme", "--unit", "in"][..], &decision].concat());
