@@ -377,8 +377,9 @@ impl Composition {
         let namespace = namespace_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
         let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None) });
-        // A project open for reading commits nothing, so nothing is routed by the table. A journal
-        // that does not verify still opens that way, or nobody could look for the damage.
+        // A project open for reading commits nothing, so nothing is routed by the table. One whose
+        // damage the fold above does not meet, as on another branch, still opens that way, so that
+        // `journal.verify_chain@1` can name it.
         let table = match &project.inner {
             Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
             Inner::ReadOnly { .. } => None,
@@ -766,7 +767,18 @@ impl HistorySource for History {
     }
 
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError> {
-        list_store(&self.store, RECORD_STREAM, query)
+        match list_store(&self.store, RECORD_STREAM, query) {
+            // The library knows the branches that have an entry; a new one has none.
+            Err(ReadError::UnknownBranch(name)) => {
+                let exists = query.branch.as_ref().is_some_and(|b| self.branches().is_ok_and(|t| t.get(b).is_some()));
+                if exists {
+                    Ok(ListPage { headers: Vec::new(), next: None })
+                } else {
+                    Err(ReadError::UnknownBranch(name))
+                }
+            }
+            page => page,
+        }
     }
 }
 

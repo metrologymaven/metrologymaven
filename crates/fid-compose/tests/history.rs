@@ -97,14 +97,69 @@ fn ac15_the_chain_verifies_and_its_entries_are_listed() {
         assert_eq!(seqs(&read(&mut t, LIST, &groups)), ["1", "3"]);
         assert_eq!(seqs(&read(&mut t, LIST, &[("from_seq", s("2")), ("to_seq", s("3"))])), ["2", "3"]);
         assert_eq!(seqs(&read(&mut t, LIST, &[("principal_kind", s("agent"))])), [] as [&str; 0]);
-        // A branch on which nothing was written yet has no entry, so its name is not known here.
-        let refused = send(&mut t, LIST, obj(&[("branch", s("trial/a"))]));
+        // A branch on which nothing was written yet, and one that nobody made.
+        assert_eq!(seqs(&read(&mut t, LIST, &[("branch", s("trial/a"))])), [] as [&str; 0]);
+        let refused = send(&mut t, LIST, obj(&[("branch", s("trial/b"))]));
         assert_eq!(refused.error.unwrap().code, ErrorCode::NotFound);
         // Only a head that the caller trusts could anchor a later start, and no parameter names one.
         let refused = send(&mut t, VERIFY, obj(&[("from_seq", s("2"))]));
         assert_eq!(refused.error.unwrap().code, ErrorCode::ValidationError);
     }
     assert_eq!(journal_headers(&dir), before);
+}
+
+/// A session that only reads sees what another process has written since it was opened.
+#[test]
+fn ac15_a_reader_sees_what_is_written_meanwhile() {
+    let base = temp_dir("history-meanwhile");
+    new_project(&base);
+    let mut writer = open(&base, OpenMode::Write);
+    let mut reader = open(&base, OpenMode::Read);
+    for seen in ["0", "3", "6"] {
+        let report = read(&mut reader, VERIFY, &[]);
+        assert!(ok(&report));
+        assert_eq!(text_at(&report, &["checked", "entries"]).as_deref(), Some(seen));
+        assert_eq!(seqs(&read(&mut reader, LIST, &[])).len().to_string(), seen);
+        three_entries(&mut writer);
+    }
+}
+
+/// An agent is shown the entries as they are. Only names that somebody chose are marked.
+#[test]
+fn ac15_an_agent_can_read_the_list() {
+    let base = temp_dir("history-agent");
+    new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    three_entries(&mut t);
+    let listed = read(&mut t, LIST, &[]);
+    let defs = fid_compose::workspace_defs().unwrap();
+    let schema = &defs.iter().find(|d| d.id == "journal.list_entries").unwrap().result_schema;
+    let shown = fid_mcp::taint::taint_value(&listed, schema);
+
+    let mut marked = std::collections::BTreeSet::new();
+    differences("", &listed, &shown, &mut marked);
+    let names = ["/headers/*/branch", "/headers/*/command/outputs/*/entity", "/headers/*/time/sync"];
+    assert_eq!(marked.iter().map(String::as_str).collect::<Vec<_>>(), names);
+}
+
+/// Where `shown` is not what `value` is, with `*` for the place in a list.
+fn differences(at: &str, value: &CValue, shown: &CValue, found: &mut std::collections::BTreeSet<String>) {
+    match (value, shown) {
+        (CValue::Obj(a), CValue::Obj(b)) => {
+            assert_eq!(a.len(), b.len());
+            for (key, v) in a {
+                differences(&format!("{at}/{key}"), v, &b[key], found);
+            }
+        }
+        (CValue::Arr(a), CValue::Arr(b)) => {
+            assert_eq!(a.len(), b.len());
+            a.iter().zip(b).for_each(|(v, w)| differences(&format!("{at}/*"), v, w, found));
+        }
+        _ if value != shown => {
+            found.insert(at.to_string());
+        }
+        _ => {}
+    }
 }
 
 /// A payload changed on disk while the project is open is found by the check, which names the

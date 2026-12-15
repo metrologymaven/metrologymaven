@@ -3,16 +3,19 @@
 //! themselves are tested in `fid-journal`, and over a real project in `fid-compose`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fid_bus::error::BusError;
 use fid_bus::handler::{
     CancelSource, CancelToken, EntityId, EntityRef, Handler, HandlerCtx, HandlerError, HandlerSet, SettingKey,
     StateView, ValidParams,
 };
 use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
+use fid_bus::unit::Normalised;
+use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, CValue};
-use fid_journal::diff::AGENT_MAX_ENTRIES;
+use fid_journal::entry::HEADER_SHAPE;
 use fid_journal::verify::{
-    Anchor, Checked, Failure, FailureKind, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport,
-    DEFAULT_MAX_ENTRIES, LIST_ENTRIES, VERIFY_CHAIN,
+    Anchor, Checked, Failure, FailureKind, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport, LIST_ENTRIES,
+    VERIFY_CHAIN,
 };
 use fid_journal_cmd::{read_bus_error, register_history, HistoryHandler, HistoryOp, HistorySource};
 use fid_types::SideEffect;
@@ -157,20 +160,20 @@ fn a_failed_verification_is_a_result() {
     assert_eq!(result["failure"], want);
 }
 
-/// An agent gets the lower bound of the diff, and the cancel flag of the call is the one that the
+/// Each caller gets its bounds, the one of the diff on entries, and the cancel flag of the call is the one that the
 /// walk reads.
 #[test]
 fn the_walk_is_bounded_and_can_be_cancelled() {
     let source = Arc::new(Asked::default());
     let cancel = CancelSource::new();
-    for (kind, bound) in [
-        (ChannelKind::Gui, DEFAULT_MAX_ENTRIES),
-        (ChannelKind::Cli, DEFAULT_MAX_ENTRIES),
-        (ChannelKind::Mcp, AGENT_MAX_ENTRIES),
+    for (kind, entries, blobs) in [
+        (ChannelKind::Gui, 10_000_000, 1_000_000),
+        (ChannelKind::Cli, 10_000_000, 1_000_000),
+        (ChannelKind::Mcp, 1_000_000, 500_000),
     ] {
         run(HistoryOp::Verify, &source, "{}", &ctx(kind, cancel.token())).unwrap();
         let opts = source.verify.lock().unwrap().pop().unwrap();
-        assert_eq!(opts.max_entries, bound);
+        assert_eq!((opts.max_entries, opts.max_blobs), (entries, blobs), "{kind:?}");
         assert!(!opts.cancel.unwrap()());
     }
     run(HistoryOp::Verify, &source, "{}", &ctx(ChannelKind::Gui, cancel.token())).unwrap();
@@ -218,4 +221,53 @@ fn refusals_map_to_v3() {
         assert!(v3.get(b.code().as_str()).is_some_and(|r| r.contains(b.reason())), "{e} not in v3");
         assert_eq!(HandlerError::Refused(b.clone()).into_bus_error(), b);
     }
+}
+
+/// Every header that the checker accepts fits the schema of the list, which the bus holds results to,
+/// and nothing else does. The schema is made from the shapes of the checker.
+#[test]
+fn the_list_has_the_schema_of_a_header() {
+    struct NoHooks;
+    impl Hooks for NoHooks {
+        fn literal(&self, _: &str, _: &CValue) -> Result<Normalised, BusError> {
+            panic!("no quantities")
+        }
+        fn entity(&self, _: &str) -> RefLookup {
+            RefLookup::Missing
+        }
+    }
+    let defs = fid_journal::verify::command_defs().unwrap();
+    let schema =
+        Compiled::compile(&defs.iter().find(|d| d.id == LIST_ENTRIES.trim_end_matches("@1")).unwrap().result_schema);
+    let schema = schema.unwrap();
+    let page = |header: &CValue| CValue::Obj([("headers".to_string(), CValue::Arr(vec![header.clone()]))].into());
+    let fits = |header: &CValue| schema.evaluate(&page(header), &NoHooks).is_ok();
+
+    let vectors = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/core/jrn/entry/vectors.json");
+    let CValue::Arr(vectors) = parse(&std::fs::read(vectors).unwrap()).unwrap() else { panic!("vectors") };
+    let mut keys = std::collections::BTreeSet::new();
+    for v in &vectors {
+        let CValue::Obj(v) = v else { panic!("a vector") };
+        let header = match &v["header"] {
+            CValue::Str(text) => parse(text.as_bytes()).unwrap(),
+            header => header.clone(),
+        };
+        assert!(fits(&header), "{:?}", v["name"]);
+        let CValue::Obj(members) = &header else { panic!("a header") };
+        keys.extend(members.keys().cloned());
+        for (key, value) in
+            [("more", CValue::Null), ("hash", CValue::Str("sha256:0".into())), ("seq", CValue::Num(1.0))]
+        {
+            let mut changed = members.clone();
+            changed.insert(key.to_string(), value);
+            assert!(!fits(&CValue::Obj(changed)), "{key}");
+        }
+        // The fixtures have small numbers only.
+        let mut late = members.clone();
+        late.insert("seq".to_string(), CValue::Str("9007199254740991".to_string()));
+        assert!(fits(&CValue::Obj(late)));
+    }
+    // The fixtures have every member that a header can have.
+    let all: Vec<&str> = HEADER_SHAPE.props.iter().map(|(key, _)| *key).collect();
+    assert_eq!(keys, all.iter().map(|k| (*k).to_string()).collect());
 }

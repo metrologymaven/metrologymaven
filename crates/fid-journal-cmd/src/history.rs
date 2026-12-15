@@ -7,18 +7,17 @@ use super::{invariant, schema};
 use fid_bus::error::{BusError, CancelledReason, Detail, InternalReason, NotFoundReason, ValidationReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
-use fid_journal::diff::AGENT_MAX_ENTRIES;
 use fid_journal::verify::{
     command_defs, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport, LIST_ENTRIES, VERIFY_CHAIN,
 };
-use fid_journal::PrincipalKind;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
 /// Where the two handlers read the journal. The bus wiring implements it over the project's store:
 /// `fid_journal::verify_store` and `fid_journal::list_store` over the Record Journal, with the
-/// options and the query passed through unchanged.
+/// options and the query passed through unchanged. A branch that the branch table has and that has no
+/// entry yet is listed as empty.
 pub trait HistorySource: Send + Sync {
     fn verify(&self, opts: &VerifyOptions) -> Result<VerifyReport, ReadError>;
     fn list(&self, query: &ListQuery) -> Result<ListPage, ReadError>;
@@ -92,16 +91,12 @@ pub fn run_history(
     let result = match op {
         HistoryOp::Verify => {
             let token = ctx.cancel().clone();
-            let mut opts = VerifyOptions {
+            let opts = VerifyOptions {
                 stream: p.text("stream")?,
                 from_seq: p.seq("from_seq")?,
                 cancel: Some(Arc::new(move || token.is_cancelled())),
-                ..VerifyOptions::default()
+                ..VerifyOptions::for_caller(ctx.principal().kind())
             };
-            // As for the diff: the walk keeps every other call waiting.
-            if ctx.principal().kind() == PrincipalKind::Agent {
-                opts.max_entries = AGENT_MAX_ENTRIES;
-            }
             source.verify(&opts).map(|r| r.to_value())
         }
         HistoryOp::List => {
