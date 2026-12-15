@@ -1,0 +1,137 @@
+//! The targets of the `fid` command line over the in-process host (spec node
+//! `AUTO.CLI.TARGET.HEADLESS`). `fid-cli` may link neither the bus nor the store, so it asks for
+//! a project, a confirmation and a session through [`Connector`], which [`HostConnector`] is.
+
+use std::collections::BTreeSet;
+use std::fmt::Display;
+
+use fid_bus_api::{ApiError, PortKind};
+use fid_cli::dispatch::{Channel, ChannelKind, TargetKind, TargetTransport};
+use fid_cli::target::{Connector, Holder, OpenError, OpenMode, ProjectRef};
+use fid_cli::tree::{emit, parse_tree, CliTree};
+use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError};
+use fid_surface::project;
+use fid_surface::roots::PrincipalKind;
+use fid_types::CommandId;
+
+use crate::{host, HostError, HostTransport, InProcessHost};
+
+/// The command tree of the `fid` program: the manifest in force, which is also that of the bus
+/// ([`crate::Composition::workspace`]), as the command line sees it.
+pub fn workspace_tree() -> Result<CliTree, HostError> {
+    let failed = |what: &str, e: &dyn Display| HostError::Internal(format!("{what}: {e}"));
+    let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| failed("catalogue", &e))?;
+    let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| failed("manifest", &e))?;
+    let projection = project(&manifest.bytes).map_err(|e| failed("projection", &e))?;
+    let file = emit(&projection).map_err(|e| failed("command tree", &e))?;
+    parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))
+}
+
+/// The session of one `fid` process, before a target is chosen.
+#[derive(Debug)]
+pub struct HostConnector {
+    host: InProcessHost,
+    /// The majors that run without a project, as `name@major`.
+    free: BTreeSet<String>,
+}
+
+impl HostConnector {
+    pub fn new(host: InProcessHost) -> Result<HostConnector, HostError> {
+        let free = host.runs_without_project()?;
+        Ok(HostConnector { host, free })
+    }
+}
+
+/// The surfaces' name of a principal kind. One arm per kind and no wildcard.
+fn surface_kind(kind: fid_types::PrincipalKind) -> PrincipalKind {
+    match kind {
+        fid_types::PrincipalKind::Human => PrincipalKind::Human,
+        fid_types::PrincipalKind::Agent => PrincipalKind::Agent,
+        fid_types::PrincipalKind::Script => PrincipalKind::Script,
+        fid_types::PrincipalKind::Service => PrincipalKind::Service,
+        fid_types::PrincipalKind::Device => PrincipalKind::Device,
+        fid_types::PrincipalKind::System => PrincipalKind::System,
+    }
+}
+
+impl Connector for HostConnector {
+    fn principal_kind(&self) -> PrincipalKind {
+        surface_kind(self.host.principal_kind())
+    }
+
+    fn confirm_human(&mut self) -> Result<(), ApiError> {
+        self.host.confirm_human()
+    }
+
+    fn runs_without_project(&self, command: &CommandId) -> bool {
+        self.free.contains(command.as_str())
+    }
+
+    fn open(mut self: Box<Self>, project: ProjectRef, mode: OpenMode) -> Result<Box<dyn TargetTransport>, OpenError> {
+        let project = match project {
+            ProjectRef::Handle(handle) => host::ProjectRef::Handle(handle),
+            // A person types a path as seen from the folder they are in.
+            ProjectRef::RawPath(path) => match std::path::absolute(&path) {
+                Ok(path) => host::ProjectRef::RawPath(path),
+                Err(e) => return Err(OpenError::Store { code: "bad_path".to_owned(), detail: e.to_string() }),
+            },
+        };
+        let mode = match mode {
+            OpenMode::Read => fid_store::OpenMode::Read,
+            OpenMode::Write => fid_store::OpenMode::Write,
+        };
+        self.host.open_project(project, mode).map_err(open_error)?;
+        Ok(Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::Headless }))
+    }
+
+    fn without_project(self: Box<Self>) -> Box<dyn TargetTransport> {
+        Box::new(Session { transport: self.host.into_transport(), kind: TargetKind::None })
+    }
+}
+
+fn open_error(e: HostError) -> OpenError {
+    match e {
+        HostError::Bus(e) => OpenError::Bus(e),
+        HostError::Store { code, holder, .. } if code == "locked" => {
+            OpenError::Locked { holder: holder.map(|h| Holder { pid: h.pid, host: h.host }) }
+        }
+        HostError::Store { code, detail, .. } => OpenError::Store { code, detail },
+        HostError::Internal(detail) => OpenError::Store { code: "internal".to_owned(), detail },
+    }
+}
+
+/// An open target. Dropping it closes the port and then releases the project and its lock.
+struct Session {
+    transport: HostTransport,
+    kind: TargetKind,
+}
+
+impl BusTransport for Session {
+    fn send(&mut self, request: &BusRequest) -> Result<(), SendError> {
+        self.transport.send(request)
+    }
+
+    fn recv(&mut self) -> Option<BusEvent> {
+        self.transport.recv()
+    }
+}
+
+impl TargetTransport for Session {
+    fn kind(&self) -> TargetKind {
+        self.kind
+    }
+
+    fn channel(&self) -> Channel {
+        let channel = self.transport.channel();
+        let kind = match channel.kind {
+            PortKind::Cli => ChannelKind::Cli,
+            // None of these is a `cli` channel, so the command line sends nothing on them.
+            PortKind::Python | PortKind::Control | PortKind::Mcp => ChannelKind::Control,
+        };
+        Channel { kind, identity: channel.identity, session: channel.session }
+    }
+
+    fn principal_kind(&self) -> PrincipalKind {
+        surface_kind(self.transport.principal_kind())
+    }
+}

@@ -19,7 +19,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-25
+updated: 2026-12-15
 ---
 
 # AUTO.SURF.COMPOSE: Composition root: handlers, project buses and the fid entry point
@@ -64,7 +64,7 @@ The one place that links the bus, the storage layer, every domain's handlers and
 - **REQ-AUTO.SURF.COMPOSE-013** When the transport that holds an open project is dropped, the composition root shall close the port first and then release the project and its lock.
 - **REQ-AUTO.SURF.COMPOSE-014** When a project bus is composed for a port, the composition root shall attach the port to it before handing out the transport, so that a pending upgrade is committed before the first call (REQ-CORE.BUS.PORT-010).
 - **REQ-AUTO.SURF.COMPOSE-015** The `fid` executable shall be built only as the bin target `fid` of `fid-compose`, never as a bin target of a crate listed under `[surfaces]` in `lint-allowlist.toml`; other bins of surface crates (such as `fid-mcp`'s `fid-mcp`) are not affected.
-- **REQ-AUTO.SURF.COMPOSE-016** When the `fid` process starts, the composition root shall open exactly one port, of kind `mcp` for `fid mcp` and of kind `cli` otherwise, labelled `fid/<process id>`.
+- **REQ-AUTO.SURF.COMPOSE-016** When the `fid` process needs a bus, the composition root shall open exactly one port, of kind `mcp` for `fid mcp` and of kind `cli` otherwise, labelled `fid/<process id>`.
 
 ## Acceptance criteria
 
@@ -110,7 +110,7 @@ A project created by `CORE.STO.LAYOUT` in a temporary directory per test (no che
 ## Open questions
 
 - Several domain crates in `SOURCES` declare commands but have no bus `Handler` yet. They expose pure functions instead (for example `fid_mig::run_list_sources`). Their CLI forms run end to end only once each has a handler, or an adapter in its `HANDLER_SOURCES` entry, and leaves `UNWIRED`. That work belongs to the domain nodes that own those commands.
-- `AUTO.CLI.TARGET.HEADLESS` now defines `HeadlessConnector` for the headless target. The no-project target (REQ-AUTO.CLI.TARGET-005) needs the same kind of seam over the no-project bus, which is for `AUTO.CLI.TARGET.SELECT`. Until `fid-cli` calls these seams, the moved `main` keeps today's behaviour.
+- **The seam of the command line (built 2026-12-15):** `fid-cli` defines `target::Connector` for both the headless target and the one without a project; `HostConnector` implements it over `InProcessHost`.
 - `PRESENCE_PROVIDERS` is empty, so a real `--confirm-human` is refused everywhere until an adapter from the `TRUST.SIGN.UV` user-verification providers (or a `PLAT` presence check) to `HumanPresence` is built and listed. This fails closed.
 - Only listed crates should be able to link both a `[surfaces]` crate and a CORE crate other than the bus API. Today that holds only because this is the one such crate. `CORE.BUS.LINT` could add a `[composition]` list to enforce it.
 
@@ -120,7 +120,7 @@ A project created by `CORE.STO.LAYOUT` in a temporary directory per test (no che
 - **Project state.** The call view folds `ContainerCreated` events of the working branch (at open from the journal, then through a commit hook) over an element tree with no elements. A project whose working branch holds element-tree or stage events is refused at open (replay not built), so the stage and tree-group commands stay in `UNWIRED`. The namespace is the identity record's when the branch holds `ProjectIdentified`, else the `CORE.STO.LAYOUT` UUID.
 - **Kernel manifest digest.** Until a kernel manifest is in force, entries record `NO_KERNEL_MANIFEST`, the SHA-256 of the empty string. `CORE.JRN` must reserve this value as "no kernel attested", so no reader takes it for an attested kernel (spec change pending, owned by `CORE.JRN`).
 - **Presence scan and renames.** Besides `impl ... HumanPresence for T` and macros naming the trait, the scan reports every `HumanPresence as <alias>` (import or re-export) in shipped code, since `impl <alias> for T` would otherwise pass unseen.
-- **REQ-016 in `main`.** `for_process`, `port_kind_for` and `process_label` implement it, but the moved `main` does not open a port yet: it keeps today's behaviour until `AUTO.CLI.TARGET.SELECT` and `AUTO.CLI.TARGET.HEADLESS` give `fid-cli` a transport seam (see above).
+- **REQ-016 in `main`.** `fid` opens its one port when it runs a registry command. Help, the version, `fid canon` and `fid ctrl` call no bus and open none.
 - **CI references.** The `--bin fid` workflow edits planned for a separate CI PR are in the build PR, since `-p fid-cli` stops building a binary in the same change. `fid-cli`'s AUTO.CLI.TREE AC-3 stays in `fid-cli` (it does not run the binary); AC-1, AC-2 and AC-4 moved.
 
 ## Change log

@@ -19,8 +19,8 @@
 //!    `unknown_major` or `removed_major`, becomes the step-1 refusal.
 //!
 //! **Seams.** `AUTO.CLI.ARGS` is [`crate::args`] and `AUTO.CLI.GATE` is [`crate::gate`].
-//! `AUTO.CLI.JOB` and `AUTO.CLI.TARGET` are not built yet, and no node specifies the bus API
-//! crate or the composition root that loads every domain's handlers. Each piece is a trait here
+//! [`crate::target`] opens the target and hands its [`TargetTransport`] to [`deliver`].
+//! `AUTO.CLI.JOB` and `AUTO.CLI.TARGET.APP` are not built yet. Each piece is a trait here
 //! ([`ArgParser`], [`Gate`], [`ProgressSubscriber`], [`TargetTransport`]); the leaf's Open
 //! questions list what remains.
 //!
@@ -633,6 +633,26 @@ pub fn run<C: MonotonicClock, K: KeySource>(
         Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
         Prepared::Send { invocation, json, view, .. } => (invocation, json, view),
     };
+    deliver(target, invocation, &view, json, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
+}
+
+/// The send and the answer of a prepared invocation over `target`, which is open. `of` is the
+/// version of the program and the deadline.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
+    target: &mut dyn TargetTransport,
+    invocation: Invocation,
+    view: &CliTree,
+    json: bool,
+    of: (&str, Duration),
+    argv: &[String],
+    clock: C,
+    keys: K,
+    progress: &mut dyn ProgressSubscriber,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    let (version, timeout) = of;
     let id = invocation.command_id.clone();
     // REQ-008: headless and target-free invocations go on the process's `cli` channel.
     if matches!(target.kind(), TargetKind::Headless | TargetKind::None) {
@@ -647,10 +667,10 @@ pub fn run<C: MonotonicClock, K: KeySource>(
             ));
         }
     }
-    let envelope = send(target, clock, keys, progress, invocation, d.timeout);
+    let envelope = send(target, clock, keys, progress, invocation, timeout);
     if is_absent_answer(&envelope) {
-        let (outcome, tree) = absent_refusal(&view, &id, argv);
-        return crate::render_outcome(&tree, d.version, outcome, stdout, stderr);
+        let (outcome, tree) = absent_refusal(view, &id, argv);
+        return crate::render_outcome(&tree, version, outcome, stdout, stderr);
     }
     Output::new(json, stdout, stderr).finish(&envelope)
 }

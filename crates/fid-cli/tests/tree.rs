@@ -1,6 +1,7 @@
-//! Acceptance tests for spec node `AUTO.CLI.TREE`: AC-3 (`--major` dispatch), AC-5 (source-scan
-//! lint) and the embedded tree. AC-1, AC-2 and AC-4 run the `fid` binary, which is built by
-//! `fid-compose` (AUTO.SURF.COMPOSE), so they live in `crates/fid-compose/tests/tree.rs`.
+//! Acceptance tests for spec node `AUTO.CLI.TREE` over fixture manifests: AC-2 (help goldens),
+//! AC-3 (`--major` dispatch), AC-4 (suggestions), AC-5 (source-scan lint) and the tree file. AC-1
+//! runs the `fid` binary, which is built by `fid-compose` (AUTO.SURF.COMPOSE), so it lives in
+//! `crates/fid-compose/tests/tree.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fid_canon::CValue;
-use fid_cli::{embedded_tree, emit, invoke_with_tree, parse_tree, Bus, ExitCode, Output};
+use fid_cli::{emit, invoke_with_tree, levenshtein, parse_tree, Bus, ExitCode, Output};
 use fid_surface::{project, Envelope, ErrorCode, Outcome};
 
 fn repo_root() -> PathBuf {
@@ -34,6 +35,57 @@ impl Bus for RecordingBus {
         r.insert("invoked".to_string(), CValue::Str(command_id.to_string()));
         Envelope::computed(command_id, CValue::Obj(r))
     }
+}
+
+/// `fid <args>` over `min-classes.json`: exit code, stdout and stderr.
+fn run_fid(args: &[&str]) -> (ExitCode, String, String) {
+    let tree = parse_tree(&read("fixtures/cli/min-classes.tree.json")).unwrap();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+    let mut bus = RecordingBus { called: Vec::new() };
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let exit = invoke_with_tree(&tree, "0.0.1", &args, &mut bus, &mut stdout, &mut stderr);
+    assert!(bus.called.is_empty(), "{:?}", bus.called);
+    (exit, String::from_utf8(stdout).unwrap(), String::from_utf8(stderr).unwrap())
+}
+
+/// AC-2: the help of a command equals its golden byte for byte, and names the manifest digest, the
+/// class and dry-run support.
+#[test]
+fn ac2_command_help_matches_goldens() {
+    for (verb, file, class) in
+        [("run-bestfit", "align-run-bestfit.txt", "R1"), ("set-datum", "align-set-datum.txt", "W2")]
+    {
+        let (exit, stdout, stderr) = run_fid(&["align", verb, "--help"]);
+        assert_eq!(exit, ExitCode::Success, "stderr: {stderr}");
+        assert_eq!(stdout, String::from_utf8(read(&format!("fixtures/cli/help/{file}"))).unwrap());
+        assert!(stdout.contains("Manifest: sha256:"));
+        assert!(stdout.contains(&format!("Side-effect class: {class}")));
+        assert!(stdout.contains(if class == "W2" { "Dry run: supported" } else { "Dry run: unsupported" }));
+    }
+}
+
+/// AC-4 (error path): `fid align run-bestfitt` fails with exit code 2 (`usage_error`) and
+/// suggests `run-bestfit`.
+#[test]
+fn ac4_typo_fails_with_usage_error_and_suggests_nearest_match() {
+    let (exit, stdout, stderr) = run_fid(&["align", "run-bestfitt"]);
+    assert_eq!((exit, stdout.as_str()), (ExitCode::Usage, ""));
+    assert!(stderr.contains("run-bestfit`?"), "stderr must suggest run-bestfit: {stderr}");
+
+    // Same under `--json`: exit 2, single failed envelope with UsageError naming `run-bestfit`.
+    let (exit, stdout, _) = run_fid(&["align", "run-bestfitt", "--json"]);
+    assert_eq!(exit, ExitCode::Usage);
+    let env = Envelope::decode(stdout.trim_end().as_bytes()).unwrap();
+    assert_eq!(env.outcome, Outcome::Failed);
+    let err = env.error.unwrap();
+    assert_eq!(err.code, ErrorCode::UsageError);
+    assert!(err.message.contains("run-bestfit`?"), "{}", err.message);
+
+    // Typo on domain also suggests nearest domain.
+    let (exit, _, stderr) = run_fid(&["algin"]);
+    assert_eq!(exit, ExitCode::Usage);
+    assert!(stderr.contains("align"), "stderr must suggest align: {stderr}");
+    assert_eq!(levenshtein("run-bestfitt", "run-bestfit"), 1);
 }
 
 /// AC-3: Given `fixtures/manifest/two-majors.json` (`demo.show_thing@1` and `@2`),
@@ -86,13 +138,16 @@ fn ac3_two_majors_defaults_to_newest_and_honours_major_flag() {
 
 /// AC-5: Source scan of `crates/fid-cli/src/` and of the `fid` main, which moved to
 /// `crates/fid-compose/src/bin/fid.rs` (AUTO.SURF.COMPOSE), proves no string literal equals any
-/// registry CLI command path, domain, or verb-object from `min-classes.json`
-/// (REQ-AUTO.CLI.TREE-002).
+/// registry CLI command path or verb-object, of `min-classes.json` or of the program's own
+/// manifest (REQ-AUTO.CLI.TREE-002).
 #[test]
 fn ac5_no_hardcoded_registry_cli_paths_in_fid_cli_src() {
-    let proj = project(&read("fixtures/manifest/min-classes.json")).unwrap();
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let workspace = fid_registry_build::build_workspace(&catalogue).unwrap().bytes;
+    let fixture = read("fixtures/manifest/min-classes.json");
+    let commands = [workspace, fixture].map(|bytes| project(&bytes).unwrap().commands);
     let mut forbidden: BTreeSet<String> = BTreeSet::new();
-    for cmd in &proj.commands {
+    for cmd in commands.iter().flatten() {
         forbidden.insert(cmd.cli_path.join(" "));
         forbidden.insert(cmd.cli_path[1..].join(" "));
         forbidden.insert(cmd.cli_path[2].clone());
@@ -138,14 +193,13 @@ fn ac5_no_hardcoded_registry_cli_paths_in_fid_cli_src() {
     assert!(checked >= 5, "expected at least 4 Rust source files under crates/fid-cli/src, and the fid main");
 }
 
-/// Embedded tree matches `min-classes.json` emission and `parse_tree` rejects malformed input.
+/// The golden tree file is what `emit` writes for `min-classes.json`, and `parse_tree` rejects
+/// malformed input.
 #[test]
-fn embedded_tree_roundtrip_and_malformed_refusal() {
+fn tree_file_roundtrip_and_malformed_refusal() {
     let proj = project(&read("fixtures/manifest/min-classes.json")).unwrap();
-    let emitted = emit(&proj).unwrap();
-    let from_emit = parse_tree(&emitted.bytes).unwrap();
-    let from_embedded = embedded_tree().unwrap();
-    assert_eq!(from_emit, from_embedded);
+    let from_emit = parse_tree(&emit(&proj).unwrap().bytes).unwrap();
+    assert_eq!(from_emit, parse_tree(&read("fixtures/cli/min-classes.tree.json")).unwrap());
 
     for bad in [&b"not json"[..], b"{}", b"{\"schema\":\"wrong\",\"manifest_digest\":\"sha256:00\",\"domains\":{}}"] {
         assert!(parse_tree(bad).is_err(), "expected error for {bad:?}");

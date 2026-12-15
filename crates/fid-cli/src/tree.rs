@@ -3,7 +3,6 @@
 //! - [`emit`] builds canonical RFC 8785 `cli-tree.json` bytes from a [`Projection`].
 //! - [`parse_tree`] parses a `cli-tree.json` file (tolerating the generator's `_header` member)
 //!   with strict size and depth bounds.
-//! - [`embedded_tree`] loads the `cli-tree.json` embedded by `build.rs`.
 //! - [`resolve_args`] routes argv against the tree (newest major by default, older majors via
 //!   `--major <N>`, `--help`, `--help --json`, `--version`, reserved host subcommands `ctrl` and
 //!   `mcp`, and nearest-match `usage_error` suggestions within edit distance 2).
@@ -34,8 +33,6 @@ pub const MAX_TREE_DEPTH: usize = 32;
 pub const RESERVED_HOST_SUBCOMMANDS: [&str; 2] = ["ctrl", "mcp"];
 /// Maximum Levenshtein edit distance for nearest-match CLI suggestions.
 pub const MAX_SUGGEST_DISTANCE: usize = 2;
-
-const EMBEDDED_TREE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cli-tree.json"));
 
 /// One parameter entry in a [`CliMajor`].
 #[derive(Debug, Clone, PartialEq)]
@@ -544,11 +541,6 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         domains.insert(dom.clone(), cmds);
     }
     Ok(CliTree { schema, manifest_digest, domains })
-}
-
-/// Loads the `cli-tree.json` embedded into this `fid` binary at build time (REQ-AUTO.CLI.TREE-002).
-pub fn embedded_tree() -> Result<CliTree, CliTreeError> {
-    parse_tree(EMBEDDED_TREE_BYTES)
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].

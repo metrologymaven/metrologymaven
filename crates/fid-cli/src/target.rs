@@ -1,0 +1,318 @@
+//! Where a command runs (spec nodes `AUTO.CLI.TARGET.SELECT` and `AUTO.CLI.TARGET.HEADLESS`).
+//!
+//! [`run`] is the whole way of one `fid` command: the checks of [`crate::dispatch::prepare`], the
+//! choice of the target ([`resolve_target`]), the confirmation by a person if `--confirm-human`
+//! asks for it, the opening of the project, and one invocation. Whatever is refused before the
+//! project is opened leaves the project untouched, and nobody is asked to confirm a command that
+//! would be refused anyway.
+//!
+//! This crate may link neither the bus nor the store (REQ-CORE.BUS.LINT-004), so it opens, locks
+//! and confirms nothing itself: the program's entry point does, as the [`Connector`].
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::Write;
+
+use fid_bus_api::{ApiError, ApiReply};
+use fid_canon::CValue;
+use fid_surface::inproc::envelope_for;
+use fid_surface::jobs::{KeySource, MonotonicClock, ProgressSubscriber};
+use fid_surface::roots::{is_handle, may_pass_raw_path, PrincipalKind, RootError};
+use fid_surface::{Envelope, ErrorCode};
+use fid_types::{CommandId, SideEffect};
+
+use crate::args::escaped;
+use crate::dispatch::{
+    deliver, prepare, resolve_visible, usage_detail, Dispatch, Prepared, ReservedFlags, TargetTransport,
+};
+use crate::tree::ResolveOutcome;
+use crate::{ExitCode, Output};
+
+/// Names the project when neither `--project` nor `--app` is given.
+pub const PROJECT_VARIABLE: &str = "FID_PROJECT";
+
+/// The flag that asks for the confirmation by a person.
+const CONFIRM: &str = "--confirm-human";
+/// Longest text of the storage layer or of a lock record that a message repeats, in characters.
+const DETAIL_CHARS: usize = 300;
+
+/// Where a command runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// In this process, over the project with this value: a root handle or a path.
+    Headless { project: String },
+    /// In the running app.
+    App,
+    /// In this process, without a project.
+    None,
+}
+
+/// Why no target was selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetError {
+    /// `--project` and `--app`.
+    Conflict,
+    /// The command needs a project and none is named.
+    NoProject,
+}
+
+impl TargetError {
+    /// The stable name, in the error details as `cli_error`.
+    pub const fn code(self) -> &'static str {
+        match self {
+            TargetError::Conflict => "target_conflict",
+            TargetError::NoProject => "no_project_selected",
+        }
+    }
+}
+
+impl fmt::Display for TargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TargetError::Conflict => f.write_str("`--project` and `--app` name two places to run; give one of them"),
+            TargetError::NoProject => {
+                write!(f, "this command needs a project; name it with `--project` or in {PROJECT_VARIABLE}")
+            }
+        }
+    }
+}
+
+/// Selects the target. A flag wins over `variable`, the value of [`PROJECT_VARIABLE`]; an empty
+/// variable counts as none.
+pub fn resolve_target(
+    flags: &ReservedFlags,
+    variable: Option<&str>,
+    needs_project: bool,
+) -> Result<Target, TargetError> {
+    match (&flags.project, flags.app) {
+        (Some(_), true) => Err(TargetError::Conflict),
+        (Some(project), false) => Ok(Target::Headless { project: project.clone() }),
+        (None, true) => Ok(Target::App),
+        (None, false) => match variable {
+            Some(project) if !project.is_empty() => Ok(Target::Headless { project: project.to_owned() }),
+            _ if needs_project => Err(TargetError::NoProject),
+            _ => Ok(Target::None),
+        },
+    }
+}
+
+/// How a project is named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectRef {
+    /// `root:<root>/<path>`.
+    Handle(String),
+    /// A path, which only a person may give.
+    RawPath(String),
+}
+
+/// How a project is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenMode {
+    /// Without the write lock.
+    Read,
+    /// With the write lock.
+    Write,
+}
+
+impl OpenMode {
+    /// A read or a computation commits nothing; every other class can write to the record, if only
+    /// a request. One arm per class and no wildcard.
+    pub const fn of(class: SideEffect) -> OpenMode {
+        match class {
+            SideEffect::R0 | SideEffect::R1 => OpenMode::Read,
+            SideEffect::W1
+            | SideEffect::W2
+            | SideEffect::W3
+            | SideEffect::X1
+            | SideEffect::I1
+            | SideEffect::D1
+            | SideEffect::M1
+            | SideEffect::S1
+            | SideEffect::A0 => OpenMode::Write,
+        }
+    }
+}
+
+/// The process that holds a project's write lock, as its lock record names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: u32,
+    pub host: String,
+}
+
+/// Why a project was not opened.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OpenError {
+    /// The bus's refusal, for example `policy/raw_path_refused` or `policy/outside_root`.
+    Bus(ApiError),
+    /// Another process holds the write lock; who, if its lock record could be read.
+    Locked { holder: Option<Holder> },
+    /// Any other answer of the storage layer: its code and detail.
+    Store { code: String, detail: String },
+}
+
+/// What the program's entry point offers: the session of this process, and the places a command
+/// can run in.
+pub trait Connector {
+    /// The principal kind of the session now, as the bus derives it.
+    fn principal_kind(&self) -> PrincipalKind;
+    /// Asks the system to confirm that a person is present. Who is asked is the bus's choice.
+    fn confirm_human(&mut self) -> Result<(), ApiError>;
+    /// Whether the command can run without a project.
+    fn runs_without_project(&self, command: &CommandId) -> bool;
+    /// Opens the project and moves the session to it. Dropping the transport closes the session and
+    /// then releases the project with its lock.
+    fn open(self: Box<Self>, project: ProjectRef, mode: OpenMode) -> Result<Box<dyn TargetTransport>, OpenError>;
+    /// The session without a project.
+    fn without_project(self: Box<Self>) -> Box<dyn TargetTransport>;
+}
+
+fn details<const N: usize>(pairs: [(&str, CValue); N]) -> Option<CValue> {
+    Some(CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>()))
+}
+
+fn text(s: &str) -> CValue {
+    CValue::Str(s.to_owned())
+}
+
+impl OpenError {
+    /// The answer to `command`, which was not run.
+    fn envelope(self, command: &CommandId) -> Envelope {
+        let id = command.as_str();
+        match self {
+            OpenError::Bus(e) => envelope_for(command, &ApiReply::Failed(e)),
+            OpenError::Locked { holder } => {
+                let (who, named) = match holder {
+                    Some(Holder { pid, host }) => {
+                        let host = escaped(&host, DETAIL_CHARS);
+                        let named = [("host", text(&host)), ("pid", CValue::Num(f64::from(pid)))];
+                        (format!("process {pid} on {host}"), details(named).unwrap_or(CValue::Null))
+                    }
+                    None => ("another process".to_owned(), CValue::Null),
+                };
+                let m = format!("the project is open for writing in {who}; nothing was run");
+                let d = details([("cli_error", text("locked")), ("holder", named)]);
+                Envelope::failed(id, ErrorCode::Conflict, &m, d)
+            }
+            OpenError::Store { code, detail } => {
+                let m = format!("the project could not be opened: {}", escaped(&detail, DETAIL_CHARS));
+                let d = details([("cli_error", text("project_not_opened")), ("store_error", text(&code))]);
+                Envelope::failed(id, ErrorCode::PreconditionFailed, &m, d)
+            }
+        }
+    }
+}
+
+/// The refusal of a command whose confirmation by a person failed.
+fn not_confirmed(id: &CommandId, why: &str) -> Envelope {
+    let m = format!("human_confirmation_failed: {}; nothing was run", escaped(why, DETAIL_CHARS));
+    let d = details([("cli_error", text("human_confirmation_failed"))]);
+    Envelope::failed(id.as_str(), ErrorCode::PolicyRefused, &m, d)
+}
+
+/// Opens the target of `command` (REQ-AUTO.CLI.TARGET.HEADLESS-003 .. -006). `kind` is the
+/// principal kind the command was checked for; the session that comes back has it, or is dropped.
+fn connect(
+    mut connector: Box<dyn Connector + '_>,
+    flags: &ReservedFlags,
+    variable: Option<&str>,
+    kind: PrincipalKind,
+    command: &CommandId,
+    class: SideEffect,
+) -> Result<Box<dyn TargetTransport>, Box<Envelope>> {
+    let id = command.as_str();
+    let needs_project = !connector.runs_without_project(command);
+    let target = resolve_target(flags, variable, needs_project)
+        .map_err(|e| usage_detail(id, e.code(), format!("{e}; nothing was run")))?;
+    let project = match target {
+        Target::App => {
+            let m = "this build cannot reach the running app (`--app`); nothing was run";
+            return Err(Box::new(Envelope::failed(id, ErrorCode::PreconditionFailed, m, None)));
+        }
+        Target::None => None,
+        Target::Headless { project } if is_handle(&project) => Some(ProjectRef::Handle(project)),
+        Target::Headless { project } if may_pass_raw_path(kind) => Some(ProjectRef::RawPath(project)),
+        Target::Headless { .. } => {
+            let param = "--project".to_owned();
+            return Err(Box::new(RootError::RawPathRefused { kind, param }.to_envelope(id)));
+        }
+    };
+    if flags.confirm_human {
+        connector
+            .confirm_human()
+            .map_err(|e| Box::new(not_confirmed(command, &format!("{}/{}: {}", e.code(), e.reason(), e.detail()))))?;
+    }
+    let transport = match project {
+        Some(project) => connector.open(project, OpenMode::of(class)).map_err(|e| Box::new(e.envelope(command)))?,
+        None => connector.without_project(),
+    };
+    if transport.principal_kind() == kind {
+        Ok(transport)
+    } else {
+        let is = transport.principal_kind();
+        Err(Box::new(not_confirmed(command, &format!("the session is that of a {is} principal, not of a {kind} one"))))
+    }
+}
+
+/// [`prepare`] for the session that `connector` offers, and the principal kind it was done for.
+/// With `--confirm-human` the command is checked as that of a person before one is asked. What
+/// only a person may see stays absent until then (REQ-AUTO.CLI.DISPATCH-010).
+fn prepare_for(d: &mut Dispatch<'_>, argv: &[String], base: PrincipalKind) -> (Prepared, PrincipalKind) {
+    let visible = || matches!(resolve_visible(d.tree, base, argv).0, ResolveOutcome::Invoke { .. });
+    let asks = argv.iter().any(|a| a == CONFIRM);
+    let kind = if asks && visible() { PrincipalKind::Human } else { base };
+    (prepare(d.tree, kind, argv, d.args, d.gate), kind)
+}
+
+/// Runs one `fid` argv in the target it names, and releases the target before it returns.
+/// `variable` is the value of [`PROJECT_VARIABLE`], read once by the caller.
+#[allow(clippy::too_many_arguments)]
+pub fn run<C: MonotonicClock, K: KeySource>(
+    mut d: Dispatch<'_>,
+    argv: &[String],
+    variable: Option<&str>,
+    connector: Box<dyn Connector + '_>,
+    clock: C,
+    keys: K,
+    progress: &mut dyn ProgressSubscriber,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    let (prepared, kind) = prepare_for(&mut d, argv, connector.principal_kind());
+    let (invocation, reserved, json, view) = match prepared {
+        Prepared::Render { outcome, tree } => return crate::render_outcome(&tree, d.version, outcome, stdout, stderr),
+        Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
+        Prepared::Send { invocation, reserved, json, view } => (invocation, reserved, json, view),
+    };
+    if argv.iter().any(|a| a == CONFIRM) && !reserved.confirm_human {
+        let m = format!("`{CONFIRM}` stands where a value belongs; a value of that text is written `--flag={CONFIRM}`");
+        let envelope = usage_detail(invocation.command_id.as_str(), "ambiguous_flag", m);
+        return Output::new(json, stdout, stderr).finish(&envelope);
+    }
+    let majors = view.domains.values().flatten().flat_map(|c| &c.majors);
+    let class = majors.filter(|m| m.command_id == invocation.command_id).map(|m| m.side_effect).next();
+    let opened = match class {
+        Some(class) => connect(connector, &reserved, variable, kind, &invocation.command_id, class),
+        None => {
+            let (id, m) = (invocation.command_id.as_str(), "the command is not in the tree; nothing was run");
+            Err(Box::new(Envelope::failed(id, ErrorCode::InternalError, m, None)))
+        }
+    };
+    let mut transport = match opened {
+        Ok(transport) => transport,
+        Err(envelope) => return Output::new(json, stdout, stderr).finish(&envelope),
+    };
+    deliver(
+        transport.as_mut(),
+        invocation,
+        &view,
+        json,
+        (d.version, d.timeout),
+        argv,
+        clock,
+        keys,
+        progress,
+        stdout,
+        stderr,
+    )
+}

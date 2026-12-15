@@ -16,6 +16,7 @@ struct Ran {
 fn fid(args: &[&str], stdin: &[u8]) -> Ran {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fid"))
         .args(args)
+        .env_remove("FID_PROJECT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -80,4 +81,17 @@ fn plain_errors_keep_stdout_empty() {
     let r = fid(&["nope"], b"");
     assert_eq!(r.code, 2);
     assert_eq!(r.stdout, "");
+}
+
+/// A registry command reaches the in-process host, which opens nothing it may not.
+#[test]
+fn a_command_needs_a_project_it_may_open() {
+    let list = |more: &[&str]| fid(&[&["project", "list-elements", "--json"], more].concat(), b"");
+    failed_with(&list(&[]), ErrorCode::UsageError, 2);
+    failed_with(&list(&["--project", "part.fid"]), ErrorCode::RawPathRefused, 3);
+    // No machine setting has a root of this name.
+    failed_with(&list(&["--project", "root:no-such-root-here/p"]), ErrorCode::PolicyRefused, 3);
+    // No way to confirm a person is listed yet.
+    failed_with(&list(&["--project", "part.fid", "--confirm-human"]), ErrorCode::PolicyRefused, 3);
+    failed_with(&list(&["--project", "root:a/p", "--app"]), ErrorCode::UsageError, 2);
 }

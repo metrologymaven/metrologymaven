@@ -49,6 +49,7 @@ use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope,
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -379,6 +380,11 @@ impl InProcessHost {
     /// Whether a project is open.
     pub fn has_project(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// The majors that run on the no-project bus, as `name@major`.
+    pub fn runs_without_project(&self) -> Result<BTreeSet<String>, HostError> {
+        self.composition.wired_free().map_err(|e| HostError::bus(&e))
     }
 
     /// Asks the session host to confirm a person for the port (CORE.BUS.PORT). With no project
