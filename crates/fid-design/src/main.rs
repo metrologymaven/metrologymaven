@@ -20,6 +20,8 @@
 //! `fid-design pattern-check --root <patterns dir | spec file> --package <design dir>
 //! [--manifest <file>] [--journeys <dir>] [--json]` (exit 1 on errors only; warnings exit 0),
 //! `fid-design page-check (--root <design dir> | --file <pages.json>) [--json]`,
+//! `fid-design report-style-check --root <design dir> [--json]`,
+//! `fid-design chart-style-check --root <design dir> [--json]`,
 //! `fid-design lint-literals --root <dir> [--rules <toml>] [--package <dir>] [--allowlist <file>] [--json]`,
 //! `fid-design research-check --root <dir> [--key <private csv>] [--json]` and
 //! `fid-design sources-check --root <design dir> [--spec <spec dir>] [--json]`.
@@ -52,6 +54,8 @@ const USAGE: &str =
        fid-design comp-check --root <components dir | spec file> --package <design dir> [--json]
        fid-design pattern-check --root <patterns dir | spec file> --package <design dir> [--manifest <file>] [--journeys <dir>] [--json]
        fid-design page-check (--root <design dir> | --file <pages.json>) [--json]
+       fid-design report-style-check --root <design dir> [--json]
+       fid-design chart-style-check --root <design dir> [--json]
        fid-design lint-literals --root <dir> [--rules <toml>] [--package <dir>] [--allowlist <file>] [--json]
        fid-design research-check --root <dir> [--key <private csv>] [--json]
        fid-design sources-check --root <design dir> [--spec <spec dir>] [--json]";
@@ -538,6 +542,21 @@ fn main() -> ExitCode {
         _ => {}
     }
     match (cmd.as_str(), &args.root, &args.from, &args.to) {
+        ("report-style-check" | "chart-style-check", Some(root), None, None) => {
+            // One --root value and at most one --json. The shared parser keeps the last repeated option.
+            if root.as_os_str().is_empty() || all.len() != 3 + usize::from(args.json) {
+                return usage();
+            }
+            let check = if cmd == "report-style-check" {
+                fid_design::report_style::check
+            } else {
+                fid_design::chart_style::check
+            };
+            match check(root) {
+                Ok(r) => finish(r.to_json(), r.to_text(), args.json, r.exit_code()),
+                Err(e) => fail(e),
+            }
+        }
         ("pkg-check", Some(root), None, None) => match fid_design::pkg::check(root) {
             Ok(r) => finish(r.to_json(), r.to_text(), args.json, r.exit_code()),
             Err(e) => fail(e),

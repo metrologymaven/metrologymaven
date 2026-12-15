@@ -1,0 +1,10 @@
+{
+  "artefact": "report/charts/README.md",
+  "author": "OpenAI Codex, agent author of UX.REPORT.CHART",
+  "date": "2026-12-14",
+  "references": [
+    "The report chart requirements of UX.REPORT.CHART in this repository",
+    "The chart tokens and palette catalogue in this repository"
+  ],
+  "statement_version": "originality-statement@1"
+}

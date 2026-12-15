@@ -1,0 +1,58 @@
+{
+  "chart": {
+    "$description": "Print chart elements. Stroke widths and type sizes follow the report scale.",
+    "stroke": {
+      "$type": "strokeStyle",
+      "axis": {"$value": {"ink": "{sem.text.primary}", "width": "{print.rule.standard}", "dash": "solid"}},
+      "tick": {"$value": {"ink": "{sem.text.secondary}", "width": "{print.rule.hairline}", "dash": "solid"}},
+      "grid": {"$value": {"ink": "{sem.border.subtle}", "width": "{print.rule.hairline}", "dash": "dotted"}},
+      "trace": {"$value": {"ink": "{sem.text.value.measured}", "width": "{print.rule.strong}", "dash": "solid"}},
+      "outline": {"$value": {"ink": "{sem.text.value.measured}", "width": "{print.rule.standard}", "dash": "solid"}},
+      "control": {
+        "$value": {
+          "ink": "{sem.text.secondary}",
+          "width": "{print.rule.standard}",
+          "dash": "dashed",
+          "label": "Control limit"
+        }
+      },
+      "specification": {
+        "$value": {
+          "ink": "{sem.text.primary}",
+          "width": "{print.rule.strong}",
+          "dash": "dash-dot",
+          "label": "Specification limit"
+        }
+      },
+      "nominal": {
+        "$value": {
+          "ink": "{sem.text.muted}",
+          "width": "{print.rule.standard}",
+          "dash": "dotted",
+          "label": "Nominal"
+        }
+      }
+    },
+    "label": {
+      "$type": "typography",
+      "$value": {"face": "{type.body.light}", "size": "{print.size.table-body}", "ink": "{sem.text.primary}"}
+    },
+    "marker": {
+      "$type": "chartMarker",
+      "sample": {"$value": {"shape": "circle", "size": "4pt", "ink": "{sem.text.value.measured}"}},
+      "bin": {"$value": {"shape": "square", "size": "4pt", "ink": "{sem.text.value.measured}"}},
+      "outside": {"$value": {"shape": "triangle", "size": "6pt", "ink": "{sem.status.nonconforms}"}}
+    },
+    "legend": {
+      "$type": "chartLegend",
+      "$value": {
+        "palette_id": "palette.id",
+        "palette_version": "palette.version",
+        "unit": "rpt.unit",
+        "bin_edges": "rpt.bin_edges",
+        "under_swatch": "palette.under",
+        "over_swatch": "palette.over"
+      }
+    }
+  }
+}
