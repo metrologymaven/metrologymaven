@@ -64,8 +64,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
-      # Line numbers for backtraces, no variable info: full debug info is most of target/ and
-      # filled the Linux runner's disk.
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
@@ -358,8 +358,10 @@ jobs:
           cargo +stable clippy --workspace --all-targets -- -D warnings
           cargo +stable test --workspace
       - name: Disk space left
-        if: always()
-        run: df -h .; du -sh target/* | sort -h | tail -5
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          du -sh target/*/* crates/*/fuzz/target "$RUNNER_TEMP"/* 2>/dev/null | sort -h | tail -10
 
   test-windows:
     name: test (windows-latest)
@@ -367,8 +369,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     env:
-      # Line numbers for backtraces, no variable info: full debug info is most of target/ and
-      # filled the Linux runner's disk.
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
@@ -455,8 +457,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     env:
-      # Line numbers for backtraces, no variable info: full debug info is most of target/ and
-      # filled the Linux runner's disk.
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
