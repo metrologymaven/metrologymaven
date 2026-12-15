@@ -110,7 +110,7 @@ fn every_step_gives_what_the_reference_says() {
             let failures: Vec<CValue> = e
                 .failures()
                 .iter()
-                .map(|(index, e)| CValue::Arr(vec![CValue::Num(*index as f64), text(e.code())]))
+                .map(|(index, e)| CValue::Arr(vec![CValue::Num(u32::try_from(*index).unwrap().into()), text(e.code())]))
                 .collect();
             assert_eq!(failures, step.get("failures").map_or(&[][..], |f| arr(f)), "{name}");
             assert_eq!(p.state(), before, "{name}");
