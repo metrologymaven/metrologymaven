@@ -302,6 +302,12 @@ def apps_index(d):
     return page("/apps/", "Apps", "The Metrology Maven app family: Report, Inspect, Probe and Network.", body, d)
 
 
+def bar(part, whole) -> str:
+    """A bar as long as the share. An SVG, because the site's policy (worker.js) blocks `style=` attributes."""
+    return (f'<svg class="bar" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">'
+            f'<rect width="{100 * part / whole:.0f}" height="8"/></svg>')
+
+
 def app_page(a, d):
     per = d["per"]
     built, leaves = app_counts(a, d)
@@ -320,7 +326,7 @@ def app_page(a, d):
             c = d["seed_rows"][f]
             tot = sum(c.values()) or 1
             srows.append(f'<tr><td>{e(f.removesuffix(".md"))}</td><td class="n">{c["covered"]}</td><td class="n">{c["out of scope"]}</td>'
-                         f'<td class="n">{c["uncovered"]}</td><td><div class="bar"><i style="width:{100 * c["covered"] / tot:.0f}%"></i></div></td></tr>')
+                         f'<td class="n">{c["uncovered"]}</td><td>{bar(c["covered"], tot)}</td></tr>')
         seeds = f"""<h3>Industry workflow coverage mapped into the spec</h3>
 <p class="muted">Reference workflow inventories in <code>seeds/</code> are traced to the spec nodes that will cover them. "Specified" means written down as a work order, not built.</p>
 <div class="tbl"><table><thead><tr><th>Workflow inventory</th><th>Specified</th><th>Out of scope</th><th>Not yet</th><th>Share specified</th></tr></thead><tbody>{"".join(srows)}</tbody></table></div>"""
@@ -391,7 +397,7 @@ def status(d):
         c = d["per"][x.id]
         rows.append(f'<tr><td><span class="mono">{x.id}</span></td><td>{e(x.meta.get("title", ""))}</td><td class="n">{x.meta.get("phase", "")}</td>'
                     f'<td class="n">{c["nodes"]}</td><td class="n">{c["leaf"]}</td><td class="n">{c["built"]}</td><td class="n">{c["open"]}</td>'
-                    f'<td><div class="bar"><i style="width:{100 * c["leaf"] / mx:.0f}%"></i></div></td></tr>')
+                    f'<td>{bar(c["leaf"], mx)}</td></tr>')
     srows = "".join(f'<tr><td>{e(f.removesuffix(".md"))}</td><td class="n">{c["covered"]}</td><td class="n">{c["out of scope"]}</td><td class="n">{c["uncovered"]}</td></tr>'
                     for f, c in sorted(d["seed_rows"].items()))
     acc = sum(1 for x in d["decisions"] if x.get("status") == "accepted")
