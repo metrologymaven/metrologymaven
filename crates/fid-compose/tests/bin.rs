@@ -14,9 +14,15 @@ struct Ran {
 }
 
 fn fid(args: &[&str], stdin: &[u8]) -> Ran {
+    fid_with(None, args, stdin)
+}
+
+/// Runs the program with `project` in `FID_PROJECT`.
+fn fid_with(project: Option<&str>, args: &[&str], stdin: &[u8]) -> Ran {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fid"))
         .args(args)
         .env_remove("FID_PROJECT")
+        .envs(project.map(|p| ("FID_PROJECT", p)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -49,6 +55,15 @@ fn failed_with(r: &Ran, code: ErrorCode, exit: i32) {
 #[test]
 fn json_unknown_command_is_usage_envelope() {
     failed_with(&fid(&["nope", "--json"], b""), ErrorCode::UsageError, 2);
+}
+
+/// SELECT REQ-004 in the program itself: the variable names the project.
+#[test]
+fn the_variable_names_the_project() {
+    let list = ["project", "list-elements", "--json"];
+    failed_with(&fid(&list, b""), ErrorCode::UsageError, 2);
+    failed_with(&fid_with(Some("no/handle"), &list, b""), ErrorCode::RawPathRefused, 3);
+    failed_with(&fid_with(Some("root:no-such-root/p"), &list, b""), ErrorCode::PolicyRefused, 3);
 }
 
 #[test]

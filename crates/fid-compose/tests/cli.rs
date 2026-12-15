@@ -117,6 +117,23 @@ fn headless_ac5_ac6_a_path_is_for_a_confirmed_person() {
     assert_eq!(lock_record(&dir).trim(), "");
 }
 
+/// AC-7: also a read opens the project for writing then, so that the confirmation is recorded.
+#[test]
+fn headless_ac7_a_confirmed_person_reads_by_handle_and_by_path() {
+    let base = temp_dir("cli-ac7");
+    let dir = new_project(&base);
+    let person = || host(confirming_host(), PortKind::Cli, roots("work", "export", &base));
+    for (project, entries) in [("root:work/p", 1), (dir.to_str().unwrap(), 2)] {
+        let argv = ["project", "list-elements", "--project", project, "--confirm-human"];
+        let (exit, envelope) = fid(person(), &argv);
+        assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Computed), "{envelope:?}");
+        let headers = journal_headers(&dir);
+        assert_eq!(headers.len(), entries, "{project}");
+        assert!(headers.iter().all(|h| text_at(h, &["kind"]).as_deref() == Some("principal_upgrade")));
+        assert_eq!(lock_record(&dir).trim(), "");
+    }
+}
+
 /// A relative path is taken from the current folder, that of this crate: `src` is found there and
 /// is no project, which is another answer than that for a folder that does not exist.
 #[test]

@@ -7,7 +7,7 @@
   {"project": "root:p/a.fid", "app": false, "variable": "", "needs_project": false, "expect": "headless root:p/a.fid"},
   {"project": null, "app": true, "variable": "", "needs_project": false, "expect": "app"},
   {"project": "root:p/a.fid", "app": true, "variable": "", "needs_project": false, "expect": "target_conflict"},
-  {"project": null, "app": false, "variable": "root:p/b.fid", "needs_project": false, "expect": "headless root:p/b.fid"},
+  {"project": null, "app": false, "variable": "root:p/b.fid", "needs_project": false, "expect": "none"},
   {"project": "root:p/a.fid", "app": false, "variable": "root:p/b.fid", "needs_project": false, "expect": "headless root:p/a.fid"},
   {"project": null, "app": true, "variable": "root:p/b.fid", "needs_project": false, "expect": "app"},
   {"project": "root:p/a.fid", "app": true, "variable": "root:p/b.fid", "needs_project": false, "expect": "target_conflict"},
