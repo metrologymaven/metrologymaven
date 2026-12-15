@@ -56,7 +56,7 @@ const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 const SKILL_REF_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$";
 const LIFECYCLE_SINCE: &str = "2026-11-22";
 
-const BRIEF_KEYS: [&str; 9] = [
+pub(crate) const BRIEF_KEYS: [&str; 9] = [
     "assumptions",
     "claimed_characteristics",
     "client",
@@ -314,6 +314,53 @@ fn validate_str_list(
     }
 }
 
+/// Check claims independently so review of older schemas can still compare valid IDs.
+pub(crate) fn validate_claims(value: Option<&CValue>, errors: &mut Vec<FieldError>) -> Option<Vec<Uuid>> {
+    match value {
+        None => {
+            push_err(errors, "claimed_characteristics", "missing required field");
+            None
+        }
+        Some(CValue::Arr(arr)) => {
+            let mut ok = true;
+            if arr.len() > MAX_CLAIMED_CHARACTERISTICS {
+                push_err(
+                    errors,
+                    "claimed_characteristics",
+                    format!("count {} exceeds {MAX_CLAIMED_CHARACTERISTICS}", arr.len()),
+                );
+                ok = false;
+            }
+            let mut out = Vec::with_capacity(arr.len().min(MAX_CLAIMED_CHARACTERISTICS));
+            for (i, item) in arr.iter().enumerate() {
+                match item {
+                    CValue::Str(s) => match parse_canonical_uuid(s) {
+                        Some(id) if ok => out.push(id),
+                        Some(_) => {}
+                        None => {
+                            push_err(
+                                errors,
+                                "claimed_characteristics",
+                                format!("item {i} is not a canonical entity UUID"),
+                            );
+                            ok = false;
+                        }
+                    },
+                    _ => {
+                        push_err(errors, "claimed_characteristics", format!("item {i} must be a UUID string"));
+                        ok = false;
+                    }
+                }
+            }
+            ok.then_some(out)
+        }
+        Some(_) => {
+            push_err(errors, "claimed_characteristics", "expected array of entity UUIDs");
+            None
+        }
+    }
+}
+
 impl ProposalBrief {
     /// Validates the entire brief and collects every offending field into
     /// [`BriefError::InvalidBrief`] before returning (REQ-003, REQ-004, REQ-006).
@@ -373,49 +420,7 @@ impl ProposalBrief {
             &mut errors,
         );
 
-        let claimed_characteristics = match o.get("claimed_characteristics") {
-            None => {
-                push_err(&mut errors, "claimed_characteristics", "missing required field");
-                None
-            }
-            Some(CValue::Arr(arr)) => {
-                let mut ok = true;
-                if arr.len() > MAX_CLAIMED_CHARACTERISTICS {
-                    push_err(
-                        &mut errors,
-                        "claimed_characteristics",
-                        format!("count {} exceeds {MAX_CLAIMED_CHARACTERISTICS}", arr.len()),
-                    );
-                    ok = false;
-                }
-                let mut out = Vec::with_capacity(arr.len().min(MAX_CLAIMED_CHARACTERISTICS));
-                for (i, item) in arr.iter().enumerate() {
-                    match item {
-                        CValue::Str(s) => match parse_canonical_uuid(s) {
-                            Some(id) if ok => out.push(id),
-                            Some(_) => {}
-                            None => {
-                                push_err(
-                                    &mut errors,
-                                    "claimed_characteristics",
-                                    format!("item {i} is not a canonical entity UUID"),
-                                );
-                                ok = false;
-                            }
-                        },
-                        _ => {
-                            push_err(&mut errors, "claimed_characteristics", format!("item {i} must be a UUID string"));
-                            ok = false;
-                        }
-                    }
-                }
-                ok.then_some(out)
-            }
-            Some(_) => {
-                push_err(&mut errors, "claimed_characteristics", "expected array of entity UUIDs");
-                None
-            }
-        };
+        let claimed_characteristics = validate_claims(o.get("claimed_characteristics"), &mut errors);
 
         let client = validate_str_field(o, "client", MIN_CLIENT_MODEL_CHARS, MAX_CLIENT_MODEL_CHARS, &mut errors);
         let model = validate_str_field(o, "model", MIN_CLIENT_MODEL_CHARS, MAX_CLIENT_MODEL_CHARS, &mut errors);
@@ -939,7 +944,7 @@ pub fn invoke_attach_brief_mcp(
 
 // ------------------------------------------------------------------ registry schema & command def
 
-fn untrusted_str_schema(min_len: usize, max_len: usize, description: &str) -> CValue {
+pub(crate) fn untrusted_str_schema(min_len: usize, max_len: usize, description: &str) -> CValue {
     obj([
         ("type", text("string")),
         ("minLength", CValue::Num(min_len as f64)),
@@ -952,6 +957,12 @@ fn untrusted_str_schema(min_len: usize, max_len: usize, description: &str) -> CV
 /// JSON Schema for [`ProposalBrief`] with `"x-untrusted": true` on every free-text field
 /// (`goal`, `rationale`, `assumptions`, `confidence_reasons`, `client`, `model`) (REQ-005).
 pub fn brief_schema() -> CValue {
+    brief_schema_with(std::convert::identity)
+}
+
+// Input uses raw strings. The review result wraps each untrusted field separately.
+pub(crate) fn brief_schema_with(wrap: fn(CValue) -> CValue) -> CValue {
+    let untrusted_str_schema = |lo, hi, description: &str| wrap(self::untrusted_str_schema(lo, hi, description));
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -1026,7 +1037,7 @@ pub fn brief_schema() -> CValue {
                         ("type", text("array")),
                         ("minItems", CValue::Num(0.0)),
                         ("maxItems", CValue::Num(MAX_SKILLS_USED as f64)),
-                        ("items", obj([("type", text("string")), ("pattern", text(SKILL_REF_PATTERN))])),
+                        ("items", wrap(obj([("type", text("string")), ("pattern", text(SKILL_REF_PATTERN))]))),
                         ("description", text("Skill or recipe IDs used while building the proposal.")),
                     ]),
                 ),
@@ -1113,8 +1124,11 @@ pub fn attach_brief_command_def() -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// Registry command definitions exported by `fid-agent`: `agent.attach_brief@1` and
-/// `agent.compute_impact@1`.
+/// Registry definitions for attaching a brief, computing impact and reviewing a proposal.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    Ok(vec![attach_brief_command_def()?, crate::impact::compute_impact_command_def()?])
+    Ok(vec![
+        attach_brief_command_def()?,
+        crate::impact::compute_impact_command_def()?,
+        crate::show::show_brief_command_def()?,
+    ])
 }

@@ -168,6 +168,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 25] = [
 pub const UNWIRED: &[(&str, &str)] = &[
     ("agent.attach_brief@1", "no handler in fid-agent"),
     ("agent.compute_impact@1", "no handler in fid-agent"),
+    ("agent.show_brief@1", "no project brief and impact adapter yet"),
     ("align.get_alignment@1", "no handler in fid-align"),
     ("align.get_diagnostics@1", "no handler in fid-align"),
     ("align.get_residuals@1", "no handler in fid-align"),
