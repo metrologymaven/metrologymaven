@@ -1971,6 +1971,9 @@ dependencies = [
  "fid-store",
  "fid-types",
  "getrandom 0.2.17",
+ "hmac",
+ "sha2 0.11.0",
+ "zeroize",
 ]
 
 [[package]]

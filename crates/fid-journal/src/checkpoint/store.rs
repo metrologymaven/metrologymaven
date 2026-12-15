@@ -182,8 +182,23 @@ impl Journal {
     }
 
     /// Makes, stores and returns a checkpoint of this journal's stream (REQ-001).
+    ///
+    /// When this journal is not the Access Ledger and an Access Ledger provider is attached via
+    /// [`Journal::attach_ledger`], queries the ledger's verified head under the store lock and
+    /// includes it in the checkpoint (`CORE.JRN.STREAM.LEDGER` REQ-005). Fails closed if the
+    /// attached ledger is poisoned or corrupt.
     pub fn checkpoint(&self, reason: Reason) -> Result<Checkpoint, JournalError> {
-        self.checkpoint_with_ledger(reason, None)
+        self.check_poison()?;
+        let _gate = guard(&self.gate);
+        self.check_poison()?;
+        let ledger = if self.stream == crate::ledger::ACCESS_LEDGER_STREAM {
+            None
+        } else if let Some(provider) = self.attached_ledger_provider() {
+            provider.ledger_head()?
+        } else {
+            None
+        };
+        self.checkpoint_locked(reason, ledger)
     }
 
     /// [`Journal::checkpoint`] holding the Access Ledger's head too (REQ-002).
@@ -195,6 +210,10 @@ impl Journal {
         self.check_poison()?;
         let _gate = guard(&self.gate);
         self.check_poison()?;
+        self.checkpoint_locked(reason, ledger)
+    }
+
+    fn checkpoint_locked(&self, reason: Reason, ledger: Option<LedgerHead>) -> Result<Checkpoint, JournalError> {
         let tail =
             read_tail(&self.store, &self.stream)?.ok_or_else(|| JournalError::EmptyStream(self.stream.clone()))?;
         let count: i64 = self
