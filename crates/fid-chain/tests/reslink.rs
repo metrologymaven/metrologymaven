@@ -316,6 +316,8 @@ fn an_entered_reading_is_linked() {
         ("report.enter_reading", "DIRECT_READING", None),
         ("report.enter_reading", "POINTS", refused),
         ("report.enter_reading", "RESULTS_ONLY", refused),
+        ("report.enter_series_reading", "DIRECT_READING", None),
+        ("report.enter_series_reading", "POINTS", refused),
         ("report.enter_readings", "DIRECT_READING", refused),
         ("report.void_reading", "DIRECT_READING", refused),
     ] {
@@ -323,12 +325,15 @@ fn an_entered_reading_is_linked() {
         assert_eq!(got[0].reason, reason, "{command} {basis}");
     }
     // A record that the entry does not name is not linked, whatever else agrees.
-    let segment = VerifiedSegment::new(vec![entry("report.enter_reading")], None);
     let changed = ParsedRecord { digest_without_journal_entry: digest(8), ..record("DIRECT_READING") };
     let no_inputs = ParsedRecord { input_digests: vec![], ..changed.clone() };
     let says_so = ParsedRecord { output_digest: Some(digest(3)), ..changed.clone() };
-    for forged in [changed, no_inputs, says_so] {
-        assert_eq!(link_records(&[forged], &segment)[0].reason, Some(MislinkReason::OutputDigestMissing));
+    for command in ["report.enter_reading", "report.enter_series_reading"] {
+        let segment = VerifiedSegment::new(vec![entry(command)], None);
+        for forged in [&changed, &no_inputs, &says_so] {
+            let got = link_records(std::slice::from_ref(forged), &segment);
+            assert_eq!(got[0].reason, Some(MislinkReason::OutputDigestMissing), "{command}");
+        }
     }
 }
 

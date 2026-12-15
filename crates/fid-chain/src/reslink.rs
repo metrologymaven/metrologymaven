@@ -379,9 +379,9 @@ fn check_entry_matches_record(rec: &ParsedRecord, entry: &VerifiedEntry) -> Opti
         }
     }
 
-    // The event of a typed reading holds the record itself, so the entry has to name exactly that
+    // The event of typed readings holds the records themselves, so the entry has to name exactly this
     // one. Inputs alone would let it vouch for a record with another value or decision.
-    if cmd_id == ENTER_READING && !entry.output_digests.contains(&rec.digest_without_journal_entry) {
+    if ENTER_READING.contains(&cmd_id) && !entry.output_digests.contains(&rec.digest_without_journal_entry) {
         return Some(MislinkReason::OutputDigestMissing);
     }
 
@@ -428,12 +428,13 @@ fn check_entry_matches_record(rec: &ParsedRecord, entry: &VerifiedEntry) -> Opti
     None
 }
 
-/// The one report command that produces records: a person enters what an instrument showed.
-const ENTER_READING: &str = "report.enter_reading";
+/// The report commands that produce records: a person enters what an instrument showed, for one part
+/// or for several.
+const ENTER_READING: [&str; 2] = ["report.enter_reading", "report.enter_series_reading"];
 
 /// Checks whether `command_id` is permitted to produce a ResultRecord for `evaluation_basis`.
 fn is_result_producing_command(command_id: &str, evaluation_basis: &str, algorithms: &[String]) -> bool {
-    if command_id == ENTER_READING {
+    if ENTER_READING.contains(&command_id) {
         return evaluation_basis == "DIRECT_READING";
     }
 

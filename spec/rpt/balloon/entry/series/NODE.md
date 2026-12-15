@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-report]
+built_pr: PRNUM
 satisfies: [REQ-RPT.BALLOON.ENTRY-001, REQ-RPT.BALLOON.ENTRY-007]
 covers: []
 depends_on: [RPT.BALLOON.ENTRY.RECORD, CORE.PRJ.STAGE]
@@ -17,14 +19,14 @@ determinism: D0
 cli: [fid report enter-series-reading]
 mcp: [report_enter_series_reading]
 journal: [report.enter_series_reading@1]
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # RPT.BALLOON.ENTRY.SERIES: Multi-part reading series entry
 
 ## Purpose
 
-In a multi-part run (several parts measured as stages of one run, `CORE.PRJ.STAGE`), an operator often measures one characteristic on every part with the same gauge and types the values in a column. This leaf enters such a series in one command: one reading per part, in part-sequence order, each validated exactly as a single reading (`RPT.BALLOON.ENTRY.RECORD`), committed together as one journaled event. It is `human_only` like single entry.
+In a multi-part run (several parts measured as stages of one run, `CORE.PRJ.STAGE`), an operator often measures one characteristic on every part with the same gauge and types the values in a column. This leaf enters such a series in one command: one reading per part, in the order given, each validated exactly as a single reading (`RPT.BALLOON.ENTRY.RECORD`), committed together as one journaled event. It is `human_only` like single entry.
 
 ## Scope
 
@@ -49,7 +51,7 @@ In a multi-part run (several parts measured as stages of one run, `CORE.PRJ.STAG
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/rpt/balloon/entry_five_parts` (run R1 with stages S1–S5, characteristic C1, gauge G-02) and a human session, when `fid report enter-series-reading --char C1 --run R1 --gauge G-02 --values S1=12.004mm,S2=12.006mm,S3=12.011mm,S4=12.002mm,S5=12.019mm --json` runs, then one event holds five ResultRecords in stage order S1–S5 with the literals as typed.
+- **AC-1** Given fixture `fixtures/rpt/balloon/entry_five_parts` (run R1 with stages S1–S5, characteristic C1, gauge G-02) and a human session, when `fid report enter-series-reading --char C1 --run R1 --gauge G-02 --values S1=12.004mm --values S2=12.006mm --values S3=12.011mm --values S4=12.002mm --values S5=12.019mm --json` runs, then one event holds five ResultRecords in stage order S1–S5 with the literals as typed.
 - **AC-2** (error path) When the value for S3 is `12,011mm` and for S5 is empty, then it fails with `report.series_invalid` listing indices 2 and 4, and the journal length is unchanged.
 - **AC-3** When S2 is listed twice, then it fails with `report.series_invalid`; when 501 elements are sent, then `report.series_too_long`.
 - **AC-4** (principal) Given an agent or non-upgraded script principal, then the bus refuses the command and nothing is journaled.
@@ -57,16 +59,19 @@ In a multi-part run (several parts measured as stages of one run, `CORE.PRJ.STAG
 
 ## Design
 
-- **Registry command:** `report.enter_series_reading@1(char: CharId, run: RunId, gauge: GaugeId, values: Vec<(StageId, Untrusted<Text>)>) -> { readings: Vec<ManualReading>, warnings: Vec<(usize, Warning)> }`: W2, `human_only: true`, `--json`, `--dry-run`.
-- **Algorithm:** check length and stage uniqueness and membership; run the single-entry validation function from `RPT.BALLOON.ENTRY.RECORD` on every element, collecting all errors; if none, build all records and commit one event.
-- **Errors:** `report.series_invalid { failures: Vec<(usize, ErrorCode)> }`, `report.series_too_long`; bus `policy` refusal for non-human principals.
+- **Registry command:** `report.enter_series_reading@1(char: CharId, run: RunId, gauge: GaugeId, values: Vec<Untrusted<Text>>) -> { readings: Vec<ManualReading>, warnings: Vec<{ code, detail, index }>, dry_run }`: W2, `human_only: true`, `--json`, `--dry-run`.
+- **Values:** each is `STAGE=VALUE`, for example `S1=12.004 mm`. The stage is what stands before the first `=`, which the ID of a stage cannot contain. One string for each reading is what the CLI can take (the flag is repeated), and a comma stays part of the value, so `12,011mm` is refused and not read as two.
+- **Algorithm:** first what all readings share, refused once with the error of a single reading: a person, at least one value and at most 500, the characteristic, the gauge on the day of the entry, the governing spec. Then each value: its form, its stage, and the single-entry validation function from `RPT.BALLOON.ENTRY.RECORD`; all errors are collected. A stage that was named before is refused also if the earlier value is invalid. If there is none, build all records and commit one event.
+- **Records:** the reading and its result both name the stage (`GDT.CHAR.RECORD` REQ-010). All results of a series name the same journal entry. A characteristic that has a result for the whole run is refused for every stage, and the other way round (`report.reading_exists`).
+- **Event:** `{ kind, readings: [{ reading, record }] }`, each pair as in the event of a single reading. The entry lists the digest of each `record` among its outputs, and `TRUST.CHAIN.RESLINK` links a result by that. Replay reads events of up to 4 MiB; the longest series that the bounds allow stays below half of that.
+- **Errors:** `report.series_invalid { failures: Vec<(usize, EntryError)> }`, with `report.stage_not_in_run`, `report.stage_repeated` and `report.bad_params` (no `=`, or the stage is not an ID) besides the errors of a single reading; `report.series_too_long`; bus `policy` refusal for non-human principals. The text of the error names the first five failures and counts the rest.
 - **Determinism:** D0; output order is the input stage order.
 - **Performance budget:** a 500-element series in under 100 ms excluding journal I/O [unverified until measured].
 - **Crate:** `fid-report` (module `balloon::entry::series`).
 
 ## Test fixtures
 
-- `fixtures/rpt/balloon/entry_five_parts`: synthetic run with five stages built on `fixtures/rpt/balloon/entry_run`; CC-BY-4.0.
+- `fixtures/rpt/balloon/entry_five_parts`: 30 calls with the event, the warnings or the failures each must give, from an independent Python reference; synthetic runs with stages, built on `fixtures/rpt/balloon/entry_run`; CC-BY-4.0.
 
 ## Build prompt
 
@@ -80,7 +85,10 @@ In a multi-part run (several parts measured as stages of one run, `CORE.PRJ.STAG
 
 ## Open questions
 
-- None yet.
+- Which stages a run has reaches the handler through the trait `RunStages`. Nothing implements it yet, as with the gauges and UNC, so the command has no handler in `fid-compose`.
+- A part is measured again by voiding its reading (`report.void_reading@1`) and entering a series of one value. There is no command that voids a series.
+- A series has no note. A note for one part needs a form for it in `STAGE=VALUE`, or the entry grid.
+- The performance budget is not measured.
 
 ## Children
 

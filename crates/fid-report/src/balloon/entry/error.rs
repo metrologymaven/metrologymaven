@@ -26,6 +26,10 @@ pub enum EntryError {
     /// `report.reading_exists`: the characteristic has a result in this run. A reading must be voided
     /// first.
     Exists,
+    /// `report.stage_not_in_run`: an element of a series names a stage that is not one of the run.
+    StageNotInRun,
+    /// `report.stage_repeated`: an element of a series names the stage of an earlier one.
+    StageRepeated,
     /// `report.not_found`.
     NotFound(&'static str),
     /// `report.already_voided`.
@@ -56,6 +60,8 @@ impl EntryError {
             EntryError::Invalid { .. } => "report.reading_invalid",
             EntryError::CharTypeUnsupported { .. } => "report.char_type_unsupported",
             EntryError::Exists => "report.reading_exists",
+            EntryError::StageNotInRun => "report.stage_not_in_run",
+            EntryError::StageRepeated => "report.stage_repeated",
             EntryError::NotFound(_) => "report.not_found",
             EntryError::AlreadyVoided(_) => "report.already_voided",
             EntryError::Text(_) => "report.text_invalid",
@@ -82,9 +88,12 @@ impl fmt::Display for EntryError {
             | EntryError::Text(why)
             | EntryError::BadParams(why)
             | EntryError::Event(why) => write!(f, "{}: {why}", self.code()),
-            EntryError::HumanRequired | EntryError::WithoutGauge | EntryError::Exists | EntryError::Uncertainty => {
-                f.write_str(self.code())
-            }
+            EntryError::HumanRequired
+            | EntryError::WithoutGauge
+            | EntryError::Exists
+            | EntryError::StageNotInRun
+            | EntryError::StageRepeated
+            | EntryError::Uncertainty => f.write_str(self.code()),
         }
     }
 }

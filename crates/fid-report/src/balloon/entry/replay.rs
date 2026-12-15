@@ -3,14 +3,16 @@
 use super::command::{commit_reading, enter_reading, void_reading, EnterReading, EntryEnv, Stamp, VoidReading};
 use super::error::EntryError;
 use super::event::Event;
+use super::model::ManualReading;
+use super::series::{commit_series, enter_series, EnterSeries, SeriesStamp};
 use super::store::ReadingStore;
 use fid_gdt::chars::record::ResultStore;
 use fid_io_reg::Principal;
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
 
-/// Largest event, in bytes.
-const MAX_EVENT_BYTES: usize = 1024 * 1024;
+/// Largest event, in bytes. A test keeps the longest series below half of it.
+pub const MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
 
 /// An event as the journal has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +72,28 @@ fn step(
             };
             let entered = enter_reading(readings, results, env, Principal::Human, stamp, req, false)?;
             commit_reading(readings, results, &entered, recorded.journal_entry)?;
+            entered.event()?.ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
+        }
+        Event::Series(all) => {
+            let first = all.first().ok_or(EntryError::Event("readings"))?;
+            let stamp = SeriesStamp {
+                ids: all.iter().map(|r| r.id).collect(),
+                operator: first.operator.clone(),
+                at: first.entered_at.clone(),
+            };
+            let typed = |r: &ManualReading| {
+                let stage = r.stage.as_ref().ok_or(EntryError::Event("stage"))?;
+                Ok(format!("{stage}={}", r.value.untrusted_value().as_str()))
+            };
+            let req = EnterSeries {
+                characteristic: first.characteristic.clone(),
+                run: first.run.clone(),
+                gauge: Some(first.gauge.clone()),
+                values: all.iter().map(typed).collect::<Result<_, EntryError>>()?,
+            };
+            let entered = enter_series(readings, results, env, Principal::Human, stamp, &req, false)
+                .map_err(|_| EntryError::Event("the series is refused"))?;
+            commit_series(readings, results, &entered, recorded.journal_entry)?;
             entered.event()?.ok_or(EntryError::Event("a dry run"))?.canonical_bytes()
         }
         Event::Void(v) => {
