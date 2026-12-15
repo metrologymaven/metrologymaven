@@ -34,19 +34,23 @@
 //! 4. [`NoMatchReason::Angle`]: the actual point has a normal and it makes an angle greater
 //!    than `max_angle` with `n_f`. Where `n_f` is not defined (an open boundary, method
 //!    `shortest`) the normal of the hit triangle or face is used.
-//! 5. [`NoMatchReason::NoSide`], method `shortest` only: rounding could change the sign and the
-//!    distance is more than [`UNSURE_MAX_M`]. Below that the sign of `(a - f) . n_f` is used,
-//!    which is wrong by at most twice that distance.
+//! 5. [`NoMatchReason::NoSide`], method `shortest` only: the sign query at the point finds no
+//!    side. Either rounding could change the sign and the distance is more than
+//!    [`UNSURE_MAX_M`] (below that the sign of `(a - f) . n_f` is used, which is wrong by at
+//!    most twice that distance), or the mesh's side is undefined at a near tie of closest points.
 //!
 //! **Method `shortest` on an open boundary** returns the distance without a sign, so never a
 //! negative value: a border has no inside. That holds for a set of some of a body's faces too.
 //! At its border the body's own sign rule cannot be used, because it is only proved for the
 //! closest point of the whole body: a point outside the body could get a negative value.
+//! The sign is always the local side of the selected faces at `f`, not whether the point is
+//! inside the body: under an overhang of a non-convex body a point outside it can be below a
+//! selected face and get a negative value.
 //!
 //! **On the border or not** is GEO.DIST's answer. A point exactly above a border (the foot is
 //! both the end of the face and the foot of the perpendicular) counts as on the border for a
-//! mesh and as inside the face for CAD (GEO.DIST.FACE.ONE: within 1e-15 m, interior before
-//! edge).
+//! mesh and as inside the face for CAD. CAD keeps the foot inside the face for points up to
+//! about 1e-12 m beyond the rim (the side band of GEO.DIST.FACE.ONE).
 //!
 //! # Angle
 //!
@@ -62,7 +66,8 @@
 //!
 //! The method, the distance and the angle are read from the [`FieldProvenance`], and its
 //! algorithm ID ([`Method::algorithm`]) and nominal kind are checked, so a field cannot record
-//! anything else than it was computed with.
+//! another method, distance, angle, nominal kind or algorithm than it was computed with. The
+//! digests and the alignment it names are the caller's to get right.
 //!
 //! # Determinism (D0, KNP-1)
 //!
@@ -434,7 +439,7 @@ fn evaluate(
     };
     Ok(match result {
         DevResult::Valid(v) if !v.is_finite() => return Err(PointError::NonFinite),
-        DevResult::Valid(v) if v == 0.0 => DevResult::Valid(0.0),
+        DevResult::Valid(0.0) => DevResult::Valid(0.0),
         r => r,
     })
 }
@@ -556,6 +561,9 @@ mod tests {
         assert_eq!(at(near, SignStatus::Undecidable), DevResult::Valid(-near));
         assert_eq!(signed(near, &n, &n, SignStatus::Undecidable), DevResult::Valid(near));
         assert_eq!(at(far, SignStatus::Undecidable), no_side);
+        // The limit itself is 1e-8 m.
+        assert_eq!(at(0.99e-8, SignStatus::Undecidable), DevResult::Valid(-0.99e-8));
+        assert_eq!(at(1.01e-8, SignStatus::Undecidable), no_side);
         assert_eq!(at(far, SignStatus::Undefined(SignUndefined::Boundary)), DevResult::Valid(far));
         for r in [
             SignUndefined::Degenerate,

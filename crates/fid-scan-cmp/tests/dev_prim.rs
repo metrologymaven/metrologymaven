@@ -386,7 +386,7 @@ fn ac4_angle() {
             // Points without a normal skip the test.
             close(at(p, None, 0.0), 0.01, "no normal");
             close(at(p, Some([0.0, 0.0, 1.0]), 0.0), 0.01, "same normal");
-            assert_eq!(at(p, Some([0.0, 0.0, -1.0]), 3.14), ANGLE);
+            assert_eq!(at(p, Some([0.0, 0.0, -1.0]), 3.0), ANGLE);
             close(at(p, Some([0.0, 0.0, -1.0]), PI), 0.01, "every angle");
             // Distance first, then the border, then the angle.
             assert_eq!(at([0.4, 0.3, 2.0], Some(tilted), FRAC_PI_6), BEYOND);

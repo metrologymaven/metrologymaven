@@ -755,24 +755,70 @@ fn map_indexed_order_errors_and_refusals() {
     }
     let stop = AtomicBool::new(true);
     assert_eq!(map_indexed(9, 0, &cfg(2, 64), &stop, double), Err(MapError::Cancelled));
+}
 
-    // Item 10 fails only after item 100 has failed on the other thread: the lower index is
-    // still the one returned.
-    let late = AtomicBool::new(false);
-    let order = |i: usize| -> Result<u8, usize> {
-        if i == 100 {
-            late.store(true, Ordering::Release);
-            return Err(i);
+/// Two threads that fail at items 10 and 100, in both orders: the lower index is returned.
+/// Not on wasm, which runs one thread, so the second block never starts.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn map_indexed_lowest_index_from_either_thread() {
+    use fid_geo_dist::{map_indexed, MapError};
+    use std::time::{Duration, Instant};
+    let go = AtomicBool::new(false);
+    let cfg = BatchConfig { threads: 2, block: 64 };
+    let wait_for = |flag: &AtomicBool| {
+        let start = Instant::now();
+        while !flag.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
         }
-        if i == 10 {
-            let start = std::time::Instant::now();
-            while !late.load(Ordering::Acquire) && start.elapsed() < std::time::Duration::from_secs(5) {
-                std::thread::yield_now();
-            }
-            return Err(i);
-        }
-        Ok(0)
     };
-    assert_eq!(map_indexed(200, 0, &cfg(2, 64), &go, order), Err(MapError::Item { index: 10, error: 10 }));
-    assert!(late.load(Ordering::Acquire), "item 100 ran while item 10 waited");
+    // Item 10 fails after item 100.
+    let high_done = AtomicBool::new(false);
+    let lower_last = |i: usize| -> Result<u8, usize> {
+        match i {
+            100 => {
+                high_done.store(true, Ordering::Release);
+                Err(i)
+            }
+            10 => {
+                wait_for(&high_done);
+                Err(i)
+            }
+            _ => Ok(0),
+        }
+    };
+    assert_eq!(map_indexed(200, 0, &cfg, &go, lower_last), Err(MapError::Item { index: 10, error: 10 }));
+    assert!(high_done.load(Ordering::Acquire), "item 100 ran while item 10 waited");
+    // Item 100 fails after item 10 (its block had started before): the later error must not
+    // replace the earlier, lower one. Item 0 waits until the other thread is in block 64..128.
+    let low_done = AtomicBool::new(false);
+    let second_in = AtomicBool::new(false);
+    let higher_last = |i: usize| -> Result<u8, usize> {
+        match i {
+            0 => {
+                wait_for(&second_in);
+                Ok(0)
+            }
+            10 => {
+                low_done.store(true, Ordering::Release);
+                Err(i)
+            }
+            64 => {
+                second_in.store(true, Ordering::Release);
+                wait_for(&low_done);
+                Ok(0)
+            }
+            100 => {
+                std::thread::sleep(Duration::from_millis(50));
+                Err(i)
+            }
+            _ => Ok(0),
+        }
+    };
+    for _ in 0..5 {
+        low_done.store(false, Ordering::Release);
+        second_in.store(false, Ordering::Release);
+        assert_eq!(map_indexed(200, 0, &cfg, &go, higher_last), Err(MapError::Item { index: 10, error: 10 }));
+        assert!(second_in.load(Ordering::Acquire), "the second thread took block 64..128");
+    }
 }
