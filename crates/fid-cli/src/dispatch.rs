@@ -48,7 +48,8 @@ use crate::exit::ExitCode;
 use crate::output::Output;
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
 
-/// Flags every major shares (REQ-003). A property whose flag equals one is `flag_collision`.
+/// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
+/// given through `--params`.
 pub const RESERVED_FLAGS: [&str; 9] =
     ["--json", "--dry-run", "--major", "--help", "--params", "--project", "--app", "--confirm-human", "--version"];
 
@@ -174,15 +175,17 @@ impl FlagSpec {
 pub struct FlagTable {
     pub major: CommandId,
     pub flags: BTreeMap<String, FlagSpec>,
+    /// The required properties that have no flag ([`has_flag`]).
+    pub required_params_only: Vec<String>,
 }
 
-/// REQ-003: a derived flag equals a reserved flag or the flag of another property.
+/// REQ-003: the flags of two properties of one major are equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagCollision {
     pub major: CommandId,
     pub property: String,
     pub flag: String,
-    /// The reserved flag, or the other property, it collides with.
+    /// The other property it collides with.
     pub with: String,
 }
 
@@ -212,23 +215,32 @@ pub fn flag_of(property: &str) -> String {
     format!("--{}", property.replace('_', "-"))
 }
 
+/// Whether a property has a flag of its own. One whose flag would be a reserved flag has none: the
+/// reserved flag keeps its one meaning for every command (REQ-015).
+pub fn has_flag(property: &str) -> bool {
+    !RESERVED_FLAGS.contains(&flag_of(property).as_str())
+}
+
 impl FlagTable {
     /// Builds the table of `major`, failing on the first collision in property order.
     pub fn build(major: &CliMajor) -> Result<FlagTable, FlagCollision> {
         let mut flags: BTreeMap<String, FlagSpec> = BTreeMap::new();
+        let mut required_params_only = Vec::new();
         for p in &major.params {
-            let flag = flag_of(&p.name);
-            let clash = |with: String| FlagCollision {
-                major: major.command_id.clone(),
-                property: p.name.clone(),
-                flag: flag.clone(),
-                with,
-            };
-            if RESERVED_FLAGS.contains(&flag.as_str()) {
-                return Err(clash(format!("reserved flag `{flag}`")));
+            if !has_flag(&p.name) {
+                if p.required {
+                    required_params_only.push(p.name.clone());
+                }
+                continue;
             }
+            let flag = flag_of(&p.name);
             if let Some(other) = flags.get(&flag) {
-                return Err(clash(format!("property {:?}", other.property)));
+                return Err(FlagCollision {
+                    major: major.command_id.clone(),
+                    property: p.name.clone(),
+                    with: format!("property {:?}", other.property),
+                    flag,
+                });
             }
             let spec = FlagSpec {
                 property: p.name.clone(),
@@ -238,7 +250,7 @@ impl FlagTable {
             };
             flags.insert(flag, spec);
         }
-        Ok(FlagTable { major: major.command_id.clone(), flags })
+        Ok(FlagTable { major: major.command_id.clone(), flags, required_params_only })
     }
 }
 
@@ -566,6 +578,10 @@ pub fn prepare(
     if let CValue::Obj(given) = &params {
         if let Some((flag, _)) = table.flags.iter().find(|(_, s)| s.required && !given.contains_key(&s.property)) {
             return refused(usage(&command_id, format!("missing required flag `{flag}` for `{path}`")));
+        }
+        if let Some(name) = table.required_params_only.iter().find(|name| !given.contains_key(*name)) {
+            let msg = format!("missing required parameter `{name}` for `{path}`; it is given through `--params`");
+            return refused(usage(&command_id, msg));
         }
     }
     Prepared::Send { invocation: Invocation { command_id, params, dry_run }, reserved, json, view }

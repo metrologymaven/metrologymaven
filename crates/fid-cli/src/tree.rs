@@ -16,6 +16,8 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
+use crate::dispatch::{flag_of, has_flag};
+
 /// Surface name owned by the CLI emitter.
 pub const SURFACE: &str = "cli";
 /// Emitted tree filename inside the `cli` surface directory.
@@ -411,7 +413,12 @@ impl CliTree {
                         }
                     }
                 }
-                out.push_str(&format!("    --{} ({})\n", p.name.replace('_', "-"), meta.join(", ")));
+                let (flag, meta) = (flag_of(&p.name), meta.join(", "));
+                if has_flag(&p.name) {
+                    out.push_str(&format!("    {flag} ({meta})\n"));
+                } else {
+                    out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
+                }
             }
         }
         out

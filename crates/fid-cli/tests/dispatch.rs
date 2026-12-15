@@ -491,21 +491,14 @@ fn ac5_unknown_missing_repeated_and_stray_arguments() {
     }
 }
 
-/// AC-6: reserved-flag and twin-property collisions.
+/// AC-6: two properties with the same flag.
 #[test]
 fn ac6_flag_collisions_name_the_major_and_the_property() {
     let errs = check_tree_flags(&tree_of("fixtures/manifest/cli-dispatch-collision.json")).unwrap_err();
     let got: Vec<(String, String)> = errs.iter().map(|e| (e.major.as_str().to_string(), e.property.clone())).collect();
-    assert_eq!(
-        got,
-        vec![
-            ("demo.bad_flags@1".to_string(), "dry_run".to_string()),
-            ("demo.twin_flags@1".to_string(), "a_b".to_string())
-        ]
-    );
-    assert!(errs.iter().all(|e| e.code() == "flag_collision"));
-    assert!(errs[0].to_string().contains("--dry-run"));
-    assert!(errs[1].to_string().contains("\"a-b\""));
+    assert_eq!(got, vec![("demo.twin_flags@1".to_string(), "a_b".to_string())]);
+    assert_eq!(errs[0].code(), "flag_collision");
+    assert!(errs[0].to_string().contains("\"a-b\""));
     // The fixtures of this leaf build cleanly.
     for m in ["fixtures/manifest/cli-dispatch.json", "fixtures/manifest/min-classes.json"] {
         assert_eq!(check_tree_flags(&tree_of(m)), Ok(()), "{m}");
@@ -636,12 +629,48 @@ fn gate_refusals_send_nothing_and_come_before_flag_errors() {
 fn flag_collision_refusal_carries_details() {
     let tree = tree_of("fixtures/manifest/cli-dispatch-collision.json");
     let mut bus = FakeTarget::new(PrincipalKind::Script);
-    let r = run_on(&tree, &["demo", "bad-flags", "--json"], &mut bus);
+    let r = run_on(&tree, &["demo", "twin-flags", "--json"], &mut bus);
     assert_eq!(r.exit, ExitCode::Internal, "{r:?}");
     assert!(bus.sent.is_empty());
     let details = one_envelope(&r).error.unwrap().details.unwrap();
     let d = obj(&details);
     assert_eq!(text(&d["cli_error"]), "flag_collision");
-    assert_eq!(text(&d["property"]), "dry_run");
-    assert_eq!(text(&d["flag"]), "--dry-run");
+    assert_eq!(text(&d["property"]), "a_b");
+    assert_eq!(text(&d["flag"]), "--a-b");
+}
+
+/// AC-14: a property whose flag would be a reserved one is given through `--params`. The reserved
+/// flag keeps its meaning, the property is still required if it is, and the help says how to give it.
+#[test]
+fn ac14_a_property_named_like_a_reserved_flag_is_given_through_params() {
+    let mut tree = tree_of("fixtures/manifest/cli-dispatch-collision.json");
+    let command = ["demo", "bad-flags", "--json"];
+    let run = |tree: &CliTree, extra: &[&str], stdin: &[u8]| {
+        let mut bus = FakeTarget::new(PrincipalKind::Script);
+        let mut args = TestArgs::new();
+        args.stdin = stdin.to_vec();
+        let r = run_with(tree, &[&command[..], extra].concat(), &mut bus, &mut args);
+        (r, bus.submits().iter().map(|s| canon(&s.params)).collect::<Vec<_>>())
+    };
+    let (r, sent) = run(&tree, &["--params", "-"], br#"{"dry_run":true}"#);
+    assert_eq!((r.exit, sent), (ExitCode::Success, vec![r#"{"dry_run":true}"#.to_string()]));
+    let (r, sent) = run(&tree, &[], b"");
+    assert_eq!((r.exit, sent), (ExitCode::Success, vec!["{}".to_string()]));
+    // `--dry-run` asks for a dry run, which a read does not have; it does not set the property.
+    let (r, sent) = run(&tree, &["--dry-run"], b"");
+    assert_eq!((one_envelope(&r).error.unwrap().code, sent.len()), (ErrorCode::DryRunUnsupported, 0));
+
+    for command in tree.domains.values_mut().flatten().filter(|c| c.command_id == "demo.bad_flags") {
+        command.majors[0].params[0].required = true;
+    }
+    let (r, sent) = run(&tree, &[], b"");
+    let message = usage_message(&r);
+    assert!(message.contains("`dry_run`") && message.contains("--params") && sent.is_empty(), "{message}");
+    let (r, sent) = run(&tree, &["--params", "-"], br#"{"dry_run":false}"#);
+    assert_eq!((r.exit, sent.len()), (ExitCode::Success, 1));
+
+    let mut bus = FakeTarget::new(PrincipalKind::Script);
+    let help = run_on(&tree, &["demo", "bad-flags", "--help"], &mut bus).stdout;
+    assert!(help.contains("    dry_run (boolean, required; only through --params)\n"), "{help}");
+    assert!(!help.contains("    --dry-run"), "{help}");
 }
