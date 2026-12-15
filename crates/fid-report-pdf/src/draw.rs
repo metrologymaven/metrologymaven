@@ -20,23 +20,53 @@ fn rule(height: i64, r: &Rect) -> Result<String, TextError> {
     Ok(format!("{x} {y} {w} {h} re f\n"))
 }
 
+/// Round absolute edges so adjacent frames share a boundary even at fractional points.
+fn clip(height: i64, r: &Rect) -> Result<String, TextError> {
+    if r.width <= 0 || r.height <= 0 {
+        return Err(TextError::Limit { what: "non-positive clip size" });
+    }
+    // Page height and all four components are bounded before adding or subtracting.
+    for n in [r.x, r.y, r.width, r.height] {
+        check_coord(n)?;
+    }
+    let edges = [r.x, height - r.y - r.height, r.x + r.width, height - r.y];
+    for edge in edges {
+        check_coord(edge)?;
+    }
+    let [left, bottom, right, top] = edges.map(milli_points);
+    let [x, y, w, h] = [left, bottom, right - left, top - bottom].map(fmt_milli);
+    Ok(format!("q\n{x} {y} {w} {h} re W n\n"))
+}
+
 pub(crate) fn content(page: &LaidPage, fonts: &Fonts) -> Result<Vec<u8>, TextError> {
+    check_coord(page.height)?;
     let mut out = Vec::new();
-    for item in page.boxes.iter().flat_map(|b| &b.items) {
-        match item {
-            Item::Rule(rect) => out.extend_from_slice(rule(page.height, rect)?.as_bytes()),
-            Item::Line { x, y, runs } => {
-                check_coord(*y)?;
-                let mut x = *x;
-                for run in runs {
-                    let (name, subset) = fonts
-                        .get(&run.font)
-                        .ok_or_else(|| TextError::FontUnknown { font: run.font.as_str().to_owned() })?;
-                    out.extend_from_slice(&text_object(name, subset, run, x, page.height - y)?);
-                    // `text_object` refuses a start outside of the limits, so this sum stays small.
-                    x += run.advance_um();
+    for b in &page.boxes {
+        if b.clip {
+            out.extend_from_slice(clip(page.height, &b.rect)?.as_bytes());
+        }
+        for item in &b.items {
+            match item {
+                Item::Rule(rect) => out.extend_from_slice(rule(page.height, rect)?.as_bytes()),
+                Item::Line { x, y, runs } => {
+                    check_coord(*y)?;
+                    let mut x = *x;
+                    for run in runs {
+                        let (name, subset) = fonts
+                            .get(&run.font)
+                            .ok_or_else(|| TextError::FontUnknown { font: run.font.as_str().to_owned() })?;
+                        out.extend_from_slice(&text_object(name, subset, run, x, page.height - y)?);
+                        x = run
+                            .glyphs
+                            .iter()
+                            .try_fold(x, |pos, g| pos.checked_add(g.advance_um))
+                            .ok_or(TextError::Limit { what: "text advance overflow" })?;
+                    }
                 }
             }
+        }
+        if b.clip {
+            out.extend_from_slice(b"Q\n");
         }
     }
     Ok(out)

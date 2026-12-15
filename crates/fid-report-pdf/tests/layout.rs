@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, CValue};
-use fid_report_pdf::layout::{lay_out, Item, LaidPage, Layout, LayoutError, PageSetup, Rect, Setup, MAX_PAGES};
+use fid_report_pdf::layout::{
+    lay_out, Item, LaidBox, LaidPage, Layout, LayoutError, LayoutWarning, PageSetup, Rect, Setup, MAX_PAGES,
+};
 use fid_report_pdf::text::{DefaultStyle, FontSet};
 
 const BRACKET: &str = include_str!("../../../fixtures/rpt/model/golden/bracket_3stage.resolved.json");
@@ -39,6 +41,20 @@ fn block(id: &str, kind: &str, payload: &str) -> String {
 /// A text block.
 fn words(id: &str, text: &str) -> String {
     block(id, "text", &format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"literal","text":"{text}"}}]}}"#))
+}
+
+/// `fid_report::bind::gen::BlockFrame::to_value` writes decimal strings
+/// with the full dimension names. Coordinates start at the body origin.
+fn framed(block: String, x: i64, y: i64, width: i64, height: i64) -> String {
+    let rect = format!(r#""frame":{{"height":"{height}","width":"{width}","x":"{x}","y":"{y}"}}"#);
+    block.replacen(r#""frame":null"#, &rect, 1)
+}
+
+fn placed<'a>(page: &'a LaidPage, id: &str) -> &'a LaidBox {
+    let mut found = page.boxes.iter().filter(|b| b.block == id);
+    let one = found.next().unwrap_or_else(|| panic!("missing box for {id}"));
+    assert!(found.next().is_none(), "duplicate box for {id}");
+    one
 }
 
 /// A table of texts.
@@ -120,6 +136,294 @@ fn ac1_the_bracket_report_gives_the_recorded_list() {
     }
     assert!(bytes == GOLDEN.trim_end().as_bytes(), "the list has changed");
     assert_eq!(layout.warnings, []);
+}
+
+/// AC-5. The same resolved frame on two pages uses each page's own
+/// body origin, including the reserved header area. All four lengths
+/// deliberately end in fractions of a millimetre.
+#[test]
+fn ac5_frames_place_text_and_tables_exactly_in_page_micrometres() {
+    let mut setup = Setup::default();
+    let custom = PageSetup { left: 1_111, top: 1_222, header: 733, ..PageSetup::default() };
+    setup.pages.insert("page-0".into(), custom);
+    let first = [
+        framed(words("caption", "Inspection"), 123, 456, 5_031, 1_129),
+        framed(table("results", &["Part", "Result"], &[vec!["A".into(), "OK".into()]]), 7_409, 2_859, 8_667, 5_012),
+    ];
+    let second = [framed(words("again", "Inspection"), 123, 456, 5_031, 1_129)];
+    let doc = report(&[&first, &second]);
+    let layout = laid(&doc, &setup).unwrap();
+    assert!(layout.warnings.is_empty());
+    let [a, b] = &layout.pages[..] else { panic!("one page per section") };
+    assert_eq!(placed(a, "caption").rect, Rect { x: 12_340, y: 24_110, width: 50_310, height: 11_290 });
+    assert_eq!(placed(a, "results").rect, Rect { x: 85_200, y: 48_140, width: 86_670, height: 50_120 });
+    assert_eq!(placed(b, "again").rect, Rect { x: 21_230, y: 24_560, width: 50_310, height: 11_290 });
+    assert_eq!(shown(a), ["Inspection", "Part", "Result", "A", "OK"]);
+    assert_eq!(shown(b), ["Inspection"]);
+    assert!(placed(a, "results").items.iter().any(|i| matches!(i, Item::Rule(_))));
+    sound(&layout, &custom);
+    assert_eq!(layout.to_canonical_bytes().unwrap(), laid(&doc, &setup).unwrap().to_canonical_bytes().unwrap());
+}
+
+/// AC-5. A tall fixed block neither consumes flow space nor creates a
+/// continuation page. The two retained lines have a combined height of
+/// exactly 9,600 micrometres.
+#[test]
+fn ac5_clipping_one_frame_preserves_the_other_boxes_and_reports_its_id() {
+    let before = words("before", "Before");
+    let after = words("after", "After");
+    let normal = lay(&report(&[&[before.clone(), after.clone()]]));
+    let text = ["first", "second", &vec!["clipped"; 120].join("\\n")].join("\\n");
+    let fixed = framed(words("fixed", &text), 2_537, 5_257, 6_109, 960);
+    let peer = framed(words("peer", "Peer"), 9_000, 5_257, 4_000, 960);
+    let doc = report(&[&[before, fixed, peer, after]]);
+    let layout = lay(&doc);
+    let [page] = &layout.pages[..] else { panic!("fixed overflow changed page count") };
+    for id in ["before", "after"] {
+        assert_eq!(placed(page, id), placed(&normal.pages[0], id));
+    }
+    assert_eq!(placed(page, "peer").rect, Rect { x: 110_000, y: 72_570, width: 40_000, height: 9_600 });
+    let fixed = placed(page, "fixed");
+    assert_eq!(fixed.rect, Rect { x: 45_370, y: 72_570, width: 61_090, height: 9_600 });
+    assert!(fixed.clip);
+    let visible = shown(page);
+    assert!(visible.iter().any(|t| t == "first"));
+    assert!(visible.iter().any(|t| t == "second"));
+    assert!(visible.iter().any(|t| t == "Peer"));
+    assert!(!visible.iter().any(|t| t.contains("clipped")));
+    assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "fixed".into() }]);
+    assert_eq!(layout.warnings[0].code(), "report.block_overflow");
+    let bytes = layout.to_canonical_bytes().unwrap();
+    assert_eq!(bytes, lay(&doc).to_canonical_bytes().unwrap());
+    let encoded = String::from_utf8(bytes).unwrap();
+    assert!(encoded.contains(r#""block":"fixed","code":"report.block_overflow""#));
+}
+
+#[test]
+fn frame_height_is_compared_to_full_line_height_including_label_notes() {
+    let measured = value("5.123", "mm", &[], &["claimed"]);
+    let payload = format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"value","value":{measured}}}]}}"#);
+    let at_height = |height| {
+        let measured = framed(block("value", "text", &payload), 0, 0, 8_000, height);
+        laid(&report(&[&[measured]]), &Setup::default()).unwrap()
+    };
+    // A body line plus a small note uses 4,800 + 3,100 micrometres.
+    let exact = at_height(790);
+    assert!(exact.warnings.is_empty());
+    assert_eq!(shown(&exact.pages[0]), ["5.123 mm [a]", "[a] claimed"]);
+    sound(&exact, &PageSetup::default());
+    for height in [100, 345, 480, 789] {
+        let layout = at_height(height);
+        let b = placed(&layout.pages[0], "value");
+        assert_eq!(b.rect.height, height * 10);
+        assert!(b.clip);
+        assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "value".into() }]);
+        // Preserve partially visible ink even if the baseline is below the clip.
+        if height <= 480 {
+            assert_eq!(shown(&layout.pages[0]), ["5.123 mm [a]"]);
+        }
+    }
+    // Framing must not bypass validation of a missing labels member.
+    let bad = payload.replace(r#","labels":["claimed"]"#, "");
+    let malformed = framed(block("bad", "text", &bad), 0, 0, 8_000, 100);
+    let err = laid(&report(&[&[malformed]]), &Setup::default()).unwrap_err();
+    assert!(matches!(err, LayoutError::UnsupportedBlock { block, .. } if block == "bad"));
+}
+
+#[test]
+fn framed_table_overflow_clips_rules_and_text_to_one_box() {
+    let rows: Vec<Vec<_>> = (1..=90).map(|i| vec![format!("R{i}")]).collect();
+    let fixed = framed(table("grid", &["Part"], &rows), 200, 600, 4_000, 1_440);
+    let layout = laid(&report(&[&[fixed]]), &Setup::default()).unwrap();
+    let [page] = &layout.pages[..] else { panic!("table escaped its frame") };
+    let b = placed(page, "grid");
+    assert_eq!(b.rect, Rect { x: 22_000, y: 26_000, width: 40_000, height: 14_400 });
+    assert!(b.clip);
+    assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "grid".into() }]);
+    let visible = shown(page);
+    assert!(visible.iter().any(|s| s == "Part"));
+    assert!(visible.iter().any(|s| s == "R1"));
+    assert!(!visible.iter().any(|s| s == "R90"));
+    assert!(b.items.iter().any(|i| matches!(i, Item::Rule(_))));
+    let r = b.rect;
+    for item in &b.items {
+        match item {
+            Item::Rule(q) => {
+                assert!(q.x >= r.x && q.x + q.width <= r.x + r.width);
+                assert!(q.y >= r.y && q.y + q.height <= r.y + r.height);
+            }
+            Item::Line { x, y, .. } => {
+                assert!((r.x..r.x + r.width).contains(x));
+                assert!((r.y..=r.y + r.height).contains(y));
+            }
+        }
+    }
+}
+
+/// A frame after a long block belongs to the first sheet. Framed running
+/// text follows the section on every continuation sheet, including its
+/// final page numbers. Negative coordinates are valid in the page margin.
+#[test]
+fn framed_header_and_footer_repeat_without_reflowing_the_section() {
+    let body = words("main", &vec!["row"; 125].join("\\n"));
+    let baseline = lay(&report(&[std::slice::from_ref(&body)]));
+    let header = block("head", "header", r#"{"schema":"resolved_text@1","text":"Section"}"#);
+    let footer = block(
+        "foot",
+        "footer",
+        concat!(
+            r#"{"schema":"resolved_text@1","runs":[{"kind":"literal","text":"Page "},"#,
+            r#"{"kind":"page_placeholder","field":"page_number"},{"kind":"literal","text":" of "},"#,
+            r#"{"kind":"page_placeholder","field":"page_count"},{"kind":"literal","text":"\nhidden"}]}"#,
+        ),
+    );
+    let blocks = [
+        framed(header, -781, -345, 3_000, 310),
+        body,
+        framed(words("badge", "Badge"), 8_000, -501, 2_000, 480),
+        framed(footer, 8_000, 25_800, 3_000, 310),
+    ];
+    let layout = laid(&report(&[&blocks]), &Setup::default()).unwrap();
+    let count = layout.pages.len();
+    assert!(count > 1);
+    assert_eq!(count, baseline.pages.len());
+    // The header may occupy the margin. An ordinary badge in that same
+    // margin must warn, as must the clipped footer, once across all sheets.
+    assert_eq!(layout.warnings.len(), 2);
+    for id in ["badge", "foot"] {
+        assert!(layout.warnings.contains(&LayoutWarning::BlockOverflow { block: id.into() }));
+    }
+    for (i, page) in layout.pages.iter().enumerate() {
+        assert_eq!(placed(page, "main"), placed(&baseline.pages[i], "main"));
+        assert_eq!(placed(page, "head").rect, Rect { x: 12_190, y: 16_550, width: 30_000, height: 3_100 });
+        assert_eq!(placed(page, "foot").rect, Rect { x: 100_000, y: 278_000, width: 30_000, height: 3_100 });
+        let visible = shown(page);
+        assert!(visible.iter().any(|t| t == "Section"));
+        assert!(visible.contains(&format!("Page {} of {count}", i + 1)));
+        assert!(!visible.iter().any(|t| t == "hidden"));
+        assert_eq!(visible.iter().filter(|t| *t == "Badge").count(), usize::from(i == 0));
+    }
+}
+
+/// The configured body origin is a property of the drawing. Measuring a
+/// taller header can move the first flowing line, never a designer frame.
+#[test]
+fn measured_headers_reserve_flow_space_without_shifting_fixed_coordinates() {
+    let mut setup = Setup::default();
+    setup.default.top = 1_923;
+    setup.default.header = 120;
+    let blocks = [
+        block("automatic", "header", r#"{"schema":"resolved_text@1","text":"one\ntwo"}"#),
+        framed(block("fixed-head", "header", r#"{"schema":"resolved_text@1","text":"ID"}"#), 5_000, -500, 1_000, 310),
+        words("flow", "Opening"),
+        framed(words("fixed", "Result"), 222, 1_600, 4_000, 480),
+    ];
+    let layout = laid(&report(&[&blocks]), &setup).unwrap();
+    let page = &layout.pages[0];
+    // Top plus two 3,100-micrometre lines and the 3,000-micrometre gap.
+    assert_eq!(placed(page, "flow").rect.y, 28_430);
+    // For both fixed boxes the configured origin is 19,230 + 1,200.
+    assert_eq!(placed(page, "fixed").rect, Rect { x: 22_220, y: 36_430, width: 40_000, height: 4_800 });
+    assert_eq!(placed(page, "fixed-head").rect.y, 15_430);
+    assert!(layout.warnings.is_empty(), "{:?}", layout.warnings);
+}
+
+#[test]
+fn normal_frames_warn_at_every_body_edge_and_keep_the_requested_position() {
+    // All the boxes fit the sheet and their content fits the frame. Only the
+    // last box fits the body, touching the right and bottom limits exactly.
+    for (x, y, outside) in
+        [(-200, 300, true), (300, -120, true), (16_950, 500, true), (300, 25_400, true), (15_000, 25_220, false)]
+    {
+        let block = framed(words("edge", "Edge"), x, y, 2_000, 480);
+        let layout = laid(&report(&[&[block]]), &Setup::default()).unwrap();
+        let page = &layout.pages[0];
+        assert_eq!(
+            placed(page, "edge").rect,
+            Rect { x: BODY.x + x * 10, y: BODY.y + y * 10, width: 20_000, height: 4_800 }
+        );
+        assert_eq!(shown(page), ["Edge"]);
+        if outside {
+            assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "edge".into() }]);
+        } else {
+            assert!(layout.warnings.is_empty());
+        }
+    }
+}
+
+#[test]
+fn off_sheet_boxes_keep_their_rect_but_cannot_leave_searchable_text() {
+    let header = block("head", "header", r#"{"schema":"resolved_text@1","text":"Header"}"#);
+    let footer = block("foot", "footer", r#"{"schema":"resolved_text@1","text":"Hidden footer"}"#);
+    let blocks = [
+        framed(header, 1_000, -2_010, 3_000, 310),
+        framed(words("away", "Hidden result"), -7_000, 1_200, 3_000, 480),
+        framed(footer, 0, 27_710, 3_000, 310),
+        words("visible", "Visible"),
+    ];
+    let layout = laid(&report(&[&blocks]), &Setup::default()).unwrap();
+    let [page] = &layout.pages[..] else { panic!("off-sheet frame started another page") };
+    let normal = placed(page, "away");
+    let footer = placed(page, "foot");
+    assert_eq!(normal.rect, Rect { x: -50_000, y: 32_000, width: 30_000, height: 4_800 });
+    assert_eq!(footer.rect, Rect { x: 20_000, y: 297_100, width: 30_000, height: 3_100 });
+    assert!(normal.items.is_empty() && footer.items.is_empty());
+    assert_eq!(placed(page, "head").rect.y, -100);
+    assert!(shown(page).iter().any(|s| s == "Visible"));
+    assert!(!String::from_utf8(layout.to_canonical_bytes().unwrap()).unwrap().contains("Hidden"));
+    assert_eq!(layout.warnings.len(), 3);
+    for block in ["away", "foot", "head"] {
+        assert!(layout.warnings.contains(&LayoutWarning::BlockOverflow { block: block.into() }));
+    }
+}
+
+#[test]
+fn one_overwide_glyph_warns_even_when_the_frame_is_exactly_one_line_tall() {
+    let cell = framed(words("wide", "W"), 0, 0, 100, 480);
+    let layout = laid(&report(&[&[cell]]), &Setup::default()).unwrap();
+    let b = placed(&layout.pages[0], "wide");
+    assert_eq!(b.rect, Rect { width: 1_000, height: 4_800, ..BODY });
+    assert!(b.clip);
+    assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "wide".into() }]);
+}
+
+#[test]
+fn frame_width_controls_wrapping_and_missing_glyphs_keep_their_block() {
+    let label = "Wide word wraps at its own frame edge";
+    let blocks = [
+        framed(words("narrow", label), 0, 0, 2_000, 6_000),
+        framed(words("wide", label), 0, 6_500, 16_000, 480),
+        framed(words("glyph", "\u{4e2d} \u{4e2d}"), 0, 8_000, 4_000, 480),
+    ];
+    let layout = lay(&report(&[&blocks]));
+    let page = &layout.pages[0];
+    assert!(placed(page, "narrow").items.len() > 1);
+    assert_eq!(placed(page, "wide").items.len(), 1);
+    assert!(page.boxes.iter().all(|b| b.clip));
+    assert_eq!(layout.warnings, [LayoutWarning::GlyphMissing { block: "glyph".into(), code_point: 0x4e2d }]);
+}
+
+#[test]
+fn invalid_resolved_frame_shapes_and_lengths_are_refused_by_block_id() {
+    let good = framed(words("bad", "x"), 100, 200, 300, 400);
+    let bad = [
+        good.replace(r#""x":"100""#, r#""x":100"#),
+        good.replace(r#""x":"100""#, r#""x":"-200001""#),
+        good.replace(r#""x":"100""#, r#""x":"-0""#),
+        good.replace(r#""y":"200""#, r#""y":"0200""#),
+        good.replace(r#""y":"200""#, r#""y":"+200""#),
+        good.replace(r#""y":"200""#, r#""y":"2.00""#),
+        good.replace(r#""width":"300""#, r#""width":"99""#),
+        good.replace(r#""height":"400""#, r#""height":"200001""#),
+        good.replace(r#""width":"300""#, r#""width":"9223372036854775808""#),
+        good.replace(r#""height":"400""#, r#""height":"-1""#),
+        good.replace(r#""width":"300""#, r#""width":"300","extra":null"#),
+        good.replace(r#""width""#, r#""w""#).replace(r#""height""#, r#""h""#),
+    ];
+    for input in bad {
+        let e = laid(&report(&[&[input]]), &Setup::default()).unwrap_err();
+        assert_eq!(e, LayoutError::UnsupportedBlock { block: "bad".into(), reason: "invalid designer frame" });
+    }
 }
 
 /// The members `key` of `v` at any depth.
@@ -460,7 +764,7 @@ fn refusals_name_the_block() {
         "report.unsupported_block{n}: a page number outside of a header or footer"
     );
     let in_frame = words("f", "x").replace(r#""frame":null"#, r#""frame":{"x":"0"}"#);
-    assert_eq!(of(in_frame), "report.unsupported_block{f}: a designer frame is not supported yet");
+    assert_eq!(of(in_frame), "report.unsupported_block{f}: invalid designer frame");
     let long = words("l", &"x".repeat(1024 * 1024 + 1));
     assert_eq!(of(long), "report.unsupported_block{l}: text longer than MAX_TEXT_BYTES");
     assert!(of(table("t", &["A", "B"], &[vec!["1".into()]])).starts_with("report.unsupported_block{t}: a row with"));

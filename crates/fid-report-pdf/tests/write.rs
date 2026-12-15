@@ -43,7 +43,7 @@ fn ac1_the_bracket_report_gives_the_recorded_file() {
 /// One page of 100 mm x 50 mm with a box of these items.
 fn page(items: Vec<Item>) -> Layout {
     let rect = Rect { x: 10_000, y: 20_000, width: 25_400, height: 12_700 };
-    let boxes = vec![LaidBox { block: "b".into(), rect, items }];
+    let boxes = vec![LaidBox { block: "b".into(), rect, clip: false, items }];
     Layout { pages: vec![LaidPage { width: 100_000, height: 50_000, boxes }], warnings: vec![] }
 }
 
@@ -75,6 +75,35 @@ fn items_are_drawn_where_they_are() {
     let shown = drawn(&page(vec![line]));
     let lines: Vec<&str> = shown.lines().filter(|l| l.ends_with("Td")).collect();
     assert_eq!(lines, ["72.000 36.000 Td".to_owned(), format!("{} 36.000 Td", at(second))]);
+}
+
+/// LAYOUT AC-5: inspect the page stream of a real PDF. A wide rule and a line of text must
+/// both be clipped, and neither clip may affect the next box.
+#[test]
+fn designer_frames_clip_to_shared_edges_and_restore_the_page() {
+    let fonts = FontSet::bundled().unwrap();
+    let runs = fonts.shape(&fonts.fonts()[0].entry().id, "overflow", 3_528).unwrap().runs;
+    let line = Item::Line { x: 25_400, y: 34_760, runs };
+    let text = drawn(&page(vec![line.clone()]));
+    assert!(text.contains("72.000 43.200 Td\n"));
+    let wide = Item::Rule(Rect { x: 0, y: 11_900, width: 76_200, height: 25_400 });
+    let outside = Item::Rule(Rect { x: 76_200, y: 24_346, width: 12_700, height: 254 });
+    let rect = Rect { x: 15_000, y: 20_000, width: 15_000, height: 15_000 };
+    let mut layout = page(vec![outside]);
+    let boxes = &mut layout.pages[0].boxes;
+    boxes.insert(0, LaidBox { block: "left".into(), rect, clip: true, items: vec![wide.clone(), line] });
+    boxes.insert(1, LaidBox { block: "right".into(), rect: Rect { x: 30_000, ..rect }, clip: true, items: vec![wide] });
+
+    // 15 mm rounds to 42.520 pt, but doubling that would bleed 0.001 pt past 30 mm.
+    let rule = "0.000 36.000 216.000 72.000 re f\n";
+    assert_eq!(
+        drawn(&layout),
+        format!(
+            "q\n42.520 42.520 42.519 42.519 re W n\n{rule}{text}Q\n\
+             q\n85.039 42.520 42.520 42.519 re W n\n{rule}Q\n\
+             216.000 72.000 36.000 0.720 re f\n"
+        )
+    );
 }
 
 /// A record that is not ASCII is written in UTF-16, and one with parentheses is escaped.
@@ -132,7 +161,8 @@ fn a_long_file_can_be_read_back() {
     let items = |i: usize| vec![Item::Line { x: 1_000, y: 10_000, runs: (0..4).map(|k| run(i + k, "abc")).collect() }];
     let page = |i: usize| {
         let (width, height) = (25_400 * (1 + i as i64), 254_000 - 12_700 * i as i64);
-        let boxes = vec![LaidBox { block: "b".into(), rect: Rect { x: 0, y: 0, width, height }, items: items(i) }];
+        let boxes =
+            vec![LaidBox { block: "b".into(), rect: Rect { x: 0, y: 0, width, height }, clip: false, items: items(i) }];
         LaidPage { width, height, boxes }
     };
     let warnings = vec![LayoutWarning::GlyphMissing { block: "b".into(), code_point: 0x4e2d }];
@@ -184,4 +214,32 @@ fn places_outside_of_the_limits_are_refused() {
         }
     }
     refused(Layout { pages: vec![], warnings: vec![] });
+}
+
+#[test]
+fn invalid_clips_and_overflowing_advances_are_refused() {
+    let fonts = FontSet::bundled().unwrap();
+    let refused = |rect, items| {
+        let mut layout = page(items);
+        let b = &mut layout.pages[0].boxes[0];
+        b.clip = true;
+        b.rect = rect;
+        let e = write(&layout, &fonts, &digest(), "{}").unwrap_err();
+        assert!(matches!(e, TextError::Limit { .. }), "{e}");
+    };
+    let rect = Rect { x: 0, y: 0, width: 100, height: 100 };
+    for far in [i64::MIN, i64::MAX, -10_000_001, 10_000_001] {
+        refused(Rect { x: far, ..rect }, vec![]);
+        refused(Rect { y: far, ..rect }, vec![]);
+    }
+    for size in [i64::MIN, -1, 0, 10_000_001, i64::MAX] {
+        refused(Rect { width: size, ..rect }, vec![]);
+        refused(Rect { height: size, ..rect }, vec![]);
+    }
+    // Valid individual operands can still give an out-of-range PDF boundary.
+    refused(Rect { x: 10_000_000, ..rect }, vec![]);
+    refused(Rect { y: -10_000_000, ..rect }, vec![]);
+    let mut runs = fonts.shape(&fonts.fonts()[0].entry().id, "ab", 3_528).unwrap().runs;
+    runs[0].glyphs[0].advance_um = i64::MAX;
+    refused(rect, vec![Item::Line { x: 0, y: 10, runs }]);
 }
