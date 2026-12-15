@@ -142,6 +142,31 @@ fn ac3_resend_after_no_reply_returns_original_commit() {
     assert_eq!((submits[0].attempt, submits[1].attempt), (0, 1));
 }
 
+/// AC-7 (REQ-007): every attempt of a dry run says so, and no other request does.
+#[test]
+fn ac7_a_dry_run_stays_one_on_every_attempt() {
+    let (mut t, clock) = setup(FakeBus::new());
+    let dry = t.submit_dry_run(cmd(), CValue::Null, MS200).unwrap();
+    give_up(&mut t, &clock);
+    t.reattach(dry, MS200).unwrap();
+    assert_eq!(t.request_cancel(dry), Ok(CancelStatus::Sent));
+    give_up(&mut t, &clock);
+    t.resend(dry, MS200).unwrap();
+    submit(&mut t);
+    let sent: Vec<(Purpose, u32, bool)> =
+        t.transport().sent.iter().map(|r| (r.purpose, r.attempt, r.dry_run)).collect();
+    assert_eq!(
+        sent,
+        [
+            (Purpose::Submit, 0, true),
+            (Purpose::Wait, 0, false),
+            (Purpose::Cancel, 0, false),
+            (Purpose::Submit, 1, true),
+            (Purpose::Submit, 0, false),
+        ]
+    );
+}
+
 #[test]
 fn ac4_progress_delivered_in_order() {
     let (mut t, _clock) = setup(FakeBus::new());

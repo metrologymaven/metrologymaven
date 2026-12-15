@@ -18,10 +18,11 @@
 //!    failure the bus raised as `hidden_command`, or `not_found` with reason `unknown_command`,
 //!    `unknown_major` or `removed_major`, becomes the step-1 refusal.
 //!
-//! **Seams.** `AUTO.CLI.ARGS`, `AUTO.CLI.GATE`, `AUTO.CLI.JOB` and `AUTO.CLI.TARGET` are not
-//! built yet, and no node specifies the bus API crate or the composition root that loads every
-//! domain's handlers. Each missing piece is a trait here ([`ArgParser`], [`Gate`],
-//! [`ProgressSubscriber`], [`TargetTransport`]); the leaf's Open questions list what remains.
+//! **Seams.** `AUTO.CLI.ARGS` is [`crate::args`] and `AUTO.CLI.GATE` is [`crate::gate`].
+//! `AUTO.CLI.JOB` and `AUTO.CLI.TARGET` are not built yet, and no node specifies the bus API
+//! crate or the composition root that loads every domain's handlers. Each piece is a trait here
+//! ([`ArgParser`], [`Gate`], [`ProgressSubscriber`], [`TargetTransport`]); the leaf's Open
+//! questions list what remains.
 //!
 //! **Identity.** The principal kind is the one the session holds, as reported by the
 //! [`TargetTransport`] (the bus derives it from the channel, CORE.BUS.PRIN). Nothing in the
@@ -567,12 +568,6 @@ pub fn prepare(
             return refused(usage(&command_id, format!("missing required flag `{flag}` for `{path}`")));
         }
     }
-    // The tracker's `BusRequest` has no mode field, so a dry run cannot be sent as one. Refuse
-    // it here, whatever the gate decided, rather than send a normal invocation.
-    if dry_run {
-        let msg = "dry_run_unsupported: this build cannot send a dry-run invocation to the bus";
-        return refused(Envelope::failed(command_id.as_str(), ErrorCode::DryRunUnsupported, msg, None));
-    }
     Prepared::Send { invocation: Invocation { command_id, params, dry_run }, reserved, json, view }
 }
 
@@ -672,7 +667,12 @@ fn send<C: MonotonicClock, K: KeySource>(
     let id = inv.command_id.clone();
     let internal = |msg: &str| Envelope::failed(id.as_str(), ErrorCode::InternalError, msg, None);
     let mut tracker = Tracker::new(Lend(target), clock, keys);
-    let handle = match tracker.submit(inv.command_id, inv.params, timeout) {
+    let submitted = if inv.dry_run {
+        tracker.submit_dry_run(inv.command_id, inv.params, timeout)
+    } else {
+        tracker.submit(inv.command_id, inv.params, timeout)
+    };
+    let handle = match submitted {
         Ok(h) => h,
         Err(e) => return internal(&format!("the invocation could not be tracked: {e}")),
     };

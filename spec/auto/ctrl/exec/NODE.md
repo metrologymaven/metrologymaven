@@ -17,7 +17,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # AUTO.CTRL.EXEC: Command listing, execution and jobs over the channel
@@ -29,7 +29,7 @@ The command operations of the control channel: list commands with an enabled fla
 ## Scope
 
 **In:**
-- Ops `commands.list`, `command.execute`, `jobs.list`, `job.cancel`
+- Ops `commands.list`, `command.execute`, `command.dry_run`, `jobs.list`, `job.cancel`
 - Enabled flag and disabled reason from the bus's precondition evaluation, without executing
 - Principal binding: kind `agent`, identity from the authenticated connection and the client's declared label
 - Raw-path refusal through `AUTO.SURF.ROOTS`
@@ -48,6 +48,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **REQ-AUTO.CTRL.EXEC-004** For every `execute`, the server shall send an acceptance event with the job ID as soon as the bus accepts the command, and then exactly one final envelope.
 - **REQ-AUTO.CTRL.EXEC-005** `jobs.list` shall list jobs of the session's principal, and `job.cancel` shall cancel only those, replying `policy_refused` for any other job.
 - **REQ-AUTO.CTRL.EXEC-006** If the client declares a principal kind, role or approval in a request, then the server shall ignore it.
+- **REQ-AUTO.CTRL.EXEC-007** `command.dry_run` shall do as `command.execute` does, with the bus in dry-run mode.
 
 ## Acceptance criteria
 
@@ -57,6 +58,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **AC-4** (error path) Given a raw path `C:\x.stl` for a `path_like` parameter, then `raw_path_refused` and the bus fake records no call.
 - **AC-5** Given a long command, then the client receives an acceptance event with job ID before the final envelope.
 - **AC-6** Given another principal's job ID, when `job.cancel` runs, then `policy_refused`.
+- **AC-7** Given `command.dry_run` of the W2 fixture command, then the reply is `dry_run` and the journal is unchanged.
 
 ## Design
 
@@ -74,7 +76,7 @@ In-process test app with `fixtures/manifest/min-classes.json`, fake bus, fake jo
 
 ## Build prompt
 
-> In crate `fid-ctrl`, implement the operations `commands.list`, `command.execute`, `jobs.list` and `job.cancel` for authenticated connections. Bind every execution to principal kind `agent` (identity from the connection and client label), ignore any principal, role or approval fields the client sends, refuse raw values for `path_like` parameters with `raw_path_refused` before calling the bus, and let the bus enforce classes (M1, S1, W3, A0 refused; X1, D1 filed as requests). `commands.list` reports enabled flags and typed disabled reasons without committing. Send an acceptance event with the job ID as soon as the bus accepts, then one final envelope. Jobs: list and cancel only the session principal's jobs. Acceptance: the six cases in the spec. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; envelope from `fid-surface`.
+> In crate `fid-ctrl`, implement the operations `commands.list`, `command.execute`, `command.dry_run` (the same, with the bus in dry-run mode), `jobs.list` and `job.cancel` for authenticated connections. Bind every execution to principal kind `agent` (identity from the connection and client label), ignore any principal, role or approval fields the client sends, refuse raw values for `path_like` parameters with `raw_path_refused` before calling the bus, and let the bus enforce classes (M1, S1, W3, A0 refused; X1, D1 filed as requests). `commands.list` reports enabled flags and typed disabled reasons without committing. Send an acceptance event with the job ID as soon as the bus accepts, then one final envelope. Jobs: list and cancel only the session principal's jobs. Acceptance: the seven cases in the spec. Constraints: no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`; envelope from `fid-surface`.
 
 ## Open questions
 

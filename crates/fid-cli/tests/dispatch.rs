@@ -5,18 +5,16 @@
 //! `min-classes.json`, `roots-config.json` and `fixtures/cli/dispatch/outcomes.json`, all
 //! written by `fixtures/manifest/make_fixtures.py`. Expected parameter documents and messages
 //! are hand-labelled from the leaf's acceptance criteria; expected exit codes come from the
-//! fixture (hand-labelled from REQ-AUTO.CLI.OUT-002). `AUTO.CLI.GATE` is not built: [`TestGate`]
-//! is a minimal double of its spec, so AC-7 and AC-12 test DISPATCH's side of that step only (see
-//! the leaf's Open questions).
+//! fixture (hand-labelled from REQ-AUTO.CLI.OUT-002). The parser and the gate are the real ones.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_cli::args::{Args, HandleReader};
 use fid_cli::dispatch::{
-    check_tree_flags, run, ArgParser, Channel, ChannelKind, Dispatch, Gate, TargetKind, TargetTransport,
-    IDENTITY_FIELDS,
+    check_tree_flags, run, ArgParser, Channel, ChannelKind, Dispatch, TargetKind, TargetTransport, IDENTITY_FIELDS,
 };
-use fid_cli::tree::{emit, parse_tree, CliMajor, CliParam, CliTree};
+use fid_cli::gate::PreSend;
+use fid_cli::tree::{emit, parse_tree, CliParam, CliTree};
 use fid_cli::ExitCode;
 use fid_surface::jobs::{
     uuid_v7, BusEvent, BusRequest, BusTransport, CountingKeySource, ManualClock, Purpose, SendError,
@@ -193,27 +191,6 @@ impl ArgParser for TestArgs {
     }
 }
 
-/// Minimal double of `AUTO.CLI.GATE`: M1, S1 and A0 are refused with `policy_refused`, and
-/// `--dry-run` on a projection without dry-run support with `dry_run_unsupported`.
-struct TestGate;
-
-impl Gate for TestGate {
-    fn class_and_dry_run(&self, major: &CliMajor, dry_run: bool) -> Result<(), Box<Envelope>> {
-        let id = major.command_id.as_str();
-        if matches!(major.side_effect, SideEffect::M1 | SideEffect::S1 | SideEffect::A0) {
-            return Err(Box::new(Envelope::failed(id, ErrorCode::PolicyRefused, "refused at the CLI", None)));
-        }
-        if dry_run && !major.dry_run {
-            return Err(Box::new(Envelope::failed(id, ErrorCode::DryRunUnsupported, "dry_run_unsupported", None)));
-        }
-        Ok(())
-    }
-
-    fn raw_paths(&self, _kind: PrincipalKind, _major: &CliMajor, _params: &CValue) -> Result<(), Box<Envelope>> {
-        Ok(())
-    }
-}
-
 // ------------------------------------------------------------------ running
 
 #[derive(Debug, PartialEq, Eq)]
@@ -225,7 +202,7 @@ struct Ran {
 
 fn run_with(tree: &CliTree, a: &[&str], target: &mut FakeTarget, args: &mut TestArgs) -> Ran {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let d = Dispatch { tree, version: "0.0.1", args, gate: &TestGate, timeout: Duration::from_secs(5) };
+    let d = Dispatch { tree, version: "0.0.1", args, gate: &PreSend, timeout: Duration::from_secs(5) };
     let clock = target.clock.clone();
     let exit = run(d, &argv(a), target, clock, CountingKeySource::new(0x0190_0000_0000), &mut (), &mut out, &mut err);
     Ran { exit, stdout: String::from_utf8(out).unwrap(), stderr: String::from_utf8(err).unwrap() }
@@ -651,38 +628,6 @@ fn gate_refusals_send_nothing_and_come_before_flag_errors() {
     let r = run_on(&tree, &["demo", "show-thing", "--dry-run", "--bogus", "--json"], &mut bus);
     assert_eq!(r.exit, ExitCode::Usage, "{r:?}");
     assert_eq!(one_envelope(&r).error.unwrap().code, ErrorCode::DryRunUnsupported);
-    assert!(bus.sent.is_empty());
-}
-
-/// A gate that lets everything through (as GATE would for a projection declaring dry-run).
-struct OpenGate;
-
-impl Gate for OpenGate {
-    fn class_and_dry_run(&self, _major: &CliMajor, _dry_run: bool) -> Result<(), Box<Envelope>> {
-        Ok(())
-    }
-
-    fn raw_paths(&self, _kind: PrincipalKind, _major: &CliMajor, _params: &CValue) -> Result<(), Box<Envelope>> {
-        Ok(())
-    }
-}
-
-/// The tracker cannot carry a dry-run mode, so a dry run the gate allowed is still refused
-/// with `dry_run_unsupported` and nothing is sent.
-#[test]
-fn dry_run_is_never_sent_as_a_normal_invocation() {
-    let tree = dispatch_tree();
-    let mut bus = FakeTarget::new(PrincipalKind::Script);
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut args = TestArgs::new();
-    let d =
-        Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &OpenGate, timeout: Duration::from_secs(5) };
-    let clock = bus.clock.clone();
-    let a = argv(&["demo", "show-thing", "--dry-run", "--json"]);
-    let exit = run(d, &a, &mut bus, clock, CountingKeySource::new(0x0190_0000_0000), &mut (), &mut out, &mut err);
-    assert_eq!(exit, ExitCode::Usage);
-    let env = Envelope::decode(String::from_utf8(out).unwrap().trim_end().as_bytes()).unwrap();
-    assert_eq!(env.error.unwrap().code, ErrorCode::DryRunUnsupported);
     assert!(bus.sent.is_empty());
 }
 

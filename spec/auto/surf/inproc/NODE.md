@@ -20,7 +20,7 @@ determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-25
+updated: 2026-12-15
 ---
 
 # AUTO.SURF.INPROC: In-process bus transport and bus-error envelopes
@@ -46,7 +46,7 @@ The `BusTransport` (`AUTO.SURF.JOBS`) that every surface uses when the bus runs 
 
 ## Requirements
 
-- **REQ-AUTO.SURF.INPROC-001** When the tracker sends a `Submit` request, the in-process transport shall make exactly one `BusPort::call` with the request's command and parameters and `dry_run` false.
+- **REQ-AUTO.SURF.INPROC-001** When the tracker sends a `Submit` request, the in-process transport shall make exactly one `BusPort::call` with the request's command, parameters and `dry_run`.
 - **REQ-AUTO.SURF.INPROC-002** When that call returns, the transport shall queue `Accepted` and then `Finished` for the request's key, both naming one fresh UUIDv7 call ID, with the final envelope's `job_id` absent.
 - **REQ-AUTO.SURF.INPROC-003** When the reply is a success, the transport shall finish with outcome `committed` (with `journal_entry_hash`), `computed`, `request_filed` (with `request_id`) or `dry_run` for `Committed`, `Computed`, `RequestFiled` and `DryRun` respectively, carrying the reply's result.
 - **REQ-AUTO.SURF.INPROC-004** When the reply fails with bus code `cancelled`, the transport shall finish with outcome `cancelled`.
@@ -64,6 +64,7 @@ The `BusTransport` (`AUTO.SURF.JOBS`) that every surface uses when the bus runs 
 - **AC-3** Given failed replies with stages `resolve`, `validate`, `authorise`, `handler`, `commit` and `session`, then `bus_origin` is `pipeline`, `pipeline`, `bus`, `handler`, `bus` and `bus`; and given `not_found/unknown_command` from stage `handler`, then `AUTO.CLI.DISPATCH`'s absence check (`bus_origin` is `pipeline`) does not match it.
 - **AC-4** (error path) Given an accepted invocation, when the tracker sends `Cancel` and then `Wait` for its key, then each yields `Refused` with reason `no_live_job` and the port's `call` count is unchanged; given a closed transport, then `send` returns `NotSent`, the port is not called and the tracker reports `not_run` (REQ-AUTO.SURF-007).
 - **AC-5** Given a fake port that reports `script` and then, after `confirm_human` succeeds, `human`, when the transport is asked before and after, then it reports `script` and then `human`, and `confirm_human` reached the port exactly once.
+- **AC-6** Given an invocation submitted as a dry run, then the port receives one call with `dry_run` true, and the reply `DryRun` becomes outcome `dry_run`.
 
 ## Design
 
@@ -92,7 +93,7 @@ The `BusTransport` (`AUTO.SURF.JOBS`) that every surface uses when the bus runs 
 | `cancelled` | any | outcome `cancelled`, no error |
 
   The `policy` rows agree with `fid_surface::roots::ERROR_MAP` and `RootError::error_code` (`bad_handle` is `validation_error` there too). `hidden_command` becomes `not_found`, so a surface that does not filter (MCP for an `agent`) does not confirm that a hidden major exists (D-035); `AUTO.CLI.DISPATCH` keys on `bus_code` and is unaffected.
-- **Dry run:** `BusRequest` has no mode, so every `Submit` sends `dry_run` false. When `AUTO.SURF.JOBS` adds a mode, the transport maps it onto `BusCall::dry_run`, and `ApiReply::DryRun` already maps to outcome `dry_run`.
+- **Dry run:** `BusRequest::dry_run` becomes `BusCall::dry_run`, and `ApiReply::DryRun` becomes outcome `dry_run`.
 - **Errors:** `transport_closed` (`NotSent`). Every bus failure arrives as an envelope.
 - **Determinism:** N (call IDs). `envelope_for` is D0.
 - **Performance budget:** < 50 µs per invocation beyond the port call [unverified until measured].
@@ -104,7 +105,7 @@ The `BusTransport` (`AUTO.SURF.JOBS`) that every surface uses when the bus runs 
 
 ## Build prompt
 
-> In crate `fid-surface`, add module `inproc` and a normal dependency on `fid-bus-api` (never `fid-bus`). Implement `InProcTransport` over `Box<dyn fid_bus_api::BusPort + Send>` as a `BusTransport`: `send(Submit)` makes exactly one `BusPort::call` with the request's command and params and `dry_run: false`, then queues `Accepted { key, job: call_id }` and `Finished { key, job: call_id, envelope }` with one fresh UUIDv7 call ID that is never written into the envelope (`job_id` absent); `send(Cancel | Wait)` queues `Refused { key, attempt, reason: "no_live_job" }` and calls nothing; after `close()`, `send` returns `NotSent`. Add the pure `envelope_for(command, &ApiReply) -> Envelope`: `Committed` -> `committed` with `journal_entry_hash`, `Computed` -> `computed`, `RequestFiled` -> `request_filed` with `request_id`, `DryRun` -> `dry_run`, bus code `cancelled` -> outcome `cancelled`, any other failure -> `failed` with the envelope code from the table in spec node AUTO.SURF.INPROC (unknown codes -> `internal_error`), the bus detail as message, and details `bus_code`, `bus_reason`, `bus_origin` (`pipeline` for stages resolve and validate, `handler` for handler, `bus` otherwise). Pass `principal_kind()`, `channel()` and `confirm_human()` through from the port; offer nothing that sets a principal. Tests: AC-1..AC-5 with `fixtures/auto/surf/inproc/replies.json`, a fake port and the existing tracker. Constraints: CONSTITUTION §3, §8 (no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`), RFC 8785 envelopes through the existing encoder, `BTreeMap` only, and the crate must still build for wasm32.
+> In crate `fid-surface`, add module `inproc` and a normal dependency on `fid-bus-api` (never `fid-bus`). Implement `InProcTransport` over `Box<dyn fid_bus_api::BusPort + Send>` as a `BusTransport`: `send(Submit)` makes exactly one `BusPort::call` with the request's command, params and `dry_run`, then queues `Accepted { key, job: call_id }` and `Finished { key, job: call_id, envelope }` with one fresh UUIDv7 call ID that is never written into the envelope (`job_id` absent); `send(Cancel | Wait)` queues `Refused { key, attempt, reason: "no_live_job" }` and calls nothing; after `close()`, `send` returns `NotSent`. Add the pure `envelope_for(command, &ApiReply) -> Envelope`: `Committed` -> `committed` with `journal_entry_hash`, `Computed` -> `computed`, `RequestFiled` -> `request_filed` with `request_id`, `DryRun` -> `dry_run`, bus code `cancelled` -> outcome `cancelled`, any other failure -> `failed` with the envelope code from the table in spec node AUTO.SURF.INPROC (unknown codes -> `internal_error`), the bus detail as message, and details `bus_code`, `bus_reason`, `bus_origin` (`pipeline` for stages resolve and validate, `handler` for handler, `bus` otherwise). Pass `principal_kind()`, `channel()` and `confirm_human()` through from the port; offer nothing that sets a principal. Tests: AC-1..AC-5 with `fixtures/auto/surf/inproc/replies.json`, a fake port and the existing tracker. Constraints: CONSTITUTION §3, §8 (no panic, no `unsafe`, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`), RFC 8785 envelopes through the existing encoder, `BTreeMap` only, and the crate must still build for wasm32.
 
 ## Open questions
 

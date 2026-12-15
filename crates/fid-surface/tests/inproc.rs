@@ -334,6 +334,17 @@ fn ac2_fixture_replies_give_the_labelled_envelopes() {
     assert!(names.contains(&"unknown_code"));
 }
 
+/// AC-6: a dry run reaches the port as one, and its answer is the outcome `dry_run`.
+#[test]
+fn ac6_a_dry_run_reaches_the_port_as_one() {
+    let (log, port) = FakePort::new(vec![ApiReply::DryRun { result: json(r#"{"events":[]}"#) }]);
+    let mut t = tracker(port);
+    let id = t.submit_dry_run(cmd(), json("{}"), MS200).unwrap();
+    t.pump(&mut ());
+    assert_eq!(log.lock().unwrap().calls, [BusCall { command: cmd(), params: json("{}"), dry_run: true }]);
+    assert_eq!(t.report(id).unwrap().envelope.outcome, Outcome::DryRun);
+}
+
 /// REQ-003 and D-045: a dry run never looks committed or computed.
 #[test]
 fn dry_run_never_looks_committed() {
@@ -458,7 +469,7 @@ fn refusal_echoes_key_and_attempt() {
     let mut tr = transport(port);
     let key = Uuid::parse("01901234-5678-7000-8000-000000000042").unwrap();
     for purpose in [Purpose::Cancel, Purpose::Wait] {
-        let req = BusRequest { purpose, key, attempt: 3, command: cmd(), params: json("{}") };
+        let req = BusRequest { purpose, key, attempt: 3, command: cmd(), params: json("{}"), dry_run: false };
         tr.send(&req).unwrap();
         assert_eq!(tr.recv(), Some(BusEvent::Refused { key, attempt: 3, reason: NO_LIVE_JOB.to_string() }));
         assert_eq!(tr.recv(), None);
@@ -481,7 +492,14 @@ fn ac4_closed_transport_sends_nothing() {
     let mut tr = transport(FakePort::new(vec![]).1);
     tr.close();
     for purpose in [Purpose::Submit, Purpose::Cancel, Purpose::Wait] {
-        let req = BusRequest { purpose, key: Uuid::from_u128(1), attempt: 0, command: cmd(), params: json("{}") };
+        let req = BusRequest {
+            purpose,
+            key: Uuid::from_u128(1),
+            attempt: 0,
+            command: cmd(),
+            params: json("{}"),
+            dry_run: false,
+        };
         assert_eq!(tr.send(&req), Err(SendError::NotSent), "{purpose:?}");
     }
     assert_eq!(tr.recv(), None);
@@ -492,8 +510,14 @@ fn ac4_closed_transport_sends_nothing() {
 fn full_queue_sends_nothing() {
     let (log, port) = FakePort::new(vec![]);
     let mut tr = transport(port);
-    let req =
-        BusRequest { purpose: Purpose::Wait, key: Uuid::from_u128(1), attempt: 0, command: cmd(), params: json("{}") };
+    let req = BusRequest {
+        purpose: Purpose::Wait,
+        key: Uuid::from_u128(1),
+        attempt: 0,
+        command: cmd(),
+        params: json("{}"),
+        dry_run: false,
+    };
     for _ in 0..MAX_QUEUED_EVENTS {
         tr.send(&req).unwrap();
     }

@@ -21,9 +21,8 @@
 //! never resent. `Cancel` and `Wait` requests are refused with [`NO_LIVE_JOB`], because no
 //! in-process call outlives `send`.
 //!
-//! **Dry runs.** [`BusRequest`] has no mode, so every call sends `dry_run: false`. An
-//! [`ApiReply::DryRun`] always becomes outcome `dry_run` with no journal entry hash, never
-//! `committed` or `computed` (D-045).
+//! **Dry runs.** The call has the `dry_run` of its request. An [`ApiReply::DryRun`] always
+//! becomes outcome `dry_run` with no journal entry hash, never `committed` or `computed` (D-045).
 //!
 //! **Hidden commands (D-035).** A failure with bus code `hidden_command`, from any stage, is
 //! reported byte for byte as the bus's own refusal of a major its table does not hold:
@@ -257,7 +256,11 @@ impl BusTransport for InProcTransport {
         }
         match request.purpose {
             Purpose::Submit => {
-                let call = BusCall { command: request.command.clone(), params: request.params.clone(), dry_run: false };
+                let call = BusCall {
+                    command: request.command.clone(),
+                    params: request.params.clone(),
+                    dry_run: request.dry_run,
+                };
                 let reply = self.port.call(&call);
                 let envelope = envelope_for(&request.command, &reply);
                 let job = self.keys.next_key();
