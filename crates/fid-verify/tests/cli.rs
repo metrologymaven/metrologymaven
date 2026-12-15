@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_pkg::reader::{FileOpener, HandleTable};
+use fid_pkg::reader::{FileOpener, HandleTable, PackageOpener, PackageSource, ReadError};
 use fid_verify::cli::{run, Output, FID_PROGRAM, PROGRAM};
 use fid_verify::command::{invoke_mcp, MCP_TOOL};
 use std::collections::BTreeMap;
@@ -236,6 +236,13 @@ fn wrong_arguments_exit_65_and_say_why() {
         (&[&p, "--replay", "--replay"], "--replay is there twice"),
         (&[&p, "--as-of", "yesterday"], "as_of must be an RFC 3339 UTC time"),
         (&[&p, "--version"], "--version goes with --json only"),
+        (&["--help", "--trust-root", &t], "--help goes alone"),
+        (&["-h", &p, "--trust-root", &t], "--help goes alone"),
+        (&[&p, "--trust-root", "-h"], "--help goes alone"),
+        (&[&p, "--trust-root", "-x"], "--trust-root needs a value"),
+        (&["--", "--help"], "pkg.io (open): package: cannot open"),
+        (&[&f("pkg/golden")], "pkg.io (open): package: "),
+        (&[&p, "--trust-root", &f("pkg/golden")], "pkg.io (open): trust root: "),
         (&["--", "--version"], "pkg.io"),
         (&["no such file.zip"], "pkg.io (open): package: cannot open"),
         (&["\u{202e}\n.zip", "--no\u{1b}[2J"], "unknown option --no\\u{1b}[2J"),
@@ -249,10 +256,75 @@ fn wrong_arguments_exit_65_and_say_why() {
         assert!(stderr.chars().all(|c| matches!(c, ' '..='~' | '\n')), "{args:?}: {stderr:?}");
     }
     // With --json the error is JSON, whichever argument is wrong.
-    for args in [&["--json", "-x"][..], &["-x", "--json"], &["no such file.zip", "--json"]] {
+    for args in
+        [&["--json", "-x"][..], &["-x", "--json"], &["no such file.zip", "--json"], &["--json", "--x\u{202e}\u{9b}"]]
+    {
         let out = program(args);
         assert_eq!(out.code, 65);
+        assert!(text(&out.stderr).chars().all(|c| matches!(c, ' '..='~' | '\n')), "{args:?}");
         assert!(obj(&parse(&out.stderr).unwrap()).contains_key("error"), "{}", text(&out.stderr));
+    }
+}
+
+/// A package that can be opened, but whose reads fail after `left` of them.
+struct Failing {
+    data: std::io::Cursor<Vec<u8>>,
+    left: usize,
+}
+
+impl std::io::Read for Failing {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.left = self.left.checked_sub(1).ok_or_else(|| std::io::Error::other("disk gone"))?;
+        self.data.read(buf)
+    }
+}
+
+impl std::io::Seek for Failing {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.data.seek(to)
+    }
+}
+
+struct FailingOpener(usize);
+
+impl PackageOpener for FailingOpener {
+    fn open_package(&self, handle: &str) -> Result<Box<dyn PackageSource>, ReadError> {
+        if handle != "p" {
+            return FileOpener.open_package(handle);
+        }
+        let data = std::fs::read(fixture("pkg/golden/two-signatures.zip")).unwrap();
+        Ok(Box::new(Failing { data: std::io::Cursor::new(data), left: self.0 }))
+    }
+}
+
+/// Wherever reading fails, the exit code is 65 before the package is open and 70 after it.
+#[test]
+fn a_read_that_fails_is_never_a_verdict() {
+    let root = f("troot/roots/both.json");
+    let mut codes = Vec::new();
+    for left in 0.. {
+        let out = run(&FailingOpener(left), PROGRAM, &["p", "--trust-root", &root, "--json"]);
+        codes.push(out.code);
+        if out.code == 0 {
+            break;
+        }
+        assert!(matches!(out.code, 65 | 70), "{left}: {}", text(&out.stderr));
+    }
+    assert!(codes.is_sorted_by(|a, b| a <= b || *b == 0), "{codes:?}");
+    assert!(codes.contains(&65) && codes.contains(&70), "{codes:?}");
+}
+
+#[test]
+fn a_report_nobody_can_read_exits_70() {
+    let (package, root) = (f("pkg/golden/two-signatures.zip"), f("troot/roots/both.json"));
+    for extra in [&[][..], &["--json"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut c = Command::new(env!("CARGO_BIN_EXE_fid-verify"));
+        let out = c.args([&package, "--trust-root", &root]).args(extra).stdout(writer).output().unwrap();
+        assert_eq!(out.status.code(), Some(70));
+        assert!(text(&out.stderr).contains("report.io"), "{}", text(&out.stderr));
+        assert_eq!(parse(&out.stderr).is_ok(), !extra.is_empty());
     }
 }
 

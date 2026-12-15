@@ -23,6 +23,8 @@ pub const MCP_TOOL: &str = "verify_package";
 const MAX_HANDLE_BYTES: usize = 4096;
 /// Largest MCP parameter payload, in bytes.
 const MAX_PARAMS_BYTES: usize = 32 * 1024;
+/// Most characters of an error message, before escaping.
+const MAX_MESSAGE_CHARS: usize = 500;
 /// Deepest MCP parameter nesting.
 const MAX_PARAMS_DEPTH: usize = 4;
 
@@ -66,7 +68,7 @@ pub struct VerifyParams {
 pub enum VerifyError {
     /// `params.invalid`: the request itself is wrong.
     Params(String),
-    /// A file named in the request cannot be opened; which one, and why.
+    /// A file named in the request cannot be opened, or a trust file not read; which, and why.
     Open(String),
     /// The package cannot be read.
     Package(ReadError),
@@ -74,6 +76,8 @@ pub enum VerifyError {
     Signatures(CheckError),
     /// The chain check failed.
     Chain(CheckChainError),
+    /// There is a report, but it cannot be written.
+    Write(String),
 }
 
 impl VerifyError {
@@ -85,6 +89,7 @@ impl VerifyError {
             VerifyError::Package(e) => e.code(),
             VerifyError::Signatures(e) => e.code(),
             VerifyError::Chain(e) => e.code(),
+            VerifyError::Write(_) => "report.io",
         }
     }
 
@@ -96,11 +101,12 @@ impl VerifyError {
             VerifyError::Package(e) => Some(e.reason()),
             VerifyError::Signatures(e) => e.reason(),
             VerifyError::Chain(e) => e.reason(),
+            VerifyError::Write(_) => Some("io"),
         }
     }
 
-    /// The exit code: 65 when the request is wrong or names a file that cannot be opened, 70 when
-    /// reading fails later, 64 for every fault of the contents.
+    /// The exit code: 65 when the request is wrong or names a file that cannot be opened or (a
+    /// trust file) read, 70 when reading the opened package or writing the report fails, 64 for every fault of the contents.
     pub fn exit_code(&self) -> u8 {
         match self {
             VerifyError::Params(_)
@@ -112,9 +118,26 @@ impl VerifyError {
         }
     }
 
+    /// The message as printable ASCII: it can hold names from the package or the arguments.
+    pub fn message(&self) -> String {
+        let all = self.to_string();
+        let mut out = String::new();
+        for c in all.chars().take(MAX_MESSAGE_CHARS) {
+            if matches!(c, ' '..='~') {
+                out.push(c);
+            } else {
+                out.extend(c.escape_default());
+            }
+        }
+        if all.chars().nth(MAX_MESSAGE_CHARS).is_some() {
+            out.push_str("...");
+        }
+        out
+    }
+
     /// Canonical `{"error": {...}}`.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        error_bytes(self.code(), self.reason(), &self.to_string())
+        error_bytes(self.code(), self.reason(), &self.message())
     }
 }
 
@@ -126,6 +149,7 @@ impl fmt::Display for VerifyError {
             VerifyError::Package(e) => write!(f, "{e}"),
             VerifyError::Signatures(e) => write!(f, "{e}"),
             VerifyError::Chain(e) => write!(f, "{e}"),
+            VerifyError::Write(m) => write!(f, "report.io (io): cannot write the report: {m}"),
         }
     }
 }
@@ -177,7 +201,7 @@ fn trust_error(e: CheckError) -> VerifyError {
     id = "verify.package",
     major = 1,
     title = "Verify package",
-    description = "Runs every check of a Result Package (files against the manifest, signatures against offline trust files, journal chain with checkpoints and result links, and on request the replay of the results) and returns one report with a verdict (PASS, FAIL or ERROR), an exit code and the known limitations of the run. Works offline and never reads a clock.",
+    description = "Runs every check of a Result Package (files against the manifest, signatures against offline trust files, journal chain with checkpoints and result links, and on request the replay of the results, which this version reports as not_available) and returns one report with a verdict (PASS, FAIL or ERROR), an exit code and the known limitations of the run. Works offline and never reads a clock.",
     side_effect = R1,
     mcp_projection = Exposed,
     determinism = D0,
@@ -204,11 +228,11 @@ pub fn verify_package(ctx: &dyn PackageOpener, params: VerifyParams) -> Result<V
         params.as_of.as_deref(),
     )
     .map_err(trust_error)?;
-    let source = ctx.open_package(&params.package).map_err(|e| match e {
+    // Some systems open a folder like a file and fail at the first read.
+    let mut reader = ctx.open_package(&params.package).and_then(PackageReader::open).map_err(|e| match e {
         ReadError::Io(m) => VerifyError::Open(format!("package: {m}")),
         e => VerifyError::Package(e),
     })?;
-    let mut reader = PackageReader::open(source).map_err(VerifyError::Package)?;
     let package = inspect_reader(&mut reader);
     let intact = package.all_ok();
     let mode = if params.fail_fast == Some(true) { Mode::FailFast } else { Mode::Full };
@@ -261,5 +285,5 @@ pub fn invoke_mcp(opener: &dyn PackageOpener, tool: &str, params: &[u8]) -> Resu
         *slot.0 = Some(slot.1);
     }
     let report = verify_package(opener, p).map_err(|e| e.to_canonical_bytes())?;
-    report.to_canonical_bytes().map_err(|e| error_bytes("report.internal", None, &e.to_string()))
+    report.to_canonical_bytes().map_err(|e| VerifyError::Write(e.to_string()).to_canonical_bytes())
 }

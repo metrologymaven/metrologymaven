@@ -595,6 +595,9 @@ jobs:
       - name: Decide whether to run
         id: scope
         shell: bash
+        env:
+          MODE: ${{ needs.changes.outputs.mode }}
+          CRATES: ${{ needs.changes.outputs.crates }}
         run: |
           run=true
           verify=true
@@ -602,7 +605,8 @@ jobs:
             base="${{ github.event.pull_request.base.sha }}"
             files="$(git diff --name-only "$base"...HEAD)"
             if ! grep -qE '^(crates/fid-pkg/|fixtures/pkg/)' <<<"$files"; then run=false; fi
-            if ! grep -qE '^(crates/fid-(verify|pkg|chain|sign-core|trust-canon|canon)/|fixtures/pkg/)' <<<"$files"; then verify=false; fi
+            # CRATES holds every crate that depends on a changed one, so this covers all that is in the program.
+            if [ "$MODE" != full ] && ! grep -q 'fid-verify' <<<"$CRATES" && ! grep -qE '^fixtures/(pkg|troot)/' <<<"$files"; then verify=false; fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "verify=$verify" >> "$GITHUB_OUTPUT"

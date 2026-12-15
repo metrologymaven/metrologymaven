@@ -5,7 +5,7 @@
 //! error goes to standard error.
 
 use crate::command::{verify_package, VerifyError, VerifyParams};
-use crate::report::{ascii, EXIT_INTERNAL, EXIT_PASS, REPORT_VERSION, TOOL_NAME, TOOL_VERSION};
+use crate::report::{EXIT_PASS, REPORT_VERSION, TOOL_NAME, TOOL_VERSION};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_pkg::reader::PackageOpener;
 use fid_pkg::FORMAT_VERSION;
@@ -16,8 +16,6 @@ use std::collections::BTreeMap;
 pub const PROGRAM: &str = TOOL_NAME;
 /// The same command line in the main program.
 pub const FID_PROGRAM: &str = "fid verify package";
-/// Most characters of an error message on the terminal, before escaping.
-const ERROR_CHARS: usize = 500;
 
 const HELP: &str = "\
 Checks a Result Package: files, signatures, journal chain and result links. Works offline.
@@ -29,11 +27,12 @@ Checks a Result Package: files, signatures, journal chain and result links. Work
   --replay             also compute the results again (this version cannot yet: exit code 8)
   --fail-fast          skip the sections after the first one that fails
   --json               print the whole report as JSON, or the error
-  --version            print the versions of the program, the report and the package format
-  --help               print this text
-  --                   what follows is the package, even if it begins with a hyphen
+  --version            alone or with --json: the versions of program, report and package format
+  --help               alone: print this text
+  --                   what follows is the package, even if it begins with a hyphen; scripts
+                       that do not choose the file name themselves need this
 
-Exit code: 0 passed; otherwise the sum of 1 signatures, 2 chain or links, 4 other results on
+Exit code: 0 passed (or help or version printed); otherwise the sum of 1 signatures, 2 chain or links, 4 other results on
 replay, 8 replay not possible. 64 damaged or malformed file, 65 wrong arguments or a file that
 cannot be opened, 70 other error.
 ";
@@ -58,10 +57,14 @@ fn failure(e: &VerifyError, json: bool) -> Output {
         b.push(b'\n');
         b
     } else {
-        // The message can hold names from the package.
-        format!("error: {}\n", ascii(&e.to_string(), ERROR_CHARS)).into_bytes()
+        format!("error: {}\n", e.message()).into_bytes()
     };
     Output { code: e.exit_code(), stdout: Vec::new(), stderr }
+}
+
+/// For a report that could not be written.
+pub fn write_error(e: &std::io::Error, json: bool) -> Output {
+    failure(&VerifyError::Write(e.to_string()), json)
 }
 
 /// Wrong arguments.
@@ -97,8 +100,12 @@ pub fn run(opener: &dyn PackageOpener, program: &str, args: &[&str]) -> Output {
     let json = options.contains(&"--json");
     let wrong = |message: &str| usage_error(program, message, json);
     let shown = |stdout: Vec<u8>| Output { code: EXIT_PASS, stdout, stderr: Vec::new() };
+    // Exit code 0 without a check, so only for whoever asks for nothing else.
     if options.iter().any(|a| matches!(*a, "--help" | "-h")) {
-        return shown(format!("{}\n{HELP}", usage_line(program)).into_bytes());
+        return match args.len() {
+            1 => shown(format!("{}\n{HELP}", usage_line(program)).into_bytes()),
+            _ => wrong("--help goes alone"),
+        };
     }
     if options.contains(&"--version") {
         return match args.len() {
@@ -135,7 +142,7 @@ pub fn run(opener: &dyn PackageOpener, program: &str, args: &[&str]) -> Output {
                     _ => &mut p.as_of,
                 };
                 match it.next() {
-                    Some(v) if !v.starts_with("--") => slot.replace(v.to_string()).is_some(),
+                    Some(v) if !v.starts_with('-') => slot.replace(v.to_string()).is_some(),
                     _ => return wrong(&format!("{a} needs a value")),
                 }
             }
@@ -158,10 +165,7 @@ pub fn run(opener: &dyn PackageOpener, program: &str, args: &[&str]) -> Output {
                 b.push(b'\n');
                 b
             }
-            Err(e) => {
-                let stderr = format!("error: cannot write the report: {e}\n").into_bytes();
-                return Output { code: EXIT_INTERNAL, stdout: Vec::new(), stderr };
-            }
+            Err(e) => return failure(&VerifyError::Write(e.to_string()), json),
         }
     } else {
         report.summary().into_bytes()

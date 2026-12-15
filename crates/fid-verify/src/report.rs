@@ -688,13 +688,8 @@ pub fn schema() -> CValue {
 
 /// A text from the package as printable ASCII, at most [`SUMMARY_CHARS`] characters of it.
 fn safe(s: &str) -> String {
-    ascii(s, SUMMARY_CHARS)
-}
-
-/// At most `max` characters of `s`, as printable ASCII.
-pub(crate) fn ascii(s: &str, max: usize) -> String {
-    let mut out: String = s.chars().take(max).flat_map(char::escape_default).collect();
-    if s.chars().nth(max).is_some() {
+    let mut out: String = s.chars().take(SUMMARY_CHARS).flat_map(char::escape_default).collect();
+    if s.chars().nth(SUMMARY_CHARS).is_some() {
         out.push_str("...");
     }
     out

@@ -53,9 +53,10 @@ The `fid-verify` executable and the `verify.package@1` registry command it share
 - **REQ-TRUST.VERIFY.CLI-005** `verify.package@1` in the main CLI shall produce a report byte-identical to `fid-verify --json` for the same inputs.
 - **REQ-TRUST.VERIFY.CLI-006** `fid-verify` shall accept file paths on its own command line (a human or script invoking the standalone tool) and shall open them read-only.
 - **REQ-TRUST.VERIFY.CLI-007** A fuzz target over the full command shall show in CI that no input makes it panic or hang.
-- **REQ-TRUST.VERIFY.CLI-008** If an argument is wrong, or names a file that cannot be opened, then `fid-verify` shall exit 65 without writing to standard output.
+- **REQ-TRUST.VERIFY.CLI-008** If an argument is wrong, or names a file that cannot be opened, or a trust file that cannot be read, then `fid-verify` shall exit 65 without writing to standard output.
 - **REQ-TRUST.VERIFY.CLI-009** The command shall open the package once and compare every file that a check reads with the digest in the one manifest it parsed, so that all sections speak of the same contents.
-- **REQ-TRUST.VERIFY.CLI-010** If the report cannot be written to standard output completely, then `fid-verify` shall exit 70.
+- **REQ-TRUST.VERIFY.CLI-010** If writing the report to standard output fails, then `fid-verify` shall exit 70.
+- **REQ-TRUST.VERIFY.CLI-011** `fid-verify` shall exit 0 without checking a package only when `--help` is the one argument, or `--version` is, alone or with `--json`.
 
 ## Acceptance criteria
 
@@ -66,15 +67,16 @@ The `fid-verify` executable and the `verify.package@1` registry command it share
 - **AC-5** (fuzz) Given the whole-pipeline fuzz target run 10 minutes in CI, on changed packages and on packages built again with one changed file, then no crash or hang, and no package passes whose statement is not the signed one.
 - **AC-6** Given `cargo tree` for `fid-verify`, then it holds no crate beyond the list in `crates/fid-verify/tests/offline.rs`, and no source of the listed crates of this repository uses the network or the clock.
 - **AC-7** (error path) Given every case of `fixtures/troot/cases.json`, then the signatures section equals the expected report, and the exit code is 0 for none (their records are stubs).
-- **AC-8** (error path) Given wrong arguments, or a name with a line feed, a terminal code or a bidi mark, then exit 65, an empty standard output, and only printable ASCII on standard error.
+- **AC-8** (error path) Given wrong arguments, or a name with a line feed, a terminal code or a bidi mark, then exit 65, an empty standard output, and only printable ASCII on standard error, also with `--json`.
+- **AC-9** (error path) Given a package whose reads begin to fail after any number of them, then exit 65 before it is open and 70 after that, never a verdict; given a standard output that nobody reads, then exit 70.
 
 ## Design
 
 - **Registry command(s):** `verify.package@1`, R1; params `package`, `trust_root?`, `revoked?`, `keys?`, `as_of?`, `replay?: bool`, `fail_fast?: bool`; result `VerificationReport`. Activity Log only when run inside `fid`; the standalone binary writes no journal.
 - **Algorithm:** parse args → open package read-only via `fid-pkg::reader` → signatures → chain → replay (if requested) → report → print → exit.
-- **Output:** the report on standard output; an error on standard error, as `{"error": {code, reason, message}}` with `--json`.
+- **Output:** the report on standard output; an error on standard error, as `{"error": {code, reason, message}}` with `--json`. Text for people (summary and errors) is printable ASCII; the JSON report is UTF-8 for programs and holds names as they are in the package. A caller that closes standard output itself gets the exit code of the verdict: the operating system interface gives no error then. A script that passes on a file name it did not choose puts `--` before it, or a file named `--help` would give exit code 0.
 - **Damaged packages:** a check that needs a damaged file fails as a whole. There is a report all the same: the inventory, with the other sections `skipped`.
-- **Errors:** exit codes from `TRUST.VERIFY.REPORT`: 65 for `params.invalid` and for a named file that cannot be opened, 70 when reading fails later, 64 for every fault of the contents, also of a trust file.
+- **Errors:** exit codes from `TRUST.VERIFY.REPORT`: 65 for `params.invalid`, for a named file that cannot be opened (or is a folder) and for a trust file that cannot be read, 70 when reading the opened package fails, 64 for every fault of the contents, also of a trust file.
 - **Determinism:** D0.
 - **Performance budget:** a 100 MB results-and-features package fully verified (no replay) in under 3 s. Measured at build: 0.3 s for 105 MB with a release build on a desktop PC, hashing the package once per run.
 - **Crate:** `fid-verify` (binary `fid-verify`; library shared with `fid` CLI registration).
@@ -85,7 +87,7 @@ The `fid-verify` executable and the `verify.package@1` registry command it share
 
 ## Build prompt
 
-> Build the `fid-verify` binary in crate `fid-verify` and register `verify.package@1` (R1; CLI `fid verify package`; MCP `verify_package`). Arguments: `<package> [--trust-root F] [--revoked F] [--keys F] [--as-of T] [--replay] [--fail-fast] [--json]`, plus `--version`. Open inputs read-only; run signatures (`fid-sign-core::troot`), chain (`fid-chain::links`), replay when `--replay` (`not_available` until `TRUST.REPLAY.RUN`), compose with `report`, print summary or JSON, exit with the report's code (64 malformed, 65 usage, 70 internal). No licence, account, activation, telemetry or network code; list every crate of the program in a test, and run it in CI with the network cut. Add a whole-pipeline fuzz target. Tests: the eight acceptance criteria. Constraints: CONSTITUTION C7, C8, §8 (never panic), D0; must not depend on GUI, GPU, device or project-store crates.
+> Build the `fid-verify` binary in crate `fid-verify` and register `verify.package@1` (R1; CLI `fid verify package`; MCP `verify_package`). Arguments: `<package> [--trust-root F] [--revoked F] [--keys F] [--as-of T] [--replay] [--fail-fast] [--json]`, plus `--version`. Open inputs read-only; run signatures (`fid-sign-core::troot`), chain (`fid-chain::links`), replay when `--replay` (`not_available` until `TRUST.REPLAY.RUN`), compose with `report`, print summary or JSON, exit with the report's code (64 malformed, 65 usage, 70 internal). No licence, account, activation, telemetry or network code; list every crate of the program in a test, and run it in CI with the network cut. Add a whole-pipeline fuzz target. Tests: the nine acceptance criteria. Constraints: CONSTITUTION C7, C8, §8 (never panic), D0; must not depend on GUI, GPU, device or project-store crates.
 
 ## Open questions
 
