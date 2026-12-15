@@ -204,8 +204,8 @@ struct Project {
 /// What a step did.
 #[derive(Debug)]
 enum Done {
-    Entered(Entered, Option<Reading>),
-    Voided(Voided),
+    Entered(Box<(Entered, Option<Reading>)>),
+    Voided(Box<Voided>),
 }
 
 impl Project {
@@ -253,14 +253,14 @@ impl Project {
             if let Some(e) = done.event() {
                 self.journal(e.canonical_bytes().unwrap());
             }
-            return Ok(Done::Voided(done));
+            return Ok(Done::Voided(Box::new(done)));
         }
         let stamp = Stamp { id: ReadingId::parse(st(&step["id"])).unwrap(), operator, at };
         let entered = execute_enter(&self.readings, &self.results, self.env(), who, stamp, &step["params"], dry_run)?;
-        let Some(event) = entered.event().unwrap() else { return Ok(Done::Entered(entered, None)) };
+        let Some(event) = entered.event().unwrap() else { return Ok(Done::Entered(Box::new((entered, None)))) };
         let entry = self.journal(event.canonical_bytes().unwrap());
         let stored = commit_reading(&mut self.readings, &mut self.results, &entered, entry)?.clone();
-        Ok(Done::Entered(entered, Some(stored)))
+        Ok(Done::Entered(Box::new((entered, Some(stored)))))
     }
 
     /// Runs the named step and expects it to work.
@@ -270,10 +270,9 @@ impl Project {
     }
 
     fn enter(&mut self, name: &str) -> (Entered, Reading) {
-        match self.must(name) {
-            Done::Entered(e, Some(r)) => (e, r),
-            other => panic!("{name}: {other:?}"),
-        }
+        let Done::Entered(done) = self.must(name) else { panic!("{name}: voided") };
+        let (entered, stored) = *done;
+        (entered, stored.unwrap_or_else(|| panic!("{name}: nothing stored")))
     }
 
     fn state(&self) -> (ReadingStore, usize, usize) {
@@ -315,7 +314,8 @@ fn every_step_gives_what_the_reference_says() {
         assert!(fits, "{name}");
         let dry_run = step["dry_run"] == CValue::Bool(true);
         let result = match done.unwrap_or_else(|e| panic!("{name}: {e}")) {
-            Done::Entered(e, stored) => {
+            Done::Entered(done) => {
+                let (e, stored) = *done;
                 let codes: Vec<&str> = e.warnings().iter().map(|w| w.flag.as_str()).collect();
                 let flags = &obj(&obj(want)["reading"])["flags"];
                 assert_eq!(codes, arr(flags).iter().map(st).collect::<Vec<_>>(), "{name}");
@@ -361,7 +361,8 @@ fn ac1_a_reading_becomes_a_direct_reading_result() {
     // A dry run has no digest yet, and cannot be committed.
     let mut step = p.step("last_day");
     step.insert("dry_run".into(), CValue::Bool(true));
-    let Done::Entered(dry, None) = p.run(Principal::Human, &step).unwrap() else { panic!() };
+    let Done::Entered(done) = p.run(Principal::Human, &step).unwrap() else { panic!("voided") };
+    let (dry, None) = *done else { panic!("stored") };
     assert_eq!(obj(&obj(&obj(&dry.to_value())["reading"])["result"])["digest"], CValue::Null);
     let before = p.state();
     let entry = Digest::TOMBSTONE;
