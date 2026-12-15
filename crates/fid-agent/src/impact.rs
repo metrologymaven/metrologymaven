@@ -31,7 +31,7 @@
 //!   [`RECORD_MARKER`], or when it parses (depth [`MAX_RECORD_DEPTH`], no duplicate keys) as a
 //!   JSON object whose `schema` starts with `fid.gdt-result/`. Any other object (a feature, a
 //!   mesh) is not a characteristic and is skipped. A ResultRecord must be RFC 8785 canonical,
-//!   of schema `fid.gdt-result/1`, `/2` or `/3`, and carry `characteristic` (non-empty),
+//!   of schema `fid.gdt-result/1` to `/4`, and carry `characteristic` (non-empty),
 //!   `value.value` (`0x` + 16 lowercase hex digits), `value.unit`, `uncertainty.class`
 //!   (`UEC-0` .. `UEC-3`), the evidence facts `uncertainty.claimed`,
 //!   `uncertainty.declared_input` and `uncertainty.uncharacterized_input` (booleans) and
@@ -99,7 +99,7 @@ pub const MAX_IMPACT_PARAMS_BYTES: usize = 4096;
 const MAX_PARAMS_DEPTH: usize = 4;
 const MAX_CLI_ARGS: usize = 8;
 const RECORD_SCHEMA_PREFIX: &str = "fid.gdt-result/";
-const RECORD_SCHEMAS: [&str; 3] = ["fid.gdt-result/1", "fid.gdt-result/2", "fid.gdt-result/3"];
+const RECORD_SCHEMAS: [&str; 4] = ["fid.gdt-result/1", "fid.gdt-result/2", "fid.gdt-result/3", "fid.gdt-result/4"];
 const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 const BITS_PATTERN: &str = "^0x[0-9a-f]{16}$";
 const LIFECYCLE_SINCE: &str = "2026-11-26";
@@ -551,7 +551,7 @@ fn read_record(objects: &dyn ObjectSource, digest: Digest) -> Result<Option<Reco
         return Err(invalid(digest, "unknown result schema version"));
     }
     if !fid_gdt::chars::record::reading_is_whole(o) {
-        return Err(invalid(digest, "a reading that names an operator chain or has another basis"));
+        return Err(invalid(digest, "a record whose stage, basis and operator chain do not fit its schema"));
     }
     match to_canonical_bytes(&v) {
         Ok(c) if c == bytes => {}

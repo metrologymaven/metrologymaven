@@ -31,7 +31,7 @@ The rules this reference implements (pinned in `fid_agent::impact`):
   `"schema":"fid.gdt-result/` or it parses as a JSON object (depth 8, no duplicate keys)
   whose `schema` is a string starting with `fid.gdt-result/`; any other object is not a
   characteristic and is skipped. A ResultRecord
-  must be canonical, of schema `/1`, `/2` or `/3`, and carry `characteristic`, `value.value`
+  must be canonical, of schema `/1` to `/4`, and carry `characteristic`, `value.value`
   (`0x` + 16 hex), `value.unit`, `uncertainty.class` (UEC-0..UEC-3), the evidence facts
   `uncertainty.claimed`, `uncertainty.declared_input`, `uncertainty.uncharacterized_input`
   (booleans) and `decision.outcome` (one of the four), else `record_invalid`. Old and new must both be records (or one
@@ -61,6 +61,7 @@ Run:  python fixtures/agent/propose/make_impact_fixtures.py [--check]
 import copy
 import hashlib
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -520,11 +521,18 @@ def read_record(objects, d):
         if marked:
             raise bad
         return None
-    if schema not in ("fid.gdt-result/1", "fid.gdt-result/2", "fid.gdt-result/3") or cbytes(v) != data:
+    if schema not in ["fid.gdt-result/%d" % n for n in (1, 2, 3, 4)] or cbytes(v) != data:
         raise bad
     chain = [v.get(k, "missing") for k in ("dmt_row", "operator_chain_digest", "dmt_digest")]
-    if schema == "fid.gdt-result/3" and (v.get("evaluation_basis") != "DIRECT_READING" or chain != [None] * 3):
+    reading = v.get("evaluation_basis") == "DIRECT_READING" and chain == [None] * 3
+    if schema == "fid.gdt-result/3" and not reading:
         raise bad
+    if schema == "fid.gdt-result/4":
+        stage = v.get("stage")
+        if not (isinstance(stage, str) and re.fullmatch("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", stage)):
+            raise bad
+        if not (reading or ("missing" not in chain and all(isinstance(c, str) for c in chain))):
+            raise bad
     try:
         char = v["characteristic"]
         val = v["value"]["value"]
@@ -542,7 +550,7 @@ def read_record(objects, d):
             and uec in UECS and outcome in OUTCOMES):
         raise bad
     rules = v.get("interpretation_rules")
-    signed = (schema in ("fid.gdt-result/2", "fid.gdt-result/3") and v.get("interpretation") == "signed_off" and isinstance(rules, list)
+    signed = (schema != "fid.gdt-result/1" and v.get("interpretation") == "signed_off" and isinstance(rules, list)
               and len(rules) > 0 and all(isinstance(r, dict) and r.get("status") == "signed_off" for r in rules))
     return {"characteristic": char, "value": {"unit": unit, "value": val}, "uec": uec, "outcome": outcome,
             "evidence": evidence, "interpretation": "signed_off" if signed else "provisional"}
@@ -773,6 +781,24 @@ def cases():
         p.branch("agent/s1", 3)
         bytes_ = cbytes({**json.loads(record("C2", "CONFORMS", "UEC-2", 2.6e-5, schema=3)), **change})
         p.add(5, "agent/s1", "agent", "command", "gdt.eval_flatness", 3, [(C2, p.put(bytes_))])
+        assert case(name, p, "agent/s1")["error"]["code"] == "record_invalid"
+
+    # Results of stages: an evaluation and a direct reading. Then records that name no stage, or
+    # whose operator chain is neither whole nor absent.
+    evaluated = {**json.loads(record("C2", "CONFORMS", "UEC-2", 2.6e-5)), "schema": "fid.gdt-result/4", "stage": "S1"}
+    read = {**json.loads(record("C3", "CONFORMS", "UEC-2", 2.7e-5, schema=3)), "schema": "fid.gdt-result/4", "stage": "S1"}
+    p = Project()
+    base_main(p)
+    p.branch("agent/s1", 3)
+    p.add(5, "agent/s1", "agent", "command", "gdt.eval_flatness", 3,
+          [(C2, p.put(cbytes(evaluated))), (C3, p.put(cbytes(read)))])
+    assert "result" in case("records_of_stages", p, "agent/s1")
+    for name, change in (("stage_missing", {"stage": None}), ("stage_not_an_id", {"stage": "S 1"}),
+                         ("stage_with_part_of_a_chain", {"dmt_row": None})):
+        p = Project()
+        base_main(p)
+        p.branch("agent/s1", 3)
+        p.add(5, "agent/s1", "agent", "command", "gdt.eval_flatness", 3, [(C2, p.put(cbytes({**evaluated, **change})))])
         assert case(name, p, "agent/s1")["error"]["code"] == "record_invalid"
 
     # A label-only change: C3 signed_off -> provisional, nothing else.

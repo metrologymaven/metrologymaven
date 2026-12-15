@@ -65,7 +65,7 @@ pub use gen::{
 pub use journal::{
     AtHead, EntityKind, EntityView, Evidence, EvidenceClass, HeadLookup, JournalReads, Journaled, Lookup, LookupFault,
     MemoryJournal, Outcome, ResultView, StatementBytes, ValueField, RECORD_VALUE_FIELD, RESULT_RECORD_SCHEMA,
-    RESULT_RECORD_SCHEMA_V2, RESULT_RECORD_SCHEMA_V3,
+    RESULT_RECORD_SCHEMA_V2, RESULT_RECORD_SCHEMA_V3, RESULT_RECORD_SCHEMA_V4,
 };
 pub use model::{
     Binding, FieldId, JournalHead, Quantity, QuantityUnit, Ref, RefKind, ValueBinding, BINDING_KEY, BINDING_SCHEMA,

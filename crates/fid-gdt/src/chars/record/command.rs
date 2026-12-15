@@ -9,7 +9,7 @@
 //! provisional record always shows the label `interpretation: provisional`
 //! (`GDT.CHAR.INTERP` REQ-009).
 
-use super::builder::{ResultRecord, READING_SCHEMA, RECORD_SCHEMA};
+use super::builder::{ResultRecord, READING_SCHEMA, RECORD_SCHEMA, STAGE_SCHEMA};
 use super::store::{get_record, get_result, ResultStore, GET_RESULT_COMMAND};
 use super::RecordError;
 use fid_canon::{CValue, CanonError};
@@ -35,9 +35,9 @@ fn bad(reason: &'static str) -> RecordError {
     RecordError::BadParams { reason }
 }
 
-/// Reads the two parameters from an object: exactly `run` and `char`, both strings.
-fn params(o: &BTreeMap<String, CValue>) -> Result<(&str, &str), RecordError> {
-    if o.keys().any(|k| k != "run" && k != "char") {
+/// Reads the parameters from an object: `run`, `char` and, if given, `stage`, all strings.
+fn params(o: &BTreeMap<String, CValue>) -> Result<(&str, &str, Option<&str>), RecordError> {
+    if o.keys().any(|k| !["run", "char", "stage"].contains(&k.as_str())) {
         return Err(bad("unknown parameter"));
     }
     let field = |k: &str| match o.get(k) {
@@ -45,11 +45,12 @@ fn params(o: &BTreeMap<String, CValue>) -> Result<(&str, &str), RecordError> {
         Some(_) => Err(bad("parameter is not a string")),
         None => Err(bad("missing parameter")),
     };
-    Ok((field("run")?, field("char")?))
+    let stage = if o.contains_key("stage") { Some(field("stage")?) } else { None };
+    Ok((field("run")?, field("char")?, stage))
 }
 
-/// The human-readable form of a record: one `name: value` line each for the run, the
-/// characteristic, the DMT row, the decision outcome (with its reason), the interpretation
+/// The human-readable form of a record: one `name: value` line each for the run, the stage if it
+/// has one, the characteristic, the DMT row, the decision outcome (with its reason), the interpretation
 /// label ([`crate::chars::interp::Interpretation::line`]: catalog text
 /// `interpretation: provisional`, or `interpretation: signed_off`), the register consulted,
 /// and one `rule:` line per interpretation rule. IDs printed here are grammar-checked ASCII.
@@ -62,6 +63,9 @@ pub fn render_text(record: &ResultRecord) -> String {
         out.push('\n');
     };
     line("run", record.run().as_str());
+    if let Some(stage) = record.stage() {
+        line("stage", stage.as_str());
+    }
     line("characteristic", record.characteristic().as_str());
     line("dmt_row", record.dmt_row().map_or("none (direct reading)", |k| k.as_str()));
     let d = record.decision();
@@ -116,13 +120,14 @@ fn mcp_params(tool: &str, raw: &[u8]) -> Result<BTreeMap<String, CValue>, Record
     Ok(o)
 }
 
-/// Runs the MCP tool `gdt_get_result` on raw JSON parameters `{"run": .., "char": ..}`
+/// Runs the MCP tool `gdt_get_result` on raw JSON parameters `{"run": .., "char": ..}`,
+/// with `"stage": ..` for one stage of the run
 /// (at most [`MAX_PARAMS_BYTES`] bytes, one level, duplicate keys refused) for `principal`
 /// and returns the stored canonical bytes (the structured content of [`invoke_mcp_tool`]).
 pub fn invoke_mcp(store: &ResultStore, principal: Principal, tool: &str, raw: &[u8]) -> Result<Vec<u8>, RecordError> {
     let o = mcp_params(tool, raw)?;
-    let (run, char) = params(&o)?;
-    get_result(store, principal, run, char).map(<[u8]>::to_vec)
+    let (run, char, stage) = params(&o)?;
+    get_result(store, principal, run, char, stage).map(<[u8]>::to_vec)
 }
 
 /// [`invoke_mcp`] with the full tool result: structured content and text content.
@@ -133,12 +138,12 @@ pub fn invoke_mcp_tool(
     raw: &[u8],
 ) -> Result<McpToolResult, RecordError> {
     let o = mcp_params(tool, raw)?;
-    let (run, char) = params(&o)?;
-    let r = get_record(store, principal, run, char)?;
+    let (run, char, stage) = params(&o)?;
+    let r = get_record(store, principal, run, char, stage)?;
     Ok(McpToolResult { structured: r.canonical_json().to_vec(), text: render_text(r) })
 }
 
-/// Runs `fid gdt <args>` for `principal`: `get-result --run <R> --char <C> [--json]`. Output
+/// Runs `fid gdt <args>` for `principal`: `get-result --run <R> --char <C> [--stage <S>] [--json]`. Output
 /// is the stored canonical JSON with `--json`, else [`render_text`] (UTF-8). Unknown
 /// subcommands, unknown, repeated or value-less options and stray arguments are
 /// `bad_params`.
@@ -161,6 +166,7 @@ pub fn invoke_cli(store: &ResultStore, principal: Principal, args: &[&str]) -> R
             }
             "--run" => "run",
             "--char" => "char",
+            "--stage" => "stage",
             "--json" => return Err(bad("repeated option")),
             s if s.starts_with('-') => return Err(bad("unknown option")),
             _ => return Err(bad("unexpected argument")),
@@ -170,11 +176,11 @@ pub fn invoke_cli(store: &ResultStore, principal: Principal, args: &[&str]) -> R
             return Err(bad("repeated option"));
         }
     }
-    let (run, char) = params(&o)?;
+    let (run, char, stage) = params(&o)?;
     if json {
-        get_result(store, principal, run, char).map(<[u8]>::to_vec)
+        get_result(store, principal, run, char, stage).map(<[u8]>::to_vec)
     } else {
-        get_record(store, principal, run, char).map(|r| render_text(r).into_bytes())
+        get_record(store, principal, run, char, stage).map(|r| render_text(r).into_bytes())
     }
 }
 
@@ -237,8 +243,12 @@ fn result_schema() -> CValue {
         (
             "properties",
             obj([
-                ("schema", obj([("type", text("string")), ("enum", strs(&[RECORD_SCHEMA, READING_SCHEMA]))])),
+                (
+                    "schema",
+                    obj([("type", text("string")), ("enum", strs(&[RECORD_SCHEMA, READING_SCHEMA, STAGE_SCHEMA]))]),
+                ),
                 ("run", typed("string")),
+                ("stage", typed("string")),
                 ("characteristic", typed("string")),
                 ("measurand", typed("string")),
                 ("evaluation_basis", typed("string")),
@@ -269,14 +279,24 @@ pub fn command_def() -> Result<CommandDef, DefError> {
         ("id", text(name)),
         ("major", CValue::Num(1.0)),
         ("title", text("Get result")),
-        ("description", text("The stored ResultRecord of one characteristic in one run, as canonical JSON.")),
+        (
+            "description",
+            text("The stored ResultRecord of one characteristic in one run, or in one stage of it, as canonical JSON."),
+        ),
         (
             "params_schema",
             obj([
                 ("type", text("object")),
                 ("additionalProperties", CValue::Bool(false)),
                 ("required", strs(&["char", "run"])),
-                ("properties", obj([("char", id_schema("The characteristic.")), ("run", id_schema("The run."))])),
+                (
+                    "properties",
+                    obj([
+                        ("char", id_schema("The characteristic.")),
+                        ("run", id_schema("The run.")),
+                        ("stage", id_schema("The stage, where each stage of the run has its own result.")),
+                    ]),
+                ),
             ]),
         ),
         ("result_schema", result_schema()),

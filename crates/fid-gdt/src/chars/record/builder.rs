@@ -1,6 +1,6 @@
 //! [`ResultRecordBuilder`], the record it builds, and the decision binding.
 
-use super::fields::{AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, RunId};
+use super::fields::{AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, RunId, StageId};
 use super::RecordError;
 use crate::chars::dprof::{CharId, ProfileDoc};
 use crate::chars::interp::{
@@ -19,15 +19,24 @@ use std::collections::BTreeMap;
 pub const RECORD_SCHEMA: &str = "fid.gdt-result/2";
 /// `schema` value of a direct reading, whose three DMT fields are null (REQ-GDT.CHAR.RECORD-008).
 pub const READING_SCHEMA: &str = "fid.gdt-result/3";
-/// Whether a parsed record whose schema is [`READING_SCHEMA`] is a direct reading without an operator chain,
-/// with null for each of the three DMT fields; true for any other schema. The builder makes no others, so a
-/// reader refuses them.
+/// `schema` value of the result of one stage of a run (REQ-GDT.CHAR.RECORD-010): the fields of
+/// [`RECORD_SCHEMA`] or, for a direct reading, of [`READING_SCHEMA`], and `stage`.
+pub const STAGE_SCHEMA: &str = "fid.gdt-result/4";
+
+/// Whether a parsed record fits together as the builder makes it, so that a reader can refuse any
+/// other. A [`READING_SCHEMA`] record is a direct reading without an operator chain, with null for
+/// each of the three DMT fields. A [`STAGE_SCHEMA`] record names its stage, and is such a reading or
+/// has all three. True for any other schema.
 pub fn reading_is_whole(record: &BTreeMap<String, CValue>) -> bool {
     let is = |key: &str, want: &str| matches!(record.get(key), Some(CValue::Str(s)) if s == want);
-    let no_chain = ["dmt_row", "operator_chain_digest", "dmt_digest"];
-    !is("schema", READING_SCHEMA)
-        || (is("evaluation_basis", EvaluationBasis::DirectReading.wire())
-            && no_chain.iter().all(|key| record.get(*key) == Some(&CValue::Null)))
+    let chain = ["dmt_row", "operator_chain_digest", "dmt_digest"];
+    let no_chain = is("evaluation_basis", EvaluationBasis::DirectReading.wire())
+        && chain.iter().all(|key| record.get(*key) == Some(&CValue::Null));
+    if is("schema", STAGE_SCHEMA) {
+        let stage = matches!(record.get("stage"), Some(CValue::Str(s)) if StageId::parse(s).is_ok());
+        return stage && (no_chain || chain.iter().all(|key| matches!(record.get(*key), Some(CValue::Str(_)))));
+    }
+    !is("schema", READING_SCHEMA) || no_chain
 }
 
 /// `decision.source` of a decision UNC returned.
@@ -310,6 +319,8 @@ struct Chain {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultRecord {
     run: RunId,
+    /// `None` is the result of the whole run.
+    stage: Option<StageId>,
     characteristic: CharId,
     measurand: Measurand,
     evaluation_basis: EvaluationBasis,
@@ -335,6 +346,10 @@ impl ResultRecord {
     /// The run.
     pub fn run(&self) -> &RunId {
         &self.run
+    }
+    /// The stage of the run, if it is the result of one of them.
+    pub fn stage(&self) -> Option<&StageId> {
+        self.stage.as_ref()
     }
     /// The characteristic.
     pub fn characteristic(&self) -> &CharId {
@@ -421,7 +436,15 @@ impl ResultRecord {
     fn to_cvalue(&self) -> CValue {
         let s = |x: &str| CValue::Str(x.to_owned());
         let mut m = BTreeMap::new();
-        m.insert("schema".to_owned(), s(if self.chain.is_some() { RECORD_SCHEMA } else { READING_SCHEMA }));
+        let schema = match (&self.stage, &self.chain) {
+            (Some(_), _) => STAGE_SCHEMA,
+            (None, Some(_)) => RECORD_SCHEMA,
+            (None, None) => READING_SCHEMA,
+        };
+        m.insert("schema".to_owned(), s(schema));
+        if let Some(stage) = &self.stage {
+            m.insert("stage".to_owned(), s(stage.as_str()));
+        }
         m.insert("run".to_owned(), s(self.run.as_str()));
         m.insert("characteristic".to_owned(), s(self.characteristic.as_str()));
         m.insert("measurand".to_owned(), s(self.measurand.as_str()));
@@ -469,6 +492,7 @@ impl ResultRecord {
 #[derive(Debug, Clone)]
 pub struct ResultRecordBuilder<I = Uninterpreted> {
     run: RunId,
+    stage: Option<StageId>,
     characteristic: CharId,
     measurand: Option<Measurand>,
     evaluation_basis: Option<EvaluationBasis>,
@@ -508,6 +532,7 @@ impl ResultRecordBuilder<Uninterpreted> {
     pub fn new(run: RunId, characteristic: CharId) -> ResultRecordBuilder {
         ResultRecordBuilder {
             run,
+            stage: None,
             characteristic,
             measurand: None,
             evaluation_basis: None,
@@ -557,6 +582,7 @@ impl ResultRecordBuilder<Uninterpreted> {
         let interp = Interpreted::compute(rows, profile, register, purpose);
         ResultRecordBuilder {
             run: self.run,
+            stage: self.stage,
             characteristic: self.characteristic,
             measurand: self.measurand,
             evaluation_basis: self.evaluation_basis,
@@ -584,6 +610,7 @@ impl ResultRecordBuilder<Uninterpreted> {
     pub(crate) fn with_interpreted(self, interp: Interpreted) -> ResultRecordBuilder<Interpreted> {
         ResultRecordBuilder {
             run: self.run,
+            stage: self.stage,
             characteristic: self.characteristic,
             measurand: self.measurand,
             evaluation_basis: self.evaluation_basis,
@@ -609,6 +636,12 @@ impl<I> ResultRecordBuilder<I> {
         if self.error.is_none() {
             self.error = Some(e);
         }
+    }
+
+    /// The stage of the run that was measured. Without it the record is the result of the whole run.
+    pub fn stage(mut self, stage: StageId) -> Self {
+        put(&mut self.stage, stage, RecordError::FieldChanged { field: "stage" }, &mut self.error);
+        self
     }
 
     /// The measurand.
@@ -788,6 +821,7 @@ impl ResultRecordBuilder<Interpreted> {
         let block = self.interp.finish(primary, spec.defaults_profile())?;
         let mut record = ResultRecord {
             run: self.run,
+            stage: self.stage,
             characteristic: self.characteristic,
             measurand,
             evaluation_basis,

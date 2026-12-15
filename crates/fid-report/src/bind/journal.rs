@@ -55,8 +55,12 @@ pub const RESULT_RECORD_SCHEMA_V2: &str = "fid.gdt-result/2";
 /// [`CHAIN_FIELDS`], because no operator chain gave the value. Refused (`record reading`) if one
 /// of them is not null or the basis is another one.
 pub const RESULT_RECORD_SCHEMA_V3: &str = "fid.gdt-result/3";
+/// Wire schema of the result of one stage of a run (`GDT.CHAR.RECORD` REQ-010): the form of `/2`
+/// or `/3`, and `stage`. Refused (`record stage`) without one, or if its basis and
+/// [`CHAIN_FIELDS`] fit neither form.
+pub const RESULT_RECORD_SCHEMA_V4: &str = "fid.gdt-result/4";
 const CHAIN_FIELDS: [&str; 3] = ["dmt_digest", "dmt_row", "operator_chain_digest"];
-/// The interpretation fields a `/2` or `/3` record must carry.
+/// The interpretation fields a record from `/2` on must carry.
 const INTERPRETATION_FIELDS: [&str; 3] = ["interpretation", "interpretation_register", "interpretation_rules"];
 /// The value field of a `fid.gdt-result/1` record.
 pub const RECORD_VALUE_FIELD: &str = "/value";
@@ -581,10 +585,11 @@ fn read_record(bytes: &[u8]) -> Result<(Vec<ValueField>, Evidence), LookupFault>
         return Err(LookupFault::Invalid("record not canonical"));
     }
     let CValue::Obj(o) = &v else { return Err(bad) };
-    let reading = matches!(o.get("schema"), Some(CValue::Str(s)) if s == RESULT_RECORD_SCHEMA_V3);
+    let is = |schema: &str| matches!(o.get("schema"), Some(CValue::Str(s)) if s == schema);
+    let (reading, staged) = (is(RESULT_RECORD_SCHEMA_V3), is(RESULT_RECORD_SCHEMA_V4));
     match o.get("schema") {
         Some(CValue::Str(s)) if s == RESULT_RECORD_SCHEMA => {}
-        Some(CValue::Str(s)) if reading || s == RESULT_RECORD_SCHEMA_V2 => {
+        Some(CValue::Str(s)) if reading || staged || s == RESULT_RECORD_SCHEMA_V2 => {
             if INTERPRETATION_FIELDS.iter().any(|k| !o.contains_key(*k)) {
                 return Err(LookupFault::Invalid("record interpretation"));
             }
@@ -608,6 +613,9 @@ fn read_record(bytes: &[u8]) -> Result<(Vec<ValueField>, Evidence), LookupFault>
     let no_chain = || CHAIN_FIELDS.iter().all(|k| o.get(*k) == Some(&CValue::Null));
     if reading && !(basis == EvaluationBasis::DirectReading && no_chain()) {
         return Err(LookupFault::Invalid("record reading"));
+    }
+    if staged && !fid_gdt::chars::record::reading_is_whole(o) {
+        return Err(LookupFault::Invalid("record stage"));
     }
     let Some(CValue::Obj(unc)) = o.get("uncertainty") else { return Err(bad) };
     let statement = opt_str(unc, "statement")?.map(|s| Digest::parse(&s)).transpose().map_err(|_| bad)?;
