@@ -1,8 +1,8 @@
 //! The registry build step over the crates on main (spec node CORE.REG.MAN, Design "Build
 //! step" and "Quantity catalogue"). Expected errors and the merged catalogue are hand-labelled
 //! from the `fid-jobs` schemas and fragment (`crates/fid-jobs/src/commands.rs`: `timeout` is
-//! `x-quantity: "time"`, `progress` is `x-quantity: "dimensionless"`) and from the GEO.FRAME
-//! catalogue fixture, not taken from a run.
+//! `x-quantity: "time"`, `progress` is `x-quantity: "dimensionless"`), the dimensionless
+//! coefficient in `fid-stats-cmd` and the GEO.FRAME catalogue fixture.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, CValue};
@@ -89,13 +89,14 @@ fn workspace_builds_against_the_merged_catalogue() {
 
 /// Fail-closed: without the domain fragments the kinds stay unknown, as typed VAL errors.
 #[test]
-fn geo_frame_alone_still_refuses_the_job_kinds() {
+fn geo_frame_alone_still_refuses_the_domain_kinds() {
     let mut expected = vec![
         unknown("job.cancel_job", "/result_schema/properties/progress/x-quantity"),
         unknown("job.list_jobs", "/result_schema/properties/jobs/items/properties/progress/x-quantity"),
         unknown("job.show_status", "/result_schema/properties/progress/x-quantity"),
         unknown("job.wait_job", "/params_schema/properties/timeout/x-quantity"),
         unknown("job.wait_job", "/result_schema/properties/progress/x-quantity"),
+        unknown("stats.compute_limits", "/result_schema/$defs/coefficient/x-quantity"),
     ];
     expected.sort();
     let mut got = errors(build_workspace(&geo()).unwrap_err());
@@ -220,20 +221,16 @@ fn the_workspace_catalogue_digest_is_pinned() {
     );
 }
 
-fn without_jobs() -> Vec<Source> {
-    SOURCES.iter().copied().filter(|s| s.krate != "fid-jobs").collect()
-}
-
 #[test]
-fn every_other_crate_exports_deterministically_and_checks() {
-    let sources = without_jobs();
-    let a = build(&sources, &geo()).unwrap();
-    let mut reversed = sources.clone();
+fn all_crates_export_deterministically_and_check() {
+    let catalogue = workspace_catalogue().unwrap();
+    let a = build(&SOURCES, &catalogue).unwrap();
+    let mut reversed = SOURCES;
     reversed.reverse();
-    let b = build(&reversed, &geo()).unwrap();
+    let b = build(&reversed, &catalogue).unwrap();
     assert_eq!(a, b);
-    assert_eq!(check_manifest(&a.bytes, &geo()).unwrap(), a.digest);
-    let n: usize = sources.iter().map(|s| (s.defs)().unwrap().len()).sum();
+    assert_eq!(check_manifest(&a.bytes, &catalogue).unwrap(), a.digest);
+    let n: usize = SOURCES.iter().map(|s| (s.defs)().unwrap().len()).sum();
     assert_eq!(a.definitions.len(), n);
     let CValue::Obj(top) = parse(&a.bytes).unwrap() else { panic!() };
     let Some(CValue::Arr(commands)) = top.get("commands") else { panic!() };
@@ -248,14 +245,15 @@ fn every_other_crate_exports_deterministically_and_checks() {
         })
         .collect();
     assert!(ids.iter().any(|i| i == SHOW_MANIFEST));
-    assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(geo().digest().to_string())));
+    assert!(ids.iter().any(|i| i == fid_stats_cmd::COMPUTE_LIMITS));
+    assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(catalogue.digest().to_string())));
 }
 
 #[test]
 fn a_command_declared_twice_across_crates_is_refused() {
-    let mut sources = without_jobs();
+    let mut sources = SOURCES.to_vec();
     sources.push(Source { krate: "fid-align-copy", defs: fid_align::command_defs });
-    let got = errors(build(&sources, &geo()).unwrap_err());
+    let got = errors(build(&sources, &workspace_catalogue().unwrap()).unwrap_err());
     assert!(!got.is_empty());
     assert!(got.iter().all(|(c, r, _)| *r == RuleCode::DuplicateCommand && c.starts_with("align.")), "{got:?}");
 }
