@@ -48,6 +48,7 @@ The client library every local consumer of the channel uses (MCP bridge mode, th
 - **REQ-AUTO.CTRL.CLIENT-003** When the connection drops, the client shall report `no_reply` with the job ID for every accepted request without a final envelope, and, for every in-flight request without an acceptance event, `not_run` only when it is certain the server never received it (no byte of it was written) or the server explicitly refused it, and `no_reply` without a job ID otherwise (REQ-AUTO.SURF-007, REQ-AUTO.SURF.JOBS-003).
 - **REQ-AUTO.CTRL.CLIENT-004** `fid ctrl status` shall report whether an app was found, whether authentication succeeded and the negotiated protocol version, and shall exit 6 when no app is reachable.
 - **REQ-AUTO.CTRL.CLIENT-005** `fid ctrl ping` shall report the round-trip time of an authenticated ping and execute no registry command.
+- **REQ-AUTO.CTRL.CLIENT-006** The client shall send a submit that is a dry run as op `command.dry_run`, and every other submit as `command.execute`.
 
 ## Acceptance criteria
 
@@ -56,6 +57,7 @@ The client library every local consumer of the channel uses (MCP bridge mode, th
 - **AC-3** (error path) Given a fake server that answers with a wrong server proof, then the client reports `server_auth_failed` and the fake server receives no operation after `auth`.
 - **AC-4** Given three in-flight requests, one accepted, when the fake server drops the connection, then the client reports `no_reply` (with job ID) for the accepted one and `no_reply` without a job ID for the other two; a request submitted after the drop is `not_run`, and a request the fake server refuses (error event) before acceptance is `not_run`.
 - **AC-5** Given a discovery file pointing at a non-loopback address, then the client refuses to connect with `ctrl_non_loopback`.
+- **AC-6** Given a server that does not know `command.dry_run`, when a dry run is sent, then the client reports `not_run` and the server has received no `command.execute` for it.
 
 ## Design
 

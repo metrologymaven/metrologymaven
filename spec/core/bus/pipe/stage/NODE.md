@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-bus, fid-jobs, fid-journal]
 built_pr: 740
-updated: 2026-11-21
+updated: 2026-12-15
 ---
 
 # CORE.BUS.PIPE.STAGE: Stage orchestration, all-or-nothing commit, jobs, reads and overhead
@@ -43,6 +43,7 @@ updated: 2026-11-21
 - **REQ-CORE.BUS.PIPE.STAGE-006** When an R0 or R1 command returns, the bus shall hand the call record to the Activity Log writer and shall write nothing to the Record Journal.
 - **REQ-CORE.BUS.PIPE.STAGE-007** When a W-class invocation lists R1 result digests in `consumed_r1`, the bus shall copy them into the entry's input digests.
 - **REQ-CORE.BUS.PIPE.STAGE-008** When `dry_run` is set, the bus shall run every stage up to and including the effects check, return the events it would commit, and commit nothing.
+- **REQ-CORE.BUS.PIPE.STAGE-012** When `dry_run` is set, a handler of class W1, W2, W3 or X1 shall have no effect but the events and the result it returns.
 - **REQ-CORE.BUS.PIPE.STAGE-009** When `run_handlers_as_system` is called by a `system` principal, the bus shall run validate, precondition, handler and effects check for each listed command against the given state view and return the events without committing; any other principal shall get a `policy` error.
 - **REQ-CORE.BUS.PIPE.STAGE-010** The bus shall add no more than 1 ms median overhead per R0 command, measured over 10,000 calls of a no-op R0 command on reference hardware [unverified until measured].
 - **REQ-CORE.BUS.PIPE.STAGE-011** When a handler whose command declares an `fs_effect` other than `none` succeeds, the bus shall have it prepare its file under a temporary name, commit the journal entry, and only then place the file, discarding the prepared file if the commit fails; when `dry_run` is set, the bus shall pass it to the handler as the handler's own dry run, so no file (temporary or final) is written, and still return the would-be events.

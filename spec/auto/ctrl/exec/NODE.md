@@ -49,6 +49,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **REQ-AUTO.CTRL.EXEC-005** `jobs.list` shall list jobs of the session's principal, and `job.cancel` shall cancel only those, replying `policy_refused` for any other job.
 - **REQ-AUTO.CTRL.EXEC-006** If the client declares a principal kind, role or approval in a request, then the server shall ignore it.
 - **REQ-AUTO.CTRL.EXEC-007** `command.dry_run` shall do as `command.execute` does, with the bus in dry-run mode.
+- **REQ-AUTO.CTRL.EXEC-008** If the key of a `command.execute` or `job.cancel` belongs to an earlier `command.dry_run` of the session, then the server shall treat it as a wait for, or a cancel of, that dry run and shall never run the command.
 
 ## Acceptance criteria
 
@@ -59,6 +60,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **AC-5** Given a long command, then the client receives an acceptance event with job ID before the final envelope.
 - **AC-6** Given another principal's job ID, when `job.cancel` runs, then `policy_refused`.
 - **AC-7** Given `command.dry_run` of the W2 fixture command, then the reply is `dry_run` and the journal is unchanged.
+- **AC-8** (error path) Given a `command.dry_run` with key K, when `command.execute` follows with key K and `{job, timeout}` or with the command's own parameters, then the journal is unchanged.
 
 ## Design
 

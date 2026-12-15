@@ -110,6 +110,11 @@ fn ac1_a_dry_run_is_sent_as_one() {
     let (_, envelope, sent) = fid("cli-dispatch.json", script, &set, false);
     assert_eq!((envelope.outcome, sent.len(), sent[0].dry_run), (Outcome::Committed, 1, false));
 
+    // As the value of another flag it still counts, so nobody who typed it gets a real run.
+    let all = ["set-offset", "--offset", "1mm", "--label", "--dry-run"];
+    let (_, _, sent) = fid("cli-dispatch.json", script, &all, false);
+    assert_eq!((sent.len(), sent[0].dry_run), (1, true));
+
     // What the bus says it did is shown, also when it should not have done it.
     let (_, envelope, sent) = fid("cli-dispatch.json", script, &[&set[..], &["--dry-run"]].concat(), true);
     assert!(sent[0].dry_run);

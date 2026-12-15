@@ -247,7 +247,7 @@ fn empty() -> CValue {
     CValue::Obj(BTreeMap::new())
 }
 
-/// A dry run has its own op. A server that does not know it refuses, so nothing can run for real.
+/// AC-6: a dry run has its own op. A server that does not know it refuses, so nothing can run for real.
 #[test]
 fn a_dry_run_is_another_op_that_an_older_server_refuses() {
     let fake = Fake::new("dry-run");
