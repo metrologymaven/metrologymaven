@@ -1,0 +1,15 @@
+grandfathered = ["D-004"]
+
+[[app]]
+id = "report"
+job = "Prepare inspection reports."
+owner = "vacant"
+phase = "P1a"
+decision = "D-004"
+
+[[app]]
+id = "inspect"
+job = "Inspect parts against a model."
+owner = "vacant"
+phase = "P1b"
+decision = "D-004"
