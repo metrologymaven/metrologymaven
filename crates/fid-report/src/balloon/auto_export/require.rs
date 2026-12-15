@@ -4,7 +4,7 @@
 //! words, so that nothing the characteristic asks for is left out without notice.
 
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_gdt::chars::model::{Characteristic, Wire};
+use fid_gdt::chars::model::{Characteristic, CharacteristicInput, Wire};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Members = BTreeMap<String, CValue>;
@@ -220,7 +220,17 @@ fn list(v: &CValue, at: &str, out: &mut Vec<String>) {
 
 impl Requirement {
     pub fn of(characteristic: &Characteristic) -> Requirement {
-        let CValue::Obj(mut rest) = characteristic.to_value() else { return Requirement::default() };
+        Requirement::read(characteristic.to_value())
+    }
+
+    /// Of a characteristic that does not exist yet, such as that of a proposal: what
+    /// [`Requirement::of`] gives once it is created.
+    pub fn of_input(characteristic: &CharacteristicInput) -> Requirement {
+        Requirement::read(characteristic.to_value())
+    }
+
+    fn read(characteristic: CValue) -> Requirement {
+        let CValue::Obj(mut rest) = characteristic else { return Requirement::default() };
         // Who it is and where it came from, not what is asked for.
         for key in ["id", "item", "measurement", "ext_attrs"] {
             rest.remove(key);
