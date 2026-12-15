@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [design/patterns]
+built_pr: 846
 satisfies: [REQ-UX.PATTERN-001, REQ-UX.PATTERN-008, REQ-UX.PATTERN-009]
 covers: []
 depends_on: [UX.PATTERN.SCHEMA, UX.COMP.CONT, UX.TOKENS.TYPE]
