@@ -19,7 +19,7 @@ mcp: []
 journal: []
 built_in: [fid-pkg]
 built_pr: 521
-updated: 2026-11-22
+updated: 2026-12-14
 ---
 
 # TRUST.PKG.CONTENT.EVID: Evidence tiers and point-set gathering
@@ -48,7 +48,7 @@ Applies the evidence tier of an export (`results`, `features` or `points`) and, 
 - **REQ-TRUST.PKG.CONTENT.EVID-003** Gathering shall emit each distinct point set exactly once, named `points/<sha256>.<ext>` where `<sha256>` is the lowercase hex digest, however many records reference it.
 - **REQ-TRUST.PKG.CONTENT.EVID-004** If a blob read from the CAS does not hash to the requested digest, then gathering shall fail with `pkg.points_corrupt` naming the digest.
 - **REQ-TRUST.PKG.CONTENT.EVID-005** Gathering shall pass point-set blobs as streamed blob references, never copying more than one 64 MiB buffer into memory at a time [unverified: buffer size to be tuned].
-- **REQ-TRUST.PKG.CONTENT.EVID-006** At every tier, gathering shall return one member `interp/registers/<sha256>.json` for each distinct `interpretation_register` digest in the included records (the literal `none` excepted) and one member `interp/rosters/<sha256>.json` for the roster digest each register names, each once, and shall fail with `pkg.register_missing` naming the digest if the CAS lacks it or the blob does not hash to it (D-045).
+- **REQ-TRUST.PKG.CONTENT.EVID-006** At every tier, gathering shall return one member `interp/registers/<sha256>.json` for each distinct `interpretation_register` digest in the included records (the literal `none` excepted) and one member `interp/rosters/<sha256>.json` for each roster digest in `built_from` (`roster_digest` and `trusted_rosters`) of each such register, each once, and shall fail with `pkg.register_missing` naming the digest if the CAS lacks it or the blob does not hash to it (D-045).
 
 ## Acceptance criteria
 
@@ -79,6 +79,8 @@ Seeded synthetic point sets in an in-memory CAS stub (`fixtures/pkg/content/poin
 ## Open questions
 
 - **D-045 (accepted 2026-11-19):** REQ-006 and the last AC carry the status registers and rosters that results pin, so signed packages replay (`GDT.CHAR.INTERP` REQ-007).
+- **Which rosters (decided with #842):** REQ-006 said "the roster digest each register names". A `gdt-rule-status/v1` register names its own roster and the trusted ones its earlier reviews were checked against, and `GDT.RES.STATUS` REQ-007 refuses it unless all of them are given. So all of them are gathered. The wording is changed together with the code under the maintainer's waiver of AGENTS rule 1.
+- **Form of a roster in the package (open):** `fid-gdt` takes a roster's digest over its normalised form (`GDT.RES.ROWFLOW.ROSTER`), not over the file. So the CAS must hold the normalised form, and the package carries that. Two things are missing for a real register: nothing writes the normalised form to the CAS, and `Roster::load` reads only the file form. Until both exist, gathering a register that `fid-gdt` wrote ends with `pkg.register_missing`.
 - Very large point sets may need chunked members (minor format version, owned by `TRUST.PKG.MANIFEST`).
 
 ## Children
