@@ -308,8 +308,8 @@ fn an_entered_reading_is_linked() {
         journal_entry: digest(1),
         input_digests: vec![digest(2)],
         output_digest: None,
-        canonical_digest: digest(3),
-        digest_without_journal_entry: digest(4),
+        canonical_digest: digest(4),
+        digest_without_journal_entry: digest(3),
     };
     let refused = Some(MislinkReason::NotResultProducingCommand);
     for (command, basis, reason) in [
@@ -321,6 +321,14 @@ fn an_entered_reading_is_linked() {
     ] {
         let got = link_records(&[record(basis)], &VerifiedSegment::new(vec![entry(command)], None));
         assert_eq!(got[0].reason, reason, "{command} {basis}");
+    }
+    // A record that the entry does not name is not linked, whatever else agrees.
+    let segment = VerifiedSegment::new(vec![entry("report.enter_reading")], None);
+    let changed = ParsedRecord { digest_without_journal_entry: digest(8), ..record("DIRECT_READING") };
+    let no_inputs = ParsedRecord { input_digests: vec![], ..changed.clone() };
+    let says_so = ParsedRecord { output_digest: Some(digest(3)), ..changed.clone() };
+    for forged in [changed, no_inputs, says_so] {
+        assert_eq!(link_records(&[forged], &segment)[0].reason, Some(MislinkReason::OutputDigestMissing));
     }
 }
 

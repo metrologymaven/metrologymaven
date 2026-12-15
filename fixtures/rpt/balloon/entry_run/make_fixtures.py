@@ -160,6 +160,10 @@ def main():
     enter("micrometres", "profile", "+120. um", "G-01")
     enter("negative_zero", "profile", "-0.00 mm", "G-01", run="r2")
     enter("negative", "profile", "-.03 mm", "G-04", run="r3")
+    enter("negative_point", "profile", "-5. um", "G-01", run="r4")
+    enter("metres", "profile", "0.0000125 m", "G-04", run="r5")
+    enter("centimetres", "profile", "-0.00125 cm", "G-04", run="r6")
+    enter("thou", "profile", "0.5 thou", "G-04", run="r7")
     enter("angle", "angle", "45.25 deg", "Bevel protractor 5'")
     enter("minutes", "angle", "2715 arcmin", "Bevel protractor 5'", run="r2")
 
@@ -175,6 +179,7 @@ def main():
         enter(name, "diameter", value, "G-02", run="r9", error="report.reading_invalid")
     enter("longest", "diameter", "12.009" + "0" * 55 + " mm", "G-02", run="r6")
     enter("retired", "diameter", "12.009 mm", "G-03", run="r9", error="report.gauge_retired")
+    enter("retired_other_unit", "angle", "45.25 deg", "G-03", run="r9", error="report.gauge_retired")
     enter("unknown_gauge", "diameter", "12.009 mm", "G-99", run="r9", error="report.gauge_unknown")
     enter("not_yet_a_gauge", "diameter", "12.009 mm", "G-01", run="r9", at="2025-12-31T23:59:59Z",
           error="report.gauge_unknown")

@@ -299,7 +299,7 @@ fn every_step_gives_what_the_reference_says() {
         .iter()
         .map(|d| (Compiled::compile(&d.params_schema).unwrap(), Compiled::compile(&d.result_schema).unwrap()))
         .collect();
-    assert_eq!(p.steps.len(), 54);
+    assert_eq!(p.steps.len(), 59);
     for step in p.steps.clone() {
         let name = st(&step["name"]).to_string();
         let before = p.state();

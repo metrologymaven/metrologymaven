@@ -10,7 +10,7 @@ use crate::balloon::sheet::digest_bytes;
 use crate::doc::model::obj;
 use crate::doc::text::{Text, Untrusted};
 use crate::fmt::GaugeId;
-use fid_bus::unit::{normalise, AuthoredLiteral, Normalised};
+use fid_bus::unit::{normalise, AuthoredLiteral};
 use fid_canon::CValue;
 use fid_gdt::chars::cmds::GdtState;
 use fid_gdt::chars::dprof::{Branch, CharId};
@@ -217,12 +217,6 @@ fn flags(checked: &gauge::GaugeCheckResult, literal: &AuthoredLiteral, day: Date
     found
 }
 
-/// The SI value of a literal. A zero has no sign: `-0.00 mm` is zero.
-fn si(n: &Normalised, unit: &str) -> Result<Quantity, EntryError> {
-    let value = if n.literal().value().is_zero() { Default::default() } else { n.si() };
-    Quantity::new(value, unit).map_err(|_| invalid("not a value of a result"))
-}
-
 /// Plans `report.enter_reading@1` (`REQ-001` to `REQ-007`) and changes nothing.
 ///
 /// Checks, in this order: a person; the note; the characteristic, as a person sees it; the value and
@@ -249,15 +243,17 @@ pub fn enter_reading(
     let literal = split(&req.value)?;
     let typed = Untrusted::text(&req.value).map_err(|_| invalid("not a text"))?;
     let normalised = normalise(&literal, kind, env.units).map_err(|_| invalid("not a unit of the characteristic"))?;
-    let value = si(&normalised, si_unit)?;
+    let value = Quantity::from_normalised(&normalised, si_unit).map_err(|_| invalid("not a value of a result"))?;
 
     let gauge = req.gauge.ok_or(EntryError::WithoutGauge)?;
     let day = Date::parse(stamp.at.date()).ok_or(EntryError::BadParams("at"))?;
     let unit = Some(literal.unit().as_str());
-    let checked = gauge::check(env.gauges, env.units, &gauge, day, unit).map_err(EntryError::Gauge)?;
-    if checked.status == GaugeStatus::Retired {
+    let check = |unit| gauge::check(env.gauges, env.units, &gauge, day, unit).map_err(EntryError::Gauge);
+    // Without the unit first: a retired gauge is refused as that, whatever unit it reads in.
+    if check(None)?.status == GaugeStatus::Retired {
         return Err(EntryError::GaugeRetired(gauge));
     }
+    let checked = check(unit)?;
     if readings.get(stamp.id).is_some() {
         return Err(EntryError::Event("the reading ID is taken"));
     }
