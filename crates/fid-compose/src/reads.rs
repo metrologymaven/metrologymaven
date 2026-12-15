@@ -4,9 +4,9 @@
 //! the function of the crate that owns the command.
 
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, ValidationReason};
+use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
@@ -21,7 +21,26 @@ use fid_unc::contrib::{stylus::STYLUS_QUAL_JSON, ContribError, ContributorLibrar
 /// The files of `crates/fid-unc/contributors/`, the shipped library.
 const CONTRIBUTORS: &[&[u8]] = &[STYLUS_QUAL_JSON];
 
-type ReadFn = fn(&CValue, &Principal) -> Result<CValue, BusError>;
+/// The manifest in force of one [`crate::Composition`], the one its buses run by, and its index,
+/// which the first read that asks for it builds.
+#[derive(Debug)]
+pub struct Commands {
+    manifest: ManifestInForce,
+    index: OnceLock<Result<Registry, String>>,
+}
+
+impl Commands {
+    pub fn new(manifest: ManifestInForce) -> Commands {
+        Commands { manifest, index: OnceLock::new() }
+    }
+
+    fn index(&self) -> Result<&Registry, BusError> {
+        let built = self.index.get_or_init(|| Registry::new(&self.manifest).map_err(|e| e.to_string()));
+        built.as_ref().map_err(|e| failed(e))
+    }
+}
+
+type ReadFn = Box<dyn Fn(&CValue, &Principal) -> Result<CValue, BusError> + Send + Sync>;
 
 /// One read. It returns no event.
 struct Read(ReadFn);
@@ -60,14 +79,14 @@ fn unknown(what: &str) -> BusError {
 fn register(
     set: &mut HandlerSet,
     defs: Vec<fid_registry::CommandDef>,
-    reads: &[(&str, ReadFn)],
+    reads: Vec<(&str, ReadFn)>,
 ) -> Result<(), BusError> {
     for (id, read) in reads {
-        let def = defs.iter().find(|d| format!("{}@{}", d.id, d.major) == *id);
+        let def = defs.iter().find(|d| format!("{}@{}", d.id, d.major) == id);
         let def = def.ok_or_else(|| {
             BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("no definition of {id}")))
         })?;
-        set.register(def.clone(), Box::new(Read(*read)))?;
+        set.register(def.clone(), Box::new(Read(read)))?;
     }
     Ok(())
 }
@@ -75,7 +94,8 @@ fn register(
 // ------------------------------------------------------------------ registry
 
 /// What the caller may know: an agent, or whoever acts for one, sees no command that is `never` on
-/// MCP (D-035).
+/// MCP (D-035). For whoever acts for an agent this is stricter than the bus, which would run the
+/// command: nobody passes on to an agent what it may not know.
 fn audience(principal: &Principal) -> Audience {
     let agent = |kind: PrincipalKind| kind == PrincipalKind::Agent;
     if agent(principal.kind()) || principal.on_behalf_of().is_some_and(|p| agent(p.kind)) {
@@ -83,18 +103,6 @@ fn audience(principal: &Principal) -> Audience {
     } else {
         Audience::Person
     }
-}
-
-/// The manifest in force and its index, built by the first call that asks for them.
-fn in_force() -> Result<&'static (ManifestInForce, Registry), BusError> {
-    static IN_FORCE: OnceLock<Result<(ManifestInForce, Registry), String>> = OnceLock::new();
-    let built = IN_FORCE.get_or_init(|| {
-        let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| e.to_string())?;
-        let manifest = fid_registry_build::manifest_in_force(catalogue).map_err(|e| e.to_string())?;
-        let registry = Registry::new(&manifest).map_err(|e| e.to_string())?;
-        Ok((manifest, registry))
-    });
-    built.as_ref().map_err(|e| failed(e))
 }
 
 fn query_error(e: &QueryError) -> BusError {
@@ -108,35 +116,50 @@ fn query_error(e: &QueryError) -> BusError {
 
 fn manifest_error(e: &ManifestError) -> BusError {
     match e {
-        ManifestError::BadParams(_) | ManifestError::Invalid(_) | ManifestError::TooLarge(_) => bad_params(e),
-        ManifestError::TooManyCommands(_) | ManifestError::DeclarationsInvalid(_) => bad_params(e),
-        ManifestError::UnknownCommand | ManifestError::Catalogue(_) | ManifestError::Canonical(_) => failed(e),
+        ManifestError::BadParams(_) => bad_params(e),
+        // The parameters are right; the manifest handed in for `check` is not one.
+        ManifestError::Invalid(_) => BusError::Validation(ValidationReason::BadArtifact, Detail::new(&e.to_string())),
+        ManifestError::TooLarge(_)
+        | ManifestError::TooManyCommands(_)
+        | ManifestError::DeclarationsInvalid(_)
+        | ManifestError::UnknownCommand
+        | ManifestError::Catalogue(_)
+        | ManifestError::Canonical(_) => failed(e),
     }
 }
 
-fn list(params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
+fn list(commands: &Commands, params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
     let params = ListParams::from_value(params).map_err(|e| query_error(&e))?;
-    Ok(list_commands(&in_force()?.1, audience(principal), &params))
+    Ok(list_commands(commands.index()?, audience(principal), &params))
 }
 
-fn describe(params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
+fn describe(commands: &Commands, params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
     let params = DescribeParams::from_value(params).map_err(|e| query_error(&e))?;
-    describe_command(&in_force()?.1, audience(principal), &params).map_err(|e| query_error(&e))
+    describe_command(commands.index()?, audience(principal), &params).map_err(|e| query_error(&e))
 }
 
-fn show(params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
+fn show(commands: &Commands, params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
     let params = ShowParams::from_value(params).map_err(|e| manifest_error(&e))?;
-    show_manifest(&in_force()?.0, audience(principal), &params).map_err(|e| manifest_error(&e))
+    show_manifest(&commands.manifest, audience(principal), &params).map_err(|e| manifest_error(&e))
 }
 
 /// `fid-registry`: every read but `registry.diff_manifests@1`, which reads two files.
-pub(crate) fn registry(set: &mut HandlerSet) -> Result<(), BusError> {
+pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>) -> Result<(), BusError> {
+    type Ask = fn(&Commands, &CValue, &Principal) -> Result<CValue, BusError>;
+    let read = |ask: Ask| -> ReadFn {
+        let commands = Arc::clone(commands);
+        Box::new(move |params, principal| ask(&commands, params, principal))
+    };
     let mut defs = fid_registry::query::command_defs().map_err(|e| failed(&e))?;
     defs.push(fid_registry::manifest::command_def().map_err(|e| failed(&e))?);
     register(
         set,
         defs,
-        &[(LIST_COMMANDS, list), (DESCRIBE_COMMAND, describe), (fid_registry::manifest::SHOW_MANIFEST, show)],
+        vec![
+            (LIST_COMMANDS, read(list)),
+            (DESCRIBE_COMMAND, read(describe)),
+            (fid_registry::manifest::SHOW_MANIFEST, read(show)),
+        ],
     )
 }
 
@@ -153,13 +176,16 @@ fn library() -> Result<&'static ContributorLibrary, BusError> {
 
 fn contrib_error(e: &ContribError) -> BusError {
     match e {
-        ContribError::ContributorNotFound { .. } => unknown(&e.to_string()),
+        // Without the name that was asked for: no message repeats what came in.
+        ContribError::ContributorNotFound { .. } => unknown("no such contributor"),
         ContribError::BadParams { .. } => bad_params(e),
+        ContribError::PolicyRefused { .. } => {
+            BusError::Policy(PolicyReason::ClassForbidden, Detail::new(&e.to_string()))
+        }
         ContribError::OutOfRange { .. }
         | ContribError::SourceKindNotAccepted { .. }
         | ContribError::ContributorInvalid { .. }
         | ContribError::SchemaInvalid { .. }
-        | ContribError::PolicyRefused { .. }
         | ContribError::Internal { .. } => failed(e),
     }
 }
@@ -189,7 +215,7 @@ fn contributor(params: &CValue, principal: &Principal) -> Result<CValue, BusErro
 /// `fid-unc`: the two reads of the shipped contributors. The model commands need a project's store.
 pub(crate) fn unc(set: &mut HandlerSet) -> Result<(), BusError> {
     let defs = fid_unc::contrib::declarations().into_iter().map(|d| d.def).collect();
-    register(set, defs, &[(LIST_CONTRIBUTOR, contributors), (SHOW_CONTRIBUTOR, contributor)])
+    register(set, defs, vec![(LIST_CONTRIBUTOR, Box::new(contributors)), (SHOW_CONTRIBUTOR, Box::new(contributor))])
 }
 
 // ------------------------------------------------------------------ migration sources
@@ -205,5 +231,50 @@ fn sources(params: &CValue, _: &Principal) -> Result<CValue, BusError> {
 /// `fid-mig`: the embedded register. `migrate.generate_coverage@1` reads and writes files.
 pub(crate) fn mig(set: &mut HandlerSet) -> Result<(), BusError> {
     let defs = fid_mig::src::reg::command_defs().map_err(|e| failed(&e))?;
-    register(set, defs, &[(fid_mig::src::reg::LIST_SOURCES, sources)])
+    register(set, defs, vec![(fid_mig::src::reg::LIST_SOURCES, Box::new(sources))])
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, PrincipalRef, SessionId};
+    use fid_bus::principal::{SessionKey, SessionTable};
+
+    /// A server session that acts for someone.
+    struct Server(SessionKey, PrincipalKind);
+
+    impl Channel for Server {
+        fn kind(&self) -> ChannelKind {
+            ChannelKind::ServerSession
+        }
+
+        fn authenticated_identity(&self) -> Option<Identity> {
+            let mut identity = Identity::new(PrincipalId::new("server").unwrap());
+            identity.acting_for = Some(PrincipalRef { kind: self.1, id: PrincipalId::new("client").unwrap() });
+            Some(identity)
+        }
+
+        fn session(&self) -> &SessionKey {
+            &self.0
+        }
+    }
+
+    /// D-035: whoever acts for an agent is told what the agent may know. No port of this program
+    /// makes such a principal yet.
+    #[test]
+    fn acting_for_an_agent_is_the_audience_of_an_agent() {
+        let mut table = SessionTable::new();
+        for (kind, want) in [
+            (PrincipalKind::Agent, Audience::Agent),
+            (PrincipalKind::Human, Audience::Person),
+            (PrincipalKind::Script, Audience::Person),
+        ] {
+            let key = table.open_session(SessionId::new("s").unwrap()).unwrap();
+            let principal = table.derive_principal(&Server(key, kind)).unwrap();
+            assert_ne!(principal.kind(), PrincipalKind::Agent);
+            assert_eq!(audience(&principal), want, "{kind:?}");
+        }
+    }
 }
