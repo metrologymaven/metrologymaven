@@ -1,0 +1,12 @@
+fid-verify 0.0.0-test, report 1.0.0
+FAIL (exit code 7)
+package     format 1.0.0, tier points, 3 files, intact
+signatures  0 of 1 valid and trusted
+  INVALID: key "a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}", signatures/a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}a\nPASS (exit code 0)\u{1b}[2J\u{202e}...
+chain       VALID, 12 entries verified, 2 of 3 results linked, 0 checkpoints
+  UNLINKED: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9}
+replay      DIVERGENT, 3 results, REP-1 1.0.0
+  NOT_REPLAYABLE: a\nPASS (exit code 0)\u{1b}[2J\u{202e}\"\\\u{e9} (NOT_REPLAYABLE:KERNEL_UNAVAILABLE)
+  DIVERGENT: rec-2 (OUTSIDE_TOLERANCE)
+limitations
+  - signing time is signer-asserted
