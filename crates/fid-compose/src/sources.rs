@@ -14,10 +14,8 @@
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_canon::CValue;
 use fid_journal_cmd::BranchSource;
 use fid_project::Uuid;
-use fid_project_cmd::query::{self, QueryOp};
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -91,53 +89,11 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
     Ok(())
 }
 
-/// The adapter of one `CORE.PRJ.TREE.QUERY` read: `fid_project_cmd::query::run_query` for the
-/// events (none), and the query's result value, which `QueryHandler` computes but does not
-/// return through `Handler::run_with_result`.
-struct QueryAdapter {
-    op: QueryOp,
-    namespace: Uuid,
-}
-
-impl QueryAdapter {
-    fn result(&self, view: &dyn StateView, params: &ValidParams) -> Result<CValue, BusError> {
-        match self.op {
-            QueryOp::ListElements => query::list_result(view, params.value(), self.namespace),
-            QueryOp::DescribeElement => query::describe_result(view, params.value()),
-        }
-    }
-}
-
-impl Handler for QueryAdapter {
-    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
-        self.run_with_result(view, params, ctx).map(|(events, _)| events)
-    }
-
-    fn run_with_result(
-        &self,
-        view: &dyn StateView,
-        params: &ValidParams,
-        ctx: &HandlerCtx,
-    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
-        if ctx.cancel().is_cancelled() {
-            return Err(HandlerError::Cancelled);
-        }
-        Ok((Vec::new(), Some(self.result(view, params)?)))
-    }
-}
-
-/// `fid-project-cmd`: the two element-tree queries (`CORE.PRJ.TREE.QUERY`, R0, through
-/// [`QueryAdapter`]) and the four container commands (`CORE.PRJ.CONT.HIER`, W2). The stage and
-/// tree-group commands change the element tree, which this composition does not fold yet, so
-/// they stay in [`UNWIRED`].
+/// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
+/// (`CORE.PRJ.STAGE.MODEL`, `.SWITCH`), the groups, moves, names and visibility of the element tree
+/// (`CORE.PRJ.TREE.GROUP`) and its two queries (`CORE.PRJ.TREE.QUERY`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    let defs = query::command_defs().map_err(|e| {
-        BusError::Internal(InternalReason::InvariantViolated, Detail::new(&format!("query definitions: {e}")))
-    })?;
-    for (op, def) in QueryOp::ALL.into_iter().zip(defs) {
-        set.register(def, Box::new(QueryAdapter { op, namespace: parts.namespace }))?;
-    }
-    fid_project_cmd::register_containers(set, parts.namespace, &parts.ids)
+    fid_project_cmd::register(set, parts.namespace, &parts.ids)
 }
 
 /// `fid-journal`: its branch commands, whose handlers are in `fid-journal-cmd`. Its diff counts the
@@ -233,16 +189,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("program.register@1", "no handler in fid-program-rec"),
     ("program.release@1", "no handler in fid-program-rec"),
     ("program.unregister@1", "no handler in fid-program-rec"),
-    ("project.add_stage@1", "no tree source adapter yet"),
-    ("project.create_group@1", "no tree source adapter yet"),
-    ("project.list_stages@1", "no tree source adapter yet"),
-    ("project.move_element@1", "no tree source adapter yet"),
-    ("project.remove_stage@1", "no tree source adapter yet"),
-    ("project.rename_element@1", "no tree source adapter yet"),
-    ("project.reorder_stages@1", "no tree source adapter yet"),
-    ("project.set_active_stage@1", "no tree source adapter yet"),
     ("project.set_recompute_mode@1", "no handler in fid-dep"),
-    ("project.set_visibility@1", "no tree source adapter yet"),
     ("project.show_dependencies@1", "no handler in fid-dep"),
     ("rdl.check_suite@1", "no handler in fid-ors"),
     ("rdl.list_suite@1", "no handler in fid-ors"),

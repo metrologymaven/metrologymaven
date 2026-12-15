@@ -137,12 +137,27 @@ impl fmt::Debug for StageHandler {
 
 impl Handler for StageHandler {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    /// The events and, as the result, [`list_result`] or [`result_of`] the one event.
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
+        if self.op == StageOp::List {
+            return Ok((Vec::new(), Some(list_result(view, params.value(), self.namespace)?)));
+        }
         let mut source =
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
-        Ok(run_stage(self.op, view, params.value(), self.namespace, &mut *source)?)
+        let events = run_stage(self.op, view, params.value(), self.namespace, &mut *source)?;
+        let result = events.first().map(result_of).transpose()?;
+        Ok((events, result))
     }
 }
 
