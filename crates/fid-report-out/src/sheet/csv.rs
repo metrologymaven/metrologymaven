@@ -8,7 +8,7 @@
 //! temporary names, and [`PreparedCsv::place`] moves them to their own.
 
 use crate::meta::{ExportMeta, RendererVersion};
-use crate::sheet::cell::{is_invisible, starts_formula, tables, Cell, SheetError, SheetTable};
+use crate::sheet::cell::{is_invisible, starts_formula, tables, valid_number, Cell, SheetError, SheetTable};
 use crate::sheet::{event, SheetExportError};
 use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
@@ -61,6 +61,9 @@ pub fn files(report: &ResolvedReport, base: &str, si: bool) -> Result<Vec<(Strin
 /// If a row starts with a negative number, all rows get their number in front. A program that splits
 /// at semicolons takes a line as one cell, and one that starts with `-` as a formula, with whatever the
 /// texts after the number hold.
+///
+/// [`tables`] rejects malformed numbers. A caller can also construct a table directly,
+/// so this infallible renderer writes any invalid number as apostrophe-prefixed text.
 pub fn render(table: &SheetTable) -> String {
     let mut out = String::new();
     let negative =
@@ -72,7 +75,8 @@ pub fn render(table: &SheetTable) -> String {
     for (i, cells) in table.rows.iter().enumerate() {
         let mut row: Vec<String> = if numbered { vec![(i + 1).to_string()] } else { Vec::new() };
         row.extend(cells.iter().map(|cell| match cell {
-            Cell::Number { canonical, .. } => canonical.clone(),
+            Cell::Number { canonical, decimals } if valid_number(canonical, *decimals) => canonical.clone(),
+            Cell::Number { canonical, .. } => field(&format!("'{canonical}")),
             Cell::Text(text) => field(text.safe()),
             Cell::Empty => String::new(),
         }));

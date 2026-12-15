@@ -238,6 +238,28 @@ fn fields_are_quoted_where_they_have_to_be() {
     assert_eq!(csv, expected.join("\r\n"));
 }
 
+#[test]
+fn direct_render_cannot_use_a_number_to_bypass_text_quoting() {
+    use fid_report_out::sheet::cell::{Cell, HeaderCell, SafeText, SheetTable};
+    use fid_report_out::sheet::csv::render;
+
+    let number = |s: &str, decimals| Cell::Number { canonical: s.into(), decimals };
+    let table = SheetTable {
+        name: "table_01".into(),
+        block: "test".into(),
+        header: vec![HeaderCell { text: SafeText::new("Value"), unit: None }],
+        rows: vec![
+            vec![number("1.250", 3)],
+            vec![number("1.250", 1)],
+            vec![number("=1+1", 0)],
+            vec![number("1,2;\"\u{200b}＝1\t@2\r\n+3", 0)],
+        ],
+    };
+    let csv = render(&table);
+    assert_eq!(read_by(&csv, ','), ["Value", "1.250", "'1.250", "'=1+1", "'1,2;\"\u{200b}'＝1\t'@2\r\n'+3", ""]);
+    assert!(csv.starts_with("Value\r\n1.250\r\n"));
+}
+
 /// AC-4: an existing file stops the export before anything is in place.
 #[test]
 fn ac4_an_existing_file_leaves_everything_as_it_was() {
@@ -258,7 +280,54 @@ fn ac4_an_existing_file_leaves_everything_as_it_was() {
     }
 }
 
-/// A file that appears after the checks is not replaced, and the error names what is in place.
+/// AC-5: compare the printed digits, including trailing zeroes. The PDF writer's
+/// shaped lines are checked against the PDF's decoded text by check_pdf.py.
+#[test]
+fn ac5_every_number_matches_the_corresponding_pdf_text() {
+    use fid_report_pdf::layout::{lay_out, Item, Setup};
+    use fid_report_pdf::text::FontSet;
+
+    let report = bracket();
+    let exported = files(&report, "bracket", false).unwrap();
+    let mut csv = Vec::new();
+    for (i, (_, bytes)) in exported.iter().take(2).enumerate() {
+        // The first table numbers its three stages. In the second, CSV orders
+        // each characteristic by stage, PDF by measured/deviation/uncertainty.
+        let columns: &[usize] = if i == 0 { &[0] } else { &[2, 6, 12, 18, 7, 13, 19, 8, 14, 20] };
+        for line in std::str::from_utf8(bytes).unwrap().lines().skip(1) {
+            let fields = read_by(line, ',');
+            csv.extend(columns.iter().map(|&c| fields[c].clone()));
+        }
+    }
+    let layout = lay_out(&report.to_value(), &Setup::default(), &FontSet::bundled().unwrap()).unwrap();
+    let golden = include_str!("../../../fixtures/rpt/output/layout/bracket_3stage.layout.json");
+    assert!(layout.to_canonical_bytes().unwrap() == golden.trim_end().as_bytes());
+    let ids: Vec<_> = report
+        .pages
+        .iter()
+        .flat_map(|p| &p.blocks)
+        .filter(|b| b.kind.as_str() == "table")
+        .map(|b| b.id.to_string())
+        .collect();
+    let mut printed = Vec::new();
+    for block in layout.pages.iter().flat_map(|p| &p.boxes) {
+        for item in &block.items {
+            let Item::Line { runs, .. } = item else { continue };
+            let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+            if block.block == ids[0] && text.parse::<u32>().is_ok() {
+                printed.push(text);
+            } else if block.block == ids[1] {
+                if let Some((digits, _)) = text.split_once(" mm") {
+                    printed.push(digits.to_owned());
+                }
+            }
+        }
+    }
+    assert_eq!(printed.len(), 3 + 50 * 10);
+    assert_eq!(csv, printed);
+}
+
+/// AC-6: a file that appears after the checks is not replaced, and the error names what is in place.
 #[test]
 fn a_move_that_fails_names_the_files_in_place() {
     let report = bracket();
