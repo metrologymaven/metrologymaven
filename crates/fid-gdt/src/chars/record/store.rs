@@ -62,12 +62,12 @@ impl ResultStore {
         Ok(digest)
     }
 
-    /// Voids `record` on `principal`'s own branch (REQ-GDT.CHAR.RECORD-009). Only a direct reading can be voided (`not_voidable`), also one
-    /// that was evaluated through a DMT row. The record is kept ([`ResultStore::voided`]), is no
-    /// longer read by [`ResultStore::get`], and another one can be committed in its place.
-    /// `not_found` when the branch has none for its run, characteristic and stage, also when an agent would void what a person committed;
-    /// `not_current` when another record is in place, such as the one entered after the first was
-    /// voided.
+    /// Voids `record` on `principal`'s own branch (REQ-GDT.CHAR.RECORD-009). Only a direct reading
+    /// can be voided (`not_voidable`), also one that was evaluated through a DMT row. The record is
+    /// kept ([`ResultStore::voided`]), is no longer read by [`ResultStore::get`], and another one can
+    /// be committed in its place. `not_found` when the branch has none for its run, characteristic and
+    /// stage, also when an agent would void what a person committed; `not_current` when another record
+    /// is in place, such as the one entered after the first was voided.
     pub fn void(&mut self, principal: Principal, record: &ResultRecord) -> Result<(), RecordError> {
         let key = key(Branch::for_principal(principal), record);
         let current = self.records.get(&key).ok_or(RecordError::NotFound)?;
@@ -85,9 +85,9 @@ impl ResultStore {
         Ok(())
     }
 
-    /// The voided records of (run, characteristic), of every stage, that `principal` sees, for each branch in the
-    /// order in which they were voided. A person sees those of the working branch; an agent or a
-    /// script those of the agent branch, then those of the working branch, as with
+    /// The voided records of (run, characteristic), of every stage, that `principal` sees, for each
+    /// branch in the order in which they were voided. A person sees those of the working branch; an
+    /// agent or a script those of the agent branch, then those of the working branch, as with
     /// [`ResultStore::get`].
     pub fn voided(&self, principal: Principal, run: &RunId, char: &CharId) -> Vec<&ResultRecord> {
         let of = |b: &Branch| self.voided.get(&(*b, run.clone(), char.clone()));
