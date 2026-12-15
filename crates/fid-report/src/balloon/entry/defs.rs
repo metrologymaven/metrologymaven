@@ -1,0 +1,193 @@
+//! Registry definitions of the three reading commands.
+
+use super::model::ReadingFlag;
+use super::{MAX_REMARK_BYTES, MAX_VALUE_BYTES};
+use crate::balloon::register::defs::{
+    def_for_person, def_since, id, num, object, pattern, strs, text, Spec, CHAR_PATTERN,
+};
+use crate::doc::model::obj;
+use crate::fmt::GaugeId;
+use fid_canon::CValue;
+use fid_registry::{CommandDef, DefError};
+
+const LIFECYCLE_SINCE: &str = "2026-12-14";
+
+fn or_null(schema: CValue) -> CValue {
+    obj([("anyOf", CValue::Arr(vec![schema, obj([("type", text("null"))])]))])
+}
+
+/// Free text as a parameter.
+fn typed(most: usize, null: bool, description: &str) -> CValue {
+    let mut v = obj([
+        ("type", if null { strs(&["string", "null"]) } else { text("string") }),
+        ("maxLength", num(most)),
+        ("x-untrusted", CValue::Bool(true)),
+        ("description", text(description)),
+    ]);
+    if let CValue::Obj(m) = &mut v {
+        let (key, value) = if null { ("default", CValue::Null) } else { ("minLength", num(1)) };
+        m.insert(key.to_string(), value);
+    }
+    v
+}
+
+/// Free text in a result.
+fn marked(description: &str) -> CValue {
+    let mut v = object(
+        &["text", "untrusted"],
+        obj([
+            ("text", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+            ("untrusted", obj([("const", CValue::Bool(true))])),
+        ]),
+    );
+    if let CValue::Obj(m) = &mut v {
+        m.insert("description".to_string(), text(description));
+    }
+    v
+}
+
+fn string(description: &str) -> CValue {
+    obj([("type", text("string")), ("description", text(description))])
+}
+
+fn words(items: &[&str], description: &str) -> CValue {
+    obj([("type", text("string")), ("enum", strs(items)), ("description", text(description))])
+}
+
+fn list(items: CValue, description: &str) -> CValue {
+    obj([("type", text("array")), ("items", items), ("description", text(description))])
+}
+
+fn result_schema() -> CValue {
+    let names = ["basis", "digest", "interpretation", "outcome", "reason", "rule", "uncertainty_class"];
+    object(
+        &names,
+        obj([
+            ("basis", words(&["DIRECT_READING"], "How the value was obtained.")),
+            ("digest", or_null(string("SHA-256 of the result record; null until it is committed."))),
+            ("interpretation", words(&["provisional", "signed_off"], "Status of the rules behind the result.")),
+            ("outcome", string("The decision, from UNC: CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE.")),
+            ("reason", or_null(string("Why it was not decided."))),
+            ("rule", or_null(string("The decision rule."))),
+            ("uncertainty_class", string("UEC-0 unless the gauge links an accepted instrument model.")),
+        ]),
+    )
+}
+
+fn reading_schema() -> CValue {
+    let flags: Vec<&str> = ReadingFlag::ALL.iter().map(|f| f.as_str()).collect();
+    let void = object(
+        &["at", "by", "reason"],
+        obj([("at", string("UTC time.")), ("by", string("The person.")), ("reason", marked("The reason."))]),
+    );
+    let names =
+        ["characteristic", "entered_at", "flags", "gauge", "id", "note", "operator", "result", "run", "value", "void"];
+    object(
+        &names,
+        obj([
+            ("characteristic", pattern(CHAR_PATTERN, "The characteristic.")),
+            ("entered_at", string("UTC time of the entry.")),
+            ("flags", list(words(&flags, "A flag."), "What a reader must know.")),
+            ("gauge", string("The gauge.")),
+            ("id", id("Reading ID (UUIDv7).")),
+            ("note", or_null(marked("The note."))),
+            ("operator", string("The person who entered it.")),
+            ("result", result_schema()),
+            ("run", pattern(CHAR_PATTERN, "The run.")),
+            ("value", marked("The value with its unit, exactly as typed.")),
+            ("void", or_null(void)),
+        ]),
+    )
+}
+
+/// `report.enter_reading@1`, `report.void_reading@1` (`W2`, only a person) and
+/// `report.list_reading@1` (`R0`).
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let codes: Vec<&str> = ReadingFlag::ALL.iter().map(|f| f.warning()).collect();
+    let warning = object(
+        &["code", "detail"],
+        obj([("code", words(&codes, "Warning code.")), ("detail", string("What was found."))]),
+    );
+    let dry_run = || ("dry_run", obj([("type", text("boolean"))]));
+    let enter = def_for_person(
+        Spec {
+            name: "report.enter_reading",
+            title: "Enter a reading from a hand gauge",
+            description: "Records one value that a person read from a gauge for a characteristic in a run, exactly \
+                          as typed, as a result with the basis DIRECT_READING. A characteristic has one reading in \
+                          a run; another one needs the first to be voided.",
+            params: object(
+                &["char", "run", "value"],
+                obj([
+                    ("char", pattern(CHAR_PATTERN, "The characteristic.")),
+                    (
+                        "gauge",
+                        obj([
+                            ("type", strs(&["string", "null"])),
+                            ("maxLength", num(GaugeId::MAX_BYTES)),
+                            ("default", CValue::Null),
+                            (
+                                "description",
+                                text("The gauge. Without one the command answers report.reading_without_gauge."),
+                            ),
+                        ]),
+                    ),
+                    ("note", typed(MAX_REMARK_BYTES, true, "A note, at most 500 bytes.")),
+                    ("run", pattern(CHAR_PATTERN, "The run.")),
+                    ("value", typed(MAX_VALUE_BYTES, false, "The value with its unit, for example 12.009 mm.")),
+                ]),
+            ),
+            result: object(
+                &["dry_run", "reading", "warnings"],
+                obj([dry_run(), ("reading", reading_schema()), ("warnings", list(warning, "One for each flag."))]),
+            ),
+            write: true,
+        },
+        LIFECYCLE_SINCE,
+    )?;
+    let void = def_for_person(
+        Spec {
+            name: "report.void_reading",
+            title: "Void a reading",
+            description: "Takes a reading back, with a reason. It stays in the list and in the journal, but is no \
+                          longer the result of its characteristic, which can then be read again.",
+            params: object(
+                &["reading", "reason"],
+                obj([
+                    ("reading", id("Reading ID (UUIDv7).")),
+                    ("reason", typed(MAX_REMARK_BYTES, false, "The reason, 1 to 500 bytes.")),
+                ]),
+            ),
+            result: object(&["dry_run", "reading"], obj([dry_run(), ("reading", reading_schema())])),
+            write: true,
+        },
+        LIFECYCLE_SINCE,
+    )?;
+    let asked = |description: &str| {
+        obj([
+            ("type", strs(&["string", "null"])),
+            ("pattern", text(CHAR_PATTERN)),
+            ("default", CValue::Null),
+            ("description", text(description)),
+        ])
+    };
+    let list = def_since(
+        Spec {
+            name: "report.list_reading",
+            title: "List readings from hand gauges",
+            description: "Lists the readings of a run, of a characteristic across runs, or of both, ordered by \
+                          characteristic, run and entry. Voided readings are in the list, with their reasons.",
+            params: object(
+                &[],
+                obj([
+                    ("char", asked("Only this characteristic. It or the run must be given.")),
+                    ("run", asked("Only this run. It or the characteristic must be given.")),
+                ]),
+            ),
+            result: object(&["readings"], obj([("readings", list(reading_schema(), "The readings."))])),
+            write: false,
+        },
+        LIFECYCLE_SINCE,
+    )?;
+    Ok(vec![enter, void, list])
+}

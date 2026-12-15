@@ -13,7 +13,7 @@ const NUMBER_PATTERN: &str = "^[1-9][0-9]{0,9}$";
 /// A sheet coordinate in `0.01 mm`: decimal `i64` (range checked by the handler).
 const COORD_PATTERN: &str = "^-?(0|[1-9][0-9]{0,18})$";
 /// A characteristic ID (`fid_gdt::chars::dprof::CharId`).
-const CHAR_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
+pub(in crate::balloon) const CHAR_PATTERN: &str = "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
 
 pub(in crate::balloon) fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
@@ -145,6 +145,15 @@ pub(in crate::balloon) fn def_since(s: Spec, since: &str) -> Result<CommandDef, 
 
 /// A definition with a side-effect class other than the usual one, for example `W1`.
 pub(in crate::balloon) fn def_of_class(s: Spec, class: &str, since: &str) -> Result<CommandDef, DefError> {
+    def_for(s, class, false, since)
+}
+
+/// A writing command that only a person may run (D-031). An agent can only ask for it.
+pub(in crate::balloon) fn def_for_person(s: Spec, since: &str) -> Result<CommandDef, DefError> {
+    def_for(s, "W2", true, since)
+}
+
+fn def_for(s: Spec, class: &str, human_only: bool, since: &str) -> Result<CommandDef, DefError> {
     let event = format!("{}@1", s.name);
     CommandDef::from_value(obj([
         ("id", text(s.name)),
@@ -154,7 +163,7 @@ pub(in crate::balloon) fn def_of_class(s: Spec, class: &str, since: &str) -> Res
         ("params_schema", s.params),
         ("result_schema", s.result),
         ("side_effect", text(class)),
-        ("mcp_projection", text("exposed")),
+        ("mcp_projection", text(if human_only { "request_only" } else { "exposed" })),
         ("determinism", text("D0")),
         ("idempotency", text(if s.write { "none" } else { "natural" })),
         ("fs_effect", text("none")),
@@ -164,7 +173,7 @@ pub(in crate::balloon) fn def_of_class(s: Spec, class: &str, since: &str) -> Res
         ("algorithms", CValue::Arr(Vec::new())),
         ("exposure", strs(&["cli", "mcp"])),
         ("lifecycle", obj([("state", text("active")), ("since", text(since))])),
-        ("human_only", CValue::Bool(false)),
+        ("human_only", CValue::Bool(human_only)),
         ("network", text("none")),
         ("web", text("available")),
         ("cli_bare", CValue::Bool(false)),
