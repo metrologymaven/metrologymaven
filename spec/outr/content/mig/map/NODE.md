@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-outreach]
+built_pr: 867
 satisfies: [REQ-OUTR.CONTENT.MIG-001, REQ-OUTR.CONTENT.MIG-002, REQ-OUTR.CONTENT.MIG-003]
 covers: []
 depends_on: []
