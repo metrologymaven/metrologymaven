@@ -43,7 +43,7 @@ pub const FORMAT_RASTER_DRAWING: &str = "raster-drawing";
 /// First-party reader/plugin identifier.
 pub const DRAW_PLUGIN_ID: &str = "fid.io.draw";
 /// First-party reader version token.
-pub const DRAW_PLUGIN_VERSION: &str = "1.0.0";
+pub const DRAW_PLUGIN_VERSION: &str = "1.0.1";
 /// Warning code emitted when PDF JavaScript is encountered and ignored (`REQ-005`, `AC-6`).
 pub const WARN_JS_IGNORED: &str = "pdf_javascript_ignored";
 /// Warning code emitted when PDF actions are encountered and ignored (`REQ-005`).
