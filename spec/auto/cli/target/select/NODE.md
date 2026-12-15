@@ -46,13 +46,13 @@ Turns the global flags `--project` and `--app` and the environment variable `FID
 - **REQ-AUTO.CLI.TARGET.SELECT-001** If both `--project` and `--app` are given, then the CLI shall exit 2 with `target_conflict` and run nothing.
 - **REQ-AUTO.CLI.TARGET.SELECT-002** When `--project` is given, the CLI shall select the headless target with that value, ignoring `FID_PROJECT`.
 - **REQ-AUTO.CLI.TARGET.SELECT-003** When `--app` is given, the CLI shall select the running-app target, ignoring `FID_PROJECT`.
-- **REQ-AUTO.CLI.TARGET.SELECT-004** When neither flag is given and `FID_PROJECT` is set to a non-empty value, the CLI shall select the headless target with that value.
+- **REQ-AUTO.CLI.TARGET.SELECT-004** When neither flag is given, the command cannot run without a project and `FID_PROJECT` is set to a non-empty value, the CLI shall select the headless target with that value.
 - **REQ-AUTO.CLI.TARGET.SELECT-005** If no target is selected and the command cannot run without a project, then the CLI shall exit 2 with `no_project_selected` and send nothing to any bus.
 - **REQ-AUTO.CLI.TARGET.SELECT-006** The command tree, help text and envelope schema shall be computed from the manifest only, never from the selected target, so they are identical for both targets under one manifest digest.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture manifest `fixtures/manifest/min-classes.json`, when `resolve_target` runs on each row of `fixtures/cli/select-cases.json` (flags, environment, command), then the result equals the expected target or error code for every row.
+- **AC-1** When `resolve_target` runs on each row of `fixtures/cli/select-cases.json` (flags, environment, whether the command needs a project), then the result equals the expected target or error code for every row.
 - **AC-2** (error path) Given `--project root:projects/a.fid --app`, when any command runs, then exit 2 with `target_conflict` and neither transport is constructed.
 - **AC-3** (error path) Given no flags, no `FID_PROJECT` and a command that needs a project, then exit 2 with `no_project_selected`; given a command that needs none, it runs.
 - **AC-4** Given `fid demo run-w2 --help` without a target and with one, then the outputs are byte-identical and nothing is opened.
@@ -61,7 +61,7 @@ Turns the global flags `--project` and `--app` and the environment variable `FID
 
 - **Registry command(s):** none.
 - **Data structures:** `enum Target { Headless { project: String }, App, None }`, where the text is not looked at yet; `trait TargetTransport: fid_surface::BusTransport` in `AUTO.CLI.DISPATCH`.
-- **Algorithm:** `resolve_target(flags, variable, needs_project) -> Result<Target, TargetError>`: conflict check, then `--project`, then `--app`, then `FID_PROJECT`, then `None`; `None` for a command that needs a project is an error. The caller reads the variable once.
+- **Algorithm:** `resolve_target(flags, variable, needs_project) -> Result<Target, TargetError>`: conflict check, then `--project`, then `--app`; then `None` for a command that can run without a project, and `FID_PROJECT` for one that cannot, where an empty or missing value is an error. A variable set once for a working session therefore does not lock a project for a command that does not look at it. The caller reads the variable once.
 - **Errors:** `target_conflict` (exit 2), `no_project_selected` (exit 2).
 - **Determinism:** D0; pure function of flags, environment snapshot and manifest.
 - **Performance budget:** negligible.
@@ -69,7 +69,7 @@ Turns the global flags `--project` and `--app` and the environment variable `FID
 
 ## Test fixtures
 
-`fixtures/cli/select-cases.json`: project-authored table of flag and environment combinations with expected outcomes (CC-BY-4.0). Reuses `fixtures/manifest/min-classes.json` and the fake transports from `fid-surface` tests.
+`fixtures/cli/select-cases.json`: project-authored table of flag and environment combinations with expected outcomes (CC-BY-4.0). The other criteria run over `fixtures/manifest/cli-gate.json`.
 
 ## Build prompt
 

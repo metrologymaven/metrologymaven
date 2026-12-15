@@ -23,7 +23,7 @@ use fid_types::{CommandId, SideEffect};
 
 use crate::args::escaped;
 use crate::dispatch::{
-    deliver, prepare, resolve_visible, usage_detail, Dispatch, Prepared, ReservedFlags, TargetTransport,
+    deliver, prepare, resolve_visible, usage_detail, visible_view, Dispatch, Prepared, ReservedFlags, TargetTransport,
 };
 use crate::tree::ResolveOutcome;
 use crate::{ExitCode, Output};
@@ -54,6 +54,8 @@ pub enum TargetError {
     Conflict,
     /// The command needs a project and none is named.
     NoProject,
+    /// `--confirm-human` without a project, whose journal is where a confirmation is recorded.
+    ConfirmNeedsProject,
 }
 
 impl TargetError {
@@ -62,6 +64,7 @@ impl TargetError {
         match self {
             TargetError::Conflict => "target_conflict",
             TargetError::NoProject => "no_project_selected",
+            TargetError::ConfirmNeedsProject => "confirmation_needs_project",
         }
     }
 }
@@ -73,12 +76,18 @@ impl fmt::Display for TargetError {
             TargetError::NoProject => {
                 write!(f, "this command needs a project; name it with `--project` or in {PROJECT_VARIABLE}")
             }
+            TargetError::ConfirmNeedsProject => {
+                write!(
+                    f,
+                    "a confirmation is recorded in the project; name one with `--project` or leave out `{CONFIRM}`"
+                )
+            }
         }
     }
 }
 
-/// Selects the target. A flag wins over `variable`, the value of [`PROJECT_VARIABLE`]; an empty
-/// variable counts as none.
+/// Selects the target. A flag wins over `variable`, the value of [`PROJECT_VARIABLE`], which is for
+/// commands that need a project; an empty variable counts as none.
 pub fn resolve_target(
     flags: &ReservedFlags,
     variable: Option<&str>,
@@ -89,9 +98,9 @@ pub fn resolve_target(
         (Some(project), false) => Ok(Target::Headless { project: project.clone() }),
         (None, true) => Ok(Target::App),
         (None, false) => match variable {
+            _ if !needs_project => Ok(Target::None),
             Some(project) if !project.is_empty() => Ok(Target::Headless { project: project.to_owned() }),
-            _ if needs_project => Err(TargetError::NoProject),
-            _ => Ok(Target::None),
+            _ => Err(TargetError::NoProject),
         },
     }
 }
@@ -222,13 +231,14 @@ fn connect(
 ) -> Result<Box<dyn TargetTransport>, Box<Envelope>> {
     let id = command.as_str();
     let needs_project = !connector.runs_without_project(command);
-    let target = resolve_target(flags, variable, needs_project)
-        .map_err(|e| usage_detail(id, e.code(), format!("{e}; nothing was run")))?;
+    let usage = |e: TargetError| usage_detail(id, e.code(), format!("{e}; nothing was run"));
+    let target = resolve_target(flags, variable, needs_project).map_err(usage)?;
     let project = match target {
         Target::App => {
             let m = "this build cannot reach the running app (`--app`); nothing was run";
             return Err(Box::new(Envelope::failed(id, ErrorCode::PreconditionFailed, m, None)));
         }
+        Target::None if flags.confirm_human => return Err(usage(TargetError::ConfirmNeedsProject)),
         Target::None => None,
         Target::Headless { project } if is_handle(&project) => Some(ProjectRef::Handle(project)),
         Target::Headless { project } if may_pass_raw_path(kind) => Some(ProjectRef::RawPath(project)),
@@ -242,8 +252,10 @@ fn connect(
             .confirm_human()
             .map_err(|e| Box::new(not_confirmed(command, &format!("{}/{}: {}", e.code(), e.reason(), e.detail()))))?;
     }
+    // The journal takes the confirmation, so also a read opens the project for writing then.
+    let mode = if flags.confirm_human { OpenMode::Write } else { OpenMode::of(class) };
     let transport = match project {
-        Some(project) => connector.open(project, OpenMode::of(class)).map_err(|e| Box::new(e.envelope(command)))?,
+        Some(project) => connector.open(project, mode).map_err(|e| Box::new(e.envelope(command)))?,
         None => connector.without_project(),
     };
     if transport.principal_kind() == kind {
@@ -255,13 +267,17 @@ fn connect(
 }
 
 /// [`prepare`] for the session that `connector` offers, and the principal kind it was done for.
-/// With `--confirm-human` the command is checked as that of a person before one is asked. What
-/// only a person may see stays absent until then (REQ-AUTO.CLI.DISPATCH-010).
+/// With `--confirm-human` the command is checked as that of a person before one is asked, but over
+/// the tree of `base`: what only a person may see stays absent, also if it is a newer major of the
+/// same command (REQ-AUTO.CLI.DISPATCH-010).
 fn prepare_for(d: &mut Dispatch<'_>, argv: &[String], base: PrincipalKind) -> (Prepared, PrincipalKind) {
     let visible = || matches!(resolve_visible(d.tree, base, argv).0, ResolveOutcome::Invoke { .. });
     let asks = argv.iter().any(|a| a == CONFIRM);
-    let kind = if asks && visible() { PrincipalKind::Human } else { base };
-    (prepare(d.tree, kind, argv, d.args, d.gate), kind)
+    if asks && visible() {
+        let tree = visible_view(d.tree, base);
+        return (prepare(&tree, PrincipalKind::Human, argv, d.args, d.gate), PrincipalKind::Human);
+    }
+    (prepare(d.tree, base, argv, d.args, d.gate), base)
 }
 
 /// Runs one `fid` argv in the target it names, and releases the target before it returns.
