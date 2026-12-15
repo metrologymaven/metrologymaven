@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-design]
 satisfies: [REQ-UX.REPORT-001, REQ-UX.REPORT-002, REQ-UX.REPORT-005]
 covers: []
 depends_on: [UX.SYSTEM.PKG, UX.TOKENS.TYPE, UX.TOKENS.COLOR, UX.TOKENS.STATUS, UX.ICONS.CLASS]

@@ -1,0 +1,1 @@
+{"format":"chart-style@1","kind":"histogram","values_from":"rpt","elements":{"axis":"{line}","tick":"{line}","label":"{label}","grid":"{line}","data_line":"{line}","point_marker":"{point}","out_of_limit_marker":"{outside}","control_limit":"{control}","specification_limit":"{spec}","nominal":"{nominal}"}}

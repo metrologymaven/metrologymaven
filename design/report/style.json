@@ -1,0 +1,82 @@
+{
+  "format": "report-style@1",
+  "roles": {
+    "title": {
+      "font": "{type.family.display.light}",
+      "size": "{print.size.title}",
+      "colour": "{sem.text.primary}"
+    },
+    "heading": {
+      "font": "{type.heading.2.light}",
+      "size": "{print.size.heading}",
+      "colour": "{sem.text.primary}"
+    },
+    "body": {
+      "font": "{type.body.light}",
+      "size": "{print.size.body}",
+      "colour": "{sem.text.primary}"
+    },
+    "table.header": {
+      "font": "{type.label.light}",
+      "size": "{print.size.table-header}",
+      "colour": "{sem.text.primary}"
+    },
+    "table.body": {
+      "font": "{type.body.light}",
+      "size": "{print.size.table-body}",
+      "colour": "{sem.text.primary}"
+    },
+    "footnote": {
+      "font": "{type.body.small.light}",
+      "size": "{print.size.footnote}",
+      "colour": "{sem.text.primary}"
+    },
+    "balloon.number": {
+      "font": "{type.numeric.large.light}",
+      "size": "{print.size.balloon-number}",
+      "colour": "{sem.text.primary}"
+    },
+    "characteristic.id": {
+      "font": "{type.code.light}",
+      "size": "{print.size.characteristic-id}",
+      "colour": "{sem.text.primary}"
+    }
+  },
+  "table": {
+    "rule": "{print.rule.hairline}",
+    "header_rule": "{print.rule.strong}",
+    "rule_colour": "{sem.border.strong}",
+    "header_fill": "{sem.surface.sunken}",
+    "zebra": "{sem.surface.raised}"
+  },
+  "outcomes": {
+    "CONFORMS": {
+      "glyph": "{print.glyph.conforms}",
+      "text": "{print.text.conforms}",
+      "pattern": "{print.pattern.conforms}",
+      "fill": "{sem.status.conforms}",
+      "ink": "{sem.text.inverse}"
+    },
+    "NONCONFORMS": {
+      "glyph": "{print.glyph.nonconforms}",
+      "text": "{print.text.nonconforms}",
+      "pattern": "{print.pattern.nonconforms}",
+      "fill": "{sem.status.nonconforms}",
+      "ink": "{sem.text.inverse}"
+    },
+    "INDETERMINATE": {
+      "glyph": "{print.glyph.indeterminate}",
+      "text": "{print.text.indeterminate}",
+      "pattern": "{print.pattern.indeterminate}",
+      "fill": "{sem.status.indeterminate}",
+      "ink": "{sem.text.inverse}"
+    },
+    "NOT_DECIDABLE": {
+      "glyph": "{print.glyph.not-decidable}",
+      "text": "{print.text.not-decidable}",
+      "pattern": "{print.pattern.not-decidable}",
+      "fill": "{sem.status.not-decidable}",
+      "ink": "{sem.text.inverse}"
+    }
+  }
+}

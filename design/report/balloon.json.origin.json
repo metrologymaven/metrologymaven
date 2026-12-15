@@ -1,0 +1,10 @@
+{
+  "artefact": "report/balloon.json",
+  "author": "OpenAI Codex, agent author of UX.REPORT.BALLOON",
+  "date": "2026-12-14",
+  "references": [
+    "The UX.REPORT.BALLOON and UX.REPORT.STYLE requirements in this repository",
+    "The report number role, print sizes and rule weights in the design package"
+  ],
+  "statement_version": "originality-statement@1"
+}
