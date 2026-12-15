@@ -9,6 +9,7 @@ phase: P0
 size: S
 owners: []
 claimed_by:
+built_in: [fid-agent]
 satisfies: [REQ-AGENT.PROPOSE-003, REQ-AGENT.PROPOSE-005, REQ-AGENT.PROPOSE-006, REQ-AGENT.PROPOSE-007]
 covers: []
 depends_on: [AGENT.PROPOSE.BRIEF, AGENT.PROPOSE.IMPACT, AUTO.MCP.TAINT]

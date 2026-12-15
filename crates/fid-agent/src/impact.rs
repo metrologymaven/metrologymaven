@@ -104,17 +104,17 @@ const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 const BITS_PATTERN: &str = "^0x[0-9a-f]{16}$";
 const LIFECYCLE_SINCE: &str = "2026-11-26";
 /// Most rows a result schema admits (the diff's own list bound).
-const MAX_ROWS: f64 = 1_000_000.0;
+pub(crate) const MAX_ROWS: f64 = 1_000_000.0;
 
-fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-fn text(s: &str) -> CValue {
+pub(crate) fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
 }
 
-fn strs(items: &[&str]) -> CValue {
+pub(crate) fn strs(items: &[&str]) -> CValue {
     CValue::Arr(items.iter().map(|s| text(s)).collect())
 }
 
@@ -126,7 +126,7 @@ fn count(n: u32) -> CValue {
     CValue::Num(f64::from(n))
 }
 
-fn truncate(s: &str) -> String {
+pub(crate) fn truncate(s: &str) -> String {
     s.chars().take(120).collect()
 }
 
@@ -886,6 +886,10 @@ pub fn invoke_compute_impact_cli(
     caller: PrincipalKind,
     args: &[&str],
 ) -> Result<Vec<u8>, ImpactError> {
+    compute_impact(project, cli_branch(args)?, &DiffOptions::for_caller(caller))?.to_json()
+}
+
+pub(crate) fn cli_branch<'a>(args: &[&'a str]) -> Result<&'a str, ImpactError> {
     if args.len() > MAX_CLI_ARGS {
         return Err(ImpactError::InputLimit("cli args"));
     }
@@ -903,14 +907,17 @@ pub fn invoke_compute_impact_cli(
             other => return Err(ImpactError::BadParams(format!("unknown option {:?}", truncate(other)))),
         }
     }
-    let branch = branch.ok_or_else(|| ImpactError::BadParams("missing --branch".into()))?;
-    compute_impact(project, branch, &DiffOptions::for_caller(caller))?.to_json()
+    branch.ok_or_else(|| ImpactError::BadParams("missing --branch".into()))
 }
 
 /// MCP handler for `agent_compute_impact` on bounded JSON `{"branch": "..."}`. MCP callers
 /// are agents (D-035), so the diff runs with the agent bounds. Same logic and bytes as the
 /// CLI.
 pub fn invoke_compute_impact_mcp(project: &ImpactProject<'_>, params_json: &[u8]) -> Result<Vec<u8>, ImpactError> {
+    compute_impact(project, &mcp_branch(params_json)?, &DiffOptions::for_caller(PrincipalKind::Agent))?.to_json()
+}
+
+pub(crate) fn mcp_branch(params_json: &[u8]) -> Result<String, ImpactError> {
     let val = parse_with_limits(params_json, MAX_IMPACT_PARAMS_BYTES, MAX_PARAMS_DEPTH).map_err(|e| match e {
         CanonError::InputLimit => ImpactError::InputLimit("params"),
         CanonError::DuplicateKey(_) => ImpactError::BadParams("duplicate parameter key".into()),
@@ -925,12 +932,12 @@ pub fn invoke_compute_impact_mcp(project: &ImpactProject<'_>, params_json: &[u8]
     let Some(CValue::Str(branch)) = o.get("branch") else {
         return Err(ImpactError::BadParams("missing or non-string branch".into()));
     };
-    compute_impact(project, branch, &DiffOptions::for_caller(PrincipalKind::Agent))?.to_json()
+    Ok(branch.clone())
 }
 
 // ------------------------------------------------------------------ registry definition
 
-fn object(required: &[&str], properties: CValue) -> CValue {
+pub(crate) fn object(required: &[&str], properties: CValue) -> CValue {
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -946,7 +953,7 @@ fn described(mut v: CValue, description: &str) -> CValue {
     v
 }
 
-fn or_null(v: CValue, description: &str) -> CValue {
+pub(crate) fn or_null(v: CValue, description: &str) -> CValue {
     obj([("anyOf", CValue::Arr(vec![v, obj([("type", text("null"))])])), ("description", text(description))])
 }
 
@@ -954,7 +961,7 @@ fn pattern(p: &str, max: f64) -> CValue {
     obj([("type", text("string")), ("pattern", text(p)), ("maxLength", CValue::Num(max))])
 }
 
-fn one_of(items: &[&str]) -> CValue {
+pub(crate) fn one_of(items: &[&str]) -> CValue {
     obj([("type", text("string")), ("enum", strs(items))])
 }
 
