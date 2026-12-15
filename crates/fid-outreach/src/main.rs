@@ -1325,7 +1325,8 @@ fn site_cli(args: &[String], build: bool) -> ExitCode {
         |report| {
             let data = report.to_json()?;
             if let Some(file) = output {
-                std::fs::write(file, &data).map_err(|e| format!("{}: {e}", file.display()))?;
+                cap_check::write_report(file, Path::new(parity), Path::new(src), &data)
+                    .map_err(|e| format!("{}: {e}", file.display()))?;
             }
             if json {
                 emit(&data);
