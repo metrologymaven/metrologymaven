@@ -19,6 +19,7 @@
 pub mod describe;
 mod error;
 pub mod frame_cmds;
+#[cfg(not(target_family = "wasm"))]
 pub mod given;
 pub mod index_cmds;
 pub mod register;
@@ -74,6 +75,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(index_cmds::command_defs()?);
     defs.extend(frame_cmds::command_defs()?);
     defs.extend(sel_cmds::command_defs()?);
+    #[cfg(not(target_family = "wasm"))]
     defs.extend(given::command_defs()?);
     Ok(defs)
 }

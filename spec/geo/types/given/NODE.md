@@ -60,7 +60,7 @@ Puts measured points into a project without a file: the few contacts of a touch 
 - **State view:** the value is an entity of kind `value.point_set` whose ID is its digest. A handler reads the slot of an element and then the value.
 - **Limits:** 10,000 points keep an entry of the journal small. A larger set belongs in a file, and its value in the blob store. A text has at most 1 MiB, over 100 bytes for each point. Both are rules for calls: a replay takes a value with more points. The ways in have limits of their own: `--params` of `fid` and a message on the control channel take 1 MiB for the whole call, and Windows takes about 32,000 characters on a command line, so a long text goes in through `--params`.
 - **Errors:** `validation/schema`, `validation/literal_syntax` (a decimal in the text), `validation/name`, `validation/bad_reference` (parent), `conflict/id_collision`.
-- **Crate:** `fid-geo-cmd` (module `given`); `fid-compose` holds the values by digest.
+- **Crate:** `fid-geo-cmd` (module `given`); `fid-compose` holds the values by digest. The module is left out of a build for wasm, because the state view and the bus bring SQLite.
 
 ## Test fixtures
 
