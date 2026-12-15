@@ -537,7 +537,7 @@ fn head_path_refuses_an_entry_that_leads_to_itself() {
     let sql = "INSERT INTO entries (seq, hash, stream, branch, kind, prev_hash, header) \
                SELECT 4, ?1, stream, branch, kind, hash, CAST(replace(CAST(header AS TEXT), ?2, ?3) AS BLOB) \
                FROM entries WHERE seq = 3 AND instr(CAST(header AS TEXT), ?2) > 0";
-    let (was, is) = (ends(&two.to_string(), &one.to_string()), ends(&one.to_string(), &forged));
+    let (was, is) = (ends(two.as_ref(), one.as_ref()), ends(one.as_ref(), &forged));
     assert_eq!(db.connection().execute(sql, (&forged, was, is)).unwrap(), 1);
     drop(db);
     drop(lock);

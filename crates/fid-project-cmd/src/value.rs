@@ -3,7 +3,8 @@
 //!
 //! The slot of an element names a value by its digest. The state view holds the value as an entity
 //! whose ID is that digest. [`show_value`] follows the slot and gives the value as it is stored, with
-//! the state of the slot, so that a reader sees when it is outdated.
+//! the state of the slot, so that a reader sees when it is outdated. A removed stage keeps its slots,
+//! so the stage has to be a live one, as for a command that writes.
 
 use std::fmt;
 
@@ -14,11 +15,15 @@ use fid_project::container::ID_PATTERN;
 use fid_project::{describe_element, StageListing, TreeError, Uuid};
 use fid_registry::{CommandDef, DefError};
 
+use crate::query::DIGEST_PATTERN;
 use crate::tree::to_bus_error;
 use crate::BusView;
 
 /// Command name without major.
 pub const SHOW_VALUE: &str = "project.show_value";
+
+/// What the kind of an entity starts with that is a value.
+pub const VALUE_KIND_PREFIX: &str = "value.";
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 
@@ -46,21 +51,27 @@ pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Resul
     let tree_error = |e: TreeError| to_bus_error(&e);
     let id = member(call, "id").cloned().unwrap_or(CValue::Null);
     let element = describe_element(&BusView(view), &obj([("id", id.clone())])).map_err(tree_error)?;
+    let stages = StageListing::read(&BusView(view), namespace).map_err(tree_error)?;
+    let active = stages.active_stage.to_string();
     let stage = match member(call, "stage") {
-        None | Some(CValue::Null) => {
-            StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage.to_string()
+        None | Some(CValue::Null) => active,
+        Some(CValue::Str(s)) if *s == active => active,
+        Some(CValue::Str(s)) => {
+            if !stages.stages.iter().any(|known| !known.removed() && known.id().to_string() == *s) {
+                return Err(tree_error(TreeError::StageNotFound(s.clone())));
+            }
+            s.clone()
         }
-        Some(CValue::Str(s)) => s.clone(),
         Some(_) => return Err(BusError::Validation(ValidationReason::Schema, Detail::new("stage must be a UUID"))),
     };
     let Some(slot) = member(&element, "slots").and_then(|s| member(s, &stage)) else {
-        return Err(tree_error(TreeError::StageNotFound(stage)));
+        return Err(tree_error(TreeError::Invariant(format!("the element has no slot for stage {stage}"))));
     };
     let get = |v: &CValue, k: &str| member(v, k).cloned().unwrap_or(CValue::Null);
     let CValue::Str(digest) = get(slot, "digest") else {
         return Err(unmet(&format!("the element has no value in stage {stage}")));
     };
-    let Some(value) = view.entity(&EntityId::new(&digest)?) else {
+    let Some(value) = view.entity(&EntityId::new(&digest)?).filter(|e| e.kind.starts_with(VALUE_KIND_PREFIX)) else {
         return Err(unmet(&format!("the value {digest} is not held in the project state")));
     };
     Ok(obj([
@@ -135,12 +146,25 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let result = object(
         &["digest", "id", "stage", "state", "type", "value"],
         obj([
-            ("digest", described("string", "The digest of the value.")),
+            (
+                "digest",
+                obj([
+                    ("type", text("string")),
+                    ("pattern", text(DIGEST_PATTERN)),
+                    ("description", text("The SHA-256 of the canonical JSON of `value`.")),
+                ]),
+            ),
             ("id", id("Element ID.")),
             ("stage", id("The stage whose value this is.")),
             ("state", state),
             ("type", described("string", "Registered element type ID.")),
-            ("value", described("object", "The value as it is stored. Its members depend on the type.")),
+            (
+                "value",
+                described(
+                    "object",
+                    "The value as it is stored. Its members depend on the type. Every length in it is in metres.",
+                ),
+            ),
         ]),
     );
     let call = object(

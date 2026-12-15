@@ -1,4 +1,5 @@
 //! Spec node GEO.TYPES.GIVEN: the command on an element tree alone.
+#![cfg(not(target_family = "wasm"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::Arc;

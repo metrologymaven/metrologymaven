@@ -45,6 +45,7 @@ fn points(envelope: &Envelope) -> Vec<[f64; 3]> {
     let digest = digest_bytes(&to_canonical_bytes(&o["value"]).unwrap()).to_string();
     assert_eq!(o["digest"], s(&digest));
     assert_eq!((&o["type"], &o["state"]), (&s("element.point_set"), &s("current")));
+    assert_eq!(o.keys().collect::<Vec<_>>(), ["digest", "id", "stage", "state", "type", "value"]);
     let CValue::Obj(value) = &o["value"] else { panic!() };
     let CValue::Arr(rows) = &value["points"] else { panic!() };
     let number = |v: &CValue| if let CValue::Num(x) = v { *x } else { panic!() };
@@ -100,21 +101,29 @@ fn each_stage_has_its_own_value() {
     assert!(format!("{empty:?}").contains("no value in stage"), "{empty:?}");
     assert_eq!(send(&mut t, "project.set_active_stage@1", obj(&[("stage", s(&two))])).outcome, Outcome::Committed);
     assert_eq!(refusal(&show(&mut t, &id, None)), ErrorCode::PreconditionFailed);
-    assert_eq!(points(&show(&mut t, &id, Some(&one))), [[1.0, 2.0, 3.0]]);
+    let shown = show(&mut t, &id, Some(&one));
+    assert_eq!(points(&shown), [[1.0, 2.0, 3.0]]);
+    let result = shown.result.unwrap();
+    assert_eq!((text_at(&result, &["id"]), text_at(&result, &["stage"])), (Some(id.clone()), Some(one.clone())));
+    // The element keeps the slot of a removed stage, but the stage is no longer one of the project.
+    assert_eq!(send(&mut t, "project.remove_stage@1", obj(&[("stage", s(&one))])).outcome, Outcome::Committed);
+    assert_eq!(refusal(&show(&mut t, &id, Some(&one))), ErrorCode::NotFound);
+    assert_eq!(refusal(&show(&mut t, &id, Some(&two))), ErrorCode::PreconditionFailed);
 }
 
-/// AC-4: 10,000 points of 17 digits, with the longest exponents that a length has.
+/// AC-4: 10,000 points, each number as long as a number in canonical JSON can be.
 #[test]
 fn the_largest_set_is_shown_whole() {
     let base = temp_dir("show-large");
     new_project(&base);
     let mut t = open(&base, OpenMode::Write);
-    let given: Vec<[f64; 3]> = (1..=10_000u32)
-        .map(|i| {
-            let x = -(f64::from(i) / 7.0);
-            [x, x * 1e-7, x * 1e-100]
-        })
-        .collect();
+    let long = |x: &f64| to_canonical_bytes(&CValue::Num(*x)).unwrap().len() == 25;
+    let mut numbers = (1..).map(|i: u32| -1e-6 * (1.0 + f64::from(i) / 70_000.0)).filter(long);
+    let given: Vec<[f64; 3]> = (0..10_000).map(|_| [0; 3].map(|_| numbers.next().unwrap())).collect();
+    assert!(given.iter().flatten().all(|x| (-1e-5..=-1e-6).contains(x)));
     let id = point_set(&mut t, &given);
-    assert_eq!(points(&show(&mut t, &id, None)), given);
+    let shown = show(&mut t, &id, None);
+    assert_eq!(points(&shown), given);
+    let size = to_canonical_bytes(&shown.result.unwrap()).unwrap().len();
+    assert!((800_000..810_000).contains(&size), "{size}");
 }
