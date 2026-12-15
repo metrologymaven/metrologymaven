@@ -5,8 +5,7 @@
 //! profile, where the numbers come from (`[source]`), the result fields with their regression
 //! tolerances, and one kind section (`[accuracy]`, `[fidelity]`, `[performance]` or
 //! `[comparison]`). This module owns the common part; each kind section is handed to the
-//! [`KindValidator`] registered for its kind (this crate ships accept-anything stubs, and a
-//! blocking validator for `comparison` per D-021, see [`default_registry`]). Reports say per
+//! [`KindValidator`] registered for its kind (see [`default_registry`]). Reports say per
 //! valid recipe whether its kind section was checked by a real validator (`kind_check` =
 //! `full`) or only by a stub (`stub`).
 //!
@@ -73,6 +72,10 @@ pub enum Code {
     IdMalformed,
     DatasetLicence,
     KindBlocked,
+    LicenceMismatch,
+    CitationTooLong,
+    UnknownKey,
+    OutputFieldMissing,
 }
 
 impl Code {
@@ -90,6 +93,10 @@ impl Code {
             Code::IdMalformed => "id_malformed",
             Code::DatasetLicence => "dataset_licence",
             Code::KindBlocked => "kind_blocked",
+            Code::LicenceMismatch => "licence_mismatch",
+            Code::CitationTooLong => "citation_too_long",
+            Code::UnknownKey => "unknown_key",
+            Code::OutputFieldMissing => "output_field_missing",
         }
     }
 }
@@ -142,6 +149,8 @@ pub struct RecipeContext<'a> {
     pub kind: &'a str,
     /// The whole recipe, for kind rules that look at common fields.
     pub recipe: &'a toml::Table,
+    /// Entry resolved from `dataset.id`. The common checks report unknown IDs.
+    pub dataset: Option<&'a CatalogueEntry>,
 }
 
 /// Validates one kind section (REQ-OUTR.BENCH.RUN.RECIPE-005). Kind nodes (ACC, FIDEL, PERF,
@@ -205,13 +214,16 @@ impl KindValidator for BlockedValidator {
     }
 }
 
-/// The build-time registry: a [`StubValidator`] for `accuracy`, `fidelity` and `performance`,
+/// The build-time registry: [`super::accuracy::Validator`] for `accuracy`,
+/// a [`StubValidator`] for `fidelity` and `performance`,
 /// and for `comparison` a [`BlockedValidator`] ([`COMPARISON_BLOCKED`], D-021) until
 /// OUTR.BENCH.CMP registers a real one.
 pub fn default_registry() -> Registry {
     let mut r = Registry::new();
     for k in KINDS {
-        if k == "comparison" {
+        if k == "accuracy" {
+            register(&mut r, Box::new(super::accuracy::Validator));
+        } else if k == "comparison" {
             register(&mut r, Box::new(BlockedValidator { kind: k, reason: COMPARISON_BLOCKED }));
         } else {
             register(&mut r, Box::new(StubValidator(k)));
@@ -270,6 +282,8 @@ pub struct CatalogueEntry {
     pub sha256: Digest,
     /// The entry's `licence` when it is a string.
     pub licence: Option<String>,
+    /// Only an explicit `redistribution = "mirror"` permits redistribution.
+    pub mirrored: bool,
 }
 
 /// The dataset catalogue (`id` to entry) and the licence allowlist its entries are held to.
@@ -279,7 +293,7 @@ pub struct Catalogue {
     pub allow: Allowlist,
 }
 
-/// Parses a catalogue file: `[[dataset]]` entries, of which only `id`, `sha256` and `licence`
+/// Parses a catalogue file: `[[dataset]]` entries, of which `id`, `sha256`, `licence` and `redistribution`
 /// are read (other fields belong to ECO.DATA.CAT). `sha256` may be bare hex or
 /// `sha256:`-prefixed. Licences are checked against `allow` per recipe.
 pub fn parse_catalogue(text: &str, file: &str, allow: Allowlist) -> Result<Catalogue, InputError> {
@@ -298,7 +312,8 @@ pub fn parse_catalogue(text: &str, file: &str, allow: Allowlist) -> Result<Catal
             return Err(bad(format!("dataset entry #{} has no string `id` and valid `sha256`", n + 1)));
         };
         let licence = e.get("licence").and_then(toml::Value::as_str).map(str::to_string);
-        if entries.insert(id.to_string(), CatalogueEntry { sha256: digest, licence }).is_some() {
+        let mirrored = e.get("redistribution").and_then(toml::Value::as_str) == Some("mirror");
+        if entries.insert(id.to_string(), CatalogueEntry { sha256: digest, licence, mirrored }).is_some() {
             return Err(bad(format!("dataset id {id:?} is listed twice")));
         }
     }
@@ -457,7 +472,12 @@ fn check_recipe(
     registry: &Registry,
 ) -> (Option<String>, Vec<Finding>) {
     let kind_text = t.get("kind").and_then(toml::Value::as_str).unwrap_or_default();
-    let ctx = RecipeContext { file, id, kind: kind_text, recipe: t };
+    let dataset = t
+        .get("dataset")
+        .and_then(|d| d.get("id"))
+        .and_then(toml::Value::as_str)
+        .and_then(|key| catalogue.entries.get(key));
+    let ctx = RecipeContext { file, id, kind: kind_text, recipe: t, dataset };
     let mut out = Vec::new();
     let mut from_kind = Vec::new();
     let mut add = |code: Code, field: &str, message: String| out.push(Finding::new(&ctx, code, Some(field), message));
@@ -530,7 +550,7 @@ fn check_recipe(
                 }
             };
             if let Some(ds_id) = ds_id {
-                match catalogue.entries.get(ds_id) {
+                match ctx.dataset {
                     None => add(Code::DatasetUnknown, "dataset.id", format!("{ds_id:?} is not in the catalogue")),
                     Some(entry) => {
                         let want = &entry.sha256;
@@ -808,7 +828,7 @@ fn walk(dir: &Path, depth: usize, out: &mut BTreeMap<String, PathBuf>) -> Result
     Ok(())
 }
 
-fn read_text(path: &Path, name: &str) -> Result<String, InputError> {
+pub(super) fn read_text(path: &Path, name: &str) -> Result<String, InputError> {
     let io = |message: String| InputError::Io { file: name.to_string(), message };
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -821,7 +841,7 @@ fn read_text(path: &Path, name: &str) -> Result<String, InputError> {
         .map_err(|_| InputError::Parse { file: name.to_string(), message: "not valid UTF-8".to_string() })
 }
 
-fn parse_table(text: &str, file: &str) -> Result<toml::Table, InputError> {
+pub(super) fn parse_table(text: &str, file: &str) -> Result<toml::Table, InputError> {
     text.parse::<toml::Table>().map_err(|e| {
         let at = e.span().map(|r| format!(" at byte {}", r.start)).unwrap_or_default();
         InputError::Parse { file: file.to_string(), message: format!("{}{at}", e.message()) }

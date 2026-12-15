@@ -19,5 +19,39 @@ better = "lower"
 tolerance = "0.0005"
 tolerance_kind = "abs"
 
+[[fields]]
+name = "computed"
+unit = "mm"
+better = "equal"
+tolerance = "0.0005"
+tolerance_kind = "abs"
+
+[[fields]]
+name = "reference"
+unit = "mm"
+better = "equal"
+tolerance = "0"
+tolerance_kind = "abs"
+
+[[fields]]
+name = "uec"
+unit = "1"
+better = "equal"
+tolerance = "0"
+tolerance_kind = "abs"
+
 [accuracy]
-note = "stub section; the kind validator of this kind owns its rules"
+reference_source = "Example Plane Lab"
+reference_edition = "Version 1"
+reference_dataset = "Plane 1"
+licence = "LicenseRef-Fictional-NoRedistribution"
+licence_use = "reference"
+deviation = "magnitude"
+
+[[accuracy.outputs]]
+name = "max_abs_error"
+unit = "mm"
+computed_field = "computed"
+reference_field = "reference"
+deviation_field = "max_abs_error"
+uec_field = "uec"
