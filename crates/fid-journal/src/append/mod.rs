@@ -584,6 +584,23 @@ pub(crate) struct Core<'a> {
     pub(crate) hook: Option<&'a Mutex<Option<FaultHook>>>,
 }
 
+/// The table of [`Journal::replay_branches`], read from a store that nobody has to have opened for
+/// writing: the same checks, and nothing is written.
+pub fn replay_branches_store(store: &Store, stream: &str) -> Result<Branches, JournalError> {
+    check_stream_name(stream)?;
+    let (poisoned, gate) = (AtomicBool::new(false), Mutex::new(()));
+    let core = Core {
+        store,
+        stream,
+        clock: &SystemClock,
+        poisoned: &poisoned,
+        gate: &gate,
+        #[cfg(feature = "test-hooks")]
+        hook: None,
+    };
+    core.replay_branches()
+}
+
 /// One request's rows and payload, staged before they enter the batch transaction.
 struct Staged {
     entry: Vec<(&'static str, Value)>,

@@ -5,6 +5,7 @@
 
 use fid_canon::{parse, Digest};
 use fid_compose::{coverage, unwired_list, Composition, HANDLER_SOURCES, UNWIRED};
+use fid_journal::branch::Branches;
 use fid_registry::CommandDef;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -88,6 +89,18 @@ fn ac2_a_major_with_no_handler_and_no_entry_fails() {
     assert_eq!(findings, vec!["demo.unwired@1: no handler and no UNWIRED entry".to_string()]);
 }
 
+struct NoHistory;
+
+impl fid_journal_cmd::BranchSource for NoHistory {
+    fn branches(&self) -> Result<Branches, String> {
+        Err("no project".to_string())
+    }
+
+    fn is_head(&self, _: &fid_types::Digest) -> bool {
+        false
+    }
+}
+
 /// AC-2 (error path): an `UNWIRED` entry for `project.list_elements@1`, which has a handler;
 /// the coverage check fails naming it.
 #[test]
@@ -103,6 +116,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         namespace: fid_project::Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0002),
         ids: std::sync::Arc::new(std::sync::Mutex::new(fid_project::id::SystemSource)),
         branch: "main".to_string(),
+        branches: std::sync::Arc::new(NoHistory),
     };
     let err = comp.project_handlers(&parts).unwrap_err();
     assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));

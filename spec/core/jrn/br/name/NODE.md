@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid journal create-branch, fid journal list-branches, fid journal protect-branch, fid journal set-branch-coediting]
 mcp: [journal_create_branch, journal_list_branches, journal_protect_branch]
 journal: [journal.create_branch@1, journal.list_branches@1, journal.protect_branch@1, journal.set_branch_coediting@1]
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # CORE.JRN.BR.NAME: Branch create, list, protection and co-editing opt-in
@@ -84,7 +84,7 @@ Named branches over the logical state DAG: create a branch at a head, list branc
 - The branch table covers every committed entry in append order, whatever later head moves or undo do: a branch, once created or protected, stays (the `BranchSource` contract in `fid-journal-cmd` says the same).
 - `release_protection` never fires for `journal.protect_branch@1` itself, so a human `protect-branch main` gives exactly one event. The route planner `plan_agent_branch` is crate-private until `CORE.BUS.ROUTE` lands, and checks that `from` is a known head.
 - **Entry-level stage record available (2026-11-21, `CORE.JRN.ENTRY` REQ-013, maintainer decision).** Entries of schema version 2 record the stage that added each event in the hashed header (`command.event_sources`: `handler`, `bus_route`, `bus_release`, `bus_approval`); version 1 entries read as `handler`. Build each event's `EntryOrigin` with `EntryOrigin::of_event(header, i)` from a header read by `EntryHeader::from_value`, so a `BranchCreated` of an `agent/` name or a `BranchProtected{release}` folds only when the header records `bus_route` or `bus_release` for it, never because the handler emitted it. What remains for REQ-006 / AC-4 is the commit stage calling `release_protection` and passing `bus_release` for the event it adds.
-- Deferred to unbuilt leaves: AC-1 end to end through `fid journal create-branch` and the "nothing is journaled" half of AC-2 need the commit stage (`CORE.BUS.PIPE.STAGE`) and the CLI wiring; AC-4's "in the same entry" needs the commit stage to call `release_protection`; AC-6's exact-mode replay needs `CORE.RPL.EXEC.LOOP`. The table-level halves of each are built and tested.
+- Deferred to unbuilt leaves: AC-1 end to end through `fid journal create-branch` and the "nothing is journaled" half of AC-2 are covered by the wiring since 2026-12-15 (`AUTO.SURF.COMPOSE` AC-11, `crates/fid-compose/tests/branches.rs`); AC-4's "in the same entry" needs the commit stage to call `release_protection`; AC-6's exact-mode replay needs `CORE.RPL.EXEC.LOOP`. The table-level halves of each are built and tested.
 
 ## Children
 

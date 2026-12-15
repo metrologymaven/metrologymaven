@@ -68,6 +68,23 @@ fn headless_ac1_a_command_is_committed_and_the_project_released() {
     assert_eq!(journal_headers(&dir).len(), 1);
 }
 
+/// CORE.JRN.BR.NAME AC-1 as typed: a branch at the head that the list names.
+#[test]
+fn headless_a_branch_as_typed() {
+    let base = temp_dir("cli-branch");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let project = ["--project", "root:work/p"];
+    let run = |argv: &[&str]| fid(script(), &[argv, &project[..]].concat());
+    let (_, envelope) = run(&["project", "create-part", "--label", "P"]);
+    let head = envelope.journal_entry_hash.unwrap().to_string();
+    let (exit, envelope) = run(&["journal", "create-branch", "--name", "trial/a", "--from", &head]);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Success, &Outcome::Committed), "{envelope:?}");
+    let (exit, envelope) = run(&["journal", "create-branch", "--name", "agent/x/1", "--from", &head]);
+    assert_eq!((exit, envelope.error.unwrap().code), (ExitCode::Failed, ErrorCode::ValidationError));
+    assert_eq!(journal_headers(&dir).len(), 2);
+}
+
 /// AC-2, AC-3: while another process has the project open for writing, a write is refused with
 /// who that is, and a read goes on.
 #[test]

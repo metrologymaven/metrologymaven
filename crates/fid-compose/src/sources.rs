@@ -15,11 +15,13 @@
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
+use fid_journal_cmd::BranchSource;
 use fid_project::Uuid;
 use fid_project_cmd::query::{self, QueryOp};
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::reads;
 
@@ -40,6 +42,8 @@ pub struct ProjectParts {
     pub ids: SharedSource,
     /// The working branch calls commit to.
     pub branch: String,
+    /// The branch table of the project's journal.
+    pub branches: Arc<dyn BranchSource>,
 }
 
 impl fmt::Debug for ProjectParts {
@@ -132,6 +136,13 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_project_cmd::register_containers(set, parts.namespace, &parts.ids)
 }
 
+/// `fid-journal`: its branch commands, whose handlers are in `fid-journal-cmd`. Its diff counts the
+/// entities that the entries name as outputs, and the bus records none yet, so it would find no
+/// difference anywhere. Promotion and superseding lack their sources.
+fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_journal_cmd::register(set, &parts.branches)
+}
+
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
     HandlerSource { krate, project, free: None }
 }
@@ -153,7 +164,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 22] = [
     src("fid-geo-cmd", none),
     src("fid-hal-runtime", none),
     src("fid-jobs", none),
-    src("fid-journal", none),
+    src("fid-journal", journal_cmd),
     reads!("fid-mig", reads::mig),
     src("fid-ors", none),
     src("fid-profile-cmd", none),
@@ -200,15 +211,11 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),
     ("job.wait_job@1", "no handler in fid-jobs"),
-    ("journal.create_branch@1", "no handler in fid-journal"),
-    ("journal.diff_branch@1", "no handler in fid-journal"),
-    ("journal.list_branches@1", "no handler in fid-journal"),
-    ("journal.promote_branch@1", "no handler in fid-journal"),
-    ("journal.promote_protected_branch@1", "no handler in fid-journal"),
-    ("journal.protect_branch@1", "no handler in fid-journal"),
-    ("journal.request_promote_branch@1", "no handler in fid-journal"),
-    ("journal.set_branch_coediting@1", "no handler in fid-journal"),
-    ("journal.supersede_record@1", "no handler in fid-journal"),
+    ("journal.diff_branch@1", "no entity outputs adapter yet"),
+    ("journal.promote_branch@1", "no promotion adapter yet"),
+    ("journal.promote_protected_branch@1", "no promotion adapter yet"),
+    ("journal.request_promote_branch@1", "no promotion adapter yet"),
+    ("journal.supersede_record@1", "no supersession adapter yet"),
     ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
     ("migrate.generate_coverage@1", "no handler in fid-mig"),
     ("program.adopt_steps@1", "no handler in fid-program-rec"),

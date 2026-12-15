@@ -73,7 +73,7 @@ pub use undo::{register_undo, run_undo, undo_bus_error, UndoHandler, UndoOp, Und
 /// Every replayed event must be one of its entry's committed events: the bus wiring must check
 /// the payload's events against the verified header's `events_commit` (`CORE.JRN.ENTRY`)
 /// before folding them, and must refuse (`internal/invariant_violated`) an entry whose payload
-/// does not reproduce it. No wiring exists yet; this is a requirement on it. An entry whose payload was removed contributes no events, so after
+/// does not reproduce it. `fid_journal::replay_branches_store` does all of this. An entry whose payload was removed contributes no events, so after
 /// payload removal the table keeps only what the wiring can prove (`CORE.JRN.BR.DIFF` AC-3 is
 /// met for the diff's own reads, not yet for this table; follow-up with the bus wiring).
 pub trait BranchSource: Send + Sync {
@@ -224,11 +224,21 @@ impl fmt::Debug for BranchHandler {
 }
 
 impl Handler for BranchHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        Ok(run(self.op, self.source.as_ref(), params.value(), ctx)?.0)
+        let (events, result) = run(self.op, self.source.as_ref(), params.value(), ctx)?;
+        Ok((events, Some(result)))
     }
 }
 
@@ -324,12 +334,21 @@ impl fmt::Debug for DiffHandler {
 }
 
 impl Handler for DiffHandler {
-    fn run(&self, _view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        _view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        run_diff(self.branches.as_ref(), self.journal.as_ref(), params.value(), ctx)?;
-        Ok(Vec::new())
+        let diff = run_diff(self.branches.as_ref(), self.journal.as_ref(), params.value(), ctx)?;
+        Ok((Vec::new(), Some(diff)))
     }
 }
 

@@ -25,6 +25,8 @@ fid-cli = { path = "../fid-cli" }
 fid-mig = { path = "../fid-mig" }
 # The Record Journal of a writable project (owns the write lock) and its entry types.
 fid-journal = { path = "../fid-journal", features = ["store"] }
+# The handlers of the branch commands. Layer engine.
+fid-journal-cmd = { path = "../fid-journal-cmd" }
 # The element tree, observation sources and UUIDs of the project state view.
 fid-project = { path = "../fid-project" }
 # The first wired handlers (CORE.PRJ.TREE.QUERY, CORE.PRJ.CONT.HIER) and the project identity.
