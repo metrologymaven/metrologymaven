@@ -184,7 +184,8 @@ def load_nodes(rep: Report) -> list[Node]:
         for key in ONE_VALUE:
             if isinstance(meta.get(key), list):
                 rep.err(rel(p), f"field '{key}' must be one value, not a list")
-                meta[key] = ""
+                # Kept as text: a claim must not look like no claim to `open`.
+                meta[key] = "[" + ", ".join(meta[key]) + "]"
         nodes.append(Node(p, meta, body))
     return nodes
 
