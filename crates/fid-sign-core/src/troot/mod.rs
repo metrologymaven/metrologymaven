@@ -366,7 +366,7 @@ impl SignatureStatus {
 }
 
 /// Every `detail` code a [`SignatureEntry`] can carry, sorted.
-pub const DETAILS: [&str; 18] = [
+pub const DETAILS: [&str; 19] = [
     "after_not_after",
     "before_not_before",
     "key_fingerprint_mismatch",
@@ -384,6 +384,7 @@ pub const DETAILS: [&str; 18] = [
     "signature_invalid",
     "signed_at_invalid",
     "signed_at_missing",
+    "statement_mismatch",
     "statement_missing",
 ];
 
@@ -421,6 +422,18 @@ pub struct SignatureEntry {
 
 // ------------------------------------------------------------------ the check
 
+/// The `statement.json` the signatures of a package are checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageStatement<'a> {
+    /// The package has none.
+    Missing,
+    /// It does not describe the manifest of the package, so no signature over it says anything
+    /// about the contents: it was taken from another package, or the contents were changed.
+    Mismatch,
+    /// The statement of the package's manifest; its SHA-256, lowercase hex.
+    Sha256(&'a str),
+}
+
 /// How an envelope's payload is bound to the package's `statement.json`.
 enum Binding {
     /// The payload is the statement itself: no signing time.
@@ -454,8 +467,12 @@ fn str_member<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a str>
 
 /// Decides how the payload is bound before any signature is verified, so an unbound payload
 /// costs one hash (and at most a 1 MiB parse), never a verification.
-fn binding(envelope: &Envelope, statement_sha256: Option<&str>) -> Binding {
-    let Some(statement) = statement_sha256 else { return Binding::Unbound("statement_missing") };
+fn binding(envelope: &Envelope, statement: PackageStatement<'_>) -> Binding {
+    let statement = match statement {
+        PackageStatement::Missing => return Binding::Unbound("statement_missing"),
+        PackageStatement::Mismatch => return Binding::Unbound("statement_mismatch"),
+        PackageStatement::Sha256(digest) => digest,
+    };
     if envelope.payload_type != IN_TOTO_PAYLOAD_TYPE {
         return Binding::Unbound("payload_type");
     }
@@ -553,8 +570,7 @@ impl<'a> TrustInputs<'a> {
 }
 
 /// Classifies every signature of `envelope` (the package entry `envelope_path`) against the
-/// package statement digest (lowercase hex, `None` when the package has no `statement.json`)
-/// and the trust inputs. `first_index` is the index of its first signature.
+/// package statement and the trust inputs. `first_index` is the index of its first signature.
 ///
 /// The work is bounded before any cryptography runs: the binding is decided first (an
 /// unbound payload is `INVALID` with no verification; a payload that is not the statement
@@ -582,12 +598,12 @@ impl<'a> TrustInputs<'a> {
 pub fn check_envelope(
     envelope: &Envelope,
     envelope_path: &str,
-    statement_sha256: Option<&str>,
+    statement: PackageStatement<'_>,
     inputs: &TrustInputs<'_>,
     first_index: u32,
     budget: &mut u64,
 ) -> Result<Vec<SignatureEntry>, BudgetExceeded> {
-    let bound = binding(envelope, statement_sha256);
+    let bound = binding(envelope, statement);
     let message = match bound {
         Binding::Unbound(_) => Vec::new(),
         _ => {

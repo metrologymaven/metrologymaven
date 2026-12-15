@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid verify check-signature]
 mcp: [verify_check_signature]
 journal: [verify.check_signature@1]
-updated: 2026-11-16
+updated: 2026-12-14
 ---
 
 # TRUST.SIGN.TROOT: Offline trust roots, revocation and signature check command
@@ -52,6 +52,7 @@ Answers "is this signature valid **and** from a key I trust, as of when?" using 
 - **REQ-TRUST.SIGN.TROOT-004** The checker shall make no network access and shall read only the package and the trust-root and revocation files given as arguments or handles.
 - **REQ-TRUST.SIGN.TROOT-005** If the trust-root or revocation file is malformed or over 16 MiB, then the command shall fail with `troot.malformed` and report no signature as trusted.
 - **REQ-TRUST.SIGN.TROOT-006** When a package has no signatures, the command shall report `UNSIGNED` and succeed.
+- **REQ-TRUST.SIGN.TROOT-007** If `statement.json` is not the statement of the package's `manifest.json`, then the checker shall report every signature as `INVALID` with the detail `statement_mismatch`.
 
 ## Acceptance criteria
 
@@ -61,12 +62,14 @@ Answers "is this signature valid **and** from a key I trust, as of when?" using 
 - **AC-4** (error path) Given a truncated trust-root file, then the command fails with `troot.malformed`.
 - **AC-5** (offline) Given AC-1 run in a network-less sandbox in CI, then the result is identical.
 - **AC-6** (MCP) Given the same inputs as handles, when `verify_check_signature` is called, then the result equals AC-1's JSON.
+- **AC-7** (error path) Given `fixtures/troot/packages/swapped.zip`, the signed package with one member and the manifest changed afterwards, when checked with the trust root that lists both keys, then both signatures are `INVALID` with `statement_mismatch`.
 
 ## Design
 
 - **Registry command(s):** `verify.check_signature@1`, R1; params `package: PackageHandle`, `trust_root: FileHandle`, `revoked: Option<FileHandle>`, `keys: Option<FileHandle>` (keyring), `as_of: Option<RFC 3339 UTC>` (caller-supplied reference time, never the clock); result `SignatureReport { package_status, statement_sha256?, signatures: Vec<{ index, envelope, claimed_keyid, fingerprint?, key_label?, status, detail?, notes, claimed_signed_at?, claimed_meaning_code? }> }`. Signer-asserted values carry the `claimed_` prefix (D-045). Notes never change the status: `revoked_after_claimed_signing` (the key has a revocation later than the claimed signing time) and `key_validity_ended_as_of` (the key's `not_after` is before `as_of`). Activity Log only when run inside `fid`.
 - **Data structures:** `TrustRoot { keys: Vec<TrustedKey> }`, `TrustedKey { label, spki_pem, fingerprint, not_before, not_after? }`, `Keyring { keys: Vec<{ label, spki_pem, fingerprint }> }`, `Revocations { entries: Vec<{ fingerprint, revoked_at, reason }> }`. Times are RFC 3339 UTC.
 - **Signature statement:** in-toto Statement v1 with the single subject `statement.json` and `predicateType` equal to the crate constant `SIGNATURE_PREDICATE_TYPE` (`https://metrologymaven.io/signature/predicate/v1`, internal working name; `TRUST.ESIG.BIND` owns it and may rename it). Any other predicate type is `INVALID` (`predicate_type`).
+- **Statement and contents:** a signature covers `statement.json`, the statement names the digest of `manifest.json`, and the manifest those of the members. The middle step is checked here (`PackageReader::statement_is_for_manifest`): the bytes must be the canonical statement for the manifest, whatever result count they give, which the manifest does not hold. Without it, a signed statement put into another package would vouch for that package. The last step, the digests of the members, is the inventory of `verify.inspect_package@1`; a verdict on a package needs both (`TRUST.VERIFY.REPORT`).
 - **Bounded work:** the binding is decided before any verification (an unbound payload is `INVALID` and never verified); a payload that is not the statement itself is parsed only up to 1 MiB (`payload_too_large`); at most 64 signatures per package over all envelopes (`sig.malformed`); an empty keyid is tried only when at most 16 keys are listed (`UNKNOWN_KEY` `keyid_missing` otherwise). At most 256 MiB of PAE bytes are hashed for verification per package (`MAX_VERIFIED_BYTES`): each bound envelope is charged its worst case (PAE length times one trial per keyid signature, or times the listed keys for an empty keyid) before any of its signatures is verified, and an envelope that would pass the budget fails the command with `sig.malformed`, reason `verify_budget` (fail closed; decided in the review of #408). Prehashed verification (hashing each PAE once per envelope) was not adopted: Ed25519 cannot use it and the budget already bounds the work. A signature repeated across envelopes is reported each time; `TRUST.ESIG.MULTI`'s `sequence_index` and `prior` chain catch replayed signers.
 - **Algorithm:** read statement and envelopes via `TRUST.PKG.READER`; for each envelope, confirm payload equals `statement.json` bytes or is a signature statement whose subject is the statement digest (multi-signer form from `TRUST.ESIG.MULTI`); verify via `TRUST.SIGN.DSSE`; resolve fingerprint in trust root; apply time rules using the signing time from the signed statement (never the verifier clock); a key whose fingerprint in the file does not match its SPKI is rejected as `troot.malformed`.
 - **Errors:** `troot.malformed` (with a reason), passthrough `pkg.*`, `sig.malformed` (bad envelope, more than 64 signatures, or reason `verify_budget`), `params.invalid`.
