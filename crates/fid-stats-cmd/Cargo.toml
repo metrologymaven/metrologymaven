@@ -1,6 +1,6 @@
 [package]
 name = "fid-stats-cmd"
-description = "Metrology Maven statistical command adapter for control limits (RPT.STATS.SPC.LIM)"
+description = "Metrology Maven statistics commands for data sets, summaries, capability, control limits and comparisons"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ fid-canon = { path = "../fid-canon" }
 fid-registry = { path = "../fid-registry" }
 fid-stats = { path = "../fid-stats" }
 fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
 
 [lints]
 workspace = true

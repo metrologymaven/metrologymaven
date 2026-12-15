@@ -18,6 +18,7 @@
 
 pub mod cap;
 pub mod control;
+pub mod difference;
 pub mod hist;
 pub mod limits;
 pub mod rules;
@@ -26,6 +27,8 @@ pub mod sigma;
 pub mod spc;
 mod spc_table;
 pub mod subgroup;
+pub mod summary;
+pub use summary::{summary, Stat, SummaryValues, SUMMARY_ALGORITHM_ID};
 
 pub use cap::{
     capability, BadInput, EstimatorId, Family, IndexPair, IndexValue, Side, StatsError, CAP_INDEX_ALGORITHM_ID,

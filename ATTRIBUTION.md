@@ -109,6 +109,12 @@ that adds the asset.
 
 ## Test material
 
+- **Statistical Reference Datasets (StRD), univariate summary statistics.**
+  The numerical observations and certified values in
+  `fixtures/rpt/stats/strd_univariate/` are from the US National Institute
+  of Standards and Technology (NIST). The fixture includes source links.
+  See [NIST reuse terms](https://www.nist.gov/copyrights-disclaimers).
+
 - **Random123 Philox4x32-10 known-answer vectors** (D. E. Shaw Research): the first three
   rows of `fixtures/num/rng-philox-kat-v1.txt`, also in `fixtures/num/make_rng_fixtures.py`.
   Licence of the `kat_vectors` file: [unverified], pending D-038.

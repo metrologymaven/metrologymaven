@@ -1,6 +1,12 @@
 //! Statistical command adapters (RPT.STATS.SPC.LIM). The data-set reader supplies the
 //! ordered observations. JSON and registry dependencies stay outside the statistics kernel.
 
+pub mod analysis;
+pub mod compare;
+pub mod dataset;
+pub mod definition;
+pub mod dispatch;
+pub mod freeze;
 pub mod invoke;
 mod registry;
 

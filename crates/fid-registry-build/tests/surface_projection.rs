@@ -47,9 +47,28 @@ fn workspace_manifest_projects() {
     let limits = find(fid_stats_cmd::COMPUTE_LIMITS);
     assert_eq!(limits.cli_path, ["fid", "stats", fid_stats_cmd::CLI_COMPUTE_LIMITS]);
     assert_eq!(limits.mcp_name, fid_stats_cmd::MCP_COMPUTE_LIMITS);
-    assert_eq!(limits.mcp_projection, McpProjection::Exposed);
-    assert_eq!(limits.side_effect.as_str(), "R1");
-    assert_eq!(limits.determinism.as_str(), "D0");
+    for (verb, class) in [
+        ("compare_parts", "R1"),
+        ("compare_reference", "R1"),
+        ("compute_capability", "R1"),
+        ("compute_dataset", "R1"),
+        ("compute_limits", "R1"),
+        ("compute_summary", "R1"),
+        ("exclude_dataset", "W2"),
+        ("freeze_limits", "W2"),
+        ("list_dataset", "R0"),
+        ("reinclude_dataset", "W2"),
+        ("save_dataset", "W2"),
+        ("step_dataset", "R0"),
+        ("unfreeze_limits", "W2"),
+    ] {
+        let cmd = find(&format!("stats.{verb}@1"));
+        assert_eq!(cmd.cli_path.join(" "), format!("fid stats {}", verb.replace('_', "-")));
+        assert_eq!(cmd.mcp_name, format!("stats_{verb}"));
+        assert_eq!(cmd.mcp_projection, if class == "W2" { McpProjection::Named } else { McpProjection::Exposed });
+        assert_eq!(cmd.side_effect.as_str(), class, "{verb}");
+        assert_eq!(cmd.determinism.as_str(), "D0", "{verb}");
+    }
 }
 
 /// For every declared command of the workspace (`test_support::all_defs`: `SOURCES` plus the

@@ -2729,6 +2729,7 @@ dependencies = [
  "fid-registry",
  "fid-stats",
  "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]

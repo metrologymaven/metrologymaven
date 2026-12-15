@@ -96,7 +96,12 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
         unknown("job.show_status", "/result_schema/properties/progress/x-quantity"),
         unknown("job.wait_job", "/params_schema/properties/timeout/x-quantity"),
         unknown("job.wait_job", "/result_schema/properties/progress/x-quantity"),
+        unknown("stats.compare_parts", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.compare_reference", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.compute_capability", "/result_schema/$defs/coefficient/x-quantity"),
         unknown("stats.compute_limits", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.compute_summary", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.step_dataset", "/result_schema/$defs/coefficient/x-quantity"),
     ];
     expected.sort();
     let mut got = errors(build_workspace(&geo()).unwrap_err());
