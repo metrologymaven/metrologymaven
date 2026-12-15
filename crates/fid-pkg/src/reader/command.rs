@@ -22,7 +22,7 @@ use fid_registry::{fid_command, fid_commands, FidSchema};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Command ID.
 pub const COMMAND_ID: &str = "verify.inspect_package@1";
@@ -55,9 +55,18 @@ pub struct FileOpener;
 
 impl PackageOpener for FileOpener {
     fn open_package(&self, handle: &str) -> Result<Box<dyn PackageSource>, ReadError> {
-        let f = File::open(handle).map_err(|e| ReadError::Io(format!("cannot open: {e}")))?;
-        Ok(Box::new(f))
+        open_file(Path::new(handle))
     }
+}
+
+/// Opens a file, not a folder: Linux and macOS open both, and give a folder a meaningless length.
+fn open_file(path: &Path) -> Result<Box<dyn PackageSource>, ReadError> {
+    let cannot = |why: std::io::Error| ReadError::Io(format!("cannot open: {why}"));
+    let f = File::open(path).map_err(cannot)?;
+    if f.metadata().map_err(cannot)?.is_dir() {
+        return Err(ReadError::Io("cannot open: this is a folder".into()));
+    }
+    Ok(Box::new(f))
 }
 
 /// The MCP host's opener: only handles the host registered resolve, each to a file it chose.
@@ -81,8 +90,7 @@ impl HandleTable {
 impl PackageOpener for HandleTable {
     fn open_package(&self, handle: &str) -> Result<Box<dyn PackageSource>, ReadError> {
         let path = self.map.get(handle).ok_or_else(|| ReadError::Io("unknown package handle".into()))?;
-        let f = File::open(path).map_err(|e| ReadError::Io(format!("cannot open: {e}")))?;
-        Ok(Box::new(f))
+        open_file(path)
     }
 }
 

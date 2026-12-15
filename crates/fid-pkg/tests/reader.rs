@@ -9,8 +9,8 @@
 
 use fid_canon::CValue;
 use fid_pkg::reader::{
-    declarations, inspect, invoke_cli, invoke_mcp, FileOpener, HandleTable, Limits, PackageReader, ReadError,
-    LIMIT_REASONS, MALFORMED_REASONS, MCP_INSPECT,
+    declarations, inspect, invoke_cli, invoke_mcp, FileOpener, HandleTable, Limits, PackageOpener, PackageReader,
+    ReadError, LIMIT_REASONS, MALFORMED_REASONS, MCP_INSPECT,
 };
 use fid_pkg::{build_package, hash_bytes, EvidenceTier, MemberInput, PackageInput, PkgPath};
 use fid_registry::decl::CommandDecl;
@@ -108,6 +108,23 @@ fn ac1_text_output_and_usage() {
     assert_eq!(missing.code, 1);
     let v = fid_canon::parse(missing.stdout.trim_ascii_end()).unwrap();
     assert_eq!(st(obj(&obj(&v)["error"]), "code"), "pkg.io");
+}
+
+/// Linux and macOS open a folder like a file. It is refused as a file that cannot be opened,
+/// not as a bad package.
+#[test]
+fn a_folder_is_not_a_package() {
+    let folder = fix("golden");
+    let mut table = HandleTable::new();
+    table.insert("h", folder.clone());
+    let openers: [(&dyn PackageOpener, &str); 2] = [(&FileOpener, folder.to_str().unwrap()), (&table, "h")];
+    for (opener, handle) in openers {
+        match opener.open_package(handle) {
+            Err(ReadError::Io(why)) => assert!(why.starts_with("cannot open: "), "{why}"),
+            Err(other) => panic!("{handle}: {other:?}"),
+            Ok(_) => panic!("{handle}: a folder was opened"),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ valid packages
