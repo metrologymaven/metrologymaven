@@ -10,7 +10,8 @@
 //!   facts as canonical JSON and is recorded only in the Activity Log (REQ-004 to REQ-006).
 //!
 //! - [`given`]: `geo.create_point_set@1` (W2), a point set whose coordinates stand in the call
-//!   (spec node `GEO.TYPES.GIVEN`). It is on the bus and uses the CORE element tree.
+//!   (spec node `GEO.TYPES.GIVEN`). It is on the bus and uses the CORE element tree. [`valued`] is
+//!   the part of it that other elements with a value use too, such as a fitted feature.
 //!
 //! The CORE element tree (CORE.PRJ.TREE) has no API on main yet; the leaf's Open questions
 //! assume a transaction handle with `insert`, `replace` and `get`, which is the
@@ -23,6 +24,7 @@ pub mod given;
 pub mod index_cmds;
 pub mod register;
 pub mod sel_cmds;
+pub mod valued;
 
 use fid_registry::{CommandDef, DefError};
 

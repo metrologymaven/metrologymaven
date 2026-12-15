@@ -32,18 +32,19 @@ use std::sync::Arc;
 
 use fid_bus::error::{BusError, Detail, InternalReason, ValidationReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_canon::{to_canonical_bytes, CValue};
+use fid_canon::CValue;
 use fid_geo_frame::units::{to_si, LengthUnit, Unit};
 use fid_geo_frame::FrameId;
 use fid_project::container::ID_PATTERN;
 use fid_project::{
-    tree_root_id, value_digest, ContainerView, ElementName, ElementTypeDef, ElementTypeRegistry, IdIndex, IdService,
-    ObservationSource, StageListing, TreeError, TreeEvent, Uuid, ELEMENT_CREATED, ELEMENT_SLOT_SET, GROUP_KIND,
+    ContainerView, ElementTypeDef, ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid,
 };
 use fid_project_cmd::tree::to_bus_error;
 use fid_project_cmd::{BusView, SharedSource};
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
+
+use crate::valued::{self, Place};
 
 /// Command name without major.
 pub const CREATE_POINT_SET: &str = "geo.create_point_set";
@@ -191,28 +192,7 @@ pub fn points_of(value: &CValue) -> Result<Vec<[f64; 3]>, GivenError> {
     Ok(points)
 }
 
-fn digest_of(value: &CValue) -> Result<Digest, GivenError> {
-    let bytes = to_canonical_bytes(value).map_err(|e| params(format!("the value is not canonical: {e}")))?;
-    Ok(value_digest(&bytes))
-}
-
 // ------------------------------------------------------------------ the command
-
-struct ViewIndex<'a>(&'a dyn ContainerView);
-
-impl IdIndex for ViewIndex<'_> {
-    fn contains_id(&self, id: &Uuid) -> bool {
-        self.0.entity(id).is_some()
-    }
-}
-
-fn opt_uuid(o: &BTreeMap<String, CValue>, key: &str) -> Result<Option<Uuid>, GivenError> {
-    match o.get(key) {
-        None | Some(CValue::Null) => Ok(None),
-        Some(CValue::Str(s)) => Uuid::parse(s).map(Some).map_err(|_| params(format!("{key} is not a UUID"))),
-        Some(_) => Err(params(format!("{key} is not a UUID"))),
-    }
-}
 
 fn given(o: &BTreeMap<String, CValue>) -> Result<Vec<[f64; 3]>, GivenError> {
     let points = match (o.get("points"), o.get("coordinates"), o.get("unit")) {
@@ -244,90 +224,25 @@ pub fn create_point_set(
     {
         return Err(params(format!("unknown parameter {k:?}")));
     }
-    let Some(CValue::Str(name)) = o.get("name") else { return Err(params("name must be a text")) };
-    let name = ElementName::new(name)?;
-    let parent = match opt_uuid(o, "parent")? {
-        Some(p) => p,
-        None => tree_root_id(namespace)?,
-    };
-    if !matches!(view.entity(&parent), Some((GROUP_KIND, _))) {
-        return Err(TreeError::BadReference(format!("parent {parent} is not a group of this project")).into());
-    }
     let value = point_set_value(&given(o)?);
     let stage = StageListing::read(view, namespace)?.active_stage;
-    let imported = opt_uuid(o, "id")?;
-    let index = ViewIndex(view);
-    let mut ids = IdService::new(namespace, source, &index);
-    let id = match imported {
-        Some(id) => ids.import_uuid(id),
-        None => ids.new_v7(),
-    }
-    .map_err(TreeError::from)?;
-    Ok(TreeEvent::new(
-        POINT_SET_CREATED,
-        obj([
-            ("digest", text(digest_of(&value)?.as_str())),
-            ("id", text(&id.to_string())),
-            ("name", text(name.as_untrusted_str())),
-            ("parent", text(&parent.to_string())),
-            ("stage", text(&stage.to_string())),
-            ("value", value),
-        ]),
-    ))
+    Ok(Place::of_call(view, o, stage, namespace, source)?.event(POINT_SET_CREATED, value)?)
 }
 
 // ------------------------------------------------------------------ what the event means
 
-const EVENT_KEYS: [&str; 6] = ["digest", "id", "name", "parent", "stage", "value"];
-
-fn event_body(body: &CValue) -> Result<&BTreeMap<String, CValue>, TreeError> {
-    match body {
-        CValue::Obj(o) if o.keys().map(String::as_str).eq(EVENT_KEYS) => Ok(o),
-        _ => Err(TreeError::Schema(format!("{POINT_SET_CREATED} body must have exactly the keys {EVENT_KEYS:?}"))),
-    }
-}
-
 /// The digest and the value that a [`POINT_SET_CREATED`] event brings. `schema` when the value is no
 /// point set or the digest is not its own.
 pub fn value_of(body: &CValue) -> Result<(Digest, &CValue), TreeError> {
-    let o = event_body(body)?;
-    let value = o.get("value").unwrap_or(&CValue::Null);
-    let bad = |e: GivenError| TreeError::Schema(e.to_string());
-    points_of(value).map_err(bad)?;
-    let digest = digest_of(value).map_err(bad)?;
-    if o.get("digest") != Some(&text(digest.as_str())) {
-        return Err(TreeError::Schema("the digest is not that of the value".to_string()));
-    }
+    let (digest, value) = valued::read(POINT_SET_CREATED, body)?;
+    points_of(value).map_err(|e| TreeError::Schema(e.to_string()))?;
     Ok((digest, value))
 }
 
 /// The tree events of a [`POINT_SET_CREATED`] event: the element, and its slot.
 fn translate(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
-    let (digest, _) = value_of(body)?;
-    let o = event_body(body)?;
-    let get = |k: &str| o.get(k).cloned().unwrap_or(CValue::Null);
-    Ok(vec![
-        TreeEvent::new(
-            ELEMENT_CREATED,
-            obj([
-                ("id", get("id")),
-                ("meta", obj([])),
-                ("name", get("name")),
-                ("parent", get("parent")),
-                ("type", text(POINT_SET_TYPE)),
-                ("visible", CValue::Bool(true)),
-            ]),
-        ),
-        TreeEvent::new(
-            ELEMENT_SLOT_SET,
-            obj([
-                ("digest", text(digest.as_str())),
-                ("element", get("id")),
-                ("stage", get("stage")),
-                ("state", text("current")),
-            ]),
-        ),
-    ])
+    value_of(body)?;
+    valued::tree_events(POINT_SET_CREATED, body, POINT_SET_TYPE)
 }
 
 /// Registers the element type and the event with the element tree.
@@ -352,14 +267,9 @@ impl fmt::Debug for CreatePointSet {
 }
 
 fn result_of(body: &CValue) -> Result<CValue, BusError> {
-    let o = event_body(body).map_err(|e| to_bus_error(&e))?;
-    let count = match o.get("value") {
-        Some(CValue::Obj(v)) => match v.get("points") {
-            Some(CValue::Arr(p)) => p.len(),
-            _ => 0,
-        },
-        _ => 0,
-    };
+    let (_, value) = value_of(body).map_err(|e| to_bus_error(&e))?;
+    let count = points_of(value)?.len();
+    let CValue::Obj(o) = body else { return Err(params("the event is not an object").into()) };
     let get = |k: &str| o.get(k).cloned().unwrap_or(CValue::Null);
     // At most MAX_GIVEN_POINTS, so exact.
     Ok(obj([("digest", get("digest")), ("element", get("id")), ("points", CValue::Num(count as f64))]))
