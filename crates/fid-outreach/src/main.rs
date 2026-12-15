@@ -127,6 +127,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: fid-outreach <command> [args]
 commands:
+  mig-map gen --guide <file> --inventory <file> --oos <file> --trace <file> --coverage <file>
+  mig-map check --root <dir> --trace <file> --coverage <file> --seeds <dir> [--json]
   cap-check --parity <file> --src <dir> [--json] [--out <file>]
   copy-guard --policy <file> --checklist <file> --records <dir> --root <dir> [--json]
   review-gate --record <file> --release <id> --author <id>... --roster <file> --checklist <file> [--bots <file>] [--json]
@@ -153,6 +155,7 @@ commands:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("mig-map"), _) => fid_outreach::mig_map::run(args.get(1..).unwrap_or(&[])),
         (Some("cap-check"), _) => cap_check_cmd(args.get(1..).unwrap_or(&[])),
         (Some("copy-guard"), _) => copy_guard_cmd(args.get(1..).unwrap_or(&[])),
         (Some("review-gate"), _) => review_gate_cmd(args.get(1..).unwrap_or(&[])),
