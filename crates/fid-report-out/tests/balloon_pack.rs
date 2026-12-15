@@ -28,7 +28,7 @@ use fid_kunc::UncertaintyStatement;
 use fid_num::fmt::Unit;
 use fid_num::kdec::Decimal;
 use fid_project::Uuid;
-use fid_report::balloon::auto_export::{command_defs, Form3Result, PackError, PackSources, Requirement};
+use fid_report::balloon::auto_export::{command_defs, Form3Result, Form3Row, PackError, PackSources, Requirement};
 use fid_report::balloon::auto_text::{extract_pdf_page, TextRun};
 use fid_report::balloon::char::{execute, CharBalloonEnv};
 use fid_report::balloon::register::BalloonRegister;
@@ -343,6 +343,14 @@ fn records(csv: &str) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn the_bracket_preview_commits_to_the_exact_starter_csv_before_placement() {
+    let p = Project::bracket("starter-digest");
+    let preview = check(&p.request(&[]), p.from(), &p.sink(), Principal::Agent).unwrap();
+    assert_eq!(st(get(&preview.to_value(), "csv_digest")), sha(STARTER.as_bytes()));
+    assert!(p.files().is_empty());
+}
+
+#[test]
 fn ac1_the_bracket_gives_a_ballooned_pdf_and_fifteen_rows() {
     let p = Project::bracket("ac1");
     let preview = check(&p.request(&[]), p.from(), &p.sink(), Principal::Agent).unwrap();
@@ -455,6 +463,29 @@ fn ac4_no_text_is_a_formula() {
     for part in csv.split([';', '\n']) {
         assert!(!part.trim_start().starts_with(['=', '+', '-', '@']), "{part}");
     }
+}
+
+#[test]
+fn only_plain_numeric_quantities_keep_their_authored_plus() {
+    let row = |upper: &str, unit| Form3Row {
+        number: 1,
+        sheet: 1,
+        zone: Some("+0.1".into()),
+        requirement: Requirement { upper: Some(upper.into()), unit, ..Requirement::default() },
+        standards: vec![],
+        result: None,
+    };
+    let quantity = |s: &str| row(s, Some("mm".into()));
+    for value in ["+0.1", "+0.000", "+10", "+12.050"] {
+        let fields = &records(&form3_csv(&[quantity(value)]))[1];
+        assert_eq!(fields[7], value);
+        assert_eq!(fields[2], "'+0.1");
+    }
+    assert_eq!(records(&form3_csv(&[row("+0.1", None)]))[1][7], "'+0.1");
+    for invalid in ["+", "+-1", "++1", "+1+2", "+1e3", "+.5", "+2.", "+01", "+0.1 mm", "+1,2", "+1.2.3", "+３"] {
+        assert_eq!(records(&form3_csv(&[quantity(invalid)]))[1][7], format!("'{invalid}"));
+    }
+    assert_eq!(records(&form3_csv(&[quantity("+0.1;=1")]))[1][7], "'+0.1;'=1");
 }
 
 #[test]

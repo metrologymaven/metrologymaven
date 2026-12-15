@@ -171,6 +171,34 @@ fn csv_by_saved_id_then_digest_has_the_same_golden_files_and_receipts() {
 }
 
 #[test]
+fn cli_and_mcp_preview_spellings_agree_without_writes() {
+    let store = saved(&bracket());
+    let root = Root::new();
+    let mut log = Journal::default();
+    for (tool, template, verb, flag, file) in [
+        (MCP_CSV, CSV, "export-csv", "--base", "bracket"),
+        (MCP_SPREADSHEET, BOOK, "export-spreadsheet", "--name", "bracket.xlsx"),
+    ] {
+        let params = template.replace("$id", REPORT).replace('}', r#","preview":true}"#);
+        let mut env = root.env(&store, &mut log);
+        let expected = invoke_mcp(tool, params.as_bytes(), &mut env).unwrap();
+        assert_eq!(field(&parse(&expected).unwrap(), "dry_run"), &CValue::Bool(true));
+        let legacy = params.replace("preview", "dry_run");
+        assert_eq!(invoke_mcp(tool, legacy.as_bytes(), &mut env).unwrap(), expected);
+        let mut args = vec!["fid", "report", verb, "--resolved", REPORT, "--root", ROOT, flag, file];
+        for alias in ["--dry-run", "--preview"] {
+            args.push(alias);
+            assert_eq!(invoke_cli(&args, &mut env).unwrap(), expected);
+            args.pop();
+        }
+        args.extend(["--dry-run", "--preview"]);
+        assert!(invoke_cli(&args, &mut env).is_err());
+    }
+    assert_eq!(root.count(), 0);
+    assert!(log.events.is_empty() && log.failures.is_empty());
+}
+
+#[test]
 fn spreadsheet_from_scratch_checks_units_and_overwrites_deterministically() {
     let report = bracket();
     let mut scratch = MemoryScratch::new();
@@ -181,7 +209,7 @@ fn spreadsheet_from_scratch_checks_units_and_overwrites_deterministically() {
     let si = params.replace('}', r#","units":"si"}"#);
     let e = invoke_mcp(MCP_SPREADSHEET, si.as_bytes(), &mut root.env(&scratch, &mut log)).unwrap_err();
     assert_eq!(e.code(), "report.units_mismatch");
-    let dry = params.replace('}', r#","dry_run":true}"#);
+    let dry = params.replace('}', r#","preview":true}"#);
     let checked = invoke_mcp(MCP_SPREADSHEET, dry.as_bytes(), &mut root.env(&scratch, &mut log)).unwrap();
     let typed = execute("report.export_spreadsheet@1", dry.as_bytes(), &mut root.env(&scratch, &mut log)).unwrap();
     assert_eq!(typed.to_value(), parse(&checked).unwrap());
@@ -248,7 +276,7 @@ fn overwrite_preview_preserves_old_files_until_the_write() {
     }
     for (tool, template) in [(MCP_CSV, CSV), (MCP_SPREADSHEET, BOOK)] {
         let req = template.replace("$id", REPORT).replace('}', r#","overwrite":true}"#);
-        let preview = req.replace('}', r#","dry_run":true}"#);
+        let preview = req.replace('}', r#","preview":true}"#);
         invoke_mcp(tool, preview.as_bytes(), &mut root.env(&store, &mut log)).unwrap();
     }
     assert!(log.events.is_empty());
@@ -319,6 +347,8 @@ fn malformed_requests_and_untrusted_paths_do_not_write() {
     for request in [
         valid.replace('}', r#","principal":"human"}"#),
         valid.replace('}', r#","dry_run":"true"}"#),
+        valid.replace('}', r#","preview":"true"}"#),
+        valid.replace('}', r#","preview":false,"dry_run":true}"#),
         valid.replace('}', r#","base":"other"}"#),
         valid.replace('}', r#","name":"other.xlsx"}"#),
         valid.replace(ROOT, "../exports"),

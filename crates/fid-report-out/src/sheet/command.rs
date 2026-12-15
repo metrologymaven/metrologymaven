@@ -180,7 +180,7 @@ impl Request {
             return Err(ExportError::RawPathForbidden.into());
         }
         let overwrite = flag(&mut p, "overwrite")?;
-        let dry_run = flag(&mut p, "dry_run")?;
+        let dry_run = flag(&mut p, "preview")?;
         let output = match command {
             csv::EXPORT_CSV => {
                 let base = ExportName::parse(&string(&mut p, "base")?)?;
@@ -285,20 +285,32 @@ impl ExportResult {
     }
 }
 
-/// Run a versioned registry command with a bounded, duplicate-free parameter object.
-pub fn execute(command: &str, params: &[u8], env: &mut SheetEnv<'_>) -> Result<ExportResult, CommandError> {
+fn fields(params: &[u8]) -> Result<Fields, CommandError> {
     let value = parse_with_budget(params, MAX_PARAMS_BYTES, 2, 16).map_err(|_| bad("params"))?;
     let CValue::Obj(p) = value else { return Err(bad("params")) };
-    Request::parse(command, p)?.run(env)
+    Ok(p)
 }
 
+/// Run a versioned registry command with a bounded, duplicate-free parameter object.
+pub fn execute(command: &str, params: &[u8], env: &mut SheetEnv<'_>) -> Result<ExportResult, CommandError> {
+    Request::parse(command, fields(params)?)?.run(env)
+}
+
+/// The direct MCP adapter also understands the original `dry_run` spelling.
+/// The projected tool schema uses `preview` to avoid a reserved CLI flag.
 pub fn invoke_mcp(tool: &str, params: &[u8], env: &mut SheetEnv<'_>) -> Result<Vec<u8>, CommandError> {
     let command = match tool {
         MCP_CSV => csv::EXPORT_CSV,
         MCP_SPREADSHEET => xlsx::EXPORT_SPREADSHEET,
         _ => return Err(bad("tool")),
     };
-    execute(command, params, env)?.json()
+    let mut p = fields(params)?;
+    if let Some(value) = p.remove("dry_run") {
+        if p.insert("preview".into(), value).is_some() {
+            return Err(bad("repeated preview"));
+        }
+    }
+    Request::parse(command, p)?.run(env)?.json()
 }
 
 /// Full argv including `fid report`. The adapter always returns canonical JSON;
@@ -322,7 +334,7 @@ pub fn invoke_cli(args: &[&str], env: &mut SheetEnv<'_>) -> Result<Vec<u8>, Comm
                 json = true;
                 continue;
             }
-            "--dry-run" => ("dry_run", CValue::Bool(true)),
+            "--dry-run" | "--preview" => ("preview", CValue::Bool(true)),
             "--overwrite" => ("overwrite", CValue::Bool(true)),
             // An explicit equals sign disambiguates file names starting with "--".
             arg if arg.starts_with("--name=") => ("name", CValue::Str(arg[7..].to_owned())),

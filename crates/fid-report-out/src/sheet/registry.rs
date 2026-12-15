@@ -37,7 +37,7 @@ fn name(s: &str, max: usize) -> CValue {
     obj([("type", text("string")), ("pattern", text(s)), ("maxLength", number(max))])
 }
 fn params(workbook: bool) -> CValue {
-    let flag = || obj([("type", text("boolean")), ("default", CValue::Bool(false))]);
+    let overwrite = obj([("type", text("boolean")), ("default", CValue::Bool(false))]);
     let root = obj([
         ("type", text("string")),
         ("pattern", text(ROOT)),
@@ -46,8 +46,14 @@ fn params(workbook: bool) -> CValue {
     ]);
     let resolved =
         obj([("type", text("string")), ("oneOf", CValue::Arr(vec![pattern(Digest::PATTERN), pattern(REPORT_ID)]))]);
+    // `--dry-run` is a reserved flag of the workspace CLI.
+    let preview = obj([
+        ("type", text("boolean")),
+        ("default", CValue::Bool(false)),
+        ("description", text("Check all destinations and return receipts without writing files or journal events.")),
+    ]);
     let mut fields =
-        BTreeMap::from([("root", root), ("resolved", resolved), ("overwrite", flag()), ("dry_run", flag())]);
+        BTreeMap::from([("root", root), ("resolved", resolved), ("overwrite", overwrite), ("preview", preview)]);
     if workbook {
         fields.insert("name", name(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.xlsx$", MAX_EXPORT_NAME_BYTES));
         fields.insert(
@@ -57,7 +63,7 @@ fn params(workbook: bool) -> CValue {
     } else {
         fields.insert("base", name(NAME, MAX_EXPORT_NAME_BYTES - "-meta.json".len()));
     }
-    closed(fields, &["overwrite", "dry_run", "units"])
+    closed(fields, &["overwrite", "preview", "units"])
 }
 fn result(workbook: bool) -> CValue {
     let receipt = closed(
