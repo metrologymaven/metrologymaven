@@ -1,0 +1,2 @@
+{"date":"2026-12-14","note":{"text":"The bore limit is incorrect.","untrusted":true},"reason":"wrong_result","reviewer":"r1","run_id":"b","seconds":60,"verdict":"reject"}
+{"date":"2026-12-14","note":null,"reason":"correct_and_clear","reviewer":"r2","run_id":"b","seconds":22,"verdict":"adopt"}

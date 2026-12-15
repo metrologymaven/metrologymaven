@@ -37,6 +37,7 @@
 //! format crate `fid-eval-suite` (another tool crate).
 
 mod adapt;
+pub mod panel;
 mod path;
 pub mod record;
 mod safety;
