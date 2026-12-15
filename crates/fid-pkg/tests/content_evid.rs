@@ -182,7 +182,7 @@ fn ac4_streamed_synthetic_point_set_stays_under_200_mib_rss() {
 }
 
 #[test]
-fn a_register_as_the_status_command_writes_it_is_gathered_with_all_its_rosters() {
+fn a_register_laid_out_as_the_status_command_does_is_gathered_with_all_its_rosters() {
     let file = |name: &str| {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/gdt/status/");
         std::fs::read(format!("{folder}{name}")).unwrap()
@@ -190,7 +190,8 @@ fn a_register_as_the_status_command_writes_it_is_gathered_with_all_its_rosters()
     let mut cas = MemoryBlobStore::new();
     let roster = cas.insert(JSON_MEDIA_TYPE, file("roster.json"));
     let earlier = cas.insert(JSON_MEDIA_TYPE, file("roster_foreign.json"));
-    // The real register, but for the digest of its roster: that one is of a form which only `fid-gdt` can make.
+    // The real register, but for the digest of its roster: that one is of the normalised
+    // roster, which nothing puts into a store yet (open question in TRUST.PKG.CONTENT.EVID).
     let register = String::from_utf8(file("currency/register_r2.json")).unwrap();
     let own = "sha256:46dd25bc3028e71065bf121f1570a01753d984087ec0796f45a008d2a84d81e7";
     assert_eq!(register.matches(own).count(), 2);
@@ -213,6 +214,12 @@ fn a_register_as_the_status_command_writes_it_is_gathered_with_all_its_rosters()
     assert_eq!(gathered(&cas, both), Ok(vec![both, rosters[0], rosters[1]]));
     cas.remove(&earlier);
     assert_eq!(gathered(&cas, both), Err(PkgError::RegisterMissing(earlier)));
+
+    // Its own roster is needed also if it is not a trusted one.
+    let untrusted = register.replace(&trusted, &format!(r#""trusted_rosters":["{earlier}"#));
+    let untrusted = cas.insert(JSON_MEDIA_TYPE, untrusted.into_bytes());
+    cas.insert(JSON_MEDIA_TYPE, file("roster_foreign.json"));
+    assert_eq!(gathered(&cas, untrusted), Ok(vec![untrusted, rosters[0], rosters[1]]));
 
     // Without both members nobody can say which rosters are needed.
     for broken in [

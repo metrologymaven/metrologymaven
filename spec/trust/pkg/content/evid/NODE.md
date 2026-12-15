@@ -79,7 +79,8 @@ Seeded synthetic point sets in an in-memory CAS stub (`fixtures/pkg/content/poin
 ## Open questions
 
 - **D-045 (accepted 2026-11-19):** REQ-006 and the last AC carry the status registers and rosters that results pin, so signed packages replay (`GDT.CHAR.INTERP` REQ-007).
-- **Which rosters (decided with #842):** REQ-006 said "the roster digest each register names". A `gdt-rule-status/v1` register names its own roster and the trusted ones its earlier reviews were checked against, and `GDT.CHAR.INTERP` refuses it unless all of them are given. So all of them are gathered. The wording is changed together with the code under the maintainer's waiver of AGENTS rule 1.
+- **Which rosters (decided with #842):** REQ-006 said "the roster digest each register names". A `gdt-rule-status/v1` register names its own roster and the trusted ones its earlier reviews were checked against, and `GDT.RES.STATUS` REQ-007 refuses it unless all of them are given. So all of them are gathered. The wording is changed together with the code under the maintainer's waiver of AGENTS rule 1.
+- **Form of a roster in the package (open):** `fid-gdt` takes a roster's digest over its normalised form (`GDT.RES.ROWFLOW.ROSTER`), not over the file. So the CAS must hold the normalised form, and the package carries that. Two things are missing for a real register: nothing writes the normalised form to the CAS, and `Roster::load` reads only the file form. Until both exist, gathering a register that `fid-gdt` wrote ends with `pkg.register_missing`.
 - Very large point sets may need chunked members (minor format version, owned by `TRUST.PKG.MANIFEST`).
 
 ## Children

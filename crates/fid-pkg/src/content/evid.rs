@@ -363,7 +363,8 @@ fn read_bounded_and_hash(
 
 /// The rosters that a register (`gdt-rule-status/v1`, written by `fid-gdt`) was built from: its
 /// own, `built_from.roster_digest`, and those that its earlier reviews were checked against,
-/// `built_from.trusted_rosters`. The register can only be checked with all of them.
+/// `built_from.trusted_rosters`. A check of the register needs all of them.
+/// The digests are of the normalised rosters, not of the files that people edit.
 fn roster_digests(bytes: &[u8]) -> Option<BTreeSet<Digest>> {
     let digest = |v: &CValue| match v {
         CValue::Str(s) => Digest::parse(s).ok(),
