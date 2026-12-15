@@ -1,0 +1,36 @@
+# Fictional OUTR.BENCH.ACC.FMT recipe (CC-BY-4.0).
+schema = "bench-recipe@1"
+id = "fixture.radius-magnitude"
+kind = "accuracy"
+title = "Synthetic radius comparison"
+since_release = "v0.1.0"
+machine_profile = "any"
+dataset = { id = "outr-radius-6", sha256 = "sha256:f12fed4fca20baa910a6e84d55c5fa5586dab54d8b6f209c2dc63e278784511c" }
+fields = [
+  { name = "radius_fit", unit = "mm", better = "equal", tolerance = "0.0001", tolerance_kind = "abs" },
+  { name = "radius_target", unit = "mm", better = "equal", tolerance = "0", tolerance_kind = "abs" },
+  { name = "radius_delta", unit = "mm", better = "equal", tolerance = "0.0001", tolerance_kind = "abs" },
+  { name = "radius_level", unit = "1", better = "equal", tolerance = "0", tolerance_kind = "abs" },
+  { name = "radius_uncertainty", unit = "mm", better = "lower", tolerance = "0", tolerance_kind = "abs" },
+]
+
+[source]
+type = "release_numbers"
+selector = "/results/fixture.radius-magnitude"
+journal_selector = "/journals/fixture.radius-magnitude"
+
+[accuracy]
+reference_source = "Example Radius Lab"
+reference_edition = "Edition B"
+reference_dataset = "R-6"
+licence = "CC0-1.0"
+licence_use = "redistribute"
+deviation = "magnitude"
+
+[[accuracy.outputs]]
+name = "radius"
+unit = "mm"
+computed_field = "radius_fit"
+reference_field = "radius_target"
+deviation_field = "radius_delta"
+uec_field = "radius_level"
