@@ -1,0 +1,266 @@
+# The threats to the platform and the requirements that answer them (spec node QUAL.THREAT.REG).
+# The fields are described in crates/fid-xtask/src/qual/threat.rs. After a change:
+#
+#   cargo xtask qual threat render --register security/threat/register.toml \
+#     --preamble security/threat/PREAMBLE.md --out security/threat
+#
+# This file is public. An entry about a fault that is not fixed must not be here, not even with
+# `embargoed = true`: that hides it in MODEL.md only.
+schema = "qual-threat-register/1"
+
+[[threat]]
+id = "TM-001"
+area = "mcp"
+boundary = "Text of a file, drawing or device, to the AI agent that reads it"
+vector = "A part name, a drawing note or a device message holds an instruction. The agent takes it for one from its user and calls tools."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "Text from outside is marked as data in each result, and it cannot close its own marking."
+node = "AUTO.MCP.TAINT"
+requirements = ["REQ-AUTO.MCP.TAINT-001", "REQ-AUTO.MCP.TAINT-002", "REQ-AUTO.MCP.TAINT-003", "REQ-AUTO.MCP.TAINT-004"]
+
+[[threat.controls]]
+text = "No tool starts motion, signs or administers. A tool that releases or sends only files a request for a person."
+node = "AUTO.MCP.PROJ"
+requirements = ["REQ-AUTO.MCP.PROJ-002", "REQ-AUTO.MCP.PROJ-003", "REQ-AUTO.MCP.PROJ-004"]
+
+[[threat]]
+id = "TM-002"
+area = "mcp"
+boundary = "An AI agent to the rights of the person it works for"
+vector = "An agent gives itself the name or the rights of a person, so that its work passes as approved."
+residual = "low"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "What a client says about itself is text and decides nothing. A person is confirmed on the desktop or by the operating system, and that is journaled."
+node = "CORE.BUS.PRIN"
+requirements = ["REQ-CORE.BUS.PRIN-007", "REQ-CORE.BUS.PRIN-009", "REQ-CORE.BUS.PRIN-011"]
+
+[[threat.controls]]
+text = "Each tool call runs with the agent as its principal."
+node = "AUTO.MCP.PROJ"
+requirements = ["REQ-AUTO.MCP.PROJ-005"]
+
+[[threat]]
+id = "TM-003"
+area = "control_channel"
+boundary = "Another user of the same computer, or the network, to the running app"
+vector = "It connects to the port of the app and sends commands, or it stands in for the app and waits for a client to tell it the secret."
+residual = "low"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "The app listens on loopback only, with bounded messages and connections."
+node = "AUTO.CTRL.WIRE"
+requirements = ["REQ-AUTO.CTRL.WIRE-001", "REQ-AUTO.CTRL.WIRE-003", "REQ-AUTO.CTRL.WIRE-006"]
+
+[[threat.controls]]
+text = "Both sides prove that they know a secret from a file that only the user can read. The secret is never sent, and each start makes a new one."
+node = "AUTO.CTRL.AUTH"
+requirements = ["REQ-AUTO.CTRL.AUTH-001", "REQ-AUTO.CTRL.AUTH-002", "REQ-AUTO.CTRL.AUTH-003", "REQ-AUTO.CTRL.AUTH-004", "REQ-AUTO.CTRL.AUTH-005", "REQ-AUTO.CTRL.AUTH-006"]
+
+[[threat]]
+id = "TM-004"
+area = "plugins_wasm"
+boundary = "Code of a plugin to the project, the files and the network of the user"
+vector = "A plugin does something else than it says: it reads other files, sends data or changes results."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "A plugin can do only what its manifest declares and the user granted. A refusal is journaled."
+node = "ECO.SDK.ISO"
+requirements = ["REQ-ECO.SDK.ISO-001", "REQ-ECO.SDK.ISO-005"]
+
+[[threat.controls]]
+text = "The user sees who signed a package and has to confirm one that nobody known signed. A wrong signature is refused."
+node = "ECO.SDK.SIGN"
+requirements = ["REQ-ECO.SDK.SIGN-001", "REQ-ECO.SDK.SIGN-002", "REQ-ECO.SDK.SIGN-003"]
+
+[[threat]]
+id = "TM-005"
+area = "plugins_wasm"
+boundary = "A WASM component that reads files or models a sensor, to the engine"
+vector = "A component runs without end, takes all memory or reaches out of its sandbox."
+residual = "low"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "A component gets no files, network, clock or random source. Its time and memory are limited, and only a component on the allowlist is loaded."
+node = "HAL.HOST.WASM"
+requirements = ["REQ-HAL.HOST.WASM-001", "REQ-HAL.HOST.WASM-002", "REQ-HAL.HOST.WASM-004"]
+
+[[threat]]
+id = "TM-006"
+area = "driver_hosts"
+boundary = "The process that runs a device driver, on this or another computer, to the engine"
+vector = "A changed driver is started, or a foreign host connects, and reports false measurements."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "Only a driver whose signature and digest are on the allowlist is started or may connect. If it crashes, the engine goes on."
+node = "HAL.HOST.SUPER"
+requirements = ["REQ-HAL.HOST.SUPER-001", "REQ-HAL.HOST.SUPER-002", "REQ-HAL.HOST.SUPER-005"]
+
+[[threat.controls]]
+text = "Only an administrator installs a driver, never through MCP, and the digest of the package is journaled."
+node = "HAL.HOST.PKG"
+requirements = ["REQ-HAL.HOST.PKG-002", "REQ-HAL.HOST.PKG-003"]
+
+[[threat.controls]]
+text = "A host on another computer is accepted only with the key that was pinned when it was paired."
+node = "HAL.HOST.PROTO"
+requirements = ["REQ-HAL.HOST.PROTO-004"]
+
+[[threat]]
+id = "TM-007"
+area = "file_cad_import"
+boundary = "A file from a customer or supplier to the reader in the app"
+vector = "A damaged or made-up file makes a reader crash, take all memory or run code."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "The CAD reader of a third party runs in a process of its own, with limited memory and time, and its messages are checked."
+node = "IO.CAD.WORKER"
+requirements = ["REQ-IO.CAD.WORKER-002", "REQ-IO.CAD.WORKER-004"]
+
+[[threat.controls]]
+text = "Each reader of our own is tested with random input, and a crash or too much memory stops the build."
+node = "IO.CORP.FUZZ"
+requirements = ["REQ-IO.CORP.FUZZ-001", "REQ-IO.CORP.FUZZ-003"]
+
+[[threat]]
+id = "TM-008"
+area = "file_cad_import"
+boundary = "The name of a file in a call, to the files of the user"
+vector = "A command is given a path that leads out of the approved folders, for example over a link."
+residual = "low"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "A name is resolved with all links, and what is not inside an approved folder is refused. Nothing is overwritten."
+node = "CORE.BUS.POL.FS"
+requirements = ["REQ-CORE.BUS.POL.FS-002", "REQ-CORE.BUS.POL.FS-003", "REQ-CORE.BUS.POL.FS-005", "REQ-CORE.BUS.POL.FS-006"]
+
+[[threat]]
+id = "TM-009"
+area = "motion_approval"
+boundary = "An agent or a program to a machine that moves"
+vector = "A run is started or resumed without a person at the machine, or with an approval that was given for something else."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "No MCP tool starts, continues or resumes motion. The approval is bound to the digests of program, plan, machine and setup, and the machine side checks it itself."
+node = "CMM.EXEC"
+requirements = ["REQ-CMM.EXEC-001", "REQ-CMM.EXEC-002", "REQ-CMM.EXEC-003", "REQ-CMM.EXEC-005", "REQ-CMM.EXEC-006"]
+
+[[threat.controls]]
+text = "An approval counts only with the signature of a person who was verified by a key that is enrolled on the machine side."
+node = "CMM.EXEC.AUTHN"
+requirements = ["REQ-CMM.EXEC.AUTHN-001", "REQ-CMM.EXEC.AUTHN-002", "REQ-CMM.EXEC.AUTHN-003", "REQ-CMM.EXEC.AUTHN-005"]
+
+[[threat.controls]]
+text = "After a hold, only an act of a person at the machine resumes the run."
+node = "CMM.EXEC.DRIVE"
+requirements = ["REQ-CMM.EXEC.DRIVE-005"]
+
+[[threat]]
+id = "TM-010"
+area = "signing_keys"
+boundary = "The release key to everybody who can change the build"
+vector = "Somebody signs a changed program as a release of the project."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "The key is available only after a person in the approver role has approved, and only for the files that were approved. It is never written to a disk or log."
+node = "ECO.REL.SIGN.CUSTODY"
+requirements = ["REQ-ECO.REL.SIGN.CUSTODY-001", "REQ-ECO.REL.SIGN.CUSTODY-002", "REQ-ECO.REL.SIGN.CUSTODY-003", "REQ-ECO.REL.SIGN.CUSTODY-004", "REQ-ECO.REL.SIGN.CUSTODY-007"]
+
+[[threat.controls]]
+text = "The public keys are listed with their dates, and the old key signs the change to a new one."
+node = "ECO.REL.SIGN.GUIDE"
+requirements = ["REQ-ECO.REL.SIGN.GUIDE-001", "REQ-ECO.REL.SIGN.GUIDE-002"]
+
+[[threat]]
+id = "TM-011"
+area = "signing_keys"
+boundary = "The signing key of a user to other programs of the same computer"
+vector = "A program copies the key and signs results in the name of the user."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "Only an administrator creates a key, never through MCP. The journal names the key and whether it is in hardware, and holds no key material."
+node = "TRUST.SIGN.KEYSTORE.CMDS"
+requirements = ["REQ-TRUST.SIGN.KEYSTORE.CMDS-001"]
+
+[[threat.controls]]
+text = "On Linux a key on a token cannot be taken out of it, and a key in software is stored encrypted."
+node = "TRUST.SIGN.KEYSTORE.LINUX"
+requirements = ["REQ-TRUST.SIGN.KEYSTORE.LINUX-001", "REQ-TRUST.SIGN.KEYSTORE.LINUX-002"]
+
+[[threat]]
+id = "TM-012"
+area = "build_supply_chain"
+boundary = "Code and tools of others to the build of the project"
+vector = "A dependency, a build action or a pull request brings in code that ends up in a release."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "Build actions of others are named by the full hash of a commit."
+node = "ECO.CI.WF.CALL"
+requirements = ["REQ-ECO.CI.WF.CALL-001", "REQ-ECO.CI.WF.CALL-005"]
+
+[[threat.controls]]
+text = "The build of a pull request from a fork has no secrets and cannot write."
+node = "ECO.CI.WF"
+requirements = ["REQ-ECO.CI.WF-004"]
+
+[[threat.controls]]
+text = "Anybody can build a release again from the published recipe and compare."
+node = "ECO.REL.REPRO"
+requirements = ["REQ-ECO.REL.REPRO-004"]
+
+[[threat]]
+id = "TM-013"
+area = "journal_admin_tamper"
+boundary = "The administrator of a computer to the record of what was measured"
+vector = "Somebody with full rights changes or removes entries of the journal, or writes a new journal in its place."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "Each entry holds the hash of the one before it, and the check computes every hash again."
+node = "TRUST.CHAIN.LINKS"
+requirements = ["REQ-TRUST.CHAIN.LINKS-001"]
+
+[[threat.controls]]
+text = "A signature, an export and a close make a checkpoint that can be kept elsewhere. The check compares the journal with it."
+node = "TRUST.CHAIN.CKPT"
+requirements = ["REQ-TRUST.CHAIN.CKPT-001", "REQ-TRUST.CHAIN.CKPT-002"]
+
+[[threat]]
+id = "TM-014"
+area = "export_controlled_data"
+boundary = "A project with export-controlled data to an AI service or another computer"
+vector = "Geometry or results leave the computer through an agent, or with a file that is sent."
+residual = "medium"
+owner = "maintainers"
+
+[[threat.controls]]
+text = "The geometry, points and journal of a project with such a tag are not given to MCP unless an administrator has allowed it."
+node = "QUAL.CRA"
+requirements = ["REQ-QUAL.CRA-007"]
+
+[[threat.controls]]
+text = "A file is sent only with the approval of a person for this file and this destination, which has to be configured. Only a running command of the right class may open a connection."
+node = "CORE.BUS.POL.EGRESS"
+requirements = ["REQ-CORE.BUS.POL.EGRESS-001", "REQ-CORE.BUS.POL.EGRESS-002", "REQ-CORE.BUS.POL.EGRESS-003", "REQ-CORE.BUS.POL.EGRESS-004"]

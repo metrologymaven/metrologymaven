@@ -1,0 +1,159 @@
+schema = "qual-threat-register/1"
+
+[[threat]]
+id = "TM-010"
+area = "mcp"
+boundary = "Outside 0 to inside 0"
+vector = "Somebody does thing 0."
+residual = "low"
+owner = "team 0"
+
+[[threat.controls]]
+text = "Control 0a."
+node = "SYN.N01"
+requirements = ["REQ-SYN.N01-001", "REQ-SYN.N01-002"]
+
+[[threat]]
+id = "TM-009"
+area = "control_channel"
+boundary = "Outside 1 to inside 1"
+vector = "Somebody does thing 1."
+residual = "medium"
+owner = "team 1"
+
+[[threat.controls]]
+text = "Control 1a."
+node = "SYN.N04"
+requirements = ["REQ-SYN.N04-001", "REQ-SYN.N04-002"]
+
+[[threat.controls]]
+text = "Control 1b."
+node = "SYN.N05.SUB"
+requirements = ["REQ-SYN.N05.SUB-001"]
+
+[[threat]]
+id = "TM-008"
+area = "plugins_wasm"
+boundary = "Outside 2 to inside 2"
+vector = "Somebody does thing 2."
+residual = "low"
+owner = "team 2"
+
+[[threat.controls]]
+text = "Control 2a."
+node = "CORE.BUS"
+requirements = ["REQ-CORE.BUS-999"]
+
+[[threat]]
+id = "TM-007"
+area = "driver_hosts"
+boundary = "Outside 3 to inside 3"
+vector = "Somebody does thing 3."
+residual = "high"
+owner = "team 3"
+issue = "https://github.com/metrologymaven/metrologymaven/issues/103"
+
+[[threat.controls]]
+text = "Control 3a."
+node = "SYN.N10"
+requirements = ["REQ-SYN.N10-001", "REQ-SYN.N10-002"]
+
+[[threat.controls]]
+text = "Control 3b."
+node = "SYN.N11.SUB"
+requirements = ["REQ-SYN.N11.SUB-001"]
+
+[[threat]]
+id = "TM-006"
+area = "file_cad_import"
+boundary = "Outside 4 to inside 4"
+vector = "Somebody does thing 4."
+residual = "low"
+owner = "team 4"
+advisory = "FID-2027-0001"
+
+[[threat.controls]]
+text = "Control 4a."
+node = "SYN.N13"
+requirements = ["REQ-SYN.N13-001", "REQ-SYN.N13-002"]
+
+[[threat]]
+id = "TM-005"
+area = "motion_approval"
+boundary = "Outside 5 to inside 5"
+vector = "Somebody does thing 5."
+residual = "medium"
+owner = "team 5"
+
+[[threat.controls]]
+text = "Control 5a."
+node = "SYN00"
+requirements = ["REQ-SYN00-001", "REQ-SYN00-003"]
+
+[[threat.controls]]
+text = "Control 5b."
+node = "SYN.N17.SUB"
+requirements = ["REQ-SYN.N17.SUB-001"]
+
+[[threat]]
+id = "TM-004"
+area = "signing_keys"
+boundary = "Outside 6 to inside 6"
+vector = "Somebody does thing 6."
+residual = "low"
+owner = "team 6"
+
+[[threat.controls]]
+text = "Control 6a."
+node = "SYN.N19"
+requirements = ["REQ-SYN.N19-001", "REQ-SYN.N19-002"]
+
+[[threat]]
+id = "TM-003"
+area = "build_supply_chain"
+boundary = "Outside 7 to inside 7"
+vector = "Somebody does thing 7."
+residual = "high"
+owner = "team 7"
+issue = "https://github.com/metrologymaven/metrologymaven/issues/107"
+
+[[threat.controls]]
+text = "Control 7a."
+node = "SYN03"
+requirements = ["REQ-SYN03-001", "REQ-SYN03-002"]
+
+[[threat.controls]]
+text = "Control 7b."
+node = "SYN06"
+requirements = ["REQ-SYN06-001"]
+
+[[threat]]
+id = "TM-002"
+area = "journal_admin_tamper"
+boundary = "Outside 8 to inside 8"
+vector = "Somebody does thing 8."
+residual = "low"
+owner = "team 8"
+
+[[threat.controls]]
+text = "Control 8a."
+node = "SYN09"
+requirements = ["REQ-SYN09-001", "REQ-SYN09-002"]
+
+[[threat]]
+id = "TM-001"
+area = "export_controlled_data"
+boundary = "Outside 9 to inside 9"
+vector = "Somebody does thing 9."
+residual = "medium"
+owner = "team 9"
+
+[[threat.controls]]
+text = "Control 9a."
+node = "SYN15"
+requirements = ["REQ-SYN15-001", "REQ-SYN15-002"]
+
+[[threat.controls]]
+text = "Control 9b."
+node = "SYN18"
+requirements = ["REQ-SYN18-001"]

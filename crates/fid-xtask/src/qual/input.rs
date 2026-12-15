@@ -1,0 +1,53 @@
+//! What the checks of `QUAL` read and write: bounded files, texts of one line, and output files that
+//! are whole or not there.
+
+use crate::rel::notes::is_unsafe_char;
+use std::io::Read;
+use std::path::Path;
+use toml::Value;
+
+/// Largest input file.
+pub const MAX_INPUT_BYTES: usize = 16 << 20;
+
+/// The bytes of a file of at most [`MAX_INPUT_BYTES`].
+pub fn read(path: &Path) -> Result<Vec<u8>, String> {
+    let bad = |m: String| format!("{}: {m}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| bad(e.to_string()))?;
+    let mut bytes = Vec::new();
+    let cap = u64::try_from(MAX_INPUT_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+    file.take(cap).read_to_end(&mut bytes).map_err(|e| bad(e.to_string()))?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(bad(format!("larger than {MAX_INPUT_BYTES} bytes")));
+    }
+    Ok(bytes)
+}
+
+/// A text of one line with at most `max` characters, none of them hidden.
+pub fn text(v: Option<&Value>, max: usize) -> Result<String, String> {
+    let Some(Value::String(s)) = v else { return Err("must be a text".into()) };
+    if s.trim().is_empty() {
+        return Err("must not be empty".into());
+    }
+    if s.trim() != s || s.chars().any(is_unsafe_char) {
+        return Err("must be one line without spaces around it and without hidden characters".into());
+    }
+    if s.chars().count() > max {
+        return Err(format!("must have at most {max} characters"));
+    }
+    Ok(s.clone())
+}
+
+/// Writes files under `out`, each by its name with `/`, and makes the folders that they need.
+pub fn write_files(out: &Path, files: &[(&str, Vec<u8>)]) -> Result<(), String> {
+    for (name, bytes) in files {
+        let dest = out.join(name);
+        let io = |e: std::io::Error| format!("{}: {e}", dest.display());
+        std::fs::create_dir_all(dest.parent().unwrap_or(out)).map_err(io)?;
+        let tmp = dest.with_extension("tmp");
+        if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &dest)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io(e));
+        }
+    }
+    Ok(())
+}
