@@ -63,6 +63,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -353,12 +357,21 @@ jobs:
           grep -q '^"starter" = ' layers.toml
           cargo +stable clippy --workspace --all-targets -- -D warnings
           cargo +stable test --workspace
+      - name: Disk space left
+        if: ${{ !cancelled() }}
+        run: |
+          df -h .
+          du -sh target/*/* crates/*/fuzz/target "$RUNNER_TEMP"/* 2>/dev/null | sort -h | tail -10
 
   test-windows:
     name: test (windows-latest)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
+    env:
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -443,6 +456,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
+    env:
+      # Line numbers for backtraces, no variable info. The Linux runner's disk ran full; debug
+      # info is likely the largest part of target/ (the step "Disk space left" shows it).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
