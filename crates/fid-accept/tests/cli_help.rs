@@ -16,12 +16,19 @@ fn help_is_an_answer_and_not_an_error() {
     for option in ["--digest", "--trend", "--last", "--json", "--help"] {
         assert!(help.contains(&format!("\n  {option} ")) || help.contains(&format!(" {option}  ")), "{option}");
     }
-    assert!(help.contains(&format!("1 to {MAX_TREND_LAST} ({DEFAULT_TREND_LAST} if left out)")), "{help}");
+    assert!(
+        help.contains(&format!("1 to {MAX_TREND_LAST} ({DEFAULT_TREND_LAST} if left out); only with --trend")),
+        "{help}"
+    );
     for line in ["-h", "show-report --help", "show-report --trend JOB.ACC.02 -h"] {
         assert_eq!(run(line), (0, help.clone(), String::new()), "{line}");
     }
     let (code, out, usage) = run("");
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(help.starts_with(&usage), "{usage}");
-    assert_eq!(run("help-me").0, 2);
+    // A name that does not exist stays an error.
+    for line in ["help-me", "shwo-report --help"] {
+        let (code, out, err) = run(line);
+        assert!(code == 2 && out.is_empty() && err.starts_with("unknown subcommand"), "{line}: {err}");
+    }
 }
