@@ -147,7 +147,7 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
-pub const SOURCES: [Source; 23] = [
+pub const SOURCES: [Source; 24] = [
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source { krate: "fid-align", defs: fid_align::command_defs },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
@@ -166,6 +166,7 @@ pub const SOURCES: [Source; 23] = [
     Source { krate: "fid-qual", defs: fid_qual::command_defs },
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
+    Source { krate: "fid-report-out", defs: fid_report_out::sheet::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-stats-cmd", defs: fid_stats_cmd::command_defs },
     Source { krate: "fid-store", defs: store_defs },

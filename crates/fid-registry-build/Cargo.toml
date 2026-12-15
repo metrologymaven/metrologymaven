@@ -34,6 +34,7 @@ fid-jobs = { path = "../fid-jobs" }
 fid-profile-cmd = { path = "../fid-profile-cmd" }
 fid-project-cmd = { path = "../fid-project-cmd" }
 fid-report = { path = "../fid-report" }
+fid-report-out = { path = "../fid-report-out" }
 # `mesh.invert_normals@1` (SCAN.MESHOP.CUT.INVERT), read through
 # `fid_scan_mesh_cmd::command_defs()`. Layer engine.
 fid-scan-mesh-cmd = { path = "../fid-scan-mesh-cmd" }

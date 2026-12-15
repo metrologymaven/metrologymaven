@@ -5,7 +5,7 @@
 //! fixed order and time, so the same report gives the same bytes everywhere.
 
 use crate::meta::{ExportMeta, RendererVersion};
-use crate::sheet::cell::{tables, Cell, SheetError, SheetTable};
+use crate::sheet::cell::{tables, valid_number, Cell, SheetError, SheetTable};
 use crate::sheet::{event, SheetExportError};
 use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
@@ -68,14 +68,11 @@ pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> 
     if tables.len() > MAX_TABLES {
         return Err(SheetError::UnsupportedBlock { block: None, reason: "too many tables" });
     }
-    let decimals: BTreeSet<usize> = tables
-        .iter()
-        .flat_map(|t| t.rows.iter().flatten())
-        .filter_map(|cell| match cell {
-            Cell::Number { canonical, decimals } if is_kept(canonical, *decimals) => Some(*decimals),
-            _ => None,
-        })
-        .collect();
+    let mut decimals = BTreeSet::new();
+    for table in tables {
+        collect_formats(table, &mut decimals)
+            .map_err(|reason| SheetError::UnsupportedBlock { block: Some(table.block.clone()), reason })?;
+    }
     let decimals: Vec<usize> = decimals.into_iter().collect();
     let mut names: Vec<String> = (1..=tables.len()).map(|n| format!("T{n:02}")).collect();
     names.push("meta".to_owned());
@@ -96,6 +93,36 @@ pub fn render(tables: &[SheetTable], meta: &str) -> Result<Vec<u8>, SheetError> 
     zip(&parts).map_err(refused)
 }
 
+// Direct callers of render can construct a SheetTable themselves. Validate
+// before zipping each row with its columns or inserting decimal text into XML.
+fn collect_formats(table: &SheetTable, formats: &mut BTreeSet<usize>) -> Result<(), &'static str> {
+    if table.rows.len() >= MAX_ROWS {
+        return Err("too many rows");
+    }
+    if table.header.len() > MAX_COLUMNS {
+        return Err("too many columns");
+    }
+    if table.header.is_empty() {
+        return Err("no columns");
+    }
+    for row in &table.rows {
+        if row.len() != table.header.len() {
+            return Err("row width differs from header");
+        }
+        for cell in row {
+            if let Cell::Number { canonical, decimals } = cell {
+                if !valid_number(canonical, *decimals) {
+                    return Err("invalid decimal number");
+                }
+                if is_kept(canonical, *decimals) {
+                    formats.insert(*decimals);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether a spreadsheet shows the number as it is: it keeps 15 digits, and no minus on a zero.
 fn is_kept(canonical: &str, decimals: usize) -> bool {
     let whole = canonical.split('.').next().unwrap_or_default().trim_start_matches(['-', '0']).len();
@@ -111,12 +138,6 @@ fn is_kept(canonical: &str, decimals: usize) -> bool {
 /// A sheet with the header in bold and columns wide enough for every number. One that is too wide for
 /// its column would be shown as `###`.
 fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str> {
-    if table.rows.len() >= MAX_ROWS {
-        return Err("too many rows");
-    }
-    if table.header.len() > MAX_COLUMNS {
-        return Err("too many columns");
-    }
     let widest = |s: &str| s.lines().map(|l| l.chars().count()).max().unwrap_or(0).min(MAX_TEXT_WIDTH);
     let columns: Vec<String> = (0..table.header.len()).map(column_name).collect();
     let mut widths: Vec<usize> = table.header.iter().map(|h| widest(h.text.safe())).collect();
@@ -148,9 +169,6 @@ fn sheet(table: &SheetTable, decimals: &[usize]) -> Result<String, &'static str>
             *width = (*width).max(shown);
         }
         rows.push_str("</row>");
-    }
-    if widths.is_empty() {
-        return Err("no columns");
     }
     let mut columns = String::new();
     for (n, width) in (1_usize..).zip(&widths) {
@@ -385,5 +403,32 @@ impl PreparedXlsx {
     /// Moves the file to its name. After an error that name is as it was.
     pub fn place(self) -> Result<ExportReceipt, SheetExportError> {
         Ok(self.file.place()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sheet::cell::{HeaderCell, SafeText};
+
+    #[test]
+    fn direct_render_rejects_malformed_rows_and_numeric_payloads() {
+        for row in [
+            vec![],
+            vec![Cell::Empty, Cell::Empty],
+            vec![Cell::Number { canonical: "12.30".into(), decimals: 1 }],
+            vec![Cell::Number { canonical: "<invalid/>".into(), decimals: 0 }],
+        ] {
+            let table = SheetTable {
+                name: "table_01".into(),
+                block: "bad".into(),
+                header: vec![HeaderCell { text: SafeText::new("Value"), unit: None }],
+                rows: vec![row],
+            };
+            assert!(matches!(
+                render(&[table], "{}"),
+                Err(SheetError::UnsupportedBlock { block: Some(id), .. }) if id == "bad"
+            ));
+        }
     }
 }

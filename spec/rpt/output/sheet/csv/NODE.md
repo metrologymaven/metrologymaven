@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-report-out]
 satisfies: [REQ-RPT.OUTPUT.SHEET-001, REQ-RPT.OUTPUT.SHEET-005, REQ-RPT.OUTPUT.SHEET-007]
 covers: [PCD.RPT.04, SA.RPT.03]
 depends_on: [RPT.OUTPUT.SHEET.CELL, RPT.OUTPUT.META]
