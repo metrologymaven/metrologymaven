@@ -12,7 +12,15 @@
 //!   caller set in `ConstructParams`. It carries the [`Condition`]: the measure, the
 //!   measured value and the threshold, with `0 <= value < threshold`, both finite.
 //!
-//! A construction tests `Undefined` first: when both apply it returns `Undefined`. The only
+//! - [`ConstructError::Mismatch`]: inputs that have to agree (be parallel, square, coaxial, in one
+//!   plane or of one radius) differ by more than the threshold of the caller. It carries the
+//!   [`Mismatch`]: what differs, by how much, and the threshold, with `value > threshold >= 0`,
+//!   both finite. Here a threshold of zero asks for exact agreement.
+//!
+//! A construction tests `Undefined` before `IllConditioned`: when both apply it returns
+//! `Undefined`. It also tests it before `Mismatch` where the undefined case can be told from the
+//! inputs alone (two circles with one centre); what is only defined for inputs that agree, such as
+//! the sides of a rectangle, comes after the `Mismatch` check. The only
 //! way to build an `IllConditioned` error is [`Condition::check`], which applies the pinned
 //! comparison `value < threshold` (strict: a value equal to the threshold passes). A
 //! threshold of zero therefore refuses nothing beyond the exact `Undefined` cases.
@@ -152,6 +160,81 @@ impl Condition {
     }
 }
 
+code_enum!(
+    /// In what inputs differ that have to agree.
+    Agreement {
+        /// Directions that should be parallel: the angle between them.
+        Parallel => "parallel",
+        /// Directions that should be square to each other: the angle that is missing or too much.
+        Square => "square",
+        /// Features that should lie on one line or in one plane: the distance between them across it
+        /// (with more than two, between the two furthest apart).
+        Offset => "offset",
+        /// The line through the centres of two circles, which should be parallel to their normals:
+        /// the angle between it and the mean of these.
+        Axis => "axis",
+        /// Radii that should be equal: their difference.
+        Radius => "radius",
+    }
+);
+
+impl Agreement {
+    /// The SI unit of the difference: `rad` or `m`.
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Agreement::Parallel | Agreement::Square | Agreement::Axis => "rad",
+            Agreement::Offset | Agreement::Radius => "m",
+        }
+    }
+}
+
+/// Inputs that have to agree and do not: `what` differs by `value`, above `threshold`. Built only by
+/// [`Mismatch::check`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mismatch {
+    what: Agreement,
+    value: f64,
+    threshold: f64,
+}
+
+impl Mismatch {
+    /// The counterpart of [`Condition::check`]: `value > threshold` is refused with both numbers as
+    /// they are. A number that is not finite, or negative, is [`ConstructError::Num`].
+    pub fn check(what: Agreement, value: f64, threshold: f64) -> Result<(), ConstructError> {
+        const OP: &str = "construct.mismatch";
+        for x in [value, threshold] {
+            if x.is_nan() {
+                return Err(ConstructError::Num(NumError::NotANumber { op: OP, index: None }));
+            }
+            if x.is_infinite() {
+                return Err(ConstructError::Num(NumError::Infinite { op: OP, index: None }));
+            }
+            if x < 0.0 {
+                return Err(ConstructError::Num(NumError::Domain { op: OP, detail: "negative_measure" }));
+            }
+        }
+        if value > threshold {
+            return Err(ConstructError::Mismatch(Mismatch { what, value, threshold: threshold + 0.0 }));
+        }
+        Ok(())
+    }
+
+    /// What differs.
+    pub fn what(&self) -> Agreement {
+        self.what
+    }
+
+    /// By how much, in the SI unit of `what`.
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// The most that the caller allows.
+    pub fn threshold(&self) -> f64 {
+        self.threshold
+    }
+}
+
 /// Why a construction, a declaration or a contract operation returned no result.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ConstructError {
@@ -161,6 +244,9 @@ pub enum ConstructError {
     /// The result exists but its condition measure is below the configured threshold
     /// (module documentation).
     IllConditioned(Condition),
+    /// Inputs that have to agree differ by more than the configured threshold (module
+    /// documentation).
+    Mismatch(Mismatch),
     /// Input `index` (declared order) has kind `got` where the construction needs
     /// `expected`.
     WrongInputKind { index: usize, expected: InputKind, got: InputKind },
@@ -192,6 +278,7 @@ impl ConstructError {
         match self {
             ConstructError::Undefined { .. } => "undefined",
             ConstructError::IllConditioned(_) => "ill_conditioned",
+            ConstructError::Mismatch(_) => "mismatch",
             ConstructError::WrongInputKind { .. } => "wrong_input_kind",
             ConstructError::InputCount { .. } => "input_count",
             ConstructError::UndeclaredInput { .. } => "undeclared_input",
@@ -216,6 +303,14 @@ impl fmt::Display for ConstructError {
                 c.value,
                 c.measure.unit(),
                 c.threshold
+            ),
+            ConstructError::Mismatch(m) => write!(
+                f,
+                "construct: the inputs do not agree ({} {:e} {} above threshold {:e})",
+                m.what.as_str(),
+                m.value,
+                m.what.unit(),
+                m.threshold
             ),
             ConstructError::WrongInputKind { index, expected, got } => {
                 write!(f, "construct: input {index} is {got}, expected {expected}")

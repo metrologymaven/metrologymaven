@@ -24,10 +24,11 @@ use fid_num::{f as numf, NumError};
 use fid_types::{CommandId, Determinism};
 
 use crate::contract::{
-    CommandRow, Condition, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement, Construction,
-    Declared, DependencyDecl, ElementId, ElementRef, Field, InputKind, Inputs, Measure, QuantityKind, Role, RowError,
-    UndefinedReason, ValueType,
+    Agreement, CommandRow, Condition, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement,
+    Construction, Declared, DependencyDecl, ElementId, ElementRef, Field, InputKind, Inputs, Measure, Mismatch,
+    QuantityKind, Role, RowError, UndefinedReason, ValueType,
 };
+use crate::rel::MOST_TILT;
 
 /// Algorithm IDs pinned by `spec/krn/cons/elem/shape/NODE.md`.
 pub const ALG_CYL_AXIS_RADIUS: &str = "construct.build_cylinder.axis_radius@1.0.0";
@@ -146,66 +147,61 @@ fn align_pair(d1: V3, d2: V3) -> Result<(V3, V3, f64), ConstructError> {
     Ok((u1, u2, theta))
 }
 
-/// Enforces `measured_angle <= angular_threshold` via `Condition::check(Measure::Angle, ...)`.
-fn check_angle_le(measured: f64, angular_threshold: f64) -> Result<(), ConstructError> {
-    if measured <= angular_threshold {
-        return Ok(());
+/// The threshold for an angle by which inputs may differ from parallel or square, at most
+/// [`MOST_TILT`]: beyond it the mean of two directions says nothing about either.
+fn tilt_allowed(params: &ConstructParams) -> Result<f64, ConstructError> {
+    let allowed = params.angular_threshold();
+    if allowed > MOST_TILT {
+        return Err(ConstructError::InvalidParams { field: "angular_threshold" });
     }
-    if angular_threshold == 0.0 {
-        return Err(ConstructError::Undefined { reason: UndefinedReason::NotSupported });
-    }
-    let half_pi = core::f64::consts::FRAC_PI_2;
-    let margin = numf::total_max(0.0, half_pi - measured)?;
-    let required = numf::total_max(0.0, half_pi - angular_threshold)?;
-    Condition::check(Measure::Angle, margin, required)
+    Ok(allowed)
 }
 
-/// Enforces `measured_dist <= distance_threshold` via `Condition::check(Measure::Distance, ...)`.
-fn check_dist_le(measured: f64, distance_threshold: f64) -> Result<(), ConstructError> {
-    if measured <= distance_threshold {
-        return Ok(());
-    }
-    if distance_threshold == 0.0 {
-        return Err(ConstructError::Undefined { reason: UndefinedReason::NotSupported });
-    }
-    // Strictly in [0, distance_threshold) whenever measured > distance_threshold > 0.
-    let margin = (distance_threshold * distance_threshold) / measured;
-    let safe_margin = if margin < distance_threshold { margin } else { 0.0 };
-    Condition::check(Measure::Distance, safe_margin, distance_threshold)
+/// Sides of a rectangle that differ by less than this, relative to their size, are one size: less than
+/// any measurement tells, and more than rounding makes.
+const SQUARE: f64 = 1e-9;
+
+/// Whether `a` is the larger of two directions by the first component in which they differ by more
+/// than rounding.
+fn comes_first(a: V3, b: V3) -> bool {
+    a.iter().zip(&b).find(|(x, y)| (*x - *y).abs() > SQUARE).is_none_or(|(x, y)| x > y)
 }
 
-/// Verifies coaxiality of two circles and returns `(c1, c2, u_axis, r1, r2, separation, max_angle, max_off)`.
-#[allow(clippy::type_complexity)]
-fn check_coaxial_circles(
-    c1: V3,
-    n1: V3,
-    r1: f64,
-    c2: V3,
-    n2: V3,
-    r2: f64,
-    params: &ConstructParams,
-) -> Result<(V3, V3, V3, f64, f64, f64, f64, f64), ConstructError> {
-    let (u1, u2, theta_n) = align_pair(n1, n2)?;
-    check_angle_le(theta_n, params.angular_threshold())?;
+/// What two coaxial circles have in common.
+struct Coaxial {
+    /// From the centre of the first circle to that of the second: the centres decide the axis, the
+    /// normals only have to agree with it.
+    axis: V3,
+    separation: f64,
+    /// The larger of two angles: between the normals, and between their mean and the axis.
+    angle: f64,
+    /// How far the second centre lies from the line through the first one along the mean normal.
+    offset: f64,
+}
 
+/// Whether the circles `(c, n)` are coaxial within the thresholds: the normals are parallel, and the
+/// second centre lies beside the line along the mean normal by at most the distance threshold. Where
+/// the circles are close together a small step to the side tilts the axis a lot, so its angle to the
+/// mean normal has the angular threshold too.
+fn coaxial((c1, n1): (V3, V3), (c2, n2): (V3, V3), params: &ConstructParams) -> Result<Coaxial, ConstructError> {
+    let allowed = tilt_allowed(params)?;
     let v = sub3(c2, c1);
     let sep = norm3(v)?;
     if sep == 0.0 {
         return Err(ConstructError::Undefined { reason: UndefinedReason::Coincident });
     }
+    let (u1, u2, theta_n) = align_pair(n1, n2)?;
+    Mismatch::check(Agreement::Parallel, theta_n, allowed)?;
     Condition::check(Measure::Distance, sep, params.distance_threshold())?;
-
-    let u_cc = unit_dir(v)?;
-    let (_, _, theta_1) = align_pair(u1, u_cc)?;
-    let (_, _, theta_2) = align_pair(u2, u_cc)?;
-    let max_ang = numf::total_max(theta_n, numf::total_max(theta_1, theta_2)?)?;
-    check_angle_le(max_ang, params.angular_threshold())?;
 
     let u_avg = canonical_dir(add3(u1, u2))?;
     let trans_off = norm3(cross3(u_avg, v))?;
-    check_dist_le(trans_off, params.distance_threshold())?;
+    Mismatch::check(Agreement::Offset, trans_off, params.distance_threshold())?;
+    let axis = unit_dir(v)?;
+    let (_, _, tilt) = align_pair(u_avg, axis)?;
+    Mismatch::check(Agreement::Axis, tilt, allowed)?;
 
-    Ok((c1, c2, u_cc, r1, r2, sep, max_ang, trans_off))
+    Ok(Coaxial { axis, separation: sep, angle: numf::total_max(theta_n, tilt)?, offset: trans_off })
 }
 
 fn read_circle(inputs: &Inputs<'_>, r: &ElementRef, idx: usize) -> Result<(V3, V3, f64), ConstructError> {
@@ -330,17 +326,16 @@ impl CylinderTwoCircles {
     ) -> Result<(ConstructedElement, ShapeDiagnostics), ConstructError> {
         let (c1, n1, r1) = read_circle(inputs, &self.first, 0)?;
         let (c2, n2, r2) = read_circle(inputs, &self.second, 1)?;
-        let (c1, c2, u_cc, r1, r2, _, max_ang, trans_off) = check_coaxial_circles(c1, n1, r1, c2, n2, r2, params)?;
+        let common = coaxial((c1, n1), (c2, n2), params)?;
 
         let r_diff = (r1 - r2).abs();
-        check_dist_le(r_diff, params.distance_threshold())?;
+        Mismatch::check(Agreement::Radius, r_diff, params.distance_threshold())?;
 
         let r = check_fin(ALG_CYL_TWO_CIRCLES, 0.5 * (r1 + r2))?;
         let p = check_v3(ALG_CYL_TWO_CIRCLES, scale3(add3(c1, c2), 0.5))?;
-        let d = canonical_dir(u_cc)?;
+        let d = canonical_dir(common.axis)?;
         let elem = ConstructedElement::feature(&FittedFeature::Cylinder { p, d, r })?;
-        let diag =
-            ShapeDiagnostics { radius_diff_m: r_diff + 0.0, axis_angle_rad: max_ang + 0.0, offset_m: trans_off + 0.0 };
+        let diag = ShapeDiagnostics { radius_diff_m: r_diff, axis_angle_rad: common.angle, offset_m: common.offset };
         Ok((elem, diag))
     }
 }
@@ -371,17 +366,17 @@ impl ConeTwoCircles {
         let r2 = req_role(second, "second")?;
         Ok(Self { declared: make_declared(ALG_CONE_TWO_CIRCLES, &[r1, r2])?, first: r1, second: r2 })
     }
-}
 
-impl Construction for ConeTwoCircles {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+    /// Evaluates the cone and returns the measured discrepancies; the radii are meant to differ, so
+    /// their difference is not among them.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, ShapeDiagnostics), ConstructError> {
         let (c1, n1, r1) = read_circle(inputs, &self.first, 0)?;
         let (c2, n2, r2) = read_circle(inputs, &self.second, 1)?;
-        let (c1, c2, u_cc, r1, r2, h, _, _) = check_coaxial_circles(c1, n1, r1, c2, n2, r2, params)?;
+        let Coaxial { axis: u_cc, separation: h, angle, offset } = coaxial((c1, n1), (c2, n2), params)?;
 
         let r_diff = (r1 - r2).abs();
         // AC-3: equal (or nearly equal) radii form a cylinder, not a cone -> IllConditioned!
@@ -402,7 +397,18 @@ impl Construction for ConeTwoCircles {
         };
         let apex = check_v3(ALG_CONE_TWO_CIRCLES, apex)?;
         let d_cone = unit_dir(d_cone)?;
-        ConstructedElement::feature(&FittedFeature::Cone { apex, d: d_cone, half_angle })
+        let elem = ConstructedElement::feature(&FittedFeature::Cone { apex, d: d_cone, half_angle })?;
+        Ok((elem, ShapeDiagnostics { radius_diff_m: 0.0, axis_angle_rad: angle, offset_m: offset }))
+    }
+}
+
+impl Construction for ConeTwoCircles {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(e, _)| e)
     }
 }
 
@@ -421,14 +427,13 @@ impl ConeAxisApexAngle {
         let r2 = req_role(apex, "apex")?;
         Ok(Self { declared: make_declared(ALG_CONE_AXIS_APEX_ANGLE, &[r1, r2])?, axis: r1, apex: r2 })
     }
-}
 
-impl Construction for ConeAxisApexAngle {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+    /// Evaluates the cone and returns how far the apex lies from the line.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, ShapeDiagnostics), ConstructError> {
         let half_angle = params.get(PARAM_HALF_ANGLE, QuantityKind::Angle)?;
         if !(half_angle > 0.0 && half_angle < core::f64::consts::FRAC_PI_2) {
             return Err(ConstructError::InvalidParams { field: PARAM_HALF_ANGLE });
@@ -443,13 +448,24 @@ impl Construction for ConeAxisApexAngle {
         let apex = inputs.point(&self.apex)?;
         let u = canonical_dir(d)?;
         let off = norm3(cross3(u, sub3(apex, p)))?;
-        check_dist_le(off, params.distance_threshold())?;
+        Mismatch::check(Agreement::Offset, off, params.distance_threshold())?;
         let d_cone = unit_dir(if flip { neg3(u) } else { u })?;
-        ConstructedElement::feature(&FittedFeature::Cone {
+        let elem = ConstructedElement::feature(&FittedFeature::Cone {
             apex: check_v3(ALG_CONE_AXIS_APEX_ANGLE, apex)?,
             d: d_cone,
             half_angle,
-        })
+        })?;
+        Ok((elem, ShapeDiagnostics { offset_m: off, ..ShapeDiagnostics::ZERO }))
+    }
+}
+
+impl Construction for ConeAxisApexAngle {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(e, _)| e)
     }
 }
 
@@ -479,16 +495,20 @@ impl SlotTwoCircles {
         let (c1, n1, r1) = read_circle(inputs, &self.first, 0)?;
         let (c2, n2, r2) = read_circle(inputs, &self.second, 1)?;
 
+        let allowed = tilt_allowed(params)?;
+        let v = sub3(c2, c1);
+        if norm3(v)? == 0.0 {
+            return Err(ConstructError::Undefined { reason: UndefinedReason::Coincident });
+        }
         let (u1, u2, theta_n) = align_pair(n1, n2)?;
-        check_angle_le(theta_n, params.angular_threshold())?;
+        Mismatch::check(Agreement::Parallel, theta_n, allowed)?;
 
         let n_avg = canonical_dir(add3(u1, u2))?;
-        let v = sub3(c2, c1);
         let coplanar_off = dot3(v, n_avg).abs();
-        check_dist_le(coplanar_off, params.distance_threshold())?;
+        Mismatch::check(Agreement::Offset, coplanar_off, params.distance_threshold())?;
 
         let r_diff = (r1 - r2).abs();
-        check_dist_le(r_diff, params.distance_threshold())?;
+        Mismatch::check(Agreement::Radius, r_diff, params.distance_threshold())?;
 
         let v_plane = sub3(v, scale3(n_avg, dot3(v, n_avg)));
         let length = norm3(v_plane)?;
@@ -535,14 +555,14 @@ impl SlotCentreLineSizes {
         let r2 = req_role(line, "line")?;
         Ok(Self { declared: make_declared(ALG_SLOT_CENTRE_LINE_SIZES, &[r1, r2])?, plane: r1, line: r2 })
     }
-}
 
-impl Construction for SlotCentreLineSizes {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+    /// Evaluates the slot and returns the angle between the line and the plane, and how far the
+    /// line's stored point lies from it.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, ShapeDiagnostics), ConstructError> {
         let length = params.get(PARAM_LENGTH, QuantityKind::Length)?;
         let width = params.get(PARAM_WIDTH, QuantityKind::Length)?;
         if length < 0.0 {
@@ -553,19 +573,31 @@ impl Construction for SlotCentreLineSizes {
         }
         let (pp, n) = read_plane(inputs, &self.plane, 0)?;
         let (pl, d) = read_line(inputs, &self.line, 1)?;
+        let allowed = tilt_allowed(params)?;
         let un = canonical_dir(n)?;
         let ud = canonical_dir(d)?;
         let sin_a = dot3(ud, un).abs();
         let cos_a = norm3(cross3(ud, un))?;
         let angle_to_plane = numf::atan2(sin_a, cos_a)?;
-        check_angle_le(angle_to_plane, params.angular_threshold())?;
+        Mismatch::check(Agreement::Parallel, angle_to_plane, allowed)?;
 
         let off = dot3(sub3(pl, pp), un);
-        check_dist_le(off.abs(), params.distance_threshold())?;
+        Mismatch::check(Agreement::Offset, off.abs(), params.distance_threshold())?;
 
         let c = check_v3(ALG_SLOT_CENTRE_LINE_SIZES, sub3(pl, scale3(un, off)))?;
         let d_proj = canonical_dir(sub3(ud, scale3(un, dot3(ud, un))))?;
-        ConstructedElement::feature(&FittedFeature::Slot { c, n: un, d: d_proj, length, width })
+        let elem = ConstructedElement::feature(&FittedFeature::Slot { c, n: un, d: d_proj, length, width })?;
+        Ok((elem, ShapeDiagnostics { radius_diff_m: 0.0, axis_angle_rad: angle_to_plane, offset_m: off.abs() }))
+    }
+}
+
+impl Construction for SlotCentreLineSizes {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(e, _)| e)
     }
 }
 
@@ -608,51 +640,80 @@ impl RectangleTwoLinePairs {
         let (pb1, db1) = read_line(inputs, &self.b1, 2)?;
         let (pb2, db2) = read_line(inputs, &self.b2, 3)?;
 
+        let allowed = tilt_allowed(params)?;
         let (ua1, ua2, theta_a) = align_pair(da1, da2)?;
-        check_angle_le(theta_a, params.angular_threshold())?;
+        Mismatch::check(Agreement::Parallel, theta_a, allowed)?;
         let (ub1, ub2, theta_b) = align_pair(db1, db2)?;
-        check_angle_le(theta_b, params.angular_threshold())?;
+        Mismatch::check(Agreement::Parallel, theta_b, allowed)?;
 
         let ua = canonical_dir(add3(ua1, ua2))?;
         let ub = canonical_dir(add3(ub1, ub2))?;
         let (_, _, theta_ab) = align_pair(ua, ub)?;
         let ortho_err = (core::f64::consts::FRAC_PI_2 - theta_ab).abs();
-        check_angle_le(ortho_err, params.angular_threshold())?;
+        Mismatch::check(Agreement::Square, ortho_err, allowed)?;
 
+        // The sides lie along `ea` and `eb`, which are square to each other and share `ortho_err`
+        // evenly, so that neither pair comes first.
         let un = canonical_dir(cross3(ua, ub))?;
-        let eb = canonical_dir(cross3(un, ua))?;
+        let turned = cross3(ub, un);
+        let turned = if dot3(turned, ua) < 0.0 { neg3(turned) } else { turned };
+        let ea = unit_dir(add3(ua, turned))?;
+        let eb = unit_dir(cross3(un, ea))?;
 
-        let p_mean = scale3(add3(add3(pa1, pa2), add3(pb1, pb2)), 0.25);
-        let mut max_off = 0.0_f64;
-        for pt in [pa1, pa2, pb1, pb2] {
-            let off = dot3(sub3(pt, p_mean), un).abs();
-            max_off = numf::total_max(max_off, off)?;
+        // Everything is measured at the corners, where the lines of the two pairs pass each other. The
+        // stored point of a line may lie anywhere on it, and serves only as an origin here.
+        let origin = scale3(add3(add3(pa1, pa2), add3(pb1, pb2)), 0.25);
+        let local = |v: V3| [dot3(v, ea), dot3(v, eb), dot3(v, un)];
+        let line = |p: V3, d: V3| (local(sub3(p, origin)), local(d));
+        let corner = |(p, d): (V3, V3), (q, e): (V3, V3)| -> Result<([f64; 2], [f64; 2]), ConstructError> {
+            let det = (d[0] * e[1]) - (d[1] * e[0]);
+            if det == 0.0 {
+                return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
+            }
+            let (x, y) = (q[0] - p[0], q[1] - p[1]);
+            let s = ((x * e[1]) - (y * e[0])) / det;
+            let t = ((x * d[1]) - (y * d[0])) / det;
+            Ok(([p[0] + (s * d[0]), p[1] + (s * d[1])], [p[2] + (s * d[2]), q[2] + (t * e[2])]))
+        };
+        let (a1, a2) = (line(pa1, ua1), line(pa2, ua2));
+        let (b1, b2) = (line(pb1, ub1), line(pb2, ub2));
+        let corners = [corner(a1, b1)?, corner(a1, b2)?, corner(a2, b1)?, corner(a2, b2)?];
+        let [c11, c12, c21, c22] = corners.map(|c| c.0);
+
+        let height = corners.iter().fold(0.0, |sum, (_, h)| sum + (h[0] + h[1])) / 8.0;
+        let (mut low, mut high) = (height, height);
+        for h in corners.iter().flat_map(|c| c.1) {
+            low = numf::total_min(low, h)?;
+            high = numf::total_max(high, h)?;
         }
-        check_dist_le(max_off, params.distance_threshold())?;
+        // The whole spread, as for the two circles of a slot: no two lines miss each other, and no
+        // two corners differ in height, by more than this.
+        let spread = high - low;
+        Mismatch::check(Agreement::Offset, spread, params.distance_threshold())?;
 
-        // Four corner coordinates in plane basis (ua, eb) come directly from pair offsets.
-        let sa1 = dot3(sub3(pa1, p_mean), eb);
-        let sa2 = dot3(sub3(pa2, p_mean), eb);
-        let sb1 = dot3(sub3(pb1, p_mean), ua);
-        let sb2 = dot3(sub3(pb2, p_mean), ua);
-
-        let side_b = (sa2 - sa1).abs();
-        let side_a = (sb2 - sb1).abs();
+        // Each size is the extent of two opposite sides along the shared axis, and the mean of both.
+        let side_a = 0.5 * ((c12[0] - c11[0]) + (c22[0] - c21[0])).abs();
+        let side_b = 0.5 * ((c21[1] - c11[1]) + (c22[1] - c12[1])).abs();
         if side_a == 0.0 || side_b == 0.0 {
             return Err(ConstructError::Undefined { reason: UndefinedReason::Coincident });
         }
         Condition::check(Measure::Distance, side_a, params.distance_threshold())?;
         Condition::check(Measure::Distance, side_b, params.distance_threshold())?;
 
-        let c_a = 0.5 * (sb1 + sb2);
-        let c_b = 0.5 * (sa1 + sa2);
-        let c = check_v3(ALG_RECT_TWO_LINE_PAIRS, add3(p_mean, add3(scale3(ua, c_a), scale3(eb, c_b))))?;
+        let mean = |k: usize| 0.25 * ((c11[k] + c12[k]) + (c21[k] + c22[k]));
+        let within = add3(scale3(ea, mean(0)), scale3(eb, mean(1)));
+        let c = check_v3(ALG_RECT_TWO_LINE_PAIRS, add3(origin, add3(within, scale3(un, height))))?;
 
-        let (length, width, d) = if side_a >= side_b { (side_a, side_b, ua) } else { (side_b, side_a, eb) };
+        // A square has no longer side. There the order of the components decides which of the two is
+        // its direction, so that the order of the pairs does not matter here either.
+        let (da, db) = (canonical_dir(ea)?, canonical_dir(eb)?);
+        let square = (side_a - side_b).abs() <= SQUARE * side_a;
+        let a_first = if square { comes_first(da, db) } else { side_a > side_b };
+        let d = if a_first { da } else { db };
+        let (length, width) = (numf::total_max(side_a, side_b)?, numf::total_min(side_a, side_b)?);
         let elem = ConstructedElement::feature(&FittedFeature::Rectangle { c, n: un, d, length, width })?;
         let max_ang = numf::total_max(ortho_err, numf::total_max(theta_a, theta_b)?)?;
-        let diag = ShapeDiagnostics { radius_diff_m: 0.0, axis_angle_rad: max_ang + 0.0, offset_m: max_off + 0.0 };
-        Ok((elem, diag))
+        Ok((elem, ShapeDiagnostics { radius_diff_m: 0.0, axis_angle_rad: max_ang, offset_m: spread }))
     }
 }
 
@@ -688,14 +749,14 @@ impl RectangleCentreDirSizes {
             direction: r3,
         })
     }
-}
 
-impl Construction for RectangleCentreDirSizes {
-    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
-        DependencyDecl::new(&self.declared, params)
-    }
-
-    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+    /// Evaluates the rectangle and returns how far the centre lies from the plane, and the angle
+    /// between the line and the plane.
+    pub fn evaluate_with_diagnostics(
+        &self,
+        inputs: &Inputs<'_>,
+        params: &ConstructParams,
+    ) -> Result<(ConstructedElement, ShapeDiagnostics), ConstructError> {
         let length = params.get(PARAM_LENGTH, QuantityKind::Length)?;
         let width = params.get(PARAM_WIDTH, QuantityKind::Length)?;
         if width <= 0.0 {
@@ -707,20 +768,32 @@ impl Construction for RectangleCentreDirSizes {
         let centre = inputs.point(&self.centre)?;
         let (pp, n) = read_plane(inputs, &self.plane, 1)?;
         let (_, d) = read_line(inputs, &self.direction, 2)?;
+        let allowed = tilt_allowed(params)?;
         let un = canonical_dir(n)?;
         let ud = canonical_dir(d)?;
 
         let off = dot3(sub3(centre, pp), un);
-        check_dist_le(off.abs(), params.distance_threshold())?;
+        Mismatch::check(Agreement::Offset, off.abs(), params.distance_threshold())?;
 
         let sin_a = dot3(ud, un).abs();
         let cos_a = norm3(cross3(ud, un))?;
         let angle_to_plane = numf::atan2(sin_a, cos_a)?;
-        check_angle_le(angle_to_plane, params.angular_threshold())?;
+        Mismatch::check(Agreement::Parallel, angle_to_plane, allowed)?;
 
         let c = check_v3(ALG_RECT_CENTRE_DIR_SIZES, sub3(centre, scale3(un, off)))?;
         let d_proj = canonical_dir(sub3(ud, scale3(un, dot3(ud, un))))?;
-        ConstructedElement::feature(&FittedFeature::Rectangle { c, n: un, d: d_proj, length, width })
+        let elem = ConstructedElement::feature(&FittedFeature::Rectangle { c, n: un, d: d_proj, length, width })?;
+        Ok((elem, ShapeDiagnostics { radius_diff_m: 0.0, axis_angle_rad: angle_to_plane, offset_m: off.abs() }))
+    }
+}
+
+impl Construction for RectangleCentreDirSizes {
+    fn declare(&self, params: &ConstructParams) -> DependencyDecl {
+        DependencyDecl::new(&self.declared, params)
+    }
+
+    fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
+        self.evaluate_with_diagnostics(inputs, params).map(|(e, _)| e)
     }
 }
 
@@ -776,6 +849,8 @@ pub fn command_rows() -> Result<Vec<CommandRow>, RowError> {
             Field::new("element.apex", ValueType::NumberArray, Some(QuantityKind::Length), true),
             Field::new("element.d", ValueType::NumberArray, Some(QuantityKind::Dimensionless), true),
             Field::new("element.half_angle", ValueType::Number, Some(QuantityKind::Angle), true),
+            diag_a,
+            diag_o,
         ],
     )?;
 
