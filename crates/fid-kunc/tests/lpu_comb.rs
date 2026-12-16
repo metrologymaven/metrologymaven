@@ -519,7 +519,7 @@ fn a_kink_behind_correlated_inputs() {
 #[test]
 fn a_kink_near_a_mean_of_few_readings() {
     let d = Distribution::scaled_t(q(4.0), q(1.0), Quantity::new(3.0, UnitCode::One)).unwrap();
-    let x = || input("a", InputSourceKind::TypeADataset, d.clone());
+    let x = || input("a", InputSourceKind::TypeADataset, d);
     for p in [LpuProfile::DEFAULT, LpuProfile::WELCH_SATTERTHWAITE] {
         let direct = run(&one(vec![x()], ABS, nothing(), &[]), &[], &p).unwrap();
         near(direct.kinks[0].u, 3f64.sqrt(), 1e-15);
