@@ -334,6 +334,7 @@ fn from_axis(q: V3, p: V3, d: V3) -> f64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
