@@ -118,7 +118,12 @@ impl CrossCheck {
         let max_deviation_hex = HexF64::from_f64(if dev_f64 == 0.0 { 0.0 } else { dev_f64 }).ok_or_else(|| {
             XCheckError::OracleFileInvalid { detail: "max deviation overflows finite binary64".to_string() }
         })?;
-        Ok(Some(fid_rdl::CrossCheck { oracle: self.oracle_id.clone(), outcome, max_deviation_hex }))
+        Ok(Some(fid_rdl::CrossCheck {
+            oracle: self.oracle_id.clone(),
+            version: self.oracle_version.clone(),
+            outcome,
+            max_deviation_hex,
+        }))
     }
 }
 
@@ -570,6 +575,7 @@ pub fn finalize_rdl_datasets(
                     entry.insert("max_deviation_hex".to_string(), CValue::Str(rdl_cc.max_deviation_hex.to_wire()));
                     entry.insert("oracle".to_string(), CValue::Str(rdl_cc.oracle));
                     entry.insert("outcome".to_string(), CValue::Str(rdl_cc.outcome.as_str().to_string()));
+                    entry.insert("version".to_string(), CValue::Str(rdl_cc.version));
                     arr.push(CValue::Obj(entry));
                 }
             }

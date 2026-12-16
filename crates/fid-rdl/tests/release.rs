@@ -111,7 +111,7 @@ fn ac3_cross_checks_have_to_be_done() {
         store.insert(record).unwrap();
         (RdlRelease::freeze(NAME, [id.as_str()], &store), ReleaseError::CrossCheckOpen { id: id.clone() })
     };
-    let check = r#"{"max_deviation_hex":"0x0000000000000000","oracle":"oracle.mpmath.lsq","outcome":"agree"}"#;
+    let check = r#"{"max_deviation_hex":"0x0000000000000000","oracle":"oracle.mpmath.lsq","outcome":"agree","version":"1.0.0"}"#;
     let (pending, open) = try_with("g_line_0001.json", check, "");
     assert_eq!(pending, Err(open));
     let against = check.replace("agree", "disagree");
@@ -178,21 +178,25 @@ fn ac4_a_changed_release_is_refused() {
         RdlRelease::from_json(changed.as_bytes()).unwrap_err().to_string()
     };
     let digests = "release_invalid: suite_digest is not that of the members and the name";
-    assert_eq!(refused("0210a940", "0210a941"), digests);
+    // `sha256:` and the first digits of the digests of the first two members and of the suite.
+    let mut starts = text.match_indices("sha256:").map(|(i, _)| &text[i..i + 15]);
+    let (member, next, suite) = (starts.next().unwrap(), starts.next().unwrap(), starts.last().unwrap());
+    let other = |start: &str| format!("{}{}", &start[..14], if start.ends_with('0') { '1' } else { '0' });
+    assert_eq!(refused(member, &other(member)), digests);
     assert_eq!(refused("basic/0001", "basic/0002"), digests);
     assert_eq!(refused(NAME, "rdl-release-0.0.0-fixture.2"), digests);
-    assert_eq!(refused("6cf05dea", "6cf05de0"), digests);
+    assert_eq!(refused(suite, &other(suite)), digests);
     assert_eq!(refused("rdl:G/", "rdl:B/"), "blind_not_allowed: rdl:B/fit.circle.ls/basic/0001 is blind");
     assert_eq!(refused("rdl:G/", "rdl:H/"), "release_invalid: a member's id is not a dataset ID");
-    assert_eq!(refused("sha256:0210", "sha256:021"), "release_invalid: a member's digest is malformed");
+    assert_eq!(refused(member, &member[..14]), "release_invalid: a member's digest is malformed");
     assert_eq!(refused("rdl-release/v1", "rdl-release/v2"), "release_invalid: not rdl-release/v1");
     assert_eq!(refused(NAME, "release-0.1.0"), ReleaseError::InvalidName.to_string());
     // The digest covers none of these.
     let form = "release_invalid: not the canonical form";
     assert_eq!(refused("\"name\"", " \"name\""), form);
     assert_eq!(refused("{\"members\"", "{\"a\":\"\",\"members\""), form);
-    let (first, second) = (&text[13..text.find("},{").unwrap()], "{\"digest\":\"sha256:c2");
-    assert_eq!(refused(second, &format!("{{{first}}},{second}")), form);
+    let (first, second) = (&text[13..text.find("},{").unwrap()], format!("{{\"digest\":\"{next}"));
+    assert_eq!(refused(&second, &format!("{{{first}}},{second}")), form);
     let members = text.find("],").unwrap();
     let empty = format!("{{\"members\":[{}", &text[members..]);
     assert_eq!(

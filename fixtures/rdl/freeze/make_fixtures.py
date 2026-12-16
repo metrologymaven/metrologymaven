@@ -44,7 +44,7 @@ LINE = {
     "inputs": [{"digest": fmt.sha(POINTS), "unit": "m", "role": "points"}],
     "reference": {"outputs": [fmt.out("rms", "length", 0.0, 0.0, "0")], "precision_digits": 50},
     "generator": {"id": "rdl.gen.by_hand", "version": "0.1.0", "seed": "0"},
-    "cross_check": [{"oracle": "oracle.by_hand", "outcome": "agree", "max_deviation_hex": fmt.hx(0.0)}],
+    "cross_check": [fmt.cross_check("oracle.by_hand", "0.1.0", 0.0)],
     "provenance": {"source": "three points on a line, written by hand"},
     "licence": "CC-BY-4.0",
     "visibility": "public",

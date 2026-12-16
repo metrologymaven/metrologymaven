@@ -80,7 +80,6 @@ Makes a directory of reference data that a human maintainer can check and freeze
 
 ## Open questions
 
-- **The record has no version of the oracle,** so REQ-UNC.RDL.GEN-003 is met only in part. It asks for ID, version and agreement, but `rdl-dataset/v1` (`UNC.RDL.FORMAT`) has only the ID, so `XCHECK` drops the version there. It is in the result file. The format needs a field for it before the first real release.
 - **Where the oracle is.** `UNC.RDL.GEN` and `XCHECK` speak of an external repository `fiducial-oracles` with mpmath. It does not exist. The oracles are scripts in this repository that use only the standard library. They are outside the crates and share no code with them.
 - Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this node came in the PR with the code, because the parent had no node for the step between its leaves and a release.
 

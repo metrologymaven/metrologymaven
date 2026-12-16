@@ -272,6 +272,8 @@ impl CrossOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossCheck {
     pub oracle: String,
+    /// Version of the oracle: another version may give another answer.
+    pub version: String,
     pub outcome: CrossOutcome,
     pub max_deviation_hex: HexF64,
 }
@@ -614,6 +616,7 @@ fn parse_cross_check(v: &CValue, field: &str) -> Result<CrossCheck, RdlError> {
     let o = object(v, field)?;
     let oracle =
         grammar(required(o, field, "oracle")?, &path(field, "oracle"), generator_id_ok, "not [a-z][a-z0-9_.-]*")?;
+    let version = grammar(required(o, field, "version")?, &path(field, "version"), version_ok, "not a version")?;
     let oc = path(field, "outcome");
     let outcome = match string(required(o, field, "outcome")?, &oc)? {
         "agree" => CrossOutcome::Agree,
@@ -621,8 +624,8 @@ fn parse_cross_check(v: &CValue, field: &str) -> Result<CrossCheck, RdlError> {
         _ => return Err(invalid(oc, "not agree or disagree")),
     };
     let max_deviation_hex = hex(required(o, field, "max_deviation_hex")?, &path(field, "max_deviation_hex"), true)?;
-    known_keys(o, &["max_deviation_hex", "oracle", "outcome"], field)?;
-    Ok(CrossCheck { oracle, outcome, max_deviation_hex })
+    known_keys(o, &["max_deviation_hex", "oracle", "outcome", "version"], field)?;
+    Ok(CrossCheck { oracle, version, outcome, max_deviation_hex })
 }
 
 fn parse_provenance(o: &Map) -> Result<Provenance, RdlError> {
@@ -778,6 +781,7 @@ impl RdlDataset {
                     ("max_deviation_hex", s(&c.max_deviation_hex.to_wire())),
                     ("oracle", s(&c.oracle)),
                     ("outcome", s(c.outcome.as_str())),
+                    ("version", s(&c.version)),
                 ])
             })
             .collect();
