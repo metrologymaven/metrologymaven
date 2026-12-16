@@ -446,7 +446,7 @@ fn a_bolt_circle_through_fitted_holes() {
 #[test]
 fn features_by_definition() {
     let p = part("construct-builds");
-    // A point where the drawing has it. The lengths have their units, and no feature goes in.
+    // A point by its coordinates. The lengths have their units, and no feature goes in.
     let point = ["construct", "build-point", "--variant", "coords", "--name", "corner"];
     let place = ["--x", "1in", "--y=-30mm", "--z", "0.05 m"];
     let (exit, envelope) = typed(&p.base, &[&point[..], &place].concat());
@@ -485,7 +485,7 @@ fn features_by_definition() {
     let circle = by(t, "line", "two_points", &[&corner, &p.ring], &[]);
     refused(circle, &ErrorCode::ValidationError, "with centre_of makes a point");
     let twice = by(t, "line", "two_points", &[&corner, &corner], &[]);
-    assert_eq!(twice.outcome, Outcome::Failed, "{twice:?}");
+    refused(twice, &ErrorCode::ValidationError, "are the same element, named twice");
     assert_eq!(journal_headers(&p.dir).len(), before);
 
     // In a later session the hole is there, with its value, and undo takes the sphere away.

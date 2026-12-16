@@ -1,7 +1,7 @@
 # Spec card (KRN.CONS.ELEM.PRIM). Cite designators and clause numbers only; never paste standards text.
 id = "construct.build_line.two_points@1.0.0"
 title = "Line through two points"
-method = "Constructs the line passing through start toward end with sign-normalised unit direction."
+method = "Constructs the line through both points. The sign of its unit direction is normalised, so it does not say which point is the start."
 applicability = "Two points separated by at least thresholds.distance."
 references = [
   "Golub, G. H. and Van Loan, C. F. (2013). Matrix Computations, 4th ed., section 5.3 (Householder QR least squares).",
