@@ -12,6 +12,7 @@
 //! | `inputs` | the features in the order of the call, with the digests of their values |
 //! | `params`, `params_digest` | `primitive`, and in `fit` every parameter of the fit inside |
 //! | `feature`, `output_digest` | the fitted feature, and the digest of its exact numbers |
+//! | `redundancy` | how many centres there are beyond those that the fit needs |
 //! | `diagnostics`, `residuals`, `stats` | as for a fit to points, one residual for each input in their order |
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,13 +22,12 @@ use std::sync::Arc;
 use fid_bus::error::{BusError, Detail, ValidationReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
-use fid_construct::contract::{
-    ConstructAlgorithmId, ConstructParams, Construction, ElementGeom, Inputs, QuantityKind, MAX_INPUTS,
-};
+use fid_construct::contract::{ConstructParams, Construction, ElementGeom, Inputs, QuantityKind, MAX_INPUTS};
 use fid_construct::elem_fitc::{
-    command_row, has_centre, inner, FitCentres, FitCentresError, CMD_FIT_CENTRES, PARAM_PRIMITIVE, TARGETS,
+    command_row, has_centre, inner, FitCentres, FitCentresError, ALG_FIT_CENTRES, CMD_FIT_CENTRES, PARAM_PRIMITIVE,
+    ROLE, TARGETS,
 };
-use fid_fit::contract::{AlgorithmId, Primitive};
+use fid_fit::contract::Primitive;
 use fid_fit_cmd::defs::{cond, described, diagnostics_schema, digest as digest_schema, id, object, residual};
 use fid_fit_cmd::defs::{saying, stats_schema, strs};
 use fid_fit_cmd::shape::{check_fit, digest, exactly, feature_value, text as text_of};
@@ -77,6 +77,12 @@ fn features(view: &dyn StateView, o: &BTreeMap<String, CValue>, stage: &Uuid) ->
     Ok(out)
 }
 
+/// How many of `n` centres there are beyond those that the fit of `target` needs. With none, the fit goes
+/// through every centre, and its residuals say nothing.
+fn redundancy(target: Primitive, n: usize) -> usize {
+    n.saturating_sub(target.requirement().min_points)
+}
+
 /// Fits a feature through the centres of others on the state `view`: the event of the new element
 /// (REQ-KRN.CONS.ELEM.FITC-001 to -005).
 pub fn run_fit_centres(
@@ -120,6 +126,7 @@ pub fn run_fit_centres(
         ("output_digest", text(element.digest().as_str())),
         ("params", stands),
         ("params_digest", text(params_digest.as_str())),
+        ("redundancy", CValue::Num(redundancy(target, inputs.len()) as f64)),
     ]);
     if let CValue::Obj(members) = &mut value {
         members.extend(fit_members(&fit).map(|(k, v)| (k.to_string(), v)));
@@ -134,9 +141,10 @@ fn wrong(m: &str) -> TreeError {
     TreeError::Schema(format!("the value of the fit through centres: {m}"))
 }
 
-/// Whether `value` has the form of such a fit: the kind of its feature, or what is wrong. The form is
-/// checked and the fit is not repeated, because a later version of it must not make a project
-/// unreadable.
+/// Whether `value` is one that the command can make: the kind of its feature, or what is wrong. The
+/// algorithm, the parameters, the number of inputs and the statistics follow from the target and the
+/// residuals. The fit is not repeated, because the values of the inputs are not at hand: whether the
+/// residuals and the feature belong to them only a replay can tell.
 pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     let keys = [
         "algorithm",
@@ -147,23 +155,22 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         "output_digest",
         "params",
         "params_digest",
+        "redundancy",
         "residuals",
         "stats",
     ];
     let o = exactly(Some(value), "it", &keys)?;
-    let algorithm =
-        ConstructAlgorithmId::parse(text_of(o, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
-    if algorithm.op() != "fit_centres" {
-        return Err(wrong("the algorithm is of another command"));
+    if text_of(o, "algorithm")? != ALG_FIT_CENTRES {
+        return Err(wrong("the algorithm is not that of this command"));
     }
     let feature = crate::shape::exact_feature(o, &TARGETS.map(|t| t.0))?;
-    let fit = AlgorithmId::parse(text_of(o, "fit")?).map_err(|_| wrong("fit is not an algorithm ID"))?;
-    if (fit.module.as_str(), fit.feature.as_str()) != ("fit", feature.slug()) {
-        return Err(wrong("the fit makes features of another kind"));
+    let (fit, fit_params) = inner(feature).ok_or_else(|| wrong("there is no fit of this feature"))?;
+    if text_of(o, "fit")? != fit.algorithm_id().to_string() {
+        return Err(wrong("the fit is not the one for this feature"));
     }
     let stands = o.get("params");
     let params = exactly(stands, "params", &["fit", PARAM_PRIMITIVE])?;
-    if text_of(params, PARAM_PRIMITIVE)? != feature.slug() || !matches!(params.get("fit"), Some(CValue::Obj(_))) {
+    if text_of(params, PARAM_PRIMITIVE)? != feature.slug() || params.get("fit") != Some(&params_value(&fit_params)) {
         return Err(wrong("the parameters are not those of this fit"));
     }
     if digest(o, "params_digest")? != valued::digest_of(stands.unwrap_or(&CValue::Null))? {
@@ -171,7 +178,24 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let Some(CValue::Arr(inputs)) = o.get("inputs") else { return Err(wrong("inputs is not a list")) };
     crate::shape::check_inputs(inputs)?;
-    if check_fit(o)? != inputs.len() {
+    let least = feature.requirement().min_points;
+    if !(least..=MAX_INPUTS).contains(&inputs.len()) {
+        return Err(wrong(&format!("a {} does not go through {} centres", feature.slug(), inputs.len())));
+    }
+    let mut seen = BTreeSet::new();
+    for i in inputs {
+        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        if text_of(i, "role")? != ROLE {
+            return Err(wrong("an input is not a centre"));
+        }
+        if !seen.insert(text_of(i, "element")?) {
+            return Err(wrong("an input is there twice"));
+        }
+    }
+    if o.get("redundancy") != Some(&CValue::Num(redundancy(feature, inputs.len()) as f64)) {
+        return Err(wrong("redundancy is not the number of centres beyond those that the fit needs"));
+    }
+    if check_fit(feature, o)? != inputs.len() {
         return Err(wrong("there is not one residual for each input"));
     }
     Ok(feature)
@@ -252,7 +276,7 @@ pub(crate) fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSou
 fn params_schema() -> CValue {
     let there: Vec<&str> = IN_SPACE.iter().filter(|p| has_centre(**p)).map(|p| p.slug()).collect();
     let inputs = format!(
-        "The features through whose centres the fit goes, each once and with a current value in the active stage: any of {}. The centre is all that counts, not the radius or the tilt.",
+        "The features through whose centres the fit goes, each once and with a current value in the active stage: any of {}. Of each only the centre counts, at the place in space where it is: its height counts as well. Holes that were measured at different depths have to be projected onto one plane first, or the fit of a circle tilts and its residuals show the depths. The order changes a result in its last digits at most.",
         there.join(", ")
     );
     let targets: Vec<String> =
@@ -295,8 +319,12 @@ fn result_schema() -> CValue {
     let residuals = obj([
         ("type", text("array")),
         ("items", fid_fit_cmd::defs::length()),
-        ("description", text("One for each input, in their order. `stats` says what it is.")),
+        ("description", text("One for each input, in their order. `stats` says what it is. They are all 0, up to rounding, if `redundancy` is 0.")),
     ]);
+    let spread = format!(
+        "{}. With few centres rms and std_dev are smaller than the scatter of the centres, because the fit follows them",
+        each(residual)
+    );
     let members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", diagnostics_schema(&each(cond))),
@@ -313,8 +341,9 @@ fn result_schema() -> CValue {
             ]),
         ),
         ("output_digest", digest_schema("The digest of the exact feature of the kernel.")),
+        ("redundancy", described("integer", "How many centres there are beyond those that the fit needs. With 0 the feature goes through every centre, so the residuals say nothing about how well the centres fit it.")),
         ("residuals", residuals),
-        ("stats", saying(stats_schema("described with `stats`"), &each(residual))),
+        ("stats", saying(stats_schema("described with `stats`"), &spread)),
     ];
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
     object(&required, members)
