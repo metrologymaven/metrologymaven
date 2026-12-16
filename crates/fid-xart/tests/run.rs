@@ -162,7 +162,10 @@ fn every_non_answer_fails_the_run() {
     fails_at(0, Some(0), lie.as_bytes(), b"");
     let spaced = String::from_utf8(ok).unwrap().replace(',', ", ");
     fails_at(0, Some(0), spaced.as_bytes(), b"");
-    // Kernel errors must be exactly {"error":"<code>"} with exit 1.
+    // Kernel errors must be {"error":"<code>"}, at most with a reason, and with exit 1.
+    fails_at(5, Some(1), b"{\"error\":\"algorithm_failed\",\"reason\":\"\"}", b"");
+    fails_at(5, Some(1), b"{\"error\":\"algorithm_failed\",\"reason\":\"Too few\"}", b"");
+    fails_at(5, Some(1), b"{\"error\":\"algorithm_failed\",\"reason\":{}}", b"");
     fails_at(5, Some(1), b"{\"error\":\"Bad Code\"}", b"");
     fails_at(5, Some(1), b"{\"error\":\"algorithm_failed\",\"x\":\"y\"}", b"");
     fails_at(5, Some(0), b"{\"error\":\"algorithm_failed\"}", b"");
@@ -176,6 +179,12 @@ fn classify_accepts_results_and_kernel_errors() {
         let code = u8::try_from(a.exit.unwrap()).unwrap();
         assert!(code <= 1, "{}", call.name);
         assert_eq!(classify(call, &a), Ok(code), "{}", call.name);
+    }
+    for reason in ["too_few_points", "thresholds.rank_tol", "k2"] {
+        let mut a = faithful(&set.calls[0].bytes);
+        a.exit = Some(1);
+        a.stdout = format!("{{\"error\":\"algorithm_failed\",\"reason\":\"{reason}\"}}").into_bytes();
+        assert_eq!(classify(&set.calls[0], &a), Ok(1), "{reason}");
     }
 }
 

@@ -15,7 +15,7 @@ depends_on: [KRN.NUM]
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # KRN.MAN: Kernel identity, WASM reference artifact and validation evidence
@@ -78,6 +78,8 @@ KCI (call interface and digest checks), CARD (algorithm IDs, spec-card format an
 
 The split follows the **evidence chain** from a single call to a published release: the call interface that hashes inputs and outputs (KCI); the algorithm identity and spec cards (CARD); the manifest that binds algorithms, sources, toolchain and artifacts into one digest (MANI); the WASM reference artifact (WASM); reproducible builds (REPRO); cross-host and cross-artifact bit-identity measurement and the patch-release gate (XART); and the validation harness and per-release report (VAL). Each produces one kind of evidence and has its own reviewers. Dependencies run in that order, and no child depends on a fit subsystem, so the kernel's layering and the spec's dependency graph stay acyclic (fit subsystems depend on MAN, not the reverse).
 
+ASM was added on 2026-12-15 (D-064): the table of algorithms that WASM runs and the bytes of their calls. It is the one child that depends on fit crates in code; in the spec it depends on KCI and CARD only, so the graph stays acyclic.
+
 Alternatives considered:
 - **Fold REPRO into WASM.** Rejected: reproducibility covers native artifacts too, and the independent rebuild is run by different people.
 - **Fold XART into VAL.** Rejected: XART compares digests across artifacts and hosts (no reference values needed), while VAL compares outputs with reference results; they gate different things.
@@ -93,3 +95,4 @@ Alternatives considered:
 | KRN.MAN.REPRO | Reproducible build and independent rebuild | 009 | none |
 | KRN.MAN.XART | Cross-host and cross-artifact bit-identity gate | 006 007 010 | none |
 | KRN.MAN.VAL | Validation harness and per-release report | 003 008 | none |
+| KRN.MAN.ASM | Kernel assembly and call encodings | 001 003 | none |

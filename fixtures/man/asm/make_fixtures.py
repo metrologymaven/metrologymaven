@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Calls of every algorithm in the kernel table (KRN.MAN.ASM). Stdlib only; CC-BY-4.0, invented data.
+
+Writes calls-v1.txt: at least one call per registered fit in the encoding that the kernel reads, written here
+from the description on the spec page and not with the crate. The points are exact rational points of
+each shape, moved a few micrometres, every coordinate rounded once.
+
+golden-v1.txt has the same calls with the kernel's answers. The crate writes it (see
+crates/fid-kernel/tests/calls.rs). --check compares its calls and the digests in its answers.
+
+Usage: make_fixtures.py [--check]
+"""
+
+import hashlib
+import json
+import pathlib
+import struct
+import sys
+from fractions import Fraction as Q
+
+HERE = pathlib.Path(__file__).resolve().parent
+N = 24
+# An orthonormal frame with rational entries, and an origin (metres).
+E1, E2, E3 = [(Q(2, 3), Q(-1, 3), Q(2, 3)), (Q(2, 3), Q(2, 3), Q(-1, 3)), (Q(-1, 3), Q(2, 3), Q(2, 3))]
+O = (Q(1, 100), Q(1, 50), Q(3, 100))
+
+
+def at(x, y, z):
+    return tuple(O[k] + x * E1[k] + y * E2[k] + z * E3[k] for k in range(3))
+
+
+def turn(t):
+    """(cos, sin) of an angle, for any rational t."""
+    return (1 - t * t) / (1 + t * t), 2 * t / (1 + t * t)
+
+
+def off(k):
+    """A deviation of at most 5 um."""
+    return Q((7 * k) % 11 - 5, 10 ** 6)
+
+
+def around(k):
+    return turn(Q(2 * k - N + 1, 8))
+
+
+def along(k):
+    return Q((5 * k) % N, 1000)
+
+
+def point(k):
+    return at(off(k), off(k + 3), off(k + 5))
+
+
+def line(k):
+    return at(along(k), off(k), off(k + 4))
+
+
+def line2(k):
+    return at(along(k), off(k), Q(0))
+
+
+def plane(k):
+    return at(along(k), Q((3 * k) % 7, 500), off(k))
+
+
+def circle(k):
+    (c, s), r = around(k), Q(1, 80) + off(k)
+    return at(r * c, r * s, Q(0))
+
+
+def circle3(k):
+    (c, s), r = around(k), Q(1, 80) + off(k)
+    return at(r * c, r * s, off(k + 2))
+
+
+def sphere(k):
+    (c, s), (a, b), r = around(k), turn(Q((5 * k) % N - 12, 16)), Q(1, 80) + off(k)
+    return at(r * c * a, r * s * a, r * b)
+
+
+def ellipse(k):
+    c, s = around(k)
+    return at((Q(1, 50) + off(k)) * c, (Q(1, 80) + off(k)) * s, Q(0))
+
+
+def cylinder(k):
+    (c, s), r = around(k), Q(1, 80) + off(k)
+    return at(r * c, r * s, along(k))
+
+
+def out_of_cylinder(k):
+    """The direction from the axis to point k, rounded: the normal of the cylinder there."""
+    c, s = around(k)
+    return tuple(c * E1[i] + s * E2[i] for i in range(3))
+
+
+def cone(k):
+    (c, s), h = around(k), along(k)
+    r = Q(1, 200) + h / 2 + off(k)
+    return at(r * c, r * s, h)
+
+
+IN_PLANE = {"projection_plane": {"n": E3, "p": O}}
+CASES = [
+    # name, algorithm, points, constraints, seed
+    ("point", "fit.point.ls@1.0.0", point, {}, None),
+    ("line2", "fit.line2.ls@1.0.0", line2, IN_PLANE, None),
+    ("line3", "fit.line3.ls@1.0.0", line, {}, None),
+    ("plane", "fit.plane.ls@1.0.0", plane, {}, None),
+    ("circle2", "fit.circle2.ls@1.0.0", circle, {"fixed_radius": Q(1, 80), **IN_PLANE}, None),
+    ("circle3", "fit.circle3.ls@1.0.0", circle3, {}, None),
+    ("sphere", "fit.sphere.ls@1.0.0", sphere, {}, None),
+    ("ellipse", "fit.ellipse.ls@1.0.0", ellipse, IN_PLANE, None),
+    ("cylinder", "fit.cylinder.ls@1.0.0", cylinder, {}, 7),
+    ("cylinder-axis", "fit.cylinder.ls@1.0.0", cylinder, {"fixed_axis_direction": E3}, 0),
+    ("cylinder-normals", "fit.cylinder.ls@1.0.0", cylinder, {}, 7),
+    ("cone", "fit.cone.ls@1.0.0", cone, {}, 1),
+    ("line2-mz", "fit.line2.mz@1.0.0", line2, IN_PLANE, None),
+    ("plane-mz", "fit.plane.mz@1.0.0", plane, {}, None),
+    ("line3-mz", "fit.line3.mz@1.0.0", line, {}, None),
+    ("circle2-mz", "fit.circle2.mz@1.0.0", circle, IN_PLANE, 18446744073709551615),
+    ("cylinder-mz", "fit.cylinder.mz@1.0.0", cylinder, {}, 2),
+    ("cylinder-mc", "fit.cylinder.mc@1.0.0", cylinder, {}, 3),
+    # Refused, see REFUSED.
+    ("plane-two-points", "fit.plane.ls@1.0.0", plane, {}, None),
+    ("plane-seed", "fit.plane.ls@1.0.0", plane, {}, 0),
+    ("plane-radius", "fit.plane.ls@1.0.0", plane, {"fixed_radius": Q(1, 80)}, None),
+    ("cone-no-seed", "fit.cone.ls@1.0.0", cone, {}, None),
+]
+REFUSED = {
+    "plane-two-points": ("algorithm_failed", "too_few_points"),
+    "plane-seed": ("invalid_params", "seed_not_accepted"),
+    "plane-radius": ("invalid_params", "constraints"),
+    "cone-no-seed": ("invalid_params", "seed_required"),
+}
+
+
+def le(x):
+    return struct.pack("<d", float(x) + 0.0)
+
+
+def bits(x):
+    return struct.pack(">d", float(x) + 0.0).hex()
+
+
+def hexed(v):
+    if isinstance(v, dict):
+        return {k: hexed(x) for k, x in v.items()}
+    return [bits(x) for x in v] if isinstance(v, tuple) else bits(v)
+
+
+def canonical(doc):
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def params(constraints):
+    return canonical({
+        "constraints": hexed(constraints),
+        "nlls": {"cond_limit": bits(1e12), "lm_tau": bits(1e-3), "max_iter": "200", "method": "levenberg_marquardt",
+                 "rank_tol": bits(1e-12), "tol_cost": bits(1e-14), "tol_grad": bits(1e-10), "tol_step": bits(1e-12)},
+        "schema": "fit-params@1",
+        # 20 degrees, as the fit contract pins it.
+        "thresholds": {"cond_max": bits(1e8), "eig_ratio_max": bits(0.9), "min_coverage": "3fd657184ae74487",
+                       "planarity_ratio_min": bits(10.0), "rank_tol": bits(1e-9)},
+        "weights": "uniform",
+    })
+
+
+def points(of, n, normal=None):
+    parts = [of] if normal is None else [of, normal]
+    numbers = b"".join(le(x) for part in parts for k in range(n) for x in part(k))
+    return b"FIDPTS\x01" + bytes([len(parts) - 1]) + struct.pack("<Q", n) + numbers
+
+
+def sha(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def call(name, algorithm, of, constraints, seed):
+    data = points(of, 2 if name == "plane-two-points" else N, out_of_cylinder if name == "cylinder-normals" else None)
+    doc = {"algorithm": algorithm, "inputs": [{"bytes": data.hex(), "sha256": sha(data)}],
+           "params": params(constraints).hex()}
+    if seed is not None:
+        doc["seed"] = str(seed)
+    return canonical(doc).decode("ascii")
+
+
+HEAD = "# KRN.MAN.ASM: calls of every registered algorithm and four refused ones. Written by make_fixtures.py. CC-BY-4.0.\n"
+
+
+def calls():
+    return HEAD + "".join("%s\t%s\n" % (c[0], call(*c)) for c in CASES)
+
+
+def check_golden(text):
+    """The calls are those of calls-v1.txt, and the digests of each answer are right."""
+    rows = [r.split("\t") for r in text.splitlines() if not r.startswith("#")]
+    assert [(r[0], r[2]) for r in rows] == [(c[0], call(*c)) for c in CASES], "golden-v1.txt has other calls"
+    for name, where, asked, code, answer in rows:
+        asked, got = json.loads(asked), json.loads(answer)
+        assert where == "any" and code == ("1" if name in REFUSED else "0"), name
+        if name in REFUSED:
+            assert (got["error"], got["reason"]) == REFUSED[name], name
+            continue
+        out = bytes.fromhex(got["output"])
+        assert got["output_digest"] == sha(out) and got["params_digest"] == sha(bytes.fromhex(asked["params"])), name
+        assert got["input_digests"] == [i["sha256"] for i in asked["inputs"]], name
+        assert got["algorithm"] == asked["algorithm"] == json.loads(out)["algorithm"], name
+        assert got.get("seed") == asked.get("seed"), name
+        assert len(json.loads(out)["residuals"]) == N, name
+
+
+def main():
+    path = HERE / "calls-v1.txt"
+    data = calls().encode("ascii")
+    if "--check" in sys.argv[1:]:
+        if path.read_bytes() != data:
+            sys.exit("stale: calls-v1.txt")
+        check_golden((HERE / "golden-v1.txt").read_text("ascii"))
+    else:
+        path.write_bytes(data)
+    print("ok: %d calls" % len(CASES))
+
+
+if __name__ == "__main__":
+    main()
