@@ -38,7 +38,7 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
     };
     let (pairs, rest) = text.as_bytes().as_chunks::<2>();
     rest.is_empty().then_some(())?;
-    pairs.iter().map(|[a, b]| Some(digit(*a)? << 4 | digit(*b)?)).collect()
+    pairs.iter().map(|[a, b]| Some((digit(*a)? << 4) | digit(*b)?)).collect()
 }
 
 /// `points` as `points@1`, without normals. `-0.0` is written as `0.0`.
