@@ -18,6 +18,7 @@ cli: [fid construct build-point, fid construct build-line, fid construct build-p
 mcp: [construct_build_point, construct_build_line, construct_build_plane, construct_build_circle, construct_build_sphere]
 journal: [construct.build_point@1, construct.build_line@1, construct.build_plane@1, construct.build_circle@1, construct.build_sphere@1]
 built_in: [fid-construct, fid-construct-cmd]
+built_pr: 890
 updated: 2026-12-15
 ---
 
