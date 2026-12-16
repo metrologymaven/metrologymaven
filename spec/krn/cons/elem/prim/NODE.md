@@ -11,14 +11,14 @@ owners: []
 claimed_by:
 satisfies: [REQ-KRN.CONS.ELEM-001, REQ-KRN.CONS.ELEM-004, REQ-KRN.CONS.ELEM-005]
 covers: [GOM.CON.01, GOM.CON.02, GOM.CON.03, GOM.CON.04, GOM.CON.09, PCD.CON.01, PW.CON.04]
-depends_on: [KRN.CONS.DECL, KRN.LSQ.TRAIT, KRN.NUM.LA, KRN.NUM.FN, KRN.MAN.CARD]
+depends_on: [KRN.CONS.DECL, KRN.CONS.OPS.CMD, KRN.LSQ.TRAIT, KRN.NUM.LA, KRN.NUM.FN, KRN.MAN.CARD]
 side_effect: W2
 determinism: D0
 cli: [fid construct build-point, fid construct build-line, fid construct build-plane, fid construct build-circle, fid construct build-sphere]
 mcp: [construct_build_point, construct_build_line, construct_build_plane, construct_build_circle, construct_build_sphere]
 journal: [construct.build_point@1, construct.build_line@1, construct.build_plane@1, construct.build_circle@1, construct.build_sphere@1]
-built_in: [fid-construct]
-updated: 2026-11-23
+built_in: [fid-construct, fid-construct-cmd]
+updated: 2026-12-15
 ---
 
 # KRN.CONS.ELEM.PRIM: Definitional point, line, plane, circle and sphere builds
@@ -39,6 +39,8 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 | circle | `three_points` (3D), `centre_axis_radius` (point, line, radius) |
 | sphere | `four_points`, `centre_radius` |
 
+**The commands offer** 13 of the 16 variants. `apex_of` and `axis_of` wait for commands that make a cone, a cylinder or a slot. `along_axis` is in the kernel only: it counts from the stored point of a line, which is the foot of a perpendicular or a centroid and says nothing to a caller. `construct.offset_element@1` moves a point that the caller names. `centre_of` takes a circle, a sphere and an ellipse, since no command makes a slot or a rectangle yet.
+
 **Out:** cylinder, cone, slot and rectangle (`KRN.CONS.ELEM.SHAPE`); best fit through many elements (`KRN.CONS.ELEM.FITC`); pairwise operations such as intersections (`KRN.CONS.OPS`).
 
 ## Requirements
@@ -48,6 +50,8 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 - **REQ-KRN.CONS.ELEM.PRIM-003** If inputs are degenerate beyond a `ConstructParams` threshold (coincident points, collinear points for a plane or circle, coplanar points for a sphere, parallel line and normal), then the build shall return `IllConditioned` with the measured distance or angle.
 - **REQ-KRN.CONS.ELEM.PRIM-004** Results shall be sign-normalised by the `KRN.LSQ.TRAIT` rules so the same inputs in the same order give bit-identical parameters on x86-64, ARM64 and wasm32.
 - **REQ-KRN.CONS.ELEM.PRIM-005** When a command is committed, the system shall journal one `construct.build_<primitive>@1` event with algorithm ID, input element IDs, parameter digest and output digest.
+- **REQ-KRN.CONS.ELEM.PRIM-006** If a call names a radius, a coordinate or a threshold that its variant does not read, then the command shall refuse the call and name it.
+- **REQ-KRN.CONS.ELEM.PRIM-007** If two lines do not meet, then the refusal shall name the distance at which they pass each other.
 
 ## Acceptance criteria
 
@@ -56,15 +60,19 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 - **AC-3** Given `build-sphere --variant four_points` with three inputs, then it returns `InputCount{expected: 4, got: 3}`.
 - **AC-4** Given each variant, when the `KRN.CONS.DECL` harness runs, then repeat and replace-then-evaluate are bit-identical, and digests match on x86-64, ARM64 and wasm32.
 - **AC-5** Given a committed case, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-6** Given a project with fitted features, when a circle is built around the centre of a fitted circle and square to a line that was itself built, then it has the numbers worked out by hand, is there in a later session, and an undo takes the last element away.
+- **AC-7** (error path) Given two lines that pass each other at 2 um, when `build-plane --variant two_lines` runs without a threshold, then the refusal says 2 um; with a threshold of 10 um the plane is made.
 
 ## Design
 
 - **Registry command(s):** `construct.build_point@1`, `construct.build_line@1`, `construct.build_plane@1`, `construct.build_circle@1`, `construct.build_sphere@1`; W2 (dry-run R1). Params: `variant`, ordered input element handles, numeric parameters with quantity kind and unit (radius, distance), thresholds. Result: `FittedFeature` of the primitive.
+- **Thresholds of a call that names none.** 0.1 mm for a distance that decides a direction (two points, or a point beside the line or plane through the others): 1 um of noise then turns the result by about 0.01 rad. The 1e-9 m of the other construction commands would let noise alone decide. For `two_lines` the distance is the largest one at which two lines may pass each other, 1e-9 m, and 1e-3 rad is the largest angle that counts as parallel. A threshold that a variant does not read is refused in a call and null in the value.
+- **The commands** follow `KRN.CONS.OPS.CMD`: one table `BUILDS` with kinds, named lengths and thresholds for each variant, from which the checks, the schemas and the texts come. The inputs are features with a current value in the active stage. A circle in the place of a point is refused with the way to make a point of it: which point is meant is for the caller to say.
 - **Algorithm:** closed forms; circle through three points by the perpendicular-bisector solve with `fid_num::la` (3 x 3), sphere through four points by a 3 x 3 linear solve; collinearity and coplanarity measured as distances relative to the input span.
 - **Errors:** `InputCount`, `WrongInputKind`, `IllConditioned`, `Num`.
 - **Determinism:** D0.
 - **Performance budget:** < 2 microseconds per build [unverified until measured].
-- **Crate:** `fid-construct` (module `elem_prim`).
+- **Crates:** `fid-construct` (module `elem_prim`) for the mathematics, `fid-construct-cmd` (module `build`) for the commands.
 
 ## Test fixtures
 
@@ -77,6 +85,9 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 ## Open questions
 
 - Incumbents offer more variants (for example a point as the projection of one point onto another element) [unverified]; projections belong to `KRN.CONS.OPS`, and further variants are added by minor algorithm versions.
+- AC-5 waits for the replay of a project (`TRUST.REPLAY.RUN`). The tests show that the same call gives the same value, bit for bit.
+- A threshold from the uncertainty of the points would be better than a fixed distance. It needs the covariance of the features.
+- Maintainer waiver 2026-12-15 (AGENTS rule 1): this page changed in the PR with the code, because it records what the code does.
 
 ## Children
 

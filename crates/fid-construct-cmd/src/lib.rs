@@ -35,6 +35,7 @@
 //!
 //! [`shape::check`] says what a value has to look like.
 
+pub mod build;
 pub mod centres;
 pub mod defs;
 pub mod relate;
@@ -79,8 +80,8 @@ pub const DISTANCE_THRESHOLD: f64 = 1e-9;
 pub const IN_SPACE: [Primitive; 6] =
     [Primitive::Point, Primitive::Line3, Primitive::Plane, Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
 /// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
-/// relationships, and the fit through centres.
-pub const EVENTS: [&str; 8] = [
+/// relationships, the fit through centres, and the builds in the order of [`build::COMMANDS`].
+pub const EVENTS: [&str; 13] = [
     Op::Bisect.command(),
     Op::Intersect.command(),
     Op::Midpoint.command(),
@@ -89,6 +90,11 @@ pub const EVENTS: [&str; 8] = [
     Op::Symmetry.command(),
     relate::RELATE,
     centres::FIT_CENTRES,
+    build::COMMANDS[0].1,
+    build::COMMANDS[1].1,
+    build::COMMANDS[2].1,
+    build::COMMANDS[3].1,
+    build::COMMANDS[4].1,
 ];
 
 /// The angular threshold of a call of `op` that names none.
@@ -114,6 +120,9 @@ pub fn value_of_event<'b>(event_type: &str, body: &'b CValue) -> Option<Result<B
     }
     if event_type == centres::FIT_CENTRES {
         return Some(centres::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)));
+    }
+    if let Some(makes) = build::made_by(event_type) {
+        return Some(build::value_of(makes, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)));
     }
     let op = op_of_event(event_type)?;
     Some(value_of(op, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)))
@@ -414,7 +423,8 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
     registry.register_event(Op::Project.command(), |b| translate(Op::Project, b))?;
     registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))?;
     relate::register_types(registry)?;
-    centres::register_types(registry)
+    centres::register_types(registry)?;
+    build::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -473,7 +483,8 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
         set.register(def, Box::new(ConstructHandler { op, namespace, source: Arc::clone(source) }))?;
     }
     relate::register(set, namespace, source)?;
-    centres::register(set, namespace, source)
+    centres::register(set, namespace, source)?;
+    build::register(set, namespace, source)
 }
 
 #[cfg(test)]
@@ -515,7 +526,8 @@ mod tests {
             }
         }
         assert_eq!(EVENTS[..6], Op::ALL.map(Op::command));
-        assert_eq!(EVENTS[6..], [relate::RELATE, centres::FIT_CENTRES]);
+        assert_eq!(EVENTS[6..8], [relate::RELATE, centres::FIT_CENTRES]);
+        assert_eq!(EVENTS[8..], build::COMMANDS.map(|c| c.1));
         assert!(Op::ALL.into_iter().all(|op| op_of_event(op.command()) == Some(op)) && op_of_event("x").is_none());
     }
 }

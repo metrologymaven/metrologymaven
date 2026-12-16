@@ -96,7 +96,8 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
 }
 
 /// `fid-construct-cmd`: the six construction operations (`KRN.CONS.OPS.CMD`), the lengths and angles
-/// between two features (`KRN.CONS.REL.CMD`) and the fit through centres (`KRN.CONS.ELEM.FITC`), all W2.
+/// between two features (`KRN.CONS.REL.CMD`), the fit through centres (`KRN.CONS.ELEM.FITC`) and the five builds by
+/// definition (`KRN.CONS.ELEM.PRIM`), all W2.
 fn construct_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_construct_cmd::register(set, parts.namespace, &parts.ids)
 }
