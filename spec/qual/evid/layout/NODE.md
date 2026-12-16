@@ -64,13 +64,13 @@ Defines the public, versioned shape of the per-release evidence bundle: the fold
 
 - **Registry command(s):** none; library `fid_qual::evid::layout` (R1, pure) and `schemas/qual/evidence-statement-1.schema.json`.
 - **Data structures:** `Statement { schema, release, channel, commit, members: Vec<Member> }`; `Member { kind: MemberKind, path: BundlePath, sha256, size, published, pass_status: Option<Pass|Fail>, omission_reason: Option<String> }`.
-- **Forms:** `release` is the version without `v` and fits its channel (`1.4.0`, `1.4.0-beta.2`, `1.4.0-nightly.20261216`); `commit` has 40 hexadecimal digits; `sha256` has 64 without a prefix, as in `SHA256SUMS`; `size` is a decimal text, as in `sums-statement.json`, and not 0.
-- **Paths:** lowercase letters, digits, `.`, `_` and `-`, at most 200 bytes; no name begins or ends with a dot or is a device name of Windows; no path is also a folder of another one. So a path names the same file on every system.
+- **Forms:** `release` is the version without `v` and fits its channel (`1.4.0`, `1.4.0-beta.2`, `1.4.0-nightly.20261216`). Each number has at most 9 digits. The date of a nightly build has a month from 01 to 12 and a day from 01 to 31; whether the day exists is for the tag check (`ECO.REL.PROC.VERSION`). `commit` has 40 hexadecimal digits; `sha256` has 64 without a prefix, as in `SHA256SUMS`; `size` is a decimal text, as in `sums-statement.json`, and not 0. `omission_reason` is one line without spaces at its ends (else `EVID-SCHEMA`), and a published member has none (else `EVID-RESTRICTED`).
+- **Paths:** lowercase letters, digits, `.`, `_` and `-`, at most 120 bytes, because Windows by default allows 260 characters for a whole path; no name begins or ends with a dot or is a device name of Windows; no path is also a folder of another one. So a path names the same file on every system.
 - **Algorithm:** validate, sort, canonicalise. The reader refuses all bytes but the canonical ones: one statement, one form, one digest.
 - **Errors:** `EVID-SCHEMA`, `EVID-KIND(kind)`, `EVID-DUP(path)`, `EVID-PATH(path)`, `EVID-RESTRICTED(path)`.
 - **Determinism:** D0.
 - **Performance budget:** trivial.
-- **Crate:** `fid-qual` (module `evid::layout`), plus the schema file. The installed program reads the statement too (`QUAL.IQOQ.IQ`), and no shipped crate may depend on the tool crate `fid-xtask`, which uses this one.
+- **Crate:** `fid-qual` (module `evid::layout`), plus the schema file (D-065). The installed program reads the statement too (`QUAL.IQOQ.IQ`), and no shipped crate may depend on the tool crate `fid-xtask`, which uses this one.
 
 ## Test fixtures
 
@@ -86,6 +86,9 @@ Defines the public, versioned shape of the per-release evidence bundle: the fold
 - A member that is not published keeps a path, although the bundle has no such file. The path names what was checked.
 - The library does not ask for a member of every kind (`QUAL.EVID.ASSEMBLE` does), and a `fail` status is no error in it.
 - `VERIFY.md` can only describe the check of the signature: no release is signed, and no key is published yet.
+- A bundle may hold several members of one kind, for example one SBOM for each download. Exactly one `kernel_manifest` is for `QUAL.EVID.ASSEMBLE` to ensure, and `QUAL.IQOQ.IQ` has to refuse a statement with none or several.
+- Pages that still say it otherwise, to change when they are built: `ECO.REL.PROC.NOTES` and `QUAL.IQOQ.IQ` read `evidence/statement.json`, without a folder for the release; `QUAL.MATRIX.PAGE` compares the release with a tag (`v1.4.0`), and the statement has no `v`.
+- A commit of a repository with SHA-256 object names has 64 digits and needs a new schema version.
 - Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page and the crate named on `QUAL.EVID.ASSEMBLE` and `QUAL.VAP.SUPQ` were changed in the PR with the code.
 
 ## Children

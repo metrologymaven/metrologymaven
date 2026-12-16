@@ -86,9 +86,13 @@ each of these files with its size and SHA-256. To check the bundle offline:
 
 1. Check the signature. It comes as a DSSE v1.0 envelope with the type
    `application/vnd.fid.release-evidence+json`, signed with the release key from
-   [KEYS.md](KEYS.md). Its payload is `statement.json`, byte for byte.
-2. Hash each file in the folder as in [Step 1](#step-1-check-the-file-against-sha256sums) and
-   compare it with the `sha256` of its entry in `statement.json`.
+   [KEYS.md](KEYS.md), or with the nightly key for a nightly build. Its payload is
+   `statement.json`, byte for byte. Windows, macOS and Linux have no tool for such an envelope;
+   this guide will name one when the first release is signed.
+2. Go through the entries of `statement.json` with `"published":true`. For each, the file at its
+   `path` has to be there and to have its `size` and its `sha256`. Start from the entries and not
+   from the files, or you will not notice a file that was taken out. A file without an entry is
+   not part of the evidence.
 3. Look at the entries with `"published":false`. Those files are not in the folder, for example
    because the terms of an outside test do not allow passing them on. Each entry says why, and
    whether the check passed.

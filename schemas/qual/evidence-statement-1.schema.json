@@ -58,7 +58,7 @@
         "path": {
           "description": "Relative to the folder of the statement. The first folder is the kind.",
           "type": "string",
-          "maxLength": 200,
+          "maxLength": 120,
           "pattern": "^(anomalies|change_impact|kernel_manifest|ors_stats|rdl_release|replay_corpus|sbom|validation_report|vex|vuln_gate|xart_report)(/[a-z0-9_-]([a-z0-9._-]*[a-z0-9_-])?)+$",
           "not": {
             "anyOf": [
@@ -68,7 +68,13 @@
           }
         },
         "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
-        "size": { "description": "In bytes.", "type": "string", "pattern": "^[1-9][0-9]{0,14}$", "maxLength": 15 },
+        "size": {
+          "description": "In bytes.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,14}$",
+          "maxLength": 15,
+          "not": { "pattern": "\\s" }
+        },
         "published": { "description": "Whether the file is in the public bundle.", "type": "boolean" },
         "pass_status": { "enum": ["pass", "fail"] },
         "omission_reason": {

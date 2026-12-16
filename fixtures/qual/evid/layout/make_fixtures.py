@@ -133,7 +133,7 @@ def cases():
     out.append(("the statement is a list", S, False, [statement([open_])]))
 
     one("largest size", None, True, size="9" * 15)
-    for size in ["0", "", "05", "-5", "+5", "5.0", "1" + "0" * 15, 5, None]:
+    for size in ["0", "", "05", "-5", "+5", "5.0", "5\n", "1" + "0" * 15, 5, None]:
         one(f"size {size!r}", S, False, size=size)
     digest = open_["sha256"]
     for what, value in [("short", digest[:63]), ("prefixed", "sha256:" + digest), ("in capitals", "A" * 64)]:
@@ -147,8 +147,8 @@ def cases():
 
     path("folders", None, True, "sbom/linux/x86_64/a.json")
     path("names near those of devices", None, True, "sbom/console/com/com10.json")
-    path("longest path", None, True, "sbom/" + "a" * 195)
-    path("path too long", P, False, "sbom/" + "a" * 196)
+    path("longest path", None, True, "sbom/" + "a" * 115)
+    path("path too long", P, False, "sbom/" + "a" * 116)
     for p in [
         "../x", "sbom/../x", "sbom/./x", "/sbom/a", "a.json", "sbom", "sbom/", "sbom//a", "sbom/a/", "sbom\\a",
         "sbom/a\\b", "sbom/A.json", "sbom/a b", "sbom/.a", "sbom/a.", "sbom/a./b", "sbom/a:b", "sbom/nul",

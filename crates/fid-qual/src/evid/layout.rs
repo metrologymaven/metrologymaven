@@ -17,7 +17,7 @@
 //! `schemas/qual/evidence-statement-1.schema.json` describes the same format for other programs and
 //! says what it cannot express.
 
-use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_canon::{parse_with_budget, to_canonical_bytes, CValue, CanonError};
 use fid_types::text::is_forbidden_char;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -30,16 +30,20 @@ pub const PAYLOAD_TYPE: &str = "application/vnd.fid.release-evidence+json";
 pub const MAX_STATEMENT_BYTES: usize = 4 << 20;
 /// Most members of one statement.
 pub const MAX_MEMBERS: usize = 1000;
-/// Longest path, in bytes.
-pub const MAX_PATH_BYTES: usize = 200;
+/// Longest path, in bytes. Windows allows 260 characters for a whole path unless it is set
+/// otherwise, and the bundle lies in some folder.
+pub const MAX_PATH_BYTES: usize = 120;
 /// Longest reason, in characters.
 pub const MAX_REASON_CHARS: usize = 500;
 /// Most digits of a size. Every such number is exact in a 64-bit float too.
 const MAX_SIZE_DIGITS: usize = 15;
 /// Deepest nesting: the statement, its list and a member.
 const MAX_DEPTH: usize = 4;
+/// Most values and keys: 15 for a member with every field, and a few for the statement.
+const MAX_ELEMENTS: usize = 16 * (MAX_MEMBERS + 1);
 
-/// Why a statement is refused.
+/// Why a statement is refused. The texts come from the file, up to 80 characters of each: a caller
+/// that shows one must not print it raw. `Display` escapes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvidError {
     /// Not a statement of this schema, and what is wrong.
@@ -383,8 +387,10 @@ impl Statement {
     /// Reads a statement: the bytes of `statement.json` or the payload of its envelope. Refuses
     /// anything but the bytes that [`Statement::to_json`] gives.
     pub fn from_json(bytes: &[u8]) -> Result<Statement, EvidError> {
-        let value = parse_with_limits(bytes, MAX_STATEMENT_BYTES, MAX_DEPTH)
-            .or_else(|e| schema(format!("cannot be read as JSON: {e}")))?;
+        let value = parse_with_budget(bytes, MAX_STATEMENT_BYTES, MAX_DEPTH, MAX_ELEMENTS).or_else(|e| match e {
+            CanonError::DuplicateKey(k) => schema(format!("the field {:?} is there twice", clip(&k))),
+            e => schema(format!("cannot be read as JSON: {e}")),
+        })?;
         let fields = Fields::of(&value, "the statement")?;
         // The schema first: another version may have other fields.
         if fields.text("schema")? != SCHEMA {
