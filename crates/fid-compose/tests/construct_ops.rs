@@ -502,7 +502,7 @@ fn features_by_definition() {
     assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
 }
 
-/// AC-7, AC-8 of KRN.CONS.ELEM.SHAPE: a slot, a cylinder, a cone and a rectangle from features of a project.
+/// AC-8, AC-9 of KRN.CONS.ELEM.SHAPE: a slot, a cylinder, a cone and a rectangle from features of a project.
 #[test]
 fn shapes_from_other_features() {
     let p = part("construct-shapes");

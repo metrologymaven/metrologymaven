@@ -128,8 +128,7 @@ pub(crate) fn differences(
 ) -> String {
     let mut found = vec![*first];
     let (angle, distance) = (params.angular_threshold(), params.distance_threshold());
-    // One angle can be found twice, between two normals and then between a normal and the axis.
-    for _ in 0..2 * Agreement::ALL.len() {
+    for _ in Agreement::ALL {
         let most = |unit: &str, start: f64| {
             let all = found.iter().filter(|m| m.what().unit() == unit).map(Mismatch::value);
             all.fold(start, |a, b| if b > a { b } else { a })
@@ -148,6 +147,7 @@ pub(crate) fn differences(
             Agreement::Parallel => format!("{x:.3e} rad from parallel"),
             Agreement::Square => format!("{x:.3e} rad from square"),
             Agreement::Offset => format!("{x:.3e} m out of line or plane"),
+            Agreement::Axis => format!("{x:.3e} rad askew to the line through their centres"),
             Agreement::Radius => format!("{x:.3e} m apart in their radii"),
         }
     };
