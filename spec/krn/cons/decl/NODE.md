@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # KRN.CONS.DECL: Construction contract and dependency declarations
@@ -53,7 +53,7 @@ The contract every construction implements. A construction is a pure function of
 ## Design
 
 - **Registry command(s):** none directly; defines the row format for `construct.*` commands.
-- **Data structures:** `struct ElementRef { id: [u8; 16], role: Role }`; `enum ElementGeom { Feature(FittedFeature), Points(PointsView), Scalar{value, kind} }`; `struct DependencyDecl { algorithm: AlgorithmId, inputs: Vec<ElementRef>, params_digest: [u8; 32] }`; `enum ConstructedElement { Feature(FittedFeature), Value{value, kind, unit} }`.
+- **Data structures:** `struct ElementRef { id: [u8; 16], role: Role }`; `enum ElementGeom { Feature(FittedFeature), Points(PointsView), Scalar{value, kind} }`; `struct DependencyDecl { algorithm: AlgorithmId, inputs: Vec<ElementRef>, params_digest: [u8; 32] }`; `enum ConstructedElement { Feature(FittedFeature), Value{value, kind, unit} }`. Every zero in a feature is `+0.0`, because JSON has one zero and the output digest is over the bits. `ConstructedElement::restored` takes a stored feature as it is, so that its digest can be checked; `feature` would normalise its directions once more and could change their last bit.
 - **Algorithm:** canonical encoding as in `KRN.LSQ.TRAIT` (fixed field order, f64 as IEEE-754 hex); parameter digest computed by `KRN.MAN`'s hashing over that encoding.
 - **Errors:** as in REQ-KRN.CONS.DECL-003, plus wrapped `NumError`.
 - **Determinism:** D0.

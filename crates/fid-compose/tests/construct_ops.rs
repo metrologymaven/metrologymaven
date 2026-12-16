@@ -172,7 +172,7 @@ fn the_numbers_are_right() {
     is(&foot, &["diagnostics", "signed_distance"], &[0.05]);
     let foot = committed(construct(t, "project_element", &[&p.point, &p.ramp], &[]));
     is(&foot, &["feature", "c"], &[-0.004, 0.02, 0.032]);
-    is(&foot, &["diagnostics", "signed_distance"], &[0.03]);
+    is(&foot, &["diagnostics", "distance"], &[0.03]);
 
     // From above, the circle in the ramp is an ellipse: 10 mm along y, and 10 * 3/5 mm across.
     let shadow = committed(construct(t, "project_element", &[&p.ring, &p.floor], &[]));
@@ -206,16 +206,20 @@ fn the_numbers_are_right() {
     let wide = committed(construct(t, "offset_element", &[&p.ring], &wide));
     is(&wide, &["feature", "r"], &[0.012]);
 
-    // The two planes that halve the angles of floor and ramp stand upright on each other.
-    let [a, b] = ["acute", "obtuse"].map(|branch| {
-        let half = committed(construct(t, "bisect_elements", &[&p.floor, &p.ramp], &[("branch", s(branch))]));
-        numbers(&member(&half, &["feature", "n"]))
-    });
-    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-    assert!(dot(&a, &b).abs() < 1e-12, "{a:?} {b:?}");
-    for n in [&a, &b] {
-        // Each makes the same angle with both.
-        assert!((dot(n, &[0.0, 0.0, 1.0]).abs() - dot(n, &[0.8, 0.0, 0.6]).abs()).abs() < 1e-12, "{n:?}");
+    // The normals are (0, 0, 1) and (0.8, 0, 0.6), so those of the two halves are along their sum
+    // (0.8, 0, 1.6) and their difference (0.8, 0, -0.4). Both planes run through the edge at x = 20 mm.
+    let root = 5.0_f64.sqrt();
+    for (how, normal) in [
+        (("branch", s("acute")), [1.0 / root, 0.0, 2.0 / root]),
+        (("branch", s("obtuse")), [2.0 / root, 0.0, -1.0 / root]),
+        (toward(2.0, 0.0, -1.0), [1.0 / root, 0.0, 2.0 / root]),
+        (toward(1.0, 0.0, 2.0), [2.0 / root, 0.0, -1.0 / root]),
+    ] {
+        let half = committed(construct(t, "bisect_elements", &[&p.floor, &p.ramp], &[how]));
+        along(&half, "n", normal);
+        let at = numbers(&member(&half, &["feature", "p"]));
+        assert!(((at[0] - 0.02) * normal[0] + at[2] * normal[2]).abs() < 1e-12, "{at:?}");
+        is(&half, &["diagnostics", "angle"], &[SLOPE]);
     }
 }
 
