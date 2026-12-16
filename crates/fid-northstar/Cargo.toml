@@ -25,6 +25,7 @@ fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-types = { path = "../fid-geo-types" }
 fid-gps = { path = "../fid-gps" }
 fid-kdec = { path = "../fid-kdec" }
+fid-num = { path = "../fid-num" }
 fid-pkg = { path = "../fid-pkg" }
 fid-render = { path = "../fid-render" }
 fid-shell = { path = "../fid-shell" }
