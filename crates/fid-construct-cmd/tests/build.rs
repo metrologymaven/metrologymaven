@@ -52,6 +52,12 @@ fn case(b: &Build) -> (Vec<FittedFeature>, Vec<(&'static str, CValue)>, FittedFe
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
     let radius = || vec![("radius", n(0.004))];
     match (b.makes, b.variant) {
+        (Primitive::Point, "apex_of") => {
+            (vec![FittedFeature::Cone { apex: [0.1, 0.2, 0.3], d: z, half_angle: 0.5 }], vec![], point(0.1, 0.2, 0.3))
+        }
+        (Primitive::Line3, "axis_of") => {
+            (vec![FittedFeature::Cylinder { p: [0.1, 0.2, 0.0], d: z, r: 0.01 }], vec![], line([0.1, 0.2, 0.0], z))
+        }
         (Primitive::Point, "centre_of") => {
             (vec![FittedFeature::Circle3 { c: [0.1, 0.2, 0.3], n: z, r: 0.01 }], vec![], point(0.1, 0.2, 0.3))
         }
@@ -459,7 +465,7 @@ fn a_forged_value_is_refused() {
         (forged(&["algorithm"], None), "exactly the keys"),
         (forged(&["algorithm"], Some(s("x"))), "that this version knows"),
         (forged(&["algorithm"], Some(s("construct.build_plane.two_lines@1.0.0"))), "that this version knows"),
-        (forged(&["algorithm"], Some(s("construct.build_line.axis_of@1.0.0"))), "that this version knows"),
+        (forged(&["algorithm"], Some(s("construct.build_line.of_old@1.0.0"))), "that this version knows"),
         (forged(&["algorithm"], Some(s("construct.build_line.two_points@2.0.0"))), "that this version knows"),
         (forged(&["algorithm"], Some(s("construct.build_line.point_direction@1.0.0"))), "does not read it"),
         (forged(&["inputs"], Some(CValue::Arr(vec![]))), "does not have 0 inputs"),
@@ -589,8 +595,6 @@ fn the_definitions_follow_the_table() {
         waiting,
         [
             "construct.build_point.along_axis@1.0.0",
-            "construct.build_point.apex_of@1.0.0",
-            "construct.build_line.axis_of@1.0.0",
             "construct.build_cylinder.circle_length@1.0.0",
             "construct.build_slot.centre_line_sizes@1.0.0"
         ]
@@ -600,7 +604,10 @@ fn the_definitions_follow_the_table() {
         assert!(says.contains(part), "{says}");
     }
     let CValue::Str(says) = at(&defs[0].params_schema, &["properties", "inputs", "description"]) else { panic!() };
-    assert!(says.contains("centre_of: circle3 or sphere or ellipse; coords: nothing."), "{says}");
+    assert!(
+        says.contains("apex_of: cone; centre_of: circle3 or sphere or ellipse or slot or rectangle; coords: nothing."),
+        "{says}"
+    );
     assert_eq!(at(&defs[0].params_schema, &["required"]), CValue::Arr(["name", "variant"].map(s).to_vec()));
     assert_eq!(at(&defs[1].params_schema, &["required"]), CValue::Arr(["inputs", "name", "variant"].map(s).to_vec()));
 }

@@ -276,7 +276,7 @@ pub(crate) fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSou
 fn params_schema() -> CValue {
     let there: Vec<&str> = IN_SPACE.iter().filter(|p| has_centre(**p)).map(|p| p.slug()).collect();
     let inputs = format!(
-        "The features through whose centres the fit goes, each once and with a current value in the active stage: any of {}. Of each only the centre counts, at the place in space where it is: its height counts as well. Holes that were measured at different depths have to be projected onto one plane first, or the fit of a circle tilts and its residuals show the depths. The order changes a result in its last digits at most.",
+        "The features through whose centres the fit goes, each once and with a current value in the active stage: any of {}. Of each only the centre counts, or the apex of a cone, at the place in space where it is: its height counts as well. Holes that were measured at different depths have to be projected onto one plane first, or the fit of a circle tilts and its residuals show the depths. The order changes a result in its last digits at most.",
         there.join(", ")
     );
     let targets: Vec<String> =

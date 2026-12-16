@@ -4,8 +4,7 @@
 //! points or a slot around two holes (CONSTITUTION C1, C3, §8 no panics).
 //!
 //! The computation is `fid_construct::elem_prim` and `elem_shape`. [`BUILDS`] has a row for each variant
-//! that a project has features for. What waits: the apex of a cone and the axis of a cylinder, a cone or a slot, until
-//! a command makes one. `along_axis` is not offered, because it counts from the stored point of a line,
+//! that commands offer. `along_axis` is not offered, because it counts from the stored point of a line,
 //! which says nothing to a caller; `construct.offset_element@1` moves a point that the caller names. For
 //! the same reason there is no slot around a line alone. `circle_length` is not offered either, because a
 //! cylinder has no ends here, so that its length would do nothing.
@@ -93,7 +92,10 @@ const LINE: &[Primitive] = &[Primitive::Line3];
 const PLANE: &[Primitive] = &[Primitive::Plane];
 const CIRCLE: &[Primitive] = &[Primitive::Circle3];
 const DIRECTED: &[Primitive] = &[Primitive::Line3, Primitive::Plane];
-const CENTRED: &[Primitive] = &[Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
+const CENTRED: &[Primitive] =
+    &[Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse, Primitive::Slot, Primitive::Rectangle];
+const CONE: &[Primitive] = &[Primitive::Cone];
+const AXIAL: &[Primitive] = &[Primitive::Cylinder, Primitive::Cone, Primitive::Slot];
 
 macro_rules! builds {
     ($($makes:ident $variant:literal [$($input:ident),*] [$($number:ident),*] $limits:ident $says:literal;)+) => {
@@ -109,9 +111,11 @@ macro_rules! builds {
 }
 
 /// Every variant that is offered, by command and name.
-pub const BUILDS: [Build; 20] = builds! {
+pub const BUILDS: [Build; 22] = builds! {
+    Point "apex_of" [CONE] [] None "the apex of a cone";
     Point "centre_of" [CENTRED] [] None "the centre of a feature";
     Point "coords" [] [PARAM_X, PARAM_Y, PARAM_Z] None "a point at `x`, `y` and `z` in the coordinates that the features of the project are stored in, not in those of an alignment or a datum system";
+    Line3 "axis_of" [AXIAL] [] None "the axis of a cylinder or a cone, or the line through the two centres of a slot";
     Line3 "normal_through" [PLANE, POINT] [] None "square to a plane, through a point; of the plane only the normal counts";
     Line3 "point_direction" [POINT, DIRECTED] [] None "through a point, along a line or the normal of a plane, of which only the direction counts";
     Line3 "two_points" [POINT, POINT] [] Distance "through two points";
@@ -196,6 +200,8 @@ impl Build {
     /// The algorithm on these elements.
     fn construction(&self, ids: &[ElementId]) -> Result<Box<dyn Construction>, BusError> {
         let made: Result<Box<dyn Construction>, ConstructError> = match (self.makes, self.variant, ids) {
+            (Primitive::Point, "apex_of", [a]) => prim::PointApexOf::new(*a).map(|c| Box::new(c) as _),
+            (Primitive::Line3, "axis_of", [a]) => prim::LineAxisOf::new(*a).map(|c| Box::new(c) as _),
             (Primitive::Point, "centre_of", [a]) => prim::PointCentreOf::new(*a).map(|c| Box::new(c) as _),
             (Primitive::Point, "coords", []) => prim::PointCoords::new().map(|c| Box::new(c) as _),
             (Primitive::Line3, "normal_through", [a, b]) => {
@@ -292,6 +298,19 @@ fn params_of(build: &Build, o: &Members) -> Result<(ConstructParams, Option<[f64
     Ok((params, side, CValue::Obj(stands)))
 }
 
+/// For a refusal of a feature that is none of `wanted`: the command that makes one of it.
+pub(crate) fn way_out(wanted: &[Primitive], got: Primitive) -> &'static str {
+    if wanted.contains(&Primitive::Point) && CENTRED.contains(&got) {
+        "; construct.build_point@1 with centre_of makes a point of its centre"
+    } else if got == Primitive::Cone && (wanted.contains(&Primitive::Point) || wanted == CENTRED) {
+        "; construct.build_point@1 with apex_of makes a point of its apex"
+    } else if wanted.contains(&Primitive::Line3) && AXIAL.contains(&got) {
+        "; construct.build_line@1 with axis_of makes a line of its axis"
+    } else {
+        ""
+    }
+}
+
 /// The features of the call, which have to be those of the variant in its order.
 fn features(build: &Build, view: &dyn StateView, o: &Members, stage: &Uuid) -> Result<Vec<Input>, BusError> {
     let (variant, wanted) = (build.variant, build.inputs.len());
@@ -312,11 +331,7 @@ fn features(build: &Build, view: &dyn StateView, o: &Members, stage: &Uuid) -> R
         let got = one.feature.primitive();
         if !kinds.contains(&got) {
             let names: Vec<&str> = kinds.iter().map(|k| k.slug()).collect();
-            let hint = if *kinds == POINT && CENTRED.contains(&got) {
-                "; construct.build_point@1 with centre_of makes a point of its centre"
-            } else {
-                ""
-            };
+            let hint = way_out(kinds, got);
             return Err(schema(&format!(
                 "feature {} of {variant} must be a {}, not a {}{hint}",
                 i + 1,

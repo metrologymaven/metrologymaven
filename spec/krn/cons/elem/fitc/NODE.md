@@ -31,7 +31,7 @@ Builds a primitive by least-squares fit through the centres of other features: t
 ## Scope
 
 **In:**
-- One point per feature: the centre of a circle, a sphere, an ellipse, a slot, a rectangle or a torus, a point itself, the apex of a cone or a paraboloid. The command takes points, circles, spheres and ellipses; the other kinds only the kernel takes, until a project has them as inputs
+- One point per feature: the centre of a circle, a sphere, an ellipse, a slot, a rectangle or a torus, a point itself, the apex of a cone or a paraboloid. The command takes points, circles, spheres, ellipses, cones, slots and rectangles; a torus and a paraboloid only the kernel takes, until a project has them as inputs
 - The targets circle, line, plane and sphere in space; `construct.fit_centres.ls@1.0.0` and its spec card
 - The command `construct.fit_centres@1` over a list of features, and the check of its event when a project is opened
 

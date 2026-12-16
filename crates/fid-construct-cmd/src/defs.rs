@@ -7,9 +7,7 @@ use std::f64::consts::PI;
 
 use fid_canon::CValue;
 use fid_construct::contract::{CommandRow, QuantityKind};
-use fid_construct::ops_table::{
-    command_rows, rows_for, Op, ParamSpec, TableKind, PARAM_TOWARD, PARAM_VARIANT, SUPPORT,
-};
+use fid_construct::ops_table::{command_rows, rows_for, Op, ParamSpec, PARAM_TOWARD, PARAM_VARIANT, SUPPORT};
 use fid_fit::contract::Primitive;
 use fid_fit_cmd::defs::{described, digest, id, length, limited, object, ratio, saying, strs, three};
 use fid_fit_cmd::shape::feature_keys;
@@ -17,7 +15,7 @@ use fid_fit_cmd::{obj, text};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
-use crate::{angular_default, named_params, DISTANCE_THRESHOLD, IN_SPACE};
+use crate::{angular_default, named_params, runs, DISTANCE_THRESHOLD, IN_SPACE, MADE, SMALLEST_ANGLE};
 
 pub(crate) const LIFECYCLE_SINCE: &str = "2026-12-15";
 
@@ -68,16 +66,15 @@ fn order(op: Op) -> &'static str {
     match op {
         Op::Offset => "First the feature to copy. A point and a line need a second feature, a line or a plane, that gives the `direction`.",
         Op::Project => "First the feature to project, then the line or the plane onto which it goes.",
-        Op::Intersect => "The order does not count, but for two circles: with `toward` it decides which point is `first`.",
-        Op::Midpoint => "`located` is anything with a centre: a point, a circle, a sphere or an ellipse. The order does not count.",
+        Op::Intersect => "The order does not count, but for two circles: with `toward` it decides which point is `first`. A cylinder has no ends here: a line that is nearly parallel to its axis meets it far from the part.",
+        Op::Midpoint => "`located` is anything with a centre: a point, a circle, a sphere, an ellipse, a slot, a rectangle, and the apex of a cone. The order does not count.",
         Op::Bisect | Op::Symmetry => "The order of the two does not count.",
     }
 }
 
 /// The kinds that go together, as the support table has them, but for those that no feature here has.
 pub fn kinds(op: Op) -> Vec<String> {
-    let there = |k: &TableKind| if let TableKind::Is(p) = k { IN_SPACE.contains(p) } else { true };
-    let rows = SUPPORT.iter().filter(|r| r.op == op && r.kinds.iter().all(there));
+    let rows = SUPPORT.iter().filter(|r| r.op == op && runs(r));
     let mut out: Vec<String> =
         rows.map(|r| r.kinds.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(" + ")).collect();
     out.dedup();
@@ -100,7 +97,7 @@ pub fn variants(op: Op) -> Vec<String> {
 fn side(op: Op) -> Option<&'static str> {
     match op {
         Op::Offset => Some("The side that you mean, as a direction: `distance` is positive toward it. Needed for everything but the offset of a radius."),
-        Op::Intersect => Some("The side that you mean, as a direction: `first` is the one that comes first on a way toward it, along the line. For two circles it is a direction out of their plane, and `second` lies to the left, seen from its tip, of the way from the first centre to the second. Needed for a line and a sphere, and for two circles; refused for anything else."),
+        Op::Intersect => Some("The side that you mean, as a direction: `first` is the one that comes first on a way toward it, along the line. For two circles it is a direction out of their plane, and `second` lies to the left, seen from its tip, of the way from the first centre to the second. Needed for a line and a sphere or a cylinder, and for two circles; refused for anything else."),
         Op::Project => Some("The side that you mean, as a direction: `signed_distance` is positive toward it. Only for a projection onto a plane. If omitted, there is a `distance` without a sign instead."),
         Op::Bisect => Some("A direction along which the new line or plane runs, instead of `branch`. For two sides of a corner: from the edge into the corner that is to be halved, or away from it."),
         Op::Midpoint | Op::Symmetry => None,
@@ -112,7 +109,7 @@ fn named(op: Op, p: &ParamSpec) -> CValue {
     let names: Vec<&str> = p.choices.iter().map(|c| c.0).collect();
     match (op, p.name) {
         (Op::Bisect, "branch") => choices(&names, "Which of the two angles is halved. Name either this or `toward`. Two features within 0.01 rad of square to each other need `toward`, because noise decides which of their angles is the acute one."),
-        (_, "branch") => choices(&names, "Which of two results, as `toward` orders them. Needed for a line and a sphere, and for two circles."),
+        (_, "branch") => choices(&names, "Which of two results, as `toward` orders them. Needed for a line and a sphere or a cylinder, and for two circles."),
         (_, "rule") => choices(&names, "Two lines in space hardly ever meet. `common_perpendicular_midpoint`, also when omitted, gives the point halfway between them, with `skew_distance`; `strict` refuses them."),
         (_, "allow_intersecting") => described("boolean", "Take two features that are not parallel too, and halve the acute angle between them. They are refused if this is omitted, and if they are within 0.01 rad of square to each other: bisect those."),
         (_, "distance") => saying(limited(length()), "How far the feature moves, positive toward `toward`: along its own normal or axis, or along the `direction`. A line that moves at a slant comes to lie nearer to the old one than this. For a radius the length that is added to it."),
@@ -144,10 +141,14 @@ fn thresholds(op: Op) -> (String, String) {
             format!("Largest distance between the axes of two circles, {DISTANCE_THRESHOLD:e} m if omitted. Fitted circles are hardly ever that close, so name what you accept."),
         ),
         Op::Intersect => (
-            format!("{smallest}; {default:e} rad if omitted. Nearer to it, the call is refused. For two circles the other way round: the largest angle by which their planes may differ."),
+            format!("{smallest}; {default:e} rad if omitted. Nearer to it, the call is refused. For two circles the other way round: the largest angle by which their planes may differ. For a plane and a cylinder also the largest angle from square at which the cut is a circle and not an ellipse, but never more than {SMALLEST_ANGLE:e} rad: between that and a larger threshold the call is refused."),
             format!("Smallest distance from a case without a result, such as a line that only touches a sphere; {DISTANCE_THRESHOLD:e} m if omitted. Nearer to it, the call is refused. For two circles also the largest distance of the centre of the second from the plane of the first. Fitted circles are hardly ever that close, so name what you accept."),
         ),
-        Op::Bisect | Op::Midpoint | Op::Offset | Op::Project => (
+        Op::Project => (
+            format!("{smallest}; {default:e} rad if omitted. Nearer to it, the call is refused. For a circle also the largest angle from parallel to the plane at which it stays a circle and does not become an ellipse, but never more than {SMALLEST_ANGLE:e} rad: between that and a larger threshold the call is refused."),
+            format!("Smallest distance from a case without a result; {DISTANCE_THRESHOLD:e} m if omitted."),
+        ),
+        Op::Bisect | Op::Midpoint | Op::Offset => (
             format!("{smallest}, or a line that is moved along itself; {default:e} rad if omitted. Nearer to it, the call is refused."),
             format!("Smallest distance from a case without a result; {DISTANCE_THRESHOLD:e} m if omitted."),
         ),
@@ -214,7 +215,7 @@ fn params_schema(op: Op) -> CValue {
 /// What the algorithms measure beside their feature: the name, whether it is an angle, and what it is.
 const MEASURED: [(&str, bool, &str); 7] = [
     ("angle", true, "Angle between two features, at most a quarter turn; for a line and a plane the one to the plane itself, for three planes the smallest one that decides how well they meet."),
-    ("angle_to_normal", true, "Angle between the normal of the plane and the line, or the normal of the circle, that was projected."),
+    ("angle_to_normal", true, "Angle between the normal of the plane and the line, or the normal of the circle, that was projected; for a plane and a cylinder the one between the normal and the axis."),
     ("axis_distance", false, "Distance of the centre of one circle from the axis of the other."),
     ("distance", false, "Distance of the feature from where it was projected, taken at its stored point or centre."),
     ("signed_distance", false, "The same from a plane, positive toward `toward`. Only where the call names that."),
@@ -263,7 +264,7 @@ pub(crate) fn feature_schema(kinds: &[Primitive]) -> CValue {
 }
 
 fn result_schema() -> CValue {
-    let feature = feature_schema(&IN_SPACE);
+    let feature = feature_schema(&MADE);
     let diagnostics =
         MEASURED.iter().map(|(k, is_angle, d)| (*k, saying(if *is_angle { angle() } else { length() }, d))).collect();
     let input = object(

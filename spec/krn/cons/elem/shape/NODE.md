@@ -39,7 +39,9 @@ Builds compound and axial primitives from other elements by definition: a cylind
 | slot | `two_circles` (equal radius, coplanar), `centre_line_sizes` (line in a plane plus length and width) |
 | rectangle | `two_line_pairs` (two pairs of parallel coplanar lines, pairs orthogonal), `centre_dir_sizes` (point, line in a plane, length and width) |
 
-**The commands offer** seven of the nine variants. `circle_length` is in the kernel only: a cylinder has no ends here, so the length would do nothing. `centre_line_sizes` is in the kernel only: it puts the centre at the stored point of a line, which a caller cannot know. No construction takes one of the four shapes as an input yet.
+**The commands offer** seven of the nine variants. `circle_length` is in the kernel only: a cylinder has no ends here, so the length would do nothing. `centre_line_sizes` is in the kernel only: it puts the centre at the stored point of a line, which a caller cannot know.
+
+As inputs of the other commands: an intersection takes a cylinder, a midpoint and a fit through centres take a cone, a slot and a rectangle, the relationships and the builds take what their variants name (`KRN.CONS.OPS.CMD`, `KRN.CONS.REL.CMD`, `KRN.CONS.ELEM.PRIM`, `KRN.CONS.ELEM.FITC`). Projection, offset, bisector and symmetry take none of the four; a refusal names the command that makes a point or a line of the shape.
 
 **Out:** point, line, plane, circle and sphere (`KRN.CONS.ELEM.PRIM`); fitted versions (`KRN.LSQ.AXIS`, `KRN.LSQ.PLAN2D`); best fit through centres (`KRN.CONS.ELEM.FITC`).
 

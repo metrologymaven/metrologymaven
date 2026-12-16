@@ -255,7 +255,7 @@ fn the_definition_names_what_can_be_fitted() {
     assert_eq!((at(&inputs, &["minItems"]), at(&inputs, &["maxItems"])), (n(2.0), n(4096.0)));
     assert_eq!(at(&inputs, &["items", "x-ref"]), s("feature"));
     let CValue::Str(says) = at(&inputs, &["description"]) else { panic!() };
-    assert!(says.contains("any of point, circle3, sphere, ellipse."), "{says}");
+    assert!(says.contains("any of point, circle3, sphere, ellipse, cone, slot, rectangle."), "{says}");
     assert!(says.contains("projected onto one plane first"), "{says}");
     let residuals = at(&d.result_schema, &["properties", "residuals", "items"]);
     assert_eq!((at(&residuals, &["x-quantity"]), at(&residuals, &["x-unit"])), (s("length"), s("m")));

@@ -12,7 +12,7 @@ use fid_bus::handler::EntityId;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_construct::contract::{ConstructParams, ConstructedElement, ElementGeom, ElementId, InputKind};
 use fid_construct::ops_table::{construct, lookup, Op, SUPPORT};
-use fid_construct_cmd::{command_defs, op_of_event, run_construct, value_of, DISTANCE_THRESHOLD, IN_SPACE};
+use fid_construct_cmd::{command_defs, op_of_event, run_construct, value_of, DISTANCE_THRESHOLD, MADE};
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
 use fid_project::{tree_root_id, Bits, Observation, ReplaySource, TreeEvent, Uuid, ELEMENT_SLOT_SET, V7_RANDOM_BITS};
@@ -48,6 +48,8 @@ fn feature(text: &str) -> Option<FittedFeature> {
         Primitive::Plane => FittedFeature::Plane { p: v(0), n: v(3) },
         Primitive::Circle3 => FittedFeature::Circle3 { c: v(0), n: v(3), r: x[6] },
         Primitive::Sphere => FittedFeature::Sphere { c: v(0), r: x[3] },
+        Primitive::Cylinder => FittedFeature::Cylinder { p: v(0), d: v(3), r: x[6] },
+        Primitive::Cone => FittedFeature::Cone { apex: v(0), d: v(3), half_angle: x[6] },
         _ => return None,
     })
 }
@@ -61,11 +63,20 @@ fn same_bits(a: &CValue, b: &CValue) -> bool {
 /// what the kernel computed, from what, and with what.
 #[test]
 fn the_value_is_what_the_kernel_computed() {
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut waiting) = (BTreeSet::new(), 0);
     for line in CASES.lines().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = line.split('\t').collect();
         let Some(features) = f[2].split("; ").map(feature).collect::<Option<Vec<_>>>() else { continue };
         let op = Op::ALL.into_iter().find(|o| o.as_str() == f[0]).unwrap();
+        // What no command offers: the cuts of a cone, and that of a cylinder along its axis.
+        let along = f[4] == "construct.intersect.plane_cylinder@1.0.0";
+        if along || features.iter().any(|f| f.primitive() == Primitive::Cone) {
+            let says = if along { "runs along the cylinder" } else { "no command cuts" };
+            let e = on(op, &features, &[]).unwrap_err();
+            assert!(e.detail().as_untrusted_str().contains(says), "{e:?}");
+            waiting += 1;
+            continue;
+        }
         // The default, typed in by hand.
         let angular = if op == Op::Symmetry { 1e-6 } else { 1e-3 };
         let mut params = ConstructParams::new(angular, DISTANCE_THRESHOLD).unwrap();
@@ -168,8 +179,8 @@ fn the_value_is_what_the_kernel_computed() {
         assert_eq!(slots.values().collect::<Vec<_>>(), [&slot]);
         seen.insert((f[0], f[4], f[2].split("; ").map(|w| w.split(' ').next().unwrap()).collect::<Vec<_>>()));
     }
-    // 37 cases, less the 8 with a cylinder or a cone and the 3 with features in a plane.
-    assert_eq!(seen.len(), 26, "{seen:#?}");
+    // 37 cases, less the 6 that wait and the 3 with features in a plane.
+    assert_eq!((seen.len(), waiting), (28, 6), "{seen:#?}");
 }
 
 /// REQ-009: `toward` decides the side, and the value says what the call said and what was done.
@@ -373,13 +384,17 @@ fn an_input_has_to_be_there() {
     assert!(e.reason() == "false" && e.detail().as_untrusted_str().contains("no current value"), "{e:?}");
 }
 
-/// One feature given twice is two inputs that coincide, and not a fault of the program.
+/// One feature given twice is a wrong pick. Two features that coincide are no fault of the call.
 #[test]
-fn a_feature_twice_is_refused_or_taken() {
-    let state = state(&[FLOOR, POINT]);
-    let e = call(Op::Intersect, &state, &[id(0), id(0)], &[]).unwrap_err();
+fn a_feature_twice_is_refused() {
+    let state = state(&[FLOOR, POINT, FLOOR, POINT]);
+    for (op, i) in [(Op::Intersect, 0), (Op::Midpoint, 1)] {
+        let e = call(op, &state, &[id(i), id(i)], &[]).unwrap_err();
+        assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains("named twice"), "{e:?}");
+    }
+    let e = call(Op::Intersect, &state, &[id(0), id(2)], &[]).unwrap_err();
     assert_eq!(e.reason(), "false", "{e:?}");
-    let middle = call(Op::Midpoint, &state, &[id(1), id(1)], &[]).unwrap();
+    let middle = call(Op::Midpoint, &state, &[id(1), id(3)], &[]).unwrap();
     assert_eq!(at(&middle, &["value", "feature"]), feature_value(&POINT).unwrap());
 }
 
@@ -462,6 +477,8 @@ fn a_forged_value_is_refused() {
         (forged(&["feature"], Some(with(&ellipse, &["b"], Some(n(0.0))))), "b is not positive"),
         (forged(&["feature"], Some(with(&ellipse, &["a"], Some(n(-1.0))))), "a is not positive"),
         (as_is(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 2.0] }), "not_canonical"),
+        // A project can have a cylinder, but no operation makes one.
+        (as_is(FittedFeature::Cylinder { p: [0.0; 3], d: [0.0, 0.0, 1.0], r: 0.01 }), "not of a kind that this"),
         (as_is(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, -1.0] }), "not_canonical"),
         (given(&with(&ellipse, &["n"], Some(CValue::Arr(vec![n(0.0); 3]))), &oval), "the feature: "),
         (forged(&["feature"], Some(ellipse.clone())), "not the digest of the feature"),
@@ -554,16 +571,16 @@ fn the_definitions_follow_the_table() {
         let CValue::Str(text) = at(&inputs, &["description"]) else { panic!() };
         let list = fid_construct_cmd::defs::kinds(op);
         assert!(!list.is_empty() && list.iter().all(|k| text.contains(k.as_str())), "{text}");
-        assert!(!["line2", "circle2", "cylinder", "cone"].iter().any(|k| text.contains(k)), "{text}");
+        assert!(!["line2", "circle2"].iter().any(|k| text.contains(k)), "{text}");
         let kinds = words(at(&d.result_schema, &["properties", "feature", "properties", "kind", "enum"]));
-        assert_eq!(kinds, IN_SPACE.map(|p| p.slug()));
+        assert_eq!(kinds, MADE.map(|p| p.slug()));
     }
     let offset = at(&defs[3].params_schema, &["properties", "variant", "enum"]);
     assert_eq!(words(offset), ["circle_axial", "circle_radial"]);
     let intersect = fid_construct_cmd::defs::kinds(Op::Intersect).join(", ");
     assert_eq!(
         intersect,
-        "line3 + line3, line3 + plane, line3 + sphere, plane + plane, plane + plane + plane, plane + sphere, \
-         circle3 + circle3, sphere + sphere"
+        "line3 + line3, line3 + plane, line3 + sphere, line3 + cylinder, plane + plane, plane + plane + plane, \
+         plane + sphere, plane + cylinder, circle3 + circle3, sphere + sphere"
     );
 }

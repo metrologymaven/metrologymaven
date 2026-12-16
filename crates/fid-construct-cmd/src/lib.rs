@@ -53,8 +53,10 @@ use fid_bus::handler::{
 };
 use fid_canon::CValue;
 use fid_construct::contract::{ConstructError, ConstructParams, DependencyDecl, ElementGeom, ElementId, Measure};
+use fid_construct::ops_intquad::{plane_axis_angles, ALG_INTERSECT_PLANE_CYLINDER, PARAM_BRANCH};
 use fid_construct::ops_table::{
-    construct_toward, Constructed, Diagnostics, Op, OpsError, ParamSpec, PARAM_TOWARD, PARAM_VARIANT, SUPPORT,
+    construct_toward, rows_for, Constructed, Diagnostics, Op, OpsError, ParamSpec, SupportRow, TableKind, PARAM_TOWARD,
+    PARAM_VARIANT, SUPPORT,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
@@ -72,14 +74,41 @@ const FEATURE: &str = "feature.";
 /// The angular threshold of a call that names none, in radians, where it is the largest angle that
 /// still counts as parallel: a fifth of an arc second.
 pub const ANGULAR_THRESHOLD: f64 = 1e-6;
-/// The same where it is the smallest angle from a case without a result. At 1e-3, 1 um of noise in the
+/// The same where it is the smallest angle from a case without a result, and the largest angle from
+/// square at which a plane cuts a circle from a cylinder, or from parallel at which a circle stays one
+/// on a plane, whatever the call names: at 1e-3 the long half
+/// axis is longer than the radius by half a millionth. At 1e-3, 1 um of noise in the
 /// features moves the result by about 1 mm.
 pub const SMALLEST_ANGLE: f64 = 1e-3;
 /// The distance threshold of a call that names none, in metres.
 pub const DISTANCE_THRESHOLD: f64 = 1e-9;
-/// The features that an operation takes and gives here: those in space.
-pub const IN_SPACE: [Primitive; 6] =
+/// The features that a construction takes: those in space that a project can have.
+pub const IN_SPACE: [Primitive; 10] = [
+    Primitive::Point,
+    Primitive::Line3,
+    Primitive::Plane,
+    Primitive::Circle3,
+    Primitive::Sphere,
+    Primitive::Ellipse,
+    Primitive::Cylinder,
+    Primitive::Cone,
+    Primitive::Slot,
+    Primitive::Rectangle,
+];
+/// The features that an operation of [`Op`] makes.
+pub const MADE: [Primitive; 6] =
     [Primitive::Point, Primitive::Line3, Primitive::Plane, Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
+
+/// Whether a command runs this row of the support table. Those with features in a plane of their own do
+/// not count. The two cuts of a cone wait:
+///
+/// - a line meets a cone twice, and the stored direction that keeps the two apart is not known to a
+///   caller ([`SupportRow::direction_input`] has none for it);
+/// - a plane within `angular_threshold` of square to a cone gives a circle around its axis. At 1e-3 rad,
+///   50 mm below the apex of a cone of 90 degrees, the centre is off by 50 um.
+pub fn runs(row: &SupportRow) -> bool {
+    !row.kinds.iter().any(|k| matches!(k, TableKind::Is(Primitive::Line2 | Primitive::Circle2 | Primitive::Cone)))
+}
 /// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
 /// relationships, the fit through centres, and the builds in the order of [`build::COMMANDS`].
 pub const EVENTS: [&str; 17] = [
@@ -178,7 +207,14 @@ fn classed(e: &ConstructError, m: &str) -> BusError {
 fn refusal(op: Op, inputs: &[Input], params: &ConstructParams, e: &OpsError) -> BusError {
     let circles = inputs.iter().all(|i| i.feature.primitive() == Primitive::Circle3);
     let (angle, distance) = (params.angular_threshold(), params.distance_threshold());
-    let OpsError::Construct { error, .. } = e else { return ops_error(e) };
+    let OpsError::Construct { error, .. } = e else {
+        // A cone, a slot and the like have a point or a line that can stand for them.
+        let takes = |k: Primitive| SUPPORT.iter().any(|r| r.op == op && runs(r) && r.kinds.contains(&TableKind::Is(k)));
+        let wanted: Vec<_> = [Primitive::Point, Primitive::Line3].into_iter().filter(|k| takes(*k)).collect();
+        let odd = inputs.iter().map(|i| i.feature.primitive()).filter(|k| !takes(*k) && op != Op::Midpoint);
+        let hint = odd.map(|k| build::way_out(&wanted, k)).find(|h| !h.is_empty()).unwrap_or("");
+        return schema(&format!("{e}{hint}"));
+    };
     let m = match (op, error) {
         (Op::Symmetry, ConstructError::IllConditioned(c)) if c.measure() == Measure::Ratio => {
             let apart = if c.value() > 0.0 { format!("{:.3e} m", distance / c.value()) } else { "some way".to_string() };
@@ -346,7 +382,7 @@ fn diagnostics_value(d: &Diagnostics) -> CValue {
 fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CValue) -> Result<CValue, BusError> {
     let decl = made.evaluation.decl();
     let output = made.evaluation.output();
-    let feature = output.as_feature().filter(|f| IN_SPACE.contains(&f.primitive())).and_then(feature_value);
+    let feature = output.as_feature().filter(|f| MADE.contains(&f.primitive())).and_then(feature_value);
     let feature = feature.ok_or_else(|| internal("an operation gave a feature that no command here makes"))?;
     let params_digest = valued::digest_of(&params).map_err(|e| to_bus_error(&e))?;
     Ok(obj([
@@ -363,6 +399,66 @@ fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CV
 }
 
 // ------------------------------------------------------------------ the command
+
+/// The places of an ID that is there twice.
+fn twice(ids: &[Uuid]) -> Option<(usize, usize)> {
+    ids.iter().enumerate().find_map(|(j, id)| ids.iter().take(j).position(|k| k == id).map(|i| (i, j)))
+}
+
+/// Refuses what the kernel can do and no command offers ([`runs`]), and the two lines in which a plane
+/// along a cylinder cuts it: nothing that a caller could name tells them apart.
+fn waits(op: Op, inputs: &[Input], params: &ConstructParams) -> Result<(), BusError> {
+    let kinds: Vec<Primitive> = inputs.iter().map(|i| i.feature.primitive()).collect();
+    let turned: Vec<Primitive> = kinds.iter().rev().copied().collect();
+    let mut rows = rows_for(op, &kinds).iter().chain(rows_for(op, &turned));
+    if rows.any(|r| !runs(r)) {
+        let names = kinds.iter().map(|k| k.slug()).collect::<Vec<_>>().join(" and a ");
+        let why = if kinds.contains(&Primitive::Plane) {
+            "a plane nearly square to a cone would give a circle that is too far off"
+        } else {
+            "a line meets a cone twice, and nothing in the call tells the two points apart"
+        };
+        return Err(schema(&format!("no command cuts a {names} yet: {why}")));
+    }
+    let (mut normal, mut axis) = (None, None);
+    for i in inputs {
+        match i.feature {
+            FittedFeature::Plane { n, .. } => normal = Some(n),
+            FittedFeature::Cylinder { d, .. } => axis = Some(d),
+            _ => {}
+        }
+    }
+    let (Op::Intersect, Some(n), Some(d)) = (op, normal, axis) else { return Ok(()) };
+    if params.values().any(|(name, ..)| name == PARAM_BRANCH) {
+        return Err(schema("the cut of a plane and a cylinder has one result, and no branch"));
+    }
+    let (_, along) = plane_axis_angles(n, d).map_err(|e| construct_error(&e))?;
+    if along < params.angular_threshold() || along == 0.0 {
+        let m = format!("the plane runs along the cylinder, {along:.3e} rad from parallel to its axis, and cuts it in two lines or not at all; a circle or an ellipse needs more than angular_threshold, {:e} rad", params.angular_threshold());
+        return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)));
+    }
+    Ok(())
+}
+
+/// Refuses a circle that stands for an ellipse which is not nearly one. A plane across a cylinder and
+/// a circle on a plane have one threshold in the kernel for two limits: the smallest angle from the
+/// case without a result, and the largest tilt that still gives a circle. A caller who raises it for
+/// the first must not get a circle from a tilted plane by the second.
+fn round_enough(made: &Constructed) -> Result<(), BusError> {
+    let circle = made.evaluation.output().as_feature().is_some_and(|f| f.primitive() == Primitive::Circle3);
+    match made.diagnostics.angle_to_normal {
+        Some(off) if circle && off > SMALLEST_ANGLE => {
+            let what = if made.evaluation.decl().algorithm().to_string() == ALG_INTERSECT_PLANE_CYLINDER {
+                "from square to the cylinder"
+            } else {
+                "from parallel to the circle"
+            };
+            let m = format!("the plane is {off:.3e} rad {what}, so the result is an ellipse, and angular_threshold would make a circle of it; that is allowed up to {SMALLEST_ANGLE:e} rad. An angular_threshold below {off:.3e} gives the ellipse");
+            Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)))
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Runs one operation on the state `view`: the event of the new element (REQ-KRN.CONS.OPS.CMD-001 to
 /// -004).
@@ -387,13 +483,18 @@ pub fn run_construct(
     let tree_error = |e: TreeError| to_bus_error(&e);
 
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
+    if let Some((i, j)) = twice(&ids) {
+        return Err(schema(&format!("inputs {} and {} are the same element, named twice", i + 1, j + 1)));
+    }
     let inputs = ids.iter().map(|id| input(view, id, &stage)).collect::<Result<Vec<_>, _>>()?;
     let mut geometry = Vec::new();
     for i in &inputs {
         geometry.push((kernel_id(&i.element)?, ElementGeom::Feature(i.feature.clone())));
     }
+    waits(op, &inputs, &params)?;
     let (made, reversed) =
         construct_toward(op, &geometry, variant, &params, toward).map_err(|e| refusal(op, &inputs, &params, &e))?;
+    round_enough(&made)?;
     let value = result_value(&made, reversed, &inputs, stands)?;
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
