@@ -148,7 +148,7 @@ assert abs(_z - D("1.959963984540054235524594430520551527955550")) < D("1e-40")
 assert abs(student("0.95", 10 ** 9) - _z - (_z ** 3 + _z) / (4 * D(10) ** 9)) < D("1e-16")
 
 P = [0.5, 0.6827, 0.95, 0.9973, 0.9999]
-NU = [1.0, 1.5, 2.718281828459045, 4.0, 7.3, 16.7, 22.9, 24.0, 50.0, 1234.5, 1e9]
+NU = [1.0, 1.5, 2.718281828459045, 4.0, 7.3, 16.7, 22.9, 24.0, 50.0, 1234.5, 2e5, 1e9]
 
 
 def coverage():
@@ -358,6 +358,17 @@ def covariance_terms(m, of, row):
     return parts
 
 
+def sizes_of(m, of, row):
+    """{group: sum of |a_i|}, where a_i = c_i u_i sum_j rho_ij c_j u_j."""
+    u = {i: dec(variance_of(of[i])).sqrt() for i in of}
+    out = {}
+    for g in m["correlations"]:
+        a = [sum(dec(row.get(i, Fraction(0)) * row.get(j, Fraction(0)) * number(rho)) * u[i] * u[j]
+                 for j, rho in zip(g["inputs"], r)) for i, r in zip(g["inputs"], g["matrix"])]
+        out[tuple(g["inputs"])] = (sum(abs(x) for x in a), any(x < 0 for x in a))
+    return out
+
+
 def results(m):
     ids, of, rows, vals = solve(m)
     out = []
@@ -381,18 +392,19 @@ def welch(name, m):
     for o in sorted(x["id"] for x in m["outputs"]):
         e = next(e for e in m["edges"] if e["to"]["node"] == o)
         row = rows[(e["from"]["node"], e["from"]["port"])]
-        parts = covariance_terms(m, of, row)
-        v, total, differ = sum(parts.values()), D(0), False
+        parts, sizes = covariance_terms(m, of, row), sizes_of(m, of, row)
+        v, total, bound = sum(parts.values()), D(0), False
         for members, part in parts.items():
             taking = [DOF[name].get(i) for i in members if row.get(i)]
             known = [x for x in taking if x is not None]
             if known:
-                total += (part / v) ** 2 / D(min(known))
-                differ |= len(set(taking)) > 1
+                size, opposed = sizes.get(members, (part, False))
+                total += (size / v) ** 2 / D(min(known))
+                bound |= len(set(taking)) > 1 or opposed
         nu = 1 / total
         out.append({"id": o, "nu_eff": h(float(nu)), "nu_eff_decimal": str(+nu)[:25],
                     "k_95": h(float(student(0.95, nu))), "k_99": h(float(student(0.99, nu))),
-                    "group_dof": "1" if differ else "0"})
+                    "group_dof": "1" if bound else "0"})
     return {"dof": [[i, h(DOF[name][i])] for i in sorted(DOF[name])], "outputs": out}
 
 

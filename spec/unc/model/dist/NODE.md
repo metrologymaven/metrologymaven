@@ -116,6 +116,7 @@ The probability distributions an input quantity may carry, with parameter valida
 
 ## Open questions
 
+- **Maintainer waiver, 2026-12-15** (AGENTS rule 1): PR 896 (`UNC.PROP.LPU.COMB`) adds `coverage_factor` to this leaf's code and to this page.
 - The 4 ulp bound for closed-form moments assumes the `fid-num` sqrt is correctly rounded. **Resolved at build:** `fid_num::f::sqrt` is the IEEE-754 square root, and all 40 fixture rows meet the bound.
 
 ## Children

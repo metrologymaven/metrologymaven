@@ -15,8 +15,8 @@
 //!
 //! # Rules (pinned; the first failure wins)
 //!
-//! 1. **Profile** [`LpuProfile`]: a fixed `k` in `(0, 100]`, a coverage probability in
-//!    `[0.5, 0.9999]`, a `kink_factor` in `[0, 1000]`, else `invalid_profile` naming the field.
+//! 1. **Profile** [`LpuProfile`]: a fixed `k` in `[1, 100]`, a coverage probability in
+//!    `[0.5, 0.9999]`, a `kink_factor` in `[1, 1000]`, else `invalid_profile` naming the field.
 //! 2. **Degrees of freedom** are declared per input: finite, at least 1, for an input of the
 //!    model and once, else `invalid_dof` naming the input. An input with a scaled-t
 //!    distribution has the `nu` of that; declaring another one is `invalid_dof{conflict}`. With
@@ -37,28 +37,40 @@
 //!    (`fid_num::red::sum`).
 //! 6. **Variance** of a value with the sensitivities `c`: `v = c^T V c` with
 //!    `V_ij = rho_ij u_i u_j`. With `w_i = c_i u_i` scaled by one power of two, so that the
-//!    largest is in `[1, 2)`, `v` is one `red::sum` over: for every input in ID order the two
+//!    largest is in `[1, 2)` (a largest one below `2^-500` is `numeric`, because its last digits
+//!    may be lost), `v` is one `red::sum` over: for every input in ID order the two
 //!    parts of the exact product `w_i w_i`; then for every group, for every pair `i < j` row by
 //!    row, the parts of `2 rho_ij w_i w_j`. The products are split exactly (Dekker), so that
 //!    correlated parts that nearly cancel do so exactly and not in the last digits of rounded
 //!    squares.
 //! 7. `UNC.MODEL.DIST` accepts a correlation matrix whose smallest eigenvalue is not below
 //!    `-n 1e-12`. If correlated inputs take part and `v` is not above `n 1e-12 sum w_i^2`, `n` the
-//!    size of the largest group, then they cancel as far as the matrix can tell. The result has
-//!    the flag `cancelled`, and a negative `v` counts as 0.
+//!    size of the largest group, then they cancel as far as the matrix can tell. What is left may
+//!    be anything up to that limit, so `v` is the limit, and the result has the flag `cancelled`.
 //! 8. **`u_c = sqrt(v)`**, **`U = k u_c`**.
 //! 9. **Welch-Satterthwaite:** `nu_eff = 1 / sum_g (v_g / v)^2 / nu_g` over the independent
 //!    parts of `v`: every input outside the groups, and every group as one part. A group has
-//!    the smallest degrees of freedom of its members that contribute. If all have the same
-//!    ones, as after readings that were taken together, that is exact. If they differ, the result
-//!    has the flag `group_dof`. No part with finite degrees of freedom, or `v = 0`, gives
-//!    `nu_eff = infinite`. `k` is the quantile of Student's t for `nu_eff` and `p`
-//!    (`UNC.MODEL.DIST`, `coverage_factor`). `nu_eff` is not rounded down to a whole number, and
-//!    never below 1.
+//!    the smallest degrees of freedom `nu_g` of its members that contribute, and the share
+//!    `v_g = sum_i |a_i|` with `a_i = w_i sum_j rho_ij w_j`, which is what `v` changes by with
+//!    `u_i`. If no `a_i` is negative, that is the variance of the group, and the result is exact
+//!    for readings that were taken together. The model does not say how the readings were taken.
+//!    If they were not taken together, then errors of the `u_i` need not cancel where the `a_i`
+//!    do, and the sum of the sizes is the worst case. The flag `group_dof` says that `nu_eff` is
+//!    such a lower bound: an `a_i` is negative, or the degrees of freedom of the members differ.
+//!    No part with finite degrees of freedom, or `v = 0`, gives `nu_eff = infinite`. With the
+//!    flag `cancelled`, `nu_eff` is the smallest of all inputs that contribute. `k` is the
+//!    quantile of Student's t for `nu_eff` and `p` (`UNC.MODEL.DIST`, `coverage_factor`).
+//!    `nu_eff` is not rounded down to a whole number. Below 1 it counts as 1, with the flag
+//!    `dof_floor`: `k` may then be too small.
 //! 10. **Kinks.** A provider that has a kink `margin` away in one of its inputs says so. If the
 //!     margin is below `kink_factor` times the standard uncertainty of that input, the straight
 //!     line may be the wrong one, and the result has the flag `lpu_not_applicable` naming the
-//!     operator node. The numbers are still there.
+//!     operator node. Every output that depends on that operator has the flag `kink_in_reach`.
+//!     The numbers are still there. Here a scaled-t input always counts with its standard
+//!     deviation. A kink in a combination of several inputs of one operator, such as that of
+//!     `max(a, b)`, has no place in this contract.
+//! 11. **Size.** Sensitivities that are not zero are kept for every value. More than
+//!     [`MAX_ENTRIES`] of them in all, or in one sum, are `too_large`.
 //!
 //! # Canonical encoding
 //!
@@ -66,7 +78,8 @@
 //! lowercase hex digits of IEEE-754 bits, zeros as `+0.0`, counts as decimal strings. The
 //! covariance is not written out (it has the square of the number of inputs as its size).
 //! `covariance_digest` is SHA-256 over
-//! `{"groups":[{"inputs":[<id>...],"matrix":[[<f64>...]...]}...],"u":[{"input","u"}...]}`.
+//! `{"groups":[{"inputs":[<id>...],"matrix":[[<f64>...]...]}...],"u":[{"input","u"}...]}`. With
+//! Welch-Satterthwaite an input that has degrees of freedom also has them there, as `nu`.
 //!
 //! Determinism D0, KNP-1: no FMA, sums through `fid_num::red`, a NaN is always an error.
 
@@ -88,9 +101,11 @@ use crate::prop::lpu::tan::{input_sources, ScalarView, TanError, TangentTable};
 pub const ALGORITHM_ID: &str = "unc.prop.lpu@1.0.0";
 /// Version tag of the profile.
 pub const PROFILE_VERSION: &str = "lpu-profile@1";
-/// Largest fixed coverage factor and largest `kink_factor`.
+/// Most sensitivities that are kept or added up (rule 11).
+pub const MAX_ENTRIES: usize = 1 << 24;
+/// Largest fixed coverage factor. The smallest is 1: an expanded uncertainty is not below `u_c`.
 pub const MAX_K: f64 = 100.0;
-/// See [`MAX_K`].
+/// Largest `kink_factor`. The smallest is 1: a kink within `u` always counts.
 pub const MAX_KINK_FACTOR: f64 = 1000.0;
 
 /// How the coverage factor is chosen.
@@ -121,11 +136,11 @@ impl LpuProfile {
     pub fn check(&self) -> Result<(), CombError> {
         let bad = |field: &'static str| Err(CombError::InvalidProfile { field });
         match self.k_mode {
-            KMode::Fixed { k } if !(k > 0.0 && k <= MAX_K) => return bad("k"),
+            KMode::Fixed { k } if !(1.0..=MAX_K).contains(&k) => return bad("k"),
             KMode::WelchSatterthwaite { p } if !(P_MIN..=P_MAX).contains(&p) => return bad("p"),
             _ => {}
         }
-        if !(0.0..=MAX_KINK_FACTOR).contains(&self.kink_factor) {
+        if !(1.0..=MAX_KINK_FACTOR).contains(&self.kink_factor) {
             return bad("kink_factor");
         }
         Ok(())
@@ -149,8 +164,10 @@ pub enum CombError {
     Tangent { node: String, error: TanError },
     /// `distribution`: an input's distribution has no finite moments.
     Dist(DistError),
-    /// `numeric`: an overflow.
+    /// `numeric`: an overflow, or an underflow that would hide an uncertainty.
     Num(NumError),
+    /// `too_large`: rule 11.
+    TooLarge,
     /// `allocation_failed`.
     Allocation,
     /// `internal`: an invariant of a validated model did not hold.
@@ -168,6 +185,7 @@ impl CombError {
             CombError::Tangent { error, .. } => error.code(),
             CombError::Dist(_) => "distribution",
             CombError::Num(_) => "numeric",
+            CombError::TooLarge => "too_large",
             CombError::Allocation => "allocation_failed",
             CombError::Internal { .. } => "internal",
         }
@@ -197,7 +215,7 @@ impl fmt::Display for CombError {
             CombError::Dist(e) => write!(f, "{code}: {e}"),
             CombError::Num(e) => write!(f, "{code}: {e}"),
             CombError::Internal { detail } => write!(f, "{code}: {detail}"),
-            CombError::Values | CombError::Allocation => write!(f, "{code}"),
+            CombError::Values | CombError::TooLarge | CombError::Allocation => write!(f, "{code}"),
         }
     }
 }
@@ -230,11 +248,14 @@ pub struct LpuOutput {
     pub u_expanded: f64,
     /// One per input of the model, in ID order.
     pub sensitivities: Vec<f64>,
-    /// Rule 7.
+    /// Rule 7: correlated parts cancel, and `u_c` is the most that can be left.
     pub cancelled: bool,
-    /// Rule 9: a group of correlated inputs counts with the smallest of its different degrees
-    /// of freedom.
+    /// Rule 9: `nu_eff` would be below 1 and counts as 1. `k` may be too small.
+    pub dof_floor: bool,
+    /// Rule 9: `nu_eff` is a lower bound, because of a group of correlated inputs.
     pub group_dof: bool,
+    /// Rule 10: an operator on the way to this output has a kink in reach.
+    pub kink_in_reach: bool,
 }
 
 /// A kink too close to the estimates (rule 10).
@@ -296,7 +317,12 @@ impl LpuResult {
         }
         let mut outputs = Vec::with_capacity(self.outputs.len());
         for o in &self.outputs {
-            for (set, code) in [(o.cancelled, "cancelled"), (o.group_dof, "group_dof")] {
+            for (set, code) in [
+                (o.cancelled, "cancelled"),
+                (o.dof_floor, "dof_floor"),
+                (o.group_dof, "group_dof"),
+                (o.kink_in_reach, "kink_in_reach"),
+            ] {
                 if set {
                     flags.push(object(vec![("code", text(code)), ("output", text(&o.id))]));
                 }
@@ -372,6 +398,10 @@ mod exact {
 
 /// Rules 2 to 4: what the propagation needs of the inputs, each in ID order.
 struct Inputs<'m> {
+    welch: bool,
+    /// Standard deviations of the distributions, for the kinks.
+    sd: Vec<f64>,
+    /// Standard uncertainties after rule 3.
     u: Vec<f64>,
     dof: Vec<Option<f64>>,
     groups: Vec<Group<'m>>,
@@ -402,9 +432,11 @@ fn read_inputs<'m>(m: &'m UncertaintyModel, declared: &[(String, f64)], mode: KM
         }
         dof[i] = Some(*nu);
     }
+    let mut sd = Vec::with_capacity(m.inputs().len());
     let mut u = Vec::with_capacity(m.inputs().len());
     for (x, dof) in m.inputs().iter().zip(&mut dof) {
         let mut ui = x.distribution.std_uncertainty()?;
+        sd.push(ui);
         if let Params::ScaledT { s, nu, .. } = x.distribution.params() {
             if dof.is_some_and(|d| d != nu) {
                 return Err(CombError::InvalidDof { input: x.id.clone(), reason: "conflict" });
@@ -431,7 +463,7 @@ fn read_inputs<'m>(m: &'m UncertaintyModel, declared: &[(String, f64)], mode: KM
         }
         groups.push(Group { members, of });
     }
-    Ok(Inputs { u, dof, groups, grouped })
+    Ok(Inputs { welch, sd, u, dof, groups, grouped })
 }
 
 impl Inputs<'_> {
@@ -442,8 +474,15 @@ impl Inputs<'_> {
             let ids = g.of.inputs.iter().map(|s| text(s)).collect();
             groups.push(object(vec![("inputs", Json::Arr(ids)), ("matrix", Json::Arr(rows))]));
         }
-        let u = m.inputs().iter().zip(&self.u).map(|(x, &u)| object(vec![("input", text(&x.id)), ("u", hex(u))]));
-        Ok(sha256_digest(&canonical(&object(vec![("groups", Json::Arr(groups)), ("u", Json::Arr(u.collect()))]))?))
+        let mut u = Vec::with_capacity(self.u.len());
+        for ((x, &ui), dof) in m.inputs().iter().zip(&self.u).zip(&self.dof) {
+            let mut members = vec![("input", text(&x.id)), ("u", hex(ui))];
+            if let (true, Some(nu)) = (self.welch, *dof) {
+                members.push(("nu", hex(nu)));
+            }
+            u.push(object(members));
+        }
+        Ok(sha256_digest(&canonical(&object(vec![("groups", Json::Arr(groups)), ("u", Json::Arr(u))]))?))
     }
 }
 
@@ -457,7 +496,15 @@ struct Variance {
     u: f64,
     cancelled: bool,
     nu_eff: Dof,
+    dof_floor: bool,
     group_dof: bool,
+}
+
+/// `|w|` below which the last digits of a product may be lost: `2^-500`.
+const TINY: f64 = f64::from_bits(523 << 52);
+
+fn underflow(op: &'static str) -> CombError {
+    CombError::Num(NumError::Domain { op, detail: "underflow" })
 }
 
 /// The terms of one group, pair by pair (rule 6).
@@ -471,27 +518,29 @@ fn pairs(g: &Group<'_>, w: &[f64], out: &mut Vec<f64>) {
     }
 }
 
-fn not_negative(x: f64) -> f64 {
-    if x > 0.0 {
-        x
-    } else {
-        0.0
-    }
+/// The smaller of the degrees of freedom there are.
+fn least(of: &[Option<f64>]) -> Option<f64> {
+    of.iter().copied().flatten().reduce(|a, b| if b < a { b } else { a })
 }
 
-fn variance(x: &Inputs<'_>, row: &Row) -> Result<Variance, CombError> {
+/// Variance of the value with the sensitivities `row`, for the standard uncertainties `u`.
+fn variance(x: &Inputs<'_>, u: &[f64], row: &Row) -> Result<Variance, CombError> {
     const OP: &str = "unc.prop.lpu.variance";
-    let none = Variance { u: 0.0, cancelled: false, nu_eff: Dof::Infinite, group_dof: false };
-    let mut w = vec![0.0; x.u.len()];
-    let mut largest = 0.0;
+    let none = Variance { u: 0.0, cancelled: false, nu_eff: Dof::Infinite, dof_floor: false, group_dof: false };
+    let mut w = vec![0.0; u.len()];
+    let (mut largest, mut any) = (0.0, false);
     for &(i, c) in row {
-        w[i] = check_finite(OP, c * x.u[i])?;
+        w[i] = check_finite(OP, c * u[i])?;
+        any |= c != 0.0 && u[i] != 0.0;
         if w[i].abs() > largest {
             largest = w[i].abs();
         }
     }
-    if largest == 0.0 {
+    if !any {
         return Ok(none);
+    }
+    if largest < TINY {
+        return Err(underflow(OP));
     }
     let scale = scale_for(largest);
     for &(i, _) in row {
@@ -513,11 +562,14 @@ fn variance(x: &Inputs<'_>, row: &Row) -> Result<Variance, CombError> {
         }
     }
     let v = if terms.len() > alone { red::sum(&terms)? } else { total };
-    let cancelled = widest > 0 && v <= (widest as f64 * CORR_TAU_FACTOR) * total;
-    let u = check_finite(OP, f::sqrt(not_negative(v))? / scale)?;
-    if !(v > 0.0) {
-        return Ok(Variance { u, cancelled, ..none });
+    let limit = (widest as f64 * CORR_TAU_FACTOR) * total;
+    if widest > 0 && v <= limit {
+        let u = check_finite(OP, f::sqrt(limit)? / scale)?;
+        let dof: Vec<_> = row.iter().filter(|&&(i, _)| w[i] != 0.0).map(|&(i, _)| x.dof[i]).collect();
+        let nu = least(&dof);
+        return Ok(Variance { u, cancelled: true, nu_eff: nu.map_or(Dof::Infinite, Dof::Finite), ..none });
     }
+    let u = check_finite(OP, f::sqrt(v)? / scale)?;
 
     // Rule 9: (v_g / v)^2 / nu_g of every independent part.
     let mut shares = Vec::new();
@@ -532,22 +584,30 @@ fn variance(x: &Inputs<'_>, row: &Row) -> Result<Variance, CombError> {
     let mut group_dof = false;
     for g in &x.groups {
         let taking_part: Vec<usize> = g.members.iter().copied().filter(|&i| w[i] != 0.0).collect();
-        let Some(nu) = taking_part.iter().filter_map(|&i| x.dof[i]).reduce(|a, b| if b < a { b } else { a }) else {
+        let dof: Vec<_> = taking_part.iter().map(|&i| x.dof[i]).collect();
+        let Some(nu) = least(&dof) else {
             continue;
         };
-        group_dof |= taking_part.iter().any(|&i| x.dof[i] != Some(nu));
-        let mut own = Vec::new();
-        for &i in &taking_part {
-            squares(&mut own, i);
+        group_dof |= dof.iter().any(|d| *d != Some(nu));
+        let mut sizes = Vec::new();
+        for (&i, line) in g.members.iter().zip(&g.of.matrix) {
+            let mut own = Vec::new();
+            for (&j, &rho) in g.members.iter().zip(line) {
+                own.extend(parts(rho, w[i], w[j]));
+            }
+            let a = red::sum(&own)?;
+            group_dof |= a < 0.0;
+            sizes.push(a.abs());
         }
-        pairs(g, &w, &mut own);
-        let q = not_negative(red::sum(&own)?) / v;
+        let q = red::sum(&sizes)? / v;
         shares.push(q * q / nu);
     }
     let sum = red::sum(&shares)?;
     let nu_eff = 1.0 / sum;
+    // One degree of freedom by itself may give a little less than 1.
+    let dof_floor = nu_eff < 1.0 - 1e-9;
     let nu_eff = if nu_eff.is_finite() { Dof::Finite(if nu_eff < 1.0 { 1.0 } else { nu_eff }) } else { Dof::Infinite };
-    Ok(Variance { u, cancelled, nu_eff, group_dof })
+    Ok(Variance { u, cancelled: false, nu_eff, dof_floor, group_dof })
 }
 
 // ------------------------------------------------------------------ the graph
@@ -581,10 +641,20 @@ impl Slots<'_> {
 
 /// Rule 5 for one row of a Jacobian.
 fn chain(jac: &[f64], sources: &[usize], rows: &[Row]) -> Result<Row, CombError> {
+    const OP: &str = "unc.prop.lpu.chain";
+    let size = sources.iter().fold(0usize, |n, &s| n.saturating_add(rows[s].len()));
+    if size > MAX_ENTRIES {
+        return Err(CombError::TooLarge);
+    }
     let mut terms: Vec<(usize, f64)> = Vec::new();
+    terms.try_reserve_exact(size).map_err(|_| CombError::Allocation)?;
     for (&d, &s) in jac.iter().zip(sources) {
         for &(i, c) in &rows[s] {
-            terms.push((i, check_finite("unc.prop.lpu.chain", d * c)?));
+            let x = check_finite(OP, d * c)?;
+            if x == 0.0 && d != 0.0 && c != 0.0 {
+                return Err(underflow(OP));
+            }
+            terms.push((i, x));
         }
     }
     // Stable: the columns stay in order within one input.
@@ -623,6 +693,9 @@ pub fn combine(
     rows.resize(slots.len, Vec::new());
     let mut u_of: Vec<Option<f64>> = vec![None; slots.len];
     let mut kinks = Vec::new();
+    // Whether a value depends on an operator with a kink in reach.
+    let mut kinked = vec![false; slots.len];
+    let mut entries = m.inputs().len();
     for id in model.order() {
         let Ok(at) = m.operators().binary_search_by(|o| o.id.as_bytes().cmp(id.as_bytes())) else {
             continue;
@@ -638,18 +711,29 @@ pub fn combine(
         let tangent = tangents.operator_jacobian(op, &point);
         let tangent = tangent.map_err(|error| CombError::Tangent { node: id.clone(), error })?;
         for (r, p) in op.ports_out.iter().enumerate() {
-            rows[slots.find(&op.id, &p.name)?] = chain(tangent.jac.row(r)?, &sources, &rows)?;
+            let row = chain(tangent.jac.row(r)?, &sources, &rows)?;
+            entries = entries.saturating_add(row.len());
+            if entries > MAX_ENTRIES {
+                return Err(CombError::TooLarge);
+            }
+            rows[slots.find(&op.id, &p.name)?] = row;
         }
+        let before = kinks.len();
         for k in &tangent.kinks {
             let s = sources[k.input_component];
             let u = match u_of[s] {
                 Some(u) => u,
-                None if s < x.u.len() => x.u[s],
-                None => variance(&x, &rows[s])?.u,
+                None if s < x.sd.len() => x.sd[s],
+                None => variance(&x, &x.sd, &rows[s])?.u,
             };
             u_of[s] = Some(u);
             if k.margin < profile.kink_factor * u {
                 kinks.push(KinkHit { operator: id.clone(), component: k.input_component, margin: k.margin + 0.0, u });
+            }
+        }
+        if kinks.len() > before || sources.iter().any(|&s| kinked[s]) {
+            for p in &op.ports_out {
+                kinked[slots.find(&op.id, &p.name)?] = true;
             }
         }
     }
@@ -659,7 +743,7 @@ pub fn combine(
         let e = m.edges().iter().find(|e| e.to.node == o.id && e.to.port == VALUE_PORT);
         let e = e.ok_or(CombError::Internal { detail: "output_edge" })?;
         let s = slots.find(&e.from.node, &e.from.port)?;
-        let v = variance(&x, &rows[s])?;
+        let v = variance(&x, &x.u, &rows[s])?;
         let (k, nu_eff) = match profile.k_mode {
             KMode::Fixed { k } => (k, None),
             KMode::WelchSatterthwaite { p } => {
@@ -681,7 +765,9 @@ pub fn combine(
             u_expanded: check_finite("unc.prop.lpu.expanded", k * v.u)?,
             sensitivities,
             cancelled: v.cancelled,
+            dof_floor: nu_eff.is_some() && v.dof_floor,
             group_dof: nu_eff.is_some() && v.group_dof,
+            kink_in_reach: kinked[s],
         });
     }
     Ok(LpuResult { model_digest: m.digest(), covariance_digest: x.digest(m)?, profile: *profile, outputs, kinks })

@@ -51,6 +51,8 @@ impl From<CombError> for LpuError {
 impl fmt::Display for LpuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // Its own text names a trial, and here there is none.
+            LpuError::Kernel(McmError::Kernel { code, .. }) => write!(f, "{}: {code}", self.code()),
             LpuError::Kernel(e) => write!(f, "{e}"),
             LpuError::OperatorFailed { code, detail: Some(d) } => write!(f, "{}: {code}: {d}", self.code()),
             LpuError::OperatorFailed { code, detail: None } => write!(f, "{}: {code}", self.code()),

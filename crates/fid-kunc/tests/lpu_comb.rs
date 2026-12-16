@@ -336,7 +336,7 @@ fn coverage_factor_matches_the_reference() {
         }
         rows += 1;
     }
-    assert_eq!(rows, 60);
+    assert_eq!(rows, 65);
     eprintln!("coverage_factor worst relative error {worst:e}");
 }
 
@@ -435,6 +435,11 @@ fn ac3_dof_missing() {
     near(nu, 24.0 * (u / 5.8e-9).powi(4), 1e-12);
     // A fixed k does not need them.
     assert!(run(&m, &[], &LpuProfile::DEFAULT).is_ok());
+    // Nor does an input get away without them as the member of a group.
+    let mean = input("a", InputSourceKind::TypeADataset, Distribution::normal(q(0.0), q(1.0)).unwrap());
+    let m = sum(vec![mean, normal("b", 0.0, 1.0)], &[1.0, 1.0], &[&[1.0, 0.5], &[0.5, 1.0]]);
+    let e = run(&m, &[("b", 5.0)], &LpuProfile::WELCH_SATTERTHWAITE).unwrap_err();
+    assert_eq!(e.to_string(), "dof_missing: a");
 }
 
 /// AC-4: the kink is in an intermediate value, 1e-7 m away at u = 1e-6 m.
@@ -448,14 +453,80 @@ fn ac4_kink_in_reach() {
     near(k.u, 1e-6, 1e-15);
     near(got.outputs[0].u_c, 1e-6, 1e-15);
     // Reached only if the margin is below factor * u.
-    let with = |kink_factor| run(&m, &[], &LpuProfile { kink_factor, ..LpuProfile::DEFAULT }).unwrap();
-    assert!(with(0.0999).no_kink_in_reach() && !with(0.1001).no_kink_in_reach() && with(0.0).no_kink_in_reach());
+    assert!(got.outputs[0].kink_in_reach);
+    let with = |kink_factor| {
+        let p = LpuProfile { kink_factor, ..LpuProfile::DEFAULT };
+        let got = run(&one(vec![normal("a", -0.5, 0.25)], ABS, nothing(), &[]), &[], &p).unwrap();
+        assert_eq!(got.no_kink_in_reach(), !got.outputs[0].kink_in_reach);
+        got.no_kink_in_reach()
+    };
+    assert!(with(1.0) && with(1.999) && with(2.0) && !with(2.001));
     // A kink in an input itself. At the limit exactly it is not in reach.
     let direct =
         |mu: f64| run(&one(vec![normal("a", mu, 0.25)], ABS, nothing(), &[]), &[], &LpuProfile::DEFAULT).unwrap();
     assert!(direct(-0.75).no_kink_in_reach());
     let hit = direct(-0.5);
     assert_eq!((hit.kinks[0].margin, hit.kinks[0].u, hit.outputs[0].sensitivities[0]), (0.5, 0.25, -1.0));
+}
+
+/// `y`, twice the size of `a - b`, beside `total`, which is `a + b` and does not depend on `abs`.
+fn gap(inputs: [InputNode; 2], rho: f64) -> ValidModel {
+    let mut both = op("minus", LINEAR, factors(&[1.0, -1.0]), 2);
+    both.ports_out.push(OutPort { name: "y1".into(), quantity_kind: "length".into(), unit: M });
+    let Json::Obj(members) = &mut both.params else { panic!() };
+    let Json::Arr(rows) = &mut members[0].1 else { panic!() };
+    rows.push(Json::Arr(vec![Json::Str(format!("{:016x}", 1f64.to_bits())); 2]));
+    let mut outputs = output_y();
+    outputs.insert(0, OutputNode { id: "total".into(), ..outputs[0].clone() });
+    let edges = vec![
+        edge(("a", "value"), ("minus", "x")),
+        edge(("b", "value"), ("minus", "x")),
+        edge(("minus", "y0"), ("size", "x")),
+        edge(("size", "y0"), ("twice", "x")),
+        edge(("twice", "y0"), ("y", "value")),
+        edge(("minus", "y1"), ("unit", "x")),
+        edge(("unit", "y0"), ("total", "value")),
+    ];
+    // `unit` is evaluated after `size`.
+    let [twice, unit] = [("twice", 2.0), ("unit", 1.0)].map(|(id, c)| op(id, LINEAR, factors(&[c]), 1));
+    let operators = vec![both, op("size", ABS, nothing(), 1), twice, unit];
+    let matrix = vec![vec![1.0, rho], vec![rho, 1.0]];
+    let correlations = vec![CorrelationGroup { inputs: vec!["a".into(), "b".into()], matrix }];
+    let (name, semver) = ("gap".into(), "1.0.0".into());
+    let parts = ModelParts { name, semver, inputs: inputs.into(), operators, outputs, edges, correlations };
+    valid(&UncertaintyModel::new(parts).unwrap())
+}
+
+/// REQ-004: the uncertainty of the value with the kink has the correlations in it, and only the
+/// outputs behind the kink are marked.
+#[test]
+fn a_kink_behind_correlated_inputs() {
+    for (rho, hit) in [(0.0, true), (0.9, false), (-0.9, true)] {
+        let m = gap([normal("a", 3.0, 1.0), normal("b", 0.0, 1.0)], rho);
+        // The margin is 3: in reach of 3 u for u = sqrt(2), not for sqrt(0.2).
+        let got = run(&m, &[], &LpuProfile::DEFAULT).unwrap();
+        assert_eq!(got.kinks.len(), usize::from(hit), "{rho}");
+        let marked: Vec<(&str, bool)> = got.outputs.iter().map(|o| (o.id.as_str(), o.kink_in_reach)).collect();
+        assert_eq!(marked, [("total", false), ("y", hit)], "{rho}");
+        if hit {
+            near(got.kinks[0].u, (2.0 - 2.0 * rho).sqrt(), 1e-15);
+        }
+    }
+}
+
+/// Whether a kink is in reach does not depend on how `k` is chosen: a scaled-t input counts with
+/// its standard deviation, 1.73 here, and not with its scale.
+#[test]
+fn a_kink_near_a_mean_of_few_readings() {
+    let d = Distribution::scaled_t(q(4.0), q(1.0), Quantity::new(3.0, UnitCode::One)).unwrap();
+    let x = || input("a", InputSourceKind::TypeADataset, d.clone());
+    for p in [LpuProfile::DEFAULT, LpuProfile::WELCH_SATTERTHWAITE] {
+        let direct = run(&one(vec![x()], ABS, nothing(), &[]), &[], &p).unwrap();
+        near(direct.kinks[0].u, 3f64.sqrt(), 1e-15);
+        // The same in a value that is computed from it.
+        let m = gap([x(), normal("b", 0.0, 1e-3)], 0.0);
+        near(run(&m, &[], &p).unwrap().kinks[0].u, (3.0 + 1e-6f64).sqrt(), 1e-15);
+    }
 }
 
 /// AC-5 within one target: the bytes are the same for any order of the nodes, and the pins hold.
@@ -509,15 +580,16 @@ fn canonical_form() {
 
     // The flags and the other profile.
     let mut r = run(&fixture("abs_diff.json"), &[], &welch(0.95)).unwrap();
-    (r.outputs[0].cancelled, r.outputs[0].group_dof) = (true, true);
+    (r.outputs[0].cancelled, r.outputs[0].dof_floor, r.outputs[0].group_dof) = (true, true, true);
     let text = String::from_utf8(r.canonical_json().unwrap()).unwrap();
     let kink = format!(
         r#""flags":[{{"code":"lpu_not_applicable","component":"0","margin":"{}","operator":"size","u":"{}"}},"#,
         h(1e-7),
         h(r.kinks[0].u)
     );
-    let others = r#"{"code":"cancelled","output":"gap"},{"code":"group_dof","output":"gap"}]"#;
-    assert!(text.contains(&(kink + others)), "{text}");
+    let others = ["cancelled", "dof_floor", "group_dof", "kink_in_reach"];
+    let others = others.map(|code| format!(r#"{{"code":"{code}","output":"gap"}}"#)).join(",");
+    assert!(text.contains(&(kink + &others + "]")), "{text}");
     assert!(text.contains(r#""nu_eff":"infinite""#), "{text}");
     let p = format!(r#""k_mode":"welch_satterthwaite","kink_factor":"{}","p":"{}""#, h(3.0), h(0.95));
     assert!(text.contains(&p), "{text}");
@@ -539,6 +611,16 @@ fn covariance_digest() {
     for (i, a) in all.iter().enumerate() {
         assert!(all.iter().skip(i + 1).all(|b| a != b), "{i}");
     }
+    // The degrees of freedom are in it where they count.
+    let m = sum(vec![normal("a", 0.0, 1.0)], &[1.0], &[]);
+    let of = |dof: &[(&str, f64)], p| run(&m, dof, &p).unwrap().covariance_digest;
+    let (d, w) = (LpuProfile::DEFAULT, LpuProfile::WELCH_SATTERTHWAITE);
+    assert_eq!(of(&[("a", 4.0)], d), of(&[], d));
+    assert_eq!(of(&[], w), of(&[], d));
+    assert!(of(&[("a", 4.0)], w) != of(&[("a", 5.0)], w) && of(&[("a", 4.0)], w) != of(&[], w));
+    let h = |x: f64| format!("{:016x}", x.to_bits());
+    let text = format!(r#"{{"groups":[],"u":[{{"input":"a","nu":"{}","u":"{}"}}]}}"#, h(4.0), h(1.0));
+    assert_eq!(of(&[("a", 4.0)], w), sha256_digest(text.as_bytes()));
 }
 
 /// The engine evaluates each operator once, at the estimates.
@@ -568,17 +650,22 @@ fn correlated_inputs_that_cancel() {
         let m = sum(vec![normal("a", 0.0, u[0]), normal("b", 0.0, u[1])], &c, &[&[1.0, r], &[r, 1.0]]);
         run(&m, &[], &LpuProfile::DEFAULT).unwrap().outputs.remove(0)
     };
-    // Fully correlated: the difference of the two is what is left, to the last digits.
-    let o = two([0.1, 0.1], [1.0, -1.0], 1.0);
-    assert_eq!((o.u_c, o.u_expanded, o.cancelled), (0.0, 0.0, true));
-    let o = two([0.1, 0.1], [1.0, 1.0], -1.0);
-    assert_eq!((o.u_c, o.cancelled), (0.0, true));
+    // Fully correlated and equal: nothing is left, but the matrix only says so to 2e-12 of the
+    // squares, and the uncertainty is that limit and not zero.
+    for (c, r) in [([1.0, -1.0], 1.0), ([1.0, 1.0], -1.0)] {
+        let o = two([0.1, 0.1], c, r);
+        near(o.u_c, (2e-12 * 0.02f64).sqrt(), 1e-14);
+        near(o.u_expanded, 2.0 * o.u_c, 1e-15);
+        assert!(o.cancelled);
+    }
+    // The difference of the two is what is left, to the last digits.
     let o = two([0.1, 0.1001], [1.0, -1.0], 1.0);
     near(o.u_c, 0.1001 - 0.1, 1e-14);
     assert!(!o.cancelled);
     near(two([0.1, 0.3], [1.0, 1.0], 1.0).u_c, 0.4, 1e-15);
     // Less than the matrix can tell: 2e-12 of the squares.
-    assert!(two([1.0, 1.0 + 1e-6], [1.0, -1.0], 1.0).cancelled);
+    let o = two([1.0, 1.0 + 1e-6], [1.0, -1.0], 1.0);
+    assert!(o.cancelled && o.u_c > 1.99e-6 && o.u_c < 2.01e-6);
     assert!(!two([1.0, 1.0 + 3e-6], [1.0, -1.0], 1.0).cancelled);
     // Inputs of any size.
     for scale in [1e-150, 1e150] {
@@ -603,7 +690,8 @@ fn barely_indefinite() {
         &[&[1.0, r, r], &[r, 1.0, r], &[r, r, 1.0]],
     );
     let o = run(&m, &[("a", 4.0)], &LpuProfile::WELCH_SATTERTHWAITE).unwrap().outputs.remove(0);
-    assert_eq!((o.u_c, o.cancelled, o.nu_eff), (0.0, true, Some(Dof::Infinite)));
+    near(o.u_c, 3e-6, 1e-14);
+    assert_eq!((o.cancelled, o.nu_eff), (true, Some(Dof::Finite(4.0))));
 }
 
 /// An output that does not depend on the input.
@@ -658,7 +746,35 @@ fn degrees_of_freedom() {
     let Some(Dof::Finite(nu)) = o.nu_eff else { panic!() };
     near(nu, 9.0 * 4.0, 1e-14);
     assert!(!o.group_dof);
-    // A fixed k does not look at them.
+    // Parts of a group that work against each other. If the two uncertainties were found apart
+    // from each other, their errors do not cancel as the parts do: with `a_i` of 0.55 and -0.2 and
+    // a variance of 0.35, the share is (0.75 / 0.35)^2.
+    let against = |nu: f64, rho: f64| {
+        let two = vec![normal("a", 0.0, 1.0), normal("b", 0.0, 0.5)];
+        let m = sum(two, &[1.0, 1.0], &[&[1.0, rho], &[rho, 1.0]]);
+        let o = run(&m, &[("a", nu), ("b", nu)], &LpuProfile::WELCH_SATTERTHWAITE).unwrap().outputs.remove(0);
+        let Some(Dof::Finite(nu)) = o.nu_eff else { panic!() };
+        near(o.u_c, (1.25 + rho).sqrt(), 1e-14);
+        (nu, o.k, o.group_dof, o.dof_floor)
+    };
+    let (nu, _, bound, floor) = against(20.0, -0.9);
+    near(nu, 20.0 * (0.35f64 / 0.75).powi(2), 1e-14);
+    assert!(bound && !floor);
+    // For few of them the bound is below 1, where there is no k.
+    let (nu, k, bound, floor) = against(2.0, -0.9);
+    near(k, 12.706_204_736_174_7, 1e-12);
+    assert!(nu == 1.0 && bound && floor);
+    // Both parts on one side: exact. The second is (0.25 - 0.2) here, so still not negative.
+    for rho in [0.9, -0.4] {
+        let (nu, _, bound, floor) = against(2.0, rho);
+        near(nu, 2.0, 1e-14);
+        assert!(!bound && !floor);
+    }
+    // A fixed k does not look at them, and has none of the flags.
+    let two = vec![normal("a", 0.0, 1.0), normal("b", 0.0, 0.5)];
+    let m = sum(two, &[1.0, 1.0], &[&[1.0, -0.9], &[-0.9, 1.0]]);
+    let o = run(&m, &[("a", 2.0), ("b", 3.0)], &LpuProfile::DEFAULT).unwrap().outputs.remove(0);
+    assert_eq!((o.nu_eff, o.dof_floor, o.group_dof), (None, false, false));
     let m = sum(vec![normal("a", 0.0, 1.0)], &[1.0], &[]);
     assert_eq!(run(&m, &[("a", 3.0)], &LpuProfile::DEFAULT).unwrap().outputs[0].nu_eff, None);
 }
@@ -680,13 +796,13 @@ fn refusals() {
     }
     assert!(run(&m, &[("a", 1.0), ("b", 5.0)], &d).is_ok());
 
-    for k in [0.0, -1.0, 100.1, f64::NAN, f64::INFINITY] {
+    for k in [0.0, -1.0, 0.999, 100.1, f64::NAN, f64::INFINITY] {
         assert_eq!(code(&[], &LpuProfile { k_mode: KMode::Fixed { k }, ..d }), "invalid_profile: k");
     }
     for p in [0.4999, 0.99991, f64::NAN] {
         assert_eq!(code(&[], &welch(p)), "invalid_profile: p");
     }
-    for kink_factor in [-0.1, 1000.1, f64::NAN] {
+    for kink_factor in [-0.1, 0.0, 0.999, 1000.1, f64::NAN] {
         assert_eq!(code(&[], &LpuProfile { kink_factor, ..d }), "invalid_profile: kink_factor");
     }
 
@@ -706,6 +822,34 @@ fn refusals() {
     // Too large for a double.
     let big = sum(vec![normal("a", 0.0, 1e150)], &[1e200], &[]);
     assert_eq!(run(&big, &[], &d).unwrap_err().code(), "numeric");
+    // Too small, which must not look like no uncertainty.
+    let tiny = |u: f64, c: f64| run(&sum(vec![normal("a", 0.0, u)], &[c], &[]), &[], &d);
+    for (u, c) in [(1e-200, 1e-200), (3.3e-300, 1.1e-17), (1e-151, 1.0)] {
+        assert_eq!(tiny(u, c).unwrap_err().code(), "numeric", "{u} {c}");
+    }
+    near(tiny(1e-75, 1e-75).unwrap().outputs[0].u_c, 1e-150, 1e-15);
+}
+
+/// A sensitivity that is lost in the product of two small derivatives is an error too.
+#[test]
+fn a_chain_that_underflows() {
+    let edges =
+        vec![edge(("a", "value"), ("f", "x")), edge(("f", "y0"), ("g", "x")), edge(("g", "y0"), ("y", "value"))];
+    let of = |c: f64| {
+        let parts = ModelParts {
+            name: "chain".into(),
+            semver: "1.0.0".into(),
+            inputs: vec![normal("a", 1.0, 1.0)],
+            operators: vec![op("f", LINEAR, factors(&[c]), 1), op("g", LINEAR, factors(&[c]), 1)],
+            outputs: output_y(),
+            edges: edges.clone(),
+            correlations: Vec::new(),
+        };
+        run(&valid(&UncertaintyModel::new(parts).unwrap()), &[], &LpuProfile::DEFAULT)
+    };
+    assert_eq!(of(1e-200).unwrap_err().code(), "numeric");
+    assert_eq!(of(0.0).unwrap().outputs[0].u_c, 0.0);
+    near(of(1e-50).unwrap().outputs[0].u_c, 1e-100, 1e-15);
 }
 
 /// The limit of rule 7 grows with the size of the group, and products of correlated parts keep
@@ -723,12 +867,15 @@ fn the_limit_and_the_digits_of_cancelling() {
     near(of(rho, c).u_c, (short * short + 2.0 * c * apart).sqrt(), 1e-14);
 }
 
-/// Parts that cancel to nothing leave no degrees of freedom to speak of.
+/// What is left of parts that cancel has the smallest degrees of freedom there are.
 #[test]
-fn cancelled_parts_have_no_degrees_of_freedom() {
+fn degrees_of_freedom_of_cancelled_parts() {
     let m = sum(vec![normal("a", 0.0, 1.0), normal("b", 0.0, 1.0)], &[1.0, -1.0], &[&[1.0, 1.0], &[1.0, 1.0]]);
-    let got = run(&m, &[("a", 4.0), ("b", 4.0)], &welch(0.95)).unwrap().outputs.remove(0);
-    assert_eq!((got.u_c, got.nu_eff, got.cancelled), (0.0, Some(Dof::Infinite), true));
+    let got = run(&m, &[("a", 6.0), ("b", 4.0)], &welch(0.95)).unwrap().outputs.remove(0);
+    assert_eq!((got.nu_eff, got.cancelled), (Some(Dof::Finite(4.0)), true));
+    near(got.u_c, 2e-6, 1e-14);
+    let got = run(&m, &[], &welch(0.95)).unwrap().outputs.remove(0);
+    assert_eq!((got.nu_eff, got.cancelled), (Some(Dof::Infinite), true));
 }
 
 /// Zero has one sign.
@@ -760,6 +907,49 @@ fn values_of_the_wrong_shape() {
     for v in [vec![], vec![0.0], vec![0.0; 3], vec![0.0, f64::NAN], vec![f64::INFINITY, 0.0]] {
         assert_eq!(code(&v).unwrap_err(), "values");
     }
+}
+
+/// `steps` operators in a row behind the sum of `n` inputs. With `twice`, an operator at the end
+/// takes the values of all of them in both of its ports.
+fn chain_of(n: usize, steps: usize, twice: bool) -> ValidModel {
+    let inputs: Vec<InputNode> = (0..n).map(|i| normal(&format!("x{i:04}"), 1.0, 1e-3)).collect();
+    // An operator takes at most 4096 values, so `half` adds up the first half of them.
+    let h = n / 2;
+    let mut edges = vec![edge(("half", "y0"), ("s0000", "x"))];
+    for (i, x) in inputs.iter().enumerate() {
+        edges.push(edge((&x.id, "value"), (if i < h { "half" } else { "s0000" }, "x")));
+    }
+    let adder = |id: &str, n: usize| op(id, LINEAR, factors(&vec![1.0; n]), u32::try_from(n).unwrap());
+    let mut operators = vec![adder("half", h), adder("s0000", n - h + 1)];
+    for k in 1..steps {
+        let (last, id) = (format!("s{:04}", k - 1), format!("s{k:04}"));
+        edges.push(edge((&last, "y0"), (&id, "x")));
+        operators.push(op(&id, LINEAR, factors(&[1.0]), 1));
+    }
+    let mut end = format!("s{:04}", steps - 1);
+    if twice {
+        let mut all = op("t", LINEAR2, factors(&vec![1.0; 2 * steps]), u32::try_from(steps).unwrap());
+        all.ports_in.push(InPort { name: "z".into(), ..all.ports_in[0].clone() });
+        for k in 0..steps {
+            edges.extend(["x", "z"].map(|port| edge((&format!("s{k:04}"), "y0"), ("t", port))));
+        }
+        operators.push(all);
+        end = "t".into();
+    }
+    edges.push(edge((&end, "y0"), ("y", "value")));
+    let (name, semver, correlations) = ("long".into(), "1.0.0".into(), Vec::new());
+    let parts = ModelParts { name, semver, inputs, operators, outputs: output_y(), edges, correlations };
+    valid(&UncertaintyModel::new(parts).unwrap())
+}
+
+/// More sensitivities than are kept, and more than are added up in one sum.
+#[test]
+fn too_large() {
+    let of = |m: ValidModel| run(&m, &[], &LpuProfile::DEFAULT);
+    assert_eq!(of(chain_of(8000, 2098, false)).unwrap_err().code(), "too_large");
+    // 1049 rows of 8000 are kept, and twice that is the sum.
+    assert_eq!(of(chain_of(8000, 1049, true)).unwrap_err().code(), "too_large");
+    near(of(chain_of(16, 9, true)).unwrap().outputs[0].u_c, 18.0 * 4e-3, 1e-14);
 }
 
 /// The size the spec asks for: 30 000 inputs and 20 operators. The time is printed and not
