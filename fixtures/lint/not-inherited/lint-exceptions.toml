@@ -1,0 +1,5 @@
+[[exception]]
+crate = "lint-none"
+lint = "clippy::unwrap_used"
+reason = "fixture: this crate may leave it out"
+owner = "maintainers"

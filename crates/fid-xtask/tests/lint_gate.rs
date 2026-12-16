@@ -143,9 +143,43 @@ fn a_manifest_may_not_allow_a_denied_lint() {
         [
             "Cargo.toml: LINT-LOCAL-ALLOW clippy::panic: `clippy::panic = \"allow\"` in a manifest",
             "lint-a/Cargo.toml: LINT-LOCAL-ALLOW clippy::unwrap_used: \
-             `clippy::result_unwrap_used = \"allow\"` in a manifest"
+             `clippy::result_unwrap_used = \"allow\"` in a manifest",
+            "lint-a/Cargo.toml: LINT-NOT-DENIED unsafe_code: \
+             the workspace denies it; set `[lints] workspace = true`, or deny it here",
         ]
     );
+}
+
+/// AC-12: what the workspace denies, each member has to inherit or to deny itself.
+#[test]
+fn a_member_may_not_leave_the_lints_of_the_workspace_out() {
+    let report = gate("not-inherited", true);
+    let found: Vec<String> = report
+        .findings
+        .iter()
+        .map(|f| {
+            assert!(f.text.starts_with("the workspace denies it"), "{f}");
+            format!("{} {} {}", f.file.display(), f.code.as_str(), f.lint).replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            // No table at all, and an exception for `unwrap_used`.
+            "lint-none/Cargo.toml LINT-NOT-DENIED clippy::expect_used",
+            "lint-none/Cargo.toml LINT-NOT-DENIED unsafe_code",
+            // One of the lints denied, one only a warning.
+            "lint-some/Cargo.toml LINT-NOT-DENIED clippy::expect_used",
+            "lint-some/Cargo.toml LINT-NOT-DENIED unsafe_code",
+            // `warnings = "deny"` switches no lint on.
+            "lint-warnings/Cargo.toml LINT-NOT-DENIED clippy::expect_used",
+            "lint-warnings/Cargo.toml LINT-NOT-DENIED clippy::unwrap_used",
+            "lint-warnings/Cargo.toml LINT-NOT-DENIED unsafe_code",
+        ]
+    );
+    let [(excepted, reason)] = report.notices.as_slice() else { panic!("{:?}", report.notices) };
+    assert_eq!((excepted.code, excepted.lint.as_str()), (Code::NotDenied, "clippy::unwrap_used"));
+    assert_eq!(reason, "fixture: this crate may leave it out");
 }
 
 #[test]

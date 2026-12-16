@@ -52,6 +52,7 @@ The gate that enforces CONSTITUTION §8 "never crash" at build time: formatting,
 - **REQ-ECO.CI.LINT-007** If shipped code has an `include!`, or a module behind `#[path]` whose file is not among the scanned files of the package, then the lint gate shall fail.
 - **REQ-ECO.CI.LINT-008** If a manifest of the workspace sets a denied lint to `allow` and the crate and lint are not in the exception list, then the lint gate shall fail.
 - **REQ-ECO.CI.LINT-009** When an entry of `lint-exceptions.toml` excuses nothing, the lint gate shall print that as a notice.
+- **REQ-ECO.CI.LINT-010** If the workspace denies a lint of REQ-002 and a member neither inherits the lints of the workspace nor denies that lint itself, then the lint gate shall fail, unless the crate and lint are in the exception list.
 
 ## Acceptance criteria
 
@@ -66,6 +67,7 @@ The gate that enforces CONSTITUTION §8 "never crash" at build time: formatting,
 - **AC-9** (error path) Given `fixtures/lint/shared-file/`, where the library declares two files for its tests and the program ships them, one by its name and one by `#[path]`, when the gate runs, then a denied macro in either is a finding, and so is a `#[path]` that leads out of the package.
 - **AC-10** (error path) Given `fixtures/lint/manifest-allow/`, when the gate runs, then each denied lint at `allow` in a manifest is a finding.
 - **AC-11** Given `fixtures/lint/excepted-unwrap/` (an exception for `clippy::unwrap_used`), when the gate runs with clippy, then it exits 0 with one notice.
+- **AC-12** (error path) Given `fixtures/lint/not-inherited/`, whose members inherit the lints, deny them all in a table of their own, deny a group that holds them, deny some, deny only `warnings`, or have no table, when the gate runs, then each lint that a member lacks is a finding, but for one in the exception list, which is a notice.
 
 ## Design
 
@@ -83,7 +85,7 @@ The gate that enforces CONSTITUTION §8 "never crash" at build time: formatting,
   - An attribute that lowers `clippy::restriction` lowers every denied clippy lint, and `warnings` lowers them all. The former names `option_unwrap_used`, `result_unwrap_used`, `option_expect_used` and `result_expect_used` count as the present ones. A lint named in an attribute that a macro puts together is a finding.
   - `review_by` is optional and is not compared with today: the gate reads no clock.
   - `cargo test -p fid-xtask --test lint_gate` runs the scan on this repository. A step of its own in the workflow is a separate change (AGENTS rule 6).
-- **Errors:** `LINT-FMT`, `LINT-DENIED`, `LINT-LOCAL-ALLOW`, `LINT-KERNEL-EXCEPTION`, `LINT-EXCEPTION-SCHEMA`, `LINT-UNSCANNED`, `LINT-TOOL` (formatter or clippy missing).
+- **Errors:** `LINT-FMT`, `LINT-DENIED`, `LINT-LOCAL-ALLOW`, `LINT-NOT-DENIED`, `LINT-KERNEL-EXCEPTION`, `LINT-EXCEPTION-SCHEMA`, `LINT-UNSCANNED`, `LINT-TOOL` (formatter or clippy missing).
 - **Determinism:** D0 for the gate's own output given the tool versions pinned in `rust-toolchain.toml`.
 - **Performance budget:** dominated by clippy; the scan adds under 5 s on 500 000 lines [unverified until measured].
 - **Crate:** `fid-xtask`.
@@ -98,7 +100,7 @@ Small fixture workspaces under `fixtures/lint/` written for this leaf (MIT OR Ap
 
 ## Open questions
 
-- A member need not inherit the workspace lints: `fid-ctrl-acl` has a table of its own (D-048). The gate runs with the denied lints whatever a manifest says, and REQ-008 covers one that lowers them.
+- A member need not inherit the workspace lints: `fid-ctrl-acl` has a table of its own (D-048). The gate with clippy runs with the denied lints whatever a manifest says, and REQ-008 covers one that lowers them. CI runs clippy without the gate and with the levels of the manifests, so REQ-010 asks each member to inherit the denied lints or to deny them itself. A workspace that denies nothing asks nothing of its members.
 - **Maintainer waiver of AGENTS rule 1, 2026-12-15:** this page and its code are one change, because the page records what the code does.
 - Exact clippy option for allowing `unwrap` in tests (`allow-unwrap-in-tests`) and its interaction with `#[cfg(test)]` helpers in non-test files [unverified]; the source scan covers the gap either way.
 

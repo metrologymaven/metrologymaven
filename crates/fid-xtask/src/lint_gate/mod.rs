@@ -88,6 +88,7 @@ pub enum Code {
     Fmt,
     KernelException,
     LocalAllow,
+    NotDenied,
     Tool,
     Unscanned,
 }
@@ -100,6 +101,7 @@ impl Code {
             Code::Fmt => "LINT-FMT",
             Code::KernelException => "LINT-KERNEL-EXCEPTION",
             Code::LocalAllow => "LINT-LOCAL-ALLOW",
+            Code::NotDenied => "LINT-NOT-DENIED",
             Code::Tool => "LINT-TOOL",
             Code::Unscanned => "LINT-UNSCANNED",
         }
@@ -400,15 +402,45 @@ fn scan_some<'a>(
     Ok((findings, files))
 }
 
-/// The denied lints that a manifest sets to `allow`: the members', and the workspace's own.
+/// The denied lints that a table of lints denies or forbids. `warnings = "deny"` is none of them: it
+/// makes errors of the lints that warn already, and the denied ones are off unless a table names them.
+fn denied_by(lints: Option<&toml::Value>) -> BTreeSet<&'static str> {
+    let mut out = BTreeSet::new();
+    for (tool, prefix) in [("rust", ""), ("clippy", "clippy::")] {
+        let set = lints.and_then(|l| l.get(tool)).and_then(toml::Value::as_table);
+        for (name, level) in set.into_iter().flatten() {
+            if matches!(level.get("level").unwrap_or(level).as_str(), Some("deny" | "forbid")) {
+                let full = format!("{prefix}{}", name.replace('-', "_"));
+                out.extend(lints_of(&full).iter().filter(|_| full != "warnings"));
+            }
+        }
+    }
+    out
+}
+
+/// The denied lints that a manifest sets to `allow`, the members' and the workspace's own, and those
+/// that the workspace denies and a member neither inherits nor denies itself.
 fn check_manifests(root: &Path, packages: &[PackageFmtInfo]) -> Result<Vec<Finding>, String> {
-    let mut manifests: BTreeSet<PathBuf> = packages.iter().map(|p| p.pkg_dir.join("Cargo.toml")).collect();
-    manifests.insert(root.join("Cargo.toml"));
+    let read = |path: &Path| -> Result<(PathBuf, toml::Table), String> {
+        let file = relative(root, path);
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", slashes(&file)))?;
+        let table = text.parse().map_err(|e| format!("{}: {e}", slashes(&file)))?;
+        Ok((file, table))
+    };
+    let members: BTreeSet<PathBuf> = packages.iter().map(|p| p.pkg_dir.join("Cargo.toml")).collect();
+    let top = root.join("Cargo.toml");
+    let (_, workspace) = read(&top)?;
+    let expected = denied_by(workspace.get("workspace").and_then(|w| w.get("lints")));
     let mut out = Vec::new();
-    for path in manifests {
-        let file = relative(root, &path);
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", slashes(&file)))?;
-        let table: toml::Table = text.parse().map_err(|e| format!("{}: {e}", slashes(&file)))?;
+    for path in members.iter().chain(Some(&top).filter(|t| !members.contains(*t))) {
+        let (file, table) = read(path)?;
+        let own = table.get("lints");
+        if members.contains(path) && own.and_then(|l| l.get("workspace")).and_then(toml::Value::as_bool) != Some(true) {
+            for lint in expected.difference(&denied_by(own)) {
+                let text = "the workspace denies it; set `[lints] workspace = true`, or deny it here".to_string();
+                out.push(Finding { lint: (*lint).to_string(), ..Finding::of_file(&file, Code::NotDenied, text) });
+            }
+        }
         let of_workspace = table.get("workspace").and_then(|w| w.get("lints"));
         for lints in [table.get("lints"), of_workspace].into_iter().flatten() {
             for (tool, prefix) in [("rust", ""), ("clippy", "clippy::")] {
