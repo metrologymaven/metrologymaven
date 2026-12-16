@@ -6,6 +6,7 @@
 use fid_canon::parse;
 use fid_compose::{coverage, unwired_list, Composition, HANDLER_SOURCES, UNWIRED};
 use fid_journal::branch::Branches;
+use fid_journal::diff::{BranchDiff, DiffError, DiffOptions};
 use fid_registry::CommandDef;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,6 +102,12 @@ impl fid_journal_cmd::BranchSource for NoHistory {
     }
 }
 
+impl fid_journal_cmd::DiffSource for NoHistory {
+    fn diff(&self, _: &Branches, _: &str, _: &str, _: &DiffOptions) -> Result<BranchDiff, DiffError> {
+        Err(DiffError::Cancelled)
+    }
+}
+
 /// AC-2 (error path): an `UNWIRED` entry for `project.list_elements@1`, which has a handler;
 /// the coverage check fails naming it.
 #[test]
@@ -117,6 +124,7 @@ fn ac2_an_unwired_entry_with_a_handler_fails() {
         ids: std::sync::Arc::new(std::sync::Mutex::new(fid_project::id::SystemSource)),
         branch: "main".to_string(),
         branches: std::sync::Arc::new(NoHistory),
+        diffs: std::sync::Arc::new(NoHistory),
         free: comp.free_parts().clone(),
     };
     let err = comp.project_handlers(&parts).unwrap_err();

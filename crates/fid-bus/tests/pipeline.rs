@@ -1,4 +1,4 @@
-//! Acceptance criteria of spec node CORE.BUS.PIPE.STAGE (AC-1 to AC-3 and AC-6 to AC-10),
+//! Acceptance criteria of spec node CORE.BUS.PIPE.STAGE (AC-1 to AC-3, AC-6 to AC-10 and AC-12),
 //! plus the commit-stage compare-and-swap, commit hooks, poisoning, the bus's agent-branch
 //! check and the reason parameter, against `fixtures/core/bus/pipe/stage/probes/registry.json`
 //! and `cases.json`, written by the independent reference
@@ -11,8 +11,8 @@ use fid_bus::handler::{EntityId, EntityRef, Event, EventType, Handler, HandlerCt
 use fid_bus::handler::{SettingKey, StateView, ValidParams};
 use fid_bus::pipeline::{AppendFailure, AppendOutcome};
 use fid_bus::pipeline::{
-    Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, CommitRecord, Invocation, RecordJournal, Router, Stage,
-    StageProbe, StagedFold, SystemCall, Watch,
+    Bus, BusEnv, BusParts, Call, CommandResult, CommitHook, CommitRecord, Invocation, OutputSource, RecordJournal,
+    Router, Stage, StageProbe, StagedFold, SystemCall, Watch,
 };
 use fid_bus::policy::projection::{
     EntryOrigin, RequestBook, RequestId, RequestState, REQUEST_APPROVED, REQUEST_FILED, REQUEST_REJECTED,
@@ -28,7 +28,7 @@ use fid_journal::branch::BranchName;
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, RecordingFlag, Streams, CURRENT_FILE};
 use fid_journal::{
     AiAssistance, AppendRequest, CommandDraft, DraftBody, EntryDraft, EntryHash, EntryHeader, EntryPayload, EntryTime,
-    Field, HeaderBody, Journal, Manifests, PrincipalDraft, TaggedDigest, R1_RESULT_TAG,
+    Field, HeaderBody, Journal, Manifests, OutputDigest, PrincipalDraft, TaggedDigest, R1_RESULT_TAG,
 };
 use fid_registry::{Catalogue, CommandDef, ContextTypes};
 use fid_store::ProjectLocation;
@@ -882,6 +882,59 @@ fn ac7_consumed_r1_becomes_an_input() {
     let folds = hook.folds.lock().unwrap();
     let HeaderBody::Command(cmd) = &folds[0].header.body else { panic!() };
     assert!(cmd.inputs.contains(&TaggedDigest { tag: R1_RESULT_TAG.into(), digest: r1 }), "{:?}", cmd.inputs);
+}
+
+// ------------------------------------------------------------------ AC-12
+
+/// Answers every question with the same outputs, and keeps what it was asked.
+struct Fixed {
+    answer: Mutex<Result<Vec<OutputDigest>, BusError>>,
+    asked: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl OutputSource for Fixed {
+    fn outputs(&self, branch: &str, events: &[Event]) -> Result<Vec<OutputDigest>, BusError> {
+        let types = events.iter().map(|e| e.type_id().as_str().to_string()).collect();
+        self.asked.lock().unwrap().push((branch.to_string(), types));
+        self.answer.lock().unwrap().clone()
+    }
+}
+
+/// AC-12: an entry records the outputs that the bus's source names, and a list that cannot be
+/// right commits nothing. A read and a dry run ask for none.
+#[test]
+fn ac12_the_entry_records_what_the_source_names() {
+    let mut h = harness("ac12");
+    let hook = Counting::new(Watch::All);
+    h.bus.register_hook(hook.clone());
+    let of = |entity: &str, byte: u8| OutputDigest { entity: Some(entity.into()), digest: Digest([byte; 32]) };
+    let good = vec![of("a", 1), of("b", 2), OutputDigest::deleted("c")];
+    let source = Arc::new(Fixed { answer: Mutex::new(Ok(good.clone())), asked: Mutex::new(Vec::new()) });
+    h.bus.set_output_source(source.clone());
+
+    let mut dry = write("a", 2);
+    dry.dry_run = true;
+    h.run("gui", &dry).unwrap();
+    assert!(source.asked.lock().unwrap().is_empty());
+    let (events, _) = done(h.run("gui", &write("a", 2)).unwrap());
+    let types: Vec<String> = events.iter().map(|e| e.type_id().as_str().to_string()).collect();
+    assert_eq!(*source.asked.lock().unwrap(), [(MAIN.to_string(), types)]);
+    {
+        let folds = hook.folds.lock().unwrap();
+        let HeaderBody::Command(cmd) = &folds[0].header.body else { panic!() };
+        assert_eq!(cmd.outputs, good);
+    }
+
+    let before = h.tail();
+    let nameless = OutputDigest { entity: None, digest: Digest([3; 32]) };
+    for wrong in [vec![of("b", 2), of("a", 1)], vec![of("a", 1), of("a", 2)], vec![nameless]] {
+        *source.answer.lock().unwrap() = Ok(wrong);
+        assert_err(h.run("gui", &write("a", 1)), "internal", "invariant_violated");
+    }
+    *source.answer.lock().unwrap() = Err(BusError::Precondition(PreconditionReason::False, Detail::new("no")));
+    assert_err(h.run("gui", &write("a", 1)), "precondition", "false");
+    assert_eq!(h.tail(), before);
+    assert!(!h.bus.is_poisoned());
 }
 
 // ------------------------------------------------------------------ AC-8

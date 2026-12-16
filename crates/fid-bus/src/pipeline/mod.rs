@@ -86,7 +86,9 @@
 //! literal normalisation, the `consumed_r1` digests (REQ-007; the journal tags them `r1_result`),
 //! the principal as derived, `ai_assistance` `executed` for an agent, `agent_coedited` for a
 //! co-edited agent commit, the logical parent (the
-//! branch head or fork head, none on an empty branch), the entry time taken under the commit lock and,
+//! branch head or fork head, none on an empty branch), the entities that the commit changes with
+//! their digests (the outputs, if the bus has an [`OutputSource`]), the entry time taken under the
+//! commit lock and,
 //! for a command registered with [`Bus::set_reason_param`], that parameter as the entry's
 //! `reason`. The stage writes no `human_assertion` and no `promoted_from`.
 //!
@@ -106,6 +108,7 @@
 mod egress;
 mod hooks;
 mod jobs;
+mod outputs;
 mod rebuild;
 
 pub use egress::{EgressConfig, HandshakeHostsSource};
@@ -114,6 +117,7 @@ pub use jobs::{
     BusJobClass, BusJobOpts, ExecuteExtras, JobCommit, JobMeta, JobScheduler, JobWork, JobWorkOutput,
     StateSnapshotProvider, SubmittedJob,
 };
+pub use outputs::OutputSource;
 
 use crate::error::{
     BusError, ConflictReason, Detail, IdempotencyMismatchReason, InternalReason, PolicyReason, PreconditionReason,
@@ -617,6 +621,7 @@ pub(crate) struct BusHandle {
     pub(crate) manifests: Manifests,
     pub(crate) hooks: Arc<Hooks>,
     pub(crate) branches: Option<Arc<dyn BranchState>>,
+    pub(crate) outputs: Option<Arc<dyn OutputSource>>,
     pub(crate) reasons: Arc<BTreeMap<String, String>>,
     pub(crate) probe: Arc<dyn StageProbe>,
     pub(crate) egress: Option<Arc<EgressConfig>>,
@@ -1398,6 +1403,9 @@ impl BusHandle {
                 }
             }
         }
+        if let (DraftBody::Command(cmd), Some(source)) = (&mut draft.body, &self.outputs) {
+            cmd.outputs = outputs::checked(source.outputs(branch, events)?)?;
+        }
         draft.time = self.env.now();
         // Prepare optional idempotency row before staging hooks / appending.
         let idem_write = match idempotency {
@@ -1525,7 +1533,7 @@ enum Stage3Exec {
 }
 
 impl Bus {
-    /// A bus over `parts`, with no hooks, branch state, reason parameters, egress config,
+    /// A bus over `parts`, with no hooks, branch state, output source, reason parameters, egress config,
     /// handshake hosts, job scheduler, or probe.
     pub fn new(parts: BusParts) -> Bus {
         let handle = BusHandle {
@@ -1539,6 +1547,7 @@ impl Bus {
             manifests: parts.manifests,
             hooks: Arc::new(Hooks::default()),
             branches: None,
+            outputs: None,
             reasons: Arc::new(BTreeMap::new()),
             probe: Arc::new(NoProbe),
             egress: None,
@@ -1563,6 +1572,11 @@ impl Bus {
     /// lazy agent-branch planner, and W3 release protection of `main`.
     pub fn set_branch_state(&mut self, state: Arc<dyn BranchState>) {
         self.handle.branches = Some(state);
+    }
+
+    /// Sets what names the entities that a commit changes. Without it the bus records no outputs.
+    pub fn set_output_source(&mut self, source: Arc<dyn OutputSource>) {
+        self.handle.outputs = Some(source);
     }
 
     /// Records the top-level string parameter `field` of `command` as its entries' `reason`

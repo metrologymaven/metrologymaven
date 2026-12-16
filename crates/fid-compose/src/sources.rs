@@ -14,7 +14,7 @@
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_journal_cmd::BranchSource;
+use fid_journal_cmd::{BranchSource, DiffSource};
 use fid_project::Uuid;
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
@@ -42,6 +42,8 @@ pub struct ProjectParts {
     pub branch: String,
     /// The branch table of the project's journal.
     pub branches: Arc<dyn BranchSource>,
+    /// What two branches of that journal differ in.
+    pub diffs: Arc<dyn DiffSource>,
     /// What the reads get, with a project as without one.
     pub free: FreeParts,
 }
@@ -96,11 +98,11 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_project_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-/// `fid-journal`: its branch commands, whose handlers are in `fid-journal-cmd`. Its diff counts the
-/// entities that the entries name as outputs, and the bus records none yet, so it would find no
-/// difference anywhere. Promotion and superseding lack their sources.
+/// `fid-journal`: its branch commands and the diff, whose handlers are in `fid-journal-cmd`.
+/// Promotion and superseding lack their sources.
 fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_journal_cmd::register(set, &parts.branches)
+    fid_journal_cmd::register(set, &parts.branches)?;
+    fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)
 }
 
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
@@ -175,7 +177,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),
     ("job.wait_job@1", "no handler in fid-jobs"),
-    ("journal.diff_branch@1", "no entity outputs adapter yet"),
     ("journal.promote_branch@1", "no promotion adapter yet"),
     ("journal.promote_protected_branch@1", "no promotion adapter yet"),
     ("journal.request_promote_branch@1", "no promotion adapter yet"),
