@@ -266,9 +266,9 @@ fn points_are_refused() {
         code(&v)
     };
     // Every bit of the header counts. A count whose size overflows is refused and not allocated.
-    for i in 0..16 {
+    for (i, byte) in good.iter().enumerate().take(16) {
         for bit in 0..8 {
-            assert_eq!(with(i, &[good[i] ^ (1 << bit)]), Err("malformed_points"), "{i} {bit}");
+            assert_eq!(with(i, &[byte ^ (1 << bit)]), Err("malformed_points"), "{i} {bit}");
         }
     }
     for n in [u64::MAX, u64::MAX / 24 + 1, u64::MAX / 24 + 2, u64::MAX / 48 + 1] {
