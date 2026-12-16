@@ -2,113 +2,22 @@
 //! event means.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+mod common;
 
+use std::collections::BTreeSet;
+
+use common::*;
 use fid_bus::error::BusError;
-use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
+use fid_bus::handler::EntityId;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_construct::contract::{ConstructParams, ConstructedElement, ElementGeom, ElementId, InputKind};
 use fid_construct::ops_table::{construct, lookup, Op, SUPPORT};
 use fid_construct_cmd::{command_defs, op_of_event, run_construct, value_of, DISTANCE_THRESHOLD, IN_SPACE};
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
-use fid_geo_cmd::valued;
-use fid_project::{
-    tree_root_id, value_digest, Bits, ElementTypeRegistry, Observation, ReplaySource, Tree, TreeEvent, Uuid,
-    ELEMENT_SLOT_SET, V7_RANDOM_BITS,
-};
-use fid_project_cmd::tree::TreeState;
+use fid_project::{tree_root_id, Bits, Observation, ReplaySource, TreeEvent, Uuid, ELEMENT_SLOT_SET, V7_RANDOM_BITS};
 
 const CASES: &str = include_str!("../../../fixtures/cons/ops-table-v1/cases.tsv");
-const NS: &str = "0190a3b2-0000-7000-8000-00000000000f";
-const NEW: &str = "0190a3b2-0000-7000-8000-0000000000ff";
-/// An event of these tests only: a feature that is just there.
-const GIVEN: &str = "test.FeatureGiven";
-
-fn s(text: &str) -> CValue {
-    CValue::Str(text.to_string())
-}
-
-fn n(x: f64) -> CValue {
-    CValue::Num(x)
-}
-
-fn obj(pairs: &[(&str, CValue)]) -> CValue {
-    CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect())
-}
-
-fn at(v: &CValue, path: &[&str]) -> CValue {
-    path.iter().fold(v.clone(), |v, k| if let CValue::Obj(o) = v { o[*k].clone() } else { panic!("no {k}") })
-}
-
-fn digest(v: &CValue) -> String {
-    value_digest(&to_canonical_bytes(v).unwrap()).as_str().to_string()
-}
-
-fn ns() -> Uuid {
-    Uuid::parse(NS).unwrap()
-}
-
-/// The ID of the `i`th given feature.
-fn id(i: usize) -> String {
-    format!("0190a3b2-0000-7000-8000-{:012}", i + 1)
-}
-
-/// An element tree with features, and their values.
-struct State {
-    tree: TreeState,
-    values: Vec<(EntityId, CValue)>,
-}
-
-impl StateView for State {
-    fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
-        let value = self.values.iter().find(|(d, _)| d == id);
-        let value = value.map(|(d, v)| EntityRef { id: d, kind: "value.feature", body: v });
-        value.or_else(|| self.tree.entity(id))
-    }
-
-    fn head(&self) -> fid_canon::Digest {
-        self.tree.head()
-    }
-
-    fn setting(&self, key: &SettingKey) -> Option<CValue> {
-        self.tree.setting(key)
-    }
-}
-
-fn state_of(tree: Tree, values: Vec<(EntityId, CValue)>) -> State {
-    State { tree: TreeState::new(tree, fid_canon::Digest([0; 32])).unwrap(), values }
-}
-
-/// A state with these features, whose IDs are [`id`].
-fn state(features: &[FittedFeature]) -> State {
-    let mut types = ElementTypeRegistry::new();
-    fid_fit_cmd::register_types(&mut types).unwrap();
-    fid_construct_cmd::register_types(&mut types).unwrap();
-    types
-        .register_event(GIVEN, |body| {
-            let CValue::Str(kind) = at(body, &["value", "feature", "kind"]) else { panic!() };
-            valued::tree_events(GIVEN, body, &format!("feature.{kind}"))
-        })
-        .unwrap();
-    let mut tree = Tree::new(ns(), Arc::new(types)).unwrap();
-    let mut values = Vec::new();
-    for (i, f) in features.iter().enumerate() {
-        let value = obj(&[("feature", feature_value(f).unwrap()), ("i", n(i as f64))]);
-        let body = obj(&[
-            ("digest", s(&digest(&value))),
-            ("id", s(&id(i))),
-            ("name", s("f")),
-            ("parent", s(&tree_root_id(ns()).unwrap().to_string())),
-            ("stage", s(&tree.active_stage().to_string())),
-            ("value", value.clone()),
-        ]);
-        tree.apply_commit(&[TreeEvent::new(GIVEN, body)]).unwrap();
-        values.push((EntityId::new(&digest(&value)).unwrap(), value));
-    }
-    state_of(tree, values)
-}
 
 fn call(op: Op, state: &State, inputs: &[String], more: &[(&str, CValue)]) -> Result<CValue, BusError> {
     let ids = CValue::Arr(inputs.iter().map(|i| s(i)).collect());
@@ -142,11 +51,6 @@ fn feature(text: &str) -> Option<FittedFeature> {
         _ => return None,
     })
 }
-
-const FLOOR: FittedFeature = FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 1.0] };
-const WALL: FittedFeature = FittedFeature::Plane { p: [0.02, 0.0, 0.0], n: [1.0, 0.0, 0.0] };
-const BALL: FittedFeature = FittedFeature::Sphere { c: [0.0, 0.0, 0.003], r: 0.005 };
-const POINT: FittedFeature = FittedFeature::Point { c: [0.001, 0.002, 0.003] };
 
 /// Whether two lists of numbers are the same, every bit of each. JSON has no -0.
 fn same_bits(a: &CValue, b: &CValue) -> bool {
@@ -500,21 +404,6 @@ fn a_result_can_be_an_input() {
     assert_eq!((at(&inputs[0], &["element"]), at(&inputs[0], &["digest"])), (s(NEW), s(&digest)));
 }
 
-/// `v` with `to` in the place of the member at `path`, or without it.
-fn with(v: &CValue, path: &[&str], to: Option<CValue>) -> CValue {
-    let CValue::Obj(o) = v else { panic!("{path:?}") };
-    let (mut o, key) = (o.clone(), path[0].to_string());
-    match (path.len(), to) {
-        (1, None) => drop(o.remove(&key)),
-        (1, Some(to)) => drop(o.insert(key, to)),
-        (_, to) => {
-            let inner = with(&o[&key], &path[1..], to);
-            o.insert(key, inner);
-        }
-    }
-    CValue::Obj(o)
-}
-
 /// REQ-006: a value that cannot be the result of a construction is refused, though its digest is right.
 #[test]
 fn a_forged_value_is_refused() {
@@ -615,7 +504,7 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definitions_follow_the_table() {
     let defs = command_defs().unwrap();
-    assert_eq!(defs.len(), 6);
+    assert_eq!(defs.len(), 7, "the six operations, and the relationships");
     let words = |v: CValue| -> Vec<String> {
         let CValue::Arr(a) = v else { panic!() };
         a.iter().map(|v| if let CValue::Str(s) = v { s.clone() } else { panic!() }).collect()

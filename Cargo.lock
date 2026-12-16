@@ -1426,6 +1426,8 @@ dependencies = [
  "fid-fit",
  "fid-fit-cmd",
  "fid-geo-cmd",
+ "fid-geo-frame",
+ "fid-num",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
