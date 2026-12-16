@@ -226,7 +226,7 @@ const MEASURED: [(&str, bool, &str); 7] = [
 pub(crate) fn feature_schema(kinds: &[Primitive]) -> CValue {
     let has = |key: &str| kinds.iter().any(|p| feature_keys(*p).contains(&key));
     let kinds: Vec<&str> = kinds.iter().map(|p| p.slug()).collect();
-    let sign = "The first component that is not 0 is positive.";
+    let sign = "The first component that is not 0 is positive, so the sign says nothing about the order or the side of the inputs, and noise can turn it round.";
     let mut members = vec![
         ("a", saying(length(), "Long half axis of an ellipse.")),
         ("b", saying(length(), "Short half axis of an ellipse.")),
@@ -305,10 +305,11 @@ fn def(op: Op, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// The definitions of the six operations, in the order of [`Op::ALL`], of the relationships and of the fit
-/// through centres.
+/// The definitions of the six operations, in the order of [`Op::ALL`], of the relationships, of the fit
+/// through centres and of the five builds.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let rows = command_rows().map_err(|e| DefError::BadAlgorithm(format!("{e:?}")))?;
     let operations = Op::ALL.into_iter().zip(&rows).map(|(op, row)| def(op, row));
-    operations.chain([crate::relate::command_def(), crate::centres::command_def()]).collect()
+    let others = [crate::relate::command_def(), crate::centres::command_def()];
+    operations.chain(others).chain(crate::build::command_defs()?.into_iter().map(Ok)).collect()
 }

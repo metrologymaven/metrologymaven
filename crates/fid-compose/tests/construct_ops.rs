@@ -441,3 +441,63 @@ fn a_bolt_circle_through_fitted_holes() {
     let foot = committed(construct(t, "project_element", &[&id, &element(&plane)], &[]));
     is(&foot, &["diagnostics", "distance"], &[0.0]);
 }
+
+/// KRN.CONS.ELEM.PRIM: features by definition, on fitted features and on each other, as typed and as sent.
+#[test]
+fn features_by_definition() {
+    let p = part("construct-builds");
+    // A point by its coordinates. The lengths have their units, and no feature goes in.
+    let point = ["construct", "build-point", "--variant", "coords", "--name", "corner"];
+    let place = ["--x", "1in", "--y=-30mm", "--z", "0.05 m"];
+    let (exit, envelope) = typed(&p.base, &[&point[..], &place].concat());
+    assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+    let corner = committed(envelope);
+    is(&corner, &["feature", "c"], &[0.0254, -0.03, 0.05]);
+    assert_eq!(text_at(&corner, &["algorithm"]).as_deref(), Some("construct.build_point.coords@1.0.0"));
+    let (_, envelope) = typed(&p.base, &[&point[..], &place[..3]].concat());
+    refused(envelope, &ErrorCode::ValidationError, "coords needs z");
+
+    let mut session = open(&p.base);
+    let t = &mut session;
+    let by = |t: &mut Track, what: &str, variant: &str, inputs: &[&str], more: &[(&str, CValue)]| {
+        construct(t, &format!("build_{what}"), inputs, &[&[("variant", s(variant))], more].concat())
+    };
+    let corner = element(&corner);
+    let centre = element(&committed(by(t, "point", "centre_of", &[&p.ring], &[])));
+    // Upward from the floor through the point at (20, 20, 50) mm.
+    let axis = committed(by(t, "line", "normal_through", &[&p.floor, &p.point], &[]));
+    along(&axis, "d", [0.0, 0.0, 1.0]);
+    is(&axis, &["feature", "p"], &[0.02, 0.02, 0.05]);
+    let axis = element(&axis);
+    let hole = committed(by(t, "circle", "centre_axis_radius", &[&centre, &axis], &[("radius", CValue::Num(0.004))]));
+    is(&hole, &["feature", "c"], &[0.02, 0.05, 0.0]);
+    is(&hole, &["feature", "r"], &[0.004]);
+    along(&hole, "n", [0.0, 0.0, 1.0]);
+    // The plane through the axis and the centre is the one at x = 20 mm.
+    let cut = committed(by(t, "plane", "line_point", &[&axis, &centre], &[]));
+    along(&cut, "n", [1.0, 0.0, 0.0]);
+    assert!((numbers(&member(&cut, &["feature", "p"]))[0] - 0.02).abs() < 1e-12);
+    let round = committed(by(t, "sphere", "centre_radius", &[&corner], &[("radius", CValue::Num(0.001))]));
+    is(&round, &["feature", "c"], &[0.0254, -0.03, 0.05]);
+
+    // What does not fit changes nothing: a circle is not its centre, and a point is not two.
+    let before = journal_headers(&p.dir).len();
+    let circle = by(t, "line", "two_points", &[&corner, &p.ring], &[]);
+    refused(circle, &ErrorCode::ValidationError, "with centre_of makes a point");
+    let twice = by(t, "line", "two_points", &[&corner, &corner], &[]);
+    refused(twice, &ErrorCode::ValidationError, "are the same element, named twice");
+    assert_eq!(journal_headers(&p.dir).len(), before);
+
+    // In a later session the hole is there, with its value, and undo takes the sphere away.
+    drop(session);
+    let t = &mut open(&p.base);
+    let stored = shown(t, &element(&hole));
+    assert_eq!(text_at(&stored, &["type"]).as_deref(), Some("feature.circle3"));
+    assert_eq!(member(&stored, &["value", "feature"]), member(&hole, &["feature"]));
+    assert_eq!(text_at(&stored, &["digest"]), text_at(&hole, &["digest"]));
+    let CValue::Obj(keys) = &hole else { panic!() };
+    assert!(!keys.contains_key("params") && !keys.contains_key("params_digest"), "{keys:?}");
+    assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
+    let gone = send(t, "project.describe_element@1", obj(&[("id", s(&element(&round)))]));
+    assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+}
