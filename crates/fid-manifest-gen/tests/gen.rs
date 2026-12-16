@@ -130,14 +130,48 @@ fn constant_inside_an_implementation_closure_is_refused() {
     );
 }
 
+/// The limits of the real solver can be in a manifest.
+#[test]
+fn the_committed_solver_limits_are_read() {
+    let file = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../fid-solv/solver-limits.json")).unwrap();
+    let dir = copy("limits-real");
+    fs::write(dir.join("solver-limits.json"), &file).unwrap();
+    let core = core_in(&dir).unwrap();
+    let text = String::from_utf8(core.manifest.canonical_json().to_vec()).unwrap();
+    assert!(text.contains(&format!("\"solver_limits_digest\":\"{}\"", sha256_digest(&file).as_str())));
+}
+
 #[test]
 fn malformed_sources_are_refused() {
-    // A solver-limits file that is not canonical (a trailing newline).
-    let dir = copy("limits-newline");
-    let mut limits = read("solver-limits.json");
-    limits.push(b'\n');
-    fs::write(dir.join("solver-limits.json"), limits).unwrap();
-    assert!(matches!(core_in(&dir).unwrap_err(), GenError::SourceInvalid { field: "solver_limits_digest", .. }));
+    // Solver limits that are not canonical, lack something, or are another file.
+    let limits = String::from_utf8(read("solver-limits.json")).unwrap();
+    let no_version = limits.replace(",\"version\":1", "");
+    let change = |from: &str, to: &str| {
+        assert!(limits.contains(from), "{from}");
+        limits.replace(from, to)
+    };
+    let canonical = "not in canonical form (RFC 8785, no trailing newline)";
+    let parts = "no limits: constants, name and version";
+    let (head, tail) = limits.split_once("\"name\"").unwrap();
+    let swapped = format!("{{\"name\"{},{}}}", tail.trim_end_matches('}'), head.trim_matches(['{', ',']));
+    let other = String::from_utf8(read("toolchain-record.json")).unwrap();
+    for (text, why) in [
+        (format!("{limits}\n"), canonical),
+        (change(":200", ":200.0"), canonical),
+        (change(":200", ":2e2"), canonical),
+        (swapped, canonical),
+        (no_version, parts),
+        (change("\"version\":1", "\"version\":\"1\""), parts),
+        (format!("{{\"constants\":[],\"name\"{tail}"), parts),
+        (change("conic.limits", "other.limits"), "the name of the limits is not fid-solv.conic.limits"),
+        (other, parts),
+    ] {
+        let dir = copy("limits-invalid");
+        fs::write(dir.join("solver-limits.json"), text).unwrap();
+        let e = core_in(&dir).unwrap_err();
+        assert!(matches!(e, GenError::SourceInvalid { field: "solver_limits_digest", .. }), "{e}");
+        assert!(e.to_string().ends_with(why), "{e}");
+    }
     // A toolchain record for another lockfile.
     let dir = copy("record-lockfile");
     let lock = sha256_digest(&read("ws/Cargo.lock"));
