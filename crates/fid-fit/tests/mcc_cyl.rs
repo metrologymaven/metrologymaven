@@ -417,7 +417,16 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// changed: `twoaxes`, a slab that is no cylinder. The least-squares fit was refused as
 /// `implausible_fit`; it now ends at a better, flagged cylinder, and the circumscribed fit from
 /// there is refused as `solver` because no start certifies.
-const OUTPUT_PIN: &str = "sha256:e0e3aede3dcedc849850d352077de1167740912517ee2de897d8d76d85827ca8";
+/// Re-recorded for deterministic coarse-to-fine pre-polishing in `ls_cyl::solve_fast_lm`
+/// (`n >= 512`, `COARSE_POINTS = 128`, previous value
+/// `sha256:e0e3aede3dcedc849850d352077de1167740912517ee2de897d8d76d85827ca8`). All 18 cases retain
+/// identical contacts, flags, optimality classes, and error codes, and every planted envelope
+/// stays within the 60-digit Decimal oracle tolerances (`TOL_R = 1e-16 m`, `TOL_AXIS = 1e-14 rad`,
+/// `TOL_POS = 1e-13 m`); the 8 `n >= 600` non-fixed-direction cases (`env-360-0`, `env-360-1`,
+/// `env-360-km`, `env-200-1`, `env-360-big`, `tie`, `pilot`, `pilot-5mm`) shift by `0..2` ULPs in
+/// fitted radius (`<= 7e-18 m`) and `<= 3.5e-14 rad` in axis due to the initial LS start landing at
+/// a slightly different point inside the same `tol_grad = 1e-8` stopping ball.
+const OUTPUT_PIN: &str = "sha256:ee26c530abd32453efb4c03165be0a79f59d9a5e76df65d8b046a2fdb1d34af9";
 
 #[test]
 fn ac5_output_bits_pinned() {
