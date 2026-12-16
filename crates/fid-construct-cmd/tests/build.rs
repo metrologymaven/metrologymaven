@@ -9,7 +9,7 @@ use fid_bus::error::BusError;
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_construct::contract::ConstructedElement;
 use fid_construct::elem_prim::command_rows;
-use fid_construct_cmd::build::{command_defs, made_by, run_build, value_of, Build, Limits, BUILDS, COMMANDS};
+use fid_construct_cmd::build::{check, command_defs, made_by, run_build, value_of, Build, Limits, BUILDS, COMMANDS};
 use fid_construct_cmd::{value_of_event, EVENTS, IN_SPACE};
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
@@ -165,6 +165,13 @@ fn refused(made: Made, reason: &str, says: &str) {
     assert!(e.reason() == reason && detail.contains(says), "{e}: {detail}, not {says}");
 }
 
+/// A direction can be that of a line or the normal of a plane.
+#[test]
+fn a_plane_names_a_direction() {
+    let body = build(Primitive::Line3, "point_direction", &[POINT, WALL], &[]).unwrap();
+    same(&feature(&body), &line([0.001, 0.002, 0.003], [1.0, 0.0, 0.0]));
+}
+
 /// REQ-002: what a call can be wrong about, for each variant.
 #[test]
 fn a_call_that_does_not_fit_is_refused() {
@@ -184,6 +191,14 @@ fn a_call_that_does_not_fit_is_refused() {
                 bad[i] = f.clone();
                 refused(call(&bad, &more), "schema", &format!("feature {} of {v} must be a", i + 1));
             }
+        }
+        // No list at all is a list of nothing.
+        let call_without = obj(&[&[("id", s(NEW)), ("name", s("b")), ("variant", s(v))], &more[..]].concat());
+        let made = run_build(b.makes, &state(&features), &call_without, ns(), &mut ReplaySource::new(vec![]));
+        if features.is_empty() {
+            made.unwrap();
+        } else {
+            refused(made.map(|e| e.body), "schema", "must be a list of");
         }
         // Each number that it needs, and each one that it does not read.
         for key in ["radius", "x", "y", "z"] {
@@ -214,7 +229,17 @@ fn a_call_that_does_not_fit_is_refused() {
         refused(build(Primitive::Sphere, "centre_radius", &[POINT], &[("radius", n(r))]), "schema", "radius");
     }
     let hole = FittedFeature::Circle3 { c: [0.0; 3], n: [0.0, 0.0, 1.0], r: 0.01 };
-    refused(build(Primitive::Line3, "two_points", &[POINT, hole], &[]), "schema", "with centre_of makes a point");
+    refused(
+        build(Primitive::Line3, "two_points", &[POINT, hole.clone()], &[]),
+        "schema",
+        "with centre_of makes a point",
+    );
+    // That would not help where a line belongs, and a plane has no centre.
+    for (variant, pair) in [("point_normal", [POINT, hole]), ("point_normal", [FLOOR, line([0.0; 3], [0.0, 0.0, 1.0])])]
+    {
+        let e = build(Primitive::Plane, variant, &pair, &[]).unwrap_err();
+        assert!(!e.detail().as_untrusted_str().contains("centre_of"), "{}", e.detail().as_untrusted_str());
+    }
 }
 
 /// REQ-003: what does not decide a result, and the limit at which it begins to.
@@ -276,30 +301,60 @@ fn a_forged_value_is_refused() {
         sealed(with(&value, &["params"], Some(params)))
     };
     value_of(Primitive::Line3, &params(&["distance_threshold"], Some(n(0.0)))).unwrap();
-    value_of(Primitive::Line3, &params(&["values"], Some(obj(&[("x", n(1.0))])))).unwrap();
+    let CValue::Arr(two) = at(&value, &["inputs"]) else { panic!() };
+    let three = [two.clone(), vec![two[0].clone()]].concat();
     let state = state(&features);
     for (bad, says) in [
         (forged(&["extra"], Some(CValue::Null)), "exactly the keys"),
         (forged(&["algorithm"], None), "exactly the keys"),
-        (forged(&["algorithm"], Some(s("x"))), "algorithm is not an ID"),
-        (forged(&["algorithm"], Some(s("construct.build_plane.two_lines@1.0.0"))), "of another command"),
+        (forged(&["algorithm"], Some(s("x"))), "that this version knows"),
+        (forged(&["algorithm"], Some(s("construct.build_plane.two_lines@1.0.0"))), "that this version knows"),
+        (forged(&["algorithm"], Some(s("construct.build_line.axis_of@1.0.0"))), "that this version knows"),
+        (forged(&["algorithm"], Some(s("construct.build_line.two_points@2.0.0"))), "that this version knows"),
+        (forged(&["algorithm"], Some(s("construct.build_line.point_direction@1.0.0"))), "does not read it"),
+        (forged(&["inputs"], Some(CValue::Arr(vec![]))), "does not have 0 inputs"),
+        (forged(&["inputs"], Some(CValue::Arr(three))), "does not have 3 inputs"),
         (forged(&["feature"], Some(feature_value(&POINT).unwrap())), "not of a kind"),
         (forged(&["feature", "p"], Some(CValue::Arr(vec![n(0.0); 3]))), "not the digest of the feature"),
         (forged(&["inputs"], Some(CValue::Null)), "inputs is not a list"),
         (forged(&["inputs"], Some(CValue::Arr(vec![CValue::Null]))), "an input"),
         (forged(&["params", "distance_threshold"], Some(n(1.0))), "params_digest is not the digest"),
         (params(&["more"], Some(CValue::Null)), "exactly the keys"),
-        (params(&["distance_threshold"], Some(n(-1.0))), "distance_threshold is negative"),
-        (params(&["angular_threshold"], Some(n(-1.0))), "angular_threshold is negative"),
-        (params(&["angular_threshold"], Some(s("1"))), "angular_threshold"),
+        (params(&["distance_threshold"], Some(n(-1.0))), "distance_threshold is out of range"),
+        (params(&["distance_threshold"], Some(CValue::Null)), "distance_threshold is not a number"),
+        (params(&["angular_threshold"], Some(n(0.0))), "two_points does not read it"),
         (params(&["values"], Some(CValue::Null)), "values is not an object"),
-        (params(&["values"], Some(obj(&[("x", s("1"))]))), "not a number"),
+        (params(&["values"], Some(obj(&[("x", n(1.0))]))), "values must have exactly"),
         (with(&body, &["digest"], Some(s(&digest(&CValue::Null)))), "digest"),
     ] {
         let e = value_of(Primitive::Line3, &bad).unwrap_err().to_string();
         assert!(e.contains(says), "{says}: {e}");
         let mut tree = state.tree.tree().clone();
         tree.apply_commit(&[TreeEvent::new("construct.build_line@1", bad)]).unwrap_err();
+    }
+    // Lengths and the threshold for an angle, where a variant has them.
+    let checked = |b: &Build, key: &[&str], to: CValue| {
+        let (features, more, _) = case(b);
+        let value = at(&build(b.makes, b.variant, &features, &more).unwrap(), &["value"]);
+        let params = with(&at(&value, &["params"]), key, Some(to));
+        let value = with(&value, &["params_digest"], Some(s(&digest(&params))));
+        check(b.makes, &with(&value, &["params"], Some(params))).map_err(|e| e.to_string())
+    };
+    for b in &BUILDS {
+        for key in b.lengths {
+            checked(b, &["values", key], n(0.7)).unwrap();
+            for low in [0.0, -0.7] {
+                let made = checked(b, &["values", key], n(low));
+                assert_eq!(made.is_ok(), *key != "radius", "{} {key} {low}", b.variant);
+            }
+            assert!(checked(b, &["values", key], s("1")).unwrap_err().contains("is not a number"));
+        }
+        if b.limits == Limits::Both {
+            checked(b, &["angular_threshold"], n(1.0)).unwrap();
+            for bad in [-1.0, 4.0] {
+                assert!(checked(b, &["angular_threshold"], n(bad)).unwrap_err().contains("out of range"));
+            }
+        }
     }
     // The event of another command does not take it.
     value_of(Primitive::Plane, &body).unwrap_err();

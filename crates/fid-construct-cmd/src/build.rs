@@ -314,31 +314,41 @@ fn wrong(m: &str) -> TreeError {
     TreeError::Schema(format!("the value of the built feature: {m}"))
 }
 
-/// Whether `value` has the form of a feature that the command of `makes` gives. As for the other
-/// constructions the form is checked, not the table of variants, and nothing is computed again but the
-/// digests.
+/// Whether `value` is one that the command of `makes` can give for the variant of its algorithm. The
+/// feature is not computed again, because the values of the inputs are not here.
 pub fn check(makes: Primitive, value: &CValue) -> Result<(), TreeError> {
     let o =
         exactly(Some(value), "it", &["algorithm", "feature", "inputs", "output_digest", "params", "params_digest"])?;
-    let algorithm =
-        ConstructAlgorithmId::parse(text_of(o, "algorithm")?).map_err(|_| wrong("algorithm is not an ID"))?;
-    let command = command_of(makes);
-    if command.strip_prefix("construct.").and_then(|c| c.split('@').next()) != Some(algorithm.op()) {
-        return Err(wrong("the algorithm is of another command"));
-    }
+    let algorithm = text_of(o, "algorithm")?;
+    let command = command_of(makes).trim_end_matches("@1");
+    let build = builds(makes).find(|b| algorithm == format!("{command}.{}@1.0.0", b.variant));
+    let build = build.ok_or_else(|| wrong("the algorithm is not one of this command that this version knows"))?;
     crate::shape::exact_feature(o, &[makes])?;
     let Some(CValue::Arr(inputs)) = o.get("inputs") else { return Err(wrong("inputs is not a list")) };
     crate::shape::check_inputs(inputs)?;
+    if inputs.len() != build.inputs.len() {
+        return Err(wrong(&format!("{} does not have {} inputs", build.variant, inputs.len())));
+    }
+
     let stands = o.get("params");
     let params = exactly(stands, "params", &["angular_threshold", "distance_threshold", "values"])?;
-    for key in ["angular_threshold", "distance_threshold"] {
-        if params.get(key) != Some(&CValue::Null) && number(params, key)? < 0.0 {
-            return Err(wrong(&format!("{key} is negative")));
+    let (angle, distance) = build.defaults();
+    for (key, read) in [("angular_threshold", angle.is_some()), ("distance_threshold", distance.is_some())] {
+        let good = if read {
+            let x = number(params, key)?;
+            if key == "angular_threshold" { ConstructParams::new(x, 0.0) } else { ConstructParams::new(0.0, x) }.is_ok()
+        } else {
+            params.get(key) == Some(&CValue::Null)
+        };
+        if !good {
+            return Err(wrong(&format!("{key} is out of range, or {} does not read it", build.variant)));
         }
     }
-    let Some(CValue::Obj(values)) = params.get("values") else { return Err(wrong("values is not an object")) };
-    if !values.values().all(|v| matches!(v, CValue::Num(_))) {
-        return Err(wrong("a named value is not a number"));
+    let values = exactly(params.get("values"), "values", build.lengths)?;
+    for key in build.lengths {
+        if number(values, key)? <= 0.0 && *key == PARAM_RADIUS {
+            return Err(wrong("the radius is not positive"));
+        }
     }
     if digest(o, "params_digest")? != valued::digest_of(stands.unwrap_or(&CValue::Null))? {
         return Err(wrong("params_digest is not the digest of params"));
