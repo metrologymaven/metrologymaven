@@ -34,6 +34,7 @@ disallowed-methods = [
     { path = "fid_kunc::dist::Distribution::expectation", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::sample_at", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::std_uncertainty", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_kunc::dist::coverage_factor", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::open_unit", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::ppnd16", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::inst::Cov3::get", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
