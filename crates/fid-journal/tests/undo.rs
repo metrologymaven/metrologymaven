@@ -3,14 +3,15 @@
 
 use fid_canon::{parse, CValue, Digest as CanonDigest};
 use fid_journal::undo::{
-    command_defs, UndoEntry, UndoEntryKind, UndoError, UndoTree, HEAD_MOVED, MAX_STEPS, MAX_TREE_NODES, REDO,
-    SHOW_UNDO_TREE, UNDO,
+    command_defs, head_path, undo_store_upto, UndoEntry, UndoEntryKind, UndoError, UndoTree, HEAD_MOVED, MAX_STEPS,
+    MAX_TREE_NODES, REDO, SHOW_UNDO_TREE, UNDO,
 };
 use fid_journal::{
-    AiAssistance, AppendRequest, Clock, CommandDraft, DraftBody, EntryDraft, EntryTime, Journal, Manifests,
-    PrincipalDraft, PrincipalKind, VerifyOptions,
+    AiAssistance, AppendRequest, Clock, CommandDraft, ConfirmMethod, DraftBody, EntryDraft, EntryTime, Journal,
+    Manifests, PrincipalDraft, PrincipalKind, SessionInfo, UpgradeDraft, VerifyOptions,
 };
-use fid_store::{OpenMode, ProjectLocation};
+use fid_store::schema::open_write;
+use fid_store::{OpenMode, ProjectLocation, Store};
 use fid_types::{Determinism, Digest, SideEffect};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -398,6 +399,151 @@ fn ac4_barriers_and_bounds() {
         tree3.show_tree("main", None, Some(MAX_TREE_NODES as u32 + 1)).unwrap_err().bus_code(),
         ("validation", "bad_range")
     );
+}
+
+/// The bus names the newest entry of the branch as the logical parent, whatever its kind: a
+/// session header or a principal upgrade stands for the state before it, and is none itself.
+#[test]
+fn an_entry_without_a_state_stands_for_the_one_before_it() {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    let command =
+        || UndoEntryKind::Command { command: "t.write".into(), major: 1, class: SideEffect::W2, undoable: true };
+    let entry = |n: u8, branch: &str, parent: Option<u8>, kind: UndoEntryKind| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: branch.into(),
+        logical_parent: parent.map(hash),
+        kind,
+    };
+    let entries = [
+        entry(1, "main", None, UndoEntryKind::SessionHeader),
+        entry(2, "main", Some(1), command()),
+        entry(3, "main", Some(2), UndoEntryKind::PrincipalUpgrade),
+        entry(4, "main", Some(3), command()),
+        entry(5, "main", Some(2), UndoEntryKind::HeadMove { from: hash(4), to: hash(2) }),
+        entry(6, "main", Some(5), UndoEntryKind::PrincipalUpgrade),
+        entry(7, "main", Some(6), command()),
+        // The first entry of a branch stands for the state that the branch was made from.
+        entry(8, "trial", Some(4), UndoEntryKind::PrincipalUpgrade),
+        entry(9, "trial", Some(8), command()),
+    ];
+    let tree = UndoTree::fold(&entries).unwrap();
+    assert_eq!(tree.state_count(), 4);
+    assert_eq!(tree.node(&hash(2)).unwrap().parent, None);
+    assert_eq!(tree.path(&hash(7)).unwrap(), [hash(2), hash(7)]);
+    assert_eq!(tree.path(&hash(9)).unwrap(), [hash(2), hash(4), hash(9)]);
+    assert_eq!(tree.path(&hash(3)), Err(UndoError::UnknownState(hash(3))));
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(2));
+    assert_eq!(tree.plan_undo("main", 2).unwrap_err().bus_code(), ("precondition", "false"));
+    // A parent that is no entry is refused for every kind, also on a branch without a head, and so
+    // is one that is not at the head of its branch.
+    for forged in [
+        entry(10, "main", Some(99), command()),
+        entry(10, "main", Some(99), UndoEntryKind::SessionHeader),
+        entry(10, "new", Some(99), UndoEntryKind::SessionHeader),
+        entry(10, "main", Some(4), UndoEntryKind::PrincipalUpgrade),
+    ] {
+        assert!(matches!(tree.clone().apply(&forged), Err(UndoError::Tampered(_))), "{forged:?}");
+    }
+    // Nothing committed before a header: it stands for no state, and that is no fault.
+    let mut empty = UndoTree::new();
+    empty.apply(&entry(1, "main", None, UndoEntryKind::SessionHeader)).unwrap();
+    empty.apply(&entry(2, "main", Some(1), UndoEntryKind::PrincipalUpgrade)).unwrap();
+    assert_eq!(empty.head("main"), None);
+}
+
+/// `head_path` reads the same states off the entries that lead to a head as the verified tree, in
+/// journals of commands, moves and entries without a state on two branches.
+#[test]
+fn head_path_agrees_with_the_tree() {
+    let bytes = |d: Digest| CanonDigest(d.to_bytes());
+    for seed in 1..=8u64 {
+        let (_dir, root, j) = new_journal(&format!("path-{seed}"));
+        let reader = Store::open(&root, OpenMode::Read).unwrap();
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut random = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        // The newest entry of each branch, which the bus names as the logical parent.
+        let mut newest: BTreeMap<&str, Digest> = BTreeMap::new();
+        let mut states: Vec<Digest> = Vec::new();
+        for n in 1..=40u64 {
+            let branch = if random(3) == 0 { "trial" } else { "main" };
+            let parent = newest.get(branch).or(newest.get("main")).copied().map(bytes);
+            let tree = j.undo_tree(is_undoable_policy).unwrap();
+            let mut draft = cmd_draft(branch, parent, "feature.fit_plane", SideEffect::W2, n);
+            match (random(6), tree.head(branch)) {
+                (0 | 1, Some(head)) => {
+                    let to = states[usize::try_from(random(states.len() as u64)).unwrap()];
+                    draft = head_move_draft(branch, head, to, n);
+                }
+                (2, _) => {
+                    draft.body =
+                        DraftBody::SessionHeader(SessionInfo { app_version: "0.1.0".into(), session_id: "s-1".into() });
+                }
+                (3, _) => {
+                    draft.body = DraftBody::PrincipalUpgrade(UpgradeDraft {
+                        session_id: "s-1".into(),
+                        method: ConfirmMethod::OsPresence,
+                        identity: CValue::Str("alice".into()),
+                        confirmed_at: "2026-11-23T00:00:00Z".into(),
+                    });
+                }
+                _ => {}
+            }
+            let is_state = matches!(draft.body, DraftBody::Command(_));
+            let hash = j.append(AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None }).unwrap();
+            let hash = Digest::from_bytes(hash.0);
+            newest.insert(branch, hash);
+            if is_state {
+                states.push(hash);
+            }
+            let tree = j.undo_tree(is_undoable_policy).unwrap();
+            for branch in ["main", "trial"] {
+                if let Some(head) = tree.head(branch) {
+                    assert_eq!(head_path(&reader, STREAM, branch).unwrap(), tree.path(&head).unwrap(), "{seed} {n}");
+                }
+            }
+            assert_eq!(head_path(&reader, STREAM, "other").unwrap(), []);
+        }
+        // A tree of at most 40 entries takes this journal; one of 39 does not, and says so.
+        assert!(undo_store_upto(&reader, STREAM, 40, is_undoable_policy).is_ok());
+        let over = undo_store_upto(&reader, STREAM, 39, is_undoable_policy).unwrap_err();
+        assert_eq!(over, UndoError::InputLimit("the journal has more than 39 entries".into()));
+    }
+}
+
+/// A forged move that leads to itself is refused. Without a limit the way back would have no end.
+#[test]
+fn head_path_refuses_an_entry_that_leads_to_itself() {
+    let (_dir, root, j) = new_journal("loop");
+    let append = |draft: EntryDraft| {
+        let request = AppendRequest { draft, expected_prev: None, blobs: Vec::new(), salts: None };
+        Digest::from_bytes(j.append(request).unwrap().0)
+    };
+    let one = append(cmd_draft("main", None, "feature.fit_plane", SideEffect::W2, 1));
+    let parent = Some(CanonDigest(one.to_bytes()));
+    let two = append(cmd_draft("main", parent, "feature.fit_plane", SideEffect::W2, 2));
+    append(head_move_draft("main", two, one, 3));
+    drop(j);
+    let (loc, lock) = ProjectLocation::open(&root, OpenMode::Write).unwrap();
+    let lock = lock.unwrap();
+    let db = open_write(&loc, &lock).unwrap();
+    let forged = format!("sha256:{}", "ab".repeat(32));
+    let ends = |from: &str, to: &str| format!("\"head_move\":{{\"from\":\"{from}\",\"to\":\"{to}\"}}");
+    let sql = "INSERT INTO entries (seq, hash, stream, branch, kind, prev_hash, header) \
+               SELECT 4, ?1, stream, branch, kind, hash, CAST(replace(CAST(header AS TEXT), ?2, ?3) AS BLOB) \
+               FROM entries WHERE seq = 3 AND instr(CAST(header AS TEXT), ?2) > 0";
+    let (was, is) = (ends(two.as_ref(), one.as_ref()), ends(one.as_ref(), &forged));
+    assert_eq!(db.connection().execute(sql, (&forged, was, is)).unwrap(), 1);
+    drop(db);
+    drop(lock);
+    let reader = Store::open(&root, OpenMode::Read).unwrap();
+    let refused = head_path(&reader, STREAM, "main").unwrap_err();
+    assert!(matches!(&refused, UndoError::Tampered(m) if m.contains("leads to a later one")), "{refused:?}");
 }
 
 #[test]

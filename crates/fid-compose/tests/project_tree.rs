@@ -173,10 +173,14 @@ fn event(kind: &str, body: CValue) -> CValue {
 fn append(dir: &Path, body: DraftBody) -> Digest {
     let (location, lock) = ProjectLocation::open(dir, OpenMode::Write).unwrap();
     let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
+    let logical_parent = match &body {
+        DraftBody::HeadMove(moved) => Some(moved.to),
+        _ => RecordJournal::branch_head(&journal, "main").unwrap(),
+    };
     let draft = EntryDraft {
         stream: "record".into(),
         branch: "main".into(),
-        logical_parent: RecordJournal::branch_head(&journal, "main").unwrap(),
+        logical_parent,
         time: host_time(),
         principal: PrincipalDraft { kind: PrincipalKind::Script, identity: s("test"), on_behalf_of: None },
         ai_assistance: AiAssistance::None,
@@ -237,8 +241,8 @@ fn not_opened(base: &Path, dir: &Path) -> String {
     detail
 }
 
-/// A journal with what the state cannot show is not opened: an element, metadata, tags, a moved
-/// head, and an event that the tree refuses.
+/// A journal with what the state cannot show is not opened: an element, metadata, tags, a head
+/// moved from where it was not, and an event that the tree refuses.
 #[test]
 fn ac13_an_unknown_state_is_not_opened() {
     for kind in ["ElementCreated", "ElementSlotSet", "MetadataSet", "TagsSet"] {
@@ -252,9 +256,10 @@ fn ac13_an_unknown_state_is_not_opened() {
     let dir = new_project(&base);
     let first = append(&dir, with_events(Vec::new()));
     let second = append(&dir, with_events(Vec::new()));
+    append(&dir, DraftBody::HeadMove(HeadMove { from: second, to: first }));
     open(&base, OpenMode::Read);
     append(&dir, DraftBody::HeadMove(HeadMove { from: second, to: first }));
-    assert!(not_opened(&base, &dir).contains("head of main was moved"));
+    assert!(not_opened(&base, &dir).contains("does not match branch main head"));
 
     let base = temp_dir("no-group");
     let dir = new_project(&base);
@@ -312,7 +317,7 @@ fn demo_def() -> CommandDef {
 "properties":{"body":{"type":"object"},"group":{"type":"object"},"kind":{"type":"string"}}},
 "result_schema":{"type":"object"},"side_effect":"W2","mcp_projection":"exposed","determinism":"D0",
 "idempotency":"none","fs_effect":"none","undo":"head_move","preconditions":[],
-"effects":["ContainerCreated","ElementCreated","ElementSlotSet","GroupCreated","MetadataSet","Renamed","StageAdded","TagsSet"],
+"effects":["ContainerCreated","ElementCreated","ElementSlotSet","GroupCreated","HeadMoved","MetadataSet","Renamed","StageAdded","TagsSet"],
 "algorithms":[],"exposure":["cli","gui","mcp"],"human_only":false,"network":"none","cli_bare":false,
 "lifecycle":{"state":"active","since":"2026-12-15"},"web":"available"}"#;
     CommandDef::from_value(parse(json.as_bytes()).unwrap()).unwrap()
@@ -354,6 +359,18 @@ fn ac13_a_commit_that_is_not_applied_is_not_written() {
     let envelope = write("Renamed", obj(&[("id", s(GROUP)), ("name", s("y"))]));
     assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
     commit(&mut t, "project.rename_element@1", &[("id", s(GROUP)), ("name", s("z"))]);
+    // A move from a state that is not the head, and one to a state that does not exist.
+    let hashes: Vec<String> = journal_headers(&dir).iter().map(|h| text_at(h, &["hash"]).unwrap()).collect();
+    let nowhere = fid_canon::digest_bytes(b"nowhere").to_string();
+    for (from, to) in [(&hashes[0], &hashes[0]), (&hashes[1], &nowhere)] {
+        let body = obj(&[("branch", s("main")), ("from", s(from)), ("to", s(to))]);
+        let envelope = send(&mut t, "demo.write@1", obj(&[("kind", s("HeadMoved")), ("body", body)]));
+        assert_eq!(envelope.outcome, Outcome::Failed, "{envelope:?}");
+        assert_eq!(journal_headers(&dir).len(), 2);
+    }
+    let body = obj(&[("branch", s("main")), ("from", s(&hashes[1])), ("to", s(&hashes[0]))]);
+    let moved = send(&mut t, "demo.write@1", obj(&[("kind", s("HeadMoved")), ("body", body)]));
+    assert_eq!(moved.outcome, Outcome::Committed, "{moved:?}");
     drop(t);
     commit(&mut open(&base, OpenMode::Write), "project.rename_element@1", &[("id", s(GROUP)), ("name", s("w"))]);
 }

@@ -132,6 +132,16 @@ fn ac11_only_a_person_protects_a_branch() {
     assert!(listed(&mut script(&base, OpenMode::Read))[0].3);
 }
 
+/// Changes the sequence number in the header of the first entry.
+fn damage(dir: &std::path::Path) {
+    let file = dir.join("project.db");
+    let mut bytes = std::fs::read(&file).unwrap();
+    let (old, new) = (br#""seq":"1""#, br#""seq":"7""#);
+    let at = bytes.windows(old.len()).position(|w| w == old).expect("the header of the first entry");
+    bytes[at..at + new.len()].copy_from_slice(new);
+    std::fs::write(&file, bytes).unwrap();
+}
+
 /// A journal whose older entries do not verify is not opened for writing. It opens for reading, so
 /// that the damage can be looked for, but has no branch table to show.
 #[test]
@@ -142,12 +152,7 @@ fn ac11_a_damaged_journal_is_for_reading_only() {
     part(&mut t, "A");
     part(&mut t, "B");
     drop(t);
-    let file = dir.join("project.db");
-    let mut bytes = std::fs::read(&file).unwrap();
-    let (old, new) = (br#""seq":"1""#, br#""seq":"7""#);
-    let at = bytes.windows(old.len()).position(|w| w == old).expect("the header of the first entry");
-    bytes[at..at + new.len()].copy_from_slice(new);
-    std::fs::write(&file, bytes).unwrap();
+    damage(&dir);
     let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
     assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).is_err());
     assert_eq!(lock_record(&dir).trim(), "");
@@ -155,4 +160,25 @@ fn ac11_a_damaged_journal_is_for_reading_only() {
     let mut reader = script(&base, OpenMode::Read);
     assert_eq!(ask(&mut reader, "project.list_elements@1", &[]).outcome, Outcome::Computed);
     assert_eq!(refused(ask(&mut reader, "journal.list_branches@1", &[])), ErrorCode::InternalError);
+}
+
+/// The same with an undo in the journal: the state at the moved head is shown, and the check names
+/// the damage.
+#[test]
+fn ac11_a_damaged_journal_with_an_undo_is_for_reading_only() {
+    let base = temp_dir("damaged-undo");
+    let dir = new_project(&base);
+    let mut t = script(&base, OpenMode::Write);
+    part(&mut t, "A");
+    part(&mut t, "B");
+    assert_eq!(ask(&mut t, "journal.undo@1", &[]).outcome, Outcome::Committed);
+    drop(t);
+    damage(&dir);
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).is_err());
+    let mut reader = script(&base, OpenMode::Read);
+    let parts = ask(&mut reader, "project.list_elements@1", &[]);
+    assert_eq!(parts.outcome, Outcome::Computed, "{parts:?}");
+    let report = ask(&mut reader, "journal.verify_chain@1", &[]).result.unwrap();
+    assert!(format!("{report:?}").contains("\"ok\": Bool(false)"), "{report:?}");
 }

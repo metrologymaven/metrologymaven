@@ -1,4 +1,4 @@
-//! Acceptance criteria of spec node CORE.BUS.PIPE.STAGE (AC-1 to AC-3, AC-6 to AC-10 and AC-12),
+//! Acceptance criteria of spec node CORE.BUS.PIPE.STAGE (AC-1 to AC-3, AC-6 to AC-10, AC-12 and AC-13),
 //! plus the commit-stage compare-and-swap, commit hooks, poisoning, the bus's agent-branch
 //! check and the reason parameter, against `fixtures/core/bus/pipe/stage/probes/registry.json`
 //! and `cases.json`, written by the independent reference
@@ -935,6 +935,45 @@ fn ac12_the_entry_records_what_the_source_names() {
     assert_err(h.run("gui", &write("a", 1)), "precondition", "false");
     assert_eq!(h.tail(), before);
     assert!(!h.bus.is_poisoned());
+}
+
+/// AC-13: a hook that watches `HeadMoved` gets the event of a `head_move` entry when the hooks are
+/// rebuilt, and no other entry. What the stage makes of such an event is tested in its module,
+/// and the commands that return one in `fid-compose`.
+#[test]
+fn ac13_a_moved_head_reaches_the_rebuilt_hooks() {
+    let mut h = harness("ac13");
+    h.run("gui", &write("a", 1)).unwrap();
+    let to = h.head();
+    h.run("gui", &write("a", 2)).unwrap();
+    let from = h.head();
+    let draft = EntryDraft {
+        stream: STREAM.into(),
+        branch: MAIN.into(),
+        logical_parent: Some(to),
+        time: h.env.now(),
+        principal: PrincipalDraft {
+            kind: fid_journal::PrincipalKind::Human,
+            identity: CValue::Str("alice".into()),
+            on_behalf_of: None,
+        },
+        ai_assistance: AiAssistance::None,
+        manifests: manifests(),
+        reason: None,
+        human_assertion: None,
+        agent_coedited: false,
+        body: DraftBody::HeadMove(fid_journal::HeadMove { from, to }),
+    };
+    let hash = h.journal.append(AppendRequest::new(draft)).unwrap();
+    let hook = Counting::new(Watch::Effects(BTreeSet::from(["HeadMoved".to_string()])));
+    h.bus.register_hook(hook.clone());
+    assert_eq!(h.bus.rebuild_hooks().unwrap(), 3);
+    let folds = hook.folds.lock().unwrap();
+    assert_eq!(folds.len(), 1);
+    assert_eq!((folds[0].header.hash, &folds[0].origin), (hash, &None));
+    let [event] = folds[0].events.as_slice() else { panic!("{:?}", folds[0].events) };
+    let body = json(&format!(r#"{{"branch":"main","from":"{from}","to":"{to}"}}"#));
+    assert_eq!((event.type_id().as_str(), event.body()), ("HeadMoved", &body));
 }
 
 // ------------------------------------------------------------------ AC-8
