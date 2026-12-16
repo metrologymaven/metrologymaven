@@ -54,6 +54,19 @@ LIMITS = {"centre": "1e-8", "dir": "1e-8", "half_angle": "1e-8", "normal": "1e-8
           "rms": "1e-9"}
 
 
+def shifts(rules):
+    """The values in a record that say how far the reference is from the shape the case was made around.
+    They are about the case and no results of a fit."""
+    names = []
+    for name, (_, kind) in rules.items():
+        if 'kind = "scalar"' in kind or "cone_radius" in kind:
+            names.append(f"{name}_shift")
+        else:
+            names += [f"{name}_{axis}_shift" for axis in "xyz"]
+            names += [f"{name}_shift_angle"] if 'kind = "direction"' in kind else []
+    return names
+
+
 def files():
     mappings = ["# The families of fid-rdl-gen to the fits of the kernel (KRN.MAN.VAL.RUN). Written by make_tables.py.",
                 "# CC-BY-4.0.", 'version = "val-map-rdl@1"']
@@ -64,6 +77,7 @@ def files():
             mappings += ["\n[[mapping]]", f'set = "{family}"', f'primitive = "{primitive}"', 'case_type = "ls"',
                          f'algorithm = "{algorithm}"', f"params = '{asm.params({}).decode('ascii')}'"]
             mappings += [] if seed is None else [f"seed = {seed}"]
+            mappings.append("not_compared = [" + ", ".join(f'"{n}"' for n in shifts(rules)) + "]")
             mappings += ["\n[mapping.output]"] + [f'{k} = "{path}"' for k, (path, _) in rules.items() if path]
             for param, (_, kind) in rules.items():
                 mappings += ["\n[[mapping.compare_rules]]", f'param = "{param}"', kind]

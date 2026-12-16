@@ -8,6 +8,7 @@ primitive = "line3"
 case_type = "ls"
 algorithm = "fit.line3.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "rms_shift"]
 
 [mapping.output]
 point = "feature.p"
@@ -34,6 +35,7 @@ primitive = "plane"
 case_type = "ls"
 algorithm = "fit.plane.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "normal_x_shift", "normal_y_shift", "normal_z_shift", "normal_shift_angle", "rms_shift"]
 
 [mapping.output]
 point = "feature.p"
@@ -60,6 +62,7 @@ primitive = "circle3"
 case_type = "ls"
 algorithm = "fit.circle3.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "normal_x_shift", "normal_y_shift", "normal_z_shift", "normal_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -90,6 +93,7 @@ primitive = "circle3"
 case_type = "ls"
 algorithm = "fit.circle3.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "normal_x_shift", "normal_y_shift", "normal_z_shift", "normal_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -120,6 +124,7 @@ primitive = "circle3"
 case_type = "ls"
 algorithm = "fit.circle3.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "normal_x_shift", "normal_y_shift", "normal_z_shift", "normal_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -150,6 +155,7 @@ primitive = "circle3"
 case_type = "ls"
 algorithm = "fit.circle3.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "normal_x_shift", "normal_y_shift", "normal_z_shift", "normal_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -180,6 +186,7 @@ primitive = "sphere"
 case_type = "ls"
 algorithm = "fit.sphere.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -204,6 +211,7 @@ primitive = "sphere"
 case_type = "ls"
 algorithm = "fit.sphere.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -228,6 +236,7 @@ primitive = "sphere"
 case_type = "ls"
 algorithm = "fit.sphere.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -252,6 +261,7 @@ primitive = "sphere"
 case_type = "ls"
 algorithm = "fit.sphere.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
+not_compared = ["centre_x_shift", "centre_y_shift", "centre_z_shift", "radius_shift", "rms_shift"]
 
 [mapping.output]
 centre = "feature.c"
@@ -277,6 +287,7 @@ case_type = "ls"
 algorithm = "fit.cylinder.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
 seed = 1
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 point = "feature.p"
@@ -309,6 +320,7 @@ case_type = "ls"
 algorithm = "fit.cylinder.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
 seed = 1
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 point = "feature.p"
@@ -341,6 +353,7 @@ case_type = "ls"
 algorithm = "fit.cylinder.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
 seed = 1
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 point = "feature.p"
@@ -373,6 +386,7 @@ case_type = "ls"
 algorithm = "fit.cylinder.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
 seed = 1
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 point = "feature.p"
@@ -405,6 +419,7 @@ case_type = "ls"
 algorithm = "fit.cylinder.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
 seed = 1
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "radius_shift", "rms_shift"]
 
 [mapping.output]
 point = "feature.p"
@@ -437,6 +452,7 @@ case_type = "ls"
 algorithm = "fit.cone.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
 seed = 1
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "half_angle_shift", "radius_shift", "rms_shift"]
 
 [mapping.output]
 point = "feature.apex"
@@ -476,6 +492,7 @@ case_type = "ls"
 algorithm = "fit.cone.ls@1.0.0"
 params = '{"constraints":{},"nlls":{"cond_limit":"426d1a94a2000000","lm_tau":"3f50624dd2f1a9fc","max_iter":"200","method":"levenberg_marquardt","rank_tol":"3d719799812dea11","tol_cost":"3d06849b86a12b9b","tol_grad":"3ddb7cdfd9d7bdbb","tol_step":"3d719799812dea11"},"schema":"fit-params@1","thresholds":{"cond_max":"4197d78400000000","eig_ratio_max":"3feccccccccccccd","min_coverage":"3fd657184ae74487","planarity_ratio_min":"4024000000000000","rank_tol":"3e112e0be826d695"},"weights":"uniform"}'
 seed = 1
+not_compared = ["point_x_shift", "point_y_shift", "point_z_shift", "dir_x_shift", "dir_y_shift", "dir_z_shift", "dir_shift_angle", "half_angle_shift", "radius_shift", "rms_shift"]
 
 [mapping.output]
 point = "feature.apex"

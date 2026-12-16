@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_rdl::{record_path, RdlDataset, RdlRelease, RdlStore};
 use fid_val::call::{digest, hex, points_of, unhex};
 use fid_val::{
     load_criteria_dir, load_mapping_table, load_release, run_validation, ArtifactAnswer, ArtifactRunner, CaseOutcome,
@@ -49,7 +50,7 @@ fn vector(case: &ReleaseCase, name: &str) -> [f64; 3] {
 #[test]
 fn ac6_the_cases_are_those_of_the_records() {
     let release = load_release(&release_dir().join("release.json")).unwrap();
-    assert_eq!(release.release_id, "rdl-release-0.0.0-fixture.1");
+    assert_eq!(release.release_id, "rdl-release-0.0.0-candidate.1");
     let sets: Vec<&str> = release.cases.iter().map(|c| c.set.as_str()).collect::<BTreeSet<_>>().into_iter().collect();
     let families = ["ls.circle", "ls.cone", "ls.cylinder", "ls.cylinder.partial", "ls.line", "ls.plane", "ls.sphere"];
     assert_eq!(sets, families);
@@ -210,6 +211,27 @@ fn refused(test: &str, change: impl FnOnce(&Path)) -> String {
     }
 }
 
+/// Makes the release in `dir` one of a single record, that of the line, with one text replaced.
+fn one_changed_record(dir: &Path, from: &str, to: &str) {
+    let records = std::fs::read_dir(dir.join("records")).unwrap();
+    let texts = records.map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap());
+    let text = texts.into_iter().find(|t| t.contains("rdl:G/fit.line3.ls")).unwrap();
+    assert!(text.contains(from), "{from}");
+    let mut text = text.replace(from, to);
+    if from.contains("tier") {
+        text = text.replace("rdl:G/", "rdl:O/");
+    }
+    let record = RdlDataset::from_json(text.as_bytes()).unwrap();
+    let id = record.id().to_string();
+    let mut store = RdlStore::new();
+    store.insert(record).unwrap();
+    let release = RdlRelease::freeze("rdl-release-0.0.0-candidate.1", [id.as_str()], &store).unwrap();
+    for (_, digest) in release.members() {
+        std::fs::write(dir.join(record_path(digest)), &text).unwrap();
+    }
+    std::fs::write(dir.join("release.json"), release.canonical_bytes().unwrap()).unwrap();
+}
+
 fn first(dir: &Path, sub: &str) -> PathBuf {
     let mut paths: Vec<_> = std::fs::read_dir(dir.join(sub)).unwrap().map(|e| e.unwrap().path()).collect();
     paths.sort();
@@ -234,6 +256,18 @@ fn ac7_an_incomplete_or_changed_release_is_refused() {
     assert!(why.starts_with("rdl:G/fit.") && why.contains("input_mismatch"), "{why}");
     let why = refused("other-release", |d| append(&d.join("release.json")));
     assert!(why.contains("not the canonical form"), "{why}");
+
+    // Records that are right, in a release that is right, but that are no cases of a fit: in another
+    // unit, for another kind of algorithm, or not generated.
+    for (from, to, want) in [
+        (r#""unit":"m""#, r#""unit":"mm""#, "the input is points in mm, not points in m"),
+        (r#""role":"points""#, r#""role":"weights""#, "the input is weights in m, not points in m"),
+        ("fit.line3.ls", "filter.line3.ls", "filter.line3.ls is no fit"),
+        (r#""tier":"G""#, r#""tier":"O""#, "there is no reference set yet"),
+    ] {
+        let why = refused(&format!("other-{}", want.len()), |d| one_changed_record(d, from, to));
+        assert!(why.starts_with("rdl:") && why.contains(want), "{why}");
+    }
 
     // A release with other data than points of the generator: there is no reference set for it.
     match load_release(&repo("fixtures/rdl/freeze/release/release.json")) {
