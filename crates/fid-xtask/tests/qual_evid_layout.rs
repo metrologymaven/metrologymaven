@@ -54,4 +54,14 @@ fn the_statement_takes_the_versions_of_the_tag_check() {
         }
     }
     assert_eq!(accepted, 4 * 2 + 2 + 2);
+    // Known differences, written on the page of the statement: the tag check takes larger numbers,
+    // and only it knows the calendar.
+    for (version, channel, tag, statement) in [
+        ("1000000000.0.0", Channel::Stable, true, false),
+        ("1.4.0-beta.1000000000", Channel::Beta, true, false),
+        ("1.4.0-nightly.20260231", Channel::Nightly, false, true),
+    ] {
+        assert_eq!(check_tag(&format!("v{version}"), channel).is_ok(), tag, "{version}");
+        assert_eq!(is_release(version, layout::Channel::parse(channel.name()).unwrap()), statement, "{version}");
+    }
 }

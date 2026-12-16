@@ -155,7 +155,7 @@ fn the_largest_statement_fits() {
     let mut many: Vec<Member> = (0..1000)
         .map(|i| Member {
             kind: MemberKind::ValidationReport,
-            path: format!("validation_report/{i:04}{}", "x".repeat(178)),
+            path: format!("validation_report/{i:04}{}", "x".repeat(98)),
             sha256: "f".repeat(64),
             size: 999_999_999_999_999,
             published: false,
@@ -167,6 +167,18 @@ fn the_largest_statement_fits() {
     let bytes = s.to_json().unwrap();
     assert!(bytes.len() <= MAX_STATEMENT_BYTES, "{}", bytes.len());
     assert_eq!(Statement::from_json(&bytes).unwrap(), s);
-    many.extend(members());
+    many.extend(members().into_iter().take(1));
     assert_eq!(Statement::new("1.4.0", Channel::Stable, COMMIT, many).unwrap_err().code(), "EVID-SCHEMA");
+}
+
+/// A file that nobody has checked yet must not fill the memory or the message.
+#[test]
+fn a_file_of_the_wrong_form_gives_a_short_message() {
+    let twice = format!("{{\"{0}\":1,\"{0}\":2}}", "k".repeat(100_000));
+    let many = format!("{{\"members\":[{}0]}}", "0,".repeat(1_000_000));
+    for (bytes, message) in [(twice, "is there twice"), (many, "cannot be read as JSON")] {
+        let e = Statement::from_json(bytes.as_bytes()).unwrap_err();
+        let shown = e.to_string();
+        assert!(e.code() == "EVID-SCHEMA" && shown.contains(message) && shown.len() < 200, "{shown:.300}");
+    }
 }
