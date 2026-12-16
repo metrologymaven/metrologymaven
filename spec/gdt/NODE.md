@@ -15,7 +15,7 @@ depends_on: [KRN, ALN, UNC, IO]
 cli: [fid check *, fid gdt *]
 mcp: [check_*, gdt_*]
 journal: [check.*, gdt.*]
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # GDT: Dimensional and GD&T evaluation
@@ -66,7 +66,7 @@ Each characteristic is evaluated under an explicitly chosen ASME Y14.5-2018 or I
 - **REQ-GDT-007** Every evaluation shall emit a ResultRecord (CONSTITUTION §5), and the GDT domain shall never itself decide conformance without UNC's decision rule.
 - **REQ-GDT-008** A published support matrix shall list every callout and modifier combination per dialect as supported, partial or unsupported, generated from the DMT.
 - **REQ-GDT-009** Every evaluation result shall carry the ID, version and content digest of each interpretation rule (DMT row and defaults profile) it used, and if any of them lacks expert sign-off for its current content, then the result shall be labelled `interpretation: provisional` (D-045).
-- **REQ-GDT-010** While any rule of the D-045 first-review subset is not signed off, no DMT row outside that subset shall be added or changed and no GDT leaf that serves only callouts outside it shall be claimed or marked built (D-045 pacing).
+- **REQ-GDT-010** Where the pacing of D-045 is in force (D-052 lifted it on 2026-11-22), while any rule of its first-review subset is not signed off, no DMT row outside that subset shall be added or changed and no GDT leaf that serves only callouts outside it shall be claimed or marked built.
 
 ## Interfaces
 
@@ -79,7 +79,7 @@ CHAR (characteristic model, dialect and defaults), RES (interpretation resolver 
 
 ## Open questions
 
-- **D-045 (accepted 2026-11-19):** results name every interpretation rule they used and carry `interpretation: provisional` until those rules are signed off; GDT work beyond the first-review subset waits for that subset's sign-off. Added REQ-GDT-009 (owned by `GDT.CHAR.INTERP` and `GDT.RES.STATUS`) and REQ-GDT-010 (owned by `GDT.RES.PACE`).
+- **D-045 (accepted 2026-11-19):** results name every interpretation rule they used and carry `interpretation: provisional` until those rules are signed off; GDT work beyond the first-review subset waited for that subset's sign-off until D-052 lifted this part. Added REQ-GDT-009 (owned by `GDT.CHAR.INTERP` and `GDT.RES.STATUS`) and REQ-GDT-010 (owned by `GDT.RES.PACE`).
 - Standards interpretation needs a credentialed expert. The baseline budgets 150–300 h for the first subset. Who authors DMT rows in an open project? Candidate decision for the steering group.
 
 ## Split rationale

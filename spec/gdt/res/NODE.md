@@ -15,7 +15,7 @@ depends_on: [GDT.CHAR, KRN]
 cli: [fid gdt resolve-*, fid gdt *-dmt-row, fid gdt *-support-matrix, fid gdt export-rule-status]
 mcp: [gdt_resolve_*, gdt_*_dmt_row, gdt_*_support_matrix, gdt_export_rule_status]
 journal: [gdt.resolve_*, gdt.*_dmt_row, gdt.export_rule_status]
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # GDT.RES: Interpretation resolver, DMT and support matrix
@@ -56,7 +56,7 @@ The kernel-side **interpretation resolver**: given a characteristic, its context
 - **REQ-GDT.RES-009** The P1a DMT shall contain rows for every ASME Y14.5-2018 callout needed by `GDT.DIM`, `GDT.FORM` and `GDT.LOC` P1a scope, and shall report all ISO rows as `unsupported` until P1b.
 - **REQ-GDT.RES-010** The project shall publish an interpretation status register giving, for every DMT row key and every defaults profile, the latest revision, its content digest and its status `draft`, `provisional` or `signed_off`, where `signed_off` holds only while a two-reviewer sign-off (D-009) names that same content digest (D-045).
 - **REQ-GDT.RES-011** When asked for the status of a rule at a content digest, the system shall answer from the register, and if the register holds no entry for that rule and digest, then it shall answer `provisional` with reason `not_in_register`, never `signed_off`.
-- **REQ-GDT.RES-012** While any rule of the D-045 first-review subset is not `signed_off`, CI shall fail any change that adds or changes a DMT row outside that subset, or that claims or marks built a GDT leaf classified as serving only callouts outside it.
+- **REQ-GDT.RES-012** Where the pacing of D-045 is in force (D-052 lifted it on 2026-11-22), while any rule of its first-review subset is not `signed_off`, CI shall fail any change that adds or changes a DMT row outside that subset, or that claims or marks built a GDT leaf classified as serving only callouts outside it.
 
 ## Interfaces
 
@@ -69,7 +69,7 @@ SCHEMA (DMT row and operator-chain types), RESOLVE (the pure resolver), ROWS-ASM
 
 ## Open questions
 
-- **D-045 (accepted 2026-11-19):** adds REQ-GDT.RES-010 to -012 and two leaves: `GDT.RES.STATUS` (status register, sign-off bound to the content digest) and `GDT.RES.PACE` (pacing gate). Profile comparison went to `GDT.CHAR.PDIFF`, next to the profiles it compares. The released-table rule (REQ-GDT.RES.ROWASME-002) is unchanged: a released DMT table still holds only signed-off rows; `provisional` applies to development tables, local tables and profiles not yet signed off.
+- **D-045 (accepted 2026-11-19):** adds REQ-GDT.RES-010 to -012 and two leaves: `GDT.RES.STATUS` (status register, sign-off bound to the content digest) and `GDT.RES.PACE` (pacing gate, not to be built while D-052 holds). Profile comparison went to `GDT.CHAR.PDIFF`, next to the profiles it compares. The released-table rule (REQ-GDT.RES.ROWASME-002) is unchanged: a released DMT table still holds only signed-off rows; `provisional` applies to development tables, local tables and profiles not yet signed off.
 - Authorship and review of rows: settled by D-009 (paid expert authors, two-expert sign-off, partner); implemented as a workflow in `GDT.RES.ROWFLOW`.
 - Access to standards texts for authors and reviewers: open as D-016, blocking `GDT.RES.ROWASME` and `GDT.RES.ROWISO`.
 - Naming: settled by D-009 as "Dialect Mapping Table (DMT)".
