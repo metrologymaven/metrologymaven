@@ -527,10 +527,11 @@ fn shapes_from_other_features() {
 
     // The refusal says what to allow, and with that the slot is made.
     let before = journal_headers(&p.dir).len();
-    let says = "1.000e-6 m apart in their radii";
+    let says =
+        "1.000e-6 m apart in their radii; angular_threshold allows 1e-6 rad, distance_threshold allows 1e-9 m. To accept this, name distance_threshold 1.001e-6";
     refused(by(t, "slot", "two_circles", &[&one, &two], &[]), &ErrorCode::PreconditionFailed, says);
     assert_eq!(journal_headers(&p.dir).len(), before);
-    let slot = committed(by(t, "slot", "two_circles", &[&one, &two], &[("distance_threshold", num(2e-6))]));
+    let slot = committed(by(t, "slot", "two_circles", &[&one, &two], &[("distance_threshold", num(1.001e-6))]));
     is(&slot, &["feature", "c"], &[0.025, 0.02, 0.0]);
     is(&slot, &["feature", "length"], &[0.03]);
     is(&slot, &["feature", "width"], &[0.007999]);

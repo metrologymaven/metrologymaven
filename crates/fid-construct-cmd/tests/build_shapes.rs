@@ -10,7 +10,7 @@ use fid_bus::error::BusError;
 use fid_canon::CValue;
 use fid_construct_cmd::build::{check, command_defs, run_build};
 use fid_fit::contract::{FittedFeature, Primitive};
-use fid_fit_cmd::shape::feature_of;
+use fid_fit_cmd::shape::{feature_of, feature_value};
 use fid_project::ReplaySource;
 
 type Made = Result<CValue, BusError>;
@@ -49,6 +49,18 @@ fn refused(made: Made, reason: &str, says: &str) {
     let e = made.unwrap_err();
     let detail = e.detail().as_untrusted_str().to_string();
     assert!(e.reason() == reason && detail.contains(says), "{e}: {detail}, not {says}");
+}
+
+/// The thresholds that a refusal tells the caller to name, as they stand there.
+fn advised(made: &Made) -> Vec<(&'static str, CValue)> {
+    let e = made.as_ref().unwrap_err();
+    let text = e.detail().as_untrusted_str().split_once("To accept this, name ").unwrap().1.to_string();
+    let one = |t: &str| {
+        let (key, x) = t.split_once(' ').unwrap();
+        let key = ["angular_threshold", "distance_threshold"].into_iter().find(|k| *k == key).unwrap();
+        (key, n(x.parse().unwrap()))
+    };
+    text.split(" and ").map(one).collect()
 }
 
 fn limits(angle: f64, distance: f64) -> Vec<(&'static str, CValue)> {
@@ -123,6 +135,73 @@ fn all_differences_are_named_at_once() {
     assert!((number(&made, &["value", "diagnostics", "angle"]) - 0.012).abs() < 1e-12);
 }
 
+/// REQ-011: what the refusal names is enough, whatever the last digits of the differences are.
+#[test]
+fn the_thresholds_of_a_refusal_are_enough() {
+    let mut next = 1_u64;
+    let mut random = || {
+        next = next.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (next >> 40) as f64 / 16_777_216.0
+    };
+    for _ in 0..200 {
+        let pair = bore(1e-6 + 9e-6 * random(), 1e-6 + 9e-6 * random());
+        let made = build(Primitive::Cylinder, "two_circles", &pair, &[]);
+        build(Primitive::Cylinder, "two_circles", &pair, &advised(&made)).unwrap();
+        let slot = [circle([0.0; 3], Z, 0.004), circle([0.03, 0.0, 1e-5 * random()], Z, 0.004 - 1e-5 * random())];
+        let made = build(Primitive::Slot, "two_circles", &slot, &[]);
+        build(Primitive::Slot, "two_circles", &slot, &advised(&made)).unwrap();
+    }
+    // What the caller named before stays, and is not named again.
+    let pair = bore(5e-6, 7e-6);
+    let made = build(Primitive::Cylinder, "two_circles", &pair, &limits(3e-3, 1e-9));
+    assert_eq!(advised(&made), [("distance_threshold", n(7.001e-6))]);
+    build(Primitive::Cylinder, "two_circles", &pair, &limits(3e-3, 7.001e-6)).unwrap();
+    let made = build(Primitive::Cylinder, "two_circles", &pair, &limits(1e-6, 1e-5));
+    assert!(matches!(advised(&made)[..], [("angular_threshold", _)]));
+    // The difference of these radii is a little more than 1 um.
+    let slot = [circle([0.0; 3], Z, 0.004), circle([0.03, 0.0, 0.0], Z, 0.003999)];
+    let made = build(Primitive::Slot, "two_circles", &slot, &[]);
+    assert_eq!(advised(&made), [("distance_threshold", n(1.001e-6))]);
+    refused(made, "false", "1.000e-6 m apart in their radii; angular_threshold allows");
+    // The offset and the difference of the radii have the same four digits, and one is the largest that is
+    // accepted, the other the least.
+    let pair = bore(5.0001e-6, 5.0003e-6);
+    let made = build(Primitive::Cone, "two_circles", &pair, &[]);
+    refused(made, "false", "No threshold helps: the cone would have a half-angle");
+    let near = [circle([0.0; 3], Z, 0.005), circle([5.0001e-6, 0.0, 1e-3], Z, 0.005 + 5.0003e-6)];
+    let made = build(Primitive::Cone, "two_circles", &near, &[]);
+    let names = advised(&made);
+    assert!(matches!(names[1], ("distance_threshold", CValue::Num(x)) if (5.0001e-6..5.0003e-6).contains(&x)));
+    build(Primitive::Cone, "two_circles", &near, &names).unwrap();
+}
+
+/// A distance that has to be at least the threshold can be smaller than what would have to be allowed.
+#[test]
+fn a_refusal_says_when_no_threshold_helps() {
+    let near = [circle([0.0; 3], Z, 0.005), circle([5e-6, 0.0, 1e-3], Z, 0.005 + 2e-6)];
+    let says = "distance_threshold allows 1e-9 m. No threshold helps: the centres of the circles, or their radii, are 2.000e-6 m apart, and they have to be at least distance_threshold apart, 5";
+    refused(build(Primitive::Cone, "two_circles", &near, &[]), "false", says);
+    let slot = |apart: f64, up: f64| [circle([0.0; 3], Z, 0.005), circle([apart, 0.0, up], Z, 0.005)];
+    let says = "No threshold helps: the centres of the circles are 2.000e-4 m apart, and they have to be at least distance_threshold apart, 3e-4 m";
+    refused(build(Primitive::Slot, "two_circles", &slot(2e-4, 3e-4), &[]), "false", says);
+    let says =
+        "No threshold helps: the centres of the circles are 9.000e-5 m apart along their plane, and below 1e-4 m noise";
+    refused(build(Primitive::Slot, "two_circles", &slot(9e-5, 1e-6), &[]), "false", says);
+
+    // The same without a difference.
+    let says = "the centres of the circles are 2.000e-4 m apart, and they have to be at least distance_threshold apart, 3e-4 m";
+    refused(build(Primitive::Slot, "two_circles", &slot(2e-4, 0.0), &limits(1e-6, 3e-4)), "false", says);
+    let same = "two of the features are in the same place";
+    refused(build(Primitive::Slot, "two_circles", &slot(0.0, 0.0), &[]), "false", same);
+    refused(build(Primitive::Cylinder, "two_circles", &slot(0.0, 0.0), &[]), "false", same);
+    let equal = build(Primitive::Cone, "two_circles", &slot(0.0, 0.1), &limits(1e-6, 0.0));
+    refused(equal, "false", "the radii of the circles are equal, which makes a cylinder");
+    let x = |y: f64| line([0.0, y, 0.0], [1.0, 0.0, 0.0]);
+    let y = |x: f64| line([x, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let sides = build(Primitive::Rectangle, "two_line_pairs", &[x(0.0), x(1e-3), y(0.0), y(0.1)], &limits(1e-6, 2e-3));
+    refused(sides, "false", "two opposite sides are 1.000e-3 m apart, and they have to be at least");
+}
+
 /// Beyond 0.1 rad no threshold helps, and the refusal says so.
 #[test]
 fn an_angle_has_a_most() {
@@ -159,7 +238,7 @@ fn a_cone_opens_where_the_caller_says() {
     }
     refused(cone(CValue::Null, 0.5), "schema", "axis_apex_angle needs toward: a direction from the apex");
     refused(cone(CValue::Arr(vec![n(1.0)]), 0.5), "schema", "toward must be three numbers");
-    for half in [0.0, -0.5, 1.5708] {
+    for half in [0.0, -0.5, 1.5709] {
         refused(cone(vector(Z), half), "schema", "half_angle");
     }
     let toward = [("toward", vector(Z))];
@@ -199,7 +278,7 @@ fn what_noise_decides_is_refused() {
     refused(cone(0.99e-4), "false", "a half-angle of 9.900e-4 rad");
     refused(cone(-0.99e-4), "false", "construct.build_cylinder@1 takes such circles");
     cone(1.01e-4).unwrap();
-    refused(cone(0.0), "false", "");
+    refused(cone(0.0), "false", "or their radii, are 0.000e0 m apart");
     // A caller who names the angle means it.
     let axis = [line([0.0; 3], Z), FittedFeature::Point { c: [0.0; 3] }];
     let sharp = [("half_angle", n(1e-4)), ("toward", vector(Z))];
@@ -260,6 +339,62 @@ fn a_forged_value_is_refused() {
     }
 }
 
+/// REQ-010: a feature that the command would not have made, with the right digests.
+#[test]
+fn a_forged_feature_is_refused() {
+    let restored = |makes: Primitive, made: &CValue, feature: FittedFeature, more: &[(&[&str], CValue)]| {
+        let element = fid_construct::contract::ConstructedElement::restored(&feature).unwrap();
+        let mut value = at(made, &["value"]);
+        value = with(&value, &["feature"], Some(feature_value(&feature).unwrap()));
+        value = with(&value, &["output_digest"], Some(s(element.digest().as_str())));
+        for (path, to) in more {
+            value = with(&value, path, Some(to.clone()));
+        }
+        let value = with(&value, &["params_digest"], Some(s(&digest(&at(&value, &["params"])))));
+        check(makes, &value).map(|_| String::new()).unwrap_or_else(|e| e.to_string())
+    };
+    let pair = [circle([0.0; 3], Z, 0.005), circle([0.03, 0.0, 0.0], Z, 0.005)];
+    let made = build(Primitive::Slot, "two_circles", &pair, &[]).unwrap();
+    let slot = |d: [f64; 3], length: f64| {
+        let f = FittedFeature::Slot { c: [0.0; 3], n: Z, d, length, width: 0.01 };
+        restored(Primitive::Slot, &made, f, &[])
+    };
+    assert_eq!(slot([1.0, 0.0, 0.0], 1.01e-4), "");
+    let cases = [(slot([1.0, 0.0, 0.0], 0.99e-4), "noise decides"), (slot(Z, 0.03), "does not lie in the plane")];
+    for (got, says) in cases {
+        assert!(got.contains(says), "{says}: {got}");
+    }
+
+    let given = [FittedFeature::Point { c: [0.0; 3] }, FLOOR, line([0.0; 3], [1.0, 0.0, 0.0])];
+    let sizes = [("length", n(0.03)), ("width", n(0.02))];
+    let made = build(Primitive::Rectangle, "centre_dir_sizes", &given, &sizes).unwrap();
+    let rectangle = |d: [f64; 3]| {
+        let f = FittedFeature::Rectangle { c: [0.0; 3], n: Z, d, length: 0.03, width: 0.02 };
+        restored(Primitive::Rectangle, &made, f, &[])
+    };
+    assert_eq!(rectangle([0.6, 0.8, 0.0]), "");
+    assert!(rectangle(Z).contains("does not lie in the plane"));
+
+    let cone = |half_angle: f64| FittedFeature::Cone { apex: [0.0; 3], d: Z, half_angle };
+    let pair = [circle([0.0; 3], Z, 0.005), circle([0.0, 0.0, 0.1], Z, 0.006)];
+    let made = build(Primitive::Cone, "two_circles", &pair, &[]).unwrap();
+    assert_eq!(restored(Primitive::Cone, &made, cone(1.01e-3), &[]), "");
+    assert!(restored(Primitive::Cone, &made, cone(0.99e-3), &[]).contains("noise decides where its apex is"));
+
+    let axis = [line([0.0; 3], Z), FittedFeature::Point { c: [0.0; 3] }];
+    let own = [("half_angle", n(1e-4)), ("toward", vector(Z))];
+    let made = build(Primitive::Cone, "axis_apex_angle", &axis, &own).unwrap();
+    let side = |t: [f64; 3]| restored(Primitive::Cone, &made, cone(1e-4), &[(&["params", "toward"], vector(t))]);
+    // What the command takes is taken here too: 0.1 rad from square, at any length.
+    let least = |size: f64| [size * 0.1_f64.cos(), 0.0, size * 0.1_f64.sin() * (1.0 + 1e-12)];
+    for t in [least(1.0), least(1e-6), least(1e5), Z] {
+        assert_eq!(side(t), "", "{t:?}");
+    }
+    for (t, says) in [([1.0, 0.0, 0.1], "almost square"), ([1.0, 0.0, 0.0], "away"), ([1.0, 0.0, -1.0], "away")] {
+        assert!(side(t).contains(says), "{t:?}: {}", side(t));
+    }
+}
+
 /// What the registry tells a caller about the thresholds and the sizes.
 #[test]
 fn the_definitions_say_what_to_name() {
@@ -280,7 +415,15 @@ fn the_definitions_say_what_to_name() {
     let unit = |i: usize, key: &str| at(&defs[i].params_schema, &["properties", key, "x-unit"]);
     assert_eq!((unit(6, "half_angle"), unit(5, "radius"), unit(8, "width")), (s("rad"), s("m"), s("m")));
     assert!(says(8, true, &["angular_threshold"]).starts_with("Only for `centre_dir_sizes`, `two_line_pairs`:"));
-    assert!(says(6, true, &["distance_threshold"]).contains("the radii have to differ by at least as much"));
+    assert!(
+        says(6, true, &["distance_threshold"]).contains("the least by which the centres and the radii have to differ")
+    );
+    assert!(says(5, true, &["distance_threshold"]).starts_with("Only for `two_circles`: the largest distance"));
+    for i in [5, 7] {
+        assert!(says(i, true, &["distance_threshold"]).contains("the least distance between the centres"));
+    }
+    assert!(says(8, true, &["distance_threshold"]).starts_with("The largest distance"));
+    assert!(says(8, true, &["distance_threshold"]).contains("the least distance between opposite sides"));
     assert!(says(6, true, &["toward"]).contains("from the apex into the cone"));
     assert!(says(7, false, &["feature", "properties", "length"]).contains("longer by `width`"));
     assert!(says(8, false, &["feature", "properties", "length"]).contains("The long side"));
