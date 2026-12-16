@@ -1,8 +1,7 @@
 //! Stand-in test algorithms, registered only with the `test-algorithms` feature.
 //!
-//! The real algorithm table comes from the `fid-kernel` assembly crate, which does not exist
-//! yet (out of scope for KRN.MAN.WASM). These three algorithms let CI run the fixtures through
-//! the module: `test.echo.identity@1.0.0` is the KRN.MAN.KCI echo (AC-2),
+//! The real algorithm table comes from the `fid-kernel` assembly crate (spec node
+//! KRN.MAN.ASM). These three algorithms let CI run the module into its limits: `test.echo.identity@1.0.0` is the KRN.MAN.KCI echo (AC-2),
 //! `test.stack.recurse@1.0.0` recurses to a depth given in its parameters (AC-3) and
 //! `test.memory.alloc@1.0.0` allocates a buffer of a given size (REQ-KRN.MAN.WASM-005).
 

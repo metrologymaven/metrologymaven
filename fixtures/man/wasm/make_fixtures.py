@@ -282,8 +282,8 @@ def result_json(alg, params, seed, inputs, output):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
 
 
-def err(code):
-    return '{"error":"%s"}' % code
+def err(code, reason=None):
+    return '{"error":"%s"}' % code if reason is None else '{"error":"%s","reason":"%s"}' % (code, reason)
 
 
 ECHO = "test.echo.identity@1.0.0"
@@ -306,14 +306,16 @@ for line in (HERE.parent / "kci-calls-v1.txt").read_text(encoding="utf-8").split
     cases.append((f"kci-{name_}", "any", call_json(ECHO, params, seed, inputs), 0, golden))
 assert len(cases) == 20
 
-# Kernel errors: exit 1, `{"error":"<KernelError code>"}`.
+# Kernel errors: exit 1, `{"error":"<KernelError code>"}`, with a `reason` for the last two kinds.
 cases.append(("echo-digest-mismatch", "any", call_json(ECHO, b"x", None, [b"abc"], [sha(b"abd")]), 1,
               err("digest_mismatch")))
-cases.append(("echo-asked-to-fail", "any", call_json(ECHO, b"fail", 7, []), 1, err("algorithm_failed")))
-cases.append(("echo-nonprintable", "any", call_json(ECHO, b"\x01", None, []), 1, err("invalid_params")))
+cases.append(("echo-asked-to-fail", "any", call_json(ECHO, b"fail", 7, []), 1, err("algorithm_failed", "asked_to_fail")))
+cases.append(("echo-nonprintable", "any", call_json(ECHO, b"\x01", None, []), 1,
+              err("invalid_params", "params_not_printable_ascii")))
 cases.append(("unknown-algorithm", "any", call_json("test.echo.identity@9.0.0", b"", None, []), 1,
               err("unknown_algorithm")))
-cases.append(("recurse-bad-params", "any", call_json(RECURSE, b"01", None, []), 1, err("invalid_params")))
+cases.append(("recurse-bad-params", "any", call_json(RECURSE, b"01", None, []), 1,
+              err("invalid_params", "params_not_decimal_u64")))
 # KRN.MAN.KCI REQ-008: the recursion card declares input_arity "0", so one input is refused.
 cases.append(("recurse-input-arity", "any", call_json(RECURSE, b"1", None, [b"x"]), 1, err("input_arity_mismatch")))
 # Malformed calls: exit 2.

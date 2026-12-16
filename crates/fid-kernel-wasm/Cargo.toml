@@ -17,9 +17,11 @@ path = "src/main.rs"
 # fixtures. Off for the reference artifact; CI builds a second module with it for AC-2/AC-3.
 test-algorithms = []
 
-# The shim sits outside the kernel graph and depends only on the kernel call interface.
+# The shim sits outside the kernel graph and depends only on the kernel call interface and the
+# kernel's algorithm table.
 [dependencies]
 fid-kci = { path = "../fid-kci" }
+fid-kernel = { path = "../fid-kernel" }
 
 # Native tests of the stand-in algorithms: `cargo test -p fid-kernel-wasm --features test-algorithms`
 # (a CI step runs it on every OS).

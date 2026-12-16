@@ -31,6 +31,19 @@ fn error(code: &str) -> Vec<u8> {
     out
 }
 
+/// A kernel error, with the code of the fault behind it where there is one. Codes are identifiers
+/// with dots, and nothing in them needs an escape.
+fn kernel_error(code: &str, reason: Option<&str>) -> Vec<u8> {
+    let mut out = error(code);
+    if let Some(reason) = reason {
+        out.pop();
+        out.extend_from_slice(b",\"reason\":\"");
+        out.extend_from_slice(reason.as_bytes());
+        out.extend_from_slice(b"\"}");
+    }
+    out
+}
+
 /// The algorithms of this build: the stand-in test algorithms (only with the
 /// `test-algorithms` feature).
 #[cfg(feature = "test-algorithms")]
@@ -38,10 +51,10 @@ fn algorithm_table() -> Option<AlgorithmTable> {
     crate::stand_in::table()
 }
 
-/// The algorithms of this build: none until the `fid-kernel` assembly crate exists.
+/// The algorithms of this build: those of the kernel assembly (spec node `KRN.MAN.ASM`).
 #[cfg(not(feature = "test-algorithms"))]
 fn algorithm_table() -> Option<AlgorithmTable> {
-    AlgorithmTable::new(Vec::new(), fid_kci::CardRegistry::default()).ok()
+    fid_kernel::table().ok()
 }
 
 /// Attaches the generated manifest core digest `embedded` (if any) to `table`. A constant that
@@ -70,7 +83,7 @@ pub fn respond(table: Option<&AlgorithmTable>, input: &[u8]) -> (u8, Vec<u8>) {
     };
     match evaluate(table, &call) {
         Ok(result) => (EXIT_OK, result.canonical_json()),
-        Err(e) => (EXIT_KERNEL_ERROR, error(e.code())),
+        Err(e) => (EXIT_KERNEL_ERROR, kernel_error(e.code(), e.reason())),
     }
 }
 

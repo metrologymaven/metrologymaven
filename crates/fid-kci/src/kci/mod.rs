@@ -171,6 +171,16 @@ impl KernelError {
             KernelError::ManifestCoreDigestUnset => "manifest_core_digest_unset",
         }
     }
+
+    /// The stable code of the fault behind [`KernelError::code`]: what is wrong with the
+    /// parameters, or why the algorithm failed.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self {
+            KernelError::InvalidParams { reason } => Some(reason),
+            KernelError::Algorithm(a) => Some(a.code),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for KernelError {

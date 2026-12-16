@@ -2044,10 +2044,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-kernel"
+version = "0.0.1"
+dependencies = [
+ "fid-fit",
+ "fid-kci",
+ "fid-solv",
+]
+
+[[package]]
 name = "fid-kernel-wasm"
 version = "0.0.1"
 dependencies = [
  "fid-kci",
+ "fid-kernel",
 ]
 
 [[package]]
