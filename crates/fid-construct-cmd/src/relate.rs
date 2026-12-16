@@ -42,14 +42,13 @@ use fid_fit_cmd::{num, nums, obj, text};
 use fid_geo_cmd::valued::{self, Place};
 use fid_geo_frame::units::{to_si, AngleUnit, LengthUnit, Unit};
 use fid_num::kdec::{cmp_dec, Decimal, KdecError};
-use fid_project::container::ID_PATTERN;
 use fid_project::{ElementTypeDef, ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid};
 use fid_project_cmd::tree::to_bus_error;
 use fid_project_cmd::{BusView, SharedSource};
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
 
-use crate::defs::{angle, angular_threshold, choices, name_schema};
+use crate::defs::{angle, angular_threshold, choices, feature_input, name_schema, LIFECYCLE_SINCE};
 use crate::{construct_error, input, internal, schema, toward_of, used, ANGULAR_THRESHOLD, IN_SPACE, SMALLEST_ANGLE};
 
 /// The command, and the type of its event.
@@ -60,7 +59,6 @@ pub const RELATION_VALUE_KIND: &str = "value.relation";
 /// The types of the elements, by what is measured.
 pub const RELATION_TYPES: [&str; 2] = ["relation.angle", "relation.length"];
 
-const LIFECYCLE_SINCE: &str = "2026-12-15";
 const PARAM_NOMINAL: &str = "nominal";
 const PARAM_LOWER: &str = "lower_deviation";
 const PARAM_UPPER: &str = "upper_deviation";
@@ -512,7 +510,6 @@ fn params_schema() -> CValue {
         "The two features, in the order of the variant, each with a current value in the active stage. {}. `centre` is a point, a circle, a sphere or an ellipse.",
         pairs()
     );
-    let feature = obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("feature"))]);
     let quantity = |d: &str| {
         obj([
             ("type", text("string")),
@@ -532,7 +529,7 @@ fn params_schema() -> CValue {
                 "inputs",
                 obj([
                     ("type", text("array")),
-                    ("items", feature),
+                    ("items", feature_input()),
                     ("minItems", CValue::Num(2.0)),
                     ("maxItems", CValue::Num(2.0)),
                     ("description", text(&inputs)),

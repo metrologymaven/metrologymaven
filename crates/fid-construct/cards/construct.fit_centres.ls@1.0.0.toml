@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.ELEM.FITC). Cite designators and clause numbers only; never paste standards text.
+id = "construct.fit_centres.ls@1.0.0"
+title = "Least-squares fit through the centres of features"
+method = "Takes the centre of each feature, or the apex of a cone or a paraboloid, and calls the least-squares fit of fid-fit for a circle or a line in space, a plane or a sphere on these points, with its default parameters and uniform weights."
+applicability = "Different features that have a centre or an apex, at least as many as the fitted feature needs points. With exactly as many, the feature goes through every centre and the residuals say nothing. For a circle in space the centres have to lie at one height, because the height counts in the fit and in the residuals. The command takes points, circles, spheres and ellipses; the other kinds only the kernel takes so far."
+references = [
+  "Metrology Maven spec node KRN.CONS.ELEM.FITC (fits through feature centres).",
+]
+determinism = "D0"
+input_arity = "2..=4096"
+failure_modes = [
+  "A feature without a centre.",
+  "Fewer features than the fitted feature needs points.",
+  "Every refusal of the fit itself, as centres on one line for a plane or a circle.",
+]
+validation = "A bolt circle of eight holes with noise against an independent solver in 50-digit arithmetic (fixtures/cons/fitc-boltcircle-v1), and equality with a direct call of the fit, checked on x86-64, ARM64 and wasm32."

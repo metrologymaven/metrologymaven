@@ -458,7 +458,7 @@ fn a_forged_value_is_refused() {
         (forged(&["algorithm"], Some(s("fit.plane.ls@1.0.0"))), "algorithm is not an ID"),
         (forged(&["feature", "p"], Some(CValue::Arr(vec![n(0.0)]))), "p does not have 3 numbers"),
         (forged(&["feature", "r"], Some(n(0.0))), "feature must have exactly"),
-        (forged(&["feature"], flat), "not one in space"),
+        (forged(&["feature"], flat), "not of a kind that this command makes"),
         (forged(&["feature"], Some(with(&ellipse, &["b"], Some(n(0.0))))), "b is not positive"),
         (forged(&["feature"], Some(with(&ellipse, &["a"], Some(n(-1.0))))), "a is not positive"),
         (as_is(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 2.0] }), "not_canonical"),
@@ -504,7 +504,7 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definitions_follow_the_table() {
     let defs = command_defs().unwrap();
-    assert_eq!(defs.len(), 7, "the six operations, and the relationships");
+    assert_eq!(defs.len(), 8, "the six operations, the relationships and the fit through centres");
     let words = |v: CValue| -> Vec<String> {
         let CValue::Arr(a) = v else { panic!() };
         a.iter().map(|v| if let CValue::Str(s) = v { s.clone() } else { panic!() }).collect()

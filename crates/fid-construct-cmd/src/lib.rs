@@ -35,6 +35,7 @@
 //!
 //! [`shape::check`] says what a value has to look like.
 
+pub mod centres;
 pub mod defs;
 pub mod relate;
 pub mod shape;
@@ -77,9 +78,9 @@ pub const DISTANCE_THRESHOLD: f64 = 1e-9;
 /// The features that an operation takes and gives here: those in space.
 pub const IN_SPACE: [Primitive; 6] =
     [Primitive::Point, Primitive::Line3, Primitive::Plane, Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
-/// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], and
-/// the relationships.
-pub const EVENTS: [&str; 7] = [
+/// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
+/// relationships, and the fit through centres.
+pub const EVENTS: [&str; 8] = [
     Op::Bisect.command(),
     Op::Intersect.command(),
     Op::Midpoint.command(),
@@ -87,6 +88,7 @@ pub const EVENTS: [&str; 7] = [
     Op::Project.command(),
     Op::Symmetry.command(),
     relate::RELATE,
+    centres::FIT_CENTRES,
 ];
 
 /// The angular threshold of a call of `op` that names none.
@@ -109,6 +111,9 @@ pub type Brought<'b> = (Digest, &'b CValue, &'static str);
 pub fn value_of_event<'b>(event_type: &str, body: &'b CValue) -> Option<Result<Brought<'b>, TreeError>> {
     if event_type == relate::RELATE {
         return Some(relate::value_of(body).map(|(digest, value)| (digest, value, relate::RELATION_VALUE_KIND)));
+    }
+    if event_type == centres::FIT_CENTRES {
+        return Some(centres::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)));
     }
     let op = op_of_event(event_type)?;
     Some(value_of(op, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)))
@@ -279,11 +284,11 @@ fn input(view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Input, Bu
 
 /// The inputs as the kernel took them, as they stand in a value.
 fn used(decl: &DependencyDecl, inputs: &[Input]) -> Result<CValue, BusError> {
+    let by_id: BTreeMap<String, &Input> = inputs.iter().map(|i| (i.element.to_string(), i)).collect();
     let mut used = Vec::new();
     for r in decl.inputs() {
         let id = r.id().to_text();
-        let of = inputs.iter().find(|i| i.element.to_string() == id);
-        let of = of.ok_or_else(|| internal("the operation names an input that it did not get"))?;
+        let of = by_id.get(&id).ok_or_else(|| internal("the operation names an input that it did not get"))?;
         used.push(obj([
             ("digest", text(of.digest.as_str())),
             ("element", text(&id)),
@@ -408,7 +413,8 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
     registry.register_event(Op::Offset.command(), |b| translate(Op::Offset, b))?;
     registry.register_event(Op::Project.command(), |b| translate(Op::Project, b))?;
     registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))?;
-    relate::register_types(registry)
+    relate::register_types(registry)?;
+    centres::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -466,7 +472,8 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
     for (op, def) in Op::ALL.into_iter().zip(defs) {
         set.register(def, Box::new(ConstructHandler { op, namespace, source: Arc::clone(source) }))?;
     }
-    relate::register(set, namespace, source)
+    relate::register(set, namespace, source)?;
+    centres::register(set, namespace, source)
 }
 
 #[cfg(test)]
@@ -507,7 +514,8 @@ mod tests {
                 assert_eq!((of_op.kind, of_op.choices), (p.kind, p.choices), "{}", r.algorithm);
             }
         }
-        assert_eq!(EVENTS.split_last(), Some((&relate::RELATE, Op::ALL.map(Op::command).as_slice())));
+        assert_eq!(EVENTS[..6], Op::ALL.map(Op::command));
+        assert_eq!(EVENTS[6..], [relate::RELATE, centres::FIT_CENTRES]);
         assert!(Op::ALL.into_iter().all(|op| op_of_event(op.command()) == Some(op)) && op_of_event("x").is_none());
     }
 }

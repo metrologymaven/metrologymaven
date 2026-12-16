@@ -348,6 +348,23 @@ fn a_forged_value_is_refused() {
         with(&with(body, &["digest"], Some(s(&digest(&value)))), &["value"], Some(value))
     };
     let n = CValue::Num;
+    // A distance in space has no sign. The same numbers are right for a plane.
+    let (line, point) = (fit("line3", &state, &[]).unwrap(), fit("point", &state, &[]).unwrap());
+    let below = |body: &CValue| {
+        let CValue::Arr(all) = at(body, &["value", "residuals"]) else { panic!() };
+        let all: Vec<f64> =
+            all.iter().map(|x| if let CValue::Num(x) = x { -x.abs() - 1e-6 } else { panic!() }).collect();
+        let of = ResidualStats::of(&all).unwrap();
+        let stats = [("max", of.max), ("mean", of.mean), ("min", of.min), ("rms", of.rms), ("std_dev", of.std_dev)];
+        let stats: Vec<_> = stats.iter().map(|(k, x)| (*k, n(*x))).chain([("n", n(all.len() as f64))]).collect();
+        let value = with(&at(body, &["value"]), &["residuals"], Some(CValue::Arr(all.into_iter().map(n).collect())));
+        let value = with(&value, &["stats"], Some(obj(&stats)));
+        value_of(&with(&with(body, &["digest"], Some(s(&digest(&value)))), &["value"], Some(value))).map(|_| ())
+    };
+    below(&plane).unwrap();
+    for body in [&line, &point] {
+        assert!(below(body).unwrap_err().to_string().contains("a line in space is negative"));
+    }
     for body in [&plane, &circle] {
         value_of(&forged(body, &["seed"], Some(CValue::Null))).unwrap();
     }
@@ -360,8 +377,12 @@ fn a_forged_value_is_refused() {
         (&plane, &["seed"], Some(n(1.0)), "seed is not null"),
         (&plane, &["frame"], Some(CValue::Null), "exactly the keys"),
         (&plane, &["stats"], Some(obj(&[("rms", n(0.0))])), "stats must have exactly"),
-        (&plane, &["stats", "max"], Some(n(1.0)), "max and min"),
-        (&plane, &["stats", "min"], Some(n(-1.0)), "max and min"),
+        (&plane, &["stats", "max"], Some(n(1.0)), "max is not that of the residuals"),
+        (&plane, &["stats", "min"], Some(n(-1.0)), "min is not that of the residuals"),
+        (&plane, &["stats", "mean"], Some(n(1.0)), "mean is not that of the residuals"),
+        (&plane, &["stats", "rms"], Some(n(0.1)), "rms is not that of the residuals"),
+        (&plane, &["stats", "std_dev"], Some(n(0.1)), "std_dev is not that of the residuals"),
+        (&plane, &["diagnostics", "stop"], Some(s("done")), "stop is not a reason"),
         (&plane, &["stats", "n"], Some(n(3.5)), "n is not a count"),
         (&plane, &["stats", "rms"], Some(CValue::Null), "rms is not a number"),
         (&plane, &["feature", "n"], Some(CValue::Arr(vec![n(1.0)])), "n does not have 3 numbers"),

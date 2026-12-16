@@ -395,3 +395,49 @@ fn an_edge_as_typed() {
     let gone = send(t, "project.describe_element@1", obj(&[("id", s(&id))]));
     assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
 }
+
+/// KRN.CONS.ELEM.FITC AC-1, AC-2 and AC-4 on a real project: six holes fitted to points, and the bolt circle
+/// through their centres. Each hole is off by 10 um, three of them outwards and three inwards, so the
+/// circle keeps its 30 mm and every hole has a residual of 10 um.
+#[test]
+fn a_bolt_circle_through_fitted_holes() {
+    let base = temp_dir("construct-bolt-circle");
+    let dir = new_project(&base);
+    let mut session = open(&base);
+    let t = &mut session;
+    let mut holes = Vec::new();
+    for i in 0..6 {
+        let (angle, off) = (f64::from(i) * std::f64::consts::FRAC_PI_3, if i % 2 == 0 { 0.01 } else { -0.01 });
+        let (x, y) = (50.0 + (30.0 + off) * angle.cos(), 40.0 + (30.0 + off) * angle.sin());
+        let rim = [[x + 4.0, y, 5.0], [x, y + 4.0, 5.0], [x - 4.0, y, 5.0], [x, y - 4.0, 5.0]];
+        holes.push(fitted(t, "circle3", &rim));
+    }
+    let all: Vec<&str> = holes.iter().map(String::as_str).collect();
+    let bolt = committed(construct(t, "fit_centres", &all, &[("primitive", s("circle3"))]));
+    is(&bolt, &["feature", "c"], &[0.05, 0.04, 0.005]);
+    is(&bolt, &["feature", "r"], &[0.03]);
+    along(&bolt, "n", [0.0, 0.0, 1.0]);
+    is(&bolt, &["residuals"], &[1e-5, -1e-5, 1e-5, -1e-5, 1e-5, -1e-5]);
+    is(&bolt, &["stats", "rms"], &[1e-5]);
+    let CValue::Obj(keys) = &bolt else { panic!() };
+    assert!(!keys.contains_key("params") && !keys.contains_key("params_digest"), "{keys:?}");
+
+    // Two holes are too few, and a plane has no centre; neither leaves anything behind.
+    let before = journal_headers(&dir).len();
+    let few = construct(t, "fit_centres", &all[..2], &[("primitive", s("circle3"))]);
+    refused(few, &ErrorCode::ValidationError, "3");
+    let plane = committed(construct(t, "fit_centres", &all, &[("primitive", s("plane"))]));
+    let with_plane = [all[0], all[1], &element(&plane)];
+    let wrong = construct(t, "fit_centres", &with_plane, &[("primitive", s("circle3"))]);
+    refused(wrong, &ErrorCode::ValidationError, "has no centre");
+    assert_eq!(journal_headers(&dir).len(), before + 1);
+
+    // The bolt circle is a feature like any other: its axis point and its value, after the project is
+    // opened again.
+    let id = element(&bolt);
+    drop(session);
+    let t = &mut open(&base);
+    assert_eq!(member(&shown(t, &id), &["value", "feature"]), member(&bolt, &["feature"]));
+    let foot = committed(construct(t, "project_element", &[&id, &element(&plane)], &[]));
+    is(&foot, &["diagnostics", "distance"], &[0.0]);
+}

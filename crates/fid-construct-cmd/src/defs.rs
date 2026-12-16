@@ -10,14 +10,16 @@ use fid_construct::contract::{CommandRow, QuantityKind};
 use fid_construct::ops_table::{
     command_rows, rows_for, Op, ParamSpec, TableKind, PARAM_TOWARD, PARAM_VARIANT, SUPPORT,
 };
+use fid_fit::contract::Primitive;
 use fid_fit_cmd::defs::{described, digest, id, length, limited, object, ratio, saying, strs, three};
+use fid_fit_cmd::shape::feature_keys;
 use fid_fit_cmd::{obj, text};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
 use crate::{angular_default, named_params, DISTANCE_THRESHOLD, IN_SPACE};
 
-const LIFECYCLE_SINCE: &str = "2026-12-15";
+pub(crate) const LIFECYCLE_SINCE: &str = "2026-12-15";
 
 pub(crate) fn angle() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("angle")), ("x-unit", text("rad"))])
@@ -152,6 +154,11 @@ fn thresholds(op: Op) -> (String, String) {
     }
 }
 
+/// The ID of a feature, as a parameter.
+pub(crate) fn feature_input() -> CValue {
+    obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("feature"))])
+}
+
 fn params_schema(op: Op) -> CValue {
     let rows = || SUPPORT.iter().filter(move |r| r.op == op);
     let least = rows().map(|r| r.kinds.len()).min().unwrap_or(1);
@@ -162,7 +169,6 @@ fn params_schema(op: Op) -> CValue {
         kinds(op).join("; ")
     );
     let (angular, distance) = thresholds(op);
-    let input = obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("feature"))]);
     let mut p = vec![
         ("angular_threshold", saying(angular_threshold(), &angular)),
         ("distance_threshold", saying(length(), &distance)),
@@ -171,7 +177,7 @@ fn params_schema(op: Op) -> CValue {
             "inputs",
             obj([
                 ("type", text("array")),
-                ("items", input),
+                ("items", feature_input()),
                 ("minItems", CValue::Num(least as f64)),
                 ("maxItems", CValue::Num(most as f64)),
                 ("description", text(&what)),
@@ -216,22 +222,27 @@ const MEASURED: [(&str, bool, &str); 7] = [
     ("tangency_margin", false, "Distance from the case in which the features only touch."),
 ];
 
-fn result_schema() -> CValue {
-    let kinds: Vec<&str> = IN_SPACE.iter().map(|p| p.slug()).collect();
+/// A feature of one of these kinds, as a result names it, with the members that they have.
+pub(crate) fn feature_schema(kinds: &[Primitive]) -> CValue {
+    let has = |key: &str| kinds.iter().any(|p| feature_keys(*p).contains(&key));
+    let kinds: Vec<&str> = kinds.iter().map(|p| p.slug()).collect();
     let sign = "The first component that is not 0 is positive.";
-    let feature = object(
-        &["kind"],
-        vec![
-            ("a", saying(length(), "Long half axis of an ellipse.")),
-            ("b", saying(length(), "Short half axis of an ellipse.")),
-            ("c", three(length(), "The point, or the centre.")),
-            ("d", three(ratio(), &format!("Unit direction of a line, or of the long axis of an ellipse. {sign}"))),
-            ("kind", choices(&kinds, "The kind of feature. It decides which other members are there.")),
-            ("n", three(ratio(), &format!("Unit normal. {sign}"))),
-            ("p", three(length(), "A point of the line or of the plane.")),
-            ("r", saying(length(), "Radius.")),
-        ],
-    );
+    let mut members = vec![
+        ("a", saying(length(), "Long half axis of an ellipse.")),
+        ("b", saying(length(), "Short half axis of an ellipse.")),
+        ("c", three(length(), "The point, or the centre.")),
+        ("d", three(ratio(), &format!("Unit direction of a line, or of the long axis of an ellipse. {sign}"))),
+        ("kind", choices(&kinds, "The kind of feature. It decides which other members are there.")),
+        ("n", three(ratio(), &format!("Unit normal. {sign}"))),
+        ("p", three(length(), "A point of the line or of the plane.")),
+        ("r", saying(length(), "Radius.")),
+    ];
+    members.retain(|(key, _)| has(key));
+    object(&["kind"], members)
+}
+
+fn result_schema() -> CValue {
+    let feature = feature_schema(&IN_SPACE);
     let diagnostics =
         MEASURED.iter().map(|(k, is_angle, d)| (*k, saying(if *is_angle { angle() } else { length() }, d))).collect();
     let input = object(
@@ -294,9 +305,10 @@ fn def(op: Op, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// The definitions of the six operations, in the order of [`Op::ALL`], and of the relationships.
+/// The definitions of the six operations, in the order of [`Op::ALL`], of the relationships and of the fit
+/// through centres.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let rows = command_rows().map_err(|e| DefError::BadAlgorithm(format!("{e:?}")))?;
     let operations = Op::ALL.into_iter().zip(&rows).map(|(op, row)| def(op, row));
-    operations.chain([crate::relate::command_def()]).collect()
+    operations.chain([crate::relate::command_def(), crate::centres::command_def()]).collect()
 }
