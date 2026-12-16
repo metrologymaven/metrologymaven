@@ -1388,6 +1388,7 @@ dependencies = [
  "fid-cli",
  "fid-ctrl",
  "fid-ctrl-acl",
+ "fid-geo-cmd",
  "fid-journal",
  "fid-journal-cmd",
  "fid-mcp",
@@ -1623,6 +1624,7 @@ dependencies = [
 name = "fid-geo-cmd"
 version = "0.0.1"
 dependencies = [
+ "fid-bus",
  "fid-canon",
  "fid-dep",
  "fid-geo-frame",
@@ -1630,6 +1632,7 @@ dependencies = [
  "fid-geo-sel",
  "fid-geo-types",
  "fid-project",
+ "fid-project-cmd",
  "fid-registry",
  "fid-types",
  "fid-uuid",

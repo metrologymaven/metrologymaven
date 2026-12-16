@@ -9,6 +9,9 @@
 //! - [`describe`]: `geo.describe_element@1` (R0, D0), which reports an element's cached
 //!   facts as canonical JSON and is recorded only in the Activity Log (REQ-004 to REQ-006).
 //!
+//! - [`given`]: `geo.create_point_set@1` (W2), a point set whose coordinates stand in the call
+//!   (spec node `GEO.TYPES.GIVEN`). It is on the bus and uses the CORE element tree.
+//!
 //! The CORE element tree (CORE.PRJ.TREE) has no API on main yet; the leaf's Open questions
 //! assume a transaction handle with `insert`, `replace` and `get`, which is the
 //! [`ElementTree`] trait here. Nothing in this crate panics or uses `unsafe`.
@@ -16,6 +19,8 @@
 pub mod describe;
 mod error;
 pub mod frame_cmds;
+#[cfg(not(target_family = "wasm"))]
+pub mod given;
 pub mod index_cmds;
 pub mod register;
 pub mod sel_cmds;
@@ -70,5 +75,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(index_cmds::command_defs()?);
     defs.extend(frame_cmds::command_defs()?);
     defs.extend(sel_cmds::command_defs()?);
+    #[cfg(not(target_family = "wasm"))]
+    defs.extend(given::command_defs()?);
     Ok(defs)
 }
