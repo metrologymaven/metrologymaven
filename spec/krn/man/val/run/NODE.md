@@ -20,7 +20,7 @@ mcp: []
 journal: []
 built_in: [fid-val]
 built_pr: 513
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # KRN.MAN.VAL.RUN: Case-to-call mapping and pass criteria as data
@@ -31,7 +31,7 @@ The core of the validation harness. For each case of the frozen PTB TraCIM and N
 
 ## Scope
 
-**In:** the mapping table (reference set, primitive, case type) to (algorithm ID, parameter template) as versioned data; parameter comparison rules per primitive (sign and direction normalisation, axis-point comparison by distance between lines, radius, form value); pass criteria per reference set as data (`criteria/<set>-<version>.toml`, for example 1/10 of the TraCIM default MPE as the internal limit [unverified]); the run loop through the `KRN.MAN.XART` artifact runner; the `RunResults` table (per case: pass, fail with deviations, not run with reason).
+**In:** the mapping table (reference set, primitive, case type) to (algorithm ID, parameters) as versioned data; parameter comparison rules per primitive (sign and direction normalisation, axis-point comparison by distance between lines, radius, form value); pass criteria per reference set as data (`criteria/<set>-<version>.toml`, for example 1/10 of the TraCIM default MPE as the internal limit [unverified]); the run loop through the `KRN.MAN.XART` artifact runner; the `RunResults` table (per case: pass, fail with deviations, not run with reason).
 **Out:** the report, its digest and card evidence (`KRN.MAN.VAL.RPT`); cross-check solvers (`KRN.MAN.VAL.CROSS`); the datasets (`UNC.RDL`); the algorithms (`KRN.LSQ`, `KRN.MZ`).
 
 ## Requirements
@@ -48,6 +48,7 @@ The core of the validation harness. For each case of the frozen PTB TraCIM and N
 - **AC-2** Given the same fixture with a direction-flipped reference plane, then the case still passes (normalisation applied).
 - **AC-3** (error path) Given a release with a set that has no criteria file, then the run fails with `MissingCriteria{set}`.
 - **AC-4** Given two runs on Windows, Linux and macOS runners, then the `RunResults` encodings are byte-identical.
+- **AC-5** Given fixture `fixtures/man/val-kernel-v1`, when the harness runs, then every call is one that is pinned for the kernel, its pinned answer is compared in every parameter, and a reference that is changed in any of them fails.
 - **AC-H1** Hypothesis: the kernel least-squares fits (`KRN.LSQ`; line, plane, circle, sphere, cylinder, cone) run through the WASM reference artifact achieve |d| + U_d ≤ the internal MPE table `rdl-mpe@1` (0.01 µm position and radius, 0.01 µrad orientation, 0.001 µm form [unverified]) for every output on 100% of the cases of the project null-space generator families `ls.line`, `ls.plane`, `ls.circle`, `ls.sphere`, `ls.cylinder` and `ls.cone` (`UNC.RDL.GEN.LSNULL`, generator version as recorded in each record's generator record) contained in the frozen RDL release named in the kernel manifest (`rdl-release-<semver>`, identified by its `rdl_suite_digest`), measured by the harness `RunResults` counts and worst deviation per parameter; falsified if any such case is `failed`, or `not_run` for a reason other than `no_mapping`.
 - **AC-H2** Hypothesis: the same fits achieve |d| + U_d ≤ `rdl-mpe@1` on 100% of the NIST Algorithm Testing System least-squares cases imported by `UNC.RDL.EXT.NIST` and the PTB softgauge cases imported by `UNC.RDL.EXT.PTBSG`, at the source-file digests recorded in the frozen release (publisher dataset versions [unverified]; files not yet inspected), measured as in AC-H1; falsified if any mapped case fails.
 - **AC-H3** Hypothesis: the least-squares fits keep the same pass rate (100%) under ill-conditioned sampling, on the generator families `ls.circle.partial`, `ls.cylinder.partial`, `ls.sphere.cap`, `ls.cylinder.aspect`, `ls.cone.angle` (`UNC.RDL.GEN.GEOM`) and `ls.circle.outlier` (`UNC.RDL.GEN.STRESS`) in the frozen release, with `rdl-mpe@1` limits unchanged [unverified that these limits are reachable for the smallest angular coverage], measured as in AC-H1 and reported per family; falsified if any case fails or the harness needs a looser criteria file for these families.
@@ -57,8 +58,11 @@ The core of the validation harness. For each case of the frozen PTB TraCIM and N
 ## Design
 
 - **Registry command(s):** none; CI tool.
-- **Data structures:** `Mapping { set, primitive, case_type, algorithm, params_template, compare_rules }`; `Criteria { set, version, per_parameter_limits }`; `RunResults` sorted by (algorithm, set, case ID).
+- **Data structures:** `Mapping { set, primitive, case_type, algorithm, params, seed, output, compare_rules }`; `Criteria { set, version, per_parameter_limits }`; `RunResults` sorted by (algorithm, set, case ID).
 - **Algorithm:** load release and records via the RDL record format (bounded readers), map, run through the `fid-xart` runner, normalise, compare, aggregate with fixed-order loops.
+- **The call:** the one that the kernel artifact reads (`KRN.MAN.WASM`, Stdin): the algorithm, the points as `points@1` and the parameters (`KRN.MAN.ASM`), each as hexadecimal digits, and the seed of an algorithm that draws random numbers. The mapping table has the parameters as canonical JSON, which is sent as it is, and the seed. So a run of the harness and a direct call of the kernel are the same call. The harness writes the bytes itself and links no crate of a fit.
+- **The answer:** the output has to repeat the algorithm, the seed and the digests of points and parameters, and its own digest has to be right. Otherwise the run stops with `RunnerError`, and no case is counted. An answer with a kernel error is a case that was not run, with code and reason, as `kernel_error{algorithm_failed/too_few_points}`. The table names for each compared value where it is in the output, such as `feature.p`.
+- **Cones:** the kernel answers with apex, direction and half angle, and reference data give a point on the axis and the radius there. The rule `cone_radius` takes the radius of the fitted cone at the reference point. It is negative on the other side of the apex. A rule `direction` has to say if the sense counts; for a cone it does.
 - **Angle between two directions:** the arc tangent of the length of their cross product and their dot product. The smallest value above zero of an arc cosine is 1.5e-8 rad, which is more than the limit of 1e-8 rad, and the rounding of the dot product moves it by several such steps: a direction compared with itself could fail, and a real deviation could read as zero.
 - **Errors:** `MissingCriteria{set}`, `MappingInvalid`, `RunnerError`.
 - **Determinism:** D0 (the artifact is D0; aggregation order fixed).
@@ -67,16 +71,21 @@ The core of the validation harness. For each case of the frozen PTB TraCIM and N
 
 ## Test fixtures
 
-`fixtures/man/val-toy-v1`: synthetic toy release, criteria and expected results, CC-BY-4.0. Real TraCIM and NIST data are read from the RDL release at CI time and never committed (terms [unverified]).
+`fixtures/man/val-toy-v1`: synthetic toy release, criteria and expected results, CC-BY-4.0. The toy program reads and answers calls as the kernel does.
+
+`fixtures/man/val-kernel-v1`: seven cases whose calls are, to the byte, calls of `fixtures/man/asm/golden-v1.txt`, where the kernel's answers are pinned. Line, plane, circle, sphere, cylinder and cone are compared, and two points for a plane are refused. The references are the shapes the points were made for and not least-squares results, so the limits are wide and passing says nothing about accuracy.
+ Real TraCIM and NIST data are read from the RDL release at CI time and never committed (terms [unverified]).
 
 ## Build prompt
 
-> Create the CI tool crate `fid-val` (outside the kernel graph; file I/O allowed; no `unsafe`) with module `run`: load the frozen RDL release and its records (RDL record format, bounded readers), map each case by versioned mapping data to (algorithm ID, parameter template), run it through the `fid-xart` artifact runner on the WASM reference artifact, normalise representations (direction sign, axis point) and compare with reference results under per-set criteria files `criteria/<set>-<version>.toml` (no criteria in source; missing file -> `MissingCriteria{set}`). Record per (algorithm, primitive) passed, failed and not-run counts with reasons and the worst deviation per parameter, as canonical JSON `RunResults` sorted by (algorithm, set, case ID). Tests: `fixtures/man/val-toy-v1` expected results incl. one failing case, flipped-direction normalisation, missing-criteria error, byte-identical results on Windows/Linux/macOS. Deny `unwrap`/`expect`/`panic`; no HashMap/HashSet in result ordering. Acceptance: AC-1..AC-4 of spec node KRN.MAN.VAL.RUN.
+> Create the CI tool crate `fid-val` (outside the kernel graph; file I/O allowed; no `unsafe`) with module `run`: load the frozen RDL release and its records (RDL record format, bounded readers), map each case by versioned mapping data to (algorithm ID, parameters), run it through the `fid-xart` artifact runner on the WASM reference artifact, normalise representations (direction sign, axis point) and compare with reference results under per-set criteria files `criteria/<set>-<version>.toml` (no criteria in source; missing file -> `MissingCriteria{set}`). Record per (algorithm, primitive) passed, failed and not-run counts with reasons and the worst deviation per parameter, as canonical JSON `RunResults` sorted by (algorithm, set, case ID). Tests: `fixtures/man/val-toy-v1` expected results incl. one failing case, flipped-direction normalisation, missing-criteria error, byte-identical results on Windows/Linux/macOS. Deny `unwrap`/`expect`/`panic`; no HashMap/HashSet in result ordering. Acceptance: AC-1..AC-5 of spec node KRN.MAN.VAL.RUN.
 
 ## Open questions
 
 - The internal limit of 1/10 of the TraCIM default MPE is [unverified] until PTB's published test conditions are read; it lives only in the criteria data files.
 - Maintainer waiver 2026-12-15 (AGENTS rule 1): the sentence on angles in Design came in the PR that corrected the code.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the points on call, answer and cones in Design came in the PR with the code.
+- The hypotheses AC-H1 to AC-H5 are not measured yet: that needs a frozen release of the reference data (`UNC.RDL.FREEZE`).
 
 ## Children
 

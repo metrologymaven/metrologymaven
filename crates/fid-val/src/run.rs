@@ -26,6 +26,8 @@ use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::call::{kernel_answer, kernel_call, value_at, Answer};
+
 /// Schema identifier of canonical [`RunResults`] output.
 pub const RUN_RESULTS_SCHEMA: &str = "val-run-results/v1";
 /// Maximum TOML mapping or criteria file size (1 MiB).
@@ -133,7 +135,8 @@ pub enum CompareRule {
     Scalar { param: String },
     /// Angle between two directions in radians, `atan2(|u x v|, u . v)` with KNP-1 functions.
     /// `acos(u . v)` would not do: its smallest value above 0 is 1.5e-8 rad, more than the limit of
-    /// 1e-8 rad, and the rounding of the product moves it by several such steps. When `sign_invariant` is true, uses `|u . v|` so `n` and `-n` have 0 deviation.
+    /// 1e-8 rad, and the rounding of the product moves it by several such steps. When
+    /// `sign_invariant` is true, uses `|u . v|` so `n` and `-n` have 0 deviation.
     Direction { param: String, sign_invariant: bool },
     /// 3D point Euclidean distance `||p - p_ref||`.
     Point3D { param: String },
@@ -143,6 +146,10 @@ pub enum CompareRule {
     /// Normal distance from actual plane point to reference plane `(point_param, normal_param)`:
     /// `|(p - p_ref) · n_ref|`, invariant to sliding in the plane and to flipping `n`.
     PlaneOffset { param: String, normal_param: String },
+    /// Difference of two radii of a cone at the reference point `point_param`: the reference is a
+    /// radius there, and that of the fit follows from its apex (its value for `point_param`), its
+    /// direction `dir_param` from the apex into the cone and its half angle `angle_param`.
+    ConeRadius { param: String, point_param: String, dir_param: String, angle_param: String },
 }
 
 impl CompareRule {
@@ -152,7 +159,18 @@ impl CompareRule {
             | CompareRule::Direction { param, .. }
             | CompareRule::Point3D { param }
             | CompareRule::AxisPoint { param, .. }
-            | CompareRule::PlaneOffset { param, .. } => param,
+            | CompareRule::PlaneOffset { param, .. }
+            | CompareRule::ConeRadius { param, .. } => param,
+        }
+    }
+
+    /// The names of the values that the rule needs from the fit.
+    fn needs(&self) -> Vec<&str> {
+        match self {
+            CompareRule::ConeRadius { point_param, dir_param, angle_param, .. } => {
+                vec![point_param, dir_param, angle_param]
+            }
+            other => vec![other.param_name()],
         }
     }
 }
@@ -164,11 +182,16 @@ pub struct Mapping {
     pub primitive: String,
     pub case_type: String,
     pub algorithm: String,
-    pub params_template: BTreeMap<String, String>,
+    /// The parameters as the algorithm reads them: canonical JSON, such as `fit-params@1`.
+    pub params: String,
+    /// The seed of an algorithm that draws random numbers. Others refuse one.
+    pub seed: Option<u64>,
+    /// Where the output of the algorithm has the values that are compared, by name of the value.
+    pub output: BTreeMap<String, String>,
     pub compare_rules: Vec<CompareRule>,
 }
 
-/// Versioned table mapping `(set, primitive, case_type)` to `(algorithm, params_template, compare_rules)`.
+/// Versioned table mapping `(set, primitive, case_type)` to the rest of a [`Mapping`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappingTable {
     pub version: String,
@@ -221,17 +244,25 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
         let case_type = toml_str(mt, "case_type", &ctx)?.to_string();
         let algorithm = toml_str(mt, "algorithm", &ctx)?.to_string();
 
-        let mut params_template = BTreeMap::new();
-        if let Some(pt) = mt.get("params_template") {
-            let pt_tbl = pt
-                .as_table()
-                .ok_or_else(|| ValError::MappingInvalid(format!("{ctx}.params_template: expected table")))?;
-            for (k, v) in pt_tbl {
-                let s = v
-                    .as_str()
-                    .ok_or_else(|| ValError::MappingInvalid(format!("{ctx}.params_template.{k}: expected string")))?;
-                params_template.insert(k.clone(), s.to_string());
-            }
+        let params = toml_str(mt, "params", &ctx)?.to_string();
+        let canonical = parse_with_limits(params.as_bytes(), MAX_CONFIG_BYTES, MAX_JSON_DEPTH)
+            .and_then(|v| to_canonical_bytes(&v))
+            .is_ok_and(|bytes| bytes == params.as_bytes());
+        if !canonical {
+            return Err(ValError::MappingInvalid(format!("{ctx}: 'params' is not canonical JSON")));
+        }
+        let seed = match mt.get("seed") {
+            None => None,
+            Some(v) => match v.as_integer().and_then(|i| u64::try_from(i).ok()) {
+                Some(seed) => Some(seed),
+                None => return Err(ValError::MappingInvalid(format!("{ctx}: 'seed' is not a whole number >= 0"))),
+            },
+        };
+        let mut output = BTreeMap::new();
+        for (name, path) in mt.get("output").and_then(toml::Value::as_table).into_iter().flatten() {
+            let path = path.as_str().filter(|p| !p.is_empty());
+            let path = path.ok_or_else(|| ValError::MappingInvalid(format!("{ctx}.output.{name}: expected a path")))?;
+            output.insert(name.clone(), path.to_string());
         }
 
         let rules_arr = mt
@@ -251,8 +282,9 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
             let rule = match kind {
                 "scalar" => CompareRule::Scalar { param },
                 "direction" => {
-                    let sign_invariant = rt.get("sign_invariant").and_then(toml::Value::as_bool).unwrap_or(true);
-                    CompareRule::Direction { param, sign_invariant }
+                    let sign_invariant = rt.get("sign_invariant").and_then(toml::Value::as_bool);
+                    let missing = || ValError::MappingInvalid(format!("{rctx}: 'sign_invariant' is not true or false"));
+                    CompareRule::Direction { param, sign_invariant: sign_invariant.ok_or_else(missing)? }
                 }
                 "point3d" => CompareRule::Point3D { param },
                 "axis_point" => {
@@ -263,8 +295,17 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
                     let normal_param = toml_str(rt, "normal_param", &rctx)?.to_string();
                     CompareRule::PlaneOffset { param, normal_param }
                 }
+                "cone_radius" => CompareRule::ConeRadius {
+                    param,
+                    point_param: toml_str(rt, "point_param", &rctx)?.to_string(),
+                    dir_param: toml_str(rt, "dir_param", &rctx)?.to_string(),
+                    angle_param: toml_str(rt, "angle_param", &rctx)?.to_string(),
+                },
                 other => return Err(ValError::MappingInvalid(format!("{rctx}: unknown rule kind '{other}'"))),
             };
+            if let Some(name) = rule.needs().into_iter().find(|n| !output.contains_key(*n)) {
+                return Err(ValError::MappingInvalid(format!("{rctx}: '{name}' has no path in {ctx}.output")));
+            }
             compare_rules.push(rule);
         }
 
@@ -272,7 +313,8 @@ pub fn parse_mapping_table(toml_text: &str) -> Result<MappingTable, ValError> {
         if entries.contains_key(&key) {
             return Err(ValError::MappingInvalid(format!("{ctx}: duplicate mapping for {key:?}")));
         }
-        entries.insert(key, Mapping { set, primitive, case_type, algorithm, params_template, compare_rules });
+        let mapping = Mapping { set, primitive, case_type, algorithm, params, seed, output, compare_rules };
+        entries.insert(key, mapping);
     }
     Ok(MappingTable { version, entries })
 }
@@ -637,92 +679,6 @@ impl ArtifactRunner for CommandArtifactRunner {
     }
 }
 
-fn build_kernel_call(mapping: &Mapping, case: &ReleaseCase) -> Result<Vec<u8>, ValError> {
-    let pts = CValue::Arr(
-        case.points
-            .iter()
-            .map(|p| CValue::Arr(vec![CValue::F64Bits(p[0]), CValue::F64Bits(p[1]), CValue::F64Bits(p[2])]))
-            .collect(),
-    );
-    let mut params = BTreeMap::new();
-    for (k, v) in &mapping.params_template {
-        params.insert(k.clone(), CValue::Str(v.clone()));
-    }
-    let mut call = BTreeMap::new();
-    call.insert("algorithm".into(), CValue::Str(mapping.algorithm.clone()));
-    call.insert("case_id".into(), CValue::Str(case.case_id.clone()));
-    call.insert("params".into(), CValue::Obj(params));
-    call.insert("points".into(), pts);
-    to_canonical_bytes(&CValue::Obj(call)).map_err(|_| ValError::Internal("canonical call json"))
-}
-
-enum DecodedArtifact {
-    Output(BTreeMap<String, ParamValue>),
-    KernelError(String),
-}
-
-fn decode_artifact_answer(ans: &ArtifactAnswer, expected_algo: &str) -> Result<DecodedArtifact, ValError> {
-    if !ans.stderr.is_empty() {
-        let msg = String::from_utf8_lossy(&ans.stderr);
-        return Err(ValError::RunnerError(format!("artifact wrote to stderr: {msg}")));
-    }
-    match ans.exit {
-        Some(1) => {
-            let v = parse_with_limits(&ans.stdout, MAX_ANSWER_BYTES, MAX_JSON_DEPTH)
-                .map_err(|e| ValError::RunnerError(format!("malformed error envelope: {e}")))?;
-            let CValue::Obj(o) = v else {
-                return Err(ValError::RunnerError("error envelope is not an object".into()));
-            };
-            if o.len() != 1 {
-                return Err(ValError::RunnerError("error envelope must have only 'error' key".into()));
-            }
-            match o.get("error") {
-                Some(CValue::Str(code)) if !code.is_empty() => Ok(DecodedArtifact::KernelError(code.clone())),
-                _ => Err(ValError::RunnerError("error envelope missing string 'error'".into())),
-            }
-        }
-        Some(0) => {
-            let v = parse_with_limits(&ans.stdout, MAX_ANSWER_BYTES, MAX_JSON_DEPTH)
-                .map_err(|e| ValError::RunnerError(format!("malformed result envelope: {e}")))?;
-            let CValue::Obj(o) = v else {
-                return Err(ValError::RunnerError("result envelope is not an object".into()));
-            };
-            match o.get("algorithm") {
-                Some(CValue::Str(a)) if a == expected_algo => {}
-                other => {
-                    return Err(ValError::RunnerError(format!(
-                        "result algorithm mismatch: expected {expected_algo:?}, got {other:?}"
-                    )))
-                }
-            }
-            let output_val = o.get("output").ok_or_else(|| ValError::RunnerError("missing output".into()))?;
-            let output_bytes = to_canonical_bytes(output_val).map_err(|_| ValError::Internal("canonical output"))?;
-            let mut h = Sha256::new();
-            h.update(&output_bytes);
-            let expected_digest = Digest::from_bytes(h.finish());
-            match o.get("output_digest") {
-                Some(CValue::Str(d)) if d == expected_digest.as_str() => {}
-                other => {
-                    return Err(ValError::RunnerError(format!(
-                        "output_digest mismatch: expected {expected_digest}, got {other:?}"
-                    )))
-                }
-            }
-            let CValue::Obj(out_map) = output_val else {
-                return Err(ValError::RunnerError("output must be a JSON object".into()));
-            };
-            let mut params = BTreeMap::new();
-            for (k, pv) in out_map {
-                let parsed = ParamValue::from_cvalue(pv, &format!("output.{k}"))
-                    .map_err(|e| ValError::RunnerError(e.to_string()))?;
-                params.insert(k.clone(), parsed);
-            }
-            Ok(DecodedArtifact::Output(params))
-        }
-        other => Err(ValError::RunnerError(format!("unexpected artifact exit status: {other:?}"))),
-    }
-}
-
 // ------------------------------------------------------------------ deterministic normalisation & comparison (REQ-004)
 
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -758,16 +714,15 @@ fn compute_deviation(
     let ref_p = reference
         .get(pname)
         .ok_or_else(|| ValError::ReleaseInvalid(format!("missing reference parameter '{pname}'")))?;
-    let act_p = actual
-        .get(pname)
-        .ok_or_else(|| ValError::RunnerError(format!("artifact output missing parameter '{pname}'")))?;
-
+    let fitted = |name: &str| {
+        actual.get(name).ok_or_else(|| ValError::RunnerError(format!("artifact output missing parameter '{name}'")))
+    };
     let dev = match rule {
-        CompareRule::Scalar { .. } => match (act_p, &ref_p.value) {
+        CompareRule::Scalar { .. } => match (fitted(pname)?, &ref_p.value) {
             (ParamValue::Scalar(a), ParamValue::Scalar(r)) => abs_f64(a - r),
             _ => return Err(ValError::RunnerError(format!("parameter '{pname}' type mismatch (expected scalar)"))),
         },
-        CompareRule::Direction { sign_invariant, .. } => match (act_p, &ref_p.value) {
+        CompareRule::Direction { sign_invariant, .. } => match (fitted(pname)?, &ref_p.value) {
             (ParamValue::Vec3(a), ParamValue::Vec3(r)) => {
                 let ua = unit3(*a, pname)?;
                 let ur = unit3(*r, pname)?;
@@ -781,7 +736,7 @@ fn compute_deviation(
             }
             _ => return Err(ValError::RunnerError(format!("parameter '{pname}' type mismatch (expected vec3)"))),
         },
-        CompareRule::Point3D { .. } => match (act_p, &ref_p.value) {
+        CompareRule::Point3D { .. } => match (fitted(pname)?, &ref_p.value) {
             (ParamValue::Vec3(a), ParamValue::Vec3(r)) => norm3(sub3(*a, *r))?,
             _ => return Err(ValError::RunnerError(format!("parameter '{pname}' type mismatch (expected vec3)"))),
         },
@@ -789,7 +744,7 @@ fn compute_deviation(
             let ref_dir_p = reference
                 .get(dir_param)
                 .ok_or_else(|| ValError::ReleaseInvalid(format!("missing reference dir_param '{dir_param}'")))?;
-            match (act_p, &ref_p.value, &ref_dir_p.value) {
+            match (fitted(pname)?, &ref_p.value, &ref_dir_p.value) {
                 (ParamValue::Vec3(a), ParamValue::Vec3(r), ParamValue::Vec3(d)) => {
                     let ud = unit3(*d, dir_param)?;
                     let delta = sub3(*a, *r);
@@ -808,7 +763,7 @@ fn compute_deviation(
             let ref_n_p = reference
                 .get(normal_param)
                 .ok_or_else(|| ValError::ReleaseInvalid(format!("missing reference normal_param '{normal_param}'")))?;
-            match (act_p, &ref_p.value, &ref_n_p.value) {
+            match (fitted(pname)?, &ref_p.value, &ref_n_p.value) {
                 (ParamValue::Vec3(a), ParamValue::Vec3(r), ParamValue::Vec3(n)) => {
                     let un = unit3(*n, normal_param)?;
                     let delta = sub3(*a, *r);
@@ -821,6 +776,22 @@ fn compute_deviation(
                 }
             }
         }
+        CompareRule::ConeRadius { point_param, dir_param, angle_param, .. } => {
+            let point = reference.get(point_param).map(|p| &p.value);
+            let (Some(ParamValue::Vec3(q)), ParamValue::Scalar(r)) = (point, &ref_p.value) else {
+                return Err(ValError::ReleaseInvalid(format!("'{pname}' needs a radius and a point '{point_param}'")));
+            };
+            match (fitted(point_param)?, fitted(dir_param)?, fitted(angle_param)?) {
+                (ParamValue::Vec3(apex), ParamValue::Vec3(dir), ParamValue::Scalar(half)) => {
+                    // Negative on the other side of the apex, where there is no cone.
+                    let away = dot3(sub3(*q, *apex), unit3(*dir, dir_param)?);
+                    let slope = fid_num::f::tan(*half)
+                        .map_err(|_| ValError::RunnerError(format!("no tangent of '{angle_param}'")))?;
+                    abs_f64(away * slope - r)
+                }
+                _ => return Err(ValError::RunnerError(format!("the values for '{pname}' are not those of a cone"))),
+            }
+        }
     };
     Ok((plus_zero(dev), plus_zero(ref_p.uncertainty)))
 }
@@ -831,7 +802,10 @@ fn compute_deviation(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NotRunReason {
     NoMapping,
-    KernelError { code: String },
+    /// The kernel refused the call: its code, with the reason behind a slash if it gave one.
+    KernelError {
+        code: String,
+    },
 }
 
 impl NotRunReason {
@@ -1037,9 +1011,8 @@ pub fn run_validation(
             .get(&case.set, &case.set_version)
             .ok_or_else(|| ValError::MissingCriteria { set: format!("{}-{}", case.set, case.set_version) })?;
 
-        let call_bytes = build_kernel_call(mapping, case)?;
-        let ans = runner.invoke(&call_bytes)?;
-        let decoded = decode_artifact_answer(&ans, &mapping.algorithm)?;
+        let (call, expected) = kernel_call(&mapping.algorithm, &case.points, mapping.params.as_bytes(), mapping.seed)?;
+        let answer = kernel_answer(&runner.invoke(&call)?, &expected)?;
 
         let g = groups.entry((mapping.algorithm.clone(), case.primitive.clone())).or_insert_with(|| GroupSummary {
             algorithm: mapping.algorithm.clone(),
@@ -1051,8 +1024,8 @@ pub fn run_validation(
             worst_deviation: BTreeMap::new(),
         });
 
-        match decoded {
-            DecodedArtifact::KernelError(code) => {
+        match answer {
+            Answer::Refused(code) => {
                 let reason = NotRunReason::KernelError { code };
                 g.not_run += 1;
                 *g.not_run_reasons.entry(reason.as_tag()).or_insert(0) += 1;
@@ -1069,7 +1042,11 @@ pub fn run_validation(
                     uncertainties: BTreeMap::new(),
                 });
             }
-            DecodedArtifact::Output(actual) => {
+            Answer::Output(output) => {
+                let mut actual = BTreeMap::new();
+                for (name, path) in &mapping.output {
+                    actual.insert(name.clone(), value_at(&output, path)?);
+                }
                 let mut deviations = BTreeMap::new();
                 let mut uncertainties = BTreeMap::new();
                 let mut all_pass = true;

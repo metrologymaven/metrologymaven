@@ -23,7 +23,7 @@ path = "src/bin/val-toy-artifact.rs"
 fid-canon = { path = "../fid-canon" }
 # Portable FIPS 180-4 SHA-256 for verifying artifact output_digest. Layer kernel.
 fid-kci = { path = "../fid-kci" }
-# KNP-1 deterministic transcendentals (sqrt, atan2) so deviations are bit-identical across hosts. Layer num.
+# KNP-1 deterministic transcendentals (sqrt, atan2, tan) so deviations are bit-identical across hosts. Layer num.
 fid-num = { path = "../fid-num" }
 # RDL dataset record format loader (UNC.RDL.FORMAT). Layer services.
 fid-rdl = { path = "../fid-rdl" }

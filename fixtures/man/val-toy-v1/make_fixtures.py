@@ -98,8 +98,12 @@ def make_mappings_toml() -> bytes:
         'case_type = "ls"\n'
         'algorithm = "toy.plane.ls@1.0.0"\n'
         "\n"
-        "[mapping.params_template]\n"
-        'method = "orthogonal_ls"\n'
+        'params = \'{"method":"orthogonal_ls"}\'\n'
+        "\n"
+        "[mapping.output]\n"
+        'normal = "feature.n"\n'
+        'point = "feature.p"\n'
+        'rms = "stats.rms"\n'
         "\n"
         "[[mapping.compare_rules]]\n"
         'param = "point"\n'
@@ -121,8 +125,13 @@ def make_mappings_toml() -> bytes:
         'case_type = "ls"\n'
         'algorithm = "toy.circle.ls@1.0.0"\n'
         "\n"
-        "[mapping.params_template]\n"
-        'method = "algebraic_ls"\n'
+        'params = \'{"method":"algebraic_ls"}\'\n'
+        "\n"
+        "[mapping.output]\n"
+        'centre = "feature.c"\n'
+        'normal = "feature.n"\n'
+        'radius = "feature.r"\n'
+        'rms = "stats.rms"\n'
         "\n"
         "[[mapping.compare_rules]]\n"
         'param = "centre"\n'
