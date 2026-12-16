@@ -79,7 +79,7 @@ The LPU engine function `propagate_lpu(model, inputs, profile) -> LpuResult`. It
 - **Kinks:** the flag `lpu_not_applicable` names the operator node, the input component, the margin and the standard uncertainty there. The numbers are still in the result.
 - **Errors:** `invalid_profile{field}`, `invalid_dof{input, reason}`, `dof_missing{input}`, `no_derivative` and the other codes of `UNC.PROP.LPU.TAN` with the operator node, `operator_failed` (no finite value at the estimates), the binding errors of `UNC.PROP.MCM.BLOCK` (`provenance`, `unsupported_model`, `kernel`), `numeric`. A covariance that is not valid cannot get here: `UNC.MODEL.GRAPH.CHECK` refuses the model.
 - **Determinism:** D0.
-- **Performance budget:** model with 30 000 inputs and 20 operators in under 200 ms [unverified until measured].
+- **Performance budget:** model with 30 000 inputs and 20 operators in under 200 ms. Measured 2026-12-15: 152 ms, one run on a laptop with other builds running.
 - **Crate:** `fid-kunc` (modules `prop::lpu::comb` and `prop::propagate`; KNP-1 applies).
 
 ## Test fixtures
