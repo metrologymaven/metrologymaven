@@ -504,7 +504,7 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definitions_follow_the_table() {
     let defs = command_defs().unwrap();
-    assert_eq!(defs.len(), 13, "six operations, the relationships, the fit through centres and five builds");
+    assert_eq!(defs.len(), 17, "six operations, the relationships, the fit through centres and nine builds");
     let words = |v: CValue| -> Vec<String> {
         let CValue::Arr(a) = v else { panic!() };
         a.iter().map(|v| if let CValue::Str(s) = v { s.clone() } else { panic!() }).collect()

@@ -25,9 +25,10 @@ use fid_types::{CommandId, Determinism};
 
 use crate::contract::{
     Agreement, CommandRow, Condition, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement,
-    Construction, Declared, DependencyDecl, ElementId, ElementRef, Field, InputKind, Inputs, Measure, Mismatch,
-    QuantityKind, Role, RowError, UndefinedReason, ValueType,
+    Construction, Declared, DependencyDecl, ElementGeom, ElementId, ElementRef, Field, InputKind, Inputs, Measure,
+    Mismatch, QuantityKind, Role, RowError, UndefinedReason, ValueType,
 };
+use crate::ops_table::points_away;
 use crate::rel::MOST_TILT;
 
 /// Algorithm IDs pinned by `spec/krn/cons/elem/shape/NODE.md`.
@@ -457,6 +458,19 @@ impl Construction for ConeAxisApexAngle {
     fn evaluate(&self, inputs: &Inputs<'_>, params: &ConstructParams) -> Result<ConstructedElement, ConstructError> {
         self.evaluate_with_diagnostics(inputs, params).map(|(e, _)| e)
     }
+}
+
+/// `params` of a [`ConeAxisApexAngle`] that opens toward `toward`: the value of [`PARAM_FLIP`] follows
+/// from the stored direction of `axis`, which its caller does not know. [`ConstructError::InvalidParams`]
+/// (`toward`) when `toward` is no direction, or is within [`MIN_TOWARD`](crate::ops_table::MIN_TOWARD)
+/// of square to the axis.
+pub fn cone_toward(
+    params: ConstructParams,
+    axis: &ElementGeom<'_>,
+    toward: V3,
+) -> Result<ConstructParams, ConstructError> {
+    let flip = if points_away(axis, toward)? { 1.0 } else { 0.0 };
+    params.with(PARAM_FLIP, QuantityKind::Count, flip)
 }
 
 // ================================================================== SLOT (2 variants)

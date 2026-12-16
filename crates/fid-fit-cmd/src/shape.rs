@@ -76,7 +76,8 @@ pub fn digest(o: &Members, key: &str) -> Result<Digest, TreeError> {
     Digest::parse(text(o, key)?).map_err(|_| wrong(&format!("{key} is not a digest")))
 }
 
-/// The vectors of a feature of kind `p` with the number of their coordinates, and its lengths.
+/// The vectors of a feature of kind `p` with the number of their coordinates, and its sizes, each of
+/// which is greater than 0.
 type Parts = (&'static [(&'static str, usize)], &'static [&'static str]);
 
 fn parts(p: Primitive) -> Option<Parts> {
@@ -89,14 +90,17 @@ fn parts(p: Primitive) -> Option<Parts> {
         Primitive::Circle3 => (&[("c", 3), ("n", 3)], &["r"]),
         Primitive::Sphere => (&[("c", 3)], &["r"]),
         Primitive::Ellipse => (&[("c", 3), ("d", 3), ("n", 3)], &["a", "b"]),
+        Primitive::Cylinder => (&[("d", 3), ("p", 3)], &["r"]),
+        Primitive::Cone => (&[("apex", 3), ("d", 3)], &["half_angle"]),
+        Primitive::Slot | Primitive::Rectangle => (&[("c", 3), ("d", 3), ("n", 3)], &["length", "width"]),
         _ => return None,
     })
 }
 
 /// The members of a feature of kind `p`.
 pub fn feature_keys(p: Primitive) -> Vec<&'static str> {
-    let (vectors, lengths) = parts(p).unwrap_or((&[], &[]));
-    vectors.iter().map(|(k, _)| *k).chain(["kind"]).chain(lengths.iter().copied()).collect()
+    let (vectors, sizes) = parts(p).unwrap_or((&[], &[]));
+    vectors.iter().map(|(k, _)| *k).chain(["kind"]).chain(sizes.iter().copied()).collect()
 }
 
 /// A feature as it stands in a value: `kind`, and the numbers of that kind by their names in
@@ -113,6 +117,13 @@ pub fn feature_value(f: &FittedFeature) -> Option<CValue> {
         FittedFeature::Ellipse { c, n, d, a, b } => {
             vec![("a", num(*a)), ("b", num(*b)), ("c", nums(c)), ("d", nums(d)), ("n", nums(n))]
         }
+        FittedFeature::Cylinder { p, d, r } => vec![("d", nums(d)), ("p", nums(p)), ("r", num(*r))],
+        FittedFeature::Cone { apex, d, half_angle } => {
+            vec![("apex", nums(apex)), ("d", nums(d)), ("half_angle", num(*half_angle))]
+        }
+        FittedFeature::Slot { c, n, d, length, width } | FittedFeature::Rectangle { c, n, d, length, width } => {
+            vec![("c", nums(c)), ("d", nums(d)), ("length", num(*length)), ("n", nums(n)), ("width", num(*width))]
+        }
         _ => return None,
     };
     members.push(("kind", crate::text(f.primitive().slug())));
@@ -127,9 +138,9 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
         _ => return Err(wrong("there is no feature")),
     };
     let kind = Primitive::parse(kind).ok_or_else(unknown)?;
-    let (_, lengths) = parts(kind).ok_or_else(unknown)?;
+    let (_, sizes) = parts(kind).ok_or_else(unknown)?;
     let o = exactly(v, "feature", &feature_keys(kind))?;
-    for key in lengths {
+    for key in sizes {
         if number(o, key)? <= 0.0 {
             return Err(wrong(&format!("{key} is not positive")));
         }
@@ -149,6 +160,24 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
             d: vector(o, "d")?,
             a: number(o, "a")?,
             b: number(o, "b")?,
+        },
+        Primitive::Cylinder => FittedFeature::Cylinder { p: vector(o, "p")?, d: vector(o, "d")?, r: r()? },
+        Primitive::Cone => {
+            FittedFeature::Cone { apex: vector(o, "apex")?, d: vector(o, "d")?, half_angle: number(o, "half_angle")? }
+        }
+        Primitive::Slot => FittedFeature::Slot {
+            c: c3()?,
+            n: vector(o, "n")?,
+            d: vector(o, "d")?,
+            length: number(o, "length")?,
+            width: number(o, "width")?,
+        },
+        Primitive::Rectangle => FittedFeature::Rectangle {
+            c: c3()?,
+            n: vector(o, "n")?,
+            d: vector(o, "d")?,
+            length: number(o, "length")?,
+            width: number(o, "width")?,
         },
         _ => return Err(unknown()),
     })

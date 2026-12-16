@@ -40,6 +40,7 @@ pub mod centres;
 pub mod defs;
 pub mod relate;
 pub mod shape;
+mod shapes;
 
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
@@ -81,7 +82,7 @@ pub const IN_SPACE: [Primitive; 6] =
     [Primitive::Point, Primitive::Line3, Primitive::Plane, Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
 /// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
 /// relationships, the fit through centres, and the builds in the order of [`build::COMMANDS`].
-pub const EVENTS: [&str; 13] = [
+pub const EVENTS: [&str; 17] = [
     Op::Bisect.command(),
     Op::Intersect.command(),
     Op::Midpoint.command(),
@@ -95,6 +96,10 @@ pub const EVENTS: [&str; 13] = [
     build::COMMANDS[2].1,
     build::COMMANDS[3].1,
     build::COMMANDS[4].1,
+    build::COMMANDS[5].1,
+    build::COMMANDS[6].1,
+    build::COMMANDS[7].1,
+    build::COMMANDS[8].1,
 ];
 
 /// The angular threshold of a call of `op` that names none.
@@ -410,12 +415,20 @@ fn translate(op: Op, body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
     valued::tree_events(op.command(), body, &element_type(shape::check(op, value)?))
 }
 
-/// Registers the events and the one element type that no fit makes. The others are those of
+/// Registers the events and the element types that no fit makes. The others are those of
 /// `fid_fit_cmd::register_types`.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
-    let schema = obj([("type", text("object")), ("description", text("The value of KRN.CONS.OPS.CMD."))]);
-    let ellipse = Primitive::Ellipse;
-    registry.register(ElementTypeDef::new(&element_type(ellipse), schema, ellipse.slug())?)?;
+    let about = [
+        (Primitive::Ellipse, "The value of KRN.CONS.OPS.CMD."),
+        (Primitive::Cylinder, "The value of KRN.CONS.ELEM.SHAPE."),
+        (Primitive::Cone, "The value of KRN.CONS.ELEM.SHAPE."),
+        (Primitive::Slot, "The value of KRN.CONS.ELEM.SHAPE."),
+        (Primitive::Rectangle, "The value of KRN.CONS.ELEM.SHAPE."),
+    ];
+    for (p, about) in about {
+        let schema = obj([("type", text("object")), ("description", text(about))]);
+        registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
+    }
     registry.register_event(Op::Bisect.command(), |b| translate(Op::Bisect, b))?;
     registry.register_event(Op::Intersect.command(), |b| translate(Op::Intersect, b))?;
     registry.register_event(Op::Midpoint.command(), |b| translate(Op::Midpoint, b))?;

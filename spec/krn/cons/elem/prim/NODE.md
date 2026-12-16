@@ -40,7 +40,7 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 | circle | `three_points` (3D), `centre_axis_radius` (point, line, radius) |
 | sphere | `four_points`, `centre_radius` |
 
-**The commands offer** 13 of the 16 variants. `apex_of` and `axis_of` wait for commands that make a cone, a cylinder or a slot. `along_axis` is in the kernel only: it counts from the stored point of a line, which is the foot of a perpendicular or a centroid and says nothing to a caller. `construct.offset_element@1` moves a point that the caller names. `centre_of` takes a circle, a sphere and an ellipse, since no command makes a slot or a rectangle yet.
+**The commands offer** 13 of the 16 variants. `apex_of` and `axis_of` wait until constructions take the cones, cylinders and slots of `KRN.CONS.ELEM.SHAPE` as inputs. `along_axis` is in the kernel only: it counts from the stored point of a line, which is the foot of a perpendicular or a centroid and says nothing to a caller. `construct.offset_element@1` moves a point that the caller names. `centre_of` takes a circle, a sphere and an ellipse; slots and rectangles wait for the same.
 
 **Out:** cylinder, cone, slot and rectangle (`KRN.CONS.ELEM.SHAPE`); best fit through many elements (`KRN.CONS.ELEM.FITC`); pairwise operations such as intersections (`KRN.CONS.OPS`).
 
@@ -53,7 +53,7 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 - **REQ-KRN.CONS.ELEM.PRIM-005** When a command is committed, the system shall journal one `construct.build_<primitive>@1` event with algorithm ID, input element IDs, parameter digest and output digest.
 - **REQ-KRN.CONS.ELEM.PRIM-006** If a call names a radius, a coordinate or a threshold that its variant does not read, then the command shall refuse the call and name it.
 - **REQ-KRN.CONS.ELEM.PRIM-007** If two lines do not meet, then the refusal shall name the distance at which they pass each other.
-- **REQ-KRN.CONS.ELEM.PRIM-008** If a stored value does not have the algorithm, the number of inputs, the thresholds and the lengths of one variant of its command, then the project shall be refused.
+- **REQ-KRN.CONS.ELEM.PRIM-008** If a stored value does not have the algorithm, the number of inputs, the thresholds and the lengths of one variant of its command, or if its feature does not have those lengths, then the project shall be refused.
 
 ## Acceptance criteria
 
