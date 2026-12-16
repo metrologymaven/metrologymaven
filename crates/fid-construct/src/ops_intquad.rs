@@ -81,6 +81,18 @@ pub struct IntQuadOutcome {
     /// element reaches into the other. `None` where the pair cannot be tangent (a plane oblique or
     /// perpendicular to a cylinder, a line steeper than a cone's generators).
     pub tangency_margin: Option<f64>,
+    /// A plane and a cylinder: the angle between the normal of the plane and the axis, rad. The
+    /// circle that is given up to `angular_threshold` stands for an ellipse whose long half axis is
+    /// `r / cos` of it.
+    pub angle_to_normal: Option<f64>,
+}
+
+/// The angles of a plane to the axis of a cylinder, rad: the one between the normal and the axis,
+/// and the one between the plane and the axis. Both are from 0 to a quarter turn.
+pub fn plane_axis_angles(normal: [f64; 3], axis: [f64; 3]) -> Result<(f64, f64), ConstructError> {
+    let (up, uc) = (canonical_dir(normal)?, canonical_dir(axis)?);
+    let (cos, sin) = (dot3(up, uc).abs(), norm3(cross3(up, uc))?);
+    Ok((numf::atan2(sin, cos)?, numf::atan2(cos, sin)?))
 }
 
 /// Detailed error with the gap distance on `NoIntersection` (`REQ-002`, `AC-3`).
@@ -233,7 +245,7 @@ impl IntersectLineSphere {
         };
         let pt = check_v3(OP, add3(p, scale3(u, t)))?;
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin), angle_to_normal: None }))
     }
 }
 
@@ -319,7 +331,7 @@ impl IntersectLineCylinder {
         };
         let pt = check_v3(OP, add3(pl, scale3(ul, t)))?;
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin), angle_to_normal: None }))
     }
 }
 
@@ -459,7 +471,7 @@ impl IntersectLineCone {
 
         let pt = check_v3(OP, add3(apex, add3(f, scale3(ul, t))))?;
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin }))
+        Ok((el, IntQuadOutcome { tangency_margin, angle_to_normal: None }))
     }
 }
 
@@ -527,7 +539,7 @@ impl IntersectPlaneSphere {
         let c_circ = check_v3(OP, sub3(c, scale3(up, s)))?;
         let r_circ = check_fin(OP, numf::sqrt(margin * (r + h))?)?;
         let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: c_circ, n: up, r: r_circ })?;
-        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin), angle_to_normal: None }))
     }
 }
 
@@ -592,9 +604,7 @@ impl IntersectPlaneCylinder {
         let dp = dot3(up, uc);
         let cos_phi = dp.abs();
         let cr = cross3(up, uc);
-        let sin_phi = norm3(cr)?;
-        let phi = numf::atan2(sin_phi, cos_phi)?;
-        let axis_plane_angle = numf::atan2(cos_phi, sin_phi)?;
+        let (phi, axis_plane_angle) = plane_axis_angles(np, dc)?;
 
         // Case A: Plane parallel to cylinder axis -> two parallel lines (requires branch).
         if cos_phi == 0.0 || axis_plane_angle < params.angular_threshold() {
@@ -615,7 +625,7 @@ impl IntersectPlaneCylinder {
             };
             let p_min = check_v3(OP, sub3(p_line, scale3(uc, dot3(p_line, uc))))?;
             let el = ConstructedElement::feature(&FittedFeature::Line3 { p: p_min, d: uc })?;
-            return Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }));
+            return Ok((el, IntQuadOutcome { tangency_margin: Some(margin), angle_to_normal: Some(phi) }));
         }
 
         // Intersection of cylinder axis with plane gives circle/ellipse centre.
@@ -625,7 +635,7 @@ impl IntersectPlaneCylinder {
         // Case B: Perpendicular -> Circle3.
         if phi <= params.angular_threshold() {
             let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: centre, n: up, r })?;
-            return Ok((el, IntQuadOutcome { tangency_margin: None }));
+            return Ok((el, IntQuadOutcome { tangency_margin: None, angle_to_normal: Some(phi) }));
         }
 
         // Case C: Oblique -> Ellipse (major axis in plane along projection of cylinder axis).
@@ -635,7 +645,7 @@ impl IntersectPlaneCylinder {
         let a = check_fin(OP, r / numf::total_min(1.0, cos_phi)?)?;
         let b = check_fin(OP, r)?;
         let el = ConstructedElement::feature(&FittedFeature::Ellipse { c: centre, n: up, d: d_maj, a, b })?;
-        Ok((el, IntQuadOutcome { tangency_margin: None }))
+        Ok((el, IntQuadOutcome { tangency_margin: None, angle_to_normal: Some(phi) }))
     }
 }
 
@@ -724,7 +734,7 @@ impl IntersectPlaneCone {
             let c_circ = check_v3(OP, add3(apex, scale3(uc, z)))?;
             let r_circ = check_fin(OP, z * (sin_a / cos_a))?;
             let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: c_circ, n: up_canon, r: r_circ })?;
-            return Ok((el, IntQuadOutcome { tangency_margin: Some(h_apex) }));
+            return Ok((el, IntQuadOutcome { tangency_margin: Some(h_apex), angle_to_normal: None }));
         }
 
         // Closed oblique ellipse: K = cos^2(phi) - sin^2(alpha) = sin^2(beta) - sin^2(alpha) > 0, as
@@ -748,7 +758,7 @@ impl IntersectPlaneCone {
             a: semi_a,
             b: semi_b,
         })?;
-        Ok((el, IntQuadOutcome { tangency_margin: Some(h_apex) }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(h_apex), angle_to_normal: None }))
     }
 }
 
@@ -865,7 +875,7 @@ impl IntersectCircleCircle {
             Branch::Second => check_v3(OP, add3(mid, scale3(e2, h)))?,
         };
         let el = ConstructedElement::feature(&FittedFeature::Point { c: pt })?;
-        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin), angle_to_normal: None }))
     }
 }
 
@@ -947,7 +957,7 @@ impl IntersectSphereSphere {
         let c_circ = check_v3(OP, add3(c1, scale3(u, x)))?;
         let n_circ = canonical_dir(u)?;
         let el = ConstructedElement::feature(&FittedFeature::Circle3 { c: c_circ, n: n_circ, r: r_circ })?;
-        Ok((el, IntQuadOutcome { tangency_margin: Some(margin) }))
+        Ok((el, IntQuadOutcome { tangency_margin: Some(margin), angle_to_normal: None }))
     }
 }
 

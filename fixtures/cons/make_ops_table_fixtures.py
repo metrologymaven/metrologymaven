@@ -179,7 +179,7 @@ def commands():
     branch, text = "branch", "string"
     own = {
         "bisect": ([field(branch, text)], "kind p d n angle skew"),
-        "intersect": ([field("rule", text), field(branch, text)], "kind c p d n r a b angle skew margin"),
+        "intersect": ([field("rule", text), field(branch, text)], "kind c p d n r a b angle angle_to_normal skew margin"),
         "midpoint": ([], "kind c"),
         "offset": ([field("variant", text), field("distance", required=True, **length)], "kind c p d n r"),
         "project": ([], "kind c p d n r a b angle_to_normal signed distance"),

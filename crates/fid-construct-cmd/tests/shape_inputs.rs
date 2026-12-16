@@ -91,7 +91,7 @@ fn a_line_goes_through_a_cylinder() {
         }
     }
     let first = ("branch", s("first"));
-    refused(operate(Op::Intersect, &[ROD, BORE], &[first.clone()]), "schema", "missing parameter toward");
+    refused(operate(Op::Intersect, &[ROD, BORE], std::slice::from_ref(&first)), "schema", "missing parameter toward");
     refused(operate(Op::Intersect, &[ROD, BORE], &[toward(X)]), "schema", "missing parameter branch");
     let past = FittedFeature::Line3 { p: [0.0, 0.008, 0.0], d: X };
     refused(operate(Op::Intersect, &[past, BORE], &[first, toward(X)]), "false", "");
@@ -117,10 +117,51 @@ fn a_plane_cuts_a_cylinder_once() {
     let ramp = FittedFeature::Plane { p: [0.0; 3], n: [0.6, 0.0, -0.8] };
     let cut = feature(operate(Op::Intersect, &[ramp, BORE], &[]));
     assert!(matches!(cut, FittedFeature::Ellipse { c, .. } if (c[2] - 0.0075).abs() < 1e-12), "{cut:?}");
-    // The limit decides what is still a circle.
-    let tilted = FittedFeature::Plane { p: [0.0; 3], n: [2e-3, 0.0, 1.0] };
-    let cut = |limit: f64| feature(operate(Op::Intersect, &[tilted.clone(), BORE], &[("angular_threshold", n(limit))]));
-    assert_eq!([cut(1e-3).primitive(), cut(3e-3).primitive()], [Primitive::Ellipse, Primitive::Circle3]);
+}
+
+/// KRN.CONS.OPS.CMD, REQ-011: a threshold that is raised for another reason makes no circle of a
+/// slanted cut, and the value says how far from square the plane is.
+#[test]
+fn a_slanted_cut_is_no_circle() {
+    let cut = |tilt: f64, limit: f64| {
+        let plane = FittedFeature::Plane { p: [0.0; 3], n: [tilt.sin(), 0.0, tilt.cos()] };
+        operate(Op::Intersect, &[plane, BORE], &[("angular_threshold", n(limit))])
+    };
+    for (tilt, limit, kind) in [
+        (0.0, 0.8, Primitive::Circle3),
+        (9e-4, 1e-3, Primitive::Circle3),
+        (9e-4, 0.8, Primitive::Circle3),
+        (9e-4, 8e-4, Primitive::Ellipse),
+        (2e-3, 1e-3, Primitive::Ellipse),
+        (0.5, 0.4, Primitive::Ellipse),
+    ] {
+        let body = cut(tilt, limit).unwrap();
+        let CValue::Num(off) = at(&body, &["value", "diagnostics", "angle_to_normal"]) else { panic!() };
+        assert!((off - tilt).abs() < 1e-15, "{off}");
+        assert_eq!(feature(Ok(body)).primitive(), kind, "{tilt} {limit}");
+    }
+    refused(cut(2e-3, 3e-3), "false", "2.000e-3 rad from square to the cylinder");
+    refused(cut(0.5, 0.8), "false", "An angular_threshold below 5.000e-1 gives the ellipse");
+}
+
+/// The same for a circle on a tilted plane.
+#[test]
+fn a_circle_on_a_tilted_plane_is_no_circle() {
+    let rim = FittedFeature::Circle3 { c: [0.01, 0.0, 0.02], n: [0.0, 0.0, 1.0], r: 0.005 };
+    let shadow = |tilt: f64, limit: f64| {
+        let plane = FittedFeature::Plane { p: [0.0; 3], n: [tilt.sin(), 0.0, tilt.cos()] };
+        operate(Op::Project, &[rim.clone(), plane], &[("angular_threshold", n(limit))])
+    };
+    for (tilt, limit, kind) in [
+        (0.0, 0.7, Primitive::Circle3),
+        (9e-4, 0.7, Primitive::Circle3),
+        (9e-4, 8e-4, Primitive::Ellipse),
+        (0.5, 0.4, Primitive::Ellipse),
+    ] {
+        assert_eq!(feature(shadow(tilt, limit)).primitive(), kind, "{tilt} {limit}");
+    }
+    refused(shadow(2e-3, 3e-3), "false", "2.000e-3 rad from parallel to the circle");
+    refused(shadow(0.5, 0.7), "false", "An angular_threshold below 5.000e-1 gives the ellipse");
 }
 
 /// KRN.CONS.OPS.CMD, REQ-011: a plane along the axis gives two lines that nothing tells apart.
@@ -134,6 +175,22 @@ fn a_plane_along_a_cylinder_is_refused() {
     refused(cut(-9e-4, &[]), "false", "9.000e-4 rad from parallel to its axis, and cuts it");
     assert_eq!(feature(cut(1.1e-3, &[])).primitive(), Primitive::Ellipse);
     assert_eq!(feature(cut(9e-4, &none)).primitive(), Primitive::Ellipse);
+    // Angles and not their sines, for an axis at a slant too: in its plane with z the normal has the
+    // other sign in z.
+    let slanted = FittedFeature::Cylinder { p: [0.1, -0.05, 0.2], d: [0.6, 0.0, 0.8], r: 0.005 };
+    let turned = |by: f64| {
+        let (sin, cos) = by.sin_cos();
+        let n = [0.8 * cos + 0.6 * sin, 0.0, -0.6 * cos + 0.8 * sin];
+        FittedFeature::Plane { p: [0.1, 0.0, 0.0], n }
+    };
+    let cut_at = |by: f64| operate(Op::Intersect, &[turned(by), slanted.clone()], &[("angular_threshold", n(0.6))]);
+    refused(cut_at(0.0), "false", "cuts it in two lines or not at all");
+    for by in [0.59, -0.59] {
+        refused(cut_at(by), "false", "5.900e-1 rad from parallel to its axis");
+    }
+    for by in [0.61, -0.61] {
+        assert_eq!(feature(cut_at(by)).primitive(), Primitive::Ellipse);
+    }
     for by in [0.0, 0.5] {
         refused(cut(by, &[("branch", s("first"))]), "schema", "has one result, and no branch");
     }
@@ -145,7 +202,8 @@ fn a_plane_along_a_cylinder_is_refused() {
 fn no_command_cuts_a_cone() {
     for other in [ROD, FLOOR] {
         let name = other.primitive().slug();
-        let says = format!("no command cuts a {name} and a cone yet");
+        let why = if other == ROD { "a line meets a cone twice" } else { "a plane nearly square to a cone" };
+        let says = format!("no command cuts a {name} and a cone yet: {why}");
         refused(operate(Op::Intersect, &[other.clone(), TIP], &[]), "schema", &says);
         let says = format!("no command cuts a cone and a {name} yet");
         refused(operate(Op::Intersect, &[TIP, other], &[]), "schema", &says);
@@ -196,7 +254,14 @@ fn a_refusal_names_the_way_out() {
         refused(relate("line_line_angle", &[ROD, shape]), "schema", axis);
     }
     refused(relate("point_line", &[TIP, ROD]), "schema", apex);
+    refused(build(Primitive::Point, "centre_of", &[TIP]), "schema", apex);
+    for (shape, way) in [(SLOT, centre), (WINDOW, centre), (TIP, apex), (BORE, axis)] {
+        refused(operate(Op::Project, &[shape, FLOOR], &[]), "schema", way);
+    }
+    // A hint is for the input that does not fit, and not for the cylinder, which does.
     let none = [
+        operate(Op::Intersect, &[BORE, WINDOW], &[]),
+        operate(Op::Midpoint, &[BORE, POINT], &[]),
         build(Primitive::Plane, "two_lines", &[ROD, WINDOW]),
         build(Primitive::Point, "centre_of", &[BORE]),
         relate("point_point", &[POINT, BORE]),
@@ -205,6 +270,39 @@ fn a_refusal_names_the_way_out() {
     for made in none {
         let e = made.unwrap_err();
         assert!(e.reason() == "schema" && !e.detail().as_untrusted_str().contains(" makes "), "{e:?}");
+    }
+}
+
+/// The same element twice is a wrong pick, for a midpoint too.
+#[test]
+fn an_element_named_twice_is_refused() {
+    let shapes = [SLOT, WINDOW];
+    let mut call = call(&shapes, &[]);
+    let CValue::Obj(o) = &mut call else { panic!() };
+    o.insert("inputs".to_string(), CValue::Arr(vec![s(&id(1)), s(&id(1))]));
+    let made = run_construct(Op::Midpoint, &state(&shapes), &call, ns(), &mut ReplaySource::new(vec![]));
+    refused(made.map(|e| e.body), "schema", "inputs 1 and 2 are the same element, named twice");
+}
+
+/// What a caller can only learn from the definitions.
+#[test]
+fn the_definitions_say_what_a_caller_cannot_see() {
+    let mut defs = fid_construct_cmd::command_defs().unwrap();
+    defs.push(fid_construct_cmd::relate::command_def().unwrap());
+    defs.push(fid_construct_cmd::centres::command_def().unwrap());
+    let text = format!("{defs:?}");
+    for says in [
+        "the largest angle from square at which the cut is a circle and not an ellipse, but never more than 1e-3 rad",
+        "Needed for a line and a sphere or a cylinder, and for two circles.",
+        "or the apex of a cone",
+        "a slot, a rectangle, and the apex of a cone. The order does not count.",
+        "the largest angle from parallel to the plane at which it stays a circle",
+        "From a sphere and from the wall of a cylinder it is positive outside and negative inside",
+        "`centre` is a point or the centre of a circle, a sphere, an ellipse, a slot or a rectangle",
+        "meets it far from the part",
+        "for a plane and a cylinder the one between the normal and the axis",
+    ] {
+        assert!(text.contains(says), "{says}");
     }
 }
 

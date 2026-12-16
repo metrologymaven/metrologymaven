@@ -200,7 +200,16 @@ fn measured(algorithm: &str, inputs: &[Input], params: &ConstructParams) -> Resu
     }
     macro_rules! margin {
         ($t:path) => {
-            ask!($t, [0, 1], |d: IntQuadOutcome| Diagnostics { tangency_margin: d.tangency_margin, ..none }, |e| e.gap)
+            ask!(
+                $t,
+                [0, 1],
+                |d: IntQuadOutcome| Diagnostics {
+                    tangency_margin: d.tangency_margin,
+                    angle_to_normal: d.angle_to_normal,
+                    ..none
+                },
+                |e| e.gap
+            )
         };
     }
     macro_rules! distance {
@@ -770,6 +779,15 @@ fn the_diagnostics_reach_the_caller() {
     let d = construct(Op::Intersect, &cut, None, &first).unwrap().diagnostics;
     assert!((d.tangency_margin.unwrap() - 0.002).abs() < 1e-15);
     assert_eq!((d.angle, d.skew_distance, d.signed_distance), (None, None, None));
+
+    // A plane 30 degrees from square to a cylinder, and one along it.
+    let tilted = inputs(&format!("plane 0 0 0 0.5 0 {}; cylinder 0 0 0 0 0 1 0.01", 0.75_f64.sqrt()));
+    let d = construct(Op::Intersect, &tilted, None, &params()).unwrap().diagnostics;
+    assert!((d.angle_to_normal.unwrap() - core::f64::consts::FRAC_PI_6).abs() < 1e-15, "{d:?}");
+    let along = inputs("plane 0.004 0 0 1 0 0; cylinder 0 0 0 0 0 1 0.01");
+    let d = construct(Op::Intersect, &along, None, &first).unwrap().diagnostics;
+    assert_eq!(d.angle_to_normal, Some(core::f64::consts::FRAC_PI_2));
+    assert!((d.tangency_margin.unwrap() - 0.006).abs() < 1e-15, "{d:?}");
 
     let above = inputs("point 0 0 -0.005; plane 0 0 0 0 0 1");
     let d = construct(Op::Project, &above, None, &params()).unwrap().diagnostics;

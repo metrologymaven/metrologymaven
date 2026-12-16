@@ -232,11 +232,14 @@ fn shown(t: &mut Track, id: &str) -> CValue {
 fn a_refusal_changes_nothing() {
     let p = part("construct-refused");
     let t = &mut open(&p.base);
+    let up = [("distance", CValue::Num(0.002)), toward(0.0, 0.0, 1.0)];
+    let above = element(&committed(construct(t, "offset_element", &[&p.floor], &up)));
     let before = journal_headers(&p.dir).len();
     let (invalid, unmet) = (&ErrorCode::ValidationError, &ErrorCode::PreconditionFailed);
     let branch = [("branch", s("acute"))];
     refused(construct(t, "bisect_elements", &[&p.point, &p.ball], &branch), invalid, "unsupported_pair");
-    refused(construct(t, "intersect_elements", &[&p.floor, &p.floor], &[]), unmet, "undefined");
+    refused(construct(t, "intersect_elements", &[&p.floor, &above], &[]), unmet, "undefined");
+    refused(construct(t, "intersect_elements", &[&p.floor, &p.floor], &[]), invalid, "named twice");
     refused(construct(t, "symmetry_elements", &[&p.floor, &p.ramp], &[]), unmet, "construct");
     refused(construct(t, "intersect_elements", &[&p.ball], &[]), invalid, "inputs");
     let far = [("distance", CValue::Num(1e300))];

@@ -509,7 +509,7 @@ fn pairs() -> String {
 fn params_schema() -> CValue {
     let variants: Vec<&str> = offered().map(|r| r.variant).collect();
     let inputs = format!(
-        "The two features, in the order of the variant, each with a current value in the active stage. {}. `centre` is a point, a circle, a sphere or an ellipse.",
+        "The two features, in the order of the variant, each with a current value in the active stage. {}. `centre` is a point or the centre of a circle, a sphere, an ellipse, a slot or a rectangle. A cylinder has no ends here: what is measured may lie far from the part.",
         pairs()
     );
     let quantity = |d: &str| {
@@ -578,7 +578,7 @@ fn result_schema() -> CValue {
                 "inputs",
                 obj([("type", text("array")), ("items", input), ("description", text("The two features, as they were used."))]),
             ),
-            ("length", saying(length(), "The distance, for the variants that give one. From a sphere it is positive outside; for point_plane and deviation_along it is positive toward `toward`; anything else is never negative.")),
+            ("length", saying(length(), "The distance, for the variants that give one. From a sphere and from the wall of a cylinder it is positive outside and negative inside; for point_plane and deviation_along it is positive toward `toward`; anything else is never negative.")),
             ("output_digest", digest_schema("The digest of the exact value.")),
         ],
     )

@@ -302,7 +302,7 @@ fn params_of(build: &Build, o: &Members) -> Result<(ConstructParams, Option<[f64
 pub(crate) fn way_out(wanted: &[Primitive], got: Primitive) -> &'static str {
     if wanted.contains(&Primitive::Point) && CENTRED.contains(&got) {
         "; construct.build_point@1 with centre_of makes a point of its centre"
-    } else if wanted.contains(&Primitive::Point) && got == Primitive::Cone {
+    } else if got == Primitive::Cone && (wanted.contains(&Primitive::Point) || wanted == CENTRED) {
         "; construct.build_point@1 with apex_of makes a point of its apex"
     } else if wanted.contains(&Primitive::Line3) && AXIAL.contains(&got) {
         "; construct.build_line@1 with axis_of makes a line of its axis"

@@ -15,7 +15,7 @@ use fid_fit_cmd::{obj, text};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
-use crate::{angular_default, named_params, runs, DISTANCE_THRESHOLD, IN_SPACE, MADE};
+use crate::{angular_default, named_params, runs, DISTANCE_THRESHOLD, IN_SPACE, MADE, SMALLEST_ANGLE};
 
 pub(crate) const LIFECYCLE_SINCE: &str = "2026-12-15";
 
@@ -66,7 +66,7 @@ fn order(op: Op) -> &'static str {
     match op {
         Op::Offset => "First the feature to copy. A point and a line need a second feature, a line or a plane, that gives the `direction`.",
         Op::Project => "First the feature to project, then the line or the plane onto which it goes.",
-        Op::Intersect => "The order does not count, but for two circles: with `toward` it decides which point is `first`.",
+        Op::Intersect => "The order does not count, but for two circles: with `toward` it decides which point is `first`. A cylinder has no ends here: a line that is nearly parallel to its axis meets it far from the part.",
         Op::Midpoint => "`located` is anything with a centre: a point, a circle, a sphere, an ellipse, a slot, a rectangle, and the apex of a cone. The order does not count.",
         Op::Bisect | Op::Symmetry => "The order of the two does not count.",
     }
@@ -141,10 +141,14 @@ fn thresholds(op: Op) -> (String, String) {
             format!("Largest distance between the axes of two circles, {DISTANCE_THRESHOLD:e} m if omitted. Fitted circles are hardly ever that close, so name what you accept."),
         ),
         Op::Intersect => (
-            format!("{smallest}; {default:e} rad if omitted. Nearer to it, the call is refused. For two circles the other way round: the largest angle by which their planes may differ. For a plane and a cylinder also the largest angle from square at which the cut is a circle and not an ellipse."),
+            format!("{smallest}; {default:e} rad if omitted. Nearer to it, the call is refused. For two circles the other way round: the largest angle by which their planes may differ. For a plane and a cylinder also the largest angle from square at which the cut is a circle and not an ellipse, but never more than {SMALLEST_ANGLE:e} rad: between that and a larger threshold the call is refused."),
             format!("Smallest distance from a case without a result, such as a line that only touches a sphere; {DISTANCE_THRESHOLD:e} m if omitted. Nearer to it, the call is refused. For two circles also the largest distance of the centre of the second from the plane of the first. Fitted circles are hardly ever that close, so name what you accept."),
         ),
-        Op::Bisect | Op::Midpoint | Op::Offset | Op::Project => (
+        Op::Project => (
+            format!("{smallest}; {default:e} rad if omitted. Nearer to it, the call is refused. For a circle also the largest angle from parallel to the plane at which it stays a circle and does not become an ellipse, but never more than {SMALLEST_ANGLE:e} rad: between that and a larger threshold the call is refused."),
+            format!("Smallest distance from a case without a result; {DISTANCE_THRESHOLD:e} m if omitted."),
+        ),
+        Op::Bisect | Op::Midpoint | Op::Offset => (
             format!("{smallest}, or a line that is moved along itself; {default:e} rad if omitted. Nearer to it, the call is refused."),
             format!("Smallest distance from a case without a result; {DISTANCE_THRESHOLD:e} m if omitted."),
         ),
@@ -211,7 +215,7 @@ fn params_schema(op: Op) -> CValue {
 /// What the algorithms measure beside their feature: the name, whether it is an angle, and what it is.
 const MEASURED: [(&str, bool, &str); 7] = [
     ("angle", true, "Angle between two features, at most a quarter turn; for a line and a plane the one to the plane itself, for three planes the smallest one that decides how well they meet."),
-    ("angle_to_normal", true, "Angle between the normal of the plane and the line, or the normal of the circle, that was projected."),
+    ("angle_to_normal", true, "Angle between the normal of the plane and the line, or the normal of the circle, that was projected; for a plane and a cylinder the one between the normal and the axis."),
     ("axis_distance", false, "Distance of the centre of one circle from the axis of the other."),
     ("distance", false, "Distance of the feature from where it was projected, taken at its stored point or centre."),
     ("signed_distance", false, "The same from a plane, positive toward `toward`. Only where the call names that."),

@@ -384,13 +384,17 @@ fn an_input_has_to_be_there() {
     assert!(e.reason() == "false" && e.detail().as_untrusted_str().contains("no current value"), "{e:?}");
 }
 
-/// One feature given twice is two inputs that coincide, and not a fault of the program.
+/// One feature given twice is a wrong pick. Two features that coincide are no fault of the call.
 #[test]
-fn a_feature_twice_is_refused_or_taken() {
-    let state = state(&[FLOOR, POINT]);
-    let e = call(Op::Intersect, &state, &[id(0), id(0)], &[]).unwrap_err();
+fn a_feature_twice_is_refused() {
+    let state = state(&[FLOOR, POINT, FLOOR, POINT]);
+    for (op, i) in [(Op::Intersect, 0), (Op::Midpoint, 1)] {
+        let e = call(op, &state, &[id(i), id(i)], &[]).unwrap_err();
+        assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains("named twice"), "{e:?}");
+    }
+    let e = call(Op::Intersect, &state, &[id(0), id(2)], &[]).unwrap_err();
     assert_eq!(e.reason(), "false", "{e:?}");
-    let middle = call(Op::Midpoint, &state, &[id(1), id(1)], &[]).unwrap();
+    let middle = call(Op::Midpoint, &state, &[id(1), id(3)], &[]).unwrap();
     assert_eq!(at(&middle, &["value", "feature"]), feature_value(&POINT).unwrap());
 }
 
