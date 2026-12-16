@@ -17,7 +17,10 @@
 //!   [`Mismatch`]: what differs, by how much, and the threshold, with `value > threshold >= 0`,
 //!   both finite. Here a threshold of zero asks for exact agreement.
 //!
-//! A construction tests `Undefined` first: when both apply it returns `Undefined`. The only
+//! A construction tests `Undefined` before `IllConditioned`: when both apply it returns
+//! `Undefined`. It also tests it before `Mismatch` where the undefined case can be told from the
+//! inputs alone (two circles with one centre); what is only defined for inputs that agree, such as
+//! the sides of a rectangle, comes after the `Mismatch` check. The only
 //! way to build an `IllConditioned` error is [`Condition::check`], which applies the pinned
 //! comparison `value < threshold` (strict: a value equal to the threshold passes). A
 //! threshold of zero therefore refuses nothing beyond the exact `Undefined` cases.
@@ -164,7 +167,8 @@ code_enum!(
         Parallel => "parallel",
         /// Directions that should be square to each other: the angle that is missing or too much.
         Square => "square",
-        /// Features that should lie on one line or in one plane: the distance from it.
+        /// Features that should lie on one line or in one plane: the distance between them across it
+        /// (with more than two, between the two furthest apart).
         Offset => "offset",
         /// Radii that should be equal: their difference.
         Radius => "radius",

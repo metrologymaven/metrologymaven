@@ -1,7 +1,7 @@
 # Spec card (KRN.CONS.ELEM.SHAPE). Cite designators and clause numbers only; never paste standards text.
 id = "construct.build_cylinder.two_circles@1.0.0"
 title = "Cylinder from two coaxial circles"
-method = "Builds a cylinder through two coaxial equal-radius circles using the arithmetic mean of their radii and midpoint of centres."
+method = "Builds a cylinder through two coaxial equal-radius circles with the mean of their radii. The axis goes through both centres: the normals of the circles have to agree with it, and do not turn it."
 applicability = "Two coaxial 3D circles with matching radii within thresholds.angular and thresholds.distance."
 references = [
   "Metrology Maven spec node KRN.CONS.ELEM.SHAPE (definitional compound and axial primitive constructions).",
@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
-  "Axis misalignment, transverse offset or radius difference exceeding thresholds fails with Mismatch. An angular threshold above 0.1 rad fails with InvalidParams.",
+  "Normals that are not parallel, a second centre beside the mean normal through the first by more than thresholds.distance or by more than tilts the axis by thresholds.angular, or radii that differ fail with Mismatch. Circles closer together than thresholds.distance fail with IllConditioned, with one centre with Undefined. An angular threshold above 0.1 rad fails with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."
