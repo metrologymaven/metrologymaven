@@ -49,6 +49,9 @@
 //! `ECO.REPO.ALLOW`), in [`kernel_allow`]; it reuses the layer map and the resolved graph
 //! built here.
 //!
+//! `qual evidence assemble`: copies the reports of a release into its evidence bundle, compares the
+//! kernel and reference data that they name, and writes the statement to sign (`QUAL.EVID.ASSEMBLE`).
+//!
 //! `qual evidence anomalies`: the list of known defects that affect values of record, checked
 //! against the issues of the repository (spec node `QUAL.EVID.ANOM`), in [`qual::evid::anom`].
 //!
