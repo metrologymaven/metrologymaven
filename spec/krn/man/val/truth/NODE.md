@@ -74,13 +74,13 @@ None: the generators make the cases from a seed, and their own tests pin the byt
 
 ## Open questions
 
-- **AC-H1 holds.** Measured 2026-12-16 on Windows, native release build, with the seeds, cases and sizes that it names. No deviation is above a limit:
+- **AC-H1 holds for the cases it names** and says nothing about others. Measured 2026-12-16 on Windows, native release build, with the seeds, cases and sizes that it names. No deviation is above a limit:
 
   | Size | Largest deviation of position or radius | Largest deviation of a direction | Refused besides arcs and caps of 5 and 10 degrees |
   |---|---|---|---|
   | 0.01 m | 2.8e-11 m, sphere, cap of 30 degrees | 1.2e-9 rad, circle, arc of 30 degrees | every cylinder of 5 degrees, `flagged_fit` |
   | 0.1 m | 1.5e-10 m, sphere, cap of 30 degrees | 5.2e-10 rad, circle with 1 % noise | none |
-  | 1 m | 9.3e-10 m, circle with 1 % noise | 8.0e-10 rad, cylinder with 1 % noise | none |
+  | 1 m | 9.3e-10 m, circle with 1 % noise | 4.0e-10 rad, circle with 1 % noise | none |
   | 10 m | 9.1e-9 m, sphere with 1 % noise | 2.5e-10 rad, circle with 1 % noise | none |
 
   The limit of position and radius is 1e-8 m, so the sphere at 10 m is close to it. Its noise is 0.1 m.
@@ -90,6 +90,7 @@ None: the generators make the cases from a seed, and their own tests pin the byt
 - AC-H3 of `KRN.MAN.VAL.RUN` asks that no partial arc or cap fails. The refusals at 5 and 10 degrees do not meet that as it is worded. Either the grid or the wording has to change; a refusal there is what the fits are specified to do.
 - The generator itself does not converge for shapes of 1 mm with its default noise of 1 um. Cases of that size need other parameters.
 - Maintainer waiver 2026-12-15 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page and its entry in the parent `KRN.MAN.VAL` came in the PR with the code, because they record what the code does and measured.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the new measurement above came in the PR that corrects the cylinder fit.
 
 ## Children
 

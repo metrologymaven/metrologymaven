@@ -23,16 +23,15 @@ const FIXTURE: &str = include_str!("../../../fixtures/fit/axis-cyl-v1/cases.txt"
 const CARD: &str = include_str!("../cards/fit.cylinder.ls@1.0.0.toml");
 const SEED: u64 = 20_261_121;
 
-/// Tolerances against the Decimal reference (the same minimum computed two ways). Each is
-/// about 10 times the worst difference on the fixture, `wrong-start` excluded (printed by
-/// `matches_reference`).
+/// Tolerances against the Decimal reference (the same minimum computed two ways), about 10 times the
+/// worst difference on the fixture without `wrong-start`, which `matches_reference` prints.
 /// Axis angle, radians (worst 3.3e-14).
 const TOL_AXIS: f64 = 3e-13;
 /// Distance of the reference foot point from the fitted axis and radius difference, relative
 /// to the reference radius (worst 3.7e-12 and 1.1e-12).
 const TOL_LEN_REL: f64 = 4e-11;
 /// The same for `wrong-start`, whose wrong local minimum is less well conditioned (worst 1.2e-8 rad
-/// and 6.3e-9).
+/// and 6.3e-9): only 1.7 times for the axis, and 300 times for the lengths.
 const TOL_WRONG_START: [f64; 2] = [2e-8, 2e-6];
 /// Residual RMS, relative (worst 6.7e-13); the plane RMS uses the same.
 const TOL_RMS_REL: f64 = 1e-11;
@@ -525,6 +524,48 @@ fn few_points_do_not_lose_the_cylinder() {
     }
 }
 
+/// Rule 3: before a start counts as converged it has tried an undamped step. Arcs of 5.9, 5.7 and 5.1
+/// degrees with 6 or 7 points and radii of 1.6, 0.32 and 0.27 m, 20 to 100 radii from the origin.
+/// Without that step one start of each stopped where rounding hid the rest of the way, and the
+/// fit was refused because the starts did not agree.
+#[test]
+fn starts_on_short_arcs_agree() {
+    #[rustfmt::skip]
+    let clouds: [&[u64]; 3] = [
+        &[
+            0x4040975a3077de70, 0x40316bdb015c4ad5, 0xc017ca8a64a23bfd,
+            0x4040b4b4c5db2423, 0x40312c6408b91735, 0xc01741f4a904ed42,
+            0x4040a0cf4e63d2eb, 0x403157d47eef2e97, 0xc017d87bb1fa1c63,
+            0x4040b9ff71b44ab4, 0x4031200b48edfdf8, 0xc017710e2e68e1af,
+            0x4040b76ed6c0b3ab, 0x403126647c13344f, 0xc0172693993b1ed6,
+            0x40409e3b9b5a7ad7, 0x40315d5edce974a2, 0xc01815dd872010e5,
+            0x4040cea48fd8f8a8, 0x4030f3b84d2be985, 0xc0167466aa0dca02,
+        ],
+        &[
+            0xc0196749cb3177bc, 0xc027f36686335771, 0xbfe657c0dcc3f61e,
+            0xc0197141e04e8b31, 0xc027f9c754b00525, 0xbfe57c334d052d31,
+            0xc0196e113234c639, 0xc027f76d88a1b933, 0xbfe5fc8ad76f1cbe,
+            0xc019670b9a834c91, 0xc027f33b71bb88fb, 0xbfe64f2288b8a6bc,
+            0xc01958c3ec688b32, 0xc027e9def9f153d4, 0xbfe5a22ef93d56a9,
+            0xc0194b9963da4bd4, 0xc027e1792469aa92, 0xbfe555eb902dcc05,
+        ],
+        &[
+            0x402b085e6c1aa74c, 0x402aeb49adb51edc, 0x4020be7a5f3cfe4d,
+            0x402b0716b03ba4cd, 0x402af19c889893fd, 0x4020ca35e3793785,
+            0x402ae6f82e8b59c6, 0x402acd4aecb1e184, 0x402085b1bb063bbc,
+            0x402af90c0b62bf45, 0x402ae09da76eb5fd, 0x4020aa680b0bdec9,
+            0x402b05f6c13abcef, 0x402aee9a092aa29e, 0x4020c4aff81f8462,
+            0x402b161a0ab1c181, 0x402af700dbbd2db0, 0x4020d4a2afbf787f,
+        ],
+    ];
+    for bits in clouds {
+        let xyz: Vec<f64> = bits.iter().map(|b| f64::from_bits(*b)).collect();
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let fit = fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(1)).unwrap();
+        assert!(!fit.local_optimum_only && !fit.suspect_axis, "{:?}", fit.per_start);
+    }
+}
+
 /// Rule 9: points on two rings, as a cylinder is often measured. Without the search, 503 of 1 999 random
 /// sets of 6 to 9 points and 57 of 600 of 200 to 999 ended at a wrong cylinder without a flag.
 #[test]
@@ -643,8 +684,9 @@ fn the_search_leaves_a_good_fit_alone() {
 /// Re-recorded for the polishing step above a condition of 100 (previous value
 /// `sha256:7f0eda1d4c0fc4e5ead7e4592c4779ec37b10b656ce885aaa20ed80ba08cf54f`): of the 42 cases
 /// `arc-30-km` and `shortarc-1`, `-3`, `-6`, `-7`, `-9` and `-10` have other results. The radius was up to
-/// 1.2e-10 of itself from the Decimal reference and is now within 7e-12.
-const OUTPUT_PIN: &str = "sha256:6c54e51d5e34dcedd98735d156d6ea12b712971633a1fccb8a08677325d9ac77";
+/// 1.2e-10 of itself from the Decimal reference, in `arc-30-km`, and is now within 7e-12. An undamped
+/// step before a start counts as converged (`starts_on_short_arcs_agree`) is in this value too.
+const OUTPUT_PIN: &str = "sha256:4af360f41e1e3bd23ba33be1de03c3dbce07c75d84a9542def7316d9d8f9e088";
 
 #[test]
 fn ac3_output_bits_pinned() {
