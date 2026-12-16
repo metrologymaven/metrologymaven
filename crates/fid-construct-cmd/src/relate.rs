@@ -32,7 +32,9 @@ use fid_construct::contract::{
     QuantityKind, UndefinedReason,
 };
 use fid_construct::ops_table::PARAM_TOWARD;
-use fid_construct::rel::{toward_params, Relate, Relation, RelationDiagnostics, RelationRow, Sign, RELATIONS};
+use fid_construct::rel::{
+    toward_params, Relate, Relation, RelationDiagnostics, RelationRow, Sign, MOST_TILT, RELATIONS,
+};
 use fid_fit::contract::Primitive;
 use fid_fit_cmd::defs::{described, digest as digest_schema, id, length, object, ratio, saying, strs, three};
 use fid_fit_cmd::shape::{digest, number, text as text_of, Members};
@@ -181,19 +183,22 @@ fn diagnostics_value(d: &RelationDiagnostics) -> CValue {
 }
 
 /// Why there is no value. The kernel says of two features that they are not parallel, or too nearly so;
-/// this adds by how much, so that a caller can decide whether to allow it. The angle is that of the
-/// same algorithm without the limit.
+/// this adds by how much, so that a caller can decide whether to allow it. The angle is the value of the
+/// variant that measures it between the same two features.
 fn refusal(relate: &Relate, geometry: &[ElementGeom<'_>; 2], allowed: f64, e: &ConstructError) -> BusError {
-    let off = |limit: f64| {
-        let params = ConstructParams::new(limit, 0.0).ok()?;
+    let off = || {
+        let row = RelationRow::find(&relate.row().variant.replace("_distance", "_angle"))?;
+        let params = ConstructParams::new(0.0, 0.0).ok()?;
         let decl = relate.declare(&params);
-        relate.evaluate_with_diagnostics(&Inputs::bind(&decl, geometry).ok()?, &params).ok()?.1.angle
+        let [first, second] = decl.inputs() else { return None };
+        let angle = Relate::new(row, first.id(), second.id()).ok()?;
+        Some(run(&angle, geometry, &params).ok()?.output().as_value()?.value())
     };
     let m = match e {
-        ConstructError::Undefined { reason: UndefinedReason::NotParallel } => off(FRAC_PI_2).map(|off| {
+        ConstructError::Undefined { reason: UndefinedReason::NotParallel } => off().map(|off| {
             format!("{e}: the features are {off:.3e} rad from parallel, and angular_threshold allows {allowed:e} rad")
         }),
-        ConstructError::IllConditioned(_) => off(0.0).map(|off| {
+        ConstructError::IllConditioned(_) => off().map(|off| {
             format!("the lines are {off:.3e} rad from parallel, and angular_threshold asks for {allowed:e} rad: so near to parallel, their shortest distance depends on where far away they cross")
         }),
         _ => None,
@@ -455,7 +460,7 @@ fn params_schema() -> CValue {
     object(
         &["inputs", "name", "variant"],
         vec![
-            ("angular_threshold", saying(angular_threshold(), &format!("For the distance of parallel things, the largest angle by which they may differ from parallel. For the distance of two lines, the smallest angle between lines that are not exactly parallel. If omitted, {ANGULAR_THRESHOLD:e} rad for parallel things, which fitted features hardly ever keep, so name what you accept; and {SMALLEST_ANGLE:e} rad for two lines. No other variant uses it."))),
+            ("angular_threshold", saying(angular_threshold(), &format!("For the distance of parallel things, the largest angle by which they may differ from parallel, at most {MOST_TILT} rad. For the distance of two lines, the smallest angle between lines that are not exactly parallel. If omitted, {ANGULAR_THRESHOLD:e} rad for parallel things, which fitted features hardly ever keep, so name what you accept; and {SMALLEST_ANGLE:e} rad for two lines. No other variant uses it."))),
             ("id", id("Imported ID of the new element, kept unchanged; omit it to get a new UUIDv7.")),
             (
                 "inputs",
