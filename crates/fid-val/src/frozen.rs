@@ -75,6 +75,13 @@ fn family(record: &RdlDataset) -> Option<(String, String)> {
 /// The reference by name: `dir_x`, `dir_y` and `dir_z` become the vector `dir`. Its uncertainty is
 /// the root of the sum of squares of the three.
 fn reference(outputs: &[RefOutput]) -> Result<BTreeMap<String, ReferenceParam>, &'static str> {
+    for o in outputs {
+        // The bits are what is compared, the decimal is what people read.
+        let rounded = o.value_dec.as_ref().map(|d| d.parse().map(f64::to_bits));
+        if rounded.is_some_and(|bits| bits != Ok(o.value_hex.bits())) {
+            return Err("value_hex is not the rounded value_dec");
+        }
+    }
     let of: BTreeMap<&str, (f64, f64)> =
         outputs.iter().map(|o| (o.name.as_str(), (o.value_hex.value(), o.test_uncertainty_hex.value()))).collect();
     let mut out = BTreeMap::new();
@@ -145,6 +152,9 @@ mod tests {
             reference(&named.collect::<Vec<_>>())
         };
         assert_eq!(with(&["c_z", "c_x", "r", "c_y"]).unwrap().keys().collect::<Vec<_>>(), ["c", "r"]);
+        let mut other = outputs.clone();
+        other[0].value_dec = Some("0.125".to_string());
+        assert_eq!(reference(&other).unwrap_err(), "value_hex is not the rounded value_dec");
         assert!(with(&["c_x", "c_y"]).unwrap_err().contains("not complete"));
         assert!(with(&["c_y", "c_z", "r"]).unwrap_err().contains("not complete"));
         assert!(with(&["c_x", "c_y", "c_z", "c"]).unwrap_err().contains("same name"));

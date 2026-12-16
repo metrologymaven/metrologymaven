@@ -222,6 +222,11 @@ impl MappingTable {
         self.entries.get(&(set.to_string(), primitive.to_string(), case_type.to_string()))
     }
 
+    /// Whether there is a mapping for any shape of `set`.
+    pub fn knows(&self, set: &str) -> bool {
+        self.entries.keys().any(|(of, _, _)| of == set)
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -540,12 +545,19 @@ pub struct ReleaseCase {
     pub reference: BTreeMap<String, ReferenceParam>,
 }
 
-/// A frozen RDL release loaded from `release.json`.
+/// A release with its cases.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
     pub release_id: String,
     pub suite_digest: Digest,
     pub cases: Vec<ReleaseCase>,
+}
+
+impl Release {
+    /// Whether the cases come from a frozen release. [`parse_release_json`] refuses its name.
+    pub fn is_frozen(&self) -> bool {
+        self.release_id.starts_with(fid_rdl::RELEASE_NAME_PREFIX)
+    }
 }
 
 /// Loads a release from `path`: a frozen one (`rdl-release/v1`) with the records and inputs next to
@@ -563,7 +575,12 @@ pub fn load_release(path: &Path) -> Result<Release, ValError> {
     parse_release_json(&raw)
 }
 
-/// Parses a release that has the cases in it.
+/// Format tag of a release that has the cases in it.
+pub const INLINE_SCHEMA: &str = "val-release/v1";
+
+/// Parses a release that has the cases in it. It is for tests of the harness: nothing ties its cases
+/// to records, so it cannot have the name of a frozen release, and its digest has to be that of the
+/// cases, in canonical JSON.
 pub fn parse_release_json(bytes: &[u8]) -> Result<Release, ValError> {
     let val = parse_with_limits(bytes, MAX_RELEASE_BYTES, MAX_JSON_DEPTH).map_err(|e| match e {
         CanonError::InputLimit => ValError::ReleaseInvalid("release exceeds size/depth limit".into()),
@@ -572,23 +589,25 @@ pub fn parse_release_json(bytes: &[u8]) -> Result<Release, ValError> {
     let CValue::Obj(o) = val else {
         return Err(ValError::ReleaseInvalid("release root must be a JSON object".into()));
     };
+    if o.get("schema") != Some(&CValue::Str(INLINE_SCHEMA.into())) {
+        let known = format!("schema is neither {} nor {INLINE_SCHEMA}", fid_rdl::RELEASE_SCHEMA);
+        return Err(ValError::ReleaseInvalid(known));
+    }
     let release_id = match o.get("release_id") {
+        Some(CValue::Str(s)) if s.starts_with(fid_rdl::RELEASE_NAME_PREFIX) => {
+            return Err(ValError::ReleaseInvalid(format!("{INLINE_SCHEMA} cannot have the name of a frozen release")));
+        }
         Some(CValue::Str(s)) if !s.is_empty() => s.clone(),
         _ => return Err(ValError::ReleaseInvalid("missing or empty release_id".into())),
     };
-    let suite_digest = match o.get("suite_digest") {
-        Some(CValue::Str(s)) => {
-            Digest::parse(s).map_err(|_| ValError::ReleaseInvalid("invalid suite_digest".into()))?
-        }
-        _ => {
-            let mut h = Sha256::new();
-            h.update(bytes);
-            Digest::from_bytes(h.finish())
-        }
-    };
-    let Some(CValue::Arr(case_vals)) = o.get("cases") else {
+    let Some(cases @ CValue::Arr(case_vals)) = o.get("cases") else {
         return Err(ValError::ReleaseInvalid("missing cases array".into()));
     };
+    let canonical = to_canonical_bytes(cases).map_err(|e| ValError::ReleaseInvalid(format!("cases: {e}")))?;
+    let suite_digest = crate::call::digest(&canonical);
+    if o.get("suite_digest") != Some(&CValue::Str(suite_digest.as_str().into())) {
+        return Err(ValError::ReleaseInvalid("suite_digest is not that of the cases".into()));
+    }
 
     let mut cases = Vec::with_capacity(case_vals.len());
     for (idx, cv) in case_vals.iter().enumerate() {
@@ -1029,6 +1048,11 @@ pub fn run_validation(
         }
         if let Some(mapping) = mappings.lookup(&case.set, &case.primitive, &case.case_type) {
             mapping.covers(case)?;
+        } else if release.is_frozen() && mappings.knows(&case.set) {
+            // The set is one that should be compared, so its record or the table is wrong.
+            let shape = format!("{} {}", case.primitive, case.case_type);
+            let why = format!("{}: the mapping table has no {shape} in the set {}", case.case_id, case.set);
+            return Err(ValError::MappingInvalid(why));
         }
     }
 
