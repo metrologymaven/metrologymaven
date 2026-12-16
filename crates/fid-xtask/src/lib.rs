@@ -52,6 +52,9 @@
 //! `qual evidence anomalies`: the list of known defects that affect values of record, checked
 //! against the issues of the repository (spec node `QUAL.EVID.ANOM`), in [`qual::evid::anom`].
 //!
+//! `qual threat check|render`: the threat register and the public threat model (spec node
+//! `QUAL.THREAT.REG`), in [`qual::threat`].
+//!
 //! `qual vap check-protocols`: the IQ and OQ protocol templates checked against the Registry
 //! Manifest and the `qual-record/1` schema (spec node `QUAL.VAP.PROTO`), in [`qual::vap::proto`].
 //!

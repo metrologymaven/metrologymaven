@@ -1,0 +1,11 @@
+{
+ "schema": "qual-advisory-feed/1",
+ "advisories": [
+  {
+   "id": "FID-2027-0001"
+  },
+  {
+   "id": "FID-2027-0002"
+  }
+ ]
+}
