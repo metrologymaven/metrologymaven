@@ -31,6 +31,7 @@ import functools
 import hashlib
 import importlib.util
 import json
+import math
 import pathlib
 import random
 import struct
@@ -248,7 +249,7 @@ def gauge_block():
 
 
 def abs_diff():
-    u = 1.0e-6 * 0.5 ** 0.5
+    u = 1.0e-6 * math.sqrt(0.5)
     return model("abs-diff", [
         inp("a", "normal", {"mu": 1.0e-7, "sigma": u}), inp("b", "normal", {"mu": 0.0, "sigma": u}),
     ], [linear("minus", [[1, -1]], [("terms", 2)]),
