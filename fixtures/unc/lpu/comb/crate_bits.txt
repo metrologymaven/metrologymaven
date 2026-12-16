@@ -1,0 +1,6 @@
+# UNC.PROP.LPU.COMB bit pins: crate output, regenerate with UNC_LPU_COMB_PRINT_BITS=1
+# case sha256 of LpuResult::canonical_json
+network_fixed sha256:cd2ffe1049ae14e815059b7d52ccccff532c7c48e41929e02091801eacebc5dd
+network_welch sha256:cdcf3ac3d4281181e34dc51ec51bbf91c0f0488a27b904baf48912805f90cd7f
+gauge_block_fixed sha256:0e028281859dabd568899464b2b3420c0b90a0425ed693a663afb8ecb69f9aa9
+abs_diff_fixed sha256:f5ea3d139b8faedcf31910576e0061e5dd0a23e445c14077d948b5f4a200214b

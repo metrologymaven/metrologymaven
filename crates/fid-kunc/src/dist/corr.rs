@@ -41,6 +41,8 @@ use fid_num::red;
 
 /// `eps = CORR_EPS_FACTOR * n` in the indefiniteness test: `2^-50`.
 pub const CORR_EPS_FACTOR: f64 = 1.0 / 1_125_899_906_842_624.0;
+/// `tau = CORR_TAU_FACTOR * n`: a matrix with an eigenvalue below `-tau` is refused.
+pub const CORR_TAU_FACTOR: f64 = 1e-12;
 /// Relative stop tolerance of the sampling factor per dimension: `2^-52`.
 pub const MV_REL_TOL_FACTOR: f64 = f64::EPSILON;
 
@@ -69,7 +71,7 @@ pub fn validate_correlation(n: usize, data: &[f64]) -> Result<(), DistError> {
     if data.iter().any(|x| x.abs() > 1.0) {
         return Err(bad("off_diagonal_range"));
     }
-    let tau = 1e-12 * n as f64;
+    let tau = CORR_TAU_FACTOR * n as f64;
     let mut b = Vec::new();
     b.try_reserve_exact(n * n).map_err(|_| DistError::Allocation)?;
     b.extend_from_slice(data);
