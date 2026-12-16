@@ -276,7 +276,7 @@ fn a_call_names_the_side() {
         assert_eq!(height(&body), n(0.005 * side.signum()));
         assert_eq!(at(&body, &["value", "reversed"]), CValue::Bool(reversed));
         assert_eq!(at(&body, &["value", "params", "toward"]), z(side).1);
-        assert_eq!(at(&body, &["value", "params", "values"]), obj(&[far.clone()]));
+        assert_eq!(at(&body, &["value", "params", "values"]), obj(&[("distance", n(0.005))]));
         let foot = on(Op::Project, &[POINT, FLOOR], &[z(side)]).unwrap();
         assert_eq!(at(&foot, &["value", "diagnostics", "signed_distance"]), n(0.003 * side.signum()));
     }
