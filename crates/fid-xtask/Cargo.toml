@@ -40,15 +40,16 @@ sha2 = "0.10"
 # Parses Cargo.toml and repos.toml for `pins`, and bots.toml and TOML bot configs for `bots-check`
 # as untyped tables (no serde derive; same feature set as fid-knp1-lint).
 toml = { version = "0.8", default-features = false, features = ["parse"] }
+# `lint-gate` (ECO.CI.LINT) and tests/unsafe_exception.rs (D-048 gate) tokenise .rs files with the
+# lexer under syn, so code and attributes are matched as token trees, across lines, never inside
+# comments or strings. MIT OR Apache-2.0, already in the lock (fid-registry-macros);
+# span-locations gives line numbers.
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [dev-dependencies]
 # tests/mig_sources_check.rs builds the workspace registry manifest the production source
 # register is checked against (MIG.SRC.REG); services layer, already in the lock.
 fid-registry-build = { path = "../fid-registry-build" }
-# tests/unsafe_exception.rs (D-048 gate) tokenises every .rs file with the lexer under syn, so
-# attributes are matched as token trees, across lines, never inside comments or strings.
-# MIT OR Apache-2.0, already in the lock (fid-registry-macros); span-locations gives line numbers.
-proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [lints]
 workspace = true

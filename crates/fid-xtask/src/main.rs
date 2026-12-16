@@ -76,6 +76,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("layers") => layers(&args[1..]),
         Some("fmt") => fid_xtask::fmt::cli(&args[1..]),
+        Some("lint-gate") => fid_xtask::lint_gate::cli(&args[1..]),
         Some("licence-check") => fid_xtask::licence_check::cli(&args[1..]),
         Some("lint-crate-graph") => lint_crate_graph(&args[1..]),
         Some("kernel-allow") => kernel_allow(&args[1..]),
@@ -151,6 +152,7 @@ fn main() -> ExitCode {
             eprintln!("{QUAL_VAP_TPL_USAGE}");
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);
+            eprintln!("{}", fid_xtask::lint_gate::USAGE);
             eprintln!("{}", fid_xtask::ci_plan::USAGE);
             ExitCode::from(2)
         }
