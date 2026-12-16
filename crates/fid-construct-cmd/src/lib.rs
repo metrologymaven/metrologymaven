@@ -504,12 +504,13 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use fid_construct::contract::{Condition, InputKind, Measure, UndefinedReason};
+    use fid_construct::contract::{Agreement, Condition, InputKind, Measure, Mismatch, UndefinedReason};
 
     /// REQ-005: whose fault a refusal is.
     #[test]
     fn each_error_has_its_class() {
         let close = Condition::check(Measure::Angle, 1e-9, 1e-6).unwrap_err();
+        let apart = Mismatch::check(Agreement::Parallel, 1e-3, 1e-6).unwrap_err();
         let (point, plane) = (InputKind::Feature(Primitive::Point), InputKind::Feature(Primitive::Plane));
         let of = |error: ConstructError| OpsError::Construct { error, gap: Some(0.5) };
         for (e, class) in [
@@ -520,6 +521,7 @@ mod tests {
             (of(ConstructError::WrongInputKind { index: 0, expected: point, got: plane }), "schema"),
             (of(ConstructError::Undefined { reason: UndefinedReason::Parallel }), "false"),
             (of(close), "false"),
+            (of(apart), "false"),
             (of(ConstructError::InvalidDecl { field: "x" }), "handler_failed"),
             (of(ConstructError::InvalidFeature { index: None, code: "x" }), "handler_failed"),
         ] {

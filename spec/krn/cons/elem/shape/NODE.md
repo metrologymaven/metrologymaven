@@ -18,7 +18,7 @@ cli: [fid construct build-cylinder, fid construct build-cone, fid construct buil
 mcp: [construct_build_cylinder, construct_build_cone, construct_build_slot, construct_build_rectangle]
 journal: [construct.build_cylinder@1, construct.build_cone@1, construct.build_slot@1, construct.build_rectangle@1]
 built_in: [fid-construct, fid-construct-cmd]
-built_pr: 892
+built_pr: 894
 updated: 2026-12-15
 ---
 
