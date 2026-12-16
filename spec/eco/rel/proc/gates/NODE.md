@@ -86,7 +86,7 @@ One pure function from a set of gate files to one release verdict. Every domain 
 
 ## Open questions
 
-- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page, and the runbook's gates, were changed in the PR with the code. In substance: REQ-005 blocks for every outcome but `pass` (the red-team verdict also knows `incomplete`); REQ-006 asks the kernel gate of every release and adds the gate on failed reference cases; gates have stages.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page, and the runbook's gates, were changed in the PR with the code. In substance: REQ-005 blocks for every outcome but `pass` (the red-team verdict also knows `incomplete`); REQ-006 asks the kernel gate of every release and adds the gate on failed reference cases; gates have stages. `QUAL.EVID.ASSEMBLE` names the gates that read its reports.
 - `ECO.REL.PROC.FLOW` has to run the tool twice and may publish only on a verdict with `stage: publication`. Its page does not say so yet.
 - Nothing checks that every app labelled `ga` has its `flow-ga-<app>` gate in the list (REQ-006). No app is labelled `ga`, and the file with the labels comes from a node that is not built.
 - `ECO.REL.PKG.PLAN` marks a release under a placeholder name as internal (`internal: true`). The verdict does not pass that on.
