@@ -777,6 +777,8 @@ jobs:
           echo "$out"
           test "$code" = 1 && grep -qx 'DENIED wasi_snapshot_preview1 random_get (func)' <<< "$out"
           $chk golden $c/wasm-runtime.toml $c/wasm-imports.allow "$tst" $w/calls-v1.txt
+          # The fits in the module itself, with the bits that the native build gave (KRN.MAN.ASM).
+          $chk golden $c/wasm-runtime.toml $c/wasm-imports.allow "$ref" fixtures/man/asm/golden-v1.txt
           call='{"algorithm":"test.echo.identity@1.0.0","inputs":[],"params":""}'
           set +e; out=$(printf '%s' "$call" | $chk run $c/wasm-runtime.toml $c/wasm-imports.allow "$ref"); code=$?; set -e
           test "$code" = 1 && test "$out" = '{"error":"unknown_algorithm"}'
