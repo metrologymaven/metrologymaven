@@ -5,7 +5,7 @@
 
 use core::fmt;
 
-use fid_fit::contract::{encode, Fit, FitParams, Method, PointsView};
+use fid_fit::contract::{encode, Fit, FitError, FitParams, Method, PointsView};
 use fid_fit::{ls_cone, ls_cyl, ls_ell, ls_lin, ls_rnd, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3};
 use fid_kci::kci::sha256::sha256_digest;
 use fid_kci::{AlgorithmId, InputArity, KernelAlgorithm, KernelCall, KernelError};
@@ -14,6 +14,8 @@ use crate::{params, points};
 
 /// Reason for a seed in a call of a fit that has no random part.
 pub const SEED_NOT_ACCEPTED: &str = "seed_not_accepted";
+/// Reason for a call without a seed of a fit that draws random starts.
+pub const SEED_REQUIRED: &str = "seed_required";
 
 /// A registered fit.
 #[derive(Clone, Copy)]
@@ -72,6 +74,24 @@ impl FitAlgorithm {
     pub fn fit(&self) -> &'static dyn Fit {
         self.fit
     }
+
+    fn check_seed(&self, seed: Option<u64>) -> Result<(), KernelError> {
+        match (self.seeded, seed) {
+            (true, None) => Err(KernelError::InvalidParams { reason: SEED_REQUIRED }),
+            (false, Some(_)) => Err(KernelError::InvalidParams { reason: SEED_NOT_ACCEPTED }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the fit takes these parameters at all, which depends on the constraints. Without
+    /// points a fit computes nothing: it refuses the parameters, or else that there are no points.
+    fn check_params(&self, params: &FitParams) -> Result<(), KernelError> {
+        let none = PointsView::new(&[], None).map_err(|e| points::of_fit(&e))?;
+        match self.fit.fit(&none, params, None) {
+            Err(FitError::InvalidParams { field }) => Err(KernelError::InvalidParams { reason: field }),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl KernelAlgorithm for FitAlgorithm {
@@ -84,13 +104,11 @@ impl KernelAlgorithm for FitAlgorithm {
     }
 
     fn validate(&self, params: &[u8]) -> Result<(), KernelError> {
-        params::decode(params, self.method).map(|_| ())
+        self.check_params(&params::decode(params, self.method)?)
     }
 
     fn run(&self, params: &[u8], seed: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
-        if seed.is_some() && !self.seeded {
-            return Err(KernelError::InvalidParams { reason: SEED_NOT_ACCEPTED });
-        }
+        self.check_seed(seed)?;
         let params = params::decode(params, self.method)?;
         // `evaluate` has checked the number of inputs against the card.
         let [input] = inputs else {
@@ -103,8 +121,11 @@ impl KernelAlgorithm for FitAlgorithm {
 }
 
 /// The call of fit `id` with typed arguments. Refused: an ID that is not a registered fit
-/// (`unknown_algorithm`), parameters with another method or with weights, and a seed that the
-/// fit would not use.
+/// (`unknown_algorithm`), parameters with another method, with weights or with a constraint that
+/// the fit does not take, a seed that the fit would not use, and no seed where it needs one.
+///
+/// `-0.0` becomes `+0.0` in the call. The result of record is that of the call, which can differ
+/// from a direct call of the function with the `-0.0`.
 pub fn call(
     id: &AlgorithmId,
     pts: &PointsView<'_>,
@@ -117,10 +138,10 @@ pub fn call(
     if params.method != fit.method {
         return Err(KernelError::InvalidParams { reason: "method" });
     }
-    if seed.is_some() && !fit.seeded {
-        return Err(KernelError::InvalidParams { reason: SEED_NOT_ACCEPTED });
-    }
+    fit.check_seed(seed)?;
+    let encoded = params::encode(params)?;
+    fit.check_params(params)?;
     let input = points::encode(pts)?;
     let digest = sha256_digest(&input);
-    Ok(KernelCall { algorithm: id.clone(), params: params::encode(params)?, seed, inputs: vec![(input, digest)] })
+    Ok(KernelCall { algorithm: id.clone(), params: encoded, seed, inputs: vec![(input, digest)] })
 }

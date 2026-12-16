@@ -19,10 +19,10 @@
 //! `gauss_newton`. The fitting method is not among the members, because the algorithm ID has it.
 //! No registered fit takes weights, so `uniform` is the only value.
 
-use fid_fit::contract::{Constraint, FitParams, Method, PointsView, Weights};
+use fid_fit::contract::{Constraint, FitParams, Method, PointsView, Thresholds, Weights};
 use fid_kci::kci::json::{to_canonical, Json};
 use fid_kci::{AlgorithmFailure, KernelError};
-use fid_solv::nlls;
+use fid_solv::nlls::{self, NllsConfig};
 
 use crate::points::of_fit;
 
@@ -60,12 +60,13 @@ fn object(members: Vec<(&str, Json)>) -> Json {
 /// method is left out: [`crate::fits::call`] checks it against the algorithm. `-0.0` is written
 /// as `+0.0`.
 pub fn encode(params: &FitParams) -> Result<Vec<u8>, KernelError> {
-    if params.weights != Weights::Uniform {
+    let FitParams { method: _, constraints: given, thresholds, weights, nlls } = params;
+    if *weights != Weights::Uniform {
         return invalid("weights");
     }
     check(params)?;
     let mut constraints = Vec::new();
-    for c in &params.constraints {
+    for c in given {
         constraints.push(match c {
             Constraint::FixedAxisDirection(d) => ("fixed_axis_direction", vector(d)),
             Constraint::FixedRadius(r) => ("fixed_radius", number(*r)),
@@ -74,8 +75,9 @@ pub fn encode(params: &FitParams) -> Result<Vec<u8>, KernelError> {
             }
         });
     }
-    let (s, t) = (&params.nlls, &params.thresholds);
-    let method = match s.method {
+    let NllsConfig { method, max_iter, tol_grad, tol_step, tol_cost, cond_limit, rank_tol, lm_tau } = nlls;
+    let Thresholds { rank_tol: rank, min_coverage, eig_ratio_max, planarity_ratio_min, cond_max } = thresholds;
+    let method = match method {
         nlls::Method::GaussNewton => GAUSS_NEWTON,
         nlls::Method::LevenbergMarquardt => LEVENBERG_MARQUARDT,
     };
@@ -84,25 +86,25 @@ pub fn encode(params: &FitParams) -> Result<Vec<u8>, KernelError> {
         (
             "nlls",
             object(vec![
-                ("cond_limit", number(s.cond_limit)),
-                ("lm_tau", number(s.lm_tau)),
-                ("max_iter", text(&s.max_iter.to_string())),
+                ("cond_limit", number(*cond_limit)),
+                ("lm_tau", number(*lm_tau)),
+                ("max_iter", text(&max_iter.to_string())),
                 ("method", text(method)),
-                ("rank_tol", number(s.rank_tol)),
-                ("tol_cost", number(s.tol_cost)),
-                ("tol_grad", number(s.tol_grad)),
-                ("tol_step", number(s.tol_step)),
+                ("rank_tol", number(*rank_tol)),
+                ("tol_cost", number(*tol_cost)),
+                ("tol_grad", number(*tol_grad)),
+                ("tol_step", number(*tol_step)),
             ]),
         ),
         ("schema", text(SCHEMA)),
         (
             "thresholds",
             object(vec![
-                ("cond_max", number(t.cond_max)),
-                ("eig_ratio_max", number(t.eig_ratio_max)),
-                ("min_coverage", number(t.min_coverage)),
-                ("planarity_ratio_min", number(t.planarity_ratio_min)),
-                ("rank_tol", number(t.rank_tol)),
+                ("cond_max", number(*cond_max)),
+                ("eig_ratio_max", number(*eig_ratio_max)),
+                ("min_coverage", number(*min_coverage)),
+                ("planarity_ratio_min", number(*planarity_ratio_min)),
+                ("rank_tol", number(*rank)),
             ]),
         ),
         ("weights", text("uniform")),
@@ -234,36 +236,39 @@ impl<'a> Reader<'a> {
 
 /// Reads `fit-params@1` for a fit by `method` and checks the values.
 pub fn decode(bytes: &[u8], method: Method) -> Result<FitParams, KernelError> {
+    // Every field is named here and in `encode`. So a field that is added to one of the three
+    // types breaks the build and does not get a default in bytes of this version.
     let mut r = Reader(bytes);
-    let mut params = FitParams::new(method);
     r.expect("{\"constraints\":")?;
-    params.constraints = r.constraints()?;
-    let (s, t) = (&mut params.nlls, &mut params.thresholds);
-    s.cond_limit = r.member(",\"nlls\":{", "cond_limit")?;
-    s.lm_tau = r.member(",", "lm_tau")?;
+    let constraints = r.constraints()?;
+    let cond_limit = r.member(",\"nlls\":{", "cond_limit")?;
+    let lm_tau = r.member(",", "lm_tau")?;
     r.expect(",\"max_iter\":")?;
-    s.max_iter = r.count()?;
+    let max_iter = r.count()?;
     r.expect(",\"method\":\"")?;
-    s.method = match r.word()? {
+    let solver = match r.word()? {
         w if w == GAUSS_NEWTON.as_bytes() => nlls::Method::GaussNewton,
         w if w == LEVENBERG_MARQUARDT.as_bytes() => nlls::Method::LevenbergMarquardt,
         _ => return invalid(MALFORMED),
     };
-    s.rank_tol = r.member("\",", "rank_tol")?;
-    s.tol_cost = r.member(",", "tol_cost")?;
-    s.tol_grad = r.member(",", "tol_grad")?;
-    s.tol_step = r.member(",", "tol_step")?;
+    let rank_tol = r.member("\",", "rank_tol")?;
+    let tol_cost = r.member(",", "tol_cost")?;
+    let tol_grad = r.member(",", "tol_grad")?;
+    let tol_step = r.member(",", "tol_step")?;
+    let nlls = NllsConfig { method: solver, max_iter, tol_grad, tol_step, tol_cost, cond_limit, rank_tol, lm_tau };
     r.expect("},\"schema\":\"")?;
     r.expect(SCHEMA)?;
-    t.cond_max = r.member("\",\"thresholds\":{", "cond_max")?;
-    t.eig_ratio_max = r.member(",", "eig_ratio_max")?;
-    t.min_coverage = r.member(",", "min_coverage")?;
-    t.planarity_ratio_min = r.member(",", "planarity_ratio_min")?;
-    t.rank_tol = r.member(",", "rank_tol")?;
+    let cond_max = r.member("\",\"thresholds\":{", "cond_max")?;
+    let eig_ratio_max = r.member(",", "eig_ratio_max")?;
+    let min_coverage = r.member(",", "min_coverage")?;
+    let planarity_ratio_min = r.member(",", "planarity_ratio_min")?;
+    let rank_tol = r.member(",", "rank_tol")?;
+    let thresholds = Thresholds { rank_tol, min_coverage, eig_ratio_max, planarity_ratio_min, cond_max };
     r.expect("},\"weights\":\"uniform\"}")?;
     if !r.0.is_empty() {
         return invalid(MALFORMED);
     }
+    let params = FitParams { method, constraints, thresholds, weights: Weights::Uniform, nlls };
     check(&params)?;
     Ok(params)
 }

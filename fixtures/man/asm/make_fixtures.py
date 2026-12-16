@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Calls of every algorithm in the kernel table (KRN.MAN.ASM). Stdlib only; CC-BY-4.0, invented data.
 
-Writes calls-v1.txt: one call per registered fit in the encoding that the kernel reads, written here
+Writes calls-v1.txt: at least one call per registered fit in the encoding that the kernel reads, written here
 from the description on the spec page and not with the crate. The points are exact rational points of
 each shape, moved a few micrometres, every coordinate rounded once.
 
@@ -88,6 +88,12 @@ def cylinder(k):
     return at(r * c, r * s, along(k))
 
 
+def out_of_cylinder(k):
+    """The direction from the axis to point k, rounded: the normal of the cylinder there."""
+    c, s = around(k)
+    return tuple(c * E1[i] + s * E2[i] for i in range(3))
+
+
 def cone(k):
     (c, s), h = around(k), along(k)
     r = Q(1, 200) + h / 2 + off(k)
@@ -106,18 +112,27 @@ CASES = [
     ("sphere", "fit.sphere.ls@1.0.0", sphere, {}, None),
     ("ellipse", "fit.ellipse.ls@1.0.0", ellipse, IN_PLANE, None),
     ("cylinder", "fit.cylinder.ls@1.0.0", cylinder, {}, 7),
-    ("cylinder-axis", "fit.cylinder.ls@1.0.0", cylinder, {"fixed_axis_direction": E3}, None),
-    ("cone", "fit.cone.ls@1.0.0", cone, {}, None),
+    ("cylinder-axis", "fit.cylinder.ls@1.0.0", cylinder, {"fixed_axis_direction": E3}, 0),
+    ("cylinder-normals", "fit.cylinder.ls@1.0.0", cylinder, {}, 7),
+    ("cone", "fit.cone.ls@1.0.0", cone, {}, 1),
     ("line2-mz", "fit.line2.mz@1.0.0", line2, IN_PLANE, None),
     ("plane-mz", "fit.plane.mz@1.0.0", plane, {}, None),
     ("line3-mz", "fit.line3.mz@1.0.0", line, {}, None),
     ("circle2-mz", "fit.circle2.mz@1.0.0", circle, IN_PLANE, 18446744073709551615),
-    ("cylinder-mz", "fit.cylinder.mz@1.0.0", cylinder, {}, None),
-    ("cylinder-mc", "fit.cylinder.mc@1.0.0", cylinder, {}, None),
-    # Refused: two points have no plane, and a plane takes no seed.
+    ("cylinder-mz", "fit.cylinder.mz@1.0.0", cylinder, {}, 2),
+    ("cylinder-mc", "fit.cylinder.mc@1.0.0", cylinder, {}, 3),
+    # Refused, see REFUSED.
     ("plane-two-points", "fit.plane.ls@1.0.0", plane, {}, None),
     ("plane-seed", "fit.plane.ls@1.0.0", plane, {}, 0),
+    ("plane-radius", "fit.plane.ls@1.0.0", plane, {"fixed_radius": Q(1, 80)}, None),
+    ("cone-no-seed", "fit.cone.ls@1.0.0", cone, {}, None),
 ]
+REFUSED = {
+    "plane-two-points": ("algorithm_failed", "too_few_points"),
+    "plane-seed": ("invalid_params", "seed_not_accepted"),
+    "plane-radius": ("invalid_params", "constraints"),
+    "cone-no-seed": ("invalid_params", "seed_required"),
+}
 
 
 def le(x):
@@ -151,8 +166,10 @@ def params(constraints):
     })
 
 
-def points(of, n):
-    return b"FIDPTS\x01\x00" + struct.pack("<Q", n) + b"".join(le(x) for k in range(n) for x in of(k))
+def points(of, n, normal=None):
+    parts = [of] if normal is None else [of, normal]
+    numbers = b"".join(le(x) for part in parts for k in range(n) for x in part(k))
+    return b"FIDPTS\x01" + bytes([len(parts) - 1]) + struct.pack("<Q", n) + numbers
 
 
 def sha(data):
@@ -160,7 +177,7 @@ def sha(data):
 
 
 def call(name, algorithm, of, constraints, seed):
-    data = points(of, 2 if name == "plane-two-points" else N)
+    data = points(of, 2 if name == "plane-two-points" else N, out_of_cylinder if name == "cylinder-normals" else None)
     doc = {"algorithm": algorithm, "inputs": [{"bytes": data.hex(), "sha256": sha(data)}],
            "params": params(constraints).hex()}
     if seed is not None:
@@ -168,7 +185,7 @@ def call(name, algorithm, of, constraints, seed):
     return canonical(doc).decode("ascii")
 
 
-HEAD = "# KRN.MAN.ASM: one call per registered algorithm and two refused ones. Written by make_fixtures.py. CC-BY-4.0.\n"
+HEAD = "# KRN.MAN.ASM: calls of every registered algorithm and four refused ones. Written by make_fixtures.py. CC-BY-4.0.\n"
 
 
 def calls():
@@ -181,9 +198,9 @@ def check_golden(text):
     assert [(r[0], r[2]) for r in rows] == [(c[0], call(*c)) for c in CASES], "golden-v1.txt has other calls"
     for name, where, asked, code, answer in rows:
         asked, got = json.loads(asked), json.loads(answer)
-        assert where == "any" and code == ("1" if "error" in got else "0"), name
-        assert ("error" in got) == (name in ("plane-two-points", "plane-seed")), name
-        if "error" in got:
+        assert where == "any" and code == ("1" if name in REFUSED else "0"), name
+        if name in REFUSED:
+            assert (got["error"], got["reason"]) == REFUSED[name], name
             continue
         out = bytes.fromhex(got["output"])
         assert got["output_digest"] == sha(out) and got["params_digest"] == sha(bytes.fromhex(asked["params"])), name

@@ -31,7 +31,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 ## Scope
 
 **In:** the crate `fid-kernel` with the table of registered algorithms; the encodings `points@1` and `fit-params@1`; a typed way to make a call; the list of `fid-fit`'s spec cards as data; the table in the reference build of `fid-kernel-wasm`; golden calls of every registered algorithm.
-**Out:** fits with settings beside the fit parameters, constructions, decisions and uncertainty (a later change registers them, see Open questions); running the golden calls through the module in CI (a change to the workflow, kept apart by AGENTS rule 6); the manifest of a release (`KRN.MAN.MANI`); the encoding of a stored point set (`GEO.TYPES.DIGEST`).
+**Out:** fits that need a setting beside the fit parameters, constructions, decisions and uncertainty (a later change registers them, see Open questions); running the golden calls through the module in CI (a change to the workflow, kept apart by AGENTS rule 6); the manifest of a release (`KRN.MAN.MANI`); the encoding of a stored point set (`GEO.TYPES.DIGEST`).
 
 ## Requirements
 
@@ -40,21 +40,25 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 - **REQ-KRN.MAN.ASM-003** If input or parameter bytes are not exactly what the encoder writes for their value, then the call shall return a typed error.
 - **REQ-KRN.MAN.ASM-004** If a call has a seed and the algorithm draws no random numbers, then the call shall return `invalid_params` with the reason `seed_not_accepted`.
 - **REQ-KRN.MAN.ASM-005** Every spec card of `fid-fit` shall either belong to a registered algorithm or be listed with the reason why its algorithm is not registered.
+- **REQ-KRN.MAN.ASM-006** If a call has no seed and the algorithm draws random numbers, then the call shall return `invalid_params` with the reason `seed_required`.
+- **REQ-KRN.MAN.ASM-007** If a fit does not take the parameters of a call, then the call shall return `invalid_params` without reading the points.
 
 ## Acceptance criteria
 
 - **AC-1** Given the table, then the registered IDs equal the card IDs, and each card file of `fid-fit` is registered or named in the list; a new card file that is neither fails the test.
 - **AC-2** Given the golden calls in `fixtures/man/asm`, written by an encoder that shares no code with the crate, then every registered algorithm is called at least once and the answers equal the pinned ones on every platform.
 - **AC-3** Given each of those calls, then its output equals the encoded result of a direct call of the function.
-- **AC-4** (error path) Given the parameter bytes with any byte replaced, left out or doubled, or cut short, then they are refused or are exactly what the encoder writes for the value that was read; given point bytes with a wrong length, header, `-0.0`, subnormal or non-finite number, then the call is refused with the code of that fault.
-- **AC-5** Given the reference build of `fid-kernel-wasm`, then its shim gives the pinned stdout and exit code for the golden calls.
+- **AC-4** (error path) Given the parameter bytes with any byte replaced, left out or doubled, or cut short, then they are refused or are exactly what the encoder writes for the value that was read; given point bytes with a wrong length, header, `-0.0`, subnormal or non-finite number, then the call is refused with the code of that fault. The same holds for the components of normals, except that a subnormal one is accepted.
+- **AC-5** Given the reference build of `fid-kernel-wasm`, then its shim gives the pinned stdout and exit code for the golden calls, and for refused ones the pinned reason.
+- **AC-6** Given each registered fit and each set of the three constraints, then parameters that the fit does not take are refused as such even if the points are malformed, and those that it takes are not.
+- **AC-7** Given the settings that fits have beside their parameters, then each has the value that the test pins.
 
 ## Design
 
 - **Registry command(s):** none.
 - **Data structures:** `fid_kernel::table() -> AlgorithmTable`; `fits::FITS`, `fits::call`; `points::{encode, decode}`; `params::{encode, decode}`; `fid_fit::cards::CARDS`. The cards are compiled in from `fid-fit/src/cards.rs`, which a test writes from `cards/` and compares with it: nothing that is compiled may lie outside `src/` (`KRN.MAN.MANI.IMPL`).
 - **Algorithm:** decode, call the fit, encode its result.
-- **Errors:** those of `KRN.MAN.KCI`; `malformed_points`, `negative_zero`, `allocation_failed` and the codes of the fits as algorithm errors; `malformed_params`, `negative_zero`, `seed_not_accepted` and the field names of the fit contract as reasons of `invalid_params`.
+- **Errors:** those of `KRN.MAN.KCI`; `malformed_points`, `negative_zero`, `allocation_failed` and the codes of the fits as algorithm errors; `malformed_params`, `negative_zero`, `seed_not_accepted`, `seed_required` and the field names of the fit contract as reasons of `invalid_params`.
 - **Determinism:** D0.
 - **Performance budget:** encoding and decoding are linear in the number of points.
 - **Crate:** `fid-kernel` (layer `kernel`).
@@ -64,8 +68,19 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 - **`points@1`.** Little-endian. `FIDPTS`, the byte 1, a flag byte (0 without normals, 1 with them), the number of points as `u64`, then x, y, z of every point in metres as `f64`, then the components of every normal if there are any. The length has to fit exactly and is checked before anything is allocated. The order of the points is part of the value, because results name points by index.
 - **`fit-params@1`.** Canonical JSON (RFC 8785) with the members `constraints`, `nlls`, `schema`, `thresholds` and `weights`. Numbers are the 16 lowercase hexadecimal digits of their bit pattern, as in the result of a fit. `nlls.max_iter` is a decimal string. Members of `constraints` are there only if the constraint is. `weights` is always `uniform`, because no registered fit takes others. The fitting method is not in the parameters; the algorithm ID has it.
 - **One encoding per value.** `-0.0` is refused on reading, and the encoders write `+0.0` for it. Two calls that mean the same have the same digests.
-- **Nothing is filled in.** All settings are in the bytes, also those that a fit does not use. A default that changes later cannot change what an old call means.
-- **Seed.** Cylinder and cone (least squares), circle and cylinder (minimum zone) and the smallest circumscribed cylinder draw random starts and take a seed. Without one they use 0, but the result does not say so: it has no seed, as the call has none.
+- **All fit parameters are in the bytes**, also those that a fit does not use. So a default of `FitParams` that changes later cannot change what an old call means. A field that is added to `FitParams` breaks the build of the encoder and the decoder, so it cannot get a default in old bytes; it needs `fit-params@2`.
+- **Settings that a call cannot change.** Seven fits have settings that `fit-params@1` does not carry. The version of the algorithm fixes them. `tests/fixed.rs` pins them together with the public constants of the fits, so that a change of one is not overlooked: after the first released manifest it needs a new version of the algorithms that use it.
+
+| Fit | Fixed settings |
+|---|---|
+| `fit.cone.ls@1.0.0` | no fixed half-angle; refused within 0.1 degrees of a cylinder or of a plane; the apex is reported up to 1 m away; largest condition number 300; largest uncertainty of the axis 1e-3 rad |
+| `fit.ellipse.ls@1.0.0` | refused as a circle if the axes differ by at most 1e-3 of the larger one |
+| `fit.circle2.mz@1.0.0` | 4 starts; the solver settings |
+| `fit.line3.mz@1.0.0` | the points are at least twice as long as they are wide |
+| `fit.line2.mz@1.0.0`, `fit.plane.mz@1.0.0`, `fit.cylinder.mz@1.0.0` | the solver settings (100 steps, relative step 1e-12) |
+
+- **Seed.** Cylinder and cone (least squares), circle and cylinder (minimum zone) and the smallest circumscribed cylinder draw random starts. A call of these must have a seed, and a call of another fit must not. The functions use 0 without a seed; a call does not, because the result would not say so.
+- **What a fit takes** is asked of the fit: with no points it refuses the parameters, or else that there are no points. One fault of the parameters shows only with points: a fixed direction of `fit.line2.mz@1.0.0` that has no part in the plane.
 - **Errors carry a code only.** The index or number that some errors of the fits have is left out, as `KRN.MAN.KCI` asks.
 
 ## Test fixtures
@@ -78,11 +93,14 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 
 ## Open questions
 
-- **Not registered yet:** 9 of the 25 fits. Five have settings beside the fit parameters (the two maximum inscribed fits with their trust region, the three tangent planes with the material side), and four return a result type of their own. Each needs an encoding for what `fit-params@1` does not have. The same holds for the cards of `fid-construct`, `fid-kdec` and `fid-kunc`, which have other inputs than points.
+- **Not registered yet:** 9 of the 25 fits. Five need a setting that has no default (the two maximum inscribed fits with their trust region, the three tangent planes with the material side), and four return a result type of their own. Each needs an encoding for what `fit-params@1` does not have. The same holds for the cards of `fid-construct`, `fid-kdec` and `fid-kunc`, which have other inputs than points.
+- **Large point sets.** The crate takes up to 2^24 points. A call to the reference artifact may have 64 MiB, which is about 1.3 million points, and its limit of fuel can stop a large fit earlier. So there are results that the artifact cannot repeat.
+- **`depends_on` does not name `KRN.LSQ.TRAIT`,** whose parameters and results the encodings carry. That page depends on `KRN.MAN`, so the spec tree would have a cycle.
+- **Nothing tells a caller that a fit is missing.** A call of one of the 9 gets `unknown_algorithm`, like a misspelled ID.
 - **Running the golden calls through the built module** is the next change: a step in the CI job `wasm32` with `fid-wasm-check golden` and the sealed reference module. Until then the calls run natively on three platforms and through the shim, but not in WebAssembly.
 - **The validation harness (`KRN.MAN.VAL.HARN`) has its own toy encoding.** It should send these bytes to the reference artifact.
 - **Nothing in the program makes calls by ID yet.** The fit commands call the functions. Once results of record name their call, they should go through `fits::call` and `evaluate`.
-- **Maintainer waiver, 2026-12-15** (AGENTS rule 1): the pull request that adds this page also has the code, because the page records the encodings that the code defines.
+- **Maintainer waiver, 2026-12-15** (AGENTS rule 1): the pull request that adds this page also has the code, because the page records the encodings that the code defines. The waiver covers the pages of `KRN.MAN` and `KRN.MAN.WASM` too, where the same pull request corrects what they say about the table and the errors.
 
 ## Children
 

@@ -8,7 +8,7 @@
 //!
 //! # What is registered
 //!
-//! The fits of `fid-fit` whose only settings are the fit parameters ([`fits::FITS`]): all least-squares
+//! The fits of `fid-fit` that need nothing but the fit parameters ([`fits::FITS`]): all least-squares
 //! fits, the minimum-zone fits of `KRN.MZ` except the planar Voronoi one, and the smallest
 //! circumscribed cylinder. An algorithm is in the table only together with its spec card, and
 //! every card of `fid-fit` is either registered or named as not yet registered, with the reason,
@@ -19,11 +19,12 @@
 //! 1. **One encoding per value.** Bytes that are not exactly what the encoder writes are refused,
 //!    so two calls with the same meaning have the same digests. This covers the two zeros too:
 //!    `-0.0` is refused on reading, and the encoders write `+0.0` for it.
-//! 2. **Nothing is filled in.** Every setting of a fit is in the parameter bytes. Defaults are
-//!    the business of the caller that makes the bytes. Constants that the bytes do not have
-//!    belong to the algorithm's version.
-//! 3. **A seed that would do nothing is refused** (`seed_not_accepted`). Without a seed, the fits
-//!    that draw random starts use the default of their module, which is 0.
+//! 2. **Every fit parameter is in the bytes.** Defaults of [`fid_fit::contract::FitParams`] are the
+//!    business of the caller that makes the bytes. Some fits have further settings, for example
+//!    the largest ratio of the axes up to which an ellipse counts as a circle. A call cannot
+//!    change them: they belong to the algorithm's version, and `tests/fixed.rs` pins them.
+//! 3. **The seed is there exactly if the fit draws random starts** (`seed_required`,
+//!    `seed_not_accepted`).
 //! 4. **The result is that of the function.** The output is [`fid_fit::contract::encode`] of what
 //!    [`fid_fit::contract::Fit::fit`] returns, bit for bit.
 //!

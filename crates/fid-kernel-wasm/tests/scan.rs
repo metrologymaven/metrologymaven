@@ -99,14 +99,29 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// `text` without the test module at its end, which is in no artifact. Only a module that closes
-/// in the last line is left out, so that nothing behind it is missed.
+/// `text` without the test module at its end, which is in no artifact. It is left out only if
+/// nothing can be behind it: between its first and its last line every line is indented, and its
+/// braces close in the last line and not before.
 fn shipped(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
     let Some((code, tests)) = text.split_once("\n#[cfg(test)]\n") else { return text };
-    let mut lines = tests.lines().skip_while(|l| l.starts_with("#[") && l.ends_with(']'));
-    let module = lines.next() == Some("mod tests {") && lines.filter(|l| l.starts_with('}')).count() == 1;
-    if module && tests.ends_with("\n}\n") {
+    let lines: Vec<&str> = tests.lines().skip_while(|l| l.starts_with("#[allow(") && l.ends_with(")]")).collect();
+    let ["mod tests {", body @ .., "}"] = lines.as_slice() else { return text };
+    let mut depth = 1u32;
+    for line in body {
+        if !(line.is_empty() || line.starts_with(' ')) {
+            return text;
+        }
+        for c in line.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' if depth == 1 => return text,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    if depth == 1 {
         return code.to_owned();
     }
     text
@@ -123,6 +138,14 @@ fn only_a_test_module_at_the_end_is_left_out() {
         format!("fn a() {{}}\n{tests}const B: u8 = 1;\n"),
         "fn a() {}\n\n#[cfg(test)]\nfn b() {\n}\n".to_owned(),
         "fn a() {}\n".to_owned(),
+        // A module that closes in an indented line, with code behind it.
+        "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n    }\n    pub fn now() {\n}\n".to_owned(),
+        "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() {}\n    }\npub fn now() {\n}\n".to_owned(),
+        "fn a() {}\n\n#[cfg(test)]\n#[rustfmt::skip]\nmod tests {\n    fn t() {}\n}\n".to_owned(),
+        // Braces in comments, which the count takes for code: one case for each of the three rules.
+        "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    // {\n}\npub fn now() {\n    // }\n}\n".to_owned(),
+        "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    }\n    pub fn now() {}\n    mod x {\n    // }\n}\n".to_owned(),
+        "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    // {\n}\n".to_owned(),
     ] {
         assert_eq!(shipped(&kept), kept);
     }

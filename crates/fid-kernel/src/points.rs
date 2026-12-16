@@ -8,7 +8,8 @@
 //!
 //! `flags` is 0 without normals and 1 with them, and the last part is there only with them. The
 //! order of the points is part of the value, because residuals and contact points are given by
-//! index. Every coordinate is finite and is neither `-0.0` nor subnormal.
+//! index. Every number is finite and not `-0.0`, no coordinate is subnormal, and every normal has
+//! length 1.
 //!
 //! This is not the layout of a stored point set (`GEO.TYPES.DIGEST`), which also has the frame
 //! and the measured channels. Those do not enter a fit, and a fit often takes a selection.

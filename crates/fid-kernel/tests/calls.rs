@@ -69,7 +69,7 @@ fn golden() {
     for c in cases() {
         let (code, answer) = match evaluate(&table, &c.call) {
             Ok(r) => (0, String::from_utf8(r.canonical_json()).unwrap()),
-            Err(e) => (1, format!("{{\"error\":\"{}\"}}", e.code())),
+            Err(e) => (1, format!("{{\"error\":\"{}\",\"reason\":\"{}\"}}", e.code(), e.reason().unwrap())),
         };
         out += &format!("{}\tany\t{}\t{code}\t{answer}\n", c.name, c.text);
     }
@@ -99,24 +99,71 @@ fn a_call_gives_what_the_function_gives() {
     }
 }
 
-/// Without a seed, a fit with random starts uses 0. The call is still another one.
+/// A seed is there exactly if the fit draws random starts, and the parameters are refused for what
+/// they are, whatever the points look like.
 #[test]
-fn the_default_seed() {
+fn seeds_and_constraints_are_checked_first() {
     let table = table().unwrap();
+    let all = [
+        Constraint::FixedAxisDirection([0.0, 0.0, 1.0]),
+        Constraint::FixedRadius(0.0125),
+        Constraint::ProjectionPlane { p: [0.0; 3], n: [0.0, 0.0, 1.0] },
+    ];
+    let mut taken = Vec::new();
     for f in &FITS {
         let id = f.fit().algorithm_id();
-        let mut c = case_of(&id);
-        c.seed = Some(0);
-        let zero = evaluate(&table, &c);
-        if !f.seeded() {
-            assert_eq!(zero.unwrap_err(), invalid("seed_not_accepted"), "{id}");
-            continue;
+        let good = case_of(&id);
+        let mut c = good.clone();
+        c.seed = if f.seeded() { None } else { Some(0) };
+        let want = invalid(if f.seeded() { "seed_required" } else { "seed_not_accepted" });
+        assert_eq!(evaluate(&table, &c).unwrap_err(), want, "{id}");
+        let pts = points::decode(&good.inputs[0].0).unwrap();
+        let typed = params::decode(&c.params, f.method()).unwrap();
+        assert_eq!(call(&id, &pts.view().unwrap(), &typed, c.seed).unwrap_err(), want, "{id}");
+
+        let mut row = String::new();
+        for set in 0..8 {
+            let mut p = FitParams::new(f.method());
+            p.constraints = (0..3).filter(|i| (set >> i) & 1 == 1).map(|i| all[i]).collect();
+            let mut c = good.clone();
+            c.params = params::encode(&p).unwrap();
+            c.inputs[0].0.push(0);
+            c.inputs[0].1 = sha256_digest(&c.inputs[0].0);
+            let takes = match evaluate(&table, &c).unwrap_err() {
+                KernelError::InvalidParams { reason } => {
+                    assert!(reason.starts_with("constraints"), "{id} {reason}");
+                    false
+                }
+                e => {
+                    assert_eq!(reason(e), "malformed_points", "{id}");
+                    true
+                }
+            };
+            row.push(if takes { '1' } else { '0' });
+            assert_eq!(call(&id, &pts.view().unwrap(), &p, good.seed).is_ok(), takes, "{id} {set}");
         }
-        c.seed = None;
-        let (none, zero) = (evaluate(&table, &c).unwrap(), zero.unwrap());
-        assert_eq!(none.output(), zero.output(), "{id}");
-        assert_ne!(none.canonical_json(), zero.canonical_json(), "{id}");
+        taken.push(format!("{id} {row}"));
     }
+    // Sets of constraints: none, axis, radius, both, plane, plane and axis, plane and radius, all.
+    let want = [
+        "fit.point.ls@1.0.0 10000000",
+        "fit.line2.ls@1.0.0 10001000",
+        "fit.line3.ls@1.0.0 11000000",
+        "fit.plane.ls@1.0.0 11000000",
+        "fit.circle2.ls@1.0.0 10101010",
+        "fit.circle3.ls@1.0.0 10100000",
+        "fit.sphere.ls@1.0.0 10100000",
+        "fit.ellipse.ls@1.0.0 10001000",
+        "fit.cylinder.ls@1.0.0 11110000",
+        "fit.cone.ls@1.0.0 10000000",
+        "fit.line2.mz@1.0.0 11001100",
+        "fit.plane.mz@1.0.0 11000000",
+        "fit.line3.mz@1.0.0 11000000",
+        "fit.circle2.mz@1.0.0 10001000",
+        "fit.cylinder.mz@1.0.0 10000000",
+        "fit.cylinder.mc@1.0.0 11000000",
+    ];
+    assert_eq!(taken, want);
 }
 
 fn invalid(reason: &'static str) -> KernelError {
@@ -284,8 +331,16 @@ fn points_are_refused() {
     }
     // A normal that is not one.
     let mut v = points::encode(&PointsView::new(&[1.0, 2.0, 3.0], Some(&[0.0, 0.0, 1.0])).unwrap()).unwrap();
-    v[56..64].copy_from_slice(&2f64.to_le_bytes());
-    assert_eq!(code(&v), Err("non_unit_normal"));
+    assert_eq!(code(&v), Ok(()));
+    for (i, x, want) in [(56, 2.0, "non_unit_normal"), (40, -0.0, "negative_zero"), (48, f64::NAN, "non_finite_normal")]
+    {
+        let mut v = v.clone();
+        v[i..i + 8].copy_from_slice(&f64::to_le_bytes(x));
+        assert_eq!(code(&v), Err(want), "{x}");
+    }
+    // The flag says that there are normals, and they have to be there.
+    v[7] = 0;
+    assert_eq!(code(&v), Err("malformed_points"));
 }
 
 // ------------------------------------------------------------------ refused calls
@@ -296,6 +351,7 @@ fn refused_calls() {
     let code = |c: &KernelCall| evaluate(&table, c).unwrap_err();
     assert_eq!(reason(code(&case("plane-two-points"))), "too_few_points");
     assert_eq!(code(&case("plane-seed")), invalid("seed_not_accepted"));
+    assert_eq!(code(&case("cone-no-seed")), invalid("seed_required"));
 
     let mut c = case("plane");
     c.inputs.push(c.inputs[0].clone());
