@@ -1,7 +1,7 @@
 # Spec card (KRN.CONS.ELEM.SHAPE). Cite designators and clause numbers only; never paste standards text.
 id = "construct.build_slot.centre_line_sizes@1.0.0"
 title = "Slot from plane, centre line and sizes"
-method = "Builds a slot lying in a plane along a centre line with specified centre-to-centre length and width."
+method = "Builds a slot lying in a plane, around the stored point of a line and along it, with specified centre-to-centre length and width. The plane decides: the point and the direction of the line are put into it."
 applicability = "One plane, one 3D line in the plane within thresholds, non-negative length and positive width."
 references = [
   "Metrology Maven spec node KRN.CONS.ELEM.SHAPE (definitional compound and axial primitive constructions).",
@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
-  "Out-of-plane line fails with IllConditioned; invalid sizes fail with InvalidParams.",
+  "A line out of the plane by more than the thresholds fails with Mismatch; invalid sizes and an angular threshold above 0.1 rad fail with InvalidParams. Whether a line that leans is refused depends on where its stored point lies.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."

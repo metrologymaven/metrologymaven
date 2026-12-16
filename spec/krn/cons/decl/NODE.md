@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # KRN.CONS.DECL: Construction contract and dependency declarations
@@ -37,10 +37,12 @@ The contract every construction implements. A construction is a pure function of
 
 - **REQ-KRN.CONS.DECL-001** The `Construction` trait shall expose `declare(&self, params) -> DependencyDecl` and `evaluate(&self, inputs: &[ElementGeom], params) -> Result<ConstructedElement, ConstructError>`, where `inputs` are given in the declared order.
 - **REQ-KRN.CONS.DECL-002** `DependencyDecl` shall contain the algorithm ID `construct.<op>.<variant>@<semver>`, the ordered input element IDs with roles, and the parameter digest, and shall have one canonical byte encoding.
-- **REQ-KRN.CONS.DECL-003** `ConstructError` shall include `Undefined{reason}`, `IllConditioned{measure, value, threshold}`, `WrongInputKind{index, expected, got}` and `InputCount{expected, got}`, and no construction shall return a partial element with an error.
+- **REQ-KRN.CONS.DECL-003** `ConstructError` shall include `Undefined{reason}`, `IllConditioned{measure, value, threshold}`, `Mismatch{what, value, threshold}`, `WrongInputKind{index, expected, got}` and `InputCount{expected, got}`, and no construction shall return a partial element with an error.
 - **REQ-KRN.CONS.DECL-004** Every angular and distance threshold a construction uses shall be an explicit field of `ConstructParams` and part of the parameter digest.
 - **REQ-KRN.CONS.DECL-005** The test harness shall check, for any construction, that evaluating twice gives bit-identical output and that evaluating after replacing an input equals a fresh evaluation on the new inputs bit for bit.
 - **REQ-KRN.CONS.DECL-006** The module shall define the data-row format for `construct.<verb_object>@1` commands (W2 with R1 dry-run) and the journal fields: algorithm ID, input element IDs, parameter digest and output digest.
+
+- **REQ-KRN.CONS.DECL-007** If inputs that have to agree differ by more than the threshold, then the error shall hold the measured difference and the threshold, both unchanged.
 
 ## Acceptance criteria
 
@@ -53,9 +55,9 @@ The contract every construction implements. A construction is a pure function of
 ## Design
 
 - **Registry command(s):** none directly; defines the row format for `construct.*` commands.
-- **Data structures:** `struct ElementRef { id: [u8; 16], role: Role }`; `enum ElementGeom { Feature(FittedFeature), Points(PointsView), Scalar{value, kind} }`; `struct DependencyDecl { algorithm: AlgorithmId, inputs: Vec<ElementRef>, params_digest: [u8; 32] }`; `enum ConstructedElement { Feature(FittedFeature), Value{value, kind, unit} }`.
+- **Data structures:** `struct ElementRef { id: [u8; 16], role: Role }`; `enum ElementGeom { Feature(FittedFeature), Points(PointsView), Scalar{value, kind} }`; `struct DependencyDecl { algorithm: AlgorithmId, inputs: Vec<ElementRef>, params_digest: [u8; 32] }`; `enum ConstructedElement { Feature(FittedFeature), Value{value, kind, unit} }`. Every zero in a feature is `+0.0`, because JSON has one zero and the output digest is over the bits. `ConstructedElement::restored` takes a stored feature as it is, so that its digest can be checked; `feature` would normalise its directions once more and could change their last bit.
 - **Algorithm:** canonical encoding as in `KRN.LSQ.TRAIT` (fixed field order, f64 as IEEE-754 hex); parameter digest computed by `KRN.MAN`'s hashing over that encoding.
-- **Errors:** as in REQ-KRN.CONS.DECL-003, plus wrapped `NumError`.
+- **Errors:** as in REQ-KRN.CONS.DECL-003, plus wrapped `NumError`. `IllConditioned` is for a measure that is too small (an angle between planes that meet), `Mismatch` for a difference that is too large (two radii that should be equal).
 - **Determinism:** D0.
 - **Performance budget:** declaration and encoding < 5 microseconds per construction [unverified until measured].
 - **Crate:** `fid-construct` (module `contract`).
@@ -72,6 +74,8 @@ The contract every construction implements. A construction is a pure function of
 
 - `CORE.DEP` must accept `DependencyDecl` as data; confirm the field names when `CORE.DEP` is expanded.
 - Undeclared reads (#291 review): a construction cannot read undeclared supplied inputs; geometry captured in the construction value at `make()` is a contract violation the harness cannot detect. Closing this needs construction values that hold no geometry by type (for example only `ElementRef`s and plain options), not yet enforced.
+
+- Maintainer waiver 2026-12-15 (AGENTS rule 1): REQ-003 and REQ-007 changed in the PR with the code, because they record what the code does.
 
 ## Children
 

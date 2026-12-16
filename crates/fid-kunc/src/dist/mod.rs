@@ -52,7 +52,9 @@ use fid_num::{f, red, NumError};
 pub const PARAM_BOUND: f64 = f64::from_bits((1023 + 510) << 52);
 
 /// The unit of a distribution parameter: the coherent SI units of the kernel
-/// (CONSTITUTION §4), spelled as in [`crate::statement::UNITS`].
+/// (CONSTITUTION §4). The first three are the units of results, spelled as in
+/// [`crate::statement::UNITS`]; the temperature units only occur inside a model, as inputs of
+/// the thermal contributor (`UNC.MODEL.CONTRIB.THERM`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitCode {
     /// `si:m`
@@ -61,15 +63,21 @@ pub enum UnitCode {
     Radian,
     /// `si:1` (dimensionless)
     One,
+    /// `si:K`
+    Kelvin,
+    /// `si:K-1` (an expansion coefficient)
+    PerKelvin,
 }
 
 impl UnitCode {
-    /// The unit code string (`si:m`, `si:rad`, `si:1`).
+    /// The unit code string (`si:m`, `si:rad`, `si:1`, `si:K`, `si:K-1`).
     pub const fn as_str(self) -> &'static str {
         match self {
             UnitCode::Metre => "si:m",
             UnitCode::Radian => "si:rad",
             UnitCode::One => "si:1",
+            UnitCode::Kelvin => "si:K",
+            UnitCode::PerKelvin => "si:K-1",
         }
     }
 
@@ -79,6 +87,8 @@ impl UnitCode {
             "si:m" => Some(UnitCode::Metre),
             "si:rad" => Some(UnitCode::Radian),
             "si:1" => Some(UnitCode::One),
+            "si:K" => Some(UnitCode::Kelvin),
+            "si:K-1" => Some(UnitCode::PerKelvin),
             _ => None,
         }
     }

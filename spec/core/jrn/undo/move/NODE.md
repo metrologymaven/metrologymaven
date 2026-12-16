@@ -18,7 +18,7 @@ cli: [fid journal undo, fid journal redo, fid journal show-undo-tree]
 mcp: [journal_undo, journal_redo, journal_show_undo_tree]
 journal: [journal.undo@1, journal.redo@1, journal.show_undo_tree@1]
 built_in: [fid-journal, fid-journal-cmd]
-updated: 2026-11-23
+updated: 2026-12-15
 ---
 
 # CORE.JRN.UNDO.MOVE: Undo, redo, undo tree and barriers
@@ -75,6 +75,8 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 ## Open questions
 
 - An agent's undo on its own branch stays W2 and is routed to the agent branch by `CORE.BUS.ROUTE`.
+- On the bus since 2026-12-15: the three commands are in the registry manifest, the commit stage writes the `head_move` entry (`CORE.BUS.PIPE.STAGE` REQ-014), and `fid-compose` shows the project at the new head (`AUTO.SURF.COMPOSE` REQ-024, AC-16).
+- Build (2026-12-15): the bus names the newest entry of a branch as the logical parent, whatever its kind. A session header and a principal upgrade therefore stand for the state before them in the undo tree; before, the first command after one was refused as tampered. A journal of more than 1,000,000 entries is refused with `validation/input_limit`; before, the reader stopped after 100,001 entries without saying so, and would have moved a head that was not the head. Only undo, redo and the tree have this limit: where a head is, `head_path` reads from the moves of the branch and the entries that lead to it. An entry without a state whose logical parent is no entry, or is not at the head of its branch, is refused as tampered.
 
 ## Children
 

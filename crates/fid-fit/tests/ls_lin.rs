@@ -15,7 +15,7 @@ use fid_fit::contract::{
     encode, Constraint, Fit, FitError, FitParams, FitResult, FittedFeature, Method, PointsView, StopReason, ValueType,
     Weights,
 };
-use fid_fit::ls_lin::{command_rows, projection_frame, Line2Ls, Line3Ls, PlaneLs, PointLs, PRIMITIVES};
+use fid_fit::ls_lin::{command_rows, off_plane, projection_frame, Line2Ls, Line3Ls, PlaneLs, PointLs, PRIMITIVES};
 use fid_kci::kci::{sha256, to_hex};
 use fid_kci::{check, parse_card, CardRegistry, InputArity};
 use fid_types::{Determinism, SideEffect};
@@ -283,6 +283,26 @@ fn point_is_centroid_with_distances() {
     let r = PointLs.fit(&PointsView::new(&one, None).unwrap(), &FitParams::new(Method::LeastSquares), None).unwrap();
     assert_eq!(r.feature, FittedFeature::Point { c: one });
     assert_eq!(r.residuals, vec![0.0]);
+}
+
+/// KRN.LSQ.CMD REQ-009: the limits of the signed distances, positive on the side of `e1 x e2`.
+#[test]
+fn off_plane_rule() {
+    let xyz = [1.0, 2.0, 3.0, 4.0, 5.0, -6.0, 0.0, 0.0, 1.5];
+    let pts = PointsView::new(&xyz, None).unwrap();
+    let mut p = FitParams::new(Method::LeastSquares);
+    assert_eq!(off_plane(&pts, &p).unwrap(), (-6.0, 3.0));
+    for z in [2.0, -2.0] {
+        p.constraints = vec![Constraint::ProjectionPlane { p: [7.0, 7.0, 1.0], n: [0.0, 0.0, z] }];
+        assert_eq!(off_plane(&pts, &p).unwrap(), (-7.0, 2.0));
+    }
+    // All points on one side: neither limit is 0.
+    for (z, limits) in [(-10.0, (4.0, 13.0)), (10.0, (-16.0, -7.0))] {
+        p.constraints = vec![Constraint::ProjectionPlane { p: [0.0, 0.0, z], n: [0.0, 0.0, 1.0] }];
+        assert_eq!(off_plane(&pts, &p).unwrap(), limits);
+    }
+    p.constraints = vec![Constraint::ProjectionPlane { p: [0.0; 3], n: [0.0; 3] }];
+    assert_eq!(off_plane(&pts, &p).unwrap_err(), FitError::InvalidDirection);
 }
 
 /// Line2 projection frame (rule 7): the default plane gives the x / y frame; a tilted plane

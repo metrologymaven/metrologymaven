@@ -89,14 +89,16 @@ fn program_rec_defs() -> Result<Vec<CommandDef>, DefError> {
 
 /// The four branch commands of `CORE.JRN.BR.NAME`, `journal.diff_branch@1` of
 /// `CORE.JRN.BR.DIFF`, the three promotion commands of `CORE.JRN.BR.PROMO`,
-/// `journal.supersede_record@1` of `CORE.JRN.UNDO.SUPER`, and `journal.verify_chain@1` and
-/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY` (handlers in `fid-journal-cmd`).
+/// `journal.supersede_record@1` of `CORE.JRN.UNDO.SUPER`, `journal.verify_chain@1` and
+/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, and the undo commands of
+/// `CORE.JRN.UNDO.MOVE` (handlers in `fid-journal-cmd`).
 fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_journal::branch::command_defs()?;
     defs.extend(fid_journal::diff::command_defs()?);
     defs.extend(fid_journal::promote::command_defs()?);
     defs.extend(fid_journal::supersede::command_defs()?);
     defs.extend(fid_journal::verify::command_defs()?);
+    defs.extend(fid_journal::undo::command_defs()?);
     Ok(defs)
 }
 
@@ -149,12 +151,14 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
-pub const SOURCES: [Source; 22] = [
+pub const SOURCES: [Source; 24] = [
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source { krate: "fid-align", defs: fid_align::command_defs },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
+    Source { krate: "fid-construct-cmd", defs: fid_construct_cmd::command_defs },
     Source { krate: "fid-dep", defs: dep_defs },
     Source { krate: "fid-esig", defs: fid_esig::command_defs },
+    Source { krate: "fid-fit-cmd", defs: fid_fit_cmd::command_defs },
     Source { krate: "fid-geo-cmd", defs: fid_geo_cmd::command_defs },
     Source { krate: "fid-hal-runtime", defs: fid_hal_runtime::registry::command_defs },
     Source { krate: "fid-jobs", defs: fid_jobs::command_defs },

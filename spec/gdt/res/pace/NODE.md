@@ -5,7 +5,7 @@ level: 3
 parent: GDT.RES
 kind: task
 status: leaf
-phase: P1a
+phase: later
 size: M
 owners: []
 claimed_by:
@@ -18,12 +18,14 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-19
+updated: 2026-12-15
 ---
 
 # GDT.RES.PACE: Review pacing gate for the first-review subset
 
 ## Purpose
+
+**Not to be built now.** D-052 (accepted 2026-11-22) lifted the pacing that this gate enforces: agents build GD&T work outside the subset, and every rule without sign-off stays labelled `interpretation: provisional`. The page stays as the design for the case that a later decision brings the pacing back.
 
 D-045 paces GD&T work to expert review. Until every interpretation rule of the **first-review subset** is signed off, no DMT row outside the subset may be added or changed, and no GDT leaf outside the subset may be claimed or marked built. The subset covers:
 - datum reference frames from planar and cylindrical datum features;

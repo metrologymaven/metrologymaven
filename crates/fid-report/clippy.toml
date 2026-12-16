@@ -31,6 +31,7 @@ disallowed-methods = [
     { path = "fid_kunc::contrib::stylus::size_deviation", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::contrib::stylus::size_slope", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::contrib::stylus::stylus_radius", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
+    { path = "fid_kunc::contrib::thermal::length_deviation", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::expectation", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::sample_at", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },
     { path = "fid_kunc::dist::Distribution::std_uncertainty", reason = "returns a float (RPT.MODEL.FMT REQ-002)" },

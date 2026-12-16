@@ -35,7 +35,8 @@
 //! whitening factor of an observation covariance, `unc.inst.weights@1.0.0`, see
 //! [`inst::weight`]) and `UNC.MODEL.CONTRIB.STYLUS` (the effective stylus tip radius
 //! uncertainty from a probe qualification, `unc.contrib.stylus_radius@1.0.0`, see
-//! [`contrib::stylus`]).
+//! [`contrib::stylus`]) and `UNC.MODEL.CONTRIB.THERM` (the thermal expansion deviation of a
+//! length, `unc.contrib.thermal@1.0.0`, see [`contrib::thermal`]).
 //!
 //! The `statement` module never computes an uncertainty. It holds what other nodes computed
 //! or a person declared, and refuses any statement that breaks the invariants.

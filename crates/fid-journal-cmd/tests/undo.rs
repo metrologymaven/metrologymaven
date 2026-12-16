@@ -7,7 +7,7 @@ use fid_bus::handler::{
 };
 use fid_bus::principal::{Channel, ChannelKind, Identity, PrincipalId, SessionId, SessionKey, SessionTable};
 use fid_canon::{parse, CValue};
-use fid_journal::undo::{UndoEntry, UndoEntryKind, UndoTree, HEAD_MOVED, REDO, SHOW_UNDO_TREE, UNDO};
+use fid_journal::undo::{UndoEntry, UndoEntryKind, UndoError, UndoTree, HEAD_MOVED, REDO, SHOW_UNDO_TREE, UNDO};
 use fid_journal_cmd::{register_undo, run_undo, UndoHandler, UndoOp, UndoSource};
 use fid_types::{Digest, SideEffect};
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ struct MemUndoSource {
 }
 
 impl UndoSource for MemUndoSource {
-    fn tree(&self) -> Result<UndoTree, String> {
+    fn tree(&self) -> Result<UndoTree, UndoError> {
         Ok(self.tree.read().unwrap().clone())
     }
     fn default_branch(&self, _ctx: &HandlerCtx) -> Result<String, String> {
