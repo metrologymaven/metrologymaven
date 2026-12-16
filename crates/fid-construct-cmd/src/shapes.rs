@@ -13,11 +13,11 @@ use fid_construct::elem_shape::{
 };
 use fid_construct::rel::MOST_TILT;
 use fid_fit::contract::{FittedFeature, Primitive};
-use fid_fit_cmd::defs::{length, object, ratio, saying, three};
+use fid_fit_cmd::defs::{length, limited, object, ratio, saying, three};
 use fid_fit_cmd::num;
 use fid_fit_cmd::shape::Members;
 
-use crate::build::{Build, Limits, BUILDS, SMALLEST_DISTANCE};
+use crate::build::{at_least_0, Build, Limits, BUILDS, SMALLEST_DISTANCE};
 use crate::defs::{angle, angular_threshold};
 use crate::{ANGULAR_THRESHOLD, DISTANCE_THRESHOLD, SMALLEST_ANGLE};
 
@@ -213,7 +213,7 @@ pub(crate) fn threshold_schemas(makes: Primitive) -> Vec<(&'static str, CValue)>
     let d = format!(
         "The largest distance by which the features may lie {what}; {DISTANCE_THRESHOLD:e} m if omitted. {fitted}"
     );
-    p.push(("distance_threshold", saying(length(), &d)));
+    p.push(("distance_threshold", saying(at_least_0(limited(length())), &d)));
     p
 }
 

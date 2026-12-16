@@ -225,7 +225,7 @@ const MEASURED: [(&str, bool, &str); 7] = [
 /// A feature of one of these kinds, as a result names it, with the members that they have.
 pub(crate) fn feature_schema(kinds: &[Primitive]) -> CValue {
     let has = |key: &str| kinds.iter().any(|p| feature_keys(*p).contains(&key));
-    let sign = "The first component that is not 0 is positive.";
+    let sign = "The first component that is not 0 is positive, so the sign says nothing about the order or the side of the inputs, and noise can turn it round.";
     let direction = match kinds {
         [Primitive::Cylinder] => format!("Unit direction of the axis. {sign}"),
         [Primitive::Cone] => "Unit direction of the axis, from the apex into the cone.".to_string(),

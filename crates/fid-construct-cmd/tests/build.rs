@@ -293,8 +293,17 @@ fn a_call_that_does_not_fit_is_refused() {
     refused(build(Primitive::Point, "along_axis", &[], &[]), "schema", "not one of the variants");
     refused(build(Primitive::Plane, "centre_radius", &[POINT], &[]), "schema", "not one of the variants");
     for r in [0.0, -0.001] {
-        refused(build(Primitive::Sphere, "centre_radius", &[POINT], &[("radius", n(r))]), "schema", "radius");
+        let says = "radius must be greater than 0";
+        refused(build(Primitive::Sphere, "centre_radius", &[POINT], &[("radius", n(r))]), "schema", says);
     }
+    // One element in two places, with different features beside it.
+    let call = |variant: &str, ids: &[usize]| {
+        let ids = CValue::Arr(ids.iter().map(|i| s(&id(*i))).collect());
+        let call = obj(&[("id", s(NEW)), ("inputs", ids), ("name", s("b")), ("variant", s(variant))]);
+        let state = state(&[POINT, point(0.1, 0.0, 0.0)]);
+        run_build(Primitive::Plane, &state, &call, ns(), &mut ReplaySource::new(vec![])).map(|e| e.body)
+    };
+    refused(call("three_points", &[0, 1, 0]), "schema", "features 1 and 3 of three_points are the same element");
     let hole = FittedFeature::Circle3 { c: [0.0; 3], n: [0.0, 0.0, 1.0], r: 0.01 };
     refused(
         build(Primitive::Line3, "two_points", &[POINT, hole.clone()], &[]),
@@ -317,21 +326,29 @@ fn what_is_too_close_is_refused() {
     for (x, good) in [(0.99e-4, false), (1.01e-4, true)] {
         assert_eq!(build(Primitive::Line3, "two_points", &pair(x), &[]).is_ok(), good, "{x}");
     }
-    refused(build(Primitive::Line3, "two_points", &pair(5e-5), &[]), "false", "5");
+    let says = "the points are 5.000e-5 m apart, and distance_threshold asks for at least 1e-4 m; name a smaller one";
+    refused(build(Primitive::Line3, "two_points", &pair(5e-5), &[]), "false", says);
+    let beside = [line([0.0; 3], [1.0, 0.0, 0.0]), point(0.5, 5e-5, 0.0)];
+    refused(build(Primitive::Plane, "line_point", &beside, &[]), "false", "the point is 5.000e-5 m from the line, and");
     build(Primitive::Line3, "two_points", &pair(5e-5), &[l(1e-5)]).unwrap();
-    refused(build(Primitive::Line3, "two_points", &pair(0.0), &[l(0.0)]), "false", "coincident");
+    refused(build(Primitive::Line3, "two_points", &pair(0.0), &[l(0.0)]), "false", "in the same place");
 
     // The third point lies `h` beside the line through the others, 100 mm apart.
     let three = |h: f64| [point(0.0, 0.0, 0.0), point(0.1, 0.0, 0.0), point(0.05, h, 0.0)];
     for makes in [Primitive::Plane, Primitive::Circle3] {
+        // The limit is named for both, since a circle without one has another.
         for (h, good) in [(0.99e-4, false), (1.01e-4, true)] {
-            assert_eq!(build(makes, "three_points", &three(h), &[]).is_ok(), good, "{makes:?} {h}");
+            assert_eq!(build(makes, "three_points", &three(h), &[l(1e-4)]).is_ok(), good, "{makes:?} {h}");
         }
-        refused(build(makes, "three_points", &three(0.0), &[]), "false", "collinear");
+        let says = "of a point from the line through the others, is 5.000e-5 m, and distance_threshold asks";
+        refused(build(makes, "three_points", &three(5e-5), &[]), "false", says);
+        refused(build(makes, "three_points", &three(0.0), &[]), "false", "lie on one line");
     }
     let four = |h: f64| [point(0.01, 0.0, 0.0), point(-0.01, 0.0, 0.0), point(0.0, 0.01, 0.0), point(0.0, 0.0, h)];
-    refused(build(Primitive::Sphere, "four_points", &four(0.5e-4), &[]), "false", "");
-    build(Primitive::Sphere, "four_points", &four(1.5e-4), &[]).unwrap();
+    let says = "of a point from the plane through the others, is 5.000e-5 m, and distance_threshold asks";
+    refused(build(Primitive::Sphere, "four_points", &four(0.5e-4), &[]), "false", says);
+    build(Primitive::Sphere, "four_points", &four(1.5e-4), &[l(1e-4)]).unwrap();
+    refused(build(Primitive::Sphere, "four_points", &four(0.0), &[]), "false", "lie in one plane");
 
     // Two lines that pass each other 2 um apart, as fitted ones do.
     let cross = [line([0.0; 3], [1.0, 0.0, 0.0]), line([0.0, 0.0, 2e-6], [0.0, 1.0, 0.0])];
@@ -351,7 +368,73 @@ fn what_is_too_close_is_refused() {
         "at a distance of 1.000e-2 m",
     );
     let one = line([0.0; 3], [1.0, 0.0, 0.0]);
-    refused(build(Primitive::Plane, "two_lines", &[one.clone(), one], &[]), "false", "coincident");
+    refused(build(Primitive::Plane, "two_lines", &[one.clone(), one], &[]), "false", "in the same place");
+}
+
+/// REQ-009: 2 nm of noise between two lines that are almost one would turn the plane by 45 degrees.
+#[test]
+fn parallel_lines_have_to_be_apart() {
+    let l = |d: f64| ("distance_threshold", n(d));
+    let two = |gap: f64, d: [f64; 3]| [line([0.0; 3], [1.0, 0.0, 0.0]), line([0.3, gap, 0.0], d)];
+    let plane =
+        |features: &[FittedFeature], more: &[(&str, CValue)]| build(Primitive::Plane, "two_lines", features, more);
+    let along = [1.0, 0.0, 0.0];
+    let says = "count as parallel and are 2.000e-9 m apart, and below 1e-4 m noise decides";
+    refused(plane(&two(2e-9, along), &[]), "false", says);
+    for more in [vec![], vec![l(0.0)], vec![l(5e-5)]] {
+        for (gap, good) in [(0.99e-4, false), (1.01e-4, true)] {
+            assert_eq!(plane(&two(gap, along), &more).is_ok(), good, "{gap} {more:?}");
+        }
+    }
+    // A caller can ask for more, and the same holds for lines that only count as parallel.
+    refused(plane(&two(1e-3, along), &[l(2e-3)]), "false", "are 1.000e-3 m apart, and below 2e-3 m");
+    refused(plane(&two(5e-5, [1.0, 5e-4, 0.0]), &[]), "false", "count as parallel and are 5.000e-5 m apart");
+    // Lines that cross lie in a plane wherever their stored points are.
+    let cross = [line([0.0; 3], [1.0, 0.0, 0.0]), line([0.0, 1e-5, 0.0], [0.0, 1.0, 0.0])];
+    for more in [vec![], vec![l(1e-3)]] {
+        plane(&cross, &more).unwrap();
+    }
+}
+
+/// REQ-010: how far an error in a point comes out in the centre, with and without a limit of the caller.
+#[test]
+fn a_short_arc_gives_no_centre() {
+    let l = |d: f64| ("distance_threshold", n(d));
+    // The third point lies `h` beside the line through the others, 100 mm apart: r = h/2 + 0.05^2/2h.
+    let three = |h: f64| [point(0.0, 0.0, 0.0), point(0.1, 0.0, 0.0), point(0.05, h, 0.0)];
+    let circle = |h: f64, more: &[(&str, CValue)]| build(Primitive::Circle3, "three_points", &three(h), more);
+    let says = "too close to one line for a radius of 1.238e1 m: the smallest distance that decides it is 1.010e-4 m, \
+                and an error in a point would come out about 1.2e5 times as large";
+    refused(circle(1.01e-4, &[]), "false", says);
+    // r / h is 100 at h = 3.544 mm.
+    for (h, good) in [(3.53e-3, false), (3.56e-3, true)] {
+        assert_eq!(circle(h, &[]).is_ok(), good, "{h}");
+        circle(h, &[l(1e-4)]).unwrap();
+    }
+    // What the limit means: 1 um in a point beside the limit moves the centre by about 0.1 mm.
+    let centre = |h: f64| match feature(&circle(h, &[]).unwrap()) {
+        FittedFeature::Circle3 { c, .. } => c[1],
+        _ => panic!(),
+    };
+    let moved = (centre(3.56e-3) - centre(3.561e-3)).abs();
+    assert!((0.5e-4..2e-4).contains(&moved), "{moved}");
+    // A plane through the same points has no centre.
+    build(Primitive::Plane, "three_points", &three(1.01e-4), &[]).unwrap();
+
+    // Three points on a circle of 10 mm and one `h` above its middle: r = h/2 + 0.01^2/2h.
+    let four = |h: f64| [point(0.01, 0.0, 0.0), point(-0.01, 0.0, 0.0), point(0.0, 0.01, 0.0), point(0.0, 0.0, h)];
+    let sphere = |h: f64, more: &[(&str, CValue)]| build(Primitive::Sphere, "four_points", &four(h), more);
+    refused(sphere(1.5e-4, &[]), "false", "too close to one plane for a radius of 3.334e-1 m");
+    for (h, good) in [(0.7e-3, false), (0.72e-3, true)] {
+        assert_eq!(sphere(h, &[]).is_ok(), good, "{h}");
+        sphere(h, &[l(1e-4)]).unwrap();
+    }
+    // A small circle that the points go around is as good as a large one.
+    let third = 2.0 * std::f64::consts::FRAC_PI_3;
+    for r in [1e-3, 10.0] {
+        let around: Vec<_> = [0.0, third, 2.0 * third].iter().map(|a| point(r * a.cos(), r * a.sin(), 0.0)).collect();
+        build(Primitive::Circle3, "three_points", &around, &[]).unwrap();
+    }
 }
 
 /// REQ-005: an event has to have the form of such a feature.
@@ -381,6 +464,16 @@ fn a_forged_value_is_refused() {
         (forged(&["algorithm"], Some(s("construct.build_line.point_direction@1.0.0"))), "does not read it"),
         (forged(&["inputs"], Some(CValue::Arr(vec![]))), "does not have 0 inputs"),
         (forged(&["inputs"], Some(CValue::Arr(three))), "does not have 3 inputs"),
+        (forged(&["inputs"], Some(CValue::Arr(vec![two[0].clone(), two[0].clone()]))), "there twice"),
+        (
+            forged(&["inputs"], Some(CValue::Arr(vec![two[1].clone(), two[0].clone()]))),
+            "not have the roles of two_points",
+        ),
+        (
+            forged(&["inputs"], Some(CValue::Arr(vec![two[0].clone(), with(&two[1], &["role"], Some(s("anything")))]))),
+            "not have the roles of two_points",
+        ),
+        (params(&["distance_threshold"], Some(n(1.1e6))), "distance_threshold is out of range"),
         (forged(&["feature"], Some(feature_value(&POINT).unwrap())), "not of a kind"),
         (forged(&["feature", "p"], Some(CValue::Arr(vec![n(0.0); 3]))), "not the digest of the feature"),
         (forged(&["inputs"], Some(CValue::Null)), "inputs is not a list"),
@@ -409,10 +502,12 @@ fn a_forged_value_is_refused() {
     };
     for b in &BUILDS {
         for key in b.numbers {
-            // The feature has the sizes and the coordinates of the call.
-            let says = format!("the feature does not have the {key} of params");
-            for other in [0.7, -0.7] {
-                assert!(checked(b, &["values", key], n(other)).unwrap_err().contains(&says));
+            for other in [0.7, 0.0, -0.7, 1e300] {
+                let made = checked(b, &["values", key], n(other));
+                // The call for `coords` has 0 as z.
+                let same = *key == "z" && other == 0.0;
+                assert_eq!(made.is_ok(), same, "{} {key} {other}", b.variant);
+                assert!(same || made.unwrap_err().contains(&format!("the feature does not have the {key} of params")));
             }
             assert!(checked(b, &["values", key], s("1")).unwrap_err().contains("is not a number"));
         }
@@ -422,6 +517,14 @@ fn a_forged_value_is_refused() {
                 assert!(checked(b, &["angular_threshold"], n(bad)).unwrap_err().contains("out of range"));
             }
         }
+    }
+    // More than a call may name.
+    for (makes, variant, features, more) in [
+        (Primitive::Sphere, "centre_radius", vec![POINT], vec![("radius", n(1.1e6))]),
+        (Primitive::Point, "coords", vec![], vec![("x", n(-1.1e6)), ("y", n(0.0)), ("z", n(0.0))]),
+    ] {
+        let value = at(&build(makes, variant, &features, &more).unwrap(), &["value"]);
+        assert!(check(makes, &value).unwrap_err().to_string().contains("is out of range"), "{variant}");
     }
     // The event of another command does not take it.
     value_of(Primitive::Plane, &body).unwrap_err();
@@ -459,6 +562,25 @@ fn the_definitions_follow_the_table() {
         let angle = of.iter().any(|b| matches!(b.limits, Limits::Both | Limits::Agree));
         assert_eq!(has(&d.params_schema, "angular_threshold"), angle);
         assert_eq!(has(&d.result_schema, "diagnostics"), of.iter().any(|b| !b.measures().is_empty()));
+        // As many features as the variants take, and numbers within bounds.
+        let counts = of.iter().map(|b| b.inputs.len());
+        let inputs = at(&d.params_schema, &["properties", "inputs"]);
+        assert_eq!(at(&inputs, &["minItems"]), n(counts.clone().min().unwrap() as f64), "{command}");
+        assert_eq!(at(&inputs, &["maxItems"]), n(counts.max().unwrap() as f64), "{command}");
+        for (key, least) in [("radius", -1e6), ("x", -1e6), ("y", -1e6), ("z", -1e6), ("distance_threshold", 0.0)] {
+            if has(&d.params_schema, key) {
+                let of = at(&d.params_schema, &["properties", key]);
+                assert_eq!((at(&of, &["minimum"]), at(&of, &["maximum"])), (n(least), n(1e6)), "{command} {key}");
+            }
+        }
+        // A result has all of its members.
+        let (CValue::Obj(all), CValue::Arr(must)) =
+            (at(&d.result_schema, &["properties"]), at(&d.result_schema, &["required"]))
+        else {
+            panic!()
+        };
+        assert!(must.len() == all.len() && all.keys().all(|k| must.contains(&s(k))), "{command}: {must:?}");
+        assert_eq!(all.len(), 6 + usize::from(all.contains_key("diagnostics")));
         let kinds = at(&d.result_schema, &["properties", "feature", "properties", "kind", "enum"]);
         assert_eq!(kinds, CValue::Arr(vec![s(makes.slug())]));
         assert!(of.iter().flat_map(|b| b.inputs).flat_map(|k| k.iter()).all(|k| IN_SPACE.contains(k)));

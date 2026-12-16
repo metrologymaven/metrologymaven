@@ -30,8 +30,8 @@ use fid_construct::elem_prim::{self as prim, PARAM_RADIUS, PARAM_X, PARAM_Y, PAR
 use fid_construct::elem_shape::{self as compound, PARAM_HALF_ANGLE, PARAM_LENGTH, PARAM_WIDTH};
 use fid_construct::ops_table::PARAM_TOWARD;
 use fid_construct::rel::{Relate, RelationRow, MOST_TILT};
-use fid_fit::contract::Primitive;
-use fid_fit_cmd::defs::{described, digest as digest_schema, id, length, limited, object, saying, strs};
+use fid_fit::contract::{FittedFeature, Primitive};
+use fid_fit_cmd::defs::{described, digest as digest_schema, id, length, limited, object, saying, strs, MAX_GIVEN};
 use fid_fit_cmd::shape::{digest, exactly, feature_value, number, text as text_of};
 use fid_fit_cmd::{element_type, num, nums, obj, text};
 use fid_geo_cmd::valued::{self, Place};
@@ -51,6 +51,12 @@ use crate::{
 /// decides a direction: between two points, or of a point from a line through two others. At 0.1 mm,
 /// 1 um of noise in a point turns the result by about 0.01 rad.
 pub const SMALLEST_DISTANCE: f64 = 1e-4;
+
+/// The largest radius of a circle through three points or a sphere through four, in units of the smallest
+/// distance of a point from the line or the plane through the others, where a call names no
+/// `distance_threshold`. An error in the points reaches the centre one to three times this number as
+/// large: 1 um becomes up to about 0.2 mm.
+pub const MOST_GROWTH: f64 = 100.0;
 
 /// Which of the two thresholds a variant reads, with the values of a call that names none.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,15 +111,15 @@ macro_rules! builds {
 /// Every variant that is offered, by command and name.
 pub const BUILDS: [Build; 20] = builds! {
     Point "centre_of" [CENTRED] [] None "the centre of a feature";
-    Point "coords" [] [PARAM_X, PARAM_Y, PARAM_Z] None "a point at `x`, `y` and `z`";
-    Line3 "normal_through" [PLANE, POINT] [] None "square to a plane, through a point";
-    Line3 "point_direction" [POINT, DIRECTED] [] None "through a point, along a line or the normal of a plane";
+    Point "coords" [] [PARAM_X, PARAM_Y, PARAM_Z] None "a point at `x`, `y` and `z` in the coordinates that the features of the project are stored in, not in those of an alignment or a datum system";
+    Line3 "normal_through" [PLANE, POINT] [] None "square to a plane, through a point; of the plane only the normal counts";
+    Line3 "point_direction" [POINT, DIRECTED] [] None "through a point, along a line or the normal of a plane, of which only the direction counts";
     Line3 "two_points" [POINT, POINT] [] Distance "through two points";
     Plane "line_point" [LINE, POINT] [] Distance "through a line and a point";
-    Plane "point_normal" [POINT, LINE] [] None "through a point, square to a line";
+    Plane "point_normal" [POINT, LINE] [] None "through a point, square to a line, of which only the direction counts";
     Plane "three_points" [POINT, POINT, POINT] [] Distance "through three points";
-    Plane "two_lines" [LINE, LINE] [] Both "through two lines that meet or are parallel";
-    Circle3 "centre_axis_radius" [POINT, LINE] [PARAM_RADIUS] None "around a point and square to a line, with `radius`";
+    Plane "two_lines" [LINE, LINE] [] Both "through two lines that meet or are parallel; its stored point is where they come closest, which can be far from both, or halfway between the stored points of parallel ones";
+    Circle3 "centre_axis_radius" [POINT, LINE] [PARAM_RADIUS] None "around a point and square to a line, of which only the direction counts, with `radius`";
     Circle3 "three_points" [POINT, POINT, POINT] [] Distance "through three points";
     Sphere "centre_radius" [POINT] [PARAM_RADIUS] None "around a point, with `radius`";
     Sphere "four_points" [POINT, POINT, POINT, POINT] [] Distance "through four points";
@@ -256,6 +262,9 @@ fn params_of(build: &Build, o: &Members) -> Result<(ConstructParams, Option<[f64
             (None, false) => {}
             (Some(_), false) => return Err(unread(key)),
             (None, true) => return Err(schema(&format!("{variant} needs {key}"))),
+            (Some(x), true) if key == PARAM_RADIUS && x <= 0.0 => {
+                return Err(schema("radius must be greater than 0"));
+            }
             (Some(x), true) => {
                 let kind = if key == PARAM_HALF_ANGLE { QuantityKind::Angle } else { QuantityKind::Length };
                 params = params.with(key, kind, x).map_err(invalid)?;
@@ -292,10 +301,14 @@ fn features(build: &Build, view: &dyn StateView, o: &Members, stage: &Uuid) -> R
         Some(CValue::Arr(ids)) if ids.len() == wanted => ids.as_slice(),
         _ => return Err(count()),
     };
-    let mut out = Vec::new();
+    let mut out: Vec<Input> = Vec::new();
     for (i, (v, kinds)) in ids.iter().zip(build.inputs).enumerate() {
         let CValue::Str(s) = v else { return Err(count()) };
         let one = input(view, &Uuid::parse(s).map_err(|_| count())?, stage)?;
+        if let Some(j) = out.iter().position(|o| o.element == one.element) {
+            let m = format!("features {} and {} of {variant} are the same element, named twice", j + 1, i + 1);
+            return Err(schema(&m));
+        }
         let got = one.feature.primitive();
         if !kinds.contains(&got) {
             let names: Vec<&str> = kinds.iter().map(|k| k.slug()).collect();
@@ -316,9 +329,30 @@ fn features(build: &Build, view: &dyn StateView, o: &Members, stage: &Uuid) -> R
     Ok(out)
 }
 
-/// Why there is no feature. Two lines that do not meet are told how far they pass each other, and
-/// inputs that should agree in what they differ.
+/// What a distance that is too small means for the caller.
+fn too_small(build: &Build, value: f64, least: f64) -> String {
+    let what = match (build.makes, build.variant) {
+        (_, "two_points") => format!("the points are {value:.3e} m apart"),
+        (_, "line_point") => format!("the point is {value:.3e} m from the line"),
+        (_, "two_lines") => {
+            return format!(
+                "the lines count as parallel and are {value:.3e} m apart, and below {least:e} m noise decides how the plane through them lies"
+            )
+        }
+        (_, "four_points") => {
+            format!("the smallest distance between two points, or of a point from the plane through the others, is {value:.3e} m")
+        }
+        _ => format!(
+            "the smallest distance between two points, or of a point from the line through the others, is {value:.3e} m"
+        ),
+    };
+    format!("{what}, and distance_threshold asks for at least {least:e} m; name a smaller one for a small feature")
+}
+
+/// Why there is no feature, with what was measured and what the caller can do. Inputs that should agree are
+/// told in what they differ.
 fn refusal(
+    build: &Build,
     construction: &dyn Construction,
     geometry: &[ElementGeom<'_>],
     ids: &[ElementId],
@@ -326,25 +360,92 @@ fn refusal(
     e: &ConstructError,
 ) -> BusError {
     if let ConstructError::Mismatch(first) = e {
-        let m = shapes::differences(construction, geometry, params, first);
-        return BusError::Precondition(PreconditionReason::False, Detail::new(&m));
+        return precondition(&shapes::differences(construction, geometry, params, first));
+    }
+    if is_compound(build.makes) {
+        return construct_error(e);
     }
     let allowed = params.distance_threshold();
     let apart = || {
-        let (ConstructError::Undefined { reason: UndefinedReason::Skew }, [a, b]) = (e, ids) else { return None };
+        let [a, b] = ids else { return None };
         let relate = Relate::new(RelationRow::find("line_line_distance")?, *a, *b).ok()?;
         let made = run(&relate, geometry, &ConstructParams::new(0.0, 0.0).ok()?).ok()?;
         made.output().as_value().map(|v| v.value())
     };
-    apart().map_or_else(
-        || construct_error(e),
-        |apart| {
-            let m = format!(
-                "{e}: the lines pass each other at a distance of {apart:.3e} m, and distance_threshold allows {allowed:e} m"
-            );
-            BusError::Precondition(PreconditionReason::False, Detail::new(&m))
-        },
-    )
+    let says = match e {
+        ConstructError::IllConditioned(c) => Some(too_small(build, c.value(), c.threshold())),
+        ConstructError::Undefined { reason: UndefinedReason::Skew } => apart().map(|apart| {
+            format!(
+                "the lines pass each other at a distance of {apart:.3e} m, and distance_threshold allows {allowed:e} m"
+            )
+        }),
+        ConstructError::Undefined { reason: UndefinedReason::Coincident } => {
+            Some("two of the features are in the same place".to_string())
+        }
+        ConstructError::Undefined { reason: UndefinedReason::Collinear } => {
+            Some("the features lie on one line".to_string())
+        }
+        ConstructError::Undefined { reason: UndefinedReason::ZeroLength } if build.variant == "four_points" => {
+            Some("the points lie in one plane".to_string())
+        }
+        _ => None,
+    };
+    says.map_or_else(|| construct_error(e), |m| precondition(&m))
+}
+
+fn precondition(m: &str) -> BusError {
+    BusError::Precondition(PreconditionReason::False, Detail::new(m))
+}
+
+/// What to say of a feature that mostly the noise of its inputs decides although no threshold refused it.
+/// The kernel measures again, with a larger smallest distance.
+///
+/// - Parallel lines: the plane turns with the distance between them, for which the threshold of the call,
+///   meant for lines that cross, is much too small.
+/// - A circle through three points or a sphere through four: see [`MOST_GROWTH`]. A caller who names the
+///   distance has decided.
+fn noise_decides(
+    build: &Build,
+    construction: &dyn Construction,
+    geometry: &[ElementGeom<'_>],
+    params: &ConstructParams,
+    names_distance: bool,
+    feature: &FittedFeature,
+) -> Option<String> {
+    let least = match (build.variant, feature) {
+        ("two_lines", _) => SMALLEST_DISTANCE,
+        ("three_points", FittedFeature::Circle3 { r, .. }) | ("four_points", FittedFeature::Sphere { r, .. })
+            if !names_distance =>
+        {
+            r / MOST_GROWTH
+        }
+        _ => return None,
+    };
+    // The kernel names the first distance that is too small. With that one as the limit it names the next
+    // smaller one, until there is none.
+    let mut smallest = least;
+    let smaller = |than: f64| {
+        let strict = ConstructParams::new(params.angular_threshold(), than).ok()?;
+        match run(construction, geometry, &strict) {
+            Err(ConstructError::IllConditioned(c)) => Some(c.value()),
+            _ => None,
+        }
+    };
+    while let Some(d) = smaller(smallest).filter(|d| *d < smallest) {
+        smallest = d;
+    }
+    if smallest >= least {
+        return None;
+    }
+    Some(match feature {
+        FittedFeature::Circle3 { r, .. } | FittedFeature::Sphere { r, .. } => format!(
+            "the points are too close to one {} for a radius of {r:.3e} m: the smallest distance that decides it is {:.3e} m, and an error in a point would come out about {:.1e} times as large in the centre. Take points further around it, or name distance_threshold to accept this",
+            if build.variant == "four_points" { "plane" } else { "line" },
+            smallest,
+            r / smallest
+        ),
+        _ => too_small(build, smallest, least),
+    })
 }
 
 /// Makes a feature on the state `view`: the event of the new element (REQ-KRN.CONS.ELEM.PRIM-001 to
@@ -377,11 +478,14 @@ pub fn run_build(
     }
     let construction = build.construction(&ids)?;
     let made = run(construction.as_ref(), &geometry, &params)
-        .map_err(|e| refusal(construction.as_ref(), &geometry, &ids, &params, &e))?;
+        .map_err(|e| refusal(build, construction.as_ref(), &geometry, &ids, &params, &e))?;
     let other = || internal("a build gave another feature than its command makes");
     let feature = made.output().as_feature().filter(|f| f.primitive() == makes).ok_or_else(other)?;
-    if let Some(m) = shapes::noise_decides(build, feature) {
-        return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)));
+    let named = number_of(o, "distance_threshold")?.is_some();
+    let noise = shapes::noise_decides(build, feature)
+        .or_else(|| noise_decides(build, construction.as_ref(), &geometry, &params, named, feature));
+    if let Some(m) = noise {
+        return Err(precondition(&m));
     }
 
     let params_digest = valued::digest_of(&stands).map_err(tree_error)?;
@@ -407,8 +511,30 @@ fn wrong(m: &str) -> TreeError {
     TreeError::Schema(format!("the value of the built feature: {m}"))
 }
 
+/// Whether the inputs of a value are elements in the roles of the variant, none of them twice.
+fn check_roles(build: &Build, inputs: &[CValue], params: &ConstructParams) -> Result<(), TreeError> {
+    let mut ids = Vec::new();
+    let mut roles = Vec::new();
+    for i in inputs {
+        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        let id =
+            ElementId::parse(text_of(i, "element")?).map_err(|_| wrong("the element of an input is not a UUID"))?;
+        if ids.contains(&id) {
+            return Err(wrong("an element is there twice"));
+        }
+        ids.push(id);
+        roles.push(text_of(i, "role")?);
+    }
+    let decl = build.construction(&ids).map_err(|_| wrong("the variant does not take these inputs"))?.declare(params);
+    if !decl.inputs().iter().map(|r| r.role().as_str()).eq(roles) {
+        return Err(wrong(&format!("the inputs do not have the roles of {}", build.variant)));
+    }
+    Ok(())
+}
+
 /// Whether `value` is one that the command of `makes` can give for the variant of its algorithm. The
-/// feature is not computed again, because the values of the inputs are not here.
+/// feature is not computed again, because the values of the inputs are not here. What it takes from
+/// `params` is compared.
 pub fn check(makes: Primitive, value: &CValue) -> Result<(), TreeError> {
     let mut keys = vec!["algorithm", "feature", "inputs", "output_digest", "params", "params_digest"];
     let mut params_keys = vec!["angular_threshold", "distance_threshold", "values"];
@@ -437,6 +563,7 @@ pub fn check(makes: Primitive, value: &CValue) -> Result<(), TreeError> {
             let tilt = key == "angular_threshold";
             if tilt { ConstructParams::new(x, 0.0) } else { ConstructParams::new(0.0, x) }.is_ok()
                 && !(tilt && build.limits == Limits::Agree && x > MOST_TILT)
+                && (tilt || x <= MAX_GIVEN)
         } else {
             params.get(key) == Some(&CValue::Null)
         };
@@ -455,8 +582,12 @@ pub fn check(makes: Primitive, value: &CValue) -> Result<(), TreeError> {
             (PARAM_RADIUS, _) => feature.get("r"),
             (key, _) => feature.get(key),
         };
-        if there != Some(&CValue::Num(number(values, key)?)) {
+        let x = number(values, key)?;
+        if there != Some(&CValue::Num(x)) {
             return Err(wrong(&format!("the feature does not have the {key} of params")));
+        }
+        if x.abs() > MAX_GIVEN {
+            return Err(wrong(&format!("{key} is out of range")));
         }
     }
     if is_compound(makes) {
@@ -482,6 +613,7 @@ pub fn check(makes: Primitive, value: &CValue) -> Result<(), TreeError> {
         }
         shapes::check_diagnostics(build, o.get("diagnostics"), params).map_err(|m| wrong(&m))?;
     }
+    check_roles(build, inputs, &ConstructParams::new(0.0, 0.0).map_err(|_| wrong("thresholds"))?)?;
     if digest(o, "params_digest")? != valued::digest_of(stands.unwrap_or(&CValue::Null))? {
         return Err(wrong("params_digest is not the digest of params"));
     }
@@ -587,8 +719,8 @@ fn recipes(makes: Primitive) -> String {
 fn words(makes: Primitive) -> (&'static str, &'static str) {
     match makes {
         Primitive::Point => ("Build a point", "Makes a point by its coordinates, or at the centre of a feature."),
-        Primitive::Line3 => ("Build a line", "Makes the line that points and directions of other features define."),
-        Primitive::Plane => ("Build a plane", "Makes the plane that points, lines and directions define."),
+        Primitive::Line3 => ("Build a line", "Makes the line that points and directions of other features define. The sign of its direction does not follow the order of the points."),
+        Primitive::Plane => ("Build a plane", "Makes the plane that points, lines and directions define. The sign of its normal does not say which side is outside."),
         Primitive::Circle3 => {
             ("Build a circle", "Makes the circle through three points, or one around a point with a radius.")
         }
@@ -608,12 +740,26 @@ fn words(makes: Primitive) -> (&'static str, &'static str) {
     }
 }
 
+/// `schema` without negative numbers.
+pub(crate) fn at_least_0(schema: CValue) -> CValue {
+    match schema {
+        CValue::Obj(mut o) => {
+            o.insert("minimum".to_string(), CValue::Num(0.0));
+            CValue::Obj(o)
+        }
+        other => other,
+    }
+}
+
 fn params_schema(makes: Primitive) -> CValue {
     let rows = || builds(makes);
     let least = rows().map(|b| b.inputs.len()).min().unwrap_or(0);
     let most = rows().map(|b| b.inputs.len()).max().unwrap_or(0);
     let variants: Vec<&str> = rows().map(|b| b.variant).collect();
     let says = rows().map(|b| format!("`{}`: {}", b.variant, b.says)).collect::<Vec<_>>().join("; ");
+    let of_limits = |limits: Limits| {
+        rows().filter(|b| b.limits == limits).map(|b| format!("`{}`", b.variant)).collect::<Vec<_>>().join(" and ")
+    };
     let inputs = format!(
         "The features in the order of the variant, each with a current value in the active stage. {}.",
         recipes(makes)
@@ -635,11 +781,14 @@ fn params_schema(makes: Primitive) -> CValue {
         ("variant", choices(&variants, &format!("How it is made. {says}."))),
     ];
     if rows().any(|b| b.limits == Limits::Distance) {
-        let mut d = format!("The smallest distance that may decide the result: between two points, or of a point from the line or the plane through the others. {SMALLEST_DISTANCE:e} m if omitted, where 1 um of noise turns the result by about 0.01 rad. Below it, the call is refused; name less for small features.");
-        if rows().any(|b| b.limits == Limits::Both) {
-            d.push_str(&format!(" For `two_lines` it is the largest distance at which two lines may pass each other, and the smallest distance of parallel ones; {DISTANCE_THRESHOLD:e} m if omitted. Fitted lines hardly ever meet, so name what you accept."));
+        let mut d = format!("For {}: the smallest distance that may decide the result, between two points, or of a point from the line or the plane through the others. {SMALLEST_DISTANCE:e} m if omitted, where 1 um of noise turns a direction by about 0.01 rad. Below it, the call is refused; name less for small features.", of_limits(Limits::Distance));
+        if matches!(makes, Primitive::Circle3 | Primitive::Sphere) {
+            d.push_str(&format!(" If omitted, it is also at least 1/{MOST_GROWTH} of the radius: an error in the points comes out in the centre and the radius one to three times (radius / this distance) as large."));
         }
-        p.push(("distance_threshold", saying(length(), &d)));
+        if rows().any(|b| b.limits == Limits::Both) {
+            d.push_str(&format!(" For `two_lines` it is the largest distance at which two lines may pass each other, {DISTANCE_THRESHOLD:e} m if omitted. Fitted lines hardly ever meet, so name what you accept. Parallel lines have to be at least that far apart, and at least {SMALLEST_DISTANCE:e} m."));
+        }
+        p.push(("distance_threshold", saying(at_least_0(limited(length())), &d)));
     }
     if rows().any(|b| b.limits == Limits::Both) {
         let d = format!("Only for `two_lines`: up to this angle the lines count as parallel, and the plane then holds the first line and the stored point of the second. {SMALLEST_ANGLE:e} rad if omitted.");

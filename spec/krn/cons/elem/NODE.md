@@ -56,7 +56,7 @@ DEF (definitional builds per primitive), FITC (best fit through centres and poin
 
 ## Open questions
 
-- Whether best fit through centres should weight centres by their own uncertainty is a `UNC` question. The least-squares fits in `KRN.LSQ` take no weights today, so `KRN.CONS.ELEM.FITC` fits unweighted and rejects weights with a typed error until `KRN.LSQ.TRAIT` offers them.
+- Whether best fit through centres should weight centres by their own uncertainty is a `UNC` question. The least-squares fits in `KRN.LSQ` take no weights today, so `KRN.CONS.ELEM.FITC` fits unweighted, and its command has no parameter for weights, until `KRN.LSQ.TRAIT` offers them.
 - Constructed sets and coordinate-system outputs need `ConstructedElement` variants that `KRN.CONS.DECL` does not define yet (it has Feature and Value only); raised for its owner (see `KRN.CONS.ELEM.SET`).
 - The dependency on `KRN.LSQ.AXIS` and `KRN.LSQ.PLAN2D` was dropped: definitional cylinders, cones, slots and rectangles need no fit, and best fit through centres is limited to line, plane, circle and sphere.
 

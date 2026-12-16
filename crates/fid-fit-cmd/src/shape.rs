@@ -3,8 +3,8 @@
 //! becomes a feature.
 //!
 //! The check knows the form of a value and what follows from the value itself: the number of the
-//! residuals, the largest and the smallest one, and the digest of the parameters. It does not fit
-//! again: a later version of an algorithm must not make a project unreadable.
+//! residuals, their statistics, and the digest of the parameters. It does not fit again: a later
+//! version of an algorithm must not make a project unreadable.
 //!
 //! [`feature_value`] and [`feature_of`] are the one form of a feature in a value, for the constructed
 //! features (`KRN.CONS.OPS.CMD`) too.
@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use fid_canon::CValue;
-use fid_fit::contract::{AlgorithmId, FittedFeature, Primitive};
+use fid_fit::contract::{AlgorithmId, FittedFeature, Primitive, ResidualStats, StopReason};
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 use fid_types::Digest;
@@ -241,12 +241,25 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         return Err(wrong("seed is not null"));
     }
 
-    check_fit(o)?;
+    check_fit(command.primitive, o)?;
     Ok(command.primitive)
 }
 
-/// Checks the members of a value that [`crate::fit_members`] gives, and returns the number of points.
-pub fn check_fit(o: &Members) -> Result<usize, TreeError> {
+/// Why a fit can have stopped.
+const STOPS: [StopReason; 6] = [
+    StopReason::ClosedForm,
+    StopReason::ZeroResidual,
+    StopReason::Gradient,
+    StopReason::Step,
+    StopReason::Cost,
+    StopReason::Exchange,
+];
+
+/// Checks the members of a value that [`crate::fit_members`] gives for a fit of `p`, and returns the
+/// number of points. The statistics follow from the residuals by the pinned rules of
+/// [`ResidualStats`], so they are computed again. Whether the residuals are those of the points only a
+/// replay can tell.
+pub fn check_fit(p: Primitive, o: &Members) -> Result<usize, TreeError> {
     let diagnostics =
         exactly(o.get("diagnostics"), "diagnostics", &["cond", "grad_norm", "iterations", "rank", "stop"])?;
     for key in ["cond", "grad_norm"] {
@@ -256,21 +269,25 @@ pub fn check_fit(o: &Members) -> Result<usize, TreeError> {
     }
     count(diagnostics, "iterations")?;
     count(diagnostics, "rank")?;
-    text(diagnostics, "stop")?;
+    let stop = text(diagnostics, "stop")?;
+    if !STOPS.iter().any(|s| s.as_str() == stop) {
+        return Err(wrong("stop is not a reason for which a fit stops"));
+    }
 
     let residuals = numbers(o, "residuals")?;
     let stats = exactly(o.get("stats"), "stats", &["max", "mean", "min", "n", "rms", "std_dev"])?;
     if count(stats, "n")? != residuals.len() as f64 {
         return Err(wrong("there is not one residual for each point"));
     }
-    let widest = |start: f64, pick: fn(f64, f64) -> f64| residuals.iter().copied().fold(start, pick);
-    if number(stats, "max")? != widest(f64::NEG_INFINITY, f64::max)
-        || number(stats, "min")? != widest(f64::INFINITY, f64::min)
-    {
-        return Err(wrong("max and min are not those of the residuals"));
+    let of = ResidualStats::of(&residuals).map_err(|_| wrong("there is no statistic of the residuals"))?;
+    let all = [("max", of.max), ("mean", of.mean), ("min", of.min), ("rms", of.rms), ("std_dev", of.std_dev)];
+    for (key, x) in all {
+        if number(stats, key)? != x {
+            return Err(wrong(&format!("{key} is not that of the residuals")));
+        }
     }
-    for key in ["mean", "rms", "std_dev"] {
-        number(stats, key)?;
+    if matches!(p, Primitive::Point | Primitive::Line3) && of.min < 0.0 {
+        return Err(wrong("a distance from a point or a line in space is negative"));
     }
     Ok(residuals.len())
 }
