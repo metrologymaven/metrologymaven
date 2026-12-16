@@ -2,7 +2,7 @@
 #
 # Read by `cargo xtask qual evidence assemble`. Beta, stable and lts releases need a required member
 # of each of the eleven kinds. `input` is below the folder that the release workflow collects the
-# reports in; `*` at the start of a name stands for every file that ends like the rest. `names` says
+# reports in, and all of them are JSON; `*` at the start of a name stands for every file that ends like the rest. `names` says
 # which fields of a report have to equal which digest of the bundled kernel manifest, so that a
 # report about another kernel stops the release.
 #
@@ -19,7 +19,8 @@ required = true
 redistribution = "public"
 
 # The report itself leaves out the numbers of every reference set that may not be passed on
-# (KRN.MAN.VAL.RPT, REQ-004). So the file is public.
+# (KRN.MAN.VAL.RPT, REQ-004). So the file is public. It has to be about the WebAssembly module and
+# not about a native build: that module is the kernel of the release.
 [[member]]
 kind = "validation_report"
 input = "kernel/validation-report.json"
@@ -88,6 +89,7 @@ input = "sbom/vuln-gate.json"
 producer = "QUAL.SBOM.SCAN"
 required = true
 redistribution = "public"
+status = { field = "/verdict", pass = "pass", fail = "block" }
 
 # Not built.
 [[member]]

@@ -341,6 +341,7 @@ python fixtures/rdl/tracim/arch/make_fixtures.py --check
 python fixtures/rdl/tracim/mock/make_fixtures.py --check
 python fixtures/rec/adopt/make_fixtures.py --check
 python fixtures/rec/life/make_fixtures.py --check
+python fixtures/rel/gates/make_fixtures.py --check
 python fixtures/rel/guide/make_fixtures.py --check
 python fixtures/rel/runbook/make_fixtures.py --check
 python fixtures/rel/sbom/make_fixtures.py --check

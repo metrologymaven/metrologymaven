@@ -276,7 +276,8 @@ impl Member {
         })
     }
 
-    fn check(&self) -> Result<(), EvidError> {
+    /// Checks the rules that a member has to keep on its own.
+    pub fn check(&self) -> Result<(), EvidError> {
         if !is_member_path(self.kind, &self.path) {
             return Err(EvidError::Path(clip(&self.path)));
         }

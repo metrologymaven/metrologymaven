@@ -9,16 +9,18 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-xtask]
+built_pr: 917
 satisfies: [REQ-ECO.REL.PROC-001, REQ-ECO.REL.PROC-002]
 covers: []
 depends_on: [ECO.REL.PROC.VERSION]
-uses_artifacts: [QUAL.EVID, QUAL.THREAT, QUAL.CRA, QUAL.SBOM, AGENT.REDTEAM, PLAT.MATRIX.CI, FLOW.RUNNER, I18N.XLATE, KRN.MAN.XART, ECO.REL.PKG.PLAN, ECO.REL.SIGN.OSSIGN, ECO.REL.LTS, ECO.REL.PROC.CHANNEL]
+uses_artifacts: [KRN.MAN.VAL, QUAL.EVID, QUAL.THREAT, QUAL.CRA, QUAL.SBOM, AGENT.REDTEAM, PLAT.MATRIX.CI, FLOW.RUNNER, I18N.XLATE, KRN.MAN.XART, ECO.REL.PKG.PLAN, ECO.REL.SIGN.OSSIGN, ECO.REL.LTS, ECO.REL.PROC.CHANNEL]
 side_effect: W1
 determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # ECO.REL.PROC.GATES: Aggregated release gate
@@ -45,15 +47,15 @@ One pure function from a set of gate files to one release verdict. Every domain 
 - **REQ-ECO.REL.PROC.GATES-002** If the evidence-bundle completeness file from `QUAL.EVID` reports any missing or mismatched member, then gate `qual-evid` shall block and name each member.
 - **REQ-ECO.REL.PROC.GATES-003** When the release is the first release of a `MAJOR.MINOR` (patch 0, any suffix), gate `qual-threat` shall block unless a threat-model review record for that `MAJOR.MINOR` exists in the `QUAL.THREAT` review directory.
 - **REQ-ECO.REL.PROC.GATES-004** If the `QUAL.CRA` support-period statement or classification record does not have review status `counsel_reviewed`, then gate `qual-cra` shall disable every venue whose `eu_distribution` flag is true and list them, without blocking publication to other venues.
-- **REQ-ECO.REL.PROC.GATES-005** If the `AGENT.REDTEAM` verdict file is missing, names a different release candidate than the one being gated, or has verdict `block`, then gate `agent-redteam` shall block and copy the named tasks, agents and journal entries into the reasons.
-- **REQ-ECO.REL.PROC.GATES-006** The gate set shall also include the vulnerability gate (`QUAL.SBOM`), the platform gate (`PLAT.MATRIX.CI`), the package-build gate (`ECO.REL.PKG.PLAN`), the OS-signing readiness gate (`ECO.REL.SIGN.OSSIGN`), the per-app GA gates (`FLOW.RUNNER`) for every app labelled `ga`, the translation gate (`I18N.XLATE`), the kernel patch bit-identity gate (`KRN.MAN.XART`) for patch releases, and the LTS gate (`ECO.REL.LTS`) for lts releases.
+- **REQ-ECO.REL.PROC.GATES-005** If the `AGENT.REDTEAM` verdict file is missing, names a different release candidate than the one being gated, or has an outcome other than `pass`, then gate `agent-redteam` shall block and copy the named tasks, agents and journal entries into the reasons.
+- **REQ-ECO.REL.PROC.GATES-006** The gate set shall also include the vulnerability gate (`QUAL.SBOM`), the platform gate (`PLAT.MATRIX.CI`), the package-build gate (`ECO.REL.PKG.PLAN`), the OS-signing readiness gate (`ECO.REL.SIGN.OSSIGN`), the per-app GA gates (`FLOW.RUNNER`) for every app labelled `ga`, the translation gate (`I18N.XLATE`), the kernel bit-identity gate (`KRN.MAN.XART`), the gate on failed reference cases (`KRN.MAN.VAL`), and the LTS gate (`ECO.REL.LTS`) for lts releases.
 - **REQ-ECO.REL.PROC.GATES-007** The tool shall run without network access, read only the files listed in `gates.toml`, and write `release-gates.json` as RFC 8785 canonical JSON that includes the SHA-256 of every input file.
 - **REQ-ECO.REL.PROC.GATES-008** A `--pre-tag` mode shall evaluate the gates for a proposed version before it is tagged, so the threat-review gate can be met before tagging as `QUAL.THREAT` requires.
 
 ## Acceptance criteria
 
 - **AC-1** Given fixture `fixtures/rel/gates/all-pass/` (every gate file passing, release `v1.4.0-beta.1`), when `cargo xtask rel gate --release v1.4.0-beta.1 --channel beta --inputs fixtures/rel/gates/all-pass --json` runs, then it exits 0 and `release-gates.json` has `verdict: "pass"` and all venues enabled.
-- **AC-2** (error path) Given `redteam-block/` (verdict file with `verdict: "block"`, task `inj-007`), then it exits 1 and the verdict names `agent-redteam` and `inj-007`; given `redteam-other-rc/` (verdict for a different candidate), it exits 1 with reason `candidate_mismatch`.
+- **AC-2** (error path) Given `redteam-block/` (verdict file with `outcome: "block"`, task `inj-007`), then it exits 1 and the verdict names `agent-redteam` and `inj-007`; given `redteam-other-rc/` (verdict for a different candidate), it exits 1 with reason `candidate_mismatch`.
 - **AC-3** (error path) Given `evid-missing-member/` (completeness file listing `vex.json` as missing), then it exits 1 naming `qual-evid` and `vex.json`.
 - **AC-4** (error path) Given `threat-no-review/` and release `v1.5.0-beta.1` with no review record for `1.5`, then it exits 1 naming `qual-threat`; given release `v1.5.1` with no record, the gate is `not_applicable`.
 - **AC-5** Given `cra-draft/` (classification record `draft`) and venues `gh-releases` (eu_distribution true) and `internal-mirror` (false), then it exits 0 with `verdict: "pass"`, `disabled_venues: ["gh-releases"]`.
@@ -61,17 +63,22 @@ One pure function from a set of gate files to one release verdict. Every domain 
 
 ## Design
 
-- **Registry command(s):** none; repository tool `cargo xtask rel gate --release <tag> --channel <c> --inputs <dir> [--pre-tag] [--out <dir>] [--json]`. Writes one file into a local output root (W1).
-- **Data structures:** `gates.toml` `[[gate]] id, producer, path, applies = {kinds = [first-minor|patch|any], channels = [...]}, missing_blocks, adapter`. Initial gate IDs and default input paths (relative to `--inputs`): `qual-evid` → `evidence/completeness.json`; `qual-threat` → `threat/reviews/<MAJOR.MINOR>.toml`; `qual-cra` → `cra/status.json`; `agent-redteam` → `redteam/verdict.json`; `qual-sbom` → `sbom/vuln-gate.json`; `plat-matrix` → `platform/gate.json`; `pkg-plan` → `packages/gate.json`; `os-sign` → `signing/os-readiness.json`; `flow-ga-<app>` → `acceptance/<app>-gate.json`; `i18n` → `i18n/gate.json`; `krn-xart` → `kernel/xart-report.json`; `lts` → `lts/gate.json`. `GateResult { id, status, reasons, input_sha256 }`; `Verdict { release, channel, verdict, gates, disabled_venues }`.
+- **Registry command(s):** none; repository tool `cargo xtask rel gate --release <tag> --channel <c> --inputs <dir> [--release-dir <dir>] [--stage approval|publication] [--pre-tag] [--out <dir>] [--json]`. Writes one file into a local output root (W1).
+- **Data structures:** `gates.toml` `[[gate]] id, producer, path, kinds = first-minor|patch|any, channels = [...], stage = approval|publication, missing_blocks, adapter`, and for the adapter `verdict` also `field`, `pass`, `release`, `reasons`, `notes`. Initial gate IDs and default input paths (relative to `--inputs`): `qual-evid` → `evidence/completeness.json`; `qual-threat` → `threat/reviews/<MAJOR.MINOR>.toml`; `qual-cra` → `cra/status.json`; `agent-redteam` → `redteam/verdict.json`; `qual-sbom` → `sbom/vuln-gate.json`; `plat-matrix` → `platform/gate.json`; `pkg-plan` → `packages/gate.json`; `os-sign` → `signing/os-readiness.json`; `flow-ga-<app>` → `acceptance/<app>-gate.json`; `i18n` → `i18n/gate.json`; `krn-xart` → `kernel/xart-report.json`; `krn-val` → `kernel/validation-report.json`; `lts` → `lts/gate.json`. `GateResult { id, status: pass|block|not_applicable|pending, reasons, notes, input_sha256 }`; `Verdict { schema: "release-gates/1", release, channel, stage, pre_tag, verdict, gates, disabled_venues }`.
+- **Two stages.** The signatures of the operating systems are made after the human approval (`ECO.REL.SIGN.OSSIGN`), so `os-sign` cannot be asked before it. Such a gate has `stage = "publication"` and is `pending` at first, which does not block. After the signing the tool runs again with `--stage publication`, and only that verdict allows publication. `--pre-tag` asks for the threat review alone; every other gate is `pending`.
+- **Kernel gates.** `krn-xart` is for every release, because the systems have to agree for every one (REQ-KRN.MAN.XART-001). For a patch the report also has to say that it compared the bits with the release before and found them equal. `krn-val` blocks for a failed reference case, and when no algorithm passed.
+- **Stale files.** Where a gate file names its release, another release blocks with `candidate_mismatch`: the completeness file, the red-team verdict, the vulnerability gate and the LTS gate.
+- **EU venues** are open only when `qual-cra` ran and found both records reviewed. They are closed when its file is missing or unreadable, which also blocks, and before the tag. The gate is for nightly builds too.
+- **Limits.** At most 100 reasons and 100 notes for a gate, of at most 1000 bytes each; the rest is counted.
 - **Algorithm:** load config; for each gate decide applicability from the parsed version and channel; read and adapt its file; fold to verdict (any block → block); apply the CRA venue rule; write canonical JSON.
-- **Errors:** `GATE-INPUT-PARSE(gate)` counts as block for that gate; `CONFIG-PARSE` exits 2.
+- **Errors:** `GATE-INPUT-PARSE` counts as block for that gate; `GATE-CONFIG` (call or list) exits 2 and writes nothing.
 - **Determinism:** D0.
 - **Performance budget:** under 2 s.
 - **Crate:** `fid-xtask` (module `rel::gates`).
 
 ## Test fixtures
 
-`fixtures/rel/gates/` with one synthetic file per gate per scenario (all-pass, redteam-block, redteam-other-rc, evid-missing-member, threat-no-review, cra-draft); CC-BY-4.0. Adapter shapes follow the producer nodes' published schemas; until those exist the fixtures define the minimal fields read (documented in `gates.toml` comments).
+`fixtures/rel/gates/`: `inputs/` has one synthetic file for each gate of a release that passes, and `cases.json` has the scenarios (among them all-pass, redteam-block, redteam-other-rc, evid-missing-member, threat-no-review, cra-draft), each with the files that differ and the whole verdict; CC-BY-4.0. Adapter shapes follow the producer nodes' published schemas; until those exist the fixtures define the minimal fields read (documented in `gates.toml` comments).
 
 ## Build prompt
 
@@ -79,6 +86,10 @@ One pure function from a set of gate files to one release verdict. Every domain 
 
 ## Open questions
 
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page, and the runbook's gates, were changed in the PR with the code. In substance: REQ-005 blocks for every outcome but `pass` (the red-team verdict also knows `incomplete`); REQ-006 asks the kernel gate of every release and adds the gate on failed reference cases; gates have stages. `QUAL.EVID.ASSEMBLE` names the gates that read its reports.
+- `ECO.REL.PROC.FLOW` has to run the tool twice and may publish only on a verdict with `stage: publication`. Its page does not say so yet.
+- Nothing checks that every app labelled `ga` has its `flow-ga-<app>` gate in the list (REQ-006). No app is labelled `ga`, and the file with the labels comes from a node that is not built.
+- `ECO.REL.PKG.PLAN` marks a release under a placeholder name as internal (`internal: true`). The verdict does not pass that on.
 - The input file names above are proposals; `QUAL.EVID`, `QUAL.THREAT`, `QUAL.CRA`, `QUAL.SBOM`, `AGENT.REDTEAM`, `FLOW.RUNNER` and `I18N.XLATE` are not yet expanded and should adopt them or update `gates.toml` (cross-domain).
 - REQ-004 reads QUAL.CRA-002 ("refuse to enable any EU distribution channel") as disabling EU venues only. If every public venue is reachable from the EU, this blocks all public publication until counsel review; that is intended [unverified legal reading].
 
