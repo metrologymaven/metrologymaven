@@ -149,6 +149,73 @@ class ScopeFixtureTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("VEND.ALN.99", out)
 
+    def test_req001_wildcards_in_covers(self) -> None:
+        tree = self.copy_fixture("valid")
+        child = tree / "spec" / "alpha" / "one" / "NODE.md"
+        text = child.read_text(encoding="utf-8")
+        for covers, want in [("[VEND.*]", 0), ("[VEND.ALN.0?, VEND.ALN.01]", 0), ("[VEND.ALN.0[2-9]]", 1), ("[vend.*]", 1)]:
+            child.write_text(text.replace("covers: [VEND.ALN.01]", f"covers: {covers}"), encoding="utf-8", newline="\n")
+            code, out, err = run_scope("check", "--root", str(tree))
+            self.assertEqual(code, want, f"{covers}: {out}{err}")
+            self.assertEqual("VEND.ALN.01 dropped by all children" in out, want == 1, out)
+
+    def test_req002_a_list_where_one_value_belongs(self) -> None:
+        tree = self.copy_fixture("valid")
+        child = tree / "spec" / "alpha" / "one" / "NODE.md"
+        text = child.read_text(encoding="utf-8")
+        for field in ("id", "parent", "level", "title", "status", "kind", "phase", "size", "determinism", "claimed_by"):
+            line = next(x for x in text.splitlines() if x.startswith(f"{field}:"))
+            child.write_text(text.replace(line, f"{field}: [a, b]", 1), encoding="utf-8", newline="\n")
+            code, out, err = run_scope("check", "--root", str(tree))
+            self.assertEqual((code, err), (1, ""), f"{field}: {out}")
+            self.assertIn(f"alpha/one/NODE.md: field '{field}' must be one value, not a list", out)
+            self.assertNotIn("missing field", out, field)
+
+    def test_open_skips_a_claim_written_as_a_list(self) -> None:
+        tree = self.copy_fixture("claimed")
+        node = tree / "spec" / "a" / "aa" / "NODE.md"
+        text = node.read_text(encoding="utf-8")
+        for line in ("claimed_by: [alice]", "claimed_by: []", "claimed_by:\nneeds_expert: [gdt]"):
+            node.write_text(text.replace("claimed_by:", line, 1), encoding="utf-8", newline="\n")
+            code, out, err = run_scope("open", "--root", str(tree))
+            self.assertEqual((code, out.split()), (0, ["spec/a/cc/NODE.md"]), f"{line}: {err}")
+
+    def test_coverage_report_and_parent_coverage(self) -> None:
+        tree = self.copy_fixture("valid")
+        seeds = tree / "seeds"
+        with (seeds / "vendor.md").open("a", encoding="utf-8", newline="\n") as f:
+            f.write("| VEND.OLD.01 | Left out |\n| VEND.NEW.01 | Root only |\n| VEND.NEW.02 | Child only |\n")
+        (seeds / "out-of-scope.md").write_text("| Pattern | Reason |\n|---|---|\n| VEND.OLD.* | old |\n",
+                                               encoding="utf-8", newline="\n")
+        root = tree / "spec" / "NODE.md"
+        root.write_text(root.read_text(encoding="utf-8").replace("claimed_by:", "claimed_by:\ncovers: [VEND.NEW.01]", 1),
+                        encoding="utf-8", newline="\n")
+        one = tree / "spec" / "alpha" / "one" / "NODE.md"
+        one.write_text(one.read_text(encoding="utf-8").replace("[VEND.ALN.01]", "[VEND.ALN.01, VEND.NEW.02, NONE.*]"),
+                       encoding="utf-8", newline="\n")
+        code, out, err = run_scope("check", "--root", str(tree))
+        self.assertIn("spec/alpha/one/NODE.md: covers VEND.NEW.02, which parent ALPHA does not cover", out)
+        self.assertNotIn("covers VEND.ALN.01, which parent", out)
+        self.assertIn("NONE.*", out)
+        self.assertIn("VEND.NEW.01", out)  # The root does not count.
+        self.assertNotIn("VEND.OLD.01", out)
+        report = (tree / "generated" / "COVERAGE.md").read_text(encoding="utf-8")
+        rows = {x.split(" | ")[0][2:]: x.split(" | ")[2:] for x in report.splitlines() if x.startswith("| VEND.")}
+        self.assertEqual(rows, {
+            "VEND.ALN.01": ["[ALPHA.ONE](../spec/alpha/one/NODE.md)", "leaf |"],
+            "VEND.ALN.02": ["[ALPHA.TWO](../spec/alpha/two/NODE.md)", "leaf |"],
+            "VEND.NEW.01": ["**UNCOVERED**", "- |"],
+            "VEND.NEW.02": ["[ALPHA.ONE](../spec/alpha/one/NODE.md)", "leaf |"],
+            "VEND.OLD.01": ["out of scope", "- |"],
+        })
+        self.assertIn("**3** covered, **1** out of scope, **1** uncovered, of **5** seed features.", report)
+
+        # Without seed rows no pattern can match, and none is warned about.
+        shutil.rmtree(seeds)
+        code, out, err = run_scope("check", "--root", str(tree))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("0 errors, 0 warnings", out)
+
     def test_req002_feature_leaf_and_decision_and_leaf_size_errors(self) -> None:
         tree = self.copy_fixture("valid")
         # Remove cli from feature leaf ALPHA.ONE, change BETA.ONE to size L, set BETA.TWO to decision without file.
@@ -198,13 +265,14 @@ class ScopeFixtureTest(unittest.TestCase):
         sys.path.insert(0, str(ROOT / "tools"))
         import scope  # noqa: E402
 
-        t0 = time.monotonic()
+        # Processor time, so that other work on the machine does not count.
+        t0 = time.process_time()
         scope.set_root(ROOT)
         rep = scope.Report()
         seeds, oos = scope.load_seeds(rep)
         nodes = scope.load_nodes(rep)
         scope.validate(nodes, seeds, oos, rep)
-        elapsed = time.monotonic() - t0
+        elapsed = time.process_time() - t0
         self.assertEqual(rep.errors, [], rep.errors)
         self.assertGreaterEqual(len(nodes), 2000)
         self.assertLess(elapsed, 10.0, f"validation of {len(nodes)} nodes took {elapsed:.2f}s (> 10s)")

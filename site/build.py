@@ -114,12 +114,14 @@ def load():
                 per[dom(n)]["built"] += 1
     phase_leaves = Counter(n.meta.get("phase") for n in nodes if n.status == "leaf")
     phase_built = Counter(n.meta.get("phase") for n in nodes if n.lst("built_in"))
-    oos_patterns = [p for p, _ in oos]
+    covers = scope.Covers(seeds)
+    out_of_scope = covers.all([p for p, _ in oos])
+    covered_by = scope.deepest_cover(nodes, covers)
     seed_rows = defaultdict(lambda: Counter())
     for sid, (_feat, fname) in seeds.items():
-        if scope.matches(oos_patterns, sid):
+        if sid in out_of_scope:
             seed_rows[fname]["out of scope"] += 1
-        elif scope.deepest_cover(nodes, sid):
+        elif sid in covered_by:
             seed_rows[fname]["covered"] += 1
         else:
             seed_rows[fname]["uncovered"] += 1

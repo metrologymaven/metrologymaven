@@ -66,6 +66,9 @@ REQ_RE = re.compile(r"^\s*-\s+\*\*(REQ-[A-Z0-9.]+-\d{3})\*\*")
 SEED_RE = re.compile(r"^\|\s*([A-Z]+\.[A-Z]+\.\d{2,3})\s*\|\s*([^|]*)\|")
 OOS_RE = re.compile(r"^\|\s*`?([A-Z][A-Z0-9*.]*)`?\s*\|\s*([^|]*)\|")
 COMMERCIAL_REPO_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+# Fields that hold one value. The checks below compare them as text.
+ONE_VALUE = ("id", "parent", "level", "title", "status", "kind", "phase", "size", "determinism", "decision",
+             "needs_expert", "built_pr", "commercial_repo", "claimed_by", "updated")
 
 
 class Report:
@@ -155,8 +158,20 @@ def load_seeds(rep: Report):
     return seeds, oos
 
 
-def matches(patterns: list[str], sid: str) -> bool:
-    return any(fnmatch.fnmatchcase(sid, p) for p in patterns)
+class Covers:
+    """The seed rows that patterns match. Each pattern is compared with the rows only once."""
+
+    def __init__(self, seed_ids) -> None:
+        self.seed_ids = list(seed_ids)
+        self.by_pattern: dict[str, frozenset[str]] = {}
+
+    def one(self, pattern: str) -> frozenset[str]:
+        if pattern not in self.by_pattern:
+            self.by_pattern[pattern] = frozenset(s for s in self.seed_ids if fnmatch.fnmatchcase(s, pattern))
+        return self.by_pattern[pattern]
+
+    def all(self, patterns: list[str]) -> set[str]:
+        return set().union(*(self.one(p) for p in patterns))
 
 
 def load_nodes(rep: Report) -> list[Node]:
@@ -166,6 +181,11 @@ def load_nodes(rep: Report) -> list[Node]:
         if meta is None:
             rep.err(rel(p), body)
             continue
+        for key in ONE_VALUE:
+            if isinstance(meta.get(key), list):
+                rep.err(rel(p), f"field '{key}' must be one value, not a list")
+                # Kept as text: a claim must not look like no claim to `open`.
+                meta[key] = "[" + ", ".join(meta[key]) + "]"
         nodes.append(Node(p, meta, body))
     return nodes
 
@@ -193,6 +213,7 @@ def validate(nodes: list[Node], seeds, oos, rep: Report) -> dict[str, Node]:
     by_folder = {n.path.parent: n for n in nodes}
     all_reqs: dict[str, str] = {}
     seed_ids = list(seeds)
+    covers = Covers(seed_ids)
 
     for n in nodes:
         w, m = n.where, n.meta
@@ -294,7 +315,7 @@ def validate(nodes: list[Node], seeds, oos, rep: Report) -> dict[str, Node]:
                 rep.warn(w, f"uses_artifacts '{d}' does not exist yet")
 
         for p in n.lst("covers"):
-            if seed_ids and not any(fnmatch.fnmatchcase(s, p) for s in seed_ids):
+            if seed_ids and not covers.one(p):
                 rep.warn(w, f"covers pattern '{p}' matches no seed row")
 
         st = n.status
@@ -338,9 +359,9 @@ def validate(nodes: list[Node], seeds, oos, rep: Report) -> dict[str, Node]:
             for r in n.reqs:
                 if r not in satisfied:
                     rep.err(w, f"requirement {r} is not satisfied by any child")
-            parent_seeds = [s for s in seed_ids if matches(n.lst("covers"), s)]
-            for s in parent_seeds:
-                if not any(matches(c.lst("covers"), s) for c in n.children):
+            dropped = covers.all(n.lst("covers")).difference(*(covers.all(c.lst("covers")) for c in n.children))
+            for s in seed_ids:
+                if s in dropped:
                     rep.err(w, f"covered seed {s} dropped by all children")
         if n.level >= 1:
             pnode = by_id.get(n.parent)
@@ -351,8 +372,9 @@ def validate(nodes: list[Node], seeds, oos, rep: Report) -> dict[str, Node]:
                 if not n.lst("satisfies"):
                     rep.err(w, "satisfies no parent requirement")
                 if n.level >= 2:
+                    extra = covers.all(n.lst("covers")) - covers.all(pnode.lst("covers"))
                     for s in seed_ids:
-                        if matches(n.lst("covers"), s) and not matches(pnode.lst("covers"), s):
+                        if s in extra:
                             rep.warn(w, f"covers {s}, which parent {pnode.id} does not cover")
 
     # Phase order: a node's phase is when work on it starts, so no child may start before its parent.
@@ -376,11 +398,9 @@ def validate(nodes: list[Node], seeds, oos, rep: Report) -> dict[str, Node]:
         rep.err("dependencies", "cycle: " + " -> ".join(cycle + [cycle[0]]))
 
     # Global coverage.
-    oos_patterns = [p for p, _ in oos]
+    covered = covers.all([p for p, _ in oos] + [p for n in nodes if n.level >= 1 for p in n.lst("covers")])
     for s in seed_ids:
-        if matches(oos_patterns, s):
-            continue
-        if not any(n.level >= 1 and matches(n.lst("covers"), s) for n in nodes):
+        if s not in covered:
             rep.err("coverage", f"seed {s} ({seeds[s][0]}) is not covered by any node or out-of-scope row")
     return by_id
 
@@ -430,12 +450,13 @@ def find_cycles(edges: dict[str, set[str]]) -> list[list[str]]:
     return out
 
 
-def deepest_cover(nodes: list[Node], sid: str) -> list[Node]:
-    hits = [n for n in nodes if n.level >= 1 and matches(n.lst("covers"), sid)]
-    if not hits:
-        return []
-    top = max(n.level for n in hits)
-    return sorted((n for n in hits if n.level == top), key=lambda n: n.id)
+def deepest_cover(nodes: list[Node], covers: Covers) -> dict[str, list[Node]]:
+    """For each covered seed row the deepest nodes that cover it, sorted by ID."""
+    hits: dict[str, list[Node]] = defaultdict(list)
+    for n in sorted((n for n in nodes if n.level >= 1), key=lambda n: n.id):
+        for sid in covers.all(n.lst("covers")):
+            hits[sid].append(n)
+    return {sid: [n for n in found if n.level == max(h.level for h in found)] for sid, found in hits.items()}
 
 
 def link(n: Node, frm: Path) -> str:
@@ -479,7 +500,9 @@ def write_reports(nodes: list[Node], by_id, seeds, oos, rep: Report) -> None:
     # COVERAGE.md
     out = ["# Competitor feature coverage", "", "_Generated by `tools/scope.py check`. Do not edit._", "",
            "Each competitor feature (seed row) is shown with the deepest spec nodes that cover it.", ""]
-    oos_patterns = [p for p, _ in oos]
+    covers = Covers(seeds)
+    out_of_scope = covers.all([p for p, _ in oos])
+    covered_by = deepest_cover(nodes, covers)
     by_file = defaultdict(list)
     for sid, (feat, fname) in seeds.items():
         by_file[fname].append((sid, feat))
@@ -489,11 +512,11 @@ def write_reports(nodes: list[Node], by_id, seeds, oos, rep: Report) -> None:
         rows = ["", f"## {fname}", "", "| Seed | Feature | Covered by | Status |", "|---|---|---|---|"]
         for sid, feat in by_file[fname]:
             total += 1
-            if matches(oos_patterns, sid):
+            if sid in out_of_scope:
                 oos_n += 1
                 rows.append(f"| {sid} | {feat} | out of scope | - |")
                 continue
-            hits = deepest_cover(nodes, sid)
+            hits = covered_by.get(sid, [])
             if hits:
                 covered += 1
                 rows.append(f"| {sid} | {feat} | " + ", ".join(link(h, GEN) for h in hits) + " | "
