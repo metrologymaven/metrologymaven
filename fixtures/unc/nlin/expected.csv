@@ -1,6 +1,6 @@
 model,quantity,value
 cosine_error,digest,sha256:3e857b8e192e98935932673937b294693c32901e578848fc3a8257a2a43c5766
-cosine_error,curvature,3cf6849b47aa291f
+cosine_error,curvature,3cf6849b86a12b9c
 cosine_error,v1,3d06849b86a12b9a
 linear,digest,sha256:a719e17fc5836f9d7a332077da98f578c17fdbaf0ef726d4b7aebc857abc2ad3
 linear,curvature,0000000000000000

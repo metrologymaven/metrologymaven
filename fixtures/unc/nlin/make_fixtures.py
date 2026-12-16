@@ -4,8 +4,8 @@
 Nothing here runs or imports the Rust code. The crate finds the second-order variance from
 differences between evaluations of the model. Here it comes from the second derivatives of the
 polynomials, taken symbolically, in exact rational arithmetic on the binary64 inputs:
-tr((H V)^2) / 2 with the Hessian H and the covariance V. The cosine model uses the series of the
-cosine with 50 digits. All models and numbers are made up for this leaf.
+tr((H V)^2) / 2 with the Hessian H and the covariance V. All models and numbers are made up for
+this leaf.
 
 Files (in this directory):
   manifest.json       canonical kernel manifest listing the test kernel of
@@ -26,7 +26,6 @@ import json
 import pathlib
 import struct
 import sys
-from decimal import Decimal, getcontext
 from fractions import Fraction as F
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -41,7 +40,6 @@ def load(name, rel):
 
 
 schema = load("graph_schema_oracle", "fixtures/unc/model/graph/make_fixtures.py")
-getcontext().prec = 50
 
 
 def h(x):
@@ -62,7 +60,7 @@ def canon(obj):
 
 # --------------------------------------------------------------------------- manifest
 
-ALGORITHMS = ["test.nlin.cosine@1.0.0", "test.nlin.poly@1.0.0", "test.nlin.wall@1.0.0"]  # in canonical order
+ALGORITHMS = ["test.nlin.%s@1.0.0" % n for n in ("cosine", "knee", "poly", "wall")]  # in canonical order
 
 
 def manifest():
@@ -175,13 +173,8 @@ def expected(name):
 
 
 def expected_cosine():
-    """Along theta the change is L (cos u - 1) to both sides; the mixed term is zero."""
-    u, one = Decimal(U_THETA), Decimal(1)
-    less, term = Decimal(0), one
-    for k in range(1, 12):
-        term *= -u * u / (2 * k * (2 * k - 1))
-        less += term
-    return {"v1": Decimal(U_L) ** 2, "curvature": (2 * Decimal(L) * less) ** 2 / 2}
+    """The only second derivative that is not zero at theta = 0 is -L, twice by theta."""
+    return {"v1": F(U_L) ** 2, "curvature": (F(L) * F(U_THETA) ** 2) ** 2 / 2}
 
 
 def outputs():

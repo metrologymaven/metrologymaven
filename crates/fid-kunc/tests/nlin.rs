@@ -24,9 +24,7 @@ use fid_kunc::model::{
 };
 use fid_kunc::prop::lpu::tan::{OperatorTangent, ProviderError, SamplePoint, ScalarView, TangentOut, TangentTable};
 use fid_kunc::prop::lpu::{LpuProfile, LpuResult};
-use fid_kunc::prop::nlin::{
-    assess_nonlinearity, NlinOutcome, NlinReason, ALGORITHM_ID, CRITERIA, MAX_PAIRED, SIGN_DRAWS,
-};
+use fid_kunc::prop::nlin::{assess_nonlinearity, NlinOutcome, NlinReason, ALGORITHM_ID, CRITERIA, DRAWS, MAX_PAIRED};
 use fid_kunc::prop::{propagate_lpu, Engine, LpuError};
 use fid_kunc::{EvidenceClass, Expanded, Method, NlinVerdict, StatementParts, UncertaintyStatement};
 use fid_num::la::Mat;
@@ -57,6 +55,7 @@ fn near(got: f64, want: f64, rel: f64) {
 // ------------------------------------------------------------------ the test kernel
 
 const COSINE: &str = "test.nlin.cosine@1.0.0";
+const KNEE: &str = "test.nlin.knee@1.0.0";
 const POLY: &str = "test.nlin.poly@1.0.0";
 const WALL: &str = "test.nlin.wall@1.0.0";
 
@@ -75,8 +74,9 @@ fn poly(terms: &[(f64, Vec<usize>)], x: &[f64]) -> f64 {
     terms.iter().fold(0.0, |sum, (c, f)| sum + f.iter().fold(*c, |p, &i| p * x[i]))
 }
 
-/// `poly`: a polynomial. `cosine`: x0 cos(x1). `wall`: the sum, and no value if any input is
-/// above 1.5 or all of them are above 1.2 in size together.
+/// `poly`: a polynomial. `cosine`: x0 cos(x1). `knee`: the sum, ten times as steep from 1.01 on.
+/// `wall`: the sum, and no value if any input is above 5 or all of them are above 4 in size
+/// together.
 struct Alg {
     id: &'static str,
     calls: Rc<Cell<usize>>,
@@ -99,7 +99,8 @@ impl KernelAlgorithm for Alg {
         let y = match self.id {
             COSINE => x[0] * fid_num::f::cos(x[1]).unwrap(),
             POLY => poly(&terms(params), &x),
-            _ if x.iter().any(|x| x.abs() > 1.5) || x.iter().all(|x| x.abs() > 1.2) => {
+            KNEE => x.iter().fold(0.0, |a, x| a + x + 9.0 * (x - 1.01).max(0.0)),
+            _ if x.iter().any(|x| x.abs() > 5.0) || x.iter().all(|x| x.abs() > 4.0) => {
                 return Err(KernelError::Algorithm(AlgorithmFailure { code: "behind_the_wall" }))
             }
             _ => x.iter().fold(0.0, |a, x| a + x),
@@ -163,11 +164,11 @@ struct Kernel {
 impl Kernel {
     fn new() -> Kernel {
         let calls = Rc::new(Cell::new(0));
-        let ids = [COSINE, POLY, WALL];
+        let ids = [COSINE, KNEE, POLY, WALL];
         let algs = ids.iter().map(|&id| Box::new(Alg { id, calls: calls.clone() }) as Box<dyn KernelAlgorithm>);
         let cards = CardRegistry::new(ids.iter().map(|id| parse_card(&card(id)).unwrap()).collect()).unwrap();
         let manifest = KernelManifest::parse_canonical(&read("manifest.json")).unwrap();
-        let core = manifest.core_digest().clone();
+        let core = *manifest.core_digest();
         let table = AlgorithmTable::new(algs.collect(), cards).unwrap().with_manifest_core_digest(core);
         let mut tangents = TangentTable::new();
         for id in ids {
@@ -278,10 +279,7 @@ fn ac1_linear() {
     assert_eq!((o.verdict, o.reason, o.lpu_reportable()), (NlinVerdict::LinearAdequate, None, true));
     assert_eq!((o.v2, o.curvature, o.cubic, o.ratio), (0.0, 0.0, 0.0, Some(0.0)));
     near(o.v1, bits(&expected("linear", "v1")), 1e-14);
-    assert_eq!(
-        (o.probed_inputs, o.probed_pairs, o.cross_terms_truncated, o.correlation_ignored),
-        (5, 10, false, false)
-    );
+    assert_eq!((o.probed_inputs, o.probed_pairs, o.cross_terms_truncated), (5, 10, false));
 }
 
 /// AC-2.
@@ -290,8 +288,8 @@ fn ac2_cosine_error() {
     let o = assess(&fixture("cosine_error"));
     assert_eq!((o.verdict, o.lpu_reportable()), (NlinVerdict::UseMcm, false));
     near(o.v1, bits(&expected("cosine_error", "v1")), 1e-12);
-    // The change is 5e-8 m, from lengths of 0.1 m.
-    near(o.curvature, bits(&expected("cosine_error", "curvature")), 1e-8);
+    // A cosine is not quite a parabola: relative u^2 / 6.
+    near(o.curvature, bits(&expected("cosine_error", "curvature")), 2e-7);
     near(o.ratio.unwrap(), 0.5, 1e-3);
 }
 
@@ -327,8 +325,8 @@ fn ac4_many_inputs() {
     let pairs = MAX_PAIRED * (MAX_PAIRED - 1) / 2;
     assert_eq!((o.probed_inputs, o.probed_pairs as usize, o.cross_terms_truncated), (100, pairs, true));
     assert_eq!((o.verdict, o.v2), (NlinVerdict::LinearAdequate, 0.0));
-    assert_eq!(kernel.calls.get(), 1 + 2 * 100 + 4 * pairs + 2 * SIGN_DRAWS as usize);
-    // With 32 inputs every pair is probed, and nothing else.
+    assert_eq!(kernel.calls.get(), 1 + 2 * 100 + 4 * pairs + 2 * DRAWS as usize);
+    // With 32 inputs every pair is probed.
     let o = assess(&of(&[(0.5, 0.25); 32], &terms[..32], &[]));
     assert_eq!((o.probed_pairs as usize, o.cross_terms_truncated), (pairs, false));
 }
@@ -433,6 +431,126 @@ fn a_factor_near_zero() {
     near(invar.ratio.unwrap(), 1.0 / (1.2 * 1.2), 1e-12);
 }
 
+/// What one standard uncertainty away looks like a straight line, or nearly. Without the draws each
+/// of them would be `linear_adequate`. The variances are closed forms for normal inputs.
+#[test]
+fn what_the_probes_along_the_axes_do_not_show() {
+    let unit = [(0.0, 1.0); 33];
+    let tenfold: Vec<Vec<usize>> = (0..10).flat_map(|i| [vec![i], vec![i; 3]]).collect();
+    let tenfold: Vec<(f64, &[usize])> =
+        tenfold.iter().map(|f| (if f.len() == 1 { 1.0 } else { 0.015 }, f.as_slice())).collect();
+    let alike: Vec<Vec<f64>> = (0..10).map(|i| (0..10).map(|j| if i == j { 1.0 } else { 0.95 }).collect()).collect();
+    let alike: Vec<&[f64]> = alike.iter().map(Vec::as_slice).collect();
+    let squares: Vec<Vec<usize>> = (2..32).map(|j| vec![1, j, j]).collect();
+    let mut common: Vec<(f64, &[usize])> = squares.iter().map(|f| (1.1e-4_f64.sqrt(), f.as_slice())).collect();
+    common.push((1.0, &[0]));
+    for (name, m, ratio) in [
+        ("fourth power", of(&unit[..1], &[(1.0, &[0]), (0.07, &[0; 4])], &[]), 96.0 * 0.0049),
+        ("three factors", of(&unit[..4], &[(1.0, &[0]), (3.0, &[1, 2, 3])], &[]), 9.0),
+        // `tr` and the cubes of inputs that move together.
+        ("correlated cubes", of(&unit[..10], &tenfold, &alike), 0.093),
+        ("one factor in common", of(&unit[..32], &common, &[]), 1.1e-4 * (900.0 + 60.0)),
+    ] {
+        let o = assess(&m);
+        let along = (o.curvature + o.cubic) / o.v1;
+        assert!(along < 0.01, "{name}: {along}");
+        assert!(o.verdict != NlinVerdict::LinearAdequate && !o.lpu_reportable(), "{name}: {o:?}");
+        assert_eq!((o.v2, o.ratio), (o.sampled, Some(o.sampled / o.v1)), "{name}");
+        let share = o.sampled / o.v1 / ratio;
+        assert!((0.5..2.0).contains(&share), "{name}: {share}");
+    }
+    // The sixth power has a variance of 10170, most of it where few draws are.
+    let o = assess(&of(&unit[..1], &[(1.0, &[0]), (0.07, &[0; 6])], &[]));
+    assert_eq!(o.verdict, NlinVerdict::UseMcm);
+    // An angle that is known to about one turn.
+    let turn = 2.0 * std::f64::consts::PI;
+    for turns in [1.0, 1.01, 2.0] {
+        let o = separate(&[(1.0, 0.1), (0.0, turns * turn)]);
+        assert_eq!(o.verdict, NlinVerdict::UseMcm, "{turns}");
+        assert!((o.curvature + o.cubic) / o.v1 < 0.01 && o.ratio.unwrap() > 20.0, "{o:?}");
+    }
+    // A kink just behind the probes.
+    let o = assess(&model(normals(&unit[..1]), &[(KNEE, written(&[(1.0, &[0])]))], &[]));
+    assert_eq!((o.verdict, o.curvature, o.cubic), (NlinVerdict::UseMcm, 0.0, 0.0));
+}
+
+/// The cosine operator, which has a port for each input.
+fn separate(inputs: &[(f64, f64)]) -> NlinOutcome {
+    let mut parts = UncertaintyModel::parse(&read("cosine_error.json")).unwrap().parts().clone();
+    for (node, (mu, u)) in parts.inputs.iter_mut().zip(inputs) {
+        node.distribution = Distribution::normal(Quantity::new(*mu, node.unit), Quantity::new(*u, node.unit)).unwrap();
+    }
+    assess(&valid(&UncertaintyModel::new(parts).unwrap()))
+}
+
+/// What the draws add to a model that is good enough must not change the outcome.
+#[test]
+fn no_false_alarm() {
+    let chain: Vec<Vec<usize>> = (0..12).map(|i| vec![i]).collect();
+    for seed in 0..12 {
+        let mut terms: Vec<(f64, &[usize])> = chain.iter().map(|f| (1.0, f.as_slice())).collect();
+        // Odd terms that have nothing in common with the line: the covariance is only noise.
+        let three = [seed, (seed + 1) % 12, (seed + 5) % 12];
+        terms.extend([(0.1, &three[..]), (0.1, &three[..2])]);
+        let o = assess(&of(&[(0.0, 1.0); 12], &terms, &[]));
+        assert_eq!(o.verdict, NlinVerdict::LinearAdequate, "{seed}: {o:?}");
+        assert_eq!(o.v2, o.curvature + o.cubic);
+    }
+    // The last digits of the estimate: the steps are what the model gets, not `u`.
+    for (x, u) in [(1e8, 1e-8), (1e8, 1e-6), (4.29e14, 0.004), (1.0, 1e-15)] {
+        let o = assess(&of(&[(x, u)], &[(1.0, &[0])], &[]));
+        assert_eq!((o.verdict, o.v2, o.sampled), (NlinVerdict::LinearAdequate, 0.0, 0.0), "{x} {u}");
+    }
+}
+
+/// The draws have the distributions of the inputs: `x^2` beside a line. The variance of what the
+/// line leaves over is `(kurtosis - 1) u^4`, and a distribution that leans to one side has
+/// `2 c skewness u^3` in common with the line.
+#[test]
+fn draws_have_the_distributions_of_the_inputs() {
+    let (lo, hi) = (q(-1.0), q(1.0));
+    let leans = 8.0_f64.sqrt() / 5.0;
+    for (d, kurtosis, skewness) in [
+        (Distribution::normal(q(0.0), q(1.0)), 3.0, 0.0),
+        (Distribution::rect(lo, hi), 1.8, 0.0),
+        (Distribution::arcsine(lo, hi), 1.5, 0.0),
+        (Distribution::tri(lo, hi, q(0.0)), 2.4, 0.0),
+        (Distribution::tri(lo, hi, q(-1.0)), 2.4, leans),
+        (Distribution::tri(lo, hi, q(1.0)), 2.4, leans),
+        (Distribution::scaled_t(q(0.0), q(1.0), Quantity::new(30.0, UnitCode::One)), 3.0 + 6.0 / 26.0, 0.0),
+    ] {
+        let d = d.unwrap();
+        let (mu, u) = (d.expectation().unwrap(), d.std_uncertainty().unwrap());
+        // Twelve of them, which scatter less than one.
+        let terms: Vec<Vec<usize>> = (0..12).flat_map(|i| [vec![i], vec![i, i]]).collect();
+        let terms: Vec<(f64, &[usize])> = terms.iter().map(|f| (1.0, f.as_slice())).collect();
+        let inputs = (0..12).map(|i| input(i, d)).collect();
+        let o = assess(&model(inputs, &[(POLY, written(&terms))], &[]));
+        let c = 1.0 + 2.0 * mu;
+        near(o.v1, 12.0 * c * c * u * u, 1e-12);
+        let exact = 12.0 * ((kurtosis - 1.0) * u.powi(4) + 2.0 * (c * skewness).abs() * u.powi(3));
+        near(o.sampled, exact, 0.15);
+    }
+    // The normal distribution is the one that `curvature` is for.
+    for rho in [-0.9, 0.0, 0.6] {
+        let o = assess(&of(&[(0.0, 1.0); 2], &[(1.0, &[0, 1])], &[&[1.0, rho], &[rho, 1.0]]));
+        near(o.sampled, 1.0 + rho * rho, 0.25);
+    }
+    // With few degrees of freedom there is more far away than `curvature` has.
+    let t = Distribution::scaled_t(q(0.0), q(1.0), Quantity::new(5.0, UnitCode::One)).unwrap();
+    let o = assess(&model(vec![input(0, t)], &[(POLY, written(&[(1.0, &[0]), (0.05, &[0, 0])]))], &[]));
+    assert!(o.curvature / o.v1 < 0.01 && o.verdict == NlinVerdict::SecondOrderNeeded, "{o:?}");
+}
+
+/// A term that lowers the variance counts with its size.
+#[test]
+fn a_negative_covariance_counts() {
+    for a in [0.01, -0.01] {
+        let o = assess(&of(&[(0.0, 1.0)], &[(1.0, &[0]), (a, &[0; 3])], &[]));
+        near(o.sampled, 0.0615, 0.3);
+    }
+}
+
 /// More inputs than are paired: what two of the others do together is still found.
 #[test]
 fn a_hidden_pair_among_many() {
@@ -440,17 +558,13 @@ fn a_hidden_pair_among_many() {
     let mut terms: Vec<(f64, &[usize])> = all[..58].iter().map(|f| (1.0, f.as_slice())).collect();
     terms.push((8.0, &[58, 59]));
     let o = assess(&of(&[(0.0, 0.5); 60], &terms, &[]));
-    assert_eq!(o.verdict, NlinVerdict::UseMcm);
+    assert_eq!((o.verdict, o.curvature), (NlinVerdict::UseMcm, 0.0));
     near(o.v1, 58.0 * 0.25, 1e-14);
-    near(o.curvature, 4.0, 1e-12);
-    // One of them squared beside it: the curvature along the axis is in both estimates once.
-    terms.push((3.0, &[0, 0]));
-    let o = assess(&of(&[(0.0, 0.5); 60], &terms, &[]));
-    near(o.curvature, 4.0 + 2.0 * 9.0 / 16.0, 1e-12);
+    near(o.v2, 4.0, 0.35);
 }
 
-/// The same for a cubic term: `x + 8 x y^2` with `u` 0.5 and 1 leaves 4 beside the line, 16 as a
-/// variance. What it has in common with the line, 4, is an estimate.
+/// The same for a cubic term: `x + 8 x y^2` with `u` 0.5 and 1. The variance is 48 for the term
+/// and 8 for what it has in common with the line.
 #[test]
 fn a_hidden_cubic_term_among_many() {
     let all: Vec<Vec<usize>> = (0..58).map(|i| vec![i]).collect();
@@ -459,41 +573,23 @@ fn a_hidden_cubic_term_among_many() {
     let mut inputs = vec![(0.0, 0.75); 60];
     (inputs[58].1, inputs[59].1) = (0.5, 1.0);
     let o = assess(&of(&inputs, &terms, &[]));
-    assert_eq!((o.curvature, o.verdict), (0.0, NlinVerdict::UseMcm));
-    assert!((16.0..30.0).contains(&o.cubic), "{}", o.cubic);
+    assert_eq!((o.curvature, o.cubic, o.verdict), (0.0, 0.0, NlinVerdict::UseMcm));
+    // One standard deviation of the estimate is about a quarter.
+    let share = o.v2 / 52.0;
+    assert!((0.5..2.0).contains(&share), "{share}");
 }
 
-/// What the hidden term has in common with the line counts too. `x + 8 x y^2` again, beside 38 inputs
-/// that do almost nothing: `y` alone does less. 16 for the square and 2 * 4 * 0.5 for what is common.
-#[test]
-fn a_hidden_cubic_term_along_the_line() {
-    let all: Vec<Vec<usize>> = (0..39).map(|i| vec![i]).collect();
-    let mut terms: Vec<(f64, &[usize])> = all.iter().map(|f| (1.0, f.as_slice())).collect();
-    terms.push((8.0, &[38, 39, 39]));
-    let mut inputs = vec![(0.0, 0.01); 40];
-    (inputs[38].1, inputs[39].1) = (0.5, 1.0);
-    let o = assess(&of(&inputs, &terms, &[]));
-    near(o.cubic, 20.0, 1e-2);
-}
-
-/// Where all pairs that matter are among the paired inputs, the curvature is never below the exact one,
-/// `sum d^2 / 2 + sum m^2`, with the part of the inputs that are not paired. The estimate from all inputs
-/// alone would be below it about every second time.
+/// The curvature of inputs that are not paired counts, without their mixed terms.
 #[test]
 fn inputs_outside_the_pairs_count() {
-    for k in 1..=12 {
-        let a = 0.1 * f64::from(k);
-        let squares: Vec<Vec<usize>> = (0..40).map(|i| vec![i, i]).collect();
-        let mut terms: Vec<(f64, &[usize])> = squares.iter().map(|f| (1.0, f.as_slice())).collect();
-        terms.extend([(a, &[0, 1][..]), (1.0, &[2, 3][..]), (1.3 - a, &[4, 5][..]), (1.0, &[1, 2][..])]);
-        let mut inputs = vec![(0.0, 0.9); 40];
-        inputs[..6].fill((0.0, 1.0));
-        let o = assess(&of(&inputs, &terms, &[]));
-        // `d` is 2 u^2.
-        let own = 2.0 * (6.0 + 34.0 * 0.9_f64.powi(4));
-        let exact = own + (a * a + 1.0) + ((1.3 - a) * (1.3 - a) + 1.0);
-        assert!(o.curvature >= exact * (1.0 - 1e-9) && o.curvature < exact * 1.1, "{k}: {} {exact}", o.curvature);
-    }
+    let squares: Vec<Vec<usize>> = (0..40).map(|i| vec![i, i]).collect();
+    let mut terms: Vec<(f64, &[usize])> = squares.iter().map(|f| (1.0, f.as_slice())).collect();
+    terms.extend([(0.3, &[0, 1][..]), (1.0, &[2, 3][..])]);
+    let mut inputs = vec![(0.0, 0.9); 40];
+    inputs[..6].fill((0.0, 1.0));
+    let o = assess(&of(&inputs, &terms, &[]));
+    // `d` is 2 u^2.
+    near(o.curvature, 2.0 * (6.0 + 34.0 * 0.9_f64.powi(4)) + 0.09 + 1.0, 1e-12);
 }
 
 /// With 32 inputs every pair is probed, and nothing is estimated: the curvature is the exact one.
@@ -518,45 +614,63 @@ fn many_mixed_terms() {
     let mut terms: Vec<(f64, &[usize])> = all.iter().map(|f| (0.01, f.as_slice())).collect();
     terms.push((1.0, &[0]));
     let o = assess(&of(&[(0.0, 1.0); 40], &terms, &[]));
-    let share = o.curvature / (2.0 * 1e-4 * 1600.0);
-    assert!((0.6..1.6).contains(&share), "{share}");
-}
-
-/// A correlated input that is not paired is named by a flag.
-#[test]
-fn correlation_of_an_unpaired_input() {
-    let all: Vec<Vec<usize>> = (0..40).map(|i| vec![i]).collect();
-    let terms: Vec<(f64, &[usize])> = all.iter().map(|f| (1.0, f.as_slice())).collect();
-    let rho: &[&[f64]] = &[&[1.0, 0.5], &[0.5, 1.0]];
-    let with = |u: f64| {
-        let mut inputs = vec![(0.0, 1.0); 40];
-        inputs[1].1 = u;
-        assess(&of(&inputs, &terms, rho)).correlation_ignored
-    };
-    assert_eq!((with(2.0), with(0.5)), (false, true));
+    near(o.sampled, 2.0 * 1e-4 * 1600.0, 0.35);
 }
 
 /// Which inputs are paired goes by what they do, not only by their sensitivity.
 #[test]
 fn inputs_are_ranked_by_their_effect() {
+    let all: Vec<Vec<usize>> = (0..38).map(|i| vec![i]).collect();
+    let mut terms: Vec<(f64, &[usize])> = all.iter().map(|f| (1.0, f.as_slice())).collect();
+    // No slope at zero and a large effect: only if they are paired is their mixed term there.
+    terms.extend([(2.0, &[38, 38][..]), (2.0, &[39, 39][..]), (4.0, &[38, 39][..])]);
+    let o = assess(&of(&[(0.0, 1.0); 40], &terms, &[]));
+    near(o.curvature, 2.0 * 8.0 + 16.0, 1e-12);
+}
+
+/// `V1` is that of the sensitivities and of the correlations, whatever the result says it is.
+#[test]
+fn the_first_order_variance_is_not_taken_on_trust() {
+    let m = of(&[(0.0, 1.0); 3], &[(1.0, &[0]), (2.0, &[1]), (3.0, &[2]), (0.5, &[0, 1])], &[&[1.0, 0.5], &[0.5, 1.0]]);
+    let (lpu, honest) = both(&m);
+    near(honest[0].v1, 1.0 + 4.0 + 2.0 + 9.0, 1e-14);
+    near(honest[0].v1, lpu.outputs[0].u_c * lpu.outputs[0].u_c, 1e-12);
+    let kernel = Kernel::new();
+    let mut forged = lpu.clone();
+    forged.outputs[0].u_c *= 20.0;
+    assert_eq!(assess_nonlinearity(&m, &kernel.engine(), &forged).unwrap(), honest);
+    // A wrong sensitivity leaves something over.
+    let mut forged = lpu;
+    forged.outputs[0].sensitivities[0] = 20.0;
+    assert_eq!(assess_nonlinearity(&m, &kernel.engine(), &forged).unwrap()[0].verdict, NlinVerdict::UseMcm);
+}
+
+/// A kink that the first-order result has found makes it unfit, also if no probe shows it.
+#[test]
+fn a_kink_in_reach() {
+    let m = of(&[(0.0, 1.0)], &[(1.0, &[0])], &[]);
+    let (mut lpu, plain) = both(&m);
+    assert!(plain[0].lpu_reportable());
+    lpu.outputs[0].kink_in_reach = true;
+    let o = assess_nonlinearity(&m, &Kernel::new().engine(), &lpu).unwrap().remove(0);
+    assert_eq!((o.verdict, o.reason, o.lpu_reportable()), (NlinVerdict::UseMcm, Some(NlinReason::KinkInReach), false));
+    assert_eq!(o.to_statement().reason.as_deref(), Some("kink_in_reach"));
+}
+
+/// Two outputs with other inputs in their pairs: the pairs of both are probed, the rest once.
+#[test]
+fn pairs_go_by_output() {
     let all: Vec<Vec<usize>> = (0..40).map(|i| vec![i]).collect();
-    let mut terms: Vec<(f64, &[usize])> = all[..38].iter().map(|f| (1.0, f.as_slice())).collect();
-    // No slope at zero, a large effect, and correlated: only among the paired ones does the
-    // correlation count.
-    terms.extend([(2.0, &[38, 38][..]), (2.0, &[39, 39][..])]);
-    let mut inputs = normals(&[(0.0, 1.0); 40]);
-    inputs.rotate_left(38);
-    for (i, x) in inputs.iter_mut().enumerate() {
-        x.id = format!("x{i:03}");
-    }
-    let rho: &[&[f64]] = &[&[1.0, 1.0], &[1.0, 1.0]];
-    let shifted: Vec<(f64, Vec<usize>)> =
-        terms.iter().map(|(c, f)| (*c, f.iter().map(|i| (i + 2) % 40).collect())).collect();
-    let shifted: Vec<(f64, &[usize])> = shifted.iter().map(|(c, f)| (*c, f.as_slice())).collect();
-    let o = assess(&model(inputs, &[(POLY, written(&shifted))], rho));
-    // 4 x^2 with x normal: 16 times 2.
-    assert!(!o.correlation_ignored);
-    near(o.curvature, 32.0, 1e-12);
+    let rising: Vec<(f64, &[usize])> = all.iter().enumerate().map(|(i, f)| (1.0 + i as f64, f.as_slice())).collect();
+    let falling: Vec<(f64, &[usize])> = all.iter().enumerate().map(|(i, f)| (40.0 - i as f64, f.as_slice())).collect();
+    let m = model(normals(&[(0.0, 1.0); 40]), &[(POLY, written(&rising)), (POLY, written(&falling))], &[]);
+    let kernel = Kernel::new();
+    let lpu = propagate_lpu(&m, &kernel.engine(), &[], &LpuProfile::DEFAULT).unwrap();
+    kernel.calls.set(0);
+    let got = assess_nonlinearity(&m, &kernel.engine(), &lpu).unwrap();
+    assert!(got.iter().all(|o| o.probed_pairs == 496));
+    // 24 inputs are in both, with 276 pairs.
+    assert_eq!(kernel.calls.get(), 2 * (1 + 80 + 4 * (2 * 496 - 276) + 2 * DRAWS as usize));
 }
 
 /// Every output has its own outcome, from one set of probes.
@@ -571,7 +685,7 @@ fn several_outputs() {
     let got = assess_nonlinearity(&m, &kernel.engine(), &lpu).unwrap();
     let verdicts: Vec<_> = got.iter().map(|o| (o.output.as_str(), o.verdict, o.v2)).collect();
     assert_eq!(verdicts, [("y0", NlinVerdict::LinearAdequate, 0.0), ("y1", NlinVerdict::UseMcm, 1.0)]);
-    assert_eq!(kernel.calls.get(), 2 * (1 + 4 + 4));
+    assert_eq!(kernel.calls.get(), 2 * (1 + 4 + 4 + 2 * DRAWS as usize));
 }
 
 // ------------------------------------------------------------------ failures
@@ -583,13 +697,12 @@ fn failed_probes() {
     let failed = |input| Some(NlinReason::ProbeFailed { input });
     for (inputs, reason) in [
         (vec![(0.0, 1.0), (0.0, 1.0)], None),
-        (vec![(0.0, 1.0), (1.0, 0.6)], failed(Some(1))),
-        (vec![(0.0, 1.0), (-1.0, 0.6)], failed(Some(1))),
-        (vec![(0.0, 1.0), (0.0, 1.3), (0.0, 1.3)], None),
+        (vec![(0.0, 1.0), (1.0, 4.5)], failed(Some(1))),
+        (vec![(0.0, 1.0), (-1.0, 4.5)], failed(Some(1))),
         // Each alone is fine, both together are not.
-        (vec![(0.0, 1.3), (0.0, 1.3)], failed(Some(0))),
-        // Only all of them together are not.
-        (vec![(0.0, 1.3); 33], failed(None)),
+        (vec![(0.0, 4.5), (0.0, 4.5)], failed(Some(0))),
+        // Not one and not two of them, but some draw.
+        (vec![(0.0, 4.5); 3], failed(None)),
         (vec![(0.0, 1.0); 33], None),
     ] {
         let o = wall(&inputs);
