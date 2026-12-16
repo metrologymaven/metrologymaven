@@ -17,12 +17,24 @@ use crate::{named_params, ANGULAR_THRESHOLD, DISTANCE_THRESHOLD, IN_SPACE};
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 
-fn angle() -> CValue {
+pub(crate) fn angle() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("angle")), ("x-unit", text("rad"))])
 }
 
-fn choices(names: &[&str], d: &str) -> CValue {
+pub(crate) fn choices(names: &[&str], d: &str) -> CValue {
     obj([("type", text("string")), ("enum", strs(names)), ("description", text(d))])
+}
+
+/// The name of the new element.
+pub(crate) fn name_schema() -> CValue {
+    obj([
+        ("type", text("string")),
+        ("x-untrusted", CValue::Bool(true)),
+        (
+            "description",
+            text("Untrusted name, 0 to 256 characters, no control or bidi control, NFC (else validation/name). Need not be unique."),
+        ),
+    ])
 }
 
 /// What a command is called, and what it says about itself.
@@ -147,17 +159,7 @@ fn params_schema(op: Op) -> CValue {
                 ("description", text(&what)),
             ]),
         ),
-        (
-            "name",
-            obj([
-                ("type", text("string")),
-                ("x-untrusted", CValue::Bool(true)),
-                (
-                    "description",
-                    text("Untrusted name, 0 to 256 characters, no control or bidi control, NFC (else validation/name). Need not be unique."),
-                ),
-            ]),
-        ),
+        ("name", name_schema()),
         ("parent", id("Parent group UUID; the root group if omitted.")),
     ];
     let mut required = vec!["inputs", "name"];
@@ -271,8 +273,9 @@ fn def(op: Op, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// The definitions of the six commands, in the order of [`Op::ALL`].
+/// The definitions of the six operations, in the order of [`Op::ALL`], and of the relationships.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let rows = command_rows().map_err(|e| DefError::BadAlgorithm(format!("{e:?}")))?;
-    Op::ALL.into_iter().zip(&rows).map(|(op, row)| def(op, row)).collect()
+    let operations = Op::ALL.into_iter().zip(&rows).map(|(op, row)| def(op, row));
+    operations.chain([crate::relate::command_def()]).collect()
 }

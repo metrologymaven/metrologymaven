@@ -43,7 +43,6 @@ use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
 use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
-use fid_construct_cmd::op_of_event;
 use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
 use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
@@ -100,12 +99,12 @@ const TREE_EVENTS: [&str; 10] = [
 /// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
 /// construction commands, which have the names of their commands.
 fn in_tree(kind: &str) -> bool {
-    TREE_EVENTS.contains(&kind) || op_of_event(kind).is_some()
+    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
 }
 
 /// Whether an event of this type brings a value.
 fn brings_value(kind: &str) -> bool {
-    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind) || op_of_event(kind).is_some()
+    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind)
 }
 
 /// The events that change project state and are not applied here. A project whose working branch
@@ -677,15 +676,15 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
-    let (value, value_kind) = match kind {
-        POINT_SET_CREATED => (given::value_of(body), POINT_SET_VALUE_KIND),
-        FEATURE_FITTED => (fid_fit_cmd::value_of(body), FEATURE_VALUE_KIND),
-        _ => match op_of_event(kind) {
-            Some(op) => (fid_construct_cmd::value_of(op, body), FEATURE_VALUE_KIND),
+    let brought = match kind {
+        POINT_SET_CREATED => given::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND)),
+        FEATURE_FITTED => fid_fit_cmd::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)),
+        _ => match fid_construct_cmd::value_of_event(kind, body) {
+            Some(brought) => brought,
             None => return Ok(()),
         },
     };
-    let (digest, value) = value.map_err(|e| invariant(&format!("{kind}: {e}")))?;
+    let (digest, value, value_kind) = brought.map_err(|e| invariant(&format!("{kind}: {e}")))?;
     let id = EntityId::new(digest.as_str())?;
     values.entry(id).or_insert_with(|| (value_kind, Arc::new(value.clone())));
     Ok(())

@@ -275,6 +275,69 @@ fn typed(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
     (exit, Envelope::decode(out.strip_suffix(b"\n").unwrap()).unwrap())
 }
 
+/// KRN.CONS.REL.CMD AC-1, AC-2, AC-4: a distance as typed, with a nominal, in a later session, and undone.
+#[test]
+fn a_distance_as_typed() {
+    let p = part("relate-typed");
+    let before = journal_headers(&p.dir).len();
+    let ask = ["construct", "relate-elements", "--inputs", &p.point, "--inputs", &p.floor, "--name", "height"];
+    let ask = [&ask[..], &["--variant", "point_plane"]].concat();
+    refused(typed(&p.base, &ask).1, &ErrorCode::ValidationError, "needs toward");
+    let side = ["--toward", "0 1", "--toward", "0 1", "--toward", "1 1"];
+    let limits = ["--nominal", "12.500 mm", "--lower-deviation", "-0.05 mm", "--upper-deviation", "+0.05 mm"];
+    let ask = [&ask[..], &side, &limits].concat();
+
+    let (exit, dry) = typed(&p.base, &[&ask[..], &["--dry-run"]].concat());
+    assert_eq!((exit, &dry.outcome), (ExitCode::Success, &Outcome::DryRun), "{dry:?}");
+    assert_eq!(journal_headers(&p.dir).len(), before);
+    let (exit, envelope) = typed(&p.base, &ask);
+    assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+    let result = committed(envelope);
+    assert_eq!(journal_headers(&p.dir).len(), before + 1);
+    is(&result, &["length"], &[0.05]);
+    assert_eq!(text_at(&result, &["algorithm"]).as_deref(), Some("construct.relate.point_plane@1.0.0"));
+    let CValue::Obj(members) = &result else { panic!() };
+    assert!(!members.contains_key("target"), "what the caller wrote does not come back");
+
+    let id = element(&result);
+    let t = &mut open(&p.base);
+    let stored = shown(t, &id);
+    assert_eq!(text_at(&stored, &["type"]).as_deref(), Some("relation.length"));
+    assert_eq!(text_at(&stored, &["digest"]), text_at(&result, &["digest"]));
+    assert_eq!(member(&stored, &["value", "length"]), member(&result, &["length"]));
+    let CValue::Arr(events) = member(&dry.result.unwrap(), &["events"]) else { panic!() };
+    assert_eq!(member(&stored, &["value"]), member(&events[0], &["body", "value"]));
+    let target = [("nominal", "12.500"), ("unit", "mm"), ("lower_deviation", "-0.05"), ("upper_deviation", "+0.05")];
+    assert_eq!(member(&stored, &["value", "target"]), obj(&target.map(|(k, v)| (k, s(v)))));
+
+    // A distance is no feature: nothing can be built on it.
+    refused(construct(t, "project_element", &[&id, &p.floor], &[]), &ErrorCode::ValidationError, "");
+    assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
+    let gone = send(t, "project.describe_element@1", obj(&[("id", s(&id))]));
+    assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+}
+
+/// KRN.CONS.REL.CMD AC-3: what cannot be measured is refused, and the project stays as it is.
+#[test]
+fn a_refused_distance_changes_nothing() {
+    let p = part("relate-refused");
+    let t = &mut open(&p.base);
+    let before = journal_headers(&p.dir).len();
+    let (invalid, unmet) = (&ErrorCode::ValidationError, &ErrorCode::PreconditionFailed);
+    let planes = [p.floor.as_str(), &p.ramp];
+    let variant = |v: &str| ("variant", s(v));
+    refused(construct(t, "relate_elements", &planes, &[variant("plane_plane_distance")]), unmet, "not_parallel");
+    refused(construct(t, "relate_elements", &planes, &[variant("point_cylinder")]), invalid, "");
+    let mm = [variant("plane_plane_angle"), ("nominal", s("53 mm"))];
+    refused(construct(t, "relate_elements", &planes, &mm), invalid, "a unit of length");
+    assert_eq!(journal_headers(&p.dir).len(), before);
+
+    let angle = committed(construct(t, "relate_elements", &planes, &[variant("plane_plane_angle")]));
+    is(&angle, &["angle"], &[SLOPE]);
+    let again = committed(construct(t, "relate_elements", &planes, &[variant("plane_plane_angle")]));
+    assert_eq!(text_at(&again, &["digest"]), text_at(&angle, &["digest"]));
+}
+
 /// AC-4, AC-5, AC-6 as typed in a terminal.
 #[test]
 fn an_edge_as_typed() {

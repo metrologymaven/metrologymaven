@@ -13,7 +13,7 @@ use fid_fit_cmd::shape::{digest, exactly, feature_of, number, text, wrong};
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 
-use crate::IN_SPACE;
+use crate::{is_vector, IN_SPACE};
 
 /// The members of a value.
 const KEYS: [&str; 9] = [
@@ -32,6 +32,19 @@ pub const DIAGNOSTICS: [&str; 5] = ["angle", "angle_to_normal", "signed_distance
 /// Most inputs of an operation.
 pub const MAX_INPUTS: usize = 3;
 
+/// Whether these are inputs as a value names them.
+pub(crate) fn check_inputs(inputs: &[CValue]) -> Result<(), TreeError> {
+    for i in inputs {
+        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
+        digest(i, "digest")?;
+        Uuid::parse(text(i, "element")?).map_err(|_| wrong("the element of an input is not a UUID"))?;
+        if text(i, "role")?.is_empty() {
+            return Err(wrong("an input has no role"));
+        }
+    }
+    Ok(())
+}
+
 /// The kind of the feature in the value of an event of `op`, or what is wrong with the value.
 pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
     let o = exactly(Some(value), "it", &KEYS)?;
@@ -48,14 +61,7 @@ pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
     if inputs.is_empty() || inputs.len() > MAX_INPUTS {
         return Err(wrong("there are no inputs, or too many"));
     }
-    for i in inputs {
-        let i = exactly(Some(i), "an input", &["digest", "element", "role"])?;
-        digest(i, "digest")?;
-        Uuid::parse(text(i, "element")?).map_err(|_| wrong("the element of an input is not a UUID"))?;
-        if text(i, "role")?.is_empty() {
-            return Err(wrong("an input has no role"));
-        }
-    }
+    check_inputs(inputs)?;
     for key in ["reversed", "swapped"] {
         if !matches!(o.get(key), Some(CValue::Bool(_))) {
             return Err(wrong(&format!("{key} is neither true nor false")));
@@ -84,9 +90,7 @@ pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
         if o.get("reversed") != Some(&CValue::Bool(false)) {
             return Err(wrong("reversed is true without toward"));
         }
-    } else if !matches!(params.get("toward"), Some(CValue::Arr(a))
-        if matches!(a.as_slice(), [CValue::Num(_), CValue::Num(_), CValue::Num(_)]))
-    {
+    } else if !params.get("toward").is_some_and(is_vector) {
         return Err(wrong("toward is not three numbers"));
     }
     let Some(CValue::Obj(values)) = params.get("values") else { return Err(wrong("values is not an object")) };
