@@ -56,7 +56,7 @@ The kernel-side **interpretation resolver**: given a characteristic, its context
 - **REQ-GDT.RES-009** The P1a DMT shall contain rows for every ASME Y14.5-2018 callout needed by `GDT.DIM`, `GDT.FORM` and `GDT.LOC` P1a scope, and shall report all ISO rows as `unsupported` until P1b.
 - **REQ-GDT.RES-010** The project shall publish an interpretation status register giving, for every DMT row key and every defaults profile, the latest revision, its content digest and its status `draft`, `provisional` or `signed_off`, where `signed_off` holds only while a two-reviewer sign-off (D-009) names that same content digest (D-045).
 - **REQ-GDT.RES-011** When asked for the status of a rule at a content digest, the system shall answer from the register, and if the register holds no entry for that rule and digest, then it shall answer `provisional` with reason `not_in_register`, never `signed_off`.
-- **REQ-GDT.RES-012** Where the pacing of D-045 is in force (D-052 lifted it on 2026-11-22), while any rule of its first-review subset is not `signed_off`, CI shall fail any change that adds or changes a DMT row outside that subset, or that claims or marks built a GDT leaf classified as serving only callouts outside it.
+- **REQ-GDT.RES-012** Where an accepted decision that amends D-045 reinstates its pacing (rule 5), while any rule of its first-review subset is not `signed_off`, CI shall fail any change that adds or changes a DMT row outside that subset, or that claims or marks built a GDT leaf classified as serving only callouts outside it.
 
 ## Interfaces
 
