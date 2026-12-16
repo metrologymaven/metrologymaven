@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURE = ROOT / "fixtures" / "rdl" / "gen" / "make"
@@ -71,6 +72,36 @@ class CrossCheck(unittest.TestCase):
         record["id"] = LINE.replace("seed1", "seed1-cov10")
         self.put(record)
         self.refused("no oracle for ls.line at cov10")
+
+    def test_a_record_with_the_id_of_another_aim_is_refused(self):
+        record = draft_record(LINE)
+        record["id"] = LINE.replace("line3", "plane")
+        self.put(record)
+        self.refused("the oracle made " + LINE)
+
+    def test_other_json_is_refused(self):
+        record = draft_record(LINE)
+        for other in ({**record, "id": 1}, {**record, "generator": None}, {"id": LINE}, [], 1):
+            name = self.put(other).removeprefix("sha256:")
+            self.refused(f"{name}.json: not a record of the null-space families")
+            (self.draft / "records" / f"{name}.json").unlink()
+
+    def test_a_seed_whose_steps_end_in_noise(self):
+        # With a stop of 1e-80 the steps of this case wander above it and never end.
+        case = cross_check.build("ls.circle.partial", 2**64 - 1, "cov5", 1)
+        self.assertEqual(case["id"], f"rdl:G/fit.circle3.ls/seed{2**64 - 1}-cov5/0002")
+
+    def test_a_solver_that_does_not_end_names_the_record(self):
+        self.put(draft_record(LINE))
+        with mock.patch.object(cross_check, "build", side_effect=RuntimeError("did not converge")):
+            self.refused(f"{LINE}: did not converge")
+
+    def test_the_command_line(self):
+        self.put(draft_record(LINE))
+        out = self.draft / "oracle.json"
+        self.assertEqual(cross_check.main([str(self.draft), "--out", str(out)]), 0)
+        self.assertEqual(json.loads(out.read_bytes())["oracle_version"], cross_check.oracle_version())
+        self.assertEqual(cross_check.main([str(self.draft), "--out", str(self.draft / "none" / "o.json")]), 1)
 
     def test_a_file_that_is_not_its_digest_is_refused(self):
         self.put(draft_record(LINE), name="0" * 64)

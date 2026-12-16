@@ -4,17 +4,17 @@
 The candidate in release/ has one case of each null-space family and one cylinder at each of the five
 arcs, all with seed 1. Its records and points come from the generator:
 
-    cargo run -p fid-rdl-gen --bin fid-rdl-make -- draft --seed 1 --cases 1 --family ls.line
-        --family ls.plane --family ls.circle --family ls.sphere --family ls.cylinder --family ls.cone
-        --family ls.cylinder.partial --out <draft>
+    cases="--seed 1 --cases 1 --family ls.line --family ls.plane --family ls.circle --family ls.sphere
+        --family ls.cylinder --family ls.cone --family ls.cylinder.partial"
+    cargo run -p fid-rdl-gen --bin fid-rdl-make -- draft $cases --out <draft>
     python tools/rdl/cross_check.py <draft> --out fixtures/rdl/gen/make/oracle.json
-    cargo run -p fid-rdl-gen --bin fid-rdl-make -- candidate --draft <draft>
-        --oracle fixtures/rdl/gen/make/oracle.json --name rdl-release-0.0.0-fixture.1
+    cargo run -p fid-rdl-gen --bin fid-rdl-make -- candidate $cases
+        --oracle fixtures/rdl/gen/make/oracle.json --name rdl-release-0.0.0-candidate.1
         --out fixtures/rdl/gen/make/release
 
 The Rust test makes release/ again with oracle.json. This script makes oracle.json again: it takes the
 cross-check out of the records in release/, which gives the records of the draft, and runs the oracle
-on them.
+on them. The version of the oracle is the digest of its code, so oracle.json changes with every change there.
 
 Usage: make_fixtures.py [--check]
 """

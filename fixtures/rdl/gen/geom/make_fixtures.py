@@ -278,18 +278,15 @@ def build_case(gname, base, ordinal, key, prefix, g, value, index):
 
     feat = dict(chosen)
     scales = L.param_scales(base)
-    converged = False
+    converged, size = False, Decimal("Infinity")
     for _ in range(L.MAX_GN):
         res = dists(feat)
         jr = L.fd_jacobian(base, feat, dists, k)
         jtj, jtr = L.normal_eq(jr, res)
         step = L.solve(jtj, [-v for v in jtr])
         feat = L.moved(base, feat, step)
-        small = True
-        for sv, sc in zip(step, scales):
-            if abs(sv) > L.STEP_STOP * sc:
-                small = False
-        if small:
+        size, last = max(abs(sv) / sc for sv, sc in zip(step, scales)), size
+        if L.ended(size, last):
             converged = True
             break
     if not converged:
