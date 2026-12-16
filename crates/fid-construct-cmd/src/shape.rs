@@ -5,8 +5,10 @@
 //! The check knows the form of a value, not the support table: a later version of an algorithm, or a
 //! table without it, must not make a project unreadable. It does not construct again.
 
+use std::f64::consts::FRAC_PI_2;
+
 use fid_canon::CValue;
-use fid_construct::contract::ConstructAlgorithmId;
+use fid_construct::contract::{ConstructAlgorithmId, ConstructedElement};
 use fid_construct::ops_table::Op;
 use fid_fit::contract::Primitive;
 use fid_fit_cmd::shape::{digest, exactly, feature_of, number, text, wrong};
@@ -28,7 +30,8 @@ const KEYS: [&str; 9] = [
     "swapped",
 ];
 /// What an algorithm can measure.
-pub const DIAGNOSTICS: [&str; 5] = ["angle", "angle_to_normal", "signed_distance", "skew_distance", "tangency_margin"];
+pub const DIAGNOSTICS: [&str; 7] =
+    ["angle", "angle_to_normal", "axis_distance", "distance", "signed_distance", "skew_distance", "tangency_margin"];
 /// Most inputs of an operation.
 pub const MAX_INPUTS: usize = 3;
 
@@ -52,7 +55,8 @@ pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
     if algorithm.op() != op.as_str() {
         return Err(wrong("the algorithm is of another operation"));
     }
-    let feature = feature_of(o.get("feature"))?.primitive();
+    let exact = feature_of(o.get("feature"))?;
+    let feature = exact.primitive();
     if !IN_SPACE.contains(&feature) {
         return Err(wrong("the feature is not one in space"));
     }
@@ -75,10 +79,23 @@ pub fn check(op: Op, value: &CValue) -> Result<Primitive, TreeError> {
         if !DIAGNOSTICS.contains(&key.as_str()) {
             return Err(wrong("diagnostics has an unknown member"));
         }
-        number(diagnostics, key)?;
+        let x = number(diagnostics, key)?;
+        let possible = match key.as_str() {
+            "angle" | "angle_to_normal" => (0.0..=FRAC_PI_2).contains(&x),
+            "signed_distance" => true,
+            _ => x >= 0.0,
+        };
+        if !possible {
+            return Err(wrong(&format!("{key} is out of range")));
+        }
     }
 
-    digest(o, "output_digest")?;
+    // The kernel gives features with unit directions and their sign, and the long axis of an ellipse
+    // first. Its digest is over every bit of those numbers, so it can be made again from them.
+    let element = ConstructedElement::restored(&exact).map_err(|e| wrong(&format!("the feature: {e}")))?;
+    if digest(o, "output_digest")? != element.digest() {
+        return Err(wrong("output_digest is not the digest of the feature"));
+    }
     let stands = o.get("params");
     let params = exactly(stands, "params", &["angular_threshold", "distance_threshold", "toward", "values"])?;
     for key in ["angular_threshold", "distance_threshold"] {

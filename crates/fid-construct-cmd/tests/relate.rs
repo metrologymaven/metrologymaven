@@ -8,10 +8,10 @@ use common::*;
 use fid_bus::error::BusError;
 use fid_bus::handler::EntityId;
 use fid_canon::CValue;
-use fid_construct::contract::{run, ConstructParams, ElementGeom, ElementId, QuantityKind};
+use fid_construct::contract::{run, ConstructParams, ConstructedElement, ElementGeom, ElementId, QuantityKind};
 use fid_construct::rel::{toward_params, Relate, RelationRow, Sign, RELATIONS};
 use fid_construct_cmd::relate::{check, offered, run_relate, value_of, RELATE, RELATION_VALUE_KIND};
-use fid_construct_cmd::{command_defs, value_of_event, ANGULAR_THRESHOLD};
+use fid_construct_cmd::{command_defs, value_of_event};
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_project::{ReplaySource, TreeEvent};
 use fid_project_cmd::value::show_value;
@@ -79,7 +79,8 @@ fn each_variant_stores_the_number_of_the_kernel() {
         let (digest_of_value, value) = value_of(&body).unwrap();
         assert_eq!(digest_of_value.as_str(), digest(value));
 
-        let mut params = ConstructParams::new(ANGULAR_THRESHOLD, 0.0).unwrap();
+        let threshold = if row.variant == "line_line_distance" { 1e-3 } else { 1e-6 };
+        let mut params = ConstructParams::new(threshold, 0.0).unwrap();
         if row.sign == Sign::Toward {
             params = toward_params(params, UP).unwrap();
         }
@@ -92,7 +93,7 @@ fn each_variant_stores_the_number_of_the_kernel() {
         assert_eq!(at(value, &["target"]), CValue::Null);
 
         let toward = if row.sign == Sign::Toward { up().1 } else { CValue::Null };
-        let params = obj(&[("angular_threshold", n(ANGULAR_THRESHOLD)), ("toward", toward)]);
+        let params = obj(&[("angular_threshold", n(threshold)), ("toward", toward)]);
         assert_eq!(at(value, &["params"]), params);
         assert_eq!(at(value, &["params_digest"]), s(&digest(&params)));
         let used = |i: usize, role: &str| {
@@ -231,8 +232,19 @@ fn what_cannot_be_measured_is_refused() {
     let (sin, cos) = 2_f64.to_radians().sin_cos();
     let tilted = FittedFeature::Plane { p: [0.0, 0.0, 0.02], n: [sin, 0.0, cos] };
     refused(call("plane_plane_distance", &[tilted.clone(), FLOOR], &[]), "false", "not_parallel");
+    let says = "the features are 3.491e-2 rad from parallel, and angular_threshold allows 1e-6 rad";
+    refused(call("plane_plane_distance", &[tilted.clone(), FLOOR], &[]), "false", says);
     let wide = call("plane_plane_distance", &[tilted, FLOOR], &[("angular_threshold", n(0.04))]).unwrap();
     assert_eq!(at(&wide, &["value", "params", "angular_threshold"]), n(0.04));
+
+    // Two lines 5e-4 rad apart cross somewhere, but noise says where. Exactly parallel ones are fine.
+    let along = |tilt: f64| FittedFeature::Line3 { p: [0.0, 0.0, 0.01], d: [tilt.cos(), tilt.sin(), 0.0] };
+    let says = "the lines are 5.000e-4 rad from parallel, and angular_threshold asks for 1e-3 rad";
+    refused(call("line_line_distance", &[along(5e-4), along(0.0)], &[]), "false", says);
+    for (tilt, more) in [(0.0, None), (1.1e-3, None), (5e-4, Some(("angular_threshold", n(1e-4))))] {
+        let more: Vec<_> = more.into_iter().collect();
+        call("line_line_distance", &[along(tilt), along(0.0)], &more).unwrap();
+    }
 }
 
 /// The event makes an element of the kind that was measured, and puts the value into its slot.
@@ -283,6 +295,10 @@ fn a_forged_value_is_refused() {
         (&["params", "x"], n(1.0)),
         (&["diagnostics", "x"], n(1.0)),
         (&["diagnostics", "angle"], s("1")),
+        (&["diagnostics", "angle"], n(1.6)),
+        (&["diagnostics", "angle"], n(-0.1)),
+        (&["diagnostics", "axial"], n(-0.1)),
+        (&["diagnostics", "radial"], s("1")),
         (&["diagnostics", "at"], n(1.0)),
         (&["inputs"], CValue::Arr(vec![])),
         (&["inputs"], CValue::Arr(vec![s("x"), s("y")])),
@@ -299,6 +315,14 @@ fn a_forged_value_is_refused() {
     }
     // What a check of the form lets through: a diagnostic that this variant does not measure.
     assert!(!forged(&["diagnostics", "angle"], Some(n(1.0))));
+    assert!(!forged(&["diagnostics", "radial"], Some(n(-1.0))));
+    // An angle between lines and planes lies between 0 and a right angle, also with the right digest.
+    let turn = at(&relate("line_plane_angle", &[PIN, FLOOR], &[]).unwrap(), &["value"]);
+    for (angle, good) in [(0.0, true), (1.57, true), (1.58, false), (-0.1, false)] {
+        let exact = ConstructedElement::value(angle, QuantityKind::Angle).unwrap().digest();
+        let v = with(&with(&turn, &["angle"], Some(n(angle))), &["output_digest"], Some(s(exact.as_str())));
+        assert_eq!(check(&v).is_ok(), good, "{angle}");
+    }
 
     // With the right digest of the parameters, their form still counts.
     let params = |to: CValue| {

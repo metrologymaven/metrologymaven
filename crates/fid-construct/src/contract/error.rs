@@ -175,7 +175,8 @@ pub enum ConstructError {
     /// holds with another quantity kind.
     MissingParam { name: &'static str },
     /// An input or output feature is not a valid fitted feature (`code` is the
-    /// `fid_fit::contract::FitError` code, for example `non_finite` or `invalid_direction`).
+    /// `fid_fit::contract::FitError` code, for example `non_finite` or `invalid_direction`, or
+    /// `not_canonical` from `ConstructedElement::restored`).
     InvalidFeature { index: Option<usize>, code: &'static str },
     /// A numeric kernel error (non-finite value, domain error, ...).
     Num(NumError),

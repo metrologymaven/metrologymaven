@@ -19,17 +19,20 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::f64::consts::FRAC_PI_2;
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use fid_bus::error::{BusError, Detail};
+use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
 use fid_construct::contract::{
-    run, ConstructAlgorithmId, ConstructParams, ConstructedElement, ElementGeom, Inputs, QuantityKind,
+    run, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement, Construction, ElementGeom, Inputs,
+    QuantityKind, UndefinedReason,
 };
 use fid_construct::ops_table::PARAM_TOWARD;
-use fid_construct::rel::{toward_params, Relate, RelationDiagnostics, RelationRow, Sign, RELATIONS};
+use fid_construct::rel::{toward_params, Relate, Relation, RelationDiagnostics, RelationRow, Sign, RELATIONS};
 use fid_fit::contract::Primitive;
 use fid_fit_cmd::defs::{described, digest as digest_schema, id, length, object, ratio, saying, strs, three};
 use fid_fit_cmd::shape::{digest, number, text as text_of, Members};
@@ -44,8 +47,8 @@ use fid_project_cmd::{BusView, SharedSource};
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
 
-use crate::defs::{angle, choices, name_schema};
-use crate::{construct_error, input, internal, schema, toward_of, used, ANGULAR_THRESHOLD, IN_SPACE};
+use crate::defs::{angle, angular_threshold, choices, name_schema};
+use crate::{construct_error, input, internal, schema, toward_of, used, ANGULAR_THRESHOLD, IN_SPACE, SMALLEST_ANGLE};
 
 /// The command, and the type of its event.
 pub const RELATE: &str = "construct.relate_elements@1";
@@ -61,11 +64,23 @@ const PARAM_LOWER: &str = "lower_deviation";
 const PARAM_UPPER: &str = "upper_deviation";
 /// Longest number that a caller may name.
 const MAX_NUMBER: usize = 40;
+/// Every angle between lines and planes without a sense.
+const ANGLES: RangeInclusive<f64> = 0.0..=FRAC_PI_2;
 
 /// The variants that a project can have features for.
 pub fn offered() -> impl Iterator<Item = &'static RelationRow> {
     let there = |kinds: &[Primitive]| kinds.iter().any(|k| IN_SPACE.contains(k));
     RELATIONS.iter().filter(move |r| there(r.first) && there(r.second))
+}
+
+/// The angular threshold of a call that names none. For the distance of two lines it is the smallest
+/// angle between them, for the distance of parallel things the largest.
+pub fn angular_default(row: &RelationRow) -> f64 {
+    if row.relation == Relation::LineLineDistance {
+        SMALLEST_ANGLE
+    } else {
+        ANGULAR_THRESHOLD
+    }
 }
 
 fn quantity(kind: QuantityKind) -> &'static str {
@@ -165,6 +180,27 @@ fn diagnostics_value(d: &RelationDiagnostics) -> CValue {
     CValue::Obj(out)
 }
 
+/// Why there is no value. The kernel says of two features that they are not parallel, or too nearly so;
+/// this adds by how much, so that a caller can decide whether to allow it. The angle is that of the
+/// same algorithm without the limit.
+fn refusal(relate: &Relate, geometry: &[ElementGeom<'_>; 2], allowed: f64, e: &ConstructError) -> BusError {
+    let off = |limit: f64| {
+        let params = ConstructParams::new(limit, 0.0).ok()?;
+        let decl = relate.declare(&params);
+        relate.evaluate_with_diagnostics(&Inputs::bind(&decl, geometry).ok()?, &params).ok()?.1.angle
+    };
+    let m = match e {
+        ConstructError::Undefined { reason: UndefinedReason::NotParallel } => off(FRAC_PI_2).map(|off| {
+            format!("{e}: the features are {off:.3e} rad from parallel, and angular_threshold allows {allowed:e} rad")
+        }),
+        ConstructError::IllConditioned(_) => off(0.0).map(|off| {
+            format!("the lines are {off:.3e} rad from parallel, and angular_threshold asks for {allowed:e} rad: so near to parallel, their shortest distance depends on where far away they cross")
+        }),
+        _ => None,
+    };
+    m.map_or_else(|| construct_error(e), |m| BusError::Precondition(PreconditionReason::False, Detail::new(&m)))
+}
+
 /// Measures two features of the state `view`: the event of the new element (REQ-KRN.CONS.REL.CMD-001
 /// to -005).
 pub fn run_relate(
@@ -180,7 +216,7 @@ pub fn run_relate(
     let target = target_of(o, kind)?;
     let toward = toward_of(o)?;
     let angular = match o.get("angular_threshold") {
-        None | Some(CValue::Null) => ANGULAR_THRESHOLD,
+        None | Some(CValue::Null) => angular_default(row),
         Some(CValue::Num(x)) => *x,
         Some(_) => return Err(schema("angular_threshold must be a number")),
     };
@@ -218,7 +254,7 @@ pub fn run_relate(
     let element = |i: usize| crate::kernel_id(&inputs[i].element);
     let relate = Relate::new(row, element(0)?, element(1)?).map_err(|e| construct_error(&e))?;
     let geometry = [0, 1].map(|i: usize| ElementGeom::Feature(inputs[i].feature.clone()));
-    let made = run(&relate, &geometry, &params).map_err(|e| construct_error(&e))?;
+    let made = run(&relate, &geometry, &params).map_err(|e| refusal(&relate, &geometry, angular, &e))?;
     let bound = Inputs::bind(made.decl(), &geometry).map_err(|e| construct_error(&e))?;
     let (_, diagnostics) = relate.evaluate_with_diagnostics(&bound, &params).map_err(|e| construct_error(&e))?;
     let measured = made.output().as_value().ok_or_else(|| internal("a relationship gave a feature"))?;
@@ -261,7 +297,11 @@ pub fn check(value: &CValue) -> Result<QuantityKind, TreeError> {
     if algorithm.op() != "relate" {
         return Err(wrong("the algorithm is of another operation"));
     }
-    let exact = ConstructedElement::value(number(o, quantity(kind))?, kind).map_err(|_| wrong("it has no number"))?;
+    let measured = number(o, quantity(kind))?;
+    if kind == QuantityKind::Angle && !ANGLES.contains(&measured) {
+        return Err(wrong("the angle is out of range"));
+    }
+    let exact = ConstructedElement::value(measured, kind).map_err(|_| wrong("it has no number"))?;
     if digest(o, "output_digest")? != exact.digest() {
         return Err(wrong("output_digest is not the digest of the number"));
     }
@@ -274,7 +314,9 @@ pub fn check(value: &CValue) -> Result<QuantityKind, TreeError> {
     };
     for (key, v) in diagnostics {
         let good = match key.as_str() {
-            "angle" | "axial" | "radial" => matches!(v, CValue::Num(_)),
+            "angle" => matches!(v, CValue::Num(x) if ANGLES.contains(x)),
+            "axial" => matches!(v, CValue::Num(x) if *x >= 0.0),
+            "radial" => matches!(v, CValue::Num(_)),
             "at" => crate::is_vector(v),
             _ => false,
         };
@@ -413,7 +455,7 @@ fn params_schema() -> CValue {
     object(
         &["inputs", "name", "variant"],
         vec![
-            ("angular_threshold", saying(angle(), &format!("For the distance of parallel things, the largest angle by which they may differ from parallel. For the distance of two lines, the smallest angle between lines that are not exactly parallel. {ANGULAR_THRESHOLD:e} rad if omitted. Fitted features are hardly ever that parallel, so name what you accept. No other variant uses it."))),
+            ("angular_threshold", saying(angular_threshold(), &format!("For the distance of parallel things, the largest angle by which they may differ from parallel. For the distance of two lines, the smallest angle between lines that are not exactly parallel. If omitted, {ANGULAR_THRESHOLD:e} rad for parallel things, which fitted features hardly ever keep, so name what you accept; and {SMALLEST_ANGLE:e} rad for two lines. No other variant uses it."))),
             ("id", id("Imported ID of the new element, kept unchanged; omit it to get a new UUIDv7.")),
             (
                 "inputs",
