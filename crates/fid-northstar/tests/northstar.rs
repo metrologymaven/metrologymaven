@@ -341,6 +341,22 @@ fn regression_oracle_nan_unit_and_nonfinite_guards() {
         .expect_err("non-unit vector must fail closed");
     assert_eq!(err_scale.code, "NS-ANTI-GAME");
 
+    // Limits of 1e-11 rad need angles of that size. The sense of an axis does not count.
+    for tilt in [0.0, 1e-12, 2e-11, 1e-8, 1e-5] {
+        for (axis, across) in [
+            ([0.6, 0.0, 0.8], [0.0, 1.0, 0.0]),
+            ([0.0, 0.28, -0.96], [0.0, 0.96, 0.28]),
+            // All components of the cross product count here.
+            ([0.48, 0.6, 0.64], [0.8, 0.0, -0.6]),
+        ] {
+            let tilted = [0, 1, 2].map(|i| axis[i] + tilt * across[i]);
+            for found in [tilted, tilted.map(|c| -c)] {
+                let angle = verified_axis_angle_rad(found, axis, "tilted_axis").unwrap();
+                assert!((angle - tilt).abs() < 2e-16 + 1e-9 * tilt, "{tilt:e}: {angle:e}");
+            }
+        }
+    }
+
     assert!(round2(f64::NAN).is_nan());
     assert!(round4(f64::INFINITY).is_infinite());
 

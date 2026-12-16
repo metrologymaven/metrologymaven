@@ -106,9 +106,14 @@ fn object(members: &[(&str, CValue)]) -> BTreeMap<String, CValue> {
 pub enum Answer {
     /// The output of the algorithm: a JSON object.
     Output(CValue),
-    /// The code of a kernel error, with its reason behind a slash if there is one.
+    /// The code of a kernel error and its reason behind a slash.
     Refused(String),
 }
+
+/// The kernel error that is about the case: the algorithm could not do it. The others, such as
+/// `invalid_params`, `unknown_algorithm` or `digest_mismatch`, are faults of the mapping table, the
+/// artifact or this harness, and stop the run.
+const CASE_ERROR: &str = "algorithm_failed";
 
 /// Reads an answer and compares what it repeats of the call. Everything that is neither a result nor
 /// a kernel error is an error of the run: it says nothing about the algorithm.
@@ -121,19 +126,23 @@ pub fn kernel_answer(answer: &ArtifactAnswer, expected: &Expected) -> Result<Ans
         let said = String::from_utf8_lossy(&answer.stdout).chars().take(200).collect::<String>();
         return bad(format!("unexpected artifact exit status {:?}: {said}", answer.exit));
     }
-    let members = match parse_with_limits(&answer.stdout, MAX_ANSWER_BYTES, MAX_JSON_DEPTH) {
-        Ok(CValue::Obj(members)) => members,
-        Ok(_) => return bad("the answer is not an object".to_string()),
+    let parsed = match parse_with_limits(&answer.stdout, MAX_ANSWER_BYTES, MAX_JSON_DEPTH) {
+        Ok(parsed) => parsed,
         Err(e) => return bad(format!("malformed answer: {e}")),
     };
+    if to_canonical_bytes(&parsed).ok().as_deref() != Some(answer.stdout.as_slice()) {
+        return bad("the answer is not canonical JSON".to_string());
+    }
+    let CValue::Obj(members) = parsed else { return bad("the answer is not an object".to_string()) };
     let text = |name: &str| match members.get(name) {
         Some(CValue::Str(s)) if !s.is_empty() => Some(s.as_str()),
         _ => None,
     };
     if answer.exit == Some(1) {
-        return match (text("error"), text("reason"), members.len()) {
-            (Some(code), None, 1) => Ok(Answer::Refused(code.to_string())),
-            (Some(code), Some(reason), 2) => Ok(Answer::Refused(format!("{code}/{reason}"))),
+        let is_name = |s: &&str| s.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.'));
+        return match (text("error"), text("reason").filter(is_name), members.len()) {
+            (Some(CASE_ERROR), Some(reason), 2) => Ok(Answer::Refused(format!("{CASE_ERROR}/{reason}"))),
+            (Some(code), ..) => bad(format!("the kernel could not make this call: {code}")),
             _ => bad("the answer is not a kernel error".to_string()),
         };
     }
