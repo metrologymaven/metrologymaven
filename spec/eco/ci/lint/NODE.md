@@ -67,7 +67,7 @@ The gate that enforces CONSTITUTION §8 "never crash" at build time: formatting,
 - **AC-9** (error path) Given `fixtures/lint/shared-file/`, where the library declares two files for its tests and the program ships them, one by its name and one by `#[path]`, when the gate runs, then a denied macro in either is a finding, and so is a `#[path]` that leads out of the package.
 - **AC-10** (error path) Given `fixtures/lint/manifest-allow/`, when the gate runs, then each denied lint at `allow` in a manifest is a finding.
 - **AC-11** Given `fixtures/lint/excepted-unwrap/` (an exception for `clippy::unwrap_used`), when the gate runs with clippy, then it exits 0 with one notice.
-- **AC-12** (error path) Given `fixtures/lint/not-inherited/`, whose members inherit the lints, deny them all in a table of their own, deny some, or have no table, when the gate runs, then each lint that a member lacks is a finding.
+- **AC-12** (error path) Given `fixtures/lint/not-inherited/`, whose members inherit the lints, deny them all in a table of their own, deny a group that holds them, deny some, deny only `warnings`, or have no table, when the gate runs, then each lint that a member lacks is a finding, but for one in the exception list, which is a notice.
 
 ## Design
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["lint-inherits", "lint-none", "lint-own", "lint-some"]
+members = ["lint-group", "lint-inherits", "lint-none", "lint-own", "lint-some", "lint-warnings"]
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

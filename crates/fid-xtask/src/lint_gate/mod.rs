@@ -402,14 +402,16 @@ fn scan_some<'a>(
     Ok((findings, files))
 }
 
-/// The denied lints that a table of lints denies or forbids.
+/// The denied lints that a table of lints denies or forbids. `warnings = "deny"` is none of them: it
+/// makes errors of the lints that warn already, and the denied ones are off unless a table names them.
 fn denied_by(lints: Option<&toml::Value>) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
     for (tool, prefix) in [("rust", ""), ("clippy", "clippy::")] {
         let set = lints.and_then(|l| l.get(tool)).and_then(toml::Value::as_table);
         for (name, level) in set.into_iter().flatten() {
             if matches!(level.get("level").unwrap_or(level).as_str(), Some("deny" | "forbid")) {
-                out.extend(lints_of(&format!("{prefix}{}", name.replace('-', "_"))));
+                let full = format!("{prefix}{}", name.replace('-', "_"));
+                out.extend(lints_of(&full).iter().filter(|_| full != "warnings"));
             }
         }
     }
@@ -435,7 +437,7 @@ fn check_manifests(root: &Path, packages: &[PackageFmtInfo]) -> Result<Vec<Findi
         let own = table.get("lints");
         if members.contains(path) && own.and_then(|l| l.get("workspace")).and_then(toml::Value::as_bool) != Some(true) {
             for lint in expected.difference(&denied_by(own)) {
-                let text = "the workspace denies it; the manifest needs `[lints] workspace = true`".to_string();
+                let text = "the workspace denies it; set `[lints] workspace = true`, or deny it here".to_string();
                 out.push(Finding { lint: (*lint).to_string(), ..Finding::of_file(&file, Code::NotDenied, text) });
             }
         }
