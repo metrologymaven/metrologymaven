@@ -479,7 +479,7 @@ def compute_scope(
         or run_kernel_repro
         or run_xart
         or any_path("scripts/manifest-gen-ci.sh", "fixtures/man/")
-        or "fid-manifest-gen" in affected
+        or bool({"fid-manifest-gen", "fid-rdl-gen", "fid-val"} & affected)
     )
 
     if force_full or any_path("ci/wasm32-crates.txt"):

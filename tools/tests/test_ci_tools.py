@@ -28,6 +28,7 @@ class TestCiScope(unittest.TestCase):
             "fid-overlay": Path("crates/fid-overlay"),
             "fid-geo-nurbs": Path("crates/fid-geo-nurbs"),
             "fid-xtask": Path("crates/fid-xtask"),
+            "fid-val": Path("crates/fid-val"),
         }
         self.fwd_deps = {
             "fid-num": {"fid-types"},
@@ -39,6 +40,7 @@ class TestCiScope(unittest.TestCase):
             "fid-overlay": {"fid-types"},
             "fid-geo-nurbs": {"fid-num"},
             "fid-xtask": {"fid-types"},
+            "fid-val": {"fid-types"},
         }
         self.rev_deps = {
             "fid-types": {
@@ -122,6 +124,12 @@ class TestCiScope(unittest.TestCase):
         self.assertEqual(out["run_wasm32"], "true")
         self.assertEqual(out["wasm_crates"], "fid-geo-nurbs,fid-num")
         self.assertEqual(out["run_nurbs_oracle"], "true")
+
+    def test_validation_tables_run_the_reference_module(self) -> None:
+        out = self._run("pull_request", ["crates/fid-val/rdl/mappings.toml"])
+        self.assertEqual((out["run_wasm_kernel"], out["run_wasm32"]), ("true", "true"))
+        self.assertEqual((out["run_kernel_repro"], out["run_xart"]), ("false", "false"))
+        self.assertEqual(self._run("pull_request", ["crates/fid-report/src/lib.rs"])["run_wasm_kernel"], "false")
 
     def test_wide_core_crate_promotes_to_full_mode(self) -> None:
         out = self._run("pull_request", ["crates/fid-types/src/lib.rs"])
