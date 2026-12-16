@@ -1,6 +1,6 @@
 [package]
 name = "fid-verify"
-description = "Metrology Maven standalone offline verifier of Result Packages: verification report, verdict and exit codes (TRUST.VERIFY.REPORT)"
+description = "Metrology Maven standalone offline verifier of Result Packages: verification report, verdict and exit codes (TRUST.VERIFY.REPORT, TRUST.VERIFY.CLI)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,7 +12,8 @@ repository.workspace = true
 # - fid-pkg: the package inventory;
 # - fid-sign-core, fid-chain, fid-vreplay (with fid-rep): the results of the three checks;
 # - fid-canon, fid-trust-canon: canonical JSON, and the value type of fid-chain's report;
-# - fid-registry: the schema derive; fid-types: digests.
+# - fid-registry: the schema derive and the command; fid-types: digests.
+# `tests/offline.rs` lists every crate this program may contain.
 [dependencies]
 fid-canon = { path = "../fid-canon" }
 fid-chain = { path = "../fid-chain" }

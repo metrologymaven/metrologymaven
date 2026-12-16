@@ -163,6 +163,17 @@ jobs:
           stage="$RUNNER_TEMP/site-import-stage"
           sudo unshare --net -- ./target/debug/fid-outreach site import verify --site fixtures/outr/site/import/ok --stage "$stage" --revision abc123 --revision-date 2026-11-17
           cmp "$stage/build-manifest.json" fixtures/outr/site/import/expected/build-manifest.json
+      - name: Verifier gives the same report with the network cut (TRUST.VERIFY.CLI AC-2)
+        if: needs.changes.outputs.mode == 'full' || contains(needs.changes.outputs.crates, 'fid-verify')
+        shell: bash
+        run: |
+          cargo build -q -p fid-verify
+          if sudo unshare --net -- curl -sS -m 10 -o /dev/null https://github.com; then exit 1; fi
+          args="fixtures/pkg/golden/two-signatures.zip --trust-root fixtures/troot/roots/both.json --json"
+          ./target/debug/fid-verify $args > "$RUNNER_TEMP/online.json"
+          sudo unshare --net -- ./target/debug/fid-verify $args > "$RUNNER_TEMP/offline.json"
+          cmp "$RUNNER_TEMP/online.json" "$RUNNER_TEMP/offline.json"
+          grep -q '"verdict":"PASS"' "$RUNNER_TEMP/offline.json"
       - name: DMIS conformance table is fresh (IO.DMIS.CONF AC-4)
         if: needs.changes.outputs.run_dmis_conf == 'true'
         shell: bash
@@ -584,19 +595,27 @@ jobs:
       - name: Decide whether to run
         id: scope
         shell: bash
+        env:
+          MODE: ${{ needs.changes.outputs.mode }}
+          CRATES: ${{ needs.changes.outputs.crates }}
         run: |
           run=true
+          verify=true
           if [ "${{ github.event_name }}" = pull_request ]; then
             base="${{ github.event.pull_request.base.sha }}"
-            if ! grep -qE '^(crates/fid-pkg/|fixtures/pkg/)' <<<"$(git diff --name-only "$base"...HEAD)"; then run=false; fi
+            files="$(git diff --name-only "$base"...HEAD)"
+            if ! grep -qE '^(crates/fid-pkg/|fixtures/pkg/)' <<<"$files"; then run=false; fi
+            # CRATES holds every crate that depends on a changed one, so this covers all that is in the program.
+            if [ "$MODE" != full ] && ! grep -q 'fid-verify' <<<"$CRATES" && ! grep -qE '^fixtures/(pkg|troot)/' <<<"$files"; then verify=false; fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "verify=$verify" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' || steps.scope.outputs.verify == 'true'
         with:
           toolchain: nightly
       - name: Install cargo-fuzz
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' || steps.scope.outputs.verify == 'true'
         run: cargo install cargo-fuzz --locked
       - name: Fuzz the package reader for 10 minutes
         if: steps.scope.outputs.run == 'true'
@@ -605,6 +624,13 @@ jobs:
           mkdir -p corpus/reader
           seeds="../../../fixtures/pkg/malformed ../../../fixtures/pkg/reader/valid ../../../fixtures/pkg/golden"
           cargo fuzz run --sanitizer none reader corpus/reader $seeds -- -max_total_time=600 -timeout=5 -rss_limit_mb=256
+      - name: Fuzz the whole verifier for 10 minutes (TRUST.VERIFY.CLI AC-5)
+        if: steps.scope.outputs.verify == 'true'
+        working-directory: crates/fid-verify/fuzz
+        run: |
+          mkdir -p corpus/verify
+          seeds="../../../fixtures/pkg/malformed ../../../fixtures/pkg/golden ../../../fixtures/troot/packages"
+          cargo fuzz run --sanitizer none verify corpus/verify $seeds -- -max_total_time=600 -timeout=10 -rss_limit_mb=512
 
   msrv:
     name: msrv

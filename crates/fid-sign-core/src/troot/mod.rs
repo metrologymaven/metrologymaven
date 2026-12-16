@@ -37,8 +37,8 @@ pub mod command;
 mod time;
 
 pub use command::{
-    check_package, check_signature, declarations, invoke_cli, invoke_mcp, CheckError, CheckParams, CliOutput,
-    PackageStatus, SignatureReport, CLI_CHECK, COMMAND_ID, MAX_SIGNATURE_ENTRIES, MCP_CHECK,
+    check_package, check_reader, check_signature, declarations, invoke_cli, invoke_mcp, CheckError, CheckParams,
+    CliOutput, PackageStatus, SignatureReport, TrustFiles, CLI_CHECK, COMMAND_ID, MAX_SIGNATURE_ENTRIES, MCP_CHECK,
 };
 pub use time::UtcTime;
 
