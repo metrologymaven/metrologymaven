@@ -360,10 +360,10 @@ fn refusal(
     e: &ConstructError,
 ) -> BusError {
     if let ConstructError::Mismatch(first) = e {
-        return precondition(&shapes::differences(construction, geometry, params, first));
+        return precondition(&shapes::differences(build, construction, geometry, params, first));
     }
     if is_compound(build.makes) {
-        return construct_error(e);
+        return shapes::says(build, e).map_or_else(|| construct_error(e), |m| precondition(&m));
     }
     let allowed = params.distance_threshold();
     let apart = || {
@@ -599,18 +599,8 @@ pub fn check(makes: Primitive, value: &CValue) -> Result<(), TreeError> {
         if names_a_side != build.needs_side() {
             return Err(wrong(&format!("toward is missing, or {} has no use for it", build.variant)));
         }
-        if let (Some(CValue::Arr(t)), Some(CValue::Arr(d))) = (params.get(PARAM_TOWARD), feature.get("d")) {
-            let along = |(a, b): (&CValue, &CValue)| {
-                if let (CValue::Num(a), CValue::Num(b)) = (a, b) {
-                    a * b
-                } else {
-                    0.0
-                }
-            };
-            if t.iter().zip(d).map(along).sum::<f64>() <= 0.0 {
-                return Err(wrong("the cone opens away from toward"));
-            }
-        }
+        let feature = fid_fit_cmd::shape::feature_of(o.get("feature"))?;
+        shapes::check_feature(build, &feature, params.get(PARAM_TOWARD)).map_err(|m| wrong(&m))?;
         shapes::check_diagnostics(build, o.get("diagnostics"), params).map_err(|m| wrong(&m))?;
     }
     check_roles(build, inputs, &ConstructParams::new(0.0, 0.0).map_err(|_| wrong("thresholds"))?)?;

@@ -66,14 +66,17 @@ Builds compound and axial primitives from other elements by definition: a cylind
 - **AC-5** Given a committed case, when replayed in exact mode, then the outcome is `IDENTICAL`.
 - **AC-6** Given four lines around a rectangle of 40 mm by 20 mm, two of them 4 mrad from parallel, when their stored points are moved along them by metres, then sizes, centre and direction stay the same within 1e-11 m.
 - **AC-7** Given a square from two pairs of lines, when the pairs are named in the other order, then centre, direction and sizes stay the same within 1e-11 m.
-- **AC-8** Given a project with two holes whose radii differ by 1 um, when `build-slot --variant two_circles` runs without a threshold, then the refusal says 1e-6 m and nothing is journalled; with that threshold the slot is made, and its value has the difference.
+- **AC-8** Given a project with two holes whose radii differ by 1 um, when `build-slot --variant two_circles` runs without a threshold, then the refusal says 1e-6 m and names a threshold, and nothing is journalled; with the threshold it names the slot is made, and its value has the difference.
 - **AC-9** Given a project, when a cylinder, two cones, a slot and a rectangle are built, then each is there in a later session as a feature of its kind with the numbers worked out by hand.
 
 ## Design
 
 - **Registry command(s):** `construct.build_cylinder@1`, `construct.build_cone@1`, `construct.build_slot@1`, `construct.build_rectangle@1`; W2 (dry-run R1). Params: `variant`, ordered input element handles, sizes with quantity kind and unit, thresholds. Result: `FittedFeature` of the primitive plus diagnostics.
 - **The commands** are rows of the table `BUILDS` of `KRN.CONS.ELEM.PRIM`, with the same checks, schemas and event. What they have beside: the thresholds say how far inputs may differ (1e-6 rad and 1e-9 m if omitted), and the value has `diagnostics` with the differences that were measured.
-- **Fitted features never agree within 1e-9 m.** So a refusal has every difference that stands in the way, and a caller needs one more call and not three. The defaults stay strict: what is close enough is for the caller to say. A difference that is smaller than another one in the same unit can be missing from the list, since allowing that one allows it too.
+- **Fitted features never agree within 1e-9 m.** So a refusal has every difference that stands in the way, and a caller needs one more call and not three. It names the thresholds to use too, rounded up to four digits, since a difference that is rounded down would be refused again. The defaults stay strict: what is close enough is for the caller to say. A difference that is smaller than another one in the same unit can be missing from the list, since allowing that one allows it too.
+- **The distance threshold has two sides.** It is the largest difference allowed, and also the least distance between the centres of two circles, between opposite sides, and between the radii for a cone. So a large difference beside a small distance cannot be allowed at all, and then the refusal says that no threshold helps, and why.
+- **What a project is checked for when it opens:** the limits for what noise decides, the side of the cone with its 0.1 rad, and that the direction of a slot or rectangle lies in its plane, beside the sizes, thresholds and differences. The inputs are not read, so a wrong but possible number is not found there; that takes the replay of AC-5.
+- **Names:** the diagnostics stand as `angle`, `offset` and `radius` in the value; the kernel's command rows call them `axis_angle`, `offset` and `radius_diff`.
 - **The side of a cone.** The sign of a stored direction follows from its first component that is not 0, so noise can decide it. The caller gives `toward`, at least 0.1 rad away from square to the axis, and the kernel's parameter `flip` is worked out from it.
 - **What noise decides** is refused: a slot whose centres are less than 0.1 mm apart, where 1 um turns it by 0.01 rad, and a cone through two circles with a half-angle below 1e-3 rad, whose apex is more than a thousand radii away. Such circles are those of a cylinder. A caller who names the half-angle may name a small one.
 - **Sizes:** the length of a slot is the distance between the centres of its ends. The length of a rectangle is its longer side.
@@ -101,7 +104,7 @@ Builds compound and axial primitives from other elements by definition: a cylind
 - `slot.centre_line_sizes` puts the centre at the stored point of its line, which a caller cannot know. The command does not offer it; REQ-006 does not hold for it. A variant with a centre point, as the rectangle has, would be the way.
 - The algorithm IDs keep `1.0.0` after the correction of 2026-12-15 (`rectangle.two_line_pairs` used the stored points of its lines): no manifest lists them as released (D-046 rule 2), and no command made these features yet, so no project can hold a result.
 - AC-5 waits for the replay of a project (`TRUST.REPLAY.RUN`). The tests show that the same call gives the same value, bit for bit.
-- Maintainer waiver 2026-12-15 (AGENTS rule 1): this page changed in the PR with the code, because it records what the code does.
+- Maintainer waiver 2026-12-15 (AGENTS rule 1): this page changed in the PR with the code, because it records what the code does. The page of `KRN.CONS.ELEM.PRIM` changed with it in one sentence: which of its variants wait for these shapes as inputs.
 
 ## Children
 

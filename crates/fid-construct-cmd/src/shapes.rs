@@ -5,7 +5,7 @@
 use fid_canon::CValue;
 use fid_construct::contract::{
     run, Agreement, ConstructError, ConstructParams, ConstructedElement, Construction, ElementGeom, ElementId, Inputs,
-    Mismatch,
+    Mismatch, UndefinedReason,
 };
 use fid_construct::elem_shape::{
     ConeAxisApexAngle, ConeTwoCircles, CylinderAxisRadius, CylinderTwoCircles, RectangleCentreDirSizes,
@@ -120,23 +120,29 @@ pub(crate) fn check_diagnostics(build: &Build, v: Option<&CValue>, params: &Memb
 /// allowed, until it has no more: who accepts what is named here needs one more call and not three. A
 /// difference that is smaller than another one in the same unit can be missing, since allowing that one
 /// allows it too.
+///
+/// With every difference allowed it runs once more, so that the thresholds in the refusal are ones with
+/// which the next call succeeds. Where a distance is too small for that, none do, and the refusal says so.
 pub(crate) fn differences(
+    build: &Build,
     construction: &dyn Construction,
     geometry: &[ElementGeom<'_>],
     params: &ConstructParams,
     first: &Mismatch,
 ) -> String {
     let mut found = vec![*first];
+    let allowing = |angle: f64, distance: f64| {
+        let wider = ConstructParams::new(angle, distance);
+        let wider = params.values().fold(wider, |p, (name, kind, x)| p.and_then(|p| p.with(name, kind, x)));
+        wider.and_then(|p| run(construction, geometry, &p))
+    };
     let (angle, distance) = (params.angular_threshold(), params.distance_threshold());
     for _ in Agreement::ALL {
         let most = |unit: &str, start: f64| {
             let all = found.iter().filter(|m| m.what().unit() == unit).map(Mismatch::value);
             all.fold(start, |a, b| if b > a { b } else { a })
         };
-        let wider = ConstructParams::new(most("rad", angle), most("m", distance));
-        let wider = params.values().fold(wider, |p, (name, kind, x)| p.and_then(|p| p.with(name, kind, x)));
-        let again = wider.and_then(|p| run(construction, geometry, &p).map(|_| ()));
-        let Err(ConstructError::Mismatch(m)) = again else { break };
+        let Err(ConstructError::Mismatch(m)) = allowing(most("rad", angle), most("m", distance)) else { break };
         found.retain(|old| old.what() != m.what());
         found.push(m);
     }
@@ -152,24 +158,82 @@ pub(crate) fn differences(
         }
     };
     let all = found.iter().map(one).collect::<Vec<_>>().join(", ");
-    let tilt = if found.iter().any(|m| m.what().unit() == "rad" && m.value() > MOST_TILT) {
-        format!(". More than {MOST_TILT} rad cannot be allowed")
+    let largest = |unit: &str| {
+        let all = found.iter().filter(|m| m.what().unit() == unit).map(Mismatch::value);
+        all.reduce(|a, b| if b > a { b } else { a })
+    };
+    let (tilt, gap) = (largest("rad"), largest("m"));
+    let advice = if tilt.is_some_and(|x| x > MOST_TILT) {
+        format!("More than {MOST_TILT} rad cannot be allowed")
     } else {
-        String::new()
+        // Four digits are easier to read. Where rounding up takes a distance over what has to be at least
+        // as large, all digits are needed.
+        let with = |text: fn(f64) -> String| {
+            let (tilt, gap) = (tilt.map(text), gap.map(text));
+            let number = |x: &Option<String>, or: f64| x.as_ref().and_then(|x| x.parse().ok()).unwrap_or(or);
+            let made = allowing(number(&tilt, angle), number(&gap, distance));
+            let stands_in_the_way = match &made {
+                Ok(made) => made.output().as_feature().and_then(|f| noise_decides(build, f)),
+                Err(e) => Some(says(build, e).unwrap_or_else(|| e.to_string())),
+            };
+            match stands_in_the_way {
+                Some(why) => Err(format!("No threshold helps: {why}")),
+                None => {
+                    let tilt = tilt.map(|x| format!("angular_threshold {x}"));
+                    let gap = gap.map(|x| format!("distance_threshold {x}"));
+                    let names = tilt.into_iter().chain(gap).collect::<Vec<_>>().join(" and ");
+                    Ok(format!("To accept this, name {names}"))
+                }
+            }
+        };
+        with(rounded_up).or_else(|_| with(|x| format!("{x:e}"))).unwrap_or_else(|why| why)
     };
     let angle = if found.iter().any(|m| m.what().unit() == "rad") || angle > 0.0 {
         format!("angular_threshold allows {angle:e} rad, ")
     } else {
         String::new()
     };
-    format!("the features do not fit together: they are {all}; {angle}distance_threshold allows {distance:e} m{tilt}")
+    format!(
+        "the features do not fit together: they are {all}; {angle}distance_threshold allows {distance:e} m. {advice}"
+    )
+}
+
+/// `x` with four digits, and not below it: who names the number as a threshold allows `x`.
+fn rounded_up(x: f64) -> String {
+    let mut steps = (0..=10).map(|k| format!("{:.3e}", x * (1.0 + f64::from(k) * 1e-4)));
+    steps.find(|t| t.parse::<f64>().is_ok_and(|up| up >= x)).unwrap_or_else(|| format!("{x:e}"))
+}
+
+/// What a refusal of the kernel means for the caller, where it is not that the inputs differ.
+pub(crate) fn says(build: &Build, e: &ConstructError) -> Option<String> {
+    match e {
+        ConstructError::IllConditioned(c) => {
+            let what = match build.makes {
+                Primitive::Cone => "the centres of the circles, or their radii,",
+                Primitive::Rectangle => "two opposite sides",
+                _ => "the centres of the circles",
+            };
+            Some(format!(
+                "{what} are {:.3e} m apart, and they have to be at least distance_threshold apart, {:e} m",
+                c.value(),
+                c.threshold()
+            ))
+        }
+        ConstructError::Undefined { reason: UndefinedReason::Coincident } => {
+            Some("two of the features are in the same place".to_string())
+        }
+        ConstructError::Undefined { reason: UndefinedReason::Parallel } if build.makes == Primitive::Cone => {
+            Some("the radii of the circles are equal, which makes a cylinder".to_string())
+        }
+        _ => None,
+    }
 }
 
 /// What to say of a feature whose direction or kind only the noise of its inputs decides.
 pub(crate) fn noise_decides(build: &Build, feature: &FittedFeature) -> Option<String> {
     match feature {
         FittedFeature::Slot { length, .. } if *length < SMALLEST_DISTANCE => Some(format!(
-            "the centres of the circles are {length:.3e} m apart, and below {SMALLEST_DISTANCE:e} m noise decides where the slot points"
+            "the centres of the circles are {length:.3e} m apart along their plane, and below {SMALLEST_DISTANCE:e} m noise decides where the slot points"
         )),
         FittedFeature::Cone { half_angle, .. } if build.variant == "two_circles" && *half_angle < SMALLEST_ANGLE => {
             Some(format!(
@@ -177,6 +241,40 @@ pub(crate) fn noise_decides(build: &Build, feature: &FittedFeature) -> Option<St
             ))
         }
         _ => None,
+    }
+}
+
+/// `sin(0.1)`, rounded down: the kernel asks for 0.1 rad between `toward` and square to the axis, and here both
+/// directions are rounded once more.
+const LEAST_TOWARD: f64 = 0.099_833_4;
+
+/// Whether the feature of a stored value is one that the command would have made, where the kernel does not
+/// look: what noise decides, the side of a cone, and a long side that lies in the plane.
+pub(crate) fn check_feature(build: &Build, feature: &FittedFeature, toward: Option<&CValue>) -> Result<(), String> {
+    if let Some(m) = noise_decides(build, feature) {
+        return Err(m);
+    }
+    let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    match (feature, toward) {
+        (FittedFeature::Slot { n, d, .. } | FittedFeature::Rectangle { n, d, .. }, _) if dot(n, d).abs() > 1e-12 => {
+            Err("the direction does not lie in the plane".to_string())
+        }
+        (FittedFeature::Cone { d, .. }, Some(CValue::Arr(t))) => {
+            let [CValue::Num(x), CValue::Num(y), CValue::Num(z)] = t.as_slice() else {
+                return Err("toward is not a direction".to_string());
+            };
+            let size = x.abs() + y.abs() + z.abs();
+            let t = [x / size, y / size, z / size];
+            let along = dot(&t, d);
+            if along <= 0.0 {
+                return Err("the cone opens away from toward".to_string());
+            }
+            if along * along < LEAST_TOWARD * LEAST_TOWARD * dot(&t, &t) {
+                return Err("toward is almost square to the axis".to_string());
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -206,15 +304,30 @@ pub(crate) fn threshold_schemas(makes: Primitive) -> Vec<(&'static str, CValue)>
     }
     let what = match makes {
         Primitive::Cylinder => "out of line, and by which their radii may differ",
-        Primitive::Cone => "out of line. For `two_circles` the radii have to differ by at least as much",
         Primitive::Slot => "out of one plane, and by which their radii may differ",
+        Primitive::Cone => "out of line",
         _ => "out of one plane",
     };
+    let at_least = match makes {
+        Primitive::Cone => "For `two_circles` it is also the least by which the centres and the radii have to differ.",
+        Primitive::Rectangle => "For `two_line_pairs` it is also the least distance between opposite sides.",
+        _ => "It is also the least distance between the centres of the circles.",
+    };
+    let reads: Vec<_> = builds_of(makes).filter(|b| b.defaults().1.is_some()).map(|b| b.variant).collect();
+    let only = if reads.len() == builds_of(makes).count() {
+        "The".to_string()
+    } else {
+        format!("Only for `{}`: the", reads.join("`, `"))
+    };
     let d = format!(
-        "The largest distance by which the features may lie {what}; {DISTANCE_THRESHOLD:e} m if omitted. {fitted}"
+        "{only} largest distance by which the features may lie {what}; {DISTANCE_THRESHOLD:e} m if omitted. {at_least} {fitted}"
     );
     p.push(("distance_threshold", saying(at_least_0(limited(length())), &d)));
     p
+}
+
+fn builds_of(makes: Primitive) -> impl Iterator<Item = &'static Build> {
+    BUILDS.iter().filter(move |b| b.makes == makes)
 }
 
 /// The variants of `makes` that read both thresholds.
