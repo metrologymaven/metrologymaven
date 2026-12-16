@@ -81,6 +81,21 @@ def arccos(c: Decimal) -> Decimal:
     return 2 * arctan(((1 - c) / (1 + c)).sqrt()) if c < 1 else D(0)
 
 
+def power_of_ten(x: float) -> float:
+    """`10 ** x`, rounded correctly. The one of the C library differs between platforms in the last bit."""
+    return float(D(10) ** D(x))
+
+
+def cos_sin(t: float) -> tuple[float, float]:
+    """For a small angle, rounded correctly, for the same reason."""
+    total, term, k = [D(0), D(0)], D(1), 0
+    while abs(term) > D(10) ** -58:
+        total[k % 2] += term if k % 4 < 2 else -term
+        k += 1
+        term *= D(t) / k
+    return float(total[0]), float(total[1])
+
+
 class Draw:
     def __init__(self, rng: random.Random, far: bool, i: int):
         self.rng = rng
@@ -96,7 +111,7 @@ class Draw:
 
     def stored(self, d):
         """`d` as a feature has it, or longer or shorter."""
-        scale = 10.0 ** self.rng.uniform(-3.0, 3.0) if self.rng.random() < 1 / 3 else 1.0
+        scale = power_of_ten(self.rng.uniform(-3.0, 3.0)) if self.rng.random() < 1 / 3 else 1.0
         return tuple(x * scale for x in d)
 
     def across(self, d):
@@ -108,23 +123,23 @@ class Draw:
                 return tuple(float(x) for x in unit(v))
 
     def leaning(self, a, b, least, most):
-        """`a`, turned toward `b`, which is square to it, by a small angle."""
-        t = 10.0 ** self.rng.uniform(math.log10(least), math.log10(most))
-        return tuple(x * math.cos(t) + y * math.sin(t) for x, y in zip(a, b))
+        """`a`, turned toward `b`, which is square to it, by 10^least to 10^most rad."""
+        cos, sin = cos_sin(power_of_ten(self.rng.uniform(least, most)))
+        return tuple(x * cos + y * sin for x, y in zip(a, b))
 
     def second(self, a, i):
         """A direction for an angle with `a`: near parallel, near square, or any."""
         if i % 5 == 3:
-            return self.leaning(a, self.across(a), 1e-9, 1e-2)
+            return self.leaning(a, self.across(a), -9.0, -2.0)
         if i % 5 == 4:
-            return self.leaning(self.across(a), a, 1e-9, 1e-2)
+            return self.leaning(self.across(a), a, -9.0, -2.0)
         return self.direction()
 
     def point(self):
         return tuple(b + self.rng.uniform(-2.0, 2.0) for b in self.base)
 
     def radius(self):
-        return 10.0 ** self.rng.uniform(-5.0, 0.2)
+        return power_of_ten(self.rng.uniform(-5.0, 0.2))
 
 
 def angle_between(a, b):
@@ -187,7 +202,7 @@ def line_line(g):
     while angle_between(dec(a), dec(b)) < D("0.1"):
         b = g.direction()
     if g.i % 5 == 3:
-        b = g.leaning(a, g.across(a), 1e-2, 1e-1)
+        b = g.leaning(a, g.across(a), -2.0, -1.0)
     return p, g.stored(a), q, g.stored(b)
 
 
@@ -225,7 +240,7 @@ def line_plane_distance(g):
     p, q, n = g.point(), g.point(), g.direction()
     d = g.across(n)
     if g.i % 4 > 1:
-        d = g.leaning(d, n, 1e-6, 1e-3)
+        d = g.leaning(d, n, -6.0, -3.0)
     d, n = g.stored(d), g.stored(n)
     tilt = PI / 2 - angle_between(dec(d), dec(n))
     return [p, d, q, n], [abs(dot(sub(dec(p), dec(q)), unit(dec(n)))), tilt]
@@ -234,7 +249,7 @@ def line_plane_distance(g):
 def plane_plane_distance(g):
     """The first normal has either sign, and leans from the second by up to 1e-3 rad in half of the cases."""
     p, q, n = g.point(), g.point(), g.direction()
-    m = g.leaning(n, g.across(n), 1e-6, 1e-3) if g.i % 4 > 1 else n
+    m = g.leaning(n, g.across(n), -6.0, -3.0) if g.i % 4 > 1 else n
     m = m if g.rng.random() < 0.5 else tuple(-x for x in m)
     m, n = g.stored(m), g.stored(n)
     tilt = angle_between(dec(m), dec(n))
