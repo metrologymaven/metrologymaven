@@ -151,7 +151,7 @@ fn req003_records_no_mapping_and_kernel_error_reasons() {
 
     let c_kerr = results.cases.iter().find(|c| c.case_id == "plane-2pts").unwrap();
     assert_eq!(c_kerr.outcome, CaseOutcome::NotRun);
-    assert_eq!(c_kerr.reason, Some(NotRunReason::KernelError { code: "insufficient_points".into() }));
+    assert_eq!(c_kerr.reason, Some(NotRunReason::KernelError { code: "algorithm_failed/insufficient_points".into() }));
 }
 
 /// AC-H5: Seeded fault injection on clean cases (half shifted by 2 × criteria limit) yields
