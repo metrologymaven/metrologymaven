@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(s.len(), 200);
         for i in [0usize, 31, 32, 127, 128, 199] {
             let word = rng::block(SIGN_SEED, 3, i as u64 / 128)[i % 128 / 32];
-            assert_eq!(s[i], if word >> (i % 32) & 1 == 1 { -1.0 } else { 1.0 });
+            assert_eq!(s[i], if (word >> (i % 32)) & 1 == 1 { -1.0 } else { 1.0 });
         }
         let draws: Vec<Vec<f64>> = (0..SIGN_DRAWS).map(|k| signs(k, 200).collect()).collect();
         for i in 0..200 {
