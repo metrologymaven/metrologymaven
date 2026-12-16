@@ -27,5 +27,9 @@ fid-store = { path = "../fid-store" }
 # `sha256:` digests and command names (AGENTS.md rule 14). Layer num.
 fid-types = { path = "../fid-types" }
 
+[dev-dependencies]
+# Test-only: handler parameters without a pipeline (CORE.PRJ.TREE.VALUE).
+fid-bus = { path = "../fid-bus", features = ["test-support"] }
+
 [lints]
 workspace = true

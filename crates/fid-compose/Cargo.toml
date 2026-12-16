@@ -20,6 +20,12 @@ fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # The CLI library (argv, help, rendering) the moved `fid` main calls, unchanged. Layer app.
 fid-cli = { path = "../fid-cli" }
+# The handlers of the least-squares fits and what their event means (KRN.LSQ.CMD). Layer engine.
+fid-fit-cmd = { path = "../fid-fit-cmd" }
+# The construction commands, their events and values (KRN.CONS.OPS.CMD). Layer engine.
+fid-construct-cmd = { path = "../fid-construct-cmd" }
+# The handler of geo.create_point_set@1 and what its event means (GEO.TYPES.GIVEN). Layer engine.
+fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The reads of what is built into the program (module `reads`): the register of migration sources
 # and the shipped uncertainty contributors. Layers services and engine.
 fid-mig = { path = "../fid-mig" }

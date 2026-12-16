@@ -14,7 +14,7 @@
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_journal_cmd::{BranchSource, DiffSource, HistorySource};
+use fid_journal_cmd::{BranchSource, DiffSource, HistorySource, UndoSource};
 use fid_project::Uuid;
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
@@ -46,6 +46,8 @@ pub struct ProjectParts {
     pub diffs: Arc<dyn DiffSource>,
     /// The entries of that journal.
     pub history: Arc<dyn HistorySource>,
+    /// The states that those entries lead through.
+    pub undo: Arc<dyn UndoSource>,
     /// What the reads get, with a project as without one.
     pub free: FreeParts,
 }
@@ -93,6 +95,24 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
     Ok(())
 }
 
+/// `fid-construct-cmd`: the six construction operations (`KRN.CONS.OPS.CMD`), the lengths and angles
+/// between two features (`KRN.CONS.REL.CMD`), the fit through centres (`KRN.CONS.ELEM.FITC`) and the five builds by
+/// definition (`KRN.CONS.ELEM.PRIM`), all W2.
+fn construct_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_construct_cmd::register(set, parts.namespace, &parts.ids)
+}
+
+/// `fid-fit-cmd`: the least-squares fits (`KRN.LSQ.CMD`, W2).
+fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_fit_cmd::register(set, parts.namespace, &parts.ids)
+}
+
+/// `fid-geo-cmd`: `geo.create_point_set@1` (`GEO.TYPES.GIVEN`, W2). The other geometry commands
+/// have no handler for this bus yet.
+fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)
+}
+
 /// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
 /// (`CORE.PRJ.STAGE.MODEL`, `.SWITCH`), the groups, moves, names and visibility of the element tree
 /// (`CORE.PRJ.TREE.GROUP`) and its two queries (`CORE.PRJ.TREE.QUERY`).
@@ -100,13 +120,14 @@ fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_project_cmd::register(set, parts.namespace, &parts.ids)
 }
 
-/// `fid-journal`: its branch commands, the diff and the two reads of the whole journal, whose
-/// handlers are in `fid-journal-cmd`.
+/// `fid-journal`: its branch commands, the diff, the two reads of the whole journal and undo,
+/// whose handlers are in `fid-journal-cmd`.
 /// Promotion and superseding lack their sources.
 fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     fid_journal_cmd::register(set, &parts.branches)?;
     fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)?;
-    fid_journal_cmd::register_history(set, &parts.history)
+    fid_journal_cmd::register_history(set, &parts.history)?;
+    fid_journal_cmd::register_undo(set, &parts.undo)
 }
 
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
@@ -125,13 +146,15 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 22] = [
+pub const HANDLER_SOURCES: [HandlerSource; 24] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
+    src("fid-construct-cmd", construct_cmd),
     src("fid-dep", none),
     src("fid-esig", none),
-    src("fid-geo-cmd", none),
+    src("fid-fit-cmd", fit_cmd),
+    src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
     src("fid-jobs", none),
     src("fid-journal", journal_cmd),

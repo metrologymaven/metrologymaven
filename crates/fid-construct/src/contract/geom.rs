@@ -146,18 +146,43 @@ enum Out {
 }
 
 /// The result of a construction: a feature, or a value with quantity kind and unit (a
-/// relationship). The field is private: a feature is in `FittedFeature::canonical` form, a
-/// value a checked [`Scalar`].
+/// relationship). The field is private: a feature is in `FittedFeature::canonical` form with
+/// every zero `+0.0`, a value a checked [`Scalar`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConstructedElement {
     out: Out,
 }
 
 impl ConstructedElement {
-    /// A feature result, canonicalised (`FittedFeature::canonical`).
+    /// A feature result, canonicalised (`FittedFeature::canonical`), with `+0.0` for every zero:
+    /// JSON has one zero, and the digest is over the bits, so it can be made again from a stored
+    /// result.
     /// [`ConstructError::InvalidFeature`] (no index) when the feature is not valid.
     pub fn feature(f: &FittedFeature) -> Result<ConstructedElement, ConstructError> {
-        let f = f.canonical().map_err(|e| ConstructError::InvalidFeature { index: None, code: e.code() })?;
+        let mut f = f.canonical().map_err(|e| ConstructError::InvalidFeature { index: None, code: e.code() })?;
+        each_number(&mut f, &mut |x| *x += 0.0);
+        Ok(ConstructedElement { out: Out::Feature(f) })
+    }
+
+    /// A feature that is in canonical form already, from [`ConstructedElement::feature`] or a fit, with
+    /// the bits that it has: to make a unit direction one once more can change its last bit, and with
+    /// that the digest. [`ConstructError::InvalidFeature`] (no index) when the feature is not valid, and
+    /// with the code `not_canonical` when it is not in that form.
+    pub fn restored(f: &FittedFeature) -> Result<ConstructedElement, ConstructError> {
+        let numbers = |f: &FittedFeature| {
+            let mut all = Vec::new();
+            each_number(&mut f.clone(), &mut |x| all.push(*x));
+            all
+        };
+        let made = Self::feature(f)?;
+        let Out::Feature(again) = &made.out else { return Ok(made) };
+        // Only directions are computed anew, and one that has unit length moves by some last bits.
+        let same = |(x, y): (f64, f64)| (x - y).abs() <= 4.0 * f64::EPSILON;
+        if !numbers(f).into_iter().zip(numbers(again)).all(same) {
+            return Err(ConstructError::InvalidFeature { index: None, code: "not_canonical" });
+        }
+        let mut f = f.clone();
+        each_number(&mut f, &mut |x| *x += 0.0);
         Ok(ConstructedElement { out: Out::Feature(f) })
     }
 
@@ -209,6 +234,38 @@ impl ConstructedElement {
     /// The output digest: SHA-256 of [`ConstructedElement::canonical_bytes`].
     pub fn digest(&self) -> Digest {
         sha256_digest(&self.canonical_bytes())
+    }
+}
+
+/// Calls `g` for each number of a feature.
+fn each_number(feature: &mut FittedFeature, g: &mut dyn FnMut(&mut f64)) {
+    use FittedFeature as F;
+    let mut all = |parts: &mut [&mut [f64]]| parts.iter_mut().flat_map(|part| part.iter_mut()).for_each(&mut *g);
+    match feature {
+        F::Point { c } => all(&mut [c]),
+        F::Line2 { p, d } => all(&mut [p, d]),
+        F::Line3 { p, d } => all(&mut [p, d]),
+        F::Plane { p, n } => all(&mut [p, n]),
+        F::Circle2 { c, r } => all(&mut [c, core::slice::from_mut(r)]),
+        F::Circle3 { c, n, r } => all(&mut [c, n, core::slice::from_mut(r)]),
+        F::Sphere { c, r } => all(&mut [c, core::slice::from_mut(r)]),
+        F::Cylinder { p, d, r } => all(&mut [p, d, core::slice::from_mut(r)]),
+        F::Cone { apex, d, half_angle } => all(&mut [apex, d, core::slice::from_mut(half_angle)]),
+        F::Torus { c, n, major_r, minor_r } => {
+            all(&mut [c, n, core::slice::from_mut(major_r), core::slice::from_mut(minor_r)]);
+        }
+        F::Slot { c, n, d, length, width } | F::Rectangle { c, n, d, length, width } => {
+            all(&mut [c, n, d, core::slice::from_mut(length), core::slice::from_mut(width)]);
+        }
+        F::Ellipse { c, n, d, a, b } => {
+            all(&mut [c, n, d, core::slice::from_mut(a), core::slice::from_mut(b)]);
+        }
+        F::Paraboloid { apex, d, focal } => all(&mut [apex, d, core::slice::from_mut(focal)]),
+        F::Polyline { vertices } => vertices.iter_mut().for_each(|p| all(&mut [p])),
+        F::Spline { knots, control, .. } => {
+            all(&mut [knots]);
+            control.iter_mut().for_each(|p| all(&mut [p]));
+        }
     }
 }
 

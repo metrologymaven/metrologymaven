@@ -1,7 +1,7 @@
 # Spec card (KRN.CONS.ELEM.SHAPE). Cite designators and clause numbers only; never paste standards text.
 id = "construct.build_cone.two_circles@1.0.0"
 title = "Cone from two coaxial circles"
-method = "Builds a cone from two coaxial circles of distinct radii, computing half-angle via atan2 and locating the apex."
+method = "Builds a cone from two coaxial circles of distinct radii, computing half-angle via atan2 and locating the apex. The axis goes through both centres: the normals of the circles have to agree with it, and do not turn it."
 applicability = "Two coaxial 3D circles with distinct radii separated by at least thresholds.distance."
 references = [
   "Metrology Maven spec node KRN.CONS.ELEM.SHAPE (definitional compound and axial primitive constructions).",
@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
-  "Equal radii within distance threshold fail with IllConditioned; axis misalignment fails with IllConditioned.",
+  "Equal radii within distance threshold fail with IllConditioned; normals that are not parallel, a second centre beside the mean normal through the first by more than thresholds.distance, or an axis that differs from the mean normal by more than thresholds.angular, fail with Mismatch. Circles with one centre fail with Undefined. An angular threshold above 0.1 rad fails with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."

@@ -110,6 +110,11 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-profile-cmd" = "engine"
 # Electronic signature catalogue and ceremony (TRUST.ESIG.MEANING): over fid-profile (model) and fid-bus (engine).
 "fid-esig" = "engine"
+# The least-squares fits as commands: handlers over fid-fit (kernel) and the element tree (KRN.LSQ.CMD).
+"fid-fit-cmd" = "engine"
+# The construction operations as commands: handlers over fid-construct (kernel) and the features of
+# fid-fit-cmd (KRN.CONS.OPS.CMD).
+"fid-construct-cmd" = "engine"
 "fid-dep" = "engine"
 # Alignment element (ALN.MODEL.ELEM): needs fid-dep (engine), so engine, not model.
 "fid-align" = "engine"

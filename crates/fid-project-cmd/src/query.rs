@@ -25,7 +25,7 @@ use crate::tree::{to_bus_error, TreeState};
 use crate::BusView;
 
 const LIFECYCLE_SINCE: &str = "2026-11-22";
-const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
+pub(crate) const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 
 /// The two element-tree read commands (`CORE.PRJ.TREE.QUERY`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

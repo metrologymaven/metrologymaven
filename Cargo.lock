@@ -1386,8 +1386,11 @@ dependencies = [
  "fid-bus-api",
  "fid-canon",
  "fid-cli",
+ "fid-construct-cmd",
  "fid-ctrl",
  "fid-ctrl-acl",
+ "fid-fit-cmd",
+ "fid-geo-cmd",
  "fid-journal",
  "fid-journal-cmd",
  "fid-mcp",
@@ -1410,6 +1413,24 @@ dependencies = [
  "fid-fit",
  "fid-kci",
  "fid-num",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-construct-cmd"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-construct",
+ "fid-fit",
+ "fid-fit-cmd",
+ "fid-geo-cmd",
+ "fid-geo-frame",
+ "fid-num",
+ "fid-project",
+ "fid-project-cmd",
+ "fid-registry",
  "fid-types",
 ]
 
@@ -1582,6 +1603,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-fit-cmd"
+version = "0.0.1"
+dependencies = [
+ "fid-bus",
+ "fid-canon",
+ "fid-fit",
+ "fid-geo-cmd",
+ "fid-project",
+ "fid-project-cmd",
+ "fid-registry",
+ "fid-solv",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-fixes"
 version = "0.0.1"
 dependencies = [
@@ -1623,6 +1659,7 @@ dependencies = [
 name = "fid-geo-cmd"
 version = "0.0.1"
 dependencies = [
+ "fid-bus",
  "fid-canon",
  "fid-dep",
  "fid-geo-frame",
@@ -1630,6 +1667,7 @@ dependencies = [
  "fid-geo-sel",
  "fid-geo-types",
  "fid-project",
+ "fid-project-cmd",
  "fid-registry",
  "fid-types",
  "fid-uuid",
@@ -2361,8 +2399,10 @@ dependencies = [
  "fid-bus",
  "fid-canon",
  "fid-catalog",
+ "fid-construct-cmd",
  "fid-dep",
  "fid-esig",
+ "fid-fit-cmd",
  "fid-gdt",
  "fid-geo-cmd",
  "fid-geo-types",
