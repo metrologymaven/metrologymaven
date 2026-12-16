@@ -7,10 +7,10 @@
 use std::cell::Cell;
 
 use fid_construct::contract::{
-    harness, is_construct_command, run, validate_fields, CommandRow, Condition, ConstructAlgorithmId, ConstructError,
-    ConstructParams, ConstructedElement, Construction, Declared, DependencyDecl, ElementGeom, ElementId, ElementRef,
-    Field, InputKind, Inputs, Measure, QuantityKind, Role, RowError, UndefinedReason, ValueType, COMMON_PARAMS,
-    JOURNAL_FIELDS, MAX_INPUTS,
+    harness, is_construct_command, run, validate_fields, Agreement, CommandRow, Condition, ConstructAlgorithmId,
+    ConstructError, ConstructParams, ConstructedElement, Construction, Declared, DependencyDecl, ElementGeom,
+    ElementId, ElementRef, Field, InputKind, Inputs, Measure, Mismatch, QuantityKind, Role, RowError, UndefinedReason,
+    ValueType, COMMON_PARAMS, JOURNAL_FIELDS, MAX_INPUTS,
 };
 use fid_fit::contract::{
     algorithm_id, encode, FitDiagnostics, FitResult, FittedFeature, Method, Primitive, StopReason, V3,
@@ -408,6 +408,24 @@ fn condition_check_semantics_are_pinned() {
             "not_parallel"
         ]
     );
+}
+
+#[test]
+fn mismatch_check_semantics_are_pinned() {
+    // Strict comparison: equal to the threshold passes, also at 0.
+    assert_eq!(Mismatch::check(Agreement::Radius, 1e-6, 1e-6), Ok(()));
+    assert_eq!(Mismatch::check(Agreement::Offset, 0.0, 0.0), Ok(()));
+    let e = Mismatch::check(Agreement::Radius, 2e-6, 1e-6).unwrap_err();
+    let ConstructError::Mismatch(m) = e else { panic!() };
+    assert_eq!((m.what(), m.value(), m.threshold()), (Agreement::Radius, 2e-6, 1e-6));
+    assert_eq!(e.code(), "mismatch");
+    assert_eq!(e.to_string(), "construct: the inputs do not agree (radius 2e-6 m above threshold 1e-6)");
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        assert_eq!(Mismatch::check(Agreement::Parallel, bad, 1e-9).map_err(|e| e.code()), Err("numeric"));
+        assert_eq!(Mismatch::check(Agreement::Parallel, 1.0, bad).map_err(|e| e.code()), Err("numeric"));
+    }
+    let all: Vec<_> = Agreement::ALL.iter().map(|a| (a.as_str(), a.unit())).collect();
+    assert_eq!(all, [("parallel", "rad"), ("square", "rad"), ("offset", "m"), ("radius", "m")]);
 }
 
 // ------------------------------------------------------------------ AC-4

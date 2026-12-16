@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
-  "Off-axis apex fails with IllConditioned; half-angle outside (0, pi/2) fails with InvalidParams.",
+  "An apex farther from the line than thresholds.distance fails with Mismatch; half-angle outside (0, pi/2) fails with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."

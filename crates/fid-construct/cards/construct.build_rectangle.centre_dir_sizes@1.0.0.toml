@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "3"
 failure_modes = [
-  "Off-plane centre or non-parallel direction fails with IllConditioned; invalid sizes fail with InvalidParams.",
+  "A centre off the plane or a direction out of it by more than the thresholds fails with Mismatch; invalid sizes fail with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."

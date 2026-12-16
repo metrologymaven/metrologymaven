@@ -1,7 +1,7 @@
 # Spec card (KRN.CONS.ELEM.SHAPE). Cite designators and clause numbers only; never paste standards text.
 id = "construct.build_rectangle.two_line_pairs@1.0.0"
 title = "Rectangle from two orthogonal parallel line pairs"
-method = "Builds a rectangle from the four intersections of two coplanar orthogonal pairs of parallel 3D lines."
+method = "Takes the four corners where the lines of two pairs pass each other. The centre is their mean, each size the mean of two opposite sides, and the direction shares the deviation from square evenly between the pairs. The stored points of the lines do not count."
 applicability = "Four coplanar 3D lines forming two orthogonal parallel pairs within thresholds."
 references = [
   "Metrology Maven spec node KRN.CONS.ELEM.SHAPE (definitional compound and axial primitive constructions).",
@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "4"
 failure_modes = [
-  "Non-parallel pairs, non-orthogonal pairs or out-of-plane lines fail with IllConditioned.",
+  "Non-parallel pairs, non-orthogonal pairs or lines out of one plane at the corners fail with Mismatch. An angular threshold above 0.1 rad fails with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."

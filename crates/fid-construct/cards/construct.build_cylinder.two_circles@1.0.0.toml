@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
-  "Axis misalignment, transverse offset or radius difference exceeding thresholds fails with IllConditioned.",
+  "Axis misalignment, transverse offset or radius difference exceeding thresholds fails with Mismatch. An angular threshold above 0.1 rad fails with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."

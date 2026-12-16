@@ -160,7 +160,7 @@ fn classed(e: &ConstructError, m: &str) -> BusError {
         | ConstructError::InvalidParams { .. }
         | ConstructError::MissingParam { .. }
         | ConstructError::WrongInputKind { .. } => schema(m),
-        ConstructError::Undefined { .. } | ConstructError::IllConditioned(_) => {
+        ConstructError::Undefined { .. } | ConstructError::IllConditioned(_) | ConstructError::Mismatch(_) => {
             BusError::Precondition(PreconditionReason::False, Detail::new(m))
         }
         _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(m)),
