@@ -87,7 +87,7 @@ Alternatives considered:
 | UNC.RDL.FORMAT | RDL dataset record format and listing (leaf) | 001 002 | none |
 | UNC.RDL.EXT | Tier X external dataset import | 001 002 | none |
 | UNC.RDL.GEN | Tier G synthetic generators and oracle cross-checks | 003 004 | none |
-| UNC.RDL.FREEZE | Frozen RDL release sets and suite digest (leaf) | 005 | none |
+| UNC.RDL.FREEZE | Frozen RDL release sets and suite digest | 005 | none |
 | UNC.RDL.AST | Algorithm self-test runner and point-of-use run (leaf) | 006 008 | none |
 | UNC.RDL.TRACIM | PTB TraCIM client | 007 | none |
 | UNC.RDL.BLIND | Tier B blind sets and challenge handling | 002 | none |
