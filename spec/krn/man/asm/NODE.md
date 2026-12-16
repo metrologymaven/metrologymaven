@@ -10,7 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-kernel, fid-fit, fid-kernel-wasm]
-built_pr: 0
+built_pr: 897
 satisfies: [REQ-KRN.MAN-001, REQ-KRN.MAN-003]
 covers: []
 depends_on: [KRN.MAN.KCI, KRN.MAN.CARD]
