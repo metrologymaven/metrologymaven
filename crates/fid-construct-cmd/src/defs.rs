@@ -3,6 +3,8 @@
 //! IDs, the side-effect class, the determinism class, the kinds that go together and the named
 //! parameters with their choices. The rest, a title and a description among it, is here.
 
+use std::f64::consts::PI;
+
 use fid_canon::CValue;
 use fid_construct::contract::{CommandRow, QuantityKind};
 use fid_construct::ops_table::{
@@ -13,7 +15,7 @@ use fid_fit_cmd::{obj, text};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
-use crate::{named_params, ANGULAR_THRESHOLD, DISTANCE_THRESHOLD, IN_SPACE};
+use crate::{angular_default, named_params, DISTANCE_THRESHOLD, IN_SPACE};
 
 const LIFECYCLE_SINCE: &str = "2026-12-15";
 
@@ -85,8 +87,9 @@ fn side(op: Op) -> Option<&'static str> {
     match op {
         Op::Offset => Some("The side that you mean, as a direction: `distance` is positive toward it. Needed for everything but the offset of a radius."),
         Op::Intersect => Some("The side that you mean, as a direction: `first` is the one that comes first on a way toward it, along the line. For two circles it is a direction out of their plane, and `second` lies to the left, seen from its tip, of the way from the first centre to the second. Needed for a line and a sphere, and for two circles; refused for anything else."),
-        Op::Project => Some("The side that you mean, as a direction: `signed_distance` is positive toward it. Only for a projection onto a plane. If omitted, the sign follows the stored `n` of the plane, which noise can turn round."),
-        Op::Bisect | Op::Midpoint | Op::Symmetry => None,
+        Op::Project => Some("The side that you mean, as a direction: `signed_distance` is positive toward it. Only for a projection onto a plane. If omitted, there is a `distance` without a sign instead."),
+        Op::Bisect => Some("A direction along which the new line or plane runs, instead of `branch`. For two sides of a corner: from the edge into the corner that is to be halved, or away from it."),
+        Op::Midpoint | Op::Symmetry => None,
     }
 }
 
@@ -94,11 +97,11 @@ fn side(op: Op) -> Option<&'static str> {
 fn named(op: Op, p: &ParamSpec) -> CValue {
     let names: Vec<&str> = p.choices.iter().map(|c| c.0).collect();
     match (op, p.name) {
-        (Op::Bisect, "branch") => choices(&names, "Which of the two angles is halved."),
+        (Op::Bisect, "branch") => choices(&names, "Which of the two angles is halved. Name either this or `toward`. Two features within 0.01 rad of square to each other need `toward`, because noise decides which of their angles is the acute one."),
         (_, "branch") => choices(&names, "Which of two results, as `toward` orders them. Needed for a line and a sphere, and for two circles."),
         (_, "rule") => choices(&names, "Two lines in space hardly ever meet. `common_perpendicular_midpoint`, also when omitted, gives the point halfway between them, with `skew_distance`; `strict` refuses them."),
-        (_, "allow_intersecting") => described("boolean", "Take two features that are not parallel too, and halve the angle between them. Refused if omitted."),
-        (_, "distance") => saying(limited(length()), "Distance from the feature, positive toward `toward`, or outwards for a radius."),
+        (_, "allow_intersecting") => described("boolean", "Take two features that are not parallel too, and halve the acute angle between them. They are refused if this is omitted, and if they are within 0.01 rad of square to each other: bisect those."),
+        (_, "distance") => saying(limited(length()), "How far the feature moves, positive toward `toward`: along its own normal or axis, or along the `direction`. A line that moves at a slant comes to lie nearer to the old one than this. For a radius the length that is added to it."),
         _ if p.choices.is_empty() && p.kind == QuantityKind::Length => length(),
         _ if p.choices.is_empty() && p.kind == QuantityKind::Angle => angle(),
         _ if p.choices.is_empty() => ratio(),
@@ -106,19 +109,34 @@ fn named(op: Op, p: &ParamSpec) -> CValue {
     }
 }
 
+/// An angle from 0 to half a turn, which is what the kernel takes as a threshold.
+pub(crate) fn angular_threshold() -> CValue {
+    let mut schema = angle();
+    if let CValue::Obj(o) = &mut schema {
+        o.insert("minimum".to_string(), CValue::Num(0.0));
+        o.insert("maximum".to_string(), CValue::Num(PI));
+    }
+    schema
+}
+
 /// What the two thresholds do. For a symmetry they are limits that the features may not exceed, for
 /// everything else limits that they have to exceed.
 fn thresholds(op: Op) -> (String, String) {
-    if op == Op::Symmetry {
-        (
-            format!("Largest angle by which two features may differ from parallel, {ANGULAR_THRESHOLD:e} rad if omitted. Fitted features are hardly ever that close, so name what you accept."),
+    let default = angular_default(op);
+    let smallest = "Smallest angle from a case without a result, such as two parallel planes";
+    match op {
+        Op::Symmetry => (
+            format!("Largest angle by which two features may differ from parallel, {default:e} rad if omitted. Fitted features are hardly ever that close, so name what you accept."),
             format!("Largest distance between the axes of two circles, {DISTANCE_THRESHOLD:e} m if omitted. Fitted circles are hardly ever that close, so name what you accept."),
-        )
-    } else {
-        (
-            format!("Smallest angle from a case without a result, such as two parallel planes; {ANGULAR_THRESHOLD:e} rad if omitted. Nearer to it, the call is refused."),
-            format!("Smallest distance from a case without a result, such as a line that only touches a sphere; {DISTANCE_THRESHOLD:e} m if omitted. Nearer to it, the call is refused."),
-        )
+        ),
+        Op::Intersect => (
+            format!("{smallest}; {default:e} rad if omitted. Nearer to it, the call is refused. For two circles the other way round: the largest angle by which their planes may differ."),
+            format!("Smallest distance from a case without a result, such as a line that only touches a sphere; {DISTANCE_THRESHOLD:e} m if omitted. Nearer to it, the call is refused. For two circles also the largest distance of the centre of the second from the plane of the first. Fitted circles are hardly ever that close, so name what you accept."),
+        ),
+        Op::Bisect | Op::Midpoint | Op::Offset | Op::Project => (
+            format!("{smallest}, or a line that is moved along itself; {default:e} rad if omitted. Nearer to it, the call is refused."),
+            format!("Smallest distance from a case without a result; {DISTANCE_THRESHOLD:e} m if omitted."),
+        ),
     }
 }
 
@@ -134,7 +152,7 @@ fn params_schema(op: Op) -> CValue {
     let (angular, distance) = thresholds(op);
     let input = obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("x-ref", text("feature"))]);
     let mut p = vec![
-        ("angular_threshold", saying(angle(), &angular)),
+        ("angular_threshold", saying(angular_threshold(), &angular)),
         ("distance_threshold", saying(length(), &distance)),
         ("id", id("Imported ID of the new feature, kept unchanged; omit it to get a new UUIDv7.")),
         (
@@ -163,14 +181,15 @@ fn params_schema(op: Op) -> CValue {
     let mut required = vec!["inputs", "name"];
     for spec in named_params(op) {
         p.push((spec.name, named(op, spec)));
-        if rows().all(|r| r.params.iter().any(|q| q.name == spec.name && q.required)) {
+        // `toward` can take the place of the branch of a bisector.
+        if op != Op::Bisect && rows().all(|r| r.params.iter().any(|q| q.name == spec.name && q.required)) {
             required.push(spec.name);
         }
     }
     if let Some(d) = side(op) {
         p.push((
             PARAM_TOWARD,
-            three(ratio(), &format!("{d} Any length; at least 0.1 rad away from square to the stored direction.")),
+            three(ratio(), &format!("{d} Any length. Refused where it names no side, as within 0.1 rad of square to the stored direction.")),
         ));
     }
     let variants = variants(op);
@@ -185,10 +204,12 @@ fn params_schema(op: Op) -> CValue {
 }
 
 /// What the algorithms measure beside their feature: the name, whether it is an angle, and what it is.
-const MEASURED: [(&str, bool, &str); 5] = [
-    ("angle", true, "Angle between two features; for a line and a plane the one to the plane itself, for three planes the smallest one that decides how well they meet."),
+const MEASURED: [(&str, bool, &str); 7] = [
+    ("angle", true, "Angle between two features, at most a quarter turn; for a line and a plane the one to the plane itself, for three planes the smallest one that decides how well they meet."),
     ("angle_to_normal", true, "Angle between the normal of the plane and the line, or the normal of the circle, that was projected."),
-    ("signed_distance", false, "Distance of the feature from where it was projected, taken at its stored point or centre. Positive toward `toward`; without it on the side to which the stored `n` of the plane points. Never negative for a line."),
+    ("axis_distance", false, "Distance of the centre of one circle from the axis of the other."),
+    ("distance", false, "Distance of the feature from where it was projected, taken at its stored point or centre."),
+    ("signed_distance", false, "The same from a plane, positive toward `toward`. Only where the call names that."),
     ("skew_distance", false, "Shortest distance between two lines."),
     ("tangency_margin", false, "Distance from the case in which the features only touch."),
 ];
@@ -235,7 +256,7 @@ fn result_schema() -> CValue {
             ]),
         ),
         ("output_digest", digest("The digest of the exact result of the kernel.")),
-        ("reversed", described("boolean", "Whether the stored direction points away from `toward`, so that the algorithm got the other sign of `distance`, or the other `branch`.")),
+        ("reversed", described("boolean", "Whether the stored direction points away from `toward`, so that the algorithm got the other sign of `distance` or the other `branch`, or the distance of a projection was given the other sign.")),
         ("swapped", described("boolean", "Whether that is the other order than in the call.")),
     ];
     let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
