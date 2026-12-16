@@ -26,7 +26,8 @@ from pathlib import Path
 
 GEN = Path(__file__).resolve().parents[2] / "fixtures" / "rdl" / "gen"
 ORACLE_ID = "rdl-oracle.null-space-decimal"
-ORACLE_VERSION = "1"
+# The code of the oracle. Its version is the digest of it, so results of other code are not taken.
+ORACLE_CODE = [Path(__file__).resolve()] + [GEN / name / "make_fixtures.py" for name in ("lsnull", "geom", "stress")]
 ID = re.compile(r"rdl:G/(?P<aim>[a-z0-9_.]+)/seed(?P<seed>[0-9]+)(?:-(?P<tag>[a-z0-9_-]+))?/(?P<number>[0-9]{4})")
 # <version of the tool>+<family>.v<version of the family>.p<bits>.d<digits>
 VERSION = re.compile(r"[^+]+\+(?P<family>ls\.[a-z.]+)\.v1\.p[0-9]+\.d[0-9]+")
@@ -34,6 +35,11 @@ VERSION = re.compile(r"[^+]+\+(?P<family>ls\.[a-z.]+)\.v1\.p[0-9]+\.d[0-9]+")
 
 class CrossCheckError(Exception):
     """The draft cannot be cross-checked."""
+
+
+def oracle_version():
+    digests = "".join(hashlib.sha256(path.read_bytes()).hexdigest() for path in ORACLE_CODE)
+    return hashlib.sha256(digests.encode("ascii")).hexdigest()[:32]
 
 
 def load(name):
@@ -70,9 +76,13 @@ def what_to_build(path):
     digest = hashlib.sha256(data).hexdigest()
     if path.name != f"{digest}.json":
         raise CrossCheckError(f"{path.name}: its name is not its digest")
-    record = json.loads(data)
-    found, version = ID.fullmatch(record["id"]), VERSION.fullmatch(record["generator"]["version"])
-    if not found or not version or len(record["inputs"]) != 1:
+    try:
+        record = json.loads(data)
+        found, version = ID.fullmatch(record["id"]), VERSION.fullmatch(record["generator"]["version"])
+        one_input = len(record["inputs"]) == 1
+    except (KeyError, TypeError, ValueError):
+        found = version = one_input = None
+    if not found or not version or not one_input:
         raise CrossCheckError(f"{path.name}: not a record of the null-space families")
     args = (version["family"], int(found["seed"]), found["tag"], int(found["number"]) - 1)
     return "sha256:" + digest, record["id"], record["inputs"][0]["digest"], args
@@ -80,7 +90,10 @@ def what_to_build(path):
 
 def check(path):
     digest, rid, points, args = what_to_build(path)
-    case = build(*args)
+    try:
+        case = build(*args)
+    except RuntimeError as e:
+        raise CrossCheckError(f"{rid}: {e}") from e
     if case["id"] != rid:
         raise CrossCheckError(f"{rid}: the oracle made {case['id']}")
     if case["points_digest"] != points:
@@ -97,7 +110,8 @@ def cross_check(draft, jobs=1):
     else:
         with ProcessPoolExecutor(jobs) as pool:
             entries = dict(pool.map(check, paths))
-    doc = {"schema": "oracle-result/v1", "oracle_id": ORACLE_ID, "oracle_version": ORACLE_VERSION, "entries": entries}
+    doc = {"schema": "oracle-result/v1", "oracle_id": ORACLE_ID, "oracle_version": oracle_version(),
+           "entries": entries}
     return (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
 
 
@@ -109,10 +123,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         data = cross_check(args.draft, max(args.jobs, 1))
-    except (CrossCheckError, KeyError, TypeError, ValueError, OSError) as e:
+        Path(args.out).write_bytes(data)
+    except (CrossCheckError, OSError) as e:
         print(f"cross_check: {e}", file=sys.stderr)
         return 1
-    Path(args.out).write_bytes(data)
     print(f"{len(json.loads(data)['entries'])} records made again by {ORACLE_ID}")
     return 0
 

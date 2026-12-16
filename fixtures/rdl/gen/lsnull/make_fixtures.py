@@ -49,6 +49,8 @@ CASES = 10
 OUT_DIGITS = 60
 FD_STEP = Decimal("1e-50")
 STEP_STOP = Decimal("1e-80")
+# The derivatives are finite differences, so in some cases the steps end in a noise of about 1e-79.
+STEP_NOISE = Decimal("1e-70")
 MAX_GN = 80
 
 FAMILIES = ["ls.line", "ls.plane", "ls.circle", "ls.sphere", "ls.cylinder", "ls.cone"]
@@ -73,6 +75,11 @@ ZERO = Decimal(0)
 M0, M1 = 0xD2511F53, 0xCD9E8D57
 W0, W1 = 0x9E3779B9, 0xBB67AE85
 MASK = 0xFFFFFFFF
+
+
+def ended(size, last):
+    """Whether Gauss-Newton has converged: the largest step by its scale, and the one before it."""
+    return size <= STEP_STOP or (size <= STEP_NOISE and size >= last)
 
 
 def philox(ctr, key):
@@ -491,18 +498,15 @@ def build_case(fam, index):
 
     feat = dict(chosen)
     scales = param_scales(fam)
-    converged = False
+    converged, size = False, Decimal("Infinity")
     for _ in range(MAX_GN):
         res = dists(feat)
         jr = fd_jacobian(fam, feat, dists, k)
         jtj, jtr = normal_eq(jr, res)
         step = solve(jtj, [-v for v in jtr])
         feat = moved(fam, feat, step)
-        small = True
-        for sv, sc in zip(step, scales):
-            if abs(sv) > STEP_STOP * sc:
-                small = False
-        if small:
+        size, last = max(abs(sv) / sc for sv, sc in zip(step, scales)), size
+        if ended(size, last):
             converged = True
             break
     if not converged:
