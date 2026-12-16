@@ -277,3 +277,5 @@ fixtures/rpt/output/sheet/** -text
 fixtures/slice/*.pdf binary
 # UNC.RDL.FREEZE.SET fixtures: records and inputs are named by their SHA-256, one selection has CR LF.
 fixtures/rdl/freeze/** -text
+# UNC.RDL.GEN.MAKE fixtures: records and inputs are named by their SHA-256.
+fixtures/rdl/gen/make/** -text

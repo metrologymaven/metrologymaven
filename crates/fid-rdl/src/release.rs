@@ -41,7 +41,7 @@ pub enum ReleaseError {
     SelectionEmpty,
     /// The store has no data set with this ID.
     DatasetNotFound { id: String },
-    /// A generated record that no oracle has checked, or that one disagrees with.
+    /// A generated record that no other oracle has checked, or that one disagrees with.
     CrossCheckOpen { id: String },
     /// Tier B records are blind and never part of a release.
     BlindNotAllowed { id: String },
@@ -49,7 +49,7 @@ pub enum ReleaseError {
     ReleaseInvalid { reason: &'static str },
     /// The release has no member with this ID.
     NotAMember { id: String },
-    /// The bytes given for a member are not a valid record.
+    /// The frozen bytes of a member are not a valid record.
     RecordInvalid { id: String, error: RdlError },
     /// The record is not the one that was frozen.
     RecordMismatch { id: String },
@@ -85,7 +85,9 @@ impl fmt::Display for ReleaseError {
         write!(f, "{}: ", self.code())?;
         match self {
             ReleaseError::InvalidName => f.write_str("not rdl-release-<major>.<minor>.<patch>"),
-            ReleaseError::SelectionTooLarge => write!(f, "more than {MAX_SELECTION_LINES} lines"),
+            ReleaseError::SelectionTooLarge => {
+                write!(f, "more than {MAX_SELECTION_LINES} lines or {MAX_SELECTION_BYTES} bytes")
+            }
             ReleaseError::SelectionInvalid { line: 0 } => f.write_str("not text, or not a dataset ID"),
             ReleaseError::SelectionInvalid { line } => write!(f, "line {line} is not a dataset ID"),
             ReleaseError::SelectionEmpty => f.write_str("no dataset ID"),
@@ -170,10 +172,12 @@ fn sha256(bytes: &[u8]) -> Digest {
 }
 
 /// Whether the cross-checks of a record allow to freeze it: none may disagree, and a generated
-/// record needs one that agrees (`UNC.RDL.GEN.XCHECK`).
+/// record needs one that agrees and is not by the generator itself (`UNC.RDL.GEN.XCHECK`).
 fn checked(record: &RdlDataset) -> bool {
-    let all_agree = record.cross_check().iter().all(|c| c.outcome == CrossOutcome::Agree);
-    all_agree && (record.tier() != Tier::G || !record.cross_check().is_empty())
+    let checks = record.cross_check();
+    let other = |oracle: &str| record.generator().is_some_and(|g| g.id != oracle);
+    checks.iter().all(|c| c.outcome == CrossOutcome::Agree)
+        && (record.tier() != Tier::G || checks.iter().any(|c| other(&c.oracle)))
 }
 
 fn members_value(members: &BTreeMap<String, Digest>) -> CValue {
@@ -189,7 +193,11 @@ fn members_value(members: &BTreeMap<String, Digest>) -> CValue {
 
 impl RdlRelease {
     fn new(name: &str, members: BTreeMap<String, Digest>) -> Result<RdlRelease, ReleaseError> {
-        let covered = obj([("members", members_value(&members)), ("name", CValue::Str(name.to_string()))]);
+        let covered = obj([
+            ("members", members_value(&members)),
+            ("name", CValue::Str(name.to_string())),
+            ("schema", CValue::Str(RELEASE_SCHEMA.to_string())),
+        ]);
         Ok(RdlRelease { name: name.to_string(), suite_digest: sha256(&canonical(&covered)?), members })
     }
 
@@ -293,7 +301,7 @@ impl RdlRelease {
         self.members.iter().map(|(id, digest)| (id.as_str(), digest))
     }
 
-    /// SHA-256 over the canonical JSON of `{members, name}`: what the kernel manifest records.
+    /// SHA-256 over the canonical JSON of `{members, name, schema}`: what the kernel manifest records.
     pub fn suite_digest(&self) -> &Digest {
         &self.suite_digest
     }
@@ -304,14 +312,26 @@ impl RdlRelease {
         Ok(sha256(&canonical(&members_value(&self.members))?))
     }
 
-    /// The record of the member `id` from `bytes`, if it is the one that was frozen.
+    /// The record of the member `id` from `bytes`, which have to be the canonical bytes that were
+    /// frozen. A release file can be written by hand, so the rules of [`RdlRelease::freeze`] are
+    /// checked again: the record has the ID of the member, so it is not blind, and its
+    /// cross-checks are done.
     pub fn open_record(&self, id: &str, bytes: &[u8]) -> Result<RdlDataset, ReleaseError> {
+        if parse_id(id).is_none() {
+            return Err(ReleaseError::SelectionInvalid { line: 0 });
+        }
         let frozen = self.members.get(id).ok_or_else(|| ReleaseError::NotAMember { id: id.to_string() })?;
+        if sha256(bytes) != *frozen {
+            return Err(ReleaseError::RecordMismatch { id: id.to_string() });
+        }
         let record =
             RdlDataset::from_json(bytes).map_err(|error| ReleaseError::RecordInvalid { id: id.to_string(), error })?;
-        // The digest covers the ID.
-        if record.digest() != *frozen {
+        // The digest of a record is that of its canonical bytes.
+        if record.id() != id || record.digest() != *frozen {
             return Err(ReleaseError::RecordMismatch { id: id.to_string() });
+        }
+        if !checked(&record) {
+            return Err(ReleaseError::CrossCheckOpen { id: id.to_string() });
         }
         Ok(record)
     }

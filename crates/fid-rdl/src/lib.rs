@@ -36,6 +36,6 @@ pub use record::{
 };
 pub use release::{
     check_input, input_path, parse_selection, record_path, release_name_ok, RdlRelease, ReleaseError,
-    MAX_RELEASE_BYTES, MAX_SELECTION_BYTES, MAX_SELECTION_LINES, RELEASE_FILE, RELEASE_SCHEMA,
+    MAX_RELEASE_BYTES, MAX_SELECTION_BYTES, MAX_SELECTION_LINES, RELEASE_FILE, RELEASE_NAME_PREFIX, RELEASE_SCHEMA,
 };
 pub use view::{public_view, view_form, ViewForm};

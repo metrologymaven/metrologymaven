@@ -34,7 +34,7 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 
 ## Requirements
 
-- **REQ-UNC.RDL.FREEZE.CMD-001** When a human principal runs `rdl.freeze_release@1` with a name and a selection file, the system shall store the release of `UNC.RDL.FREEZE.SET` and journal the command with its `suite_digest`.
+- **REQ-UNC.RDL.FREEZE.CMD-001** When a human principal runs `rdl.freeze_release@1` with a name and a selection file, the system shall store the release of `UNC.RDL.FREEZE.SET` in one journaled commit whose entry has the `suite_digest`.
 - **REQ-UNC.RDL.FREEZE.CMD-002** If a release with the same name exists, then the command shall fail with `release_exists` and leave the stored release unchanged.
 - **REQ-UNC.RDL.FREEZE.CMD-003** If freezing fails, then the command shall store nothing and return the error of `UNC.RDL.FREEZE.SET`.
 - **REQ-UNC.RDL.FREEZE.CMD-004** If the principal is an agent, then the command shall not execute and shall at most file a human-approval request.
@@ -42,9 +42,9 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 
 ## Acceptance criteria
 
-- **AC-1** Given the records and the selection of `fixtures/rdl/freeze/`, when `fid rdl freeze-release --name rdl-release-0.1.0 --select <handle> --json` runs as a human maintainer, then the stored release equals `release/release.json` and one journal entry has its `suite_digest`.
+- **AC-1** Given the records and the selection of `fixtures/rdl/freeze/`, when `fid rdl freeze-release --name rdl-release-0.0.0-fixture.1 --select <handle> --json` runs as a human maintainer, then the stored release equals `release/release.json` and one journal entry has its `suite_digest`.
 - **AC-2** (error path) Given AC-1 again with the same name, then it fails with `release_exists` and the stored release is unchanged.
-- **AC-3** (error path) Given a selection with a tier B ID or an unknown ID, then it fails naming that ID and stores nothing.
+- **AC-3** (error path) Given a selection with a tier B ID, an unknown ID or a record whose cross-check is open, then it fails naming that ID and stores nothing.
 - **AC-4** (agent) Given an MCP call from an agent principal, then no release is created and the result is a pending human-approval request.
 - **AC-5** (replay) Given the journal from AC-1, when replayed in exact mode, then the outcome is `IDENTICAL`.
 
@@ -68,6 +68,7 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 
 ## Open questions
 
+- Two release names can differ only in the case of their pre-release part (`-RC.1`, `-rc.1`). A store that keeps releases by name must not mix them up on a file system that ignores case.
 - The program has no store of datasets yet, and `rdl.list_dataset@1` and `rdl.show_dataset@1` are not registered. Where it is kept comes first: a release is about the kernel and belongs to no project.
 
 ## Children
