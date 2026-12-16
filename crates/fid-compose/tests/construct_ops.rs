@@ -396,7 +396,7 @@ fn an_edge_as_typed() {
     assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
 }
 
-/// KRN.CONS.ELEM.FITC AC-1 and AC-3 on a real project: six holes fitted to points, and the bolt circle
+/// KRN.CONS.ELEM.FITC AC-1, AC-2 and AC-4 on a real project: six holes fitted to points, and the bolt circle
 /// through their centres. Each hole is off by 10 um, three of them outwards and three inwards, so the
 /// circle keeps its 30 mm and every hole has a residual of 10 um.
 #[test]
@@ -446,7 +446,7 @@ fn a_bolt_circle_through_fitted_holes() {
 #[test]
 fn features_by_definition() {
     let p = part("construct-builds");
-    // A point where the drawing has it. The lengths have their units, and no feature goes in.
+    // A point by its coordinates. The lengths have their units, and no feature goes in.
     let point = ["construct", "build-point", "--variant", "coords", "--name", "corner"];
     let place = ["--x", "1in", "--y=-30mm", "--z", "0.05 m"];
     let (exit, envelope) = typed(&p.base, &[&point[..], &place].concat());
@@ -485,7 +485,7 @@ fn features_by_definition() {
     let circle = by(t, "line", "two_points", &[&corner, &p.ring], &[]);
     refused(circle, &ErrorCode::ValidationError, "with centre_of makes a point");
     let twice = by(t, "line", "two_points", &[&corner, &corner], &[]);
-    assert_eq!(twice.outcome, Outcome::Failed, "{twice:?}");
+    refused(twice, &ErrorCode::ValidationError, "are the same element, named twice");
     assert_eq!(journal_headers(&p.dir).len(), before);
 
     // In a later session the hole is there, with its value, and undo takes the sphere away.
