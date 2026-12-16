@@ -455,7 +455,6 @@ def compute_scope(
             ".github/workflows/kernel-repro.yml",
             "kernel-build/",
             "scripts/rebuild-kernel.sh",
-            "fixtures/man/asm/",
             "fixtures/man/repro/",
             "Cargo.toml",
             ".cargo/",
