@@ -221,7 +221,7 @@ pub struct AlgorithmSource {
 /// constant = "crates/fid-kernel-wasm/src/manifest_core_digest.rs"   # relative to workspace
 /// toolchain_record = "toolchain-record.json"
 /// replay_runtime = "crates/fid-kernel-wasm/wasm-runtime.toml"
-/// solver_limits = "<limits file>"
+/// solver_limits = "crates/fid-solv/solver-limits.json"
 /// rdl_release = "<release file>"
 /// native_gate_policy = "native-gate.toml"
 /// allowlist = ["fid-kci", "fid-num"]
@@ -586,6 +586,9 @@ pub fn facade_selftest_digest() -> Result<Digest, GenError> {
     Ok(sha256_digest(&canonical(&doc, "facade_selftest_digest")?))
 }
 
+/// The name in the limits file of the conic solver (`fid_solv::conic::limits_descriptor`).
+const SOLVER_LIMITS_NAME: &str = "fid-solv.conic.limits";
+
 fn solver_limits_digest(config: &Config) -> Result<Digest, GenError> {
     let bytes = read_source(field::SOLVER_LIMITS, config.solver_limits.as_deref())?;
     let f = field::SOLVER_LIMITS;
@@ -595,11 +598,14 @@ fn solver_limits_digest(config: &Config) -> Result<Digest, GenError> {
         return Err(invalid(f, "not in canonical form (RFC 8785, no trailing newline)"));
     }
     let of = |key| member(&v, key);
-    let (Some(CValue::Obj(_)), Some(CValue::Str(_)), Some(CValue::Num(_))) =
+    let (Some(CValue::Obj(_)), Some(CValue::Str(name)), Some(CValue::Num(_))) =
         (of("constants"), of("name"), of("version"))
     else {
         return Err(invalid(f, "no limits: constants, name and version"));
     };
+    if name != SOLVER_LIMITS_NAME {
+        return Err(invalid(f, format!("the name of the limits is not {SOLVER_LIMITS_NAME}")));
+    }
     Ok(sha256_digest(&bytes))
 }
 

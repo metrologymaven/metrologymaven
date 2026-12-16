@@ -3,4 +3,4 @@
 // manifest core digest before the kernel artifacts are built.
 
 /// Manifest core digest this artifact was built from (`None` outside a release build).
-pub const MANIFEST_CORE_DIGEST: Option<&str> = Some("sha256:306d2cb26133664caa988ca5f490fb39719516498e2f126f65a2fae26054e6e3");
+pub const MANIFEST_CORE_DIGEST: Option<&str> = Some("sha256:fe24ce1369484c1df33b20ac56dbdc74d9e19fbc1d671eb2e46e56426e82476b");

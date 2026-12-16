@@ -58,7 +58,7 @@ The only door from the kernel into the vendored solver. It defines one canonical
 - **AC-2** (error path) Given an LP with a NaN in b, then `InvalidProblem { field: "b" }`; given an SOC of dimension 1, `InvalidProblem { field: "cones" }`; given an SOCP passed to `solve_lp`, `WrongProblemClass`.
 - **AC-3** (infeasible) Given x >= 1 and x <= 0, then `SolverError { cause: PrimalInfeasible, .. }` with finite residuals and no solution.
 - **AC-4** (limit) Given a test-only build with max iterations 2 on AC-1's SOCP, then `SolverError { cause: IterationLimit, iterations: 2, .. }`.
-- **AC-5** Given `limits_descriptor()`, then it lists every constant as hex, two builds give identical bytes, and they are those of `crates/fid-solv/solver-limits.json`.
+- **AC-5** Given `limits_descriptor()`, then it lists every constant, floats as hex, two builds give identical bytes, and they are those of `crates/fid-solv/solver-limits.json`.
 
 ## Design
 
@@ -89,7 +89,7 @@ The only door from the kernel into the vendored solver. It defines one canonical
 - **Open: full PSD check of P.** Before any caller may pass a `P` it did not construct to be PSD, the wrapper needs a full check, for example an exact LDLᵀ inertia test, or a certified lower bound on the smallest eigenvalue. Until then, only problem formulations that build `P` PSD by construction (`J'J`, a nonnegative diagonal) may call `solve_qp` with `P`.
 - **As built, `FactorisationSetup`:** the branch is defensive. The only known way to reach it is an elimination graph past `MAX_ORDERING_FILL` within the dimension and entry budgets, which costs too much to build in a debug or wasm32 CI test.
 - **Follow-up:** there is no `KRN.SOLV`-wide `SolverError` type yet (each module has its own), so the conversion the Design mentions is not written; add it when `KRN.SOLV.CERT` defines the shared type. The performance budget (1000 points, 3 unknowns, < 20 ms) is not measured [unverified].
-- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the sentences on the committed file came in the PR with it.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: AC-5 and the sentences on the committed file came in the PR with it.
 
 ## Children
 

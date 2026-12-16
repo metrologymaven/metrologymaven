@@ -301,7 +301,7 @@ def build():
     out["toolchain-record.json"] = record
     limits = canon({
         "constants": {"equilibrate_enable": True, "max_iter": 200, "tol_feas": "3ddb7cdfd9d7bdbb"},
-        "name": "toy.conic.limits",
+        "name": "fid-solv.conic.limits",
         "version": 1,
     })
     out["solver-limits.json"] = limits

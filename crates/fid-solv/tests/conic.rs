@@ -309,5 +309,5 @@ fn ac5_limits_descriptor() {
 }
 
 /// The committed file that the kernel manifest has the digest of (KRN.MAN.MANI.GEN). It was written
-/// by hand, the bits of the floats with Python's `struct.pack('<d', v)`, and is never made from the code.
+/// by hand, the bits of the floats with Python's `struct.pack('>d', v)`, and is never made from the code.
 const EXPECTED_DESCRIPTOR: &str = include_str!("../solver-limits.json");

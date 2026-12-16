@@ -143,15 +143,28 @@ fn the_committed_solver_limits_are_read() {
 
 #[test]
 fn malformed_sources_are_refused() {
-    // Solver limits that are not canonical, have no version, or are another file.
+    // Solver limits that are not canonical, lack something, or are another file.
     let limits = String::from_utf8(read("solver-limits.json")).unwrap();
     let no_version = limits.replace(",\"version\":1", "");
-    assert_ne!(no_version, limits);
+    let change = |from: &str, to: &str| {
+        assert!(limits.contains(from), "{from}");
+        limits.replace(from, to)
+    };
+    let canonical = "not in canonical form (RFC 8785, no trailing newline)";
+    let parts = "no limits: constants, name and version";
+    let (head, tail) = limits.split_once("\"name\"").unwrap();
+    let swapped = format!("{{\"name\"{},{}}}", tail.trim_end_matches('}'), head.trim_matches(['{', ',']));
     let other = String::from_utf8(read("toolchain-record.json")).unwrap();
     for (text, why) in [
-        (format!("{limits}\n"), "not in canonical form (RFC 8785, no trailing newline)"),
-        (no_version, "no limits: constants, name and version"),
-        (other, "no limits: constants, name and version"),
+        (format!("{limits}\n"), canonical),
+        (change(":200", ":200.0"), canonical),
+        (change(":200", ":2e2"), canonical),
+        (swapped, canonical),
+        (no_version, parts),
+        (change("\"version\":1", "\"version\":\"1\""), parts),
+        (format!("{{\"constants\":[],\"name\"{tail}"), parts),
+        (change("conic.limits", "other.limits"), "the name of the limits is not fid-solv.conic.limits"),
+        (other, parts),
     ] {
         let dir = copy("limits-invalid");
         fs::write(dir.join("solver-limits.json"), text).unwrap();
