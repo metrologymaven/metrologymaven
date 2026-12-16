@@ -13,12 +13,14 @@
 //!   project's Record Journal and, for a writable project, its upgrade journal on the working
 //!   branch.
 //!
-//! **Project state.** The state view of a call holds the container entities committed on the
-//! working branch (folded from the journal when the project is opened, then by a commit hook),
-//! an element tree with no elements, and the branch head read from the journal. Opening a
-//! project whose working branch holds element-tree or stage events is refused: replaying them is
-//! not built here, and a view without them would give wrong answers. No wired handler emits
-//! such events, so a project opened here never gains them.
+//! **Project state.** The state view of a call holds the containers, the groups and the stages
+//! committed on the working branch, and the branch head read from the journal. They are replayed
+//! from the journal when the project is opened, then kept current by a commit hook, in both cases
+//! through the rules of `fid_project::Tree`. What is not applied yet is refused, at open and at
+//! commit, because a view without it would give wrong answers: elements ([`UNFOLDED_EVENTS`]; no
+//! element type is registered here), metadata and tags, and a branch whose head was moved by an
+//! undo. A commit that changes project state on another branch is refused too. No wired handler
+//! emits any of it.
 //!
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
@@ -50,7 +52,11 @@ use fid_journal::{
 use fid_journal_cmd::BranchSource;
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
-use fid_project::{ElementTypeRegistry, Tree, Uuid, CONTAINER_CREATED};
+use fid_project::{
+    ElementTypeRegistry, Tree, TreeEvent, Uuid, ACTIVE_STAGE_SET, CONTAINER_CREATED, ELEMENTS_MOVED, ELEMENT_CREATED,
+    ELEMENT_SLOT_SET, GROUP_CREATED, METADATA_SET, RENAMED, STAGES_REORDERED, STAGE_ADDED, STAGE_REMOVED, TAGS_SET,
+    VISIBILITY_SET,
+};
 use fid_project_cmd::tree::TreeState;
 use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext};
@@ -69,22 +75,21 @@ pub const WORKING_BRANCH: &str = "main";
 /// Largest entry payload read while folding a project.
 const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Event types that change the element tree or the stages. A project whose working branch
-/// holds one is refused at open (module docs).
-pub const UNFOLDED_EVENTS: [&str; 12] = [
-    "ActiveStageSet",
-    "ElementCreated",
-    "ElementSlotSet",
-    "ElementsMoved",
-    "GroupCreated",
-    "MetadataSet",
-    "Renamed",
-    "StageAdded",
-    "StageRemoved",
-    "StagesReordered",
-    "TagsSet",
-    "VisibilitySet",
+/// The events that change the groups and the stages of the element tree.
+const TREE_EVENTS: [&str; 8] = [
+    ACTIVE_STAGE_SET,
+    ELEMENTS_MOVED,
+    GROUP_CREATED,
+    RENAMED,
+    STAGES_REORDERED,
+    STAGE_ADDED,
+    STAGE_REMOVED,
+    VISIBILITY_SET,
 ];
+
+/// The events that change project state and are not applied here. A project whose working branch
+/// holds one is refused at open, and so is a commit with one (module docs).
+pub const UNFOLDED_EVENTS: [&str; 4] = [ELEMENT_CREATED, ELEMENT_SLOT_SET, METADATA_SET, TAGS_SET];
 
 fn invariant(detail: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(detail))
@@ -362,10 +367,12 @@ impl Composition {
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
         let scan = project.scan_store();
-        let (containers, identified) = fold_containers(&scan, WORKING_BRANCH)?;
-        let namespace = namespace_of(&scan, identified)?;
+        // Read first: what is written during the fold moves the head on.
+        let at = head_of(&scan, WORKING_BRANCH)?;
+        let folded = fold_branch(&scan, WORKING_BRANCH)?;
+        let namespace = namespace_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
-        let history = Arc::new(History { store: scan, seen: Mutex::new(None) });
+        let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None) });
         // A project open for reading commits nothing, so nothing is routed by the table. A journal
         // that does not verify still opens that way, or nobody could look for the damage.
         let table = match &project.inner {
@@ -380,9 +387,11 @@ impl Composition {
             free: self.free.clone(),
         };
         let handlers = self.project_handlers(&parts)?;
-        let tree = Tree::new(namespace, Arc::new(ElementTypeRegistry::new()))
-            .map_err(|e| invariant(&format!("element tree: {e}")))?;
-        let tree = TreeState::new(tree, GENESIS_PREV)?;
+        let reader = match &project.inner {
+            Inner::Writable { .. } => None,
+            Inner::ReadOnly { .. } => Some(Reader { store: scan, namespace, identified: folded.identified }),
+        };
+        let (containers, tree) = folded.state(namespace)?;
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -402,13 +411,13 @@ impl Composition {
                 }
             };
         let state = Arc::new(ProjectState {
-            cell: Mutex::new(Cell { containers: Arc::new(containers), pending: 0 }),
-            tree: Arc::new(tree),
+            cell: Mutex::new(Cell { containers: Arc::new(containers), tree: Arc::new(tree), pending: 0, at }),
             journal: Arc::clone(&record),
             branch: WORKING_BRANCH.to_string(),
+            reader,
         });
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
-        bus.register_hook(Arc::new(ContainerHook(Arc::clone(&state))));
+        bus.register_hook(Arc::new(StateHook(Arc::clone(&state))));
         let parts: Arc<dyn CallParts> = state;
         let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
         Ok(ComposedProject { bus: Arc::clone(&bus), guard: ProjectGuard { bus: Some(bus), hold: Some(guard) } })
@@ -613,12 +622,51 @@ fn container_of(body: &CValue) -> Result<(Uuid, (EntityId, String, CValue)), Bus
     Ok((uuid, (EntityId::new(&uuid.to_string())?, kind.clone(), body.clone())))
 }
 
-/// Folds the containers committed on `branch`, and tells whether it holds a
-/// `ProjectIdentified` event; refuses a branch holding an event of [`UNFOLDED_EVENTS`] or a
-/// container created twice.
-fn fold_containers(store: &Store, branch: &str) -> Result<(Containers, bool), BusError> {
-    let mut out = Containers::new();
-    let mut identified = false;
+/// What the entries of a branch say about the project.
+struct Folded {
+    containers: Containers,
+    /// The [`TREE_EVENTS`] of each commit that has any, in commit order.
+    tree: Vec<Vec<TreeEvent>>,
+    /// Whether the branch holds a `ProjectIdentified` event.
+    identified: bool,
+}
+
+impl Folded {
+    fn state(self, namespace: Uuid) -> Result<(Containers, TreeState), BusError> {
+        let tree = replay_tree(namespace, &self.tree)?;
+        distinct(&self.containers, &tree)?;
+        Ok((self.containers, tree))
+    }
+}
+
+/// The refusal of what [`UNFOLDED_EVENTS`] names.
+fn unfolded(kind: &str) -> BusError {
+    invariant(&format!("{kind} events are not applied to the project state yet"))
+}
+
+/// Refuses a new stage with metadata: nothing here checks it or marks it as untrusted text.
+fn without_metadata(event: &Event) -> Result<(), BusError> {
+    let CValue::Obj(body) = event.body() else { return Ok(()) };
+    match body.get("metadata") {
+        Some(CValue::Obj(entries)) if !entries.is_empty() => Err(invariant(&format!(
+            "the metadata in {} events is not applied to the project state yet",
+            event.type_id().as_str()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Reads the state events of `branch`; refuses one with an event of [`UNFOLDED_EVENTS`], a moved
+/// head or a container created twice.
+fn fold_branch(store: &Store, branch: &str) -> Result<Folded, BusError> {
+    let mut out = Folded { containers: Containers::new(), tree: Vec::new(), identified: false };
+    let moved = store.read(|conn| {
+        let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND branch = ?2 AND kind = 'head_move'")?;
+        st.exists([RECORD_STREAM, branch])
+    });
+    if moved.map_err(storage)? {
+        return Err(invariant(&format!("the head of {branch} was moved, and undo is not applied to the state yet")));
+    }
     for digest in command_payloads(store, branch)? {
         let d = parse_digest(&digest).ok_or_else(|| invariant("malformed payload digest"))?;
         let bytes = store
@@ -627,27 +675,50 @@ fn fold_containers(store: &Store, branch: &str) -> Result<(Containers, bool), Bu
             .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&format!("payload {digest}: {e}"))))?;
         let payload = parse_with_limits(&bytes, MAX_PAYLOAD_BYTES as usize, MAX_DEPTH)
             .map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
-        let CValue::Obj(p) = payload else { return Err(invariant("payload is not an object")) };
-        let Some(CValue::Arr(events)) = p.get("events") else { continue };
+        let CValue::Obj(mut p) = payload else { return Err(invariant("payload is not an object")) };
+        let Some(CValue::Arr(events)) = p.remove("events") else { continue };
+        let mut tree = Vec::new();
         for event in events {
-            let CValue::Obj(e) = event else { return Err(invariant("event is not an object")) };
-            let Some(CValue::Str(kind)) = e.get("type") else { return Err(invariant("event has no type")) };
+            let event = Event::from_value(event).map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
+            let kind = event.type_id().as_str();
             if kind == CONTAINER_CREATED {
-                let body = e.get("body").ok_or_else(|| invariant("ContainerCreated has no body"))?;
-                let (id, entity) = container_of(body)?;
-                if out.insert(id, entity).is_some() {
+                let (id, entity) = container_of(event.body())?;
+                if out.containers.insert(id, entity).is_some() {
                     return Err(invariant(&format!("container {id} is created twice on {branch}")));
                 }
             } else if kind == PROJECT_IDENTIFIED {
-                identified = true;
-            } else if UNFOLDED_EVENTS.contains(&kind.as_str()) {
-                return Err(invariant(&format!(
-                    "project state replay is not built: branch {branch} holds {kind} events"
-                )));
+                out.identified = true;
+            } else if TREE_EVENTS.contains(&kind) {
+                without_metadata(&event)?;
+                tree.push(TreeEvent::new(kind, event.body().clone()));
+            } else if UNFOLDED_EVENTS.contains(&kind) {
+                return Err(unfolded(kind));
             }
         }
+        if !tree.is_empty() {
+            out.tree.push(tree);
+        }
     }
-    Ok((out, identified))
+    Ok(out)
+}
+
+/// The element tree after `commits`, each applied whole or not at all.
+fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState, BusError> {
+    let mut tree = Tree::new(namespace, Arc::new(ElementTypeRegistry::new()))
+        .map_err(|e| invariant(&format!("element tree: {e}")))?;
+    for events in commits {
+        // Whatever the code of the refusal says of a parameter, here the journal is wrong.
+        tree.apply_commit(events).map_err(|e| invariant(&format!("element tree: {}: {e}", e.code())))?;
+    }
+    TreeState::new(tree, GENESIS_PREV)
+}
+
+/// Refuses an ID that is both a container and an entity of the tree: a call would see only one.
+fn distinct(containers: &Containers, tree: &TreeState) -> Result<(), BusError> {
+    match containers.keys().find(|id| tree.tree().entity(id).is_some()) {
+        Some(id) => Err(invariant(&format!("{id} is a container and an entity of the element tree"))),
+        None => Ok(()),
+    }
 }
 
 /// The committed history of an open project, for the branch commands. The journal only grows and
@@ -686,17 +757,58 @@ impl BranchSource for History {
 
 struct Cell {
     containers: Arc<Containers>,
-    /// Container commits between their precommit and the end of their staged fold: while one
-    /// runs, the journal head may already include its entry and the containers not yet.
+    tree: Arc<TreeState>,
+    /// Commits between the start and the end of their staged fold: while one runs, the journal
+    /// head may already include its entry and the state not yet.
     pending: usize,
+    /// The head of the branch when a [`Reader`] last read the state.
+    at: Digest,
 }
 
 /// The state behind every call of one project bus.
 struct ProjectState {
     cell: Mutex<Cell>,
-    tree: Arc<TreeState>,
     journal: Arc<dyn RecordJournal>,
     branch: String,
+    /// Set when the project is open for reading: other processes write it then, and no commit hook
+    /// tells of it. The lock keeps them out of a project that is open for writing.
+    reader: Option<Reader>,
+}
+
+/// What reads the state again when the head has moved.
+struct Reader {
+    store: Arc<Store>,
+    namespace: Uuid,
+    identified: bool,
+}
+
+impl Reader {
+    fn read(&self, branch: &str) -> Result<(Containers, TreeState), BusError> {
+        let folded = fold_branch(&self.store, branch)?;
+        if folded.identified != self.identified {
+            return Err(BusError::Conflict(
+                ConflictReason::HeadMoved,
+                Detail::new("the project was given its identity since it was opened; open it again"),
+            ));
+        }
+        folded.state(self.namespace)
+    }
+}
+
+impl ProjectState {
+    /// The head of the branch, with the state in `cell` that belongs to it.
+    fn current(&self, cell: &mut Cell) -> Result<Digest, BusError> {
+        for _ in 0..4 {
+            let head = self.journal.branch_head(&self.branch)?.unwrap_or(GENESIS_PREV);
+            let Some(reader) = self.reader.as_ref().filter(|_| head != cell.at) else { return Ok(head) };
+            let (containers, tree) = reader.read(&self.branch)?;
+            (cell.containers, cell.tree, cell.at) = (Arc::new(containers), Arc::new(tree), head);
+        }
+        Err(BusError::Conflict(
+            ConflictReason::HeadMoved,
+            Detail::new("the project is being written faster than it can be read; retry"),
+        ))
+    }
 }
 
 fn poisoned() -> BusError {
@@ -705,15 +817,15 @@ fn poisoned() -> BusError {
 
 impl CallParts for ProjectState {
     fn inputs(&self, _channel: &dyn Channel) -> Result<(Box<dyn StateView>, Box<dyn PredContext>), BusError> {
-        let cell = self.cell.lock().map_err(|_| poisoned())?;
+        let mut cell = self.cell.lock().map_err(|_| poisoned())?;
         if cell.pending > 0 {
             return Err(BusError::Conflict(
                 ConflictReason::HeadMoved,
                 Detail::new("a commit is being folded into the project state; retry"),
             ));
         }
-        let head = self.journal.branch_head(&self.branch)?.unwrap_or(GENESIS_PREV);
-        let view = ProjectView { containers: Arc::clone(&cell.containers), tree: Arc::clone(&self.tree), head };
+        let head = self.current(&mut cell)?;
+        let view = ProjectView { containers: Arc::clone(&cell.containers), tree: Arc::clone(&cell.tree), head };
         Ok((Box::new(view), Box::new(NoRoots)))
     }
 }
@@ -744,56 +856,74 @@ impl StateView for ProjectView {
     }
 }
 
-/// Folds every committed `ContainerCreated` into the project state.
-struct ContainerHook(Arc<ProjectState>);
+/// Applies every commit on the working branch to the project state.
+struct StateHook(Arc<ProjectState>);
 
-impl CommitHook for ContainerHook {
+impl CommitHook for StateHook {
     fn name(&self) -> &str {
-        "fid-compose containers"
+        "fid-compose project state"
     }
 
     fn watch(&self) -> Watch {
-        Watch::Effects(BTreeSet::from([CONTAINER_CREATED.to_string()]))
+        let kinds = [CONTAINER_CREATED].into_iter().chain(TREE_EVENTS).chain(UNFOLDED_EVENTS);
+        Watch::Effects(kinds.map(str::to_string).collect())
     }
 
     fn stage(&self) -> Result<Box<dyn StagedFold + '_>, BusError> {
         let mut cell = self.0.cell.lock().map_err(|_| poisoned())?;
         cell.pending = cell.pending.checked_add(1).ok_or_else(|| invariant("too many pending commits"))?;
-        let known = Arc::clone(&cell.containers);
-        Ok(Box::new(StagedContainers { state: &self.0, known, added: Vec::new() }))
+        let (containers, tree) = (Arc::clone(&cell.containers), Arc::clone(&cell.tree));
+        Ok(Box::new(StagedState { state: &self.0, containers, tree }))
     }
 }
 
-struct StagedContainers<'a> {
+/// The state after the entries of one commit. It shares what they leave as it is.
+struct StagedState<'a> {
     state: &'a ProjectState,
-    known: Arc<Containers>,
-    added: Vec<(Uuid, (EntityId, String, CValue))>,
+    containers: Arc<Containers>,
+    tree: Arc<TreeState>,
 }
 
-impl StagedFold for StagedContainers<'_> {
-    fn precommit(&mut self, _record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
-        for e in events.iter().filter(|e| e.type_id().as_str() == CONTAINER_CREATED) {
-            let (id, entity) = container_of(e.body())?;
-            if self.known.contains_key(&id) || self.added.iter().any(|(a, _)| *a == id) {
-                return Err(invariant(&format!("container {id} already exists")));
+impl StagedFold for StagedState<'_> {
+    fn precommit(&mut self, record: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
+        // The only state here is that of the working branch: nothing could judge the commit.
+        let branch = &record.header().branch;
+        if *branch != self.state.branch {
+            return Err(invariant(&format!(
+                "the project state of {branch} is not held, only that of {}",
+                self.state.branch
+            )));
+        }
+        let mut tree = Vec::new();
+        for e in events {
+            let kind = e.type_id().as_str();
+            if kind == CONTAINER_CREATED {
+                let (id, entity) = container_of(e.body())?;
+                if Arc::make_mut(&mut self.containers).insert(id, entity).is_some() {
+                    return Err(invariant(&format!("container {id} already exists")));
+                }
+            } else if TREE_EVENTS.contains(&kind) {
+                without_metadata(e)?;
+                tree.push(e.clone());
+            } else if UNFOLDED_EVENTS.contains(&kind) {
+                return Err(unfolded(kind));
             }
-            self.added.push((id, entity));
         }
-        Ok(())
+        if !tree.is_empty() {
+            Arc::make_mut(&mut self.tree).apply_commit(&tree)?;
+        }
+        distinct(&self.containers, &self.tree)
     }
 
-    fn install(mut self: Box<Self>) -> Result<(), BusError> {
+    fn install(self: Box<Self>) -> Result<(), BusError> {
         let mut cell = self.state.cell.lock().map_err(|_| poisoned())?;
-        let mut next = (*cell.containers).clone();
-        for (id, entity) in std::mem::take(&mut self.added) {
-            next.insert(id, entity);
-        }
-        cell.containers = Arc::new(next);
+        cell.containers = Arc::clone(&self.containers);
+        cell.tree = Arc::clone(&self.tree);
         Ok(())
     }
 }
 
-impl Drop for StagedContainers<'_> {
+impl Drop for StagedState<'_> {
     fn drop(&mut self) {
         // Installed or refused, the commit is over. A poisoned lock is left as it is: the
         // count then stays raised and every later call is refused (fail closed).
@@ -838,6 +968,10 @@ fn last_row(store: &Store, branch: Option<&str>) -> Result<Option<(i64, String)>
             }
         })
         .map_err(storage)
+}
+
+fn head_of(store: &Store, branch: &str) -> Result<Digest, BusError> {
+    last_row(store, Some(branch))?.map_or(Ok(GENESIS_PREV), |(_, hash)| entry_hash(&hash))
 }
 
 fn entry_hash(hash: &str) -> Result<Digest, BusError> {

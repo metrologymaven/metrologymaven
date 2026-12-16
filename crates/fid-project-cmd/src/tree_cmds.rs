@@ -134,12 +134,24 @@ impl fmt::Debug for TreeHandler {
 
 impl Handler for TreeHandler {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    /// The event and [`result_of`] it.
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
         let mut source =
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
-        Ok(run_tree(self.op, view, params.value(), self.namespace, &mut *source)?)
+        let events = run_tree(self.op, view, params.value(), self.namespace, &mut *source)?;
+        let result = events.first().map(result_of).transpose()?;
+        Ok((events, result))
     }
 }
 

@@ -85,6 +85,34 @@ fn headless_a_branch_as_typed() {
     assert_eq!(journal_headers(&dir).len(), 2);
 }
 
+/// AUTO.SURF.COMPOSE AC-12 as typed: from a part to the second stage of a run, where each command
+/// is a session of its own and takes the ID that an earlier one printed.
+#[test]
+fn headless_stages_and_groups_as_typed() {
+    let base = temp_dir("cli-stages");
+    new_project(&base);
+    let run = |argv: &[&str]| -> fid_canon::CValue {
+        let script = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        let (exit, envelope) = fid(script, &[argv, &["--project", "root:work/p"]].concat());
+        assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+        envelope.result.unwrap()
+    };
+    let id = |field: &str, argv: &[&str]| text_at(&run(argv), &[field]).unwrap();
+    let part = id("part", &["project", "create-part", "--label", "P"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let of_run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    id("stage", &["project", "add-stage", "--run", &of_run, "--label", "1"]);
+    let second = id("stage", &["project", "add-stage", "--run", &of_run, "--label", "2"]);
+    assert_eq!(id("stage", &["project", "set-active-stage", "--stage", &second]), second);
+    let fid_canon::CValue::Obj(listed) = run(&["project", "list-stages"]) else { panic!() };
+    let fid_canon::CValue::Arr(stages) = &listed["stages"] else { panic!() };
+    assert_eq!((stages.len(), text_at(&stages[1], &["id"])), (2, Some(second)));
+
+    let group = id("group", &["project", "create-group", "--name", "Datums"]);
+    assert_eq!(id("name", &["project", "rename-element", "--id", &group, "--name", "Bezüge"]), "Bezüge");
+}
+
 /// AC-2, AC-3: while another process has the project open for writing, a write is refused with
 /// who that is, and a read goes on.
 #[test]

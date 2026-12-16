@@ -144,14 +144,26 @@ impl fmt::Debug for CreateHandler {
 
 impl Handler for CreateHandler {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    /// The event and [`result_of`]: the new ID, which a caller needs for the next level.
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let by = created_by(ctx.principal()).map_err(|e| HandlerError::Refused(to_bus_error(&e)))?;
+        let refused = |e: ContainerError| HandlerError::Refused(to_bus_error(&e));
+        let by = created_by(ctx.principal()).map_err(refused)?;
         let mut source =
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
-        let event = run_create(self.kind, view, params.value(), &by, self.namespace, &mut *source)?;
-        Ok(vec![event])
+        let made = create(self.kind, &BusView(view), params.value(), &by, self.namespace, &mut *source);
+        let container = made.map_err(refused)?;
+        Ok((vec![created_event(&container)?], Some(result_of(&container))))
     }
 }
 
