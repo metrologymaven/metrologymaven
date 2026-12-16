@@ -78,6 +78,23 @@ On Windows, `ssh-keygen` comes with the optional OpenSSH Client feature; whether
 by default on every supported Windows version is not yet confirmed [unverified]. Windows
 PowerShell 5.1 has no `<` redirection, so the Windows form will differ.
 
+## The evidence of a release (planned)
+
+**Not available yet: no release has an evidence bundle.** A release will come with the folder
+`evidence/<release>/`: the reports of the project's own checks, and `statement.json`, which lists
+each of these files with its size and SHA-256. To check the bundle offline:
+
+1. Check the signature. It comes as a DSSE v1.0 envelope with the type
+   `application/vnd.fid.release-evidence+json`, signed with the release key from
+   [KEYS.md](KEYS.md). Its payload is `statement.json`, byte for byte.
+2. Hash each file in the folder as in [Step 1](#step-1-check-the-file-against-sha256sums) and
+   compare it with the `sha256` of its entry in `statement.json`.
+3. Look at the entries with `"published":false`. Those files are not in the folder, for example
+   because the terms of an outside test do not allow passing them on. Each entry says why, and
+   whether the check passed.
+
+`schemas/qual/evidence-statement-1.schema.json` describes the statement.
+
 ## For maintainers
 
 - `SHA256SUMS` is written by `cargo xtask rel sums` (`ECO.REL.SIGN.SUMS`).

@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metrologymaven.io/schemas/qual/evidence-statement-1.schema.json",
+  "title": "qual-evidence-statement/1",
+  "description": "The release-evidence statement (spec node QUAL.EVID.LAYOUT): evidence/<release>/statement.json, which lists every file of the evidence of a release. The file is RFC 8785 canonical JSON with its members sorted by kind, then path, and those bytes are the payload of the DSSE envelope whose type is x-dsse-payload-type. fid-qual evid::layout is the normative check. It also enforces what JSON Schema cannot: the canonical form and the order, every path only once and in the folder of its own kind, no path that is also a folder of another one, and no hidden characters in a reason.",
+  "x-dsse-payload-type": "application/vnd.fid.release-evidence+json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "release", "channel", "commit", "members"],
+  "properties": {
+    "schema": { "const": "qual-evidence-statement/1" },
+    "release": { "description": "The version, without the v of the tag.", "type": "string" },
+    "channel": { "enum": ["nightly", "beta", "stable", "lts"] },
+    "commit": { "description": "The Git commit.", "type": "string", "pattern": "^[0-9a-f]{40}$", "maxLength": 40 },
+    "members": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/member" } }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "channel": { "enum": ["stable", "lts"] },
+        "release": { "pattern": "^(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}$", "not": { "pattern": "\\s" } }
+      }
+    },
+    {
+      "properties": {
+        "channel": { "const": "beta" },
+        "release": { "pattern": "^(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}-beta\\.[1-9][0-9]{0,8}$", "not": { "pattern": "\\s" } }
+      }
+    },
+    {
+      "properties": {
+        "channel": { "const": "nightly" },
+        "release": { "pattern": "^(0|[1-9][0-9]{0,8})(\\.(0|[1-9][0-9]{0,8})){2}-nightly\\.[1-9][0-9]{3}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])$", "not": { "pattern": "\\s" } }
+      }
+    }
+  ],
+  "$defs": {
+    "member": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "path", "sha256", "size", "published"],
+      "properties": {
+        "kind": {
+          "enum": [
+            "anomalies",
+            "change_impact",
+            "kernel_manifest",
+            "ors_stats",
+            "rdl_release",
+            "replay_corpus",
+            "sbom",
+            "validation_report",
+            "vex",
+            "vuln_gate",
+            "xart_report"
+          ]
+        },
+        "path": {
+          "description": "Relative to the folder of the statement. The first folder is the kind.",
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(anomalies|change_impact|kernel_manifest|ors_stats|rdl_release|replay_corpus|sbom|validation_report|vex|vuln_gate|xart_report)(/[a-z0-9_-]([a-z0-9._-]*[a-z0-9_-])?)+$",
+          "not": {
+            "anyOf": [
+              { "pattern": "\\s" },
+              { "pattern": "/(con|prn|aux|nul|com[0-9]|lpt[0-9])([./]|$)" }
+            ]
+          }
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
+        "size": { "description": "In bytes.", "type": "string", "pattern": "^[1-9][0-9]{0,14}$", "maxLength": 15 },
+        "published": { "description": "Whether the file is in the public bundle.", "type": "boolean" },
+        "pass_status": { "enum": ["pass", "fail"] },
+        "omission_reason": {
+          "description": "Why the file is not published.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^\\S(.*\\S)?$",
+          "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" }
+        }
+      },
+      "if": { "properties": { "published": { "const": false } } },
+      "then": { "required": ["pass_status", "omission_reason"] },
+      "else": { "not": { "required": ["omission_reason"] } }
+    }
+  }
+}

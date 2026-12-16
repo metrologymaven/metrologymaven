@@ -9,6 +9,8 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-qual]
+built_pr: PRNUM
 satisfies: [REQ-QUAL.EVID-001, REQ-QUAL.EVID-005, REQ-QUAL.EVID-006, REQ-QUAL.EVID-008]
 covers: []
 depends_on: []
@@ -18,25 +20,25 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-16
 ---
 
 # QUAL.EVID.LAYOUT: Evidence bundle layout and release-evidence statement
 
 ## Purpose
 
-Defines the public, versioned shape of the per-release evidence bundle: the folder layout, the closed list of member kinds, and the top-level release-evidence statement that lists every member with its SHA-256 and is the payload `ECO.REL.SIGN.CUSTODY` signs as a DSSE envelope after the human release approval. It is a small library plus a JSON Schema, so the assembler, IQ on the customer's machine, the matrix check and third parties all read the same contract.
+Defines the public, versioned shape of the per-release evidence bundle: the folder layout, the closed list of member kinds, and the top-level release-evidence statement that lists every member with its SHA-256 and is the payload `ECO.REL.SIGN.CUSTODY` signs as a DSSE envelope after the human release approval. It is a small library in `fid-qual` plus a JSON Schema, so the assembler, IQ on the customer's machine, the matrix check and third parties all read the same contract.
 
 ## Scope
 
 **In:**
-- Bundle layout `evidence/<release>/` with one folder per member kind and `statement.json` at the root
+- Bundle layout `evidence/<release>/` with one folder per member kind and `statement.json` at the root; a member path is relative to the bundle and starts with the folder of its kind
 - Member kinds (closed): `kernel_manifest`, `validation_report`, `ors_stats`, `replay_corpus`, `xart_report`, `rdl_release`, `sbom`, `vex`, `vuln_gate`, `change_impact`, `anomalies`
 - Statement schema `qual-evidence-statement/1` (JSON Schema 2020-12): release version, channel, commit, members (kind, path, SHA-256, size, `published` flag, `omission_reason`)
 - DSSE payload type `application/vnd.fid.release-evidence+json` (working name until D-002)
 - Rule for restricted members (REQ-QUAL.EVID-008): `published = false`, digest and pass status kept, file not in the public bundle, reason stated
 - Canonical serialisation (RFC 8785), members sorted by kind then path
-- An offline verification guide section pointing to `ECO.REL.SIGN.GUIDE` steps
+- A section in `VERIFY.md` (`ECO.REL.SIGN.GUIDE`) on checking the evidence offline
 
 **Out** (and which node owns it instead):
 - Collecting members and the completeness gate (owned by `QUAL.EVID.ASSEMBLE`)
@@ -60,13 +62,15 @@ Defines the public, versioned shape of the per-release evidence bundle: the fold
 
 ## Design
 
-- **Registry command(s):** none; library `qual::evid::layout` (R1, pure) and `schemas/qual-evidence-statement-1.json`.
+- **Registry command(s):** none; library `fid_qual::evid::layout` (R1, pure) and `schemas/qual/evidence-statement-1.schema.json`.
 - **Data structures:** `Statement { schema, release, channel, commit, members: Vec<Member> }`; `Member { kind: MemberKind, path: BundlePath, sha256, size, published, pass_status: Option<Pass|Fail>, omission_reason: Option<String> }`.
-- **Algorithm:** validate, sort, canonicalise.
-- **Errors:** `EVID-SCHEMA`, `EVID-KIND`, `EVID-DUP(path)`, `EVID-PATH(path)`, `EVID-RESTRICTED(path)`.
+- **Forms:** `release` is the version without `v` and fits its channel (`1.4.0`, `1.4.0-beta.2`, `1.4.0-nightly.20261216`); `commit` has 40 hexadecimal digits; `sha256` has 64 without a prefix, as in `SHA256SUMS`; `size` is a decimal text, as in `sums-statement.json`, and not 0.
+- **Paths:** lowercase letters, digits, `.`, `_` and `-`, at most 200 bytes; no name begins or ends with a dot or is a device name of Windows; no path is also a folder of another one. So a path names the same file on every system.
+- **Algorithm:** validate, sort, canonicalise. The reader refuses all bytes but the canonical ones: one statement, one form, one digest.
+- **Errors:** `EVID-SCHEMA`, `EVID-KIND(kind)`, `EVID-DUP(path)`, `EVID-PATH(path)`, `EVID-RESTRICTED(path)`.
 - **Determinism:** D0.
 - **Performance budget:** trivial.
-- **Crate:** `fid-xtask` (module `qual::evid::layout`), plus the schema file.
+- **Crate:** `fid-qual` (module `evid::layout`), plus the schema file. The installed program reads the statement too (`QUAL.IQOQ.IQ`), and no shipped crate may depend on the tool crate `fid-xtask`, which uses this one.
 
 ## Test fixtures
 
@@ -74,11 +78,15 @@ Defines the public, versioned shape of the per-release evidence bundle: the fold
 
 ## Build prompt
 
-> In `fid-xtask`, add module `qual::evid::layout` and `schemas/qual-evidence-statement-1.json` (JSON Schema 2020-12). Types: Statement {schema "qual-evidence-statement/1", release, channel, commit, members}; Member {kind (closed: kernel_manifest, validation_report, ors_stats, replay_corpus, xart_report, rdl_release, sbom, vex, vuln_gate, change_impact, anomalies), path (relative, no `..`, inside the bundle), sha256, size, published, pass_status, omission_reason}. Restricted members (published false) need omission_reason and pass_status. Serialise as RFC 8785 canonical JSON, members sorted by kind then path. Document DSSE payload type `application/vnd.fid.release-evidence+json`; add a golden envelope signed with the DSSE Ed25519 test key and a test that verifies it offline. No panics, deny unwrap/expect. Tests: AC-1..AC-4 of spec node QUAL.EVID.LAYOUT.
+> In `fid-qual`, add module `evid::layout` and `schemas/qual/evidence-statement-1.schema.json` (JSON Schema 2020-12). Types: Statement {schema "qual-evidence-statement/1", release, channel, commit, members}; Member {kind (closed: kernel_manifest, validation_report, ors_stats, replay_corpus, xart_report, rdl_release, sbom, vex, vuln_gate, change_impact, anomalies), path (relative, no `..`, inside the bundle), sha256, size, published, pass_status, omission_reason}. Restricted members (published false) need omission_reason and pass_status. Serialise as RFC 8785 canonical JSON, members sorted by kind then path. Document DSSE payload type `application/vnd.fid.release-evidence+json`; add a golden envelope signed with the DSSE Ed25519 test key and a test that verifies it offline. No panics, deny unwrap/expect. Tests: AC-1..AC-4 of spec node QUAL.EVID.LAYOUT.
 
 ## Open questions
 
 - Build provenance (SLSA) and the MCP tool-definition manifest digest are candidate member kinds once `ECO.REL.REPRO` is specified; adding a kind is a minor schema version.
+- A member that is not published keeps a path, although the bundle has no such file. The path names what was checked.
+- The library does not ask for a member of every kind (`QUAL.EVID.ASSEMBLE` does), and a `fail` status is no error in it.
+- `VERIFY.md` can only describe the check of the signature: no release is signed, and no key is published yet.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page and the crate named on `QUAL.EVID.ASSEMBLE` and `QUAL.VAP.SUPQ` were changed in the PR with the code.
 
 ## Children
 

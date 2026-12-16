@@ -2374,6 +2374,7 @@ dependencies = [
  "fid-canon",
  "fid-journal",
  "fid-registry",
+ "fid-sign-core",
  "fid-surface",
  "fid-types",
  "fid-uuid",
@@ -6780,8 +6781,6 @@ checksum = "5e6ad25900d524eaabdbbb96d20b4311e1e7ae1699af4fb28c17ae66c80d798a"
 [[package]]
 name = "windows-link"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
 name = "windows-numerics"
