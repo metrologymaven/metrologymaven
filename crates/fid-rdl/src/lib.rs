@@ -9,6 +9,8 @@
 //!   (REQ-003, -004).
 //! - [`command`]: `rdl.list_dataset@1` and `rdl.show_dataset@1` (R0, D0), with one handler
 //!   behind the CLI and MCP forms, an Activity Log record per call and exact replay (REQ-006).
+//! - [`release`]: frozen releases, their digest and the check of their files
+//!   (`UNC.RDL.FREEZE.SET`).
 //!
 //! Nothing here panics; every input is bounded and every refusal is a typed [`RdlError`]
 //! whose text never holds record content.
@@ -17,6 +19,7 @@ pub mod command;
 mod error;
 pub mod ext;
 pub mod record;
+pub mod release;
 pub mod tracim;
 pub mod view;
 
@@ -30,5 +33,9 @@ pub use record::{
     aim_ok, is_control_or_format, licence_ok, licence_redistributable, parse_id, BlobRef, CrossCheck, CrossOutcome,
     GeneratorRecord, HexF64, Kind, Provenance, RdlDataset, RefOutput, Reference, Tier, Unit, Visibility, FORMAT_CHARS,
     MAX_DEPTH, MAX_RECORD_BYTES, REDISTRIBUTABLE, SCHEMA,
+};
+pub use release::{
+    check_input, input_path, parse_selection, record_path, release_name_ok, RdlRelease, ReleaseError,
+    MAX_RELEASE_BYTES, MAX_SELECTION_BYTES, MAX_SELECTION_LINES, RELEASE_FILE, RELEASE_SCHEMA,
 };
 pub use view::{public_view, view_form, ViewForm};

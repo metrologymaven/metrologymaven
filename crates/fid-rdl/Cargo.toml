@@ -1,6 +1,6 @@
 [package]
 name = "fid-rdl"
-description = "Metrology Maven Reference Data Library record format: rdl-dataset/v1, digest, public view and the rdl.list_dataset / rdl.show_dataset read commands (spec node UNC.RDL.FORMAT)"
+description = "Metrology Maven Reference Data Library record format: rdl-dataset/v1, digest, public view and the rdl.list_dataset / rdl.show_dataset read commands (spec node UNC.RDL.FORMAT); frozen releases and their digest (UNC.RDL.FREEZE.SET)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
