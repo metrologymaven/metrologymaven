@@ -52,6 +52,7 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 - **REQ-KRN.CONS.ELEM.PRIM-005** When a command is committed, the system shall journal one `construct.build_<primitive>@1` event with algorithm ID, input element IDs, parameter digest and output digest.
 - **REQ-KRN.CONS.ELEM.PRIM-006** If a call names a radius, a coordinate or a threshold that its variant does not read, then the command shall refuse the call and name it.
 - **REQ-KRN.CONS.ELEM.PRIM-007** If two lines do not meet, then the refusal shall name the distance at which they pass each other.
+- **REQ-KRN.CONS.ELEM.PRIM-008** If a stored value does not have the algorithm, the number of inputs, the thresholds and the lengths of one variant of its command, then the project shall be refused.
 
 ## Acceptance criteria
 
@@ -68,6 +69,7 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 - **Registry command(s):** `construct.build_point@1`, `construct.build_line@1`, `construct.build_plane@1`, `construct.build_circle@1`, `construct.build_sphere@1`; W2 (dry-run R1). Params: `variant`, ordered input element handles, numeric parameters with quantity kind and unit (radius, distance), thresholds. Result: `FittedFeature` of the primitive.
 - **Thresholds of a call that names none.** 0.1 mm for a distance that decides a direction (two points, or a point beside the line or plane through the others): 1 um of noise then turns the result by about 0.01 rad. The 1e-9 m of the other construction commands would let noise alone decide. For `two_lines` the distance is the largest one at which two lines may pass each other, 1e-9 m, and 1e-3 rad is the largest angle that counts as parallel. A threshold that a variant does not read is refused in a call and null in the value.
 - **The commands** follow `KRN.CONS.OPS.CMD`: one table `BUILDS` with kinds, named lengths and thresholds for each variant, from which the checks, the schemas and the texts come. The inputs are features with a current value in the active stage. A circle in the place of a point is refused with the way to make a point of it: which point is meant is for the caller to say.
+- **The check on opening** goes by the row of the variant. The feature is not computed again, because the values of the inputs are not at hand there; a value that was forged together with its digests takes a signature or a replay to find.
 - **Algorithm:** closed forms; circle through three points by the perpendicular-bisector solve with `fid_num::la` (3 x 3), sphere through four points by a 3 x 3 linear solve; collinearity and coplanarity measured as distances relative to the input span.
 - **Errors:** `InputCount`, `WrongInputKind`, `IllConditioned`, `Num`.
 - **Determinism:** D0.
