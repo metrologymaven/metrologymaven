@@ -1166,7 +1166,9 @@ fn solve_fast_lm(
     let mut lambda: Option<f64> = None;
     let mut pending: Option<StopReason> = None;
     let mut last_accepted = false;
-    // Set when the cost has stopped to change: from then on the first rejected step ends the solve.
+    // Set when the cost has stopped to change: from then on the first rejected step ends the solve. It
+    // is set only once, and the solve needs that to end: a rejected step counts as no iteration, so
+    // `max_iter` would not stop a solve that tried the same undamped step again and again.
     let mut settling = false;
 
     loop {

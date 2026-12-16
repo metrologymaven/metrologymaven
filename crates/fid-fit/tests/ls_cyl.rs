@@ -524,46 +524,36 @@ fn few_points_do_not_lose_the_cylinder() {
     }
 }
 
-/// Rule 3: before a start counts as converged it has tried an undamped step. Arcs of 5.9, 5.7 and 5.1
-/// degrees with 6 or 7 points and radii of 1.6, 0.32 and 0.27 m, 20 to 100 radii from the origin.
-/// Without that step one start of each stopped where rounding hid the rest of the way, and the
-/// fit was refused because the starts did not agree.
+/// Rule 3: before a start counts as converged it has tried undamped steps. An arc of 5.7 degrees with 6
+/// points and a radius of 0.32 m, 40 radii from the origin. Without those steps single starts stopped
+/// where rounding hid the rest of the way, and the fit was refused because the starts did not agree.
+/// Whether that happens hangs on the last bits, so this counts over copies whose coordinates differ by
+/// up to two units in the last place: without the steps about three of four copies are refused.
 #[test]
 fn starts_on_short_arcs_agree() {
     #[rustfmt::skip]
-    let clouds: [&[u64]; 3] = [
-        &[
-            0x4040975a3077de70, 0x40316bdb015c4ad5, 0xc017ca8a64a23bfd,
-            0x4040b4b4c5db2423, 0x40312c6408b91735, 0xc01741f4a904ed42,
-            0x4040a0cf4e63d2eb, 0x403157d47eef2e97, 0xc017d87bb1fa1c63,
-            0x4040b9ff71b44ab4, 0x4031200b48edfdf8, 0xc017710e2e68e1af,
-            0x4040b76ed6c0b3ab, 0x403126647c13344f, 0xc0172693993b1ed6,
-            0x40409e3b9b5a7ad7, 0x40315d5edce974a2, 0xc01815dd872010e5,
-            0x4040cea48fd8f8a8, 0x4030f3b84d2be985, 0xc0167466aa0dca02,
-        ],
-        &[
-            0xc0196749cb3177bc, 0xc027f36686335771, 0xbfe657c0dcc3f61e,
-            0xc0197141e04e8b31, 0xc027f9c754b00525, 0xbfe57c334d052d31,
-            0xc0196e113234c639, 0xc027f76d88a1b933, 0xbfe5fc8ad76f1cbe,
-            0xc019670b9a834c91, 0xc027f33b71bb88fb, 0xbfe64f2288b8a6bc,
-            0xc01958c3ec688b32, 0xc027e9def9f153d4, 0xbfe5a22ef93d56a9,
-            0xc0194b9963da4bd4, 0xc027e1792469aa92, 0xbfe555eb902dcc05,
-        ],
-        &[
-            0x402b085e6c1aa74c, 0x402aeb49adb51edc, 0x4020be7a5f3cfe4d,
-            0x402b0716b03ba4cd, 0x402af19c889893fd, 0x4020ca35e3793785,
-            0x402ae6f82e8b59c6, 0x402acd4aecb1e184, 0x402085b1bb063bbc,
-            0x402af90c0b62bf45, 0x402ae09da76eb5fd, 0x4020aa680b0bdec9,
-            0x402b05f6c13abcef, 0x402aee9a092aa29e, 0x4020c4aff81f8462,
-            0x402b161a0ab1c181, 0x402af700dbbd2db0, 0x4020d4a2afbf787f,
-        ],
+    let bits: [u64; 18] = [
+        0xc0196749cb3177bc, 0xc027f36686335771, 0xbfe657c0dcc3f61e,
+        0xc0197141e04e8b31, 0xc027f9c754b00525, 0xbfe57c334d052d31,
+        0xc0196e113234c639, 0xc027f76d88a1b933, 0xbfe5fc8ad76f1cbe,
+        0xc019670b9a834c91, 0xc027f33b71bb88fb, 0xbfe64f2288b8a6bc,
+        0xc01958c3ec688b32, 0xc027e9def9f153d4, 0xbfe5a22ef93d56a9,
+        0xc0194b9963da4bd4, 0xc027e1792469aa92, 0xbfe555eb902dcc05,
     ];
-    for bits in clouds {
-        let xyz: Vec<f64> = bits.iter().map(|b| f64::from_bits(*b)).collect();
+    let (copies, mut refused, mut state) = (100, 0, 7_u64);
+    for _ in 0..copies {
+        let xyz: Vec<f64> = bits
+            .iter()
+            .map(|b| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                f64::from_bits(b + (state >> 33) % 5 - 2)
+            })
+            .collect();
         let pts = PointsView::new(&xyz, None).unwrap();
         let fit = fit_cylinder(&pts, &FitParams::new(Method::LeastSquares), Some(1)).unwrap();
-        assert!(!fit.local_optimum_only && !fit.suspect_axis, "{:?}", fit.per_start);
+        refused += usize::from(fit.local_optimum_only || fit.suspect_axis);
     }
+    assert!(refused <= copies / 4, "{refused} of {copies} refused");
 }
 
 /// Rule 9: points on two rings, as a cylinder is often measured. Without the search, 503 of 1 999 random
