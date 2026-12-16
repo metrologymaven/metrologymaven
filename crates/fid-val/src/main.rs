@@ -23,7 +23,9 @@ report   runs the cases and writes the report of a kernel release, its page and 
          the spec cards below --out. With --check it writes nothing and exits with 1 if the files
          there differ. Cases that fail are in the report and do not change the exit code.
          --artifact-file is the kernel artifact whose digest the report names. It has to be the
-         program or one of its arguments.
+         program or one of its arguments. That the program uses it is not checked, and neither is
+         --kernel-semver: the report says what you say here.
+         --artifact has to be the path of a file. It is not looked up on PATH.
          Deviations are withheld, except of the sets named with --publish.";
 
 /// Options that take a value, and whether they may be given more than once.
@@ -68,6 +70,10 @@ impl Options {
             let value = match rest.as_slice().first() {
                 _ if flag == "--check" => String::new(),
                 None => return Err(Failure::Usage(format!("missing value for {flag}"))),
+                // An option without its value would swallow the next one.
+                Some(v) if v.starts_with("--") && flag != "--arg" => {
+                    return Err(Failure::Usage(format!("missing value for {flag} before {v}")));
+                }
                 Some(v) => {
                     rest.next();
                     v.clone()
@@ -92,16 +98,13 @@ impl Options {
     }
 }
 
-fn harness(opts: &Options) -> Result<(RunResults, CriteriaSet), Failure> {
+fn harness(opts: &Options, program: String) -> Result<(RunResults, CriteriaSet), Failure> {
     let timeout = match opts.all("--timeout-ms").first() {
         None => 30_000,
         Some(v) => v.parse().map_err(|_| Failure::Usage(format!("invalid --timeout-ms: {v}")))?,
     };
-    let mut runner = CommandArtifactRunner {
-        program: opts.one("--artifact")?.to_string(),
-        args: opts.all("--arg").to_vec(),
-        timeout: Duration::from_millis(timeout),
-    };
+    let mut runner =
+        CommandArtifactRunner { program, args: opts.all("--arg").to_vec(), timeout: Duration::from_millis(timeout) };
     let (release, mappings) = (opts.one("--release")?, opts.one("--mappings")?);
     let criteria = Path::new(opts.one("--criteria")?);
     let release = load_release(Path::new(release))?;
@@ -111,7 +114,7 @@ fn harness(opts: &Options) -> Result<(RunResults, CriteriaSet), Failure> {
 }
 
 fn run(opts: &Options) -> Result<ExitCode, Failure> {
-    let (results, _) = harness(opts)?;
+    let (results, _) = harness(opts, opts.one("--artifact")?.to_string())?;
     let bytes = results.to_canonical_json()?;
     let written = match opts.all("--out").first() {
         Some(out) => std::fs::write(out, &bytes).map_err(|e| format!("cannot write {out}: {e}")),
@@ -130,9 +133,21 @@ fn set_version(s: &String) -> Result<SetVersion, Failure> {
     }
 }
 
+/// The program of a report by its full path, so that what starts is the file whose digest can be
+/// taken: a bare name would be looked up on PATH, and Windows also tries a name with `.exe` added.
+fn program_file(given: &str) -> Result<String, Failure> {
+    let full = std::fs::canonicalize(given).ok().filter(|p| p.is_file());
+    let full = full.and_then(|p| p.to_str().map(str::to_string));
+    match full {
+        Some(p) if p.to_ascii_lowercase().ends_with(std::env::consts::EXE_SUFFIX) => Ok(p),
+        _ => Err(Failure::Usage(format!("--artifact {given:?} is not the path of a program file"))),
+    }
+}
+
 fn report(opts: &Options) -> Result<ExitCode, Failure> {
-    let file = opts.one("--artifact-file")?;
-    if opts.one("--artifact")? != file && !opts.all("--arg").iter().any(|a| a == file) {
+    let (file, given) = (opts.one("--artifact-file")?, opts.one("--artifact")?);
+    let program = program_file(given)?;
+    if given != file && !opts.all("--arg").iter().any(|a| a == file) {
         return Err(Failure::Usage("--artifact-file is neither the program nor one of its arguments".into()));
     }
     let (out, kernel_semver) = (Path::new(opts.one("--out")?), opts.one("--kernel-semver")?);
@@ -142,7 +157,7 @@ fn report(opts: &Options) -> Result<ExitCode, Failure> {
     let cards = rpt::load_cards(&dirs)?;
 
     let artifact_sha256 = rpt::file_digest(Path::new(file))?;
-    let (results, criteria) = harness(opts)?;
+    let (results, criteria) = harness(opts, program)?;
     if rpt::file_digest(Path::new(file))? != artifact_sha256 {
         return Err(ValError::ReportInvalid(format!("{file} changed during the run")).into());
     }

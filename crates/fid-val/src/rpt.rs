@@ -56,6 +56,30 @@ pub struct CriteriaVersion {
     pub digest: Digest,
 }
 
+/// What the counts of a row or of an algorithm come to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Status {
+    /// Every case passed.
+    Passed,
+    /// A case failed, or the kernel refused one.
+    Failed,
+    /// No mapping gives the cases to an algorithm.
+    NotRun,
+    /// The algorithm has a spec card and no case.
+    NoReferenceCases,
+}
+
+impl Status {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Status::Passed => "passed",
+            Status::Failed => "failed",
+            Status::NotRun => "not_run",
+            Status::NoReferenceCases => "no_reference_cases",
+        }
+    }
+}
+
 /// The cases of one set and primitive.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetRow {
@@ -70,11 +94,29 @@ pub struct SetRow {
     pub worst_deviation: Option<BTreeMap<String, f64>>,
 }
 
+impl SetRow {
+    /// For the row of an algorithm. There a case that was not run is one that the kernel refused.
+    pub fn status(&self) -> Status {
+        if self.failed == 0 && self.not_run == 0 {
+            Status::Passed
+        } else {
+            Status::Failed
+        }
+    }
+}
+
 /// The rows of one algorithm; none when no case was mapped to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlgorithmRows {
     pub id: String,
     pub per_set: Vec<SetRow>,
+}
+
+impl AlgorithmRows {
+    /// Passed only if every row is.
+    pub fn status(&self) -> Status {
+        self.per_set.iter().map(SetRow::status).max().unwrap_or(Status::NoReferenceCases)
+    }
 }
 
 /// The report of one kernel release.
@@ -105,6 +147,14 @@ fn name(what: &str, s: &str) -> Result<String, ValError> {
         ));
     }
     Ok(s.to_string())
+}
+
+/// The name or version of a set. An `@` is refused, so that `<set>@<version>` is clear.
+fn set_name(what: &str, s: &str) -> Result<String, ValError> {
+    if s.contains('@') {
+        return invalid(format!("{what} {s:?} has an @"));
+    }
+    name(what, s)
 }
 
 fn semver(s: &str) -> Result<String, ValError> {
@@ -167,7 +217,7 @@ impl SetRow {
         Ok(())
     }
 
-    fn to_value(&self) -> CValue {
+    fn to_value(&self, status: Status) -> CValue {
         let reasons = self.not_run_reasons.iter().map(|(k, n)| (k.clone(), CValue::U64(*n))).collect();
         object([
             ("failed", CValue::U64(self.failed)),
@@ -176,6 +226,7 @@ impl SetRow {
             ("passed", CValue::U64(self.passed)),
             ("primitive", text(&self.primitive)),
             ("set", text(&self.set)),
+            ("status", text(status.as_str())),
             ("version", text(&self.version)),
             ("worst_deviation", self.worst_deviation.as_ref().map_or(CValue::Null, numbers)),
         ])
@@ -202,7 +253,7 @@ impl ValidationReport {
                     .get_mut(&case.algorithm)
                     .ok_or_else(|| ValError::CardMissing { algorithm: case.algorithm.clone() })?
             };
-            let set = (name("set", &case.set)?, name("set version", &case.set_version)?);
+            let set = (set_name("set", &case.set)?, set_name("set version", &case.set_version)?);
             let primitive = name("primitive", &case.primitive)?;
             let key = (set.0.clone(), set.1.clone(), primitive.clone());
             let row = rows.entry(key).or_insert_with(|| SetRow {
@@ -245,12 +296,14 @@ impl ValidationReport {
 
     /// Canonical RFC 8785 JSON of the report.
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, ValError> {
-        let rows = |of: &[SetRow]| CValue::Arr(of.iter().map(SetRow::to_value).collect());
         let criteria = self.criteria_versions.iter().map(|c| {
             object([("digest", text(c.digest.as_str())), ("set", text(&c.set)), ("version", text(&c.version))])
         });
-        let algorithms =
-            self.per_algorithm.iter().map(|a| object([("id", text(&a.id)), ("per_set", rows(&a.per_set))]));
+        let algorithms = self.per_algorithm.iter().map(|a| {
+            let rows = a.per_set.iter().map(|r| r.to_value(r.status())).collect();
+            object([("id", text(&a.id)), ("per_set", CValue::Arr(rows)), ("status", text(a.status().as_str()))])
+        });
+        let unmapped = self.unmapped.iter().map(|r| r.to_value(Status::NotRun)).collect();
         canonical(&object([
             ("artifact_sha256", text(self.artifact_sha256.as_str())),
             ("criteria_versions", CValue::Arr(criteria.collect())),
@@ -260,7 +313,7 @@ impl ValidationReport {
             ("rdl_release", text(&self.rdl_release)),
             ("rdl_suite_digest", text(self.rdl_suite_digest.as_str())),
             ("schema", text(REPORT_SCHEMA)),
-            ("unmapped", rows(&self.unmapped)),
+            ("unmapped", CValue::Arr(unmapped)),
         ]))
     }
 
@@ -284,26 +337,48 @@ impl ValidationReport {
 
     /// The evidence entries of one spec card (REQ-003). All names are plain, see [`name`].
     fn evidence(&self, a: &AlgorithmRows, digest: &Digest) -> Result<String, ValError> {
-        let status = if a.per_set.is_empty() {
-            "no_reference_cases"
-        } else if a.per_set.iter().all(|r| r.passed + r.failed == 0) {
-            "not_run"
-        } else {
-            "evidence"
-        };
         let mut out = format!(
-            "# {HEAD}\nalgorithm = \"{}\"\nrelease = \"{}\"\nreport_digest = \"{digest}\"\nstatus = \"{status}\"\n",
-            a.id, self.kernel_semver
+            "# {HEAD}\nalgorithm = \"{}\"\nrelease = \"{}\"\nreport_digest = \"{digest}\"\nstatus = \"{}\"\n",
+            a.id,
+            self.kernel_semver,
+            a.status().as_str()
         );
         for r in &a.per_set {
             write!(
                 out,
-                "\n[[evidence]]\nset = \"{}\"\nversion = \"{}\"\nprimitive = \"{}\"\npassed = {}\nfailed = {}\nnot_run = {}\n",
-                r.set, r.version, r.primitive, r.passed, r.failed, r.not_run
+                "\n[[evidence]]\nset = \"{}\"\nversion = \"{}\"\nprimitive = \"{}\"\nstatus = \"{}\"\npassed = {}\nfailed = {}\nnot_run = {}\n",
+                r.set,
+                r.version,
+                r.primitive,
+                r.status().as_str(),
+                r.passed,
+                r.failed,
+                r.not_run
             )
             .map_err(|_| ValError::Internal("evidence"))?;
         }
         Ok(out)
+    }
+
+    /// How many cases, and how many algorithms, came to what.
+    fn totals(&self) -> [String; 2] {
+        let rows = || self.per_algorithm.iter().flat_map(|a| &a.per_set).chain(&self.unmapped);
+        let sum = |of: fn(&SetRow) -> u64| rows().map(of).sum::<u64>();
+        let with = |s: Status| self.per_algorithm.iter().filter(|a| a.status() == s).count();
+        [
+            format!(
+                "- Cases: {} passed, {} failed, {} not run",
+                sum(|r| r.passed),
+                sum(|r| r.failed),
+                sum(|r| r.not_run)
+            ),
+            format!(
+                "- Algorithms: {} passed, {} failed, {} without reference cases",
+                with(Status::Passed),
+                with(Status::Failed),
+                with(Status::NoReferenceCases)
+            ),
+        ]
     }
 
     /// The page for people, without a time stamp.
@@ -314,29 +389,40 @@ impl ValidationReport {
             HEAD.to_string(),
             String::new(),
             format!("- Reference data: `{}`, `{}`", self.rdl_release, self.rdl_suite_digest),
-            format!("- Kernel artifact: `{}`", self.artifact_sha256),
+            format!("- Kernel artifact: `{}`, the file that the command of this run named", self.artifact_sha256),
             format!("- Mapping of cases to algorithms: `{}`", self.mapping_version),
             format!("- This report as JSON: `{REPORT_FILE}`, `{digest}`"),
             String::new(),
             "## Results".to_string(),
             String::new(),
-            "Deviations are in metres and radians, rounded to three digits; the JSON has the exact values. \
-             \"Withheld\" means that the terms of the reference set do not allow them here, or are not known."
-                .to_string(),
-            String::new(),
-            "| Algorithm | Set | Version | Shape | Passed | Failed | Not run | Worst deviation |".to_string(),
-            "|---|---|---|---|---|---|---|---|".to_string(),
         ];
+        lines.extend(self.totals());
+        lines.extend(
+            [
+                "",
+                "An algorithm has passed only if every one of its cases has. A case that the kernel refused \
+                 counts as not run, and its algorithm as failed.",
+                "",
+                "Lengths are in metres and angles in radians, rounded to three digits; the JSON has the exact \
+                 values. A case fails if its deviation and the uncertainty of the reference value are together \
+                 above the limit, so a failed case can show a deviation below it. \"Withheld\" means that the \
+                 terms of the reference set do not allow deviations here, or are not known.",
+                "",
+                "| Algorithm | Set | Version | Shape | Result | Passed | Failed | Not run | Worst deviation |",
+                "|---|---|---|---|---|---|---|---|---|",
+            ]
+            .map(String::from),
+        );
         for a in &self.per_algorithm {
             if a.per_set.is_empty() {
-                lines.push(format!("| {} | no reference cases | | | | | | |", a.id));
+                lines.push(format!("| {} | | | | no reference cases | | | | |", a.id));
             }
             for r in &a.per_set {
                 let worst = match &r.worst_deviation {
                     None => "withheld".to_string(),
                     Some(w) => w.iter().map(|(k, x)| format!("{k} {x:.2e}")).collect::<Vec<_>>().join(", "),
                 };
-                let counts = format!("{} | {} | {}", r.passed, r.failed, r.not_run);
+                let counts = format!("{} | {} | {} | {}", r.status().as_str(), r.passed, r.failed, r.not_run);
                 lines.push(format!("| {} | {} | {counts} | {worst} |", a.id, r.page_cells()));
             }
         }
@@ -369,21 +455,29 @@ fn io(path: &Path, e: &std::io::Error) -> ValError {
     ValError::Io(format!("{}: {e}", path.display()))
 }
 
-/// The files with the ending `.toml` in `dir`, sorted. A folder that is not there has none.
-fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, ValError> {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
+/// What is in `dir`, sorted. A folder that is not there has nothing.
+fn entries(dir: &Path) -> Result<Vec<PathBuf>, ValError> {
+    let found = match fs::read_dir(dir) {
+        Ok(found) => found,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(io(dir, &e)),
     };
     let mut out = Vec::new();
-    for entry in entries {
-        let path = entry.map_err(|e| io(dir, &e))?.path();
-        if path.extension().is_some_and(|x| x == "toml") {
+    for entry in found {
+        out.push(entry.map_err(|e| io(dir, &e))?.path());
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The files with the ending `.toml` in `dir`, sorted.
+fn toml_files(dir: &Path) -> Result<Vec<PathBuf>, ValError> {
+    let mut out = Vec::new();
+    for path in entries(dir)? {
+        if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("toml")) {
             out.push(path);
         }
     }
-    out.sort();
     Ok(out)
 }
 
@@ -421,28 +515,70 @@ pub fn file_digest(path: &Path) -> Result<Digest, ValError> {
     }
 }
 
-/// Evidence files in `dir` that `outputs` does not have, such as the one of a removed card.
+/// What looks like a part of a release in `dir` and is not in `outputs`, such as the evidence of a
+/// removed card: everything in [`EVIDENCE_DIR`], and names like those of the report and the page.
 fn left_over(dir: &Path, outputs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, ValError> {
-    let files = toml_files(&dir.join(EVIDENCE_DIR))?;
-    let names = files.iter().filter_map(|p| p.file_name()).map(|n| format!("{EVIDENCE_DIR}/{}", n.to_string_lossy()));
-    Ok(names.filter(|n| !outputs.contains_key(n)).collect())
+    let names = |folder: &Path| -> Result<Vec<String>, ValError> {
+        let found = entries(folder)?;
+        Ok(found.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect())
+    };
+    let mut out = names(dir)?;
+    out.retain(|n| n.to_ascii_lowercase().starts_with("validation-report"));
+    out.extend(names(&dir.join(EVIDENCE_DIR))?.iter().map(|n| format!("{EVIDENCE_DIR}/{n}")));
+    out.retain(|n| !outputs.contains_key(n));
+    Ok(out)
 }
 
-/// Writes the files of a release. Evidence that no card asks for any more is refused and not
-/// deleted.
+/// Where the files of a release go. A link, or a folder in the place of a file, is refused.
+fn targets(dir: &Path, outputs: &BTreeMap<String, Vec<u8>>) -> Result<Vec<PathBuf>, ValError> {
+    let mut out = Vec::with_capacity(outputs.len());
+    for rel in outputs.keys() {
+        let path = dir.join(rel);
+        for (above, part) in path.ancestors().take_while(|p| *p != dir).enumerate() {
+            match fs::symlink_metadata(part) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                // What is below a file.
+                Err(e) if e.kind() == ErrorKind::NotADirectory => {}
+                Err(e) => return Err(io(part, &e)),
+                Ok(m) if (above == 0 && m.is_file()) || (above > 0 && m.is_dir()) => {}
+                Ok(_) => return invalid(format!("{} is in the way", part.display())),
+            }
+        }
+        out.push(path);
+    }
+    Ok(out)
+}
+
+/// Writes the files of a release. What is left over there is refused and not deleted. Every file is
+/// first written beside its place, with `.new` at the end, so that a full disk leaves the old
+/// release as it was.
 pub fn write_outputs(dir: &Path, outputs: &BTreeMap<String, Vec<u8>>) -> Result<(), ValError> {
     let old = left_over(dir, outputs)?;
     if !old.is_empty() {
-        return invalid(format!("no spec card for {}; delete what is out of date", old.join(", ")));
+        return invalid(format!("not a part of this release: {}; delete what is out of date", old.join(", ")));
     }
-    for (rel, bytes) in outputs {
-        let path = dir.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
+    let targets = targets(dir, outputs)?;
+    let fresh = |path: &Path| {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(".new");
+        PathBuf::from(name)
+    };
+    let write = || -> Result<(), ValError> {
+        for (path, bytes) in targets.iter().zip(outputs.values()) {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| io(parent, &e))?;
+            }
+            fs::write(fresh(path), bytes).map_err(|e| io(path, &e))?;
         }
-        fs::write(&path, bytes).map_err(|e| io(&path, &e))?;
+        targets.iter().try_for_each(|path| fs::rename(fresh(path), path).map_err(|e| io(path, &e)))
+    };
+    let done = write();
+    if done.is_err() {
+        for path in &targets {
+            let _ = fs::remove_file(fresh(path));
+        }
     }
-    Ok(())
+    done
 }
 
 /// Compares the committed files of a release with `outputs` (REQ-002). Names every file that

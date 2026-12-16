@@ -34,7 +34,7 @@ def f64_hex(x: float) -> str:
 
 
 def unit(v: tuple[float, float, float]) -> list[float]:
-    n = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+    n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
     return [v[0] / n, v[1] / n, v[2] / n]
 
 
@@ -74,12 +74,14 @@ def plane_points(origin: list[float], normal: list[float], scale: float) -> list
     return pts
 
 
-def circle_points(centre: list[float], normal: list[float], radius: float, count: int = 12) -> list[list[str]]:
+def circle_points(centre: list[float], normal: list[float], radius: float) -> list[list[str]]:
+    """Twelve points, 30 degrees apart. No cos or sin: their last bits differ between systems."""
     u, v = basis_from_normal(normal)
+    half_root_3 = math.sqrt(3.0) / 2.0
+    cosines = [1.0, half_root_3, 0.5, 0.0, -0.5, -half_root_3, -1.0, -half_root_3, -0.5, 0.0, 0.5, half_root_3]
     pts = []
-    for k in range(count):
-        ang = 2.0 * math.pi * k / count
-        ca, sa = math.cos(ang), math.sin(ang)
+    for k in range(12):
+        ca, sa = cosines[k], cosines[(k - 3) % 12]
         p = [centre[i] + radius * (ca * u[i] + sa * v[i]) for i in range(3)]
         pts.append([f64_hex(c) for c in p])
     return pts
@@ -265,6 +267,10 @@ def make_card(shape: str, title: str) -> bytes:
     ).encode("utf-8")
 
 
+def status(row: dict) -> str:
+    return "failed" if row["failed"] or row["not_run"] else "passed"
+
+
 def make_report(results: dict, publish: bool) -> dict[str, bytes]:
     algorithms: dict[str, dict] = {f"toy.{shape}.ls@1.0.0": {} for shape, _ in CARDS}
     for case in results["cases"]:
@@ -274,6 +280,13 @@ def make_report(results: dict, publish: bool) -> dict[str, bytes]:
         row[case["outcome"]] += 1
         for param, bits in case["deviations"].items():
             row["worst"][param] = max(row["worst"].get(param, 0.0), from_hex(bits))
+    overall = {
+        algorithm: max((status(row) for row in rows.values()), key=["passed", "failed"].index)
+        if rows
+        else "no_reference_cases"
+        for algorithm, rows in algorithms.items()
+    }
+    outcomes = [case["outcome"] for case in results["cases"]]
     limits = {k: f64_hex(v) for k, v in LIMITS.items()}
     criteria = sha256(canonical({"limits": limits, "set": "toy-set", "version": "1.0"}))
     report = canonical(
@@ -293,11 +306,13 @@ def make_report(results: dict, publish: bool) -> dict[str, bytes]:
                             "passed": str(row["passed"]),
                             "primitive": primitive,
                             "set": name,
+                            "status": status(row),
                             "version": version,
                             "worst_deviation": {k: f64_hex(x) for k, x in row["worst"].items()} if publish else None,
                         }
                         for (name, version, primitive), row in sorted(rows.items())
                     ],
+                    "status": overall[algorithm],
                 }
                 for algorithm, rows in sorted(algorithms.items())
             ],
@@ -313,33 +328,42 @@ def make_report(results: dict, publish: bool) -> dict[str, bytes]:
 {HEAD}
 
 - Reference data: `{results["release_id"]}`, `{results["suite_digest"]}`
-- Kernel artifact: `{ARTIFACT}`
+- Kernel artifact: `{ARTIFACT}`, the file that the command of this run named
 - Mapping of cases to algorithms: `{results["mapping_version"]}`
 - This report as JSON: `validation-report.json`, `{digest}`
 
 ## Results
 
-Deviations are in metres and radians, rounded to three digits; the JSON has the exact values. \
-"Withheld" means that the terms of the reference set do not allow them here, or are not known.
+- Cases: {outcomes.count("passed")} passed, {outcomes.count("failed")} failed, {outcomes.count("not_run")} not run
+- Algorithms: {list(overall.values()).count("passed")} passed, {list(overall.values()).count("failed")} failed, \
+{list(overall.values()).count("no_reference_cases")} without reference cases
 
-| Algorithm | Set | Version | Shape | Passed | Failed | Not run | Worst deviation |
-|---|---|---|---|---|---|---|---|
+An algorithm has passed only if every one of its cases has. A case that the kernel refused counts as not run, \
+and its algorithm as failed.
+
+Lengths are in metres and angles in radians, rounded to three digits; the JSON has the exact values. A case \
+fails if its deviation and the uncertainty of the reference value are together above the limit, so a failed \
+case can show a deviation below it. "Withheld" means that the terms of the reference set do not allow \
+deviations here, or are not known.
+
+| Algorithm | Set | Version | Shape | Result | Passed | Failed | Not run | Worst deviation |
+|---|---|---|---|---|---|---|---|---|
 """
     out = {"validation-report.json": report}
     for algorithm, rows in sorted(algorithms.items()):
         evidence = (
             f'# {HEAD}\nalgorithm = "{algorithm}"\nrelease = "{KERNEL}"\nreport_digest = "{digest}"\n'
-            f'status = "{"evidence" if rows else "no_reference_cases"}"\n'
+            f'status = "{overall[algorithm]}"\n'
         )
         if not rows:
-            page += f"| {algorithm} | no reference cases | | | | | | |\n"
+            page += f"| {algorithm} | | | | no reference cases | | | | |\n"
         for (name, version, primitive), row in sorted(rows.items()):
             counts = (row["passed"], row["failed"], row["not_run"])
             worst = ", ".join(f"{k} {three_digits(x)}" for k, x in sorted(row["worst"].items()))
-            cells = [algorithm, name, version, primitive, *map(str, counts), worst if publish else "withheld"]
+            cells = [algorithm, name, version, primitive, status(row), *map(str, counts), worst if publish else "withheld"]
             page += "| " + " | ".join(cells) + " |\n"
             evidence += (
-                f'\n[[evidence]]\nset = "{name}"\nversion = "{version}"\nprimitive = "{primitive}"\n'
+                f'\n[[evidence]]\nset = "{name}"\nversion = "{version}"\nprimitive = "{primitive}"\nstatus = "{status(row)}"\n'
                 "passed = %d\nfailed = %d\nnot_run = %d\n" % counts
             )
         out[f"cards/evidence/{algorithm}.toml"] = evidence.encode("utf-8")
