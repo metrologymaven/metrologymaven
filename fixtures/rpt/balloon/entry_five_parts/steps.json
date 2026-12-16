@@ -1,0 +1,2368 @@
+{
+ "operator": "human:inspector-7",
+ "stages": {
+  "r1": [
+   "S1",
+   "S2",
+   "S3",
+   "S4",
+   "S5"
+  ],
+  "r2": [
+   "S1",
+   "S2",
+   "S3",
+   "part-10",
+   "part-2"
+  ],
+  "r3": []
+ },
+ "steps": [
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": true,
+   "event": {
+    "kind": "report.enter_series_reading@1",
+    "readings": [
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000001000001",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S1",
+       "value": {
+        "text": "12.004mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:6794f55a8121bed2cb78cc39e9f524fe374778e9b56271ed84cd089263374f22"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S1",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f88958d9b5e95b8"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000001000002",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S2",
+       "value": {
+        "text": "12.006mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:737d484f9aec671d07c7fc156977ca6a4cea92f5f74ae428fe4c6396fec3d3c0"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S2",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f88969a0ad8a116"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000001000003",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S3",
+       "value": {
+        "text": "12.011mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:ab4e5fe7fd674dd5177d1e0d14614b1406bbf1fa2001973446bd346285df087d"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S3",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f8899392189bd84"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000001000004",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S4",
+       "value": {
+        "text": "12.002mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:a4798702789759f25b38fdc1e1b213d07edff18901e9e631341b60b827869bd1"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S4",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f8894812be48a59"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000001000005",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S5",
+       "value": {
+        "text": "12.019mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:a6c1286c18bb76eb933fd4aacb7d4736e1c6b8c6dc9b96c9765f802abf909a9b"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S5",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f889d6adf71eaff"
+       }
+      }
+     }
+    ]
+   },
+   "ids": [
+    "01930000-00ef-7000-8000-000001000001",
+    "01930000-00ef-7000-8000-000001000002",
+    "01930000-00ef-7000-8000-000001000003",
+    "01930000-00ef-7000-8000-000001000004",
+    "01930000-00ef-7000-8000-000001000005"
+   ],
+   "name": "dry_run",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S1=12.004mm",
+     "S2=12.006mm",
+     "S3=12.011mm",
+     "S4=12.002mm",
+     "S5=12.019mm"
+    ]
+   },
+   "warnings": []
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     2,
+     "report.reading_invalid"
+    ],
+    [
+     4,
+     "report.reading_invalid"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000002000001",
+    "01930000-00ef-7000-8000-000002000002",
+    "01930000-00ef-7000-8000-000002000003",
+    "01930000-00ef-7000-8000-000002000004",
+    "01930000-00ef-7000-8000-000002000005"
+   ],
+   "name": "ac2",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S1=12.004mm",
+     "S2=12.006mm",
+     "S3=12,011mm",
+     "S4=12.002mm",
+     "S5="
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     2,
+     "report.stage_repeated"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000003000001",
+    "01930000-00ef-7000-8000-000003000002",
+    "01930000-00ef-7000-8000-000003000003",
+    "01930000-00ef-7000-8000-000003000004",
+    "01930000-00ef-7000-8000-000003000005",
+    "01930000-00ef-7000-8000-000003000006"
+   ],
+   "name": "ac3_twice",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S1=12.004mm",
+     "S2=12.006mm",
+     "S2=12.006mm",
+     "S3=12.011mm",
+     "S4=12.002mm",
+     "S5=12.019mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.stage_not_in_run"
+    ],
+    [
+     1,
+     "report.stage_not_in_run"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000004000001",
+    "01930000-00ef-7000-8000-000004000002",
+    "01930000-00ef-7000-8000-000004000003"
+   ],
+   "name": "not_in_run",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S6=12.004mm",
+     "s1=12.004mm",
+     "S2=12.006mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.stage_not_in_run"
+    ],
+    [
+     1,
+     "report.stage_not_in_run"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000005000001",
+    "01930000-00ef-7000-8000-000005000002"
+   ],
+   "name": "no_stages",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r3",
+    "values": [
+     "S1=12.004mm",
+     "S2=12.006mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.stage_not_in_run"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000006000001"
+   ],
+   "name": "unknown_run",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r4",
+    "values": [
+     "S1=12.004mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.reading_invalid"
+    ],
+    [
+     1,
+     "report.stage_not_in_run"
+    ],
+    [
+     3,
+     "report.stage_repeated"
+    ],
+    [
+     4,
+     "report.bad_params"
+    ],
+    [
+     5,
+     "report.bad_params"
+    ],
+    [
+     6,
+     "report.bad_params"
+    ],
+    [
+     7,
+     "report.reading_invalid"
+    ],
+    [
+     8,
+     "report.bad_params"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000007000001",
+    "01930000-00ef-7000-8000-000007000002",
+    "01930000-00ef-7000-8000-000007000003",
+    "01930000-00ef-7000-8000-000007000004",
+    "01930000-00ef-7000-8000-000007000005",
+    "01930000-00ef-7000-8000-000007000006",
+    "01930000-00ef-7000-8000-000007000007",
+    "01930000-00ef-7000-8000-000007000008",
+    "01930000-00ef-7000-8000-000007000009"
+   ],
+   "name": "every_fault",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S1=12.004 s",
+     "S9=12.004 mm",
+     "S2=12.006 mm",
+     "S2=1 mm",
+     "S 3=1 mm",
+     "12.002 mm",
+     "=12.1 mm",
+     "S4=12=1 mm",
+     "S5 =1 mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.reading_invalid"
+    ],
+    [
+     1,
+     "report.stage_repeated"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000008000001",
+    "01930000-00ef-7000-8000-000008000002"
+   ],
+   "name": "twice_invalid",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S1=x",
+     "S1=12.004 mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.bad_params",
+   "ids": [],
+   "name": "empty",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": []
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.bad_params",
+   "ids": [
+    "01930000-00ef-7000-8000-00000a000001",
+    "01930000-00ef-7000-8000-00000a000002",
+    "01930000-00ef-7000-8000-00000a000003",
+    "01930000-00ef-7000-8000-00000a000004",
+    "01930000-00ef-7000-8000-00000a000005"
+   ],
+   "name": "bad_run",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r 1",
+    "values": [
+     "S1=12.004mm",
+     "S2=12.006mm",
+     "S3=12.011mm",
+     "S4=12.002mm",
+     "S5=12.019mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.bad_params",
+   "ids": [
+    "01930000-00ef-7000-8000-00000b000001",
+    "01930000-00ef-7000-8000-00000b000002",
+    "01930000-00ef-7000-8000-00000b000003",
+    "01930000-00ef-7000-8000-00000b000004",
+    "01930000-00ef-7000-8000-00000b000005"
+   ],
+   "name": "bad_gauge",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": " G-02",
+    "run": "r1",
+    "values": [
+     "S1=12.004mm",
+     "S2=12.006mm",
+     "S3=12.011mm",
+     "S4=12.002mm",
+     "S5=12.019mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.not_found",
+   "ids": [
+    "01930000-00ef-7000-8000-00000c000001"
+   ],
+   "name": "unknown_char",
+   "params": {
+    "char": "c-9",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "x"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.reading_without_gauge",
+   "ids": [
+    "01930000-00ef-7000-8000-00000d000001"
+   ],
+   "name": "no_gauge",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "run": "r1",
+    "values": [
+     "x"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.gauge_unknown",
+   "ids": [
+    "01930000-00ef-7000-8000-00000e000001"
+   ],
+   "name": "unknown_gauge",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-99",
+    "run": "r1",
+    "values": [
+     "x"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.gauge_retired",
+   "ids": [
+    "01930000-00ef-7000-8000-00000f000001"
+   ],
+   "name": "retired",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-03",
+    "run": "r1",
+    "values": [
+     "x"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "governing_spec_missing",
+   "ids": [
+    "01930000-00ef-7000-8000-000010000001"
+   ],
+   "name": "no_spec",
+   "params": {
+    "char": "019b15f5-f800-7602-a604-43ed0735c935",
+    "gauge": "G-01",
+    "run": "r1",
+    "values": [
+     "x"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.unit_incompatible"
+    ],
+    [
+     1,
+     "report.reading_invalid"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000011000001",
+    "01930000-00ef-7000-8000-000011000002"
+   ],
+   "name": "other_unit",
+   "params": {
+    "char": "019b15f5-f800-77df-9c7a-1dbd9af2e732",
+    "gauge": "G-01",
+    "run": "r1",
+    "values": [
+     "S1=45.25 deg",
+     "S2=1 mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.uncertainty_mismatch"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000012000001"
+   ],
+   "name": "other_class",
+   "params": {
+    "char": "019b15f5-f800-77df-9c7a-1dbd9af2e732",
+    "gauge": "G-06",
+    "run": "r1",
+    "values": [
+     "S1=45.25 deg"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "event": {
+    "kind": "report.enter_series_reading@1",
+    "readings": [
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000013000001",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S1",
+       "value": {
+        "text": "12.004mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:06b5e8b673c5fa1eeccedd756b736a24538f0a8c0bac5726ca74f84d8cbe0a4d"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S1",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f88958d9b5e95b8"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000013000002",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S2",
+       "value": {
+        "text": "12.006mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:364a754d692ac3783fa5dd8599873f69249cd46e7619224cc35aaf364a69f01b"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S2",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f88969a0ad8a116"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000013000003",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S3",
+       "value": {
+        "text": "12.011mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:51ecad3abf7a6bb2868a286c2680ac2a4c034adc786fb9cb37f76b8e3fb3c0ee"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S3",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f8899392189bd84"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000013000004",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S4",
+       "value": {
+        "text": "12.002mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:ea6c6e4f847c0dc6a96268c583e8a39ae4dee2c60c824c397e2548328223c64b"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S4",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f8894812be48a59"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000013000005",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S5",
+       "value": {
+        "text": "12.019mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:5c6e1b3d1419c9da945546acafc1ca1f3459da92f58f14d8921d8886c4401d3f"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S5",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f889d6adf71eaff"
+       }
+      }
+     }
+    ]
+   },
+   "ids": [
+    "01930000-00ef-7000-8000-000013000001",
+    "01930000-00ef-7000-8000-000013000002",
+    "01930000-00ef-7000-8000-000013000003",
+    "01930000-00ef-7000-8000-000013000004",
+    "01930000-00ef-7000-8000-000013000005"
+   ],
+   "name": "ac1",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S1=12.004mm",
+     "S2=12.006mm",
+     "S3=12.011mm",
+     "S4=12.002mm",
+     "S5=12.019mm"
+    ]
+   },
+   "warnings": []
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.reading_exists"
+    ],
+    [
+     1,
+     "report.reading_exists"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000014000001",
+    "01930000-00ef-7000-8000-000014000002"
+   ],
+   "name": "again",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S5=12.019mm",
+     "S1=12.004mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-07-01T00:00:00Z",
+   "command": "series",
+   "dry_run": false,
+   "event": {
+    "kind": "report.enter_series_reading@1",
+    "readings": [
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-07-01T00:00:00Z",
+       "flags": [
+        "gauge_calibration_overdue",
+        "exceeds_resolution"
+       ],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000015000001",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r2",
+       "stage": "part-2",
+       "value": {
+        "text": "12.0041 mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:4439b9803fdb7bcb2b9ff9ce307b9b79fe0b9019a32912097607dbd4b6cd23dd"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r2",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "part-2",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f88959b0757e316"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-07-01T00:00:00Z",
+       "flags": [
+        "gauge_calibration_overdue"
+       ],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000015000002",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r2",
+       "stage": "S1",
+       "value": {
+        "text": ".47275in",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:81f7a79c02673c86c607cbe29b21be3974f043980b8e3934ef70e92fea408711"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r2",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S1",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f889792585cb868"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-07-01T00:00:00Z",
+       "flags": [
+        "gauge_calibration_overdue",
+        "exceeds_resolution"
+       ],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000015000003",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r2",
+       "stage": "part-10",
+       "value": {
+        "text": "12.0062 mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:f82e6e9eca57babd00a423ab4f7c81ba4b0a7a24cc78e31c6c01d8abb5be3bfa"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r2",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "part-10",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f8896b4e2cb3bd3"
+       }
+      }
+     }
+    ]
+   },
+   "ids": [
+    "01930000-00ef-7000-8000-000015000001",
+    "01930000-00ef-7000-8000-000015000002",
+    "01930000-00ef-7000-8000-000015000003"
+   ],
+   "name": "warnings",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r2",
+    "values": [
+     "part-2=12.0041 mm",
+     "S1=.47275in",
+     "part-10=12.0062 mm"
+    ]
+   },
+   "warnings": [
+    [
+     0,
+     "report.gauge_calibration_overdue"
+    ],
+    [
+     0,
+     "report.reading_exceeds_resolution"
+    ],
+    [
+     1,
+     "report.gauge_calibration_overdue"
+    ],
+    [
+     2,
+     "report.gauge_calibration_overdue"
+    ],
+    [
+     2,
+     "report.reading_exceeds_resolution"
+    ]
+   ]
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     1,
+     "report.reading_exists"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-000016000001",
+    "01930000-00ef-7000-8000-000016000002"
+   ],
+   "name": "one_taken",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r2",
+    "values": [
+     "S2=12.004 mm",
+     "S1=12.004 mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "event": {
+    "kind": "report.enter_series_reading@1",
+    "readings": [
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-000017000001",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r2",
+       "stage": "S2",
+       "value": {
+        "text": "12.004 mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:6ba3c4f7d7c33919363d34e640db72e849162e3588a8a797ebcb582d205428e1"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r2",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S2",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f88958d9b5e95b8"
+       }
+      }
+     }
+    ]
+   },
+   "ids": [
+    "01930000-00ef-7000-8000-000017000001"
+   ],
+   "name": "one_left",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r2",
+    "values": [
+     "S2=12.004 mm"
+    ]
+   },
+   "warnings": []
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "event": {
+    "kind": "report.enter_series_reading@1",
+    "readings": [
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-712d-a886-22470baefffa",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-01",
+       "id": "01930000-00ef-7000-8000-000018000001",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S2",
+       "value": {
+        "text": "0.12 mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-712d-a886-22470baefffa",
+       "decision": {
+        "basis": null,
+        "outcome": "NOT_DECIDABLE",
+        "reason": "no_rule_bound",
+        "rule": null,
+        "source": "gdt_not_decidable"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:48b45b9e865c95925bdfbffd619b1e4294019df34b6d16ab558cfd58cd5b729c"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(SurfaceProfile)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S2",
+       "uncertainty": {
+        "claimed": false,
+        "class": "UEC-0",
+        "declared_input": false,
+        "expanded": null,
+        "interval": null,
+        "method": null,
+        "statement": null,
+        "u_std": null,
+        "uec0_reason": "u_missing",
+        "uncharacterized_input": false,
+        "unit": null
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f1f75104d551d69"
+       }
+      }
+     },
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-712d-a886-22470baefffa",
+       "entered_at": "2026-05-01T08:15:00Z",
+       "flags": [],
+       "gauge": "G-01",
+       "id": "01930000-00ef-7000-8000-000018000002",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S1",
+       "value": {
+        "text": "-5. um",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-712d-a886-22470baefffa",
+       "decision": {
+        "basis": null,
+        "outcome": "NOT_DECIDABLE",
+        "reason": "no_rule_bound",
+        "rule": null,
+        "source": "gdt_not_decidable"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:cc62ec38e06d779d2ba886af73ac5c643e8df6c4ab3983721a3fe36f3cd946e9"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(SurfaceProfile)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S1",
+       "uncertainty": {
+        "claimed": false,
+        "class": "UEC-0",
+        "declared_input": false,
+        "expanded": null,
+        "interval": null,
+        "method": null,
+        "statement": null,
+        "u_std": null,
+        "uec0_reason": "u_missing",
+        "uncharacterized_input": false,
+        "unit": null
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0xbed4f8b588e368f1"
+       }
+      }
+     }
+    ]
+   },
+   "ids": [
+    "01930000-00ef-7000-8000-000018000001",
+    "01930000-00ef-7000-8000-000018000002"
+   ],
+   "name": "no_rule",
+   "params": {
+    "char": "019b15f5-f800-712d-a886-22470baefffa",
+    "gauge": "G-01",
+    "run": "r1",
+    "values": [
+     "S2=0.12 mm",
+     "S1=-5. um"
+    ]
+   },
+   "warnings": []
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "enter",
+   "dry_run": false,
+   "error": "report.reading_exists",
+   "id": "01930000-00ef-7000-8000-000019000001",
+   "name": "whole_run_late",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "value": "12.010 mm"
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "enter",
+   "dry_run": false,
+   "event": {
+    "kind": "report.enter_reading@1",
+    "reading": {
+     "characteristic": "019b15f5-f800-712d-a886-22470baefffa",
+     "entered_at": "2026-05-01T08:15:00Z",
+     "flags": [],
+     "gauge": "G-01",
+     "id": "01930000-00ef-7000-8000-00001a000001",
+     "note": null,
+     "operator": "human:inspector-7",
+     "run": "r2",
+     "value": {
+      "text": "0.12 mm",
+      "untrusted": true
+     }
+    },
+    "record": {
+     "algorithm": "core.unit.normalise@1.0.0",
+     "characteristic": "019b15f5-f800-712d-a886-22470baefffa",
+     "decision": {
+      "basis": null,
+      "outcome": "NOT_DECIDABLE",
+      "reason": "no_rule_bound",
+      "rule": null,
+      "source": "gdt_not_decidable"
+     },
+     "dmt_digest": null,
+     "dmt_row": null,
+     "evaluation_basis": "DIRECT_READING",
+     "input_digests": [
+      "sha256:c0ebc19861854fc078eb92b2e99b1e8c867503a8ba7dbe24300c2ac4ca5b904a"
+     ],
+     "interpretation": "provisional",
+     "interpretation_register": "none",
+     "interpretation_rules": [
+      {
+       "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+       "kind": "profile",
+       "reason": "no_register",
+       "revision": 1,
+       "rule": "dp:asme-y14.5-2018@1.0.0",
+       "status": "provisional"
+      }
+     ],
+     "kernel_version": "@KERNEL@",
+     "measurand": "reading(SurfaceProfile)",
+     "operator_chain_digest": null,
+     "run": "r2",
+     "schema": "fid.gdt-result/3",
+     "spec": {
+      "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+      "dialect": "ASME",
+      "inherited_from": "plan",
+      "standards": [
+       "std:asme:y14.5:2018"
+      ]
+     },
+     "uncertainty": {
+      "claimed": false,
+      "class": "UEC-0",
+      "declared_input": false,
+      "expanded": null,
+      "interval": null,
+      "method": null,
+      "statement": null,
+      "u_std": null,
+      "uec0_reason": "u_missing",
+      "uncharacterized_input": false,
+      "unit": null
+     },
+     "value": {
+      "unit": "si:m",
+      "value": "0x3f1f75104d551d69"
+     }
+    }
+   },
+   "id": "01930000-00ef-7000-8000-00001a000001",
+   "name": "whole_run",
+   "params": {
+    "char": "019b15f5-f800-712d-a886-22470baefffa",
+    "gauge": "G-01",
+    "run": "r2",
+    "value": "0.12 mm"
+   }
+  },
+  {
+   "at": "2026-05-01T08:15:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.reading_exists"
+    ],
+    [
+     1,
+     "report.reading_exists"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-00001b000001",
+    "01930000-00ef-7000-8000-00001b000002"
+   ],
+   "name": "stages_late",
+   "params": {
+    "char": "019b15f5-f800-712d-a886-22470baefffa",
+    "gauge": "G-01",
+    "run": "r2",
+    "values": [
+     "S2=0.12 mm",
+     "S1=0.10 mm"
+    ]
+   }
+  },
+  {
+   "at": "2026-05-02T09:00:00Z",
+   "command": "void",
+   "dry_run": false,
+   "event": {
+    "kind": "report.void_reading@1",
+    "reading": "01930000-00ef-7000-8000-000013000003",
+    "void": {
+     "at": "2026-05-02T09:00:00Z",
+     "by": "human:inspector-7",
+     "reason": {
+      "text": "gauge dropped",
+      "untrusted": true
+     }
+    }
+   },
+   "name": "void_s3",
+   "params": {
+    "reading": "01930000-00ef-7000-8000-000013000003",
+    "reason": "gauge dropped"
+   }
+  },
+  {
+   "at": "2026-05-02T09:05:00Z",
+   "command": "series",
+   "dry_run": false,
+   "event": {
+    "kind": "report.enter_series_reading@1",
+    "readings": [
+     {
+      "reading": {
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "entered_at": "2026-05-02T09:05:00Z",
+       "flags": [],
+       "gauge": "G-02",
+       "id": "01930000-00ef-7000-8000-00001d000001",
+       "note": null,
+       "operator": "human:inspector-7",
+       "run": "r1",
+       "stage": "S3",
+       "value": {
+        "text": "12.012mm",
+        "untrusted": true
+       }
+      },
+      "record": {
+       "algorithm": "core.unit.normalise@1.0.0",
+       "characteristic": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+       "decision": {
+        "basis": {
+         "claimed": true,
+         "class": "UEC-1",
+         "declared_input": true,
+         "method": "DECLARED",
+         "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+         "uncharacterized_input": true
+        },
+        "outcome": "CONFORMS",
+        "reason": null,
+        "rule": "dr:simple-acceptance@1",
+        "source": "unc"
+       },
+       "dmt_digest": null,
+       "dmt_row": null,
+       "evaluation_basis": "DIRECT_READING",
+       "input_digests": [
+        "sha256:b159aab4373fb6a3f52852d864e187e27c117be827ea3596063719f82dd63dd7"
+       ],
+       "interpretation": "provisional",
+       "interpretation_register": "none",
+       "interpretation_rules": [
+        {
+         "content_digest": "sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+         "kind": "profile",
+         "reason": "no_register",
+         "revision": 1,
+         "rule": "dp:asme-y14.5-2018@1.0.0",
+         "status": "provisional"
+        }
+       ],
+       "kernel_version": "@KERNEL@",
+       "measurand": "reading(Diameter)",
+       "operator_chain_digest": null,
+       "run": "r1",
+       "schema": "fid.gdt-result/4",
+       "spec": {
+        "defaults_profile": "dp:asme-y14.5-2018@1.0.0#sha256:287a04d6c384768b1e44c85b3c4ae851912d700b723dcd28b72e395065ec84dc",
+        "dialect": "ASME",
+        "inherited_from": "plan",
+        "standards": [
+         "std:asme:y14.5:2018"
+        ]
+       },
+       "stage": "S3",
+       "uncertainty": {
+        "claimed": true,
+        "class": "UEC-1",
+        "declared_input": true,
+        "expanded": {
+         "U": "0x3ed0c6f7a0b5ed8d",
+         "k": "0x4000000000000000"
+        },
+        "interval": null,
+        "method": "DECLARED",
+        "statement": "sha256:b17ff1e648630185b73465a8a93891ff6ccaea93cb204c8b6a7b1b1421448d8f",
+        "u_std": null,
+        "uec0_reason": null,
+        "uncharacterized_input": true,
+        "unit": "si:m"
+       },
+       "value": {
+        "unit": "si:m",
+        "value": "0x3f8899bf5946c333"
+       }
+      }
+     }
+    ]
+   },
+   "ids": [
+    "01930000-00ef-7000-8000-00001d000001"
+   ],
+   "name": "s3_again",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S3=12.012mm"
+    ]
+   },
+   "warnings": []
+  },
+  {
+   "at": "2026-05-02T09:06:00Z",
+   "command": "series",
+   "dry_run": false,
+   "error": "report.series_invalid",
+   "failures": [
+    [
+     0,
+     "report.reading_exists"
+    ]
+   ],
+   "ids": [
+    "01930000-00ef-7000-8000-00001e000001"
+   ],
+   "name": "s3_once_more",
+   "params": {
+    "char": "019b15f5-f800-7cb5-88b4-5a89e2a090ef",
+    "gauge": "G-02",
+    "run": "r1",
+    "values": [
+     "S3=12.012mm"
+    ]
+   }
+  }
+ ]
+}

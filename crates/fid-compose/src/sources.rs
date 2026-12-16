@@ -205,6 +205,7 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("report.check_gauge@1", "no handler in fid-report"),
     ("report.create_report@1", "no handler in fid-report"),
     ("report.enter_reading@1", "no handler in fid-report"),
+    ("report.enter_series_reading@1", "no handler in fid-report"),
     ("report.export_balloon_pack@1", "no handler in fid-report"),
     ("report.list_balloon@1", "no handler in fid-report"),
     ("report.list_drawing_balloon@1", "no handler in fid-report"),

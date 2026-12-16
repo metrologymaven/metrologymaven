@@ -1,16 +1,18 @@
-//! Registry definitions of the three reading commands.
+//! Registry definitions of the four reading commands.
 
 use super::model::ReadingFlag;
-use super::{MAX_REMARK_BYTES, MAX_VALUE_BYTES};
+use super::{MAX_REMARK_BYTES, MAX_SERIES, MAX_VALUE_BYTES};
 use crate::balloon::register::defs::{
     def_for_person, def_since, id, num, object, pattern, strs, text, Spec, CHAR_PATTERN,
 };
 use crate::doc::model::obj;
 use crate::fmt::GaugeId;
 use fid_canon::CValue;
+use fid_gdt::chars::record::fields::MAX_RUN_ID_LEN;
 use fid_registry::{CommandDef, DefError};
 
 const LIFECYCLE_SINCE: &str = "2026-12-14";
+const SERIES_SINCE: &str = "2026-12-15";
 
 fn or_null(schema: CValue) -> CValue {
     obj([("anyOf", CValue::Arr(vec![schema, obj([("type", text("null"))])]))])
@@ -94,14 +96,73 @@ fn reading_schema() -> CValue {
             ("operator", string("The person who entered it.")),
             ("result", result_schema()),
             ("run", pattern(CHAR_PATTERN, "The run.")),
+            ("stage", pattern(CHAR_PATTERN, "The stage of the run; only in a series.")),
             ("value", marked("The value with its unit, exactly as typed.")),
             ("void", or_null(void)),
         ]),
     )
 }
 
-/// `report.enter_reading@1`, `report.void_reading@1` (`W2`, only a person) and
-/// `report.list_reading@1` (`R0`).
+fn gauge_param() -> CValue {
+    obj([
+        ("type", strs(&["string", "null"])),
+        ("maxLength", num(GaugeId::MAX_BYTES)),
+        ("default", CValue::Null),
+        ("description", text("The gauge. Without one the command answers report.reading_without_gauge.")),
+    ])
+}
+
+/// `report.enter_series_reading@1`.
+fn series_def() -> Result<CommandDef, DefError> {
+    let codes: Vec<&str> = ReadingFlag::ALL.iter().map(|f| f.warning()).collect();
+    let index = obj([
+        ("type", text("integer")),
+        ("minimum", num(0)),
+        ("description", text("Place of the reading in the series, from 0.")),
+    ]);
+    let warning = object(
+        &["code", "detail", "index"],
+        obj([("code", words(&codes, "Warning code.")), ("detail", string("What was found.")), ("index", index)]),
+    );
+    let longest = MAX_RUN_ID_LEN + 1 + MAX_VALUE_BYTES;
+    let values = obj([
+        ("type", text("array")),
+        ("minItems", num(1)),
+        ("items", typed(longest, false, "The stage and the value with its unit, for example S1=12.004 mm.")),
+        ("description", text(&format!("One value for each stage, in the order to record; at most {MAX_SERIES}."))),
+    ]);
+    def_for_person(
+        Spec {
+            name: "report.enter_series_reading",
+            title: "Enter a series of readings from a hand gauge",
+            description: "Records the values that a person read with one gauge for one characteristic on several \
+                          parts, the stages of a run. Each is checked like a single reading, and either all of \
+                          them are recorded or none.",
+            params: object(
+                &["char", "run", "values"],
+                obj([
+                    ("char", pattern(CHAR_PATTERN, "The characteristic.")),
+                    ("gauge", gauge_param()),
+                    ("run", pattern(CHAR_PATTERN, "The run.")),
+                    ("values", values),
+                ]),
+            ),
+            result: object(
+                &["dry_run", "readings", "warnings"],
+                obj([
+                    ("dry_run", obj([("type", text("boolean"))])),
+                    ("readings", list(reading_schema(), "The readings, in the order of the series.")),
+                    ("warnings", list(warning, "One for each flag.")),
+                ]),
+            ),
+            write: true,
+        },
+        SERIES_SINCE,
+    )
+}
+
+/// `report.enter_reading@1`, `report.void_reading@1` (`W2`, only a person), `report.list_reading@1`
+/// (`R0`) and `report.enter_series_reading@1` (`W2`, only a person).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let codes: Vec<&str> = ReadingFlag::ALL.iter().map(|f| f.warning()).collect();
     let warning = object(
@@ -120,18 +181,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 &["char", "run", "value"],
                 obj([
                     ("char", pattern(CHAR_PATTERN, "The characteristic.")),
-                    (
-                        "gauge",
-                        obj([
-                            ("type", strs(&["string", "null"])),
-                            ("maxLength", num(GaugeId::MAX_BYTES)),
-                            ("default", CValue::Null),
-                            (
-                                "description",
-                                text("The gauge. Without one the command answers report.reading_without_gauge."),
-                            ),
-                        ]),
-                    ),
+                    ("gauge", gauge_param()),
                     ("note", typed(MAX_REMARK_BYTES, true, "A note, at most 500 bytes.")),
                     ("run", pattern(CHAR_PATTERN, "The run.")),
                     ("value", typed(MAX_VALUE_BYTES, false, "The value with its unit, for example 12.009 mm.")),
@@ -189,5 +239,5 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         },
         LIFECYCLE_SINCE,
     )?;
-    Ok(vec![enter, void, list])
+    Ok(vec![enter, void, list, series_def()?])
 }

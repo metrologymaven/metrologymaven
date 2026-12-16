@@ -1,7 +1,11 @@
-//! Acceptance criteria of spec node RPT.BALLOON.ENTRY.RECORD. Each call and its event come from the
+//! Acceptance criteria of spec node RPT.BALLOON.ENTRY.RECORD, and in the module `series` those of
+//! RPT.BALLOON.ENTRY.SERIES. Each call and its event come from the
 //! independent Python reference `fixtures/rpt/balloon/entry_run/make_fixtures.py`. UNC and the gauge
 //! register are not wired to reports yet, so stubs play them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "balloon_entry_series/mod.rs"]
+mod series;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,7 +20,7 @@ use fid_gdt::chars::cmds::GdtState;
 use fid_gdt::chars::dprof::{CharId, KeyVocabulary};
 use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::model::Characteristic;
-use fid_gdt::chars::record::{get_result, EvaluationBasis, Quantity, RecordError, ResultStore, RunId};
+use fid_gdt::chars::record::{get_result, EvaluationBasis, Quantity, RecordError, ResultStore, RunId, StageId};
 use fid_gdt::chars::spec::load_project;
 use fid_gdt::dmt_flow::roster::{Date, PrincipalIdentity};
 use fid_gdt::dmt_flow::status::{JournalExtract, Utc};
@@ -28,7 +32,7 @@ use fid_replay::ReplayOutcome;
 use fid_report::balloon::char as from_balloon;
 use fid_report::balloon::entry::{
     command_defs, commit_reading, execute_enter, execute_list, execute_void, replay, Entered, EntryEnv, EntryError,
-    Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, Stamp, Voided,
+    Reading, ReadingId, ReadingStore, ReadingUnc, RecordedEntry, RunStages, Stamp, Voided,
 };
 use fid_report::balloon::gauge::{GaugeRecordView, GaugeRegister, GaugeStatus, ModelLink, Resolution};
 use fid_report::balloon::sheet::{DrawingRevId, SheetId, SheetInfo};
@@ -188,8 +192,18 @@ impl ReadingUnc for Unc {
     }
 }
 
+/// The stages of each run.
+struct Stages(BTreeMap<String, Vec<String>>);
+
+impl RunStages for Stages {
+    fn contains(&self, run: &RunId, stage: &StageId) -> bool {
+        self.0.get(run.as_str()).is_some_and(|all| all.iter().any(|s| s == stage.as_str()))
+    }
+}
+
 struct Project {
     gdt: GdtState,
+    stages: Stages,
     gauges: Gauges,
     units: Catalogue,
     unc: Unc,
@@ -210,12 +224,17 @@ enum Done {
 
 impl Project {
     fn new() -> Project {
-        let f = read("rpt/balloon/entry_run/steps.json");
+        Project::of("rpt/balloon/entry_run/steps.json")
+    }
+
+    fn of(steps: &str) -> Project {
+        let f = read(steps);
         let steps: Vec<Map> = arr(&obj(&f)["steps"]).iter().map(|s| obj(s).clone()).collect();
         let journal = JournalExtract::load(&bytes("gdt/interp/flatness_signed/journal.json")).unwrap();
         let ruled = CharId::parse(st(&obj(&steps[0]["params"])["char"])).unwrap();
         Project {
             gdt: characteristics(),
+            stages: Stages(BTreeMap::new()),
             gauges: Gauges::read(),
             units: Catalogue::geo_frame().unwrap(),
             unc: Unc { ruled, outcome: Outcome::Conforms, silent: false },
@@ -229,7 +248,14 @@ impl Project {
     }
 
     fn env(&self) -> EntryEnv<'_> {
-        EntryEnv { gdt: &self.gdt, gauges: &self.gauges, units: &self.units, unc: &self.unc, register: &self.register }
+        EntryEnv {
+            gdt: &self.gdt,
+            gauges: &self.gauges,
+            units: &self.units,
+            unc: &self.unc,
+            register: &self.register,
+            stages: &self.stages,
+        }
     }
 
     fn step(&self, name: &str) -> Map {
@@ -389,8 +415,9 @@ fn the_uncertainty_and_the_decision_are_not_made_here() {
 fn ac5_only_a_person_enters_or_voids() {
     let defs = command_defs().unwrap();
     let names: Vec<&str> = defs.iter().map(|d| d.id.as_str()).collect();
-    assert_eq!(names, ["report.enter_reading", "report.void_reading", "report.list_reading"]);
-    for (d, human_only) in defs.iter().zip([true, true, false]) {
+    let all = ["report.enter_reading", "report.void_reading", "report.list_reading", "report.enter_series_reading"];
+    assert_eq!(names, all);
+    for (d, human_only) in defs.iter().zip([true, true, false, true]) {
         assert_eq!(d.human_only, human_only, "{}", d.id.as_str());
         assert_eq!(d.side_effect, if human_only { SideEffect::W2 } else { SideEffect::R0 });
         for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
@@ -505,6 +532,8 @@ fn ac7_the_journal_replays() {
         cut("\"note\":null", "\"note\":{\"text\":\"\",\"untrusted\":true}"),
         cut("\"kind\":\"report.enter_reading@1\"", "\"kind\":\"report.enter_reading@2\""),
         cut("\"reading\":{", "\"more\":null,\"reading\":{"),
+        // The stage of a reading comes only from a series.
+        cut("\"run\":\"r1\",", "\"run\":\"r1\",\"stage\":\"S1\","),
         format!("{first} "),
         String::new(),
     ] {

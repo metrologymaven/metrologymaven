@@ -7,7 +7,7 @@ use crate::doc::text::{Text, Untrusted};
 use crate::fmt::GaugeId;
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
-use fid_gdt::chars::record::RunId;
+use fid_gdt::chars::record::{RunId, StageId};
 use fid_gdt::dmt_flow::roster::PrincipalIdentity;
 use fid_gdt::dmt_flow::status::Utc;
 use fid_project::Uuid;
@@ -71,6 +71,8 @@ pub struct ManualReading {
     pub id: ReadingId,
     pub characteristic: CharId,
     pub run: RunId,
+    /// The part that was measured, in a series over the stages of a run.
+    pub stage: Option<StageId>,
     /// The value with its unit, exactly as typed (`REQ-001`).
     pub value: Untrusted<Text>,
     pub gauge: GaugeId,
@@ -81,9 +83,9 @@ pub struct ManualReading {
 }
 
 impl ManualReading {
-    /// Canonical machine form.
+    /// Canonical machine form. It has `stage` only where there is one.
     pub fn to_value(&self) -> CValue {
-        obj([
+        let mut v = obj([
             ("characteristic", text(self.characteristic.as_str())),
             ("entered_at", text(self.entered_at.as_str())),
             ("flags", CValue::Arr(self.flags.iter().map(|f| text(f.as_str())).collect())),
@@ -93,13 +95,20 @@ impl ManualReading {
             ("operator", text(self.operator.as_str())),
             ("run", text(self.run.as_str())),
             ("value", self.value.to_value()),
-        ])
+        ]);
+        if let (CValue::Obj(m), Some(stage)) = (&mut v, &self.stage) {
+            m.insert("stage".to_string(), text(stage.as_str()));
+        }
+        v
     }
 
     /// Reads it back from an event (`report.store_invalid`).
     pub(super) fn from_value(v: &CValue) -> Result<ManualReading, EntryError> {
-        let keys = ["characteristic", "entered_at", "flags", "gauge", "id", "note", "operator", "run", "value"];
+        let mut keys = vec!["characteristic", "entered_at", "flags", "gauge", "id", "note", "operator", "run", "value"];
+        let staged = matches!(v, CValue::Obj(m) if m.contains_key("stage"));
+        keys.extend(staged.then_some("stage"));
         let m = members(v, &keys)?;
+        let stage = if staged { Some(string(m, "stage")?) } else { None };
         let Some(CValue::Arr(flags)) = m.get("flags") else { return Err(EntryError::Event("flags")) };
         let flag = |v: &CValue| match v {
             CValue::Str(s) => ReadingFlag::ALL.into_iter().find(|f| f.as_str() == s),
@@ -109,6 +118,7 @@ impl ManualReading {
             id: ReadingId::parse(string(m, "id")?).ok_or(EntryError::Event("id"))?,
             characteristic: CharId::parse(string(m, "characteristic")?).ok_or(EntryError::Event("characteristic"))?,
             run: RunId::parse(string(m, "run")?).map_err(|_| EntryError::Event("run"))?,
+            stage: stage.map(StageId::parse).transpose().map_err(|_| EntryError::Event("stage"))?,
             value: untrusted(m, "value", MAX_VALUE_BYTES)?.ok_or(EntryError::Event("value"))?,
             gauge: GaugeId::new(string(m, "gauge")?).ok_or(EntryError::Event("gauge"))?,
             flags: flags.iter().map(flag).collect::<Option<_>>().ok_or(EntryError::Event("flags"))?,

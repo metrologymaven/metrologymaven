@@ -96,18 +96,12 @@ def reading_id():
     return "01930000-00ee-7000-8000-%012x" % (len(steps) + 1)
 
 
-def enter(name, char, value, gauge, run="r1", at="2026-05-01T08:15:00Z", note=None, dry_run=False, error=None):
-    """An entry. `error` is one that the rules below do not find themselves."""
-    params = {"char": chars.get(char, char), "run": run, "value": value}
-    params.update({k: v for k, v in (("gauge", gauge), ("note", note)) if v is not None})
-    rid = reading_id()
-    call = {"command": "enter", "name": name, "id": rid, "at": at, "dry_run": dry_run, "params": params}
-    if error:
-        return step(**call, error=error)
+def entry(rid, char, value, gauge, run, at, note=None, stage=None):
+    """The reading and its record, as the event has them. `../entry_five_parts` uses it too."""
     number, unit = re.fullmatch(r"([+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)) *([^ 0-9]\S*)", value).groups()
     assert (reg.kind_of(unit) is reg.ANGLES) == (char in ANGULAR)
     checked = reg.check(gauge, at[:10], unit)["result"]
-    assert checked["status"] == "active" and (char, run) not in taken
+    assert checked["status"] == "active"
     flags = []
     if len(number.partition(".")[2]) > int(checked["max_decimals"]):
         flags.append("exceeds_resolution")
@@ -117,6 +111,7 @@ def enter(name, char, value, gauge, run="r1", at="2026-05-01T08:15:00Z", note=No
     reading = {
         "characteristic": chars[char], "entered_at": at, "flags": flags, "gauge": gauge, "id": rid,
         "note": None if note is None else untrusted(note), "operator": OPERATOR, "run": run, "value": untrusted(value),
+        **({} if stage is None else {"stage": stage}),
     }
     u = rec.uncertainty(STATEMENT) if checked["uncertainty"]["class"] == "UEC-1" else no_uncertainty()
     block = rec.interpretation()
@@ -129,12 +124,26 @@ def enter(name, char, value, gauge, run="r1", at="2026-05-01T08:15:00Z", note=No
         "algorithm": "core.unit.normalise@1.0.0", "kernel_version": "@KERNEL@",
         "input_digests": [rec.sha(rec.jcs(reading))], "dmt_row": None, "operator_chain_digest": None,
         "dmt_digest": None, **block,
+        **({} if stage is None else {"schema": "fid.gdt-result/4", "stage": stage}),
     }
+    return {"reading": reading, "record": record}
+
+
+def enter(name, char, value, gauge, run="r1", at="2026-05-01T08:15:00Z", note=None, dry_run=False, error=None):
+    """An entry. `error` is one that the rules below do not find themselves."""
+    params = {"char": chars.get(char, char), "run": run, "value": value}
+    params.update({k: v for k, v in (("gauge", gauge), ("note", note)) if v is not None})
+    rid = reading_id()
+    call = {"command": "enter", "name": name, "id": rid, "at": at, "dry_run": dry_run, "params": params}
+    if error:
+        return step(**call, error=error)
+    made = entry(rid, char, value, gauge, run, at, note)
+    assert (char, run) not in taken
     if not dry_run:
         taken.add((char, run))
         live[rid] = (char, run)
         names[name] = rid
-    step(**call, event={"kind": "report.enter_reading@1", "reading": reading, "record": record})
+    step(**call, event={"kind": "report.enter_reading@1", **made})
 
 
 def void(name, reading, reason, at="2026-05-02T09:00:00Z", dry_run=False, error=None):

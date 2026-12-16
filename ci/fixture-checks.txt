@@ -346,6 +346,7 @@ python fixtures/rpt/balloon/auto/make_fixtures.py --check
 python fixtures/rpt/balloon/ballooned_a3/make_fixture.py --check
 python fixtures/rpt/balloon/carry_two_revs/make_fixtures.py --check
 python fixtures/rpt/balloon/char/make_fixtures.py --check
+python fixtures/rpt/balloon/entry_five_parts/make_fixtures.py --check
 python fixtures/rpt/balloon/entry_run/make_fixtures.py --check
 python fixtures/rpt/balloon/gauge_register/make_fixture.py --check
 python fixtures/rpt/balloon/two_sheet_drawing/make_fixture.py --check

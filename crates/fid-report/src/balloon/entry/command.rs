@@ -18,7 +18,7 @@ use fid_gdt::chars::interp::RegisterView;
 use fid_gdt::chars::model::{Characteristic, CharacteristicKind, Family};
 use fid_gdt::chars::record::{
     AlgorithmRef, EvaluationBasis, InputDigests, Interpreted, KernelVersion, Measurand, Quantity, ResultRecord,
-    ResultRecordBuilder, ResultStore, RunId, Uncertainty,
+    ResultRecordBuilder, ResultStore, RunId, StageId, Uncertainty,
 };
 use fid_gdt::chars::spec::SpecError;
 use fid_gdt::dmt_flow::roster::{Date, PrincipalIdentity};
@@ -57,6 +57,13 @@ pub struct EntryEnv<'a> {
     pub unc: &'a dyn ReadingUnc,
     /// The status register of `GDT.CHAR.INTERP`.
     pub register: &'a RegisterView,
+    pub stages: &'a dyn RunStages,
+}
+
+/// The stages of the runs of the project (`CORE.PRJ.STAGE`). Only a series asks for them.
+pub trait RunStages {
+    /// Whether `stage` is one of `run`.
+    fn contains(&self, run: &RunId, stage: &StageId) -> bool;
 }
 
 /// What the bus knows about a call: who acts, when, and the ID for a new reading.
@@ -88,11 +95,11 @@ pub struct EntryWarning {
 /// A reading that can be committed.
 #[derive(Debug, Clone)]
 pub struct Entered {
-    reading: ManualReading,
-    warnings: Vec<EntryWarning>,
-    builder: ResultRecordBuilder<Interpreted>,
+    pub(super) reading: ManualReading,
+    pub(super) warnings: Vec<EntryWarning>,
+    pub(super) builder: ResultRecordBuilder<Interpreted>,
     /// The record with a placeholder for the journal entry.
-    trial: ResultRecord,
+    pub(super) trial: ResultRecord,
     dry_run: bool,
 }
 
@@ -116,10 +123,15 @@ impl Entered {
         if self.dry_run {
             return Ok(None);
         }
+        self.part().map(Some)
+    }
+
+    /// The reading and its record as an event has them.
+    pub(super) fn part(&self) -> Result<EnterEvent, EntryError> {
         let whole = fid_canon::parse(self.trial.canonical_json()).map_err(|_| EntryError::Event("record"))?;
         let CValue::Obj(mut record) = whole else { return Err(EntryError::Event("record")) };
         record.remove("journal_entry");
-        Ok(Some(EnterEvent { reading: self.reading.clone(), record: CValue::Obj(record) }))
+        Ok(EnterEvent { reading: self.reading.clone(), record: CValue::Obj(record) })
     }
 
     /// The `--json` / MCP result: `reading`, whose `result.digest` is null until it is committed, and
@@ -234,6 +246,50 @@ pub fn enter_reading(
     if principal != Principal::Human {
         return Err(EntryError::HumanRequired);
     }
+    plan((readings, results), env, stamp, req, None, dry_run)
+}
+
+/// What every reading of a series has in common, checked once: the characteristic, the gauge on the
+/// UTC day of the entry, and the governing spec.
+pub(super) fn check_shared(
+    env: EntryEnv<'_>,
+    characteristic: &CharId,
+    gauge: Option<&GaugeId>,
+    at: &Utc,
+) -> Result<(), EntryError> {
+    let branch = Branch::for_principal(Principal::Human);
+    let stored = env.gdt.get(branch, characteristic).ok_or(EntryError::NotFound("characteristic"))?;
+    quantity(stored.characteristic())?;
+    usable(env, gauge.ok_or(EntryError::WithoutGauge)?, day_of(at)?)?;
+    let spec = env.gdt.specs.require_governing_spec(Principal::Human, characteristic.as_str(), &env.gdt.dprof)?;
+    env.gdt.dprof.resolve(branch, spec.defaults_profile()).map_err(SpecError::from)?;
+    Ok(())
+}
+
+fn day_of(at: &Utc) -> Result<Date, EntryError> {
+    Date::parse(at.date()).ok_or(EntryError::BadParams("at"))
+}
+
+/// Refuses a gauge that is unknown or retired on `day`, whatever unit it reads in.
+fn usable(env: EntryEnv<'_>, gauge: &GaugeId, day: Date) -> Result<(), EntryError> {
+    let found = gauge::check(env.gauges, env.units, gauge, day, None).map_err(EntryError::Gauge)?;
+    if found.status == GaugeStatus::Retired {
+        return Err(EntryError::GaugeRetired(gauge.clone()));
+    }
+    Ok(())
+}
+
+/// [`enter_reading`] by a person, for a stage of the run if one is given. Whether the stage is one of
+/// the run is not checked here.
+pub(super) fn plan(
+    (readings, results): (&ReadingStore, &ResultStore),
+    env: EntryEnv<'_>,
+    stamp: Stamp,
+    req: EnterReading,
+    stage: Option<StageId>,
+    dry_run: bool,
+) -> Result<Entered, EntryError> {
+    let principal = Principal::Human;
     let note = req.note.as_deref().map(remark).transpose()?;
     let branch = Branch::for_principal(principal);
     let stored = env.gdt.get(branch, &req.characteristic).ok_or(EntryError::NotFound("characteristic"))?;
@@ -246,18 +302,14 @@ pub fn enter_reading(
     let value = Quantity::from_normalised(&normalised, si_unit).map_err(|_| invalid("not a value of a result"))?;
 
     let gauge = req.gauge.ok_or(EntryError::WithoutGauge)?;
-    let day = Date::parse(stamp.at.date()).ok_or(EntryError::BadParams("at"))?;
+    let day = day_of(&stamp.at)?;
+    usable(env, &gauge, day)?;
     let unit = Some(literal.unit().as_str());
-    let check = |unit| gauge::check(env.gauges, env.units, &gauge, day, unit).map_err(EntryError::Gauge);
-    // Without the unit first: a retired gauge is refused as that, whatever unit it reads in.
-    if check(None)?.status == GaugeStatus::Retired {
-        return Err(EntryError::GaugeRetired(gauge));
-    }
-    let checked = check(unit)?;
+    let checked = gauge::check(env.gauges, env.units, &gauge, day, unit).map_err(EntryError::Gauge)?;
     if readings.get(stamp.id).is_some() {
         return Err(EntryError::Event("the reading ID is taken"));
     }
-    if results.is_taken(principal, &req.run, &req.characteristic, None) {
+    if results.is_taken(principal, &req.run, &req.characteristic, stage.as_ref()) {
         return Err(EntryError::Exists);
     }
 
@@ -266,6 +318,7 @@ pub fn enter_reading(
         id: stamp.id,
         characteristic: req.characteristic,
         run: req.run,
+        stage,
         value: typed,
         gauge,
         flags: warnings.iter().map(|w| w.flag).collect::<BTreeSet<_>>(),
@@ -281,7 +334,11 @@ pub fn enter_reading(
     let CharacteristicKind::Qif(name) = &characteristic.parts().kind else { return Err(EntryError::Event("kind")) };
     let input = fid_canon::to_canonical_bytes(&reading.to_value()).map_err(|_| EntryError::Event("not canonical"))?;
     let uncertainty = statement.as_ref().map_or(Uncertainty::uec0(Uec0Reason::UMissing), Uncertainty::of);
-    let builder = ResultRecordBuilder::new(reading.run.clone(), reading.characteristic.clone())
+    let mut builder = ResultRecordBuilder::new(reading.run.clone(), reading.characteristic.clone());
+    if let Some(stage) = &reading.stage {
+        builder = builder.stage(stage.clone());
+    }
+    let builder = builder
         .measurand(Measurand::parse(&format!("reading({})", name.as_str()))?)
         .evaluation_basis(EvaluationBasis::DirectReading)
         .value(value)
@@ -383,9 +440,9 @@ pub fn void_reading(
     Ok(Voided { reading, event, dry_run })
 }
 
-type Params = BTreeMap<String, CValue>;
+pub(super) type Params = BTreeMap<String, CValue>;
 
-fn params<'a>(v: &'a CValue, known: &[&str]) -> Result<&'a Params, EntryError> {
+pub(super) fn params<'a>(v: &'a CValue, known: &[&str]) -> Result<&'a Params, EntryError> {
     match v {
         CValue::Obj(m) if m.keys().all(|k| known.contains(&k.as_str())) => Ok(m),
         CValue::Obj(_) => Err(EntryError::BadParams("unknown parameter")),
@@ -393,7 +450,7 @@ fn params<'a>(v: &'a CValue, known: &[&str]) -> Result<&'a Params, EntryError> {
     }
 }
 
-fn optional<'a>(m: &'a Params, key: &'static str) -> Result<Option<&'a str>, EntryError> {
+pub(super) fn optional<'a>(m: &'a Params, key: &'static str) -> Result<Option<&'a str>, EntryError> {
     match m.get(key) {
         None | Some(CValue::Null) => Ok(None),
         Some(CValue::Str(s)) => Ok(Some(s)),
@@ -401,16 +458,20 @@ fn optional<'a>(m: &'a Params, key: &'static str) -> Result<Option<&'a str>, Ent
     }
 }
 
-fn required<'a>(m: &'a Params, key: &'static str) -> Result<&'a str, EntryError> {
+pub(super) fn required<'a>(m: &'a Params, key: &'static str) -> Result<&'a str, EntryError> {
     optional(m, key)?.ok_or(EntryError::BadParams(key))
 }
 
-fn run_id(s: &str) -> Result<RunId, EntryError> {
+pub(super) fn run_id(s: &str) -> Result<RunId, EntryError> {
     RunId::parse(s).map_err(|_| EntryError::BadParams("run"))
 }
 
-fn char_id(s: &str) -> Result<CharId, EntryError> {
+pub(super) fn char_id(s: &str) -> Result<CharId, EntryError> {
     CharId::parse(s).ok_or(EntryError::BadParams("char"))
+}
+
+pub(super) fn gauge_id(s: &str) -> Result<GaugeId, EntryError> {
+    GaugeId::new(s).ok_or(EntryError::BadParams("gauge"))
 }
 
 impl EnterReading {
@@ -422,7 +483,7 @@ impl EnterReading {
             characteristic: char_id(required(m, "char")?)?,
             run: run_id(required(m, "run")?)?,
             value: required(m, "value")?.to_string(),
-            gauge: gauge.map(|g| GaugeId::new(g).ok_or(EntryError::BadParams("gauge"))).transpose()?,
+            gauge: gauge.map(gauge_id).transpose()?,
             note: optional(m, "note")?.map(str::to_string),
         })
     }

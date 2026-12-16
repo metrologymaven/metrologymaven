@@ -62,6 +62,22 @@ impl ResultStore {
         Ok(digest)
     }
 
+    /// Commits all of `records`, as [`ResultStore::commit`] does one, or none of them.
+    pub fn commit_all(&mut self, principal: Principal, records: Vec<ResultRecord>) -> Result<(), RecordError> {
+        let mut added = ResultStore::new();
+        for record in records {
+            if self.is_taken(principal, record.run(), record.characteristic(), record.stage()) {
+                return Err(RecordError::DuplicateResult);
+            }
+            added.commit(principal, record)?;
+        }
+        if self.records.len().saturating_add(self.voided_count).saturating_add(added.records.len()) > MAX_RECORDS {
+            return Err(RecordError::StoreFull);
+        }
+        self.records.append(&mut added.records);
+        Ok(())
+    }
+
     /// Voids `record` on `principal`'s own branch (REQ-GDT.CHAR.RECORD-009). Only a direct reading
     /// can be voided (`not_voidable`), also one that was evaluated through a DMT row. The record is
     /// kept ([`ResultStore::voided`]), is no longer read by [`ResultStore::get`], and another one can
