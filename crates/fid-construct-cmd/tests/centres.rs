@@ -99,6 +99,9 @@ fn each_target_gives_its_kind() {
         assert_eq!(at(value, &["feature", "kind"]), s(target));
         assert_eq!(at(value, &["fit"]), s(&format!("fit.{target}.ls@1.0.0")));
         assert_eq!(at(value, &["stats", "n"]), n(number as f64));
+        let mut tree = state(&mixed[..number]).tree.tree().clone();
+        tree.apply_commit(&[TreeEvent::new(FIT_CENTRES, body)]).unwrap();
+        assert_eq!(tree.entity(&Uuid::parse(NEW).unwrap()).unwrap().0, format!("feature.{target}"));
     }
 }
 

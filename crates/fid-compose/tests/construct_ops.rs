@@ -419,6 +419,8 @@ fn a_bolt_circle_through_fitted_holes() {
     along(&bolt, "n", [0.0, 0.0, 1.0]);
     is(&bolt, &["residuals"], &[1e-5, -1e-5, 1e-5, -1e-5, 1e-5, -1e-5]);
     is(&bolt, &["stats", "rms"], &[1e-5]);
+    let CValue::Obj(keys) = &bolt else { panic!() };
+    assert!(!keys.contains_key("params") && !keys.contains_key("params_digest"), "{keys:?}");
 
     // Two holes are too few, and a plane has no centre; neither leaves anything behind.
     let before = journal_headers(&dir).len();

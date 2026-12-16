@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_construct::contract::{
-    harness, run, ConstructError, ConstructParams, Construction, Declared, ElementGeom, ElementId, InputKind, Inputs,
-    QuantityKind, Role, Scalar, MAX_INPUTS,
+    harness, run, ConstructError, ConstructParams, ConstructedElement, Construction, Declared, ElementGeom, ElementId,
+    InputKind, Inputs, QuantityKind, Role, Scalar, MAX_INPUTS,
 };
 use fid_construct::elem_fitc::{
     command_row, has_centre, inner, FitCentres, FitCentresError, ALG_FIT_CENTRES, CMD_FIT_CENTRES, PARAM_PRIMITIVE,
@@ -91,6 +91,43 @@ fn the_bolt_circle() {
         })
         .collect();
     assert_eq!(fit(&others, Primitive::Circle3).unwrap().0, feature);
+}
+
+/// REQ-001: the numbers are in the digest of the parameters, so they stay as they are, and no other
+/// number names anything.
+#[test]
+fn the_numbers_of_the_targets() {
+    let numbers =
+        [(Primitive::Circle3, 0.0), (Primitive::Line3, 1.0), (Primitive::Plane, 2.0), (Primitive::Sphere, 3.0)];
+    assert_eq!(TARGETS, numbers);
+    let geoms = geoms(&circles(HOLES));
+    let c = FitCentres::new(&ids(geoms.len())).unwrap();
+    let with = |number| ConstructParams::new(0.0, 0.0).unwrap().with(PARAM_PRIMITIVE, QuantityKind::Count, number);
+    let e = run(&c, &geoms, &with(4.0).unwrap()).unwrap_err();
+    assert_eq!(e, ConstructError::InvalidParams { field: PARAM_PRIMITIVE });
+    assert!(with(0.5).is_err() && with(-1.0).is_err());
+}
+
+/// REQ-002: in any direction, the feature has the bits of the fit.
+#[test]
+fn no_bit_is_lost() {
+    for i in 0..60 {
+        let (a, b) = (0.1 * f64::from(i), 0.07 * f64::from(i));
+        let (u, v) = ([a.cos(), a.sin(), 0.0], [-a.sin() * b.cos(), a.cos() * b.cos(), b.sin()]);
+        let xyz: Vec<[f64; 3]> = (0..5)
+            .map(|k| {
+                let (s, c) = (1.3 * f64::from(k)).sin_cos();
+                [0, 1, 2].map(|m| 0.2 + 0.03 * (c * u[m] + s * v[m]) + 1e-6 * f64::from(k * k % 3))
+            })
+            .collect();
+        let (flat, features) = (xyz.concat(), points(&xyz));
+        for (target, _) in TARGETS {
+            let (with, inner_params) = inner(target).unwrap();
+            let Ok(direct) = with.fit(&PointsView::new(&flat, None).unwrap(), &inner_params, None) else { continue };
+            let digest = |f: &FittedFeature| ConstructedElement::restored(f).unwrap().digest();
+            assert_eq!(digest(&fit(&features, target).unwrap().0), digest(&direct.feature), "{i} {target:?}");
+        }
+    }
 }
 
 /// The other three, by hand.
