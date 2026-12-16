@@ -1,0 +1,4 @@
+# Synthetic fixture of ECO.REL.PROC.GATES
+schema = "qual-threat-review/1"
+minor = "1.4"
+reviewer = "reviewer-a"
