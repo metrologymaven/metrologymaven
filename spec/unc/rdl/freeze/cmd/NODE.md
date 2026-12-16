@@ -68,6 +68,7 @@ Lets a human maintainer freeze a release from the datasets in the RDL store, and
 
 ## Open questions
 
+- Names that end with `-candidate.<n>` are for the candidates of `UNC.RDL.GEN.MAKE`, which nobody has approved. The command has to refuse them [add the requirement when this leaf is built].
 - Two release names can differ only in the case of their pre-release part (`-RC.1`, `-rc.1`). A store that keeps releases by name must not mix them up on a file system that ignores case.
 - The program has no store of datasets yet, and `rdl.list_dataset@1` and `rdl.show_dataset@1` are not registered. Where it is kept comes first: a release is about the kernel and belongs to no project.
 
