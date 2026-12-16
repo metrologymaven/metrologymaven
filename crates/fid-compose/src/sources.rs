@@ -95,6 +95,11 @@ fn none(_set: &mut HandlerSet, _parts: &ProjectParts) -> Result<(), BusError> {
     Ok(())
 }
 
+/// `fid-fit-cmd`: the least-squares fits (`KRN.LSQ.CMD`, W2).
+fn fit_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    fid_fit_cmd::register(set, parts.namespace, &parts.ids)
+}
+
 /// `fid-geo-cmd`: `geo.create_point_set@1` (`GEO.TYPES.GIVEN`, W2). The other geometry commands
 /// have no handler for this bus yet.
 fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
@@ -134,12 +139,13 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 22] = [
+pub const HANDLER_SOURCES: [HandlerSource; 23] = [
     src("fid-agent", none),
     src("fid-align", none),
     src("fid-bus", none),
     src("fid-dep", none),
     src("fid-esig", none),
+    src("fid-fit-cmd", fit_cmd),
     src("fid-geo-cmd", geo_cmd),
     src("fid-hal-runtime", none),
     src("fid-jobs", none),

@@ -15,7 +15,7 @@ depends_on: [KRN.NUM, KRN.SOLV, KRN.MAN, GEO]
 cli: [fid fit ls-*]
 mcp: [fit_ls_*]
 journal: [fit.ls_*]
-updated: 2026-11-16
+updated: 2026-12-15
 ---
 
 # KRN.LSQ: Fit contract and least-squares (Gaussian) fits
@@ -99,3 +99,4 @@ Alternatives considered:
 | KRN.LSQ.AXIS | Least-squares cylinder, cone and torus fits | 002 003 004 005 006 007 008 009 010 | GOM.CON.18, PW.CON.02, PW.CON.07, SA.REL.01 |
 | KRN.LSQ.PLAN2D | Least-squares slot, rectangle and ellipse fits | 002 003 006 007 009 010 | GOM.CON.18, PW.CON.03 |
 | KRN.LSQ.CURVE | Least-squares paraboloid, polyline and spline fits | 002 003 006 007 009 010 | GOM.CON.18, PW.CON.03, SA.REL.01 |
+| KRN.LSQ.CMD | The least-squares fits as commands | 010 | none |

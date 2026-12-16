@@ -236,6 +236,10 @@ fn ac6_an_event_with_another_value_is_refused() {
         ("extra", CValue::Null, "exactly the keys"),
     ] {
         let mut body = good.clone();
+        // With its own digest, so that the value itself is what is wrong.
+        if key == "value" && says != "digest" {
+            body.insert("digest".to_string(), s(value_digest(&to_canonical_bytes(&value).unwrap()).as_str()));
+        }
         body.insert(key.to_string(), value);
         let mut t = tree();
         let e = t.apply_commit(&[TreeEvent::new("PointSetCreated", CValue::Obj(body))]).unwrap_err();

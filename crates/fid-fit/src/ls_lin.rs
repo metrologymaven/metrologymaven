@@ -1598,6 +1598,22 @@ pub fn projection_frame(params: &FitParams) -> Result<(V3, V3, V3), FitError> {
     Ok((p0, e1, e2))
 }
 
+/// How far the points lie from the projection plane: the smallest and the largest distance in metres,
+/// positive on the side of `e1 x e2` of [`projection_frame`]. No fit in the plane sees them, so this is
+/// where a plane shows that does not suit the points. Each distance is `red::dot(x - p0, n)` with
+/// `n = normalize_direction(n0)`.
+pub fn off_plane(pts: &PointsView<'_>, params: &FitParams) -> Result<(f64, f64), FitError> {
+    let (p0, n0) = params.projection_plane().unwrap_or(([0.0; 3], [0.0, 0.0, 1.0]));
+    let n = normalize_direction(n0)?;
+    let mut limits: Option<(f64, f64)> = None;
+    for x in pts.xyz().chunks_exact(3) {
+        let h = red::dot(&[x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]], &n)?;
+        let (lo, hi) = limits.unwrap_or((h, h));
+        limits = Some((f::total_min(lo, h)?, f::total_max(hi, h)?));
+    }
+    limits.ok_or(FitError::TooFewPoints { n: 0, need: 1 })
+}
+
 fn flush(x: f64) -> f64 {
     if x.is_subnormal() {
         0.0

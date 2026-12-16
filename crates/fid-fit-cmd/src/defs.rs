@@ -1,0 +1,287 @@
+//! The registry definitions of the fit commands. What the kernel's data rows say is taken from them
+//! (`fid_fit::contract::CommandRow`): the command ID, the algorithm ID, the side-effect class and the
+//! determinism class. The rest, a title and a description among it, is here, since a row has none.
+
+use fid_canon::CValue;
+use fid_fit::contract::{CommandRow, Primitive, StopReason};
+use fid_fit::{ls_lin, ls_rnd};
+use fid_project::container::ID_PATTERN;
+use fid_registry::{CommandDef, DefError};
+
+use crate::shape::feature_keys;
+use crate::{obj, text, FitCommand, FEATURE_FITTED, FITS};
+
+const LIFECYCLE_SINCE: &str = "2026-12-15";
+/// Largest radius and largest coordinate of a vector in a call, in metres: far beyond any part, and
+/// far below what the arithmetic of a fit could not hold.
+pub const MAX_GIVEN: f64 = 1e6;
+
+fn strs(items: &[&str]) -> CValue {
+    CValue::Arr(items.iter().map(|s| text(s)).collect())
+}
+
+fn object(required: &[&str], properties: Vec<(&str, CValue)>) -> CValue {
+    obj([
+        ("type", text("object")),
+        ("additionalProperties", CValue::Bool(false)),
+        ("required", strs(required)),
+        ("properties", CValue::Obj(properties.into_iter().map(|(k, v)| (k.to_string(), v)).collect())),
+    ])
+}
+
+fn described(ty: &str, d: &str) -> CValue {
+    obj([("type", text(ty)), ("description", text(d))])
+}
+
+fn id(d: &str) -> CValue {
+    obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(d))])
+}
+
+fn length() -> CValue {
+    obj([("type", text("number")), ("x-quantity", text("length")), ("x-unit", text("m"))])
+}
+
+fn ratio() -> CValue {
+    obj([("type", text("number")), ("x-quantity", text("dimensionless")), ("x-unit", text("1"))])
+}
+
+/// `schema` with a description.
+fn saying(schema: CValue, d: &str) -> CValue {
+    match schema {
+        CValue::Obj(mut o) => {
+            o.insert("description".to_string(), text(d));
+            CValue::Obj(o)
+        }
+        other => other,
+    }
+}
+
+/// `schema` with the limits [`MAX_GIVEN`].
+fn limited(schema: CValue) -> CValue {
+    match schema {
+        CValue::Obj(mut o) => {
+            o.insert("minimum".to_string(), CValue::Num(-MAX_GIVEN));
+            o.insert("maximum".to_string(), CValue::Num(MAX_GIVEN));
+            CValue::Obj(o)
+        }
+        other => other,
+    }
+}
+
+fn three(items: CValue, d: &str) -> CValue {
+    coordinates(3.0, items, d)
+}
+
+fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
+    obj([
+        ("type", text("array")),
+        ("items", items),
+        ("minItems", CValue::Num(len)),
+        ("maxItems", CValue::Num(len)),
+        ("description", text(d)),
+    ])
+}
+
+/// A `sha256:` digest. With the pattern an agent gets it as trusted text.
+fn digest(d: &str) -> CValue {
+    obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(d))])
+}
+
+/// What a command is called, and what it says about itself.
+fn words(c: &FitCommand) -> (&'static str, &'static str) {
+    use Primitive as P;
+    match c.primitive {
+        P::Point => ("Fit point", "Fits a point to a point set by least squares: their centroid."),
+        P::Line2 => (
+            "Fit line in a plane",
+            "Projects a point set onto a plane and fits a line in it by least squares of the distances.",
+        ),
+        P::Line3 => ("Fit line", "Fits a line in space to a point set by least squares of the distances."),
+        P::Plane => ("Fit plane", "Fits a plane to a point set by least squares of the distances."),
+        P::Circle2 => (
+            "Fit circle in a plane",
+            "Projects a point set onto a plane and fits a circle in it by least squares of the distances.",
+        ),
+        P::Circle3 => ("Fit circle", "Fits a circle in space to a point set by least squares of the distances."),
+        _ => ("Fit sphere", "Fits a sphere to a point set by least squares of the distances."),
+    }
+}
+
+/// What a residual of the fit is (`fid_fit::ls_lin` rule 6, `fid_fit::ls_rnd` rule 6).
+pub fn residual(p: Primitive) -> &'static str {
+    match p {
+        Primitive::Point => "the distance of a point from the fitted point, never negative",
+        Primitive::Line2 => {
+            "the distance of a point from the line in the plane, positive to the left of d (u to the right, v up)"
+        }
+        Primitive::Line3 => "the distance of a point from the line, never negative",
+        Primitive::Plane => "the distance of a point from the plane, positive on the side to which n points",
+        Primitive::Circle2 => "the distance of a point from the circle in the plane, positive outside of it",
+        Primitive::Circle3 => {
+            "the distance of a point from the circle in space, negative when the point is nearer to the axis than r"
+        }
+        _ => "the distance of a point from the sphere, positive outside of it",
+    }
+}
+
+/// The sign of a direction is not kept (`fid_fit::contract::normalize_direction`).
+const SIGN: &str = "Only its direction counts, neither its length nor its sign";
+
+fn params_schema(c: &FitCommand) -> CValue {
+    let mut p = vec![
+        (
+            "element",
+            obj([
+                ("type", text("string")),
+                ("pattern", text(ID_PATTERN)),
+                ("x-ref", text("element")),
+                ("description", text("The point set, with a current value in the active stage.")),
+            ]),
+        ),
+        ("id", id("Imported ID of the new feature, kept unchanged; omit it to get a new UUIDv7.")),
+        (
+            "name",
+            obj([
+                ("type", text("string")),
+                ("x-untrusted", CValue::Bool(true)),
+                (
+                    "description",
+                    text("Untrusted name, 0 to 256 characters, no control or bidi control, NFC (else validation/name). Need not be unique."),
+                ),
+            ]),
+        ),
+        ("parent", id("Parent group UUID; the root group if omitted.")),
+    ];
+    if c.direction {
+        let d = match c.primitive {
+            Primitive::Plane => "Fixed normal [x, y, z]; only the offset is fitted.",
+            _ => "Fixed direction [x, y, z]; only the position is fitted.",
+        };
+        p.push(("direction", three(limited(ratio()), &format!("{d} {SIGN}: see the result."))));
+    }
+    if c.plane {
+        let d = format!("Normal [x, y, z] of the projection plane. {SIGN}: see `frame` of the result.");
+        p.push(("plane_normal", three(limited(ratio()), &d)));
+        let d =
+            "A point [x, y, z] of the projection plane, the origin of its coordinates; the world origin if omitted.";
+        p.push(("plane_point", three(limited(length()), d)));
+    }
+    if c.radius {
+        p.push(("radius", saying(limited(length()), "Fixed radius, positive; fitted too if omitted.")));
+    }
+    object(if c.plane { &["element", "name", "plane_normal"] } else { &["element", "name"] }, p)
+}
+
+fn result_schema(c: &FitCommand) -> CValue {
+    let p = c.primitive;
+    let (n, place) = if c.plane { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
+    let sign = "The first component that is not 0 is positive.";
+    let part = |key: &'static str| match key {
+        "c" => coordinates(n, length(), &format!("Centre.{place}")),
+        "d" => coordinates(n, ratio(), &format!("Unit direction. {sign}{place}")),
+        "n" => three(ratio(), &format!("Unit normal. {sign}")),
+        "p" => coordinates(n, length(), &format!("The point of it at the centroid of the points.{place}")),
+        "r" => saying(length(), "Radius."),
+        _ => obj([("type", text("string")), ("const", text(p.slug())), ("description", text("The kind of feature."))]),
+    };
+    let keys = feature_keys(p);
+    let feature = object(&keys, keys.iter().map(|k| (*k, part(k))).collect());
+    let cond = if c.radius {
+        "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
+    } else {
+        "Ratio of the two spreads (second moments) of the points that decide the direction. 0 is best, and above 0.9 the fit is refused. It is 0 when no direction is fitted."
+    };
+    let stops =
+        [StopReason::ClosedForm, StopReason::ZeroResidual, StopReason::Gradient, StopReason::Step, StopReason::Cost];
+    let diagnostics = object(
+        &["cond", "grad_norm", "iterations", "rank", "stop"],
+        vec![
+            ("cond", saying(ratio(), cond)),
+            ("grad_norm", saying(ratio(), "Gradient left at the end, in scaled coordinates.")),
+            ("iterations", described("integer", "Steps of the solver; 0 for a direct fit.")),
+            ("rank", described("integer", "Number of quantities that were fitted.")),
+            (
+                "stop",
+                obj([
+                    ("type", text("string")),
+                    ("enum", strs(&stops.map(StopReason::as_str))),
+                    ("description", text("Why the fit ended.")),
+                ]),
+            ),
+        ],
+    );
+    let residual = residual(p);
+    let stats = object(
+        &["max", "mean", "min", "n", "rms", "std_dev"],
+        vec![
+            ("max", saying(length(), &format!("Largest residual. A residual is {residual}."))),
+            ("mean", saying(length(), "Mean residual, with the signs.")),
+            ("min", saying(length(), &format!("Smallest residual. A residual is {residual}."))),
+            ("n", described("integer", "Number of points.")),
+            ("rms", saying(length(), "Root mean square of the residuals.")),
+            ("std_dev", saying(length(), "Standard deviation of the residuals about their mean, with the divisor n.")),
+        ],
+    );
+    let mut members = vec![
+        ("algorithm", described("string", "The algorithm ID.")),
+        ("diagnostics", diagnostics),
+        ("digest", digest("The digest of the stored value, residuals and parameters included.")),
+        ("element", id("The new feature's ID.")),
+        ("feature", feature),
+        ("output_digest", digest("The digest of the exact result of the kernel.")),
+        ("stats", stats),
+    ];
+    if c.plane {
+        let frame = vec![
+            ("origin", three(length(), "The point with the coordinates [0, 0].")),
+            ("u", three(ratio(), "Unit vector of the first coordinate.")),
+            ("v", three(ratio(), "Unit vector of the second coordinate.")),
+        ];
+        members.push(("frame", object(&["origin", "u", "v"], frame)));
+        let off = vec![("max", saying(length(), "Largest distance.")), ("min", saying(length(), "Smallest distance."))];
+        let d = "How far the points lie from the projection plane, positive on the side of u x v. The fit does not use these distances: when they differ by more than the points should, the plane does not suit them.";
+        members.push(("off_plane", saying(object(&["max", "min"], off), d)));
+    }
+    let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+    object(&required, members)
+}
+
+fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
+    let (title, description) = words(c);
+    CommandDef::from_value(obj([
+        ("id", text(row.command.name())),
+        ("major", CValue::Num(f64::from(row.command.major()))),
+        ("title", text(title)),
+        ("description", text(description)),
+        ("params_schema", params_schema(c)),
+        ("result_schema", result_schema(c)),
+        ("side_effect", text(row.side_effect.as_str())),
+        ("mcp_projection", text("exposed")),
+        ("determinism", text(row.determinism.as_str())),
+        ("idempotency", text("none")),
+        ("fs_effect", text("none")),
+        ("undo", text("head_move")),
+        ("preconditions", CValue::Arr(Vec::new())),
+        ("effects", strs(&[FEATURE_FITTED])),
+        ("algorithms", strs(&[&row.algorithm.to_string()])),
+        ("exposure", strs(&["cli", "mcp"])),
+        ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
+        ("human_only", CValue::Bool(false)),
+        ("network", text("none")),
+        ("web", text("available")),
+        ("cli_bare", CValue::Bool(false)),
+    ]))
+}
+
+/// The definitions of the fit commands, in the order of [`FITS`].
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let bad = |e: String| DefError::BadAlgorithm(e);
+    let mut rows = ls_lin::command_rows().map_err(|e| bad(e.to_string()))?;
+    rows.extend(ls_rnd::command_rows().map_err(|e| bad(e.to_string()))?);
+    FITS.iter()
+        .map(|c| {
+            let row = rows.iter().find(|r| r.algorithm.feature == c.primitive.slug());
+            def(c, row.ok_or_else(|| bad(format!("no row for {}", c.primitive.slug())))?)
+        })
+        .collect()
+}

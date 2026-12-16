@@ -14,12 +14,12 @@
 //!   branch.
 //!
 //! **Project state.** The state view of a call holds the containers, the element tree (groups,
-//! stages and point sets) with the values of its elements, each committed on the working branch, and
+//! stages, point sets and fitted features) with the values of its elements, each committed on the working branch, and
 //! the branch head read from the journal. They are replayed
 //! from the journal when the project is opened, then kept current by a commit hook, in both cases
 //! through the rules of `fid_project::Tree`. What is not applied yet is refused, at open and at
 //! commit, because a view without it would give wrong answers: the plain events of elements
-//! ([`UNFOLDED_EVENTS`]; only the event of a point set is), metadata and tags, and a branch whose head was moved by an
+//! ([`UNFOLDED_EVENTS`]; only the events of a point set and of a fitted feature are), metadata and tags, and a branch whose head was moved by an
 //! undo. A commit that changes project state on another branch is refused too. No wired handler
 //! emits any of it.
 //!
@@ -43,6 +43,7 @@ use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
 use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
+use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
 use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
@@ -80,10 +81,12 @@ pub const WORKING_BRANCH: &str = "main";
 /// Largest entry payload read while folding a project.
 const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The events that change the element tree: its groups, its stages and the point sets.
-const TREE_EVENTS: [&str; 9] = [
+/// The events that change the element tree: its groups, its stages, the point sets and the
+/// fitted features.
+const TREE_EVENTS: [&str; 10] = [
     ACTIVE_STAGE_SET,
     ELEMENTS_MOVED,
+    FEATURE_FITTED,
     GROUP_CREATED,
     POINT_SET_CREATED,
     RENAMED,
@@ -662,11 +665,14 @@ type Values = BTreeMap<EntityId, (&'static str, Arc<CValue>)>;
 
 /// Adds the value that an event brings, if it brings one.
 fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusError> {
-    if kind == POINT_SET_CREATED {
-        let (digest, value) = given::value_of(body).map_err(|e| invariant(&format!("{kind}: {e}")))?;
-        let id = EntityId::new(digest.as_str())?;
-        values.entry(id).or_insert_with(|| (POINT_SET_VALUE_KIND, Arc::new(value.clone())));
-    }
+    let (value, value_kind) = match kind {
+        POINT_SET_CREATED => (given::value_of(body), POINT_SET_VALUE_KIND),
+        FEATURE_FITTED => (fid_fit_cmd::value_of(body), FEATURE_VALUE_KIND),
+        _ => return Ok(()),
+    };
+    let (digest, value) = value.map_err(|e| invariant(&format!("{kind}: {e}")))?;
+    let id = EntityId::new(digest.as_str())?;
+    values.entry(id).or_insert_with(|| (value_kind, Arc::new(value.clone())));
     Ok(())
 }
 
@@ -762,6 +768,7 @@ fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState,
     let bad = |e| invariant(&format!("element tree: {e}"));
     let mut types = ElementTypeRegistry::new();
     given::register_types(&mut types).map_err(bad)?;
+    fid_fit_cmd::register_types(&mut types).map_err(bad)?;
     let mut tree = Tree::new(namespace, Arc::new(types)).map_err(bad)?;
     for events in commits {
         // Whatever the code of the refusal says of a parameter, here the journal is wrong.
@@ -887,7 +894,7 @@ impl Held {
         if !tree.is_empty() {
             Arc::make_mut(&mut self.tree).apply_commit(&tree)?;
         }
-        if tree.iter().any(|e| e.type_id().as_str() == POINT_SET_CREATED) {
+        if tree.iter().any(|e| [POINT_SET_CREATED, FEATURE_FITTED].contains(&e.type_id().as_str())) {
             let values = Arc::make_mut(&mut self.values);
             for e in &tree {
                 add_value(values, e.type_id().as_str(), e.body())?;
@@ -1405,6 +1412,21 @@ mod tests {
         let both = both.held(namespace).unwrap();
         there(&both, &digest, &value);
         there(&both, &second, &other);
+        // A fit of them has a value of its own kind (KRN.LSQ.CMD).
+        let view = ProjectView { held: both.clone(), head: GENESIS_PREV };
+        let call = [("element", ID), ("id", &ID.replace('1', "3")), ("name", "c")];
+        let call = call.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect();
+        let mut none = fid_project::ReplaySource::new(Vec::new());
+        let made =
+            fid_fit_cmd::run_fit(&fid_fit_cmd::FITS[0], &view, &CValue::Obj(call), namespace, &mut none).unwrap();
+        let mut fitted = both.clone();
+        let fit = fid_bus::handler::EventType::new(&made.event_type).unwrap();
+        fitted.apply(&[Event::new(fit, made.body.clone())]).unwrap();
+        let (digest_of_fit, stored) = fid_fit_cmd::value_of(&made.body).unwrap();
+        let view = ProjectView { held: fitted, head: GENESIS_PREV };
+        let id = EntityId::new(digest_of_fit.as_str()).unwrap();
+        let found = view.entity(&id).unwrap();
+        assert_eq!((found.kind, found.body), (FEATURE_VALUE_KIND, stored));
         let wrong = format!("sha256:{}", "0".repeat(64));
         assert!(replay(body(&wrong)).is_err());
         assert!(held.clone().apply(&[Event::new(event.type_id().clone(), body(&wrong))]).is_err());
