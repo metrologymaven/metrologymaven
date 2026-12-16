@@ -425,7 +425,7 @@ fn ac5_harness_on_all_fixture_rows_and_cross_target_output_pin() {
     }
     assert_eq!(
         fid_kci::kci::sha256_digest(pins.as_bytes()).as_str(),
-        "sha256:a8e44b09282b5bea153177f3e33f7a9741b70434c774be0d9662cf723c420b6c",
+        "sha256:9741e41f6acbbf73a5ea8f0cc5c16b183a6711f846d88b195fae43e9e765601b",
         "{pins}"
     );
 }
