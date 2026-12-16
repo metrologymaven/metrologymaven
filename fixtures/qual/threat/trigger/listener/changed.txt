@@ -1,0 +1,7 @@
+crates/fid-demo/src/lib.rs
+crates/fid-demo/src/quiet.rs
+crates/fid-demo/tests/open.rs
+crates/fid-listed-more/src/lib.rs
+crates/fid-listed/src/lib.rs
+vendor/fid-dep/src/lib.rs
+crates/fid-gone/src/lib.rs

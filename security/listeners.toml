@@ -1,0 +1,8 @@
+# The crates that open a listening socket. A change to this list, or a listening socket in another
+# crate, needs a look at the threat model (`cargo xtask qual threat trigger`, spec node
+# QUAL.THREAT.TRIGGER). A socket that a library opens has to be listed by hand.
+schema = "qual-listeners/1"
+
+[[listener]]
+crate = "fid-ctrl"
+why = "The control channel: other programs of the same user talk to the running app, on loopback only."

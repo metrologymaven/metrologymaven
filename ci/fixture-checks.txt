@@ -319,6 +319,7 @@ python fixtures/qual/evid/anom/make_fixtures.py --check
 python fixtures/qual/iqoq/golden/make_fixtures.py --check
 python fixtures/qual/iqoq/records/make_fixtures.py --check
 python fixtures/qual/threat/reg/make_fixtures.py --check
+python fixtures/qual/threat/trigger/make_fixtures.py --check
 python fixtures/qual/vap/proto/make_fixtures.py --check
 python fixtures/qual/vap/tpl/make_cases.py --check
 python fixtures/rdl/ext/lic/make_fixtures.py --check
