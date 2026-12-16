@@ -53,6 +53,7 @@ Fills the manifest from the build and breaks the circle between "the artifact em
 - **Registry command(s):** none; build-time tool run by the release pipeline (`ECO`).
 - **Data structures:** inputs listed in Scope; output `kernel-manifest.json` and `manifest_core_digest.rs`.
 - **Algorithm:** stage one: gather, validate, canonicalise, digest, emit constant; build artifacts; stage two: hash artifacts, query each artifact's core digest through the artifact runner of `KRN.MAN.XART`, assemble and write the full manifest.
+- **Solver limits:** `crates/fid-solv/solver-limits.json` (`KRN.SOLV.CONIC.WRAP`), canonical JSON with `constants`, `name` and `version`, digested as its bytes.
 - **Reference data:** `core` reads the `release.json` of `UNC.RDL.FREEZE.SET` with the strict reader of `fid-rdl` and computes both digests from it. `reference_suite_digest` is the suite digest, over the data sets and the name of the release. `reference_results_digest` is the digest over the data sets alone (`members_digest`): the reference results are in the records, so it changes when one of them does, and releases with other names and the same data have the same one. A release with a pre-release version, such as a candidate, is refused, because no human has frozen it as the reference.
 - **Errors:** `MissingSource{field}`, `SourceInvalid{field, reason}`, `CoreDigestMismatch{artifact}`, `SchemaInvalid`, `Io`.
 - **Determinism:** D0 over the same inputs.
@@ -90,10 +91,9 @@ As built in PR 323 (2026-11-20):
   - `facade_selftest_digest`: over `{"functions":[{"inputs","name","outputs"},..],"inputs_per_fn":"10000"}` in self-test order, `inputs`/`outputs` being the SHA-256 of the u64 little-endian bit patterns as `fixtures/num/fn-selftest-v1.txt` defines them; computed by running the `fid-num` self-test in the tool.
   - `replay_runtime`: `version` is the file's `wasmtime_version`, `config_digest` the SHA-256 of the canonical `wasm-runtime.toml`; `finish` requires the runtime file the WASM runner uses to have that digest.
   - `toolchain_digest`: the SHA-256 of the canonical `KRN.MAN.REPRO` record (`fid-manifest-gen toolchain-digest --record`), whose `lockfile` must equal `lockfile_digest`.
-- **Provisional source format.** The solver-limits file must be canonical JSON (strings, arrays, objects) and is digested as its bytes. This changes when `KRN.SOLV.CONIC` publishes its limits file.
-- **Release blocked.** A real release manifest cannot be generated yet: `KRN.SOLV.CONIC` publishes no limits file and no release of reference data is frozen (a human has to do that, REQ-UNC.RDL.FREEZE-004), so `core` on the real tree stops at `missing_source`. AC-1..AC-4 are met on the toy fixture `fixtures/man/gen-toy-v1`.
+- **Release blocked.** A real release manifest cannot be generated yet: no release of reference data is frozen (a human has to do that, REQ-UNC.RDL.FREEZE-004), so `core` on the real tree stops at `missing_source`. AC-1..AC-4 are met on the toy fixture `fixtures/man/gen-toy-v1`.
 - **Artifact commands.** The artifact list names role, target and file only; the command is derived (native: the file; wasm: `fid-wasm-check run <runtime> <allow> <file>`) and sent through `fid-xart run`, so the file hashed is the file that answers.
-- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the point on reference data in Design and its part of AC-4 came in the PR with the code.
+- Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the points on solver limits and reference data in Design and their part of AC-4 came in the PR with the code.
 
 ## Children
 

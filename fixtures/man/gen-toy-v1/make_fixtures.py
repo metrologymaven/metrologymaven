@@ -19,8 +19,8 @@ The toy kernel:
     toolchain-record.json     a KRN.MAN.REPRO toolchain-and-flags record for the toy build
                               (canonical; its `lockfile` is the toy Cargo.lock digest)
     wasm-runtime.toml         replay runtime settings (KRN.MAN.WASM canonical form)
-    solver-limits.json        a toy solver-limits file (canonical JSON; KRN.SOLV.CONIC has not
-                              published the real file's name and schema yet)
+    solver-limits.json        a toy solver-limits file, in the format of
+                              crates/fid-solv/solver-limits.json (KRN.SOLV.CONIC.WRAP)
     rdl-release.json          a frozen RDL release of two toy data sets (UNC.RDL.FREEZE.SET)
     rdl-candidate.json        the same data sets as a release candidate: refused
     native-gate.toml          the committed native_gate policy (`measured-only`)
@@ -299,9 +299,9 @@ def build():
     })
     out["toolchain-record.json"] = record
     limits = canon({
-        "constants": {"max_iter": "200", "tol_feas": "0x3ddb7cdfd9d7bdbb", "tol_gap_abs": "0x3ddb7cdfd9d7bdbb"},
+        "constants": {"equilibrate_enable": True, "max_iter": 200, "tol_feas": "3ddb7cdfd9d7bdbb"},
         "name": "toy.conic.limits",
-        "version": "1",
+        "version": 1,
     })
     out["solver-limits.json"] = limits
     members = [{"digest": sha(b"toy record " + i.encode("ascii")), "id": i}

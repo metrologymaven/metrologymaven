@@ -130,14 +130,35 @@ fn constant_inside_an_implementation_closure_is_refused() {
     );
 }
 
+/// The limits of the real solver can be in a manifest.
+#[test]
+fn the_committed_solver_limits_are_read() {
+    let file = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../fid-solv/solver-limits.json")).unwrap();
+    let dir = copy("limits-real");
+    fs::write(dir.join("solver-limits.json"), &file).unwrap();
+    let core = core_in(&dir).unwrap();
+    let text = String::from_utf8(core.manifest.canonical_json().to_vec()).unwrap();
+    assert!(text.contains(&format!("\"solver_limits_digest\":\"{}\"", sha256_digest(&file).as_str())));
+}
+
 #[test]
 fn malformed_sources_are_refused() {
-    // A solver-limits file that is not canonical (a trailing newline).
-    let dir = copy("limits-newline");
-    let mut limits = read("solver-limits.json");
-    limits.push(b'\n');
-    fs::write(dir.join("solver-limits.json"), limits).unwrap();
-    assert!(matches!(core_in(&dir).unwrap_err(), GenError::SourceInvalid { field: "solver_limits_digest", .. }));
+    // Solver limits that are not canonical, have no version, or are another file.
+    let limits = String::from_utf8(read("solver-limits.json")).unwrap();
+    let no_version = limits.replace(",\"version\":1", "");
+    assert_ne!(no_version, limits);
+    let other = String::from_utf8(read("toolchain-record.json")).unwrap();
+    for (text, why) in [
+        (format!("{limits}\n"), "not in canonical form (RFC 8785, no trailing newline)"),
+        (no_version, "no limits: constants, name and version"),
+        (other, "no limits: constants, name and version"),
+    ] {
+        let dir = copy("limits-invalid");
+        fs::write(dir.join("solver-limits.json"), text).unwrap();
+        let e = core_in(&dir).unwrap_err();
+        assert!(matches!(e, GenError::SourceInvalid { field: "solver_limits_digest", .. }), "{e}");
+        assert!(e.to_string().ends_with(why), "{e}");
+    }
     // A toolchain record for another lockfile.
     let dir = copy("record-lockfile");
     let lock = sha256_digest(&read("ws/Cargo.lock"));

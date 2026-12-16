@@ -588,7 +588,18 @@ pub fn facade_selftest_digest() -> Result<Digest, GenError> {
 
 fn solver_limits_digest(config: &Config) -> Result<Digest, GenError> {
     let bytes = read_source(field::SOLVER_LIMITS, config.solver_limits.as_deref())?;
-    canonical_source(field::SOLVER_LIMITS, &bytes)?;
+    let f = field::SOLVER_LIMITS;
+    // Counts and flags are JSON numbers and booleans there, which the kernel's own writer has not.
+    let v = fid_canon::parse(&bytes).map_err(|e| invalid(f, format!("not JSON: {}", e.code())))?;
+    if fid_canon::to_canonical_bytes(&v).ok().as_deref() != Some(bytes.as_slice()) {
+        return Err(invalid(f, "not in canonical form (RFC 8785, no trailing newline)"));
+    }
+    let of = |key| member(&v, key);
+    let (Some(CValue::Obj(_)), Some(CValue::Str(_)), Some(CValue::Num(_))) =
+        (of("constants"), of("name"), of("version"))
+    else {
+        return Err(invalid(f, "no limits: constants, name and version"));
+    };
     Ok(sha256_digest(&bytes))
 }
 
