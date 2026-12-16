@@ -10,6 +10,7 @@ size: S
 owners: []
 claimed_by:
 built_in: [fid-construct]
+built_pr: 887
 satisfies: [REQ-KRN.CONS.REL-001, REQ-KRN.CONS.REL-002, REQ-KRN.CONS.REL-004, REQ-KRN.CONS.REL-006, REQ-KRN.CONS.REL-007]
 covers: [SA.REL.02, SA.REL.03]
 depends_on: [KRN.CONS.DECL, KRN.CONS.OPS.TABLE, KRN.NUM.FN, KRN.LSQ.TRAIT, KRN.MAN.CARD]
