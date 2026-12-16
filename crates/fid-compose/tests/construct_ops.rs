@@ -396,7 +396,7 @@ fn an_edge_as_typed() {
     assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
 }
 
-/// KRN.CONS.ELEM.FITC AC-1 and AC-3 on a real project: six holes fitted to points, and the bolt circle
+/// KRN.CONS.ELEM.FITC AC-1, AC-2 and AC-4 on a real project: six holes fitted to points, and the bolt circle
 /// through their centres. Each hole is off by 10 um, three of them outwards and three inwards, so the
 /// circle keeps its 30 mm and every hole has a residual of 10 um.
 #[test]

@@ -13,7 +13,8 @@
 //!    fit is [`ConstructError::Fit`], and [`FitCentresError`] has it in full.
 //! 5. The two general thresholds of [`ConstructParams`] are not read.
 //!
-//! The order of the list changes the last bits of a result at most, and the order of the residuals.
+//! The order of the list is that of the residuals. It also changes the rounding of the result, and with it
+//! the digest: by less than 1e-12 m for a bolt circle, more where the points hardly decide the feature.
 
 use fid_fit::contract::{Fit, FitError, FitParams, FitResult, Method, PointsView, Primitive, V3};
 use fid_fit::{ls_lin, ls_rnd};

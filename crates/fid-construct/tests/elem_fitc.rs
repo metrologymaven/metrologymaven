@@ -82,6 +82,15 @@ fn the_bolt_circle() {
     assert_eq!(result.residuals.len(), 8);
     assert!(result.stats.rms > 1e-7 && result.stats.rms < 1e-5);
 
+    // The residuals by their definition, on the circle of the other solver: how far a centre is from the
+    // circle in space, negative inside.
+    for (residual, p) in result.residuals.iter().zip(xyz.chunks(3)) {
+        let d = [p[0] - c0[0], p[1] - c0[1], p[2] - c0[2]];
+        let height = d[0] * n0[0] + d[1] * n0[1] + d[2] * n0[2];
+        let off = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - height * height).sqrt() - r0;
+        assert!((residual - off.signum() * height.hypot(off)).abs() < 1e-11, "{residual}");
+    }
+
     // The radii of the holes are of no matter, and neither is their tilt.
     let others: Vec<FittedFeature> = holes
         .iter()
@@ -202,7 +211,7 @@ fn each_kind_gives_its_centre() {
     assert_eq!(run(&c, &geoms, &params(Primitive::Line3)).unwrap_err().code(), "wrong_input_kind");
 }
 
-/// AC-3 and REQ-003: too few points, and what the fit itself refuses.
+/// AC-2 and REQ-003: too few points, and what the fit itself refuses.
 #[test]
 fn no_fit_says_why() {
     for (target, need) in
@@ -269,7 +278,7 @@ fn the_fit_is_the_one_of_the_fit_commands() {
     assert!(ls_lin::PRIMITIVES.contains(&Primitive::Line3));
 }
 
-/// AC-4: with one hole replaced, the result is that of a fresh construction. And what is declared.
+/// AC-3: with the holes replaced, the result is that of a fresh construction. And what is declared.
 #[test]
 fn it_can_be_computed_again() {
     let holes = circles(HOLES);
