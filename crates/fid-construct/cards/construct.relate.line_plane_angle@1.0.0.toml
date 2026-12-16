@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.line_plane_angle@1.0.0"
+title = "Angle between a line and a plane"
+method = "Takes atan2(|d . n|, |d x n|) of the unit direction d and the unit normal n, in [0, pi/2]."
+applicability = "A line in space and a plane."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "None beyond invalid or non-finite inputs.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/line_plane_angle.tsv, checked on x86-64, ARM64 and wasm32."

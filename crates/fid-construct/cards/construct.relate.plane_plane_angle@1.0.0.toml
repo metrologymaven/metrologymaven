@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.plane_plane_angle@1.0.0"
+title = "Angle between two planes"
+method = "Takes atan2(|m x n|, |m . n|) of the unit normals m and n, in [0, pi/2]."
+applicability = "Two planes."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "None beyond invalid or non-finite inputs.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/plane_plane_angle.tsv, checked on x86-64, ARM64 and wasm32."

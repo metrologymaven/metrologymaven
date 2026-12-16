@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.deviation_along@1.0.0"
+title = "Deviation along a direction"
+method = "Takes the component, along the unit direction of the caller, of the vector from the centre of the second feature to that of the first."
+applicability = "Two of: point, circle, sphere, torus, slot, rectangle, ellipse; and the parameters toward_x, toward_y and toward_z."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "invalid_params (toward) when the direction is zero.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/deviation_along.tsv, checked on x86-64, ARM64 and wasm32."

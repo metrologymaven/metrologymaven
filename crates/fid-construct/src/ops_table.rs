@@ -691,7 +691,7 @@ pub fn construct(
 /// Whether the stored direction of `geom` points away from `toward`. [`ConstructError::InvalidParams`]
 /// (`toward`) when `toward` is no direction, or is so nearly square to the stored one that it names no
 /// side ([`MIN_TOWARD`]).
-fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
+pub(crate) fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
     let bad = || ConstructError::InvalidParams { field: PARAM_TOWARD };
     let stored = match geom {
         ElementGeom::Feature(FittedFeature::Line3 { d, .. }) => *d,
