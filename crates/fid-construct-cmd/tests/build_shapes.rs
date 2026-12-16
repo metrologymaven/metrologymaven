@@ -271,7 +271,7 @@ fn the_definitions_say_what_to_name() {
     assert!(says(5, true, &["angular_threshold"]).starts_with("Only for `two_circles`:"));
     // The numbers of the calls have the unit of what they say.
     let unit = |i: usize, key: &str| at(&defs[i].params_schema, &["properties", key, "x-unit"]);
-    assert_eq!((unit(6, "half_angle"), unit(5, "radius"), unit(7, "width")), (s("rad"), s("m"), s("m")));
+    assert_eq!((unit(6, "half_angle"), unit(5, "radius"), unit(8, "width")), (s("rad"), s("m"), s("m")));
     assert!(says(8, true, &["angular_threshold"]).starts_with("Only for `centre_dir_sizes`, `two_line_pairs`:"));
     assert!(says(6, true, &["distance_threshold"]).contains("the radii have to differ by at least as much"));
     assert!(says(6, true, &["toward"]).contains("from the apex into the cone"));
