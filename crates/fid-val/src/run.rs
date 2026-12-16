@@ -50,6 +50,14 @@ pub enum ValError {
     ReleaseInvalid(String),
     /// Artifact runner failed to spawn, timed out, wrote stderr, or returned non-protocol output.
     RunnerError(String),
+    /// An algorithm in the results has no spec card.
+    CardMissing { algorithm: String },
+    /// Committed report or evidence files differ from the regenerated ones.
+    RegenerationMismatch { paths: Vec<String> },
+    /// The report cannot be made from what was given.
+    ReportInvalid(String),
+    /// A file of the report cannot be read or written.
+    Io(String),
     /// Internal canonical encoding error.
     Internal(&'static str),
 }
@@ -61,6 +69,10 @@ impl ValError {
             ValError::MappingInvalid(_) => "mapping_invalid",
             ValError::ReleaseInvalid(_) => "release_invalid",
             ValError::RunnerError(_) => "runner_error",
+            ValError::CardMissing { .. } => "card_missing",
+            ValError::RegenerationMismatch { .. } => "regeneration_mismatch",
+            ValError::ReportInvalid(_) => "report_invalid",
+            ValError::Io(_) => "io",
             ValError::Internal(_) => "internal",
         }
     }
@@ -73,6 +85,10 @@ impl fmt::Display for ValError {
             ValError::MappingInvalid(s) => write!(f, "mapping_invalid: {s}"),
             ValError::ReleaseInvalid(s) => write!(f, "release_invalid: {s}"),
             ValError::RunnerError(s) => write!(f, "runner_error: {s}"),
+            ValError::CardMissing { algorithm } => write!(f, "CardMissing{{{algorithm}}}"),
+            ValError::RegenerationMismatch { paths } => write!(f, "RegenerationMismatch{{{}}}", paths.join(", ")),
+            ValError::ReportInvalid(s) => write!(f, "report_invalid: {s}"),
+            ValError::Io(s) => write!(f, "io: {s}"),
             ValError::Internal(s) => write!(f, "internal: {s}"),
         }
     }
@@ -80,7 +96,11 @@ impl fmt::Display for ValError {
 
 impl std::error::Error for ValError {}
 
-fn read_bounded(path: &Path, limit: usize, err_fn: impl Fn(String) -> ValError) -> Result<Vec<u8>, ValError> {
+pub(crate) fn read_bounded(
+    path: &Path,
+    limit: usize,
+    err_fn: impl Fn(String) -> ValError,
+) -> Result<Vec<u8>, ValError> {
     let f = File::open(path).map_err(|e| err_fn(format!("cannot open {}: {e}", path.display())))?;
     let mut buf = Vec::new();
     let mut limited = f.take((limit as u64).saturating_add(1));

@@ -5,6 +5,8 @@ level: 4
 parent: KRN.MAN.VAL
 kind: task
 status: leaf
+built_in: [fid-val]
+built_pr: 0
 phase: P0
 size: M
 owners: []
@@ -18,14 +20,14 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # KRN.MAN.VAL.RPT: Per-release validation report and spec-card evidence
 
 ## Purpose
 
-Turns the harness results into the published evidence: a canonical JSON report per release with its digest (which the manifest records as the reference-results digest), a generated human-readable page, and the validation-evidence entries written into each algorithm's spec card. The report is regenerated in CI, and a committed copy that differs from the regenerated one fails the build, so nobody can hand-edit pass status.
+Turns the harness results into the published evidence: a canonical JSON report per release with its digest, a generated human-readable page, and the validation evidence of each algorithm's spec card, as a file beside the card. The report is regenerated in CI, and a committed copy that differs from the regenerated one fails the build, so nobody can hand-edit pass status.
 
 ## Scope
 
@@ -51,16 +53,22 @@ Turns the harness results into the published evidence: a canonical JSON report p
 
 ## Design
 
-- **Registry command(s):** none; CI tool.
+- **Registry command(s):** none; CI tool. `fid-val report` runs the cases and writes the files of a release below `--out`; `--check` compares them and writes nothing. It takes the harness options of `fid-val run`, so the report cannot come from results that were edited. `--artifact-file` names the kernel artifact whose digest the report has; it must be the program that runs or one of its arguments, and may not change during the run.
+- **Files of a release:** `validation-report.json` (canonical JSON, schema `val-report/v1`), `validation-report.md`, and `cards/evidence/<algorithm>.toml` for every spec card.
+- **Report:** per algorithm one row for each set, version and primitive, with the counts, the reasons of cases that were not run, and the largest deviation per parameter (binary64 bits). Counts are decimal strings. Every card has an entry, also without a case. Cases without a mapping are in `unmapped`. `criteria_versions` has the digest of the limits beside their version, because the version alone does not change when somebody edits a limit.
+- **Evidence:** `status` is `evidence`, `no_reference_cases`, or `not_run` if there are cases and none of them ran.
+- **Redaction (REQ-004)** is on for every set until the caller names it with `--publish <set>@<version>`. So a new set, or a new version with other terms, is not published by accident. A withheld set has `worst_deviation: null`. A name that no case has is refused.
+- **Not in the kernel manifest:** the artifact has the digest of the manifest core compiled in (`KRN.MAN.MANI.GEN`), and the report has the digest of the artifact. So the core cannot have the digest of the report. Its `reference_results_digest` is that of the reference results in the RDL release. Nor can the evidence be in the card files, whose digests are in the core. The report and the evidence name the artifact instead, and the manifest lists that artifact.
+- **Exit codes:** 0 made or equal, 1 different or failed, 2 wrong call. Cases that fail are in the report and do not change the code; `fid-val run` exits with 1 for them.
 - **Algorithm:** deterministic transform of `RunResults`; canonical JSON and SHA-256 through `KRN.MAN.KCI`; Markdown page from a fixed template with no timestamps.
-- **Errors:** `RegenerationMismatch{path}`, `CardMissing{algorithm}`, `Io`.
+- **Errors:** `RegenerationMismatch{paths}` (every file that differs, is missing, or is the evidence of a card that is gone), `CardMissing{algorithm}`, `ReportInvalid`, `Io`. Names of sets, primitives, parameters and reasons may have letters, digits and `._+@{}-` only, as they go into TOML, Markdown and file names.
 - **Determinism:** D0.
 - **Performance budget:** < 5 s for 500 algorithms [unverified until measured].
 - **Crate:** `fid-val` (module `rpt`; CI tool, file I/O allowed).
 
 ## Test fixtures
 
-`fixtures/man/val-toy-v1` results plus toy cards and expected report, page and evidence files, CC-BY-4.0.
+`fixtures/man/val-toy-v1` results plus toy cards and expected report, page and evidence files, CC-BY-4.0. `make_fixtures.py` writes the expected files from `expected_results.json` without the crate, once with the set published (`report/`) and once not (`report-withheld/`).
 
 ## Build prompt
 
@@ -68,7 +76,12 @@ Turns the harness results into the published evidence: a canonical JSON report p
 
 ## Open questions
 
-- TraCIM test-result redistribution terms are unverified; redaction is on by default for TraCIM sets until they are checked.
+- TraCIM test-result redistribution terms are unverified; redaction is on by default, for these sets and all others, until they are checked.
+- No release of the kernel or of the reference data exists yet, so no report is committed and no CI step runs `--check` on one. The release workflow has to run it with the sealed WASM module. Until then CI runs the toy release.
+- The harness (`KRN.MAN.VAL.RUN`) still sends calls in a form of its own (`points`, named parameters) and not in the call format of the kernel (`KRN.MAN.KCI`) with the encodings of the registered algorithms. It must do that before the kernel itself can be validated.
+- The version of the kernel is an argument. Once a release has a manifest, the report should read version and artifact digest from it and name the digest of the manifest, which `QUAL.EVID.ASSEMBLE` compares.
+- AC-H1 to AC-H3 need a frozen RDL release.
+- Maintainer waiver 2026-12-15 (AGENTS rule 1): this page changed in the PR with the code, because it records what the code does.
 
 ## Children
 
