@@ -26,14 +26,14 @@ const SEED: u64 = 20_261_121;
 /// Tolerances against the Decimal reference (the same minimum computed two ways). Each is
 /// about 10 times the worst difference on the fixture, `wrong-start` excluded (printed by
 /// `matches_reference`).
-/// Axis angle, radians (worst 2.2e-12).
-const TOL_AXIS: f64 = 2e-11;
+/// Axis angle, radians (worst 3.3e-14).
+const TOL_AXIS: f64 = 3e-13;
 /// Distance of the reference foot point from the fitted axis and radius difference, relative
-/// to the reference radius (worst 1.7e-10 and 1.6e-10).
-const TOL_LEN_REL: f64 = 2e-9;
-/// Factor on the axis and length tolerances for `wrong-start`, whose wrong local minimum is
-/// less well conditioned (worst 2.9e-9 rad and 1.6e-9).
-const WRONG_START_FACTOR: f64 = 1000.0;
+/// to the reference radius (worst 3.7e-12 and 1.1e-12).
+const TOL_LEN_REL: f64 = 4e-11;
+/// The same for `wrong-start`, whose wrong local minimum is less well conditioned (worst 1.2e-8 rad
+/// and 6.3e-9).
+const TOL_WRONG_START: [f64; 2] = [2e-8, 2e-6];
 /// Residual RMS, relative (worst 6.7e-13); the plane RMS uses the same.
 const TOL_RMS_REL: f64 = 1e-11;
 
@@ -210,8 +210,8 @@ fn matches_reference() {
             (f.result.stats.rms - c.one("ref_rms")).abs() / c.one("ref_rms"),
         ];
         // The wrong local minimum of `wrong-start` is less well conditioned than the others.
-        let k = if c.name == "wrong-start" { WRONG_START_FACTOR } else { 1.0 };
-        let tols = [k * TOL_AXIS, k * TOL_LEN_REL, k * TOL_LEN_REL, TOL_RMS_REL];
+        let [axis, len] = if c.name == "wrong-start" { TOL_WRONG_START } else { [TOL_AXIS, TOL_LEN_REL] };
+        let tols = [axis, len, len, TOL_RMS_REL];
         for (k, ((&e, &t), w)) in errs.iter().zip(&tols).zip(worst.iter_mut()).enumerate() {
             assert!(e <= t, "{}: error {k} = {e:e} above {t:e}", c.name);
             if e > *w && c.name != "wrong-start" {
@@ -639,7 +639,12 @@ fn the_search_leaves_a_good_fit_alone() {
 /// `sha256:41bbdb7b6bdb40b3cf9ab19f9f374908a93c01095036b76d2ba2a0f0efcbcba7`): of the 42 cases only
 /// `shortarc-3` has another result. It was flagged with an RMS of 295 micrometres. Now it has no flag and
 /// matches the Decimal reference with 69.
-const OUTPUT_PIN: &str = "sha256:7f0eda1d4c0fc4e5ead7e4592c4779ec37b10b656ce885aaa20ed80ba08cf54f";
+///
+/// Re-recorded for the polishing step above a condition of 100 (previous value
+/// `sha256:7f0eda1d4c0fc4e5ead7e4592c4779ec37b10b656ce885aaa20ed80ba08cf54f`): of the 42 cases
+/// `arc-30-km` and `shortarc-1`, `-3`, `-6`, `-7`, `-9` and `-10` have other results. The radius was up to
+/// 1.2e-10 of itself from the Decimal reference and is now within 7e-12.
+const OUTPUT_PIN: &str = "sha256:6c54e51d5e34dcedd98735d156d6ea12b712971633a1fccb8a08677325d9ac77";
 
 #[test]
 fn ac3_output_bits_pinned() {

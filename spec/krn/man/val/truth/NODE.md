@@ -74,17 +74,17 @@ None: the generators make the cases from a seed, and their own tests pin the byt
 
 ## Open questions
 
-- **AC-H1 does not hold.** Measured 2026-12-16 on Windows, native release build, with the seeds, cases and sizes that it names:
+- **AC-H1 holds.** Measured 2026-12-16 on Windows, native release build, with the seeds, cases and sizes that it names. No deviation is above a limit:
 
-  | Size | Above a limit | Largest deviation of position or radius | Largest deviation of a direction | Refused besides arcs and caps of 5 and 10 degrees |
-  |---|---|---|---|---|
-  | 0.01 m | none | 2.4e-10 m, cylinder 10 degrees | 1.5e-9 rad, cylinder 10 degrees | every cylinder of 5 degrees, `flagged_fit` |
-  | 0.1 m | none | 1.6e-9 m, cylinder 5 degrees | 7.8e-10 rad, cylinder 5 degrees | none |
-  | 1 m | none | 8.2e-9 m, cylinder 5 degrees | 8.0e-10 rad, cylinder with 1 % noise | none |
-  | 10 m | cylinder 5 degrees, with every seed | 3.7e-8 m, cylinder 5 degrees | 2.5e-10 rad, circle with 1 % noise | none |
+  | Size | Largest deviation of position or radius | Largest deviation of a direction | Refused besides arcs and caps of 5 and 10 degrees |
+  |---|---|---|---|
+  | 0.01 m | 2.8e-11 m, sphere, cap of 30 degrees | 1.2e-9 rad, circle, arc of 30 degrees | every cylinder of 5 degrees, `flagged_fit` |
+  | 0.1 m | 1.5e-10 m, sphere, cap of 30 degrees | 5.2e-10 rad, circle with 1 % noise | none |
+  | 1 m | 9.3e-10 m, circle with 1 % noise | 8.0e-10 rad, cylinder with 1 % noise | none |
+  | 10 m | 9.1e-9 m, sphere with 1 % noise | 2.5e-10 rad, circle with 1 % noise | none |
 
-  The limit of position and radius is 1e-8 m, so at 1 m the margin is small. At 10 m the other shapes reach 9.1e-9 m, a sphere with 1 % noise, which is 0.1 m there.
-- **The cylinder with 5 degrees: the fit stops early.** The points determine the radius well: the rounding of the points moves the optimum by less than 1e-12 m. Each residual is a distance minus the radius, so at 10 m the sum of squares has rounding errors of about 1e-9 of its value, and within those the fit cannot tell a better step from a worse one. It rejects steps, makes them smaller and stops. `fid-fit` has a polishing step for that, which goes by the gradient, but not for a condition above 100, and here it is about 5800. The repair belongs to `KRN.LSQ.AXIS.CYL`.
+  The limit of position and radius is 1e-8 m, so the sphere at 10 m is close to it. Its noise is 0.1 m.
+- **The same measurement found a fault in the cylinder fit**, which is corrected: it stopped early on short arcs, and the radius was up to 3.7e-8 m off at 10 m and 1.6e-9 m at 0.1 m. See `KRN.LSQ.AXIS.CYL`.
 - **The limits are absolute** and do not grow with the shape [whether `rdl-mpe@1` should is for `UNC.RDL.AST`]. 1e-8 rad at the end of an axis of 10 m are 1e-7 m.
 - **The cylinder fit has no limit of coverage**, unlike those of circle and sphere, which refuse less than 20 degrees. At 0.01 m it refuses 5 degrees by another rule. Whether it should have a limit is for `KRN.LSQ.AXIS.CYL`.
 - AC-H3 of `KRN.MAN.VAL.RUN` asks that no partial arc or cap fails. The refusals at 5 and 10 degrees do not meet that as it is worded. Either the grid or the wording has to change; a refusal there is what the fits are specified to do.

@@ -1415,8 +1415,10 @@ fn solve_fast_lm(
             // 100 mm bore), `cost = sum (rho_i - rad)^2` hits its O(eps * sqrt(n) * ||r||)
             // rounding floor before the normal-equations gradient `g = J^T r` reaches stationarity.
             // Accept a virtually undamped local Newton step when `cost` stays within that rounding
-            // floor and the exact scaled gradient norm strictly contracts by > 4x.
-            if !accepted && trial == 0 && lam_t <= 1e-6 && cond_ub <= 100.0 && max_delta <= 1e-6 && pred > 0.0 {
+            // floor and the exact scaled gradient norm strictly contracts by > 4x. Short arcs need
+            // this most: the larger the condition (here at most `FAST_COND_LIMIT`), the further off
+            // the parameters are that the same rounding of `cost` hides.
+            if !accepted && trial == 0 && lam_t <= 1e-6 && max_delta <= 1e-6 && pred > 0.0 {
                 if let Some(ref ne) = trial_ne {
                     let cost_noise = 1e-14 * (cur.cost + rnorm * sqrt_n * (1.0 + geom.rad));
                     let cost_cap = 1e-6 * cur.cost;
