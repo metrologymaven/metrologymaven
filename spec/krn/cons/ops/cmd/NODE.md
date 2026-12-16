@@ -10,6 +10,7 @@ size: M
 owners: []
 claimed_by:
 built_in: [fid-construct-cmd]
+built_pr: 886
 satisfies: [REQ-KRN.CONS.OPS-002, REQ-KRN.CONS.OPS-005]
 covers: []
 depends_on: [KRN.CONS.OPS.TABLE, KRN.LSQ.CMD, AUTO.SURF.COMPOSE]
