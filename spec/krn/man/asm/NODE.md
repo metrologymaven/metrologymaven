@@ -31,7 +31,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 ## Scope
 
 **In:** the crate `fid-kernel` with the table of registered algorithms; the encodings `points@1` and `fit-params@1`; a typed way to make a call; the list of `fid-fit`'s spec cards as data; the table in the reference build of `fid-kernel-wasm`; golden calls of every registered algorithm.
-**Out:** fits that need a setting beside the fit parameters, constructions, decisions and uncertainty (a later change registers them, see Open questions); running the golden calls through the module in CI (a change to the workflow, kept apart by AGENTS rule 6); the manifest of a release (`KRN.MAN.MANI`); the encoding of a stored point set (`GEO.TYPES.DIGEST`).
+**Out:** fits that need a setting beside the fit parameters, constructions, decisions and uncertainty (a later change registers them, see Open questions); the manifest of a release (`KRN.MAN.MANI`); the encoding of a stored point set (`GEO.TYPES.DIGEST`).
 
 ## Requirements
 
@@ -97,7 +97,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 - **Large point sets.** The crate takes up to 2^24 points. A call to the reference artifact may have 64 MiB, which is about 1.3 million points, and its limit of fuel can stop a large fit earlier. So there are results that the artifact cannot repeat.
 - **`depends_on` does not name `KRN.LSQ.TRAIT`,** whose parameters and results the encodings carry. That page depends on `KRN.MAN`, so the spec tree would have a cycle.
 - **Nothing tells a caller that a fit is missing.** A call of one of the 9 gets `unknown_algorithm`, like a misspelled ID.
-- **The golden calls also run in WebAssembly** since 2026-12-16 (#902): the CI job `wasm32` sends them through the sealed reference module on Linux x86-64 and compares the answers to the byte. The same calls run natively on three platforms. So for these 22 calls the module and the native kernel give the same bits. Other hosts of the module are not covered.
+- **The golden calls also run in WebAssembly** since 2026-12-16 (#902): the CI job `wasm32` sends them through the sealed reference module on Linux x86-64 and compares exit code and stdout to the byte. The same file is checked natively on three platforms. So the module gives the same result bits for the 18 calls that have a result, and the same code and reason for the 4 that are refused. Other hosts of the module are not covered.
 - **The validation harness (`KRN.MAN.VAL.HARN`) has its own toy encoding.** It should send these bytes to the reference artifact.
 - **Nothing in the program makes calls by ID yet.** The fit commands call the functions. Once results of record name their call, they should go through `fits::call` and `evaluate`.
 - **Maintainer waiver, 2026-12-15** (AGENTS rule 1): the pull request that adds this page also has the code, because the page records the encodings that the code defines. The waiver covers the pages of `KRN.MAN` and `KRN.MAN.WASM` too, where the same pull request corrects what they say about the table and the errors.
