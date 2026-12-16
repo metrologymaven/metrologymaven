@@ -6,6 +6,7 @@ parent: KRN.MAN.VAL
 kind: task
 status: leaf
 built_in: [fid-fit-truth]
+built_pr: 900
 phase: P0
 size: S
 owners: []
