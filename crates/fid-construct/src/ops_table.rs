@@ -218,7 +218,7 @@ pub struct Diagnostics {
     /// itself) or the normals of two circles, or the smallest one that conditions three planes, rad.
     pub angle: Option<f64>,
     /// Projections onto a plane: the angle between the normal of the plane and the line, or the
-    /// normal of the circle, rad.
+    /// normal of the circle, rad. A plane and a cylinder: the angle between the normal and the axis.
     pub angle_to_normal: Option<f64>,
     /// Distance from the tangent configuration, m.
     pub tangency_margin: Option<f64>,
@@ -253,7 +253,8 @@ impl From<lin::AngleDiagnostics> for Diagnostics {
 
 impl From<quad::IntQuadOutcome> for Diagnostics {
     fn from(d: quad::IntQuadOutcome) -> Self {
-        Diagnostics { tangency_margin: d.tangency_margin, ..Diagnostics::default() }
+        let quad::IntQuadOutcome { tangency_margin, angle_to_normal } = d;
+        Diagnostics { tangency_margin, angle_to_normal, ..Diagnostics::default() }
     }
 }
 
@@ -793,7 +794,7 @@ fn check_moves(inputs: &[(ElementId, ElementGeom<'_>)], params: &ConstructParams
 /// Whether the stored direction of `geom` points away from `toward`. [`ConstructError::InvalidParams`]
 /// (`toward`) when `toward` is no direction, or is so nearly square to the stored one that it names no
 /// side ([`MIN_TOWARD`]).
-fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
+pub(crate) fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
     let bad = || ConstructError::InvalidParams { field: PARAM_TOWARD };
     let u = stored_direction(geom).ok_or_else(bad)?;
     let t = unit_direction(toward).map_err(|_| bad())?;
@@ -982,7 +983,7 @@ pub fn command_rows() -> Result<Vec<CommandRow>, RowError> {
 
             let result: &[Field] = match op {
                 Op::Bisect => &[KIND, P, D, N, ANGLE_OUT, SKEW_OUT],
-                Op::Intersect => &[KIND, C, P, D, N, R, A, B, ANGLE_OUT, SKEW_OUT, MARGIN_OUT],
+                Op::Intersect => &[KIND, C, P, D, N, R, A, B, ANGLE_OUT, NORMAL_OUT, SKEW_OUT, MARGIN_OUT],
                 Op::Midpoint => &[KIND, C],
                 Op::Offset => &[KIND, C, P, D, N, R],
                 Op::Project => &[KIND, C, P, D, N, R, A, B, NORMAL_OUT, SIGNED_OUT, DISTANCE_OUT],

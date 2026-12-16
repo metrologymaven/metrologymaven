@@ -3,8 +3,8 @@
 //! becomes a feature.
 //!
 //! The check knows the form of a value and what follows from the value itself: the number of the
-//! residuals, the largest and the smallest one, and the digest of the parameters. It does not fit
-//! again: a later version of an algorithm must not make a project unreadable.
+//! residuals, their statistics, and the digest of the parameters. It does not fit again: a later
+//! version of an algorithm must not make a project unreadable.
 //!
 //! [`feature_value`] and [`feature_of`] are the one form of a feature in a value, for the constructed
 //! features (`KRN.CONS.OPS.CMD`) too.
@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use fid_canon::CValue;
-use fid_fit::contract::{AlgorithmId, FittedFeature, Primitive};
+use fid_fit::contract::{AlgorithmId, FittedFeature, Primitive, ResidualStats, StopReason};
 use fid_geo_cmd::valued::digest_of;
 use fid_project::{TreeError, Uuid};
 use fid_types::Digest;
@@ -76,7 +76,8 @@ pub fn digest(o: &Members, key: &str) -> Result<Digest, TreeError> {
     Digest::parse(text(o, key)?).map_err(|_| wrong(&format!("{key} is not a digest")))
 }
 
-/// The vectors of a feature of kind `p` with the number of their coordinates, and its lengths.
+/// The vectors of a feature of kind `p` with the number of their coordinates, and its sizes, each of
+/// which is greater than 0.
 type Parts = (&'static [(&'static str, usize)], &'static [&'static str]);
 
 fn parts(p: Primitive) -> Option<Parts> {
@@ -89,14 +90,17 @@ fn parts(p: Primitive) -> Option<Parts> {
         Primitive::Circle3 => (&[("c", 3), ("n", 3)], &["r"]),
         Primitive::Sphere => (&[("c", 3)], &["r"]),
         Primitive::Ellipse => (&[("c", 3), ("d", 3), ("n", 3)], &["a", "b"]),
+        Primitive::Cylinder => (&[("d", 3), ("p", 3)], &["r"]),
+        Primitive::Cone => (&[("apex", 3), ("d", 3)], &["half_angle"]),
+        Primitive::Slot | Primitive::Rectangle => (&[("c", 3), ("d", 3), ("n", 3)], &["length", "width"]),
         _ => return None,
     })
 }
 
 /// The members of a feature of kind `p`.
 pub fn feature_keys(p: Primitive) -> Vec<&'static str> {
-    let (vectors, lengths) = parts(p).unwrap_or((&[], &[]));
-    vectors.iter().map(|(k, _)| *k).chain(["kind"]).chain(lengths.iter().copied()).collect()
+    let (vectors, sizes) = parts(p).unwrap_or((&[], &[]));
+    vectors.iter().map(|(k, _)| *k).chain(["kind"]).chain(sizes.iter().copied()).collect()
 }
 
 /// A feature as it stands in a value: `kind`, and the numbers of that kind by their names in
@@ -113,6 +117,13 @@ pub fn feature_value(f: &FittedFeature) -> Option<CValue> {
         FittedFeature::Ellipse { c, n, d, a, b } => {
             vec![("a", num(*a)), ("b", num(*b)), ("c", nums(c)), ("d", nums(d)), ("n", nums(n))]
         }
+        FittedFeature::Cylinder { p, d, r } => vec![("d", nums(d)), ("p", nums(p)), ("r", num(*r))],
+        FittedFeature::Cone { apex, d, half_angle } => {
+            vec![("apex", nums(apex)), ("d", nums(d)), ("half_angle", num(*half_angle))]
+        }
+        FittedFeature::Slot { c, n, d, length, width } | FittedFeature::Rectangle { c, n, d, length, width } => {
+            vec![("c", nums(c)), ("d", nums(d)), ("length", num(*length)), ("n", nums(n)), ("width", num(*width))]
+        }
         _ => return None,
     };
     members.push(("kind", crate::text(f.primitive().slug())));
@@ -127,9 +138,9 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
         _ => return Err(wrong("there is no feature")),
     };
     let kind = Primitive::parse(kind).ok_or_else(unknown)?;
-    let (_, lengths) = parts(kind).ok_or_else(unknown)?;
+    let (_, sizes) = parts(kind).ok_or_else(unknown)?;
     let o = exactly(v, "feature", &feature_keys(kind))?;
-    for key in lengths {
+    for key in sizes {
         if number(o, key)? <= 0.0 {
             return Err(wrong(&format!("{key} is not positive")));
         }
@@ -149,6 +160,24 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
             d: vector(o, "d")?,
             a: number(o, "a")?,
             b: number(o, "b")?,
+        },
+        Primitive::Cylinder => FittedFeature::Cylinder { p: vector(o, "p")?, d: vector(o, "d")?, r: r()? },
+        Primitive::Cone => {
+            FittedFeature::Cone { apex: vector(o, "apex")?, d: vector(o, "d")?, half_angle: number(o, "half_angle")? }
+        }
+        Primitive::Slot => FittedFeature::Slot {
+            c: c3()?,
+            n: vector(o, "n")?,
+            d: vector(o, "d")?,
+            length: number(o, "length")?,
+            width: number(o, "width")?,
+        },
+        Primitive::Rectangle => FittedFeature::Rectangle {
+            c: c3()?,
+            n: vector(o, "n")?,
+            d: vector(o, "d")?,
+            length: number(o, "length")?,
+            width: number(o, "width")?,
         },
         _ => return Err(unknown()),
     })
@@ -212,6 +241,25 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         return Err(wrong("seed is not null"));
     }
 
+    check_fit(command.primitive, o)?;
+    Ok(command.primitive)
+}
+
+/// Why a fit can have stopped.
+const STOPS: [StopReason; 6] = [
+    StopReason::ClosedForm,
+    StopReason::ZeroResidual,
+    StopReason::Gradient,
+    StopReason::Step,
+    StopReason::Cost,
+    StopReason::Exchange,
+];
+
+/// Checks the members of a value that [`crate::fit_members`] gives for a fit of `p`, and returns the
+/// number of points. The statistics follow from the residuals by the pinned rules of
+/// [`ResidualStats`], so they are computed again. Whether the residuals are those of the points only a
+/// replay can tell.
+pub fn check_fit(p: Primitive, o: &Members) -> Result<usize, TreeError> {
     let diagnostics =
         exactly(o.get("diagnostics"), "diagnostics", &["cond", "grad_norm", "iterations", "rank", "stop"])?;
     for key in ["cond", "grad_norm"] {
@@ -221,21 +269,25 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     count(diagnostics, "iterations")?;
     count(diagnostics, "rank")?;
-    text(diagnostics, "stop")?;
+    let stop = text(diagnostics, "stop")?;
+    if !STOPS.iter().any(|s| s.as_str() == stop) {
+        return Err(wrong("stop is not a reason for which a fit stops"));
+    }
 
     let residuals = numbers(o, "residuals")?;
     let stats = exactly(o.get("stats"), "stats", &["max", "mean", "min", "n", "rms", "std_dev"])?;
     if count(stats, "n")? != residuals.len() as f64 {
         return Err(wrong("there is not one residual for each point"));
     }
-    let widest = |start: f64, pick: fn(f64, f64) -> f64| residuals.iter().copied().fold(start, pick);
-    if number(stats, "max")? != widest(f64::NEG_INFINITY, f64::max)
-        || number(stats, "min")? != widest(f64::INFINITY, f64::min)
-    {
-        return Err(wrong("max and min are not those of the residuals"));
+    let of = ResidualStats::of(&residuals).map_err(|_| wrong("there is no statistic of the residuals"))?;
+    let all = [("max", of.max), ("mean", of.mean), ("min", of.min), ("rms", of.rms), ("std_dev", of.std_dev)];
+    for (key, x) in all {
+        if number(stats, key)? != x {
+            return Err(wrong(&format!("{key} is not that of the residuals")));
+        }
     }
-    for key in ["mean", "rms", "std_dev"] {
-        number(stats, key)?;
+    if matches!(p, Primitive::Point | Primitive::Line3) && of.min < 0.0 {
+        return Err(wrong("a distance from a point or a line in space is negative"));
     }
-    Ok(command.primitive)
+    Ok(residuals.len())
 }

@@ -232,11 +232,14 @@ fn shown(t: &mut Track, id: &str) -> CValue {
 fn a_refusal_changes_nothing() {
     let p = part("construct-refused");
     let t = &mut open(&p.base);
+    let up = [("distance", CValue::Num(0.002)), toward(0.0, 0.0, 1.0)];
+    let above = element(&committed(construct(t, "offset_element", &[&p.floor], &up)));
     let before = journal_headers(&p.dir).len();
     let (invalid, unmet) = (&ErrorCode::ValidationError, &ErrorCode::PreconditionFailed);
     let branch = [("branch", s("acute"))];
     refused(construct(t, "bisect_elements", &[&p.point, &p.ball], &branch), invalid, "unsupported_pair");
-    refused(construct(t, "intersect_elements", &[&p.floor, &p.floor], &[]), unmet, "undefined");
+    refused(construct(t, "intersect_elements", &[&p.floor, &above], &[]), unmet, "undefined");
+    refused(construct(t, "intersect_elements", &[&p.floor, &p.floor], &[]), invalid, "named twice");
     refused(construct(t, "symmetry_elements", &[&p.floor, &p.ramp], &[]), unmet, "construct");
     refused(construct(t, "intersect_elements", &[&p.ball], &[]), invalid, "inputs");
     let far = [("distance", CValue::Num(1e300))];
@@ -277,6 +280,69 @@ fn typed(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
     let exit = target::run(d, &argv, None, connector, clock, keys, &mut (), &mut out, &mut err);
     (exit, Envelope::decode(out.strip_suffix(b"\n").unwrap()).unwrap())
+}
+
+/// KRN.CONS.REL.CMD AC-1, AC-2, AC-4: a distance as typed, with a nominal, in a later session, and undone.
+#[test]
+fn a_distance_as_typed() {
+    let p = part("relate-typed");
+    let before = journal_headers(&p.dir).len();
+    let ask = ["construct", "relate-elements", "--inputs", &p.point, "--inputs", &p.floor, "--name", "height"];
+    let ask = [&ask[..], &["--variant", "point_plane"]].concat();
+    refused(typed(&p.base, &ask).1, &ErrorCode::ValidationError, "needs toward");
+    let side = ["--toward", "0 1", "--toward", "0 1", "--toward", "1 1"];
+    let limits = ["--nominal", "12.500 mm", "--lower-deviation", "-0.05 mm", "--upper-deviation", "+0.05 mm"];
+    let ask = [&ask[..], &side, &limits].concat();
+
+    let (exit, dry) = typed(&p.base, &[&ask[..], &["--dry-run"]].concat());
+    assert_eq!((exit, &dry.outcome), (ExitCode::Success, &Outcome::DryRun), "{dry:?}");
+    assert_eq!(journal_headers(&p.dir).len(), before);
+    let (exit, envelope) = typed(&p.base, &ask);
+    assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+    let result = committed(envelope);
+    assert_eq!(journal_headers(&p.dir).len(), before + 1);
+    is(&result, &["length"], &[0.05]);
+    assert_eq!(text_at(&result, &["algorithm"]).as_deref(), Some("construct.relate.point_plane@1.0.0"));
+    let CValue::Obj(members) = &result else { panic!() };
+    assert!(!members.contains_key("target"), "what the caller wrote does not come back");
+
+    let id = element(&result);
+    let t = &mut open(&p.base);
+    let stored = shown(t, &id);
+    assert_eq!(text_at(&stored, &["type"]).as_deref(), Some("relation.length"));
+    assert_eq!(text_at(&stored, &["digest"]), text_at(&result, &["digest"]));
+    assert_eq!(member(&stored, &["value", "length"]), member(&result, &["length"]));
+    let CValue::Arr(events) = member(&dry.result.unwrap(), &["events"]) else { panic!() };
+    assert_eq!(member(&stored, &["value"]), member(&events[0], &["body", "value"]));
+    let target = [("nominal", "12.500 mm"), ("lower_deviation", "-0.05 mm"), ("upper_deviation", "+0.05 mm")];
+    assert_eq!(member(&stored, &["value", "target"]), obj(&target.map(|(k, v)| (k, s(v)))));
+
+    // A distance is no feature: nothing can be built on it.
+    refused(construct(t, "project_element", &[&id, &p.floor], &[]), &ErrorCode::ValidationError, "");
+    assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
+    let gone = send(t, "project.describe_element@1", obj(&[("id", s(&id))]));
+    assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+}
+
+/// KRN.CONS.REL.CMD AC-3: what cannot be measured is refused, and the project stays as it is.
+#[test]
+fn a_refused_distance_changes_nothing() {
+    let p = part("relate-refused");
+    let t = &mut open(&p.base);
+    let before = journal_headers(&p.dir).len();
+    let (invalid, unmet) = (&ErrorCode::ValidationError, &ErrorCode::PreconditionFailed);
+    let planes = [p.floor.as_str(), &p.ramp];
+    let variant = |v: &str| ("variant", s(v));
+    refused(construct(t, "relate_elements", &planes, &[variant("plane_plane_distance")]), unmet, "not_parallel");
+    refused(construct(t, "relate_elements", &planes, &[variant("point_cylinder")]), invalid, "");
+    let mm = [variant("plane_plane_angle"), ("nominal", s("53 mm"))];
+    refused(construct(t, "relate_elements", &planes, &mm), invalid, "a unit of angle");
+    assert_eq!(journal_headers(&p.dir).len(), before);
+
+    let angle = committed(construct(t, "relate_elements", &planes, &[variant("plane_plane_angle")]));
+    is(&angle, &["angle"], &[SLOPE]);
+    let again = committed(construct(t, "relate_elements", &planes, &[variant("plane_plane_angle")]));
+    assert_eq!(text_at(&again, &["digest"]), text_at(&angle, &["digest"]));
 }
 
 /// AC-4, AC-5, AC-6 as typed in a terminal.
@@ -331,4 +397,213 @@ fn an_edge_as_typed() {
     assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
     let gone = send(t, "project.describe_element@1", obj(&[("id", s(&id))]));
     assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+}
+
+/// KRN.CONS.ELEM.FITC AC-1, AC-2 and AC-4 on a real project: six holes fitted to points, and the bolt circle
+/// through their centres. Each hole is off by 10 um, three of them outwards and three inwards, so the
+/// circle keeps its 30 mm and every hole has a residual of 10 um.
+#[test]
+fn a_bolt_circle_through_fitted_holes() {
+    let base = temp_dir("construct-bolt-circle");
+    let dir = new_project(&base);
+    let mut session = open(&base);
+    let t = &mut session;
+    let mut holes = Vec::new();
+    for i in 0..6 {
+        let (angle, off) = (f64::from(i) * std::f64::consts::FRAC_PI_3, if i % 2 == 0 { 0.01 } else { -0.01 });
+        let (x, y) = (50.0 + (30.0 + off) * angle.cos(), 40.0 + (30.0 + off) * angle.sin());
+        let rim = [[x + 4.0, y, 5.0], [x, y + 4.0, 5.0], [x - 4.0, y, 5.0], [x, y - 4.0, 5.0]];
+        holes.push(fitted(t, "circle3", &rim));
+    }
+    let all: Vec<&str> = holes.iter().map(String::as_str).collect();
+    let bolt = committed(construct(t, "fit_centres", &all, &[("primitive", s("circle3"))]));
+    is(&bolt, &["feature", "c"], &[0.05, 0.04, 0.005]);
+    is(&bolt, &["feature", "r"], &[0.03]);
+    along(&bolt, "n", [0.0, 0.0, 1.0]);
+    is(&bolt, &["residuals"], &[1e-5, -1e-5, 1e-5, -1e-5, 1e-5, -1e-5]);
+    is(&bolt, &["stats", "rms"], &[1e-5]);
+    let CValue::Obj(keys) = &bolt else { panic!() };
+    assert!(!keys.contains_key("params") && !keys.contains_key("params_digest"), "{keys:?}");
+
+    // Two holes are too few, and a plane has no centre; neither leaves anything behind.
+    let before = journal_headers(&dir).len();
+    let few = construct(t, "fit_centres", &all[..2], &[("primitive", s("circle3"))]);
+    refused(few, &ErrorCode::ValidationError, "3");
+    let plane = committed(construct(t, "fit_centres", &all, &[("primitive", s("plane"))]));
+    let with_plane = [all[0], all[1], &element(&plane)];
+    let wrong = construct(t, "fit_centres", &with_plane, &[("primitive", s("circle3"))]);
+    refused(wrong, &ErrorCode::ValidationError, "has no centre");
+    assert_eq!(journal_headers(&dir).len(), before + 1);
+
+    // The bolt circle is a feature like any other: its axis point and its value, after the project is
+    // opened again.
+    let id = element(&bolt);
+    drop(session);
+    let t = &mut open(&base);
+    assert_eq!(member(&shown(t, &id), &["value", "feature"]), member(&bolt, &["feature"]));
+    let foot = committed(construct(t, "project_element", &[&id, &element(&plane)], &[]));
+    is(&foot, &["diagnostics", "distance"], &[0.0]);
+}
+
+/// KRN.CONS.ELEM.PRIM: features by definition, on fitted features and on each other, as typed and as sent.
+#[test]
+fn features_by_definition() {
+    let p = part("construct-builds");
+    // A point by its coordinates. The lengths have their units, and no feature goes in.
+    let point = ["construct", "build-point", "--variant", "coords", "--name", "corner"];
+    let place = ["--x", "1in", "--y=-30mm", "--z", "0.05 m"];
+    let (exit, envelope) = typed(&p.base, &[&point[..], &place].concat());
+    assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+    let corner = committed(envelope);
+    is(&corner, &["feature", "c"], &[0.0254, -0.03, 0.05]);
+    assert_eq!(text_at(&corner, &["algorithm"]).as_deref(), Some("construct.build_point.coords@1.0.0"));
+    let (_, envelope) = typed(&p.base, &[&point[..], &place[..3]].concat());
+    refused(envelope, &ErrorCode::ValidationError, "coords needs z");
+
+    let mut session = open(&p.base);
+    let t = &mut session;
+    let by = |t: &mut Track, what: &str, variant: &str, inputs: &[&str], more: &[(&str, CValue)]| {
+        construct(t, &format!("build_{what}"), inputs, &[&[("variant", s(variant))], more].concat())
+    };
+    let corner = element(&corner);
+    let centre = element(&committed(by(t, "point", "centre_of", &[&p.ring], &[])));
+    // Upward from the floor through the point at (20, 20, 50) mm.
+    let axis = committed(by(t, "line", "normal_through", &[&p.floor, &p.point], &[]));
+    along(&axis, "d", [0.0, 0.0, 1.0]);
+    is(&axis, &["feature", "p"], &[0.02, 0.02, 0.05]);
+    let axis = element(&axis);
+    let hole = committed(by(t, "circle", "centre_axis_radius", &[&centre, &axis], &[("radius", CValue::Num(0.004))]));
+    is(&hole, &["feature", "c"], &[0.02, 0.05, 0.0]);
+    is(&hole, &["feature", "r"], &[0.004]);
+    along(&hole, "n", [0.0, 0.0, 1.0]);
+    // The plane through the axis and the centre is the one at x = 20 mm.
+    let cut = committed(by(t, "plane", "line_point", &[&axis, &centre], &[]));
+    along(&cut, "n", [1.0, 0.0, 0.0]);
+    assert!((numbers(&member(&cut, &["feature", "p"]))[0] - 0.02).abs() < 1e-12);
+    let round = committed(by(t, "sphere", "centre_radius", &[&corner], &[("radius", CValue::Num(0.001))]));
+    is(&round, &["feature", "c"], &[0.0254, -0.03, 0.05]);
+
+    // What does not fit changes nothing: a circle is not its centre, and a point is not two.
+    let before = journal_headers(&p.dir).len();
+    let circle = by(t, "line", "two_points", &[&corner, &p.ring], &[]);
+    refused(circle, &ErrorCode::ValidationError, "with centre_of makes a point");
+    let twice = by(t, "line", "two_points", &[&corner, &corner], &[]);
+    refused(twice, &ErrorCode::ValidationError, "are the same element, named twice");
+    assert_eq!(journal_headers(&p.dir).len(), before);
+
+    // In a later session the hole is there, with its value, and undo takes the sphere away.
+    drop(session);
+    let t = &mut open(&p.base);
+    let stored = shown(t, &element(&hole));
+    assert_eq!(text_at(&stored, &["type"]).as_deref(), Some("feature.circle3"));
+    assert_eq!(member(&stored, &["value", "feature"]), member(&hole, &["feature"]));
+    assert_eq!(text_at(&stored, &["digest"]), text_at(&hole, &["digest"]));
+    let CValue::Obj(keys) = &hole else { panic!() };
+    assert!(!keys.contains_key("params") && !keys.contains_key("params_digest"), "{keys:?}");
+    assert_eq!(send(t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
+    let gone = send(t, "project.describe_element@1", obj(&[("id", s(&element(&round)))]));
+    assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
+}
+
+/// AC-8, AC-9 of KRN.CONS.ELEM.SHAPE: a slot, a cylinder, a cone and a rectangle from features of a project.
+#[test]
+fn shapes_from_other_features() {
+    let p = part("construct-shapes");
+    let mut session = open(&p.base);
+    let t = &mut session;
+    let by = |t: &mut Track, what: &str, variant: &str, inputs: &[&str], more: &[(&str, CValue)]| {
+        construct(t, &format!("build_{what}"), inputs, &[&[("variant", s(variant))], more].concat())
+    };
+    let num = CValue::Num;
+    let at = |t: &mut Track, x: f64, y: f64, z: f64| {
+        let place = [("x", num(x)), ("y", num(y)), ("z", num(z))];
+        element(&committed(by(t, "point", "coords", &[], &place)))
+    };
+    // Upward from the floor, and two holes of 8 mm, 30 mm apart along x. The second one is 2 um smaller.
+    let here = at(t, 0.01, 0.02, 0.0);
+    let there = at(t, 0.04, 0.02, 0.0);
+    let up = element(&committed(by(t, "line", "normal_through", &[&p.floor, &here], &[])));
+    let hole = |t: &mut Track, centre: &str, r: f64| {
+        element(&committed(by(t, "circle", "centre_axis_radius", &[centre, &up], &[("radius", num(r))])))
+    };
+    let (one, two) = (hole(t, &here, 0.004), hole(t, &there, 0.003999));
+
+    // The refusal says what to allow, and with that the slot is made.
+    let before = journal_headers(&p.dir).len();
+    let says =
+        "1.000e-6 m apart in their radii; angular_threshold allows 1e-6 rad, distance_threshold allows 1e-9 m. To accept this, name distance_threshold 1.001e-6";
+    refused(by(t, "slot", "two_circles", &[&one, &two], &[]), &ErrorCode::PreconditionFailed, says);
+    assert_eq!(journal_headers(&p.dir).len(), before);
+    let slot = committed(by(t, "slot", "two_circles", &[&one, &two], &[("distance_threshold", num(1.001e-6))]));
+    is(&slot, &["feature", "c"], &[0.025, 0.02, 0.0]);
+    is(&slot, &["feature", "length"], &[0.03]);
+    is(&slot, &["feature", "width"], &[0.007999]);
+    along(&slot, "d", [1.0, 0.0, 0.0]);
+    is(&slot, &["diagnostics", "radius"], &[1e-6]);
+
+    // The same hole 50 mm higher, and one of half the radius.
+    let above = at(t, 0.01, 0.02, 0.05);
+    let (same, half) = (hole(t, &above, 0.004), hole(t, &above, 0.002));
+    let bore = committed(by(t, "cylinder", "two_circles", &[&one, &same], &[]));
+    is(&bore, &["feature", "p"], &[0.01, 0.02, 0.025]);
+    is(&bore, &["feature", "r"], &[0.004]);
+    let cone = committed(by(t, "cone", "two_circles", &[&one, &half], &[]));
+    is(&cone, &["feature", "apex"], &[0.01, 0.02, 0.1]);
+    is(&cone, &["feature", "half_angle"], &[0.04_f64.atan()]);
+    along(&cone, "d", [0.0, 0.0, -1.0]);
+    drop(session);
+
+    // On the command line, with units: a cone that opens downward, and a rectangle in the floor.
+    let what = ["construct", "build-cone", "--variant", "axis_apex_angle", "--name", "tip"];
+    let sizes = ["--inputs", &up, "--inputs", &above, "--half-angle", "30deg"];
+    let down = ["--toward", "0 1", "--toward", "0 1", "--toward=-1 1"];
+    let (exit, envelope) = typed(&p.base, &[&what[..], &sizes, &down].concat());
+    assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+    let tip = committed(envelope);
+    is(&tip, &["feature", "half_angle"], &[std::f64::consts::FRAC_PI_6]);
+    is(&tip, &["feature", "apex"], &[0.01, 0.02, 0.05]);
+    along(&tip, "d", [0.0, 0.0, -1.0]);
+
+    let t = &mut open(&p.base);
+    let along_y = at(t, 0.01, 0.07, 0.0);
+    let y = element(&committed(by(t, "line", "two_points", &[&here, &along_y], &[])));
+    let sizes = [("length", num(0.04)), ("width", num(0.01))];
+    let window = committed(by(t, "rectangle", "centre_dir_sizes", &[&here, &p.floor, &y], &sizes));
+    is(&window, &["feature", "c"], &[0.01, 0.02, 0.0]);
+    along(&window, "d", [0.0, 1.0, 0.0]);
+
+    // All of them are there in a later session, as what they are.
+    let stored = shown(t, &element(&slot));
+    assert_eq!(text_at(&stored, &["type"]).as_deref(), Some("feature.slot"));
+    for (made, kind) in [(&bore, "cylinder"), (&cone, "cone"), (&tip, "cone"), (&window, "rectangle"), (&slot, "slot")]
+    {
+        let stored = shown(t, &element(made));
+        assert_eq!(text_at(&stored, &["type"]), Some(format!("feature.{kind}")));
+        assert_eq!(member(&stored, &["value", "feature"]), member(made, &["feature"]));
+        assert_eq!(text_at(&stored, &["digest"]), text_at(made, &["digest"]));
+    }
+
+    // They are inputs themselves. The bore stands 10 mm from the y axis, so a line along x through it
+    // goes in at x = 6 mm.
+    let before = journal_headers(&p.dir).len();
+    let (bore, slot) = (element(&bore), element(&slot));
+    let start = at(t, 0.0, 0.02, 0.01);
+    let end = at(t, 0.1, 0.02, 0.01);
+    let rod = element(&committed(by(t, "line", "two_points", &[&start, &end], &[])));
+    let along_x = ("toward", CValue::Arr([1.0, 0.0, 0.0].map(num).to_vec()));
+    let hit = construct(t, "intersect_elements", &[&rod, &bore], &[("branch", s("first")), along_x]);
+    is(&committed(hit), &["feature", "c"], &[0.006, 0.02, 0.01]);
+    let rim = committed(construct(t, "intersect_elements", &[&p.floor, &bore], &[]));
+    is(&rim, &["feature", "r"], &[0.004]);
+    let axis = committed(by(t, "line", "axis_of", &[&bore], &[]));
+    along(&axis, "d", [0.0, 0.0, 1.0]);
+    let middle = committed(by(t, "point", "centre_of", &[&slot], &[]));
+    is(&middle, &["feature", "c"], &[0.025, 0.02, 0.0]);
+    let gap = committed(construct(t, "relate_elements", &[&start, &bore], &[("variant", s("point_cylinder"))]));
+    is(&gap, &["length"], &[0.006]);
+    assert_eq!(journal_headers(&p.dir).len(), before + 8);
+
+    // A slot is no point, and the refusal says what makes one of it.
+    let on = by(t, "line", "normal_through", &[&p.floor, &slot], &[]);
+    refused(on, &ErrorCode::ValidationError, "with centre_of makes a point of its centre");
 }

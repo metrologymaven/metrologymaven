@@ -35,8 +35,12 @@
 //!
 //! [`shape::check`] says what a value has to look like.
 
+pub mod build;
+pub mod centres;
 pub mod defs;
+pub mod relate;
 pub mod shape;
+mod shapes;
 
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
@@ -48,13 +52,15 @@ use fid_bus::handler::{
     EntityId, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams,
 };
 use fid_canon::CValue;
-use fid_construct::contract::{ConstructError, ConstructParams, ElementGeom, ElementId, Measure};
+use fid_construct::contract::{ConstructError, ConstructParams, DependencyDecl, ElementGeom, ElementId, Measure};
+use fid_construct::ops_intquad::{plane_axis_angles, ALG_INTERSECT_PLANE_CYLINDER, PARAM_BRANCH};
 use fid_construct::ops_table::{
-    construct_toward, Constructed, Diagnostics, Op, OpsError, ParamSpec, PARAM_TOWARD, PARAM_VARIANT, SUPPORT,
+    construct_toward, rows_for, Constructed, Diagnostics, Op, OpsError, ParamSpec, SupportRow, TableKind, PARAM_TOWARD,
+    PARAM_VARIANT, SUPPORT,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
-use fid_fit_cmd::{element_type, num, nums, obj, text};
+use fid_fit_cmd::{element_type, num, nums, obj, text, FEATURE_VALUE_KIND};
 use fid_geo_cmd::valued::{self, Place};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid};
 use fid_project_cmd::tree::to_bus_error;
@@ -68,22 +74,61 @@ const FEATURE: &str = "feature.";
 /// The angular threshold of a call that names none, in radians, where it is the largest angle that
 /// still counts as parallel: a fifth of an arc second.
 pub const ANGULAR_THRESHOLD: f64 = 1e-6;
-/// The same where it is the smallest angle from a case without a result. At 1e-3, 1 um of noise in the
+/// The same where it is the smallest angle from a case without a result, and the largest angle from
+/// square at which a plane cuts a circle from a cylinder, or from parallel at which a circle stays one
+/// on a plane, whatever the call names: at 1e-3 the long half
+/// axis is longer than the radius by half a millionth. At 1e-3, 1 um of noise in the
 /// features moves the result by about 1 mm.
 pub const SMALLEST_ANGLE: f64 = 1e-3;
 /// The distance threshold of a call that names none, in metres.
 pub const DISTANCE_THRESHOLD: f64 = 1e-9;
-/// The features that an operation takes and gives here: those in space.
-pub const IN_SPACE: [Primitive; 6] =
+/// The features that a construction takes: those in space that a project can have.
+pub const IN_SPACE: [Primitive; 10] = [
+    Primitive::Point,
+    Primitive::Line3,
+    Primitive::Plane,
+    Primitive::Circle3,
+    Primitive::Sphere,
+    Primitive::Ellipse,
+    Primitive::Cylinder,
+    Primitive::Cone,
+    Primitive::Slot,
+    Primitive::Rectangle,
+];
+/// The features that an operation of [`Op`] makes.
+pub const MADE: [Primitive; 6] =
     [Primitive::Point, Primitive::Line3, Primitive::Plane, Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
-/// The events, one for each command and with its name, in the order of [`Op::ALL`].
-pub const EVENTS: [&str; 6] = [
+
+/// Whether a command runs this row of the support table. Those with features in a plane of their own do
+/// not count. The two cuts of a cone wait:
+///
+/// - a line meets a cone twice, and the stored direction that keeps the two apart is not known to a
+///   caller ([`SupportRow::direction_input`] has none for it);
+/// - a plane within `angular_threshold` of square to a cone gives a circle around its axis. At 1e-3 rad,
+///   50 mm below the apex of a cone of 90 degrees, the centre is off by 50 um.
+pub fn runs(row: &SupportRow) -> bool {
+    !row.kinds.iter().any(|k| matches!(k, TableKind::Is(Primitive::Line2 | Primitive::Circle2 | Primitive::Cone)))
+}
+/// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
+/// relationships, the fit through centres, and the builds in the order of [`build::COMMANDS`].
+pub const EVENTS: [&str; 17] = [
     Op::Bisect.command(),
     Op::Intersect.command(),
     Op::Midpoint.command(),
     Op::Offset.command(),
     Op::Project.command(),
     Op::Symmetry.command(),
+    relate::RELATE,
+    centres::FIT_CENTRES,
+    build::COMMANDS[0].1,
+    build::COMMANDS[1].1,
+    build::COMMANDS[2].1,
+    build::COMMANDS[3].1,
+    build::COMMANDS[4].1,
+    build::COMMANDS[5].1,
+    build::COMMANDS[6].1,
+    build::COMMANDS[7].1,
+    build::COMMANDS[8].1,
 ];
 
 /// The angular threshold of a call of `op` that names none.
@@ -97,6 +142,24 @@ pub fn angular_default(op: Op) -> f64 {
 /// The operation whose command makes events of this type.
 pub fn op_of_event(event_type: &str) -> Option<Op> {
     Op::ALL.into_iter().find(|op| op.command() == event_type)
+}
+
+/// The digest and the value that an event brings, and the kind of the entity that holds the value.
+pub type Brought<'b> = (Digest, &'b CValue, &'static str);
+
+/// What an event of this crate brings; `None` for another event.
+pub fn value_of_event<'b>(event_type: &str, body: &'b CValue) -> Option<Result<Brought<'b>, TreeError>> {
+    if event_type == relate::RELATE {
+        return Some(relate::value_of(body).map(|(digest, value)| (digest, value, relate::RELATION_VALUE_KIND)));
+    }
+    if event_type == centres::FIT_CENTRES {
+        return Some(centres::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)));
+    }
+    if let Some(makes) = build::made_by(event_type) {
+        return Some(build::value_of(makes, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)));
+    }
+    let op = op_of_event(event_type)?;
+    Some(value_of(op, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)))
 }
 
 // ------------------------------------------------------------------ refusals
@@ -116,16 +179,25 @@ fn ops_error(e: &OpsError) -> BusError {
     let m = e.to_string();
     match e {
         OpsError::UnsupportedPair { .. } => schema(&m),
-        OpsError::Construct { error, .. } => match error {
-            ConstructError::InputCount { .. }
-            | ConstructError::InvalidParams { .. }
-            | ConstructError::MissingParam { .. }
-            | ConstructError::WrongInputKind { .. } => schema(&m),
-            ConstructError::Undefined { .. } | ConstructError::IllConditioned(_) => {
-                BusError::Precondition(PreconditionReason::False, Detail::new(&m))
-            }
-            _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
-        },
+        OpsError::Construct { error, .. } => classed(error, &m),
+    }
+}
+
+/// The same for an error without an operation.
+fn construct_error(e: &ConstructError) -> BusError {
+    classed(e, &e.to_string())
+}
+
+fn classed(e: &ConstructError, m: &str) -> BusError {
+    match e {
+        ConstructError::InputCount { .. }
+        | ConstructError::InvalidParams { .. }
+        | ConstructError::MissingParam { .. }
+        | ConstructError::WrongInputKind { .. } => schema(m),
+        ConstructError::Undefined { .. } | ConstructError::IllConditioned(_) | ConstructError::Mismatch(_) => {
+            BusError::Precondition(PreconditionReason::False, Detail::new(m))
+        }
+        _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(m)),
     }
 }
 
@@ -135,7 +207,14 @@ fn ops_error(e: &OpsError) -> BusError {
 fn refusal(op: Op, inputs: &[Input], params: &ConstructParams, e: &OpsError) -> BusError {
     let circles = inputs.iter().all(|i| i.feature.primitive() == Primitive::Circle3);
     let (angle, distance) = (params.angular_threshold(), params.distance_threshold());
-    let OpsError::Construct { error, .. } = e else { return ops_error(e) };
+    let OpsError::Construct { error, .. } = e else {
+        // A cone, a slot and the like have a point or a line that can stand for them.
+        let takes = |k: Primitive| SUPPORT.iter().any(|r| r.op == op && runs(r) && r.kinds.contains(&TableKind::Is(k)));
+        let wanted: Vec<_> = [Primitive::Point, Primitive::Line3].into_iter().filter(|k| takes(*k)).collect();
+        let odd = inputs.iter().map(|i| i.feature.primitive()).filter(|k| !takes(*k) && op != Op::Midpoint);
+        let hint = odd.map(|k| build::way_out(&wanted, k)).find(|h| !h.is_empty()).unwrap_or("");
+        return schema(&format!("{e}{hint}"));
+    };
     let m = match (op, error) {
         (Op::Symmetry, ConstructError::IllConditioned(c)) if c.measure() == Measure::Ratio => {
             let apart = if c.value() > 0.0 { format!("{:.3e} m", distance / c.value()) } else { "some way".to_string() };
@@ -167,6 +246,24 @@ pub fn named_params(op: Op) -> Vec<&'static ParamSpec> {
     out.into_values().collect()
 }
 
+/// The direction `toward` of a call, if it names one.
+fn toward_of(o: &BTreeMap<String, CValue>) -> Result<Option<[f64; 3]>, BusError> {
+    let bad = || schema("toward must be three numbers");
+    match o.get(PARAM_TOWARD) {
+        None | Some(CValue::Null) => Ok(None),
+        Some(CValue::Arr(a)) => match a.as_slice() {
+            [CValue::Num(x), CValue::Num(y), CValue::Num(z)] => Ok(Some([*x, *y, *z])),
+            _ => Err(bad()),
+        },
+        Some(_) => Err(bad()),
+    }
+}
+
+/// Whether a member of a value is three numbers.
+fn is_vector(v: &CValue) -> bool {
+    matches!(v, CValue::Arr(a) if matches!(a.as_slice(), [CValue::Num(_), CValue::Num(_), CValue::Num(_)]))
+}
+
 /// The thresholds, the named values and the side of the call, and the same as they stand in the value.
 fn params_of(op: Op, o: &BTreeMap<String, CValue>) -> Result<(ConstructParams, Option<[f64; 3]>, CValue), BusError> {
     let invalid = |e: ConstructError| ops_error(&e.into());
@@ -194,16 +291,7 @@ fn params_of(op: Op, o: &BTreeMap<String, CValue>) -> Result<(ConstructParams, O
         params = params.with(spec.name, spec.kind, value).map_err(invalid)?;
         values.insert(spec.name.to_string(), if let CValue::Num(x) = given { num(*x) } else { given.clone() });
     }
-    let toward = match o.get(PARAM_TOWARD) {
-        None | Some(CValue::Null) => None,
-        Some(v) => match v {
-            CValue::Arr(a) => match a.as_slice() {
-                [CValue::Num(x), CValue::Num(y), CValue::Num(z)] => Some([*x, *y, *z]),
-                _ => return Err(schema("toward must be three numbers")),
-            },
-            _ => return Err(schema("toward must be three numbers")),
-        },
-    };
+    let toward = toward_of(o)?;
     let stands = obj([
         ("angular_threshold", num(angular)),
         ("distance_threshold", num(distance)),
@@ -244,6 +332,27 @@ fn input(view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Input, Bu
     Ok(Input { element: *element, digest, feature })
 }
 
+/// The inputs as the kernel took them, as they stand in a value.
+fn used(decl: &DependencyDecl, inputs: &[Input]) -> Result<CValue, BusError> {
+    let by_id: BTreeMap<String, &Input> = inputs.iter().map(|i| (i.element.to_string(), i)).collect();
+    let mut used = Vec::new();
+    for r in decl.inputs() {
+        let id = r.id().to_text();
+        let of = by_id.get(&id).ok_or_else(|| internal("the operation names an input that it did not get"))?;
+        used.push(obj([
+            ("digest", text(of.digest.as_str())),
+            ("element", text(&id)),
+            ("role", text(r.role().as_str())),
+        ]));
+    }
+    Ok(CValue::Arr(used))
+}
+
+/// An element as the kernel names it.
+fn kernel_id(element: &Uuid) -> Result<ElementId, BusError> {
+    ElementId::parse(&element.to_string()).map_err(|e| construct_error(&e))
+}
+
 // ------------------------------------------------------------------ the value
 
 /// What an algorithm measured, by the names of `Diagnostics`. The pattern names each field, so that a
@@ -272,26 +381,15 @@ fn diagnostics_value(d: &Diagnostics) -> CValue {
 
 fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CValue) -> Result<CValue, BusError> {
     let decl = made.evaluation.decl();
-    let mut used = Vec::new();
-    for r in decl.inputs() {
-        let id = r.id().to_text();
-        let of = inputs.iter().find(|i| i.element.to_string() == id);
-        let of = of.ok_or_else(|| internal("the operation names an input that it did not get"))?;
-        used.push(obj([
-            ("digest", text(of.digest.as_str())),
-            ("element", text(&id)),
-            ("role", text(r.role().as_str())),
-        ]));
-    }
     let output = made.evaluation.output();
-    let feature = output.as_feature().filter(|f| IN_SPACE.contains(&f.primitive())).and_then(feature_value);
+    let feature = output.as_feature().filter(|f| MADE.contains(&f.primitive())).and_then(feature_value);
     let feature = feature.ok_or_else(|| internal("an operation gave a feature that no command here makes"))?;
     let params_digest = valued::digest_of(&params).map_err(|e| to_bus_error(&e))?;
     Ok(obj([
         ("algorithm", text(&decl.algorithm().to_string())),
         ("diagnostics", diagnostics_value(&made.diagnostics)),
         ("feature", feature),
-        ("inputs", CValue::Arr(used)),
+        ("inputs", used(decl, inputs)?),
         ("output_digest", text(made.evaluation.output_digest().as_str())),
         ("params", params),
         ("params_digest", text(params_digest.as_str())),
@@ -301,6 +399,66 @@ fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CV
 }
 
 // ------------------------------------------------------------------ the command
+
+/// The places of an ID that is there twice.
+fn twice(ids: &[Uuid]) -> Option<(usize, usize)> {
+    ids.iter().enumerate().find_map(|(j, id)| ids.iter().take(j).position(|k| k == id).map(|i| (i, j)))
+}
+
+/// Refuses what the kernel can do and no command offers ([`runs`]), and the two lines in which a plane
+/// along a cylinder cuts it: nothing that a caller could name tells them apart.
+fn waits(op: Op, inputs: &[Input], params: &ConstructParams) -> Result<(), BusError> {
+    let kinds: Vec<Primitive> = inputs.iter().map(|i| i.feature.primitive()).collect();
+    let turned: Vec<Primitive> = kinds.iter().rev().copied().collect();
+    let mut rows = rows_for(op, &kinds).iter().chain(rows_for(op, &turned));
+    if rows.any(|r| !runs(r)) {
+        let names = kinds.iter().map(|k| k.slug()).collect::<Vec<_>>().join(" and a ");
+        let why = if kinds.contains(&Primitive::Plane) {
+            "a plane nearly square to a cone would give a circle that is too far off"
+        } else {
+            "a line meets a cone twice, and nothing in the call tells the two points apart"
+        };
+        return Err(schema(&format!("no command cuts a {names} yet: {why}")));
+    }
+    let (mut normal, mut axis) = (None, None);
+    for i in inputs {
+        match i.feature {
+            FittedFeature::Plane { n, .. } => normal = Some(n),
+            FittedFeature::Cylinder { d, .. } => axis = Some(d),
+            _ => {}
+        }
+    }
+    let (Op::Intersect, Some(n), Some(d)) = (op, normal, axis) else { return Ok(()) };
+    if params.values().any(|(name, ..)| name == PARAM_BRANCH) {
+        return Err(schema("the cut of a plane and a cylinder has one result, and no branch"));
+    }
+    let (_, along) = plane_axis_angles(n, d).map_err(|e| construct_error(&e))?;
+    if along < params.angular_threshold() || along == 0.0 {
+        let m = format!("the plane runs along the cylinder, {along:.3e} rad from parallel to its axis, and cuts it in two lines or not at all; a circle or an ellipse needs more than angular_threshold, {:e} rad", params.angular_threshold());
+        return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)));
+    }
+    Ok(())
+}
+
+/// Refuses a circle that stands for an ellipse which is not nearly one. A plane across a cylinder and
+/// a circle on a plane have one threshold in the kernel for two limits: the smallest angle from the
+/// case without a result, and the largest tilt that still gives a circle. A caller who raises it for
+/// the first must not get a circle from a tilted plane by the second.
+fn round_enough(made: &Constructed) -> Result<(), BusError> {
+    let circle = made.evaluation.output().as_feature().is_some_and(|f| f.primitive() == Primitive::Circle3);
+    match made.diagnostics.angle_to_normal {
+        Some(off) if circle && off > SMALLEST_ANGLE => {
+            let what = if made.evaluation.decl().algorithm().to_string() == ALG_INTERSECT_PLANE_CYLINDER {
+                "from square to the cylinder"
+            } else {
+                "from parallel to the circle"
+            };
+            let m = format!("the plane is {off:.3e} rad {what}, so the result is an ellipse, and angular_threshold would make a circle of it; that is allowed up to {SMALLEST_ANGLE:e} rad. An angular_threshold below {off:.3e} gives the ellipse");
+            Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)))
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Runs one operation on the state `view`: the event of the new element (REQ-KRN.CONS.OPS.CMD-001 to
 /// -004).
@@ -325,14 +483,18 @@ pub fn run_construct(
     let tree_error = |e: TreeError| to_bus_error(&e);
 
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
+    if let Some((i, j)) = twice(&ids) {
+        return Err(schema(&format!("inputs {} and {} are the same element, named twice", i + 1, j + 1)));
+    }
     let inputs = ids.iter().map(|id| input(view, id, &stage)).collect::<Result<Vec<_>, _>>()?;
     let mut geometry = Vec::new();
     for i in &inputs {
-        let id = ElementId::parse(&i.element.to_string()).map_err(|e| ops_error(&e.into()))?;
-        geometry.push((id, ElementGeom::Feature(i.feature.clone())));
+        geometry.push((kernel_id(&i.element)?, ElementGeom::Feature(i.feature.clone())));
     }
+    waits(op, &inputs, &params)?;
     let (made, reversed) =
         construct_toward(op, &geometry, variant, &params, toward).map_err(|e| refusal(op, &inputs, &params, &e))?;
+    round_enough(&made)?;
     let value = result_value(&made, reversed, &inputs, stands)?;
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
@@ -354,18 +516,29 @@ fn translate(op: Op, body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
     valued::tree_events(op.command(), body, &element_type(shape::check(op, value)?))
 }
 
-/// Registers the events and the one element type that no fit makes. The others are those of
+/// Registers the events and the element types that no fit makes. The others are those of
 /// `fid_fit_cmd::register_types`.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
-    let schema = obj([("type", text("object")), ("description", text("The value of KRN.CONS.OPS.CMD."))]);
-    let ellipse = Primitive::Ellipse;
-    registry.register(ElementTypeDef::new(&element_type(ellipse), schema, ellipse.slug())?)?;
+    let about = [
+        (Primitive::Ellipse, "The value of KRN.CONS.OPS.CMD."),
+        (Primitive::Cylinder, "The value of KRN.CONS.ELEM.SHAPE."),
+        (Primitive::Cone, "The value of KRN.CONS.ELEM.SHAPE."),
+        (Primitive::Slot, "The value of KRN.CONS.ELEM.SHAPE."),
+        (Primitive::Rectangle, "The value of KRN.CONS.ELEM.SHAPE."),
+    ];
+    for (p, about) in about {
+        let schema = obj([("type", text("object")), ("description", text(about))]);
+        registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
+    }
     registry.register_event(Op::Bisect.command(), |b| translate(Op::Bisect, b))?;
     registry.register_event(Op::Intersect.command(), |b| translate(Op::Intersect, b))?;
     registry.register_event(Op::Midpoint.command(), |b| translate(Op::Midpoint, b))?;
     registry.register_event(Op::Offset.command(), |b| translate(Op::Offset, b))?;
     registry.register_event(Op::Project.command(), |b| translate(Op::Project, b))?;
-    registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))
+    registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))?;
+    relate::register_types(registry)?;
+    centres::register_types(registry)?;
+    build::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -423,19 +596,22 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
     for (op, def) in Op::ALL.into_iter().zip(defs) {
         set.register(def, Box::new(ConstructHandler { op, namespace, source: Arc::clone(source) }))?;
     }
-    Ok(())
+    relate::register(set, namespace, source)?;
+    centres::register(set, namespace, source)?;
+    build::register(set, namespace, source)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use fid_construct::contract::{Condition, InputKind, Measure, UndefinedReason};
+    use fid_construct::contract::{Agreement, Condition, InputKind, Measure, Mismatch, UndefinedReason};
 
     /// REQ-005: whose fault a refusal is.
     #[test]
     fn each_error_has_its_class() {
         let close = Condition::check(Measure::Angle, 1e-9, 1e-6).unwrap_err();
+        let apart = Mismatch::check(Agreement::Parallel, 1e-3, 1e-6).unwrap_err();
         let (point, plane) = (InputKind::Feature(Primitive::Point), InputKind::Feature(Primitive::Plane));
         let of = |error: ConstructError| OpsError::Construct { error, gap: Some(0.5) };
         for (e, class) in [
@@ -446,6 +622,7 @@ mod tests {
             (of(ConstructError::WrongInputKind { index: 0, expected: point, got: plane }), "schema"),
             (of(ConstructError::Undefined { reason: UndefinedReason::Parallel }), "false"),
             (of(close), "false"),
+            (of(apart), "false"),
             (of(ConstructError::InvalidDecl { field: "x" }), "handler_failed"),
             (of(ConstructError::InvalidFeature { index: None, code: "x" }), "handler_failed"),
         ] {
@@ -464,7 +641,9 @@ mod tests {
                 assert_eq!((of_op.kind, of_op.choices), (p.kind, p.choices), "{}", r.algorithm);
             }
         }
-        assert_eq!(EVENTS, Op::ALL.map(Op::command));
+        assert_eq!(EVENTS[..6], Op::ALL.map(Op::command));
+        assert_eq!(EVENTS[6..8], [relate::RELATE, centres::FIT_CENTRES]);
+        assert_eq!(EVENTS[8..], build::COMMANDS.map(|c| c.1));
         assert!(Op::ALL.into_iter().all(|op| op_of_event(op.command()) == Some(op)) && op_of_event("x").is_none());
     }
 }

@@ -55,12 +55,14 @@ python fixtures/cli/make_fixtures.py --check
 python fixtures/cons/auto-pair-block-v1/make_cases.py --check
 python fixtures/cons/check_row_schema.py
 python fixtures/cons/make_decl_fixtures.py --check
+python fixtures/cons/make_fitc_fixtures.py --check
 python fixtures/cons/make_intlin_fixtures.py --check
 python fixtures/cons/make_intquad_fixtures.py --check
 python fixtures/cons/make_mid_fixtures.py --check
 python fixtures/cons/make_offs_fixtures.py --check
 python fixtures/cons/make_ops_table_fixtures.py --check
 python fixtures/cons/make_proj_fixtures.py --check
+python fixtures/cons/make_rel_fixtures.py --check
 python fixtures/core/bus/api/make_cases.py --check
 python fixtures/core/bus/pipe/stage/make_fixtures.py --check
 python fixtures/core/bus/pipe/valid/make_cases.py --check
@@ -432,6 +434,7 @@ python fixtures/unc/mcm/intvl/make_fixtures.py --check
 python fixtures/unc/mcm/samp/make_fixtures.py --check
 python fixtures/unc/model/contrib/make_fixtures.py --check
 python fixtures/unc/model/contrib/make_stylus_cases.py --check
+python fixtures/unc/model/contrib/make_therm_cases.py --check
 python fixtures/unc/model/graph/make_check_fixtures.py --check
 python fixtures/unc/model/graph/make_fixtures.py --check
 python fixtures/unc/model/graph/store/make_store_fixtures.py --check

@@ -23,7 +23,7 @@ use fid_types::Digest;
 
 use super::algorithm::ConstructAlgorithmId;
 use super::error::ConstructError;
-use super::id::{ElementId, ElementRef};
+use super::id::{ElementId, ElementRef, Role};
 use super::json::{self, J};
 use super::params::ConstructParams;
 
@@ -37,7 +37,7 @@ pub const MAX_INPUTS: usize = 4096;
 /// What a construction reads, before parameters: its algorithm and its ordered input
 /// references. Built once by the construction (fallibly) and kept, so that
 /// [`super::Construction::declare`] cannot fail. Fields are private: at most
-/// [`MAX_INPUTS`] inputs, roles unique.
+/// [`MAX_INPUTS`] inputs, and either unique roles or one role with different elements.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declared {
     algorithm: ConstructAlgorithmId,
@@ -63,6 +63,26 @@ impl Declared {
         v.try_reserve_exact(inputs.len()).map_err(|_| ConstructError::InvalidDecl { field: "inputs" })?;
         v.extend_from_slice(inputs);
         Ok(Declared { algorithm, inputs: v })
+    }
+
+    /// Declares a list of `elements` that all have the same `role`, as the features through whose
+    /// centres something is fitted. [`ConstructError::InvalidDecl`] with field `inputs` for more than
+    /// [`MAX_INPUTS`] or an element that is there twice.
+    pub fn list(
+        algorithm: ConstructAlgorithmId,
+        role: Role,
+        elements: &[ElementId],
+    ) -> Result<Declared, ConstructError> {
+        let bad = || ConstructError::InvalidDecl { field: "inputs" };
+        if elements.len() > MAX_INPUTS {
+            return Err(bad());
+        }
+        let mut sorted = elements.to_vec();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|w| w[0] == w[1]) {
+            return Err(bad());
+        }
+        Ok(Declared { algorithm, inputs: elements.iter().map(|id| ElementRef::new(*id, role)).collect() })
     }
 
     /// The algorithm.

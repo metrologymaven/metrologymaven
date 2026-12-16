@@ -2,113 +2,22 @@
 //! event means.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+mod common;
 
+use std::collections::BTreeSet;
+
+use common::*;
 use fid_bus::error::BusError;
-use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
+use fid_bus::handler::EntityId;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_construct::contract::{ConstructParams, ConstructedElement, ElementGeom, ElementId, InputKind};
 use fid_construct::ops_table::{construct, lookup, Op, SUPPORT};
-use fid_construct_cmd::{command_defs, op_of_event, run_construct, value_of, DISTANCE_THRESHOLD, IN_SPACE};
+use fid_construct_cmd::{command_defs, op_of_event, run_construct, value_of, DISTANCE_THRESHOLD, MADE};
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
-use fid_geo_cmd::valued;
-use fid_project::{
-    tree_root_id, value_digest, Bits, ElementTypeRegistry, Observation, ReplaySource, Tree, TreeEvent, Uuid,
-    ELEMENT_SLOT_SET, V7_RANDOM_BITS,
-};
-use fid_project_cmd::tree::TreeState;
+use fid_project::{tree_root_id, Bits, Observation, ReplaySource, TreeEvent, Uuid, ELEMENT_SLOT_SET, V7_RANDOM_BITS};
 
 const CASES: &str = include_str!("../../../fixtures/cons/ops-table-v1/cases.tsv");
-const NS: &str = "0190a3b2-0000-7000-8000-00000000000f";
-const NEW: &str = "0190a3b2-0000-7000-8000-0000000000ff";
-/// An event of these tests only: a feature that is just there.
-const GIVEN: &str = "test.FeatureGiven";
-
-fn s(text: &str) -> CValue {
-    CValue::Str(text.to_string())
-}
-
-fn n(x: f64) -> CValue {
-    CValue::Num(x)
-}
-
-fn obj(pairs: &[(&str, CValue)]) -> CValue {
-    CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect())
-}
-
-fn at(v: &CValue, path: &[&str]) -> CValue {
-    path.iter().fold(v.clone(), |v, k| if let CValue::Obj(o) = v { o[*k].clone() } else { panic!("no {k}") })
-}
-
-fn digest(v: &CValue) -> String {
-    value_digest(&to_canonical_bytes(v).unwrap()).as_str().to_string()
-}
-
-fn ns() -> Uuid {
-    Uuid::parse(NS).unwrap()
-}
-
-/// The ID of the `i`th given feature.
-fn id(i: usize) -> String {
-    format!("0190a3b2-0000-7000-8000-{:012}", i + 1)
-}
-
-/// An element tree with features, and their values.
-struct State {
-    tree: TreeState,
-    values: Vec<(EntityId, CValue)>,
-}
-
-impl StateView for State {
-    fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
-        let value = self.values.iter().find(|(d, _)| d == id);
-        let value = value.map(|(d, v)| EntityRef { id: d, kind: "value.feature", body: v });
-        value.or_else(|| self.tree.entity(id))
-    }
-
-    fn head(&self) -> fid_canon::Digest {
-        self.tree.head()
-    }
-
-    fn setting(&self, key: &SettingKey) -> Option<CValue> {
-        self.tree.setting(key)
-    }
-}
-
-fn state_of(tree: Tree, values: Vec<(EntityId, CValue)>) -> State {
-    State { tree: TreeState::new(tree, fid_canon::Digest([0; 32])).unwrap(), values }
-}
-
-/// A state with these features, whose IDs are [`id`].
-fn state(features: &[FittedFeature]) -> State {
-    let mut types = ElementTypeRegistry::new();
-    fid_fit_cmd::register_types(&mut types).unwrap();
-    fid_construct_cmd::register_types(&mut types).unwrap();
-    types
-        .register_event(GIVEN, |body| {
-            let CValue::Str(kind) = at(body, &["value", "feature", "kind"]) else { panic!() };
-            valued::tree_events(GIVEN, body, &format!("feature.{kind}"))
-        })
-        .unwrap();
-    let mut tree = Tree::new(ns(), Arc::new(types)).unwrap();
-    let mut values = Vec::new();
-    for (i, f) in features.iter().enumerate() {
-        let value = obj(&[("feature", feature_value(f).unwrap()), ("i", n(i as f64))]);
-        let body = obj(&[
-            ("digest", s(&digest(&value))),
-            ("id", s(&id(i))),
-            ("name", s("f")),
-            ("parent", s(&tree_root_id(ns()).unwrap().to_string())),
-            ("stage", s(&tree.active_stage().to_string())),
-            ("value", value.clone()),
-        ]);
-        tree.apply_commit(&[TreeEvent::new(GIVEN, body)]).unwrap();
-        values.push((EntityId::new(&digest(&value)).unwrap(), value));
-    }
-    state_of(tree, values)
-}
 
 fn call(op: Op, state: &State, inputs: &[String], more: &[(&str, CValue)]) -> Result<CValue, BusError> {
     let ids = CValue::Arr(inputs.iter().map(|i| s(i)).collect());
@@ -139,14 +48,11 @@ fn feature(text: &str) -> Option<FittedFeature> {
         Primitive::Plane => FittedFeature::Plane { p: v(0), n: v(3) },
         Primitive::Circle3 => FittedFeature::Circle3 { c: v(0), n: v(3), r: x[6] },
         Primitive::Sphere => FittedFeature::Sphere { c: v(0), r: x[3] },
+        Primitive::Cylinder => FittedFeature::Cylinder { p: v(0), d: v(3), r: x[6] },
+        Primitive::Cone => FittedFeature::Cone { apex: v(0), d: v(3), half_angle: x[6] },
         _ => return None,
     })
 }
-
-const FLOOR: FittedFeature = FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 1.0] };
-const WALL: FittedFeature = FittedFeature::Plane { p: [0.02, 0.0, 0.0], n: [1.0, 0.0, 0.0] };
-const BALL: FittedFeature = FittedFeature::Sphere { c: [0.0, 0.0, 0.003], r: 0.005 };
-const POINT: FittedFeature = FittedFeature::Point { c: [0.001, 0.002, 0.003] };
 
 /// Whether two lists of numbers are the same, every bit of each. JSON has no -0.
 fn same_bits(a: &CValue, b: &CValue) -> bool {
@@ -157,11 +63,20 @@ fn same_bits(a: &CValue, b: &CValue) -> bool {
 /// what the kernel computed, from what, and with what.
 #[test]
 fn the_value_is_what_the_kernel_computed() {
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut waiting) = (BTreeSet::new(), 0);
     for line in CASES.lines().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = line.split('\t').collect();
         let Some(features) = f[2].split("; ").map(feature).collect::<Option<Vec<_>>>() else { continue };
         let op = Op::ALL.into_iter().find(|o| o.as_str() == f[0]).unwrap();
+        // What no command offers: the cuts of a cone, and that of a cylinder along its axis.
+        let along = f[4] == "construct.intersect.plane_cylinder@1.0.0";
+        if along || features.iter().any(|f| f.primitive() == Primitive::Cone) {
+            let says = if along { "runs along the cylinder" } else { "no command cuts" };
+            let e = on(op, &features, &[]).unwrap_err();
+            assert!(e.detail().as_untrusted_str().contains(says), "{e:?}");
+            waiting += 1;
+            continue;
+        }
         // The default, typed in by hand.
         let angular = if op == Op::Symmetry { 1e-6 } else { 1e-3 };
         let mut params = ConstructParams::new(angular, DISTANCE_THRESHOLD).unwrap();
@@ -264,8 +179,8 @@ fn the_value_is_what_the_kernel_computed() {
         assert_eq!(slots.values().collect::<Vec<_>>(), [&slot]);
         seen.insert((f[0], f[4], f[2].split("; ").map(|w| w.split(' ').next().unwrap()).collect::<Vec<_>>()));
     }
-    // 37 cases, less the 8 with a cylinder or a cone and the 3 with features in a plane.
-    assert_eq!(seen.len(), 26, "{seen:#?}");
+    // 37 cases, less the 6 that wait and the 3 with features in a plane.
+    assert_eq!((seen.len(), waiting), (28, 6), "{seen:#?}");
 }
 
 /// REQ-009: `toward` decides the side, and the value says what the call said and what was done.
@@ -469,13 +384,17 @@ fn an_input_has_to_be_there() {
     assert!(e.reason() == "false" && e.detail().as_untrusted_str().contains("no current value"), "{e:?}");
 }
 
-/// One feature given twice is two inputs that coincide, and not a fault of the program.
+/// One feature given twice is a wrong pick. Two features that coincide are no fault of the call.
 #[test]
-fn a_feature_twice_is_refused_or_taken() {
-    let state = state(&[FLOOR, POINT]);
-    let e = call(Op::Intersect, &state, &[id(0), id(0)], &[]).unwrap_err();
+fn a_feature_twice_is_refused() {
+    let state = state(&[FLOOR, POINT, FLOOR, POINT]);
+    for (op, i) in [(Op::Intersect, 0), (Op::Midpoint, 1)] {
+        let e = call(op, &state, &[id(i), id(i)], &[]).unwrap_err();
+        assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains("named twice"), "{e:?}");
+    }
+    let e = call(Op::Intersect, &state, &[id(0), id(2)], &[]).unwrap_err();
     assert_eq!(e.reason(), "false", "{e:?}");
-    let middle = call(Op::Midpoint, &state, &[id(1), id(1)], &[]).unwrap();
+    let middle = call(Op::Midpoint, &state, &[id(1), id(3)], &[]).unwrap();
     assert_eq!(at(&middle, &["value", "feature"]), feature_value(&POINT).unwrap());
 }
 
@@ -498,21 +417,6 @@ fn a_result_can_be_an_input() {
     assert_eq!(at(&feature, &["d"]), CValue::Arr(vec![n(0.0), n(1.0), n(0.0)]));
     let CValue::Arr(inputs) = at(&made.body, &["value", "inputs"]) else { panic!() };
     assert_eq!((at(&inputs[0], &["element"]), at(&inputs[0], &["digest"])), (s(NEW), s(&digest)));
-}
-
-/// `v` with `to` in the place of the member at `path`, or without it.
-fn with(v: &CValue, path: &[&str], to: Option<CValue>) -> CValue {
-    let CValue::Obj(o) = v else { panic!("{path:?}") };
-    let (mut o, key) = (o.clone(), path[0].to_string());
-    match (path.len(), to) {
-        (1, None) => drop(o.remove(&key)),
-        (1, Some(to)) => drop(o.insert(key, to)),
-        (_, to) => {
-            let inner = with(&o[&key], &path[1..], to);
-            o.insert(key, inner);
-        }
-    }
-    CValue::Obj(o)
 }
 
 /// REQ-006: a value that cannot be the result of a construction is refused, though its digest is right.
@@ -569,10 +473,12 @@ fn a_forged_value_is_refused() {
         (forged(&["algorithm"], Some(s("fit.plane.ls@1.0.0"))), "algorithm is not an ID"),
         (forged(&["feature", "p"], Some(CValue::Arr(vec![n(0.0)]))), "p does not have 3 numbers"),
         (forged(&["feature", "r"], Some(n(0.0))), "feature must have exactly"),
-        (forged(&["feature"], flat), "not one in space"),
+        (forged(&["feature"], flat), "not of a kind that this command makes"),
         (forged(&["feature"], Some(with(&ellipse, &["b"], Some(n(0.0))))), "b is not positive"),
         (forged(&["feature"], Some(with(&ellipse, &["a"], Some(n(-1.0))))), "a is not positive"),
         (as_is(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 2.0] }), "not_canonical"),
+        // A project can have a cylinder, but no operation makes one.
+        (as_is(FittedFeature::Cylinder { p: [0.0; 3], d: [0.0, 0.0, 1.0], r: 0.01 }), "not of a kind that this"),
         (as_is(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, -1.0] }), "not_canonical"),
         (given(&with(&ellipse, &["n"], Some(CValue::Arr(vec![n(0.0); 3]))), &oval), "the feature: "),
         (forged(&["feature"], Some(ellipse.clone())), "not the digest of the feature"),
@@ -615,7 +521,7 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definitions_follow_the_table() {
     let defs = command_defs().unwrap();
-    assert_eq!(defs.len(), 6);
+    assert_eq!(defs.len(), 17, "six operations, the relationships, the fit through centres and nine builds");
     let words = |v: CValue| -> Vec<String> {
         let CValue::Arr(a) = v else { panic!() };
         a.iter().map(|v| if let CValue::Str(s) = v { s.clone() } else { panic!() }).collect()
@@ -665,16 +571,16 @@ fn the_definitions_follow_the_table() {
         let CValue::Str(text) = at(&inputs, &["description"]) else { panic!() };
         let list = fid_construct_cmd::defs::kinds(op);
         assert!(!list.is_empty() && list.iter().all(|k| text.contains(k.as_str())), "{text}");
-        assert!(!["line2", "circle2", "cylinder", "cone"].iter().any(|k| text.contains(k)), "{text}");
+        assert!(!["line2", "circle2"].iter().any(|k| text.contains(k)), "{text}");
         let kinds = words(at(&d.result_schema, &["properties", "feature", "properties", "kind", "enum"]));
-        assert_eq!(kinds, IN_SPACE.map(|p| p.slug()));
+        assert_eq!(kinds, MADE.map(|p| p.slug()));
     }
     let offset = at(&defs[3].params_schema, &["properties", "variant", "enum"]);
     assert_eq!(words(offset), ["circle_axial", "circle_radial"]);
     let intersect = fid_construct_cmd::defs::kinds(Op::Intersect).join(", ");
     assert_eq!(
         intersect,
-        "line3 + line3, line3 + plane, line3 + sphere, plane + plane, plane + plane + plane, plane + sphere, \
-         circle3 + circle3, sphere + sphere"
+        "line3 + line3, line3 + plane, line3 + sphere, line3 + cylinder, plane + plane, plane + plane + plane, \
+         plane + sphere, plane + cylinder, circle3 + circle3, sphere + sphere"
     );
 }

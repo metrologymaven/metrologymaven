@@ -1,0 +1,15 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.point_circle@1.0.0"
+title = "Distance of a point from a circle"
+method = "Takes the distance from the axis less the radius, and the distance from the plane of the circle, and the length of the two together."
+applicability = "A point and a circle in space."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "wrong_input_kind when an input is not of the kind that its place asks for.",
+  "None beyond invalid or non-finite inputs.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/point_circle.tsv, checked on x86-64, ARM64 and wasm32."

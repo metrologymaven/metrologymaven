@@ -186,7 +186,8 @@ fn make_pair_declared(
     Ok((decl, r1, r2))
 }
 
-fn feature_location(f: &FittedFeature) -> Option<V3> {
+/// The one location of a feature: its centre, or the apex of a cone or a paraboloid.
+pub fn feature_location(f: &FittedFeature) -> Option<V3> {
     match f {
         FittedFeature::Point { c }
         | FittedFeature::Circle3 { c, .. }
