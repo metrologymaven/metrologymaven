@@ -311,7 +311,7 @@ fn a_distance_as_typed() {
     assert_eq!(member(&stored, &["value", "length"]), member(&result, &["length"]));
     let CValue::Arr(events) = member(&dry.result.unwrap(), &["events"]) else { panic!() };
     assert_eq!(member(&stored, &["value"]), member(&events[0], &["body", "value"]));
-    let target = [("nominal", "12.500"), ("unit", "mm"), ("lower_deviation", "-0.05"), ("upper_deviation", "+0.05")];
+    let target = [("nominal", "12.500 mm"), ("lower_deviation", "-0.05 mm"), ("upper_deviation", "+0.05 mm")];
     assert_eq!(member(&stored, &["value", "target"]), obj(&target.map(|(k, v)| (k, s(v)))));
 
     // A distance is no feature: nothing can be built on it.
@@ -333,7 +333,7 @@ fn a_refused_distance_changes_nothing() {
     refused(construct(t, "relate_elements", &planes, &[variant("plane_plane_distance")]), unmet, "not_parallel");
     refused(construct(t, "relate_elements", &planes, &[variant("point_cylinder")]), invalid, "");
     let mm = [variant("plane_plane_angle"), ("nominal", s("53 mm"))];
-    refused(construct(t, "relate_elements", &planes, &mm), invalid, "a unit of length");
+    refused(construct(t, "relate_elements", &planes, &mm), invalid, "a unit of angle");
     assert_eq!(journal_headers(&p.dir).len(), before);
 
     let angle = committed(construct(t, "relate_elements", &planes, &[variant("plane_plane_angle")]));

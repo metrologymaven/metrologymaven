@@ -155,12 +155,12 @@ fn a_nominal_is_kept_as_it_is_written() {
         more.extend(upper.map(|u| ("upper_deviation", s(u))));
         relate("point_plane", &[POINT, FLOOR], &more)
     };
-    let target = |nominal: &str, lower: CValue, upper: CValue, unit: &str| {
-        obj(&[("lower_deviation", lower), ("nominal", s(nominal)), ("unit", s(unit)), ("upper_deviation", upper)])
+    let target = |nominal: &str, lower: CValue, upper: CValue| {
+        obj(&[("lower_deviation", lower), ("nominal", s(nominal)), ("upper_deviation", upper)])
     };
     // The value is 3 mm, so far outside: the command says nothing of it.
     let body = given("12.500 mm", Some("-0.05 mm"), Some("+0.05 mm")).unwrap();
-    assert_eq!(at(&body, &["value", "target"]), target("12.500", s("-0.05"), s("+0.05"), "mm"));
+    assert_eq!(at(&body, &["value", "target"]), target("12.500 mm", s("-0.05 mm"), s("+0.05 mm")));
     let CValue::Obj(with_target) = at(&body, &["value"]) else { panic!() };
     let without = relate("point_plane", &[POINT, FLOOR], &[up()]).unwrap();
     let CValue::Obj(mut expected) = at(&without, &["value"]) else { panic!() };
@@ -168,34 +168,66 @@ fn a_nominal_is_kept_as_it_is_written() {
     assert_eq!(with_target, expected, "a nominal changes nothing else");
 
     let one = given("0.1180in", None, Some("0.0020in")).unwrap();
-    assert_eq!(at(&one, &["value", "target"]), target("0.1180", CValue::Null, s("0.0020"), "in"));
-    // Both limits may be the same, in other characters too, and on one side of the nominal.
-    given("3 mm", Some("0.10 mm"), Some("0.1 mm")).unwrap();
+    assert_eq!(at(&one, &["value", "target"]), target("0.1180in", CValue::Null, s("0.0020in")));
+    // Both limits may be on one side of the nominal, and each has a unit of its own.
     given("3 mm", Some("-0.2 mm"), Some("-0.1 mm")).unwrap();
+    let mixed = given("25 mm", Some("-3 um"), Some("+0.0002 in")).unwrap();
+    assert_eq!(at(&mixed, &["value", "target"]), target("25 mm", s("-3 um"), s("+0.0002 in")));
+    given("25 mm", Some("50 um"), Some("0.1 mm")).unwrap();
+    refused(given("25 mm", Some("6 um"), Some("0.0002 in")), "schema", "less than the upper");
+    // A band without a width is a missing minus sign: 0.1 mm for -0.1 mm.
+    for same in ["0.10 mm", "100 um"] {
+        refused(given("3 mm", Some(same), Some("0.1 mm")), "schema", "has a minus sign");
+    }
 
     // REQ-005: as decimals. As binary numbers these two would be equal.
     let (more, less) = ("0.10000000000000000001 mm", "0.1 mm");
-    refused(given("3 mm", Some(more), Some(less)), "schema", "greater than the upper");
+    refused(given("3 mm", Some(more), Some(less)), "schema", "less than the upper");
     given("3 mm", Some(less), Some(more)).unwrap();
 
     // REQ-004.
-    refused(given("3 deg", None, None), "schema", "a unit of angle");
-    refused(given("3 mm", Some("0 um"), None), "schema", "the unit of the nominal");
-    refused(given("3", None, None), "schema", "no unit");
-    refused(given("3 parsec", None, None), "schema", "no unit");
+    for bad in ["3 deg", "3", "3 parsec", "1e3 mm", "3 MM", "5 \u{b5}m"] {
+        refused(
+            given(bad, None, None),
+            "schema",
+            "nominal must be a decimal number without an exponent and a unit of length",
+        );
+        refused(given("3 mm", Some(bad), None), "schema", "lower_deviation must be a decimal");
+    }
+    // A number is not a text, and is not dropped without a word.
+    for key in ["nominal", "lower_deviation", "upper_deviation"] {
+        let mut more = vec![up(), ("nominal", s("3 mm"))];
+        more.retain(|m| m.0 != key);
+        more.push((key, n(12.5)));
+        refused(relate("point_plane", &[POINT, FLOOR], &more), "schema", &format!("{key} must be a text"));
+    }
+    // A distance without a sign has no negative nominal; one with a side has.
+    refused(relate("point_line", &[POINT, EDGE], &[("nominal", s("-5 mm"))]), "schema", "point_line never is");
+    relate("point_line", &[POINT, EDGE], &[("nominal", s("0 mm"))]).unwrap();
+    given("-5 mm", None, None).unwrap();
+    relate("point_sphere", &[POINT, BALL], &[("nominal", s("-5 mm"))]).unwrap();
     for bad in ["", "mm", "1,5 mm", "1e3 mm", "1.2.3 mm", "+-1 mm", ".5 mm", "5. mm", "nan mm"] {
         refused(given(bad, None, None), "schema", "");
         refused(given("3 mm", Some(bad), None), "schema", "");
         refused(given("3 mm", None, Some(bad)), "schema", "");
     }
     given(&format!("{} mm", "1".repeat(30)), None, None).unwrap();
-    refused(given(&format!("{} mm", "0".repeat(41)), None, None), "schema", "not a decimal number");
+    given(&format!("{} mm", "0".repeat(40)), None, None).unwrap();
+    refused(given(&format!("{} mm", "0".repeat(41)), None, None), "schema", "more than 40 characters");
+    refused(given(&format!("{} mm", "9".repeat(40)), None, None), "schema", "more than 38 digits");
     for lonely in ["lower_deviation", "upper_deviation"] {
         refused(relate("point_plane", &[POINT, FLOOR], &[up(), (lonely, s("1 mm"))]), "schema", "needs the nominal");
     }
     let turn = relate("line_plane_angle", &[PIN, FLOOR], &[("nominal", s("53 deg"))]).unwrap();
-    assert_eq!(at(&turn, &["value", "target", "unit"]), s("deg"));
-    refused(relate("line_plane_angle", &[PIN, FLOOR], &[("nominal", s("53 mm"))]), "schema", "a unit of length");
+    assert_eq!(at(&turn, &["value", "target", "nominal"]), s("53 deg"));
+    let turn = |nominal: &str, more: &[(&str, CValue)]| {
+        relate("line_plane_angle", &[PIN, FLOOR], &[&[("nominal", s(nominal))], more].concat())
+    };
+    turn("90 deg", &[("lower_deviation", s("-30 arcsec")), ("upper_deviation", s("0 deg"))]).unwrap();
+    for bad in ["200 deg", "90.0001 deg", "-1 deg"] {
+        refused(turn(bad, &[]), "schema", "an angle from 0 to 90 deg");
+    }
+    refused(turn("53 mm", &[]), "schema", "a unit of angle, one of rad, deg, ");
 }
 
 #[test]
@@ -221,6 +253,10 @@ fn what_cannot_be_measured_is_refused() {
     );
     refused(call("point_point", &[POINT], &[]), "schema", "two UUIDs");
     refused(call("point_point", &[POINT, POINT, POINT], &[]), "schema", "two UUIDs");
+    let twice = CValue::Arr(vec![s(&id(0)); 2]);
+    let same = [("id", s(NEW)), ("inputs", twice), ("name", s("r")), ("variant", s("point_point"))];
+    let made = run_relate(&state(&[POINT]), &obj(&same), ns(), &mut ReplaySource::new(vec![]));
+    refused(made.map(|e| e.body), "schema", "the two inputs are the same feature");
     refused(call("point_point", &[POINT, POINT], &[("angular_threshold", s("1"))]), "schema", "angular_threshold");
     refused(call("point_point", &[POINT, POINT], &[("angular_threshold", n(-1.0))]), "schema", "");
     let zero = ("toward", CValue::Arr(vec![n(0.0); 3]));
@@ -243,7 +279,9 @@ fn what_cannot_be_measured_is_refused() {
     let upright = FittedFeature::Line3 { p: [0.0; 3], d: [0.0, 0.0, 1.0] };
     refused(call("line_plane_distance", &[upright, FLOOR], &most), "false", says);
     let more = [("angular_threshold", n(0.11))];
-    refused(call("plane_plane_distance", &[FLOOR, FLOOR], &more), "schema", "angular_threshold");
+    refused(call("plane_plane_distance", &[FLOOR, FLOOR], &more), "schema", "angular_threshold may be at most 0.1 rad");
+
+    call("line_line_angle", &[EDGE, PIN], &[("angular_threshold", n(0.2))]).unwrap();
 
     // Two lines 5e-4 rad apart cross somewhere, but noise says where. Exactly parallel ones are fine.
     let along = |tilt: f64| FittedFeature::Line3 { p: [0.0, 0.0, 0.01], d: [tilt.cos(), tilt.sin(), 0.0] };
@@ -302,34 +340,86 @@ fn a_forged_value_is_refused() {
         (&["params", "toward"], CValue::Null),
         (&["params", "x"], n(1.0)),
         (&["diagnostics", "x"], n(1.0)),
-        (&["diagnostics", "angle"], s("1")),
-        (&["diagnostics", "angle"], n(1.6)),
-        (&["diagnostics", "angle"], n(-0.1)),
-        (&["diagnostics", "axial"], n(-0.1)),
-        (&["diagnostics", "radial"], s("1")),
-        (&["diagnostics", "at"], n(1.0)),
         (&["inputs"], CValue::Arr(vec![])),
         (&["inputs"], CValue::Arr(vec![s("x"), s("y")])),
-        (&["target", "unit"], s("deg")),
-        (&["target", "unit"], s("parsec")),
+        (&["target", "unit"], s("mm")),
+        (&["target", "nominal"], s("3.0 deg")),
+        (&["target", "nominal"], s("3.0")),
         (&["target", "verdict"], s("pass")),
         (&["target", "nominal"], CValue::Null),
         (&["target", "nominal"], s("x")),
-        (&["target", "nominal"], s("3e0")),
-        (&["target", "lower_deviation"], s("2")),
+        (&["target", "nominal"], s("3e0 mm")),
+        (&["target", "lower_deviation"], s("2 mm")),
         (&["target", "upper_deviation"], n(1.0)),
     ] {
         assert!(forged(path, Some(to.clone())), "{path:?} {to:?}");
     }
-    // What a check of the form lets through: a diagnostic that this variant does not measure.
-    assert!(!forged(&["diagnostics", "angle"], Some(n(1.0))));
-    assert!(!forged(&["diagnostics", "radial"], Some(n(-1.0))));
+    // With the right digest of its number, a value still has to be one of its variant.
+    let sealed = |v: &CValue, kind: &str, x: f64| {
+        let q = if kind == "angle" { QuantityKind::Angle } else { QuantityKind::Length };
+        let exact = ConstructedElement::value(x, q).unwrap().digest();
+        with(&with(v, &[kind], Some(n(x))), &["output_digest"], Some(s(exact.as_str())))
+    };
+    check(&sealed(&value, "length", -7.0)).unwrap();
+    let says = |v: &CValue, what: &str| {
+        let e = check(v).unwrap_err().to_string();
+        assert!(e.contains(what), "{e}, not {what}");
+    };
+    let stored = |variant: &str| {
+        let row = RelationRow::find(variant).unwrap();
+        at(&relate(variant, &pair(variant), &side(row)).unwrap(), &["value"])
+    };
+    let points = stored("point_point");
+    says(&sealed(&points, "length", -1.0), "out of range");
+    let id_of = |v: &CValue, to: &str| with(v, &["algorithm"], Some(s(to)));
+    says(&id_of(&points, "construct.relate.plane_plane_angle@1.0.0"), "exactly the keys algorithm, diagnostics");
+    says(&id_of(&points, "construct.relate.nonsense@1.0.0"), "that this version knows");
+    says(&id_of(&points, "construct.relate.point_point@9.0.0"), "that this version knows");
+    let first = at(&points, &["inputs"]);
+    let CValue::Arr(both) = first else { panic!() };
+    for inputs in [
+        vec![both[0].clone()],
+        vec![both[0].clone(), both[1].clone(), both[1].clone()],
+        vec![both[1].clone(), both[0].clone()],
+        vec![both[0].clone(), with(&both[0], &["role"], Some(s("second")))],
+    ] {
+        says(&with(&points, &["inputs"], Some(CValue::Arr(inputs))), "two features, the first and the second");
+    }
+    says(&with(&points, &["diagnostics", "angle"], Some(n(0.0))), "are not its own");
+    says(&with(&value, &["diagnostics", "radial"], Some(n(0.0))), "are not its own");
+    let shelf = stored("plane_plane_distance");
+    says(&with(&shelf, &["diagnostics", "at"], None), "are not its own");
+    let params_of = |v: &CValue, angle: f64, toward: CValue| {
+        let to = obj(&[("angular_threshold", n(angle)), ("toward", toward)]);
+        with(&with(v, &["params_digest"], Some(s(&digest(&to)))), &["params"], Some(to))
+    };
+    check(&params_of(&shelf, 0.1, CValue::Null)).unwrap();
+    says(&params_of(&shelf, 0.11, CValue::Null), "angular_threshold is out of range");
+    check(&params_of(&points, 0.11, CValue::Null)).unwrap();
+    says(&params_of(&points, 10.0, CValue::Null), "angular_threshold is out of range");
+    says(&params_of(&points, 0.0, up().1), "has no use for it");
+    says(&params_of(&value, 0.0, CValue::Null), "toward is missing");
+    says(&params_of(&value, 0.0, CValue::Arr(vec![n(0.0); 3])), "nor a direction");
+
+    // The centre of a circle lies in its plane: the distance from that is 0, and may be.
+    let centre = [FittedFeature::Point { c: [0.0, 0.0, 0.001] }, RIM];
+    let body = relate("point_circle", &centre, &[]).unwrap();
+    assert_eq!(at(&body, &["value", "diagnostics"]), obj(&[("axial", n(0.0)), ("radial", n(-0.005))]));
+    value_of(&body).unwrap();
+    says(&with(&at(&body, &["value"]), &["diagnostics", "axial"], Some(n(-0.1))), "axial is out of range");
+    says(&with(&at(&body, &["value"]), &["diagnostics", "radial"], Some(s("1"))), "radial is out of range");
+    let other = with(&at(&body, &["value", "diagnostics"]), &["axial"], None);
+    let other = with(&other, &["depth"], Some(n(0.0)));
+    says(&with(&at(&body, &["value"]), &["diagnostics"], Some(other)), "are not its own");
+    let lines = stored("line_line_distance");
+    for bad in [n(1.6), n(-0.1), s("1")] {
+        says(&with(&lines, &["diagnostics", "angle"], Some(bad)), "angle is out of range");
+    }
+    says(&with(&shelf, &["diagnostics", "at"], Some(n(1.0))), "at is out of range");
     // An angle between lines and planes lies between 0 and a right angle, also with the right digest.
     let turn = at(&relate("line_plane_angle", &[PIN, FLOOR], &[]).unwrap(), &["value"]);
     for (angle, good) in [(0.0, true), (1.57, true), (1.58, false), (-0.1, false)] {
-        let exact = ConstructedElement::value(angle, QuantityKind::Angle).unwrap().digest();
-        let v = with(&with(&turn, &["angle"], Some(n(angle))), &["output_digest"], Some(s(exact.as_str())));
-        assert_eq!(check(&v).is_ok(), good, "{angle}");
+        assert_eq!(check(&sealed(&turn, "angle", angle)).is_ok(), good, "{angle}");
     }
 
     // With the right digest of the parameters, their form still counts.
@@ -338,14 +428,14 @@ fn a_forged_value_is_refused() {
         check(&with(&v, &["params"], Some(to)))
     };
     let of = |angle: CValue, toward: CValue| obj(&[("angular_threshold", angle), ("toward", toward)]);
-    params(of(n(0.0), CValue::Null)).unwrap();
+    params(of(n(0.0), up().1)).unwrap();
     for bad in [
-        of(n(-1.0), CValue::Null),
-        of(s("1"), CValue::Null),
+        of(n(-1.0), up().1),
+        of(s("1"), up().1),
         of(n(1.0), s("up")),
         of(n(1.0), CValue::Arr(vec![n(1.0)])),
         obj(&[("angular_threshold", n(1.0))]),
-        obj(&[("angular_threshold", n(1.0)), ("toward", CValue::Null), ("x", n(1.0))]),
+        obj(&[("angular_threshold", n(1.0)), ("toward", up().1), ("x", n(1.0))]),
     ] {
         assert!(params(bad.clone()).is_err(), "{bad:?}");
     }
@@ -355,7 +445,7 @@ fn a_forged_value_is_refused() {
     // The form counts too when that digest is right, for the value and for the element.
     let bad = with(&value, &["algorithm"], Some(s("construct.intersect.plane_plane@1.0.0")));
     let event = with(&with(&body, &["digest"], Some(s(&digest(&bad)))), &["value"], Some(bad));
-    assert!(value_of(&event).unwrap_err().to_string().contains("of another operation"));
+    assert!(value_of(&event).unwrap_err().to_string().contains("that this version knows"));
     assert!(value_of_event(RELATE, &event).unwrap().is_err());
     let mut tree = state(&[POINT, FLOOR]).tree.tree().clone();
     tree.apply_commit(&[TreeEvent::new(RELATE, event)]).unwrap_err();
