@@ -7,8 +7,8 @@ use fid_construct::contract::{
     QuantityKind, UndefinedReason,
 };
 use fid_construct::rel::{
-    table_digest, table_json, toward_params, Relate, Relation, RelationDiagnostics, RelationRow, Sign, RELATIONS,
-    TOWARD,
+    table_digest, table_json, toward_params, Limit, Relate, Relation, RelationDiagnostics, RelationRow, Sign,
+    MOST_TILT, RELATIONS, TOWARD,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 
@@ -51,6 +51,11 @@ fn plain() -> ConstructParams {
     ConstructParams::new(1e-6, 1e-9).unwrap()
 }
 
+/// The cases of parallel things lean by up to 1e-3 rad.
+fn tilting() -> ConstructParams {
+    ConstructParams::new(2e-3, 1e-9).unwrap()
+}
+
 fn eval(variant: &str, inputs: &[FittedFeature; 2], params: &ConstructParams) -> Outcome {
     let relate = relate(variant);
     let geometry = inputs.clone().map(ElementGeom::Feature);
@@ -91,8 +96,10 @@ fn case(variant: &str, row: &str) -> ([FittedFeature; 2], ConstructParams, Vec<f
         "point_cylinder" => ([point(v(0)), FittedFeature::Cylinder { p: v(3), d: v(6), r: r[9] }], plain(), 10),
         "point_sphere" => ([point(v(0)), FittedFeature::Sphere { c: v(3), r: r[6] }], plain(), 7),
         "line_line_angle" | "line_line_distance" => ([line(v(0), v(3)), line(v(6), v(9))], plain(), 12),
-        "line_plane_angle" | "line_plane_distance" => ([line(v(0), v(3)), plane(v(6), v(9))], plain(), 12),
-        "plane_plane_angle" | "plane_plane_distance" => ([plane(v(0), v(3)), plane(v(6), v(9))], plain(), 12),
+        "line_plane_angle" => ([line(v(0), v(3)), plane(v(6), v(9))], plain(), 12),
+        "line_plane_distance" => ([line(v(0), v(3)), plane(v(6), v(9))], tilting(), 12),
+        "plane_plane_angle" => ([plane(v(0), v(3)), plane(v(6), v(9))], plain(), 12),
+        "plane_plane_distance" => ([plane(v(0), v(3)), plane(v(6), v(9))], tilting(), 12),
         other => panic!("{other}"),
     };
     (inputs, params, r[at..].to_vec())
@@ -104,8 +111,8 @@ fn cases(variant: &str, tsv: &str) -> Vec<([FittedFeature; 2], ConstructParams, 
     cases
 }
 
-/// AC-1: 500 cases for each row. The features lie within 4 m of each other, half of them 1.7 km from
-/// the origin.
+/// AC-1: 500 cases for each row. The points of the features lie in a cube of 4 m, half of them 1.7 km
+/// from the origin; a third of the directions are not of unit length.
 #[test]
 fn ac1_the_values_agree_with_the_references() {
     assert_eq!(FIXTURES.map(|f| f.0).to_vec(), RELATIONS.iter().map(|r| r.variant).collect::<Vec<_>>());
@@ -125,7 +132,7 @@ fn ac1_the_values_agree_with_the_references() {
                     assert_eq!(d, RelationDiagnostics { angle: d.angle, ..Default::default() });
                 }
                 "line_plane_distance" | "plane_plane_distance" => {
-                    assert!(d.angle.unwrap() < 1e-15);
+                    near(d.angle.unwrap(), expected[1]);
                     let (FittedFeature::Line3 { p, .. } | FittedFeature::Plane { p, .. }) = &inputs[0] else {
                         panic!()
                     };
@@ -260,6 +267,68 @@ fn ac4_parallel_or_not() {
     assert_eq!((c.measure(), c.threshold()), (Measure::Angle, 1e-3));
     assert!((c.value() - 5e-4).abs() < 1e-9);
     assert!((eval("line_line_distance", &skew, &plain()).unwrap().0 - 0.04).abs() < 1e-12);
+
+    // Why: the axes of two bores 50 mm apart, 2e-5 rad from parallel. With the side to which the noise
+    // tilts one of them, the shortest distance goes from 0 to 50 mm. Each number is right for its lines.
+    for (side, at_a_limit_of_1e_6) in [(0.0, 0.0), (0.5, 0.025), (1.0, 0.05)] {
+        let d = [2e-5 * (1.0f64 - side * side).sqrt(), 2e-5 * side, 1.0];
+        let bores = [line(o, z), line([0.05, 0.0, 0.03], d)];
+        let (value, _) = eval("line_line_distance", &bores, &plain()).unwrap();
+        assert!((value - at_a_limit_of_1e_6).abs() < 1e-9, "{value}");
+        assert!(matches!(eval("line_line_distance", &bores, &wide), Err(ConstructError::IllConditioned(_))));
+    }
+}
+
+/// REQ-004, REQ-006: the angle at which the answer changes is the threshold itself, and no caller can
+/// take perpendicular planes for parallel.
+#[test]
+fn the_limits() {
+    let (z, o) = ([0.0, 0.0, 1.0], [0.0; 3]);
+    let of = |limit: f64| ConstructParams::new(limit, 1e-9).unwrap();
+    for limit in [1e-6, 1e-3, 0.05] {
+        for (a, below) in [(0.99 * limit, true), (1.01 * limit, false)] {
+            let t = [f64::sin(a), 0.0, f64::cos(a)];
+            let flat = [f64::cos(a), 0.0, f64::sin(a)];
+            let planes = eval("plane_plane_distance", &[plane([0.0, 0.0, 1.0], t), plane(o, z)], &of(limit));
+            let rail = eval("line_plane_distance", &[line([0.0, 0.0, 1.0], flat), plane(o, z)], &of(limit));
+            let lines = eval("line_line_distance", &[line([0.0, 1.0, 0.0], t), line(o, z)], &of(limit));
+            assert_eq!((planes.is_ok(), rail.is_ok(), lines.is_ok()), (below, below, !below), "{limit} {a}");
+        }
+    }
+    for r in RELATIONS {
+        let (variant, cases) = (r.variant, FIXTURES.iter().find(|f| f.0 == r.variant).unwrap().1);
+        let (inputs, ..) = case(variant, cases.lines().nth(1).unwrap());
+        let params = |angle: f64| {
+            let p = of(angle);
+            if r.sign == Sign::Toward {
+                toward_params(p, [0.3, 0.5, 0.8]).unwrap()
+            } else {
+                p
+            }
+        };
+        eval(variant, &inputs, &params(MOST_TILT)).unwrap();
+        let more = eval(variant, &inputs, &params(MOST_TILT * 1.001));
+        if r.limit == Limit::Largest {
+            assert_eq!(more, Err(ConstructError::InvalidParams { field: "angular_threshold" }), "{variant}");
+        } else {
+            more.unwrap();
+        }
+        // Where it is not read, it changes nothing.
+        if r.limit == Limit::Unused {
+            assert_eq!(eval(variant, &inputs, &params(0.0)), eval(variant, &inputs, &params(1.0)), "{variant}");
+        }
+    }
+}
+
+/// The distance of two planes that are not quite parallel is taken from the first, so the order counts.
+#[test]
+fn the_order_of_two_planes() {
+    let a = plane([0.2, 0.0, 0.02], [0.0005f64.sin(), 0.0, 0.0005f64.cos()]);
+    let b = plane([0.0; 3], [0.0, 0.0, 1.0]);
+    let (one, _) = eval("plane_plane_distance", &[a.clone(), b.clone()], &tilting()).unwrap();
+    let (other, d) = eval("plane_plane_distance", &[b, a], &tilting()).unwrap();
+    assert!((one - 0.02).abs() < 1e-15 && (other - 0.0201).abs() < 1e-8, "{one} {other}");
+    assert_eq!(d.at, Some([0.0; 3]));
 }
 
 /// AC-4: wrong kinds, parameters that are missing, and parameters that would do nothing.
@@ -289,6 +358,13 @@ fn ac4_refusals() {
         assert_eq!(eval(variant, &pair, &up(z)).unwrap().0, 2.0);
         let missing = Err(ConstructError::MissingParam { name: "toward_x" });
         assert_eq!(eval(variant, &pair, &plain()), missing, "{variant}");
+        // Each of the three has to be there, also one that would be 0.
+        for left_out in TOWARD {
+            let named = TOWARD.iter().zip([0.0, 0.0, 1.0]).filter(|(name, _)| **name != left_out);
+            let two = named.fold(plain(), |p, (name, x)| p.with(name, QuantityKind::Dimensionless, x).unwrap());
+            let missing = Err(ConstructError::MissingParam { name: left_out });
+            assert_eq!(eval(variant, &pair, &two), missing, "{variant}");
+        }
         assert_eq!(eval(variant, &pair, &up(o)), Err(ConstructError::InvalidParams { field: "toward" }), "{variant}");
         let more = up(z).with("distance", QuantityKind::Length, 1.0).unwrap();
         let unknown = Err(ConstructError::InvalidParams { field: "distance" });
@@ -349,7 +425,7 @@ fn ac5_harness_on_all_fixture_rows_and_cross_target_output_pin() {
     }
     assert_eq!(
         fid_kci::kci::sha256_digest(pins.as_bytes()).as_str(),
-        "sha256:fc7c07227bee04dfecccb1cbff9595d5d7380a7f86d434e97b04c1d55666dc26",
+        "sha256:a8e44b09282b5bea153177f3e33f7a9741b70434c774be0d9662cf723c420b6c",
         "{pins}"
     );
 }
@@ -370,7 +446,7 @@ fn the_table_as_data() {
     }
     assert!(RelationRow::find("plane_line_angle").is_none());
     let json = String::from_utf8(table_json()).unwrap();
-    let row = r#"{"algorithm":"construct.relate.point_plane@1.0.0","first":["point"],"output":"length","second":["plane"],"sign":"toward","unit":"m","variant":"point_plane"}"#;
+    let row = r#"{"algorithm":"construct.relate.point_plane@1.0.0","angular_threshold":"unused","first":["point"],"output":"length","second":["plane"],"sign":"toward","unit":"m","variant":"point_plane"}"#;
     assert!(json.starts_with(r#"{"format":"construct.relations@1","rows":[{"algorithm":"#) && json.contains(row));
-    assert_eq!(table_digest().as_str(), "sha256:fb0eaad58b8cc18a075ca08f97ecb5a40d363466d325508810722afbca0eb2f5");
+    assert_eq!(table_digest().as_str(), "sha256:77608ca9751d7b8e1032a41379014de66f38f5f1a2bccec764e98063a441b577");
 }

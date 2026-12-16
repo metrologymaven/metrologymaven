@@ -9,6 +9,8 @@ references = [
 determinism = "D0"
 input_arity = "2"
 failure_modes = [
+  "wrong_input_kind when an input is not of the kind that its place asks for.",
+  "missing_param (toward_x, toward_y or toward_z) when the caller does not name the positive direction.",
   "invalid_params (toward) when the direction is zero.",
 ]
 validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/deviation_along.tsv, checked on x86-64, ARM64 and wasm32."
