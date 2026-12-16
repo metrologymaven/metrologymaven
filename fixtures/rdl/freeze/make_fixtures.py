@@ -11,7 +11,7 @@ more whose input is a real list of points. Writes, next to this script:
 
 Expected values follow the rules pinned in spec/unc/rdl/freeze/set/NODE.md (Design) and are
 computed here without the Rust code: suite_digest is SHA-256 over the RFC 8785 JSON of
-{members, name}, members_digest over that of the members alone.
+{members, name, schema}, members_digest over that of the members alone.
 
 Stdlib only. Run:  python fixtures/rdl/freeze/make_fixtures.py [--check]
 """
@@ -21,7 +21,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-NAME = "rdl-release-0.1.0"
+NAME = "rdl-release-0.0.0-fixture.1"
+SCHEMA = "rdl-release/v1"
 
 _spec = importlib.util.spec_from_file_location("rdl_format_fixtures", HERE.parent / "format" / "make_fixtures.py")
 fmt = importlib.util.module_from_spec(_spec)
@@ -77,8 +78,8 @@ def files():
     for digest, data in inputs.items():
         out[f"release/inputs/{hex_of(digest)}"] = data
     members.sort(key=lambda m: m["id"].encode("ascii"))
-    suite = fmt.sha(fmt.canon({"members": members, "name": NAME}))
-    release = {"schema": "rdl-release/v1", "name": NAME, "members": members, "suite_digest": suite}
+    suite = fmt.sha(fmt.canon({"members": members, "name": NAME, "schema": SCHEMA}))
+    release = {"schema": SCHEMA, "name": NAME, "members": members, "suite_digest": suite}
     out["release/release.json"] = fmt.canon(release).encode("utf-8")
 
     ids = [m["id"] for m in members]

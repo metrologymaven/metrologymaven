@@ -6,11 +6,12 @@
 
 use fid_rdl::{
     check_input, input_path, parse_selection, record_path, release_name_ok, RdlDataset, RdlRelease, RdlStore,
-    ReleaseError, MAX_SELECTION_BYTES, MAX_SELECTION_LINES, RELEASE_FILE,
+    ReleaseError, MAX_RELEASE_BYTES, MAX_SELECTION_BYTES, MAX_SELECTION_LINES, RELEASE_FILE,
 };
+use fid_types::Digest;
 use std::path::PathBuf;
 
-const NAME: &str = "rdl-release-0.1.0";
+const NAME: &str = "rdl-release-0.0.0-fixture.1";
 const BLIND: &str = "rdl:B/fit.plane.mz/sealed/0001";
 
 fn read(rel: &str) -> Vec<u8> {
@@ -116,6 +117,9 @@ fn ac3_cross_checks_have_to_be_done() {
     let against = check.replace("agree", "disagree");
     let (one_of_two, open) = try_with("g_line_0001.json", check, &format!("{check},{against}"));
     assert_eq!(one_of_two, Err(open));
+    // The generator is no oracle for its own record.
+    let (own, open) = try_with("g_line_0001.json", "oracle.mpmath.lsq", "rdl.gen.null_space");
+    assert_eq!(own, Err(open));
     let (not_generated, open) = try_with("x_reference_only.json", "[]", &format!("[{against}]"));
     assert_eq!(not_generated, Err(open));
     // Data that is not generated needs no oracle.
@@ -176,8 +180,8 @@ fn ac4_a_changed_release_is_refused() {
     let digests = "release_invalid: suite_digest is not that of the members and the name";
     assert_eq!(refused("0210a940", "0210a941"), digests);
     assert_eq!(refused("basic/0001", "basic/0002"), digests);
-    assert_eq!(refused(NAME, "rdl-release-0.1.1"), digests);
-    assert_eq!(refused("02303279", "02303270"), digests);
+    assert_eq!(refused(NAME, "rdl-release-0.0.0-fixture.2"), digests);
+    assert_eq!(refused("6cf05dea", "6cf05de0"), digests);
     assert_eq!(refused("rdl:G/", "rdl:B/"), "blind_not_allowed: rdl:B/fit.circle.ls/basic/0001 is blind");
     assert_eq!(refused("rdl:G/", "rdl:H/"), "release_invalid: a member's id is not a dataset ID");
     assert_eq!(refused("sha256:0210", "sha256:021"), "release_invalid: a member's digest is malformed");
@@ -200,6 +204,66 @@ fn ac4_a_changed_release_is_refused() {
     }
 }
 
+fn opened(release: &RdlRelease, id: &str, digest: &Digest) -> RdlDataset {
+    release.open_record(id, &read(&format!("freeze/release/{}", record_path(digest)))).unwrap()
+}
+
+/// A release file with the given members and the right digest, as anybody can write it.
+fn by_hand(members: &[(&str, &str)]) -> Vec<u8> {
+    let members: Vec<String> = members.iter().map(|(id, d)| format!(r#"{{"digest":"{d}","id":"{id}"}}"#)).collect();
+    let body = format!(r#""members":[{}],"name":"{NAME}","schema":"rdl-release/v1""#, members.join(","));
+    let suite = sha256(format!("{{{body}}}").as_bytes());
+    format!(r#"{{{body},"suite_digest":"{suite}"}}"#).into_bytes()
+}
+
+fn sha256(bytes: &[u8]) -> Digest {
+    Digest::from_bytes(fid_canon::digest_bytes(bytes).0)
+}
+
+/// AC-6: a release file with a right digest that freezing would never have written.
+#[test]
+fn ac6_a_release_written_by_hand() {
+    let id = "rdl:G/fit.line.ls/basic/0001";
+    let open = |text: &[u8]| {
+        let release = RdlRelease::from_json(&by_hand(&[(id, sha256(text).as_str())])).unwrap();
+        release.open_record(id, text).map(|r| r.id().to_string()).map_err(|e| e.code())
+    };
+    let canonical = |file: &str| {
+        let value = fid_canon::parse(&read(&format!("format/valid/{file}"))).unwrap();
+        String::from_utf8(fid_canon::to_canonical_bytes(&value).unwrap()).unwrap()
+    };
+    let good = canonical("g_line_0001.json");
+    assert_eq!(open(good.as_bytes()), Ok(id.to_string()));
+    // Another record and a blind one under the ID of a member.
+    assert_eq!(open(canonical("x_reference_only.json").as_bytes()), Err("record_mismatch"));
+    assert_eq!(open(canonical("b_plane_0001.json").as_bytes()), Err("record_mismatch"));
+    assert_eq!(open(good.replace("\"agree\"", "\"disagree\"").as_bytes()), Err("cross_check_open"));
+    assert_eq!(open(b"{}"), Err("record_invalid"));
+    // The record of the member, but not in the canonical form.
+    assert_eq!(open(format!("{good}\n").as_bytes()), Err("record_mismatch"));
+}
+
+/// The largest release fits, and one with more members is refused.
+#[test]
+fn limits_of_a_release() {
+    let id = format!("rdl:G/fit.{}.ls/{}/0001", "a".repeat(121), "c".repeat(64));
+    assert!(fid_rdl::parse_id(&id).is_some());
+    for longer in [id.replace(".ls/", "a.ls/"), id.replace("c/", "cc/")] {
+        assert!(fid_rdl::parse_id(&longer).is_none());
+    }
+    let digest = sha256(b"");
+    let one = by_hand(&[(&id, digest.as_str())]).len();
+    let member = by_hand(&[(&id, digest.as_str()), (&id, digest.as_str())]).len() - one;
+    assert!(one + (MAX_SELECTION_LINES - 1) * member + 64 <= MAX_RELEASE_BYTES);
+
+    let reason = |n: usize| {
+        let text = format!(r#"{{"members":[{}""],"name":"{NAME}","schema":"rdl-release/v1"}}"#, r#""","#.repeat(n - 1));
+        RdlRelease::from_json(text.as_bytes()).unwrap_err().to_string()
+    };
+    assert_eq!(reason(MAX_SELECTION_LINES), "release_invalid: a member is not an object");
+    assert_eq!(reason(MAX_SELECTION_LINES + 1), "release_invalid: no members or too many");
+}
+
 /// AC-5: the files of a release are tied to its digests.
 #[test]
 fn ac5_the_files_of_a_release() {
@@ -214,8 +278,13 @@ fn ac5_the_files_of_a_release() {
             assert_eq!(check_input(input, &data), Ok(()));
             let mut changed = data;
             changed.push(b'\n');
-            let role = input.role.clone();
-            assert_eq!(check_input(input, &changed), Err(ReleaseError::InputMismatch { role }));
+            let refused = Err(ReleaseError::InputMismatch { role: input.role.clone() });
+            assert_eq!(check_input(input, &changed), refused);
+            assert_eq!(check_input(input, b""), refused);
+            // The points of another record.
+            let other = release.members().flat_map(|(i, d)| opened(&release, i, d).inputs().to_vec());
+            let other = other.into_iter().find(|o| o.digest != input.digest).unwrap();
+            assert_eq!(check_input(input, &read(&format!("freeze/release/{}", input_path(&other.digest)))), refused);
             inputs += 1;
         }
     }
@@ -230,6 +299,10 @@ fn ac5_the_files_of_a_release() {
     // A valid record in the place of another one.
     let other = release.members().nth(1).unwrap().0.to_string();
     assert_eq!(release.open_record(&other, &bytes), Err(ReleaseError::RecordMismatch { id: other }));
-    assert_eq!(release.open_record(&id, b"{}").unwrap_err().code(), "record_invalid");
+    // The same record in another form.
+    let spaced = [b" ".as_slice(), &bytes].concat();
+    assert_eq!(release.open_record(&id, &spaced), Err(ReleaseError::RecordMismatch { id: id.clone() }));
+    // An error never repeats text that is no ID.
+    assert_eq!(release.open_record("a\nsecret", &bytes), Err(ReleaseError::SelectionInvalid { line: 0 }));
     assert_eq!(release.open_record(BLIND, &bytes), Err(ReleaseError::NotAMember { id: BLIND.to_string() }));
 }
