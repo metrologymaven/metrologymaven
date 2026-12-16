@@ -94,8 +94,7 @@ Fixture manifest `fixtures/manifest/cli-args.json` declaring `demo.set_offset@1`
 
 - **Numbers without a unit (decided with the code):** REQ-003 spoke of every numeric literal. On the bus a number without a unit is a JSON number, which has no trailing zeros, so `1.50` arrives as 1.5. REQ-003 now covers quantities, where the digits carry meaning, and REQ-006 refuses any other number whose value would change. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1.
 - **`--params` reads standard input or a root handle only.** A raw path is refused for every principal. Nothing implements `HandleReader` yet; that belongs to `AUTO.CLI.TARGET`.
-
-- **Pure numbers (REQ-007, added later):** `--plane-normal "0 1"` was the only way to type a component of a direction. The kind `dimensionless` has one unit in the catalogue, so a number without a unit can mean nothing else. A test fails when the catalogue gives that kind a second unit, or the unit `1` to another kind. The unit still goes to the bus, so the journal holds the same as before.
+- **Pure numbers (REQ-007, added later):** `--plane-normal "0 1"` was the only way to type a component of a direction. The kind `dimensionless` has one unit in the catalogue, so a number without a unit can mean nothing else. A test fails when the catalogue gives that kind a second unit, or the unit `1` to another kind. The unit still goes to the bus, so the journal holds the same as before. Where a manifest declares another unit for the kind, the number needs its unit. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1 (2026-12-15).
 
 ## Children
 

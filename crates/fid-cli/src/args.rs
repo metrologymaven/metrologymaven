@@ -164,14 +164,15 @@ fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<
         (None, Some(unit)) => format!("declared unit: {unit}"),
         (None, None) => "its declaration names no unit".to_string(),
     };
-    match split_quantity(raw)
-        .map(|(value, unit)| (value, if unit.is_empty() && kind == PURE.0 { PURE.1 } else { unit }))
-    {
+    // Not where the manifest declares another unit for the kind than this program knows.
+    let pure = kind == PURE.0 && matches!(declared_unit, None | Some("1"));
+    match split_quantity(raw).map(|(value, unit)| (value, if unit.is_empty() && pure { PURE.1 } else { unit })) {
         Some((value, "")) => Err(format!("{} has no unit ({kind}; {})", shown(value), accepted())),
         Some((value, unit)) => Ok(CValue::Obj(BTreeMap::from([
             ("unit".to_string(), CValue::Str(unit.to_string())),
             ("value".to_string(), CValue::Str(value.to_string())),
         ]))),
+        None if pure => Err(format!("{} is not a decimal number ({kind}; {})", shown(raw), accepted())),
         None => Err(format!("{} is not a decimal number with a unit ({kind}; {})", shown(raw), accepted())),
     }
 }

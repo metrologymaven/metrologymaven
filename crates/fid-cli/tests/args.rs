@@ -117,12 +117,18 @@ fn a_quantity_is_sent_as_typed() {
     }
 }
 
+/// How the tree declares the quantity of `--load`.
+const MASS: &str = r#""quantity_kind":"mass""#;
+
 /// AC-7, REQ-007: a pure number may leave out its unit `1`, alone and in an array. The digits stay as
 /// typed, and a unit that is there is sent as it is, for the bus to judge.
 #[test]
 fn a_pure_number_needs_no_unit() {
+    let load = |kind: &str| [MASS, &format!(r#""quantity_kind":"{kind}""#)].map(str::to_string);
+    let [mass, pure] = load("dimensionless");
     let tree = tree_with(&[
-        (r#""quantity_kind":"mass""#, r#""quantity_kind":"dimensionless""#),
+        (&mass, &pure),
+        (r#""unit":"kg""#, r#""unit":"1""#),
         (
             r#""items":{"accepts":["number"],"quantity_kind":"length"}"#,
             r#""items":{"accepts":["number"],"quantity_kind":"dimensionless"}"#,
@@ -146,10 +152,17 @@ fn a_pure_number_needs_no_unit() {
     assert_eq!(sent_by(&tree, &normal, b""), Ok(want));
     for raw in ["", ".5", "5.", "1,5", "1 2", "x"] {
         let message = sent_by(&tree, &["--load", raw], b"").unwrap_err();
-        assert!(message.contains("parameter `load`") && message.contains("is not a decimal number"), "{message}");
+        assert!(message.contains("parameter `load`"), "{message}");
+        assert!(message.contains("is not a decimal number (dimensionless; accepted units: 1)"), "{message}");
     }
-    // Every other quantity still needs its unit.
+    // Every other quantity still needs its unit, and so does this one with another unit declared.
     assert!(sent_by(&tree, &["--offset", "0"], b"").unwrap_err().contains("has no unit"));
+    for kind in ["angle", "time", "mass", "ratio", "dimensionless"] {
+        let [mass, other] = load(kind);
+        let tree = tree_with(&[(&mass, &other)]);
+        let message = sent_by(&tree, &["--load", "0"], b"").unwrap_err();
+        assert!(message.contains("has no unit"), "{kind}: {message}");
+    }
 }
 
 /// AC-3, REQ-002.
