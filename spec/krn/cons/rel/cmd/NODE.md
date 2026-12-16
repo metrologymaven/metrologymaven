@@ -56,7 +56,7 @@ Makes a command of the relationships of `KRN.CONS.REL.MATH`: it finds the two fe
 
 ## Design
 
-- **Pattern:** as `KRN.CONS.OPS.CMD`: definition, handler and shape check in an engine crate, with the same lookup of features and the same `toward`. No relationship compares lengths, so there is only the threshold for an angle: 1e-6 rad if omitted, and 1e-3 rad for the distance of two lines, where it is the smallest angle and not the largest. A refusal names the angle that was found beside the one that is allowed.
+- **Pattern:** as `KRN.CONS.OPS.CMD`: definition, handler and shape check in an engine crate, with the same lookup of features and the same `toward`. No relationship compares lengths, so there is only the threshold for an angle: 1e-6 rad if omitted, and 1e-3 rad for the distance of two lines, where it is the smallest angle and not the largest. A caller can allow at most 0.1 rad for parallel things. A refusal names the angle that was found beside the one that is allowed.
 - **Decimals** (`KRN.NUM.KDEC`) are parsed for the checks of REQ-004 and REQ-005, and stored as text: `target` is null, or `nominal`, `lower_deviation`, `upper_deviation` and `unit`.
 - **The result** of the command leaves out the nominal and the deviations: the caller has just named them, and text that came from a caller is not to be read as the word of the system. `project.show_value@1` shows them.
 - **A cylinder** has no variant here until a command makes one.

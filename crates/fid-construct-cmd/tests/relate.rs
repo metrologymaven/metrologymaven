@@ -236,6 +236,14 @@ fn what_cannot_be_measured_is_refused() {
     refused(call("plane_plane_distance", &[tilted.clone(), FLOOR], &[]), "false", says);
     let wide = call("plane_plane_distance", &[tilted, FLOOR], &[("angular_threshold", n(0.04))]).unwrap();
     assert_eq!(at(&wide, &["value", "params", "angular_threshold"]), n(0.04));
+    // However far apart they are, the refusal says it; and 0.1 rad is the most that a caller can allow.
+    let says = "the features are 1.571e0 rad from parallel, and angular_threshold allows 1e-1 rad";
+    let most = [("angular_threshold", n(0.1))];
+    refused(call("plane_plane_distance", &[WALL, FLOOR], &most), "false", says);
+    let upright = FittedFeature::Line3 { p: [0.0; 3], d: [0.0, 0.0, 1.0] };
+    refused(call("line_plane_distance", &[upright, FLOOR], &most), "false", says);
+    let more = [("angular_threshold", n(0.11))];
+    refused(call("plane_plane_distance", &[FLOOR, FLOOR], &more), "schema", "angular_threshold");
 
     // Two lines 5e-4 rad apart cross somewhere, but noise says where. Exactly parallel ones are fine.
     let along = |tilt: f64| FittedFeature::Line3 { p: [0.0, 0.0, 0.01], d: [tilt.cos(), tilt.sin(), 0.0] };
