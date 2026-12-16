@@ -24,7 +24,7 @@
 //! - **Side.** The sign of a stored direction carries no meaning: its first component that is not 0 is
 //!   positive (REQ-KRN.LSQ.TRAIT-007), so for a normal near z the noise in x decides whether it points
 //!   up or down. [`construct_toward`] takes a direction of the caller and lets `distance`, `branch`
-//!   and the signed distance follow that one.
+//!   and the signed distance follow that one, and the bisector run along it.
 //! - **Errors.** Where an error names an input, it counts in the order of the caller.
 //!
 //! # Pinned JSON form
@@ -52,8 +52,9 @@ use fid_types::{CommandId, Determinism, Digest};
 
 use crate::contract::json::{self, J};
 use crate::contract::{
-    run, CommandRow, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement, Construction,
-    DependencyDecl, ElementGeom, ElementId, Evaluation, Field, InputKind, Inputs, QuantityKind, RowError, ValueType,
+    run, CommandRow, Condition, ConstructAlgorithmId, ConstructError, ConstructParams, ConstructedElement,
+    Construction, DependencyDecl, ElementGeom, ElementId, Evaluation, Field, InputKind, Inputs, Measure, QuantityKind,
+    RowError, UndefinedReason, ValueType,
 };
 use crate::ops_intlin as lin;
 use crate::ops_intquad as quad;
@@ -71,6 +72,9 @@ pub const PARAM_TOWARD: &str = "toward";
 /// Smallest angle between the direction of the caller and the plane square to the stored one, rad.
 /// Nearer to square, the direction would not name a side.
 pub const MIN_TOWARD: f64 = 0.1;
+/// Smallest angle from square at which two features have an acute and an obtuse angle that a caller can
+/// tell apart, rad. Nearer to it, the noise of a fit decides which of the two is acute.
+pub const MIN_FROM_SQUARE: f64 = 0.01;
 
 /// An operation of the table; each has one command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -210,8 +214,8 @@ const NONE: &[ParamSpec] = &[];
 pub struct Diagnostics {
     /// Shortest distance between two lines, m.
     pub skew_distance: Option<f64>,
-    /// Intersections of lines and planes: the angle between the two (for a line and a plane, the
-    /// one to the plane itself), or the smallest one that conditions three planes, rad.
+    /// The angle between the two lines or planes (for a line and a plane, the one to the plane
+    /// itself) or the normals of two circles, or the smallest one that conditions three planes, rad.
     pub angle: Option<f64>,
     /// Projections onto a plane: the angle between the normal of the plane and the line, or the
     /// normal of the circle, rad.
@@ -222,11 +226,22 @@ pub struct Diagnostics {
     /// or centre, m. Signed along the stored normal of a plane; not negative for a line.
     /// For a line that is not parallel to the plane it depends on which point the line stores.
     pub signed_distance: Option<f64>,
+    /// [`construct_toward`] without a direction: the same without its sign, instead of it, m.
+    pub distance: Option<f64>,
+    /// Symmetry of two circles: how far the centre of the one lies from the axis of the other, m.
+    pub axis_distance: Option<f64>,
 }
 
 impl From<lin::LineLineDiagnostics> for Diagnostics {
     fn from(d: lin::LineLineDiagnostics) -> Self {
         Diagnostics { skew_distance: Some(d.skew_distance), angle: Some(d.angle), ..Diagnostics::default() }
+    }
+}
+
+impl From<mid::MidDiagnostics> for Diagnostics {
+    fn from(d: mid::MidDiagnostics) -> Self {
+        let mid::MidDiagnostics { angle, skew_distance, axis_distance } = d;
+        Diagnostics { angle: Some(angle), skew_distance, axis_distance, ..Diagnostics::default() }
     }
 }
 
@@ -467,8 +482,8 @@ const fn either(
 
 /// The support table, ascending by operation, kinds and algorithm ID.
 pub static SUPPORT: &[SupportRow] = &[
-    row(Op::Bisect, &[LINE, LINE], mid::ALG_BISECT_LINES, ANGLE, runner!(plain mid::BisectLines, [a, b])),
-    row(Op::Bisect, &[PLANE, PLANE], mid::ALG_BISECT_PLANES, ANGLE, runner!(plain mid::BisectPlanes, [a, b])),
+    row(Op::Bisect, &[LINE, LINE], mid::ALG_BISECT_LINES, ANGLE, runner!(measured mid::BisectLines, [a, b])),
+    row(Op::Bisect, &[PLANE, PLANE], mid::ALG_BISECT_PLANES, ANGLE, runner!(measured mid::BisectPlanes, [a, b])),
     row(
         Op::Intersect,
         &[LINE2, LINE2],
@@ -593,9 +608,21 @@ pub static SUPPORT: &[SupportRow] = &[
         NONE,
         runner!(measured proj::ProjectCirclePlane, [a, b]),
     ),
-    row(Op::Symmetry, &[LINE, LINE], mid::ALG_SYMMETRY_LINES, CROSSING, runner!(plain mid::SymmetryLines, [a, b])),
-    row(Op::Symmetry, &[PLANE, PLANE], mid::ALG_SYMMETRY_PLANES, CROSSING, runner!(plain mid::SymmetryPlanes, [a, b])),
-    row(Op::Symmetry, &[CIRCLE, CIRCLE], mid::ALG_SYMMETRY_CIRCLES, NONE, runner!(plain mid::SymmetryCircles, [a, b])),
+    row(Op::Symmetry, &[LINE, LINE], mid::ALG_SYMMETRY_LINES, CROSSING, runner!(measured mid::SymmetryLines, [a, b])),
+    row(
+        Op::Symmetry,
+        &[PLANE, PLANE],
+        mid::ALG_SYMMETRY_PLANES,
+        CROSSING,
+        runner!(measured mid::SymmetryPlanes, [a, b]),
+    ),
+    row(
+        Op::Symmetry,
+        &[CIRCLE, CIRCLE],
+        mid::ALG_SYMMETRY_CIRCLES,
+        NONE,
+        runner!(measured mid::SymmetryCircles, [a, b]),
+    ),
 ];
 
 /// The kind under which the table lists primitive `p` as input `at` of `op`.
@@ -688,19 +715,89 @@ pub fn construct(
     Ok(Constructed { evaluation, diagnostics, swapped })
 }
 
+fn dot(a: V3, b: V3) -> f64 {
+    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
+}
+
+/// The direction of a line, or the normal of a plane or a circle, as it is stored.
+fn stored_direction(geom: &ElementGeom<'_>) -> Option<V3> {
+    let d = match geom {
+        ElementGeom::Feature(FittedFeature::Line3 { d, .. }) => *d,
+        ElementGeom::Feature(FittedFeature::Plane { n, .. } | FittedFeature::Circle3 { n, .. }) => *n,
+        _ => return None,
+    };
+    normalize_direction(d).ok()
+}
+
+/// The directions of two features, turned so that the angle between them is at most `pi / 2`.
+fn turned_together(inputs: &[(ElementId, ElementGeom<'_>)]) -> Option<(V3, V3)> {
+    let [(_, a), (_, b)] = inputs else { return None };
+    let (a, b) = (stored_direction(a)?, stored_direction(b)?);
+    Some((a, if dot(a, b) < 0.0 { b.map(|x| -x) } else { b }))
+}
+
+/// Whether two features are so nearly square to each other that noise tells the acute angle from the
+/// obtuse one ([`MIN_FROM_SQUARE`]).
+fn nearly_square(inputs: &[(ElementId, ElementGeom<'_>)]) -> Result<bool, ConstructError> {
+    let limit = numf::sin(MIN_FROM_SQUARE)?;
+    Ok(turned_together(inputs).is_some_and(|(a, b)| dot(a, b) < limit))
+}
+
+/// `params` with the branch of the bisector that runs along `toward`. [`ConstructError::InvalidParams`]
+/// (`toward`) when it is no direction, or does not tell the two apart by the sine of [`MIN_TOWARD`], as
+/// one along the line in which two planes meet.
+fn bisector_along(
+    inputs: &[(ElementId, ElementGeom<'_>)],
+    params: &ConstructParams,
+    toward: V3,
+) -> Result<ConstructParams, ConstructError> {
+    let bad = || ConstructError::InvalidParams { field: PARAM_TOWARD };
+    if params.values().any(|(name, ..)| name == mid::PARAM_BRANCH) {
+        return Err(ConstructError::InvalidParams { field: mid::PARAM_BRANCH });
+    }
+    let t = unit_direction(toward).map_err(|_| bad())?;
+    let (a, b) = turned_together(inputs).ok_or_else(bad)?;
+    let acute = unit_direction([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+    let obtuse = unit_direction([a[0] - b[0], a[1] - b[1], a[2] - b[2]]);
+    let branch = if let (Ok(acute), Ok(obtuse)) = (acute, obtuse) {
+        let more = dot(acute, t).abs() - dot(obtuse, t).abs();
+        if more.abs() < numf::sin(MIN_TOWARD)? {
+            return Err(bad());
+        }
+        // These are the directions of two lines, but the normals of two planes.
+        let planes = matches!(inputs, [(_, ElementGeom::Feature(FittedFeature::Plane { .. })), ..]);
+        if (more > 0.0) == planes {
+            mid::BRANCH_OBTUSE
+        } else {
+            mid::BRANCH_ACUTE
+        }
+    } else {
+        // Parallel: the algorithm says so.
+        mid::BRANCH_ACUTE
+    };
+    params.clone().with(mid::PARAM_BRANCH, QuantityKind::Count, branch)
+}
+
+/// Refuses to move a line along itself: the result would be the same line. [`ConstructError::Undefined`]
+/// for parallel ones, [`ConstructError::IllConditioned`] within the angular threshold of that.
+fn check_moves(inputs: &[(ElementId, ElementGeom<'_>)], params: &ConstructParams) -> Result<(), ConstructError> {
+    let Some((a, b)) = turned_together(inputs) else { return Ok(()) };
+    let cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let sine = numf::sqrt(dot(cross, cross))?;
+    if sine == 0.0 {
+        return Err(ConstructError::Undefined { reason: UndefinedReason::Parallel });
+    }
+    Condition::check(Measure::Angle, numf::atan2(sine, dot(a, b))?, params.angular_threshold())
+}
+
 /// Whether the stored direction of `geom` points away from `toward`. [`ConstructError::InvalidParams`]
 /// (`toward`) when `toward` is no direction, or is so nearly square to the stored one that it names no
 /// side ([`MIN_TOWARD`]).
-fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
+pub(crate) fn points_away(geom: &ElementGeom<'_>, toward: V3) -> Result<bool, ConstructError> {
     let bad = || ConstructError::InvalidParams { field: PARAM_TOWARD };
-    let stored = match geom {
-        ElementGeom::Feature(FittedFeature::Line3 { d, .. }) => *d,
-        ElementGeom::Feature(FittedFeature::Plane { n, .. } | FittedFeature::Circle3 { n, .. }) => *n,
-        _ => return Err(bad()),
-    };
-    let u = normalize_direction(stored).map_err(|_| ConstructError::InvalidParams { field: PARAM_TOWARD })?;
+    let u = stored_direction(geom).ok_or_else(bad)?;
     let t = unit_direction(toward).map_err(|_| bad())?;
-    let cosine = (u[0] * t[0] + u[1] * t[1]) + u[2] * t[2];
+    let cosine = dot(u, t);
     if cosine.abs() < numf::sin(MIN_TOWARD)? {
         return Err(bad());
     }
@@ -727,9 +824,16 @@ fn from_the_other_side(params: &ConstructParams) -> Result<ConstructParams, Cons
 /// positive on that side. Also returns whether the stored direction points the other way, so that the
 /// algorithm got the opposite.
 ///
-/// [`ConstructError::MissingParam`] (`toward`) without it, where a stored direction would decide the
-/// result; a projection has the same result from both sides and does not need it.
-/// [`ConstructError::InvalidParams`] (`toward`) where no direction decides anything.
+/// The angle between two features is halved by the bisector that runs along `toward`, or by the
+/// `branch` that the caller names; not both. Features that are nearly square to each other
+/// ([`MIN_FROM_SQUARE`]) need `toward`.
+///
+/// [`ConstructError::MissingParam`] (`toward`) without it, where a stored direction or the noise would
+/// decide the result. A projection has the same result from both sides and does not need it; without it
+/// [`Diagnostics::distance`] takes the place of the signed one.
+/// [`ConstructError::InvalidParams`] (`toward`) where no direction decides anything, and
+/// (`allow_intersecting`) for the symmetry of two features that are nearly square to each other.
+/// Moving a line along itself is refused ([`ConstructError::Undefined`], `parallel`).
 pub fn construct_toward(
     op: Op,
     inputs: &[(ElementId, ElementGeom<'_>)],
@@ -739,7 +843,22 @@ pub fn construct_toward(
 ) -> Result<(Constructed, bool), OpsError> {
     let kinds: Vec<InputKind> = inputs.iter().map(|(_, g)| g.kind()).collect();
     let (row, swapped) = lookup(op, &kinds, variant)?;
+    if let (Op::Bisect, Some(toward)) = (op, toward) {
+        return Ok((construct(op, inputs, variant, &bisector_along(inputs, params, toward)?)?, false));
+    }
     row.check_params(params)?;
+    match op {
+        Op::Bisect if nearly_square(inputs)? => {
+            return Err(ConstructError::MissingParam { name: PARAM_TOWARD }.into());
+        }
+        Op::Symmetry if params.get(mid::PARAM_ALLOW_INTERSECTING, QuantityKind::Count) == Ok(1.0) => {
+            if nearly_square(inputs)? {
+                return Err(ConstructError::InvalidParams { field: mid::PARAM_ALLOW_INTERSECTING }.into());
+            }
+        }
+        Op::Offset => check_moves(inputs, params)?,
+        _ => {}
+    }
     let away = match (row.direction_input(), toward) {
         (Some(_), None) if op != Op::Project => {
             return Err(ConstructError::MissingParam { name: PARAM_TOWARD }.into());
@@ -755,7 +874,11 @@ pub fn construct_toward(
         }
     };
     if !away {
-        return Ok((construct(op, inputs, variant, params)?, false));
+        let mut made = construct(op, inputs, variant, params)?;
+        if toward.is_none() {
+            made.diagnostics.distance = made.diagnostics.signed_distance.take().map(f64::abs);
+        }
+        return Ok((made, false));
     }
     let mut made = construct(op, inputs, variant, &from_the_other_side(params)?)?;
     made.diagnostics.signed_distance = made.diagnostics.signed_distance.map(|x| -x + 0.0);
@@ -821,6 +944,8 @@ const NORMAL_OUT: Field =
 const SKEW_OUT: Field = length("diagnostics.skew_distance");
 const MARGIN_OUT: Field = length("diagnostics.tangency_margin");
 const SIGNED_OUT: Field = length("diagnostics.signed_distance");
+const DISTANCE_OUT: Field = length("diagnostics.distance");
+const AXES_OUT: Field = length("diagnostics.axis_distance");
 
 /// The data rows of the six commands, in the order of [`Op::ALL`]. A field of the element is there
 /// if the kind of the result has it, and a parameter is required if every row of the operation
@@ -843,7 +968,9 @@ pub fn command_rows() -> Result<Vec<CommandRow>, RowError> {
                 if params.iter().any(|f| f.name == p.name) {
                     continue;
                 }
-                let required = rows().all(|r| r.params.iter().any(|q| q.name == p.name && q.required));
+                // `toward` can take the place of the branch of a bisector ([`construct_toward`]).
+                let required =
+                    op != Op::Bisect && rows().all(|r| r.params.iter().any(|q| q.name == p.name && q.required));
                 params.push(if p.choices.is_empty() {
                     Field::new(p.name, ValueType::Number, Some(p.kind), required)
                 } else if p.choices == NO_YES {
@@ -854,12 +981,12 @@ pub fn command_rows() -> Result<Vec<CommandRow>, RowError> {
             }
 
             let result: &[Field] = match op {
-                Op::Bisect => &[KIND, P, D, N],
+                Op::Bisect => &[KIND, P, D, N, ANGLE_OUT, SKEW_OUT],
                 Op::Intersect => &[KIND, C, P, D, N, R, A, B, ANGLE_OUT, SKEW_OUT, MARGIN_OUT],
                 Op::Midpoint => &[KIND, C],
                 Op::Offset => &[KIND, C, P, D, N, R],
-                Op::Project => &[KIND, C, P, D, N, R, A, B, NORMAL_OUT, SIGNED_OUT],
-                Op::Symmetry => &[KIND, C, P, D, N, R],
+                Op::Project => &[KIND, C, P, D, N, R, A, B, NORMAL_OUT, SIGNED_OUT, DISTANCE_OUT],
+                Op::Symmetry => &[KIND, C, P, D, N, R, ANGLE_OUT, SKEW_OUT, AXES_OUT],
             };
             let command = CommandId::parse(op.command()).map_err(|_| RowError::Command)?;
             CommandRow::new(command, &algorithms, Determinism::D0, &params, result)

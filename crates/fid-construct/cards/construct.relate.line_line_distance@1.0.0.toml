@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.line_line_distance@1.0.0"
+title = "Shortest distance between two lines"
+method = "Projects the vector between a point of each line onto the common perpendicular a x b. For exactly parallel lines, takes the distance of a point of the first from the second."
+applicability = "Two lines in space, exactly parallel or at an angle of at least angular_threshold."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "ill_conditioned (angle) when the lines are nearly, but not exactly, parallel: the error grows with 1 / angle.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/line_line_distance.tsv, checked on x86-64, ARM64 and wasm32."

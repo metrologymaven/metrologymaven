@@ -2,115 +2,22 @@
 //! event means.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+mod common;
 
+use std::collections::BTreeSet;
+
+use common::*;
 use fid_bus::error::BusError;
-use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
+use fid_bus::handler::EntityId;
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_construct::contract::{ConstructParams, ElementGeom, ElementId, InputKind};
+use fid_construct::contract::{ConstructParams, ConstructedElement, ElementGeom, ElementId, InputKind};
 use fid_construct::ops_table::{construct, lookup, Op, SUPPORT};
-use fid_construct_cmd::{
-    command_defs, op_of_event, run_construct, value_of, ANGULAR_THRESHOLD, DISTANCE_THRESHOLD, IN_SPACE,
-};
+use fid_construct_cmd::{command_defs, op_of_event, run_construct, value_of, DISTANCE_THRESHOLD, IN_SPACE};
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
-use fid_geo_cmd::valued;
-use fid_project::{
-    tree_root_id, value_digest, Bits, ElementTypeRegistry, Observation, ReplaySource, Tree, TreeEvent, Uuid,
-    ELEMENT_SLOT_SET, V7_RANDOM_BITS,
-};
-use fid_project_cmd::tree::TreeState;
+use fid_project::{tree_root_id, Bits, Observation, ReplaySource, TreeEvent, Uuid, ELEMENT_SLOT_SET, V7_RANDOM_BITS};
 
 const CASES: &str = include_str!("../../../fixtures/cons/ops-table-v1/cases.tsv");
-const NS: &str = "0190a3b2-0000-7000-8000-00000000000f";
-const NEW: &str = "0190a3b2-0000-7000-8000-0000000000ff";
-/// An event of these tests only: a feature that is just there.
-const GIVEN: &str = "test.FeatureGiven";
-
-fn s(text: &str) -> CValue {
-    CValue::Str(text.to_string())
-}
-
-fn n(x: f64) -> CValue {
-    CValue::Num(x)
-}
-
-fn obj(pairs: &[(&str, CValue)]) -> CValue {
-    CValue::Obj(pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect())
-}
-
-fn at(v: &CValue, path: &[&str]) -> CValue {
-    path.iter().fold(v.clone(), |v, k| if let CValue::Obj(o) = v { o[*k].clone() } else { panic!("no {k}") })
-}
-
-fn digest(v: &CValue) -> String {
-    value_digest(&to_canonical_bytes(v).unwrap()).as_str().to_string()
-}
-
-fn ns() -> Uuid {
-    Uuid::parse(NS).unwrap()
-}
-
-/// The ID of the `i`th given feature.
-fn id(i: usize) -> String {
-    format!("0190a3b2-0000-7000-8000-{:012}", i + 1)
-}
-
-/// An element tree with features, and their values.
-struct State {
-    tree: TreeState,
-    values: Vec<(EntityId, CValue)>,
-}
-
-impl StateView for State {
-    fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>> {
-        let value = self.values.iter().find(|(d, _)| d == id);
-        let value = value.map(|(d, v)| EntityRef { id: d, kind: "value.feature", body: v });
-        value.or_else(|| self.tree.entity(id))
-    }
-
-    fn head(&self) -> fid_canon::Digest {
-        self.tree.head()
-    }
-
-    fn setting(&self, key: &SettingKey) -> Option<CValue> {
-        self.tree.setting(key)
-    }
-}
-
-fn state_of(tree: Tree, values: Vec<(EntityId, CValue)>) -> State {
-    State { tree: TreeState::new(tree, fid_canon::Digest([0; 32])).unwrap(), values }
-}
-
-/// A state with these features, whose IDs are [`id`].
-fn state(features: &[FittedFeature]) -> State {
-    let mut types = ElementTypeRegistry::new();
-    fid_fit_cmd::register_types(&mut types).unwrap();
-    fid_construct_cmd::register_types(&mut types).unwrap();
-    types
-        .register_event(GIVEN, |body| {
-            let CValue::Str(kind) = at(body, &["value", "feature", "kind"]) else { panic!() };
-            valued::tree_events(GIVEN, body, &format!("feature.{kind}"))
-        })
-        .unwrap();
-    let mut tree = Tree::new(ns(), Arc::new(types)).unwrap();
-    let mut values = Vec::new();
-    for (i, f) in features.iter().enumerate() {
-        let value = obj(&[("feature", feature_value(f).unwrap()), ("i", n(i as f64))]);
-        let body = obj(&[
-            ("digest", s(&digest(&value))),
-            ("id", s(&id(i))),
-            ("name", s("f")),
-            ("parent", s(&tree_root_id(ns()).unwrap().to_string())),
-            ("stage", s(&tree.active_stage().to_string())),
-            ("value", value.clone()),
-        ]);
-        tree.apply_commit(&[TreeEvent::new(GIVEN, body)]).unwrap();
-        values.push((EntityId::new(&digest(&value)).unwrap(), value));
-    }
-    state_of(tree, values)
-}
 
 fn call(op: Op, state: &State, inputs: &[String], more: &[(&str, CValue)]) -> Result<CValue, BusError> {
     let ids = CValue::Arr(inputs.iter().map(|i| s(i)).collect());
@@ -145,11 +52,6 @@ fn feature(text: &str) -> Option<FittedFeature> {
     })
 }
 
-const FLOOR: FittedFeature = FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 1.0] };
-const WALL: FittedFeature = FittedFeature::Plane { p: [0.02, 0.0, 0.0], n: [1.0, 0.0, 0.0] };
-const BALL: FittedFeature = FittedFeature::Sphere { c: [0.0, 0.0, 0.003], r: 0.005 };
-const POINT: FittedFeature = FittedFeature::Point { c: [0.001, 0.002, 0.003] };
-
 /// Whether two lists of numbers are the same, every bit of each. JSON has no -0.
 fn same_bits(a: &CValue, b: &CValue) -> bool {
     to_canonical_bytes(a).unwrap() == to_canonical_bytes(b).unwrap()
@@ -164,7 +66,9 @@ fn the_value_is_what_the_kernel_computed() {
         let f: Vec<&str> = line.split('\t').collect();
         let Some(features) = f[2].split("; ").map(feature).collect::<Option<Vec<_>>>() else { continue };
         let op = Op::ALL.into_iter().find(|o| o.as_str() == f[0]).unwrap();
-        let mut params = ConstructParams::new(ANGULAR_THRESHOLD, DISTANCE_THRESHOLD).unwrap();
+        // The default, typed in by hand.
+        let angular = if op == Op::Symmetry { 1e-6 } else { 1e-3 };
+        let mut params = ConstructParams::new(angular, DISTANCE_THRESHOLD).unwrap();
         let (mut more, mut values) = (Vec::new(), Vec::new());
         if let Some((name, value)) = f[3].split_once('=') {
             let of_algorithm = SUPPORT.iter().find(|r| r.algorithm == f[4]).unwrap();
@@ -191,6 +95,7 @@ fn the_value_is_what_the_kernel_computed() {
             FittedFeature::Plane { n, .. } | FittedFeature::Circle3 { n, .. } => *n,
             _ => panic!("{line}"),
         });
+        let named = toward.is_some();
         let toward = toward.map(|t| CValue::Arr(t.map(n).to_vec()));
         more.extend(toward.clone().map(|t| ("toward", t)));
 
@@ -205,6 +110,7 @@ fn the_value_is_what_the_kernel_computed() {
             .collect();
         let want = construct(op, &inputs, variant, &params).unwrap();
 
+        read_again(op, &body);
         let (stored_digest, value) = value_of(op, &body).unwrap();
         assert_eq!(at(&body, &["digest"]), s(stored_digest.as_str()));
         assert_eq!(at(value, &["algorithm"]), s(f[4]));
@@ -230,17 +136,21 @@ fn the_value_is_what_the_kernel_computed() {
             assert_eq!(at(u, &["role"]), s(r.role().as_str()), "{line}");
         }
 
-        // The defaults, typed in by hand.
-        let thresholds = [("angular_threshold", n(1e-6)), ("distance_threshold", n(1e-9))];
+        let thresholds = [("angular_threshold", n(angular)), ("distance_threshold", n(1e-9))];
         let stands =
             obj(&[&thresholds[..], &[("toward", toward.unwrap_or(CValue::Null)), ("values", obj(&values))]].concat());
         assert_eq!(at(value, &["params"]), stands);
         assert_eq!(at(value, &["params_digest"]), s(&digest(&stands)));
 
-        let d = want.diagnostics;
+        let mut d = want.diagnostics;
+        if op == Op::Project && !named {
+            d.distance = d.signed_distance.take();
+        }
         let measured = [
             ("angle", d.angle),
             ("angle_to_normal", d.angle_to_normal),
+            ("axis_distance", d.axis_distance),
+            ("distance", d.distance),
             ("signed_distance", d.signed_distance),
             ("skew_distance", d.skew_distance),
             ("tangency_margin", d.tangency_margin),
@@ -280,8 +190,10 @@ fn a_call_names_the_side() {
         let foot = on(Op::Project, &[POINT, FLOOR], &[z(side)]).unwrap();
         assert_eq!(at(&foot, &["value", "diagnostics", "signed_distance"]), n(0.003 * side.signum()));
     }
-    let foot = on(Op::Project, &[POINT, FLOOR], &[]).unwrap();
-    assert_eq!(at(&foot, &["value", "diagnostics", "signed_distance"]), n(0.003));
+    // Without a side there is no sign that the stored normal could have given.
+    let below = FittedFeature::Point { c: [0.001, 0.002, -0.003] };
+    let foot = on(Op::Project, &[below, FLOOR], &[]).unwrap();
+    assert_eq!(at(&foot, &["value", "diagnostics"]), obj(&[("distance", n(0.003))]));
     for (op, features, more, says) in [
         (Op::Offset, vec![FLOOR], vec![far.clone()], "missing parameter toward"),
         (Op::Offset, vec![WALL], vec![far.clone(), z(1.0)], "invalid parameter toward"),
@@ -298,10 +210,81 @@ fn a_call_names_the_side() {
 /// A choice between yes and no: planes that cross have a plane of symmetry only if the call allows it.
 #[test]
 fn a_yes_or_a_no_is_passed_on() {
-    let of = |allow: bool| on(Op::Symmetry, &[FLOOR, WALL], &[("allow_intersecting", CValue::Bool(allow))]);
+    let ramp = FittedFeature::Plane { p: [0.0; 3], n: [0.8, 0.0, 0.6] };
+    let pair = [FLOOR, ramp];
+    let of = |allow: bool| on(Op::Symmetry, &pair, &[("allow_intersecting", CValue::Bool(allow))]);
     let body = of(true).unwrap();
     assert_eq!(at(&body, &["value", "params", "values", "allow_intersecting"]), CValue::Bool(true));
     assert_eq!(of(false).unwrap_err().reason(), "false");
+}
+
+/// An event is read again from JSON when a project is opened.
+fn read_again(op: Op, body: &CValue) {
+    let stored = fid_canon::parse(&fid_canon::to_canonical_bytes(body).unwrap()).unwrap();
+    let (digest, _) = value_of(op, &stored).unwrap();
+    assert_eq!(at(body, &["digest"]), s(digest.as_str()));
+}
+
+/// JSON has one zero and a computation has two: the digest of the result holds for both.
+#[test]
+fn a_zero_with_a_sign_survives_the_journal() {
+    let point = FittedFeature::Point { c: [-0.0, 0.001, -0.0] };
+    let middle = on(Op::Midpoint, &[point.clone(), point], &[]).unwrap();
+    read_again(Op::Midpoint, &middle);
+}
+
+/// REQ-009: a square corner has two bisectors, and noise decides which one is the acute one.
+#[test]
+fn a_square_corner_is_halved_along_a_direction() {
+    let into = |x: f64, z: f64| ("toward", CValue::Arr(vec![n(x), n(0.0), n(z)]));
+    let acute = ("branch", s("acute"));
+    for (more, says) in [
+        (vec![acute.clone()], "missing parameter toward"),
+        (vec![], "missing parameter branch"),
+        (vec![acute, into(1.0, 1.0)], "invalid parameter branch"),
+        (vec![into(1.0, 0.0)], "invalid parameter toward"),
+    ] {
+        let e = on(Op::Bisect, &[FLOOR, WALL], &more).unwrap_err();
+        assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains(says), "{e:?}");
+    }
+    let half = on(Op::Bisect, &[FLOOR, WALL], &[into(1.0, 1.0)]).unwrap();
+    let CValue::Arr(normal) = at(&half, &["value", "feature", "n"]) else { panic!() };
+    let [CValue::Num(x), CValue::Num(y), CValue::Num(z)] = normal[..] else { panic!() };
+    assert!(x > 0.7 && y == 0.0 && z < -0.7, "{normal:?}");
+    assert_eq!(at(&half, &["value", "params", "toward"]), into(1.0, 1.0).1);
+    assert_eq!(at(&half, &["value", "params", "values"]), obj(&[]));
+    let allowed = [("allow_intersecting", CValue::Bool(true))];
+    let e = on(Op::Symmetry, &[FLOOR, WALL], &allowed).unwrap_err();
+    assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains("allow_intersecting"), "{e:?}");
+}
+
+/// A refusal of features that are not parallel names the angle between them, and what was allowed.
+#[test]
+fn a_refusal_names_the_angle_from_parallel() {
+    let tilted = |z: f64| FittedFeature::Plane { p: [0.0, 0.0, z], n: [2e-3, 0.0, 1.0] };
+    let says = |made: Result<CValue, BusError>, what: &str| {
+        let e = made.unwrap_err();
+        assert!(e.reason() == "false" && e.detail().as_untrusted_str().contains(what), "{e:?}");
+    };
+    says(
+        on(Op::Symmetry, &[FLOOR, tilted(0.01)], &[]),
+        "2.000e-3 rad from parallel, and angular_threshold allows 1e-6",
+    );
+    let circle = |x: f64, tilt: f64| FittedFeature::Circle3 { c: [x, 0.0, 0.0], n: [tilt, 0.0, 1.0], r: 0.005 };
+    let up = [("branch", s("first")), ("toward", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]))];
+    let cross = |tilt: f64| on(Op::Intersect, &[circle(0.0, 0.0), circle(0.006, tilt)], &up);
+    says(cross(2e-3), "2.000e-3 rad from parallel, and angular_threshold allows 1e-3");
+    cross(5e-4).unwrap();
+    let raised = FittedFeature::Circle3 { c: [0.006, 0.0, 1e-7], n: [0.0, 0.0, 1.0], r: 0.005 };
+    says(on(Op::Intersect, &[circle(0.0, 0.0), raised.clone()], &up), "distance between the planes of the two circles");
+    let wider = [&up[..], &[("distance_threshold", n(1e-6))]].concat();
+    on(Op::Intersect, &[circle(0.0, 0.0), raised], &wider).unwrap();
+    let off_axis = "the axes of the two circles are 3.000e-4 m apart, and distance_threshold allows 1e-9 m";
+    says(on(Op::Symmetry, &[circle(0.0, 0.0), circle(3e-4, 0.0)], &[]), off_axis);
+    let exact = [("distance_threshold", n(0.0))];
+    says(on(Op::Symmetry, &[circle(0.0, 0.0), circle(3e-4, 0.0)], &exact), "are some way apart");
+    // Two planes that are too nearly parallel to meet: there the angle itself is too small.
+    says(on(Op::Intersect, &[FLOOR, tilted(0.01)], &[("angular_threshold", n(0.01))]), "below threshold 1e-2");
 }
 
 /// The thresholds of the call count, and stand in the value.
@@ -421,21 +404,6 @@ fn a_result_can_be_an_input() {
     assert_eq!((at(&inputs[0], &["element"]), at(&inputs[0], &["digest"])), (s(NEW), s(&digest)));
 }
 
-/// `v` with `to` in the place of the member at `path`, or without it.
-fn with(v: &CValue, path: &[&str], to: Option<CValue>) -> CValue {
-    let CValue::Obj(o) = v else { panic!("{path:?}") };
-    let (mut o, key) = (o.clone(), path[0].to_string());
-    match (path.len(), to) {
-        (1, None) => drop(o.remove(&key)),
-        (1, Some(to)) => drop(o.insert(key, to)),
-        (_, to) => {
-            let inner = with(&o[&key], &path[1..], to);
-            o.insert(key, inner);
-        }
-    }
-    CValue::Obj(o)
-}
-
 /// REQ-006: a value that cannot be the result of a construction is refused, though its digest is right.
 #[test]
 fn a_forged_value_is_refused() {
@@ -456,12 +424,22 @@ fn a_forged_value_is_refused() {
     };
     let CValue::Arr(inputs) = at(&body, &["value", "inputs"]) else { panic!() };
     let input = |key: &str, to: CValue| Some(CValue::Arr(vec![with(&inputs[0], &[key], Some(to))]));
+    // Another feature, with its digest.
+    let given = |f: &CValue, digest_of: &FittedFeature| {
+        let exact = ConstructedElement::feature(digest_of).unwrap().digest();
+        let value = with(&at(&body, &["value"]), &["feature"], Some(f.clone()));
+        let value = with(&value, &["output_digest"], Some(s(exact.as_str())));
+        with(&with(&body, &["digest"], Some(s(&digest(&value)))), &["value"], Some(value))
+    };
+    let as_is = |f: FittedFeature| given(&feature_value(&f).unwrap(), &f);
     let flat = feature_value(&FittedFeature::Circle2 { c: [0.0; 2], r: 1.0 });
     let ellipse = FittedFeature::Ellipse { c: [0.0; 3], n: [0.0, 0.0, 1.0], d: [1.0, 0.0, 0.0], a: 2.0, b: 1.0 };
+    let oval = ellipse.clone();
     let ellipse = feature_value(&ellipse).unwrap();
     for good in [
         forged(&["swapped"], Some(CValue::Bool(true))),
-        forged(&["feature"], Some(ellipse.clone())),
+        as_is(oval.clone()),
+        forged(&["diagnostics"], Some(obj(&[("signed_distance", n(-1.0)), ("angle", n(1.5))]))),
         params(&[]),
         params(&[("toward", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]))]),
         params(&[("values", obj(&[("a", n(1.0)), ("b", s("x")), ("c", CValue::Bool(true))]))]),
@@ -483,6 +461,15 @@ fn a_forged_value_is_refused() {
         (forged(&["feature"], flat), "not one in space"),
         (forged(&["feature"], Some(with(&ellipse, &["b"], Some(n(0.0))))), "b is not positive"),
         (forged(&["feature"], Some(with(&ellipse, &["a"], Some(n(-1.0))))), "a is not positive"),
+        (as_is(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, 2.0] }), "not_canonical"),
+        (as_is(FittedFeature::Plane { p: [0.0; 3], n: [0.0, 0.0, -1.0] }), "not_canonical"),
+        (given(&with(&ellipse, &["n"], Some(CValue::Arr(vec![n(0.0); 3]))), &oval), "the feature: "),
+        (forged(&["feature"], Some(ellipse.clone())), "not the digest of the feature"),
+        (forged(&["output_digest"], Some(at(&body, &["value", "params_digest"]))), "not the digest of the feature"),
+        (forged(&["diagnostics", "angle"], Some(n(1.6))), "angle is out of range"),
+        (forged(&["diagnostics", "angle_to_normal"], Some(n(-0.1))), "angle_to_normal is out of range"),
+        (forged(&["diagnostics", "tangency_margin"], Some(n(-1.0))), "tangency_margin is out of range"),
+        (forged(&["diagnostics", "distance"], Some(n(-1.0))), "distance is out of range"),
         (forged(&["inputs"], Some(CValue::Null)), "inputs is not a list"),
         (forged(&["inputs"], Some(CValue::Arr(vec![]))), "no inputs, or too many"),
         (forged(&["inputs"], Some(CValue::Arr([&inputs[..], &inputs[..]].concat()))), "no inputs, or too many"),
@@ -517,7 +504,7 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definitions_follow_the_table() {
     let defs = command_defs().unwrap();
-    assert_eq!(defs.len(), 6);
+    assert_eq!(defs.len(), 7, "the six operations, and the relationships");
     let words = |v: CValue| -> Vec<String> {
         let CValue::Arr(a) = v else { panic!() };
         a.iter().map(|v| if let CValue::Str(s) = v { s.clone() } else { panic!() }).collect()
@@ -540,16 +527,19 @@ fn the_definitions_follow_the_table() {
         };
         assert_eq!((at(&inputs, &["minItems"]), at(&inputs, &["maxItems"])), (n(f64::from(least)), n(f64::from(most))));
         assert_eq!(at(&inputs, &["items", "x-ref"]), s("feature"));
-        for (key, says) in [("angular_threshold", "1e-6 rad"), ("distance_threshold", "1e-9 m")] {
+        let angular = if op == Op::Symmetry { "1e-6 rad" } else { "1e-3 rad" };
+        for (key, says) in [("angular_threshold", angular), ("distance_threshold", "1e-9 m")] {
             let CValue::Str(text) = at(&properties, &[key, "description"]) else { panic!() };
             assert!(text.contains(says), "{text}");
         }
+        let range = ["minimum", "maximum"].map(|end| at(&properties, &["angular_threshold", end]));
+        assert_eq!(range, [n(0.0), n(std::f64::consts::PI)]);
         let CValue::Obj(all) = &properties else { panic!() };
         let common = ["angular_threshold", "distance_threshold", "id", "inputs", "name", "parent"];
         let own: Vec<&str> = all.keys().map(String::as_str).filter(|k| !common.contains(k)).collect();
         let required = words(at(&d.params_schema, &["required"]));
         let (expected, needed): (&[&str], &[&str]) = match op {
-            Op::Bisect => (&["branch"], &["branch", "inputs", "name"]),
+            Op::Bisect => (&["branch", "toward"], &["inputs", "name"]),
             Op::Intersect => (&["branch", "rule", "toward"], &["inputs", "name"]),
             Op::Midpoint => (&[], &["inputs", "name"]),
             Op::Project => (&["toward"], &["inputs", "name"]),

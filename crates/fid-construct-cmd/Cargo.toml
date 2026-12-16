@@ -23,6 +23,10 @@ fid-fit-cmd = { path = "../fid-fit-cmd" }
 fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The element tree and new IDs (CORE.PRJ.TREE, CORE.PRJ.CONT.ID). Layer model.
 fid-project = { path = "../fid-project" }
+# Units of length and angle (GEO.FRAME.UNITS). Layer kernel.
+fid-geo-frame = { path = "../fid-geo-frame" }
+# Exact decimals (KRN.NUM.KDEC). Layer num.
+fid-num = { path = "../fid-num" }
 # The state view as the tree reads it (CORE.PRJ.TREE). Layer engine.
 fid-project-cmd = { path = "../fid-project-cmd" }
 # The registry definitions (CORE.REG.DEF). Layer model.

@@ -70,6 +70,8 @@ code_enum!(
         /// The result would be of a kind the construction does not produce (for example a
         /// conic section other than a circle or ellipse).
         NotSupported => "not_supported",
+        /// Inputs that must be parallel are not (for example for the distance between two planes).
+        NotParallel => "not_parallel",
     }
 );
 
@@ -174,7 +176,8 @@ pub enum ConstructError {
     /// holds with another quantity kind.
     MissingParam { name: &'static str },
     /// An input or output feature is not a valid fitted feature (`code` is the
-    /// `fid_fit::contract::FitError` code, for example `non_finite` or `invalid_direction`).
+    /// `fid_fit::contract::FitError` code, for example `non_finite` or `invalid_direction`, or
+    /// `not_canonical` from `ConstructedElement::restored`).
     InvalidFeature { index: Option<usize>, code: &'static str },
     /// The least-squares fit of `primitive` inside a construction gave no result (`code` is the
     /// `fid_fit::contract::FitError` code, for example `collinear`).

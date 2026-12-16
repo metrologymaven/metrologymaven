@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.centre_centre@1.0.0"
+title = "Distance between two centres"
+method = "Takes the length of the vector between the two centres."
+applicability = "Two of: point, circle, sphere, torus, slot, rectangle, ellipse. A point is its own centre."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "None beyond invalid or non-finite inputs.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/centre_centre.tsv, checked on x86-64, ARM64 and wasm32."

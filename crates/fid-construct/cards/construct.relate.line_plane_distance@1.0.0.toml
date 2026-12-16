@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.REL.MATH). Cite designators and clause numbers only; never paste standards text.
+id = "construct.relate.line_plane_distance@1.0.0"
+title = "Distance of a line from a plane to which it is parallel"
+method = "Takes the distance of the reference point of the line from the plane."
+applicability = "A line in space and a plane, inclined to each other by at most angular_threshold."
+references = [
+  "Metrology Maven spec node KRN.CONS.REL.MATH (distances and angles between features).",
+]
+determinism = "D0"
+input_arity = "2"
+failure_modes = [
+  "undefined (not_parallel) when the two are inclined to each other by more than angular_threshold.",
+]
+validation = "500 seeded cases with 60-digit references in fixtures/cons/rel-v1/line_plane_distance.tsv, checked on x86-64, ARM64 and wasm32."

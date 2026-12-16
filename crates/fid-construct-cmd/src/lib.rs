@@ -28,7 +28,7 @@
 //! | `inputs` | for each input the element, the digest of its value, and its role, in the order in which the algorithm took them |
 //! | `swapped` | whether that is the other order than in the call |
 //! | `params`, `params_digest` | the two thresholds, defaults too, `toward` or null, the named `values` of the call, and the digest of it all |
-//! | `reversed` | whether the stored direction that decides points away from `toward`: then the algorithm got the other sign of `distance`, or the other `branch` |
+//! | `reversed` | whether the stored direction that decides points away from `toward`: then the algorithm got the other sign of `distance` or the other `branch`, or the distance of a projection was given the other sign |
 //! | `feature` | `kind` and the numbers of the feature ([`fid_fit_cmd::shape::feature_value`]) |
 //! | `diagnostics` | what the algorithm measured beside it (`fid_construct::ops_table::Diagnostics`), each one only where it is measured |
 //! | `output_digest` | the digest of the exact result, every bit of each number |
@@ -36,9 +36,11 @@
 //! [`shape::check`] says what a value has to look like.
 
 pub mod defs;
+pub mod relate;
 pub mod shape;
 
 use std::collections::BTreeMap;
+use std::f64::consts::FRAC_PI_2;
 use std::fmt;
 use std::sync::Arc;
 
@@ -47,13 +49,13 @@ use fid_bus::handler::{
     EntityId, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams,
 };
 use fid_canon::CValue;
-use fid_construct::contract::{ConstructError, ConstructParams, ElementGeom, ElementId};
+use fid_construct::contract::{ConstructError, ConstructParams, DependencyDecl, ElementGeom, ElementId, Measure};
 use fid_construct::ops_table::{
     construct_toward, Constructed, Diagnostics, Op, OpsError, ParamSpec, PARAM_TOWARD, PARAM_VARIANT, SUPPORT,
 };
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
-use fid_fit_cmd::{element_type, num, nums, obj, text};
+use fid_fit_cmd::{element_type, num, nums, obj, text, FEATURE_VALUE_KIND};
 use fid_geo_cmd::valued::{self, Place};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, ObservationSource, StageListing, TreeError, TreeEvent, Uuid};
 use fid_project_cmd::tree::to_bus_error;
@@ -64,26 +66,52 @@ pub use defs::command_defs;
 
 /// What the type of every element with a feature starts with.
 const FEATURE: &str = "feature.";
-/// The angular threshold of a call that names none, in radians: a fifth of an arc second.
+/// The angular threshold of a call that names none, in radians, where it is the largest angle that
+/// still counts as parallel: a fifth of an arc second.
 pub const ANGULAR_THRESHOLD: f64 = 1e-6;
+/// The same where it is the smallest angle from a case without a result. At 1e-3, 1 um of noise in the
+/// features moves the result by about 1 mm.
+pub const SMALLEST_ANGLE: f64 = 1e-3;
 /// The distance threshold of a call that names none, in metres.
 pub const DISTANCE_THRESHOLD: f64 = 1e-9;
 /// The features that an operation takes and gives here: those in space.
 pub const IN_SPACE: [Primitive; 6] =
     [Primitive::Point, Primitive::Line3, Primitive::Plane, Primitive::Circle3, Primitive::Sphere, Primitive::Ellipse];
-/// The events, one for each command and with its name, in the order of [`Op::ALL`].
-pub const EVENTS: [&str; 6] = [
+/// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], and
+/// the relationships.
+pub const EVENTS: [&str; 7] = [
     Op::Bisect.command(),
     Op::Intersect.command(),
     Op::Midpoint.command(),
     Op::Offset.command(),
     Op::Project.command(),
     Op::Symmetry.command(),
+    relate::RELATE,
 ];
+
+/// The angular threshold of a call of `op` that names none.
+pub fn angular_default(op: Op) -> f64 {
+    match op {
+        Op::Symmetry => ANGULAR_THRESHOLD,
+        Op::Bisect | Op::Intersect | Op::Midpoint | Op::Offset | Op::Project => SMALLEST_ANGLE,
+    }
+}
 
 /// The operation whose command makes events of this type.
 pub fn op_of_event(event_type: &str) -> Option<Op> {
     Op::ALL.into_iter().find(|op| op.command() == event_type)
+}
+
+/// The digest and the value that an event brings, and the kind of the entity that holds the value.
+pub type Brought<'b> = (Digest, &'b CValue, &'static str);
+
+/// What an event of this crate brings; `None` for another event.
+pub fn value_of_event<'b>(event_type: &str, body: &'b CValue) -> Option<Result<Brought<'b>, TreeError>> {
+    if event_type == relate::RELATE {
+        return Some(relate::value_of(body).map(|(digest, value)| (digest, value, relate::RELATION_VALUE_KIND)));
+    }
+    let op = op_of_event(event_type)?;
+    Some(value_of(op, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)))
 }
 
 // ------------------------------------------------------------------ refusals
@@ -103,17 +131,52 @@ fn ops_error(e: &OpsError) -> BusError {
     let m = e.to_string();
     match e {
         OpsError::UnsupportedPair { .. } => schema(&m),
-        OpsError::Construct { error, .. } => match error {
-            ConstructError::InputCount { .. }
-            | ConstructError::InvalidParams { .. }
-            | ConstructError::MissingParam { .. }
-            | ConstructError::WrongInputKind { .. } => schema(&m),
-            ConstructError::Undefined { .. } | ConstructError::IllConditioned(_) => {
-                BusError::Precondition(PreconditionReason::False, Detail::new(&m))
-            }
-            _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
-        },
+        OpsError::Construct { error, .. } => classed(error, &m),
     }
+}
+
+/// The same for an error without an operation.
+fn construct_error(e: &ConstructError) -> BusError {
+    classed(e, &e.to_string())
+}
+
+fn classed(e: &ConstructError, m: &str) -> BusError {
+    match e {
+        ConstructError::InputCount { .. }
+        | ConstructError::InvalidParams { .. }
+        | ConstructError::MissingParam { .. }
+        | ConstructError::WrongInputKind { .. } => schema(m),
+        ConstructError::Undefined { .. } | ConstructError::IllConditioned(_) => {
+            BusError::Precondition(PreconditionReason::False, Detail::new(m))
+        }
+        _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(m)),
+    }
+}
+
+/// The same with the inputs at hand. For features that have to be parallel the kernel measures from
+/// square, for two axes it gives a ratio, and for two circles one gap with two meanings. None of that
+/// says much to a reader, so this names the deviation and the limit.
+fn refusal(op: Op, inputs: &[Input], params: &ConstructParams, e: &OpsError) -> BusError {
+    let circles = inputs.iter().all(|i| i.feature.primitive() == Primitive::Circle3);
+    let (angle, distance) = (params.angular_threshold(), params.distance_threshold());
+    let OpsError::Construct { error, .. } = e else { return ops_error(e) };
+    let m = match (op, error) {
+        (Op::Symmetry, ConstructError::IllConditioned(c)) if c.measure() == Measure::Ratio => {
+            let apart = if c.value() > 0.0 { format!("{:.3e} m", distance / c.value()) } else { "some way".to_string() };
+            format!("the axes of the two circles are {apart} apart, and distance_threshold allows {distance:e} m")
+        }
+        (Op::Symmetry, ConstructError::IllConditioned(c)) | (Op::Intersect, ConstructError::IllConditioned(c))
+            if c.measure() == Measure::Angle && (circles || op == Op::Symmetry) =>
+        {
+            let off = FRAC_PI_2 - c.value();
+            format!("the features are {off:.3e} rad from parallel, and angular_threshold allows {angle:e} rad")
+        }
+        (Op::Intersect, ConstructError::Undefined { .. }) if circles => format!(
+            "{e}. If the gap is larger than distance_threshold, {distance:e} m, it may be the distance between the planes of the two circles; a larger distance_threshold takes them as one"
+        ),
+        _ => return ops_error(e),
+    };
+    BusError::Precondition(PreconditionReason::False, Detail::new(&m))
 }
 
 // ------------------------------------------------------------------ parameters
@@ -128,6 +191,24 @@ pub fn named_params(op: Op) -> Vec<&'static ParamSpec> {
     out.into_values().collect()
 }
 
+/// The direction `toward` of a call, if it names one.
+fn toward_of(o: &BTreeMap<String, CValue>) -> Result<Option<[f64; 3]>, BusError> {
+    let bad = || schema("toward must be three numbers");
+    match o.get(PARAM_TOWARD) {
+        None | Some(CValue::Null) => Ok(None),
+        Some(CValue::Arr(a)) => match a.as_slice() {
+            [CValue::Num(x), CValue::Num(y), CValue::Num(z)] => Ok(Some([*x, *y, *z])),
+            _ => Err(bad()),
+        },
+        Some(_) => Err(bad()),
+    }
+}
+
+/// Whether a member of a value is three numbers.
+fn is_vector(v: &CValue) -> bool {
+    matches!(v, CValue::Arr(a) if matches!(a.as_slice(), [CValue::Num(_), CValue::Num(_), CValue::Num(_)]))
+}
+
 /// The thresholds, the named values and the side of the call, and the same as they stand in the value.
 fn params_of(op: Op, o: &BTreeMap<String, CValue>) -> Result<(ConstructParams, Option<[f64; 3]>, CValue), BusError> {
     let invalid = |e: ConstructError| ops_error(&e.into());
@@ -136,7 +217,7 @@ fn params_of(op: Op, o: &BTreeMap<String, CValue>) -> Result<(ConstructParams, O
         Some(CValue::Num(x)) => Ok(*x),
         Some(_) => Err(schema(&format!("{key} must be a number"))),
     };
-    let angular = threshold("angular_threshold", ANGULAR_THRESHOLD)?;
+    let angular = threshold("angular_threshold", angular_default(op))?;
     let distance = threshold("distance_threshold", DISTANCE_THRESHOLD)?;
     let mut params = ConstructParams::new(angular, distance).map_err(invalid)?;
     let mut values = BTreeMap::new();
@@ -155,16 +236,7 @@ fn params_of(op: Op, o: &BTreeMap<String, CValue>) -> Result<(ConstructParams, O
         params = params.with(spec.name, spec.kind, value).map_err(invalid)?;
         values.insert(spec.name.to_string(), if let CValue::Num(x) = given { num(*x) } else { given.clone() });
     }
-    let toward = match o.get(PARAM_TOWARD) {
-        None | Some(CValue::Null) => None,
-        Some(v) => match v {
-            CValue::Arr(a) => match a.as_slice() {
-                [CValue::Num(x), CValue::Num(y), CValue::Num(z)] => Some([*x, *y, *z]),
-                _ => return Err(schema("toward must be three numbers")),
-            },
-            _ => return Err(schema("toward must be three numbers")),
-        },
-    };
+    let toward = toward_of(o)?;
     let stands = obj([
         ("angular_threshold", num(angular)),
         ("distance_threshold", num(distance)),
@@ -189,38 +261,24 @@ fn input(view: &dyn StateView, element: &Uuid, stage: &Uuid) -> Result<Input, Bu
         let m = format!("{element} is not a feature of this project");
         return Err(BusError::Validation(ValidationReason::BadReference, Detail::new(&m)));
     };
+    let slug = kind.strip_prefix(FEATURE).unwrap_or(kind);
+    if !IN_SPACE.iter().any(|p| p.slug() == slug) {
+        let m = match Primitive::parse(slug) {
+            Some(Primitive::Line2 | Primitive::Circle2) => format!(
+                "{element} is a {slug}, whose numbers are coordinates in a plane of its own; a construction takes features in space"
+            ),
+            _ => format!("{element} is a {slug}, which no construction takes yet"),
+        };
+        return Err(schema(&m));
+    }
     let (digest, value) = valued::current_value(view, element, kind, stage)?;
     let feature = if let CValue::Obj(o) = value { o.get("feature") } else { None };
     let feature = feature_of(feature).map_err(|e| internal(&format!("{element}: {e}")))?;
-    let p = feature.primitive();
-    if !IN_SPACE.contains(&p) {
-        let m = format!(
-            "{element} is a {}, whose numbers are coordinates in a plane of its own; a construction takes features in space",
-            p.slug()
-        );
-        return Err(schema(&m));
-    }
     Ok(Input { element: *element, digest, feature })
 }
 
-// ------------------------------------------------------------------ the value
-
-/// What an algorithm measured, by the names of `Diagnostics`. The pattern names each field, so that a
-/// new one cannot go missing.
-fn diagnostics_value(d: &Diagnostics) -> CValue {
-    let Diagnostics { skew_distance, angle, angle_to_normal, tangency_margin, signed_distance } = d;
-    let all = [
-        ("angle", angle),
-        ("angle_to_normal", angle_to_normal),
-        ("signed_distance", signed_distance),
-        ("skew_distance", skew_distance),
-        ("tangency_margin", tangency_margin),
-    ];
-    CValue::Obj(all.into_iter().filter_map(|(k, v)| v.map(|v| (k.to_string(), num(v)))).collect())
-}
-
-fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CValue) -> Result<CValue, BusError> {
-    let decl = made.evaluation.decl();
+/// The inputs as the kernel took them, as they stand in a value.
+fn used(decl: &DependencyDecl, inputs: &[Input]) -> Result<CValue, BusError> {
     let mut used = Vec::new();
     for r in decl.inputs() {
         let id = r.id().to_text();
@@ -232,6 +290,42 @@ fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CV
             ("role", text(r.role().as_str())),
         ]));
     }
+    Ok(CValue::Arr(used))
+}
+
+/// An element as the kernel names it.
+fn kernel_id(element: &Uuid) -> Result<ElementId, BusError> {
+    ElementId::parse(&element.to_string()).map_err(|e| construct_error(&e))
+}
+
+// ------------------------------------------------------------------ the value
+
+/// What an algorithm measured, by the names of `Diagnostics`. The pattern names each field, so that a
+/// new one cannot go missing.
+fn diagnostics_value(d: &Diagnostics) -> CValue {
+    let Diagnostics {
+        skew_distance,
+        angle,
+        angle_to_normal,
+        tangency_margin,
+        signed_distance,
+        distance,
+        axis_distance,
+    } = d;
+    let all = [
+        ("angle", angle),
+        ("angle_to_normal", angle_to_normal),
+        ("axis_distance", axis_distance),
+        ("distance", distance),
+        ("signed_distance", signed_distance),
+        ("skew_distance", skew_distance),
+        ("tangency_margin", tangency_margin),
+    ];
+    CValue::Obj(all.into_iter().filter_map(|(k, v)| v.map(|v| (k.to_string(), num(v)))).collect())
+}
+
+fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CValue) -> Result<CValue, BusError> {
+    let decl = made.evaluation.decl();
     let output = made.evaluation.output();
     let feature = output.as_feature().filter(|f| IN_SPACE.contains(&f.primitive())).and_then(feature_value);
     let feature = feature.ok_or_else(|| internal("an operation gave a feature that no command here makes"))?;
@@ -240,7 +334,7 @@ fn result_value(made: &Constructed, reversed: bool, inputs: &[Input], params: CV
         ("algorithm", text(&decl.algorithm().to_string())),
         ("diagnostics", diagnostics_value(&made.diagnostics)),
         ("feature", feature),
-        ("inputs", CValue::Arr(used)),
+        ("inputs", used(decl, inputs)?),
         ("output_digest", text(made.evaluation.output_digest().as_str())),
         ("params", params),
         ("params_digest", text(params_digest.as_str())),
@@ -277,10 +371,10 @@ pub fn run_construct(
     let inputs = ids.iter().map(|id| input(view, id, &stage)).collect::<Result<Vec<_>, _>>()?;
     let mut geometry = Vec::new();
     for i in &inputs {
-        let id = ElementId::parse(&i.element.to_string()).map_err(|e| ops_error(&e.into()))?;
-        geometry.push((id, ElementGeom::Feature(i.feature.clone())));
+        geometry.push((kernel_id(&i.element)?, ElementGeom::Feature(i.feature.clone())));
     }
-    let (made, reversed) = construct_toward(op, &geometry, variant, &params, toward).map_err(|e| ops_error(&e))?;
+    let (made, reversed) =
+        construct_toward(op, &geometry, variant, &params, toward).map_err(|e| refusal(op, &inputs, &params, &e))?;
     let value = result_value(&made, reversed, &inputs, stands)?;
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
@@ -313,7 +407,8 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
     registry.register_event(Op::Midpoint.command(), |b| translate(Op::Midpoint, b))?;
     registry.register_event(Op::Offset.command(), |b| translate(Op::Offset, b))?;
     registry.register_event(Op::Project.command(), |b| translate(Op::Project, b))?;
-    registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))
+    registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))?;
+    relate::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -371,7 +466,7 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
     for (op, def) in Op::ALL.into_iter().zip(defs) {
         set.register(def, Box::new(ConstructHandler { op, namespace, source: Arc::clone(source) }))?;
     }
-    Ok(())
+    relate::register(set, namespace, source)
 }
 
 #[cfg(test)]
@@ -412,7 +507,7 @@ mod tests {
                 assert_eq!((of_op.kind, of_op.choices), (p.kind, p.choices), "{}", r.algorithm);
             }
         }
-        assert_eq!(EVENTS, Op::ALL.map(Op::command));
+        assert_eq!(EVENTS.split_last(), Some((&relate::RELATE, Op::ALL.map(Op::command).as_slice())));
         assert!(Op::ALL.into_iter().all(|op| op_of_event(op.command()) == Some(op)) && op_of_event("x").is_none());
     }
 }

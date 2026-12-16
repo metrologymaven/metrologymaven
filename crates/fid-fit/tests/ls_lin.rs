@@ -285,8 +285,6 @@ fn point_is_centroid_with_distances() {
     assert_eq!(r.residuals, vec![0.0]);
 }
 
-/// Line2 projection frame (rule 7): the default plane gives the x / y frame; a tilted plane
-/// gives an orthonormal right-handed frame.
 /// KRN.LSQ.CMD REQ-009: the limits of the signed distances, positive on the side of `e1 x e2`.
 #[test]
 fn off_plane_rule() {
@@ -307,6 +305,8 @@ fn off_plane_rule() {
     assert_eq!(off_plane(&pts, &p).unwrap_err(), FitError::InvalidDirection);
 }
 
+/// Line2 projection frame (rule 7): the default plane gives the x / y frame; a tilted plane
+/// gives an orthonormal right-handed frame.
 #[test]
 fn projection_frame_rule() {
     let (p0, e1, e2) = projection_frame(&FitParams::new(Method::LeastSquares)).unwrap();

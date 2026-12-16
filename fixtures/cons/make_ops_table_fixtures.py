@@ -173,15 +173,17 @@ def commands():
         "skew": field("diagnostics.skew_distance", **length),
         "margin": field("diagnostics.tangency_margin", **length),
         "signed": field("diagnostics.signed_distance", **length),
+        "distance": field("diagnostics.distance", **length),
+        "axes": field("diagnostics.axis_distance", **length),
     }
     branch, text = "branch", "string"
     own = {
-        "bisect": ([field(branch, text, required=True)], "kind p d n"),
+        "bisect": ([field(branch, text)], "kind p d n angle skew"),
         "intersect": ([field("rule", text), field(branch, text)], "kind c p d n r a b angle skew margin"),
         "midpoint": ([], "kind c"),
         "offset": ([field("variant", text), field("distance", required=True, **length)], "kind c p d n r"),
-        "project": ([], "kind c p d n r a b angle_to_normal signed"),
-        "symmetry": ([field("allow_intersecting", "boolean")], "kind c p d n r"),
+        "project": ([], "kind c p d n r a b angle_to_normal signed distance"),
+        "symmetry": ([field("allow_intersecting", "boolean")], "kind c p d n r angle skew axes"),
     }
     lines = []
     for op, (params, result) in own.items():
