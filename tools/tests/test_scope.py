@@ -4,6 +4,7 @@ Run from the repository root:  python -m unittest discover -s tools/tests -v
 """
 
 import hashlib
+import re
 import shutil
 import subprocess
 import sys
@@ -250,6 +251,37 @@ class ScopeFixtureTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("depends_on 'NO.SUCH.NODE' does not exist yet", out)
         self.assertIn("covers pattern 'NO.MATCH.*' matches no seed row", out)
+
+    def test_threat_register_names_requirements_that_exist(self) -> None:
+        tree = self.copy_fixture("valid")
+        spec = "\n".join(p.read_text(encoding="utf-8") for p in sorted((tree / "spec").rglob("NODE.md")))
+        there = re.search(r"^- \*\*(REQ-[A-Z0-9.]+-\d{3})\*\*", spec, re.M)[1]
+        register = tree / "security" / "threat" / "register.toml"
+        register.parent.mkdir(parents=True)
+
+        def check(requirements: str) -> tuple[int, str]:
+            control = f"text = \"the \\\"REQ-TEXT-001\\\" rule\"\nrequirements = {requirements}\n"
+            register.write_text(f"[[threat]]\n[[threat.controls]]\n{control}", encoding="utf-8")
+            code, out, err = run_scope("--root", str(tree), "check")
+            return code, out + err
+
+        code, out = check(f'["{there}"]')
+        self.assertEqual(code, 0, out)
+        for gone in ('"REQ-GONE-001"', "'REQ-GONE-001'"):
+            code, out = check(f'["{there}", {gone}]')
+            self.assertEqual(code, 1)
+            self.assertIn("ERROR security/threat/register.toml: names REQ-GONE-001, which no node has", out)
+        for broken in ("[", "1"):
+            code, out = check(broken)
+            self.assertEqual(code, 1)
+            self.assertIn("ERROR security/threat/register.toml: cannot be read: ", out)
+        # An example in a code block, or a line that is moved in, is no requirement for either check.
+        node = next(p for p in sorted((tree / "spec").rglob("NODE.md")) if there in p.read_text(encoding="utf-8"))
+        text = node.read_text(encoding="utf-8")
+        line = f"- **{there}**"
+        for hidden in (f"```\n{line}", f"  {line}"):
+            node.write_text(text.replace(line, hidden, 1), encoding="utf-8")
+            self.assertIn(f"names {there}, which no node has", check(f'["{there}"]')[1])
 
     def test_stats_subcommand(self) -> None:
         tree = self.copy_fixture("valid")

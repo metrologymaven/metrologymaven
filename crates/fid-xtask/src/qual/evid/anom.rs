@@ -27,15 +27,15 @@
 //! Output: [`JSON_FILE`] and [`MD_FILE`], a pure function of the two inputs (D0). Nothing is
 //! written when the check fails. The tool uses no network and no clock.
 
+use crate::qual::input::{read, remove_files, text, write_files, MAX_INPUT_BYTES};
 use crate::rel::keys::is_date;
-use crate::rel::notes::{code_span, escape_title, is_unsafe_char};
+use crate::rel::notes::{code_span, escape_title};
 use crate::rel::version::{parse_version, Pre};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kci::AlgorithmId;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use toml::{Table, Value};
@@ -48,8 +48,6 @@ pub const SCHEMA: &str = "qual-anomalies/1";
 pub const JSON_FILE: &str = "anomalies.json";
 /// The same list for people.
 pub const MD_FILE: &str = "anomalies.md";
-/// Largest list or export read, in bytes.
-pub const MAX_INPUT_BYTES: usize = 16 << 20;
 /// Deepest nesting of the export.
 const MAX_DEPTH: usize = 16;
 /// Longest title, in characters (GitHub's own limit).
@@ -166,20 +164,6 @@ pub struct Checked {
     pub warnings: Vec<String>,
 }
 
-fn text(v: Option<&Value>, max: usize) -> Result<String, String> {
-    let Some(Value::String(s)) = v else { return Err("must be a text".into()) };
-    if s.trim().is_empty() {
-        return Err("must not be empty".into());
-    }
-    if s.trim() != s || s.chars().any(is_unsafe_char) {
-        return Err("must be one line without spaces around it and without hidden characters".into());
-    }
-    if s.chars().count() > max {
-        return Err(format!("must have at most {max} characters"));
-    }
-    Ok(s.clone())
-}
-
 /// The texts of a list with at least one item, each read by `item`, none twice in any spelling.
 fn items<T: Clone + Ord>(v: Option<&Value>, what: &str, item: impl Fn(&str) -> Option<T>) -> Result<Vec<T>, String> {
     let Some(Value::Array(a)) = v else { return Err(format!("must be a list, each item: {what}")) };
@@ -280,7 +264,7 @@ fn number(v: Option<&CValue>) -> Option<u64> {
     }
 }
 
-fn label(v: &CValue) -> Option<&str> {
+fn label_name(v: &CValue) -> Option<&str> {
     match v {
         CValue::Str(s) => Some(s),
         CValue::Obj(o) => match o.get("name") {
@@ -291,8 +275,8 @@ fn label(v: &CValue) -> Option<&str> {
     }
 }
 
-/// Reads the export of the issues.
-pub fn parse_issues(bytes: &[u8]) -> Result<BTreeMap<u64, Issue>, AnomError> {
+/// Reads an export of issues. [`Issue::labelled`] tells which of them have `label`.
+pub fn parse_issues(bytes: &[u8], label: &str) -> Result<BTreeMap<u64, Issue>, AnomError> {
     let bad = |m: String| AnomError::Parse(format!("the issues: {m}"));
     let CValue::Arr(items) = parse_with_limits(bytes, MAX_INPUT_BYTES, MAX_DEPTH).map_err(|e| bad(e.to_string()))?
     else {
@@ -309,10 +293,10 @@ pub fn parse_issues(bytes: &[u8]) -> Result<BTreeMap<u64, Issue>, AnomError> {
             _ => return Err(at("state is neither open nor closed")),
         };
         let Some(CValue::Arr(labels)) = o.get("labels") else { return Err(at("labels is not a list")) };
-        let names: Option<Vec<&str>> = labels.iter().map(label).collect();
+        let names: Option<Vec<&str>> = labels.iter().map(label_name).collect();
         let names = names.ok_or_else(|| at("a label has no name"))?;
         let Some(CValue::Str(title)) = o.get("title") else { return Err(at("title is not a text")) };
-        let issue = Issue { open, labelled: names.iter().any(|l| l.eq_ignore_ascii_case(LABEL)), title: title.clone() };
+        let issue = Issue { open, labelled: names.iter().any(|l| l.eq_ignore_ascii_case(label)), title: title.clone() };
         if out.insert(n, issue).is_some() {
             return Err(at(&format!("#{n} is there twice")));
         }
@@ -405,50 +389,18 @@ impl Checked {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, AnomError> {
-    let bad = |m: String| AnomError::Parse(format!("{}: {m}", path.display()));
-    let file = std::fs::File::open(path).map_err(|e| bad(e.to_string()))?;
-    let mut bytes = Vec::new();
-    let cap = u64::try_from(MAX_INPUT_BYTES).unwrap_or(u64::MAX).saturating_add(1);
-    file.take(cap).read_to_end(&mut bytes).map_err(|e| bad(e.to_string()))?;
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(bad(format!("larger than {MAX_INPUT_BYTES} bytes")));
-    }
-    Ok(bytes)
-}
-
-fn remove(out: &Path) -> Result<(), Vec<AnomError>> {
-    for path in [out.join(JSON_FILE), out.join(MD_FILE)] {
-        match std::fs::remove_file(&path) {
-            Err(e) if !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                return Err(vec![AnomError::Io(format!("{}: {e}", path.display()))]);
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 /// Checks `list` against `issues` and writes the two files to `out`. Gives the warnings.
 ///
 /// The files of an earlier run are removed first, so that a list which is no longer right is not
 /// taken for the result of a check that failed.
 pub fn run(list: &Path, issues: &Path, out: &Path) -> Result<Vec<String>, Vec<AnomError>> {
     let one = |e: AnomError| vec![e];
-    remove(out)?;
-    let issues = parse_issues(&read(issues).map_err(one)?).map_err(one)?;
-    let checked = check(parse_list(&read(list).map_err(one)?)?, &issues)?;
+    remove_files(out, &[JSON_FILE, MD_FILE]).map_err(|m| one(AnomError::Io(m)))?;
+    let open = |path: &Path| read(path).map_err(|m| one(AnomError::Parse(m)));
+    let issues = parse_issues(&open(issues)?, LABEL).map_err(one)?;
+    let checked = check(parse_list(&open(list)?)?, &issues)?;
     let files = [(JSON_FILE, checked.json().map_err(one)?), (MD_FILE, checked.markdown().into_bytes())];
-    let io = |p: &Path, e: std::io::Error| vec![AnomError::Io(format!("{}: {e}", p.display()))];
-    std::fs::create_dir_all(out).map_err(|e| io(out, e))?;
-    for (name, bytes) in files {
-        let (tmp, dest) = (out.join(format!(".{name}.tmp")), out.join(name));
-        if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &dest)) {
-            let _ = std::fs::remove_file(&tmp);
-            let _ = remove(out); // not one file without the other
-            return Err(io(&dest, e));
-        }
-    }
+    write_files(out, &files).map_err(|m| one(AnomError::Io(m)))?;
     Ok(checked.warnings)
 }
 
