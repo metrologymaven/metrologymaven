@@ -1,5 +1,6 @@
-//! Spec node KRN.CONS.ELEM.PRIM, the commands: what `construct.build_*@1` store, what they refuse, and
-//! which events a project takes. The mathematics is tested in `fid-construct`.
+//! Spec nodes KRN.CONS.ELEM.PRIM and KRN.CONS.ELEM.SHAPE, the commands: what `construct.build_*@1` store,
+//! what they refuse, and which events a project takes. The mathematics is tested in `fid-construct`, and
+//! what only cylinders, cones, slots and rectangles have in `tests/build_shapes.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -8,8 +9,9 @@ use common::*;
 use fid_bus::error::BusError;
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_construct::contract::ConstructedElement;
-use fid_construct::elem_prim::command_rows;
-use fid_construct_cmd::build::{check, command_defs, made_by, run_build, value_of, Build, Limits, BUILDS, COMMANDS};
+use fid_construct_cmd::build::{
+    check, command_defs, command_rows, made_by, run_build, value_of, Build, Limits, BUILDS, COMMANDS,
+};
 use fid_construct_cmd::{value_of_event, EVENTS, IN_SPACE};
 use fid_fit::contract::{FittedFeature, Primitive};
 use fid_fit_cmd::shape::{feature_of, feature_value};
@@ -36,7 +38,14 @@ fn feature(body: &CValue) -> FittedFeature {
     feature_of(Some(&at(body, &["value", "feature"]))).unwrap()
 }
 
-/// The inputs and the lengths of a call that works, for each variant, and the result worked out by hand.
+fn ring(c: [f64; 3], r: f64) -> FittedFeature {
+    FittedFeature::Circle3 { c, n: [0.0, 0.0, 1.0], r }
+}
+
+/// The numbers that a call can name.
+const NUMBERS: [&str; 7] = ["half_angle", "length", "radius", "width", "x", "y", "z"];
+
+/// The inputs and the numbers of a call that works, for each variant, and the result worked out by hand.
 /// `s` is the sine and cosine of 45 degrees.
 fn case(b: &Build) -> (Vec<FittedFeature>, Vec<(&'static str, CValue)>, FittedFeature) {
     let s = std::f64::consts::FRAC_1_SQRT_2;
@@ -90,6 +99,46 @@ fn case(b: &Build) -> (Vec<FittedFeature>, Vec<(&'static str, CValue)>, FittedFe
             vec![],
             FittedFeature::Sphere { c: [0.0; 3], r: 0.01 },
         ),
+        (Primitive::Cylinder, "axis_radius") => (
+            vec![line([0.001, 0.002, 0.003], z)],
+            radius(),
+            FittedFeature::Cylinder { p: [0.001, 0.002, 0.003], d: z, r: 0.004 },
+        ),
+        (Primitive::Cylinder, "two_circles") => (
+            vec![ring([0.01, 0.02, 0.1], 0.005), ring([0.01, 0.02, 0.0], 0.005)],
+            vec![],
+            FittedFeature::Cylinder { p: [0.01, 0.02, 0.05], d: z, r: 0.005 },
+        ),
+        (Primitive::Cone, "axis_apex_angle") => (
+            vec![line([0.0, 0.0, 0.7], z), point(0.0, 0.0, 0.1)],
+            vec![("half_angle", n(0.5)), ("toward", CValue::Arr([0.1, 0.0, -2.0].map(n).to_vec()))],
+            FittedFeature::Cone { apex: [0.0, 0.0, 0.1], d: [0.0, 0.0, -1.0], half_angle: 0.5 },
+        ),
+        // 10 mm of radius are lost on 10 mm of height.
+        (Primitive::Cone, "two_circles") => (
+            vec![ring([0.0; 3], 0.03), ring([0.0, 0.0, 0.02], 0.01)],
+            vec![],
+            FittedFeature::Cone {
+                apex: [0.0, 0.0, 0.03],
+                d: [0.0, 0.0, -1.0],
+                half_angle: std::f64::consts::FRAC_PI_4,
+            },
+        ),
+        (Primitive::Slot, "two_circles") => (
+            vec![ring([0.03, 0.04, 0.0], 0.005), ring([0.0; 3], 0.005)],
+            vec![],
+            FittedFeature::Slot { c: [0.015, 0.02, 0.0], n: z, d: [0.6, 0.8, 0.0], length: 0.05, width: 0.01 },
+        ),
+        (Primitive::Rectangle, "centre_dir_sizes") => (
+            vec![point(0.1, 0.2, 0.0), FLOOR, line([9.0; 3], y)],
+            vec![("length", n(0.04)), ("width", n(0.02))],
+            FittedFeature::Rectangle { c: [0.1, 0.2, 0.0], n: z, d: y, length: 0.04, width: 0.02 },
+        ),
+        (Primitive::Rectangle, "two_line_pairs") => (
+            vec![line([0.5, 0.0, 0.0], x), line([0.0, 0.01, 0.0], x), line([0.0; 3], y), line([0.03, 0.7, 0.0], y)],
+            vec![],
+            FittedFeature::Rectangle { c: [0.015, 0.005, 0.0], n: z, d: x, length: 0.03, width: 0.01 },
+        ),
         other => panic!("no case for {other:?}"),
     }
 }
@@ -130,8 +179,24 @@ fn each_variant_makes_its_feature() {
             Limits::None => (CValue::Null, CValue::Null),
             Limits::Distance => (CValue::Null, n(1e-4)),
             Limits::Both => (n(1e-3), n(1e-9)),
+            Limits::Near => (CValue::Null, n(1e-9)),
+            Limits::Agree => (n(1e-6), n(1e-9)),
         };
-        let params = obj(&[("angular_threshold", angle), ("distance_threshold", distance), ("values", obj(&more))]);
+        let numbers: Vec<_> = more.iter().filter(|m| m.0 != "toward").cloned().collect();
+        let toward = more.iter().find(|m| m.0 == "toward").map_or(CValue::Null, |m| m.1.clone());
+        let mut params =
+            vec![("angular_threshold", angle), ("distance_threshold", distance), ("values", obj(&numbers))];
+        let CValue::Obj(keys) = value else { panic!() };
+        if [Primitive::Cylinder, Primitive::Cone, Primitive::Slot, Primitive::Rectangle].contains(&b.makes) {
+            params.push(("toward", toward));
+            // These inputs agree, up to rounding.
+            let CValue::Obj(beside) = at(value, &["diagnostics"]) else { panic!() };
+            assert_eq!(beside.keys().collect::<Vec<_>>(), b.measures());
+            assert!(beside.values().all(|x| matches!(x, CValue::Num(x) if (0.0..1e-15).contains(x))), "{beside:?}");
+        } else {
+            assert!(b.measures().is_empty() && !keys.contains_key("diagnostics"));
+        }
+        let params = obj(&params);
         assert_eq!(at(value, &["params"]), params);
         assert_eq!(at(value, &["params_digest"]), s(&digest(&params)));
 
@@ -201,17 +266,19 @@ fn a_call_that_does_not_fit_is_refused() {
             refused(made.map(|e| e.body), "schema", "must be a list of");
         }
         // Each number that it needs, and each one that it does not read.
-        for key in ["radius", "x", "y", "z"] {
+        for key in NUMBERS {
             let without: Vec<_> = more.iter().filter(|m| m.0 != key).cloned().collect();
-            if b.lengths.contains(&key) {
+            if b.numbers.contains(&key) {
                 refused(call(&features, &without), "schema", &format!("{v} needs {key}"));
             } else {
                 let with = [&more[..], &[(key, n(0.5))]].concat();
                 refused(call(&features, &with), "schema", &format!("{v} does not read {key}"));
             }
         }
-        let limits =
-            [("angular_threshold", b.limits == Limits::Both), ("distance_threshold", b.limits != Limits::None)];
+        let limits = [
+            ("angular_threshold", matches!(b.limits, Limits::Both | Limits::Agree)),
+            ("distance_threshold", b.limits != Limits::None),
+        ];
         for (key, read) in limits {
             let with = [&more[..], &[(key, n(2e-9))]].concat();
             if read {
@@ -434,7 +501,7 @@ fn a_forged_value_is_refused() {
         check(b.makes, &with(&value, &["params"], Some(params))).map_err(|e| e.to_string())
     };
     for b in &BUILDS {
-        for key in b.lengths {
+        for key in b.numbers {
             for other in [0.7, 0.0, -0.7, 1e300] {
                 let made = checked(b, &["values", key], n(other));
                 // The call for `coords` has 0 as z.
@@ -469,7 +536,7 @@ fn the_definitions_follow_the_table() {
     let (defs, rows) = (command_defs().unwrap(), command_rows().unwrap());
     let has = |d: &CValue, key: &str| matches!(at(d, &["properties"]), CValue::Obj(p) if p.contains_key(key));
     let mut waiting = Vec::new();
-    assert_eq!(defs.len(), 5);
+    assert_eq!(defs.len(), 9);
     for ((d, row), (makes, command)) in defs.iter().zip(&rows).zip(COMMANDS) {
         assert_eq!(
             (format!("{}@{}", d.id, d.major), row.command().to_string()),
@@ -487,10 +554,14 @@ fn the_definitions_follow_the_table() {
             }
         }
         assert_eq!(d.algorithms.len(), of.len());
-        for key in ["radius", "x", "y", "z"] {
-            assert_eq!(has(&d.params_schema, key), of.iter().any(|b| b.lengths.contains(&key)), "{command} {key}");
+        for key in NUMBERS {
+            assert_eq!(has(&d.params_schema, key), of.iter().any(|b| b.numbers.contains(&key)), "{command} {key}");
         }
+        assert_eq!(has(&d.params_schema, "toward"), makes == Primitive::Cone);
         assert_eq!(has(&d.params_schema, "distance_threshold"), of.iter().any(|b| b.limits != Limits::None));
+        let angle = of.iter().any(|b| matches!(b.limits, Limits::Both | Limits::Agree));
+        assert_eq!(has(&d.params_schema, "angular_threshold"), angle);
+        assert_eq!(has(&d.result_schema, "diagnostics"), of.iter().any(|b| !b.measures().is_empty()));
         // As many features as the variants take, and numbers within bounds.
         let counts = of.iter().map(|b| b.inputs.len());
         let inputs = at(&d.params_schema, &["properties", "inputs"]);
@@ -508,9 +579,8 @@ fn the_definitions_follow_the_table() {
         else {
             panic!()
         };
-        assert_eq!(must, all.keys().map(|k| s(k)).collect::<Vec<_>>(), "{command}");
-        assert_eq!(all.len(), 6);
-        assert_eq!(has(&d.params_schema, "angular_threshold"), of.iter().any(|b| b.limits == Limits::Both));
+        assert!(must.len() == all.len() && all.keys().all(|k| must.contains(&s(k))), "{command}: {must:?}");
+        assert_eq!(all.len(), 6 + usize::from(all.contains_key("diagnostics")));
         let kinds = at(&d.result_schema, &["properties", "feature", "properties", "kind", "enum"]);
         assert_eq!(kinds, CValue::Arr(vec![s(makes.slug())]));
         assert!(of.iter().flat_map(|b| b.inputs).flat_map(|k| k.iter()).all(|k| IN_SPACE.contains(k)));
@@ -520,7 +590,9 @@ fn the_definitions_follow_the_table() {
         [
             "construct.build_point.along_axis@1.0.0",
             "construct.build_point.apex_of@1.0.0",
-            "construct.build_line.axis_of@1.0.0"
+            "construct.build_line.axis_of@1.0.0",
+            "construct.build_cylinder.circle_length@1.0.0",
+            "construct.build_slot.centre_line_sizes@1.0.0"
         ]
     );
     let CValue::Str(says) = at(&defs[2].params_schema, &["properties", "inputs", "description"]) else { panic!() };

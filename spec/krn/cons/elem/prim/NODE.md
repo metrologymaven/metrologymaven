@@ -40,7 +40,7 @@ Builds the basic primitives from other elements by definition, with no fitting: 
 | circle | `three_points` (3D), `centre_axis_radius` (point, line, radius) |
 | sphere | `four_points`, `centre_radius` |
 
-**The commands offer** 13 of the 16 variants. `apex_of` and `axis_of` wait for commands that make a cone, a cylinder or a slot. `along_axis` is in the kernel only: it counts from the stored point of a line, which is the foot of a perpendicular or a centroid and says nothing to a caller. `construct.offset_element@1` moves a point that the caller names. `centre_of` takes a circle, a sphere and an ellipse, since no command makes a slot or a rectangle yet.
+**The commands offer** 13 of the 16 variants. `apex_of` and `axis_of` wait until constructions take the cones, cylinders and slots of `KRN.CONS.ELEM.SHAPE` as inputs. `along_axis` is in the kernel only: it counts from the stored point of a line, which is the foot of a perpendicular or a centroid and says nothing to a caller. `construct.offset_element@1` moves a point that the caller names. `centre_of` takes a circle, a sphere and an ellipse; slots and rectangles wait for the same.
 
 **Out:** cylinder, cone, slot and rectangle (`KRN.CONS.ELEM.SHAPE`); best fit through many elements (`KRN.CONS.ELEM.FITC`); pairwise operations such as intersections (`KRN.CONS.OPS`).
 

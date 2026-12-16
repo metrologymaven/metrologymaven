@@ -225,17 +225,38 @@ const MEASURED: [(&str, bool, &str); 7] = [
 /// A feature of one of these kinds, as a result names it, with the members that they have.
 pub(crate) fn feature_schema(kinds: &[Primitive]) -> CValue {
     let has = |key: &str| kinds.iter().any(|p| feature_keys(*p).contains(&key));
-    let kinds: Vec<&str> = kinds.iter().map(|p| p.slug()).collect();
     let sign = "The first component that is not 0 is positive, so the sign says nothing about the order or the side of the inputs, and noise can turn it round.";
+    let direction = match kinds {
+        [Primitive::Cylinder] => format!("Unit direction of the axis. {sign}"),
+        [Primitive::Cone] => "Unit direction of the axis, from the apex into the cone.".to_string(),
+        [Primitive::Slot | Primitive::Rectangle] => format!("Unit direction of the long sides. {sign}"),
+        _ => format!("Unit direction of a line, or of the long axis of an ellipse. {sign}"),
+    };
+    let place = match kinds {
+        [Primitive::Cylinder] => "A point of the axis. The cylinder has no ends.",
+        _ => "A point of the line or of the plane.",
+    };
+    let (long, short) = match kinds {
+        [Primitive::Slot] => (
+            "The distance between the centres of the two round ends. The whole slot is longer by `width`.",
+            "The distance between the two straight sides.",
+        ),
+        _ => ("The long side.", "The short side."),
+    };
+    let kinds: Vec<&str> = kinds.iter().map(|p| p.slug()).collect();
     let mut members = vec![
         ("a", saying(length(), "Long half axis of an ellipse.")),
+        ("apex", three(length(), "The apex of the cone.")),
         ("b", saying(length(), "Short half axis of an ellipse.")),
         ("c", three(length(), "The point, or the centre.")),
-        ("d", three(ratio(), &format!("Unit direction of a line, or of the long axis of an ellipse. {sign}"))),
+        ("d", three(ratio(), &direction)),
+        ("half_angle", saying(angle(), "The angle between the axis and the surface of the cone.")),
         ("kind", choices(&kinds, "The kind of feature. It decides which other members are there.")),
+        ("length", saying(length(), long)),
         ("n", three(ratio(), &format!("Unit normal. {sign}"))),
-        ("p", three(length(), "A point of the line or of the plane.")),
+        ("p", three(length(), place)),
         ("r", saying(length(), "Radius.")),
+        ("width", saying(length(), short)),
     ];
     members.retain(|(key, _)| has(key));
     object(&["kind"], members)

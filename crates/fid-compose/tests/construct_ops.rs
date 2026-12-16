@@ -501,3 +501,85 @@ fn features_by_definition() {
     let gone = send(t, "project.describe_element@1", obj(&[("id", s(&element(&round)))]));
     assert_eq!(gone.error.unwrap().code, ErrorCode::NotFound);
 }
+
+/// AC-8, AC-9 of KRN.CONS.ELEM.SHAPE: a slot, a cylinder, a cone and a rectangle from features of a project.
+#[test]
+fn shapes_from_other_features() {
+    let p = part("construct-shapes");
+    let mut session = open(&p.base);
+    let t = &mut session;
+    let by = |t: &mut Track, what: &str, variant: &str, inputs: &[&str], more: &[(&str, CValue)]| {
+        construct(t, &format!("build_{what}"), inputs, &[&[("variant", s(variant))], more].concat())
+    };
+    let num = CValue::Num;
+    let at = |t: &mut Track, x: f64, y: f64, z: f64| {
+        let place = [("x", num(x)), ("y", num(y)), ("z", num(z))];
+        element(&committed(by(t, "point", "coords", &[], &place)))
+    };
+    // Upward from the floor, and two holes of 8 mm, 30 mm apart along x. The second one is 2 um smaller.
+    let here = at(t, 0.01, 0.02, 0.0);
+    let there = at(t, 0.04, 0.02, 0.0);
+    let up = element(&committed(by(t, "line", "normal_through", &[&p.floor, &here], &[])));
+    let hole = |t: &mut Track, centre: &str, r: f64| {
+        element(&committed(by(t, "circle", "centre_axis_radius", &[centre, &up], &[("radius", num(r))])))
+    };
+    let (one, two) = (hole(t, &here, 0.004), hole(t, &there, 0.003999));
+
+    // The refusal says what to allow, and with that the slot is made.
+    let before = journal_headers(&p.dir).len();
+    let says =
+        "1.000e-6 m apart in their radii; angular_threshold allows 1e-6 rad, distance_threshold allows 1e-9 m. To accept this, name distance_threshold 1.001e-6";
+    refused(by(t, "slot", "two_circles", &[&one, &two], &[]), &ErrorCode::PreconditionFailed, says);
+    assert_eq!(journal_headers(&p.dir).len(), before);
+    let slot = committed(by(t, "slot", "two_circles", &[&one, &two], &[("distance_threshold", num(1.001e-6))]));
+    is(&slot, &["feature", "c"], &[0.025, 0.02, 0.0]);
+    is(&slot, &["feature", "length"], &[0.03]);
+    is(&slot, &["feature", "width"], &[0.007999]);
+    along(&slot, "d", [1.0, 0.0, 0.0]);
+    is(&slot, &["diagnostics", "radius"], &[1e-6]);
+
+    // The same hole 50 mm higher, and one of half the radius.
+    let above = at(t, 0.01, 0.02, 0.05);
+    let (same, half) = (hole(t, &above, 0.004), hole(t, &above, 0.002));
+    let bore = committed(by(t, "cylinder", "two_circles", &[&one, &same], &[]));
+    is(&bore, &["feature", "p"], &[0.01, 0.02, 0.025]);
+    is(&bore, &["feature", "r"], &[0.004]);
+    let cone = committed(by(t, "cone", "two_circles", &[&one, &half], &[]));
+    is(&cone, &["feature", "apex"], &[0.01, 0.02, 0.1]);
+    is(&cone, &["feature", "half_angle"], &[0.04_f64.atan()]);
+    along(&cone, "d", [0.0, 0.0, -1.0]);
+    drop(session);
+
+    // On the command line, with units: a cone that opens downward, and a rectangle in the floor.
+    let what = ["construct", "build-cone", "--variant", "axis_apex_angle", "--name", "tip"];
+    let sizes = ["--inputs", &up, "--inputs", &above, "--half-angle", "30deg"];
+    let down = ["--toward", "0 1", "--toward", "0 1", "--toward=-1 1"];
+    let (exit, envelope) = typed(&p.base, &[&what[..], &sizes, &down].concat());
+    assert_eq!(exit, ExitCode::Success, "{envelope:?}");
+    let tip = committed(envelope);
+    is(&tip, &["feature", "half_angle"], &[std::f64::consts::FRAC_PI_6]);
+    is(&tip, &["feature", "apex"], &[0.01, 0.02, 0.05]);
+    along(&tip, "d", [0.0, 0.0, -1.0]);
+
+    let t = &mut open(&p.base);
+    let along_y = at(t, 0.01, 0.07, 0.0);
+    let y = element(&committed(by(t, "line", "two_points", &[&here, &along_y], &[])));
+    let sizes = [("length", num(0.04)), ("width", num(0.01))];
+    let window = committed(by(t, "rectangle", "centre_dir_sizes", &[&here, &p.floor, &y], &sizes));
+    is(&window, &["feature", "c"], &[0.01, 0.02, 0.0]);
+    along(&window, "d", [0.0, 1.0, 0.0]);
+
+    // All of them are there in a later session, as what they are.
+    let stored = shown(t, &element(&slot));
+    assert_eq!(text_at(&stored, &["type"]).as_deref(), Some("feature.slot"));
+    for (made, kind) in [(&bore, "cylinder"), (&cone, "cone"), (&tip, "cone"), (&window, "rectangle"), (&slot, "slot")]
+    {
+        let stored = shown(t, &element(made));
+        assert_eq!(text_at(&stored, &["type"]), Some(format!("feature.{kind}")));
+        assert_eq!(member(&stored, &["value", "feature"]), member(made, &["feature"]));
+        assert_eq!(text_at(&stored, &["digest"]), text_at(made, &["digest"]));
+    }
+    // No construction takes one yet, and the refusal is not a fault of the program.
+    let on = by(t, "line", "normal_through", &[&p.floor, &element(&slot)], &[]);
+    assert_eq!(on.error.unwrap().code, ErrorCode::ValidationError);
+}
