@@ -62,7 +62,7 @@ fn bore(aside: f64, more: f64) -> [FittedFeature; 2] {
     [circle([0.0; 3], [sin, 0.0, -cos], 0.005), circle([aside, 0.0, 0.1], [sin, 0.0, cos], 0.005 + more)]
 }
 
-/// REQ-002, REQ-004: every difference is in one refusal, so that one more call is enough, and what was
+/// REQ-002, REQ-004, REQ-011: every difference is in one refusal, so that one more call is enough, and what was
 /// accepted is in the value.
 #[test]
 fn all_differences_are_named_at_once() {
@@ -89,10 +89,17 @@ fn all_differences_are_named_at_once() {
     }
 
     // Both circles lean to one side of the line through their centres, more than they differ from each
-    // other. The larger angle counts, and it is named once.
+    // other.
     let tilted = |by: f64, z: f64| circle([0.0, 0.0, z], [by.sin(), 0.0, by.cos()], 0.005);
-    let says = "they are 3.000e-3 rad from parallel, 2.500e-4 m out of line or plane; angular_threshold";
-    refused(build(Primitive::Cylinder, "two_circles", &[tilted(2e-3, 0.0), tilted(3e-3, 0.1)], &[]), "false", says);
+    let says = "they are 1.000e-3 rad from parallel, 2.500e-4 m out of line or plane, 2.500e-3 rad askew to the line through their centres; angular_threshold";
+    let pair = [tilted(2e-3, 0.0), tilted(3e-3, 0.1)];
+    refused(build(Primitive::Cylinder, "two_circles", &pair, &[]), "false", says);
+    let made = build(Primitive::Cylinder, "two_circles", &pair, &limits(2.6e-3, 2.6e-4)).unwrap();
+    assert!((number(&made, &["value", "diagnostics", "angle"]) - 2.5e-3).abs() < 1e-12);
+    // Close together, 20 um beside each other: the distance is accepted, the tilt of the axis is not.
+    let close = [circle([0.0; 3], Z, 0.005), circle([2e-5, 0.0, 5e-3], Z, 0.005)];
+    let says = "the features do not fit together: they are 4.000e-3 rad askew to the line through their centres; angular_threshold allows 1e-3 rad";
+    refused(build(Primitive::Cylinder, "two_circles", &close, &limits(1e-3, 1e-3)), "false", says);
 
     // A cone needs different radii, so it says nothing of them.
     let pair = bore(5e-6, 3e-3);
@@ -134,7 +141,7 @@ fn an_angle_has_a_most() {
     refused(build(Primitive::Rectangle, "two_line_pairs", &crossed, &[]), "false", "1.571e0 rad from parallel");
 }
 
-/// REQ-007: a cone opens toward the side that the caller names, whatever the stored direction of the line.
+/// REQ-008: a cone opens toward the side that the caller names, whatever the stored direction of the line.
 #[test]
 fn a_cone_opens_where_the_caller_says() {
     let axis = [line([0.0, 0.0, 0.7], Z), FittedFeature::Point { c: [0.0, 0.0, 0.1] }];
@@ -175,7 +182,7 @@ fn a_cone_opens_where_the_caller_says() {
     assert_eq!(at(&made, &["value", "diagnostics"]), obj(&[("offset", n(2e-6))]));
 }
 
-/// REQ-008: what the noise of the inputs would decide.
+/// REQ-009: what the noise of the inputs would decide.
 #[test]
 fn what_noise_decides_is_refused() {
     let slot = |apart: f64| {
@@ -210,7 +217,7 @@ fn a_rectangle_has_its_long_side_first() {
     refused(sides(0.02, 0.0), "schema", "width");
 }
 
-/// REQ-009: what is beside the feature in a stored value has to be that of the variant.
+/// REQ-010: what is beside the feature in a stored value has to be that of the variant.
 #[test]
 fn a_forged_value_is_refused() {
     let made = build(Primitive::Cylinder, "two_circles", &bore(5e-6, 3e-6), &limits(3e-3, 1e-5)).unwrap();

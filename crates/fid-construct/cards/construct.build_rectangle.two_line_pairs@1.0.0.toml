@@ -1,7 +1,7 @@
 # Spec card (KRN.CONS.ELEM.SHAPE). Cite designators and clause numbers only; never paste standards text.
 id = "construct.build_rectangle.two_line_pairs@1.0.0"
 title = "Rectangle from two orthogonal parallel line pairs"
-method = "Takes the four corners where the lines of two pairs pass each other. The centre is their mean, each size the mean of two opposite sides, and the direction shares the deviation from square evenly between the pairs. The stored points of the lines do not count."
+method = "Takes the four corners where the lines of two pairs pass each other. The centre is their mean, and the direction shares the deviation from square evenly between the pairs. Each size is how far two opposite sides reach along the direction or across it, as the mean of both; for lines that are not square that is neither the length of a side nor the distance between two lines, by less than the square of the deviation in radians, relative to the size. A square takes the direction whose first components are larger; for a near square, noise decides which side is the length. The stored points of the lines do not count."
 applicability = "Four coplanar 3D lines forming two orthogonal parallel pairs within thresholds."
 references = [
   "Metrology Maven spec node KRN.CONS.ELEM.SHAPE (definitional compound and axial primitive constructions).",
@@ -9,6 +9,6 @@ references = [
 determinism = "D0"
 input_arity = "4"
 failure_modes = [
-  "Non-parallel pairs, non-orthogonal pairs or lines out of one plane at the corners fail with Mismatch. An angular threshold above 0.1 rad fails with InvalidParams.",
+  "Non-parallel pairs, non-orthogonal pairs or lines out of one plane at the corners fail with Mismatch: the offset is the difference between the highest and the lowest line at a corner. Lines that meet at a corner fail with Undefined, sides shorter than thresholds.distance with IllConditioned. An angular threshold above 0.1 rad fails with InvalidParams.",
 ]
 validation = "300 seeded closed-form cases per variant in fixtures/cons/shape-defs-v1, checked on x86-64, ARM64 and wasm32."
